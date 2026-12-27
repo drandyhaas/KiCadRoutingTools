@@ -9,8 +9,8 @@ On parts stood in for (pads alone):
 1. escape_moves.reaches: a row part a millimetre in front of a ball array -- nearer than the two exits' reaches and a
    channel -- has both exits give way (the source's margin under its whole one, the part's below 0); the same part
    five millimetres off, and a pin header close in front (which gives nothing, the source alone), read as they are;
-2. negotiated_buses.close_in_front: the buses whose destination stands so, a bus to several parts by any of them, a
-   part not on the board none;
+2. negotiated_buses.close_in_front: the buses whose destination stands so before their own source, a bus to several parts by any of them, one from chip to chip by
+   the chip it begins at, a part not on the board none;
 3. negotiated_buses.ordered: the close buses first whatever their lanes, then the bus of fewer lanes, a tie by name --
    and with none close, by the lanes alone;
 4. negotiated_buses.lane_room: the room a lane of a bus has -- the box round its lanes' exits (the bus's plan as its
@@ -73,9 +73,12 @@ check(o_s < em.EXIT_MARGIN and o_d['J1'] == 0, f'1: a pin header close in front:
 
 # 2. close_in_front
 pcb = types.SimpleNamespace(footprints={p.reference: p for p in (src, near, far, hdr)})
-got = nb.close_in_front(pcb, 'U1', ['U2', 'U3', 'J1', 'U3+U2', 'U9'])
+got = nb.close_in_front(pcb, {d: ('U1', d) for d in ('U2', 'U3', 'J1', 'U3+U2', 'U9')})
 check(got == {'U2', 'J1', 'U3+U2'}, f'2: the close buses, a bus to several parts by any of them: {sorted(got)}')
-check(nb.close_in_front(pcb, 'U8', ['U2']) == set(), '2: no such source: none')
+check(nb.close_in_front(pcb, {'U2': ('U8', 'U2')}) == set(), '2: no such source: none')
+pcb.footprints['U4'] = so8('U4', 8.5 + 1.27 * 3 + 0.6 + 1.3)          # (a millimetre and a bit below U3, far from the array)
+got = nb.close_in_front(pcb, {'U3': ('U1', 'U3'), 'U4': ('U1', 'U4'), 'U3-U4': ('U3', 'U4')})
+check(got == {'U3-U4'}, f'2: ...one from chip to chip by the chip it begins at: {sorted(got)}')
 
 # 3. ordered
 lanes = {'U2': 9, 'U3': 4, 'J1': 6, 'J2': 4}
@@ -107,7 +110,10 @@ import json  # noqa: E402
 import tempfile  # noqa: E402
 with tempfile.TemporaryDirectory() as td:
     json.dump({'buses': {'J1': {'plan': hdr8}, 'U2': {'plan': mem}, 'X1_X2': {'plan': one}}}, open(os.path.join(td, 'group.json'), 'w'))
-    got = nb.standing_order(os.path.join(td, 'shared_field.kicad_pcb'), ['J1', 'U2', 'X1+X2'])
+    field = os.path.join(td, 'shared_field.kicad_pcb')
+    with open(field, 'w') as f:             # (a board with none of the parts: no bus stands close in front of its source)
+        f.write('(kicad_pcb\n\t(version 20240108)\n\t(generator "t")\n)\n')
+    got = nb.standing_order(field, {d: ('U1', d) for d in ('J1', 'U2', 'X1+X2')})
     check(got == ['X1+X2', 'U2', 'J1'], f'6: off group.json: the least room a lane first ({got})')
 src_lg = open(os.path.join(ROOT, 'awx', 'lattice_group.py'), encoding='utf-8').read()
 check("'plan': plan," in src_lg and "plan['nets'].append(" in src_lg and "plan['ends'][" in src_lg,

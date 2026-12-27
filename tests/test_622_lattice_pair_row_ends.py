@@ -19,7 +19,9 @@ capture is taken as the bus step takes it and the group's ends are found on it:
    via of each leg's net at the connector on the field as drawn;
 3. their exits stand side by side as their pads do -- no farther apart, in the pads' order -- and the two vias a via
    and its clearance apart;
-4. every net of the bus has both ends, and neither of the pair's is turned away from the source.
+4. every net of the bus has both ends, and neither of the pair's is turned away from the source;
+5. with the connector on the array's own face and nothing in front of its pins the pair leaves flat, on the pads' layer; its legs are drawn anew nearer each other, and a
+   track of every net begins in the middle of its pin all the same.
 """
 import contextlib
 import io
@@ -74,9 +76,10 @@ def pin_xy(row, i):
 EXIT_X = pin_xy(0, 0)[0] - PAD_L / 2 - RP / 2       # the near row's stubs' ends: half a pitch past its pads' outer ends
 
 
-def board():
+def board(flat=False):
     """the board as text: the array on the front, the connector on the back; TP1 (no passive: never moved) one pad
-    across the pair's two lines 0.6 mm past their stubs' ends -- clear of a via at a stub's end"""
+    across the pair's two lines 0.6 mm past their stubs' ends -- clear of a via at a stub's end. `flat`: the connector on the front too and TP1 off in a corner"""
+    B = 'F' if flat else 'B'
     names = list(BUS) + ['X1']
     num = {nm: i + 1 for i, nm in enumerate(names)}
     ball_net = {b: nm for nm, (b, _p) in BUS.items()}
@@ -88,7 +91,7 @@ def board():
         for r in range(N) for c in range(N))
     pins = '\n'.join(
         f'    (pad "{2 * i + 1 + row}" smd rect (at {pin_xy(row, i)[0] - JX:.3f} {pin_xy(row, i)[1] - JY:.3f}) '
-        f'(size {PAD_L} {PAD_W}) (layers "B.Cu" "B.Mask" "B.Paste") {net(pin_net.get((row, i)))})'
+        f'(size {PAD_L} {PAD_W}) (layers "{B}.Cu" "{B}.Mask" "{B}.Paste") {net(pin_net.get((row, i)))})'
         for row in (0, 1) for i in range(ROWS))
     ya = (pin_xy(*BUS[PAIR[0]][1])[1] + pin_xy(*BUS[PAIR[1]][1])[1]) / 2
     nets = '\n'.join(f'  (net {i} "{nm}")' for nm, i in num.items())
@@ -108,11 +111,11 @@ def board():
     (property "Reference" "U1" (at 0 -4) (layer "F.SilkS"))
 {balls}
   )
-  (footprint "t:CONN" (layer "B.Cu") (at {JX} {JY})
-    (property "Reference" "J1" (at 0 -4) (layer "B.SilkS"))
+  (footprint "t:CONN" (layer "{B}.Cu") (at {JX} {JY})
+    (property "Reference" "J1" (at 0 -4) (layer "{B}.SilkS"))
 {pins}
   )
-{tp('TP1', EXIT_X - 0.6 - 0.4, ya, 0.8, 1.0, 'X1')}
+{tp('TP1', 34 if flat else EXIT_X - 0.6 - 0.4, 8 if flat else ya, 0.8, 1.0, 'X1')}
 {tp('TP2', 34, 4, 0.8, 0.8, 'X1')}
   (gr_rect (start 0 0) (end 40 30) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
 )
@@ -134,11 +137,12 @@ def quiet(path):
         return parse_kicad_pcb(path)
 
 
-with tempfile.TemporaryDirectory() as td:
+def ends_on(text, td):
+    """the group's ends on the board `text`, in the folder `td`: (the board, the bus's capture's state, its plan, the field as drawn)"""
     inp, caps, grp = os.path.join(td, 'in.kicad_pcb'), os.path.join(td, 'caps'), os.path.join(td, 'group')
     os.makedirs(caps)
     with open(inp, 'w') as fh:
-        fh.write(board())
+        fh.write(text)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('AWX_', 'GROUP_', 'ENDS_', 'BUS_', 'ROUND_'))}
     env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
     # (the bus's capture, as the step launches each bus's: negotiated_buses' job)
@@ -152,8 +156,12 @@ with tempfile.TemporaryDirectory() as td:
         st = pickle.load(fh)['st']
     with open(os.path.join(grp, 'group.json')) as fh:
         plan = json.load(fh)['buses']['J1']['plan']
-    b0, bc = quiet(inp), st['pcb']
-    fld = quiet(evidence(os.path.join(grp, 'shared_field.kicad_pcb'), 'the group\'s field'))
+    return quiet(inp), st, plan, quiet(evidence(os.path.join(grp, 'shared_field.kicad_pcb'), 'the group\'s field'))
+
+
+with tempfile.TemporaryDirectory() as td:
+    b0, st, plan, fld = ends_on(board(), td)
+    bc = st['pcb']
     if any(math.hypot(p.global_x - q.global_x, p.global_y - q.global_y) > 1e-6
            for p, q in zip(b0.footprints['U1'].pads, bc.footprints['U1'].pads)):
         raise SystemExit('BROKEN TEST: the bus\'s frame is not the board\'s -- this test reads the plan in the board\'s')
@@ -189,6 +197,16 @@ with tempfile.TemporaryDirectory() as td:
           sorted(set(BUS) - set(plan['nets'])))
     check('4. ...and neither of the pair\'s is turned away from the source',
           all(n in ends and ends[n][2] == (-1, 0) for n in a), {n: said[n] for n in a})
+
+with tempfile.TemporaryDirectory() as td:
+    b0, st, plan, fld = ends_on(board(flat=True), td)
+    pad = {nm: next(p for p in b0.footprints['J1'].pads if p.net_name == nm) for nm in BUS}
+    its = {nm: [((s.start_x, s.start_y), (s.end_x, s.end_y)) for s in fld.segments if s.net_id == pad[nm].net_id and s.layer == 'F.Cu'] for nm in BUS}
+    near = math.dist(*(plan['ends'][n][1] for n in PAIR))
+    check('5. on the array\'s own face, nothing in front of its pins, the pair leaves flat, its legs nearer each other than its pins stand',
+          all(plan['dest_layer'][n] == 'F.Cu' for n in PAIR) and not [v for v in fld.vias if v.net_id in {pad[n].net_id for n in PAIR} and v.x > JX - ROW_GAP] and near < RP - 0.05, ({n: plan['dest_layer'][n] for n in PAIR}, near))
+    off = {nm: round(min((math.dist(q, (pad[nm].global_x, pad[nm].global_y)) for two in its[nm] for q in two), default=9.0), 3) for nm in BUS}
+    check('5. ...and a track of every net begins in the middle of its pin', max(off.values()) < 1e-3, off)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

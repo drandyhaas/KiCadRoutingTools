@@ -84,7 +84,7 @@ def board(name, *items):
 
 def summary(name, dest, routed):
     path = os.path.join(work, name)
-    json.dump({'dest': dest, 'routed': routed, 'refused': {}}, open(path, 'w'))
+    json.dump({'src': 'S', 'dest': dest, 'routed': routed, 'refused': {}}, open(path, 'w'))
     return path
 
 
@@ -116,7 +116,7 @@ def merged(boards, field):
     out = os.path.join(work, 'out.kicad_pcb')
     said = []
     with contextlib.redirect_stdout(io.StringIO()):
-        nb.merge(out, boards, log=said.append, field=field)
+        nb.merge(out, boards, 'S', log=said.append, field=field)
     return open(out, encoding='utf-8').read(), said
 
 

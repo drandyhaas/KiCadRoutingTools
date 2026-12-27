@@ -818,7 +818,7 @@ def cli_exit(status, out):
 
 def bus_usage_errors(board, buses):
     """What the CLI refuses before a run (#1738), `buses` as [(src, dest)] (parse_bus): a part the board does not
-    have, and a bus that shares an array with another source's bus -- each source's buses are one group, planned
+    have, and a bus that shares an array with another group's (bus_groups) -- each source's buses are one group, planned
     whole on its arrays (route_buses), so no array may be two groups' -- made for every named bus up front, so a bus
     named wrong is a usage error (exit 2) rather than one skipped while the run goes on to write OUT"""
     from kicad_parser import parse_kicad_pcb
@@ -829,12 +829,38 @@ def bus_usage_errors(board, buses):
     for s, d in buses:
         bad += [f'{s} -> {d}: no footprint {r} on the board' for r in [s] + ff.dest_refs(d) if r not in pcb.footprints]
     owner = {}
-    for s, d in buses:
+    for of, s, d in [(of, s, d) for of, its in bus_groups(buses).items() for s, d in its]:
         for r in [s] + [r_ for r_ in ff.dest_refs(d) if r_ in pcb.footprints and is_array(pcb.footprints[r_])]:
-            if owner.setdefault(r, s) != s:
+            if owner.setdefault(r, of) != of:
                 bad.append(f'{s} -> {d}: the array {r} is in the buses off {owner[r]} too -- one group of buses an '
                            f'array')
     return bad
+
+
+def bus_groups(buses):
+    """{a group's source: its buses, its source's own first} of `buses` [(src, dest)], in their order. EACH SOURCE'S BUSES ARE ONE GROUP, and with them those FROM CHIP TO
+    CHIP: a bus both of whose parts are ends of the group's source's own (chip_hops)"""
+    import flow_frame as ff
+    ends = collections.defaultdict(set)         # a source: the parts its buses end at
+    for s, d in buses:
+        ends[s].update(ff.dest_refs(d))
+    out = collections.OrderedDict()
+    for s, d in buses:
+        of = next((r for r, its in ends.items() if {s, *ff.dest_refs(d)} <= its and not any(r in o for o in ends.values())), s)
+        out.setdefault(of, []).append((s, d))
+    return collections.OrderedDict((of, sorted(its, key=lambda b: b[0] != of)) for of, its in out.items())
+
+
+def bus_name(bus, of):
+    """what the bus `bus` (src, dest) is called in its group off the source `of`: by its destination, of which the source has one bus each -- and one from chip to chip, which
+    ends where such a bus does, by both its parts. Its folder and its files bear that name (lattice_capture.file_name)"""
+    return file_name(bus[1] if bus[0] == of else f'{bus[0]}-{bus[1]}', '_.-+~')
+
+
+def name_here(src, dest):
+    """bus_name of this process's bus, in the group it is routed in (group_buses); by itself its destination's"""
+    its = group_buses()
+    return bus_name((src, dest), its[0][0] if its else src)
 
 
 def parse_bus(spec):
@@ -1001,8 +1027,10 @@ def bus_plan(pcb, rules, escalation=None):
       nets or more, when one of them has MIN_BUS_NETS or more. (Joined into one bus with one outline round all of its
       parts, no lane could pass between two of them to a third: beside a row of 16 series resistors, 160 pairs of
       lanes out of order that the search of the ends had in order.)
+    A LINE A SOURCE SHARES WITH SEVERAL ARRAYS (shared_lines) is of the bus to each of them, and of a bus FROM CHIP TO CHIP between two of them (chip_hops): the
+    controller's to the first, straight on from there to the next, as a hand lays a controller and two memories.
     Each source's buses are ONE GROUP, its ends chosen in one model (route_buses): its array buses first, a memory
-    bus (memory_bus) first of those, then the larger; then its row buses, the larger first. The groups go largest bus
+    bus (memory_bus) first of those, then the larger; then those from chip to chip; then its row buses, the larger first. The groups go largest bus
     first, and no array is two groups': a bus that would share an array with an earlier group is left, named."""
     import collections as _c
     need = rules.track + 2 * rules.clearance
@@ -1026,7 +1054,7 @@ def bus_plan(pcb, rules, escalation=None):
             tight[r] = too_tight(pcb.footprints[r], finest, len(pcb.board_info.copper_layers or ()) > 1) if isa(r) else None
         return tight[r] and (f'{r}\'s rows of balls stand {tight[r]:.3f} mm apart, where no track passes a via at these sizes or '
                              f'any finer (an array turned by 45 degrees stands so)')
-    left, arrays, faces = [], [], _c.defaultdict(list)
+    left, arrays, faces, lines = [], [], _c.defaultdict(list), shared_lines(pcb)
     for d in found:
         s, t, n = d['src'], d['dest'], len(d['nets'])
         if why_tight(s) or why_tight(t):
@@ -1036,7 +1064,7 @@ def bus_plan(pcb, rules, escalation=None):
             if n < MIN_BUS_NETS:
                 left.append(dict(src=s, dest=t, nets=n, why=f'fewer than {MIN_BUS_NETS} nets'))
                 continue
-            names = mb.pair_nets(pcb, s, t)
+            names = {*mb.pair_nets(pcb, s, t), *lines_between(lines, s, t)}
             arrays.append(dict(src=s, dest=t, nets=n, mem=memory_bus(pcb, names)))
             continue
         rg = row_gap(pcb.footprints[t])
@@ -1086,6 +1114,12 @@ def bus_plan(pcb, rules, escalation=None):
         owner[s] = owner[t] = s
         groups.setdefault(s, []).append(dict(src=s, dest=t, nets=b['nets'], why='between two ball arrays'
                                              + ('; a memory bus (its nets read as DRAM): first' if b['mem'] else '')))
+    # (THE LINES SEVERAL OF THEM SHARE, from chip to chip: the way between two of a group's arrays a bus of the group as well)
+    for s, its in groups.items():
+        taken, on = {b['dest'] for b in its}, _c.Counter()
+        for (s_, chips), ns in lines.items():
+            on.update({h: len(ns) for h in (chip_hops(pcb, taken.intersection(chips)) if s_ == s else ())})
+        its += [dict(src=a, dest=b, nets=n, why=f'from chip to chip, the lines both share with {s}') for (a, b), n in on.items()]
     rows = []
     for (s, f), ms in faces.items():
         # (a row part ahead of a row of small parts: the group's first part is its frame's -- its pivot, its trunk)
@@ -1150,7 +1184,7 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
     step_out = os.path.join(work, f'{tag}.kicad_pcb')
     step_json = os.path.join(work, f'{tag}.summary.json')
     _fresh(step_out, step_json)
-    bus_events.emit('group', 'start', group=s, buses=[f'{s}:{d_}' for _s, d_ in grp],
+    bus_events.emit('group', 'start', group=s, buses=[f'{s_}:{d_}' for s_, d_ in grp],
                     work=bus_events.work_dir(step_out))
     rules0_, _pol0, rungs0_ = _ladder(cur, sizes)
     with _installed(rules0_):
@@ -1497,9 +1531,7 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
         router = router_buses(pcb, buses) if _router_on() else []
         for r_ in router:
             log(f"route_bus: router bus {r_['src']} -> {r_['dest']}, {r_['nets']} nets ({', '.join(r_['names'])})")
-    groups = collections.OrderedDict()
-    for s, d in buses:
-        groups.setdefault(s, []).append((s, d))
+    groups = bus_groups(buses)
     cur, runs, codes, routers, unheld = board, [], [], [], []
     run_sizes = sizes
 
@@ -1512,20 +1544,21 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
         env_['BUS_PACK'] = '1'
     with awx_settings.given(env_):
         for s, grp in groups.items():
-            name = file_name(f'{s}-{"_".join(g_[1] for g_ in grp)}', '_.-+~')
+            name = file_name(f'{s}-{"_".join(bus_name(g_, s) for g_ in grp)}', '_.-+~')
+            parts = list(dict.fromkeys([s] + [r_ for _s, d_ in grp for r_ in d_.split('+')]))
             # THE GROUP'S SIZES, the step's raised to the rule regions its parts stand in (region_sizes) -- `sizes`
             # for every stage of the group below: its ends, its lanes, its rungs, its router buses, its ties
-            sizes = region_sizes(board, pcb, [s] + [r_ for _s, d_ in grp for r_ in d_.split('+')], run_sizes, log)
+            sizes = region_sizes(board, pcb, parts, run_sizes, log)
             # (...and the rules those sizes cannot hold, each named in the summary: net_rules)
             unheld += [dict(x_, group=s) for x_ in (sizes.get(REGION) or {}).get('not_obeyed') or ()]
 
             def lay(tag):
                 return _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, log)
             # ...AND LAID AGAIN WITH WHAT ITS LAY TEACHES, where it teaches anything (_lay_taught)
-            step_out, step_json, code, sj_, got, recs = _lay_taught(lay, work, name, env_, log, [s] + [r_ for _s, d_ in grp for r_ in d_.split('+')])
+            step_out, step_json, code, sj_, got, recs = _lay_taught(lay, work, name, env_, log, parts)
             routers += recs
             codes.append(code)
-            for r_ in got or [dict(src=s, dest=g_[1], exit=None, grade=None, summary=None) for g_ in grp]:
+            for r_ in got or [dict(src=g_[0], dest=g_[1], exit=None, grade=None, summary=None) for g_ in grp]:
                 runs.append(dict(src=r_['src'], dest=r_['dest'], exit=1 if r_['exit'] is None else r_['exit'],
                                  grade=r_['grade'], summary=r_['summary'], group=step_json))
             if os.path.isfile(step_out):
@@ -1771,29 +1804,39 @@ def _bus_nets(r):
     return set(s_.get('routed') or []) | set(s_.get('refused') or {})
 
 
+def _by_bus(sj):
+    """{(source, destination): its entry} of the buses in a group's summary"""
+    return {(r_.get('src'), r_.get('dest')): r_ for r_ in sj.get('buses') or []}
+
+
 def _failed_buses(sj, grp):
-    """the buses of group GRP [(src, dest)] whose nets the group's summary SJ has open -- or None where its result
+    """the buses of group GRP [(src, dest)] whose nets the group's summary SJ has open, and with each those that lay a net of its as well (line_buses: routed again without the
+    other, the one lane of a line had its end laid anew beside the other's) -- or None where its result
     is not open nets of its buses alone: no grade, a violation, a ball walled in, a bus that wrote no summary, an
     open net no bus has. Those are the whole group's to answer"""
     g = sj.get('grade')
     if not g or g.get('dead') or g['drc']['n'] is None or g['drc']['n'] or g['walled']['walled'] or not g['open']:
         return None
-    by_dest = {r_.get('dest'): r_ for r_ in sj.get('buses') or []}
+    by_bus = _by_bus(sj)
     # (the grade names a net by its FULL name (open_on), a bus's summary by the whole route's (net_keys): read by the
     # one name only, a board whose nets carry a sheet path never had a bus fail alone, and every rung laid its whole
     # group again)
     from coherent_nets import net_keys
     with contextlib.redirect_stdout(sys.stderr):
         keys = net_keys(parse_kicad_pcb_quiet(sj['board']))
-    left, failed = {keys.get(n_, n_) for n_ in g['open']}, []
-    for b in grp:
-        nets = _bus_nets(by_dest.get(b[1]))
-        if nets is None:
-            return None
-        if nets & left:
-            failed.append(b)
-        left -= nets
-    return failed if failed and not left else None
+    nets = {b: _bus_nets(by_bus.get(tuple(b))) for b in grp}
+    if None in nets.values():
+        return None
+    left = {keys.get(n_, n_) for n_ in g['open']}
+    if left - set().union(*nets.values()):
+        return None
+    again = set(left)
+    while True:
+        failed = [b for b in grp if nets[b] & again]
+        more = set().union(*(nets[b] for b in failed)) if failed else set()
+        if more <= again:
+            return failed or None
+        again |= more
 
 
 def _kept(board, out, sj, failed, path):
@@ -1804,8 +1847,8 @@ def _kept(board, out, sj, failed, path):
     import negotiated_buses as nb_
     from copy_board import copy_board
     from protected_nets import pro_path_for_board, read_protected_nets
-    by_dest = {r_['dest']: r_ for r_ in sj['buses']}
-    short = set().union(*(_bus_nets(by_dest[d_]) for _s, d_ in failed))
+    by_bus = _by_bus(sj)
+    short = set().union(*(_bus_nets(by_bus[tuple(b)]) for b in failed))
     with contextlib.redirect_stdout(sys.stderr):
         copy_board(out, path)
         pcb = parse_kicad_pcb_quiet(board)
@@ -1886,13 +1929,11 @@ def _bus_rung(board, prev, failed, grp, out_i, json_i, k, inproc, log, nb, below
         sj_f = {}
     if not sj_f.get('grade') or not os.path.isfile(out_i):
         return code_f, sj_f
-    new = {r_['dest']: r_ for r_ in sj_f.get('buses') or []}
-    old = {r_['dest']: r_ for r_ in prev_sj['buses']}
-    gone = {d_ for _s, d_ in failed}
-    buses = [new[d_] if d_ in gone and d_ in new else
-             dict(src=s_, dest=d_, exit=None, routed=0, grade=None, summary=None) if d_ in gone else old[d_]
-             for s_, d_ in grp]
-    dead = sorted(r_['dest'] for r_ in buses if not r_.get('summary'))
+    new, old, gone, name = _by_bus(sj_f), _by_bus(prev_sj), {tuple(b) for b in failed}, lambda r_: bus_name((r_['src'], r_['dest']), grp[0][0])          # noqa: E731
+    buses = [new[b] if b in gone and b in new else
+             dict(src=b[0], dest=b[1], exit=None, routed=0, grade=None, summary=None) if b in gone else old[b]
+             for b in map(tuple, grp)]
+    dead = sorted(name(r_) for r_ in buses if not r_.get('summary'))
     # (the pads beside the arrays graded against the field the failed buses' lanes were laid on, as their own grade is)
     field_i = sj_f.get('field') if sj_f.get('field') and os.path.isfile(sj_f['field']) else None
     import negotiated_buses as nb_
@@ -1900,11 +1941,11 @@ def _bus_rung(board, prev, failed, grp, out_i, json_i, k, inproc, log, nb, below
     def nets_of(r_):
         # (a bus that wrote no board: its nets as the rung's group had them, else as the run before it had
         # them -- graded open where nothing of its lanes is laid, never left out of the grade)
-        got_ = _bus_nets(r_)
-        if got_ is None and r_['dest'] in gone and field_i:
-            got_ = nb_.dead_bus_nets(os.path.dirname(field_i), r_['dest'])
-        if got_ is None and r_['dest'] in old:
-            got_ = _bus_nets(old[r_['dest']])
+        got_, b = _bus_nets(r_), (r_['src'], r_['dest'])
+        if got_ is None and b in gone and field_i:
+            got_ = nb_.dead_bus_nets(os.path.dirname(field_i), name(r_))
+        if got_ is None and b in old:
+            got_ = _bus_nets(old[b])
         return sorted(got_ or ())
     grade = board_grade(board, out_i, [(r_['src'], r_['dest'].split('+'), nets_of(r_)) for r_ in buses],
                         work_i, log=log, tag='group', **({'field': field_i} if field_i else {}))
@@ -1912,8 +1953,8 @@ def _bus_rung(board, prev, failed, grp, out_i, json_i, k, inproc, log, nb, below
         grade['dead'], grade['ok'] = dead, False
     code_i = max(code_f, nb_.group_status(buses))
     sj_i = dict(sj_f, board=board, buses=buses, grade=grade, exit=code_i,
-                held=dict(board=prev_out, buses=[d_ for _s, d_ in grp if d_ not in gone]), own=dict(
-                    board=kept, buses=sorted(gone), grade=sj_f.get('grade'), exit=code_f))
+                held=dict(board=prev_out, buses=[name(r_) for b, r_ in old.items() if b not in gone]), own=dict(
+                    board=kept, buses=[bus_name(b, grp[0][0]) for b in failed], grade=sj_f.get('grade'), exit=code_f))
     with open(json_i, 'w', encoding='utf-8') as f:
         json.dump(sj_i, f, indent=1)
     return code_i, sj_i
@@ -1948,7 +1989,8 @@ def _escalated(board, step_out, step_json, code, sj, grp, k, inproc, log, nb, si
         f_ = _failed_buses(sj_, grp)
         return len(f_) if f_ is not None else len(grp)
     tried = [dict(rung=0, **_rules_dict(run_rules), result=res(key0))]
-    whole = frozenset(d_ for _s, d_ in grp)
+    named = lambda its: [bus_name(b, grp[0][0]) for b in its]            # noqa: E731
+    whole = frozenset(named(grp))
     for i, rr in enumerate(rungs, 1):
         # (THE BUSES THAT FAILED ALONE, where the board that stands has nets open by some of its buses and nothing
         # else amiss: the other buses' copper kept as it stands -- _bus_rung. Routed again whole, a rung laid every
@@ -1958,9 +2000,9 @@ def _escalated(board, step_out, step_json, code, sj, grp, k, inproc, log, nb, si
         failed = _failed_buses(best[5], grp) if os.path.isfile(best[2]) else None
         if failed is not None and len(failed) == len(grp):
             failed = None
-        who = frozenset(d_ for _s, d_ in failed) if failed else whole
+        who = frozenset(named(failed)) if failed else whole
         log(f'route_bus: === the fab escalation ({policy}), rung {i} of {len(rungs)}: {say(best[0], best[5])} on the board that stands -- '
-            + (f'{", ".join(d_ for _s, d_ in failed)} routed again alone, the other bus{"" if len(grp) - len(failed) == 1 else "es"} kept, '
+            + (f'{", ".join(named(failed))} routed again alone, the other bus{"" if len(grp) - len(failed) == 1 else "es"} kept, '
                f'at {rung_line(rr)}' if failed else f'routed again whole at {rung_line(rr)}'))
         sizes_i = dict(sizes, track_width=rr.track, fanout_track_width=rr.fan_track, via_size=rr.via_size,
                        via_drill=rr.via_drill)
@@ -4374,10 +4416,11 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     names, pulled = bus_claims(pcb, src, dest)
     for d in dests:
         log(f'  {len(mb.pair_nets(pcb, src, d))} nets between {src} and {d}')
-    # ONE LANE A NET (lane_owners): a net another bus of the group would lay as well -- it has a ball on that bus's
+    # ONE LANE A NET from the source (lane_owners): a net another bus of the group would lay as well -- it has a ball on that bus's
     # part too -- is the lane of the bus whose end of it is nearest its source ball. To every other bus it is no bus
-    # net, and its ball there a stub pad of that lane
-    theirs = {n_: b_ for n_, b_ in lane_owners(pcb, group_buses()).items() if b_ != (src, dest) and n_ in set(names)}
+    # net, and its ball there a stub pad of that lane -- but to one from chip to chip its line goes on by (line_buses)
+    lays = line_buses(pcb, group_buses()) if group_buses() else {}
+    theirs = {n_: lays[n_][0] for n_ in names if (src, dest) not in lays.get(n_, [(src, dest)])}
     if theirs:
         names = [n_ for n_ in names if n_ not in theirs]
         pulled = {n_: v_ for n_, v_ in pulled.items() if n_ not in theirs}
@@ -4442,7 +4485,7 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
         import lattice_capture
         raise SystemExit(lattice_capture.capture(base, src, dest, names, short,
                                                  {**awx_settings.environ(), **(settings or {}), **STEP_SETTINGS,
-                                                  _rules.SETTING: _rules.as_setting(run_rules)}, work, log))
+                                                  _rules.SETTING: _rules.as_setting(run_rules)}, work, log, name_here(src, dest)))
 
     # 2. the source fanned out, the project floor, the ladder
     log(f'  rules: clearance {te.SPEC_CLEARANCE}, track {te.TRACK}, fanout {sr.FAN_TRACK}/{sr.FAN_CLEAR}, '
@@ -4458,10 +4501,11 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     failed = []
     # (the run's nets and their order the model's: the ladder, one net a line)
     mine_ = {short(n) for n in names}
-    gnets = [n for n in group_ends.bus_nets(group, dest) if n in mine_]
+    here = name_here(src, dest)
+    gnets = [n for n in group_ends.bus_nets(group, here) if n in mine_]
     # (the ends' layers the bus's own solve's, where the model left them to it -- its plan's `held_layers` names
     # the lanes it did not)
-    group_free = group_ends.layers_free(group, dest)
+    group_free = group_ends.layers_free(group, here)
     with open(os.path.splitext(fanned)[0] + '.ladder.txt', 'w', encoding='utf-8') as f:
         f.write(f'# the group\'s ends: the nets its model gave the bus to {dest} ends, in its order\n'
                 + ''.join(n + '\n' for n in gnets))
@@ -4496,11 +4540,11 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     wr.INPROC = inproc
     # (JOINT_DIR: buses off one shared array, each its own route_bus, their rounds' first plans one COUPLED solve --
     # whole_route.joint_sync, whole_joint.py: this bus's name and its flow frame's turn, and its end said)
-    jsync = {'JOINT_BUS': dest, 'JOINT_TURN': f'{q},{cx},{cy}'} if awx_settings.get('JOINT_DIR') else {}
+    jsync = {'JOINT_BUS': here, 'JOINT_TURN': f'{q},{cx},{cy}'} if awx_settings.get('JOINT_DIR') else {}
     try:
         rc, grade = wr.chain(K, os.path.join(work, 'run'), frame, dest,
                              settings={**(settings or {}), **STEP_SETTINGS, _rules.SETTING: _rules.as_setting(run_rules),
-                                       'BUS_TURN': f'{q},{cx},{cy}',
+                                       'BUS_TURN': f'{q},{cx},{cy}', 'BUS_NAME': here,
                                        **jsync,
                                        # (PULLED: the pull pads read off their nets for the step, each with its net --
                                        # a lay's violations are counted less its nets' own copper on them, and the
@@ -4521,7 +4565,7 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
                         import joint_lanes
                         joint_lanes.publish_board(seq_, list(nets), 'final')
             finally:
-                open(os.path.join(awx_settings.get('JOINT_DIR'), f'{dest}.finished'), 'w').close()
+                open(os.path.join(awx_settings.get('JOINT_DIR'), f'{here}.finished'), 'w').close()
     seq = _routed(os.path.join(work, 'run'))
     for n in names:
         if short(n) in {short(f) for f in failed}:
@@ -8093,11 +8137,57 @@ def is_array(fp):
     return 2 * len(balls) > len(inner) and len({p.net_id for p in balls}) >= 2
 
 
+def shared_lines(pcb):
+    """THE LINES A BALL ARRAY SHARES WITH SEVERAL OTHERS, a controller's to two memories: {(the source, (the other arrays, by name)): [the nets, full names]}, MIN_BUS_NETS
+    or more that stand on the same arrays. A line has one pad on each of three arrays or more (is_array), the one with the most balls its source, and is no rail
+    (pulled_nets': a zone's net, one on more than LEFT_PARTS parts). Each is a lane from the source to one of the others (lane_owners) and goes on from chip to chip
+    (chip_hops). Fewer than a bus's nets are no lines: each a lane to one of the arrays, its pads on the others stubs"""
+    zone_ids = {z.net_id for z in (pcb.zones or []) if z.net_id}
+    arr, got = {}, collections.defaultdict(list)
+
+    def isa(r):
+        if r not in arr:
+            arr[r] = r in pcb.footprints and len(pcb.footprints[r].pads) > 2 and is_array(pcb.footprints[r])
+        return arr[r]
+    for net in pcb.nets.values():
+        on = collections.Counter(p.component_ref for p in net.pads)
+        if not net.name or net.net_id in zone_ids or not 3 <= len(on) <= LEFT_PARTS:
+            continue
+        its = sorted((r for r in on if isa(r)), key=lambda r: (-len(pcb.footprints[r].pads), r))
+        if len(its) > 2 and all(on[r] == 1 for r in its):
+            got[(its[0], tuple(sorted(its[1:])))].append(net.name)
+    return {k: sorted(ns) for k, ns in sorted(got.items()) if len(ns) >= MIN_BUS_NETS}
+
+
+def lines_between(lines, a, b):
+    """those of `lines` (shared_lines) that a lane from the one part to the other may lay: `a` or `b` their source, the other one of their arrays"""
+    return [n for (s, chips), ns in lines.items() if (s == a and b in chips) or (s == b and a in chips) for n in ns]
+
+
+def chip_hops(pcb, refs):
+    """THE WAY FROM CHIP TO CHIP through the parts `refs`, on which a line they share goes on from the one it comes to first: [(part, part)], each joined to the nearest of
+    those joined before it, their pads' boxes' middles measured -- two memories one hop, four in a row three. The part with the more balls is a hop's source"""
+    def mid(r):
+        xs, ys = [p.global_x for p in pcb.footprints[r].pads], [p.global_y for p in pcb.footprints[r].pads]
+        return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    left = sorted(set(refs), key=lambda r: (-len(pcb.footprints[r].pads), r))
+    at, rank = {r: mid(r) for r in left}, {r: i for i, r in enumerate(left)}
+    on, out = left[:1], []
+    left = left[1:]
+    while left:
+        _d, a, b = min((round(math.dist(at[a], at[b]), 6), a, b) for a in on for b in left)
+        on.append(b)
+        left.remove(b)
+        out.append(tuple(sorted((a, b), key=rank.get)))
+    return out
+
+
 def find_buses(pcb, min_nets=MIN_BUS_NETS):
     """Every pair of parts sharing `min_nets` nets or more that the whole route admits (make_bench.pair_nets), the
     largest first: [{src, dest, nets, taken, why, left}]. Taken when both parts are ball arrays (is_array), the
     larger the source; otherwise named with why not (a row part at one end is the router's, unless --bus names the
-    bus: escape_moves.row_part). `left`: the nets on both
+    bus: escape_moves.row_part). A LINE THE SOURCE SHARES WITH SEVERAL ARRAYS (shared_lines) counts for each of them.
+    `left`: the nets on both
     parts the whole route does not admit, each with why -- its other parts (fly-by, multi-drop, a pull-down), or more
     than one pad on a part -- the router's."""
     with step_policy():                 # (make_bench imports the chain's modules: under its policy, step_policy)
@@ -8110,6 +8200,10 @@ def find_buses(pcb, min_nets=MIN_BUS_NETS):
         ends = {p.component_ref for p in net.pads if p.component_ref in many}
         if len(ends) == 2:
             count[tuple(sorted(ends))] += 1
+    lines = shared_lines(pcb)
+    for (s, chips), ns in lines.items():
+        for d in chips:
+            count[tuple(sorted((s, d)))] += len(ns)
     zone_ids = {z.net_id for z in (pcb.zones or []) if z.net_id}
     arrays = {}
     out = []
@@ -8121,7 +8215,7 @@ def find_buses(pcb, min_nets=MIN_BUS_NETS):
                 arrays[r] = is_array(pcb.footprints[r])
         if not (arrays[a] or arrays[b]):
             continue
-        names = mb.pair_nets(pcb, a, b)
+        names = sorted({*mb.pair_nets(pcb, a, b), *lines_between(lines, a, b)})
         if len(names) < min_nets:
             continue
         balls = lambda r: len(pcb.footprints[r].pads)
@@ -8322,10 +8416,13 @@ def lane_owners(pcb, buses):
     the other's end of it as a piece of its own net left open and put its lane back, and the copies' lanes crossed
     every lane between them. It is the lane of the bus whose END OF IT IS NEAREST ITS SOURCE BALL (pad centre to pad
     centre, the nearest two where a part holds more) -- the lane's run the shortest, the rest of the net a stub off
-    it -- a tie the earlier bus of the group's; A PAIR GOES WHOLE: both legs to the bus the two together are nearest.
+    it -- a tie the earlier bus of the group's. WHAT HAS TO ARRIVE TOGETHER GOES TOGETHER, to the bus its ends taken all together are nearest: a pair, and a memory's byte
+    lane with its strobe or its addresses with their clock (length_matching.classify_ddr_nets). Net by net a byte was split between two memories, and some of its bits
+    came by the farther one, 120 ps after their strobe.
     Read off the board alone, so every bus's process of the group names the same owner"""
     import pairs as _pairs
     from coherent_nets import net_keys
+    from length_matching import classify_ddr_nets
     import flow_frame as ff
     if len(buses) < 2:
         return {}
@@ -8353,10 +8450,33 @@ def lane_owners(pcb, buses):
         if pn_ in full and nn_ in full and shared[full[pn_]] == shared[full[nn_]]:
             mate[full[pn_]], mate[full[nn_]] = full[nn_], full[pn_]
     rank = {b_: i_ for i_, b_ in enumerate(buses)}
-    out = {}
+    ddr = {n_: g_ for g_, ns_ in classify_ddr_nets(sorted(shared), sorted(by_name))['groups'].items() for n_ in ns_}
+    unit = collections.defaultdict(list)
     for n_, bs_ in shared.items():
-        both = [n_] + ([mate[n_]] if n_ in mate else [])
-        out[n_] = min(bs_, key=lambda b_: (round(sum(reach(m_, b_) for m_ in both), 6), rank[b_]))
+        g_ = ddr.get(n_, ddr.get(mate.get(n_)))
+        unit[('ddr', g_) if g_ is not None else ('net', min(n_, mate.get(n_, n_))), tuple(bs_)].append(n_)
+    out = {}
+    for (_u, bs_), ns_ in unit.items():
+        first = min(bs_, key=lambda b_: (round(sum(reach(m_, b_) for m_ in ns_), 6), rank[b_]))
+        out.update((n_, first) for n_ in ns_)
+    return out
+
+
+def line_buses(pcb, buses):
+    """WHICH OF A GROUP'S BUSES LAY A NET, each a lane of its own: {net (full name): [its buses]} for every net more than one of `buses` [(src, dest)] would (bus_claims) --
+    `buses` as bus_groups gives them, the group's source's first: ONE of that source's (lane_owners), and of those from chip to chip each its line goes on by (chip_hops)"""
+    import flow_frame as ff
+    own = [b_ for b_ in buses if b_[0] == buses[0][0]]
+    out = {n_: [b_] for n_, b_ in lane_owners(pcb, own).items()}
+    on = {n_.name: {p_.component_ref for p_ in n_.pads} for n_ in pcb.nets.values() if n_.name}
+    ends = {r_ for _s, d_ in own for r_ in ff.dest_refs(d_)}
+    for h_ in buses:
+        if h_ in own or any(r_ not in pcb.footprints for r_ in (h_[0], *ff.dest_refs(h_[1]))):
+            continue
+        for n_ in bus_claims(pcb, *h_)[0]:
+            its = out.setdefault(n_, [])
+            if {h_[0], h_[1]} in [set(x_) for x_ in chip_hops(pcb, ends & on[n_])]:
+                its.append(h_)
     return out
 
 

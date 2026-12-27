@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as td:
     none = f'  {WR.NO_LANE}SyntaxError: that line'
     jobs = [(k, argv, dict(os.environ), os.path.join(td, k + '.log'))
             for k, argv in (('laid', say(none, 'then once more', grade)), ('died', say('=== round 1', none, '  nothing laid')), ('mute', say('=== round 1')))]
-    codes = NB._run_all(jobs, said.append)
+    codes = NB._run_all(jobs, said.append, {k: ('S', k) for k, *_job in jobs})
     line = {k: next(ln for ln in said if ln.strip().startswith(k + ':')) for k in codes}
     check('2. a bus that was laid, if only the second time: its grade', line['laid'].endswith(grade), line['laid'])
     check('2. one with no lane: the error the stage died of', line['died'].endswith(none.strip()), line['died'])

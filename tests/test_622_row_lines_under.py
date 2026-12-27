@@ -232,7 +232,7 @@ with tempfile.TemporaryDirectory() as td:
     if tell is not None:
         os.environ['BUS_EVENTS'] = ev
         try:
-            lines = tell(g, [('U1', 'J1'), ('U1', 'A+B'), ('U1', 'Q')], off, said.append)
+            lines = tell(g, {d: ('U1', d) for d in ('J1', 'A+B', 'Q')}, off, said.append)
         finally:
             del os.environ['BUS_EVENTS']
     with open(g + '.log') as fh:

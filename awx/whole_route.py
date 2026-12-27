@@ -1661,7 +1661,11 @@ def peer_lanes(env):
         if ordr and (doc.get('laid') or joint_lanes.stands(p_, bus, ordr)):
             continue
         out |= {str(r_[5]) for r_ in (doc.get('pieces') or []) if len(r_) > 5}
-    return out
+    # (a lane of a net this bus lays too is told from its own: joint_lanes.foreign's name for it)
+    import group_ends
+    import pairs as _pairs
+    nets = group_ends.whose(env.get('GROUP_ENDS'), bus).nets
+    return out | set(joint_lanes.strange(out & (nets | set(_pairs.pair_names(sorted(nets), admit_all=True))), out).values())
 
 
 def peer_island(key, peers):

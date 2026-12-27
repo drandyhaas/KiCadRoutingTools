@@ -265,9 +265,14 @@ def lane_pads(x, S, bars, lines, legs):
     import field_ties
     import lattice_array as RE
     got, cu = [], set(x.pcb.board_info.copper_layers or ())
+    near = {}           # {a net: of its lanes, where it has several, by each other pad of it the one an end of which stands nearest}
+    for l in x.legs:
+        near.setdefault(x.nid[l], []).append(l)
     for l in x.legs:
         net = x.pcb.nets[x.nid[l]]
         for p in net.pads:
+            if len(near[p.net_id]) > 1 and l != min(near[p.net_id], key=lambda k: min(math.hypot(b.global_x - p.global_x, b.global_y - p.global_y) for b in x.pads[k])):       # noqa: B023
+                continue
             on = [q for q in p.layers if q in cu]
             if p.component_ref in S or not on or field_ties.joined(x.pcb, p) \
                     or any(via_in_ball(S[b.component_ref], b, p, p.net_id, x.rules['via_size']) for b in x.pads[l]):
@@ -666,6 +671,9 @@ def write_back(S, search, names, across={}):
             r['under'] = {'part': t.ref, 'at': w[3][1], 'line': t.line(o, w[4][1], w[1][1])[::-1] + q[::-1], 'out': tuple(np.sign(np.subtract(q[0], q[1])))}
         if e == 1:
             r['way'] = way_laid(search, k, w, nm == k)
+        net = (search.lanes[k] if nm == k else search.lanes[k].leg).net
+        if net in search.shared:
+            r['line'] = net             # (another lane of its line may stand on the same points: lattice_ends.put)
         FL.put(R, nm, r)
     stub, let = {}, {}
     for a in S.agents:
@@ -1116,16 +1124,17 @@ def wide(x):
 
 
 def as_one(xs):
-    """THE BUSES `xs` OF ONE SOURCE READ AS ONE for what is no bus's own: every part, every lane, their nets. One bus: itself"""
+    """THE BUSES `xs` OF ONE GROUP, its source's first, READ AS ONE for what is no bus's own: every part, every lane, their nets. One bus: itself. (A part where one of them ends
+    and one from chip to chip begins is one part of the group's)"""
     if len(xs) == 1:
         return xs[0]
     x = types.SimpleNamespace(**{k: v for k, v in vars(xs[0]).items() if k in ('A', 'layers', 'rules', 'pcb', 'start', 'walled0')})
-    x.Bs = [B for x_ in xs for B in x_.Bs]
-    x.Rs = [x.A, *x.Bs]
+    x.Rs = list(dict.fromkeys(R for x_ in xs for R in x_.Rs))
+    x.Bs = x.Rs[1:]
     x.legs = [l for x_ in xs for l in x_.legs]
     x.nid, x.mate, x.dst_of, x.pads = ({k: v for x_ in xs for k, v in getattr(x_, a).items()} for a in ('nid', 'mate', 'dst_of', 'pads'))
-    # (what stands ahead of an end of the source: the worst any of the buses reads there, each blind to its own parts alone)
-    at = {B.ref: [x_] for x_ in xs for B in x_.Bs}
+    # (what stands ahead of an end of a part: the worst any of its buses reads there, each blind to its own parts alone)
+    at = {R.ref: [x_ for x_ in xs if R in x_.Rs] for R in x.Rs}
     alike = getattr(xs[0], 'alike', {})
     for x_ in xs:
         x_.every, x_.wide, x_.alike, x_.inside = x.Rs, sum(map(wide, xs)), alike, any(y.A is not x.A for y in xs)            # (inside: one_buses)
@@ -1302,7 +1311,7 @@ def search_group(xs, told=None, forks=None, brief=False):
             if R2 is not R and FL.box_gap(boxes[R.ref], boxes[R2.ref]) < max(bars):
                 S[R.ref].lie_over(S[R2.ref], bars, *lines[R2.ref])
     num = {l: i + 1 for i, l in enumerate(x.legs)}
-    ends = {l: (x.src_of.get(l, x.A), x.dst_of[l]) for l in x.legs}
+    ends = {l: (x.src_of[l] if l in x.src_of else own[l].A, x.dst_of[l]) for l in x.legs}
     search = [None]
     two = {l: x.mate[l] for l in x.legs if x.mate.get(l) in num and l < x.mate[l] and ends[l] == ends[x.mate[l]]}
     legs = {l: (l, 0) for l in x.legs}
@@ -1376,10 +1385,10 @@ def search_group(xs, told=None, forks=None, brief=False):
         def crowd(R, but, x=x):
             """layer -> what each edge point's face costs one lane more there (the lanes counted once for all layers)"""
             _g, faces, _b = tabs[id(x), R.ref]
-            e = 0 if R is x.A else 1
             cnt = collections.Counter()
             for j, w in search[0].way.items():
-                if j in search[0].lanes and j != but and w is not None and j not in whole_.src_of and ends[j][e] is R:
+                if j in search[0].lanes and j != but and w is not None and j not in whole_.src_of and R in ends[j]:
+                    e = 0 if ends[j][0] is R else 1         # (a line comes in at a chip, another lane of it goes on from there)
                     f = faces[w[4][e]]
                     cnt[(f, None)] += 1
                     cnt[(f, w[1][e])] += 1
@@ -1434,15 +1443,15 @@ def search_group(xs, told=None, forks=None, brief=False):
             if not paid and here is not None and here[1] and x.RW.one(x.RW.others(standing(lane)), (x.RW.source(qa[a]), here, Ls[0])):
                 c += FL.FRONT2
             return c
-        gaps[B.ref] = OS.Gap(sa, sb, run, front, oa, ob, dive=DIVE, must=FL.FRONT2, short=win.short(), later=later, landing=landing, free=free, change=change, sure=sure,
-                              beside=beside, room=WR,
-                              behind={L: np.array([behind(x.RW, B.ref, p, L) for p in ps]) for L, ps in part.items()}, under=FL.VIA,
-                              thru=under(x, S, B, qb, front_of, over_all),
-                              passing=Passing(W, [over[R.ref] for R in every(x) if R not in (x.A, B)]), ground=x.ground, blocked=blocked if x.front else None,
-                              bus=xs.index(x))
-        gaps[B.ref].slot = 2 * planned(x.rules)[3] * FL.STEP_MM
-        gaps[B.ref].front_b = {L: np.array([p[1] == 0 for p in ps]) for L, ps in part.items()}
-        for t in [gaps[B.ref], *gaps[B.ref].thru]:
+        gap = gaps[x.A.ref, B.ref] = OS.Gap(sa, sb, run, front, oa, ob, dive=DIVE, must=FL.FRONT2, short=win.short(), later=later, landing=landing, free=free, change=change, sure=sure,
+                                            beside=beside, room=WR,
+                                            behind={L: np.array([behind(x.RW, B.ref, p, L) for p in ps]) for L, ps in part.items()}, under=FL.VIA,
+                                            thru=under(x, S, B, qb, front_of, over_all),
+                                            passing=Passing(W, [over[R.ref] for R in every(x) if R not in (x.A, B)]), ground=x.ground, blocked=blocked if x.front else None,
+                                            bus=xs.index(x))
+        gap.slot = 2 * planned(x.rules)[3] * FL.STEP_MM
+        gap.front_b = {L: np.array([p[1] == 0 for p in ps]) for L, ps in part.items()}
+        for t in [gap, *gap.thru]:
             if t.passing is not None:
                 t.passing.many, t.passing.tells = len(xs) > 1, True
     x, goals, taken = whole_, {R.ref: {} for R in whole_.Rs}, {}
@@ -1450,8 +1459,11 @@ def search_group(xs, told=None, forks=None, brief=False):
     kin = {l: gap_across(xs[0], S, x.src_of[l], x.dst_of[l], len(xs) + i, {x.nid[m] for m in (l, x.mate.get(l)) if m in x.src_of}, list(over.values()), copper)
            for i, l in enumerate(x.src_of)}
     for x_ in xs:
+        if x_.A is not x.A:
+            continue                # (from chip to chip: the short nets of both its parts are read in the orders of the buses that come to them)
         # (a short net at the source: in the order of the bus whose front its pad stands farthest out of)
-        for ref, got in targets(x_, S, gaps, {R.ref: boxes[R.ref] for R in x_.Rs}, over_all, set(x.nid.values()), {R.ref for R in x.Rs}, taken).items():
+        mine = {B.ref: gaps[x_.A.ref, B.ref] for B in x_.Bs}
+        for ref, got in targets(x_, S, mine, {R.ref: boxes[R.ref] for R in x_.Rs}, over_all, set(x.nid.values()), {R.ref for R in x.Rs}, taken).items():
             for b, g in got.items():
                 if b not in goals[ref] or g.out > goals[ref][b].out:
                     goals[ref][b] = g
@@ -1492,7 +1504,7 @@ def search_group(xs, told=None, forks=None, brief=False):
 
     def begun(order, known=None):
         """the search on all that is read, the lanes taken in `order`; `known`: Search's"""
-        search[0] = OS.Search(list(S.values()), lanes, {l: kin.get(l) or gaps[x.dst_of[l].ref] for l in x.legs}, order, via=FL.VIA, pads=pads, known=known,
+        search[0] = OS.Search(list(S.values()), lanes, {l: kin.get(l) or gaps[ends[l][0].ref, ends[l][1].ref] for l in x.legs}, order, via=FL.VIA, pads=pads, known=known,
                               inside=getattr(xs[0], 'inside', False))
         for x_ in xs:
             way_round(x_).begin(search[0])
@@ -1564,11 +1576,12 @@ def search_group(xs, told=None, forks=None, brief=False):
             print(f'  ONE SEARCH: {x.pcb.nets[nm[b].net_id].name} ({R.ref}.{nm[b].pad_number}) to its pad close by: '
                   + ('NO WAY' if w is None else 'by a via and out, the rest left to a later step' if w[5] is None else f'on {g.layer} all the way' if len(w[5]) < 3 else f'by a via and on {w[5][2]} to one at that pad'), flush=True)
     print(f'  ONE SEARCH: NO PLACE FOR A CHANGE OF LAYER ON ITS WAY: {[l for x_ in xs for l, r in between(x_, x.nid).items() if not r[1]]}', flush=True)
-    for x_ in xs:
-        x_.Bs[0].loose = [a.key[1] for a in hangs if a.lane in x_.legs and search[0].way.get(a.key) is None] \
-            + [l for l in x.src_of if x_ is xs[0] and search[0].way.get(of[l]) is None]          # (a net between two parts with no way: nobody's lane)
-        x_.Bs[0].later = [round((w[0] - 2 * FL.VIA) / FL.STEP_MM, 3) for a in hangs if a.lane in x_.legs and a.at is not None for w in (search[0].way.get(a.key),)
-                          if w is not None and w[6] == a.later]
+    for B in dict.fromkeys(x_.Bs[0] for x_ in xs):
+        its = {l for x_ in xs if x_.Bs[0] is B for l in x_.legs}
+        B.loose = [a.key[1] for a in hangs if a.lane in its and search[0].way.get(a.key) is None] \
+            + [l for l in x.src_of if B is xs[0].Bs[0] and search[0].way.get(of[l]) is None]          # (a net between two parts with no way: nobody's lane)
+        B.later = [round((w[0] - 2 * FL.VIA) / FL.STEP_MM, 3) for a in hangs if a.lane in its and a.at is not None for w in (search[0].way.get(a.key),)
+                   if w is not None and w[6] == a.later]
     late = [a.key[1] for a in hangs if a.at is not None and search[0].way.get(a.key) is not None and search[0].way[a.key][6] == a.later]
     if late:
         print(f'  ONE SEARCH: pads on the lanes\' own nets left to the later steps, round what stands there: {", ".join(late)}', flush=True)
@@ -2015,8 +2028,8 @@ def pad_via(x, p, t, taken, copper, layer):
 
 
 def worth_of(xs):
-    """(the worth of the field of the buses `xs`, laid in one queue: their own added up, what stands at a part of several of them counted once, and what two
-    lanes of two of them owe where their ways meet, [each bus's own])"""
+    """(the worth of the field of the buses `xs`, laid in one queue: their own added up, what stands at a part of several of them counted once -- a via that two lanes of
+    one line share, too --, and what two lanes of two of them owe where their ways meet, [each bus's own])"""
     x, lines, own, had = as_one(xs), [], [], []
     for x_ in xs:
         got = []
@@ -2024,6 +2037,8 @@ def worth_of(xs):
         had += x_.Rs
         lines.append(got)
     bad, vias, out, es = sum(w[0] for w in own), sum(w[1] for w in own), sum(w[2] for w in own), []
+    at = collections.Counter((R.ref, r['line'], r['via']) for R in x.Rs for r in R.routes.values() if r.get('line') is not None and r['via'] is not None)
+    vias -= sum(n - 1 for n in at.values())
     for n, A in enumerate(lines):
         for l, at, x_ in A:
             for B in lines[n + 1:]:

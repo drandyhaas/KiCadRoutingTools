@@ -344,9 +344,9 @@ class Pairs:
             T, V, E = np.zeros((s.nl, s.n)), 0.0, None
             T[0][(s.whose != 0) & (s.whose != L.num)] = SHUT
         else:
-            T, V, E = self.maps(s, L.num)
-        V = np.where(s.place(net), V + self.VIA + more, SHUT)
-        return self.led(s, walk, [start, T, V, E], rows)
+            T, V, E = self.maps(s, L.num, net if net in self.shared else None)
+        free, V = V, np.where(s.place(net), V + self.VIA + more, SHUT)
+        return self.led(s, walk, [start, T, V if bare else self.via_there(s, net, V, free), E], rows)
 
     def led(self, s, walk, q, rows=None):
         self.asked += 1
@@ -529,14 +529,18 @@ class Pairs:
         """does copper `cu` of a party of `net` shut out a track or a via of pair k's leg that is of another net (its own leg is none to it)"""
         for s, c in cu:
             st, sv = set(c[3][0].tolist()), set(c[3][1].tolist())
-            for s2, (t, v, n, _sh) in self.cu[k][0]:
+            for s2, (t, v, n, *_sh) in self.cu[k][0]:
                 if s2 is s and n != net and (any(r * s.n + q in st for r, q in t) or v is not None and v in sv):
                     return True
         return False
 
     def legs_copper(self, k, w):
-        """[(side, (tracks, via, net, shadow))] of pair k's way w: a piece a leg, their shadow on each side one, with the first of them"""
+        """[(side, (tracks, via, net, shadow))] of pair k's way w: a piece a leg, their shadow on each side one, with the first of them -- but each leg's by itself where
+        its line has another lane: that other's leg of its net goes over it, and not over its mate's"""
         P, by = self.lanes[k], {}
+        if {P.net, P.leg.net} & self.shared:
+            return self.opened([c for L, ends in ((P, w[2]), (P.leg, w[5]['leg'][0])) for (s, st, _m), (pts, v) in zip(L.ends, ends) for c in s.shadows(self.bare(s, pts, st), v, L.net)]
+                               + [(S2, ([], None, P.net, sh)) for S2, sh in self.beyond(k, w)])
         for L, ends in ((P, w[2]), (P.leg, w[5]['leg'][0])):
             for (s, st, _m), (pts, v) in zip(L.ends, ends):
                 for S2, c in s.shadows(self.bare(s, pts, st), v, L.net):
@@ -565,5 +569,5 @@ class Pairs:
         ends, places, hs, single = w[5]['leg']
         fN, x = self.gap_of[k].front(P.leg), single + (0.0 if hs[0] == hs[1] else w[5]['dive'])
         for e, ((s, start, more), (pts, v), j) in enumerate(zip(P.leg.ends, ends, places)):
-            x += self.walked(s, pts, start) + (self.VIA + float(more[v]) if v is not None else 0.0) + float(fN[e][w[1][e]][j])
+            x += self.walked(s, pts, start) + (self.VIA + float(more[v]) if v is not None and self.pays_via(k, s, v, P.leg.net) else 0.0) + float(fN[e][w[1][e]][j])
         return x

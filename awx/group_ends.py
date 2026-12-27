@@ -26,9 +26,11 @@ import json
 import math
 import os
 import pickle
+import re
 import shutil
 import sys
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -570,6 +572,20 @@ def bus_key(dest):
     return file_name(dest)
 
 
+def source_of(caps):
+    """the source of the group whose buses are captured `caps` {bus: its capture}: the group's own (GROUP_BUSES, its first bus's), or, of some of its buses without one of
+    that source's, the one part no bus of them ends at. A bus from chip to chip (route_bus.chip_hops) starts at a part where another of the group's ends"""
+    import negotiated_buses
+    of = json.loads(next(iter(caps.values()))['env'].get(negotiated_buses.GROUP_BUSES) or '[]')
+    got = {cap['st']['sref'] for cap in caps.values()}
+    if of and of[0][0] in got:
+        return of[0][0]
+    got -= {r for cap in caps.values() for r in (cap['st'].get('dests') or [cap['st']['dref']])}
+    if len(got) != 1:
+        raise SystemExit(f'group_ends: the buses share one source, not {sorted(got)}')
+    return got.pop()
+
+
 def bus_nets(group, dest):
     """the nets the group (its directory `group`) gave bus `dest` its ends for, in the group's order"""
     g = json.load(open(os.path.join(group, 'group.json'))).get('buses') or {}
@@ -587,6 +603,42 @@ def every_net(group):
     with open(gj, encoding='utf-8') as fh:
         g = json.load(fh).get('buses') or {}
     return {n for b in g.values() for n in ((b.get('plan') or {}).get('nets') or ())}
+
+
+def whose(group, name):
+    """of bus `name` of the group (its directory `group`), of the nets another of its buses lays as well -- a line from the source to a chip and on from there to the next is two
+    buses' (route_bus.line_buses) --: `nets`, those; and WHOSE THEIR COPPER ON THE FIELD IS, by its uuid (lattice_group.told_whose): `mine` this bus's lane's alone, `theirs` the
+    other's alone, `both` what the two stand on, inside the part where they meet at one ball and mostly one via. What the other's lane has beyond that is no copper of this bus's
+    lanes, and in the way of all of them (joint_lanes.foreign)"""
+    got, gj = types.SimpleNamespace(nets=set(), mine=set(), theirs=set(), both=set()), os.path.join(group or '', 'group.json')
+    if not group or not os.path.isfile(gj):
+        return got
+    with open(gj, encoding='utf-8') as fh:
+        g = json.load(fh)
+    name, nets = bus_key(name), {b: set((v.get('plan') or {}).get('nets') or ()) for b, v in (g.get('buses') or {}).items()}
+    got.nets = {n for b, ns in nets.items() if b != name for n in ns & nets.get(name, set())}
+    for n in got.nets:
+        for u, of in (g.get('whose') or {}).get(n, {}).items():
+            (got.theirs if name not in of else got.both if len(of) > 1 else got.mine).add(u)
+    return got
+
+
+def lock(board, uuids, on=True):
+    """the tracks and vias `uuids` of the board file `board` locked, or freed again"""
+    if not uuids:
+        return
+    txt = open(board, encoding='utf-8').read()
+    for u in sorted(uuids):
+        i = txt.find(f'(uuid "{u}")')
+        if i < 0:
+            continue
+        b = max(txt.rfind('(segment', 0, i), txt.rfind('(via', 0, i))
+        got = re.sub(r'\s*\(locked yes\)', '', txt[b:i])
+        if on:
+            got = re.sub(r'(\((?:width|layers)\b[^()]*\))', r'\1\n\t\t(locked yes)', got, count=1)
+        txt = txt[:b] + got + txt[i:]
+    with open(board, 'w', encoding='utf-8') as f:
+        f.write(txt)
 
 
 def layers_free(group, dest):
@@ -620,10 +672,7 @@ def main():
     run_trace.provenance(out, {'stage': 'group_ends', 'caps': os.path.abspath(cap_dir),
                                'board': os.path.abspath(board), 'flags': flags})
     first = next(iter(caps.values()))
-    srefs = {cap['st']['sref'] for cap in caps.values()}
-    if len(srefs) != 1:
-        raise SystemExit(f'group_ends: the buses share one source, not {sorted(srefs)}')
-    sref = srefs.pop()
+    sref = source_of(caps)
     bus_events.for_group(sref)
     bus_events.doing('the board made ready for the ends')
     # (the group's own settings: the first bus's run's, without what names that bus's own fanout)

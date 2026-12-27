@@ -89,9 +89,11 @@ def hand_on(out_path, base, log=print):
     from kicad_parser import parse_kicad_pcb
     group, dest = awx_settings.req('GROUP_ENDS'), awx_settings.req('DEST')
     g = json.load(open(os.path.join(group, 'group.json')))
-    gb = (g.get('buses') or {}).get(group_ends.bus_key(dest))
+    # (the bus by its name in the group, route_bus.bus_name: its destination's, but of one from chip to chip)
+    name = awx_settings.get('BUS_NAME') or dest
+    gb = (g.get('buses') or {}).get(group_ends.bus_key(name))
     if not gb or not gb.get('plan'):
-        raise SystemExit(f'group ends: {os.path.join(group, "group.json")} holds no plan for the bus to {dest}')
+        raise SystemExit(f'group ends: {os.path.join(group, "group.json")} holds no plan for the bus {name}')
     plan = gb['plan']
     names = [n for n in (awx_settings.get('FANOUT_NETS') or '').split(',') if n] or list(plan['nets'])
     miss = [n for n in names if n not in plan['ends']]

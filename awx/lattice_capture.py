@@ -21,9 +21,9 @@ def file_name(name, keep='_.-'):
     return out if len(out) <= LONGEST else f'{out[:LONGEST - 9]}.{zlib.crc32(name.encode()):08x}'
 
 
-def capture(base, src, dest, names, short, env, work, log=print):
-    """the capture of the bus SRC -> DEST (its nets `names`, `short` their run names) written to ENDS_CAPTURE -- what
-    bus_state reads of the bus's base board `base`, and the settings `env` its stages would run under. Returns 0, or 2
+def capture(base, src, dest, names, short, env, work, log=print, called=None):
+    """the capture of the bus SRC -> DEST (its nets `names`, `short` their run names) written to ENDS_CAPTURE under what the bus is `called` in its group
+    (route_bus.bus_name; its destination) -- what bus_state reads of the bus's base board `base`, and the settings `env` its stages would run under. Returns 0, or 2
     where the board will not turn into the bus's frame"""
     import awx_settings
     import fanout_from_plan as fp
@@ -64,7 +64,7 @@ def capture(base, src, dest, names, short, env, work, log=print):
                 n_stub += 1
         with contextlib.redirect_stdout(io.StringIO()):
             st = bus_state(fpcb, nets)
-        path = os.path.join(awx_settings.req('ENDS_CAPTURE'), file_name(dest) + '.ends.pkl')
+        path = os.path.join(awx_settings.req('ENDS_CAPTURE'), file_name(called or dest) + '.ends.pkl')
         with open(path + '.tmp', 'wb') as f:
             pickle.dump(dict(st=st, env=awx_settings.environ()), f, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(path + '.tmp', path)

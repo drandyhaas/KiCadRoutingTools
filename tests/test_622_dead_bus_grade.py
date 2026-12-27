@@ -182,11 +182,11 @@ def on_field(tag, plans, settings=True):
     saved = {k: getattr(nb, k) for k in ('standing_order', '_bus_job', '_run_all', '_bus_out', 'merge', 'conflicts',
                                          'protect_laid', '_grade_line')}
     real = rb.board_grade
-    nb.standing_order = lambda field_, dests, src: list(dests)
+    nb.standing_order = lambda field_, buses: list(buses)
     nb._bus_job = lambda work_, phase, b, *a, **k: b
-    nb._run_all = lambda jobs, log, ended=None, src=None: {LIVE: 0, DEAD: -6}
-    nb._bus_out = lambda work_, phase, b: (LIVE_BOARD, lsum) if b[1] == LIVE else None
-    nb.merge = lambda out_, have, log=print, field=None: (shutil.copyfile(have[0][0], out_), {})[1]
+    nb._run_all = lambda jobs, log, buses, ended=None: {LIVE: 0, DEAD: -6}
+    nb._bus_out = lambda work_, phase, b, of: (LIVE_BOARD, lsum) if b[1] == LIVE else None
+    nb.merge = lambda out_, have, src, log=print, field=None, group=None: (shutil.copyfile(have[0][0], out_), {})[1]
     nb.conflicts = lambda *a, **k: 0
     nb.protect_laid = lambda *a, **k: None
     nb._grade_line = lambda p: None

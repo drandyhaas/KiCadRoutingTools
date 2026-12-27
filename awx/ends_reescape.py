@@ -121,6 +121,10 @@ for m in menu:
     if ok:
         cands.append(((m.layer != old['layer'], round(far, 2), m.vias, -d), m, d))
 cands.sort(key=lambda c: c[0])
+# (A BALL ANOTHER BUS'S LANE COMES TO: the stub and the via both stand on are locked, lattice_group.told_whose. No other escape of it, which would take them off: the tooth may run on)
+_off = lambda v, pad: math.hypot(v.x - pad.global_x, v.y - pad.global_y)            # noqa: E731
+if any(v.locked and v.net_id == nid and _off(v, src_pad[lane]) < _off(v, E.dst_pad[lane]) for v in pcb.vias):
+    RUN_OUT_ONLY = True
 if RUN_OUT_ONLY:
     cands = []
 for k, m, d in cands[:TRIES + 1]:

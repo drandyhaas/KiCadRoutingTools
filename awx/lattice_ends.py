@@ -1466,11 +1466,14 @@ def audit(R):
     bad = []
     occ, vias = {L: {} for L in R.occ}, {}
     for leg, r in R.routes.items():
+        its = of_line(R, leg, r)
         for L, p in r['pts'][1:] + diag_shadow(R, r['pts']):
+            if its and occ[L].get(p) in its:
+                continue                    # (its line's other lane stands there: put)
             if occ[L].get(p, leg) != leg:
                 bad.append(f'{leg} and {occ[L][p]} both on {p} of {L}')
             occ[L][p] = leg
-        if r['via'] is not None:
+        if r['via'] is not None and not (its and vias.get(r['via']) in its):
             if vias.get(r['via'], leg) != leg:
                 bad.append(f'{leg} and {vias[r["via"]]} both a via on {r["via"]}')
             vias[r['via']] = leg
@@ -2073,16 +2076,24 @@ def _tv_sets(R):
     return c[1], c[2]
 
 
+def of_line(R, leg, r):
+    """the lanes at array R, `leg` with the route `r` not among them, of the same line: from the source to a chip and on from there to the next, the two stand on the same stub and via at
+    the ball they have in common (route `line`: one_sides.write_back). What one of them stands on already stays its own"""
+    return {l for l, q in R.routes.items() if l != leg and q.get('line') == r['line']} if r.get('line') is not None else ()
+
+
 def put(R, leg, r):
-    sh = diag_shadow(R, r['pts'])
-    for L, p in r['pts'][1:] + sh:
+    sh, its = diag_shadow(R, r['pts']), of_line(R, leg, r)
+    on = [(L, p) for L, p in r['pts'][1:] + sh if R.occ[L].get(p) not in its] if its else r['pts'][1:] + sh
+    via = None if its and R.vias.get(r['via']) in its else r['via']
+    for L, p in on:
         R.occ[L][p] = leg
-    if r['via'] is not None:
-        R.vias[r['via']] = leg
+    if via is not None:
+        R.vias[via] = leg
     R.routes[leg] = r
     was = R.ver
     R.ver = next(_VER)
-    R.lat.put(was, R.ver, leg, r['pts'] + sh, r['via'])
+    R.lat.put(was, R.ver, leg, r['pts'][:1] + on, via)
 
 
 def rip(R, leg):
@@ -2310,9 +2321,31 @@ def places_kept(pcb, far, refs, via):
             if f'{ref}.{p.pad_number}' in far and p.net_id and not p.drill and '*.Cu' not in p.layers and not any(a <= p.global_x <= c and b <= p.global_y <= d for a, b, c, d in box)]
 
 
+def lane_names(caps):
+    """{(bus, its net): what that lane is called in the group's one queue} for the buses captured `caps`: as its net -- and a line's second lane, from chip to chip
+    (route_bus.line_buses), by its bus too"""
+    had, out = set(), {}
+    for bus, cap in caps.items():
+        for l_ in cap['st']['src_pad']:
+            if l_ in cap['st']['dst_pad']:
+                out[bus, l_] = f'{bus}:{l_}' if l_ in had else l_
+                had.add(l_)
+    return out
+
+
+def called(cap, name):
+    """capture `cap` with its nets called as `name` {net: its lane's name in the queue} has them; itself where that is each one's own"""
+    if all(k_ == v_ for k_, v_ in name.items()):
+        return cap
+    st, its = cap['st'], lambda d: {name.get(k_, k_): v_ for k_, v_ in d.items()}       # noqa: E731
+    return dict(cap, st=dict(st, buses=[[name.get(n_, n_) for n_ in b_] for b_ in st.get('buses') or ()],
+                             **{k_: its(st[k_]) for k_ in ('byname', 'launch', 'src_pad', 'dst_pad')}))
+
+
 def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, forks=None, brief=False):
-    """SEVERAL BUSES OFF ONE SOURCE, each to its own parts, every one on a lattice: `caps` {bus: its capture}, laid in the one search's one
-    queue (one_sides.search_group). Each is read as solve_pair reads it, in its own frame; the source's lattice is theirs all. `laid`
+    """SEVERAL BUSES OFF ONE SOURCE, each to its own parts, every one on a lattice: `caps` {bus: its capture}, the source's first, laid in the one search's one
+    queue (one_sides.search_group). Each is read as solve_pair reads it, in its own frame; the source's lattice is theirs all, and so is that of a part where one of them ends
+    and a bus from chip to chip begins. `laid`
     [state]: the arrays' as a search made elsewhere left them. `prev` [state]: as the round before left them, with less kept (`far`) or ruled out (`ban`): the
     search goes on from its ways. `forks` (lattice_group.Forks): every start searched by a copy of this process once the board is read, and in this one the best one's state put
     on the arrays. `brief` (with `prev`): one_sides.search_group's. Returns (the arrays, the source's first, the field's worth, {bus: its own worth})"""
@@ -2322,19 +2355,20 @@ def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), p
     src = next(iter(caps.values()))['st']['sref']
     pad = lambda p: next(q for q in Bp.footprints[p.component_ref].pads if q.pad_number == p.pad_number)        # noqa: E731
     ends_ = {(bus, l_): (pad(cap['st']['src_pad'][l_]), pad(cap['st']['dst_pad'][l_])) for bus, cap in caps.items() for l_ in cap['st']['src_pad'] if l_ in cap['st']['dst_pad']}
-    names = [l_ for _bus, l_ in ends_]
-    if len(set(names)) < len(names):
-        raise SystemExit(f'lattice: two buses of the group name a net alike: {sorted(n_ for n_, k_ in collections.Counter(names).items() if k_ > 1)[:4]}')
+    names = lane_names(caps)
+    caps = {bus: called(cap, {l_: v_ for (b_, l_), v_ in names.items() if b_ == bus}) for bus, cap in caps.items()}
     nets, refs = {p_.net_id for ps_ in ends_.values() for p_ in ps_}, sorted({ps_[1].component_ref for ps_ in ends_.values()})
     pcb = copy.copy(Bp)
     pcb.segments = [s_ for s_ in pcb.segments if s_.net_id not in nets]
     pcb.vias = [v_ for v_ in pcb.vias if v_.net_id not in nets]
     pcb.places = places_kept(pcb, far, {src, *refs}, rules['via_size'])
     mids = [tuple((min(g_) + max(g_)) / 2 for g_ in zip(*[(p_.global_x, p_.global_y) for p_ in Bp.footprints[r_].pads])) for r_ in refs]
+    # (the parts where a bus with pairs ends or begins: the gaps of each hold a pair)
+    two = {p_.component_ref for cap in caps.values() for a_, b_ in _pairs.members(list(cap['st']['launch']))[1].values()
+           if a_ in cap['st']['dst_pad'] and b_ in cap['st']['dst_pad'] for p_ in [*cap['st']['src_pad'].values(), *cap['st']['dst_pad'].values()]}
     group = types.SimpleNamespace(
-        A=None, pcb=pcb, nets=nets, refs={src, *refs}, mid=tuple(sum(v_) / len(mids) for v_ in zip(*mids)), walled={},
-        pads={(p_.component_ref, p_.pad_number) for ps_ in ends_.values() for p_ in ps_},
-        two=any(a_ in cap['st']['dst_pad'] and b_ in cap['st']['dst_pad'] for cap in caps.values() for a_, b_ in _pairs.members(list(cap['st']['launch']))[1].values()))
+        read={}, src=src, pcb=pcb, nets=nets, refs={src, *refs}, mid=tuple(sum(v_) / len(mids) for v_ in zip(*mids)), walled={},
+        pads={(p_.component_ref, p_.pad_number) for ps_ in ends_.values() for p_ in ps_}, two=two)
     xs = [solve_pair(cap, Bp, rules, layers, ban=ban, start=start, far=far, group=group) for cap in caps.values()]
     Rs = one_sides.as_one(xs).Rs
     if laid is None:
@@ -2358,7 +2392,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     `laid` (the arrays' states: state()): a search of this start made elsewhere on the same captures and board -- the arrays are prepared as the search
     prepares them and that state put on them, nothing searched. `prev` (the same): the state a round before laid with less kept (`far`) or ruled out
     (`ban`): the search goes on from its ways. Returns (the arrays, the state's worth: one_sides.worth). `group` (solve_group): the bus one of several
-    laid together -- the board without any one's copper, the source's array read once for all, and nothing searched: returned as the one search reads it.
+    laid together -- the board without any one's copper, an array where several of them begin or end read once for all, and nothing searched: returned as the one search reads it.
     `forks`, `brief`: solve_group's"""
     st = dict(cap['st'])
 
@@ -2391,17 +2425,17 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     # (a bus with diff pairs: its arrays' gaps hold a pair coupled where they can -- Array's gaps)
     two = any(pn_ in st['dst_pad'] and nn_ in st['dst_pad'] for pn_, nn_ in _pairs.members(list(st['launch']))[1].values())
     mid_ = tuple(sum(v_) / len(drefs) for v_ in zip(*[centre(r_) for r_ in drefs]))
-    first = group is None or group.A is None
-    A = RE.Array(pcb, st['sref'], layers, rules, mid_ if group is None else group.mid, pairs=two if group is None else group.two) if first else group.A
-    if group is not None:
-        group.A = A
+    read = {} if group is None else group.read          # (the arrays another bus of the group has read)
+    A = read.get(st['sref']) or RE.Array(pcb, st['sref'], layers, rules, group.mid if group is not None and st['sref'] == group.src else mid_,
+                                         pairs=two if group is None else st['sref'] in group.two)
     # (a row part its own lattice; of several parts, each keeps to its half of the room between them)
-    Bs = [RE.lattice_of(pcb, r_, layers, rules, centre(st['sref']), pairs=two, partners=drefs if len(drefs) > 1 else None,
-                        bus={p_.net_id for p_ in st['dst_pad'].values()}, searched=True,
-                        together={st['sref'], *drefs} if group is None else group.refs) for r_ in drefs]
+    Bs = [read.get(r_) or RE.lattice_of(pcb, r_, layers, rules, centre(st['sref']), pairs=two if group is None else r_ in group.two, partners=drefs if len(drefs) > 1 else None,
+                                        bus={p_.net_id for p_ in st['dst_pad'].values()}, searched=True,
+                                        together={st['sref'], *drefs} if group is None else group.refs) for r_ in drefs]
     # (the sites a walled pad's lesson names: a via there of that pad's own net alone)
     ban_pts = dict(ban or {})
-    fresh = (A, *Bs) if first else tuple(Bs)            # (the arrays not read yet)
+    fresh = tuple(R for R in (A, *Bs) if R.ref not in read)
+    read.update((R.ref, R) for R in fresh)
     RE.leave_sites(fresh, ban_pts)
     legs = [l_ for l_ in st['src_pad'] if l_ in st['dst_pad']]
     # (WHICH ARRAY A LANE'S END STANDS AT: its end 0 the source, its end 1 its own destination's)
@@ -2431,10 +2465,8 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     refs_ = {R.ref for R in Rs} if group is None else group.refs
     for R in fresh:
         R.far_keep = frozenset(far)       # (the pads beneath them the field walled in: prepare)
-    if first:
-        prepare(A, pcb, layers, rules, bus_pads, plane_nets, 1.0)
-    for B in Bs:
-        prepare(B, pcb, layers, rules, bus_pads, plane_nets, -1.0)
+    for R in fresh:
+        prepare(R, pcb, layers, rules, bus_pads, plane_nets, 1.0 if R is A else -1.0)
     RE.leave_ways(fresh, ban_pts)
     if len(Bs) > 1:
         # (ONE ORDER FOR THE LANES OF SEVERAL PARTS: each end's place round the box they stand in together, at the point of
@@ -2476,9 +2508,11 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
             return FR.pair_level(R, fskip[k], nid[l_], nid[mate[l_]], p)
         return FR.level(R, fskip[k], nid[l_], L, p)
 
-    # (which way each array looks at the other end -- the source of a group at this bus's own parts, not at the middle of all)
-    n_ = math.hypot(mid_[0] - A.c[0], mid_[1] - A.c[1]) or 1.0
-    looks = [((mid_[0] - A.c[0]) / n_, (mid_[1] - A.c[1]) / n_), *(B.d for B in Bs)]
+    # (which way each array looks at the other end -- the source of a group at this bus's own parts, not at the middle of all; one read for another bus at this one's source)
+    def look(R, q):
+        n_ = math.hypot(q[0] - R.c[0], q[1] - R.c[1]) or 1.0
+        return (q[0] - R.c[0]) / n_, (q[1] - R.c[1]) / n_
+    looks = [look(A, mid_), *(B.d if B in fresh else look(B, centre(st['sref'])) for B in Bs)]
     far_face = [min((('E', (1, 0)), ('W', (-1, 0)), ('N', (0, -1)), ('S', (0, 1))),
                     key=lambda fn: fn[1][0] * d_[0] + fn[1][1] * d_[1])[0] for d_ in looks]
     _nm, prs = _pairs.members(list(st['launch']))
@@ -2486,7 +2520,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     for pn, nn in prs.values():
         if pn in pads and nn in pads:
             mate[pn], mate[nn] = nn, pn
-    nat = {l_: (A.off(pads[l_][0], looks[0]), -dst_of[l_].off(pads[l_][1])) for l_ in legs}
+    nat = {l_: (A.off(pads[l_][0], looks[0]), -dst_of[l_].off(pads[l_][1], looks[1 + Bs.index(dst_of[l_])])) for l_ in legs}
     if len(Bs) > 1:
         # (...of several parts: a lane's own place at its end, the box's nearest its pad -- the arc's, as its ends are read)
         t_ = arc_places(bx_, A.c, {l_: (pads[l_][1].global_x, pads[l_][1].global_y) for l_ in legs}, -1.0)
