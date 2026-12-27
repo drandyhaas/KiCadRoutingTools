@@ -322,6 +322,35 @@ def _spelled_names(board_text: bytes) -> Dict[str, str]:
     return {n.replace('{slash}', '/'): n for n in names}
 
 
+#: kicad-cli binaries whose check cannot fill the pours itself: KiCad 9's.
+_CHECKS_AS_FILLED: set = set()
+
+
+def _refilled_drc(cli: str, board: str, out: str, timeout: int):
+    """`kicad-cli pcb drc` of BOARD into the report OUT, its pours filled by
+    KiCad first; the finished process. The check fills them itself
+    (--refill-zones) from KiCad 10 on. KiCad 9's refuses the option, and every
+    question put to KiCad came back unanswered there: it is given a copy
+    that pcbnew has filled."""
+    argv = [cli, 'pcb', 'drc', board, '--format', 'json',
+            '-o', out, '--severity-all']
+    if cli not in _CHECKS_AS_FILLED:
+        r = run_child(argv + ['--refill-zones'], timeout=timeout)
+        if 'Unknown argument: --refill-zones' not in \
+                (r.stdout or '') + (r.stderr or ''):
+            return r
+        _CHECKS_AS_FILLED.add(cli)
+    from kicad_exact_fill import _filled_copy
+    with tempfile.TemporaryDirectory(prefix='oracle_fill_') as d:
+        filled, r = _filled_copy(board, d, timeout)
+        if filled is None:
+            return subprocess.CompletedProcess(argv, 1, '', r.stderr if r else '')
+        # (beside the project and the rules it was filled with)
+        argv[3] = os.path.join(d, os.path.basename(board))
+        os.replace(filled, argv[3])
+        return run_child(argv, timeout=timeout)
+
+
 # Content-keyed memo for kicad_unconnected (audit finding): one full
 # kicad-cli DRC is seconds, and the re-audit path pays for two identical ones.
 _UNCONNECTED_MEMO: Dict[Tuple, Optional[List[Tuple]]] = {}
@@ -386,10 +415,7 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     doing('KiCad checks what is joined')
     t0 = time.monotonic()
     try:
-        r = run_child(
-            [kicad_cli, 'pcb', 'drc', staged, '--format', 'json',
-             '-o', out, '--severity-all', '--refill-zones'],
-            timeout=timeout)
+        r = _refilled_drc(kicad_cli, staged, out, timeout)
         if r.returncode not in (0, 5):  # 5 = violations exist, still wrote json
             return None
         with open(out) as f:
@@ -421,6 +447,9 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
         items = u.get('items', [])
         if len(items) < 2:
             continue
+        if any(re.match(r'(PTH )?pad\b[^\[]*$', i.get('description') or '', re.I)
+               for i in items[:2]):
+            return None     # KiCad 9.0.0 names no pad's net: open, but which?
         a = _parse_item(items[0])
         b = _parse_item(items[1])
         if a and b and a[0] == b[0]:
