@@ -3490,9 +3490,12 @@ class DesignRules:
         """Every constraint of ``r`` is a bare minimum no larger than the
         smallest value the router applies without the rule (net class floored
         by Board Setup): skipping it leaves the router stricter than KiCad,
-        so it adds no DRC error, only lost room."""
+        so it adds no DRC error, only lost room. So does skipping a rule of
+        severity ignore, by which KiCad reports nothing."""
         if not r.constraints:
             return False
+        if r.severity == 'ignore':
+            return True
         for kind, spec in r.constraints.items():
             if kind not in self._RELAX_CLASS_FIELD or not isinstance(spec, dict):
                 return False
@@ -3530,9 +3533,10 @@ class DesignRules:
         out = kicad_refusal_lines(self.kicad_refused)
         for name, what in self.honoured_rules():
             out.append(f".kicad_dru rule '{name}': {what}")
+        ignored = {r.name for r in self.rules if r.severity == 'ignore'}
         for name, why in self.unsupported():
             out.append(f".kicad_dru rule '{name}': NOT honoured ({why})"
-                       + ('' if _KICAD_REFUSES in why
+                       + ('' if _KICAD_REFUSES in why else '; KiCad reports nothing by it' if name in ignored
                           else '; KiCad will still enforce it'))
         for name, kinds in self.unconsumed():
             # #1313: a length window is graded (check_drc) but not routed to.
@@ -4985,6 +4989,66 @@ def _install_rule_floors(config, rules, pcb_data) -> None:
         config.edge_floors = floors
 
 
+#: The spacings a rule can ask of a track or a via that no routing step holds
+#: it to (`diff_pair_gap` is the pair step's)
+UNREAD_SPACINGS = ('hole_to_hole', 'physical_clearance', 'physical_hole_clearance')
+
+
+def unread_spacings(rules, pcb_data, holes, nets=None, lays=('track', 'via'),
+                    kinds=UNREAD_SPACINGS) -> List[Tuple['Rule', str, str]]:
+    """The rules of ``kinds`` that bind copper of a step and ask more of it than
+    the step keeps: (rule, kind, why). ``holes``: the distance (mm) it keeps
+    between the holes of its vias and every other; by a physical spacing it
+    keeps nothing. ``nets``: the ids of the nets it lays (None: any), ``lays``
+    what it lays of them. A rule about pads alone binds nothing a step lays."""
+    mine = [(r, k, float(r.constraints[k]['min'])) for r in rules.rules for k in kinds
+            if (r.constraints.get(k) or {}).get('min') and not r.unsupported and rules.severity_of(k) != 'ignore'
+            and not (k == 'hole_to_hole' and ('via' not in lays or r.constraints[k]['min'] <= holes + 1e-6))]
+    if not mine:
+        return []
+    from net_keepouts import _layer_dependent
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or rules.copper_layers or [])
+    texts = sorted({t for r, _k, _v in mine for t in re.findall(r"'([^']*)'", r.condition_src or '')})
+
+    def alike(nid):
+        """what these rules can tell a net by"""
+        name = rules.net_names.get(nid, '')
+        return rules.class_constituents(nid), frozenset(t for t in texts if netname_matches(name, t))
+
+    def two_each(ids):
+        """two nets of each kind: a pair of one net, and one of two"""
+        got: Dict[tuple, List[int]] = {}
+        for nid in sorted(i for i in ids if i):
+            its = got.setdefault(alike(nid), [])
+            if len(its) < 2:
+                its.append(nid)
+        return [nid for its in got.values() for nid in its]
+    pads: Dict[tuple, RuleItem] = {}
+    for fp in pcb_data.footprints.values():
+        for p in fp.pads:
+            it = rules.item_for_pad(p)
+            pads.setdefault((alike(it.net_id), replace(it, net_id=0, net_name='', xy=None, pad_number=None)), it)
+    every, own = two_each(pcb_data.nets), two_each(pcb_data.nets if nets is None else nets)
+
+    def items(ids, what, layer):
+        return [rules.item_for_net(n, t, layer) if t == 'track' else rules.item_for_net(
+            n, 'via', None, layers=frozenset(copper), via_type='through') for n in ids for t in what]
+    out = []
+    for r, kind, least in mine:
+        what = ('via',) if kind == 'hole_to_hole' else lays
+        meets = ('via',) if kind == 'hole_to_hole' else ('track', 'via')
+        ctx = (kind, rules._net_name_set())
+        by_layer = r.layer_clause is not None or _layer_dependent(r.condition)
+        if 'diffpair' in (r.condition_src or '').lower() or any(
+                _rule_matches(r, a, b, l, copper, ctx) for l in (copper if by_layer else copper[:1])
+                for a in items(own, what, l) for b in items(every, meets, l) + list(pads.values())):
+            out.append((r, kind, f"{kind} min {least:g} mm: " + (
+                f"this step keeps the holes of its vias {holes:g} mm from every other, whatever a rule asks; "
+                f"check_drc grades it" if kind == 'hole_to_hole' else
+                "no routing step keeps copper off by it, and check_drc does not grade it")))
+    return out
+
+
 def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
                          cli=None, board=None, net_keepouts=False):
     """Build the board's DesignRules and attach it as ``config.rules``. The
@@ -5054,6 +5118,12 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
     except Exception as e:                                     # noqa: BLE001
         print(f"  ERROR: hole_clearance rules not installed ({e}); this run routes "
               f"WITHOUT them")
+    if net_keepouts and pcb_data is not None:
+        try:
+            for rule, _kind, why in unread_spacings(rules, pcb_data, config.hole_to_hole_clearance or 0.0):
+                rule.router_unhonoured = '; '.join(filter(None, (rule.router_unhonoured, why)))
+        except Exception as e:                                 # noqa: BLE001
+            rules.notes.append(f"rules on other spacings not read ({e})")
     say_rules(rules)
     return rules
 

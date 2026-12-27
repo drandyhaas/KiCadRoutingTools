@@ -455,7 +455,8 @@ no via. What they hold differs from a route step, and between them:
 Whether the copper meets a rule is measured where it can be: the width of the tracks, the size and number of
 the vias, the distance from a hole, from one part's pads and from copper on a layer the fan-out does not
 escape on. A rule that is not read and that no piece happens to break is not named, but for `edge_clearance`
-and `hole_to_hole`, which are named where they ask more than the distance kept. A ball or a pin that gets out
+and `hole_to_hole`, which are named where they ask more than the distance kept, and the
+[spacings no step reads](#hole-to-hole-and-physical-spacings-865). A ball or a pin that gets out
 only at the fab floor is laid below a clearance or a width that a rule asks, and the line says how many are.
 
 #### Tuning profiles (#1936)
@@ -883,6 +884,22 @@ the console, and route.py in `design_rules.unsupported_rules`; a fan-out lists i
 where a net has more vias than it allows with those the fan-out laid. `check_drc.py`
 grades it (`via-count-out-of-range`, KiCad's `too_many_vias`), and board_score
 counts it in `drc`.
+
+#### Hole-to-hole and physical spacings (#865)
+
+A step keeps the holes of its vias one distance from every other hole
+(`--hole-to-hole-clearance`, else the board's own `min_hole_to_hole`), whatever
+a `(constraint hole_to_hole ...)` rule asks. A rule that asks more of one of its
+vias is named NOT honoured with that distance, and `check_drc.py` grades it; one
+that asks no more, or that binds pads alone, is not named. Where such a rule
+should hold for the whole board, pass its value as `--hole-to-hole-clearance`.
+A `physical_clearance` or `physical_hole_clearance` rule that can bind a track
+or a via of the board is named too: no step keeps copper off by it, and
+`check_drc.py` does not grade it.
+
+A rule of severity `ignore`, by which KiCad reports nothing, is listed as not
+read and does not count for `KICAD_RULES_STRICT=1`: a rule or a class it was
+written to waive is still held.
 
 #### Edge clearance (#1678)
 

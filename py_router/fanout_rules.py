@@ -219,7 +219,7 @@ def account(pcb_data, parts, tracks, vias, *, clearance: float, track_width: flo
     book = _Book()
     refs = ', '.join(p.reference for p in parts)
     for r in rules.rules:
-        if r.severity in ('ignore', 'exclusion'):
+        if r.severity == 'ignore':
             for kind in r.constraints:
                 book.note(r, kind)      # KiCad reports nothing by it
     _bans(book, rules, pcb_data, parts, laid, copper)
@@ -232,6 +232,11 @@ def account(pcb_data, parts, tracks, vias, *, clearance: float, track_width: flo
     _edges(book, rules, pcb_data, laid, edge, refs)
     _holes(book, rules, pcb_data, laid, hole_rows)
     _via_rules(book, rules, pcb_data, laid, copper, hole_to_hole)
+    from design_rules import unread_spacings
+    lays = [t for t, its in (('track', laid.segs), ('via', laid.vias)) if its]
+    for r, kind, why in unread_spacings(rules, pcb_data, 0.0, laid.nets, lays,
+                                        ('physical_clearance', 'physical_hole_clearance')):
+        book.note(r, kind, unheld=why)
     place = _Place(rules, pcb_data)
     widths = _widths(rules, laid, place)
     _sizes(book, rules, pcb_data, laid, widths)

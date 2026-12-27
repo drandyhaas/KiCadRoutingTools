@@ -391,7 +391,9 @@ by position for via sizes, track widths and clearances (#1805, #1832). Of the ki
 `track_width`, `via_diameter` and `hole_size` through the resolver and copper
 `clearance` rules through `kicad_dru.py` (#498 layer rules, track rules); the hole, edge
 and hole-to-hole kinds are not read from rules (Board Setup supplies those floors), and
-`via_count`, `length`, `skew` and `track_angle` have no consumer.
+`via_count`, `length`, `skew` and `track_angle` have no consumer. (Since then: `edge_clearance`,
+#1678, and `hole_clearance`, #1853, are read, and a `hole_to_hole` or physical spacing a step does
+not keep is named, #865.)
 
 ### 4.3 Sizes: KiCad's `opt` / `min` split
 
