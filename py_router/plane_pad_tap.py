@@ -721,30 +721,39 @@ _TAP_MAP_CACHE_SIZE = int(os.environ.get('KRT_TAP_MAP_CACHE', '16'))
 _SCALARS = (int, float, str, bool, type(None))
 
 
-# The config part of a memo key. repr(config) costs ~2.5 MB of text per call on
-# a board with many rule-area keep-outs, nearly all of it rules.net_keepouts.
-# The key is the same per-field reprs (so equal keys still mean equal reprs),
-# except that the keep-out list's repr is kept against a content fingerprint:
-# marshal walks the list ~10x faster than repr and yields different bytes for
+# The config part of a memo key. repr(config) is megabytes of text on a board
+# with many keep-outs, nearly all of it rules.net_keepouts. The key is the same
+# per-field reprs (so equal keys still mean equal reprs), except that the
+# keep-out list's goes in as its digest, kept against a fingerprint of the
+# list: marshal walks it ~10x faster than repr and yields different bytes for
 # any edit, a nested in-place one included (a polygon point, an appended
-# keep-out). Equal content can fingerprint differently (set order); that only
-# costs one more repr.
-_KEEPOUTS_REPR: tuple = (b'', '[]')
+# keep-out). A frozen set -- the nets a keep-out binds -- is told by identity:
+# it cannot be edited, and the memo holds those it saw, so no other has theirs.
+# (Walked, hundreds of keep-outs of hundreds of nets each were 14 MB a key, a
+# tenth of a second.) Equal content can fingerprint differently (other sets,
+# another order); that only costs one more repr.
+_KEEPOUTS_REPR: tuple = (b'', '', ())
 
 
 def _keepouts_repr(ko) -> str:
     global _KEEPOUTS_REPR
     if not ko:
         return repr(ko)
+    frozen: list = []
+
+    def told(v):
+        if type(v) is not frozenset:
+            return v
+        frozen.append(v)
+        return 'frozenset', id(v)
     try:
-        fp = marshal.dumps(ko, 2)
+        fp = marshal.dumps([{n: told(v) for n, v in k.items()} if type(k) is dict else k for k in ko], 2)
     except ValueError:              # a value marshal cannot take: no memo
         return repr(ko)
-    held, r = _KEEPOUTS_REPR
-    if held != fp:
-        r = repr(ko)
-        _KEEPOUTS_REPR = (fp, r)
-    return r
+    if _KEEPOUTS_REPR[0] != fp:
+        _KEEPOUTS_REPR = (fp, hashlib.blake2b(repr(ko).encode('utf-8', 'surrogatepass'),
+                                              digest_size=20).hexdigest(), frozen)
+    return _KEEPOUTS_REPR[1]
 
 
 def _fields_key(obj, special) -> tuple:

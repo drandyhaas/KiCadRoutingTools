@@ -47,6 +47,29 @@ def test_edit_undone_restores_key():
     assert ppt._config_key(cfg) == key
 
 
+def test_other_nets_change_key():
+    """a keep-out's nets are a frozen set, told by identity: another set is seen, and one of the same names is the same key"""
+    cfg = _config()
+    key = ppt._config_key(cfg)
+    cfg.rules.net_keepouts[0]['nets'] = frozenset({'SIG', 'CLK'})
+    key2 = ppt._config_key(cfg)
+    assert key2 != key
+    for k in range(200):            # (sets that come and go, so that one takes the place in memory another had)
+        cfg.rules.net_keepouts[0]['nets'] = frozenset({'SIG', f'N{k}'})
+        assert ppt._config_key(cfg) not in (key, key2)
+    cfg.rules.net_keepouts[0]['nets'] = frozenset({'SIG'})
+    assert ppt._config_key(cfg) == key
+
+
+def test_key_holds_no_list():
+    """hundreds of keep-outs that name hundreds of nets each: the key is no longer for them"""
+    cfg = _config()
+    few = len(repr(ppt._config_key(cfg)))
+    one = cfg.rules.net_keepouts[0]
+    cfg.rules.net_keepouts = [dict(one, name=f'K{k}', nets=frozenset(f'N{k * n}' for n in range(300))) for k in range(300)]
+    assert len(repr(ppt._config_key(cfg))) < few + 200
+
+
 def test_unmarshallable_keepout_value_still_keys_on_content():
     cfg = _config()
     cfg.rules.net_keepouts[0]['extra'] = object
