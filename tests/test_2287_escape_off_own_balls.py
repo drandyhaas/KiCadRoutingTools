@@ -9,7 +9,7 @@ the ball behind the ring ran between two balls of it, 0.05 mm from each where
 0.15 was asked. The pair counted as escaped, so `auto` never asked the under-pad
 engine. On a run with one layer the rule was not asked at all.
 
-On a 6x6 array written here, pairs along its rows (each of 1. to 8. and 10.
+On a 6x6 array written here, pairs along its rows (each of 1. to 9. and 11.
 fails on the code before):
 
 1. Four layers and two, `channel` and `auto`: no copper too near a ball, every
@@ -26,10 +26,13 @@ fails on the code before):
    off whole, count as failed, and `auto` asks the under-pad engine.
 7. A pair the collision resolver finds no other layer for, which ran into
    another pair or the board's own track and counted as escaped, comes off too.
-8. Evening out the layers does not bring a pair back to the ball layer.
-9. Controls: where the gap holds the track exactly, such pairs stay on the ball
+8. The under-pad engine too: the leg of the pair's farther ball, turning in
+   behind its partner, was read off the nearest points of the search lattice and
+   passed the partner's ball up to 0.02 mm inside the clearance.
+9. Evening out the layers does not bring a pair back to the ball layer.
+10. Controls: where the gap holds the track exactly, such pairs stay on the ball
    layer with no via; a wider net class moves the pairs that run by its balls.
-10. The command line: the written board, graded by check_drc.
+11. The command line: the written board, graded by check_drc.
 
     python3 tests/test_2287_escape_off_own_balls.py
 """
@@ -281,8 +284,18 @@ def test_pairs_in_the_way(work):
     ok('the pairs that would come off whole, and failed', not f.split() and f.counted(), (f.split(), f.failed))
 
 
+def test_underpad_pairs(work):
+    print("8. the under-pad engine's pairs, a leg turning in behind its partner")
+    for pitch, ball, sizes in ((1.0, 0.5, (0.127, 0.09, 0.15)), (1.27, 0.6, (0.15, 0.15, 0.2))):
+        w, c, g = sizes
+        f = Fan(board(work, f'under{pitch}', pitch=pitch, ball=ball), layers=TWO, escape_method='underpad',
+                track_width=w, clearance=c, diff_pair_gap=g, via_size=0.4)
+        ok(f'{pitch} mm pitch: no copper too near a ball', not f.near(), f.near())
+        ok(f'{pitch} mm pitch: all escape', not f.failed and f.counted(), f.failed)
+
+
 def test_rebalance():
-    print("8. evening out the layers")
+    print("9. evening out the layers")
 
     def pair(k, y, layer):
         a = FanoutRoute(pad=make_pad(2 * k, 0.0, y), pad_pos=(0.0, y), stub_end=(-1.0, y), exit_pos=(-1.0, y),
@@ -300,7 +313,7 @@ def test_rebalance():
 
 
 def test_controls(work):
-    print("9. where the gap holds the track")
+    print("10. where the gap holds the track")
     size = dict(track_width=0.1, clearance=0.1, diff_pair_gap=0.1)
     f = Fan(board(work, 'exact'), **size)
     stay = [p for p in edge_and_behind() if f.on.get(p + '_P') == {'F.Cu'}]
@@ -321,7 +334,7 @@ def test_controls(work):
 
 
 def test_command_line(work):
-    print("10. the command line and the written board")
+    print("11. the command line and the written board")
     src, dst = board(work, 'cli'), os.path.join(work, 'fan.kicad_pcb')
     tool = lambda n: [sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', n)]
     r = run_check(tool('bga_fanout.py') + [
@@ -345,7 +358,7 @@ def main():
     work = tempfile.mkdtemp(prefix='krt2287_')
     try:
         for t in (test_layers, test_one_layer, test_channel_width, test_what_a_ball_asks,
-                  test_via_wider_than_its_ball, test_last_check, test_pairs_in_the_way):
+                  test_via_wider_than_its_ball, test_last_check, test_pairs_in_the_way, test_underpad_pairs):
             t(work)
         test_rebalance()
         test_controls(work)

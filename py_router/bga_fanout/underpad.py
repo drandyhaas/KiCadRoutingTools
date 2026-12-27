@@ -60,6 +60,7 @@ from check_drc import point_to_pad_distance as _pt_pad_d
 from check_drc import segment_pad_gap as _seg_pad_d
 from geometry_utils import segment_to_segment_distance
 from list_nets import fab_floors, fab_floor_ladder, fab_floor_min, warn_fab_escalation
+from net_queries import KICAD_DRC_EPSILON_MM
 
 #: Every via this engine drills is a THROUGH via: the writer gives it no type
 #: word, so KiCad loads it as one whatever its `(layers ...)` pair says. The
@@ -2690,6 +2691,26 @@ def generate_underpad_escape(footprint: Footprint,
         return all(_pt_seg_d(vx, vy, a[0], a[1], b[0], b[1]) >= need
                    for a, b in this_segs)
 
+    def _off_balls(L, segs, net_id):
+        """Does a pair's leg keep off every ball of another net, its partner's
+        included? It runs between the lattice's points, and seg_clear reads the
+        ones nearest to it, up to two thirds of a step aside: a leg turning in
+        behind its partner passed that ball 3 to 20 um inside the clearance
+        (#2287). Measured on the ball's copper, short where KiCad says so."""
+        half = track_width / 2.0 - KICAD_DRC_EPSILON_MM
+        for q in footprint.pads:
+            if q.net_id == net_id or q.pad_type == 'np_thru_hole' \
+                    or not (L == top_idx or (q.drill or 0) > 0):
+                continue
+            need = half + clearance + _pad_extra(q)
+            r = _pad_reach(q) + need
+            for a, b in segs:
+                if (min(a[0], b[0]) - r < q.global_x < max(a[0], b[0]) + r
+                        and min(a[1], b[1]) - r < q.global_y < max(a[1], b[1]) + r
+                        and _seg_pad_d(*a, *b, q) < need):
+                    return False
+        return True
+
     def try_coupled(pp, nn, candidates):
         """Escape one differential pair coupled, each leg converging at 45 degrees
         to +-half_sp about the pair centerline and running parallel in the escape
@@ -2759,7 +2780,8 @@ def generate_underpad_escape(footprint: Footprint,
                     pe = (mx + far * ex + side * half_sp * ax,
                           my + far * ey + side * half_sp * ay)
                     if not (occ.seg_clear(L, p0, pc, exempt=eff(L))
-                            and occ.seg_clear(L, pc, pe, exempt=eff(L))):
+                            and occ.seg_clear(L, pc, pe, exempt=eff(L))
+                            and _off_balls(L, ((p0, pc), (pc, pe)), pad.net_id)):
                         ok = False
                         break
                     if strict and (
@@ -2858,6 +2880,7 @@ def generate_underpad_escape(footprint: Footprint,
 
                 def clears(segs, exempt, other, net_id):
                     return (all(occ.seg_clear(L, a, b, exempt=exempt) for a, b in segs)
+                            and _off_balls(L, segs, net_id)
                             and not (dogbone and use_via and not _partner_via_clear(segs, other))
                             and not (strict and any(occ.seg_soft_hits(L, a, b, net_id, exempt=exempt)
                                                     for a, b in segs)))
