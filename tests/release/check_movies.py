@@ -12,10 +12,11 @@ today's programs, on small boards of this repository, and held against that run'
 
 THE FOUR MOVIES, one line each at the end:
 
-  routing    py_router/route_movie.py: five runs -- the Autorouter on kicad_files/watchy (nearly every step a board of four
+  routing    py_router/route_movie.py: six runs -- the Autorouter on kicad_files/watchy (nearly every step a board of four
              layers has), on a generated ball array off the routing grid (the board is shifted, and shifted back), on one
-             with a supply the route leaves in tracks (it gets an area), on one with two buses (--bus-step); and a
-             recorded chain that ends with the finishing command, as the plan-pcb-routing skill ends every chain
+             with a supply the route leaves in tracks (it gets an area), on one with a byte of a DDR memory (its nets are
+             drawn out to arrive with their strobe), on one with two buses (--bus-step); and a recorded chain that ends
+             with the finishing command, as the plan-pcb-routing skill ends every chain
   placement  py_placer/place_movie.py: kicad_files/esp_prog prepared as the skill prepares a board, two seeds placed,
              judged and the best routed in full
   3d         movie3d/make_movie.py: the same flow, off the same seeds and routes, drawn on the 3D board
@@ -448,25 +449,36 @@ def two_buses():
     return space['board']((9, 5))
 
 
-def shared_lines():
-    """a ball array with two smaller ones side by side, 9 nets on all three, a line each, and 4 more to either: three buses, one from chip to chip"""
-    names = [f'A{i}' for i in range(9)] + [f'D{k}{i}' for k in (1, 2) for i in range(4)] + ['GND', 'VCC']
-
+def arrays(names, *parts):
+    """a board of 50 x 46 mm with four layers and ball arrays on it, its nets `names`, the last two its supplies: `parts` [(reference, x, y, n: a grid of n x n balls, its nets {(column, row): name})],
+    the supplies in the core of each"""
     def part(ref, x, y, n, its):
-        """a grid of n x n balls, its nets {(column, row): name}, two supplies in its core"""
         its = {**{(c, r): names[-1 - (c + r) % 2] for c in (n // 2 - 1, n // 2) for r in (n // 2 - 1, n // 2)}, **its}
         net = lambda q: f'(net {names.index(its[q]) + 1} "{its[q]}")' if q in its else ''                                 # noqa: E731
         return (f'  (footprint "t:{ref}" (layer "F.Cu") (uuid "{ref}-0") (at {x} {y}) (property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS") (uuid "{ref}-1"))'
                 + ''.join(f'\n  (pad "{chr(65 + r)}{c + 1}" smd circle (at {(c - (n - 1) / 2) * 0.8:.3f} {(r - (n - 1) / 2) * 0.8:.3f}) (size 0.4 0.4) (layers "F.Cu") {net((c, r))})'
                           for r in range(n) for c in range(n)) + ')')
-    two_rows = lambda c0, r0, to: {(c0 + i % 5, r0 + to * (i // 5)): f'A{i}' for i in range(9)}                          # noqa: E731
-    side = lambda k, c0, r0, to: {(c0 + to * (i % 2), r0 + i // 2): f'D{k}{i}' for i in range(4)}                        # noqa: E731
     return '\n'.join(['(kicad_pcb (version 20240108) (generator "t")', '  (general (thickness 1.6))',
                       '  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))',
-                      '  (net 0 "")', *(f'  (net {i + 1} "{nm}")' for i, nm in enumerate(names)),
-                      part('U1', 25, 14, 10, {**two_rows(3, 9, -1), **side(1, 0, 8, 1), **side(2, 9, 8, -1)}),
-                      part('U2', 18, 32, 8, {**two_rows(2, 0, 1), **side(1, 0, 3, 1)}), part('U3', 32, 32, 8, {**two_rows(2, 0, 1), **side(2, 7, 3, -1)}),
+                      '  (net 0 "")', *(f'  (net {i + 1} "{nm}")' for i, nm in enumerate(names)), *(part(*p) for p in parts),
                       '  (gr_rect (start 0 0) (end 50 46) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "e-0"))', ')'])
+
+
+def shared_lines():
+    """a ball array with two smaller ones side by side, 9 nets on all three, a line each, and 4 more to either: three buses, one from chip to chip"""
+    names = [f'A{i}' for i in range(9)] + [f'D{k}{i}' for k in (1, 2) for i in range(4)] + ['GND', 'VCC']
+    two_rows = lambda c0, r0, to: {(c0 + i % 5, r0 + to * (i // 5)): f'A{i}' for i in range(9)}                          # noqa: E731
+    side = lambda k, c0, r0, to: {(c0 + to * (i % 2), r0 + i // 2): f'D{k}{i}' for i in range(4)}                        # noqa: E731
+    return arrays(names, ('U1', 25, 14, 10, {**two_rows(3, 9, -1), **side(1, 0, 8, 1), **side(2, 9, 8, -1)}),
+                  ('U2', 18, 32, 8, {**two_rows(2, 0, 1), **side(1, 0, 3, 1)}), ('U3', 32, 32, 8, {**two_rows(2, 0, 1), **side(2, 7, 3, -1)}))
+
+
+def a_memory():
+    """a ball array and a memory's beside it: a byte with its strobe and the memory's bank address, by their names a DDR's, and the ball array's rows farther apart than the memory's: some of
+    the bits run twice as far as others"""
+    names = [f'DDR_DQ{i}' for i in range(8)] + ['DDR_DQS0', 'DDR_BA0', 'GND', 'VCC']
+    far = {(9, r): names[k] for k, r in enumerate((0, 1, 2, 3, 6, 7, 8, 9, 5, 4))}
+    return arrays(names, ('U1', 12, 23, 10, far), ('U2', 38, 23, 8, {(c, r): names[k] for k, (c, r) in enumerate(((0, 0), (1, 0), (0, 1), (1, 1), (0, 6), (1, 6), (0, 7), (1, 7), (0, 4), (0, 3)))}))
 
 
 def routing(work, say):
@@ -530,6 +542,7 @@ def routing(work, say):
     chain('every_step', os.path.join(REPO, 'kicad_files', 'watchy.kicad_pcb'), '--no-bus-step')
     chain('supply', a_supply(), '--no-bus-step')
     chain('shifted', off_the_grid(), '--no-bus-step')
+    chain('memory', a_memory(), '--no-bus-step')
     if lacking('ortools'):
         missing.append('a run with the bus step (needs ortools)')
         tools.add('bus')
@@ -966,7 +979,7 @@ def self_test():
     only('the scene lat_search, which the film no longer has', unshown(ran, ['route']))
     only('a stage "polish" the film knows nothing of', unshown([*ran, dict(stage='polish', kind='end')], ['lat_search', 'route']))
     # the boards the runs are made on, three of them made by tests
-    for make, parts, pours in ((a_supply, 38, 2), (off_the_grid, 2, 0), (two_buses, 3, 0), (shared_lines, 3, 0)):
+    for make, parts, pours in ((a_supply, 38, 2), (off_the_grid, 2, 0), (two_buses, 3, 0), (shared_lines, 3, 0), (a_memory, 2, 0)):
         b = Board(text=make())
         expect((len(b.parts), sum(b.pours.values())) == (parts, pours), f'the board {make.__name__} makes', (len(b.parts), dict(b.pours)))
     for name in ('watchy', 'esp_prog'):

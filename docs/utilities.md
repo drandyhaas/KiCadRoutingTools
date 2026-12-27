@@ -2029,10 +2029,11 @@ python3 py_router/route_movie.py routed.kicad_pcb              # an Autorouter r
   finalize, the closing repair, the clean-ups; or all of a step with no trace)
   then follows, told apart by comparing the board before with the board the step
   wrote: **taken off** (red), **drawn again** another way, **made wider** (the
-  finishing step's power tracks), **laid**, a few nets a frame. A track only cut
-  into other pieces changes without a word. The last frame of a step is the
-  board that step wrote. The closing repair's tries are not shown one by one:
-  the copper it ended with is.
+  finishing step's power tracks), **made longer** by so many mm (the meanders of
+  the lengths step), **laid**, a few nets a frame. A track only cut into other
+  pieces changes without a word. The last frame of a step is the board that step
+  wrote. The closing repair's tries are not shown one by one: the copper it
+  ended with is.
 - A step names the parts it moved, the nets it poured with their layers (the
   outlines lit), and the way it moved the whole board, where it did.
 - `-o` — the movie (default `RUNDIR/routing.mp4`, or `<last board>_routing.mp4`).

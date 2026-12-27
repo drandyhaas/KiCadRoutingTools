@@ -36,9 +36,9 @@ routed by itself, copper ripped (red and dashed before it goes) and put back
 (cyan). New copper flashes white. What the step changed beyond its events (its
 closing passes; or all of it, in a step with no trace) then follows, told
 apart by comparing the two boards (`step_changes`): copper taken off, nets
-drawn again another way, tracks made wider, tracks laid, pours, parts moved --
-until the frame is the board the step wrote. The caption names the step, what
-happened and the nets.
+drawn again another way, tracks made wider, nets made longer, tracks laid,
+pours, parts moved -- until the frame is the board the step wrote. The caption
+names the step, what happened and the nets.
 
 Frames are drawn by `route_render`. The movie is an .mp4 through `ffmpeg` when
 it is on PATH, else a GIF beside it.
@@ -205,6 +205,8 @@ def step_changes(live_s, live_v, want_s, want_v):
 
       off     nets that lost copper and got none
       wider   tracks on the line of one that stood there, and wider
+      longer  nets with more track between the same ends, partly on the line
+              that stood there, no via of them another: drawn out in meanders
       laid    nets that lost none, or have far more now than they had (a net
               routed from its stub, whose end was trimmed)
       again   nets with about as much as before, drawn another way
@@ -224,7 +226,7 @@ def step_changes(live_s, live_v, want_s, want_v):
         return {k: np.array(v, float) for k, v in by.items()}
     nets = {s.net_id for s in gone} | {s.net_id for s in new}
     was, now = rows(live_s.values(), nets), rows(want_s.values(), nets)
-    out = {k: ([], []) for k in ('off', 'same', 'again', 'wider', 'laid')}
+    out = {k: ([], []) for k in ('off', 'same', 'again', 'wider', 'longer', 'laid')}
     went, came = [], []
     for s in gone:
         far, _w = _covered(s, now.get((s.net_id, s.layer)))
@@ -248,7 +250,20 @@ def step_changes(live_s, live_v, want_s, want_v):
     lost, got = size(went), size(came)
     # (what a net has more: a new piece may lie along an old one, so what came less what went says too much)
     had, has = (size([o for o in [*a.values(), *b.values()] if o.net_id in got]) for a, b in ((live_s, live_v), (want_s, want_v)))
-    kind = {n: 'off' if n not in got else 'laid' if n not in lost or has[n] - had[n] > got[n] / 2 else 'again'
+
+    def loose(segs):
+        """{net: the ends of its tracks that no other of them goes on from}"""
+        n = collections.Counter((s.net_id, s.layer, round(x, 3), round(y, 3)) for s in segs for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))
+        ends = collections.defaultdict(set)
+        for (net, *q), k in n.items():
+            if k % 2:
+                ends[net].add(tuple(q))
+        return ends
+    ends, more, vias = (loose(gone), loose(new)), (size(gone), size(new)), {v.net_id for v in gone_v + new_v}
+    on_it = {s.net_id for s in out['same'][1]}
+    kind = {n: 'off' if n not in got else
+            'longer' if n in lost and n in on_it - vias and ends[0][n] == ends[1][n] and more[1][n] > more[0][n] + 0.05 else
+            'laid' if n not in lost or has[n] - had[n] > got[n] / 2 else 'again'
             for n in {*lost, *got}}
     for o in went:
         out[kind[o.net_id]][0].append(o)
@@ -280,8 +295,8 @@ def _n(n, one):
 def change_frames(step, pcb, ch, traced, chunks=CHUNKS):
     """The frames `ch` (`step_changes`) plays in: (caption, what goes, what
     comes, what of either to show: red before it goes, or lit) each -- what
-    was taken off, what was drawn another way, then what was made wider and
-    what was laid, those two over a few frames, net by net. A track only cut
+    was taken off, what was drawn another way, then what was made wider, what
+    was made longer and what was laid, those over a few frames, net by net. A track only cut
     into other pieces changes with the first of them, unsaid. `traced`: the
     step's own events were played before, so this is what its closing passes
     changed. (Taken off is the one frame that shows what goes.)"""
@@ -292,15 +307,19 @@ def change_frames(step, pcb, ch, traced, chunks=CHUNKS):
         v = sum(1 for o in went if isinstance(o, _V))
         out.append((f"{step}: taken off{end}, {_mm(went):.1f} mm" + (f" and {v} via{'' if v == 1 else 's'}" if v else '')
                     + f": {names_of(pcb, went)}", went, came, went))
+
+
+    def shorter(items):
+        """mm less of the nets of `items`: their whole change, for a piece that came may lie along one that stood"""
+        ids = {o.net_id for o in items}
+        return sum(_mm([o for o in g if o.net_id in ids]) - _mm([o for o in c if o.net_id in ids]) for g, c in ch.values())
     went, came = ch['again']
     if came:
-        # (the nets' whole change of length: a piece that came may lie along one that stood)
-        ids = {o.net_id for o in went}
-        less = sum(_mm([o for o in g if o.net_id in ids]) - _mm([o for o in c if o.net_id in ids]) for g, c in ch.values())
+        less = shorter(went)
         by = f", {abs(less):.1f} mm {'shorter' if less > 0 else 'longer'}" if abs(less) >= 0.05 else ''
         out.append((f"{step}: drawn again{end}{by}: "
                     f"{names_of(pcb, came)}", went, came, came))
-    for kind, word, most in (('wider', 'made wider', max(1, chunks // 2)), ('laid', 'laid', chunks)):
+    for kind, word, most in (('wider', 'made wider', max(1, chunks // 2)), ('longer', 'made longer', chunks), ('laid', 'laid', chunks)):
         by, gone = {}, {}
         for o in ch[kind][1]:
             by.setdefault(o.net_id, []).append(o)
@@ -310,7 +329,8 @@ def change_frames(step, pcb, ch, traced, chunks=CHUNKS):
         size = max(1, math.ceil(len(nets) / most))
         for j in range(0, len(nets), size):
             part = [o for n in nets[j:j + size] for o in by[n]]
-            out.append((f"{step}: {word}{end}, {j // size + 1}/{math.ceil(len(nets) / size)}: {names_of(pcb, part)}",
+            by_mm = f' by {-shorter(part):.1f} mm' if kind == 'longer' else ''
+            out.append((f"{step}: {word}{by_mm}{end}, {j // size + 1}/{math.ceil(len(nets) / size)}: {names_of(pcb, part)}",
                         [o for n in nets[j:j + size] for o in gone.get(n, ())], part, part))
     went, came = ch['same']
     if out and (went or came):

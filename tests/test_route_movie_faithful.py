@@ -79,6 +79,10 @@ check(got == {'same': (1, 1), 'wider': (0, 1)}, '1. a wider piece on the old lin
 check(kinds([S(0, 0, 10, 0)], []) == {'off': (1, 0)}, '1. a net that only lost copper: `off`')
 got = kinds([S(0, 0, 10, 0)], [S(0, 0, 0, 3), S(0, 3, 10, 3), S(10, 3, 10, 0)])
 check(got == {'again': (1, 3)}, '1. a net drawn another way: `again`', got)
+bump = [S(0, 0, 4, 0), S(4, 0, 4, 1), S(4, 1, 4.4, 1), S(4.4, 1, 4.4, 0), S(4.4, 0, 10, 0)]
+got = kinds([S(0, 0, 10, 0)], bump)
+check(got == {'same': (0, 2), 'longer': (1, 3)}, '1. a net drawn out between the ends it had: `longer`', got)
+check(kinds([S(0, 0, 10, 0)], [*bump, V(10, 0)]).get('longer') is None and kinds(bump, [S(0, 0, 10, 0)]).get('longer') is None, '1. ...not with a via that is new, nor the way back')
 got = kinds([S(0, 0, 1, 0), S(1, 0, 1, 0.5)], [S(0, 0, 1, 0), S(1, 0, 30, 0), V(30, 0)])
 check(got == {'laid': (1, 2)}, '1. a net routed, its stub\'s end trimmed: `laid`', got)
 got = kinds([S(0, 0, 20, 0), S(20, 0, 20.2, 0.2), S(20.2, 0.2, 21, 0.2)], [S(0, 0, 20.8, 0), S(20.8, 0, 21, 0.2)])
@@ -87,9 +91,10 @@ got = kinds([S(0, 0, 10, 0, net=1)], [S(0, 0, 10, 0, net=1, layer='B.Cu')])
 check(got == {'again': (1, 1)}, '1. the same line on another layer is no `same`', got)
 
 # ---- 2. the frames
-pcb = types.SimpleNamespace(nets={i: types.SimpleNamespace(name=n) for i, n in enumerate(('', 'A', 'B', 'C', 'D', 'E'))})
-was = [S(0, 0, 5, 0), S(5, 0, 10, 0), S(0, 5, 10, 5, 0.2, 2), S(0, 9, 10, 9, 0.2, 3), S(0, 20, 10, 20, 0.2, 5)]
-now = [S(0, 0, 10, 0), S(0, 5, 10, 5, 0.6, 2), S(0, 12, 9, 12, 0.2, 4), S(0, 20, 0, 22, 0.2, 5), S(0, 22, 10, 22, 0.2, 5)]
+pcb = types.SimpleNamespace(nets={i: types.SimpleNamespace(name=n) for i, n in enumerate(('', 'A', 'B', 'C', 'D', 'E', 'F'))})
+was = [S(0, 0, 5, 0), S(5, 0, 10, 0), S(0, 5, 10, 5, 0.2, 2), S(0, 9, 10, 9, 0.2, 3), S(0, 20, 10, 20, 0.2, 5), S(0, 30, 10, 30, 0.2, 6)]
+now = [S(0, 0, 10, 0), S(0, 5, 10, 5, 0.6, 2), S(0, 12, 9, 12, 0.2, 4), S(0, 20, 0, 22, 0.2, 5), S(0, 22, 10, 22, 0.2, 5),
+       *(S(s.start_x, s.start_y + 30, s.end_x, s.end_y + 30, 0.2, 6) for s in bump)]
 A, B = keyed(*was), keyed(*now)
 fr = rm.change_frames('s', pcb, rm.step_changes(*A, *B), True)
 live = dict(A[0])
@@ -99,9 +104,9 @@ for _label, went, came, _show in fr:
     live.update({rm._skey(o): o for o in came})
 check(set(live) == set(B[0]), '2. the frames together are the whole difference')
 check([f[0].split(': ', 1)[1] for f in fr] == ['taken off at its end, 10.0 mm: C', 'drawn again at its end, 2.0 mm longer: E',
-                                               'made wider at its end, 1/1: B', 'laid at its end, 1/1: D'], '2. each kind in its words', [f[0] for f in fr])
+                                               'made wider at its end, 1/1: B', 'made longer by 2.0 mm at its end, 1/1: F', 'laid at its end, 1/1: D'], '2. each kind in its words', [f[0] for f in fr])
 lit = {o.net_id for _l, went, _c, show in fr for o in show if not any(o is w for w in went)}
-check(lit == {2, 4, 5}, '2. lit: the wider, the redrawn and the new; never a track only cut into other pieces', lit)
+check(lit == {2, 4, 5, 6}, '2. lit: the wider, the longer, the redrawn and the new; never a track only cut into other pieces', lit)
 
 # ---- 3. an Autorouter run
 with tempfile.TemporaryDirectory() as td:
