@@ -309,6 +309,8 @@ def table(gap, asked):
     finally:
         change_places.HELD = held
     check(f'4. every way out against every way in at once ({len(P)} x {len(Q)}): the same as each two alone', not bad, bad[:5])
+    back = [gap.table([P[0]], [(P[0][0] - gap.trunk[0] * d, P[0][1] - gap.trunk[1] * d)]) for d in np.arange(0.5, 4.0, gap.sz.step / 2)]
+    check('4. ...and a lane that has to go back along the trunk has none, however far back', not any(int(t.places()[2][0, 0]) or t.has()[0, 0] for t in back))
     bad, moved = [], 0
     for ends, w in ((P, ways[0]), (Q, ways[1])):
         # (and of ends all along the edge either side of these: a hole there keeps some of them a little way out)

@@ -131,7 +131,8 @@ class Table:
         self.A, self.B = np.asarray(A, float).reshape(-1, 2), np.asarray(B, float).reshape(-1, 2)
         self.a, self.b = self.A[:, 0], self.B[:, 0]
         self.k0 = int(np.floor((self.a.min() - start) / sz.step)) - 1
-        self.n = int(np.ceil((self.b.max() - start) / sz.step)) + 3 - self.k0
+        # (none where every entry stands before the exits, a lane that goes back along the trunk: no place for it, window has nothing open)
+        self.n = max(0, int(np.ceil((self.b.max() - start) / sz.step)) + 3 - self.k0)
         # (the pads that can stand beside some way at all: between the first end and the last, and no farther to a side)
         pads, side = np.asarray(pads, float).reshape(-1, 3), np.concatenate([self.A[:, 1], self.B[:, 1]])
         w = pads[:, 2] + sz.need
