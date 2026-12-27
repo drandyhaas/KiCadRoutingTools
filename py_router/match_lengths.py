@@ -52,6 +52,8 @@ KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 TOLERANCE = 10.0
 #: How far inside its limit a net is brought, where the limits leave that much, and what is not worth a bump
 SURE, WORTH = {'mm': 0.3, 'ps': 1.0}, {'mm': 0.02, 'ps': 0.3}
+#: (mm) how far inside the longest that a rule lets a net be it stops: KiCad rounds the ends of every piece, and its length, to a whole nanometre
+HAIR = 0.001
 #: (mm) How far a bump reaches from its track: as designers draw them, and where that is not enough
 SHORT_REACH, FAR_REACH = 1.0, 2.0
 #: How far two arms of a net's meander stand apart, in widths of its track, never less than the clearance: the first that gives what it lacks
@@ -677,7 +679,7 @@ class _Wave:
                 high = None
             for n in now:
                 a, b = out.get(n, (0.0, math.inf))
-                out[n] = max(a, low or 0.0), min(b, math.inf if high is None else high)
+                out[n] = max(a, low or 0.0), min(b, math.inf if high is None else high - HAIR)
         return out
 
     def rooms(self, held):
@@ -879,7 +881,7 @@ def _said(g, pcb, short_of, longer):
     low, high = g.window() or (None, None)
     name, left = lambda n: pcb.nets[n].name, {}                                                              # noqa: E731
     for n, d in sorted(g.apart().items(), key=lambda t: t[1]):
-        left[name(n)] = {**({'mm': round(d / g.ways[n].per_mm, 3), 'ps': round(d, 1)} if g.unit == 'ps' else {'mm': round(d, 3)}),
+        left[name(n)] = {**({'mm': round(d / g.ways[n].per_mm, 3), 'ps': round(d, 1)} if g.unit == 'ps' else {'mm': round(d, 6)}),
                          'given_mm': round(longer[n], 3) + 0.0, **(short_of(n) if d < 0 else {})}
     out = {'name': g.name, 'kind': g.kind, 'unit': g.unit, 'declared': g.declared, 'nets': len(g.nets), 'open': sum(l is None for l in g.lengths.values()), 'window': [low, high],
            'apart': [len(g.apart(g.start)), len(g.apart())], 'worst': [round(g.worst(g.start), 2), round(g.worst(), 2)], 'left': left}
@@ -939,7 +941,7 @@ def line_of(g):
             + f", the farthest {g['worst'][0]:.0f} ps; now {b}, the farthest {g['worst'][1]:.0f} ps")
         out += ': ' + good_for_words(g) if lead['nets'] else ''
     show = lambda d: (f"{abs(d['ps']):.0f} ps ({abs(d['mm']):.1f} mm) too " + ('late' if d['ps'] > 0 else 'early') if 'ps' in d else                     # noqa: E731
-                      f"{abs(d['mm']):.2f} too " + ('long' if d['mm'] > 0 else 'short'))
+                      f"{abs(d['mm']):.{2 if abs(d['mm']) >= 0.01 else 6}f} too " + ('long' if d['mm'] > 0 else 'short'))
     if g['unit'] == 'ps' and lead.get('in_the_way') and not g.get('fault') and lead['gives_mm']['as_it_stands'] - lead['given_mm'] < 1:
         out += f"; no more ground for the {lead['is']}: " + ' and '.join(x['net'] or 'an area without tracks' for x in lead['in_the_way'][:2]) + ' beside it'
     left = list(g['left'].items())

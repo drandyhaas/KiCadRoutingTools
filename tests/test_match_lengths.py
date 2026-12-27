@@ -408,6 +408,12 @@ def without_rules(td):
     free = [n for n in LANE if n not in ('DDR_DQ0', 'DDR_DQ3')]
     check('11. ...the two inside their rule, as near to the strobe as that lets them, and named', all(30.5 <= mm[n] <= 32 + 1e-6 for n in ('DDR_DQ0', 'DDR_DQ3'))
           and mm['DDR_DQ0'] > 31.8 and set(left) == {'DDR_DQ0', 'DDR_DQ3'} and left['DDR_DQ0']['ps'] < 0 and 'DDR_DQ0' in text, f'{mm} {left}')
+    # (KiCad rounds each piece of a net to a whole nanometre and adds them up: one drawn to the last digit of its limit is over it as often as not)
+    check('11. ...and as far from its limit as the rounding of all its pieces may carry it', 0.0005 <= 32 - mm['DDR_DQ0'] < 0.01, f"{mm['DDR_DQ0']}")
+    said_ = {'name': 'r', 'unit': 'mm', 'nets': 2, 'apart': [1, 1], 'window': [1.0, 2.0]}
+    check('11. a net a few nanometres out: said with its digits, and the right way', '0.000004 too long' in ML.line_of({**said_, 'left': {'N': {'mm': 4e-6}}})
+          and '0.000004 too short' in ML.line_of({**said_, 'left': {'N': {'mm': -4e-6}}}) and '1.50 too long' in ML.line_of({**said_, 'left': {'N': {'mm': 1.5}}}),
+          ML.line_of({**said_, 'left': {'N': {'mm': 4e-6}}}))
     check('11. ...the others within the limit of the strobe', from_lead(now, free, 'DDR_DQS0') <= 10 and from_lead(now, ORDERS, 'DDR_CK') <= 5, str(now))
     long_ = {**LANE, 'DDR_DQ7': (22, 70)}
     pcb, said, text = step(memory(td, 'far', {**long_, **ORDERS}), os.path.join(td, 'far_out.kicad_pcb'))
