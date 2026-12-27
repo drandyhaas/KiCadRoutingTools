@@ -250,7 +250,8 @@ def test_hard_floor():
                   abs(c2.rule_width_bounds(nid, top, 0.09) - 0.09) < 1e-9)
             check('fab: nor is it a floor', 'track_width' not in c2.rule_floors(nid),
                   str(c2.rule_floors(nid)))
-            fab_tiers.set_escalation_policy('board', {})
+            fab_tiers.set_escalation_policy('board', fab_tiers.board_floors_from_rules(
+                proj['board']['design_settings']['rules']))
             check('board: the Board Setup minimum bounds it, as before',
                   abs(c2.rule_width_bounds(nid, top, 0.09) - 0.15) < 1e-9)
             fab_tiers.set_escalation_policy('fab', {})

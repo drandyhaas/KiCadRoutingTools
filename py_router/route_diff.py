@@ -1473,6 +1473,29 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # caller passed; resolve_net_ids above matches exact names only.
     _rules_file = os.path.splitext(input_file or getattr(pcb_data, 'source_path', '')
                                    or '')[0] + '.kicad_dru'
+    if layer_widths and net_names and os.path.isfile(_rules_file):
+        # Widths solved for an impedance: a rule that excludes one outranks it,
+        # as it does an explicit --track-width. The engine draws one width a
+        # layer a call, so every pair of the call gets the widest a rule asks.
+        try:
+            from design_rules import DesignRules as _DR
+            _dr = _DR.from_project(pcb_data, input_file, copper_layers=list(
+                getattr(pcb_data.board_info, 'copper_layers', None) or layers))
+            _prs = find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names)).items()
+            _ruled = {l: {_dr.clamp_track_width(nid, l, w, diff_pair=_pn)
+                          for _pn, _pr in _prs for nid in (_pr.p_net_id, _pr.n_net_id)} or {w}
+                      for l, w in layer_widths.items()}
+            _held = {l: max(ws) if max(ws) > layer_widths[l] else min(ws) for l, ws in _ruled.items()}
+            _said = [f"{l} {layer_widths[l]:g} -> {w:g} mm" for l, w in _held.items()
+                     if abs(w - layer_widths[l]) > 1e-6]
+            if _said:
+                print("  Impedance widths held by the board's track_width rules: " + ", ".join(_said))
+                if any(len(ws) > 1 for ws in _ruled.values()):
+                    print("    Not every pair of this call has such a rule, and a layer has one width "
+                          "a call: route the others in a call of their own to keep their impedance.")
+                layer_widths = _held
+        except Exception as _dre:                          # noqa: BLE001
+            print(f"  Warning: design-rule layer widths unavailable ({_dre}).")
     if impedance is None and not layer_widths and net_names and (
             diff_pair_width_from_class or os.path.isfile(_rules_file)):
         try:
@@ -2714,8 +2737,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         state, diff_pair_ids_to_route)
     _followup_open = {nm for nid, nm in state.diff_pair_single_ended_nets.items()
                       if not _member_connected(pcb_data, nid)}
-    for _line in single_ended_followup_lines(_followup_reasons,
-                                             _followup_open, se_fallback_summary):
+    from diff_pair_loop import width_holds_text
+    _followup_held = {nm: width_holds_text(state.pair_diagnostics.get(_pn, {}).get('width_held') or ())
+                      for _pn, _pr in diff_pair_ids_to_route for nm in (_pr.p_net_name, _pr.n_net_name)}
+    for _line in single_ended_followup_lines(_followup_reasons, _followup_open,
+                                             se_fallback_summary, _followup_held):
         print(_line)
 
     # Apply length matching if configured
@@ -3521,7 +3547,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             _ids_ho = {n.name: i for i, n in pcb_data.nets.items()}
             _ho = held_open_rows(config, pcb_data, [
                 _ids_ho[n] for n in (summary.get('single_ended_followup_nets') or [])
-                if n in _ids_ho])
+                if n in _ids_ho], what='net(s) of uncoupled pairs')
             if _ho:
                 summary.setdefault('design_rules', {})['held_open'] = _ho
         except Exception as _age:                               # noqa: BLE001

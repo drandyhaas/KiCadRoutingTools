@@ -117,10 +117,12 @@ class Region:
     relaxing region's is. ``courtyard``: the region is a part's courtyard (a
     rule conditioned on `A.insideCourtyard('REF')`), not a drawn rule area.
     ``rule_min_width``: the minimum behind ``min_width`` as the rules file
-    says it, before the fab floor raised it (`part_rule_width_minimum`)."""
+    says it, before the fab floor raised it (`part_rule_width_minimum`).
+    ``least``: the rule's minimum, raised to the fab floor, whatever the run
+    draws: what no neck inside goes below (`neck_floor_at`)."""
     __slots__ = ('rule', 'area', 'value', 'polygon', 'layers', 'ring', 'width', 'order',
                  'width_order', 'zone', 'bounds', 'min_width', 'courtyard', 'width_ring',
-                 'names', 'parts', 'rule_min_width')
+                 'names', 'parts', 'rule_min_width', 'least')
 
     def __init__(self, rule, area, value, polygon, layers, ring, width=None, order=0,
                  courtyard=False):
@@ -129,6 +131,7 @@ class Region:
         self.width = width
         self.min_width = None
         self.rule_min_width = None
+        self.least = None
         self.width_ring = False
         self.courtyard = courtyard
         self.names = (area,)      # the areas / courtyards it is made of
@@ -1809,6 +1812,7 @@ def _merge_courtyards(regions, rules):
         m.min_width, m.width_ring = first.min_width, first.width_ring
         m.rule_min_width = max((r.rule_min_width for r in run if r.rule_min_width is not None),
                                default=None)
+        m.least = max((r.least for r in run if r.least is not None), default=None)
         m.names = tuple(n for r in run for n in r.names)
         m.parts = tuple(p for r in run for p in r.parts)
         merged.append(m)
@@ -1873,7 +1877,7 @@ def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
                     lo = (r.constraints.get('track_width') or {}).get('min')
                     if lo is not None:
                         asked = float(lo)
-                        lo = max(asked, _fab_floor(copper, kind))
+                        lo = reg.least = max(asked, _fab_floor(copper, kind))
                         if lo > tw_min + 1e-9:
                             later = _later_width_rule(rules, r, lo, 'max')
                             if later:
@@ -2252,6 +2256,28 @@ def track_minimum_at(config, seg) -> float:
         if r.zone.intersects(geom):
             found = r
     return 0.0 if found is None else float(found.min_width)
+
+
+def neck_floor_at(config, seg, w: float, own: float) -> float:
+    """The width a neck to ``w`` may draw ``seg`` at, a rule area of ``config``
+    or none binding it there; ``own`` is what the net's own rule lets it.
+
+    KiCad grades a track by the last rule in the file that matches it, and a
+    region has a width only where no later rule asks the track for more
+    (`eligible`), so its rule stands in place of the net's for every track
+    that meets the area: the neck goes to the area's minimum, above the net's
+    or below it. A track that reaches out of a tight area is cut at the edge
+    of its split zone, and the piece outside is the net's again."""
+    area, low = config.area_clearance, track_minimum_at(config, seg)
+    i = area.region_of_segment(seg.start_x, seg.start_y, seg.end_x, seg.end_y, seg.layer, w, kind='width')
+    if i is None:
+        return max(own, low)
+    r = area.regions[i]
+    at = max(w, low, r.least or 0.0)
+    if r.tight and r.zone is not None and not r.zone.covers(
+            _line(seg.start_x, seg.start_y, seg.end_x, seg.end_y)):
+        at = max(at, own)
+    return at
 
 
 def run_base_width(config, net_id, layer) -> float:

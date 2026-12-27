@@ -3844,8 +3844,8 @@ def _repair_planes_all(
         # new strip channel for the GUI applier.
         _strip_segments = []
         try:
-            from types import SimpleNamespace
             from cleanup_pipeline import run_post_route_cleanup
+            from pcb_modification import plane_cleanup_config
             _scope = set()
             for _nname in net_names:
                 for _nid, _net in pcb_data.nets.items():
@@ -3863,8 +3863,7 @@ def _repair_planes_all(
             _res_wrap = []
             _out = run_post_route_cleanup(
                 _res_wrap, pcb_data, _scope,
-                SimpleNamespace(clearance=clearance, grid_step=grid_step,
-                                board_edge_clearance=_reconnect_edge()),
+                plane_cleanup_config(pcb_data, clearance, grid_step, _reconnect_edge(), config),
                 label='Plane ', phantom=False, via_nudge=False, neck=False,
                 microshift_max_shift=grid_step,
                 # 13 passes that reported nothing: the status bar sat on the

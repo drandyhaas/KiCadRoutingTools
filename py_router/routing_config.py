@@ -674,7 +674,12 @@ class GridRouteConfig:
         except Exception:                                      # noqa: BLE001
             return out
         try:
-            tw = rules.floor('track_width', net_id, layer)
+            # (no layer: the strictest over the run's, as custom_track_min
+            # reads it -- a rule with a (layer ...) clause binds on no layer
+            # that is not named)
+            tw = max((rules.floor('track_width', net_id, l) or 0.0
+                      for l in ([layer] if layer is not None else list(self.layers or ()) or [None])),
+                     default=0.0)
             if tw:
                 out['track_width'] = tw
             vd = rules.floor('via_diameter', net_id, layer, type='via')
@@ -687,53 +692,93 @@ class GridRouteConfig:
             return out
         return out
 
-    def rule_width_bounds(self, net_id: int, layer: Optional[str], w: float) -> float:
-        """``w`` clamped into the track_width [min, max] a .kicad_dru rule /
-        Board Setup declares for ``net_id`` on ``layer``. The power-width
-        channel is a scalar that outranks the per-layer map, and the
-        width-preserving re-routes (reconciliation, plane-repair reconnect,
-        rip victims) feed a net's dominant routed width through it: a net
-        whose rule is 0.18 mm outside and 0.102 mm inside came back at 0.102
-        on B.Cu. A rule is a DRC constraint, so no scalar may leave it. Under
-        --escalation fab the minimum binds only where a custom rule (the
-        .kicad_dru) sets it, a Board Setup minimum staying soft (as
-        rule_floors does); the maximum always binds. No rules: ``w``
-        unchanged."""
+    def _rule_window(self, net_id: int, layer: Optional[str]
+                     ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+        """(the least width a custom rule allows ``net_id`` on ``layer``, the
+        least the Board Setup minimum does where no custom rule replaces it,
+        the most any rule allows), each None where nothing sets one, at
+        KiCad's own values. Kept with the rules, per (net, layer): every rung
+        of a ladder is a config of its own, all of one board."""
         rules = self.rules
-        if rules is None or not (getattr(rules, 'rules', None)
-                                 or getattr(rules, 'board_min', None)):
-            return w
-        from fab_tiers import get_escalation_policy
-        policy = get_escalation_policy()[0]
-        cache = self.__dict__.get('_rule_width_bounds_cache')
-        # The bounds depend on the rules object and the escalation policy, both
-        # of which a caller may replace on a live config (install_design_rules,
-        # set_escalation_policy): a cache filled under other rules or another
-        # policy is dropped, not consulted.
-        if cache is None or cache.get('_rules') is not rules or cache.get('_policy') != policy:
-            cache = {'_rules': rules, '_policy': policy}
-            self.__dict__['_rule_width_bounds_cache'] = cache
+        cache = rules.__dict__.setdefault('_width_windows', {})
         key = (net_id, layer)
         if key not in cache:
-            lo = hi = None
+            custom = setup = hi = None
             try:
                 c = rules.resolve_for_copper(
                     'track_width', rules.item_for_net(net_id, 'track', layer),
                     None, layer)
-                # KiCad's own minimum, not the fab tier's floor (as _neck_rule_min).
-                lo = c.kicad_min if c.fab_bound else c.min
+                # KiCad's own minimum, not the fab tier's floor, which the
+                # run's own nominal width may already sit under
+                lo = (c.kicad_min if c.fab_bound else c.min) or None
+                custom, setup = (lo, None) if c.min_rule is not None else (None, lo)
                 hi = c.max
-                if policy == 'fab':
-                    lo = lo if c.min_rule is not None else None
             except Exception:                                  # noqa: BLE001
                 pass
-            cache[key] = (lo, hi)
-        lo, hi = cache[key]
+            cache[key] = (custom, setup, hi)
+        return cache[key]
+
+    def _has_width_rules(self) -> bool:
+        rules = self.rules
+        return rules is not None and bool(getattr(rules, 'rules', None)
+                                          or getattr(rules, 'board_min', None))
+
+    def rule_width_bounds(self, net_id: int, layer: Optional[str], w: float) -> float:
+        """``w`` clamped into the track_width [min, max] a .kicad_dru rule /
+        Board Setup declares for ``net_id`` on ``layer``: THE window every
+        step that picks a width asks, whatever it picks it for. The
+        power-width channel is a scalar that outranks the per-layer map, and
+        the width-preserving re-routes (reconciliation, plane-repair
+        reconnect, rip victims) feed a net's dominant routed width through
+        it: a net whose rule is 0.18 mm outside and 0.102 mm inside came back
+        at 0.102 on B.Cu. A rule is a DRC constraint, so no scalar may leave
+        it. Under --escalation fab the minimum binds only where a custom rule
+        (the .kicad_dru) sets it, a Board Setup minimum staying soft (as
+        rule_floors does), and under board a Board Setup minimum the run's
+        own request is below is stale (fab_tiers.board_minimum_held); the
+        maximum always binds. No rules: ``w`` unchanged. A pass that NECKS a
+        track asks `neck_floor`, which knows the rule area it lies in too."""
+        if not self._has_width_rules():
+            return w
+        custom, setup, hi = self._rule_window(net_id, layer)
+        lo = custom
+        if setup is not None:
+            from fab_tiers import board_minimum_held
+            lo = board_minimum_held('track_width', setup)
         if lo is not None and w < lo - 1e-9:
             w = float(lo)
         if hi is not None and w > hi + 1e-9:      # the maximum binds last
             w = float(hi)
         return w
+
+    def drawn_width(self, net_id: int, layer: Optional[str], w: float) -> float:
+        """``w``, a width the run was asked for (its track width, a class's,
+        an impedance's), as ``net_id`` is drawn on ``layer``: clamped into the
+        window of the CUSTOM rules there, as KiCad's router treats a custom
+        size against a rule (#2014). A Board Setup minimum does not raise a
+        request; it bounds the descents (`rule_width_bounds`)."""
+        if not self._has_width_rules():
+            return w
+        custom, _setup, hi = self._rule_window(net_id, layer)
+        if custom is not None and w < custom - 1e-9:
+            w = float(custom)
+        if hi is not None and w > hi + 1e-9:
+            w = float(hi)
+        return w
+
+    def neck_floor(self, net_id: int, layer: str, w: float, seg=None) -> float:
+        """The width a neck to ``w`` may really draw ``net_id`` at on
+        ``layer``: `rule_width_bounds`, and, given the track ``seg`` it
+        narrows, what the rule area the track lies in allows instead
+        (area_clearance.neck_floor_at: a rule with a place). Every pass that
+        makes a laid or planned track narrower asks this. Where the track
+        does not clear its neighbour at it, it is not drawn narrower: the
+        clearance is what the run reports."""
+        own = self.rule_width_bounds(net_id, layer, w)
+        if seg is None or self.area_clearance is None:
+            return own
+        from area_clearance import neck_floor_at
+        return neck_floor_at(self, seg, w, own)
 
     def track_floor(self, net_id: int, layer: Optional[str], fab_value: float) -> float:
         """The narrowest track a descent may deliver on ``net_id``: the fab
@@ -1299,6 +1344,11 @@ class GridRouteConfig:
         5. Layer-specific width (layer_widths, for impedance control)
         6. Default track_width
 
+        Whichever rung gives it, the width is drawn inside the window the
+        board's custom rules set the net on that layer (`drawn_width`): a
+        width is asked for once and holds on every layer, a rule may bind on
+        one alone.
+
         Args:
             net_id: The net ID to get width for
             layer: The layer name
@@ -1311,6 +1361,10 @@ class GridRouteConfig:
             return self.rule_width_bounds(
                 net_id, layer,
                 max(self.power_net_widths[net_id], self.track_width))
+        return self.drawn_width(net_id, layer, self._asked_track_width(net_id, layer))
+
+    def _asked_track_width(self, net_id: int, layer: str) -> float:
+        """`get_net_track_width` below its power rung, before the rules."""
         if self.net_layer_widths and net_id in self.net_layer_widths:
             # #521: per-net per-layer widths reapplied from a stored impedance
             # declaration (.kicad_pro net_impedance) -- a redo of an

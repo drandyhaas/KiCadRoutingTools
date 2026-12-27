@@ -801,9 +801,11 @@ def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
     epoch = getattr(parent_pcb, '_copper_epoch', 0)
     # #1853: the terminal escalation's last rung builds without the hole
     # rules at a geometry a rung before it built with them
+    # (and a rung may reserve a width of its own on each layer)
     key = (net_id, scope_key, epoch, cfg.grid_step, cfg.clearance,
            cfg.track_width, cfg.via_size, cfg.via_drill,
-           getattr(cfg, 'hole_rules', None) is not None)
+           getattr(cfg, 'hole_rules', None) is not None,
+           tuple(sorted(cfg.layer_widths.items())) if cfg.reserve_layer_widths else ())
     entry = cache.get(key)
     if entry is None:
         pristine = (_delta_rescue_map(board, cfg, net_id, net_clearances,
@@ -894,6 +896,12 @@ def _via_step_down(config, net_id, **kw):
     return replace(config, net_via_sizes=nvs, **kw)
 
 
+def _rule_minimums(config, net_id) -> Dict[str, float]:
+    """{layer: the narrowest track the board's rules let the net have there},
+    0.0 where none asks (`GridRouteConfig.rule_floors`)."""
+    return {l: config.rule_floors(net_id, l).get('track_width') or 0.0 for l in config.layers}
+
+
 def _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=False):
     """The scoped retry ladder for one net (see module docstring). keep_width: a
     net of the run's one width keeps it on the floor rungs too, necked to the
@@ -933,10 +941,19 @@ def _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=False):
     rescue_track = min(nominal_w, fab_track,
                        (config.netclass_width_floors or {}).get(
                            net_id, nominal_w))
-    # #530: never below the net's own .kicad_dru / Board Setup minimum.
-    _rf = config.rule_floors(net_id, config.layers[0]).get('track_width')
-    if _rf:
-        rescue_track = min(nominal_w, max(rescue_track, _rf))
+    # #530: never below the net's own .kicad_dru / Board Setup minimum, on each
+    # layer that layer's own: read off the first layer alone, a rule for
+    # another layer held nothing. Where they differ, the rung's maps reserve
+    # each layer's width as it is, so a net held wide on one layer is measured
+    # there at that width and stays narrow on the others.
+    asks, by_layer = _rule_minimums(config, net_id), dict(layer_widths={})
+    if len(set(asks.values())) > 1:
+        own = {l: min(config.get_net_track_width(net_id, l), max(rescue_track, ask))
+               for l, ask in asks.items()}
+        by_layer = dict(layer_widths=own, reserve_layer_widths=True)
+        rescue_track = min(own.values())
+    elif any(asks.values()):
+        rescue_track = min(nominal_w, max(rescue_track, *asks.values()))
     # #1033: the rescued net KEEPS its power width, so each rung routes it the
     # way the main router does -- at the requested width where that fits,
     # necked to the rung's floor width (track_width below) only where it
@@ -954,7 +971,7 @@ def _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=False):
     if not may_narrow():
         # --escalation off: the finer grid is the only retry. Width, power
         # width and clearance stay exactly what was asked (#842).
-        rescue_track = nominal_w
+        rescue_track, by_layer = nominal_w, dict(layer_widths={})
         power_widths = dict(config.power_net_widths)
         fab_clear = config.clearance
     floor_clearance = config.clearance
@@ -962,7 +979,7 @@ def _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=False):
                                        defaults.RESCUE_CLEARANCE_STEPS):
         floor_clearance = clearance
         rungs.append(replace(config, grid_step=fine_grid, clearance=clearance,
-                             track_width=rescue_track, layer_widths={},
+                             track_width=rescue_track, **by_layer,
                              power_net_widths=power_widths,
                              max_iterations=max_iters))
     # Via step-down rungs: the ladder above never shrinks the VIA, so a
@@ -989,7 +1006,7 @@ def _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=False):
             warn_fab_escalation(f"net rescue net_{net_id}")
         rungs.append(_via_step_down(config, net_id, grid_step=fine_grid,
                                     clearance=floor_clearance,
-                                    track_width=rescue_track, layer_widths={},
+                                    track_width=rescue_track, **by_layer,
                                     power_net_widths=power_widths,
                                     via_size=v_dia, via_drill=v_drill,
                                     max_iterations=max_iters))
@@ -3759,8 +3776,11 @@ def _size_escalation_ladder(config, pcb_data, net_id):
 
     # Per-layer widths (net_layer_widths: an impedance declaration or a
     # layer-scoped width rule, #1983) march layer by layer; a single width
-    # taken from layers[0] would draw the outer width on inner layers.
-    _own_layers = (config.net_layer_widths or {}).get(net_id) or {}
+    # taken from layers[0] would draw the outer width on inner layers. So
+    # does a net of one width whose floor a rule raises on some layers only:
+    # the first layer's alone was asked, and the others went to the fab floor.
+    _own_layers = ((config.net_layer_widths or {}).get(net_id)
+                   or len(set(_rule_minimums(config, net_id).values())) > 1)
     spans = {l: _layer_span(l) for l in config.layers} if _own_layers else {}
     w0, w_floor = _layer_span(config.layers[0])
     width_travel = (any(a - b > 1e-9 for a, b in spans.values()) if spans

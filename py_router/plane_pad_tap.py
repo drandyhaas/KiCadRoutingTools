@@ -225,13 +225,14 @@ def fab_floor_clearance_track(pcb_data: PCBData):
     return floors['clearance'], floors['track_width']
 
 
-def fine_tap_configs(config: GridRouteConfig, pad: Pad, pcb_data: PCBData):
+def fine_tap_configs(config: GridRouteConfig, pad: Pad, pcb_data: PCBData, pad_layer=None):
     """Yield progressively tighter tap configs for a fine-pitch pad: a finer grid
     and a narrowed track (floored at the fab track minimum), with the clearance
     stepped DOWN from the caller's value toward the fab clearance floor for the
     board's layer count. Never coarser/wider than the caller already uses. The via
     is NOT shrunk here -- the caller chooses the via, so fab-capability via gating
-    lives in one place. Replaces the single hard-coded fine-parameter jump (#226)."""
+    lives in one place. Replaces the single hard-coded fine-parameter jump (#226).
+    ``pad_layer``: the layer the tap is laid on, whose rules hold its width."""
     fab_clear, fab_track = fab_floor_clearance_track(pcb_data)
     fine_grid = min(config.grid_step, FINE_TAP_GRID_STEP)
     from fab_tiers import may_narrow, note_narrowing
@@ -242,7 +243,7 @@ def fine_tap_configs(config: GridRouteConfig, pad: Pad, pcb_data: PCBData):
         return
     # Narrow the tap track to fit between fine-pitch pads, never below the fab
     # floor (raised to the board's own minimum under --escalation board).
-    fab_track = config.track_floor(getattr(pad, 'net_id', 0) or 0, None, fab_track)  # #530
+    fab_track = config.track_floor(getattr(pad, 'net_id', 0) or 0, pad_layer, fab_track)  # #530
     # #530: the tap's clearance may step down only to the tapped net's own
     # floors (its class clearance for a non-Default net, .kicad_dru rules).
     try:
@@ -257,7 +258,7 @@ def fine_tap_configs(config: GridRouteConfig, pad: Pad, pcb_data: PCBData):
     _tap_net = getattr(pad, 'net_id', 0) or 0
     try:
         _req_w = max(config.track_width,
-                     config.get_net_track_width(_tap_net, config.layers[0]))
+                     config.get_net_track_width(_tap_net, pad_layer or config.layers[0]))
     except Exception:                                          # noqa: BLE001
         _req_w = config.track_width
     note_narrowing(getattr(pad, 'net_id', None), 'track_width', _req_w,
@@ -2138,7 +2139,7 @@ def tap_pad_with_escalation(
             if vrung > 0:
                 warn_fab_escalation(f"plane tap {pad.component_ref}.{pad.pad_number}")
         via_config = replace(config, via_size=fine_via_size, via_drill=fine_via_drill)
-        for fine_config in fine_tap_configs(via_config, pad, pcb_data):
+        for fine_config in fine_tap_configs(via_config, pad, pcb_data, pad_layer):
             result = try_tap_pad(
                 pad, pad_layer, net_id, pcb_data, fine_config,
                 min(max_search_radius, FINE_TAP_SEARCH_RADIUS),

@@ -2068,7 +2068,7 @@ def _direct_sliver_weld(pcb_data, net_id, ax, ay, bx, by, layer, config,
     if d > 1.0:
         return None
     ux, uy = ((bx - ax) / d, (by - ay) / d) if d > 1e-9 else (1.0, 0.0)
-    w = config.track_width
+    w = config.rule_width_bounds(net_id, layer, config.track_width)
     clr = config.clearance
     ext = max(0.05, w)
     x1, y1 = ax - ux * ext, ay - uy * ext

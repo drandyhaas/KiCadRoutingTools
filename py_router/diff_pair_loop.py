@@ -7,7 +7,7 @@ extracted from route.py for better maintainability.
 from __future__ import annotations
 
 import time
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 from routing_state import RoutingState, record_pair_rip_ancestry, diff_pair_rip_exclude
 from routing_config import DiffPairNet
@@ -203,23 +203,55 @@ def _annotate_pair_lengths(result, pair, pcb_data, config):
         result['route_length'] = centreline + (p_stub + n_stub) / 2
 
 
+def pair_width_floors(config, pcb_data, pair) -> Dict[str, float]:
+    """{layer: the narrowest the pair's members may be drawn on it}: the fab
+    floor, raised to what a rule of the board asks of either member there
+    (config.rule_width_bounds). A rule may bind on one layer alone."""
+    from single_ended_routing import _fab_track_floor
+    fab = _fab_track_floor(pcb_data)
+    return {l: max(config.rule_width_bounds(n, l, fab) for n in (pair.p_net_id, pair.n_net_id))
+            for l in config.layers}
+
+
+def pair_width_holds(config, pcb_data, pair) -> List[dict]:
+    """The rules of the board that keep the pair wider than the fab floor, on
+    the layers it may run on: [{'layers': [..], 'min': mm, 'rule': the
+    .kicad_dru rule's name, None for the Board Setup minimum}]."""
+    from single_ended_routing import _fab_track_floor
+    fab, floors, rows = _fab_track_floor(pcb_data), pair_width_floors(config, pcb_data, pair), {}
+    for l in list(config.routable_layers()) or list(config.layers):
+        if floors[l] <= fab + 1e-9:
+            continue
+        mins = [config.custom_track_min(n, l) for n in (pair.p_net_id, pair.n_net_id)]
+        rule = next((r for w, r in mins if w and w >= floors[l] - 1e-9), None)
+        rows.setdefault((floors[l], rule), []).append(l)
+    return [{'layers': ls, 'min': round(w, 4), 'rule': r} for (w, r), ls in rows.items()]
+
+
+def width_holds_text(holds) -> str:
+    """`pair_width_holds` in words, '' for none."""
+    return '; '.join(f"{', '.join(h['layers'])} no narrower than {h['min']:g} mm by "
+                     + (f".kicad_dru rule '{h['rule']}'" if h['rule'] else "the Board Setup minimum")
+                     for h in holds)
+
+
 def narrow_pair_rungs(config, pcb_data, pair) -> List[float]:
     """#1742: the widths a pair that fits at no layer width is tried at, widest
-    first: one grid step apart below the widest layer width, down to the fab
-    floor (the escalation ladder's floor, raised to the members' own rules).
-    Empty unless the run routes pairs at per-layer (impedance) widths above
-    that floor."""
+    first: one grid step apart below the widest layer width, down to the floor
+    of the layer that goes lowest (`pair_width_floors`; every other layer stays
+    at its own, `narrowed_pair_config`). Empty unless the run routes pairs at
+    per-layer (impedance) widths above their floors."""
     if not getattr(config, 'layer_widths', None):
         return []
-    from single_ended_routing import _fab_track_floor
     from diff_pair_custody import DRAWN_WIDTH_TOL
     layers = [l for l in config.routable_layers()] or list(config.layers)
-    full = max(config.get_track_width(l) for l in layers)
-    fab = _fab_track_floor(pcb_data)
-    floor = max(config.track_floor(pair.p_net_id, None, fab),
-                config.track_floor(pair.n_net_id, None, fab))
-    if full <= floor + 1e-6:
+    floors = pair_width_floors(config, pcb_data, pair)
+    # (a layer already at its floor offers the pair nothing narrower)
+    free = [l for l in layers if config.get_track_width(l) > floors[l] + 1e-6]
+    if not free:
         return []
+    full = max(config.get_track_width(l) for l in layers)
+    floor = min(floors[l] for l in free)
     rungs = []
     w = full - config.grid_step
     while w > floor + 1e-6:
@@ -243,20 +275,25 @@ def _width_runs(segs):
     return runs
 
 
-def narrowed_pair_config(config, width, gaps=None):
-    """`config` with every layer's pair width capped at `width` (#1742); the
-    call's track width (the connectors') too where it is wider. `gaps`
-    ({layer: gap}, #1747) sets the P/N gap of a narrowed layer."""
+def narrowed_pair_config(config, width, gaps=None, floors=None):
+    """`config` with every layer's pair width capped at `width` (#1742), or at
+    the layer's own floor (`floors`, `pair_width_floors`) where that is above
+    it; the call's track width (the connectors') too where it is wider -- a
+    connector is drawn inside its layer's rule (diff_pair_routing._leg_width).
+    `gaps` ({layer: gap}, #1747) sets the P/N gap of a narrowed layer."""
+    floors = floors or {}
     return replace(config,
-                   layer_widths={l: min(w, width) for l, w in config.layer_widths.items()},
+                   layer_widths={l: min(w, max(width, floors.get(l, 0.0)))
+                                 for l, w in config.layer_widths.items()},
                    track_width=min(config.track_width, width),
                    pair_layer_gaps=dict(gaps or {}))
 
 
-def narrowed_pair_gaps(config, pcb_data, width, target, gap_floor):
+def narrowed_pair_gaps(config, pcb_data, width, target, gap_floor, floors=None):
     """#1747: {layer: (gap, zdiff)} for each layer whose pair width `width`
     narrows: the P/N gap that holds the differential impedance `target`
-    (ohms, coplanar gap) at `width` there, no wider than the pair's gap
+    (ohms, coplanar gap) at `width` there (at the layer's own floor in `floors`
+    where that is above it), no wider than the pair's gap
     (`config.diff_pair_gap`) and no narrower than `gap_floor`, the gap the
     clearance between P and N allows (None: the pair's gap). A narrower
     trace raises Zdiff and a narrower gap lowers it, so the stretch that does
@@ -271,9 +308,10 @@ def narrowed_pair_gaps(config, pcb_data, width, target, gap_floor):
     routable = set(config.routable_layers()) or set(config.layers)
     out = {}
     for layer, lw in config.layer_widths.items():
-        if lw <= width + 1e-9 or layer not in routable:
+        w = max(width, (floors or {}).get(layer, 0.0))
+        if lw <= w + 1e-9 or layer not in routable:
             continue
-        got = differential_gap_for_impedance(pcb_data, layer, width, ohms, floor, gap,
+        got = differential_gap_for_impedance(pcb_data, layer, w, ohms, floor, gap,
                                              coplanar_gap=coplanar)
         if got is not None:
             out[layer] = (got[0], round(got[1], 1))
@@ -317,11 +355,13 @@ def _route_narrowed_to_fit(state, pair, pair_name, config):
     target = getattr(state, 'pair_narrow_target', None)
     gap_floor = (getattr(state, 'pair_gap_floors', None) or {}).get(pair.p_net_id)
 
+    floors = pair_width_floors(config, state.pcb_data, pair)
+
     def attempt(width):
-        gz = narrowed_pair_gaps(config, state.pcb_data, width, target, gap_floor)
+        gz = narrowed_pair_gaps(config, state.pcb_data, width, target, gap_floor, floors)
         gaps = {l: g for l, (g, _z) in gz.items()}
-        ncfg = narrowed_pair_config(config, width, gaps)
-        key = (geom, width, tuple(sorted(gaps.items())))
+        ncfg = narrowed_pair_config(config, width, gaps, floors)
+        key = (geom, width, tuple(sorted(gaps.items())), tuple(sorted(ncfg.layer_widths.items())))
         if key not in cache:
             cache[key] = builder(ncfg, geom)
         nobs, stubs = pair_map(cache[key], ncfg)
@@ -343,15 +383,19 @@ def _route_narrowed_to_fit(state, pair, pair_name, config):
             res['pair_narrowed_gaps'] = gz
         return res
 
+    held = width_holds_text(pair_width_holds(config, state.pcb_data, pair))
+    held = f" ({held})" if held else ''
     print(f"  Narrowing {pair_name} to fit: both members from "
           f"{max(config.get_track_width(l) for l in config.layers):.4f}mm "
-          f"toward the {rungs[-1]:.4f}mm floor")
+          f"toward the {rungs[-1]:.4f}mm floor{held}")
     for w in rungs:
         res = attempt(w)
         if res is not None:
-            res['pair_narrowed_to'] = w
+            # (a layer it runs on may stand at a floor of its own above that)
+            res['pair_narrowed_to'] = min((max(w, floors.get(s.layer, w)) for s in
+                                           res.get('new_segments') or ()), default=w)
             return res
-    print(f"  No coupled route at any width down to the {rungs[-1]:.4f}mm floor")
+    print(f"  No coupled route at any width down to the {rungs[-1]:.4f}mm floor{held}")
     return None
 
 
@@ -384,7 +428,15 @@ def couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route, se_summary) ->
         if _pgeom:
             _dw, _dg = _pgeom.get(pair.p_net_id, (config.track_width, config.diff_pair_gap))
             config = replace(config, track_width=_dw, diff_pair_gap=_dg)
+        # why the pair is not coupled, where a rule of the board had a part in
+        # it: the run says so (`single_ended_followup_lines`, `pair_reports`)
+        holds = pair_width_holds(config, pcb_data, pair) if getattr(config, 'layer_widths', None) else []
+        if holds:
+            record_pair_diag(state, pair_name, width_held=holds)
         if not narrow_pair_rungs(config, pcb_data, pair):
+            if holds:
+                print(f"\n[{pair_name}] no coupled route at its layer widths, and none narrower is "
+                      f"allowed: {width_holds_text(holds)}")
             continue
         own = (pair.p_net_id, pair.n_net_id)
         fallback = [state.routed_results[n] for n in own
@@ -430,7 +482,7 @@ def couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route, se_summary) ->
             for key in ('attempted', 'routed', 'partial', 'failed'):
                 if nm in se_summary.get(key, ()):
                     se_summary[key].remove(nm)
-        for key in ('se_fallback', 'reason', 'stage', 'blocking_nets'):
+        for key in ('se_fallback', 'reason', 'stage', 'blocking_nets', 'width_held'):
             diag.pop(key, None)
         state.__dict__.setdefault('narrowed_pairs', {})[pair.p_net_id] = \
             nar['pair_narrowed_to']

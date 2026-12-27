@@ -398,7 +398,8 @@ def _reuse_nearby_same_net_via(pcb_data, stub, new_layer, config, segment_mods,
     copper to barrel) and on new_layer (barrel to the moved stub) replace the
     new hole. Connectors are validated against foreign pads and tracks with
     the same validators the swap paths use; on any doubt the caller falls
-    back to the normal new-via path (whose fit funnel decides). Extends
+    back to the normal new-via path (whose fit funnel decides). Each is as
+    wide as the moved stub, inside the width window of its own layer. Extends
     issue #282 barrel-covers-pad reuse to the near-miss case. Returns True
     on reuse."""
     # Fab-tier-aware floor (the old hardcoded 0.2 ignored --fab-tier /
@@ -432,7 +433,8 @@ def _reuse_nearby_same_net_via(pcb_data, stub, new_layer, config, segment_mods,
     for layer in {stub.layer, new_layer}:
         for way in eight_ways.ways((stub.pad_x, stub.pad_y), (ev.x, ev.y)):
             its = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1],
-                           width=width, layer=layer, net_id=stub.net_id) for a, b in zip(way, way[1:])]
+                           width=config.rule_width_bounds(stub.net_id, layer, width),
+                           layer=layer, net_id=stub.net_id) for a, b in zip(way, way[1:])]
             if stub_clear_of_foreign_pads(its, layer, stub.net_id, pcb_data, config, set())[0] and \
                     stub_clear_of_foreign_tracks(its, layer, stub.net_id, pcb_data, config, set())[0]:
                 connectors += its

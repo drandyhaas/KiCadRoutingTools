@@ -159,7 +159,7 @@ DESIGN_RULES_PER_RUN = ('unsupported_rules', 'scoped_clearance', 'kicad_refuses_
 #: outermost run re-grades them once on the copper it SHIPS and passes that
 #: grade as `step_rules`, which replaces them.
 STEP_RULE_KEYS = ('annular_rules', 'via_rules', 'edge_rules', 'hole_rules',
-                  'board_setup_vias')
+                  'width_rules', 'board_setup_vias')
 
 
 def stamp_design_rules(doc: Dict, design_rules, step_rules=None) -> None:

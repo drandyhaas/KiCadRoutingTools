@@ -871,6 +871,13 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
         return [Segment(start_x=p[0], start_y=p[1], end_x=q[0], end_y=q[1],
                         width=width, layer=layer, net_id=nid) for p, q in pieces]
 
+    from single_ended_routing import _neck_floor
+
+    def _ruled(nid, layer, width, *line):
+        """the width of a connector along ``line``, `width` or what a rule of
+        the board asks of it there"""
+        return _neck_floor(config, Segment(*line, width, layer, nid), width)
+
     joints = 0
     new_conns = []
     for (net_id, layer), ends in dangles.items():
@@ -890,7 +897,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 gap = math.hypot(xi - xj, yi - yj)
                 cap = (wi + wj) / 2.0
                 if SOFT_JOINT_MIN_GAP < gap < cap - 1e-6:
-                    w = min(wi, wj)
+                    w = _ruled(net_id, layer, min(wi, wj), xi, yi, xj, yj)
                     got = clean_way(
                         (xi, yi), (xj, yj),
                         lambda *q: (inside_flank((oi, oj), *q, w)
@@ -953,13 +960,12 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 if _via_pad_track_served(vp_segs, vp_layer, vx, vy, vr, p,
                                          point_to_pad_distance, rk):
                     continue
-                # A custom rule's track_width minimum on this net and layer
-                # holds the connector: drawn at it, or not drawn where the pad
-                # or barrel is narrower (the graze then stays for DRC).
-                _cm = (config.custom_track_min(vp_net, vp_layer)[0] or 0.0
-                       if hasattr(config, 'custom_track_min') else 0.0)
-                w2 = min(max(_vp_tw, _cm), p.size_x, p.size_y, 2 * vr)
-                if w2 < _cm - 1e-9:
+                # What a rule of the board asks of this net there holds the
+                # connector: drawn at it, or not drawn where the pad or barrel
+                # is narrower (the graze then stays for DRC).
+                line = (vx, vy, p.global_x, p.global_y)
+                w2 = min(_ruled(vp_net, vp_layer, _vp_tw, *line), p.size_x, p.size_y, 2 * vr)
+                if _ruled(vp_net, vp_layer, w2, *line) > w2 + 1e-9:
                     continue
                 got = clean_way_into(
                     vx, vy, p, w2, (p.global_x, p.global_y),
@@ -1037,11 +1043,12 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
             by = round(target.global_y + tlx * ssn + tly * cc, 4)
             if math.hypot(bx - ex, by - ey) < 1e-4:
                 continue
+            wc = _ruled(s.net_id, s.layer, w, ex, ey, bx, by)
             got = clean_way((ex, ey), (bx, by),
-                            lambda *q: clears(s.net_id, *q, s.layer, w), step)
+                            lambda *q: clears(s.net_id, *q, s.layer, wc), step)
             if got is None:
                 continue  # connector would graze foreign copper: leave for DRC
-            web_conns += laid(got, w, s.layer, s.net_id)
+            web_conns += laid(got, wc, s.layer, s.net_id)
             joints += 1
             break  # one connector firms the joint; move to the next segment
 
@@ -1085,7 +1092,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
         key = (s.net_id, s.layer, rk(ex, ey))
         if key in done_ends:
             continue
-        w, r = s.width, (getattr(v, 'size', 0.0) or 0.0) / 2.0
+        w, r = _ruled(s.net_id, s.layer, s.width, ex, ey, v.x, v.y), (getattr(v, 'size', 0.0) or 0.0) / 2.0
         bx, by = ex, ey              # where the bridge starts
         cut = (id(s) in routed_ids and not is_immutable_copper(s)
                and ep_count[key] == 1 and math.hypot(ox - v.x, oy - v.y) > r)
@@ -1451,6 +1458,7 @@ def snap_stub_gaps(results, pcb_data: PCBData, scope_net_ids, config,
             continue  # #337: never snap an immutable-art endpoint
         segs_by_net_layer.setdefault((s.net_id, s.layer), []).append(s)
 
+    from single_ended_routing import _neck_floor
     for net_id in scope_net_ids:
         net = pcb_data.nets.get(net_id)
         if net is None:
@@ -1481,8 +1489,7 @@ def snap_stub_gaps(results, pcb_data: PCBData, scope_net_ids, config,
                     if any(via_on_layer(v, lyr) and math.hypot(px - v.x, py - v.y)
                            <= getattr(v, 'size', 0.0) / 2 + 1e-6 for v in net_vias):
                         continue
-                    w = s.width
-                    limit = max_gap_factor * w
+                    limit = max_gap_factor * s.width
                     best = None  # (gap, target_point)
                     # nearest same-net trace on this layer (a real T-junction);
                     # never sense copper (#1279, _sense_copper)
@@ -1548,6 +1555,8 @@ def snap_stub_gaps(results, pcb_data: PCBData, scope_net_ids, config,
                     if best is None or not (1e-4 < best[0] <= limit):
                         continue  # already touching, no target, or gap too big
                     tx, ty = best[1]
+                    # (as wide as its stub, or what a rule of the board asks there)
+                    w = _neck_floor(config, Segment(px, py, tx, ty, s.width, lyr, net_id), s.width)
 
                     # Don't add a connector coincident with an existing same-net
                     # segment (issue #209): the endpoint only looked loose because
@@ -1762,6 +1771,27 @@ class PlaneCleanupDelta(NamedTuple):
         return not (self.connectors or self.segments_to_remove or self.vias_to_remove)
 
 
+def plane_cleanup_config(pcb, clearance: float, grid_step: float,
+                         board_edge_clearance: float, held=None):
+    """What the plane clean-up's passes read of a config: its three sizes and,
+    where the board has rules, the window its connectors and necks are drawn
+    in (`GridRouteConfig.rule_width_bounds`, `neck_floor`). ``held``: the
+    config of the run whose copper is cleaned; without one the rules beside
+    ``pcb`` are read."""
+    from types import SimpleNamespace
+    if held is None:
+        from area_clearance import install
+        from check_drc import board_design_rules
+        from routing_config import GridRouteConfig
+        held = GridRouteConfig(layers=list(getattr(pcb.board_info, 'copper_layers', None) or ()),
+                               clearance=clearance, grid_step=grid_step)
+        held.rules = board_design_rules(pcb)
+        install(held, pcb)
+    return SimpleNamespace(clearance=clearance, grid_step=grid_step,
+                           board_edge_clearance=board_edge_clearance,
+                           rule_width_bounds=held.rule_width_bounds, neck_floor=held.neck_floor)
+
+
 def compute_plane_copper_cleanup(pcb, plane_net_names, clearance: float,
                                  grid_step: float, board_edge_clearance: float,
                                  progress_callback=None) -> "PlaneCleanupDelta":
@@ -1787,7 +1817,6 @@ def compute_plane_copper_cleanup(pcb, plane_net_names, clearance: float,
     defaulted: a run that left it out graded its connectors at the track
     clearance alone and shipped them inside the edge clearance.
     """
-    from types import SimpleNamespace
     from cleanup_pipeline import run_post_route_cleanup
 
     names = set(plane_net_names)
@@ -1796,8 +1825,7 @@ def compute_plane_copper_cleanup(pcb, plane_net_names, clearance: float,
         return PlaneCleanupDelta([], [], [], 0)
 
     plane_results: list = []
-    _cfg = SimpleNamespace(clearance=clearance, grid_step=grid_step,
-                           board_edge_clearance=board_edge_clearance)
+    _cfg = plane_cleanup_config(pcb, clearance, grid_step, board_edge_clearance)
     _outcome = run_post_route_cleanup(
         plane_results, pcb, scope, _cfg,
         label='Plane ', phantom=False, via_nudge=False, neck=False,
@@ -4611,7 +4639,9 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
 
     Only segments that (a) violate at full width AND (b) clear at the default width
     are necked -- a legitimately-clear wide trunk is left alone, and a violation
-    necking can't fix is left for the DRC report. Returns the count necked.
+    necking can't fix is left for the DRC report. The default width is no less
+    than what a rule of the board asks of the net on the layer, or in the rule
+    area the segment lies in (config.neck_floor). Returns the count necked.
     """
     from net_queries import expand_pad_layers
     from collections import defaultdict
@@ -4636,6 +4666,9 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
     for r in ticking(results):
         for seg in r.get('new_segments', []):
             default_w = config.get_track_width(seg.layer)
+            if seg.width <= default_w + 1e-9:
+                continue
+            default_w = config.neck_floor(seg.net_id, seg.layer, default_w, seg)
             if seg.width <= default_w + 1e-9:
                 continue
             own = _own(seg.net_id)
@@ -6030,7 +6063,7 @@ def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
                 # Removal would open a soft joint: neck to clear instead.
                 from single_ended_routing import (_seg_foreign_pad_dist as _fpd,
                                                   _seg_foreign_via_dist as _fvd,
-                                                  _fab_track_floor)
+                                                  _fab_track_floor, _neck_floor)
                 eff = _eff(s.net_id)  # #436 own-net floor; foreign class folded
                 d = min(_fpd(pcb_data, s.net_id, s.start_x, s.start_y,
                              s.end_x, s.end_y, s.layer,
@@ -6050,9 +6083,9 @@ def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
                             d = dd
                 allowed = 2.0 * (d - eff - 1e-4)
                 floor = _fab_track_floor(pcb_data)
-                if config is not None and hasattr(config, 'custom_track_min'):
-                    # never below a custom rule's minimum
-                    floor = max(floor, config.custom_track_min(s.net_id, s.layer)[0] or 0.0)
+                if config is not None:
+                    # never below what a rule of the board asks of it there
+                    floor = _neck_floor(config, s, floor)
                 if (allowed >= floor - 1e-9 and allowed < s.width - 1e-9
                         and id(s) in routed_seg_ids):
                     # Necking mutates width in place, which only the writer's
@@ -9657,7 +9690,8 @@ def merge_close_route_vias(results, segs_by_net, vias_by_net, pcb_data, config,
                                          area=getattr(config, 'area_clearance', None))
                         and edge_ok(keep.x, keep.y, drop.x, drop.y, w, clr)):
                     w = math.floor(waist * 1e4) / 1e4
-                    if w < min_width() - 1e-9:
+                    if w < min_width() - 1e-9 or \
+                            config.rule_width_bounds(nid, layer, w) > w + 1e-9:
                         return None
             bridges.append(Segment(start_x=keep.x, start_y=keep.y,
                                    end_x=drop.x, end_y=drop.y, width=w,

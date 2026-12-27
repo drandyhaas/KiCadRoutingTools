@@ -1830,6 +1830,13 @@ def _fab_track_floor(pcb_data) -> float:
     return fab_floors(n)['track_width']
 
 
+def _neck_floor(config, seg, width):
+    """`width` as the track `seg` may be necked to it (config.neck_floor; a
+    caller's bare namespace of sizes has no rules)."""
+    ask = getattr(config, 'neck_floor', None)
+    return ask(seg.net_id, seg.layer, width, seg) if ask is not None else width
+
+
 #: An edge gap within this of the rule is AT the rule (#1159). 1 nm: the writer
 #: emits coordinates to 1 nm, so nothing finer survives into the file.
 NECK_GRAZE_TOL = 1e-6
@@ -2219,16 +2226,15 @@ def _neck_terminal_grazes(segments, term_pts, pcb_data, net_id, config, floor=No
     that merely violates clearance (which stays a visible DRC flag).
 
     `floor` defaults to the board's fab track-width minimum (issue #176): necking
-    to the grid step (0.05 mm) used to emit sub-fab-floor copper.
+    to the grid step (0.05 mm) used to emit sub-fab-floor copper. A rule of the
+    board raises it track by track, on the layer each is on (config.neck_floor).
 
     ``area_neck`` (#1843) first necks ``segments`` to a rule area's track
     width (`area_clearance.narrow_tracks`), which SPLITS tracks and rewrites
     the list: pass False when ``segments`` is a subset of the route's list
     (the pieces would land in the subset only), after necking the whole."""
     if floor is None:
-        # #530: the fab floor raised to this net's own rule / board minimum.
-        floor = config.track_floor(net_id, None, _fab_track_floor(pcb_data)) \
-            if hasattr(config, 'track_floor') else _fab_track_floor(pcb_data)
+        floor = _fab_track_floor(pcb_data)
     necked = 0
     hard = []
     # #1843: the width passes before this one rebuild every width
@@ -2252,11 +2258,11 @@ def _neck_terminal_grazes(segments, term_pts, pcb_data, net_id, config, floor=No
             # diff-pair stub end) may neck to that track's width: copper that
             # wide already ends there, so a terminal no wider adds nothing at
             # the junction, where the graze sits.
-            # In a rule area with a track_width minimum no neck goes below
-            # that: `segments` has just been drawn at it there.
-            s_floor = max(min(floor, _joined_track_width(pcb_data, net_id, s,
-                                                         term_pts, segments)),
-                          _area_track_minimum(config, s))
+            # Whatever it welds to, no neck goes below the minimum a rule sets
+            # the net on this layer, or the rule area the track lies in does
+            # (config.neck_floor): `segments` has just been drawn at it there.
+            s_floor = _neck_floor(config, s, min(floor, _joined_track_width(
+                pcb_data, net_id, s, term_pts, segments)))
             # Hard test BEFORE necking, on the RAW distance: a
             # centreline within floor/2 of a foreign copper EDGE overlaps it
             # at any emittable width -- a physical short, not a graze.
@@ -5830,8 +5836,7 @@ def _launch_weld_test(pcb_data, net_id, config, coord, layer_names, forbid):
     refuse it whatever they measured, and a pour under such an area offers
     every cell of it.
     """
-    floor = config.track_floor(net_id, None, _fab_track_floor(pcb_data)) \
-        if hasattr(config, 'track_floor') else _fab_track_floor(pcb_data)
+    floor = _fab_track_floor(pcb_data)
     nc = getattr(config, 'net_clearances', None) or None
     own = (config.obstacle_clearance(net_id)
            if hasattr(config, 'obstacle_clearance') else config.clearance)
@@ -5859,7 +5864,9 @@ def _launch_weld_test(pcb_data, net_id, config, coord, layer_names, forbid):
                 _seg_foreign_seg_dist(pcb_data, net_id, gx, gy, fx, fy, layer,
                                       net_clearances=nc, base_clearance=own_l,
                                       exact=True, config=config))
-        res = own_l - (d - floor / 2.0) <= NECK_GRAZE_TOL
+        low = _neck_floor(config, Segment(start_x=gx, start_y=gy, end_x=fx, end_y=fy, width=floor,
+                                          layer=layer, net_id=net_id), floor)
+        res = own_l - (d - low / 2.0) <= NECK_GRAZE_TOL
         if res and gate is not None:
             res = not _track_refused(gate, net_id, config, layer, (gx, gy),
                                      (fx, fy))
@@ -9357,45 +9364,11 @@ def _assign_wide_route_widths(segments, config: GridRouteConfig, net_id: int,
     return segments
 
 
-def _neck_rule_min(config: GridRouteConfig, net_id: int, layer: str) -> float:
-    """The track_width minimum KiCad's DRC holds this net to on `layer` (its
-    .kicad_dru rule / Board Setup minimum, `kicad_min`: not the fab tier's
-    floor, which the run's own nominal width may already sit under), 0.0 when
-    none binds it. A neck-down never narrows below it; under --escalation fab
-    only a custom (.kicad_dru) minimum binds, a Board Setup minimum staying
-    soft (as config.rule_floors). Cached per (net, layer): the neck pass asks
-    once per segment."""
-    from fab_tiers import get_escalation_policy
-    rules = config.rules
-    policy = get_escalation_policy()[0]
-    cache = config.__dict__.get('_neck_rule_min_cache')
-    if cache is None or cache.get('_rules') is not rules or cache.get('_policy') != policy:
-        cache = {'_rules': rules, '_policy': policy}
-        config.__dict__['_neck_rule_min_cache'] = cache
-    key = (net_id, layer)
-    v = cache.get(key)
-    if v is None:
-        v = 0.0
-        if rules is not None and (getattr(rules, 'rules', None)
-                                  or getattr(rules, 'board_min', None)):
-            try:
-                if policy != 'fab':
-                    c = rules.resolve_for_copper(
-                        'track_width', rules.item_for_net(net_id, 'track', layer),
-                        None, layer)
-                    v = float(getattr(c, 'kicad_min', None) or 0.0)
-                else:
-                    v = float(config.custom_track_min(net_id, layer)[0] or 0.0)
-            except Exception:                                  # noqa: BLE001
-                v = 0.0
-        cache[key] = v
-    return v
-
-
 def _floored_neck_width(config: GridRouteConfig, net_id: int, layer: str,
                         width: float) -> float:
-    """`width` raised to the net's rule minimum on `layer` (_neck_rule_min)."""
-    return max(width, _neck_rule_min(config, net_id, layer))
+    """`width` as a neck of the net may be drawn on `layer`: inside the
+    window of the rule that binds it there (config.rule_width_bounds)."""
+    return config.rule_width_bounds(net_id, layer, width)
 
 
 def _neck_margins(config: GridRouteConfig, net_id: int, widths) -> List[float]:
@@ -9410,8 +9383,8 @@ def _neck_width_for_net(config: GridRouteConfig, net_id: int, layer: str) -> flo
     (configured wider than the layer routing width) necks to the LAYER width,
     exactly as always; an IMPEDANCE-width net (layer width above nominal,
     KICAD_IMPEDANCE_NECKDOWN allow, #465) necks to the NOMINAL track width.
-    Never below the net's own rule minimum on the layer (_neck_rule_min): a
-    0.18 mm DDR rule is not necked to a 0.1016 mm nominal."""
+    Never below the net's own rule minimum on the layer: a 0.18 mm DDR rule
+    is not necked to a 0.1016 mm nominal."""
     lw = config.get_track_width(layer)
     if config.get_net_track_width(net_id, layer) > lw + 1e-9:
         return _floored_neck_width(config, net_id, layer, lw)

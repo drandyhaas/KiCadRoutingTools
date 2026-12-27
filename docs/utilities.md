@@ -2794,7 +2794,11 @@ holds for the copper the fab-floor rescue lays below `--clearance` too: a
 class between the two is graded there, and a ball that cannot meet its class
 is reported unescaped rather than shipped below it (#1567). A plane drop's
 fab-floor retry likewise stops at its net's class (or `.kicad_dru` rule), and
-a drop that cannot meet it is left for the plane tap. The
+a drop that cannot meet it is left for the plane tap. A `.kicad_dru`
+`track_width` rule holds the widths the same way: a net held above
+`--track-width` is left to the route step (#2084), a plane drop is drawn at the
+width the rule asks on the part's layer, and no retry at the fab floor goes
+below a rule (#2288). The
 output project keeps the classes, or caps each at `min(class, ceiling)` under
 `--clearance-ceiling` -- in a chain pass the ceiling, as on the route steps.
 

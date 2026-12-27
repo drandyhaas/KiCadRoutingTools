@@ -565,13 +565,15 @@ def _bound_tap_neck(segments, net_id, pad_layer, config):
         return segments
     if not segments or net_w <= config.track_width + 1e-9:
         return segments
-    # a custom rule (.kicad_dru) holds the tap as every descent: the pad is
-    # reported unconnected rather than tapped below it
-    rule_min, rule = (config.custom_track_min(net_id, pad_layer)
-                      if hasattr(config, 'custom_track_min') else (None, None))
-    if rule_min and config.track_width < rule_min - 1e-9:
-        print(f"    {YELLOW}plane tap for net {net_id} refused: .kicad_dru rule '{rule}' "
-              f"holds it at {rule_min:g}mm, above the {config.track_width:g}mm tap{RESET}")
+    # a rule of the board (.kicad_dru; under --escalation board the Board Setup
+    # minimum too) holds the tap as every descent: the pad is reported
+    # unconnected rather than tapped below it
+    least = config.rule_width_bounds(net_id, pad_layer, config.track_width)
+    if config.track_width < least - 1e-9:
+        rule = config.custom_track_min(net_id, pad_layer)[1]
+        print(f"    {YELLOW}plane tap for net {net_id} refused: "
+              + (f".kicad_dru rule '{rule}'" if rule else 'the Board Setup minimum')
+              + f" holds it at {least:g}mm, above the {config.track_width:g}mm tap{RESET}")
         return None
     from fab_tiers import may_narrow, note_narrowing
     allowance = defaults.PAD_ENTRY_NECK_MM

@@ -157,7 +157,7 @@ def laid_coupled_followups(summary: Optional[dict]) -> Set[str]:
 
 
 def single_ended_followup_lines(reasons: Dict[str, str], open_nets,
-                                fallback=None) -> List[str]:
+                                fallback=None, held=None) -> List[str]:
     """#1764: the log block for the nets a pair step leaves single-ended,
     grouped by why. Printed AFTER the step's own single-ended member
     fallback, so it says what that fallback did instead of promising a
@@ -165,9 +165,10 @@ def single_ended_followup_lines(reasons: Dict[str, str], open_nets,
 
     ``reasons`` is single_ended_followup_reasons(); ``open_nets`` the nets
     still open on the board this step ships; ``fallback`` the member
-    fallback's summary ('routed'/'partial'/'failed' name lists). A by-design
-    net still open gets the all-nets route.py; a FAILED pair gets a
-    route_diff --force-reroute retry, never route.py (#1399)."""
+    fallback's summary ('routed'/'partial'/'failed' name lists); ``held``
+    {net name: the rules of the board its pair could not be narrowed below, in
+    words}. A by-design net still open gets the all-nets route.py; a FAILED
+    pair gets a route_diff --force-reroute retry, never route.py (#1399)."""
     if not reasons:
         return []
     fb = {}
@@ -178,6 +179,8 @@ def single_ended_followup_lines(reasons: Dict[str, str], open_nets,
 
     def _row(nm):
         tail = reasons[nm]
+        if (held or {}).get(nm):
+            tail += f"; {held[nm]}"
         if nm in fb:
             tail += f"; this step's single-ended fallback: {fb[nm]}"
         tail += '; still open' if nm in open_nets else '; connected'
@@ -601,6 +604,9 @@ def build_pair_reports(state, diff_pair_ids_to_route, member_audit,
         }
         if cop is not None:
             rep['copper'] = cop
+        if diag.get('width_held') and outcome in ('failed', 'deferred'):
+            # the rules that kept it from being narrowed further to fit
+            rep['width_held'] = diag['width_held']
         # #766: a HYBRID ESCAPE is a coupled middle plus point-to-point
         # (single-ended) terminal legs. Its members connect and its copper is
         # DRC-clean, so it is genuinely routed and keeps its credit -- but

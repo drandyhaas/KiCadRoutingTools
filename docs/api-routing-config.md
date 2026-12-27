@@ -936,7 +936,9 @@ Net- and layer-aware width. Priority: `power_net_widths[net_id]` (floored up to
 declaration reapplied, #521) → `net_track_widths[net_id]` (the net's own class
 width, used exactly, #435) → `coplanar_layer_widths[layer]` when `net_id` is in
 `coplanar_net_ids` (#486) → `layer_widths[layer]` → `track_width`. This is what
-obstacle expansion uses.
+obstacle expansion uses. Whichever of them gives it, the width is drawn inside
+the window the board's `.kicad_dru` `track_width` rules set the net on that
+layer (`drawn_width`, below).
 
 **The coplanar rung is a declaration, not a measurement.** At route time the
 pour does not exist yet, so `coplanar_gap` states what the plane step is going
@@ -1004,7 +1006,25 @@ that bind the net (`track_width`, `via_diameter`, `via_drill`, in `fab_tiers` fl
 keys): under `--escalation fab` the `.kicad_dru` rules' only (a Board Setup
 minimum stays soft there; the via rules ride as `rule_*` keys), under `board`
 the `.kicad_dru` and Board Setup ones. `track_floor` is the fab floor raised to
-the net's `track_width` floor.
+the net's `track_width` floor. Name the layer: with none, `track_width` is the
+strictest over the run's layers.
+
+```python
+config.rule_width_bounds(net_id, layer, w) -> float
+config.neck_floor(net_id, layer, w, seg=None) -> float
+config.drawn_width(net_id, layer, w) -> float
+```
+The one window every step that picks a track's width asks (#2084, #2288); none
+reads the rules on its own. `rule_width_bounds` is `w` clamped into the
+`track_width` minimum and maximum that bind the net on the layer: a
+`.kicad_dru` rule's under every policy, a Board Setup minimum's under
+`--escalation board` (unless the run's own request is already below it) and
+`off`. `neck_floor` is that for a pass that makes the laid track `seg` narrower
+or lays a connector beside it: where a rule area or courtyard with a width of
+its own holds the track, that rule's minimum stands in place of the net's, as
+KiCad reads the last matching rule. `drawn_width` is for a width the run was
+asked for, which only the custom rules move. A track that does not clear its
+neighbour at the width they answer stays at it, and the clearance is reported.
 
 ```python
 config.get_net_clearance(net_id) -> float

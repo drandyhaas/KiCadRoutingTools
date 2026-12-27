@@ -278,8 +278,8 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     from routing_utils import build_layer_map
     from routing_config import GridCoord
     from obstacle_map import add_segments_list_as_obstacles, add_vias_list_as_obstacles, check_line_clearance
-    from diff_pair_routing import (_pair_via_offset, _min_via_center_distance, centreline_extra_clearance,
-                                   _pn_tracks_cross_full, _neck_pair_partner_grazes)
+    from diff_pair_routing import (_leg_width, _pair_via_offset, _min_via_center_distance,
+                                   centreline_extra_clearance, _pn_tracks_cross_full, _neck_pair_partner_grazes)
     from via_span import via_layer_pair as _via_layer_pair, via_kind as _via_kind
 
     centerline = natural.get('centerline') or []
@@ -335,14 +335,17 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
         L2s = [L2i_fixed] if L2i_fixed is not None else [i for i in range(len(names)) if i != L1i]
         for L2i in L2s:
             for first in ('P', 'N'):
-                geo = crossover_geometry(V, u, s_in, half, via_half, config.via_size, config.via_drill,
-                                         config.track_width, clr, h2h, config.grid_step, first=first)
                 L1, L2 = names[L1i], names[L2i]
-                segs, vias = crossover_copper(geo, L1, L2, p_id, n_id, config.track_width,
+                # (one width for the legs on both layers: the most a rule of
+                # the board asks of either leg on either)
+                track = max(_leg_width(config, n, l) for n in (p_id, n_id) for l in (L1, L2))
+                geo = crossover_geometry(V, u, s_in, half, via_half, config.via_size, config.via_drill,
+                                         track, clr, h2h, config.grid_step, first=first)
+                segs, vias = crossover_copper(geo, L1, L2, p_id, n_id, track,
                                               config.via_size, config.via_drill, via_layers,
                                               via_type=_via_kind(config))
                 tried += 1
-                if not _intra_clear(segs, vias, p_id, n_id, config.track_width, config.via_size, clr,
+                if not _intra_clear(segs, vias, p_id, n_id, track, config.via_size, clr,
                                     via_pitch):
                     continue
                 # the crossover's own copper against the board: the single-track

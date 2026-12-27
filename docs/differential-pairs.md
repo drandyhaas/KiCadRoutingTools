@@ -248,8 +248,10 @@ other net of the run is already on the board, so the try can only replace this
 pair's own single-ended members: it takes room from no other net, and the pair is
 connected either way. Both members are narrowed together -- one width, on a
 centreline map built for it -- from one grid step under the widest layer width down
-to the fab floor (the escalation ladder's floor, raised to a member's own rule),
-widest first; the first width that routes is kept. Then every centreline edge where
+to the fab floor, on each layer raised to what a rule of the board asks of a member
+there, widest first; the first width that routes is kept. A pair that fits at no
+width the rules allow stays single-ended, and the run names the rules (`width_held`
+in its `pair_reports[]` record: `layers`, `min`, `rule`). Then every centreline edge where
 the full-width pair fits goes back to the layer width: the full pair's centreline is
 free there on the full-width map and both full-width members clear every foreign pad,
 via and track. Where a full edge meets a narrow one each member steps across at the
@@ -406,8 +408,10 @@ different classes, a rule scoped to some of them) the rules are not applied and 
 run prints a NOTE naming the layer; route each group of pairs in its own call. An
 explicit `--track-width` is `route.py`'s custom size (#2014): drawn as asked where
 the rules binding the members allow it, and clamped into their window on a layer
-where they exclude it (the legs off the coupled run held at the narrowest layer's),
-on the same one-width-per-layer terms.
+where they exclude it (the legs off the coupled run too, each on the layer it is on),
+on the same one-width-per-layer terms. A width solved for `--impedance` that a
+rule excludes is drawn at the rule's too, for every pair of the call, and the run
+says so (`Impedance widths held by the board's track_width rules: ...`, #2288).
 
 ### Corner Handling (Miters)
 

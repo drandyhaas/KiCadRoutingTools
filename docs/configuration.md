@@ -246,7 +246,10 @@ floor, below the board's Board Setup minimums and net classes (the writeback the
 lowers the project's `rules.min_*` to match, as before); this is the
 completion-first setting. No descent goes below a custom rule of the board's
 `.kicad_dru` under any policy: a net that cannot complete above one is left
-open, and the step names the rule (`JSON_SUMMARY.design_rules.held_open`).
+open, and the step names the rule (`JSON_SUMMARY.design_rules.held_open`). The
+passes that neck a laid track or lay a short connector hold the same minimum,
+on the layer the track is on (#2288): where a track at it does not clear its
+neighbour, the clearance is what the run reports.
 Under `board`, a descent stops at the board's own `rules.min_*` (Board Setup >
 Constraints); a minimum the board leaves unset (KiCad writes 0) falls back to the
 fab tier floor for that key, except `min_clearance`, which falls back to the
@@ -750,7 +753,11 @@ likewise for `via_diameter` and `hole_size`. `design_rules.annular_rules` in
 `JSON_SUMMARY` carries each ring rule's `min`, `vias`, `below` and
 `smallest_ring` (#1649), and `design_rules.via_rules` each size rule's `kind`,
 `min`, `vias`, `below` and `smallest`. A via counts for the rule that sets its
-minimum (the last matching rule, as KiCad resolves it). An `annular_width` rule
+minimum (the last matching rule, as KiCad resolves it). The step's tracks below
+the minimum of the `track_width` rule that binds them are named too, on the
+console and in `design_rules.width_rules` (`rule`, `net`, `layer`, `min`,
+`narrowest`, `tracks`, `length_mm`): copper the board came with that the step
+moved or cut keeps the width it had. An `annular_width` rule
 is also listed NOT honoured at the start of every routing step that reads the rules,
 whatever the vias are (#1490), since an explicit via and a descent need not hold
 it. A fan-out, which speaks when its vias are laid, lists it only where some of

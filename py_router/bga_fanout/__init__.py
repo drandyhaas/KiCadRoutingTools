@@ -2501,6 +2501,18 @@ def _strap_unescaped_extras(footprint: Footprint, pcb_data: PCBData,
     return strapped, still_bare
 
 
+def _rung_track_minimum(pcb_data, footprint, sizes, rungs) -> float:
+    """The least width a rung of the fan-out's ladder may draw `footprint`'s
+    escapes at under the board's track_width rules, at the call's `sizes`
+    (design_rules.fanout_track_minimum); 0.0 without rungs or rules."""
+    from design_rules import fanout_track_minimum
+    if not rungs:
+        return 0.0
+    w = sizes['track_width']
+    return fanout_track_minimum(pcb_data, footprint, w, sizes['clearance'],
+                                min([w] + [f['track_width'] for f in rungs]))
+
+
 def _underpad_shrink_rescue(footprint, pcb_data, grid, layers, up_kw,
                             tracks, vias_to_add, failed_nets, clearance_floor=0.0):
     """Retry balls the under-pad escape DROPPED, at the FAB FLOOR (#505).
@@ -2544,10 +2556,13 @@ def _underpad_shrink_rescue(footprint, pcb_data, grid, layers, up_kw,
     vs0, vd0 = up_kw['via_size'], up_kw['via_drill']
     cl0 = up_kw['clearance']
     # Ladder rungs strictly smaller than what we just tried (none under
-    # --escalation off; raised to the board's minimums under board).
+    # --escalation off; raised to the board's minimums under board). No rung
+    # draws a track below what a rule of the board asks of the part's nets.
     rungs = []
-    for f in escalation_rungs(ncu):
-        tw = min(tw0, f['track_width'])
+    _all = escalation_rungs(ncu)
+    tw_least = _rung_track_minimum(pcb_data, footprint, up_kw, _all)
+    for f in _all:
+        tw = max(min(tw0, f['track_width']), tw_least)
         vs, vd = min(vs0, f['via_diameter']), min(vd0, f['via_drill'])
         cl = max(min(cl0, f['clearance']), clearance_floor)
         if (tw, vs, vd, cl) != (tw0, vs0, vd0, cl0) and (tw, vs, vd, cl) not in rungs:
@@ -2886,7 +2901,10 @@ def _underpad_rip_rescue(footprint, pcb_data, grid, layers, up_kw,
     floor = None
     for f in escalation_rungs(ncu):
         floor = f
-    tw = min(up_kw['track_width'], floor['track_width']) if floor else up_kw['track_width']
+    tw = up_kw['track_width']
+    if floor:
+        tw = max(min(tw, floor['track_width']),
+                 _rung_track_minimum(pcb_data, footprint, up_kw, [floor]))
     vs = min(up_kw['via_size'], floor['via_diameter']) if floor else up_kw['via_size']
     vd = min(up_kw['via_drill'], floor['via_drill']) if floor else up_kw['via_drill']
     cl0 = up_kw['clearance']
@@ -5772,17 +5790,21 @@ def _generate_bga_fanout_all(footprint: Footprint,
         _drop_cl, _drop_tw, _drop_lines = part_region_floors(
             pcb_data, footprint, layers, clearance, track_width)
 
-        def _drops_at(cl_run, net_ok, cl_floor, have_t, have_v):
-            """One drop pass at clearance `cl_run` over the drop nets
-            `net_ok` admits (None: all), against the copper laid so far, with
-            its fab-floor retry -- whose clearance stops at `cl_floor`."""
+        # and a custom rule may hold one net off that width on the part's layer
+        from design_rules import ruled_drop_widths
+        _drop_w = ruled_drop_widths(pcb_data, footprint, _drop_tw)
+
+        def _drops_at(cl_run, net_ok, cl_floor, track_width, have_t, have_v):
+            """One drop pass at clearance `cl_run` and `track_width` over the
+            drop nets `net_ok` admits (None: all), against the copper laid so
+            far, with its fab-floor retry -- whose clearance stops at
+            `cl_floor`."""
             # a rule region the ball field stands in floors a drop as it
             # floors an escape (`part_region_floors`)
             if _drop_cl > cl_run + 1e-9:
                 cl_run = _drop_cl
             if _drop_cl > clearance + 1e-9:
                 cl_floor = max(cl_floor, _drop_cl)
-            track_width = _drop_tw
             d_tracks, d_vias, rep = _plane_drop_pass(
                 footprint, pcb_data, have_t, have_v, net_filter,
                 layers, track_width, cl_run, via_size, via_drill, grid_step,
@@ -5800,10 +5822,13 @@ def _generate_bga_fanout_all(footprint: Footprint,
             if rep.get('failed'):
                 _ncu = len(pcb_data.board_info.copper_layers or []) or 4
                 _now = (track_width, via_size, via_drill, cl_run)
-                _fl = sorted({(min(track_width, f['track_width']), min(via_size, f['via_diameter']),
+                _all = escalation_rungs(_ncu)
+                _twl = _rung_track_minimum(pcb_data, footprint, dict(
+                    track_width=track_width, clearance=cl_run), _all)
+                _fl = sorted({(max(min(track_width, f['track_width']), _twl), min(via_size, f['via_diameter']),
                                min(via_drill, f['via_drill']),
                                max(min(cl_run, f['clearance']), cl_floor))
-                              for f in escalation_rungs(_ncu)} - {_now})
+                              for f in _all} - {_now})
                 if _fl:
                     _tw, _vs, _vd, _cl = _fl[0]
                     # #1567: a drop net's retry never goes below its own class
@@ -5870,9 +5895,15 @@ def _generate_bga_fanout_all(footprint: Footprint,
         _groups = [(clearance, None if not _hot else (lambda n: n not in _hot), 0.0)]
         for _c in sorted(set(_hot.values())):
             _groups.append((_c, (lambda n, _c=_c: _hot.get(n) == _c), _c))
+        # ... and one per width where a rule sets a net's apart (`_drop_w`)
+        _groups = [(_c, (_ok if not _drop_w else
+                         (lambda n, _ok=_ok, _w=_w: _drop_w.get(n, _drop_tw) == _w
+                          and (_ok is None or _ok(n)))), _fl0, _w)
+                   for _c, _ok, _fl0 in _groups
+                   for _w in sorted({_drop_tw, *_drop_w.values()}, reverse=True)]
         d_tracks, d_vias, rep = [], [], {}
-        for _cl_run, _ok, _cl_floor in _groups:
-            g_t, g_v, g_rep = _drops_at(_cl_run, _ok, _cl_floor,
+        for _cl_run, _ok, _cl_floor, _w in _groups:
+            g_t, g_v, g_rep = _drops_at(_cl_run, _ok, _cl_floor, _w,
                                         tracks + d_tracks, vias_to_add + d_vias)
             d_tracks, d_vias = d_tracks + g_t, d_vias + g_v
             for _k, _v in g_rep.items():
@@ -5882,6 +5913,11 @@ def _generate_bga_fanout_all(footprint: Footprint,
                     rep[_k] = rep.get(_k, 0) + _v
                 else:
                     rep[_k] = _v
+        _ruled = {_n.name: _drop_w[_i] for _i, _n in pcb_data.nets.items()
+                  if _i in _drop_w and _n.name in (rep.get('nets') or {})}
+        if _ruled:
+            print(f"  Plane drops drawn at the width the board's track_width rules ask on "
+                  f"{footprint.layer}: " + ', '.join(f"{_n} {_w:g} mm" for _n, _w in sorted(_ruled.items())))
         tracks = tracks + d_tracks
         vias_to_add = vias_to_add + d_vias
         LAST_PLANE_DROP_REPORT.update(rep)

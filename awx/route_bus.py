@@ -3971,7 +3971,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                 if p.net_name in names_ or any(w_['ball'] == k_ for w_ in found):
                     continue
                 ln, kind = got['lines'].get(k_) or ([], None)
-                if kind not in kinds:
+                # (nor one whose net a rule of the board holds wider than the rung: its way was found for the rung)
+                if kind not in kinds or net_rule_width(pl, p.net_id, rung[0]) > rung[0] + 1e-9:
                     none.append(k_)
                     continue
                 pts = [(round(x, 4), round(y, 4)) for x, y in ln]

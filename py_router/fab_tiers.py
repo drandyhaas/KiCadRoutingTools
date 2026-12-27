@@ -212,6 +212,9 @@ _escalation_warned = set()
 # vocabulary, only the keys the board declares > 0), set per run the same way.
 _ESCALATION = DEFAULT_ESCALATION
 _BOARD_FLOORS = {}
+#: whether the policy was set with the board's floors read (an empty dict: the
+#: board declares none, or the run's own request is below each)
+_BOARD_FLOORS_READ = False
 # #1630: the clearance floor of a RULE- or CLASS-set clearance when #1262
 # raised the base floor to the Default class (``--escalation board`` with the
 # writeback off): the board minimum KiCad grades such a clearance at, which
@@ -264,7 +267,7 @@ def set_escalation_policy(policy, board_floors=None, writeback=True):
     clearances (:func:`rule_fab_floors`, #1630). ``writeback`` is whether the
     run's DRC-floor writeback will run (:func:`project_writeback`, #1775)."""
     global _ESCALATION, _BOARD_FLOORS, _BOARD_RULE_CLEARANCE, _WRITEBACK
-    global _VIA_HOLE_CLEARANCE
+    global _VIA_HOLE_CLEARANCE, _BOARD_FLOORS_READ
     _WRITEBACK = bool(writeback)
     # #1914: a run installs its own copper-to-hole pair after this call (the
     # two fronts' setters do); one run's pair never carries into the next.
@@ -274,6 +277,7 @@ def set_escalation_policy(policy, board_floors=None, writeback=True):
         raise ValueError(f"unknown escalation policy {policy!r} "
                          f"(expected one of {ESCALATION_POLICIES})")
     _ESCALATION = policy
+    _BOARD_FLOORS_READ = board_floors is not None
     _BOARD_FLOORS = {k: float(v) for k, v in (board_floors or {}).items()
                      if k in FLOOR_KEYS and v is not None and float(v) > 0}
     rc = (board_floors or {}).get(RULE_CLEARANCE_KEY)
@@ -315,6 +319,20 @@ def get_escalation_policy():
     if _BOARD_RULE_CLEARANCE is not None:
         floors[RULE_CLEARANCE_KEY] = _BOARD_RULE_CLEARANCE
     return (_ESCALATION, floors)
+
+
+def board_minimum_held(key, declared):
+    """The Board Setup minimum ``declared`` of ``key`` (a FLOOR_KEYS name) as
+    it holds a DESCENT of this run, None where it holds none. Under ``fab`` it
+    is soft. Under ``board`` it holds, but for one the run's own request is
+    already below (:func:`drop_stale_board_floors`: the writeback lowers it to
+    the request, so a neck to the request is legal copper). Under ``off``, and
+    where the policy was set without the board's floors, it is ``declared``."""
+    if _ESCALATION == 'fab':
+        return None
+    if _ESCALATION == 'board' and _BOARD_FLOORS_READ:
+        return _BOARD_FLOORS.get(key)
+    return declared
 
 
 def rules_are_promised():

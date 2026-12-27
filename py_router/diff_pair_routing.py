@@ -1105,6 +1105,13 @@ def _jogs(far, beside, d):
     return out
 
 
+def _leg_width(config, net_id, layer_name):
+    """The width a member is drawn at off the coupled run: the call's track
+    width, to match the stub it starts on, inside the window a rule of the
+    board sets the net on that layer."""
+    return config.drawn_width(net_id, layer_name, config.track_width)
+
+
 def _way_segments(way, net_id, layer_name, width):
     return [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1], width=width, layer=layer_name, net_id=net_id)
             for a, b in zip(way, way[1:]) if abs(a[0] - b[0]) > 1e-6 or abs(a[1] - b[1]) > 1e-6]
@@ -1124,7 +1131,7 @@ def _end_ways(p_term, n_term, p_path, n_path, layer_names, config, pcb_data, p_n
     on = [next((q for q in path[1:] if q[2] == path[0][2] and math.hypot(q[0] - path[0][0], q[1] - path[0][1]) > 1e-6), None)
           for path in (p_path, n_path)]
     firsts = [path[0][:2] for path in (p_path, n_path)]
-    w = config.track_width
+    w = max(_leg_width(config, n, layer) for n in (p_net_id, n_net_id))
     need = config.pair_clearance(p_net_id, n_net_id, layer)
 
     def clear(wp, wn, others=True):
@@ -1867,8 +1874,7 @@ def _neck_pair_partner_grazes(p_segs, n_segs, config, pcb_data,
     its width; a neck of a pair the hard gate passes is recorded in the
     design-rules ledger (site 'pair partner neck').
     """
-    from area_clearance import track_minimum_at
-    from single_ended_routing import _fab_track_floor, NECK_GRAZE_TOL
+    from single_ended_routing import _fab_track_floor, _neck_floor, NECK_GRAZE_TOL
     from pcb_modification import _seg_seg_min_dist
     from fab_tiers import note_narrowing
     floor = _fab_track_floor(pcb_data)
@@ -1921,13 +1927,10 @@ def _neck_pair_partner_grazes(p_segs, n_segs, config, pcb_data,
                 # it down. The margin belongs to the neck TARGET only.
                 if clr - (d - o.width / 2.0 - s.width / 2.0) <= NECK_GRAZE_TOL:
                     continue
-                # never below a custom rule's minimum, the net's or the rule
-                # area's the piece is in: a neck that would be stays a graze,
-                # and the caller fails the pair
-                _fl = max(floor, (config.custom_track_min(s.net_id, s.layer)[0] or 0.0)
-                          if hasattr(config, 'custom_track_min') else 0.0,
-                          track_minimum_at(config, s))
-                new_w = max(_fl, 2.0 * (d - o.width / 2.0 - clr - 2e-4))
+                # never below what a rule of the board asks of the net on the
+                # layer, or in the rule area the piece is in: a neck that would
+                # be stays a graze, and the caller fails the pair
+                new_w = max(_neck_floor(config, s, floor), 2.0 * (d - o.width / 2.0 - clr - 2e-4))
                 if new_w < s.width - 1e-9:
                     requested.setdefault(id(s), (s, s.width))
                     s.width = round(new_w, 4)
@@ -2009,8 +2012,8 @@ def _float_path_to_geometry(float_path, net_id, start_way, end_way, config, laye
     num_segments = len(float_path) - 1
 
     def terminal(way, layer):
-        # (the call's track width, to match the stub the way starts on)
-        got = _way_segments(way, net_id, layer_names[layer], config.track_width) if way else []
+        got = _way_segments(way, net_id, layer_names[layer],
+                            _leg_width(config, net_id, layer_names[layer])) if way else []
         segs.extend(got)
         if config.debug_lines:
             connector_lines.extend(((q.start_x, q.start_y), (q.end_x, q.end_y)) for q in got)
@@ -2420,15 +2423,20 @@ def _widen_where_full_fits(widen, centerline_float, simplified_path, coord, conf
     return p_pts, n_pts_, p_w, n_w
 
 
-def _match_member_necks(p_segs, n_segs, p_edge_segs, n_edge_segs):
+def _match_member_necks(p_segs, n_segs, p_edge_segs, n_edge_segs, config):
     """#1742: a narrowed pair's members neck together. Where a graze neck
     narrowed one member's segment, the partner's segment beside it (the same
     centreline edge, or the same connector in order at that end) is drawn at
-    that width too. A narrower partner only gains clearance, so this cannot
-    create a graze; it keeps P and N at one width at every point."""
+    that width too, or at what a rule of the board asks of the partner alone.
+    A narrower partner only gains clearance, so this cannot create a graze; it
+    keeps P and N at one width at every point."""
+    from single_ended_routing import _neck_floor
+
     def match(a, b):
         if a.layer == b.layer and abs(a.width - b.width) > 1e-9:
-            a.width = b.width = min(a.width, b.width)
+            w = min(a.width, b.width)
+            for s in (a, b):
+                s.width = min(s.width, _neck_floor(config, s, w))
     for i in set(p_edge_segs) & set(n_edge_segs):
         match(p_edge_segs[i], n_edge_segs[i])
     p_mid = {id(v) for v in p_edge_segs.values()}
@@ -6882,7 +6890,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                 return xo
         return refused
     if _widen is not None:
-        _match_member_necks(p_segs, n_segs, p_edge_segs, n_edge_segs)
+        _match_member_necks(p_segs, n_segs, p_edge_segs, n_edge_segs, config)
 
     # Create GND vias at layer changes if enabled
     gnd_not_placed = []

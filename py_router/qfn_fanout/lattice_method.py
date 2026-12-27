@@ -1086,14 +1086,15 @@ def _region_floors(pcb_data, ref, a):
     (area_clearance.part_region_floors): tighten only, at the regions the pads of part `ref` and of its partners
     (partner_group: the lattice lays them in the same step) stand in on any copper layer, each raise said on the
     console. Returns (`a` with its clearance and track raised -- `a` itself where nothing is --, the track no rung of the
-    ladder goes below: the largest track_width minimum such a region sets above the narrowest track a rung would draw,
-    as the rules file says it, and the raised track where the step's was raised; 0.0 without one). A board with no
-    .kicad_dru is not read at all."""
+    ladder goes below: the largest track_width minimum such a region, or a custom rule binding the parts' nets wherever
+    they stand, sets above the narrowest track a rung would draw (design_rules.fanout_track_minimum), and the raised
+    track where the step's was raised; 0.0 without one). A board with no .kicad_dru is not read at all."""
     path = getattr(pcb_data, 'source_path', '') or ''
     if not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
         return a, 0.0
     import fab_tiers
-    from area_clearance import part_region_floors, part_rule_width_minimum
+    from area_clearance import part_region_floors
+    from design_rules import fanout_track_minimum
     c0, w0 = float(a['clearance']), float(a['track_width'])
     low = min([w0] + [float(r_['track_width']) for r_ in fab_tiers.escalation_rungs(len(pcb_data.board_info.copper_layers))])
     c, w, floor, said = c0, w0, 0.0, []
@@ -1104,44 +1105,14 @@ def _region_floors(pcb_data, ref, a):
         c_, w_, lines = part_region_floors(pcb_data, fp, None, c0, w0)
         c, w = max(c, c_), max(w, w_)
         said += [ln for ln in lines if ln not in said]
-        m_ = part_rule_width_minimum(pcb_data, fp, None, c0, low)
-        if m_ is not None:
-            floor = max(floor, m_)
+        floor = max(floor, fanout_track_minimum(pcb_data, fp, w0, c0, low))
     for ln in said:
         print(f"  {ln}", flush=True)
     if w > w0 + 1e-9:
         floor = max(floor, w)
-    # and a custom rule binding the part's nets wherever they stand: no rung
-    # narrows a lane below it (a net whose minimum is above the step's track
-    # is the route step's, design_rules.hold_fanout_nets)
-    floor = max(floor, _part_custom_track_floor(pcb_data, ref, w0))
     if c <= c0 + 1e-9 and w <= w0 + 1e-9:
         return a, floor
     return dict(a, clearance=c, track_width=w), floor
-
-
-def _part_custom_track_floor(pcb_data, ref, width):
-    """The largest track_width minimum a custom rule (the board's .kicad_dru)
-    sets for a net of part `ref`'s pads on a copper layer, at most `width`
-    (a net above it is not laid here), 0.0 without one."""
-    from design_rules import DesignRules
-    fp = pcb_data.footprints.get(ref)
-    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or ())
-    if fp is None or not copper:
-        return 0.0
-    try:
-        dr = DesignRules.from_project(pcb_data, getattr(pcb_data, 'source_path', '') or None,
-                                      copper_layers=copper)
-    except Exception:                                           # noqa: BLE001
-        return 0.0
-    out = 0.0
-    for nid in {p.net_id for p in fp.pads if p.net_id}:
-        for layer in copper:
-            c = dr.resolve('track_width', dr.item_for_net(nid, 'track', layer), None, layer)
-            v = c.kicad_min if c.fab_bound else c.min
-            if c.min_rule is not None and v and v <= width + 1e-9:
-                out = max(out, float(v))
-    return out
 
 
 def _rules_for(ctx, grid):

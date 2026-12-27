@@ -124,7 +124,8 @@ def row_a2_step_rule_grades():
                                stamp_design_rules, STEP_RULE_KEYS)
     check('STEP_RULE_KEYS are the keys disclose_step_rules returns',
           set(STEP_RULE_KEYS) == {'annular_rules', 'via_rules', 'edge_rules',
-                                  'hole_rules', 'board_setup_vias'}, str(STEP_RULE_KEYS))
+                                  'hole_rules', 'width_rules', 'board_setup_vias'},
+          str(STEP_RULE_KEYS))
     ledger = {'count': 0, 'narrowed': [], 'min_delivered': {}}
     lap_rows = [{'rule': 'h', 'min': 0.6, 'rows': 6, 'worst_mm': 0.34, 'nets': ['A', 'B']}]
     ship_rows = [{'rule': 'h', 'min': 0.6, 'rows': 4, 'worst_mm': 0.34, 'nets': ['A', 'B']}]

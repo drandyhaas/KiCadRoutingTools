@@ -181,9 +181,10 @@ def _widths(want, base):
     return [round(base + (want - base) * k / RUNGS, 6) for k in range(RUNGS, 0, -1)]
 
 
-def _no_islands(pieces, stops, floor):
-    """draw a wide run no longer than `floor` with a narrower run beside it as narrow as that (the text above).
-    `pieces`: [[piece, its width before]] of one net on one layer, `stops`: the nodes a run ends at (a pad, a via)"""
+def _no_islands(pieces, stops, floor, least=0.0):
+    """draw a wide run no longer than `floor` with a narrower run beside it as narrow as that (the text above), never
+    below `least`, what a rule of the board asks. `pieces`: [[piece, its width before]] of one net on one layer,
+    `stops`: the nodes a run ends at (a pad, a via)"""
     at = collections.defaultdict(list)
     for k, (p, _w0) in enumerate(pieces):
         for n in {_node(p.start_x, p.start_y), _node(p.end_x, p.end_y)}:
@@ -208,7 +209,7 @@ def _no_islands(pieces, stops, floor):
         if (not beside or any(pieces[m][0].width > w for m in beside)
                 or sum(_length(pieces[m][0]) for m in run) > floor):
             continue
-        to = max(pieces[m][0].width for m in beside)
+        to = max(least, max(pieces[m][0].width for m in beside))
         lowered = [m for m in run if pieces[m][0].width > max(to, pieces[m][1]) + 1e-9]
         for m in lowered:
             pieces[m][0].width = max(to, pieces[m][1])
@@ -447,7 +448,8 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
         def widest(piece, cap):
             """the width `piece` may be drawn at, its own where no wider one fits"""
             want = config.get_net_track_width(nid, piece.layer)
-            top = min(want, cap)
+            low = config.rule_width_bounds(nid, piece.layer, 0.0)       # (a rule of the board: none narrower, a pad's cap or no)
+            top = max(min(want, cap), low)
             if top <= piece.width + 1e-9 or (area is not None
                                              and room_width_of(area, at_width(piece, want)) is not None):
                 return piece.width
@@ -461,7 +463,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
             room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, hole, holes) + top / 2.0,
                               _mask_room(openings, nid, piece, top)) + NM) - more
             line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
-            for w in sorted({top, *_widths(want, config.track_width)}, reverse=True):
+            for w in sorted({top, *(max(w_, low) for w_ in _widths(want, config.track_width))}, reverse=True):
                 if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and clears(*line, piece.layer, nid, w + more)
                         and (keepout is None or not keepout(segments=[at_width(piece, w)], vias=[]))
                         and (band is None or band(piece.layer, *line, w) <= band(piece.layer, *line, piece.width) + 1e-6)):
@@ -504,7 +506,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
         while True:
             for L in {s.layer for s in own}:
                 _no_islands([q for s in own if s.layer == L for q in drawn.get(id(s), [[s, s.width]])],
-                            {n for l_, n in stops if l_ == L} | vias, floor)
+                            {n for l_, n in stops if l_ == L} | vias, floor, config.rule_width_bounds(nid, L, 0.0))
             if not _one_width(drawn, items, at_width):
                 break
         swap, seen = {}, set()
