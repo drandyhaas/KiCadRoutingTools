@@ -11,10 +11,14 @@ written, one heap and nothing left out, on random grids of up to five layers:
 1. walls, the net's own copper and other nets', prices by history and by other ways, vias barred and priced, a cheaper and a closed layer,
    several sources and pads, windows; on open ground many ways cost the same, and the order of the cells decides;
 2. boxes wider than a tile, so that the way crosses tiles;
-3. prices below one (the copper of a net's own other tap), where a cell is taken out again at a lower cost;
+3. prices below one (the copper of a net's own other tap), where a cell is taken out again at a lower cost; and a supply pad's way down
+   to its pour, any place round it, with one such via alone past all of them: worth going to, and no estimate may take the ground there
+   for an empty board's before the search has come to it;
 4. what the fast search leaves to the plain one: a pad outside the window, a board open to its rim, via offsets;
 5. what is dear to the net handed over as tables -- the room of wide nets, the ground a net of a width of its own has no room on, two sizes
-   of via -- against the same prices written into the tables beforehand.
+   of via -- against the same prices written into the tables beforehand;
+6. from one end of a box to the other, some shut in at one of them: the searches that are asked from both ends first (the others are mostly
+   found before that); and with one end deep in ground that costs millions a step, where the least of rounding is more than a millimetre.
 """
 import heapq
 import math
@@ -60,6 +64,9 @@ def dear_ground(used, w, n, nl, nid, win, room, tight):
     return out.reshape(-1)
 
 
+ASKED = [0]             # (the cells the last search by `plain` took out)
+
+
 def plain(own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cost, pf, sources, targets, txy, v_off, win=None, room=None,
           tight=None, small=None):
     """the search as written: (estimate, cost, cell) in one heap, the prices written into its tables first"""
@@ -84,6 +91,7 @@ def plain(own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cos
     moves = ((1, h, 0, 0), (-1, h, 0, 0), (w, h, 0, 0), (-w, h, 0, 0), (w + 1, h * SQ2, 1, w), (w - 1, h * SQ2, -1, w), (-w + 1, h * SQ2, 1, -w),
              (-w - 1, h * SQ2, -1, -w))
     g, par, heap, best, end = {}, {}, [], INF, None
+    ASKED[0] = 0
     for u in sources:
         g[u] = 0.0
         heapq.heappush(heap, (left(u % n), 0.0, u))
@@ -93,6 +101,7 @@ def plain(own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cos
             break
         if gu > g[u]:
             continue
+        ASKED[0] += 1
         if u in tgt:
             best, end = gu, u
             continue
@@ -123,9 +132,10 @@ def plain(own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cos
     return way[::-1]
 
 
-def case(rnd, wide=False, below=False, odd=None, dear=False):
+def case(rnd, wide=False, below=False, odd=None, dear=False, far=False, deep=False):
     """a random call; `wide`: a box of several tiles; `below`: some prices under one; `odd`: what the fast search does not take on;
-    `dear`: with the tables of what is dear to the net, and of two sizes of via"""
+    `dear`: with the tables of what is dear to the net, and of two sizes of via; `far`: from one end of the box to the other, some shut in;
+    `deep`: the ground round one end others' and fought over long"""
     w, hh, nl = (rnd.randint(70, 110), rnd.randint(40, 80), rnd.randint(1, 3)) if wide else (rnd.randint(8, 40), rnd.randint(8, 34), rnd.randint(1, 5))
     n, r = w * hh, np.random.default_rng(rnd.randrange(1 << 30))
     own = np.zeros(n * nl, np.int32)
@@ -147,9 +157,21 @@ def case(rnd, wide=False, below=False, odd=None, dear=False):
         lc[rnd.randrange(1, nl)] = -1.0
         own.reshape(nl, n)[[k for k in range(nl) if lc[k] <= 0]] = -1
     open_ = [k for k in range(nl) if lc[k] > 0]
-    at = lambda: (rnd.randint(1, w - 2), rnd.randint(1, hh - 2))                                                             # noqa: E731
-    src = [k * n + j * w + i for i, j in [at() for _ in range(rnd.choice((1, 1, 3)))] for k in rnd.sample(open_, rnd.randint(1, len(open_)))]
-    pads = [at() for _ in range(rnd.choice((1, 1, 2, 4)))]
+    at = lambda a, b: (rnd.randint(a, b), rnd.randint(1, hh - 2))                                                             # noqa: E731
+    begin = [at(1, 8 if far else w - 2) for _ in range(rnd.choice((1, 1, 3)))]
+    src = [k * n + j * w + i for i, j in begin for k in rnd.sample(open_, rnd.randint(1, len(open_)))]
+    pads = [at(w - 9 if far else 1, w - 2) for _ in range(rnd.choice((1, 1, 2, 4)))]
+    if deep:
+        for i, j in rnd.choice((begin, pads)):
+            at_ = np.s_[max(j - 12, 0):j + 13, max(i - 12, 0):i + 13]
+            for k in range(nl):
+                its = hist.reshape(nl, hh, w)[k][at_]
+                its[:], used.reshape(nl, hh, w)[k][at_] = r.integers(50, 700, its.shape) / rnd.choice((1.0, 3.0)), r.integers(1, 3, its.shape)
+    elif far and rnd.random() < 0.3:              # (a wall on every layer round one end)
+        for i, j in rnd.choice((begin, pads)):
+            for k in range(6):
+                own.reshape(nl, hh, w)[:, [max(j - 5, 0), min(j + 5, hh - 1)], max(i - k, 0):i + k + 1] = -1
+                own.reshape(nl, hh, w)[:, max(j - k, 0):j + k + 1, [max(i - 5, 0), min(i + 5, w - 1)]] = -1
     a = rnd.choice((0, 0, 1, 2))
     spots = [(i + x, j + y) for i, j in pads for x in range(-a, a + 1) for y in range(-a, a + 1) if 1 <= i + x < w - 1 and 1 <= j + y < hh - 1]
     tgt = sorted({k * n + j * w + i for i, j in spots for k in rnd.sample(open_, rnd.randint(1, len(open_)))})
@@ -159,7 +181,8 @@ def case(rnd, wide=False, below=False, odd=None, dear=False):
         i0, i1 = sorted(rnd.sample(range(1, w - 1), 2))
         j0, j1 = sorted(rnd.sample(range(1, hh - 1), 2))
         if odd != 'outside':
-            ti, tj = [t % n % w for t in tgt], [t % n // w for t in tgt]
+            held = tgt + src if far else tgt
+            ti, tj = [t % n % w for t in held], [t % n // w for t in held]
             i0, i1, j0, j1 = min(i0, *ti), max(i1, *ti), min(j0, *tj), max(j1, *tj)
         win, seen = (i0, j0, i1, j1), inz.copy()
         if rnd.random() < 0.5:                  # (a window is kept to whether or not the board is closed outside it)
@@ -170,26 +193,50 @@ def case(rnd, wide=False, below=False, odd=None, dear=False):
         # (no way round the back of a row: the plain search numbers cells through, a board has a wall there)
         own.reshape(nl, hh, w)[:, :, 0] = -1
     return (own, vown, used, vused, hist, vhist, inz.reshape(-1), lc, w, 5, 0.1, min(lc[k] for k in open_), rnd.choice((0.2, 1.0, 7.5)),
-            rnd.choice((0.0, 0.5, 2.0, 2.0e5)), src, tgt, txy, [1, -1, w, -w] if odd == 'offsets' else [], win, *(
+            rnd.choice((0.0, 0.5, 2.0, 2.0e5) if not deep else (2.0e5,)), src, tgt, txy, [1, -1, w, -w] if odd == 'offsets' else [], win, *(
                 ((some(n * nl, 0.03, 1).astype(np.int32), 3.0, some(n, 0.1, 1).astype(np.int32), rnd.choice((0.7, 3.0))),
                  (r.random(n * nl) < 0.05, some(n * nl, 0.03, 9).astype(np.int32), rnd.choice((0.0, 1.0, 1.42, 2.5, 4.1))) if rnd.random() < 0.6 else None,
                  (np.where(r.random(n) < 0.5, -1, 0).astype(np.int32), some(n, p, 1).astype(np.int32), 1.0) if rnd.random() < 0.6 else None) if dear else ()))
 
 
+def tap(rnd):
+    """a supply pad's way: from one cell to any of the cells round it on another layer, a via dear, and one its net has already a way off"""
+    w, nl, r_ = 131, rnd.randint(2, 4), rnd.randint(10, 20)
+    n, r, c = w * w, np.random.default_rng(rnd.randrange(1 << 30)), w // 2
+    own = np.where(r.random(n * nl) < rnd.choice((0.0, 0.05, 0.15)), -1, 0).astype(np.int32)
+    vown = np.where(r.random(n) < rnd.choice((0.0, 0.3)), -1, 0).astype(np.int32)
+    used, vused = np.zeros(n * nl, np.int32), np.zeros(n, np.int32)
+    used[r.random(n * nl) < 0.05] = 5
+    hist, vhist, inz = np.zeros(n * nl), np.zeros(n), np.zeros((w, w), np.uint8)
+    inz[1:-1, 1:-1] = 1
+    li, far = rnd.randrange(1, nl), r_ + rnd.randint(4, 14)
+    i, j = rnd.choice(((c + far, c), (c, c - far), (c - far, c + far)))
+    vhist[j * w + i], vown[j * w + i], own.reshape(nl, w, w)[:, j, i] = -0.9, 0, 0
+    src, tgt = [c * w + c], [li * n + (c + y) * w + c + x for y in range(-r_, r_ + 1) for x in range(-r_, r_ + 1)]
+    own[src] = 5
+    return (own, vown, used, vused, hist, vhist, inz.reshape(-1), [1.0, *(rnd.choice((1.0, 2.5)) for _ in range(nl - 1))], w, 5, 0.05, 1.0, 7.5,
+            0.857, src, [t for t in tgt if own[t] == 0], [(c, c)], [], (1, 1, w - 2, w - 2))
+
+
 rnd = random.Random(11)
 for what, many, kw in (('1. random grids', 700, {}), ('2. boxes of several tiles', 60, dict(wide=True)), ('3. prices below one', 250, dict(below=True)),
+                       ('3. a pad\'s way to its pour, one cheap via past it', 60, None),
                        ('4. a pad outside the window', 60, dict(odd='outside')), ('4. a board open to its rim', 60, dict(odd='rim')),
                        ('4. via offsets', 60, dict(odd='offsets')), ('5. dear ground and two sizes of via', 400, dict(dear=True)),
                        ('5. the same in boxes of several tiles', 40, dict(dear=True, wide=True)),
-                       ('5. the same on a board open to its rim', 40, dict(dear=True, odd='rim'))):
-    ways, wrong = 0, []
+                       ('5. the same on a board open to its rim', 40, dict(dear=True, odd='rim')),
+                       ('6. from one end to the other', 80, dict(wide=True, far=True)),
+                       ('6. the same with dear ground', 50, dict(wide=True, far=True, dear=True)),
+                       ('6. one end where every step costs millions', 60, dict(wide=True, far=True, deep=True))):
+    ways, long, wrong = 0, 0, []
     for k in range(many):
-        c = case(rnd, **kw)
-        want, got = plain(*c), plan_search(*c)
-        ways += want is not None
+        c = tap(rnd) if kw is None else case(rnd, **kw)
+        want, got = plain(*c), plan_search(*c, least=min(0.0, c[4].min(), c[5].min()))
+        ways, long = ways + (want is not None), long + (ASKED[0] > 256)
         if got != want:
             wrong.append((k, want and len(want), got and len(got)))
-    check(f'{what}: the same way in all {many} ({ways} have one)', not wrong and ways > many / 6, wrong[:5] or ways)
+    check(f'{what}: the same way in all {many} ({ways} have one, {long} are not found soon)',
+          not wrong and ways > many / 6 and (long > many / 2 or what[0] != '6'), wrong[:5] or (ways, long))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

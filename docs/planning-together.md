@@ -274,8 +274,9 @@ chain several.
 - `py_router/plan_together.py`: its docstring is the full technical account, with
   the reasons. `plan_run` is what a route step calls (`route.batch_route`),
   `plan_routes` holds the rounds, `keep` decides what is laid.
-- `rust_router/src/plan_search.rs`: the search for one leg, compiled. The module has
-  the same search in Python.
+- `rust_router/src/plan_search.rs`: the search for one leg, compiled. It asks what the
+  least way costs from both ends first, and finds the same way as the module's own
+  search in Python; how, and why it is the same, stands at its top.
 - `py_router/net_rescue.py`: `route_boxed_first` (step 9), `plan_gives_way` (step 10).
 - `py_router/mirror_pads.py`: the shared vias of chips on both faces.
 - `tests/test_plan_*.py`: the tests of these rules.

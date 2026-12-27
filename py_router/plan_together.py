@@ -1656,6 +1656,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 tiny |= {i for i in t.get('tiny') or () if i in t['vat']}
             s['tiny'] = tiny | {i for i in picked if i not in held_ and not any(i in t['vat'] for t in its)}
 
+    cheapest = [0.0]                    # (no history on the search's tables is below it)
+
     def search_kin(s, pf, first, hold, its):
         if not its:
             return search_own(s, pf, first, hold)
@@ -1665,10 +1667,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             lift(t, -1)
         was, vwas = HIST_A[cells].copy(), VHIST_A[at].copy()
         HIST_A[cells], VHIST_A[at] = KIN - 1.0, KIN - 1.0
+        cheapest[0] = KIN - 1.0
         s['kin_vias'] = set(at)
         try:
             return search_own(s, pf, first, hold)
         finally:
+            cheapest[0] = 0.0
             HIST_A[cells], VHIST_A[at] = was, vwas
             for t in its:
                 lift(t, +1)
@@ -1902,7 +1906,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                         pf, list(src), list(tgt), list(txy), [], win,
                         room=None if ROOM_A is None else (ROOM_A, NECK, VROOM_A, VIA_NECK),
                         tight=None if near_ is None else (near_.reshape(-1), theirs.reshape(-1), r_),
-                        small=(VOWN_RUN, VUSE_SA, SMALL) if VOWN_A is VOWN_SA else None)
+                        small=(VOWN_RUN, VUSE_SA, SMALL) if VOWN_A is VOWN_SA else None, least=cheapest[0])
 
         def hf(idx):
             j, i = divmod(idx, W)
@@ -2800,6 +2804,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     tapped = {name for _nid, name, _legs_ in rep['tap_routes']}
     moment('kept', kept=[k for k, s in enumerate(starts) if (s['name'] in tapped if s.get('tap') else s['nid'] in routes)], nets=rep['nets'],
            planned=rep['planned'], part=len(rep['part']), rounds=rep['rounds'], pads=rep['taps']['asked'], pads_kept=rep['taps']['kept'])
+    if fast is not None:
+        grid_router.plan_search_over()
     return routes, rep
 
 
