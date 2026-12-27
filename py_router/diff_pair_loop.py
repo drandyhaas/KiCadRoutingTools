@@ -535,8 +535,7 @@ def give_way(state, diff_pair_ids_to_route) -> int:
         if result is None or result is not state.routed_results.get(own[1]):
             return []
         gone = {id(x) for key in ('new_segments', 'new_vias') for x in result.get(key) or ()}
-        return sorted(pcb_data.nets[n].name for n in shut_in_by(
-            state, pair, result, lambda: away(committed_net_ids(result, own), gone)))
+        return shut_in_by(state, pair, result, lambda: away(committed_net_ids(result, own), gone))
     laid = {n: k for k, n in enumerate(state.routed_net_ids)}
     while True:
         its = [(freed(pair), laid.get(pair.p_net_id, -1), pair_name, pair) for pair_name, pair in diff_pair_ids_to_route]

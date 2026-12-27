@@ -891,8 +891,13 @@ router's own search, at the finest sizes a later step draws (`ways_on.py`).
   `shuts-others-in`.
 
 A net that is still cut off at the end is named, with the pair and why, on the console
-(`Cut apart: ...`) and in `JSON_SUMMARY.nets_cut_apart`. A net with a pour is not asked
-about: its pads are joined by the pour.
+(`Cut apart: ...`) and in `JSON_SUMMARY.nets_cut_apart`.
+
+A net with a pour is asked about pin by pin (`GND at U8.3`): a pin that no via hangs on
+yet needs room for one, or a way out for the pour or a track. The two tracks of a wide
+pair that part round the ground pin of a small protection chip can take both. Only what no
+later step moves counts here, for the steps that join such pins to their pour take up
+whatever else stands in the way.
 
 ## How a Pair Is Graded: the Copper It Ships (#1303)
 

@@ -8,7 +8,7 @@ place for a via and no gap to go through; one laid beside its neighbours closed 
 could still go on, into a room of its own; one crossed the lanes of two fingers of a card edge. Each such net shipped open. On a
 small made-up board, a walled lane with a stub's end in it:
 
-1. WHAT IS ASKED: the pieces of a net that is not whole, by the graders' connectivity -- none of a whole net, of a net with a pour;
+1. WHAT IS ASKED: the pieces of a net that is not whole, by the graders' connectivity -- none of a whole net; of a net with a pour its pins, one by one;
 2. THE QUESTION: copper laid across the lane cuts the stub off, copper beside the lane does not; a net cut apart before is nobody's
    doing; a piece with a barrel has the other layer; two pieces shut in one ring do not free each other; two ends that can each go on
    but not meet are cut apart; ground the net's own keep-outs close is no way;
@@ -25,7 +25,11 @@ small made-up board, a walled lane with a stub's end in it:
 9. every place that lays a coupled or hybrid pair asks;
 10. AT THE END OF THE RUN a pair that still keeps a net from its only way for good is taken up again, its own two nets left to the
    single-ended follow-up; one that leaves the net a way, or beside copper that a later step lays again, or whose own copper does not
-   give the way back, stays as it was laid.
+   give the way back, stays as it was laid;
+11. A PIN OF A NET WITH A POUR that no via hangs on yet has to come out of its pocket, or neither the pour nor a tap gets to it: a pair laid
+   round it, too near for a via beside it, shuts it in for good, and is asked for another way and taken up for it like for any net. One with
+   room for a via does not; nor is asked for a pin with a via of its net, one that what a later step takes up shuts in, or that stood shut in.
+   The way held for it is copper of its net, and the vias of that net a pair brings along are no wall to it.
 """
 import os
 import re
@@ -103,7 +107,8 @@ check('1. a whole net has none', W.pieces(5) == [])
 zone = Zone(net_id=6, net_name='POURED', layer=B, polygon=[(1, 13), (5, 13), (5, 15), (1, 15)])
 Wz = ways(board(zones=[zone]))
 near = [seg(1, 13.5, 5, 13.5, 3)]
-check('1. a net with a pour of its own is not asked for; one without is', Wz.near(near, []) == [] and W.near(near, []) == [6], (Wz.near(near, []), W.near(near, [])))
+check('1. a net with a pour of its own is asked for pin by pin; one without as a net', [Wz.called(n) for n in Wz.near(near, [])] == ['POURED at R4.1', 'POURED at R3.1'] and W.near(near, []) == [6],
+      (Wz.near(near, []), W.near(near, [])))
 
 # ---- 2
 across, beside = [seg(7, 4.8, 7, 5.2, 3)], [seg(3, 4.2, 8, 4.2, 3)]
@@ -360,6 +365,47 @@ check('10. ...one that leaves it a way stays', (n, there, same, said) == (0, Tru
 check('10. ...and one beside other copper that a later step lays again', at_the_end(CUTS['new_segments'], walls_stay=False)[:2] == (0, True))
 n, there, st, said, same = at_the_end(CUTS['new_segments'], more=[seg(6.5, 4.8, 6.5, 5.2, 2)])
 check('10. ...and one whose copper is not all that stands in the way, the board as it was', (n, there, same) == (0, True, True) and st.routed_results[3] is st.routed_results[4] and len(st.results) == 1, (n, there, same, said))
+
+# ---- 11: the pin R4.1 at (4, 14); its net has a pour on the other layer
+def round_(r, net=3):
+    """tracks all round that pin, their middles r off its middle"""
+    return [seg(4 - r, 14 - r, 4 - r, 14 + r, net), seg(4 - r, 14 + r, 4 + r, 14 + r, net), seg(4 + r, 14 + r, 4 + r, 14 - r, net), seg(4 + r, 14 - r, 4 - r, 14 - r, net)]
+
+
+by_pin = lambda W, cut: [(W.called(n), good) for n, _way, good in cut]      # noqa: E731
+sizes = Wz.config.via_size / 2 + Wz.config.clearance + 0.05                 # (from the middle of a via to that of a track beside it)
+tight, roomy = round_(sizes - 0.05), round_(sizes + 0.1)
+got = Wz.cut_by(tight, [])
+check('11. tracks round a pin, no room left for a via: it is shut in for good', by_pin(Wz, got) == [('POURED at R4.1', True)], by_pin(Wz, got))
+check('11. ...with room for one it is not', Wz.cut_by(roomy, []) == [], by_pin(Wz, Wz.cut_by(roomy, [])))
+check('11. ...nor with one side open', Wz.cut_by(tight[:3], []) == [])
+held = Wz.to_hold(got, tight, [])
+check('11. the way held for it is copper of its net', len(held) == 1 and held[0][0] == 6 and all(x.net_id == 6 for its in held[0][1:] for x in its) and (held[0][1] or held[0][2]), held)
+tapped = ways(board(zones=[zone], segments=[seg(4, 14, 4.3, 14.3, 6)], vias=[Via(4.3, 14.3, 0.45, 0.2, [F, B], 6)]))
+check('11. a pin with a via of its net on it is not asked for', [tapped.called(n) for n in tapped.near(near, [])] == ['POURED at R3.1'])
+joined = ways(board(zones=[zone], segments=[seg(2, 14, 4, 14, 6)]))
+check('11. two pins that hang together are asked for once', [joined.called(n) for n in joined.near(near, [])] == ['POURED at R3.1'], [joined.called(n) for n in joined.near(near, [])])
+shut = board(zones=[zone], segments=round_(sizes - 0.05, 2))
+shut._protection_map_memo = {'WALL': 'bus'}
+check('11. one that stood shut in is not this copper\'s doing', ways(shut).cut_by(round_(sizes + 0.3), []) == [])
+later = ways(board(zones=[zone], segments=round_(sizes - 0.05, 2)[:3]))
+check('11. what a later step takes up shuts none in: the steps that tap the pin take it up', later.cut_by(tight[3:], []) == [], by_pin(later, later.cut_by(tight[3:], [])))
+gnd = [Via(4 + dx, 14 + dy, 0.45, 0.2, [F, B], 6) for dx, dy in ((0.9, 0), (-0.9, 0), (0, 0.9), (0, -0.9))]
+check('11. the vias of its own net that a pair brings are no wall to it', Wz.cut_by(roomy, gnd) == [] and Wz.cut_by([], gnd) == [])
+
+
+def at_the_pin(segments):
+    was, keep = board, globals()['board']
+    globals()['board'] = lambda **kw: keep(zones=[zone], **kw)
+    try:
+        return at_the_end(segments)
+    finally:
+        globals()['board'] = was
+
+
+n, there, st, said, _same = at_the_pin(tight)
+check('11. at the end of the run a pair that keeps a pin shut in is taken up for it, and that is said', n == 1 and not there and st.pair_diagnostics['X']['blocking_nets'] == ['POURED at R4.1'] and 'R4.1' in said, (n, there, said))
+check('11. ...one that leaves it room for a via stays', at_the_pin(roomy)[:2] == (0, True))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
