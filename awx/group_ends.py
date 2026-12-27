@@ -564,9 +564,10 @@ NO_ROOM = 7
 
 
 def bus_key(dest):
-    """a bus's name in group.json by its destination as a bus step names it: a bus to several parts ('A+B') is
-    'A_B' there, as its capture's file is named"""
-    return dest.replace('+', '_')
+    """a bus's name in group.json by its destination as a bus step names it: its capture's file's (lattice_capture.file_name), a bus to several parts ('A+B') 'A_B' there, and one to very
+    many the beginning of it"""
+    from lattice_capture import file_name
+    return file_name(dest)
 
 
 def bus_nets(group, dest):
