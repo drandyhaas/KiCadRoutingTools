@@ -29,6 +29,9 @@ themselves.
 - **Multi-layer support** - Distributes routes evenly across available layers
 - **Adjacent same-net optimization** - Connects neighboring pads on same net directly
 - **Existing fanout detection** - With `--check-for-previous`, skips pads that already have fanouts
+- **Existing copper kept off** - Whichever way it goes, an escape keeps its clearance from the tracks
+  and vias the board already has, a via on every layer it passes, whether or not their net has a ball in
+  this call; only its own net's track it may meet. A ball left without a way out is failed and named
 - **Spare pins skipped** - A net with one pad on the whole board (an NC ball) gets no escape; it would only burn a channel (`skipped_nc` in the summary)
 - **Via management** - Adds vias only for SMD pads on non-top layers (through-hole pads connect all layers)
 - **Under-pad escape for dense arrays** - An alternate engine (`underpad`, tried automatically by the default `auto`) that escapes fully-populated BGAs the channel router can't (see [Escape methods](#escape-methods))
