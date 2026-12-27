@@ -54,7 +54,7 @@ The 39 nets of its SDRAM and a row of 8 resistors are laid as buses, then the re
 ### What it needs
 
 - **OR-Tools**, which no other step uses: `python3 -m pip install -r requirements.txt` installs it. In the plugin, the Bus tab's **Check Python** says whether it is there and offers to install it.
-- **Time**: 1 to 4 minutes for 45 to 75 nets, 14 to 18 minutes for 120 to 230 nets in several buses, twice as long where a group is laid once more (Mac minis; [the table](../awx/README.md#results)). Up to an hour on the largest boards tried so far. `tail -f bus.bus/events.jsonl` follows it.
+- **Time**: 1 to 4 minutes for 45 to 75 nets, 15 to 18 minutes for 120 to 230 nets in several buses, twice as long where a group is laid once more (Mac minis; [the table](../awx/README.md#results)). Up to an hour on the largest boards tried so far. `tail -f bus.bus/events.jsonl` follows it.
 - **Memory**: 1.5 to 3.5 GB for one or two buses, 4 to 8 GB for four to seven buses off one chip (all the processes of the step together), 9 GB on the largest board tried so far. Where the machine is short of memory the step runs fewer searches at a time: the result is the same, it only takes longer.
 
 ### What you get

@@ -65,19 +65,20 @@ python3 tests/stress/bus_boards.py --out DIR [--cases h3,h616] [-j 2]     # from
 
 | board | copper layers | buses | bus nets | vias | copper | bus nets open | violations | pads walled in | time |
 |---|---|---|---|---|---|---|---|---|---|
-| h3 | 2 | 1 | 53 | 73 | 1250 mm | 0 | 0 | 1 | 3 min |
-| h616 | 4 | 1 | 45 | 56 | 804 mm | 0 | 0 | 0 | 1 min |
-| orangecrab | 6 | 1 | 50 | 94 | 816 mm | 0 | 0 | 0 | 13 min |
-| kintex | 8 | 4 | 74 | 76 | 1795 mm | 0 | 0 | 0 | 4 min |
-| zynq | 4 | 5 | 135 | 238 | 3563 mm | 0 | 0 | 0 | 14 min |
-| sdi | 8 | 4 | 119 | 200 | 4294 mm | 0 | 0 | 0 | 18 min |
-| zynq7020 | 8 | 7 | 230 | 321 | 2751 mm | 0 | 0 | 0 | 17 min |
+| h3 | 2 | 1 | 53 | 78 | 1243 mm | 0 | 0 | 0 | 4 min |
+| h616 | 4 | 1 | 45 | 56 | 807 mm | 0 | 0 | 0 | 3 min |
+| orangecrab | 6 | 1 | 50 | 97 | 805 mm | 0 | 0 | 0 | 4 min |
+| kintex | 8 | 4 | 74 | 90 | 1829 mm | 0 | 0 | 0 | 4 min |
+| zynq | 4 | 5 | 135 | 230 | 3692 mm | 0 | 0 | 0 | 18 min |
+| sdi | 8 | 4 | 119 | 196 | 4372 mm | 0 | 0 | 0 | 17 min |
+| zynq7020 | 8 | 7 | 230 | 329 | 2750 mm | 0 | 0 | 0 | 18 min |
 
-Every bus net is connected on every board, with no violation the step made. On
-`h3` the lanes leave one capacitor's supply pad no way to its net's copper (the
-last column but one). `orangecrab` took long because its first lay shut two balls
-in and the group was laid a second time. The times are a Mac mini's (`h3`'s a
-laptop's), with other jobs beside it. The step's processes together held 2 to 3 GB
+Every bus net is connected on every board, with no violation the step made and
+no pad walled in. `h3` and `h616` are laid twice. On `h3` the lanes of the first
+lay walled in the two pads of a net that is the router's: its way is found
+without them and kept, and they are laid round it. On `h616` they shut a ball in,
+which gets a via of its own in the second lay. The times are a Mac mini's, with
+other jobs beside it. The step's processes together held 2 to 3 GB
 for one bus and 5 to 8 GB for four to seven. A via or a millimetre more or less is a search's choice
 among plans alike, and Linux can keep another of them than a Mac. Beside the
 table: the designer of `h3` laid the same 53 nets with 92 vias and 1391 mm
@@ -1543,19 +1544,19 @@ after it (`awx/chain_after_bus.py`), 0 DRC violations of the step's in all:
 
 | board | bus nets | bus step | open after the step | the finished board |
 |---|---|---|---|---|
-| eis | 39 | 55 s | 0 | 0 open, 272 vias |
-| usbarmory | 50 | 131 s | 0 | 0 open, 547 vias |
-| sechzig | 63 | 154 s | 0, one joined by the router | 0 open, 364 vias |
-| orangecrab | 50 | 206 s | 0 | 0 open, 520 vias |
-| h616 | 45 | 223 s | 0 | 0 open, 600 vias |
-| ulx3s | 47 | 301 s | 0 | 0 open, 857 vias |
-| kintex | 74 | 532 s | 0 | 0 open, 475 vias |
-| ulx5m_gatemate | 106 | 803 s | 0 | 0 open, 760 vias |
-| artix_dc_scm | 124 | 1806 s | 0 | 0 open, 1515 vias |
+| eis | 39 | 39 s | 0 | 0 open, 249 vias |
+| usbarmory | 50 | 222 s | 0 | 0 open, 495 vias |
+| sechzig | 63 | 90 s | 0, one joined by the router | 0 open, 353 vias |
+| orangecrab | 50 | 228 s | 0 | 0 open, 492 vias |
+| h616 | 45 | 198 s | 0 | 0 open, 545 vias |
+| ulx3s | 47 | 196 s | 0, one joined by the router | 0 open, 736 vias |
+| kintex | 74 | 248 s | 0 | 0 open, 517 vias |
+| ulx5m_gatemate | 106 | 736 s | 0 | 0 open, 753 vias |
+| artix_dc_scm | 124 | 924 s | 0 | 0 open, 1340 vias |
 
 What it does not do yet:
 
-- **The time of a large group.** The search takes a third to half of it: six
+- **The time of a large group.** The search takes a third to half of it: five
   minutes for the ends of a board with several arrays and 119 bus nets.
 - **Lanes nested round a corner.** Each lane's way is drawn taut by itself; how
   far a bundle of them spreads outside the inner ones is not seen.
