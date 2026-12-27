@@ -183,6 +183,14 @@ class CleanupOutcome:
     counts: dict = field(default_factory=dict)
 
 
+def smoothing_on(smooth, config) -> bool:
+    """Whether a step straightens the tracks it lays: SMOOTH, its front's
+    default, and not where a guide the user drew says how they lie;
+    KICAD_SMOOTH_ROUTE ('1' on, '0' off) overrides both."""
+    said = (env_knobs.SMOOTH_ROUTE or '').strip().lower()
+    return said in ('1', 'true', 'on') if said else bool(smooth) and not getattr(config, 'guide_corridor_enabled', False)
+
+
 def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
                            protect_net_ids=None,
                            label: str = '',
@@ -203,6 +211,7 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
                            merge_collinear: bool = True,
                            strict_collapse: bool = True,
                            extra_length_matched_net_ids=None,
+                           keep_middles: float = 0.0,
                            ) -> CleanupOutcome:
     """Run the post-route cleanup passes in their one canonical order.
 
@@ -572,7 +581,7 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
         _prog("cycle prune")
         _cy_segs, _cy_nets, _cy_strip = prune_redundant_cycles(
             results, pcb_data, _sub_scope, clearance=config.clearance,
-            keep_input_copper=keep_input_copper)
+            keep_input_copper=keep_input_copper, keep_middles=keep_middles)
         counts['cycles_pruned'] = _cy_segs
         _trace('cycles')
         strip.extend(_cy_strip)
@@ -694,12 +703,7 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
     # USER-DRAWN polyline on purpose, and smoothing would flatten the arch
     # (run_all guide gate caught this on default-on). Same doctrine as
     # meanders -- drawn geometry is the spec. An explicit =1 still forces.
-    _sm_env = (env_knobs.SMOOTH_ROUTE or '').strip().lower()
-    if _sm_env == '':
-        _sm_on = smooth and not getattr(config, 'guide_corridor_enabled', False)
-    else:
-        _sm_on = _sm_env in ('1', 'true', 'on') and not _judge
-    if _sm_on:
+    if smoothing_on(smooth, config) and not (_judge and (env_knobs.SMOOTH_ROUTE or '').strip()):
         _prog("octolinear smoothing")
         _sm_n, _sm_nets, _sm_strip, _sm_added, _sm_stats = smooth_octolinear_chains(
             results, pcb_data, scope_net_ids, clearance=config.clearance,

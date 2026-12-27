@@ -1567,7 +1567,11 @@ group's step is about to change. With `--defer-audits` a step skips them and
 records what it owes in its output's `.kicad_pro`; the next route.py step
 WITHOUT the flag runs them once, over the whole board, the deferring steps'
 nets included. Everything that changes copper still runs in every step, and so
-does the improvement gate.
+does the improvement gate, but for one thing: the flag says "a later step does
+what is done once, at the end", and the last look at the tracks (no stairs, each
+end in the middle of its pad or via) is such a thing. `autoroute.py` says the same
+to its own route steps by a mark in their environment, since the look is a step
+of its own there; you never set that mark.
 - A deferring step says so: `DEFERRED (--defer-audits)` on the console,
   `deferred_audits` in JSON_SUMMARY_MIN and `--json-out`. Its tally is its
   passes' own, not a re-grade, so read the chain's verdict off the LAST route
@@ -2655,6 +2659,10 @@ presumably by freeing corridor space.
 
 `--no-smoothing` exists for A/B only (`KICAD_SMOOTH_ROUTE=0/1` overrides either
 way). The lesson worth carrying: a two-board result is not a default change.
+
+A route step that is the last of its chain, or run by hand, also ends with the last
+look at the tracks it laid: the stairs the smoothing left round a fine-pitch part go,
+and each track ends in the middle of its pad or via (`last_look` in `--json-out`).
 
 ### Step 3 of the example chain: Finalize Planes — GND Return Vias + Stitching (high speed tier or above)
 Step 10 rule 10 says when this step runs; below that tier the chain goes from
@@ -3964,7 +3972,7 @@ step graded and kept only where no net more is open and no violation more stands
 |---|---|---|
 | `route.py`, up to four passes | only while a net is open: every net once more at the standard sizes, then at the fab floor; ships only where it beats your board | the closing repair |
 | `supply_blocks.py`, then `route.py` on those nets | 4+ layers: each supply that still lies in tracks gets an area on an inner layer where the signals leave room, as designers draw it, and its pads their vias | poured earlier it would be filled again by every step and take the arrays' room |
-| `pull_straight.py` | the stairs taken out of signal tracks and of both tracks of a pair | each lane was laid in the room there was, stepped where its neighbour stepped |
+| `pull_straight.py` | the last look at the tracks: the stairs taken out, of both tracks of a pair too, and each track ended in the middle of its pad or via | each lane was laid in the room there was, stepped where its neighbour stepped; round a fine-pitch part the stairs were left until every pin had its copper |
 | `match_lengths.py`, only on a board with a length or skew rule of its own, a DDR, a fast pair or a record of what a datasheet asks for | the nets of each such rule drawn equally long, each DDR byte to arrive with its strobe, the addresses with the clock (within 10 ps), and the two lines of each fast pair to within 0.1 mm of each other, by meanders in the ground left beside them | how late the last is, and what room is left, is known only now |
 | `switch_patches.py` | a patch of copper at a converter's input, its switch node and behind its coil | the whole current runs there, and its net's name says nothing of it |
 | `route.py --rails-only` | the power tracks as wide as they fit | a step after it would find less room |

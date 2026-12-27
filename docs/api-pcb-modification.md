@@ -208,7 +208,9 @@ the routing pipeline applies both so the model and the output file agree.
 > already (`clears_in_place`): asked at the run's own, none of its stairs could go.
 > The autorouter runs it as a step of its own, on the whole board; route.py at the end
 > of the outermost run, on the tracks the run laid (`route._late_last_look`, both
-> fronts), unless a later step of its chain does. `last_look` in the merged
+> fronts), unless a later step of its chain does. The clean-ups of such a run
+> (`prune_redundant_cycles`, `collapse_strict_redundant`) are given `keep_middles`,
+> so that a finished board routed once more stays as it is. `last_look` in the merged
 > `--json-out` and in the GUI's results: `corners` before and after, `ends` taken to a
 > middle, `saved_mm` (below 0: longer), `nets`.
 

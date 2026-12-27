@@ -8,8 +8,9 @@ printed "Length matching group: no nets routed this run, skipping", wrote no
 `member_status` (docs/length-matching.md promises one per member) and named
 no remedy, while the pair shipped 0.500 mm out of its 0.127 mm group.
 
-The board is run32's placed_v2; step 1 routes the pair single-ended (P 8.625,
-N 9.125 mm), step 2 names it in a group alongside a net that still routes.
+The board is run32's placed_v2; step 1 routes the pair single-ended (P 9.550,
+N 10.025 mm, to the middles of their pads), step 2 names it in a group alongside
+a net that still routes.
 
 Rows:
   1. step 2 exits 0 (disclosed, not refused);
@@ -79,7 +80,8 @@ def main():
         sp = ms.get(P) or {}
         check("P is unmatched_board_copper with its shortfall",
               sp.get('status') == 'unmatched_board_copper'
-              and abs((sp.get('shortfall_mm') or 0) - 0.5) < 0.01, str(sp))
+              and abs((sp.get('shortfall_mm') or 0) - 0.475) < 0.01
+              and abs(sp['target_mm'] - sp['length_mm'] - sp['shortfall_mm']) < 0.002, str(sp))
         print("3. the skip lines name the re-route")
         want = f"--force-reroute and --length-match-group '{P}' '{N}'"
         check("route.py's already-connected NOTE names it",

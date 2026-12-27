@@ -1108,6 +1108,13 @@ def main():
         if seeded:
             print(f"Seeded input board(s) into {d}: {', '.join(seeded)}")
 
+    # A recorded chain is a chain: its route steps but the last leave what is
+    # done once, at the end, to that one, and say so as the autorouter does
+    # (KICAD_CHAIN_STEP, docs/deferred-audits.md). They lay what they laid.
+    routes = [i for i, (_cwd, argv) in enumerate(cmds)
+              if i not in refused and (prune_keep is None or i in prune_keep)
+              and not {'--help', '--rails-only'} & set(argv) and any(os.path.basename(a) == 'route.py' for a in argv)]
+
     failures = 0
     timings = []   # per-command (index, seconds, returncode, argv) for later comparison
     t0 = time.time()
@@ -1174,7 +1181,8 @@ def main():
         timeout = args.timeout if args.timeout and args.timeout > 0 else None
         # #1302: the recorded env knobs are the child's ENVIRONMENT, not argv.
         env_knobs, run_argv = split_env_prefix(argv)
-        child_env = dict(os.environ, **env_knobs) if env_knobs else None
+        chain = {'KICAD_CHAIN_STEP': '1'} if (i - 1) in routes[:-1] else {}
+        child_env = {**os.environ, **chain, **env_knobs} if chain or env_knobs else None
         # The prefix wins, as in the shell -- so an A/B arm exporting a knob
         # this step pinned does not reach it. Say so rather than let the arm
         # measure nothing.

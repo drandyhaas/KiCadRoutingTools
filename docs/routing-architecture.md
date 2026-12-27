@@ -197,7 +197,7 @@ happens on both fronts.
     promised to serve by fill contact (#678), soft-joint bridges, the strict
     redundant-copper collapse (#1063), the dead-end sweep of the nets step
     9's cleanup kept as unfinished and a later pass finished (#1525),
-    dangling-via and orphan sweeps,
+    dangling-via and orphan sweeps, the last look at the tracks,
     via-in-pad protection (#962), the power-width report, a final re-grade,
     and the improvement gate (#600).
 
@@ -205,7 +205,7 @@ happens on both fronts.
 the reconciliation; `--quick 2` also skips the passes that only polish copper
 for shipping (among them the late passes of step 13). Such a board judges a
 placement; it is never shipped. `--defer-audits` leaves the reporting passes
-of step 13 to the chain's last route step
+of step 13, and the last look at the tracks, to the chain's last route step
 ([deferred-audits.md](deferred-audits.md)).
 
 `route_diff.py`'s `batch_route_diff_pairs()` follows the same shape for
@@ -634,6 +634,12 @@ in memory is always the board that will be written:
 ships, after the plane finalize and the reconciliation have laid their copper
 (#1063). `KICAD_BOARD_LEDGER=1` checks, per net, that the copper in memory and
 the copper the writer produces are identical.
+
+Last of all it looks once more at the tracks it laid, as the autorouter's last
+steps do for the whole board (`route._late_last_look`, `pull_straight.pull`): the
+stairs the smoothing left round a fine-pitch part go, and each track ends in the
+middle of its pad or via, now that nothing is laid after them. Not in a step whose
+chain has a later one ([deferred-audits.md](deferred-audits.md)).
 
 `_late_stacked_dedup162` removes exact same-net copies and, since a reroute
 can land on its own tie or tap, a segment lying wholly on a longer same-net

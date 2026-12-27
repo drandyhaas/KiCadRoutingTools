@@ -1672,7 +1672,9 @@ class RoutingDialog(wx.Dialog):
             "For a route step that is NOT the last one: skip the end-of-run passes "
             "that only report (the final re-grade, the pour-cut, pad-contact and "
             "keep-out audits, the tap-via census). The next route run with this "
-            "box clear runs them once, over the whole board. Copper-changing "
+            "box clear runs them once, over the whole board. The last look at the "
+            "tracks (no stairs, each end in the middle of its pad or via) is left "
+            "to a later step too. The other copper-changing "
             "passes and the improvement gate still run. Leave it clear for the "
             "last route step")
         options_inner.Add(self.defer_audits, 0, wx.ALL, 3)

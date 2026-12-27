@@ -8,7 +8,8 @@
 2. the skill's last command is the autorouter's own last steps (`autoroute.py ... --finish --given ..`), and those run every
    step the autorouter itself ends a board with: the two plans' last rows are the same;
 3. nothing a chain runs with is an environment variable of the autorouter alone: a step of its run has the environment it was
-   started with.
+   started with, and one mark, KICAD_CHAIN_STEP: a later step does what is done once at the end. A route step of a chain run by
+   hand is told the same by --defer-audits, and the skill says so there (test_last_look_once: the two do the same).
 """
 import os
 import sys
@@ -42,6 +43,9 @@ rows = [[r['tag'] for r in AP.plan_steps(a, finish=how)['steps']] for how in (Fa
 last = [r[max(i for i, t in enumerate(r) if t.startswith('route') and t != 'route_supplies') + 1:] for r in rows]
 expect(last[0] == last[1] and len(last[0]) >= 7, f'2. ...runs the steps the autorouter ends a board with: {last}')
 
-expect(AP.Chain('/nowhere', 'in.kicad_pcb').child_env().items() <= os.environ.items(), '3. a step of the chain runs in the environment as it is')
+env = dict(AP.Chain('/nowhere', 'in.kicad_pcb').child_env())
+expect(env.pop('KICAD_CHAIN_STEP', None) == '1' and env.items() <= os.environ.items(), '3. a step of the chain runs in the environment as it is, marked as a step')
+told = ' '.join(SKILL[SKILL.index('does the improvement gate, but for one thing: the flag says'):][:600].split())
+expect('`autoroute.py` says the same to its own route steps by a mark in their environment' in told, '3. ...and the skill says so beside --defer-audits')
 print(f'FAILED: {len(FAILS)}' if FAILS else 'PASS: the two ways do the same')
 sys.exit(1 if FAILS else 0)

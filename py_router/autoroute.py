@@ -1776,6 +1776,10 @@ def _recorded_clearance(board):
 def _child_env():
     env = dict(os.environ)
     env.pop('REDO_MANIFEST', None)   # the parent records the one invocation
+    # ...and takes the last look at the tracks, once, for the whole board
+    # (pull_straight). It says to route.py what --defer-audits says to a route
+    # step of a chain run by hand: a later step does what is done once at the end.
+    env['KICAD_CHAIN_STEP'] = '1'
     return env
 
 

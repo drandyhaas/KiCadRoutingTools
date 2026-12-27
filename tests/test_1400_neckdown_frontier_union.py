@@ -52,6 +52,11 @@ COMMON = ['--no-bga-zones', 'U9', '--clearance-ceiling', '0.254', '--track-width
           '--escalation', 'board']
 
 
+#: The first two steps are steps of a chain: they leave the last look at their tracks to a later one, and hand on the copper
+#: the search laid, which is what stands in VCC's way.
+CHAIN = {'KICAD_CHAIN_STEP': '1'}
+
+
 def check(name, cond, detail=''):
     if not cond:
         FAILS.append(name)
@@ -113,7 +118,7 @@ def main():
         opened = os.path.join(tmp, 'open.kicad_pcb')
         w07 = os.path.join(tmp, 'w07.kicad_pcb')
         run('py_router/route.py', src, sig, '--nets', '*', '!VCC', '!GND', *COMMON,
-            '--via-cost', '150')
+            '--via-cost', '150', env=CHAIN)
         run('py_tools/check_join.py', sig, '/PC-RST', '163.4,132.1,B.Cu',
             '162.4,133.1,B.Cu', '162.4,134.2,B.Cu', '165.6,134.2,B.Cu', '167.0,135.6,B.Cu',
             '--width', '0.2', '--keep-staged', wall, '-q')
@@ -122,7 +127,7 @@ def main():
             return 1
         log = run('py_router/route.py', wall, opened, '--nets', 'VCC', 'GND', *COMMON,
                   '--via-cost', '600', '--power-nets', 'GND', 'VCC',
-                  '--power-nets-widths', '0.2', '0.2')
+                  '--power-nets-widths', '0.2', '0.2', env=CHAIN)
         m = re.findall(r'"pad_pairs_open": (\{[^}]*\})', log)
         check('precondition: the narrow run leaves VCC open on the staged wall',
               bool(m) and '"VCC"' in m[-1], m[-1] if m else 'no pad_pairs_open')

@@ -38,8 +38,9 @@ Rows:
   7. the same stub with the pair's record taken off the board and a
      `.kicad_dru` length rule binding its net: check_weird and the all-nets
      step keep it and check_drc grades the net inside its window. With the
-     rule on another net the all-nets step removes the stub, as on any
-     ungraded net.
+     rule on another net an all-nets step of a chain removes the stub, as on
+     any ungraded net; one run by hand, which takes the last look at the
+     tracks itself, leaves each its last piece to the middle of its via.
 
     python3 tests/test_1798_late_collapse_skew.py
 """
@@ -325,7 +326,15 @@ def main():
               tag not in w, tag)
         r = py(tool('route.py'), ob, oc, '--nets', '*')
         after = net_len_mm(evidence(oc, 'control routed board'), name)
-        check("...and the all-nets step's collapse removes it",
+        check("...and so does the all-nets step run by hand",
+              abs(after - before) < 1e-3, f"{before:.4f} -> {after:.4f} mm")
+        os.environ['KICAD_CHAIN_STEP'] = '1'
+        try:
+            r = py(tool('route.py'), ob, oc, '--nets', '*')
+        finally:
+            del os.environ['KICAD_CHAIN_STEP']
+        after = net_len_mm(evidence(oc, 'control routed board'), name)
+        check("...where in a step of a chain the collapse removes it",
               'Strict collapse (#1063, end of run)' in r.stdout + r.stderr
               and after < before - 0.1, f"{before:.4f} -> {after:.4f} mm")
     finally:

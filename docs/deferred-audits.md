@@ -7,9 +7,11 @@ every other net) each reporting pass ran once per step, on a board the next
 step was about to change.
 
 `route.py --defer-audits` is for every route step of a chain **but the last**.
+It says: a later step does what is done once, at the end.
 The step skips its reporting passes and records what it owes in the output's
 `.kicad_pro`. The next route step run **without** the flag runs them once,
-over the whole board, and clears the record.
+over the whole board, and clears the record. The last look at the tracks is
+left the same way (below).
 
 ```bash
 python3 py_router/route.py s4.kicad_pcb s5a.kicad_pcb --nets <group 1> ... --defer-audits
@@ -17,13 +19,15 @@ python3 py_router/route.py s5a.kicad_pcb s5b.kicad_pcb --nets <group 2> ... --de
 python3 py_router/route.py s5b.kicad_pcb s5c.kicad_pcb --nets '*' '!...' ...
 ```
 
-The copper each step lays is the same with or without the flag.
+The copper each step lays is the same with or without the flag, but for the last
+look at its tracks.
 
 ## What a step runs at its end
 
 | Pass | Kind | With `--defer-audits` |
 |---|---|---|
 | Soft-joint bridge, KiCad-dangling split, strict collapse, dead-end / dangling-via / stacked-copper / orphan sweeps, clean angles, rule-area edge split | changes copper | runs |
+| The last look at the tracks the step laid: no stairs, each end in the middle of its pad or via ([`pull_straight.py`](utilities.md#deterministic-plan-router-autoroutepy)) | changes copper | **left to a later step** |
 | Via-in-pad protection stamp (#962) | changes the board file | runs |
 | Castellated-landing retract, DRC-floor writeback, protected-net, impedance, power-width and trade records (`route.py`'s `main`) | changes the board or its project | runs |
 | Improvement gate (#600) | decision: can revert the step | runs |
@@ -57,6 +61,19 @@ flag.
 - **Pad contact, graze and keep-out audits:** they read the whole board, so
   the last step's reading covers every step.
 - **Tap-via census:** over the plane nets of every step.
+- **The last look at the tracks:** it straightens tracks where nobody needs the
+  room any more, so it is taken once, when nothing is laid after it, and at the
+  tracks the last step itself laid. Those of the steps before it are copper it
+  was given and stay as drawn; `autoroute.py --finish --given START`, the last
+  command of a chain, tells them from the user's and looks at the whole board.
+
+The route steps that `autoroute.py` starts leave the last look too, without the
+flag: it is a step of the chain's own (`pull_straight.py`), and each step is
+marked as one of a chain where the autorouter takes the redo manifest out of its
+environment (`KICAD_CHAIN_STEP`). To `route.py` the mark and the flag say the
+same thing of the look. The audits those steps do run, since no later step of
+that chain reads them for the others. A replay of a recorded chain (`tests/stress/redo_stress_test.py`)
+marks every route step but the last in the same way.
 
 ## How a reader knows
 

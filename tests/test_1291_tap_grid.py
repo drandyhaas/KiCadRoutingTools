@@ -203,9 +203,12 @@ def board_text(order):
 
 
 def _route(board, out):
+    # (a step of a chain: the last look at the tracks, which may move a corner
+    # that lies on another track along it, is left to a later one)
     r = subprocess.run([sys.executable, '-X', 'utf8', tool('route.py'), board,
                         '--output', out, '--nets', '*'],
-                       cwd=ROOT, capture_output=True, text=True, timeout=900)
+                       cwd=ROOT, capture_output=True, text=True, timeout=900,
+                       env={**os.environ, 'KICAD_CHAIN_STEP': '1'})
     if r.returncode != 0:
         print(r.stdout[-3000:], r.stderr[-3000:])
     return r.returncode

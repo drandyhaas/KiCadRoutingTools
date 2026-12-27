@@ -10,7 +10,11 @@ its output's project; the next route step without the flag runs them over the
 whole board and clears the record.
 
 Checks, on a small in-repo board with a pour, routed in three steps:
-  1. the copper is the same with and without the flag, step by step
+  1. the copper is the same with and without the flag, step by step, but
+     for the last look at the tracks (pull_straight), which the flag leaves
+     to a later step as well: only the last step takes it. The chain without
+     the flag says so of its first two steps as the autorouter does of its
+     own (KICAD_CHAIN_STEP): the two mean the same there
   2. a deferring step says so (console, JSON_SUMMARY_MIN, --json-out), ships
      no re-grade, and leaves the record: its nets, the pour's open pads on
      the first step's input, the step count
@@ -67,13 +71,15 @@ def check(name, cond, detail=''):
     print(f"  {'PASS' if cond else 'FAIL'} {name}" + (f'  [{detail}]' if detail and not cond else ''))
 
 
-def route(src, dst, nets, *flags):
-    """(log text, --json-out document, JSON_SUMMARY_MIN) of one route step."""
+def route(src, dst, nets, *flags, chain_step=False):
+    """(log text, --json-out document, JSON_SUMMARY_MIN) of one route step.
+    CHAIN_STEP: marked as the autorouter marks its steps."""
     js = os.path.splitext(dst)[0] + '.json'
     r = subprocess.run([sys.executable, '-X', 'utf8', tool('route.py'), src, dst,
                         '--nets', *nets, '--json-out', js, *flags],
                        capture_output=True, text=True, encoding='utf-8',
-                       errors='replace', env=tool_env(), timeout=900)
+                       errors='replace', timeout=900,
+                       env={**tool_env(), 'KICAD_CHAIN_STEP': '1' if chain_step else ''})
     out = r.stdout + r.stderr
     assert r.returncode == 0 and 'Traceback' not in out, out[-3000:]
     evidence(dst, 'routed board')
@@ -109,8 +115,9 @@ def chain(d, defer):
     cur, out = stage(d), []
     for k, nets in enumerate(STEP_NETS, 1):
         dst = os.path.join(d, f's{k}.kicad_pcb')
-        flags = ['--defer-audits'] if defer and k < len(STEP_NETS) else []
-        out.append((dst,) + route(cur, dst, nets, *flags))
+        more = k < len(STEP_NETS)
+        out.append((dst,) + route(cur, dst, nets, *(['--defer-audits'] if defer and more else []),
+                                  chain_step=more and not defer))
         cur = dst
     return out
 
@@ -125,6 +132,9 @@ def chained(td):
     for k in range(3):
         check(f'1. step {k + 1} writes the same board with and without the flag',
               copper(full[k][0]) == copper(dfr[k][0]))
+        for what, its in (('with the flag', dfr), ('marked as the autorouter marks its steps', full)):
+            check(f'1. {what}, step {k + 1} takes the last look at the tracks only where it is the last',
+                  ('Last look (end of run)' in its[k][1], 'left to a later step of the chain' in its[k][1]) == (k == 2, k < 2))
 
     print('2. a deferring step')
     for k in (0, 1):
