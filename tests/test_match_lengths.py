@@ -568,7 +568,7 @@ def the_chain(td):
     end = json.loads(r.stdout.split('AUTOROUTE_SUMMARY: ')[1].splitlines()[0]) if 'AUTOROUTE_SUMMARY: ' in r.stdout else {}
     check('14. of a memory: how far from its strobe and its clock the farthest net arrives, and what that is good for', [t['from'] for t in end.get('memory_timing') or ()] == ['clock', 'strobe']
           and all(5 < t['farthest_ps'][0] < 10 and t['farthest_ps'][1] <= 5 for t in end['memory_timing']) and end['lengths_left'] == {}
-          and 'AUTOROUTE: byte_lane_0, U1 to U2: the net farthest from its strobe arrives' in r.stdout and 'good for a DDR3 at its top speed (AMD UG933)' in r.stdout, r.stdout[-1200:])
+          and 'AUTOROUTE: DDR memory: SUCCESS, ' in r.stdout and 'good for a DDR3 at its top speed (AMD UG933)' in r.stdout, r.stdout[-1200:])
     was, end, text = ends['without']
     check('14. --no-match-lengths: as it came, and no word of it', all(abs(was[n] - mm) < 1e-6 for n, (_y, mm) in WAYS.items()) and 'lengths_left' not in end
           and '"tag": "lengths"' not in text, str(was))

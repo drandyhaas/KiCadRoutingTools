@@ -1196,7 +1196,7 @@ def match(pcb, board, given=None, tolerance=TOLERANCE, spoilt=None, progress_cal
     for k, g in [(k, g) for k, wave in enumerate(waves) for g in wave]:
         g.read(pcb, times)
         to = [h.ends for wave in waves[:k + 1] for h in wave]                   # (where nets are timed to, the memories nearer by first)
-        said['groups'].append(_said(g, pcb, lambda n: tuner.short_of(n, was, lanes, to), longer))
+        said['groups'].append(said_of(g, pcb, lambda n: tuner.short_of(n, was, lanes, to), longer))
         if touched & set(g.nets):
             # (one that is too short still keeps what it got; one too long may be laid again)
             out = g.apart()
@@ -1206,27 +1206,34 @@ def match(pcb, board, given=None, tolerance=TOLERANCE, spoilt=None, progress_cal
         said['pairs'].append(_said_pair(q, pcb, lambda n: tuner.short_of(n, was, lanes, [q.ends], alone=True), longer))                  # noqa: B023
         if touched & set(q.nets):
             matched |= {pcb.nets[n].name for n in q.nets}
-    for one, g in zip(said['groups'], groups):
-        # (write leveling can make a strobe later, not earlier: the same guide wants no strobe's way longer than the clock's)
-        if one.get('lead') and one['lead']['is'] == 'clock' and one['lead']['nets']:
-            ends = {p.component_ref for pads in g.ends.values() for p in pads}
-            strobes = [h.lead() for h, two in zip(groups, said['groups']) if two.get('lead') and two['lead']['is'] == 'strobe' and two['lead']['nets']
-                       and h.lead() is not None and {p.component_ref for pads in h.ends.values() for p in pads} == ends]
-            if strobes and g.lead() is not None:
-                one['lead']['after_strobes_ps'] = round(g.lead() - max(strobes), 1)
+    clocks_and_strobes(groups, said['groups'])
     ids = {id(s) for s in new}
     said.update(matched=sorted(matched), held=not any(s.net_id in lanes for s in free.values()), tuned=len(touched), bumps=sum(k for its, k, _free in tuner.laid if any(id(s) in ids for s in its[0][4])),
                 added_mm=round(mm(new) - mm(gone), 2) + 0.0)
     return gone, new, said
 
 
-def _said(g, pcb, short_of, longer):
-    """what is said of a group once it is done: see main's summary in docs/matched-lengths.md"""
+def clocks_and_strobes(groups, said):
+    """in what is SAID of the GROUPS: how much later than the last strobe of its memory each clock arrives"""
+    for one, g in zip(said, groups):
+        # (write leveling can make a strobe later, not earlier: the same guide wants no strobe's way longer than the clock's)
+        if one.get('lead') and one['lead']['is'] == 'clock' and one['lead']['nets']:
+            ends = {p.component_ref for pads in g.ends.values() for p in pads}
+            strobes = [h.lead() for h, two in zip(groups, said) if two.get('lead') and two['lead']['is'] == 'strobe' and two['lead']['nets']
+                       and h.lead() is not None and {p.component_ref for pads in h.ends.values() for p in pads} == ends]
+            if strobes and g.lead() is not None:
+                one['lead']['after_strobes_ps'] = round(g.lead() - max(strobes), 1)
+
+
+def said_of(g, pcb, short_of=None, longer=None):
+    """what is said of a group: see main's summary in docs/matched-lengths.md. SHORT_OF(net): what stands in the way of a net that stayed too short, LONGER {net: mm
+    that it was made longer by}: once the group is done; without them, of a board as it is"""
+    from memory_report import layers
     low, high = g.window() or (None, None)
     name, left = lambda n: pcb.nets[n].name, {}                                                              # noqa: E731
     for n, d in sorted(g.apart().items(), key=lambda t: t[1]):
         left[name(n)] = {**({'mm': round(d / g.ways[n].per_mm, 3), 'ps': round(d, 1)} if g.unit == 'ps' else {'mm': round(d, 6)}),
-                         'given_mm': round(longer[n], 3) + 0.0, **(short_of(n) if d < 0 else {})}
+                         **({'given_mm': round(longer[n], 3) + 0.0, **(short_of(n) if d < 0 else {})} if short_of else {})}
     out = {'name': g.name, 'kind': g.kind, 'unit': g.unit, 'declared': g.declared, 'told': g.told, 'nets': len(g.nets),
            'open': sum(l is None for l in g.lengths.values()), 'window': [low, high],
            'apart': [len(g.apart(g.start)), len(g.apart())], 'worst': [round(g.worst(g.start), 2), round(g.worst(), 2)], 'left': left}
@@ -1235,10 +1242,13 @@ def _said(g, pcb, short_of, longer):
         lead, others = g.lead(), sorted(l for n, l in now.items() if n not in g.leads)
         own = [n for n in g.leads if n in now]
         out['lead'] = {'is': g.by, 'nets': [name(n) for n in own], 'ps': [None if v is None else round(v, 1) for v in (g.lead(g.start), lead)]}
-        if own and any(l - lead > g.high for l in others):
+        if short_of and own and any(l - lead > g.high for l in others):
             # (the lead would have to be made longer for these: of a pair the track that has the least left holds both)
             out['lead'].update(min((short_of(n) for n in own), key=lambda d: d['gives_mm']['as_it_stands'] - d['given_mm']))
         out['good_for'] = good_for(out['worst'][1], g.by) if own and others and not g.told else []
+        if not g.told:
+            # (a group told by a datasheet may be no memory: its layers, and a DDR's speeds, say nothing of it)
+            out['layers'] = layers(g, pcb)
         level = others[len(others) // 2] if others else lead
         by = lambda at: sum(abs(l - at) <= g.high for l in others)                                           # noqa: E731
         if out['lead']['nets'] and abs(level - lead) > g.high and by(level) > by(lead):
@@ -1295,6 +1305,7 @@ def good_for_words(g):
 
 def line_of(g):
     """a group of the summary, in words"""
+    from memory_report import layers_in_words, how_far_off
     a, b = g['apart']
     if g['unit'] == 'mm':
         low, high = g['window']
@@ -1309,8 +1320,8 @@ def line_of(g):
         out = f"  {whose} {g['name']}: {g['nets']} net(s), " + (
             f"{a} of them more than {limit:g} ps from " + (f"their {lead['is']}" if lead['nets'] else f"one another (no {lead['is']} among them)")
             + f", the farthest {g['worst'][0]:.0f} ps; now {b}, the farthest {g['worst'][1]:.0f} ps")
-        out += ': ' + good_for_words(g) if lead['nets'] and not g.get('told') else ''
-    show = lambda d: (f"{abs(d['ps']):.0f} ps ({abs(d['mm']):.1f} mm) too " + ('late' if d['ps'] > 0 else 'early') if 'ps' in d else                     # noqa: E731
+        out += (': ' + good_for_words(g) if lead['nets'] and not g.get('told') else '') + (f'; {layers_in_words(g)}' if 'layers' in g else '')
+    show = lambda d: (how_far_off(d) if 'ps' in d else                                                       # noqa: E731
                       f"{abs(d['mm']):.{2 if abs(d['mm']) >= 0.01 else 6}f} too " + ('long' if d['mm'] > 0 else 'short'))
     if g['unit'] == 'ps' and lead.get('in_the_way') and not g.get('fault') and lead['gives_mm']['as_it_stands'] - lead['given_mm'] < 1:
         out += f"; no more ground for the {lead['is']}: " + ' and '.join(x['net'] or 'an area without tracks' for x in lead['in_the_way'][:2]) + ' beside it'
@@ -1357,6 +1368,7 @@ def main():
         pass
     import argparse
     from kicad_parser import parse_kicad_pcb, pour_zones
+    from memory_report import verdict
     from protected_nets import MATCHED_LANE, persist_protected_nets, pro_path_for_board, read_protected_nets
     from pull_straight import CLEARANCE_HELP, LANES, write_tracks
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
@@ -1400,6 +1412,8 @@ def main():
           + ("every track of theirs is the given board's, or locked, and stays as it is" if said['held'] else
              f"{said['bumps']} bump(s) on {said['tuned']} net(s), {said['added_mm']:g} mm more track") if said['groups'] or said['pairs'] else
           '  No length or skew rule, no DDR memory and no fast pair here: no length to match')
+    for line in verdict(said['groups'])[1]:
+        print('  ' + line)
     print('JSON_SUMMARY: ' + json.dumps({k: v for k, v in said.items() if k != 'matched'}), flush=True)
     return 0
 

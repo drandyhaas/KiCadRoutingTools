@@ -17,6 +17,7 @@ runnable tool in the clone with a one-line purpose.
   [cycles](#cycle-checker-check_cyclespy) ·
   [copper hygiene](#copper-hygiene-checker-check_weirdpy) ·
   [non-orthonormal segments](#non-orthonormal-segment-checker-check_orthonormalpy) ·
+  [DDR memory](#ddr-memory-check-check_memorypy) ·
   [impedance](#impedance-audit-check_impedancepy) ·
   [return vias](#return-via-coverage-check_return_viaspy) ·
   [reference planes](#reference-plane-check-check_reference_planepy) ·
@@ -3446,11 +3447,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    where they run straight and the ground beside them is free: after the stairs, which
    make a net longer than it need be, and before the power tracks and the ground, which
    take what is left. The board is kept where no net more is open and no kind of violation has
-   one more. The run's last lines say of each byte lane and the addresses how far the
-   farthest net is off and which speeds of a DDR3 that is good for, and name the nets that
-   are still out of their limits, the pairs still apart, and those that the route laid badly
-   (a line that took a long way round, two lines that hardly run side by side). A board
-   with no rule, no DDR and no fast pair has no such step, nor has a run with `--no-match-lengths`.
+   one more. The run's last lines say whether each byte runs on one layer with its strobe
+   and every net arrives in time; if not, which byte and which nets, how far the farthest is off and
+   which speeds of a DDR3 that is good for. They name the nets that are still out of a rule's limits,
+   the pairs still apart, and those that the route laid badly (a line that took a long way round, two
+   lines that hardly run side by side). A board with no rule, no DDR and no fast pair has no such step,
+   nor has a run with `--no-match-lengths`.
    More: [Matched Lengths](matched-lengths.md).
 10. **The switch nodes** (`autoroute.patch_switch_nodes`, `switch_patches.py`): the
    net between a converter and its coil carries the converter's whole current
@@ -3621,7 +3623,7 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 | `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it (a later route pass, or the fanout of an array the bus step serves). With `--bus-step`, on a board with a ball array, `bus`: `buses` and `not_taken` (`{src, dest, nets, why}` each), the `arrays` the step serves, its `via`/`drill`, and `missing` (what it lacks, with the install line) or `error` when it cannot run |
 | `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
-| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
+| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
 
 `KRT_AUTOROUTE_FAIL_STEPS` (step tags, comma separated) makes those steps run
 a stand-in that exits 3, so a test can drive the failure path on a real board.
@@ -4014,6 +4016,26 @@ python3 py_tools/check_orthonormal.py routed.kicad_pcb
 # ...whose input had tracks of its own
 python3 py_tools/check_orthonormal.py routed.kicad_pcb --baseline board.kicad_pcb
 ```
+
+## DDR Memory Check (`check_memory.py`)
+
+Is the DDR memory of a board routed as it should be: each byte on one layer with its
+strobe, and every net in time? It reads any routed board and changes nothing.
+
+```bash
+python3 py_tools/check_memory.py routed.kicad_pcb [--tolerance PS]
+```
+
+It prints a line for each byte and for the addresses (their layers, and how far from the
+strobe or the clock the farthest net arrives), then the verdict: `SUCCESS` in one line, or a
+`WARNING` that names each byte that is not on one layer, net by net with its layers and vias,
+and each net out of time with the speeds of a DDR3 that allow for it. `--tolerance` (default
+10): how many ps from its strobe a bit may arrive, and an address from its clock. Exit code 1
+with a warning, 0 without one or without a DDR. The last line is `JSON_SUMMARY`: `good`, and
+`groups` as [Matched Lengths](matched-lengths.md#what-you-get) has them. What a layer and what a
+violation is: [there](matched-lengths.md#is-the-memory-routed-as-it-should-be).
+
+`autoroute.py`, the plugin's Autorouter tab and `match_lengths.py` say the same at their end.
 
 ## Impedance Audit (`check_impedance.py`)
 

@@ -131,21 +131,49 @@ Each line of the step says at which speeds the farthest net of a group is within
 
 (For a controller at its own top speed; the lower of DDR3 and DDR3L.) The same guide wants the clock's way no shorter than a strobe's, for write leveling; the step says where it is shorter, and changes nothing for it.
 
+## Is the memory routed as it should be?
+
+The run says so at the end, in one line where all is good and with a line for each byte and each group that is not:
+
+```
+DDR memory: SUCCESS, each byte on one layer with its strobe and every net within 10 ps of its strobe or clock: good for a DDR3 at its top speed (AMD UG933)
+```
+
+```
+DDR memory: WARNING, 2 of 2 bytes not on one layer with the strobe; 16 of 49 nets more than 10 ps from their strobe or clock; the clock 112 ps before a strobe
+  LAYERS byte_lane_0, U3 to U4: 6 layers, its strobe RAM_LDQS+ on F.Cu then In1.Cu (2 vias) and RAM_LDQS- on In3.Cu then In1.Cu (3 vias), 1 of the 9 other nets on In1.Cu; RAM_D1 on B.Cu (2 vias); ...
+  TIMING byte_lane_0, U3 to U4: 3 of 11 nets more than 10 ps from the strobe, the farthest 55 ps (141 before their lengths were matched): good for a DDR3 at 1333 Mb/s with a memory rated 1866, ...; beyond the 10 ps: RAM_D1 45 ps (7.7 mm) too early, ...
+  ...
+```
+
+**A byte on one layer.** The strobe says when to read the bits, so whatever delays the one should delay the others as much. On one layer they run at one speed, beside one plane, and through as many vias. What a via's pads add to the time cannot be told here, only that it is then alike for all. So a bit on another layer than its strobe, and one that changes its layer on the way, is a warning, named with its layers in turn and its vias. The short piece between a ball and its via is no layer of its own, up to a sixth of a signal's edge (2.5 mm). It is advice and not a rule: with two layers, or many memories on few, it cannot always be had. Addresses and commands are no byte: their layers are told and nothing is warned of.
+
+**A timing violation** is a net that arrives more than 10 ps from its strobe, an address from the clock: a DDR3 at its top speed allows no more. The line says which slower speeds allow for the farthest one ([the table](#what-that-is-good-for)). A clock that arrives more than 10 ps before a strobe is one as well.
+
+| Where | What says it |
+|---|---|
+| `autoroute.py`, also with `--finish` | its last lines, of the board it ships; `memory` in its summary |
+| the plugin's **Auto > Autorouter** tab | the text under the steps, at the end |
+| `match_lengths.py` | its last lines |
+| any board, whoever routed it | [`check_memory.py`](utilities.md#ddr-memory-check-check_memorypy), which changes nothing |
+
+A board without a DDR hears nothing of it.
+
 ## What you get
 
 A line for each group and one for all (of the board in the picture):
 
 ```
-  DDR group command_address, U3 to U4: 27 net(s), 24 of them more than 10 ps from their clock, the farthest 132 ps; now 13, the farthest 111 ps: good for a DDR3 at 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1333 (AMD UG933); no more ground for the clock: RAM_D12 and RAM_D14 beside it; RAM_A4 68 ps (11.7 mm) too early (RAM_A12 and RAM_A8 beside it), RAM_WE# 9 ps (1.2 mm) too late, RAM_A5 15 ps (2.2 mm) too late, ... and 1 more
-    The clock arrives 114 ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling
-  DDR group byte_lane_0, U3 to U4: 11 net(s), 10 of them more than 10 ps from their strobe, the farthest 141 ps; now 3, the farthest 55 ps: good for a DDR3 at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1066 (AMD UG933); RAM_D1 45 ps (7.7 mm) too early (RAM_D10 and RAM_UDQS+ beside it), RAM_D3 29 ps (4.1 mm) too early (RAM_D8 and RAM_CKE beside it), RAM_D5 11 ps (1.5 mm) too early (RAM_LDM and RAM_D7 beside it)
-  DDR group byte_lane_1, U3 to U4: 11 net(s), 8 of them more than 10 ps from their strobe, the farthest 85 ps; now 0, the farthest 4 ps: good for a DDR3 at its top speed (AMD UG933)
-  Lengths matched: 42 net(s) out of their group's limits, 16 now; 455 bump(s) on 35 net(s), 576.81 mm more track
+  DDR group command_address, U3 to U4: 27 net(s), 24 of them more than 10 ps from their clock, the farthest 132 ps; now 13, the farthest 109 ps: good for a DDR3 at 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1333 (AMD UG933); 4 on F.Cu, 3 on In2.Cu, 2 on In1.Cu, 1 on In4.Cu, 17 from layer to layer; no more ground for the clock: RAM_D12 and RAM_D14 beside it; RAM_A4 70 ps (12.0 mm) too early (RAM_A12 and RAM_A8 beside it), RAM_WE# 7 ps (1.0 mm) too late, RAM_A5 14 ps (2.0 mm) too late, ... and 1 more
+    The clock arrives 112 ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling
+  DDR group byte_lane_0, U3 to U4: 11 net(s), 10 of them more than 10 ps from their strobe, the farthest 141 ps; now 3, the farthest 55 ps: good for a DDR3 at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1066 (AMD UG933); 2 on In2.Cu, 2 on In4.Cu, 1 on B.Cu, 1 on F.Cu, 1 on In1.Cu, 1 on In3.Cu, 3 from layer to layer; RAM_D1 45 ps (7.7 mm) too early (RAM_D10 and RAM_UDQS+ beside it), RAM_D3 29 ps (4.1 mm) too early (RAM_D8 and RAM_CKE beside it), RAM_D5 11 ps (1.5 mm) too early (RAM_LDM and RAM_D7 beside it)
+  DDR group byte_lane_1, U3 to U4: 11 net(s), 8 of them more than 10 ps from their strobe, the farthest 85 ps; now 0, the farthest 4 ps: good for a DDR3 at its top speed (AMD UG933); 2 on B.Cu, 2 on In4.Cu, 1 on In1.Cu, 1 on In2.Cu, 5 from layer to layer
+  Lengths matched: 42 net(s) out of their group's limits, 16 now; 457 bump(s) on 35 net(s), 581.76 mm more track
 ```
 
 Twelve addresses of this board stay too late for its clock. One of the clock's two tracks runs straight for 3 mm in all and has used what a meander there gives, and a pair can go no further than the poorer of its tracks: that is for the route to mend, not for a meander.
 
-Every net that stays outside its limits is named, with how much and what stands beside it: "too early" by so many picoseconds beyond the 10 it is allowed. A strobe or a clock that has gone astray, and not its nets, is named as a fault of the routing. The autorouter says both again in its last lines, and in its summary (`memory_timing`, `lengths_left`; of the pairs `pairs_left`, `round_ways` and `not_side_by_side`). In `JSON_SUMMARY`, the last line of `match_lengths.py`, a group (`groups`) has
+Every net that stays outside its limits is named, with how much and what stands beside it: "too early" by so many picoseconds beyond the 10 it is allowed. A strobe or a clock that has gone astray, and not its nets, is named as a fault of the routing. The autorouter says both again in its last lines, and in its summary (`memory`, `memory_timing`, `lengths_left`; of the pairs `pairs_left`, `round_ways` and `not_side_by_side`). In `JSON_SUMMARY`, the last line of `match_lengths.py`, a group (`groups`) has
 
 | Field | Meaning |
 |---|---|
@@ -154,6 +182,7 @@ Every net that stays outside its limits is named, with how much and what stands 
 | `apart`, `worst` | how many nets are outside their limits, and how far from its strobe or clock the farthest arrives (of a rule: how far out of it), before and now |
 | `lead` | the strobe or clock: its `nets`, when it arrives before and now (`ps`), and of a clock how much after the latest strobe (`after_strobes_ps`). Where a net is too late for it, the last four fields of a net (below) as well: of a pair, those of the track that has less left |
 | `good_for` | the speeds of a DDR3 that allow for `worst`, each with the slowest memory that does, Mb/s |
+| `layers` | of a memory's group: the `one` layer that all its nets run on, or null; the layer of its strobe or clock (`lead`); of each of its `nets` the layers in turn and how many vias it takes |
 | `fault` | where the lead has gone astray: how much after the middle one of its nets it arrives, in `ps` and in `mm` of track, and how many of them are `together` |
 | `left` | each net outside its limits, with the fields below |
 

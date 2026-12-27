@@ -3971,9 +3971,13 @@ lists is a defect to report. The finishing command writes
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
 its `AUTOROUTE_SUMMARY` names the supplies left in tracks thinner than asked of
 them (`thin_supplies`) and where (`places`: how long, how narrow, at which pad): one
-tight spot, or a pour that wants a second layer; say so in the summary. Under `memory_timing` it says for each byte lane and the addresses of a
-DDR how far from its strobe or clock the farthest net arrives, and which speeds of a DDR3
-AMD's published limits allow with that: report it. Under `lengths_left` it names each net
+tight spot, or a pour that wants a second layer; say so in the summary. On a board with a DDR its last lines say
+`DDR memory: SUCCESS`, or `WARNING` with each byte that does not run on one layer with its strobe (which nets, on
+which layers, through how many vias) and each net out of time, with the speeds of a DDR3 that AMD's published
+limits allow with that (`memory` in the summary; `python3 -X utf8 py_tools/check_memory.py BOARD`
+says it of any board): report it, the success as well. A byte over several layers is advice, not an
+error: with two layers it cannot be had. Under `memory_timing` it says how far the farthest net of each
+group was off before its lengths were matched and is now. Under `lengths_left` it names each net
 still out of its limits, in ps and mm (below 0: too short); the log of its step `lengths`
 says what stands beside each, and which strobe or clock has gone astray
 (docs/matched-lengths.md): report them too. Of the fast pairs `pairs_left` names those whose

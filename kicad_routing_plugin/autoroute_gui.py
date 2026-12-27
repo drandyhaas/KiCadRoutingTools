@@ -1029,6 +1029,8 @@ class AutorouteTab(wx.Panel):
             lines.append(f"No order of routing closes {net}: {why}.")
         for net, why in (s.get('unjudged') or {}).items():
             lines.append(f"Whether {net} is joined could not be judged: no fill model of its pour on {why}, and no KiCad to ask.")
+        # (of a DDR memory: whether each byte runs on one layer with its strobe, and every net arrives in time)
+        lines += (s.get('memory') or {}).get('said') or []
         if counts:
             lines.append(
                 f"Apply makes the open board match it: {counts['tracks'] + counts['arcs']} "

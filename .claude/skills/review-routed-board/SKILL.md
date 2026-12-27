@@ -121,7 +121,20 @@ report as reported, not as pass or fail.
 
 ## Step 2: Length/Time Match Verification
 
-If the board has length-matched groups (DDR byte lanes, matched buses — detect DQ/DQS patterns or ask the user for the groups and tolerance):
+**A DDR memory** (nets `DQS`, `DQ`) is graded by the time its signals take, not by millimetres:
+
+```bash
+python3 -X utf8 py_tools/check_memory.py board.kicad_pcb
+```
+
+It says `DDR memory: SUCCESS`, or `WARNING` with each byte that does not run on one layer with its
+strobe (which nets, on which layers, through how many vias) and each net that arrives more than 10 ps from its
+strobe or clock, with the speeds of a DDR3 that AMD's published limits allow with that
+(docs/matched-lengths.md, "Is the memory routed as it should be?"). Put its verdict into the
+report, the success as well. A timing violation fails the group at its memory's top speed; ask the user for the
+speed if a slower one would allow for it. Layers are advice: say which byte and which nets, not a failure.
+
+If the board has other length-matched groups (matched buses — ask the user for the groups and tolerance):
 
 ```python
 import sys

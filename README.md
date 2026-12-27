@@ -83,7 +83,7 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 - [The last steps on the finished board](docs/power-nets.md#power-and-ground-on-a-whole-board), which `autoroute.py` takes by itself: an area for each larger supply that ended in tracks, patches of copper at a voltage converter, power tracks as wide as they fit, ground on every layer
 
 **Signal integrity**
-- [Matched lengths](docs/matched-lengths.md): on the finished board, the nets of a DDR memory made to arrive with their strobe or clock, the two lines of each fast differential pair with each other, and those of a length or skew rule drawn equally long, by meanders in the ground left beside them (`match_lengths.py`)
+- [Matched lengths](docs/matched-lengths.md): on the finished board, the nets of a DDR memory made to arrive with their strobe or clock, the two lines of each fast differential pair with each other, and those of a length or skew rule drawn equally long, by meanders in the ground left beside them (`match_lengths.py`); at the end the run says whether each byte runs on one layer with its strobe and every net arrives in time (`check_memory.py` says it of any board)
 - [Length matching](docs/length-matching.md) in a route step — trombone meanders, auto DQ/DQS grouping, via-barrel aware
 - [Time matching](docs/length-matching.md#time-matching) — propagation delay, microstrip vs stripline
 - [Bus routing](docs/bus-routing.md) (experimental): a DDR, or another bus from one large chip to the next, planned whole -- every net's way out of both chips, order and layers -- before any of it is laid
@@ -903,6 +903,7 @@ KiCadRoutingTools/
 │   ├── check_mounting_holes.py   # Other-net copper under a mounting hole's screw head
 │   ├── check_cycles.py           # Redundant-loop (cycle) + overlapping-via checker
 │   ├── check_orthonormal.py      # Long non-orthonormal track detector
+│   ├── check_memory.py           # Each byte of a DDR on one layer with its strobe, and in time?
 │   ├── net_forensics.py          # Per-net copper forensics
 │   ├── kicad_unconnected.py      # Unconnected-item listing
 │   ├── validate_pcb_data.py      # PCBData validation

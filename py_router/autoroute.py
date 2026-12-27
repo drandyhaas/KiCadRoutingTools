@@ -175,8 +175,10 @@ each, which the plugin's Autorouter tab reads (and a script may):
                              asked of them, and where (`thin_supplies`), the nets out of
                              their group's length limits (`lengths_left`), how
                              far from its strobe or clock the farthest net of
-                             each DDR group arrives (`memory_timing`), the fast
-                             pairs whose two lines are still apart
+                             each DDR group arrives (`memory_timing`), whether
+                             each byte runs on one layer with its strobe and
+                             every net of a DDR arrives in time (`memory`), the
+                             fast pairs whose two lines are still apart
                              (`pairs_left`), the lines that took a long way
                              round (`round_ways`), the pairs whose lines hardly
                              run side by side (`not_side_by_side`)
@@ -1734,17 +1736,23 @@ _WAY_PROBE = (
     "print('AUTOROUTE_NO_WAY: ' + json.dumps(out))\n")
 
 
-def of_the_shipped(board, a, given):
+def of_the_shipped(board, a, given, timing=()):
     """What the board the run ships says of itself, for the last lines: {'odd_angle_tracks': how many of its tracks longer
     than a step of the grid run at no multiple of 45 degrees, those of the board GIVEN to the run left out;
-    'thin_supplies': its supplies with no pour in tracks narrower than asked of them (rail_widths.thin_supplies)}"""
+    'thin_supplies': its supplies with no pour in tracks narrower than asked of them (rail_widths.thin_supplies);
+    'memory', where it has a DDR: {'good': whether each byte runs on one layer with its strobe and every net arrives in time,
+    'said': that in words, 'groups': net by net} (memory_report)}. TIMING: memory_timing's, before and after the lengths were matched"""
     from geometry_utils import odd_angle_tracks
     from kicad_parser import parse_kicad_pcb
+    from memory_report import read, verdict
     from rail_widths import thin_supplies
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(board)
+        groups = read(pcb, board, before={t['group']: t['farthest_ps'][0] for t in timing or ()})
+        good, said = verdict(groups)
         return {'odd_angle_tracks': len(odd_angle_tracks(pcb, a['grid'], before=parse_kicad_pcb(given))),
-                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board)}
+                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board),
+                **({'memory': {'good': good, 'said': said, 'groups': groups}} if groups else {})}
 
 
 def _recorded_clearance(board):
@@ -1954,10 +1962,10 @@ def pairs_badly_laid(twos):
 
 
 def memory_timing(said):
-    """[{'group', 'from': 'strobe' or 'clock', 'farthest_ps': [before, now], 'good_for': in words, by published limits}] of the DDR groups in what
-    match_lengths.py SAID"""
+    """[{'group', 'from': 'strobe' or 'clock', 'farthest_ps': [before, now], 'good_for': in words, by published limits}] of the groups in ps in what
+    match_lengths.py SAID: a DDR's, and with 'told' those that a datasheet asks to be together"""
     from match_lengths import good_for_words
-    return [{'group': g['name'], 'from': g['lead']['is'], 'farthest_ps': g['worst'], 'good_for': good_for_words(g)}
+    return [{'group': g['name'], 'from': g['lead']['is'], 'farthest_ps': g['worst'], 'good_for': good_for_words(g), **({'told': True} if g.get('told') else {})}
             for g in (said or {}).get('groups') or () if g.get('lead', {}).get('nets') and g['nets'] - g['open'] > len(g['lead']['nets'])]
 
 
@@ -4311,7 +4319,7 @@ def main():
     if summary['unlocked']:
         print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step after it is left to keep off them",
               flush=True)
-    summary.update(of_the_shipped(out, a, ch.given))
+    summary.update(of_the_shipped(out, a, ch.given, ch.timing))
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
     if grade:
@@ -4353,13 +4361,18 @@ def main():
         if summary['not_side_by_side']:
             print('AUTOROUTE: fast pairs whose two lines hardly run side by side: '
                   + ', '.join(f'{n} for {near:g} of {mm:g} mm' for n, (near, mm) in summary['not_side_by_side'].items()), flush=True)
+        # (a memory's own lines follow below, its nets out of time among them; a group told by a datasheet may be none)
         for t in ch.timing or ():
-            print(f"AUTOROUTE: {t['group']}: the net farthest from its {t['from']} arrives {t['farthest_ps'][1]:.0f} ps from it (was {t['farthest_ps'][0]:.0f}): "
-                  + t['good_for'], flush=True)
-        if ch.lengths:
+            if t.get('told'):
+                print(f"AUTOROUTE: {t['group']}: the net farthest from its {t['from']} arrives {t['farthest_ps'][1]:.0f} ps from it (was {t['farthest_ps'][0]:.0f}): "
+                      + t['good_for'], flush=True)
+        said_below = {n for g in summary.get('memory', {}).get('groups', ()) for n in g['left']}
+        its = {n: d for n, d in (ch.lengths or {}).items() if n not in said_below}
+        if its:
             print("AUTOROUTE: out of their group's length limits: " + ', '.join(
-                f"{n} " + (f"{abs(d['ps']):.0f} ps ({abs(d['mm']):.1f} mm) too {'late' if d['ps'] > 0 else 'early'}" if 'ps' in d else
-                           f"{abs(d['mm']):.2f} mm too {'long' if d['mm'] > 0 else 'short'}") for n, d in sorted(ch.lengths.items())), flush=True)
+                f"{n} {abs(d['mm']):.2f} mm too {'long' if d['mm'] > 0 else 'short'}" for n, d in sorted(its.items())), flush=True)
+    for line in summary.get('memory', {}).get('said', ()):
+        print('AUTOROUTE: ' + line, flush=True)
     if note or died:
         # (said last of all, and by the exit code: what ships looks like any other board)
         summary['error'] = 'no route pass finished' + (f' ({died})' if died else '')
