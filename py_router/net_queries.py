@@ -2143,8 +2143,12 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
         _buckets.setdefault((bx, by, layer), []).append((x, y, nid))
         for off, other in near:
             add_edge(nid, other, off)
+            by_it.setdefault(nid, {nid}).add(other)
+            by_it.setdefault(other, {other}).add(nid)
         return nid
 
+    by_it: Dict[int, set] = {}      # (of a curve's nodes: who is within `tolerance`)
+    pieces: Dict[int, set] = {}     # (...and where the tracks at each node go)
     adjacency: Dict[int, List[Tuple[int, float]]] = {}
     edge_infos = {} if detail is not None else None
     hub_joins: Dict[int, List[int]] = {}
@@ -2303,6 +2307,8 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
             n1 = key(s.start_x + ux * t1, s.start_y + uy * t1, s.layer, id(s) in curved)
             n2 = key(s.start_x + ux * t2, s.start_y + uy * t2, s.layer, id(s) in curved)
             add_edge(n1, n2, t2 - t1, ('track', s, t1, t2))
+            pieces.setdefault(n1, set()).add(n2)
+            pieces.setdefault(n2, set()).add(n1)
             for n in (n1, n2):
                 half_w[n] = max(half_w.get(n, 0.0), (s.width or 0.0) / 2)
 
@@ -2347,9 +2353,14 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
 
     track_nodes = list(adjacency.keys())
     # #2224: a node where a run only goes on -- a joint or a bend -- has two
-    # neighbours on the track copper; a track end has one, a branch more
+    # neighbours on the track copper; a track end has one, a branch more. The
+    # nodes of a curve within `tolerance` of one another are one place here:
+    # what leaves it counts, not what joins them, or a curve in a pad would be
+    # all branches, and the run through it shorter by what lies in the pad
     track_joints = {n for n, nbrs in adjacency.items()
-                    if len({m for m, _w in nbrs}) == 2}
+                    if len({m for m, _w in nbrs} if n not in by_it else
+                           {m for k in by_it[n] for m in pieces.get(k, ())
+                            if m not in by_it[n]}) == 2}
     pad_nodes: Dict[int, List[int]] = {}
     hubs_by_obj: Dict[int, Dict[str, int]] = {}
     _half_inner = _release_key(length_measure_release()) >= (10, 0, 2)

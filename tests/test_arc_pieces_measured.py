@@ -11,7 +11,9 @@ drew with round corners read as "not joined by tracks", or as up to 70 ps too ea
 2. the same way in chords, each a track of its own;
 3. two ends 0.015 mm apart are still one place, and two that stand 0.13 mm apart are not;
 4. one short piece alone, the link from a track's end to its pad's centre, is no curve: the pair step's estimate of what its clean-up leaves reads the
-   net as without it (counted, it had the run end at the pad's centre and measured from the pad's edge straight there, short by what the track bends).
+   net as without it (counted, it had the run end at the pad's centre and measured from the pad's edge straight there, short by what the track bends);
+5. a curve that lies in a pad goes on there as a straight piece does: its points, each within 0.02 mm of the next but one, are no branches, which would join the
+   pad where they stand and leave out what the net runs in it. An arc, and the smallest bump a meander can be left with.
 """
 import contextlib
 import io
@@ -89,6 +91,14 @@ def main():
         run = [track('a', 10, 10, 10.1, 10.1), track('b', 10.1, 10.1, 20.01, 10.1), track('c', 20.01, 10.1, 20.01, 10)]
         bare, linked = (net_signal_length(board(path, its), 1) for its in (run, [*run, track('d', 20.01, 10, 20, 10)]))
         check('4. the link to a pad\'s centre leaves the length as it was', bare is not None and abs(linked - bare) < 1e-6, f'{bare} without it, {linked} with it')
+        on = [track('u', 10.1, 10.1, 10.1, 12), track('o', 10.1, 12, 20, 12), track('d', 20, 12, 20, 10)]
+        c = 0.1 * math.sqrt(0.5)
+        turned = f'  (arc (start 10 10) (mid {10 + c:.6f} {10.1 - c:.6f}) (end 10.1 10.1) (width 0.1) (layer "F.Cu") (net 1) (uuid "q"))'
+        bump = [track('a', 10, 10, 10.1, 10), track('b', 10.1, 10, 10.10075, 10.00075), track('c', 10.10075, 10.00075, 10.1015, 10), track('e', 10.1015, 10, 20, 10)]
+        for what, its, plain in (('an arc', [turned, *on], [track('s', 10, 10, 10.1, 10.1), *on]), ('a bump', bump, [track('s', 10, 10, 20, 10)])):
+            (mm, pieces), (want, whole) = measured(board(path, its)), measured(board(path, plain))
+            check(f'5. {what} in a pad: as long as with a straight piece there', want is not None and mm is not None and abs(mm - want) < 0.002 and abs(pieces - whole) < 0.002,
+                  f'{mm} {pieces} for {want} {whole}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed' + (f'; FAILED: {BAD}' if BAD else ''))
     return 1 if BAD else 0
 
