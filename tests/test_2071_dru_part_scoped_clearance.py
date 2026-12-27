@@ -1,26 +1,28 @@
 #!/usr/bin/env python3
 """#2071: a `.kicad_dru` clearance rule that keeps a net away from ONE part is
-routed to and graded, under both of KiCad's spellings.
+routed to and graded, under each of KiCad's spellings.
 
     (rule "phase_c_off_C12" (constraint clearance (min 3mm))
       (condition "A.NetName == '/OUT_E_PHASE_C' && B.Reference == 'C12'"))
 
-or `B.memberOfFootprint('C12')`. route.py used to print `NOT honoured` and
+or `B.memberOfFootprint('C12')`, or `B.memberOfSheet('/Snubber/')`, which names
+every part of a schematic sheet (here C12 alone; #865). route.py used to print `NOT honoured` and
 lay /OUT_E_PHASE_C 0.31 mm from C12's pad 2 (kicad-cli: 3 violations of the
 rule, the first at 1.857 mm to pad 1), and check_drc printed `NOT GRADED
 (clearance)` and `NO DRC VIOLATIONS FOUND!`. `B.Reference` did not parse at
 all; `memberOfFootprint()` parsed and no channel priced one part.
 
-  1. the parse: `B.Reference == 'C12'` is read (no `unsupported`), and both
-     spellings derive one keep-out per C12 pad, at the rule's 3 mm, bound to
+  1. the parse: `B.Reference == 'C12'` is read (no `unsupported`), and each
+     spelling derives one keep-out per C12 pad, at the rule's 3 mm, bound to
      /OUT_E_PHASE_C alone; a `B.Reference != 'C12'` rule (every OTHER part)
-     derives none and stays NOT honoured;
+     derives none and stays NOT honoured; one on a part's field derives none
+     and is honoured, for it binds no copper;
   2. route /OUT_E_PHASE_C under each spelling: the route step says the rule
      is honoured, the net routes, and every track and via of the net is at
      least 3.0 mm edge to edge from C12's pads, MEASURED ON THE BOARD;
   3. grade: the same net routed with no rule file runs closer than 3 mm to
      C12, and check_drc with the rule beside it exits 1 naming a
-     `phase_c_off_C12` violation (both spellings), not NOT GRADED;
+     `phase_c_off_C12` violation (each spelling), not NOT GRADED;
   4. control: a `B.NetName == 'GND'` rule (no part term) takes the scoped
      channel as before -- no part keep-out, no part-scoped grade line, and it
      routes;
@@ -56,11 +58,13 @@ FIXTURE = os.path.join(ROOT, 'kicad_files', 'splitflap_driver.kicad_pcb')
 NET = '/OUT_E_PHASE_C'
 PART = 'C12'
 FAR_PART = 'C1'
+SHEET = '/Snubber/'
 RULE = 'phase_c_off_C12'
 VALUE = 3.0
 SPELLINGS = {
     'reference': f"A.NetName == '{NET}' && B.Reference == '{PART}'",
     'member': f"A.NetName == '{NET}' && B.memberOfFootprint('{PART}')",
+    'sheet': f"A.NetName == '{NET}' && B.memberOfSheet('{SHEET}')",
 }
 failures = []
 
@@ -78,10 +82,15 @@ def dru_text(condition, name=RULE, value=VALUE):
 
 
 def stage(tmp, name, condition=None):
-    """A fresh copy of the fixture (with its .kicad_pro) and, given a
-    condition, a .kicad_dru beside it."""
+    """A fresh copy of the fixture (with its .kicad_pro), PART alone on a
+    schematic sheet in it, and, given a condition, a .kicad_dru beside it."""
     board = os.path.join(tmp, f'{name}.kicad_pcb')
     run_utils.run_step([run_utils.tool('copy_board.py'), FIXTURE, board], outputs=[board])
+    with open(board, encoding='utf-8') as fh:
+        text = fh.read()
+    at = text.index('(property', text.rindex('(footprint ', 0, text.index(f'"{PART}"')))
+    with open(board, 'w', encoding='utf-8') as fh:
+        fh.write(f'{text[:at]}(sheetname "{SHEET}")\n\t\t{text[at:]}')
     if condition is not None:
         with open(os.path.splitext(board)[0] + '.kicad_dru', 'w', encoding='utf-8') as fh:
             fh.write(dru_text(condition))
@@ -186,6 +195,13 @@ def main():
         check("Reference != (every other part): no keep-out, still NOT honoured",
               not kos and bool(rule.router_unhonoured) and not rule.honoured,
               f"{len(kos)} keep-out(s), {rule.router_unhonoured!r}")
+
+        board = stage(tmp, 'parse_field', f"A.NetName == '{NET}' && B.getField('Value') == '100n'")
+        dr, kos = derive(board)
+        rule = next(r for r in dr.rules if r.name == RULE)
+        check("a part's field: no keep-out, and honoured: it binds no copper",
+              not kos and rule.router_unhonoured is None and 'binds no copper' in str(rule.honoured),
+              f"{len(kos)} keep-out(s), {rule.router_unhonoured!r} / {rule.honoured!r}")
 
         print("2. route under each spelling")
         for form, cond in SPELLINGS.items():

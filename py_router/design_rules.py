@@ -678,8 +678,9 @@ def parse_dru(text: str) -> Tuple[List[Rule], List[str]]:
                 rule.router_unhonoured = (f"clearance scoped by {term}: routing keeps "
                                           f"a net off one part's pads (a B.Reference "
                                           f"== 'X' or B.memberOfFootprint('X') term "
-                                          f"ANDed in), never off one pad number "
-                                          f"across parts")
+                                          f"ANDed in) or a sheet's (B.memberOfSheet("
+                                          f"'/S/')), never off one pad number across "
+                                          f"parts")
         if 'disallow' in rule.constraints and rule.unsupported is None:
             # #1527: evaluable, so nothing of it is "consumed" until a step
             # honours it -- it used to pass silently as consumed
@@ -821,31 +822,57 @@ def _reads_one_part(node) -> Optional[str]:
     return None
 
 
-def _part_term(node) -> Optional[str]:
-    """The part pattern a condition term names, when the term holds only on
-    an item of that part: `X.memberOfFootprint('P')` or `X.Reference == 'P'`
-    (either way round). None for anything else (`!=` binds every OTHER part)."""
+def _part_term(node) -> bool:
+    """Is a condition term one that holds only on an item of the parts it
+    names: `X.memberOfFootprint('P')`, `X.Reference == 'P'` (either way round),
+    `X.memberOfSheet('/S/')` or `X.memberOfSheetOrChildren('/S/')`? False for
+    anything else (`!=` binds every OTHER part)."""
     if not isinstance(node, tuple) or not node:
+        return False
+    if node[0] == 'call':
+        return node[2] in ('memberoffootprint', 'memberofsheet', 'memberofsheetorchildren') and len(node[3]) == 1
+    return node[0] == 'cmp' and node[1] == '==' and any(
+        p[0] == 'prop' and p[2] == 'reference' and q[0] == 'lit'
+        for p, q in ((node[2], node[3]), (node[3], node[2])))
+
+
+def part_terms(node) -> list:
+    """Every term of an AST that names parts (`_part_term`)."""
+    if not isinstance(node, tuple) or not node:
+        return []
+    if _part_term(node):
+        return [node]
+    return [t for x in node[1:] for t in part_terms(x)]
+
+
+def binds_no_copper_item(node) -> bool:
+    """Is a parsed condition false on every track, via and pad, whatever its
+    other terms say? `getField('X') == 'Y'` is: only a footprint has fields, and
+    KiCad reads '' for one of anything else."""
+    def value(n):               # True / False on all copper, None: it depends
+        if not isinstance(n, tuple) or not n:
+            return None
+        if n[0] == 'cmp' and n[1] in ('==', '!='):
+            for p, q in ((n[2], n[3]), (n[3], n[2])):
+                if p[0] == 'call' and p[2] == 'getfield' and q[0] == 'lit':
+                    same = _cmp_strings(n[2], *(('', q[1]) if p is n[2] else (q[1], '')), n[3])
+                    return same if n[1] == '==' else not same
+            return None
+        got = [value(c) for c in n[1:]] if n[0] in ('and', 'or', 'not') else []
+        if n[0] == 'not':
+            return None if got[0] is None else not got[0]
+        if n[0] == 'and':
+            return False if False in got else True if got and all(got) else None
+        if n[0] == 'or':
+            return True if True in got else False if got and not any(g is None for g in got) else None
         return None
-    if node[0] == 'call' and node[2] == 'memberoffootprint' and len(node[3]) == 1:
-        return node[3][0]
-    if node[0] == 'cmp' and node[1] == '==':
-        for p, q in ((node[2], node[3]), (node[3], node[2])):
-            if p[0] == 'prop' and p[2] == 'reference' and q[0] == 'lit':
-                return q[1]
-    return None
+    return value(node) is False
 
 
-def _part_patterns(node, out: set) -> set:
-    """Every part pattern the confining part terms of an AST name."""
-    if isinstance(node, tuple) and node:
-        pat = _part_term(node)
-        if pat is not None:
-            out.add(pat)
-        else:
-            for x in node[1:]:
-                _part_patterns(x, out)
-    return out
+def names_part_of(terms, item) -> bool:
+    """Does one of the ``terms`` (`part_terms`) name the part `item`, a pad's
+    `RuleItem`, sits on? Asked of the item on either side of the pair."""
+    return any(_eval(t, item, item, None) for t in terms)
 
 
 def _part_confines(node) -> bool:
@@ -856,7 +883,7 @@ def _part_confines(node) -> bool:
     def false_without(n):
         if not isinstance(n, tuple) or not n:
             return False
-        if _part_term(n) is not None:
+        if _part_term(n):
             return True
         if n[0] == 'and':
             return any(false_without(c) for c in n[1:])
@@ -880,14 +907,15 @@ def _part_confines(node) -> bool:
 
 
 def _reads_part(node) -> bool:
-    """Does a parsed condition read which part an item belongs to:
-    `X.Reference` or `X.memberOfFootprint()` anywhere in it?"""
+    """Does a parsed condition read which part an item belongs to, or a fact
+    of that part: `X.Reference`, `X.memberOfFootprint()`, `X.memberOfSheet()`
+    or `X.getField()` (`_PART_FUNCS`) anywhere in it?"""
     if not isinstance(node, tuple) or not node:
         return False
     if node[0] == 'prop':
         return node[2] == 'reference'
     if node[0] == 'call':
-        return node[2] == 'memberoffootprint'
+        return node[2] in _PART_FUNCS
     return any(_reads_part(c) for c in node[1:])
 
 
@@ -1402,8 +1430,8 @@ def parse_condition(src: str, areas: bool = False, courtyards: bool = False):
 
 def parse_condition_maybe(src: Optional[str]):
     """AST for ANY rule condition, for a three-valued reading (`_eval3`):
-    the constructs `parse_condition` refuses (insideCourtyard(), getField(),
-    numeric comparisons, ...) become ('unknown',) leaves, and a condition
+    the constructs `parse_condition` refuses (insideCourtyard(),
+    hasComponentClass(), numeric comparisons, ...) become ('unknown',) leaves, and a condition
     that does not even tokenize is ('unknown',) as a whole. None for an
     unconditioned rule."""
     if src is None:
@@ -2527,6 +2555,29 @@ class DesignRules:
         members = [c for c in self.memberships.get(net_id, ()) if c in self.classes]
         members.sort(key=lambda c: (self.classes[c].get('priority', 0), c))
         return members + ['Default']
+
+    def net_kind(self, net_id: int) -> tuple:
+        """What the rules can tell a net by: its classes, and which of the
+        texts in their conditions match its name. Two nets of one kind read
+        alike to every rule. A rule about differential pairs asks which net is
+        whose partner, so with one on the board every net is a kind of its own."""
+        texts = self._cache.get('_condition_texts')
+        if texts is None:
+            conds = [r.condition_src or '' for r in self.rules]
+            texts = self._cache['_condition_texts'] = (
+                None if any('diffpair' in c.lower() for c in conds) else
+                sorted({t for c in conds for t in re.findall(r"'([^']*)'", c)}))
+        if texts is None:
+            return (net_id,)
+        name = self.net_names.get(net_id, '')
+        return self.class_constituents(net_id), frozenset(t for t in texts if netname_matches(name, t))
+
+    def pad_kind(self, pad) -> tuple:
+        """`net_kind` for a pad: what the rules can tell it by, its place apart."""
+        numbered = any('pad_number' in (r.condition_src or '').lower() for r in self.rules)
+        it = self.item_for_pad(pad)
+        return self.net_kind(it.net_id), replace(
+            it, net_id=0, net_name='', xy=None, pad_number=it.pad_number if numbered else None)
 
     def class_value(self, net_id: int, prop: str) -> Optional[float]:
         """``prop`` from the aggregate class: the highest-priority member class

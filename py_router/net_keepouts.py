@@ -302,10 +302,48 @@ def _pad_copper_rings(pad) -> List[List[Tuple[float, float]]]:
 _ONE_PART_PREFIX = 'clearance scoped by '
 
 
+def named_few(refs, most: int = 8) -> str:
+    """'C1, C2', or the first of many with their number: a rule by sheet names
+    every part on it."""
+    refs = sorted(refs)
+    return ', '.join(refs) if len(refs) <= most else f"{', '.join(refs[:most])} ... ({len(refs)} parts)"
+
+
+def _part_rule_hits(rules, rule, pad, layers, copper, nets, kinds, names_ctx, lay_dep, layered):
+    """Which kinds of net ``rule`` keeps off ``pad``, at what: {(track or via,
+    value): {layers: [net kind]}}, each kind asked by one net of it that is
+    not the pad's."""
+    from design_rules import _rule_matches
+    pit = rules.item_for_pad(pad)
+    out: Dict[Tuple[str, float], Dict[FrozenSet[str], list]] = {}
+    for which, ids in kinds.items():
+        nid = next((n for n in ids if n != pad.net_id), None)
+        if nid is None:
+            continue
+        for kind in ('track', 'via'):
+            facts = {'via_type': 'through'} if kind == 'via' else {}
+            probe = layers if lay_dep else layers[:1]
+            if not any(_rule_matches(rule, rules.item_for_net(nid, kind, l, **facts),
+                                     pit, l, copper, names_ctx) for l in probe):
+                continue
+            base = max([v for v in (rules.class_value(nid, 'clearance'),
+                                    rules.class_value(pad.net_id, 'clearance'))
+                        if v is not None] or [0.0])
+            on: Dict[float, set] = {}
+            for l in (layers if layered else layers[:1]):
+                c = rules.resolve('clearance', rules.item_for_net(nid, kind, l, **facts), pit, l)
+                if c.min_rule == rule.name and c.min is not None and c.min > base + 1e-9:
+                    on.setdefault(round(float(c.min), 6), set()).update([l] if layered else layers)
+            for value, lays in on.items():
+                out.setdefault((kind, value), {}).setdefault(frozenset(lays), []).append(which)
+    return out
+
+
 def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
     """#2071: the keep-outs a clearance rule bound to one PART defines --
     `(rule "x" (constraint clearance (min 3mm)) (condition "A.NetName ==
-    '/PH' && B.Reference == 'C12'"))`, or `B.memberOfFootprint('C12')`. The
+    '/PH' && B.Reference == 'C12'"))`, or `B.memberOfFootprint('C12')` -- or to
+    the parts of a schematic sheet, `B.memberOfSheet('/Mains/')`. The
     obstacle map prices a net against a pad type, never against one part, so
     such a rule becomes one region per pad of the part, on the pad's copper
     layers: the pad's copper outline with the rule's value as the region's
@@ -321,8 +359,8 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
     router already keeps. A rule the resolver cannot land on a part's pads
     alone -- a part term under `!`, beside an `||`, `Reference != 'X'` --
     keeps its NOT honoured line. Sets `rule.honoured` on each rule read."""
-    from design_rules import (_footprint_named, _part_confines, _part_patterns,
-                              _reads_one_part, _rule_matches, netname_matches)
+    from design_rules import (_part_confines, _reads_one_part, binds_no_copper_item,
+                              names_part_of, part_terms)
     from net_queries import expand_pad_layers
     from paste_apertures import pad_has_copper
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None)
@@ -330,6 +368,7 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
     nets = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
     out: List[dict] = []
     names_ctx = None
+    kinds: Dict[tuple, List[int]] = {}      # net kind -> its nets
     # whether any clearance rule the resolver reads can answer differently by
     # layer: when none can, a pair is resolved once for all its pad's layers
     layered = any(r.layer_clause is not None or _layer_dependent(r.condition)
@@ -341,25 +380,34 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
                 or not str(rule.router_unhonoured or '').startswith(_ONE_PART_PREFIX)):
             continue
         term = _reads_one_part(rule.condition) or ''
-        if term.endswith('.Pad_Number') and not _part_patterns(rule.condition, set()):
+        if binds_no_copper_item(rule.condition):
+            rule.router_unhonoured = None
+            rule.honoured = ("read: it binds no copper, for only a footprint has "
+                             "fields (KiCad reads getField() as '' on a pad, a "
+                             "track or a via)")
+            continue
+        terms = part_terms(rule.condition)
+        if term.endswith('.Pad_Number') and not terms:
             continue                  # one pad number across every part
         if not _part_confines(rule.condition):
             rule.router_unhonoured = (
                 f"{_ONE_PART_PREFIX}{term}: routed to only where the condition holds "
-                f"on the named parts' pads alone (B.Reference == 'X' or "
-                f"B.memberOfFootprint('X') ANDed in, not negated or OR'ed)")
+                f"on the named parts' pads alone (B.Reference == 'X', "
+                f"B.memberOfFootprint('X') or B.memberOfSheet('/S/') ANDed in, not "
+                f"negated or OR'ed)")
             continue
-        pats = _part_patterns(rule.condition, set())
         if names_ctx is None:
             names_ctx = ('clearance', frozenset(nets.values()))
+            for nid in nets:
+                kinds.setdefault(rules.net_kind(nid), []).append(nid)
         lay_dep = rule.layer_clause is not None or _layer_dependent(rule.condition)
         refs: set = set()
         n_pads = 0
         bound_nets: set = set()
+        answers: Dict[tuple, dict] = {}
         for key, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()):
-            ref, lib = rules.footprint_ids.get(key, (key, None))
-            if not any(_footprint_named(p, ref, lib) or netname_matches(ref or '', p)
-                       for p in pats):
+            ref = rules.footprint_ids.get(key, (key, None))[0]
+            if not fp.pads or not names_part_of(terms, rules.item_for_pad(fp.pads[0])):
                 continue
             for pad in fp.pads:
                 if not pad_has_copper(pad) or pad.size_x <= 0 or pad.size_y <= 0:
@@ -368,38 +416,22 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
                           if l in copper]
                 if not layers:
                     continue
-                pit = rules.item_for_pad(pad)
-                # (kinds, value) -> net name -> layers
-                hits: Dict[Tuple[str, float], Dict[str, set]] = {}
-                for nid, net in nets.items():
-                    if nid == pad.net_id:
-                        continue           # a clearance binds two nets
-                    for kind in ('track', 'via'):
-                        facts = {'via_type': 'through'} if kind == 'via' else {}
-                        probe = layers if lay_dep else layers[:1]
-                        if not any(_rule_matches(rule, rules.item_for_net(nid, kind, l, **facts),
-                                                 pit, l, copper, names_ctx) for l in probe):
-                            continue
-                        base = max([v for v in (rules.class_value(nid, 'clearance'),
-                                                rules.class_value(pad.net_id, 'clearance'))
-                                    if v is not None] or [0.0])
-                        for l in (layers if layered else layers[:1]):
-                            it = rules.item_for_net(nid, kind, l, **facts)
-                            c = rules.resolve('clearance', it, pit, l)
-                            if (c.min_rule != rule.name or c.min is None
-                                    or c.min <= base + 1e-9):
-                                continue
-                            hits.setdefault((kind, round(float(c.min), 6)), {}).setdefault(
-                                net, set()).update([l] if layered else layers)
-                if not hits:
-                    continue
+                # the pad against the nets, a kind of net at a time; pads the
+                # rules cannot tell apart get one answer
+                alike = (rules.pad_kind(pad), tuple(layers))
+                hits = answers.get(alike)
+                if hits is None:
+                    hits = answers[alike] = _part_rule_hits(
+                        rules, rule, pad, layers, copper, nets, kinds, names_ctx, lay_dep, layered)
                 groups: Dict[Tuple[float, FrozenSet[str], FrozenSet[str]], set] = {}
-                for (kind, value), by_net in hits.items():
-                    by_layers: Dict[FrozenSet[str], set] = {}
-                    for net, lays in by_net.items():
-                        by_layers.setdefault(frozenset(lays), set()).add(net)
-                    for lays, nset in by_layers.items():
-                        groups.setdefault((value, frozenset(nset), lays), set()).add(kind)
+                for (kind, value), by_layers in hits.items():
+                    for lays, of in by_layers.items():
+                        nset = frozenset(nets[n] for k in of for n in kinds[k]
+                                         if n != pad.net_id)      # a clearance binds two nets
+                        if nset:
+                            groups.setdefault((value, nset, lays), set()).add(kind)
+                if not groups:
+                    continue
                 rings = _pad_copper_rings(pad)
                 if not rings:
                     continue
@@ -420,7 +452,7 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
         if n_pads:
             rule.honoured = (f"honoured as a part keep-out: {len(bound_nets)} net(s) kept "
                              f"{spec['min']:g} mm (copper edge to pad edge) from {n_pads} "
-                             f"pad(s) of {', '.join(sorted(refs))}")
+                             f"pad(s) of {named_few(refs)}")
         else:
             rule.honoured = ("read as a part keep-out: it binds no pad of this board "
                              "above its class clearance, so it keeps nothing out")

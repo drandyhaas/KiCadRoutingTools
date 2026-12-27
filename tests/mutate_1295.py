@@ -102,8 +102,8 @@ ROWS = [
      '        return True, False\n',
      (T1295,), 'KILLED', 'the keep-apart rule: supported'),
     ('indiffpair-unsupported', 'dr',
-     "                    'memberoffootprint', 'memberofgroup', 'indiffpair'}\n",
-     "                    'memberoffootprint', 'memberofgroup'}\n",
+     "                    'memberoffootprint', 'memberofgroup', 'indiffpair',\n",
+     "                    'memberoffootprint', 'memberofgroup',\n",
      (T1295,), 'KILLED', 'inDiffPair(): supported'),
     ('indiffpair-ignores-the-complement', 'dr',
      '    if not rv or comp not in nets:\n',
@@ -118,8 +118,8 @@ ROWS = [
      '    return fnmatch.fnmatchcase(text, pattern)\n',
      (T1295,), 'KILLED', "inDiffPair() is KiCad's inDiffPairFunc"),
     ('indiffpair-blind-to-board-nets', 'dr',
-     '        return bool(_call(node, a, b, layer, ctx))\n',
-     '        return bool(_call(node, a, b, layer))\n',
+     '        v = _call(node, a, b, layer, ctx)\n',
+     '        v = _call(node, a, b, layer)\n',
      (T1295,), 'KILLED', "inDiffPair() is KiCad's inDiffPairFunc"),
 ]
 

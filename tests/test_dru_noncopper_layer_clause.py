@@ -6,7 +6,9 @@ clearance, track_width, via_diameter, annular_width, hole_clearance or via_count
 rule's layer clause against the COPPER layer it checks (a via's against F.Cu), so a
 rule on F.SilkS, Edge.Cuts, F.Mask or User.1 binds no track, via or pad: there is
 nothing to grade, and saying NOT GRADED was noise. Measured on kicad-cli 10.0.8,
-one rule per kind on each layer, F.Cu as the control (rows of `MEASURED`).
+one rule per kind on each layer, F.Cu as the control (rows of `MEASURED`). The
+releases before 10.0.7 do not test a via_diameter rule's clause: there such a rule
+binds every via, and the resolver says so (`design_rules._via_clause_tested`).
 
 It is not true of every kind, and those stay unsupported, because a rule read as
 binding nothing there would claim coverage the checker lacks:
@@ -32,6 +34,7 @@ sys.path.insert(0, os.path.join(REPO, 'py_router'))
 
 from design_rules import DesignRules, parse_dru  # noqa: E402
 from kicad_dru import _parse_dru_full  # noqa: E402
+from net_queries import _release_key, installed_kicad_release  # noqa: E402
 
 try:
     from kicad_oracle import find_kicad_cli  # noqa: E402
@@ -39,6 +42,7 @@ try:
 except Exception:                                              # noqa: BLE001
     CLI = None
 
+RELEASE = _release_key(installed_kicad_release() or '99')
 CU = ['F.Cu', 'B.Cu']
 READ = {'clearance': '(min 1mm)', 'track_width': '(min 1mm)', 'via_diameter': '(min 2mm)',
         'annular_width': '(min 1mm)', 'hole_clearance': '(min 2mm)', 'via_count': '(max 0)',
@@ -117,7 +121,8 @@ class Resolve(unittest.TestCase):
                             ('via_diameter', '(min 2mm)')):
             with self.subTest(kind=kind):
                 self.assertEqual(self.resolved(kind, value, 'F.Cu'), float(value[5:-3]))
-                self.assertNotEqual(self.resolved(kind, value, 'F.SilkS'), float(value[5:-3]))
+                self.assertEqual(self.resolved(kind, value, 'F.SilkS') == float(value[5:-3]),
+                                 MEASURED[kind])
 
 
 class Channels(unittest.TestCase):
@@ -175,6 +180,8 @@ BOARD = '''(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version
 #: layer clause is non-copper? (A rule on F.Cu is the control and always does.)
 MEASURED = {'clearance': False, 'track_width': False, 'via_diameter': False,
             'annular_width': False, 'via_count': False, 'hole_size': True}
+if RELEASE < (10, 0, 7):
+    MEASURED['via_diameter'] = True
 
 
 #: the rules of the oracle (hole_clearance is not among them: this board does
@@ -204,6 +211,8 @@ class Oracle(unittest.TestCase):
             found = json.load(fh)['violations']
         return {k: sum(f"'r_{k}'" in v['description'] for v in found) for k, _v in group}
 
+    @unittest.skipIf(RELEASE < (10, 0, 5), 'kicad-cli 10.0.0 lists no track_width or via_diameter '
+                                           'row under the name of its rule, on F.Cu either')
     def test_table(self):
         with tempfile.TemporaryDirectory() as td:
             for group in GROUPS:

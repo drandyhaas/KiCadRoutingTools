@@ -59,7 +59,7 @@ def check(label, ok, detail=''):
 DRU = '\n'.join([
     '(rule "hv" (constraint clearance (min 0.6mm)) '
     '(condition "A.hasNetclass(\'HV\') && A.Net != B.Net"))',
-    '(rule "sheet" (constraint clearance (min 0.3mm)) (condition "A.memberOfSheet(\'/x\')"))',
+    '(rule "sheet" (constraint clearance (min 0.3mm)) (condition "A.hasComponentClass(\'x\')"))',
     '(rule "plated" (constraint clearance (min 0.3mm)) (condition "A.isPlated()"))'])
 HV = [{'name': 'HV', 'clearance': 0.2, 'priority': 0}]
 

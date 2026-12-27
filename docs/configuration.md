@@ -533,7 +533,11 @@ A `.kicad_dru` clearance rule that keeps a net
 or class away from one part, e.g.
 `(rule "phase_c_off_C12" (constraint clearance (min 3mm)) (condition "A.NetName == '/OUT_E_PHASE_C' && B.Reference == 'C12'"))`
 or the same with KiCad's `B.memberOfFootprint('C12')` (#2071), is routed to by
-every routing step (no flag, no GUI control). Each pad of the part becomes a
+every routing step (no flag, no GUI control). So is one that names the parts of a
+schematic sheet, `A.memberOfSheet('/Mains/')` or `A.memberOfSheetOrChildren(...)`:
+the way to keep everything 2 mm from the pads of one circuit. KiCad knows the sheet
+of a part, not of a track, so such a rule holds a track off those pads whichever
+circuit the track belongs to. Each pad of the part becomes a
 net-filtered keep-out on the pad's copper layers: the pad's copper outline with
 the rule's value as its clearance, so a bound net's track and via EDGES stay that
 far from the pad's copper, as KiCad measures a clearance. Which nets, layers and
