@@ -65,11 +65,12 @@ def test_soft_joint_stays_one_component():
 
 def test_pad_proximity_phantom_splits_in_strict():
     # A thin track ending 0.09mm from a tiny pad's center: copper reach is
-    # pad half 0.03 + cap 0.03 = 0.06 < 0.09 (NOT touching), but the default
-    # pair rule's pad radius (0.4/4 = 0.1) joins it -- the phantom credit.
+    # pad half 0.055 + cap 0.03 = 0.085 < 0.09 (NOT touching), but the default
+    # pair rule's pad radius (0.4/4 = 0.1) joins it, for the thinnest track
+    # there is (0.0762) would touch (NEAR_COPPER) -- the phantom credit.
     # Strict drops the flat pad radius (0.06/4 = 0.015) and splits.
-    pads = [make_pad(1, 0.0, 0.0, num='1', size_x=0.06, size_y=0.06),
-            make_pad(1, 10.0, 0.0, num='2', size_x=0.06, size_y=0.06)]
+    pads = [make_pad(1, 0.0, 0.0, num='1', size_x=0.11, size_y=0.11),
+            make_pad(1, 10.0, 0.0, num='2', size_x=0.11, size_y=0.11)]
     segs = [make_seg(0.09, 0.0, 9.91, 0.0, width=0.06)]
     perm = check_net_connectivity(1, segs, [], pads, [])
     strict = check_net_connectivity(1, segs, [], pads, [],

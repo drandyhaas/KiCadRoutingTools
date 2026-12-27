@@ -284,6 +284,13 @@ def track_reaches_pad(seg, pad, tolerance: float = 0.02) -> bool:
 #: theirs IS a coincidence question.
 PAD_JOIN_EPS = 1e-6
 
+#: An end within 0.1 mm of a pad's centre is joined to the pad (the flat pad
+#: tolerance), but only one that the thinnest track there is, 0.0762 mm, would
+#: reach the pad's copper from. A net tie's pads are 0.127 mm across: a track's
+#: end 0.098 / 0.076 mm beside the centre of one stood 0.01 mm off its copper,
+#: was called joined, and KiCad found the net open.
+NEAR_COPPER = 0.0762 / 2 - 1e-6
+
 
 class _GraphicStroke:
     """A board-level copper graphic's stroke at its DRAWN width (#962), the
@@ -1467,7 +1474,8 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
             # net -- the 0708d collapse regression); every large-pad case the
             # real size was for is now covered by the EXACT rules below
             # (#195 endpoint-in-pad, #89 via-in-pad, #346 pad-pad overlap),
-            # so pad points keep only the small flat tolerance.
+            # so pad points keep only the small flat tolerance, and of a tiny
+            # pad only what stands NEAR_COPPER of its outline (below).
             # strict view: the flat proximity radius is exactly the
             # credit that merged fragments a pad never touches -- the exact
             # rules below still connect every REAL pad attachment.
@@ -1621,6 +1629,14 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     # the 3x3-cell scan spans ~3x the radius rather than 3 mm, keeps this loop
     # proportional to real neighbours on dense plane fill (issue #363: the
     # fixed radius/cell made it dominate plane-step runtime).
+    def _off_its_copper(pid, x, y):
+        """Is point `pid` a real pad's, and (x, y), near its centre, off its
+        copper by more than NEAR_COPPER?"""
+        kind, idx, layer = point_info[pid][:3]
+        if kind != 'pad' or _pad_is_point(pads[idx]):
+            return False
+        return not _point_in_pad(x, y, pad_on_layer(pads[idx], layer, joins=True), margin=NEAR_COPPER)
+
     max_point_size = max((p[4] for p in all_points), default=0.0)
     max_tolerance = max(max_point_size / 4, tolerance)
     point_index = SpatialIndex(cell_size=max(max_tolerance * 1.01, 0.05))
@@ -1633,7 +1649,8 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                 continue
             # Use max(size1, size2) / 4, but at least the minimum tolerance
             point_tolerance = max(max(size1, size2) / 4, tolerance)
-            if points_match(x1, y1, x2, y2, point_tolerance):
+            if points_match(x1, y1, x2, y2, point_tolerance) and not (
+                    _off_its_copper(id1, x2, y2) or _off_its_copper(id2, x1, y1)):
                 _union(id1, id2)
 
     # Same-net pads whose copper physically overlaps are connected even when

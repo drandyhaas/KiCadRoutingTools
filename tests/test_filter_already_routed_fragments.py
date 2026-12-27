@@ -26,9 +26,10 @@ from routing_common import filter_already_routed
 def _board(with_phantom_split=True):
     """Two-pad net whose copper is (a) one whole run, or (b) two fragments
     the PERMISSIVE grader shades connected: a thin track ending 0.09mm from a
-    tiny pad center (copper gap real, old 0.1mm flat pad radius joins it)."""
-    pads = [make_pad(1, 0.0, 0.0, num='1', size_x=0.06, size_y=0.06),
-            make_pad(1, 10.0, 0.0, num='2', size_x=0.06, size_y=0.06)]
+    tiny pad center (copper gap real, 0.1mm flat pad radius joins it: the
+    thinnest track of a fab would touch)."""
+    pads = [make_pad(1, 0.0, 0.0, num='1', size_x=0.11, size_y=0.11),
+            make_pad(1, 10.0, 0.0, num='2', size_x=0.11, size_y=0.11)]
     if with_phantom_split:
         segs = [make_seg(0.0, 0.0, 4.0, 0.0, width=0.06),
                 make_seg(4.0, 0.0, 4.0, 2.0, width=0.06),   # stub fragment 1
