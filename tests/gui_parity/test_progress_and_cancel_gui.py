@@ -3,7 +3,8 @@
 
 One small board, its ground poured, through the REAL headless dialog's Route tab (the plan of all nets, the routes, the
 cleanup, what the pour reaches, by KiCad's own fill): run whole;
-then, opened anew, cancelled at three places and run whole again; the Log tab under a worker that prints and computes;
+then, opened anew, cancelled at three places -- in the plan, among the routes, at KiCad's fill, by what the window shows, for a later run is
+quicker than the first by all that was read for that -- and run whole again; the Log tab under a worker that prints and computes;
 and a worker in one long compiled call after another. What is graded is what a user sees: the status text and the bar as they stand whenever the main loop could
 paint them (a 50 ms timer, which fires only while the window lives).
 
@@ -111,7 +112,7 @@ def main():
         return board, dlg
 
     def route(dlg, press_at=None):
-        """one run from the button, Cancel clicked PRESS_AT seconds in: (its start, its end, the click or None, what was seen)"""
+        """one run from the button, Cancel clicked once PRESS_AT(the text, the bar) holds: (its start, its end, the click or None, what was seen)"""
         dlg.reset_params_to_defaults()
         apply_step_params(step, dlg)
         apply_step_selection(step, dlg, all_steps=[step])
@@ -123,7 +124,7 @@ def main():
             state['on'] = True
 
         def over():
-            if press_at is not None and state['on'] and state['pressed'] is None and time.monotonic() - t0 >= press_at:
+            if press_at is not None and state['on'] and state['pressed'] is None and press_at(*seen.log[-1][1:]):
                 state['pressed'] = time.monotonic()
                 dlg._on_cancel_or_close(None)
                 seen.look()
@@ -184,7 +185,8 @@ def main():
         held = beside(holds, int(0.5e7 / (time.monotonic() - t)), 16, took)
         dlg.Destroy()
         board, dlg = dialog()
-        cuts = [route(dlg, at * whole) + (live(board), copper(dlg.pcb_data)) for at in (0.1, 0.5, 0.75)]
+        cuts = [route(dlg, at) + (live(board), copper(dlg.pcb_data))
+                for at in (lambda _text, bar: bar >= 0.1, lambda _text, bar: bar >= 0.5, lambda text, _bar: 'zone refill' in text)]
         route(dlg)
         again = live(board)
 
@@ -200,7 +202,9 @@ def main():
     ok(full is not None and t1 - full <= share(0.05, 1.0), "...and reaches its end when the run does")
     ok(len(alone[0]) > len(was[0]) and alone == model, f"it routed the board: {len(alone[0])} tracks, {len(alone[1])} vias; the dialog's model is the board")
     for (a, b, press, s, there, mine) in cuts:
-        ok(press is not None and b - press <= share(0.25, 4.0), f"cancelled after {press - a:.1f} s: ended {b - press:.1f} s later")
+        if press is None:
+            raise SystemExit('BROKEN TEST: the run ended before the window showed the place where Cancel is to be clicked')
+        ok(b - press <= share(0.25, 4.0), f"cancelled after {press - a:.1f} s, at {next(x for t, x, _b in reversed(s.log) if t < press)[:60]!r}: ended {b - press:.1f} s later")
         said = [x for t, x, _b in s.log if t >= press]
         ok(said[:1] == [CANCELLING] and set(said) <= {CANCELLING, 'Cancelled'},
            f"...{CANCELLING!r} stood till then" + (f', and {sorted(set(said))[:4]}' if len(set(said)) > 2 else ''))
