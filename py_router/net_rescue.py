@@ -811,7 +811,9 @@ def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
         pristine = (_delta_rescue_map(board, cfg, net_id, net_clearances,
                                       key[1:]) if board is parent_pcb else None)
         if pristine is None:
-            pristine = build_base_obstacle_map(board, cfg, [net_id],
+            # (static_base: a bit a cell, where a count of who blocks it serves
+            # nobody -- what a lift below takes off is counted as ever)
+            pristine = build_base_obstacle_map(board, cfg, [net_id], static_base=True,
                                                net_clearances=net_clearances)
         entry = (pristine,
                  (getattr(board, '_graphic_own_pad_lift', None) or {}).get(net_id),
