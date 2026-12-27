@@ -1276,7 +1276,7 @@ def _board_rule_sizes(rules, floor):
     def pos(*vals):
         vs = [float(v) for v in vals if v]
         return max(vs) if vs else None
-    clearance = d.get('clearance') or c.get('min_clearance') or floor['clearance']
+    clearance = pos(d.get('clearance'), c.get('min_clearance')) or floor['clearance']
     track = pos(d.get('track_width'), c.get('min_track_width')) or floor['track']
     via = pos(d.get('via_diameter'), c.get('min_via_diameter')) or floor['via']
     drill = pos(d.get('via_drill'), c.get('min_through_hole_diameter')) or floor['drill']

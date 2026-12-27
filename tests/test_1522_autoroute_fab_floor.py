@@ -172,6 +172,12 @@ def test_board_rules_and_keep_placement():
     expect(br.get('board_rules') is True, "analyze records board_rules")
     expect(br['clearance'] >= AP.analyze(BOARD)['clearance'] - 1e-9,
            f"board-rules clearance {br['clearance']} is not below the fab floor's")
+    # (KiCad grades every pair at the Board Setup minimum where a class asks less)
+    held = AP._board_rule_sizes({'classes': {'Default': {'clearance': 0.125, 'track_width': 0.15}},
+                                 'constraints': {'min_clearance': 0.15, 'min_track_width': 0.2}},
+                                dict(clearance=0.1, track=0.1, via=0.5, drill=0.3, pair_gap=0.1, pair_width=0.1))
+    expect((held['clearance'], held['track']) == (0.15, 0.2),
+           f"a Default class under the Board Setup minimums is held at them: {held['clearance']}, {held['track']}")
     a = dict(layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], clearance=0.2,
              track=0.2, via=0.6, drill=0.3, fine_via=0.6, fine_drill=0.3,
              pair_gap=0.15, pair_width=0.18, board_rules=True,
