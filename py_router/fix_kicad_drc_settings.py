@@ -182,7 +182,8 @@ def _class_clearance(targets):
 # A complete KiCad "Default" net class. KiCad only honours a net class it
 # considers well-formed; a sparse {name, clearance, ...} stub is silently
 # dropped and the board falls back to the stock 0.2 mm default (issue #160
-# v9 demo). Used only when the project has NO Default class (a bare/stub
+# v9 demo): every key KiCad writes is here (10.0.0 drops a class without
+# tuning_profile). Used only when the project has NO Default class (a bare/stub
 # project); a real KiCad-written project already has a complete one we just edit.
 _DEFAULT_NETCLASS = {
     "bus_width": 12, "clearance": 0.2, "diff_pair_gap": 0.25,
@@ -190,7 +191,7 @@ _DEFAULT_NETCLASS = {
     "microvia_diameter": 0.3, "microvia_drill": 0.2, "name": "Default",
     "pcb_color": "rgba(0, 0, 0, 0.000)", "priority": 2147483647,
     "schematic_color": "rgba(0, 0, 0, 0.000)", "track_width": 0.2,
-    "via_diameter": 0.6, "via_drill": 0.3, "wire_width": 6,
+    "tuning_profile": "", "via_diameter": 0.6, "via_drill": 0.3, "wire_width": 6,
 }
 
 
