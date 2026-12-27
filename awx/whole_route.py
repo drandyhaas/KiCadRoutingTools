@@ -1552,9 +1552,11 @@ def loop(solve, out, rounds, env, log, try_lay=None):
 
 
 # =============================================================================== the chain
-def grade_counts(board, nets):
-    """(vias, copper mm) of the run's nets on BOARD, counted as the chain counts them"""
+def grade_counts(board, nets, group=None, name=''):
+    """(vias, copper mm) of the run's nets on BOARD, counted as the chain counts them. Of a net another bus of the group lays as well, only what is a lane's of the bus `name`: what the
+    other's alone has on the field (`group`, the directory of the group's ends: group_ends.whose) is on the board as any other net's copper"""
     import math
+    import group_ends
     if PYR not in sys.path:
         sys.path.insert(0, PYR)
     with contextlib.redirect_stdout(io.StringIO()):
@@ -1563,9 +1565,10 @@ def grade_counts(board, nets):
     from coherent_nets import namer
     sn = namer(p)
     nm = {i: sn(n.name) for i, n in p.nets.items()}
-    return (str(sum(1 for v in p.vias if nm.get(v.net_id) in nets)),
-            str(round(sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in p.segments
-                          if nm.get(s.net_id) in nets))))
+    theirs = group_ends.whose(group, name).theirs
+    its = lambda o: nm.get(o.net_id) in nets and o.uuid not in theirs                         # noqa: E731
+    return (str(sum(1 for v in p.vias if its(v))),
+            str(round(sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in p.segments if its(s)))))
 
 
 def count_open(conn_log):
@@ -3489,7 +3492,7 @@ def _chain(K, o, base, dest, settings=None):
         # LENGTH_ROWS; a checker that counted none, its exit: one at least)
         ndrc = dv if dv is not None else int(dc != 0)
         nopen = 0 if cc == 0 else max(1, count_open(os.path.join(d, f'conn{tag}.log')))
-        v, c = grade_counts(seq, set(nets_all))
+        v, c = grade_counts(seq, set(nets_all), env.get('GROUP_ENDS'), env.get('BUS_NAME') or dest)
         g = (f"WHOLE K={K} round={r} lanes={lanes} vias={v} copper={c}mm connected={int(cc == 0)} "
              f"drc={ndrc} secs={secs()} open={nopen}")
         # (ranked by the nets left OPEN first: a violation is the step's own grade's to answer after the whole route,
@@ -3723,10 +3726,10 @@ def _chain(K, o, base, dest, settings=None):
             say("  the mini re-route: no fewer open -- the round's lay stands"
                 + (f" ({res2['open']} open against {res['open']})" if res2 else ''))
             return None
-        # (its grade's lanes: the round's and these together -- the lay counted the ones it laid)
+        # (its grade's lanes: the round's laid and these laid together, of the round's -- the lay counted its own few)
         try:
-            a_, b_ = ((int(x) for x in v_.split('/')) for v_ in (res['lanes'], res2['lanes']))
-            lanes_all = '/'.join(str(x + y) for x, y in zip(a_, b_))
+            (a_, n_), (b_, _n) = (map(int, v_.split('/')) for v_ in (res['lanes'], res2['lanes']))
+            lanes_all = f'{a_ + b_}/{n_}'
             res2 = dict(res2, lanes=lanes_all, grade=res2['grade'].replace(f"lanes={res2['lanes']} ", f'lanes={lanes_all} '))
         except (ValueError, KeyError):
             pass

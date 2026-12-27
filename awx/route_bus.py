@@ -4743,7 +4743,7 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
             + (f' ({left_} piece(s) of their earlier copper left out, no longer clear or joined to nothing without those)' if left_ else ''))
     if put_others:
         summary['others_put_back'] = sorted(put_others)
-    v, c = wr.grade_counts(routed_pcb, set(nets))
+    v, c = wr.grade_counts(routed_pcb, set(nets), group, here)
     planes = plane_grade(pcb, board, routed_pcb, log)
     # (what the lanes WALL IN is asked of the board the group's buses make together, right after: board_grade, by every ball of every bus's
     # parts. Asked here as well, on each bus's own board with its own lanes alone, it decided nothing, and took up to a minute a bus)

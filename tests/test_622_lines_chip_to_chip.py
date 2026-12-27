@@ -8,7 +8,8 @@
 3. put on the arrays they may stand on the same points; two lanes of two lines may not (lattice_ends.put, audit);
 4. the second lane of a net has a name of its own in the queue (lattice_ends.lane_names, called), and a group's source is told where a bus of it begins at another's chip (group_ends.source_of);
 5. drawn, what both stand on is there once (lattice_group.drawn_once);
-6. the field says whose each piece is, by its uuid, and what both lanes stand on is locked there, until the merge (lattice_group.told_whose, group_ends.whose, lock);
+6. the field says whose each piece is, by its uuid, and what both lanes stand on is locked there, until the merge (lattice_group.told_whose, group_ends.whose, lock); a bus's vias
+   and millimetres are counted by it (whole_route.grade_counts);
 7. ON THE ONE BUS'S BOARD THE OTHER'S LANE IS A STRANGER (joint_lanes.foreign): what it publishes and what is its alone on the field stand there as a net of their own, with no pad and
    no lane, so that every stage plans round them; a pair's two legs stay a pair; a bus publishes its own lane's copper alone;
 8. MERGED each bus gives what it laid and its own lane's end as it left it, the first of them what both stand on, once and free again (negotiated_buses.merge); a net one bus
@@ -231,6 +232,10 @@ json.dump({'buses': {b: {'plan': {'nets': ns}} for b, ns in (('M', ['A5', 'X']),
 w = {b: group_ends.whose(group, b) for b in ('M', 'M-N', 'N')}
 check('6. ...and each bus reads it as its own', [(sorted(v.nets), sorted(v.mine), sorted(v.theirs), len(v.both)) for v in w.values()]
       == [(['A5'], [u('in')], [u('on')], 2), (['A5'], [u('on')], [u('in')], 2), ([], [], [], 0)], w)
+
+import whole_route as WR  # noqa: E402
+own = [WR.grade_counts(field, {'A5'}, group, b) for b in ('M', 'M-N')]
+check('6. ...and a bus\'s vias and millimetres are its own lanes\', what both stand on counted for each', own == [('1', '5'), ('1', '6')] and WR.grade_counts(field, {'A5', 'X'}) == ('1', '11'), own)
 
 # ---- 7
 jd = os.path.join(tmp.name, 'jd')
