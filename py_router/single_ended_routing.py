@@ -3126,51 +3126,76 @@ def _probe_route_with_frontier_once(
             obstacles, src, tgt, _dyn_base, track_margin=track_margin, via_exclusion_radius=_ver, via_rung=_vrung,
             collinear_vias=env_knobs.COLLINEAR_VIAS, **_dyn_kw)
 
-    # A full search the island-first check below already ran, by direction.
+    # A full search the sides' turns below already ran, by direction.
     known = {}
     if (getattr(config, 'island_first', False) and not _ver
             and not env_knobs.COLLINEAR_VIAS):
-        # The island first (GridRouteConfig.island_first): search from the
-        # side with fewer seeds to the other side's seeds AND every state a
-        # move takes the search to from one of those seeds it cannot enter.
-        # Every path either full search could find, read backwards where it
-        # runs the other way, is then a path this search finds: a move's
-        # legality is symmetric between its two cells but at a seed, which a
-        # search leaves without the test it applies on entering (a wide
-        # track's own disc, a blocked cell), and the aims hold the states
-        # past such a seed. So when this search runs out of states (below its
-        # budget) without reaching an aim, neither full search can join the
-        # two sides: both would answer no route, the forward one often only
-        # at its budget, so the answer is the same and the budget is not spent.
-        from_targets = len(forward_targets) <= len(forward_sources)
-        island, other = ((forward_targets, forward_sources) if from_targets
-                         else (forward_sources, forward_targets))
-        exits = _seed_exits(obstacles, other, track_margin,
-                            config.get_layer_costs(), _vrung)
-        p_path, p_iters, p_blocked = _full(island, list(other) + exits)
-        _note_dynamic_extension(p_iters, _dyn_base, print_prefix)
-        if p_path is None and p_iters < _dyn_base:
-            _diag(f"{print_prefix}No way: the {second_label if from_targets else first_label} side's "
-                  f"search ran out of states in {p_iters} iterations")
-            total_iterations += p_iters
-            if from_targets:
-                second_total_iters += p_iters
-                backward_blocked = p_blocked
+        # The island first (GridRouteConfig.island_first): search from one
+        # side to the other side's seeds AND every state a move takes the
+        # search to from one of those seeds it cannot enter. Every path
+        # either full search could find, read backwards where it runs the
+        # other way, is then a path this search finds: a move's legality is
+        # symmetric between its two cells but at a seed, which a search
+        # leaves without the test it applies on entering (a wide track's own
+        # disc, a blocked cell), and the aims hold the states past such a
+        # seed. So when this search runs out of states (below its budget)
+        # without reaching an aim, neither full search can join the two
+        # sides: both would answer no route, one of them often only at its
+        # budget, so the answer is the same and the budget is not spent.
+        #
+        # WHICH SIDE IS THE ISLAND ONLY ITS OWN SEARCH TELLS, so the two are
+        # asked in turn, the one with fewer seeds first, each time for four
+        # times the steps, until one runs out of states or reaches the other.
+        # (Asked for the whole budget at once, a side that is no island spent
+        # it all, and it was the wrong one as often as not: on a crowded board
+        # nine tenths of all steps of failed searches, 5 million a search,
+        # where the other side ran out of states after 60 thousand.)
+        ends = {'F': (forward_sources, forward_targets),
+                'B': (forward_targets, forward_sources)}
+        aims = {k: list(other) + _seed_exits(obstacles, other, track_margin,
+                                             config.get_layer_costs(), _vrung)
+                for k, (_its, other) in ends.items()}
+        turns = 'BF' if len(forward_targets) <= len(forward_sources) else 'FB'
+        spent, budget = {'F': 0, 'B': 0}, max(probe_iterations, 1)
+        island = joined = None
+        while not (island or joined):
+            budget = min(4 * budget, _dyn_base)
+            whole = budget >= _dyn_base
+            for k in turns[:1] if whole else turns:
+                its, other = ends[k]
+                if whole:
+                    got = _full(its, aims[k])
+                    _note_dynamic_extension(got[1], _dyn_base, print_prefix)
+                else:
+                    tick()
+                    got = router.route_with_frontier(
+                        obstacles, its, aims[k], budget, track_margin=track_margin,
+                        via_exclusion_radius=_ver, via_rung=_vrung,
+                        collinear_vias=env_knobs.COLLINEAR_VIAS)
+                if got[0] is None and got[1] < budget:
+                    island = k
+                elif got[0] is not None or whole:
+                    joined = k
+                if joined and len(aims[k]) == len(other):
+                    # (the aims are the other side's seeds alone: this was one
+                    # of the two full searches, and is not run again)
+                    known[k] = got
+                else:
+                    spent[k] += got[1]
+                if island or joined:
+                    break
+        first_total_iters += spent['F']
+        second_total_iters += spent['B']
+        total_iterations += spent['F'] + spent['B']
+        if island:
+            _diag(f"{print_prefix}No way: the {first_label if island == 'F' else second_label} side's "
+                  f"search ran out of states in {got[1]} iterations")
+            if island == 'F':
+                forward_blocked = got[2]
             else:
-                first_total_iters += p_iters
-                forward_blocked = p_blocked
+                backward_blocked = got[2]
             fwd_iters, bwd_iters = get_fwd_bwd_iters()
             return None, total_iterations, forward_blocked, backward_blocked, False, fwd_iters, bwd_iters
-        if not exits:
-            # (the aims are the other side's seeds alone: this was one of the
-            # two full searches, and is not run again)
-            known['B' if from_targets else 'F'] = (p_path, p_iters, p_blocked)
-        else:
-            total_iterations += p_iters
-            if from_targets:
-                second_total_iters += p_iters
-            else:
-                first_total_iters += p_iters
 
     if 'F' in known:
         path, full_iters, full_blocked = known['F']

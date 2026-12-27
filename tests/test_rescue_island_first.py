@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A search whose answer is the path alone (GridRouteConfig.island_first, set by the net rescue on its rungs' route
-calls) answers "no route" as soon as the side with fewer seeds has run out of states, instead of first spending the
-whole budget searching from the other side -- and gives the same answer as the two full searches it stands for.
+calls) answers "no route" as soon as either side has run out of states, instead of spending the whole budget searching
+from the other side -- and gives the same answer as the two full searches it stands for.
 
   python3 tests/test_rescue_island_first.py
 
@@ -9,6 +9,8 @@ Grid level (single_ended_routing._probe_route_with_frontier_once, both direction
 
 1. the target in a walled room, the source outside: no route either way, and the island-first search spends less
    than one full search's budget, where the old order spent that budget searching from the source first;
+1b. the same with the source in the room, a seed on either side: nothing but its own search tells which side is shut in,
+   so the two are asked in turn, and the answer costs a fraction of a budget here too;
 2. control, the room with a door: both orders find the same path;
 3. a wide track whose source seed cannot be entered (a foreign cell inside its own disc; its only move out is a via):
    the search from the target cannot reach that seed and runs out of states, yet the source reaches the target. Both
@@ -21,8 +23,8 @@ Rescue level (net_rescue.rescue_failed_nets on a pad walled in a corridor closed
 4. every rung's route call is island-first, the net is left unchanged as before, and the rescue's searches take
    fewer iterations than the same rescue with island_first off.
 
-Checks 1 and 4 fail on a tree without island_first, and 3 on one whose island search aims at the other side's
-seeds alone; 2 and 3c are controls.
+Checks 1 and 4 fail on a tree without island_first, 1b on one that asks the side with fewer seeds for its whole budget
+first, and 3 on one whose island search aims at the other side's seeds alone; 2 and 3c are controls.
 """
 import contextlib
 import io
@@ -97,6 +99,13 @@ def grid_checks():
           f'{new[1]} iterations, budget {BUDGET}')
     check('1. ...where the old order spent that budget from the source first', old[1] >= BUDGET,
           f'{old[1]} iterations')
+
+    obs = GridObstacleMap(2)
+    ring(obs, -120, -120, 120, 120)
+    ring(obs, 54, -6, 66, 6)
+    back = probe(obs, tgt, src, True)
+    check('1b. walled-in source, as many seeds on either side: no route', back[0] is None)
+    check("1b. ...answered within half a full search's budget", back[1] < BUDGET / 2, f'{back[1]} iterations, budget {BUDGET}')
 
     # 2. control: the same room with a door on layer 0, on the far side
     obs = GridObstacleMap(2)
