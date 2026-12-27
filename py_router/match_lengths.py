@@ -151,14 +151,16 @@ def groups_on(pcb, board, tolerance=TOLERANCE):
 
 
 def dram_groups(pcb, board, tolerance=TOLERANCE):
-    """[[Group]] of the board's DDR memories by the names of their nets: first the groups between each controller and the memory nearest to
-    it, then those with the memories further on"""
+    """[[Group]] of the board's DDR memories by the names of their nets: first the groups between each controller and the memory that their
+    lines come to first, then those with the memories further on: by the ways there on the copper, and by how far off they stand where no
+    line is laid to all of them"""
     from length_matching import _ddr_read_name, classify_ddr_nets
     from net_queries import find_differential_pairs
+    from signal_time import SignalTime
     ids = {n.name: i for i, n in pcb.nets.items() if i and n.name}
     names = classify_ddr_nets(sorted(ids))
     kinds = {p: set(k) for p, k in names['interfaces'].items()}
-    waves = []
+    waves, times = [], SignalTime(pcb)
     for key, nets in names['groups'].items():
         has = kinds.get(_ddr_read_name(nets[0])['prefix'], set())
         if STROBE not in has or not has & COMMANDS:
@@ -172,16 +174,23 @@ def dram_groups(pcb, board, tolerance=TOLERANCE):
         if len(parts) < 2:
             continue
         chip = pcb.footprints[parts[0]]
-        far = lambda r: math.dist((chip.x, chip.y), (pcb.footprints[r].x, pcb.footprints[r].y))             # noqa: E731
+        ends = {r: {n: (on[parts[0]][n][0], on[r][n][0]) for n in on[r] if len(on[r][n]) == 1 == len(on[parts[0]].get(n, ()))} for r in parts[1:]}
+        far = {r: math.dist((chip.x, chip.y), (pcb.footprints[r].x, pcb.footprints[r].y)) for r in ends}
+        if len(ends) > 1:
+            # (a line may pass by the memory that stands nearer and come back to it from the other one: with the whole way matched first, no
+            # track of the way to the other is left that may still be drawn out)
+            ways = [{r: times.way(n, *ends[r][n]) for r in ends} for n in sorted(set.intersection(*map(set, ends.values())))]
+            ways = [way for way in ways if None not in way.values()]
+            far = {r: math.fsum(way[r].mm for way in ways) for r in ends} if ways else far
         leads = [n for n in nets if (_ddr_read_name(n) or {}).get('role') in LEADS]
         by = LEADS['command' in key]
         mates = {a: b for q in find_differential_pairs(pcb, leads).values() for a, b in ((q.p_net_id, q.n_net_id), (q.n_net_id, q.p_net_id))} if leads else {}
-        for k, r in enumerate(sorted(parts[1:], key=lambda r: (far(r), r))):
-            its = [n for n in on[r] if len(on[r][n]) == 1 == len(on[parts[0]].get(n, ()))]
+        for k, r in enumerate(sorted(ends, key=lambda r: (far[r], r))):
+            its = list(ends[r])
             if len(its) >= LEAST:
                 while len(waves) <= k:
                     waves.append([])
-                waves[k].append(Group(f'{key}, {parts[0]} to {r}', 'time', its, None, tolerance, False, {n: (on[parts[0]][n][0], on[r][n][0]) for n in its},
+                waves[k].append(Group(f'{key}, {parts[0]} to {r}', 'time', its, None, tolerance, False, ends[r],
                                       by, [ids[n] for n in leads if ids[n] in its], {a: b for a, b in mates.items() if a in its and b in its}))
     return waves
 

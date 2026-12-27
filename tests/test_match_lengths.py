@@ -27,7 +27,9 @@ A BOARD THAT DECLARES NO RULE, a controller and a memory with a byte lane, its s
     where the board has a length rule for two of its bits, they stay inside it and all others are matched as without it;
 12. a bit more than three times as late as the others: they are not drawn out to it, and it is named; a strobe that long, and bits without the
     ground to follow it: a fault of the routing, said with its numbers, and the bits with one another;
-13. (_levels) when the lead of a group is to arrive and when the others are; 17. (good_for) what AMD's tables allow.
+13. (_levels) when the lead of a group is to arrive and when the others are; 17. (good_for) what AMD's tables allow;
+19. two memories on the same lines: a byte whose lines pass under the nearer one, go to the other and come back from there is matched for the other first, and
+    then for the nearer; the addresses, which come to the nearer first, the other way round; before any track is laid the nearer comes first.
 
 THE CHAIN: 14. autoroute.match_lengths ships the board with the meanders where no net more is open and no kind of violation has one
 more, else the board before it; the step stands in the plan after the straightening and before the power tracks, there and where another
@@ -306,22 +308,28 @@ LANE = {**{f'DDR_DQ{k}': (k, mm) for k, mm in enumerate((0, 2, 4, 1, 6, 3, 0, 5)
 ORDERS = {'DDR_A0': (12, 0), 'DDR_A1': (13, 4), 'DDR_BA0': (14, 2), 'DDR_RAS': (15, 1), 'DDR_CKE': (16, 5), 'DDR_CK_P': (17, 0), 'DDR_CK_N': (17.125, 0)}
 
 
-def memory(td, name, nets, walls=(), on=(), **kw):
+def memory(td, name, nets, walls=(), on=(), back=None, **kw):
     """the rows 4 mm apart; a net that is longer makes one detour downwards, that of a P within that of its N. WALLS: tracks of others, a pad at either end;
-    ON: the nets that go on to a second memory, 30 mm further"""
-    chip, chips, tracks = [], [], []
+    ON: the nets that go on to a second memory, 30 mm further; BACK {net: mm that its way back is longer}: those that pass under the first one, go to
+    the second and come back from there"""
+    chip, chips, tracks, vias, back = [], [], [], [], back or {}
     for n, (row, more) in nets.items():
         y, left, right, d = 4 + 4 * row, *((15.5, 17.5) if n.endswith('_P') else (15, 18)), more / 2
         chip.append((n, 0, y))
         chips.append((n, 0, y))
         its = [(10, y), (left, y), (left, y + d), (right, y + d), (right, y), (40, y)] if d else [(10, y), (40, y)]
+        if n in back:
+            e, a, b, under = back[n] / 2, right + 42, left + 42, [(11.5, y), *(its[1:-1] if d else []), (71.5, y)]
+            its = [(71.5, y), (70, y), *([(a, y), (a, y + e), (b, y + e), (b, y)] if e else []), (40, y)]
+            tracks += [(n, 'F.Cu', 10, y, 11.5, y), *((n, 'B.Cu', *a, *b) for a, b in zip(under, under[1:]))]
+            vias += [(n, 11.5, y), (n, 71.5, y)]
         tracks += [(n, 'F.Cu', *a, *b) for a, b in zip(its, its[1:])]
     chip += [(f'NC{k}', -3, 5 + 0.8 * k) for k in range(20)]                # (the controller has more pads)
     ends = {f'{e}{k}': (*t[2 + 2 * (e == 'R'):4 + 2 * (e == 'R')], [(t[0], 0, 0)]) for k, t in enumerate(walls) for e in 'QR'}
-    if on:
-        ends['U3'], kw['w'] = (70, 0, [c for c in chips if c[0] in on]), 90
+    if on or back:
+        ends['U3'], kw['w'] = (70, 0, [c for c in chips if c[0] in on or c[0] in back]), 90
         tracks += [(n, 'F.Cu', 40, 4 + 4 * nets[n][0], 70, 4 + 4 * nets[n][0]) for n in on]
-    return write(os.path.join(td, name + '.kicad_pcb'), {'U1': (10, 0, chip), 'U2': (40, 0, chips), **ends}, [*tracks, *walls], h=135, **kw)
+    return write(os.path.join(td, name + '.kicad_pcb'), {'U1': (10, 0, chip), 'U2': (40, 0, chips), **ends}, [*tracks, *walls], vias=vias, h=135, **kw)
 
 
 def arrivals(path):
@@ -440,6 +448,21 @@ def without_rules(td):
           and 0 < d['given_mm'] - 0.1 < d['gives_mm']['as_it_stands'] < 5, str(d))
     check('18. an address on two memories: for the nearer the way there, for the other what comes after it', near.get('straight_mm') == 30 == far.get('straight_mm')
           and near['given_mm'] == near['gives_mm']['as_it_stands'] == 0 < far['given_mm'] - 0.1 < far['gives_mm']['as_it_stands'] < 5, f'{near} {far}')
+    # (to the nearer memory, by way of the other, all bits have equally far: matched for that first, nothing could be done for the other. The strobe's two rows
+    # leave room for their vias)
+    lane, back = {**LANE, 'DDR_DQS0_N': (9.25, 0)}, {n: 6 - mm for n, (_row, mm) in LANE.items()}
+    src, out = memory(td, 'back', {**lane, **ORDERS}, on=[*ORDERS], back=back), os.path.join(td, 'back_out.kicad_pcb')
+    pcb = read(src)
+    order = [[g.name.split('_')[0] + g.name[-3:] for g in wave] for wave in ML.dram_groups(pcb, src)]
+    pcb.segments, pcb.vias = [], []
+    bare = [[g.name.split('_')[0] + g.name[-3:] for g in wave] for wave in ML.dram_groups(pcb, src)]
+    check('19. the memory that a group\'s lines come to first is the first, whichever stands nearer; without a track the nearer',
+          [set(w) for w in order] == [{'byte U3', 'command U2'}, {'byte U2', 'command U3'}] and [set(w) for w in bare] == [{'byte U2', 'command U2'}, {'byte U3', 'command U3'}],
+          f'{order} {bare}')
+    said = step(src, out)[1]
+    left = {g['name'].split('_')[0] + g['name'][-3:]: (g['apart'], g['worst']) for g in said['groups']}
+    check('19. ...and both are matched, for both groups', set(left) == {'byte U2', 'byte U3', 'command U2', 'command U3'} and left['byte U3'][0][0] > 3
+          and all(a[1] == 0 for a, _w in left.values()), str(left))
     levels, some = ML._levels, lambda **kw: {**dict.fromkeys('abcdePN', 999.0), **kw}                          # noqa: E731
     lead = lambda at, **kw: {'P': at + 1.0, 'N': at - 1.0, **kw}                                              # noqa: E731
     check('13. all are late: the lead goes to where the latest is half the limit behind it', levels(lead(100, a=120, b=110, c=90), some(), 'PN', 10) == (115, 115))
