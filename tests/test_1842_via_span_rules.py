@@ -35,6 +35,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TESTS)
@@ -140,6 +141,19 @@ def b_file_version(td):
         file_via_type('buried', 0), file_via_type('micro', 20241229))
        == ('blind', 'buried', 'buried', 'micro'),
        "buried -> blind before KiCad 10's format only; a live board's (0) is left")
+    was = sys.modules.get('pcbnew')
+    try:
+        said = []
+        for names in ({'VIATYPE_BLIND_BURIED': 2}, {'VIATYPE_BLIND': 2, 'VIATYPE_BURIED': 3}):
+            sys.modules['pcbnew'] = types.SimpleNamespace(**names)
+            said.append((file_via_type('buried', 0), file_via_type('buried', 20260206)))
+    finally:
+        if was is None:
+            sys.modules.pop('pcbnew')
+        else:
+            sys.modules['pcbnew'] = was
+    ok(said == [('blind', 'buried'), ('buried', 'buried')],
+       f"a live board's in KiCad 9 is blind, in KiCad 10 buried: {said}")
     for ver, word in (('20241229', 'blind'), (None, 'buried')):
         board = stage(with_in_pad_vias(fixture_text(), ver),
                       os.path.join(td, f'b{ver or "10"}.kicad_pcb'))

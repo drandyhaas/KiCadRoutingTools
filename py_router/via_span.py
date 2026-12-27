@@ -15,6 +15,7 @@ DRILLED pad (its barrel passes through the span, whatever layers its copper
 is on). What does not: tracks, pours and undrilled pads on other layers, and
 vias that have no copper on the span's layers.
 """
+import sys
 from contextlib import contextmanager as _contextmanager
 from dataclasses import replace
 from typing import List, Optional, Sequence, Tuple
@@ -96,10 +97,14 @@ def file_via_type(via_type: Optional[str], kicad_version: int) -> Optional[str]:
     split KiCad 9's one BLIND_BURIED type into `blind` and `buried`; a 9.x
     file names both `blind` (its layer pair says which), and KiCad 9's parser
     has no `buried` keyword. So `buried` becomes `blind` in a file older than
-    KiCad 10's format. An unknown version (a live board, where the running
-    pcbnew picks its own constant) is left as asked."""
+    KiCad 10's format. A live board has no version: there it is KiCad 9's
+    where the running pcbnew has that one type (a copy of the live board is
+    written to for KiCad's own checks), else left as asked."""
     from kicad_parser import KICAD_10_MIN_VERSION
-    if via_type == 'buried' and 0 < int(kicad_version or 0) < KICAD_10_MIN_VERSION:
+    version = int(kicad_version or 0)
+    if via_type == 'buried' and (
+            0 < version < KICAD_10_MIN_VERSION
+            or not version and hasattr(sys.modules.get('pcbnew'), 'VIATYPE_BLIND_BURIED')):
         return 'blind'
     return via_type
 
@@ -281,8 +286,8 @@ def board_span(pcb_data, via_span, via_span_type):
     word = file_via_type(kind, getattr(pcb_data, 'kicad_version', 0) or 0)
     if word != kind:
         print(f"Via span (#1842): this board's file format "
-              f"({pcb_data.kicad_version}) predates KiCad 10, which has no "
-              f"'{kind}' via; its vias are written '{word}' "
+              f"({pcb_data.kicad_version or 'that of the running KiCad'}) predates "
+              f"KiCad 10 and has no '{kind}' via; its vias are written '{word}' "
               f"(KiCad 9's blind/buried type), on the same layer pair")
     return span, word
 
