@@ -833,6 +833,7 @@ KiCadRoutingTools/
 │   ├── plane_blocker_detection.py # Blocker detection and rip-up for plane vias
 │   ├── plane_zone_geometry.py    # Voronoi cells for a shared plane layer's split
 │   ├── plane_split_raster.py     # Raster finishing of a shared plane layer's split
+│   ├── tiled_raster.py           # A raster kept by tiles: the fill model of a large pour
 │   ├── plane_resistance.py       # Plane resistance and current capacity calculations
 │   ├── plane_region_connector.py # Detect and route between disconnected plane regions
 │   ├── routing_config.py         # GridRouteConfig, GridCoord, DiffPairNet classes

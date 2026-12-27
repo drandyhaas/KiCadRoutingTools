@@ -327,14 +327,17 @@ def _overlapping_components(ma, mb) -> List[Tuple[int, int]]:
     fi, ci, fj, cj = fi[okx], ci[okx], fj[oky], cj[oky]
     if not len(fi) or not len(fj):
         return []
-    lf = f.labels[np.ix_(fi, fj)].astype(np.int64)
-    lc = c.labels[np.ix_(ci, cj)].astype(np.int64)
-    both = (lf > 0) & (lc > 0)
-    if not both.any():
-        return []
-    base = int(lc.max()) + 1
-    pairs = np.unique(lf[both] * base + lc[both])
-    out = [(int(p // base), int(p % base)) for p in pairs]
+    found = set()
+    some = max(1, 8_000_000 // len(fj))         # (rows read at a time)
+    for r in range(0, len(fi), some):
+        lf = f.labels[np.ix_(fi[r:r + some], fj)].astype(np.int64)
+        lc = c.labels[np.ix_(ci[r:r + some], cj)].astype(np.int64)
+        both = (lf > 0) & (lc > 0)
+        if both.any():
+            base = int(lc.max()) + 1
+            pairs = np.unique(lf[both] * base + lc[both])
+            found.update((int(p // base), int(p % base)) for p in pairs)
+    out = sorted(found)
     return [(b, a) for a, b in out] if swap else out
 
 

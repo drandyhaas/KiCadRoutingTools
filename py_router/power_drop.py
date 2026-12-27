@@ -486,7 +486,7 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
     sheet_balance = []
     if zones:
         try:
-            from plane_fill_model import get_fill_models
+            from plane_fill_model import fill_cells, get_fill_models
             models = get_fill_models(pcb_data, net_id)
         except Exception as e:                                 # noqa: BLE001
             models = {}
@@ -499,14 +499,18 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
             sheet_ohms = COPPER_RESISTIVITY / (oz * OZ_TO_METERS)
             for m in layer_models:
                 k = max(1, int(round(pour_mesh_mm / m.cell)))
-                fill = (m.labels > 0)
+                fill = fill_cells(m)
                 cx, cy = fill.shape[0] // k, fill.shape[1] // k
                 if cx < 1 or cy < 1:
                     continue
                 # the share of each mesh cell that is copper: a cell on the
                 # pour's edge conducts in proportion, so a strip keeps its
                 # true width whatever the mesh
-                blocks = fill[:cx * k, :cy * k].reshape(cx, k, cy, k).mean(axis=(1, 3))
+                # (rows of mesh cells at a time: a large pour's cells are read as they are asked for)
+                some = max(1, 8_000_000 // (cy * k * k))
+                blocks = np.concatenate([
+                    fill[r * k:min(cx, r + some) * k, :cy * k].reshape(-1, k, cy, k).mean(axis=(1, 3))
+                    for r in range(0, cx, some)])
                 on = blocks > 0.02
                 if not on.any():
                     continue

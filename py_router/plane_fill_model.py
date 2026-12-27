@@ -27,7 +27,9 @@ Perf contract (review requirement: "not much slower / can use more
 memory"): built LAZILY per (zone net, layer) only when zone credit is
 actually consulted, cached on the PCBData object; a build is numpy-
 vectorized over the zone bbox (a full-board plane at 0.05mm cell is ~2M
-uint8 cells, a few MB); queries after the build are O(1) array lookups --
+uint8 cells, a few MB; a pour of more than _MAX_CELLS is made and kept by
+tiles, the same cells for what is on the board rather than for its area:
+tiled_raster); queries after the build are O(1) array lookups --
 cheaper than the old per-query bucket scan. A cached model whose foreign
 copper has moved on is brought up to it from the changed vias and tracks
 alone (ZoneFillModel.updated: the same arrays a fresh build makes), for
@@ -45,6 +47,7 @@ import numpy as np
 
 import routing_defaults as defaults
 from kicad_parser import pad_drill_capsule
+from tiled_raster import TiledRaster, label_tiles, packed, united
 
 try:
     from scipy import ndimage as _ndi
@@ -110,26 +113,10 @@ def _label_components(free, eight=False):
     lo = np.searchsorted(ekey, base_key + sc[b_idx] - reach, side='right')
     hi = np.searchsorted(skey, base_key + ec[b_idx] + reach, side='left')
     cnt = np.maximum(hi - lo, 0)
-    parent = np.arange(k, dtype=np.int64)
-    if cnt.sum():
-        u = np.repeat(b_idx, cnt)
-        first = np.repeat(lo, cnt)
-        off = np.arange(u.size) - np.repeat(np.cumsum(cnt) - cnt, cnt)
-        v = first + off
-        while True:
-            pu, pv = parent[u], parent[v]
-            m = pu != pv
-            if not m.any():
-                break
-            # hook each root onto the smallest root it touches, then
-            # shortcut until every run points straight at its root
-            np.minimum.at(parent, np.maximum(pu[m], pv[m]),
-                          np.minimum(pu[m], pv[m]))
-            while True:
-                pp = parent[parent]
-                if np.array_equal(pp, parent):
-                    break
-                parent = pp
+    u = np.repeat(b_idx, cnt)
+    first = np.repeat(lo, cnt)
+    off = np.arange(u.size) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+    parent = united(k, u, first + off)
     roots, comp = np.unique(parent, return_inverse=True)
     lab_run = (comp + 1).astype(np.int32)
     lens = ec - sc
@@ -249,6 +236,52 @@ def _small_pieces(labels, n, most, whole=None, beside=()):
                     and not any(i0 < w[1] and i1 > w[0]
                                 and j0 < w[3] and j1 > w[2] for w in beside))
     return small
+
+
+def _tile_pieces(mask, eight, most, beside=()):
+    """(the connected pieces of the raster by tiles `mask`, tiled_raster's
+    `Pieces`; which of them are too small for KiCad to pour, as
+    `_small_pieces` of the whole raster has it, `most` None: none is looked
+    for; the number each piece has once those are gone): masks and numbers by
+    the piece's own number, entry 0 unused."""
+    if _HAS_SCIPY:
+        def label(cells):
+            return _ndi.label(cells, structure=np.ones((3, 3), dtype=bool) if eight else None)
+    else:
+        def label(cells):
+            return _label_components(cells, eight=eight)
+
+    def boxes(lab, n):
+        if _HAS_SCIPY:
+            return [(q[0].start, q[0].stop, q[1].start, q[1].stop) for q in _ndi.find_objects(lab)]
+        ii, jj = np.nonzero(lab)
+        order = np.argsort(lab[ii, jj], kind='stable')
+        ii, jj = ii[order], jj[order]
+        at = np.flatnonzero(np.diff(lab[ii, jj], prepend=0))
+        return list(zip(np.minimum.reduceat(ii, at).tolist(), (np.maximum.reduceat(ii, at) + 1).tolist(),
+                        np.minimum.reduceat(jj, at).tolist(), (np.maximum.reduceat(jj, at) + 1).tolist()))
+
+    def first_cells(lab, n):
+        got = _first_cells(lab, n)
+        if got is None:                 # (a labeller that numbers otherwise)
+            got = np.unique(lab, return_index=True)[1]
+            got = np.concatenate((np.zeros(1, dtype=np.int64), got[got.size - n:]))
+        return got
+    got = label_tiles(mask, eight, label, first_cells, boxes if most else None)
+    small = np.zeros(got.n + 1, dtype=bool)
+    if most:
+        i0, i1, j0, j1 = got.box.T
+        small = (i1 - i0 < most) & (j1 - j0 < most)
+        for w in beside:
+            small &= ~((i0 < w[1]) & (i1 > w[0]) & (j0 < w[3]) & (j1 > w[2]))
+        small[0] = False
+    kept = np.where(small, 0, np.cumsum(~small) - 1)
+    return got, small, kept
+
+
+def _label_counts(labels, n):
+    """How many cells of the raster `labels` have each of the numbers 0..n."""
+    return labels.counts(n) if isinstance(labels, TiledRaster) else np.bincount(labels.ravel(), minlength=n + 1)
 
 
 def _dilate_disc(mask, radius_cells):
@@ -481,6 +514,19 @@ def _bridge_round_pinches(links, carves, clips, outer_rings, x0, y0, fc, er,
                 links[i - w0, j - v0] = True
 
 
+class _Painted:
+    """What _bridge_round_pinches paints of a raster of `shape` that is kept by tiles of `side` cells: {the tile: its
+    cells [(i, j)]}, each tile given its own as it is made."""
+
+    def __init__(self, shape, side):
+        self.shape, self.side, self.across = shape, side, -(-shape[1] // side)
+        self.of = {}
+
+    def __setitem__(self, at, _true):
+        i, j = at
+        self.of.setdefault(i // self.side * self.across + j // self.side, []).append((i, j))
+
+
 def _geom_d2(g, X, Y):
     """Squared distance from the points (X column, Y row) to a recorded
     knock-out's geometry (see _geom_dist), as arrays: the one expression
@@ -527,6 +573,56 @@ def _seg_d2_many(ax, ay, ux, uy, l2, X, Y, along):
 _CARVE_BATCH_MIN = 32
 #: Cells of distance arrays measured at once (bounds the temporaries).
 _CARVE_BATCH_CELLS = 1 << 20
+
+
+def _carve_window(mask, ops, grow, x0, y0, step, a0, b0):
+    """`mask`, the window from the point (a0, b0) of the grid of `step` from
+    (x0, y0), loses the points within R + `grow` of each knock-out of `ops`.
+    A stamp ANDs a window of the mask, so the order they land in changes
+    nothing; so where there are many, the segments (every foreign via and
+    track is one) whose stamps have one shape are measured together
+    (`_seg_d2_many`, element for element the arithmetic of `_geom_d2`)."""
+    a1, b1 = a0 + mask.shape[0], b0 + mask.shape[1]
+    X = x0 + (np.arange(a0, a1) + 0.5) * step
+    Y = y0 + (np.arange(b0, b1) + 0.5) * step
+    many, jobs = len(ops) >= _CARVE_BATCH_MIN, {}
+    for g, bx0, by0, bx1, by1, R in ops:
+        Rc = R + grow
+        p0 = max(a0, int((bx0 - Rc - x0) / step)) - a0
+        p1 = min(a1, int((bx1 + Rc - x0) / step) + 2) - a0
+        q0 = max(b0, int((by0 - Rc - y0) / step)) - b0
+        q1 = min(b1, int((by1 + Rc - y0) / step) + 2) - b0
+        if p0 >= p1 or q0 >= q1:
+            continue
+        if many and g[0] == 's':
+            ux, uy = g[3] - g[1], g[4] - g[2]
+            jobs.setdefault((p1 - p0, q1 - q0, ux * ux + uy * uy > 0), []).append((p0, q0, g, Rc))
+            continue
+        mask[p0:p1, q0:q1] &= _geom_d2(
+            g, X[p0:p1, None], Y[None, q0:q1]) >= Rc * Rc
+    k3 = (slice(None), None, None)
+    for (h, w, along), its in jobs.items():
+        if len(its) < 4:
+            for p0, q0, g, Rc in its:
+                mask[p0:p0 + h, q0:q0 + w] &= _geom_d2(
+                    g, X[p0:p0 + h, None], Y[None, q0:q0 + w]) >= Rc * Rc
+            continue
+        ah, aw = np.arange(h), np.arange(w)
+        most = max(1, _CARVE_BATCH_CELLS // (h * w))
+        for c in range(0, len(its), most):
+            part = its[c:c + most]
+            ps = np.array([t[0] for t in part], dtype=np.int64)
+            qs = np.array([t[1] for t in part], dtype=np.int64)
+            prm = np.array([(g[1], g[2], g[3] - g[1], g[4] - g[2])
+                            for _p, _q, g, _R in part], dtype=np.float64)
+            ux, uy = prm[:, 2], prm[:, 3]
+            hit = _seg_d2_many(
+                prm[:, 0][k3], prm[:, 1][k3], ux[k3], uy[k3],
+                (ux * ux + uy * uy)[k3], X[ps[:, None] + ah][:, :, None],
+                Y[qs[:, None] + aw][:, None, :], along) \
+                >= np.array([t[3] * t[3] for t in part])[k3]
+            for k, (p, q) in enumerate(zip(ps.tolist(), qs.tolist())):
+                mask[p:p + h, q:q + w] &= hit[k]
 
 
 def _capsule_ops(x1, y1, x2, y2, R, round_ends=True):
@@ -818,6 +914,34 @@ def _rings_inside_rows(sub_x, ys, rings):
                                  ex1, ey1, ex2, ey2)
 
 
+def _ring_edges(rings):
+    """The edges of `rings` as the scanline reads them: (x1, y1, x2, y2), or
+    None where no ring is one."""
+    arrs = [np.asarray(r, dtype=np.float64) for r in rings if len(r) >= 3]
+    if not arrs:
+        return None
+    return tuple(np.concatenate(v) for v in zip(*[
+        (q[:, 0], q[:, 1], np.roll(q[:, 0], -1), np.roll(q[:, 1], -1)) for q in arrs]))
+
+
+def _rings_inside_window(xs, ys, edges):
+    """`_rings_inside_rows` of the rings with the edges `edges` (_ring_edges) on
+    the points `xs` x `ys`, a small part of what the rings enclose: True or
+    False where no edge comes into it, else the mask, x first. Only the edges
+    a scanline of the window can meet to the right of its first point count."""
+    if edges is None:
+        return False
+    x1, y1, x2, y2 = edges
+    at = ((np.minimum(y1, y2) <= ys[-1]) & (np.maximum(y1, y2) >= ys[0])
+          & (np.maximum(x1, x2) >= xs[0] - 1e-6))
+    from obstacle_map import _scanline_inside_rows
+    here = tuple(v[at] for v in edges)
+    if not (np.minimum(here[0], here[2]) <= xs[-1] + 1e-6).any():
+        # (no edge comes into the window: all of it lies on one side)
+        return bool(_scanline_inside_rows(xs[:1], ys[:1], *here)[0, 0])
+    return _scanline_inside_rows(xs, ys, *here).T
+
+
 class _PourAbove:
     """A pour of another net that KiCad fills before a zone, as the zone gives
     way to it: the points within `gap` (+ the deflate for the core) of its
@@ -847,12 +971,15 @@ class _PourAbove:
         if om is None or kept is None:
             return
         self.grid = (om.x0, om.y0, om.cell, om.nx, om.ny)
-        ii = np.flatnonzero(kept.any(axis=1))
-        jj = np.flatnonzero(kept.any(axis=0))
-        if ii.size:
-            self.box = (om.x0 + ii[0] * om.cell, om.y0 + jj[0] * om.cell,
-                        om.x0 + (ii[-1] + 1) * om.cell,
-                        om.y0 + (jj[-1] + 1) * om.cell)
+        if isinstance(kept, TiledRaster):
+            on = kept.value_boxes().get(1)
+        else:
+            ii = np.flatnonzero(kept.any(axis=1))
+            jj = np.flatnonzero(kept.any(axis=0))
+            on = (ii[0], ii[-1] + 1, jj[0], jj[-1] + 1) if ii.size else None
+        if on:
+            self.box = (om.x0 + on[0] * om.cell, om.y0 + on[2] * om.cell,
+                        om.x0 + on[1] * om.cell, om.y0 + on[3] * om.cell)
 
     def window(self, R, x0, y0, step, n_x, n_y):
         """(i0, i1, j0, j1), the points of a grid of `step` from (x0, y0) the
@@ -941,20 +1068,27 @@ class _PourAbove:
             was = _PourAbove(self.rings, self.gap)
         if self.kept is was.kept:
             return []
+        q = 16                          # (told in blocks of this many cells)
         if self.kept is None or was.kept is None:
             d, grid = ((self.kept, self.grid) if was.kept is None
                        else (was.kept, was.grid))
+            blocks = d.blocks(q) if isinstance(d, TiledRaster) else None
         elif self.grid != was.grid:
             return None
         else:
-            d, grid = self.kept ^ was.kept, self.grid
+            grid, blocks = self.grid, None
+            if isinstance(self.kept, TiledRaster):
+                blocks = self.kept.blocks(q, was.kept)
+            else:
+                d = self.kept ^ was.kept
         ox, oy, c, _onx, ony = grid
-        q = 16                          # (told in blocks of this many cells)
-        ii, jj = np.nonzero(d)
-        w = ony // q + 1
+        if blocks is None:
+            ii, jj = np.nonzero(d)
+            w = ony // q + 1
+            blocks = [divmod(b, w) for b in
+                      np.unique((ii // q) * w + jj // q).tolist()]
         out = []
-        for b in np.unique((ii // q) * w + jj // q).tolist():
-            i, j = divmod(b, w)
+        for i, j in blocks:
             out.append((ox + i * q * c, oy + j * q * c,
                         ox + (i + 1) * q * c, oy + (j + 1) * q * c))
         if self.box is not None and was.box is not None:
@@ -1030,22 +1164,24 @@ def _geom_dist(g, x, y):
     return math.hypot(max(abs(lx) - hx, 0.0), max(abs(ly) - hy, 0.0))
 
 
-#: The most raster cells one zone model holds.
+#: The most raster cells a zone model holds whole. A pour of more is made and
+#: kept by tiles (tiled_raster): the same cells, a tenth of the memory, and no
+#: size past which a pour has no model. (30 M cells take 1.2 GB while they are
+#: labelled whole and 0.3 GB a pour afterwards.)
 _MAX_CELLS = 30_000_000
 
 
 def _zone_grid(zone, mth):
     """``(x0, y0, cell, nx, ny)``: the raster a zone model is built on, or
-    None when the zone gets no model.
+    None for a zone whose outline has no area (KiCad pours nothing there).
 
     The cell is half the zone's minimum fill width, held to 0.04-0.08 mm. A
     zone over `_MAX_CELLS` at that cell -- a 450 x 480 mm panel's whole-board
     plane is 33.6 M cells at 0.08 mm -- is rastered at the finest cell that
     fits, as long as that still resolves half its minimum width (the
     resolution the rule above already accepts for a coarse zone); past that
-    it gets no model. Without one, the router saw no fill on such a plane: no
-    pad was launched into it and none tapped to it (#2020), so a plane net's
-    pads were joined by a surface tree across the board."""
+    it keeps the cell above, by tiles. It used to get no model there, and
+    every reader took such a pour for one that joins all it covers (#2290)."""
     xs = [p[0] for p in zone.polygon]
     ys = [p[1] for p in zone.polygon]
     if not xs:
@@ -1061,12 +1197,12 @@ def _zone_grid(zone, mth):
     if g[3] * g[4] > _MAX_CELLS:
         c = max(cell, math.sqrt((max(xs) - min(xs)) * (max(ys) - min(ys))
                                 / _MAX_CELLS))
-        g = grid(c)
-        while g[3] * g[4] > _MAX_CELLS:
+        coarse = grid(c)
+        while coarse[3] * coarse[4] > _MAX_CELLS:
             c *= 1.002
-            g = grid(c)
-        if c > mth / 2.0:
-            return None
+            coarse = grid(c)
+        if c <= mth / 2.0:
+            g = coarse
     if g[3] <= 2 or g[4] <= 2:
         return None
     return g
@@ -1148,7 +1284,10 @@ class ZoneFillModel:
         _er = 0.0 if self.conservative else max(0.0, mth / 2.0 - 0.0005)
         # Whether a piece too small for KiCad to pour could hold anything.
         _judge = 2.0 * mth > _SMALLEST_ITEM + 1e-9
-        free = np.ones((nx, ny), dtype=bool)
+        # (a pour kept by tiles: its knock-outs are only gathered below, and
+        # stamped tile by tile once they are all there, _build_by_tiles)
+        tiled = nx * ny > _MAX_CELLS
+        free = None if tiled else np.ones((nx, ny), dtype=bool)
         core = None if self.conservative else True   # allocated below
         # `guard` is the clearance the CURRENT object is stamped at. Base =
         # max(zone clearance, THIS zone's net class) -- the zone's own side of
@@ -1176,11 +1315,12 @@ class ZoneFillModel:
         fnx, fny = nx * sub, ny * sub
         fxs = x0 + (np.arange(fnx) + 0.5) * fc
         fys = y0 + (np.arange(fny) + 0.5) * fc
-        if core is not None:
+        if core is not None and not tiled:
             core = np.ones((fnx, fny), dtype=bool)
         _carves, _clips, _outer_rings = [], [], []
         # every even-odd clip, on the fill grid (the updater's static base)
-        clipmask = np.ones((nx, ny), dtype=bool) if core is not None else None
+        clipmask = np.ones((nx, ny), dtype=bool) \
+            if core is not None and not tiled else None
         gx1, gy1 = x0 + nx * cell, y0 + ny * cell
 
         def _gi(v, o):
@@ -1197,12 +1337,13 @@ class ZoneFillModel:
             is the box bx0..bx1 x by0..by1: `free` loses the cells within R
             of it, the core those within R + the deflate. Recorded for the
             pinch bridge and the updater."""
-            if core is not None:
+            if core is not None or tiled:
                 m = R + _er + _PINCH_REACH      # near enough to matter
                 if (bx1 + m >= x0 and bx0 - m <= gx1
                         and by1 + m >= y0 and by0 - m <= gy1):
                     _carves.append((geom, bx0, by0, bx1, by1, R))
-            _stamp_ko(geom, bx0, by0, bx1, by1, R)
+            if not tiled:
+                _stamp_ko(geom, bx0, by0, bx1, by1, R)
 
         def _stamp_ko(geom, bx0, by0, bx1, by1, R, coarse=True, fine=True):
             """`_carve`'s stamps: `coarse`, the fill-grid one (`free`, where
@@ -1240,7 +1381,7 @@ class ZoneFillModel:
             arithmetic of `_geom_d2`), not in a small numpy round each --
             on a board of 10^5 tracks and vias that round was most of a
             build. Fewer than _CARVE_BATCH_MIN ops are carved one by one."""
-            if len(ops) < _CARVE_BATCH_MIN:
+            if len(ops) < _CARVE_BATCH_MIN or tiled:
                 for op in ops:
                     _carve(*op)
                 return
@@ -1325,6 +1466,14 @@ class ZoneFillModel:
                 i0, i1, j0, j1 = _win(*box, cell, nx, ny)
             if i0 >= i1 or j0 >= j1:
                 return
+            if core is not None or tiled:
+                _clips.append((rings, keep_inside,
+                               min(q[0] for r in rings for q in r),
+                               min(q[1] for r in rings for q in r),
+                               max(q[0] for r in rings for q in r),
+                               max(q[1] for r in rings for q in r)))
+            if tiled:
+                return
             ins = _rings_inside_rows(cxs[i0:i1], cys[j0:j1], rings).T
             if not keep_inside:
                 ins = ~ins
@@ -1332,11 +1481,6 @@ class ZoneFillModel:
             if core is not None:
                 clipmask[i0:i1, j0:j1] &= ins
                 _and_fine(ins, i0, j0)
-                _clips.append((rings, keep_inside,
-                               min(q[0] for r in rings for q in r),
-                               min(q[1] for r in rings for q in r),
-                               max(q[0] for r in rings for q in r),
-                               max(q[1] for r in rings for q in r)))
 
         def _stamp_disc(px, py, r):
             _carve(('s', px, py, px, py, True), px, py, px, py,
@@ -1523,7 +1667,7 @@ class ZoneFillModel:
         # (highest first: each higher pour's model then finds the pours above
         # it already built, and no chain of priorities recurses)
         _above = _pours_above(pcb_data, zone, guard_base, _nc)
-        for a in _above:
+        for a in () if tiled else _above:
             R = a.gap + _cm
             w = a.window(R, x0, y0, cell, nx, ny)
             if w is not None:
@@ -1618,14 +1762,16 @@ class ZoneFillModel:
         from check_drc import board_edge_geometry
         _outers = board_edge_geometry(pcb_data.board_info, rect_ring=True)[1]
         if _outers:
-            _on_board = np.zeros((ny, nx), dtype=bool)
-            for _o in _outers:
-                _on_board |= _rings_inside_rows(cxs, cys, [_o])
-            free &= _on_board.T
-            if core is not None:
-                clipmask &= _on_board.T
-                _and_fine(_on_board.T)
+            if core is not None or tiled:
                 _outer_rings.extend(_outers)
+            if not tiled:
+                _on_board = np.zeros((ny, nx), dtype=bool)
+                for _o in _outers:
+                    _on_board |= _rings_inside_rows(cxs, cys, [_o])
+                free &= _on_board.T
+                if core is not None:
+                    clipmask &= _on_board.T
+                    _and_fine(_on_board.T)
             for _o in _outers:
                 _stamp_ring_band(_o)
 
@@ -1681,20 +1827,33 @@ class ZoneFillModel:
         if core is None:
             # The rings round the pads joined by spokes, last: a spoke lies
             # across its pad's ring, and only foreign copper stops it.
-            if _spoked:
+            if tiled:
+                _inc = _Inc(clip=self._clip_tiles(_clips, _outer_rings))
+                _was = free = self._free_tiles(_inc, _carves, _above, _cm)
+                del _carves[:], _clips[:]
+            elif _spoked:
                 _was = free.copy()
+            if _spoked:
                 for p in _spoked:
                     guard = thermal_relief(p, zone)[0]
                     _stamp_pad(p)
                 guard = guard_base
+                if tiled:
+                    _inc.clip = self._clip_tiles(_clips, (), free)
+                    free = self._free_tiles(_inc, _carves)
             # conservative: `free` is already the core, 4-connected
-            if _HAS_SCIPY:
+            _most = int(math.ceil(mth / cell - 1e-9)) if _judge else None
+            if tiled:
+                got, small, _k = _tile_pieces(free, False, _most)
+                self._n = got.n
+                self.labels = got.ids.mapped(
+                    np.where(small[got.number], 0, got.number), np.int32)
+            elif _HAS_SCIPY:
                 self.labels, self._n = _ndi.label(free)
             else:
                 self.labels, self._n = _label_components(free)
-            if _judge:
-                small = _small_pieces(self.labels, self._n,
-                                      int(math.ceil(mth / cell - 1e-9)))
+            if _judge and not tiled:
+                small = _small_pieces(self.labels, self._n, _most)
                 if small.any():
                     self.labels[small[self.labels]] = 0
             if _spoked:
@@ -1718,14 +1877,11 @@ class ZoneFillModel:
         # Without room for that (a min_thickness under ~0.07) the core is
         # labelled as it is.
         rho = _er - fc * math.sqrt(2.0) / 2.0
-        if rho > 0:
-            links = _dilate_disc(core, rho / fc)
-            eight = True
-        else:
-            links = core
-            eight = fc * math.sqrt(2.0) <= 2.0 * _er + 1e-9
-        _bridge_round_pinches(links, _carves, _clips, _outer_rings,
-                              x0, y0, fc, _er)
+        eight = rho > 0 or fc * math.sqrt(2.0) <= 2.0 * _er + 1e-9
+        if not tiled:
+            links = _dilate_disc(core, rho / fc) if rho > 0 else core
+            _bridge_round_pinches(links, _carves, _clips, _outer_rings,
+                                  x0, y0, fc, _er)
         # (a pinch the bridge joins never runs through a higher pour's fill)
         for i0, i1, j0, j1, gm in _gave_way:
             links[i0:i1, j0:j1] &= ~gm
@@ -1750,20 +1906,26 @@ class ZoneFillModel:
         # A model the board's own rules were read for can be brought up to
         # later copper in place of a rebuild (updated).
         keep = (eight and net_clearances is None and hole_clearance is None)
-        c, first = self._label(links, free, keep, self._beside(_above, fc, _er))
+        inc = _Inc(clips=_clips, outer_rings=_outer_rings, er=_er, fc=fc,
+                   rho=rho, above=_above)
+        if tiled:
+            self._build_by_tiles(inc, _carves)
+        else:
+            c, first = self._label(links, free, keep, self._beside(_above, fc, _er))
+            if keep and first is not None:
+                inc.links, inc.free, inc.clip = _Bits(links), _Bits(free), _Bits(clipmask)
+                inc.c, inc.first = _narrow(c, self._n), first
+            else:
+                keep, inc.free = False, _Bits(free)
         self.ok = True
-        self._free = None if keep and first is not None else _Bits(free)
-        if keep and first is not None:
-            self._inc = _Inc(
-                links=_Bits(links), free=_Bits(free), clip=_Bits(clipmask),
-                c=_narrow(c, self._n), first=first,
-                static_ops=_carves[_n_dyn:], index=None,
-                clips=_clips, outer_rings=_outer_rings, er=_er, fc=fc,
-                rho=rho, guard_base=guard_base, hc=_hc,
-                nc=_classes_over(_nc, guard_base),
-                above=_above, above_sig=_above_sig(
-                    pcb_data, zone, guard_base, _nc),
-                sig=_static_sig(pcb_data, zone))
+        self._free = None if keep else inc.free
+        if keep:
+            inc.static_ops, inc.index = _carves[_n_dyn:], None
+            inc.guard_base, inc.hc = guard_base, _hc
+            inc.nc = _classes_over(_nc, guard_base)
+            inc.above_sig = _above_sig(pcb_data, zone, guard_base, _nc)
+            inc.sig = _static_sig(pcb_data, zone)
+            self._inc = inc
 
     def _beside(self, above, fc, er):
         """The windows of the core's samples where a pour this one gives way to
@@ -1820,6 +1982,181 @@ class ZoneFillModel:
         self.labels = labels
         return c, first
 
+    # -- a pour too large to be held whole ----------------------------------
+    #
+    # Each tile's rasters are made from the knock-outs that reach it, as the
+    # updater below makes a window's, and only the labels are found over all
+    # of them (tiled_raster.label_tiles): the cells and the numbers are those
+    # of the whole-raster build, which `_MAX_CELLS` alone sets apart.
+
+    def _clip_tiles(self, clips, outers, clip=None):
+        """Inside the board and the outline, outside every cut-out and keep-out
+        (`clips`, `outers` as the build gathers them), on the fill cells:
+        what is left of `clip`, or of everything."""
+        clip = clip.copy() if clip is not None else \
+            TiledRaster((self.nx, self.ny), bool, value=True)
+        x0, y0, cell, nx, ny = self.x0, self.y0, self.cell, self.nx, self.ny
+        cxs = x0 + (np.arange(nx) + 0.5) * cell
+        cys = y0 + (np.arange(ny) + 0.5) * cell
+
+        def inside(rings, bx0, by0, bx1, by1):
+            """{a tile: True, or the mask of its cells inside `rings`, read
+            even-odd, whose box is given}, of the tiles that have some."""
+            edges, out = _ring_edges(rings), {}
+            for k, _part, _here in clip.met(
+                    max(0, int((bx0 - x0) / cell) - 1), min(nx, int((bx1 - x0) / cell) + 2),
+                    max(0, int((by0 - y0) / cell) - 1), min(ny, int((by1 - y0) / cell) + 2)):
+                if clip.tiles[k] is not False:
+                    i0, i1, j0, j1 = clip.box(k)
+                    out[k] = _rings_inside_window(cxs[i0:i1], cys[j0:j1], edges)
+            return {k: got for k, got in out.items() if got is not False}
+
+        def keep(on):
+            for k, t in enumerate(clip.tiles):
+                got = on.get(k, False)
+                if t is not False and got is not True:
+                    clip.tiles[k] = False if got is False else packed(clip.get(*clip.box(k)) & got, bool)
+        for rings, keep_inside, *box in clips:
+            on = inside(rings, *box)
+            if keep_inside:
+                keep(on)
+                continue
+            for k, got in on.items():
+                clip.tiles[k] = False if got is True else packed(clip.get(*clip.box(k)) & ~got, bool)
+        if outers:
+            on = {}
+            for o in outers:
+                xs, ys = [q[0] for q in o], [q[1] for q in o]
+                for k, got in inside([o], min(xs), min(ys), max(xs), max(ys)).items():
+                    was = on.get(k, False)
+                    on[k] = got if was is False else True if got is True or was is True else was | got
+            keep(on)
+        return clip
+
+    def _ops_by_tile(self, ops, reach, side):
+        """{a tile's place: the knock-outs of `ops` that come within `reach`
+        and their own radius of it} for tiles of `side` fill cells."""
+        size, across = side * self.cell, -(-self.ny // side)
+        most = -(-self.nx // side) - 1, across - 1
+        out = {}
+        if not ops:
+            return out
+        b = np.array([op[1:] for op in ops], dtype=np.float64)
+        m = b[:, 4] + reach
+        span = [np.clip(np.floor((v - o) / size), 0, hi).astype(int).tolist()
+                for v, o, hi in ((b[:, 0] - m, self.x0, most[0]), (b[:, 2] + m, self.x0, most[0]),
+                                 (b[:, 1] - m, self.y0, most[1]), (b[:, 3] + m, self.y0, most[1]))]
+        for op, p0, p1, q0, q1 in zip(ops, *span):
+            for p in range(p0, p1 + 1):
+                for q in range(q0, q1 + 1):
+                    out.setdefault(p * across + q, []).append(op)
+        return out
+
+    def _ways_by_tile(self, ways, raster, halo=0):
+        """{a tile's place in `raster`, of fill cells: those of `ways` (a pour
+        above, its window on the fill grid, on the core's) that reach within
+        `halo` cells of it}"""
+        out, sub = {}, _CORE_SUB
+        for w in ways:
+            its = [w[1]] if w[1] is not None else []
+            if w[2] is not None:
+                its.append((w[2][0] // sub, -(-w[2][1] // sub), w[2][2] // sub, -(-w[2][3] // sub)))
+            for k in {k for i0, i1, j0, j1 in its for k, _part, _here in raster.met(
+                    max(0, i0 - halo), min(self.nx, i1 + halo), max(0, j0 - halo), min(self.ny, j1 + halo))}:
+                out.setdefault(k, []).append(w)
+        return out
+
+    def _free_tiles(self, inc, ops, above=(), margin=0.0):
+        """`_free_window` of every tile of `inc.clip`."""
+        free = inc.clip.copy()
+        near = self._ops_by_tile(ops, 2.0 * self.cell, free.side)
+        ways = self._ways_by_tile([(a, a.window(a.gap + margin, self.x0, self.y0, self.cell, self.nx, self.ny), None)
+                                   for a in above], free)
+        for k in sorted(near.keys() | ways.keys()):
+            if free.tiles[k] is not False:
+                free.tiles[k] = packed(self._free_window(
+                    inc, near.get(k, ()), *free.box(k), ways.get(k, ()), margin), bool)
+        return free
+
+    def _ways(self, above, fc, er):
+        """[(a pour above, its window on the fill grid, on the core's)] of
+        those that reach this one."""
+        sub, out = self._sub, []
+        for a in above:
+            wf = a.window(a.gap, self.x0, self.y0, self.cell, self.nx, self.ny)
+            wc = a.window(a.gap + er, self.x0, self.y0, fc, self.nx * sub, self.ny * sub)
+            if wf is not None or wc is not None:
+                out.append((a, wf, wc))
+        return out
+
+    def _build_by_tiles(self, inc, ops):
+        """The rasters and the labels of the default model from its knock-outs
+        `ops` and what `inc` holds of the build so far."""
+        sub, fc, er = self._sub, inc.fc, inc.er
+        shape = self.nx * sub, self.ny * sub
+        inc.clip = self._clip_tiles(inc.clips, inc.outer_rings)
+        side = inc.clip.side
+        inc.free = TiledRaster((self.nx, self.ny), bool, side)
+        inc.links = TiledRaster(shape, bool, side * sub)
+        painted = _Painted(shape, side * sub)
+        _bridge_round_pinches(painted, ops, inc.clips, inc.outer_rings,
+                              self.x0, self.y0, fc, er)
+        halo = int(math.floor(inc.rho / fc)) + 2 if inc.rho > 0 else 2
+        near = self._ops_by_tile(ops, er + halo * fc, side)
+        ways = self._ways_by_tile(self._ways(inc.above, fc, er), inc.free, halo)
+        for k, i0, i1, j0, j1 in inc.free.boxes_of_tiles():
+            mine, met, cells = near.get(k, ()), ways.get(k, ()), painted.of.get(k, ())
+            a0, a1, b0, b1 = i0 * sub, i1 * sub, j0 * sub, j1 * sub
+            one = inc.clip.one_value(max(0, i0 - halo), min(self.nx, i1 + halo),
+                                     max(0, j0 - halo), min(self.ny, j1 + halo))
+            if one is not None and not len(cells) and (one is False or not (mine or met)):
+                inc.links.tiles[k] = inc.free.tiles[k] = one     # (nothing is here)
+                continue
+            inc.links.tiles[k] = packed(self._links_window(
+                inc, a0, a1, b0, b1, met, mine, cells)[0], bool)
+            inc.free.tiles[k] = packed(self._free_window(
+                inc, mine, i0, i1, j0, j1, met), bool)
+        self._label_by_tiles(inc, self._beside(inc.above, fc, er))
+
+    def _label_by_tiles(self, inc, beside=None):
+        """`_label` of the rasters `inc` keeps by tiles: `labels`, the count,
+        `inc.c` and `inc.first`."""
+        sub = self._sub
+        got, small, kept = _tile_pieces(inc.links, self._eight,
+                                        self._small if beside is not None else None, beside or ())
+        number = got.number
+        inc.first, self._n = got.first, got.n
+        if small.any():
+            # (KiCad pours nothing of these: out of the core, and of the count)
+            gone = small[number]
+            for k, t in enumerate(got.ids.tiles):
+                if gone[t[0] if isinstance(t, tuple) else t].any():
+                    box = inc.links.box(k)
+                    inc.links.put(*box, inc.links.get(*box) & ~gone[got.ids.get(*box)])
+            number = kept[number]
+            inc.first = got.first[~small]
+            self._n = int(got.n - small.sum())
+        labels = got.ids.mapped(number, np.int32)
+        inc.c = c = TiledRaster((self.nx, self.ny), np.int32, inc.free.side)
+        for k, i0, i1, j0, j1 in c.boxes_of_tiles():
+            t = labels.tiles[k]
+            if isinstance(t, tuple):
+                # (a fill cell carries the largest label among its samples)
+                t = labels.get(*labels.box(k))
+                t = packed(np.maximum.reduce([t[a::sub, b::sub] for a in range(sub) for b in range(sub)]), np.int32)
+            c.tiles[k] = t
+        del labels
+        self.labels = TiledRaster((self.nx, self.ny), np.int32, c.side)
+        rim = int(math.floor(self._spread))
+        for k, i0, i1, j0, j1 in c.boxes_of_tiles():
+            f = inc.free.tiles[k]
+            one = 0 if f is False else c.one_value(max(0, i0 - rim), min(self.nx, i1 + rim),
+                                                   max(0, j0 - rim), min(self.ny, j1 + rim))
+            if one is not None and (one == 0 or f is True):
+                self.labels.tiles[k] = one
+            else:
+                self._inflate_window(inc, i0 * sub, i1 * sub, j0 * sub, j1 * sub)
+
     # -- bringing a model up to later copper ---------------------------------
     #
     # The rasters are an AND of knock-outs, each a function of its own
@@ -1843,37 +2180,21 @@ class ZoneFillModel:
                   b0 - j0 * sub:b1 - j0 * sub]
         if sub == 1:
             core = core.copy()
-        fxs = x0 + (np.arange(a0, a1) + 0.5) * fc
-        fys = y0 + (np.arange(b0, b1) + 0.5) * fc
-        for g, bx0, by0, bx1, by1, R in ops:
-            Rc = R + er
-            p0 = max(a0, int((bx0 - Rc - x0) / fc))
-            p1 = min(a1, int((bx1 + Rc - x0) / fc) + 2)
-            q0 = max(b0, int((by0 - Rc - y0) / fc))
-            q1 = min(b1, int((by1 + Rc - y0) / fc) + 2)
-            if p0 >= p1 or q0 >= q1:
-                continue
-            core[p0 - a0:p1 - a0, q0 - b0:q1 - b0] &= _geom_d2(
-                g, fxs[p0 - a0:p1 - a0, None],
-                fys[None, q0 - b0:q1 - b0]) >= Rc * Rc
+        _carve_window(core, ops, er, x0, y0, fc, a0, b0)
         return core
 
-    def _free_window(self, inc, ops, i0, i1, j0, j1):
-        """Where fill may lie on the fill cells [i0:i1) x [j0:j1)."""
-        cell, x0, y0 = self.cell, self.x0, self.y0
+    def _free_window(self, inc, ops, i0, i1, j0, j1, ways=(), margin=0.0):
+        """Where fill may lie on the fill cells [i0:i1) x [j0:j1): inside the
+        board and the outline, clear of `ops` and of the pours above (`ways`:
+        (the pour, its window on this grid, its window on the core's)), by
+        `margin` more than their gap for a conservative model."""
         free = inc.clip.get(i0, i1, j0, j1)
-        cxs = x0 + (np.arange(i0, i1) + 0.5) * cell
-        cys = y0 + (np.arange(j0, j1) + 0.5) * cell
-        for g, bx0, by0, bx1, by1, R in ops:
-            p0 = max(i0, int((bx0 - R - x0) / cell))
-            p1 = min(i1, int((bx1 + R - x0) / cell) + 2)
-            q0 = max(j0, int((by0 - R - y0) / cell))
-            q1 = min(j1, int((by1 + R - y0) / cell) + 2)
-            if p0 >= p1 or q0 >= q1:
-                continue
-            free[p0 - i0:p1 - i0, q0 - j0:q1 - j0] &= _geom_d2(
-                g, cxs[p0 - i0:p1 - i0, None],
-                cys[None, q0 - j0:q1 - j0]) >= R * R
+        _carve_window(free, ops, 0.0, self.x0, self.y0, self.cell, i0, j0)
+        for a, wf, _wc in ways:
+            p = self._part(wf, i0, i1, j0, j1)
+            if p is not None:
+                free[p[0] - i0:p[1] - i0, p[2] - j0:p[3] - j0] &= \
+                    ~a.near(self.x0, self.y0, self.cell, wf, p, a.gap + margin)
         return free
 
     @staticmethod
@@ -1885,9 +2206,11 @@ class ZoneFillModel:
              max(j0, whole[2]), min(j1, whole[3]))
         return p if p[0] < p[1] and p[2] < p[3] else None
 
-    def _links_window(self, inc, a0, a1, b0, b1, ways):
+    def _links_window(self, inc, a0, a1, b0, b1, ways, ops=None, painted=()):
         """(the grown core on the samples [a0:a1) x [b0:b1), as the build has
-        it before its small pieces go; the knock-outs that reach them)."""
+        it before its small pieces go; the knock-outs that reach them).
+        `ops`, from a caller that has them, with `painted`, the samples of
+        this window the pinch bridge paints; else both are found here."""
         sub, fc, er = self._sub, inc.fc, inc.er
         x0, y0 = self.x0, self.y0
         fnx, fny = self.nx * sub, self.ny * sub
@@ -1899,11 +2222,13 @@ class ZoneFillModel:
         # and within its two discs' radii (+ the band) of their centres,
         # and what bounds its slack lies within its own reach of the point.
         base = _PINCH_REACH + _PINCH_BAND + _KICAD_ARC_SURPLUS + 2.0 * fc
-        near = inc.index.query(wx0 - base, wy0 - base, wx1 + base, wy1 + base)
-        rmax = max((op[5] for op in near if op[0][0] == 's' and op[0][5]),
-                   default=0.0)
-        grow = max(base + rmax + er + _KICAD_ARC_SURPLUS, (kd + 2) * fc)
-        ops = inc.index.query(wx0 - grow, wy0 - grow, wx1 + grow, wy1 + grow)
+        solve = ops is None
+        if solve:
+            near = inc.index.query(wx0 - base, wy0 - base, wx1 + base, wy1 + base)
+            rmax = max((op[5] for op in near if op[0][0] == 's' and op[0][5]),
+                       default=0.0)
+            grow = max(base + rmax + er + _KICAD_ARC_SURPLUS, (kd + 2) * fc)
+            ops = inc.index.query(wx0 - grow, wy0 - grow, wx1 + grow, wy1 + grow)
         ca0, ca1 = max(0, a0 - kd), min(fnx, a1 + kd)
         cb0, cb1 = max(0, b0 - kd), min(fny, b1 + kd)
         core = self._core_window(inc, ops, ca0, ca1, cb0, cb1)
@@ -1917,8 +2242,11 @@ class ZoneFillModel:
                 a0 - ca0:a1 - ca0, b0 - cb0:b1 - cb0].copy()
         else:
             links = core
-        _bridge_round_pinches(links, ops, inc.clips, inc.outer_rings,
-                              x0, y0, fc, er, win=(a0, a1, b0, b1))
+        if solve:
+            _bridge_round_pinches(links, ops, inc.clips, inc.outer_rings,
+                                  x0, y0, fc, er, win=(a0, a1, b0, b1))
+        for i, j in painted:
+            links[i - a0, j - b0] = True
         for a, _wf, wc in ways:
             p = self._part(wc, a0, a1, b0, b1)
             if p is not None:
@@ -1933,7 +2261,6 @@ class ZoneFillModel:
         Returns whether those labels are up to date; False leaves them to
         a labelling of the whole raster."""
         sub = self._sub
-        x0, y0 = self.x0, self.y0
         fnx, fny = self.nx * sub, self.ny * sub
         # (a small piece is seen whole from any window it reaches into, when
         # that is made as much wider as such a piece can be)
@@ -1957,13 +2284,8 @@ class ZoneFillModel:
                 links[small[lab]] = False
             links = links[a0 - e0:a1 - e0, b0 - f0:b1 - f0]
         i0, i1, j0, j1 = a0 // sub, a1 // sub, b0 // sub, b1 // sub
-        free = self._free_window(inc, ops, i0, i1, j0, j1)
-        for a, wf, _wc in ways:
-            p = self._part(wf, i0, i1, j0, j1)
-            if p is not None:
-                free[p[0] - i0:p[1] - i0, p[2] - j0:p[3] - j0] &= \
-                    ~a.near(x0, y0, self.cell, wf, p, a.gap)
-        inc.free.put(i0, i1, j0, j1, free)
+        inc.free.put(i0, i1, j0, j1,
+                     self._free_window(inc, ops, i0, i1, j0, j1, ways))
         if not local:
             inc.links.put(a0, a1, b0, b1, links)
             return False
@@ -2208,12 +2530,7 @@ class ZoneFillModel:
         m._copper = now
         inc.above, inc.above_sig = above, above_sig
         # (their windows on the two grids, as the build cuts them)
-        ways = []
-        for a in above:
-            wf = a.window(a.gap, x0, y0, self.cell, self.nx, self.ny)
-            wc = a.window(a.gap + er, x0, y0, fc, fnx, fny)
-            if wf is not None or wc is not None:
-                ways.append((a, wf, wc))
+        ways = self._ways(above, fc, er)
         wins = []
         rows = {}
         for ti, tj in dirty:
@@ -2245,6 +2562,8 @@ class ZoneFillModel:
         if local:
             for w in wins:
                 m._inflate_window(inc, *w)
+        elif isinstance(inc.links, TiledRaster):
+            m._label_by_tiles(inc)
         else:
             c, inc.first = m._label(inc.links.all(), inc.free.all(), True)
             inc.c = _narrow(c, m._n)
@@ -2263,7 +2582,7 @@ class ZoneFillModel:
         memo = getattr(self, '_largest_memo', None)
         if memo is not None and memo[0] is self.labels:
             return memo[1]
-        counts = np.bincount(self.labels.ravel())
+        counts = _label_counts(self.labels, self._n)
         counts[0] = 0
         out = int(counts.argmax())
         self._largest_memo = (self.labels, out)
@@ -2271,17 +2590,20 @@ class ZoneFillModel:
 
     def label_boxes(self):
         """{label: (i0, i1, j0, j1)}: the index box (half-open) of each fill
-        component in `labels`, or None where it is not to be had (no scipy;
-        nothing filled). A reader that scans a window for one component's
+        component in `labels`, or None where it is not to be had (no scipy,
+        for a raster held whole; nothing filled). A reader that scans a window for one component's
         cells can skip the windows that miss its box: they hold none. Kept
         for the label array it was read from, like `largest_component`."""
-        if not self.ok or self._n == 0 or not _HAS_SCIPY:
+        tiled = isinstance(getattr(self, 'labels', None), TiledRaster)
+        if not self.ok or self._n == 0 or not (_HAS_SCIPY or tiled):
             return None
         memo = getattr(self, '_label_boxes_memo', None)
         if memo is not None and memo[0] is self.labels:
             return memo[1]
         out = {}
-        for lb, sl in enumerate(_ndi.find_objects(self.labels), 1):
+        if tiled:
+            out = dict(sorted(self.labels.value_boxes().items()))
+        for lb, sl in enumerate(() if tiled else _ndi.find_objects(self.labels), 1):
             if sl is not None:
                 out[lb] = (sl[0].start, sl[0].stop, sl[1].start, sl[1].stop)
         self._label_boxes_memo = (self.labels, out)
@@ -2525,7 +2847,8 @@ class IslandFillModel(ZoneFillModel):
         self.nx, self.ny = nx, ny
         cxs = x0 + (np.arange(nx) + 0.5) * cell
         cys = y0 + (np.arange(ny) + 0.5) * cell
-        labels = np.zeros((nx, ny), dtype=np.int32)
+        labels = TiledRaster((nx, ny), np.int32) if nx * ny > _MAX_CELLS \
+            else np.zeros((nx, ny), dtype=np.int32)
         from obstacle_map import _scanline_inside_rows
         n = 0
         for poly in islands or ():
@@ -2538,6 +2861,16 @@ class IslandFillModel(ZoneFillModel):
             j0 = max(0, int((a[:, 1].min() - y0) / cell))
             j1 = min(ny, int((a[:, 1].max() - y0) / cell) + 2)
             if i0 >= i1 or j0 >= j1:
+                continue
+            if isinstance(labels, TiledRaster):
+                edges = _ring_edges([poly])
+                for k, (r0, r1, c0, c1), here in labels.met(i0, i1, j0, j1):
+                    p0, _p1, q0, _q1 = labels.box(k)
+                    at = p0 + r0, p0 + r1, q0 + c0, q0 + c1
+                    ins = _rings_inside_window(cxs[at[0]:at[1]], cys[at[2]:at[3]], edges)
+                    if ins is not False:
+                        had = labels.get(*at)
+                        labels.put(*at, np.where((had == 0) & ins, n, had))
                 continue
             inside = _scanline_inside_rows(
                 cxs[i0:i1], cys[j0:j1], a[:, 0], a[:, 1],
@@ -2575,8 +2908,42 @@ class IslandFillModel(ZoneFillModel):
                     continue
                 on_pad = (d2 == 0.0) & (win == 0)
                 win[on_pad] = int(hit.min())
+                if isinstance(labels, TiledRaster):     # (its window is a copy)
+                    labels.put(wi0, wi1, wj0, wj1, win)
         self.labels = labels
         self.ok = True
+
+
+def fill_cells(m):
+    """The cells of `m` that hold fill, a mask on its grid."""
+    if isinstance(m.labels, TiledRaster):
+        return m.labels.mapped(np.arange(m._n + 1) > 0, bool)
+    return m.labels > 0
+
+
+def piece_distance(m, piece, others):
+    """The least distance, in mm, between the centres of a cell of the fill's
+    `piece` and one of its pieces `others`, of a model kept by tiles: off the
+    cells along the rims, where the nearest two always lie. 0.0 where the
+    piece or the others hold no cell."""
+    from scipy.spatial import cKDTree
+    labels, (n_i, n_j) = m.labels, m.labels.shape
+
+    def rim(pieces):
+        out = [np.zeros((0, 2))]
+        for k, i0, i1, j0, j1 in labels.boxes_of_tiles():
+            t = labels.tiles[k]
+            if not np.isin(t[0] if isinstance(t, tuple) else t, pieces).any():
+                continue
+            a0, b0 = max(0, i0 - 1), max(0, j0 - 1)
+            on = np.zeros((i1 - i0 + 2, j1 - j0 + 2), dtype=bool)
+            cells = np.isin(labels.get(a0, min(n_i, i1 + 1), b0, min(n_j, j1 + 1)), pieces)
+            on[a0 - i0 + 1:a0 - i0 + 1 + cells.shape[0], b0 - j0 + 1:b0 - j0 + 1 + cells.shape[1]] = cells
+            at = on[1:-1, 1:-1] & ~(on[:-2, 1:-1] & on[2:, 1:-1] & on[1:-1, :-2] & on[1:-1, 2:])
+            out.append(np.argwhere(at) + (i0, j0))
+        return np.concatenate(out).astype(np.float64)
+    a, b = rim([piece]), rim(list(others))
+    return float(cKDTree(b).query(a)[0].min()) * m.cell if len(a) and len(b) else 0.0
 
 
 def _closed_round_gaps(m, zone):
@@ -2639,20 +3006,34 @@ def _widest_fill(m):
     fill to `m` -- a missed join, never a false one -- but KiCad may pour it. A
     strip that wide holds a square of free cells of the min-thickness, at any
     angle; one down to a cell narrower may too, and is counted with it."""
-    fill = m.labels > 0
+    fill = fill_cells(m)
     inc = getattr(m, '_inc', None)
     free = inc.free if inc is not None else getattr(m, '_free', None)
     if free is None:        # (a conservative model, or KiCad's own fill)
         return fill
-    sq = free.all()
     k = max(1, int(m._min_cells + 1e-6))
-    for _ in range(k - 1):
-        sq = sq[:-1] & sq[1:]
-        sq = sq[:, :-1] & sq[:, 1:]
-    for i in range(k):
-        for j in range(k):
-            fill[i:i + sq.shape[0], j:j + sq.shape[1]] |= sq
-    return fill
+
+    def add_strips(fill, sq):
+        for _ in range(k - 1):
+            sq = sq[:-1] & sq[1:]
+            sq = sq[:, :-1] & sq[:, 1:]
+        for i in range(k):
+            for j in range(k):
+                fill[i:i + sq.shape[0], j:j + sq.shape[1]] |= sq
+    if not isinstance(fill, TiledRaster):
+        add_strips(fill, free.all())
+        return fill
+    out = fill.copy()
+    for t, i0, i1, j0, j1 in fill.boxes_of_tiles():
+        if fill.tiles[t] is True or free.tiles[t] is False:
+            continue
+        # (a square that covers a cell of the tile lies within k - 1 of it)
+        a0, a1 = max(0, i0 - k + 1), min(m.nx, i1 + k - 1)
+        b0, b1 = max(0, j0 - k + 1), min(m.ny, j1 + k - 1)
+        cells = fill.get(a0, a1, b0, b1)
+        add_strips(cells, free.get(a0, a1, b0, b1))
+        out.tiles[t] = packed(cells[i0 - a0:i1 - a0, j0 - b0:j1 - b0], bool)
+    return out
 
 
 def kept_fill(pcb_data, zone, m, widest=False):
@@ -2700,18 +3081,24 @@ def _kept_fill(pcb_data, zone, m, widest=False):
     its net stands whole, and the ones below give way to it."""
     if m is None or not getattr(m, 'ok', False):
         return None
-    fill = _widest_fill(m) if widest else m.labels > 0
+    fill = _widest_fill(m) if widest else fill_cells(m)
+    tiled = isinstance(fill, TiledRaster)
     if not fill.any():
         return None
     # (Pieces either side of a gap of the via field touch by their cells; KiCad's are apart there, and it takes away the
     # one that hangs on nothing else. Read as one, the pour below lost all the ground under it.)
     shut = _shut_cells(m, zone)
-    if shut:
+    if shut and tiled:
+        fill.clear_cells(*np.array(shut).T)
+    elif shut:
         fill[tuple(np.array(shut).T)] = False
     mode = getattr(zone, 'island_removal_mode', 0) or 0
     if isinstance(m, IslandFillModel) or mode == 1:
         return fill
-    if _HAS_SCIPY:
+    if tiled:
+        lab = _tile_pieces(fill, True, None)[0]
+        lab, n = lab.raster(), lab.n
+    elif _HAS_SCIPY:
         lab, n = _ndi.label(fill, structure=np.ones((3, 3), dtype=bool))
     else:
         lab, n = _label_components(fill, eight=True)
@@ -2766,19 +3153,21 @@ def _kept_fill(pcb_data, zone, m, widest=False):
                 a = np.asarray(o.polygon, dtype=np.float64)
                 cx_ = x0 + (np.arange(i0, i1) + 0.5) * cell
                 cy_ = y0 + (np.arange(j0, j1) + 0.5) * cell
-                ins = _scanline_inside_rows(
-                    cx_, cy_, a[:, 0], a[:, 1], np.roll(a[:, 0], -1),
-                    np.roll(a[:, 1], -1)).T
-                hit[np.unique(lab[i0:i1, j0:j1][ins])] = True
+                # (a raster by tiles is read a tile's rows at a time)
+                step = fill.side if tiled else i1 - i0
+                for i in range(0, i1 - i0, step):
+                    ins = _scanline_inside_rows(
+                        cx_[i:i + step], cy_, a[:, 0], a[:, 1],
+                        np.roll(a[:, 0], -1), np.roll(a[:, 1], -1)).T
+                    hit[np.unique(lab[i0 + i:min(i1, i0 + i + step), j0:j1][ins])] = True
     hit[0] = False
     if not hit.any():
         return fill
     if mode == 2:
         area_min = getattr(zone, 'island_area_min', 0.0) or 0.0
-        hit |= np.bincount(lab.ravel(), minlength=n + 1) * cell * cell \
-            >= area_min
+        hit |= _label_counts(lab, n) * cell * cell >= area_min
     hit[0] = False
-    kept = hit[lab]
+    kept = lab.mapped(hit, bool) if tiled else hit[lab]
     return kept if kept.any() else None
 
 
@@ -2809,6 +3198,10 @@ def own_copper_components(pcb_data, net_id, layer, m):
         a = math.radians(getattr(p, 'rect_rotation', 0.0) or 0.0)
         ops.append((('r', p.global_x, p.global_y, p.size_x / 2.0,
                      p.size_y / 2.0, math.cos(a), math.sin(a)), 0.0))
+    if isinstance(m.labels, TiledRaster):
+        # (a long track asks for its windows a piece at a time)
+        ops = [(q[0], r) for g, r in ops for q in
+               (_capsule_ops(*g[1:5], r) if g[0] == 's' else ((g,),))]
     out = set()
     cell, x0, y0 = m.cell, m.x0, m.y0
     for g, r in ops:
