@@ -2015,12 +2015,13 @@ def pad_via(x, p, t, taken, copper, layer):
 
 
 def worth_of(xs):
-    """(the worth of the field of the buses `xs`, laid in one queue: their own added up, what stands at the source counted once, and what two
+    """(the worth of the field of the buses `xs`, laid in one queue: their own added up, what stands at a part of several of them counted once, and what two
     lanes of two of them owe where their ways meet, [each bus's own])"""
-    x, lines, own = as_one(xs), [], []
-    for n, x_ in enumerate(xs):
+    x, lines, own, had = as_one(xs), [], [], []
+    for x_ in xs:
         got = []
-        own.append(worth(x_, x.nid, x_.Rs if n == 0 else x_.Bs, got))
+        own.append(worth(x_, x.nid, [R for R in x_.Rs if R not in had], got))
+        had += x_.Rs
         lines.append(got)
     bad, vias, out, es = sum(w[0] for w in own), sum(w[1] for w in own), sum(w[2] for w in own), []
     for n, A in enumerate(lines):
@@ -2106,9 +2107,10 @@ def worth(x, nid=None, count=None, lines=None):
         hung = [t for t in (R.told[1] if getattr(R, 'told', None) is not None else ()) if isinstance(t[5], tuple)]
         vias += sum(t[4] is not None for t in hung)
         mm += sum(math.dist(p, q) for t in hung for p, q in zip(t[3], t[3][1:])) + sum((len(pts) - 1) * R.h / R.m for net, pts in (R.told[2] if hung else ()) if net in {t[1] for t in hung})
-    bad += sum(len(getattr(B, 'loose', ())) for B in x.Bs)
+    ends = [B for B in x.Bs if count is None or B in count]
+    bad += sum(len(getattr(B, 'loose', ())) for B in ends)
     # (the pads of the lanes' nets left to the later steps: two vias each, and how far off their lane they stand)
-    late = [d for B in x.Bs for d in getattr(B, 'later', ())]
+    late = [d for B in ends for d in getattr(B, 'later', ())]
     vias, mm = vias + 2 * FL.VIA * len(late), mm + sum(late)
     out = [(p, q) for i, p in enumerate(L) for q in L[i + 1:] if p[3] & q[3] and (p[1] - q[1]) * (p[2] - q[2]) < 0]
     clash = [OS.Gap.clash(p[2:], q[2:]) for p, q in out]
