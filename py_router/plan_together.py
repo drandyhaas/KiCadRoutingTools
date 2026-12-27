@@ -3242,7 +3242,11 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids and n not in held], pieces=True) if env_knobs.PLAN_TAPS else {}
     for nid in _kept_apart(pcb_data, config, ids + sorted(taps)) & set(taps):
         del taps[nid]
-    if len(ids) < 2 and not (ids if env_knobs.PLAN_ONLY else taps):
+    # (a net alone has no other route to stand beside, and the search finds its way as well -- but for a net of a width of its
+    # own: the search asks for the whole width or the run's track's, on one layer or another, and the plan for a way with as
+    # little of it narrow as there is, and draws it as wide as it fits. 12 V for a row of plugs at 3 mm: 49 mm of it at 0.25
+    # and 12 vias by the search, none under 0.9 and no via by the plan)
+    if len(ids) < 2 and not (ids if env_knobs.PLAN_ONLY else taps or any(own_width(config, n) > config.track_width + 1e-9 for n in ids)):
         if env_knobs.PLAN_ONLY:
             # (asked for the verdict alone, with no net to plan: none is without a way -- said, where saying nothing
             # read as "the check did not run")

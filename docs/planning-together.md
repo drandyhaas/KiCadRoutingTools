@@ -127,7 +127,10 @@ narrowing, the run says so at its end.
 ## What takes part, and what does not
 
 Every net of the run takes part, signals and supplies alike, and every pad of a
-poured net that needs a via. These are left to the ordinary search:
+poured net that needs a via. A run of one net alone is planned too where that net has
+a width of its own, a supply of `--power-nets-widths` for one: the plan finds the way
+that is narrow over as little as possible. Any other net alone is the ordinary
+search's, as these are:
 
 | Left to the search | Why |
 |---|---|
