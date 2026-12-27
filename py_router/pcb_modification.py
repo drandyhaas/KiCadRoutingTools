@@ -7054,7 +7054,9 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
     everything the router holds it to while its net routes: foreign copper at
     the pair's clearance (class, pad override, .kicad_dru layer, class/type,
     track-to-track and rule-area rules) and the inside of drawn copper, NPTH
-    holes at their higher floor, the board edge and milled slots, rule areas, mask-artwork and user-drawn
+    holes at their higher floor, the net's own among them, every hole at the
+    board's hole_clearance rules, a protected sense branch of the net, the
+    board edge and milled slots, rule areas, mask-artwork and user-drawn
     keep-outs, the NET-BOUND keep-outs (net_keepouts: a disallow rule on a
     named area, a part's own clearance rule, an edge connector's contact
     fingers and the bands between them) and the guarded pours. A kind of
@@ -7111,6 +7113,40 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
                       & (np.minimum(_holes[:, 2], _holes[:, 4]) - _holes[:, 5] - far < max(y1, y2))]
         return not len(near) or bool(np.all(
             _seg_capsule_axis_dist(x1, y1, x2, y2, *near.T[1:5]) - near[:, 5] >= far))
+
+    # What only some boards have: a rule that says how far copper stands off a
+    # hole (#1853; a pad's here, a via's is read with the vias), an unplated
+    # hole on the net's own pad, which is no copper of it, and a protected
+    # sense branch of the net (#1279), which its other tracks keep off.
+    import numpy as np
+    from geometry_utils import segment_to_segment_distance
+    from kicad_parser import pad_drill_capsule
+    from sense_branch import protected_branches, terminal_sense_dist
+    _rules, _sensed, _drilled_on = getattr(config, 'hole_rules', None), {}, {}
+    _drilled = [(p, *pad_drill_capsule(p)) for f in pcb_data.footprints.values() for p in f.pads if p.drill
+                and (_rules is not None or p.pad_type == 'np_thru_hole' and p.net_id)]
+
+    def drilled_clears(x1, y1, x2, y2, layer, w, net_id):
+        if layer not in _drilled_on:
+            # (each hole with the distance others keep from it and the one its own net does, and the box that reaches as far)
+            its = [(pad.net_id, p, q, r, _rules.pad_value(pad, layer) if _rules is not None else None,
+                    npth_clr if pad.pad_type == 'np_thru_hole' else None) for pad, p, q, r in _drilled]
+            box = [(min(p[0], q[0]) - m, min(p[1], q[1]) - m, max(p[0], q[0]) + m, max(p[1], q[1]) + m)
+                   for _net, p, q, r, far, own in its for m in (r + max(far or 0.0, own or 0.0),)]
+            _drilled_on[layer] = its, np.array(box, dtype=float).reshape(-1, 4)
+        (its, box), half = _drilled_on[layer], w / 2.0
+        for k in np.flatnonzero((box[:, 0] < max(x1, x2) + half) & (box[:, 2] > min(x1, x2) - half)
+                                & (box[:, 1] < max(y1, y2) + half) & (box[:, 3] > min(y1, y2) - half)).tolist():
+            net, p, q, r, far, own = its[k]
+            far = own if net_id and net == net_id else far
+            if far is not None and segment_to_segment_distance(x1, y1, x2, y2, *p, *q) - r < far + half - 1e-4:
+                return False
+        return True
+
+    def sense_clears(x1, y1, x2, y2, layer, w, net_id, eff):
+        if net_id not in _sensed:
+            _sensed[net_id] = bool(protected_branches(pcb_data, net_id))
+        return not _sensed[net_id] or terminal_sense_dist(pcb_data, net_id, x1, y1, x2, y2, layer, w / 2.0) >= eff + w / 2.0 - 1e-4
 
     def eff_clr(nid):
         if not net_clearances:
@@ -7233,6 +7269,8 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
         if hd < npth_clr + w / 2.0 - 1e-4:
             return False
         if _plated and not plated_clears(x1, y1, x2, y2, w, net_id):
+            return False
+        if _drilled and not drilled_clears(x1, y1, x2, y2, layer, w, net_id) or not sense_clears(x1, y1, x2, y2, layer, w, net_id, eff):
             return False
         if _art and _art.segment_hit(x1, y1, x2, y2, w, layer, net_id, eff) is not None:
             return False
