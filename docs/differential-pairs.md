@@ -418,7 +418,9 @@ per signal layer, the member width and the P/N gap that meet its target impedanc
 there. A pair whose class names one is coupled on each layer at the profile's width
 and gap for that layer, its legs to the pads at the width of the layer they are on,
 whatever width and gap the call was given; the other pairs of the call are built as
-before. Two profiles in one call are two geometries, each with obstacle maps of its
+before. A leg routed by itself (the hybrid escape, a re-ask) keeps the layer's gap from
+the partner's track, not the clearance alone, and a polarity crossover has each
+layer's width and pitch. Two profiles in one call are two geometries, each with obstacle maps of its
 own (`pair_geometry.PairGeometry`, `pair_frame`), and a pair that is ripped comes back
 at the geometry it was first built at. The run prints `Tuning-profile pair geometry:
 ...` for each. What outranks a profile, how a gap below the class clearance is built,
