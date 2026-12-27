@@ -61,7 +61,8 @@ def part_islands(ctx, skip=(), split=None):
     island comes apart where its pads stand farthest from one another, again until no piece's box holds an end: a
     header's two rows with the arrays between them are two islands, each still one wall along its pins. The label names
     its members, sorted and joined with '+': a part whole in it by its reference, a part split between islands by its
-    reference and its pads there ('C1:1', 'C1:2')."""
+    reference and its pads there ('C1:1', 'C1:2'), with their places in the part where two islands would have one name
+    ('H1:#0', 'H1:#1')."""
     import pairs as _pairs
     cfg = ctx.cfg
     g = cfg.grid_step
@@ -130,14 +131,17 @@ def part_islands(ctx, skip=(), split=None):
                 for r in mem:
                     up[r] = mem[0]
                 members[mem[0]] = mem
-    out = {}
-    for r in up:
-        mem = members[root(r)]
-        refs = sorted({m[0] for m in mem})
-        out[r] = '+'.join(ref if sum(1 for m in mem if m[0] == ref) == count[ref] else
-                          ref + ':' + '/'.join(sorted(str(ctx.pcb.footprints[ref].pads[m[1]].pad_number)
-                                                      for m in mem if m[0] == ref)) for ref in refs)
-    return out
+
+    def label(mem, place=False):
+        num = lambda m: str(ctx.pcb.footprints[m[0]].pads[m[1]].pad_number) + (f'#{m[1]}' if place else '')      # noqa: E731
+        return '+'.join(ref if sum(1 for m in mem if m[0] == ref) == count[ref] else
+                        ref + ':' + '/'.join(sorted(num(m) for m in mem if m[0] == ref)) for ref in sorted({m[0] for m in mem}))
+    names = {r: label(members[r]) for r in dict.fromkeys(root(r) for r in up)}
+    # (TWO ISLANDS HAVE TWO NAMES, whatever their pads are called: screw holes have no number, and a shield's feet all the same one. By one name a cooler's two holes
+    # were one box again, from corner to corner over the chip it cools, and no lane had a way out of that)
+    same = collections.Counter(names.values())
+    names = {r: label(members[r], True) if same[x] > 1 else x for r, x in names.items()}
+    return {r: names[root(r)] for r in up}
 
 
 def _holds(boxes, ends):
