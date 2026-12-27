@@ -653,7 +653,8 @@ def get_power_net_recommendations(pcb_data: PCBData,
         warnings.warn(line, stacklevel=2)
 
     from plane_resistance import assumed_inner_copper_note
-    note = assumed_inner_copper_note(pcb_data, pcb_data.board_info.copper_layers)
+    note = assumed_inner_copper_note(
+        pcb_data, getattr(getattr(pcb_data, 'board_info', None), 'copper_layers', None) or ())
     if note:
         warnings.warn(note, stacklevel=2)
 
