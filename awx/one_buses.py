@@ -14,6 +14,11 @@ round its parts; a pad that stands off that walk has none: read as the place on 
 every lane that comes in farther along that side, though all of them pass between the two. ITS WAY IS TAKEN FROM INSIDE ITS PART: a lane that goes round the part
 runs along the very edge the straight one starts at, and touched it there only (from_inside).
 
+WHERE A BUS BEGINS AT A PART ANOTHER ENDS AT (`inside`) every lane's is too, and the question is whether two lines CHANGE SIDES (lane_ways.gone_over): there the lanes of the one
+run along the very edge those of the other go in at. From edge to edge the two only touch, and which of them go over each other was seen or not by which way round they run: of
+forty-five lanes from chip to chip ten went over one of the source's unseen. The lanes of buses that all begin at one part are read from edge to edge: no field taken on the
+recorded boards held a crossing unseen, and the other question only leads the search to other fields, no better.
+
 By the same line: A PAD'S TRACK THAT LIES ACROSS A LANE'S WAY between the parts -- a capacitor's to its via, of one bus or several -- is on no lattice
 there, and no order knows of it: the one of the two that comes puts the other off (tracks_over, ways_over). So does A VIA THERE, on whatever layer the lane passes:
 one at the pad close by that a ball goes to by a via, or a pad's own beyond the lattices (posts, ways_past). A lane's way was measured past what stood on the
@@ -22,7 +27,7 @@ import collections
 
 import numpy as np
 
-from lane_ways import across
+from lane_ways import across, as_they_stand, gone_over, over
 from one_parties import Hang, Pad, seg_near
 from whole_joint import STRETCH
 
@@ -34,18 +39,20 @@ def to_line(at, pts):
     return np.sqrt(((at[:, None] - a - t[..., None] * d) ** 2).sum(2)).min(1)
 
 
-def pieces(pts):
-    """([n, 4] the pieces of the line through `pts`, [n] how far along it each begins, [n] how long it is in all)"""
+def pieces(pts, steps=(False, False)):
+    """([n, 4] the pieces of the line through `pts`, [n] how far along it each begins, [n] how long it is in all); `steps`: whether its first and its last are the step inside a part
+    (Buses.from_inside), where it changes no layer on its way: it is measured from the one edge to the other"""
     pts = np.asarray(pts, float)
     d = np.hypot(*np.diff(pts, axis=0).T)
-    return np.concatenate([pts[:-1], pts[1:]], 1), np.cumsum(d) - d, np.full(len(d), d.sum())
+    in_, out_ = (d[e] if on else 0.0 for e, on in zip((0, -1), steps))
+    return np.concatenate([pts[:-1], pts[1:]], 1), np.cumsum(d) - d - in_, np.full(len(d), d.sum() - in_ - out_)
 
 
-def meet(line, others):
-    """([t] which of the pieces of `others` the way `line` crosses, both as pieces' has them -- those of several ways in one list --; [t] whether it does nearer than STRETCH to an
-    end of its own; [t] and to one of theirs): there no lane changes layer before the place, or after it"""
+def meet(line, others, inside=False):
+    """([t] which of the pieces of `others` the way `line` crosses (over, `inside` its), both as pieces' has them -- those of several ways in one list --; [t] whether it does nearer than STRETCH to
+    an end of its own; [t] and to one of theirs): there no lane changes layer before the place, or after it"""
     (p, at, long), (q, at_, long_) = line, others
-    i, m = np.nonzero(across(p[:, :2], p[:, 2:], q))
+    i, m = np.nonzero(over(p[:, :2], p[:, 2:], q, inside))
     a, u, c, v = p[i, :2], p[i, 2:] - p[i, :2], q[m, :2], q[m, 2:] - q[m, :2]
     x = lambda g, h: g[:, 0] * h[:, 1] - g[:, 1] * h[:, 0]          # noqa: E731
     # (two that run one on the other meet where their pieces begin)
@@ -62,6 +69,7 @@ class Buses:
     """`several`: not all that goes between the parts stands in one order: the lanes' gaps are of more than one bus (Gap.bus), or some party goes to a pad close by"""
 
     several = False
+    inside = False              # (are the lines taken from inside their parts, and asked whether they change sides? where a bus begins at a part another ends at: one_sides.as_one)
     dives_told = False          # (has a lane no dive where another bus's meets it too near an end of its own? lattice_group.batches)
 
     def bus_of(self, k):
@@ -71,8 +79,9 @@ class Buses:
         return None if getattr(self.others[k], 'goal', None) is None else ('to a pad', k)
 
     def other_bus(self, j, k):
-        """whether j and k go between the parts in two buses' orders"""
-        return self.several and self.bus_of(j) != self.bus_of(k)
+        """whether j and k go between the parts in two buses' orders -- and, of lines from `inside` their parts, no party of one's own net: two balls of a net go to the same pad close
+        by, and their lines share its last piece"""
+        return self.several and self.bus_of(j) != self.bus_of(k) and (not self.inside or j in self.lanes and k in self.lanes or set(self.nets(j)).isdisjoint(self.nets(k)))
 
     def between(self, k, w):
         """[(layer, [n, 2] its turns)] of agent k's way w between the parts"""
@@ -92,34 +101,44 @@ class Buses:
         return [(w[1][0], np.concatenate([x for x in (first, on, np.asarray(t.line(o, b, w[1][1]), float) if t.line is not None else None) if x is not None and len(x)]))]
 
     def from_inside(self, k, w):
-        """between -- of a party gone to a pad close by with its last steps out of its part in front, those on that layer"""
+        """between, with whether the first and the last piece is a step inside a part: of a lane, where they are asked (`inside`), with one inside each of its two; of a party gone to a
+        pad close by with its last steps out of its part in front, those on that layer"""
         its = self.between(k, w)
-        if k in self.lanes or not its:
+        if not its:
             return its
+        if k in self.lanes:
+            if not self.inside:
+                return [(L, pts, (False, False)) for L, pts in its]
+            g, (a, b), t, none = self.gap_of[k].passing, w[4], w[5]['thru'], np.zeros((0, 2))
+            in_, out_ = g.inside(a, b) if t is None else (t[0].passing.inside(a, t[2])[0], none if g is None else g.inside(a, b)[1])
+            return [(L, np.concatenate([in_, pts, out_]), (len(in_) > 0, len(out_) > 0)) for L, pts in its]
         s, n = self.others[k].side, len(w[4])
         while n and w[4][n - 1][0] == w[4][-1][0]:
             n -= 1
-        return [(its[0][0], np.concatenate([np.array([s.xy(c) for _r, c in w[4][n:]], float), its[0][1]]))]
+        return [(its[0][0], np.concatenate([np.array([s.xy(c) for _r, c in w[4][n:]], float), its[0][1]]), (False, False))]
 
-    def laid(self):
+    def line(self, k):
+        """({layer: pieces} of agent k's way as it stands between the parts, {layer: pieces} of the same from inside them): made once as long as it stands so"""
+        w = self.way[k]
+        if self._line.get(k, (None,))[0] is not w:
+            its = [(L, pts, pieces(pts, on), on) for L, pts, on in self.from_inside(k, w)]
+            self._line[k] = w, ({L: pieces(pts[on[0]:len(pts) - on[1]]) if any(on) else q for L, pts, q, on in its}, {L: q for L, _pts, q, _on in its})
+        return self._line[k][1]
+
+    def laid(self, inside=False):
         """{layer: ([m, 4] the pieces of every way between the parts, [m] whose, by its place in the list, the list, ([m], [m]) how far along its way each begins and how long that is)}
-        as things stand"""
+        as things stand; `inside`: from inside the parts (from_inside)"""
         if self._laid is None:
-            by = collections.defaultdict(lambda: ([], [], [], []))
+            self._laid = {}
+        if inside not in self._laid:
+            by = collections.defaultdict(list)
             for k, w in self.way.items():
-                if w is None or self.bus_of(k) is None:
-                    continue
-                if self._line.get(k, (None,))[0] is not w:
-                    self._line[k] = w, self.from_inside(k, w)
-                for L, pts in self._line[k][1]:
-                    seg, who, ks, along = by[L]
-                    its = pieces(pts)
-                    seg.append(its[0])
-                    along.append(its[1:])
-                    who.append(np.full(len(pts) - 1, len(ks)))
-                    ks.append(k)
-            self._laid = {L: (np.concatenate(seg), np.concatenate(who), ks, tuple(map(np.concatenate, zip(*along)))) for L, (seg, who, ks, along) in by.items()}
-        return self._laid
+                if w is not None and self.bus_of(k) is not None:
+                    for L, its in self.line(k)[inside].items():
+                        by[L].append((k, *its))
+            self._laid[inside] = {L: (np.concatenate(seg), np.repeat(np.arange(len(ks)), [len(q) for q in seg]), list(ks), (np.concatenate(at), np.concatenate(long)))
+                                  for L, its in by.items() for ks, seg, at, long in (tuple(zip(*its)),)}
+        return self._laid[inside]
 
     def tracks_over(self, k, L, pts):
         """the pads of other nets whose track lies across the line `pts` of lane k on layer L"""
@@ -134,7 +153,7 @@ class Buses:
         """the lanes of other nets whose way between the parts the track `lines` [(a, b)] of pad k on layer L lies across; its own, where that is the pair's other leg"""
         if L not in self.laid():
             return self.before(k, L, lines)
-        seg, who, ks, _along = self._laid[L]
+        seg, who, ks, _along = self.laid()[L]
         A = np.array(lines, float)
         hangs = self.others.get(k)
         mate = self.leg_ways(hangs.lane, 1 - hangs.leg, L) if isinstance(hangs, Hang) and self.lanes[hangs.lane].legs == 2 else []
@@ -229,22 +248,25 @@ class Buses:
         """the nets of agent k: a pair has two"""
         return (self.lanes[k].net, self.lanes[k].leg.net) if k in self.lanes and self.lanes[k].legs == 2 else (self.net(k),)
 
-    def met(self, k, L, pts, own):
-        """[(j, (own, j's))] of the agents j of other buses whose way meets the line `pts` of agent k on layer L: what the two have (leave) -- and, once that is told (dives_told), no
-        dive where they meet too near an end of its own; `own` agent k's"""
-        if L not in self.laid() or len(pts) < 2:
+    def met(self, k, L, pts, own, steps):
+        """[(j, (own, j's))] of the agents j of other buses whose way the line `pts` of agent k goes over on layer L (lane_ways.gone_over), both as from_inside has them: what the two
+        have (leave) -- and, once that is told (dives_told), no dive where they do too near an end of its own; `own` agent k's, `steps` pieces' of its line"""
+        if L not in self.laid(True) or len(pts) < 2:
             return []
-        seg, who, ks, along = self._laid[L]
-        if not self.dives_told:
-            hit = np.unique(who[across(pts[:-1], pts[1:], seg).any(0)])
-            return [(j, (own, self.leave(j))) for j in (ks[i] for i in hit.tolist()) if j != k and self.other_bus(j, k)]
-        m, mine, theirs = meet(pieces(pts), (seg, *along))
-        out, by = [], who[m]
-        for i in np.unique(by).tolist():
-            j = ks[i]
-            if j != k and self.other_bus(j, k):
-                out.append((j, tuple((*x[:2], None if near[by == i].any() else x[2], x[3]) for x, near in ((own, mine), (self.leave(j), theirs)))))
-        return out
+        seg, who, ks, along = self.laid(True)[L]
+        i, s = np.nonzero(over(pts[:-1], pts[1:], seg, self.inside))
+        if not len(i):
+            return []
+        n = np.bincount(who[s], minlength=len(ks))
+        hit = n % 2 > 0 if self.inside else n > 0
+        if (n[~hit] > 0).any():         # (over and back, or two that only touch)
+            hit[who[s[as_they_stand(pts[i], pts[i + 1], seg[s, :2], seg[s, 2:])]]] = True
+        its = [(m, ks[m]) for m in np.flatnonzero(hit).tolist() if ks[m] != k and self.other_bus(ks[m], k)]
+        if not its or not self.dives_told:
+            return [(j, (own, self.leave(j))) for _m, j in its]
+        m, mine, theirs = meet(pieces(pts, steps), (seg, *along), self.inside)
+        by = who[m]
+        return [(j, tuple((*x[:2], None if near[by == q].any() else x[2], x[3]) for x, near in ((own, mine), (self.leave(j), theirs)))) for q, j in its]
 
     def whole_line(self, k):
         """[[n, 2]] the lines of lane k as it stands, a pair's each leg's: from its via, or its pad, at the one part through that part's lattice, between the two, and in to
@@ -285,12 +307,14 @@ class Buses:
         return (None, None, w[5]['dive'], self.gap_of[j].short or w[5]['thru'] is not None) if j in self.lanes else (None, None, None, True)
 
     def meeting(self, k, line):
-        """what the lanes of other buses that a way of lane k meets cost it: `line` (layer, its turns, (its own dive or None, is its gap short))"""
+        """what the lanes of other buses that a way of lane k meets cost it: `line` (layer, its turns, (its own dive or None, is its gap short), .., with `inside` the places a step inside
+        its parts)"""
         L, pts, own = line[:3]
         if pts is None:
             return 0.0
         g, own, out = self.gap_of[k], (None, None, *own), 0.0
-        for j, two in self.met(k, L, pts, own):
+        in_, out_ = line[4] if self.inside else (pts[:0],) * 2
+        for j, two in self.met(k, L, np.concatenate([in_, pts, out_]), own, (len(in_) > 0, len(out_) > 0)):
             # (where no dive has room, what it costs to put the other off, and never less than the dive would: at_least counts on that of all ways at once)
             pay = self.p[j] if self.pen else self.pres
             out += max(g.weight(*two, pay), g.weight(own, self.leave(j), pay))
@@ -304,23 +328,20 @@ class Buses:
     def in_between(self, k, L, free, dive):
         """[(agent of another bus, the pieces [m, 4] of its way on layer L, [a, b] what a way of lane k that meets it pays at the least)], as `meeting` asks it: `dive` what lane k's
         dive costs it where it is `free` [a, b] to"""
-        if L not in self.laid():
+        if L not in self.laid(True):
             return []
         g, got = self.gap_of[k], []
-        for j in dict.fromkeys(self._laid[L][2]):
+        for j in dict.fromkeys(self.laid(True)[L][2]):
             if j == k or not self.other_bus(j, k):
                 continue
-            line = self._line[j]
-            if self._pieces.get(j, (None,))[0] is not line:
-                self._pieces[j] = line, {on: np.concatenate([np.concatenate([pts[:-1], pts[1:]], 1) for at, pts in line[1] if at == on]) for on in {at for at, _p in line[1]}}
             may, no = (g.weight((None, None, d, g.short), self.leave(j), self.p[j] if self.pen else self.pres) for d in (dive, None))
-            got.append((j, self._pieces[j][1][L], may if may == no else np.where(free, may, no)))
+            got.append((j, self.line(j)[1][L][0], may if may == no else np.where(free, may, no)))
         return got
 
     def meetings(self, k, w):
         """{agent of another bus: what the two have (leave)} of those agent k by way w meets"""
         own = (None, None, w[5]['dive'], self.gap_of[k].short or w[5]['thru'] is not None) if k in self.lanes else (None, None, None, True)
-        return {j: two for L, pts in self.from_inside(k, w) for j, two in self.met(k, L, pts, own)}
+        return {j: two for L, pts, steps in self.from_inside(k, w) for j, two in self.met(k, L, pts, own, steps)}
 
     def meets_from(self, k, on=None):
         """[edge point]: what the lanes of other buses in party k's way to its pad close by (`on`: by a via, on that layer) cost: it cannot leave its
@@ -328,17 +349,18 @@ class Buses:
         a = self.others[k]
         g, s = a.goal, a.side
         x = np.zeros(len(g.run))
-        if not self.several or (g.layer if on is None else on) not in self.laid():
+        if not self.several or (g.layer if on is None else on) not in self.laid(True):
             return x
-        seg, who, ks, _along = self._laid[g.layer if on is None else on]
+        seg, who, ks, _along = self.laid(True)[g.layer if on is None else on]
         U = np.array([s.xy(int(c)) for c in s.edge], float)
         # (...and the step to the edge: `inner` [edge point] the point it is taken from)
         i, j = s.edge // s.nj, s.edge % s.nj
         inner = np.array([s.xy(int(c)) for c in np.clip(i, 1, s.ni - 2) * s.nj + np.clip(j, 1, s.nj - 2)], float)
         to = np.broadcast_to(np.asarray(g.points(0)[-1] if on is None else g.end[1], float), U.shape)
         turn = g.turn.get(on, to)
-        hit = across(U, turn, seg) | across(turn, to, seg) | across(inner, U, seg)
-        for i, j in enumerate(ks):
-            if j != k and self.other_bus(j, k):
-                x += (self.p[j] if self.pen else self.pres) * hit[:, who == i].any(1)
+        A, B, pay = np.concatenate([inner, U, turn]), np.concatenate([U, turn, to]), self.p if self.pen else collections.defaultdict(lambda: self.pres)
+        for i in np.unique(who[over(A, B, seg, self.inside).any(0)]).tolist():
+            if ks[i] != k and self.other_bus(ks[i], k):
+                odd, stand = (v.reshape(3, -1) for v in gone_over(A, B, seg[who == i], self.inside))
+                x += pay[ks[i]] * ((odd.sum(0) % 2 > 0) | stand.any(0))
         return x

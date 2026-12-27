@@ -23,10 +23,14 @@
 14. a sight line is asked once, and what several processes read of one board is worked out by whoever comes to it first.
 15. where two things stand nearest each other is found without a table of all their points with all: the same two points to the digit, on tracks side by
    side the first of the many that are as near;
-16. which of all the ways cross a line laid across them, asked of all at once: as each answers by itself, on every layer, past a third part and round it;
-17. the ways among many corners are found with no table of all of them by all, and what is found is nobody's to write to.
+16. which of all the ways cross a line laid across them, asked of all at once: as each answers by itself, on every layer, past a third part and round it -- and with a step
+   inside its part at either end, of a line that runs along the very edge the ways begin at;
+17. the ways among many corners are found with no table of all of them by all, and what is found is nobody's to write to;
+18. TWO LINES CROSS WHERE THEY CHANGE SIDES: at a corner both turn at, along an edge both run on, they do or only touch, and the answer is the same whichever of the two is
+   asked about the other and whichever way round each runs; two that go over each other and come back do.
 """
 import heapq
+import itertools
 import os
 import sys
 import tempfile
@@ -289,6 +293,18 @@ for L in LAYERS:
                         bad.append((L, round_, p, q))
 check('16. which ways cross a line, asked of all at once: as each by itself', not bad and seen > 100 and bent > 100, (bad[:4], seen, bent))
 check('16. ...no line, no way', not wm.cross('F.Cu', np.zeros((0, 4))).any())
+PA, QA = [(x, 4.0) for x in np.linspace(0.5, 9.5, 13)], [(x, 10.0) for x in np.linspace(0.5, 9.5, 11)]
+wm = Wm.between('A', PA, 'B', QA, inside=([(x, y - 0.4) for x, y in PA], [(x, y + 0.4) for x, y in QA]))
+bad, seen = [], []
+for line in ([(3.0, 3.6), (3.0, 4.0), (8.0, 4.0), (8.0, 3.6)], [(-1.0, 7.0), (-1.0, 4.0), (6.2, 4.0), (6.2, 3.6)], [(2.0, 10.4), (2.0, 10.0), (7.0, 10.0), (9.9, 7.0)], [(2.3, 3.6), (2.3, 4.0), (6.0, 10.0), (6.0, 10.4)]):
+    for line in (np.array(line, float), np.array(line[::-1], float)):
+        for L in LAYERS:
+            got = wm.cross(L, np.concatenate([line[:-1], line[1:]], 1))
+            want = np.array([[pts is not None and LW.change_sides(np.concatenate([wm.inside[0][p:p + 1], pts, wm.inside[1][q:q + 1]]), line, True) for q in range(11) for pts in (wm.points(L, p, q),)] for p in range(13)])
+            seen.append((int(want.sum()), int(got.sum())))
+            bad += [(L, line.tolist())] if (got != want).any() else []
+check('16. ...with a step inside its part at either end: a line that runs along the edge the ways begin or end at goes over those that go in between its ends, whichever way round it runs',
+      not bad and all(a == b and a for a, b in seen) and all(seen[i:i + 3] == seen[i + 3:i + 6] for i in range(0, len(seen), 6)), (bad[:2], seen))
 
 # ---- 17
 some = [(float(x), float(y), float(x) + 0.3, float(y), 0.2, 'F.Cu') for x in np.arange(-2.4, 12.4, 0.8) for y in np.arange(4.4, 9.8, 0.75)]
@@ -315,6 +331,18 @@ wn._tree('F.Cu', False)
 wn.crosses('F.Cu', wn.points('F.Cu', 0, 0))
 its = [Wn.F, Wn.nodes(0), *wn._ways('F.Cu', False), *(v for v in wn._tree('F.Cu', False) if isinstance(v, np.ndarray))]
 check('17. ...and to write to what was found is an error', len(its) == 12 and all(shut(v) for v in its), [shut(v) for v in its])
+
+# ---- 18
+C = (0.0, 0.0)
+LINES = {'both turn at one corner and part': (False, [(-2, -0.6), C, (-0.6, 2)], [(0, -2), C, (2, 0)]),
+         'one straight on through the corner the other turns at': (False, [(-2, -1), C, (2, 1)], [(-2, 1), C, (-1, 2)]),
+         'straight on through each other at a corner of both': (True, [(-2, -1), C, (2, 1)], [(-2, 1), C, (2, -1)]),
+         'along one edge, off it on the side it came from': (False, [(-1, 1), C, (3, 0), (4, 1)], [(-1, -1), C, (3, 0), (4, -1)]),
+         'along one edge, off it on the other': (True, [(-1, 1), C, (3, 0), (4, -1)], [(-1, -1), C, (3, 0), (4, 1)]),
+         'over and back round a thing between': (True, [(-1, 0), (0, 1), (3, 1), (4, 0)], [(-1, 1), (1.5, 0), (4, 1)])}
+for what, (want, *two) in LINES.items():
+    got = [LW.change_sides(np.array(a[::i], float), np.array(b[::j], float), True) for a, b in (two, two[::-1]) for i, j in itertools.product((1, -1), (1, -1))]
+    check(f'18. {what}: they ' + ('cross' if want else 'only touch') + ', whichever is asked and whichever way round each runs', got == [want] * 8, got)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

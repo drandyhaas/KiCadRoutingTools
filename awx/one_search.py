@@ -966,8 +966,8 @@ class Choice:
 class Search(Parties, Pairs, Buses, Leaving):
     """the queue. `lanes` [Lane], `gap_of` {lane's key: Gap}, `sides`; prices as lattice_ends' (VIA a lane's via)"""
 
-    def __init__(self, sides, lanes, gap_of, order, via=1.0, log=print, pads=(), known=None):
-        self.sides, self.log, self.VIA = sides, log, via
+    def __init__(self, sides, lanes, gap_of, order, via=1.0, log=print, pads=(), known=None, inside=False):
+        self.sides, self.log, self.VIA, self.inside = sides, log, via, inside
         self.tell = lambda doing=None, left=None, of=None: None     # (how far it is, to whoever follows the step: bus_events.search_progress)
         self.hard = self.eps = via                      # (each time a party is put off, and each fight over a place, is worth ONE VIA more)
         self.lanes = {k.key: k for k in lanes}
@@ -975,7 +975,7 @@ class Search(Parties, Pairs, Buses, Leaving):
         self.others.update((a.key, a) for a in pads)
         self.gap_of = gap_of
         self.several = len({g.bus for g in gap_of.values()}) > 1 or any(getattr(a, 'goal', None) is not None for a in self.others.values())
-        self._laid, self._line, self._pieces, self._legs, self._outs, self._fellows, self.off_vias = None, {}, {}, {}, {}, {}, {}
+        self._laid, self._line, self._legs, self._outs, self._fellows, self.off_vias = None, {}, {}, {}, {}, {}
         self._through = None        # {(layer, passage): the lanes that stand in it}, as things stand (full)
         ring = sorted(self.others.values(), key=lambda a: (-a.depth, str(a.key)))
         self.order = [k for k in order if k in self.lanes] + [a.key for a in ring]
@@ -1233,7 +1233,7 @@ class Search(Parties, Pairs, Buses, Leaving):
     def beside(self, casts, pieces, but, at=(), line=None):
         """what it costs to put off those that stand in the way of copper off the lattices, in the passages `at` (full), and the pads whose tracks lie
         across the way `line` (layer, its turns, .., its second leg's) or whose vias, on no lattice, stand in it"""
-        over = self.tracks_over(but, *line[:2]) | self.posts(but, (line[1], *line[3:])) if line is not None else set()
+        over = self.tracks_over(but, *line[:2]) | self.posts(but, (line[1], *line[3:4])) if line is not None else set()
         return sum(self.p[o] if self.pen else self.pres for o in self.on_line(casts, but) | self.meets(pieces, but) | self.full(at, but) | over)
 
     def full(self, at, but):

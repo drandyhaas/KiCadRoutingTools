@@ -328,8 +328,8 @@ class Ways:
         """every way that will be asked for is found: what they were looked for by goes (asked again it is worked out again)"""
         self._seen, self._boxed, self._flat = {}, {}, {}
 
-    def between(self, src, P, to, Q, marks=()):
-        return Between(self, src, np.asarray(P, float).reshape(-1, 2), to, np.asarray(Q, float).reshape(-1, 2), marks)
+    def between(self, src, P, to, Q, marks=(), inside=None):
+        return Between(self, src, np.asarray(P, float).reshape(-1, 2), to, np.asarray(Q, float).reshape(-1, 2), marks, inside)
 
 
 def packed(yes):
@@ -351,6 +351,53 @@ def across(A, B, S):
     a, b = A[:, None], B[:, None]
     left = lambda p, q, r: (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (r[..., 0] - p[..., 0]) >= -1e-9       # noqa: E731
     return (left(a, b, c) != left(a, b, d)) & (left(c, d, a) != left(c, d, b))
+
+
+MOVED = 1e-5 * np.array([math.cos(1.0), math.sin(1.0)])         # (mm, along no line a board has: by how much, and which way, one of two lines is moved (over))
+
+
+def over(A, B, S, inside=False):
+    """[i, s]: `across`, of two lines from edge to edge; of two from `inside` their parts `across` once all of A, B is moved by a hair, the same way for all (MOVED). Two lines turn
+    at the same corners and run along the same edges: there each lies on the other, and `across` sees some of those that go over and some that only touch. Moved so none lies on
+    another, and two lines, each from its one end to its other, CHANGE SIDES where their pieces cross an odd number of times: the one comes to what they share from one side of the
+    other and leaves it on the other side (gone_over)"""
+    if not inside:
+        return across(A, B, S)
+    turned = lambda v: np.stack([v[:, 1], -v[:, 0]], 1)            # noqa: E731
+    # (every direction with every end, in products of tables: taken from a point among them, or their last digits are lost)
+    o = S[:1, :2]
+    a, c, u, w = A - o + MOVED, S[:, :2] - o, B - A, S[:, 2:] - S[:, :2]
+    p, q = u @ turned(c).T - (u * turned(a)).sum(1)[:, None], u @ turned(w).T
+    r, t = turned(a) @ w.T - (w * turned(c)).sum(1), turned(u) @ w.T
+    return ((p > 0) != (p + q > 0)) & ((r > 0) != (r + t > 0))
+
+
+def as_they_stand(A, B, C, D):
+    """[n]: of straights A[n] -> B[n] and C[n] -> D[n] that cross moved by a hair, whether they do as they stand, no end of the one on the other"""
+    u, w = B - A, D - C
+    far = lambda d, v: np.abs(d[:, 0] * v[:, 1] - d[:, 1] * v[:, 0]) > 1e-4 * np.hypot(*d.T)           # noqa: E731
+    return far(u, C - A) & far(u, D - A) & far(w, A - C) & far(w, B - C)
+
+
+def gone_over(A, B, S, inside=False):
+    """([i], [i]) of the straights A[i] -> B[i] and the one line of the pieces S [m, 4], both of lines from `inside` their parts: do an odd number of its pieces cross that one (over);
+    does one as they stand -- two lines that go over each other twice, round something between them, have an even number. Of lines from edge to edge both: does any cross it"""
+    if not inside:
+        return (across(A, B, S).any(1),) * 2
+    some, odd, stand = max(1, (1 << 15) // max(1, len(S))), np.zeros(len(A), bool), np.zeros(len(A), bool)         # (as in across)
+    for at in range(0, len(A), some):
+        i, s = np.nonzero(over(A[at:at + some], B[at:at + some], S, True))
+        if len(i):
+            i += at
+            odd |= np.bincount(i, minlength=len(A)) % 2 > 0
+            stand[i[as_they_stand(A[i], B[i], S[s, :2], S[s, 2:])]] = True
+    return odd, stand
+
+
+def change_sides(P, Q, inside=False):
+    """whether the line through the points P goes over the one through Q (gone_over)"""
+    odd, stand = gone_over(P[:-1], P[1:], np.concatenate([Q[:-1], Q[1:]], 1), inside)
+    return bool(odd.sum() % 2 or stand.any())
 
 
 def through_box(U, V, b, e=1e-6):
@@ -376,11 +423,17 @@ def _through_box(U, V, b, e):
 
 class Between:
     """the ways from each point of P on the edge of part `src` to each of Q on that of part `to` (None: points of no part); `marks` [(box, layers)]: how many of them a way
-    passes"""
+    passes; `inside` ([p], [q]) the point a step inside its part from each, or None: a lane that goes in there and one that runs along that edge are told apart by it alone"""
 
-    def __init__(self, W, src, P, to, Q, marks):
+    def __init__(self, W, src, P, to, Q, marks, inside=None):
         self.W, self.src, self.P, self.to, self.Q, self.marks, self._got = W, src, P, to, Q, list(marks), {}
+        self.inside = inside and tuple(np.asarray(v, float).reshape(-1, 2) for v in inside)
         self._key, self._pts, self._made = {}, {}, {}
+
+    @property
+    def sides(self):
+        """whether its ways are asked if they change sides with another line, or if any piece of theirs crosses it (gone_over)"""
+        return self.inside is not None
 
     def own(self):
         """[(part, box)] what is shut to a way of its own two parts: THEIR LATTICES -- it comes to an end from outside, as the lanes' route draws it; what
@@ -520,23 +573,31 @@ class Between:
             self._made[self._last] = *fixed(legs, leg, come), fixed(*(np.flatnonzero(deep == k) for k in range(1, int(deep.max(initial=0)) + 1))), *fixed(ends, stand, by)
         return self._made[self._last]
 
-    def cross(self, L, lines, round_=False):
-        """[p, q]: does the way there on layer L cross one of the segments `lines` [m, 4]: across(), asked of all the ways at once"""
+    def cross(self, L, line, round_=False):
+        """[p, q]: does the way there on layer L -- from a step inside its one part to one inside the other, where it has them (`inside`) -- go over the line of the pieces `line` [m, 4]:
+        change_sides, asked of all the ways at once"""
         legs, leg, come, deeper, ends, stand, by = self._tree(L, round_)
-        if not len(lines):
+        if not len(line):
             return np.zeros(by.shape, bool)
-        lo, hi = np.minimum(lines[:, :2], lines[:, 2:]).min(0) - 1e-3, np.maximum(lines[:, :2], lines[:, 2:]).max(0) + 1e-3
+        lo, hi = np.minimum(line[:, :2], line[:, 2:]).min(0) - 1e-3, np.maximum(line[:, :2], line[:, 2:]).max(0) + 1e-3
 
-        def met(its):
-            # (only a piece whose box and that of all the lines overlap; the last: no piece)
-            hit = np.zeros(len(its) + 1, bool)
-            near = np.flatnonzero((np.maximum(its[:, :2], its[:, 2:]) >= lo).all(1) & (np.minimum(its[:, :2], its[:, 2:]) <= hi).all(1))
-            hit[near] = across(its[near, :2], its[near, 2:], lines).any(1)
+        def met(a, b):
+            # ([gone_over's two], [i]: only a piece whose box and that of the whole line overlap; the last: no piece)
+            hit = np.zeros((2, len(a) + 1), bool)
+            near = np.flatnonzero((np.maximum(a, b) >= lo).all(1) & (np.minimum(a, b) <= hi).all(1))
+            hit[:, near] = gone_over(a[near], b[near], line, self.sides)
             return hit
-        there = np.append(met(legs)[leg], False)
-        for k in deeper:
-            there[k] |= there[come[k]]
-        return there[stand] | met(ends)[by]
+        turns, last = met(legs[:, :2], legs[:, 2:]), met(ends[:, :2], ends[:, 2:])
+        got = last[:, by]
+        if turns.any():
+            there = turns[:, np.append(leg, len(legs))]
+            for k in deeper:
+                there[0, k] ^= there[0, come[k]]
+                there[1, k] |= there[1, come[k]]
+            got = np.stack([got[0] ^ there[0][stand], got[1] | there[1][stand]])
+        if self.inside is not None:
+            got[0] ^= met(self.inside[0], self.P)[0, :-1, None] ^ met(self.Q, self.inside[1])[0, None, :-1]
+        return (by >= 0) & (got[0] | got[1])
 
     def crosses(self, L, pts):
         """the passages on layer L a way by the turns `pts` goes through -- and, where it goes round a thing, that one of the thing's on whose
