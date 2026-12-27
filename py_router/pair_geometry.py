@@ -98,7 +98,7 @@ def layer_geometry(rules, name: str, pair, layers: Sequence[str], routable: Sequ
                    ) -> Tuple[Optional[PairGeometry], Optional[str]]:
     """(the geometry of a pair the board sizes layer by layer, the name of the
     tuning profile that does or None for a rule); (None, None) for a pair with
-    one width on every layer it may use.
+    one width and one gap on every layer it may use.
 
     `rules`: the board's `DesignRules`. On a layer the tuning profile of both
     nets' class gives the pair a width and a gap, those (`profile_geometry`),
@@ -128,7 +128,7 @@ def layer_geometry(rules, name: str, pair, layers: Sequence[str], routable: Sequ
         own[layer] = (round(w, 6), round(gap_on(layer, asked), 6))
         if layer in routable and (asked or abs(w - plain) > 1e-9):
             sized = True
-    if not sized:
+    if not sized and len({own[l][1] for l in layers if l in routable}) < 2:
         return None, None
     at = [own[l] for l in ends if l in own and l in routable] or [own[l] for l in routable]
     return PairGeometry(*max(at, key=sum), tuple((l, *own[l]) for l in layers)), profile

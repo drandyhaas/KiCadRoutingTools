@@ -880,8 +880,13 @@ is outside the scoped subset -- so no step routes to it and `check_drc` lists it
 `A.inDiffPair('pattern')` is
 evaluated by the resolver as KiCad's `inDiffPairFunc`, so a layer-scoped `track_width`
 rule conditioned on it sets the pair's per-layer width. A `.kicad_dru` `diff_pair_gap`
-rule is read for a pair with a tuning profile only: with a minimum and a maximum of its
-own it takes the profile's place, else the profile's gap is clamped into it.
+rule bounds the gap the pair is built at, on each layer the rule binds (#865, `route_diff`):
+raised to the rule's `min`, lowered to its `max` but not below what the pair's clearance
+allows, where the step names the rule NOT honoured; with no gap given the pair takes the
+rule's `opt`. Where the layers ask different gaps the pair has one for each
+(`pair_layer_gaps`), but under `--impedance`, which solves one for all and names the rule it
+breaks. For a pair with a tuning profile a rule with a minimum and a maximum of its own takes
+the profile's place, else the profile's gap is clamped into it.
 
 ```python
 from routing_config import GridRouteConfig
