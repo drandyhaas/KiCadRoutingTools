@@ -16,7 +16,8 @@ on the front, so a net on the back has a via and a millimetre of track at either
 9. what kind of memory it is: as the names of its nets say it, or by a net that only one kind has; its own limits then, for its clock too; where the names say nothing, that is said;
 6. a strobe whose two tracks run on two layers;
 7. a board without a DDR: match_lengths, autoroute's last lines and its summary say no word of a memory; the check says there is none, and exits 0;
-8. the same words in match_lengths' output, in autoroute's last lines and in its summary, of the board that ships, with --no-match-lengths as well.
+8. the same words in match_lengths' output, in autoroute's last lines and in its summary, of the board that ships, with --no-match-lengths as well;
+10. a group in ps that a datasheet asks to be together is no memory: how far off its farthest net is, and its nets out of their limits, are said in autoroute's last lines, no speed of a DDR3 with it.
 """
 import contextlib
 import io
@@ -199,6 +200,17 @@ def fronts(td):
     code, checked = run('check_memory.py', plain)
     check('7. without a DDR: not a word', 'AUTOROUTE_SUMMARY: ' in routed and 'DDR' not in routed.replace('DDR_', '') and '"memory"' not in routed and 'DDR memory: ' not in matched, matched[-300:])
     check('7. ...and the check says there is none', code == 0 and 'No DDR memory on this board' in checked, checked)
+    from autoroute import lines_of_lengths, memory_timing
+    from fast_nets import save_length_groups
+    save_length_groups(plain, {'receive': {'nets': ['DDR_DQ0', 'DDR_DQ1', 'DDR_DQ4', 'DDR_DM0'], 'tolerance_ps': 5, 'by': ['DDR_DM0'], 'why': 'its datasheet'}})
+    _code, routed = run('autoroute.py', plain, os.path.join(td, 'told_out.kicad_pcb'), '--finish', '--given', plain)
+    last = [l for l in routed.splitlines() if l.startswith('AUTOROUTE: receive, U1 to U2: ')]
+    timing = json.loads(routed.split('AUTOROUTE_SUMMARY: ')[1].splitlines()[0])['memory_timing']
+    check('10. a group that a datasheet asks to be together: said in the last lines, no word of a DDR3', len(last) == 1 and 'the net farthest from its clock arrives ' in last[0] and 'DDR3' not in routed
+          and [sorted(t) for t in timing] == [['farthest_ps', 'from', 'group', 'told']], f'{last} {timing}')
+    lengths, memory = {'RXD1': {'mm': -2.5, 'ps': -15.0}, 'DDR_DQ1': {'mm': 3.0, 'ps': 20.0}, 'A': {'mm': 0.4}}, {'groups': [{'left': {'DDR_DQ1': {}}}]}
+    check('10. ...its nets out of their limits named, those that a memory\'s own lines name left to them', lines_of_lengths(lengths, [], memory) == [
+          "out of their group's length limits: A 0.40 mm too long, RXD1 2.50 mm too short"] and lines_of_lengths({}, None, None) == [] and memory_timing(None) == [], str(lines_of_lengths(lengths, [], memory)))
 
 
 if __name__ == '__main__':

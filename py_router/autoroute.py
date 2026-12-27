@@ -1963,10 +1963,19 @@ def pairs_badly_laid(twos):
 
 def memory_timing(said):
     """[{'group', 'from': 'strobe' or 'clock', 'farthest_ps': [before, now], 'good_for': in words, by published limits}] of the groups in ps in what
-    match_lengths.py SAID: a DDR's, and with 'told' those that a datasheet asks to be together"""
+    match_lengths.py SAID: a DDR's, and with 'told' for 'good_for' those that a datasheet asks to be together, which need be no memory"""
     from match_lengths import good_for_words
-    return [{'group': g['name'], 'from': g['lead']['is'], 'farthest_ps': g['worst'], 'good_for': good_for_words(g), **({'told': True} if g.get('told') else {})}
+    return [{'group': g['name'], 'from': g['lead']['is'], 'farthest_ps': g['worst'], **({'told': True} if g.get('told') else {'good_for': good_for_words(g)})}
             for g in (said or {}).get('groups') or () if g.get('lead', {}).get('nets') and g['nets'] - g['open'] > len(g['lead']['nets'])]
+
+
+def lines_of_lengths(lengths, timing, memory):
+    """[line] on the length groups that are no DDR's, for the last lines: how far off the farthest net of each group in ps is that a datasheet asks to be together (TIMING, memory_timing's),
+    and the nets out of their group's limits (LENGTHS, lengths_left's). Those of a DDR stand in its own lines (MEMORY, of_the_shipped's)"""
+    out = [f"{t['group']}: the net farthest from its {t['from']} arrives {t['farthest_ps'][1]:.0f} ps from it (was {t['farthest_ps'][0]:.0f})" for t in timing or () if t.get('told')]
+    named = {n for g in (memory or {}).get('groups', ()) for n in g['left']}
+    its = {n: d for n, d in sorted((lengths or {}).items()) if n not in named}
+    return out + (["out of their group's length limits: " + ', '.join(f"{n} {abs(d['mm']):.2f} mm too {'long' if d['mm'] > 0 else 'short'}" for n, d in its.items())] if its else [])
 
 
 class ChainEvents:
@@ -4361,16 +4370,8 @@ def main():
         if summary['not_side_by_side']:
             print('AUTOROUTE: fast pairs whose two lines hardly run side by side: '
                   + ', '.join(f'{n} for {near:g} of {mm:g} mm' for n, (near, mm) in summary['not_side_by_side'].items()), flush=True)
-        # (a memory's own lines follow below, its nets out of time among them; a group told by a datasheet may be none)
-        for t in ch.timing or ():
-            if t.get('told'):
-                print(f"AUTOROUTE: {t['group']}: the net farthest from its {t['from']} arrives {t['farthest_ps'][1]:.0f} ps from it (was {t['farthest_ps'][0]:.0f}): "
-                      + t['good_for'], flush=True)
-        said_below = {n for g in summary.get('memory', {}).get('groups', ()) for n in g['left']}
-        its = {n: d for n, d in (ch.lengths or {}).items() if n not in said_below}
-        if its:
-            print("AUTOROUTE: out of their group's length limits: " + ', '.join(
-                f"{n} {abs(d['mm']):.2f} mm too {'long' if d['mm'] > 0 else 'short'}" for n, d in sorted(its.items())), flush=True)
+        for line in lines_of_lengths(ch.lengths, ch.timing, summary.get('memory')):
+            print('AUTOROUTE: ' + line, flush=True)
     for line in summary.get('memory', {}).get('said', ()):
         print('AUTOROUTE: ' + line, flush=True)
     if note or died:
