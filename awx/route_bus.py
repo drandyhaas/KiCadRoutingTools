@@ -1259,12 +1259,13 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
                 pre_ = cut_ = None
         elif cut_ is not None and not _clean_grade(cut_[2]['grade'], before=sj_['grade']):
             cut_ = None
+    again_ = pre_ is None and cut_ is None and bool(first) and shut_in_alone(step_out, sj_, first)
     if pre_ is not None:
         step_out, step_json, code, sj_, rec_ = pre_
         recs.append(rec_)
     elif cut_ is not None:
         step_out, step_json, sj_ = cut_
-    elif first and shut_in_alone(step_out, sj_, first):
+    elif again_:
         log(f'route_bus: {_group_key(sj_)[2]} pad(s) walled in and nothing else, all of nets with a ball let out on its own layer that the lanes shut in: a via of its own in a second lay '
             f'comes before a finer size')
     else:
@@ -1289,11 +1290,13 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
     # on the board the group hands on, from the escapes its field gave them, a net left open reserved first
     # in a round after (_router_step) -- routed already where the router went first. On no graded board -- the
     # group handed on nothing -- they are the chain's, as every left part's
-    # (...and THE GROUP'S OWN NETS ITS LAY LEFT OPEN AT A SMALL PART, bus_leftovers: routed with them)
+    # (...and THE GROUP'S OWN NETS ITS LAY LEFT OPEN AT A SMALL PART, bus_leftovers: routed with them. AND THOSE OF THE PADS
+    # ITS LANES WALLED IN that no rung freed, where they are the router's (router_first): kept on the field, the group laid
+    # again round them, as for a net left open. On a board with no rung left such a net was handed on, and shipped open)
     if pre_ is not None:
         rb_ = []
     elif os.path.isfile(step_out) and neg_g and not neg_g.get('dead'):
-        rb_ = rb_ + bus_leftovers(parse_kicad_pcb_quiet(step_out), sj_, s)
+        rb_ = rb_ + (not again_ and router_first(step_out, sj_, s) or bus_leftovers(parse_kicad_pcb_quiet(step_out), sj_, s))
     if rb_ and os.path.isfile(step_out) and neg_g and not neg_g.get('dead'):
         # (graded, and a way put on the field, at the sizes of the run that stands: _standing_sizes)
         with _installed(_standing_sizes(cur, sj_, sizes)[0]):

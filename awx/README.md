@@ -874,7 +874,9 @@ their pours that route was thrown away and a bus laid again at finer sizes,
 (`tests/test_622_cheap_repairs_in_turn.py` 8-14).
 A net left open is reserved first in a round after: routed alone
 before the others or, where the lanes took its way, found on the group's
-field and kept there while the group is laid again. The round that stands
+field and kept there while the group is laid again. So is the net of a pad
+that is walled in once the rungs are over, where it is the router's
+(`router_first`; `tests/test_622_walled_pad_routed.py` 4). The round that stands
 is the least by `router_round_key`: the nets it leaves open and, counted
 with them, the nets its routes left no way in the route step's own plan
 (`plan_boxed` of the round's board, less what the group's lay left none),
