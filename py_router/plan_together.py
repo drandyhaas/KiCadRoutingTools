@@ -1464,8 +1464,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 for i, o in zip(k, old):
                     VOWN[i] = o
 
-    no_small = {nid for nid in want | tapn if small is not None and (
-        config.rule_floors(nid) or {}).get('via_diameter', 0.0) > small[0] + 1e-9}
+    no_small = {nid for nid in want | tapn if small is not None and any(
+        (config.rule_floors(nid) or {}).get(k, 0.0) > v + 1e-9
+        for k, v in (('via_diameter', small[0]), ('via_drill', small[2])))}
     boxed_in = set()      # (nets a leg of which found no way while their own SMD pads were closed to their vias)
 
     def siblings(s):

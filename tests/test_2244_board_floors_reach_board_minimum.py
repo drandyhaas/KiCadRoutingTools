@@ -8,13 +8,18 @@ read off rule_floors, the rescue's rungs and its size ladder:
   A. board minimums below the fab floors: the smallest rung is the board's
   B. board minimums above the fab floors: they bind
   C. .kicad_dru minimums between the two bind; so does a layer-scoped one
-  D. a via rule bound by a courtyard: the fab floor stays
+  D. a via rule by via type binds; one bound by an area or a courtyard keeps
+     the fab floor
   E. fab and off: unchanged
+  F. route.py: a net's own hole rule holds the plan's small via
 
     python3 tests/test_2244_board_floors_reach_board_minimum.py
 """
+import json
 import os
+import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace as NS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -55,6 +60,36 @@ def smallest(policy, layers, via, drill, track, dru='', class_width=None):
         fab_tiers.set_escalation_policy('fab', {})
 
 
+def ringed_pad_drill(dru):
+    """The least drill route.py lays for a pad ringed by another net's, where
+    only a small via fits, on a board that allows 0.30/0.15 vias."""
+    from kicad_parser import parse_kicad_pcb
+    from test_plan_every_net import writer
+
+    def smd(ref, net, x, y, s=0.4):
+        return (ref, x, y, net, 'F.Cu', s, s)
+    ring = [smd(f'H{i}{j}', 'W', 6 + 0.62 * i, 10 + 0.62 * j, 0.5)
+            for i in (-1, 0, 1) for j in (-1, 0, 1) if i or j]
+    with tempfile.TemporaryDirectory() as d:
+        b, o = os.path.join(d, 'b.kicad_pcb'), os.path.join(d, 'o.kicad_pcb')
+        writer()(b, [smd('K1', 'K', 6, 10, 0.3), smd('K2', 'K', 14, 10), *ring,
+                     smd('Y1', 'Y', 3, 18), smd('Y2', 'Y', 6, 18)], [])
+        with open(b[:-3] + 'pro', 'w', encoding='utf-8') as f:
+            json.dump({'board': {'design_settings': {'rules': {
+                'min_via_diameter': 0.3, 'min_through_hole_diameter': 0.15,
+                'min_track_width': 0.1, 'min_clearance': 0.1, 'min_via_annular_width': 0.05}}},
+                'net_settings': {'classes': [{
+                    'name': 'Default', 'clearance': 0.1, 'track_width': 0.15,
+                    'via_diameter': 0.5, 'via_drill': 0.3}]}}, f)
+        with open(b[:-3] + 'dru', 'w', encoding='utf-8') as f:
+            f.write('(version 1)\n' + dru)
+        subprocess.run([sys.executable, os.path.join(ROOT, 'py_router', 'route.py'), b, o,
+                        '--nets', 'K', 'Y', '--track-width', '0.15', '--clearance', '0.15',
+                        '--via-size', '0.5', '--via-drill', '0.3', '--grid-step', '0.1',
+                        '--escalation', 'board'], capture_output=True, timeout=300, check=True)
+        return min(v.drill for v in parse_kicad_pcb(o).vias)
+
+
 def main():
     l2, l4 = ['F.Cu', 'B.Cu'], ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
     failed = []
@@ -89,14 +124,20 @@ def main():
                  ' (constraint via_diameter (min 0.4mm)))')
     check('C. layer-scoped via rule', (c[0][0], c[1][0]), (0.40, 0.40))
 
-    d = smallest('board', l4, *small, 0.10,
-                 '(rule y (condition "A.insideCourtyard(\'U1\')")'
-                 ' (constraint via_diameter (min 0.4mm)))')
-    check('D. courtyard via rule', (d[0][0], d[1][0]), (fab['via_diameter'],) * 2)
+    for cond, want in (("A.insideCourtyard('U1')", fab['via_diameter']),
+                       ("A.insideArea('X')", fab['via_diameter']),
+                       ("A.Via_Type == 'Through'", 0.40)):
+        d = smallest('board', l4, *small, 0.10,
+                     f'(rule y (condition "{cond}") (constraint via_diameter (min 0.4mm)))')
+        check(f'D. {cond}', (d[0][0], d[1][0]), (want,) * 2)
 
     check('E. fab: no Board Setup floor', smallest('fab', l4, 0.60, 0.35, 0.20)[2], {})
     check('E. off: nothing shrinks', smallest('off', l4, *small, 0.10)[:2],
           ((0.90, 0.50, 0.40), None))
+    drills = [ringed_pad_drill(r) for r in ('', '(rule h (condition "A.NetName == \'K\'")'
+                                            ' (constraint hole_size (min 0.2mm)))')]
+    check('F. a small via in the ring; under the hole rule none below it',
+          (drills[0], drills[1] >= 0.2), (0.15, True))
     print('FAIL' if failed else 'ALL PASS')
     return 1 if failed else 0
 

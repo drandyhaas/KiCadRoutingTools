@@ -677,12 +677,11 @@ class GridRouteConfig:
         except Exception:                                      # noqa: BLE001
             return out
 
-        def floor(kind, layer, typ='track'):
+        def floor(kind, layer, **item):
             c = rules.resolve_for_copper(
-                kind, rules.item_for_net(net_id or 0, typ, layer), None, layer)
-            # (a courtyard's rule is not resolved per net: the fab floor stays)
-            if c.fab_bound and not any(r.courtyard_condition is not None
-                                       and kind in r.constraints for r in rules.rules):
+                kind, rules.item_for_net(net_id or 0, layer=layer, **item), None, layer)
+            # (a rule not resolved here, an area's say, may ask more: the fab floor stays)
+            if c.fab_bound and not any(r.unsupported and kind in r.constraints for r in rules.rules):
                 return c.kicad_min or c.min
             return c.min
 
@@ -695,10 +694,10 @@ class GridRouteConfig:
                      default=0.0)
             if tw:
                 out['track_width'] = tw
-            vd = floor('via_diameter', layer, 'via')
+            vd = floor('via_diameter', layer, type='via', via_type='through')
             if vd:
                 out['via_diameter'] = vd
-            hs = floor('hole_size', layer, 'via')
+            hs = floor('hole_size', layer, type='via', via_type='through')
             if hs:
                 out['via_drill'] = hs
         except Exception:                                      # noqa: BLE001
