@@ -351,7 +351,7 @@ check('12. a full passage: the one that costs least is put off; with room in it,
       and OS.Search.full(fake, {('F', 1): 2}, 'a') == set() and OS.Search.full(fake, {('F', 1): 1}, 'c') == {'a', 'b'} and OS.Search.full(fake, {}, 'c') == set())
 
 # (who stands in each passage is listed once a change: lanes laid, taken off, laid by another way and counted dearer, a hundred times over, and each time asked against the list made anew)
-Z = types.SimpleNamespace(_laid=None, _through=None, strips=False, through=lambda: OS.Search.through(Z), off_grid={}, off_vias={}, cu={}, way={}, fellows_of={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
+Z = types.SimpleNamespace(_laid=None, _through=None, strips=False, through=lambda: OS.Search.through(Z), off_grid={}, off_vias={}, cu={}, way={}, fellows_of={}, byte_of={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
                           p=dict.fromkeys('abcdef', 1.0), on_whom=lambda k, w: (), leans={}, drawn=lambda k, w: (), lines={}, loose=lambda k, w: None, alone_at=lambda k, w: None)
 rng_, bad_ = np.random.default_rng(5), []
 

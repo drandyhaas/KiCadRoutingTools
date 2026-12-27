@@ -36,6 +36,7 @@ import held  # noqa: E402
 import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 import one_buses  # noqa: E402
+import one_layer  # noqa: E402
 import part_rows as PT  # noqa: E402
 from lattice_ends import ORTH  # noqa: E402
 
@@ -1099,6 +1100,8 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
         p_, q_ = tuple(a_[0]), tuple(b_[0] if b_ is not None else on_[-1])
         tracks += eight_ways.tracks([p_, min(eight_ways.turn_of(p_, q_), key=lambda v_: math.dist(v_, on_[0])), q_], trk, a_[1], nid2[k])
     out_g = {'buses': {}, 'arrays': {}, 'status': 'the lattice\'s ends'}
+    if getattr(arrays[sref], 'bytes_said', ()):
+        out_g['bytes'] = arrays[sref].bytes_said
     for bus, cap in caps.items():
         st = cap['st']
         plan = {'ends': {}, 'tooth_layer': {}, 'dest_layer': {}, 'tooth_dir': {}, 'stub_dir': {}, 'chi': int(st['chi']),
@@ -1160,6 +1163,9 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
                 near_ = lambda nm, ref: min(PT.parts([ref], part_rows), key=lambda r_: min(math.dist(plan['ends'][nm][1], (p_.global_x, p_.global_y))       # noqa: E731
                                                                                           for p_ in fpcb.footprints[r_].pads))
                 plan['ends_at'] = {nm: near_(nm, ends_at[(bus, nm)]) for nm in plan['nets'] if (bus, nm) in ends_at}
+        stay_ = one_layer.stay(plan, {nm: st['byname'][nm][1].name for nm in plan['nets'] if nm in st['byname']}, out_g.get('bytes', ()))
+        if stay_:
+            plan['stay'] = stay_
         # (the bus's own frame, which two of the source's pads place)
         fr = {p.pad_number: list(to_frame(bus, (p.global_x, p.global_y))) for p in frame_pads(Bp.footprints[src_of[bus]])}
         # (the bus's crossings and its lanes with ends on two layers, as these ends count them: the group's

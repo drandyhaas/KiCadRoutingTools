@@ -1574,6 +1574,8 @@ def setup(board, names, dest, log, plan=None, pairs=False):
     ctx.frame_cut = (plan or {}).get('frame_cut')
     # (the nets whose ends' layers are HELD -- a group's model's, group_ends: the lanes that cross another bus's)
     ctx.held_layers = frozenset((plan or {}).get('held_layers') or ())
+    # (...and those that pay for leaving a layer, a byte's: {lane: (layer, vias)}, one_layer)
+    ctx.stay = dict((plan or {}).get('stay') or {})
     # (...and the layers each end has room on, where that model read them: a via end's layer is chosen among them)
     ctx.end_layers = dict((plan or {}).get('end_layers') or {})
     # a pair member's ends are the MIDPOINTS of its legs' ends (the lane

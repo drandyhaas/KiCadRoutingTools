@@ -216,8 +216,8 @@ check('6. ...and nobody has one without a group', field({}, 30.0).by_length('a',
 import match_lengths as ML  # noqa: E402
 
 pad = lambda ref: types.SimpleNamespace(component_ref=ref)         # noqa: E731
-its = [[types.SimpleNamespace(ends={1: (pad('C'), pad('M')), 2: (pad('C'), pad('M')), 3: (pad('C'), pad('M'))}), types.SimpleNamespace(ends={4: (pad('C'), pad('M')), 9: (pad('C'), pad('M'))})],
-       [types.SimpleNamespace(ends={1: (pad('C'), pad('N')), 2: (pad('C'), pad('N'))})]]
+its = [[types.SimpleNamespace(by='strobe', ends={1: (pad('C'), pad('M')), 2: (pad('C'), pad('M')), 3: (pad('C'), pad('M'))}), types.SimpleNamespace(by='strobe', ends={4: (pad('C'), pad('M')), 9: (pad('C'), pad('M'))})],
+       [types.SimpleNamespace(by='strobe', ends={1: (pad('C'), pad('N')), 2: (pad('C'), pad('N'))})]]
 was, ML.dram_groups = ML.dram_groups, lambda pcb, board: its
 bus = types.SimpleNamespace(A=types.SimpleNamespace(ref='C'), pcb=None, legs=['x', 'xn', 'y', 'z', 'far'], nid={'x': 1, 'xn': 2, 'y': 3, 'z': 4, 'far': 5},
                             dst_of={l: types.SimpleNamespace(ref='M') for l in ('x', 'xn', 'y', 'z', 'far')})

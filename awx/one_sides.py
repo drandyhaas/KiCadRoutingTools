@@ -15,6 +15,7 @@ import eight_ways
 import lane_ways
 import lattice_array as RE
 import lattice_ends as FL
+import one_layer
 import one_matched
 import one_search as OS
 import pad_agents as PA
@@ -817,10 +818,11 @@ def solid_ground(kinds):
 
 
 def planes(x):
-    """{layer: (flat, a mm)} what the lanes' route charges a run on a plane's layer, in vias (route_layers); x.ground: the layers of solid ground; x.short: the same for a net that is no lane (off_planes)"""
+    """{layer: (flat, a mm)} what the lanes' route charges a run on a plane's layer, in vias (route_layers); x.ground: the layers of solid ground, x.poured: those of any plane; x.short: the same for a
+    net that is no lane (off_planes)"""
     if getattr(x, 'plane', None) is None:
         kinds = route_layers.plane_kinds(x.pcb, x.layers)
-        x.ground = solid_ground(kinds)
+        x.ground, x.poured = solid_ground(kinds), frozenset(L for L, k in kinds.items() if k != '-') if '-' in kinds.values() else frozenset()
         one = any(k == '-' for k in kinds.values())             # (every layer a plane's: none to keep the lanes off)
         inner = route_layers.inner_signal(kinds)
         x.plane = {L: (one * (route_layers.gnd_run_vias(inner) if k == 'gnd' else route_layers.pwr_run_vias(inner) if k == 'pwr' else 0.0),
@@ -1536,6 +1538,7 @@ def search_group(xs, told=None, forks=None, brief=False):
         of.update((m, l) for l, m in two.items())
 
     matched = [list(dict.fromkeys(of[l] for l in g)) for x_ in xs for g in one_matched.groups_of(x_)]
+    bytes_ = [list(dict.fromkeys(of[l] for l in g)) for x_ in xs for g in one_layer.bytes_of(x_, x_.ground)]
 
     def begun(order, known=None):
         """the search on all that is read, the lanes taken in `order`; `known`: Search's"""
@@ -1545,6 +1548,8 @@ def search_group(xs, told=None, forks=None, brief=False):
             way_round(x_).begin(search[0])
         if matched:
             search[0].set_matched(matched, one_matched.pace_of(xs[0], planned(x.rules)[0]), FL.STEP_MM)
+        if bytes_:
+            search[0].set_bytes(bytes_, one_layer.price_of(search[0].pace, FL.STEP_MM), DIVE[2], xs[0].poured)
         return search[0]
     known, boths = None, None
     if forks is not None:
@@ -1622,6 +1627,8 @@ def search_group(xs, told=None, forks=None, brief=False):
     late = [a.key[1] for a in hangs if a.at is not None and search[0].way.get(a.key) is not None and search[0].way[a.key][6] == a.later]
     if late:
         print(f'  ONE SEARCH: pads on the lanes\' own nets left to the later steps, round what stands there: {", ".join(late)}', flush=True)
+    x.A.bytes_said = [{'nets': [x.pcb.nets[x.nid[l]].name for l, k in of.items() if k in b], 'layer': L, 'price': round(search[0].off_price, 3), 'cost': cost}
+                      for b, L, cost in search[0].bytes_said()]
     global LAST
     LAST = search[0]
     return ok
@@ -2183,6 +2190,7 @@ def worth(x, nid=None, count=None, lines=None):
         n = collections.Counter(l for e in es for l in e)
         top = min(n, key=lambda l: (-n[l], str(l)))
         es, dive = [e for e in es if top not in e], dive + FL.VIA
-    # (and what the groups that will be drawn out lack of their longest: one_matched)
-    lack = sum(one_matched.lacking([long[l] for l in g if l in long]) for g in together)
-    return bad, float(vias + dive + FL.VIA * FL.STEP_MM * lack), len(out), round(mm, 3)
+    # (and what the groups that will be drawn out lack of their longest, one_matched; and each track of a byte that is not on its layer, one_layer)
+    lack, on = sum(one_matched.lacking([long[l] for l in g if l in long]) for g in together), {p[0]: p[3] for p in L}
+    off = sum(one_layer.tracks_off([(on[l], 1) for l in g if l in on], getattr(x, 'poured', ())) for g in one_layer.bytes_of(x, getattr(x, 'ground', ())))
+    return bad, float(vias + dive + FL.VIA * FL.STEP_MM * lack + (one_layer.price_of(pace, FL.VIA * FL.STEP_MM) * off if off else 0.0)), len(out), round(mm, 3)

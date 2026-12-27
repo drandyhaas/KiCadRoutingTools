@@ -1781,12 +1781,15 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
             + (' -- a cost, no part of the verdict' if cuts else ''))
     slants = slanted(out, board, log) if runs else []
     lengths = lengths_said(out, nets_, log) if runs else []
+    import one_layer
+    bytes_ = one_layer.on_board(out, [r_.get('group') for r_ in runs], log)
     with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
         json.dump(dict(board=board, out=out, buses=runs, plan=plan, exit=code, design_rules=design, router=routers, odd_angle_tracks=len(slants),
                        pours_cut=cuts if cuts is not None else dict(skipped=no_cuts),
                        pair_teeth=(teeth or {}).get('teeth') or [], pair_teeth_left=(teeth or {}).get('left') or [],
                        **({'rules_not_obeyed': unheld} if unheld else {}),
                        **({'length_groups': lengths} if lengths else {}),
+                       **({'bytes': bytes_} if bytes_ else {}),
                        **({'escape_group': escaped} if escaped else {})),
                   f, indent=1)
     if not runs:

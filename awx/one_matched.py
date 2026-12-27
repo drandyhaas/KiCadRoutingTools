@@ -37,8 +37,9 @@ def lacking(tracks):
     return math.fsum(max(0.0, most - r) for _m, r in tracks)
 
 
-def groups_of(x):
-    """[[track]] of bus x that will be drawn out to one another: the groups of match_lengths.dram_groups between its source and a part it goes to, a pair's legs a track each"""
+def groups_of(x, by=None):
+    """[[track]] of bus x that will be drawn out to one another: the groups of match_lengths.dram_groups between its source and a part it goes to, a pair's legs a track each; `by`: only those
+    that a 'strobe' reads, the bytes, or a 'clock'"""
     lanes = {l: (x.nid[l], x.dst_of[l].ref) for l in x.legs if l not in (getattr(x, 'src_of', None) or ())}
     memo = x.A.__dict__.setdefault('matched', {})
     key = tuple(sorted(lanes))
@@ -48,9 +49,9 @@ def groups_of(x):
         for n, g in enumerate(g for wave in match_lengths.dram_groups(x.pcb, None) for g in wave):
             for l, (net, ref) in lanes.items():
                 if net in g.ends and {p.component_ref for p in g.ends[net]} == {x.A.ref, ref}:
-                    got[n].append(l)
-        memo[key] = [v for _n, v in sorted(got.items()) if len(v) > 1]
-    return memo[key]
+                    got[n, g.by].append(l)
+        memo[key] = [(w, v) for (_n, w), v in sorted(got.items()) if len(v) > 1]
+    return [v for w, v in memo[key] if by in (None, w)]
 
 
 def pace_of(x, width):

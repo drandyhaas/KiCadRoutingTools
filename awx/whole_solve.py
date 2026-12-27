@@ -1337,6 +1337,19 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
                               + [f'{LAYN[i_]} (pwr) {PW_MM:.3g} via(s) a mm' for i_ in PW_IDX]))
     # (the runs priced by their length: a power plane's)
     MM_GROUPS = [(PW_IDX, PW_MM)] if PW_IDX else []
+    # (A BYTE ON ONE LAYER: a lane whose ends were found on its byte's layer pays for leaving it, anywhere on its way, a pair for both its legs -- the plan's `stay`, one_layer.
+    # On two layers its ends' layers are fixed)
+    STAY, said_ = {}, getattr(ctx, 'stay', None) or {}
+    for n in M if NL > 2 else ():
+        its_ = [said_.get(leg) for leg in (prs[n] if n in prs else (n,))]
+        if all(its_) and len({i_[0] for i_ in its_}) == 1 and its_[0][0] in LAYN:
+            STAY[n] = LAYN.index(its_[0][0]), sum(i_[1] for i_ in its_)
+    if STAY:
+        print(f'   {len(STAY)} lanes of a memory\'s bytes pay for leaving their byte\'s layer, {max(p_ for _L, p_ in said_.values()):.1f} vias a track: '
+              + ', '.join(f'{k_} on {LAYN[i_]}' for i_, k_ in sorted(collections.Counter(i_ for i_, _w in STAY.values()).items())))
+    # (...AND NOBODY IS PUT INTO A PLANE FOR THEIR SAKE: a run on a plane's layer that a lane's own ends did not take costs it as much, also where the board has no free inner layer. At the one via
+    # it costs there seven addresses made way for the bytes into the memory's own supply, and cut its plane in two)
+    PL_OF = {n: [max(p_, max((w_ for _L, w_ in said_.values()), default=0.0)) if p_ and STAY and i_ not in (tli[n], dli[n]) else p_ for i_, p_ in enumerate(PL_PRICE)] for n in M}
     chg, tot = {}, {}
     CDOM = {}                 # each lane's change places: (first, last) in steps of G
     EARLY_W = {}              # a walled lane -> the via's places beside its line before those, each (first, last)
@@ -1419,9 +1432,14 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
                 m.Add(y_[k + 1] != y_[k]).OnlyEnforceIf(act[k])
                 m.Add(y_[k + 1] == y_[k]).OnlyEnforceIf(act[k].Not())
             YL[n] = y_
+            if n in STAY:
+                off_ = m.NewBoolVar(f'off_{n}')
+                for v_ in y_:
+                    m.Add(v_ == STAY[n][0]).OnlyEnforceIf(off_.Not())
+                cost.append(int(round(W_V * STAY[n][1])) * off_)
             if PL_IDX:
                 # (run k is laid when k is 0 or its change is active; a run past the last change keeps that one's layer)
-                tab_ = [int(round(W_V * PL_PRICE[i_])) if i_ in PL_IDX else 0 for i_ in range(NL)]
+                tab_ = [int(round(W_V * PL_OF[n][i_])) if i_ in PL_IDX else 0 for i_ in range(NL)]
                 for k in range(KMAX + 1):
                     on_ = m.NewIntVar(0, max(tab_), '')
                     m.AddElement(y_[k], tab_, on_)
@@ -2506,7 +2524,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
                                       # (the via ends' model: which ends, their banned layers, the runs kept apart, the
                                       # tooth vias -- a floor proved on another is none here)
                                       sorted(VEND), sorted((list(k_), sorted(v_)) for k_, v_ in VBAN.items()),
-                                      sorted(list(map(list, p_)) for p_ in VSEP), sorted(TVIA), sorted(BVIA)] if NL > 2 else []),
+                                      sorted(list(map(list, p_)) for p_ in VSEP), sorted(TVIA), sorted(BVIA)] if NL > 2 else [])
+                                  + [sorted((n, *v_) for n, v_ in STAY.items())] * bool(STAY),
                                   sort_keys=True).encode()).hexdigest()
     if DROP:
         cost.append(W_BETWEEN * sum(tot.values()))
@@ -2967,9 +2986,9 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
             ordr_ = {n: sorted((k_ for k_ in t if n in k_), key=lambda k_: (s1_.Value(t[k_]), k_)) for n in M}
             pz_ = cp_model.CpModel()
             PLV, at_, chg_pz, over_pz, runs_pz = {}, {}, {}, [], []
-            # (in tenths of a via, as the outer layers' lengths are)
-            tab_pl = [int(round(10 * PL_PRICE[i_])) if i_ in PL_IDX else 0 for i_ in range(NL)]
             for n in M:
+                # (in tenths of a via, as the outer layers' lengths are)
+                tab_pl = [int(round(10 * PL_OF[n][i_])) if i_ in PL_IDX else 0 for i_ in range(NL)]
                 ks_ = ordr_[n]
                 for i_ in range(len(ks_) + 2):
                     PLV[(n, i_)] = pz_.NewIntVar(0, NL - 1, '')
@@ -3022,6 +3041,11 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
                             v_ = pz_.NewIntVar(0, c10_, '')
                             pz_.AddElement(PLV[(n, i_)], [c10_ if j_ in idx_mm_ else 0 for j_ in range(NL)], v_)
                             runs_pz.append(v_)
+                if n in STAY:
+                    off_ = pz_.NewBoolVar('')
+                    for i_ in range(len(ks_) + 2):
+                        pz_.Add(PLV[(n, i_)] == STAY[n][0]).OnlyEnforceIf(off_.Not())
+                    runs_pz.append(int(round(10 * STAY[n][1])) * off_)
                 pz_.Add(sum(ds_) <= KMAX)
                 if n in XO:
                     pz_.Add(sum(ds_) >= 1)

@@ -145,6 +145,8 @@ def hand_on(out_path, base, log=print):
         side['dest_of'].update(plan.get('ends_at') or {})
     if plan.get('held_layers') is not None:     # (the lanes whose ends' layers stay the model's: layers_free)
         side['held_layers'] = [n for n in plan['held_layers'] if n in names]
+    if plan.get('stay'):                        # (the lanes that pay for leaving their byte's layer: one_layer)
+        side['stay'] = {n: plan['stay'][n] for n in names if n in plan['stay']}
     if plan.get('end_layers'):                  # (the layers each end has room on: bus_plan)
         side['end_layers'] = {n: plan['end_layers'][n] for n in names if n in plan['end_layers']}
     with open(out_path[:-len('.kicad_pcb')] + '.plan.json', 'w', encoding='utf-8') as f:

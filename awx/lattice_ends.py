@@ -1393,7 +1393,7 @@ def state(R):
     layer (let_out)"""
     return (dict(R.routes), {L: dict(o) for L, o in R.occ.items()}, dict(R.vias), dict(R.resv.match), (_HERE, R.ver),
             dict(R.coupled), dict(R.let), R.told, getattr(R, 'ways', None), getattr(R, 'loose', ()), getattr(R, 'later', ()),
-            getattr(R, 'kept_apart', frozenset()))
+            getattr(R, 'kept_apart', frozenset()), getattr(R, 'bytes_said', ()))
 
 
 def let_out(R, let):
@@ -1434,6 +1434,8 @@ def restore(R, sn):
         R.later = sn[10]        # (...and how far off their lanes those stand that are left to the later steps)
     if len(sn) > 11:
         R.kept_apart = sn[11]   # (the source's: the lanes whose layers keep them off another bus's, one_buses)
+    if len(sn) > 12:
+        R.bytes_said = sn[12]   # (the source's: what each byte of a memory would cost on every layer, one_layer)
     R.lat.back(R.ver)
 
 
