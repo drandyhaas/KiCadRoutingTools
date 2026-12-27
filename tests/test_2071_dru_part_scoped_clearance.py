@@ -19,7 +19,10 @@ all; `memberOfFootprint()` parsed and no channel priced one part.
      and is honoured, for it binds no copper;
   2. route /OUT_E_PHASE_C under each spelling: the route step says the rule
      is honoured, the net routes, and every track and via of the net is at
-     least 3.0 mm edge to edge from C12's pads, MEASURED ON THE BOARD;
+     least 3.0 mm edge to edge from C12's pads, MEASURED ON THE BOARD; nor do
+     the passes that draw a track anew after the router (the smoothing, the
+     widening of supplies, the meanders) lay it nearer: they held such a pad
+     off at the run's own clearance, and gave back what the router had kept;
   3. grade: the same net routed with no rule file runs closer than 3 mm to
      C12, and check_drc with the rule beside it exits 1 naming a
      `phase_c_off_C12` violation (each spelling), not NOT GRADED;
@@ -169,6 +172,26 @@ def kicad_rule_violations(cli, board, rule=RULE):
                 if f"rule '{rule}'" in v.get('description', '')]
 
 
+def drawn_anew(gap, net):
+    """May such a pass lay a track of the net `gap` mm from a pad whose part's
+    rule keeps SIG 3 mm off, and no other net?"""
+    from kicad_parser import BoardInfo, Net, PCBData
+    from net_keepouts import attach
+    from pcb_modification import track_clears_fn
+    from routing_config import GridRouteConfig
+    layers = ['F.Cu', 'B.Cu']
+    info = BoardInfo(layers=dict(enumerate(layers)), copper_layers=layers, board_bounds=(0, 0, 30, 30),
+                     board_outline=[(0, 0), (30, 0), (30, 30), (0, 30)])
+    pcb = PCBData(board_info=info, nets={1: Net(1, 'SIG'), 2: Net(2, 'OTHER')}, footprints={}, vias=[],
+                  segments=[], pads_by_net={})
+    attach(pcb, [{'name': RULE, 'rule': RULE, 'polygon': [(14, 14), (16, 14), (16, 16), (14, 16)], 'holes': [],
+                  'layers': {'F.Cu'}, 'clearance': VALUE, 'tracks_allowed': False, 'vias_allowed': False,
+                  'nets': frozenset({'SIG'}), 'part_clearance': True}])
+    y = 16 + gap + 0.1
+    return track_clears_fn(pcb, GridRouteConfig(layers=layers), 0.1)[0](
+        10, y, 20, y, 'F.Cu', 1 if net == 'SIG' else 2, 0.2)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='t2071_')
     routed = {}
@@ -218,6 +241,10 @@ def main():
             gap, n = copper_gap(out)
             check(f"{form}: every item of {NET} is >= {VALUE:g} mm from {PART}'s pads",
                   n > 0 and gap >= VALUE - 1e-6, f"{n} item(s), closest {gap:.4f} mm")
+
+        got = [drawn_anew(*q) for q in ((VALUE - 0.1, 'SIG'), (VALUE + 0.1, 'SIG'), (VALUE - 0.1, 'OTHER'))]
+        check(f"a pass that draws a track anew keeps it {VALUE:g} mm off as well, another net's not",
+              got == [False, True, True], str(got))
 
         print("3. grade a board laid closer than the rule")
         plain_out, _log = route(stage(tmp, 'plain'))
