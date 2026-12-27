@@ -629,12 +629,23 @@ parent track leaves, does not block) and, given a window, the gap is in
 `layers_p` / `layers_n`, and `arc_chords` (tracks parsed from `(arc ...)`, which
 the parser linearises -- nonzero means the figures are approximate).
 `diagnostics=True` adds `obstruction_detail` and changes none of those (#2214):
-per facing stretch, the copper on the line KiCad checks and, by geometry, the
-part of the strip between the two facing edges each obstacle covers, with the
-facing, clear, blocked and KiCad-rejected lengths summed, and KiCad's count
-taken as P copper too (what a counted stretch covers, and what only rejected
-ones do). `check_drc.py --coupling-detail` reports it on its uncoupled rows;
-the keys are listed with check 18 in [utilities](utilities.md#checks-performed).
+what KiCad's test drops of the copper that faces, and for what. `check_drc.py`
+puts it on a `diff-pair-uncoupled` row whose pair runs side by side for longer
+than KiCad counts. All in mm:
+
+| Key | Meaning |
+|-----|---------|
+| `projected_p_mm` | P copper that runs beside N, each piece once; it is `counted_p_mm` + `uncounted_p_mm` |
+| `counted_p_mm`, `counted_kicad_mm` | what KiCad counts of it, and KiCad's own sum, which counts copper beside two N tracks twice (`coupled_mm`) |
+| `uncounted_p_mm`, `uncounted_clear_p_mm` | what it drops and counts through no other N track, and how much of that has nothing in the gap |
+| `rejected_kicad_mm` | KiCad's sum of the stretches it drops, one for each P and N track: on a length-tuned pair several times the copper |
+| `clear_p_mm`, `blocked_p_mm` | `projected_p_mm` by geometry: with nothing in the gap, and the rest |
+| `spans` | one entry for each P and N track that run beside each other: `layer`, `p_uuid`, `n_uuid`, `gap_mm`, `ends` (N's two ends, then P's), `cross_section` (the line KiCad looks along), `kicad_candidate_mm`, `kicad_hits` (what touches that line), `blocked_intervals` (what stands in the gap, `from_p_start_mm` along P), `uncounted_intervals` (what the drop costs, `at` its two ends on the board), `no_open_gap` where the two touch |
+
+An obstacle has `kind` (`seg`, `via`, `pad`), `net_id`, `uuid`, `ref` (of a pad
+or a hole), `same_pair` and `shares_endpoint` (a track of the pair joined to the
+one beside it); on a row of `check_drc.py` also `net`, its name. Read are tracks,
+vias, pads and holes, not zone fill, and round shapes as polygons.
 `diff_pair_skew` is each member's `net_match_length(mode='total')` and their
 difference, `None` while a member's pads are not joined; the lengths are
 measured as `length_measure_release()` (above). On a routed board and a

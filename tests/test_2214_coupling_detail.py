@@ -1,7 +1,8 @@
 """Parity is unchanged. The optional obstruction report clips the gap.
-check_drc --coupling-detail puts it on the uncoupled row and changes no row;
-under the row it says what KiCad's test counts and rejects, in figures that
-add up to the row's own coupled length."""
+check_drc puts it on an uncoupled row whose pair runs side by side for longer
+than KiCad counts, and changes no figure of the row; under the row it says what
+KiCad's test counts and drops, in figures that add up to the row's own coupled
+length."""
 import json
 import os
 import re
@@ -84,13 +85,11 @@ APPROACH = '00000000-0000-0000-0000-200000000002'            # N's (-2, .34)-(-.
 RULE = "    .kicad_dru rule 'unc', gap window [0.09, None] (KiCad: " \
        "diff_pair_uncoupled_length_too_long)"
 TOTALS = re.compile(
-    r"    Coupling detail: ([\d.]+)mm of .+ faces .+ at a gap KiCad's test admits; it counts "
-    r"([\d.]+)mm of that as coupled(?:, and ([\d.]+)mm again through a second .+ track,)? and "
-    r"rejects ([\d.]+)mm that no counted stretch covers, ([\d.]+)mm of it across a gap clear "
-    r"of other copper")
-STRETCH = re.compile(r"      (?:\S+ \(.+\), gap [\d.]+mm: ([\d.]+)mm rejected, .+ on the tested "
-                     r"cross-section .+|\.\.\. and \d+ more rejected stretch\(es\), ([\d.]+)mm "
-                     r"\(--json lists every one\))")
+    r"    .+ runs ([\d.]+)mm beside .+; KiCad counts ([\d.]+)mm of it(?: \(([\d.]+)mm twice\))?\. It looks "
+    r"along one line across each straight stretch and drops the stretch if other copper touches that "
+    r"line: ([\d.]+)mm, ([\d.]+)mm of them with nothing in the gap")
+STRETCH = re.compile(r"      (?:\S+ \(.+\), ([\d.]+)mm at a gap of [\d.]+mm: .+ on the line .+"
+                     r"|\.\.\. and \d+ more, ([\d.]+)mm)")
 
 
 def pair_board(d, p, n, rule=UNC.format('', '1mm')):
@@ -135,12 +134,12 @@ def ruled(d, board):
     return path
 
 
-def rows(path, **flags):
+def rows(path):
     """check_drc's diff-pair-uncoupled rows of a board, in process, by P net."""
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', ResourceWarning)         # run_drc's own reads
         return {v['net1']: v for v in check_drc.run_drc(
-            path, .15, quiet=True, print_summary=False, **flags)
+            path, .15, quiet=True, print_summary=False)
             if v['type'] == 'diff-pair-uncoupled'}
 
 
@@ -158,16 +157,18 @@ class Report(unittest.TestCase):
         for split, coupled in ((False, 0), (True, 19)):
             with TemporaryDirectory() as d:
                 path = pair_board(d, P, N if split else N[:5] + N[6:])
-                said, plain = self.drc(path)
-                shown, doc = self.drc(path, '--coupling-detail')
-                window = plain['items'][0]['gap_window']
-                api = diff_pair_coupling(parse_kicad_pcb(path), 1, 2, *window,
+                shown, doc = self.drc(path)
+                board, plain = parse_kicad_pcb(path), []
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', ResourceWarning)
+                    check_drc._pair_rule_pass(path, board, None, plain, True)
+                api = diff_pair_coupling(board, 1, 2, *plain[0]['gap_window'],
                                          diagnostics=True)['obstruction_detail']
             row, = doc['items']
             self.assertIn('obstruction_detail', row)
             detail = row.pop('obstruction_detail')
-            # the same document without it: rows, counts, accepted, and no key
-            self.assertEqual(doc, plain)
+            # every figure of the row as the pass gives it without the detail
+            self.assertEqual({k: row[k] for k in plain[0]}, json.loads(json.dumps(plain[0])))
             self.assertEqual(detail['spans'][0]['kicad_hits'], [dict(
                 kind='seg', net='/X_N', net_id=2, uuid=APPROACH, ref=None, same_pair=True,
                 shares_endpoint=False)])
@@ -176,25 +177,23 @@ class Report(unittest.TestCase):
             self.assertEqual(named, {'/X_N'})
             # what the API returns for the pair
             self.assertEqual(detail, json.loads(json.dumps(api)))
-            # the listing is the plain one with the detail under the row
-            at = said.index(RULE) + 1
-            self.assertEqual(shown, said[:at] + [
-                "    Coupling detail: 20.0000mm of /X_P faces /X_N at a gap KiCad's test "
-                f"admits; it counts {coupled:.4f}mm of that as coupled and rejects "
-                f"{20 - coupled:.4f}mm that no counted stretch covers, "
-                f"{19.9669 - coupled:.4f}mm of it across a gap clear of other copper",
-                f"      F.Cu (115.00,105.00)-({135 - coupled:.2f},105.00), gap 0.2400mm: "
-                f"{20 - coupled:.4f}mm rejected, Seg:/X_N on the tested cross-section "
-                "(115.00,105.40)-(115.00,105.00)"] + said[at:])
+            # the listing has it right under the row
+            at = shown.index(RULE) + 1
+            self.assertEqual(shown[at:at + 2], [
+                f"    /X_P runs 20.00mm beside /X_N; KiCad counts {coupled:.2f}mm of it. It looks along one "
+                "line across each straight stretch and drops the stretch if other copper touches that "
+                f"line: {20 - coupled:.2f}mm, {19.9669 - coupled:.2f}mm of them with nothing in the gap",
+                f"      F.Cu (115.00,105.00)-({135 - coupled:.2f},105.00), {20 - coupled:.2f}mm at a gap of "
+                "0.240mm: Seg:/X_N on the line (115.00,105.40)-(115.00,105.00)"])
 
     def test_warning_row(self):
         with TemporaryDirectory() as d:
             path = pair_board(d, P, N, UNC.format(' (severity warning)', '1mm'))
-            shown, doc = self.drc(path, '--coupling-detail', accept=True)
+            shown, doc = self.drc(path, accept=True)
         row, = doc['items']
         self.assertEqual((row['accepted'], 'obstruction_detail' in row),
                          ('severity-warning', True))
-        self.assertEqual([l for l in shown if 'diff-pair-uncoupled' in l or 'Coupling' in l], [
+        self.assertEqual([l for l in shown if 'diff-pair-uncoupled' in l or 'beside' in l], [
             "  SEVERITY WARNING: 1 finding(s) the board's own severities make warnings in "
             "KiCad -- reported, not counted: diff-pair-uncoupled x1 (rule 'unc')",
             "    diff-pair-uncoupled /X_P <-> /X_N [rule 'unc']"])
@@ -285,49 +284,47 @@ class Rows(unittest.TestCase):
                 f.write(text[:text.rindex(')')] + more + ')\n')
             with open(path[:-3] + 'dru', 'w', encoding='utf-8') as f:
                 f.write(t1303.DRU)
-            rows(path)
-            cls.asked_plain = asked[:]
-            cls.rows = rows(path, coupling_detail=True)
-            cls.asked = asked[len(cls.asked_plain):]
+            cls.rows = rows(path)
+            cls.asked = asked[:]
 
     def lines(self, pair):
         return check_drc.coupling_detail_lines(self.rows[f'{pair}_P'])
 
     def test_measured_for_the_rows_only(self):
-        self.assertEqual(self.asked_plain, [False] * 17)
-        # each of the 17 pairs graded as before; the 13 rows measured again, with the detail
+        # each of the 17 pairs graded as it was; the 13 rows measured again, with the detail
         self.assertEqual((''.join(sorted(r[0] for r in self.rows)), self.asked.count(False),
                           self.asked.count(True)), ('ABCEFGHJKOVWY', 17, 13))
 
-    def test_own_window(self):
-        # W's gap of 0.4 is outside its own window, [0.05, 0.15]: nothing faces
-        detail = self.rows['W_P']['obstruction_detail']
-        self.assertEqual((self.rows['W_P']['gap_window'], detail['projected_p_mm'],
-                          detail['spans']), ([.05, .15], 0, []))
+    def test_nothing_dropped(self):
+        # W's gap of 0.4 is outside its own window, [0.05, 0.15]: nothing runs beside; of A KiCad
+        # counts all, through each of N's two tracks: neither row has a word more than it had
+        self.assertEqual((self.rows['W_P']['gap_window'], self.rows['A_P']['coupled_mm']), ([.05, .15], 20))
+        for pair in 'WA':
+            self.assertNotIn('obstruction_detail', self.rows[f'{pair}_P'])
+            self.assertEqual(self.lines(pair), [])
 
     def test_obstacles_named(self):
         self.assertEqual(self.lines('V')[1:], [
-            "      F.Cu (10.00,40.00)-(20.00,40.00), gap 0.9000mm: 10.0000mm rejected, "
-            "Via:GNDX on the tested cross-section (10.00,41.00)-(10.00,40.00)"])
+            "      F.Cu (10.00,40.00)-(20.00,40.00), 10.00mm at a gap of 0.900mm: "
+            "Via:GNDX on the line (10.00,41.00)-(10.00,40.00)"])
         self.assertEqual(self.lines('G')[1:], [
-            "      F.Cu (30.00,20.00)-(40.00,20.00), gap 0.9000mm: 10.0000mm rejected, "
-            "Seg:GNDX x2, Pad:GNDX (X1.1), Pad:net_0 (X2.1) on the tested cross-section "
+            "      F.Cu (30.00,20.00)-(40.00,20.00), 10.00mm at a gap of 0.900mm: "
+            "Seg:GNDX x2, Pad:GNDX (X1.1), Pad:net_0 (X2.1) on the line "
             "(30.00,21.00)-(30.00,20.00)"])
 
     def test_cap(self):
         self.assertEqual(self.lines('C')[1:], [
-            f"      F.Cu ({a:.2f},25.00)-({b:.2f},25.00), gap 0.9000mm: {b - a:.4f}mm rejected, "
-            f"Seg:GNDX on the tested cross-section ({a:.2f},26.00)-({a:.2f},25.00)"
+            f"      F.Cu ({a:.2f},25.00)-({b:.2f},25.00), {b - a:.2f}mm at a gap of 0.900mm: "
+            f"Seg:GNDX on the line ({a:.2f},26.00)-({a:.2f},25.00)"
             for a, b in ((34.4, 36.4), (32.3, 33.8), (30.7, 31.7), (30, 30.7), (31.7, 32.3))] + [
-            "      ... and 2 more rejected stretch(es), 1.2000mm (--json lists every one)"])
+            "      ... and 2 more, 1.20mm"])
 
     def test_counted_again(self):
-        # the row's coupled 20 mm is 10 mm of P copper, counted through each of the two
-        self.assertEqual((self.rows['A_P']['coupled_mm'], self.lines('A')), (20, [
-            "    Coupling detail: 10.0000mm of A_P faces A_N at a gap KiCad's test admits; "
-            "it counts 10.0000mm of that as coupled, and 10.0000mm again through a second "
-            "A_N track, and rejects 0.0000mm that no counted stretch covers, 0.0000mm of it "
-            "across a gap clear of other copper"]))
+        # what KiCad counts through each of two N tracks is said to be counted twice
+        detail = dict(projected_p_mm=12., counted_p_mm=10., counted_kicad_mm=20., uncounted_p_mm=2.,
+                      uncounted_clear_p_mm=1.5, spans=[])
+        line, = check_drc.coupling_detail_lines(dict(net1='A_P', net2='A_N', obstruction_detail=detail))
+        self.assertEqual([float(x) for x in TOTALS.fullmatch(line).groups()], [12, 10, 10, 2, 1.5])
 
     def test_nearest_n(self):
         # the first P track is counted through the near run: its far stretch costs
@@ -335,36 +332,36 @@ class Rows(unittest.TestCase):
         spans = self.rows['F_P']['obstruction_detail']['spans']
         self.assertEqual(([bool(s['kicad_hits']) for s in spans], self.lines('F')[1:]), (
             [True, False, True, True],
-            ["      F.Cu (15.00,15.00)-(20.00,15.00), gap 0.2000mm: 5.0000mm rejected, "
-             "Seg:GNDX on the tested cross-section (15.00,15.30)-(15.00,15.00)"]))
+            ["      F.Cu (15.00,15.00)-(20.00,15.00), 5.00mm at a gap of 0.200mm: "
+             "Seg:GNDX on the line (15.00,15.30)-(15.00,15.00)"]))
 
     def test_piece_of_a_stretch(self):
         # the far candidate is 10 mm; the 9 mm the near run counts are no part of the line
         self.assertEqual(self.lines('H')[1:], [
-            "      F.Cu (30.00,16.00)-(31.00,16.00), gap 1.4000mm: 1.0000mm rejected, "
-            "Seg:H_N on the tested cross-section (30.00,17.50)-(30.00,16.00)"])
+            "      F.Cu (30.00,16.00)-(31.00,16.00), 1.00mm at a gap of 1.400mm: "
+            "Seg:H_N on the line (30.00,17.50)-(30.00,16.00)"])
 
     def test_obstacles_bounded(self):
         self.assertEqual(self.lines('J')[1:], [
-            "      F.Cu (22.00,22.00)-(28.00,22.00), gap 0.9000mm: 6.0000mm rejected, "
-            "Seg:Q1, Seg:Q2, Seg:Q3, Seg:Q4 and 2 more (--json) on the tested cross-section "
+            "      F.Cu (22.00,22.00)-(28.00,22.00), 6.00mm at a gap of 0.900mm: "
+            "Seg:Q1, Seg:Q2, Seg:Q3, Seg:Q4 and 2 more on the line "
             "(22.00,23.00)-(22.00,22.00)"])
 
     def test_clear_in_its_own_gap(self):
         # the stretch is charged to the near run, whose gap GNDX fills: none of it is
         # clear, whatever the gap to the track on the other side
         self.assertEqual(self.lines('Y'), [
-            "    Coupling detail: 6.0000mm of Y_P faces Y_N at a gap KiCad's test admits; it "
-            "counts 0.0000mm of that as coupled and rejects 6.0000mm that no counted stretch "
-            "covers, 0.0000mm of it across a gap clear of other copper",
-            "      F.Cu (22.00,26.00)-(28.00,26.00), gap 0.2000mm: 6.0000mm rejected, "
-            "Seg:GNDX on the tested cross-section (22.00,26.30)-(22.00,26.00)"])
+            "    Y_P runs 6.00mm beside Y_N; KiCad counts 0.00mm of it. It looks along one line across "
+            "each straight stretch and drops the stretch if other copper touches that line: 6.00mm, "
+            "0.00mm of them with nothing in the gap",
+            "      F.Cu (22.00,26.00)-(28.00,26.00), 6.00mm at a gap of 0.200mm: "
+            "Seg:GNDX on the line (22.00,26.30)-(22.00,26.00)"])
 
     def test_counted_before(self):
         # the counted 4 mm and the 2 mm that face nothing are no part of the rejected stretch
         self.assertEqual(self.lines('E')[1:], [
-            "      F.Cu (36.00,31.00)-(40.00,31.00), gap 0.1000mm: 4.0000mm rejected, "
-            "Seg:GNDX on the tested cross-section (36.00,31.20)-(36.00,31.00)"])
+            "      F.Cu (36.00,31.00)-(40.00,31.00), 4.00mm at a gap of 0.100mm: "
+            "Seg:GNDX on the line (36.00,31.20)-(36.00,31.00)"])
 
 
 class Sums(unittest.TestCase):
@@ -387,7 +384,7 @@ class Sums(unittest.TestCase):
         for (board, net, coupled, facing, counted, rejected, stretches, candidates,
              kicad_rejected) in self.CASES:
             with self.subTest(net=net, coupled=coupled), TemporaryDirectory() as d:
-                row = rows(board(d), coupling_detail=True)[net]
+                row = rows(board(d))[net]
                 detail = row['obstruction_detail']
                 lost = [i['from_p_start_mm'] for s in detail['spans']
                         for i in s['uncounted_intervals']]
@@ -399,18 +396,19 @@ class Sums(unittest.TestCase):
                                        detail['projected_p_mm'], places=9)
                 self.assertAlmostEqual(sum(b - a for a, b in lost), detail['uncounted_p_mm'],
                                        places=9)
-                # the same on the console, in its own figures to their four decimals
+                # the same on the console, in its own figures to their two decimals
                 lines = check_drc.coupling_detail_lines(row)
                 said = [float(x or 0) for x in TOTALS.fullmatch(lines[0]).groups()]
                 listed = [float(a or b) for a, b in (STRETCH.fullmatch(l).groups()
                                                      for l in lines[1:])]
-                self.assertAlmostEqual(said[1] + said[3], said[0], delta=.00015)
-                self.assertAlmostEqual(said[1] + said[2], row['coupled_mm'], delta=.00015)
+                self.assertAlmostEqual(said[1] + said[3], said[0], delta=.015)
+                self.assertAlmostEqual(said[1] + said[2], row['coupled_mm'], delta=.015)
                 self.assertLessEqual(said[4], said[3])
-                self.assertAlmostEqual(sum(listed), said[3], delta=.00035)
+                self.assertAlmostEqual(sum(listed), said[3], delta=.035)
                 # and the figures themselves
-                self.assertEqual([row['coupled_mm']] + said[:4],
-                                 [coupled, facing, counted, 0, rejected])
+                self.assertEqual([row['coupled_mm']] + [round(detail[k], 4) for k in (
+                    'projected_p_mm', 'counted_p_mm', 'uncounted_p_mm')], [coupled, facing, counted, rejected])
+                self.assertEqual(said[:4], [round(facing, 2), round(counted, 2), 0, round(rejected, 2)])
                 self.assertEqual((len(lost), len(detail['spans']), len(listed)), (
                     stretches, candidates,
                     min(stretches, check_drc.COUPLING_DETAIL_MAX_STRETCHES + 1)))
