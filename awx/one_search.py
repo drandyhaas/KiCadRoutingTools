@@ -53,7 +53,7 @@ class Side:
     layer its pads stand on)
       ni, nj, xy (c -> mm), edge (the points a lane leaves by)
       lay (the rows a lane runs on, by name), rows (every copper layer: a via stands on them all; `lay` first)
-      go  [way, row of lay, i, j]: the price of the step out of a point, SHUT where there is none
+      go  [way, row of lay, i, j]: the price of the step out of a point, SHUT where there is none; go_apart: the same for one leg of a pair before it meets the other
       whose [row 0's c]: 0 anybody's, else the agent number whose alone the point is
       place(net) -> bool [c]: a via of the net may stand there
       cls [c], tt [row][class], tv [row][class], vv [class]: the offsets (di, dj) at which another's track may not stand off a
@@ -69,6 +69,7 @@ class Side:
         self.lay, self.rows, self.nl, self.na = list(lay), list(rows), len(lay), len(rows)
         self.row = {L: i for i, L in enumerate(self.rows)}
         self.go, self.edge, self.cls, self._place, self._pl, self.back_go = go, np.asarray(edge), cls, place, {}, None
+        self.go_apart = go
         self.into = None            # (a step's price by the point it comes to: one_pairs.Walk)
         self.whose, self.on_edge = np.zeros(self.n, np.int32), np.zeros(self.n, bool)
         self.on_edge[self.edge] = True
@@ -287,16 +288,16 @@ class Side:
         return f.difference(but)
 
     # ---- the search
-    def reach(self, start, T, V, one=False, E=None, rows=None):
+    def reach(self, start, T, V, one=False, E=None, rows=None, go=None):
         """the cheapest way from `start` [(c, price, passed, open)] to every point of every row of `lay`: [row, c] prices. T [row, c]
         what standing on a point costs on top of the step, V [c] what a via there costs (from row 0 to any other), `one` row 0 alone, `rows`
-        those and row 0 (the others SHUT); E = (E [way, row, c], what a step to a point costs more; P [c], what row 0's first point does)"""
+        those and row 0 (the others SHUT); E = (E [way, row, c], what a step to a point costs more; P [c], what row 0's first point does); `go` other steps than its own"""
         ni, nj = self.ni, self.nj
         T = T.reshape(-1, ni, nj)
         d0 = np.full((1, ni, nj), SHUT)
         for c, (x, _before) in self.first(start, T, E).items():
             d0[0, c // nj, c % nj] = min(SHUT, x)
-        d0 = self._relax(d0, T, slice(0, 1), E)
+        d0 = self._relax(d0, T, slice(0, 1), E, go)
         if one:
             return d0.reshape(1, -1)
         v = V.reshape(ni, nj)
@@ -307,7 +308,7 @@ class Side:
         D = np.full((self.nl, ni, nj), SHUT)
         D[0] = d0[0]
         if n:
-            D[at] = self._relax(d1, T, at, E)
+            D[at] = self._relax(d1, T, at, E, go)
         return D.reshape(self.nl, -1)
 
     def first(self, start, T, E=None):
@@ -431,22 +432,22 @@ class Side:
             if not more.all():
                 on, d, up, dn, rt, lf = on[more], d[more], up[more], dn[more], rt[more], lf[more]
 
-    def through(self, seeds, r, T, E):
-        """the cheapest way on row r alone from points `seeds` {c: price} to every point: [c] prices"""
+    def through(self, seeds, r, T, E, go=None):
+        """the cheapest way on row r alone from points `seeds` {c: price} to every point: [c] prices; `go`: reach"""
         d = np.full((1, self.ni, self.nj), SHUT)
         for c, x in seeds.items():
             d[0, c // self.nj, c % self.nj] = min(SHUT, x)
-        return self._relax(d, T.reshape(-1, self.ni, self.nj), slice(r, r + 1), E).reshape(-1)
+        return self._relax(d, T.reshape(-1, self.ni, self.nj), slice(r, r + 1), E, go).reshape(-1)
 
-    def back(self, seeds, D, r, T, E, c):
+    def back(self, seeds, D, r, T, E, c, go=None):
         """the way `through` found to point c: [(row, c)..] from the seed it began at"""
-        T, pts, last = T.reshape(-1, self.n), [c], None
+        T, pts, last, go = T.reshape(-1, self.n), [c], None, self.go if go is None else go
         while not (c in seeds and D[c] >= seeds[c] - 1e-6):
             i, j = divmod(c, self.nj)
             for k in ([last] if last is not None else []) + [k_ for k_ in range(4) if k_ != last]:
                 a, b = i - WAYS[k][0], j - WAYS[k][1]
                 if 0 <= a < self.ni and 0 <= b < self.nj and D[a * self.nj + b] < NONE:
-                    step = self.go[k, r, a, b] + T[r, c] + (E[0][k][r, c] if E is not None else 0.0)
+                    step = go[k, r, a, b] + T[r, c] + (E[0][k][r, c] if E is not None else 0.0)
                     if abs(D[a * self.nj + b] + step - D[c]) < 1e-5:
                         c, last = a * self.nj + b, k
                         break
@@ -455,9 +456,9 @@ class Side:
             pts.append(c)
         return [(r, c) for c in pts[::-1]]
 
-    def trace(self, start, D, T, V, r, c, E=None):
+    def trace(self, start, D, T, V, r, c, E=None, go=None):
         """the way reach found to point c of row r: ([(row, c)..] from the start's first point, the via's place or None)"""
-        ni, nj, go = self.ni, self.nj, self.go
+        ni, nj, go = self.ni, self.nj, self.go if go is None else go
         T = T.reshape(-1, self.n)
         pts, via, last, st = [(r, c)], None, None, self.first(start, T, E)
         for _ in range(4 * (ni + nj) * 2):
@@ -1660,7 +1661,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             if r == r2:
                 i, j = divmod(c, s.nj)
                 d = (c2 // s.nj - i, c2 % s.nj - j)
-                x += float(s.go[WAYS.index(d), r, i, j])
+                x += float(s.go_apart[WAYS.index(d), r, i, j])          # (the same as `go` where that leads)
         return x
 
     def total(self):

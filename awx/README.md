@@ -1451,8 +1451,13 @@ cuts), which the lay after it reads. A group has one round.
   its own bus. Where one bus begins at a part another ends at, two of their
   lanes cross where they change sides
   ([above](#lines-that-go-on-from-chip-to-chip)).
-- **Pairs** (`one_pairs.py`): the two legs walk side by side, each with a way
-  of its own between its own two places. Pairs are those the names say and
+- **Pairs** (`one_pairs.py`): each leg runs by itself from its ball, at a price
+  by the length, until it stands beside the other, and from there the two walk
+  side by side to the part's rim. Where copper that the board holds lies between
+  the two as far as the last pads, so that on the pads' layer they have no place
+  beside each other before the outermost line of the lattice, one of them closes
+  up along that line, where no lane runs (`Pairs.steps_out`, asked before the
+  search; every other pair has the ways it had). Pairs are those the names say and
   those the project declares by net class (`net_queries.board_class_pairs`),
   spaced and drawn as their class asks (`pair_legs.py`).
 - **Lanes that will be drawn out to one another** (`one_matched.py`). The bits

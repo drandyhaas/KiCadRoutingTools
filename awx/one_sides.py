@@ -41,7 +41,7 @@ def read_array(R, layers):
     I, J = np.meshgrid(np.arange(ni), np.arange(nj), indexing='ij')
     dp = np.minimum(np.minimum(I, ni - 1 - I), np.minimum(J, nj - 1 - J))
     inner = dp > 0
-    go = np.full((4, len(lay), ni, nj), OS.SHUT)
+    go, apart = (np.full((4, len(lay), ni, nj), OS.SHUT) for _ in range(2))
     for l, L in enumerate(lay):
         free, cut = lr['free'][L].reshape(ni, nj) != 0, lr['cut'][L].reshape(ni, nj)
         for k, (a, b) in enumerate(OS.WAYS):
@@ -49,11 +49,14 @@ def read_array(R, layers):
             dst = (slice(max(0, a), ni - max(0, -a)), slice(max(0, b), nj - max(0, -b)))
             ok = np.zeros((ni, nj), bool)
             ok[src] = free[dst]
-            ok &= inner & ((cut >> FL.DIR8.index((a, b))) & 1 == 0)
+            ok &= (cut >> FL.DIR8.index((a, b))) & 1 == 0
             # (a step round the ring outside the pads costs the ring's more: a lane leaves straight out)
             along = np.zeros((ni, nj), bool)
             along[src] = (dp[dst] == dp[src]) & (dp[src] <= 2 * m - 1)
-            go[k, l] = np.where(ok, R.step + dear.get(L, 0.0) / m + ring * along, OS.SHUT)
+            step = R.step + dear.get(L, 0.0) / m + ring * along
+            # (no lane runs along the outermost line, its way out; a leg of a pair may, until it stands beside the other: what lies
+            # between the two at the last pads may leave them no room before)
+            go[k, l], apart[k, l] = np.where(ok & inner, step, OS.SHUT), np.where(ok & (inner | along), step, OS.SHUT)
     one = [(0, 0)]
     push = {}
     if R.near is None:
@@ -86,7 +89,7 @@ def read_array(R, layers):
                 ok[s[0] * nj + s[1]] = True
         return ok
     S = OS.Side(R.ref, ni, nj, lambda c: R.xy(divmod(int(c), nj)), lay, rows, go, [i * nj + j for i, j in R.t], cls, tt, tv, vv, place, push)
-    S.R = R
+    S.R, S.go_apart = R, apart
     S.kept = {(S.row[L], i * nj + j) for L, ps in getattr(R, 'kept', {}).items() for i, j in ps}
     S.joins = bool(getattr(R, 'searched', False))
     S.free0 = lr['free'][R.pad_layer] != 0

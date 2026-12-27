@@ -29,7 +29,10 @@
 15. ...and one that makes room for others is kept packed, a small part of it: by it every way is traced back as by the whole, and nothing is worked out a
     second time;
 16. what a pair would pay with nobody there is walked on the bare lattices once a search, however often it is asked; asked again when an end has become dearer
-    it says what a search says that never asked before.
+    it says what a search says that never asked before;
+17. another net's track runs out between its two balls, past the last pads to just short of the lattice's outermost line: no two places beside each other are free
+    before that line, and there is nothing past it. One leg goes along that line to the other, as far as it has to and at a leg's own price; a lane never does,
+    nor a pair that finds a place beside each other before it: that one has the ways every lane has, and its search is the one it was.
 """
 import os
 import sys
@@ -69,8 +72,17 @@ def side(name, ni, nj, layers, x0=0.0, shut=(), h=0.4):
         i, j = divmod(c, nj)
         ok[c] = 0 < i < ni - 1 and 0 < j < nj - 1
     edge = [i * nj + j for i in range(ni) for j in range(nj) if i in (0, ni - 1) or j in (0, nj - 1)]
-    return OS.Side(name, ni, nj, lambda c: (x0 + h * (c // nj), h * (c % nj)), layers, layers, go, edge, np.zeros(n, np.int32),
-                   [[[(0, 0)]]] * nl, [[list(NEXT)] for r in range(nl)], [list(NEXT)], lambda net: ok)
+    S = OS.Side(name, ni, nj, lambda c: (x0 + h * (c // nj), h * (c % nj)), layers, layers, go, edge, np.zeros(n, np.int32),
+                [[[(0, 0)]]] * nl, [[list(NEXT)] for r in range(nl)], [list(NEXT)], lambda net: ok)
+    # (along the outermost line, for a leg of a pair)
+    S.go_apart, rim = go.copy(), set(edge)
+    for k, (a, b) in enumerate(OS.WAYS):
+        for r in range(nl):
+            for c in edge:
+                i, j = divmod(c, nj)
+                if 0 <= i + a < ni and 0 <= j + b < nj and (i + a) * nj + j + b in rim and (r, (i + a) * nj + j + b) not in shut:
+                    S.go_apart[k, r, i, j] = 0.05
+    return S
 
 
 def face(s, c):
@@ -304,7 +316,8 @@ for h, (q, js) in W.rim.items():
             continue
         p1, p2, _far = W.back(W.told, h, int(q[i]), 0, int(c))
         n += 1
-        near.append((min(float(np.hypot(*np.subtract(A.xy(a), A.xy(b)))) for a in p1[1:] for b in p2[1:]), h, A.xy(int(c))))         # (over the very ball a leg starts from: `together` sees that)
+        # (over the very ball a leg starts from: `together` sees that; and two that stand beside each other on the outermost line first have no stretch together)
+        near.append((min((float(np.hypot(*np.subtract(A.xy(a), A.xy(b)))) for a in p1[1:] for b in p2[1:]), default=9.0), h, A.xy(int(c))))
 check(f'11. of {n} ways out, by either hand, none that comes nearer itself than the two may stand', n > 60 and min(near)[0] > 0.4 - 1e-9, min(near))
 check('11. ...both hands among them, to the same places', len({h for _d, h, _c in near}) == 2 and len({c for _d, h, c in near if h > 0} & {c for _d, h, c in near if h < 0}) > 20, len(near))
 
@@ -457,6 +470,29 @@ g3.shut = False
 once_open, two = Q3.alone('D_N'), len(n_)
 check('16. ...nor again when the ground\'s layer opens: walked once for every layer, shut or not', one > 2 and two == one and once_open == Q4.alone('D_N'), (one, two, while_shut, once_open))
 OP.Walk.settle = settle_
+
+# ---- 17. (a track between the balls, points (5..10, 7) of the pads' layer; every other layer shut, and all beside the two ways straight out)
+ways_ = {i * 16 + j for i in range(5, 12) for j in (6, 8)}
+walled = {(r, c) for r in range(3) for c in range(12 * 16) if (r or c not in ways_) and not (r == 0 and c // 16 == 11)}
+pins = (((5, 8), (5, 6)), ((1, 8), (1, 6)))
+Q, A, B = bus(pins, shutA=walled, single=0.3)
+w = Q.ask('D_N')
+legs = [] if w is None else [w[2][0][0], w[5]['leg'][0][0][0]]
+on_rim = [[c for _r, c in pts if c in set(A.edge.tolist())] for pts in legs]
+check('17. two legs shut off from each other up to the outermost line: one goes along it to the other', w is not None and sorted(map(len, on_rim)) == [1, 2] and abs(on_rim[0][-1] - on_rim[1][-1]) == 1, (w and w[0], on_rim))
+out_ = [W_.leg_go for W_ in Q.lanes['D_N'].walk]
+check('17. ...at the part where they are shut off, and there on the layer of their pads alone', out_[0] is not A.go and np.array_equal(out_[0][:, 1:], A.go[:, 1:]) and out_[1] is B.go)
+if w is not None:
+    Q.set_('D_N', w)
+    check('17. ...at the price of its way, the stretch along the line among it', abs(w[0] - Q.own('D_N')) < 1e-6 and w[5]['leg'][3] >= 0.3 * 0.4 * 11 - 1e-9, (w[0], Q.own('D_N'), w[5]['leg'][3]))
+# (the track between them ends two points sooner)
+Q, A, B = bus(pins, shutA=walled - {(0, i * 16 + 7) for i in (9, 10)}, single=0.3)
+check('17. a pair with a place beside each other before that line: the ways every lane has', Q.ask('D_N') is not None and [W_.leg_go is s_.go for W_, s_ in zip(Q.lanes['D_N'].walk, (A, B))] == [True, True])
+Q, A, B = bus(pins, shutA=walled)
+A.go_apart = A.go
+check('17. (without it they have no way at all)', Q.ask('D_N') is None)
+Q, A, B = bus(pins, shutA=walled | {(0, 11 * 16 + 8)}, singles=(((5, 8), (1, 8)),))
+check('17. ...and a lane alone has none along it', Q.ask('L0') is None)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

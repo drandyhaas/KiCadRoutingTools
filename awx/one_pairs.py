@@ -113,6 +113,7 @@ class Walk:
     def __init__(self, s, apart, most, single, hand, edge=None, arriving=False):
         self.edge = edge = s.edge if edge is None else edge
         self.s, self.single = s, single
+        self.leg_go = None          # (the steps a leg takes by itself, where they are others than a lane's: Pairs.steps_out)
         lines = [np.array([s.xy(i * s.nj) for i in range(s.ni)], float), np.array([s.xy(j) for j in range(s.nj)], float)]
         at_ = [np.hypot(*(v - v[0]).T) for v in lines]                                   # [axis] [line] mm from the first
         h = [float(v[-1]) / max(1, len(v) - 1) for v in at_]
@@ -352,13 +353,38 @@ class Pairs:
         self.asked += 1
         start, T, V, E = q[:4]
         alone = walk.alone(T, start)
-        return [start, T, V, E, s.reach(start, alone, V, E=E, rows=rows), alone]
+        return [start, T, V, E, s.reach(start, alone, V, E=E, rows=rows, go=walk.leg_go), alone]
+
+    def steps_out(self, walk, legs):
+        """the steps that a leg of a pair by itself takes out of a part, `legs` [(leg, its end there)]: a lane's (Side.go). But where, with nobody there, each of the two
+        comes out by itself on the layer of their pads and yet nowhere beside the other -- a track that the board holds comes out between their balls and ends just
+        past the last pads --, a leg may run along the outermost line of the lattice too, on that layer: past it is nothing where they could close up. Asked once a
+        search, of what the board holds: every other pair has the ways that it had"""
+        s = walk.s
+        if s.go_apart is s.go:
+            return s.go
+        got = [self.asked_end(end, L, L.net, walk, True, [0]) for L, end in legs]
+        if not all((q[4][0][walk.edge] < NONE).any() for q in got):
+            return s.go
+        walked = walk.settle(*((q[4], q[1], q[3]) for q in got), rows=[0])
+        walk.take()
+        a, b = np.divmod(walk.edge, s.nj)
+        if any((np.stack(walked[h])[np.maximum(q, 0), 0, a, b][q >= 0] < NONE).any() for h, (q, _j) in walk.rim.items()):
+            return s.go
+        self.log(f'  ONE SEARCH: between the two balls of pair {" / ".join(str(L.key) for L, _end in legs)} at {s.name} the board holds copper to past the last pads: they may close up on the outermost line', flush=True)
+        go = s.go.copy()
+        go[:, 0] = s.go_apart[:, 0]
+        return go
 
     def pair(self, k, bare=False):
         """the cheapest way of pair k as things stand, as Search.lane: P's ends in a lane's places, N's in its last field's 'leg': (its
         ends, its places on the rims, the hands, what the single stretches cost)"""
         P, g = self.lanes[k], self.gap_of[k]
         sides = [end[0] for end in P.ends]
+        for e, W in enumerate(P.walk):
+            if W.leg_go is None:
+                W.leg_go = sides[e].go
+                W.leg_go = self.steps_out(W, [(L, L.ends[e]) for L in (P, P.leg)])
         shut, g.shut = g.shut, g.shut and not bare          # (what no layer says of another: the ground's too, shut to the lanes for now or not -- its front shuts it below)
         rows = [sorted(set(p) & set(n)) for p, n in zip(g.rows(P), g.rows(P.leg))]
         g.shut = shut
@@ -440,11 +466,11 @@ class Pairs:
             c = p[0]
             if len(q) > 6:
                 # (a leg that stands: on from a point of the way it was found on, and that way to there: another as cheap to it would take another via)
-                on = s.back(q[6], q[4][r], r, q[5], q[3], c)
+                on = s.back(q[6], q[4][r], r, q[5], q[3], c, W.leg_go)
                 stood, v = q[7]
                 pts = stood[:max(k for k, x in enumerate(stood) if x == (r, on[0][1])) + 1] + on[1:]
             else:
-                pts, v = s.trace(q[0], q[4], q[5], q[2], r, c, q[3])
+                pts, v = s.trace(q[0], q[4], q[5], q[2], r, c, q[3], W.leg_go)
             ends.append((pts + [(r, x) for x in p[1:]], v))
             n.append(len(pts))
         return ends, n, far
@@ -465,7 +491,7 @@ class Pairs:
             out.append([L[0], T, V, L[3], D, W.alone(T, L[0])])
         return *out, got
 
-    def held_to(self, s, q, pts, v, r):
+    def held_to(self, s, q, pts, v, r, go=None):
         """leg record q (led) held to the way `pts` it was found on, from any point of which on row r it may go on by itself -- but from none in the middle of a long
         first step out of its ball (one_sides.starts): that step is one piece, its copper and its price asked for whole"""
         D = q[8] if len(q) > 6 else q[4]
@@ -474,7 +500,7 @@ class Pairs:
         # (of two ways on as cheap the one that leaves later: along the copper that stands)
         seeds = {c: float(D[a][c]) - 1e-4 * n for n, (a, c) in enumerate(pts[k:]) if a == r and D[a][c] < NONE and k + n not in within}
         E = np.full_like(D, SHUT)
-        E[r] = s.through(seeds, r, q[5], q[3])
+        E[r] = s.through(seeds, r, q[5], q[3], go)
         return [*q[:4], E, q[5], seeds, (list(pts), v), D]
 
     def together(self, s, W, one, two, told, r, i, h, kept):
@@ -503,7 +529,7 @@ class Pairs:
                     T, V = o[1].copy(), o[2].copy()
                     T.reshape(-1)[st[st < s.nl * s.n]] += SHUT
                     V[sv] += SHUT
-                    pair = self.held_to(s, L, pts, v, r), self.led(s, W, [o[0], T, V, o[3]], [r])
+                    pair = self.held_to(s, L, pts, v, r, W.leg_go), self.led(s, W, [o[0], T, V, o[3]], [r])
                     pair = pair if k == 0 else pair[::-1]
                     W.settle(*((x[4], x[1], x[3]) for x in pair), rows=[r])
                     return pair, W.take(), (st, sv)
