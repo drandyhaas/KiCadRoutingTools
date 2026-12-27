@@ -29,7 +29,8 @@ A BOARD THAT DECLARES NO RULE, a controller and a memory with a byte lane, its s
     ground to follow it: a fault of the routing, said with its numbers, and the bits with one another;
 13. (_levels) when the lead of a group is to arrive and when the others are; 17. (good_for) what AMD's tables allow;
 19. two memories on the same lines: a byte whose lines pass under the nearer one, go to the other and come back from there is matched for the other first, and
-    then for the nearer; the addresses, which come to the nearer first, the other way round; before any track is laid the nearer comes first.
+    then for the nearer; the addresses, which come to the nearer first, the other way round; before any track is laid the nearer comes first;
+20. a turn that gives a meander back where another net's track lies again by its end does not count: such a one is found (_Tuner.unclear).
 
 THE CHAIN: 14. autoroute.match_lengths ships the board with the meanders where no net more is open and no kind of violation has one
 more, else the board before it; the step stands in the plan after the straightening and before the power tracks, there and where another
@@ -423,6 +424,11 @@ def without_rules(td):
           and '0.000004 too short' in ML.line_of({**said_, 'left': {'N': {'mm': -4e-6}}}) and '1.50 too long' in ML.line_of({**said_, 'left': {'N': {'mm': 1.5}}}),
           ML.line_of({**said_, 'left': {'N': {'mm': 4e-6}}}))
     check('11. ...the others within the limit of the strobe', from_lead(now, free, 'DDR_DQS0') <= 10 and from_lead(now, ORDERS, 'DDR_CK') <= 5, str(now))
+    # (a rule leaves DQ0 0.05 mm, less than the smallest bump there is)
+    rule = '(version 1)\n(rule "own" (condition "A.NetName == \'DDR_DQ0\'") (constraint length (max 30.05mm)))\n'
+    pcb, said, _t = step(memory(td, 'hair', all_, rules=rule), os.path.join(td, 'hair_out.kicad_pcb'))
+    check('11. a net whose rule leaves it less than the smallest bump gets none', lengths(pcb)['DDR_DQ0'] <= 30.05 and next(g for g in said['groups'] if g['declared'])['apart'] == [0, 0],
+          str(lengths(pcb)['DDR_DQ0']))
     long_ = {**LANE, 'DDR_DQ7': (22, 70)}
     pcb, said, text = step(memory(td, 'far', {**long_, **ORDERS}), os.path.join(td, 'far_out.kicad_pcb'))
     lane = next(g for g in said['groups'] if g['name'].startswith('byte'))
@@ -477,6 +483,37 @@ def without_rules(td):
     check("17. AMD's limits: 10 ps at every speed, 50 with a memory rated a speed or two faster, 151 nowhere",
           ML.good_for(10, 'strobe') == [(1333, 1333), (1066, 1066), (800, 800)] and ML.good_for(50, 'strobe') == [(1333, 1866), (1066, 1600), (800, 1066)]
           and ML.good_for(103, 'clock') == [(1066, 1600), (800, 1333)] and ML.good_for(151, 'clock') == [], f"{ML.good_for(50, 'strobe')} {ML.good_for(103, 'clock')}")
+
+
+def given_back(td):
+    """a meander that went and comes back where another net's track lies by then"""
+    import match_lengths as ML
+    from kicad_parser import Segment
+    from pull_straight import rules_of, runs_own
+    from signal_time import SignalTime
+    src = write(os.path.join(td, 'back.kicad_pcb'), *straight({'A': (20, 30), 'B': (40, 30)}))
+    pcb = read(src)
+    with contextlib.redirect_stdout(io.StringIO()):
+        config = rules_of(pcb, src)
+    tuner = ML._Tuner(pcb, src, config, {id(s): s for s in runs_own(pcb, None)}, {}, SignalTime(pcb))
+    a, b = (next(i for i, n in pcb.nets.items() if n.name == name) for name in 'AB')
+    tuner.mm.update({a: 30.0, b: 30.0})
+    mark, piece = tuner.mark(), tuner.singles(a)[0]
+    laid = tuner.lay(piece, tuner_bumps(piece))
+    gone = tuner.back_to(mark)
+    tuner.again(gone)
+    alone, other = tuner.unclear(gone), Segment(18, 20.7, 22, 20.7, 0.2, 'F.Cu', b)
+    pcb.segments, pcb._foreign_seg_arr_cache = [*pcb.segments, other], None
+    beside = tuner.unclear(gone)
+    tuner.back_to(mark)
+    check('20. a meander given back is named where another net lies by then, and only while it is there', laid and not alone and beside == gone and not tuner.unclear(gone),
+          f'{laid} {len(alone)} {len(beside)} {len(gone)}')
+
+
+def tuner_bumps(piece):
+    """one bump of 1 mm to either side in the middle of a piece"""
+    x = math.dist(piece.a, piece.b) / 2
+    return [(x, 1, 1.0), (x + 2 * piece.step, -1, 1.0)]
 
 
 def the_chain(td):
@@ -568,7 +605,7 @@ def a_check_that_follows(td):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='match_lengths_') as td_:
-        for part in (with_rules, an_area_and_kicads_word, without_rules, the_chain, a_check_that_follows):
+        for part in (with_rules, an_area_and_kicads_word, without_rules, given_back, the_chain, a_check_that_follows):
             part(td_)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed' + (f'; FAILED: {BAD}' if BAD else ''))
     sys.exit(1 if BAD else 0)

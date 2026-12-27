@@ -40,7 +40,8 @@ class Room:
         from pcb_modification import pad_core, track_keepouts
         from routing_defaults import NPTH_TO_TRACK_CLEARANCE
         self.pcb, self.config, self.layers = pcb, config, list(pcb.board_info.copper_layers)
-        self._pair, self._seen, self._tracks, self.reach = {}, {}, {}, reach
+        self._pair, self._seen, self._tracks, self._lines, self._wide, self.reach = {}, {}, {}, {}, {}, reach
+        self._known, self._alive = {}, []       # what was found for a piece with just these tracks near it; the tracks (or their identity might be given to another)
         self.far = max(1.0, config.max_pair_clearance() + 0.5)
         line = lambda a, b: shapely.Point(a) if a == b else shapely.LineString([a, b])                       # noqa: E731
         hole = max(config.clearance, resolve_hole_clearance(pcb, config), NPTH_TO_TRACK_CLEARANCE)
@@ -80,6 +81,7 @@ class Room:
 
     def moved(self, tracks):
         """TRACKS are gone from the board, or new on it"""
+        self._alive += tracks
         for l in {s.layer for s in tracks}:
             self._read(l)
             ends, whose = np.array([(s.start_x, s.start_y, s.end_x, s.end_y) for s in tracks if s.layer == l]), {s.net_id for s in tracks if s.layer == l}
@@ -109,32 +111,38 @@ class Room:
         # (an area with a rule of its own that lies here: its clearance where it is the larger, and none of it where it draws tracks wider)
         areas = [r for r in self.regions if layer in r.layers and r.polygon.intersects(piece.buffer(reach + half))]
         least = max((r.value for r in areas if r.value is not None), default=0.0)
-        shapes, needs, whom = [], [], []
+        shapes, needs, whom, names_ = [], [], [], []
 
-        def add(shape, need, what, net=0):
+        def add(shape, need, what, net=0, name=None):
             shapes.append(shape)
             needs.append(need + half)
             whom.append((what, net))
+            names_.append(name)
         skip = lambda net=0: mine is not None and (net in nets) != mine                                        # noqa: E731
         keep = lambda net, asks: own_gap if net in nets else max(least, *(asks(n) for n in nets)) + SPARE      # noqa: E731
         ends, halves, whose, ids, boxes = self._tracks[layer]
         at = np.flatnonzero((boxes[:, 0] < x1) & (boxes[:, 2] > x0) & (boxes[:, 1] < y1) & (boxes[:, 3] > y0)) if len(ends) else ()
+        asks, lines = {}, self._lines
         for i in at:
             net = int(whose[i])
             if ids[i] not in own and net not in without and not skip(net):
-                add(shapely.LineString([ends[i, :2], ends[i, 2:]]), halves[i] + keep(net, lambda n: self.apart(n, net, layer)), 'track', net)
+                if net not in asks:
+                    asks[net] = keep(net, lambda n: self.apart(n, net, layer))                                 # noqa: B023
+                if ids[i] not in lines:
+                    lines[ids[i]] = shapely.LineString([ends[i, :2], ends[i, 2:]])
+                add(lines[ids[i]], halves[i] + asks[net], 'track', net, ids[i])
         disc, whose = self.vias[layer]
         for i in np.flatnonzero((np.abs(disc[:, 0] - (x0 + x1) / 2) < (x1 - x0) / 2) & (np.abs(disc[:, 1] - (y0 + y1) / 2) < (y1 - y0) / 2)):
             net = int(whose[i])
             if skip(net):
                 continue
-            add(shapely.Point(disc[i, :2]), disc[i, 2] + keep(net, lambda n: self.apart(n, net, layer, 'layer')), 'via', net)
+            add(shapely.Point(disc[i, :2]), disc[i, 2] + keep(net, lambda n: self.apart(n, net, layer, 'layer')), 'via', net, (layer, 'via', i))
         its, tree = self.pads.get(layer, ((), None))
         for i in tree.query(ground) if its else ():
             p, core, r = its[i]
             if skip(p.net_id):
                 continue
-            add(core, r + keep(p.net_id, lambda n: self.config.pad_pair_clearance(p, n, layer, other_type='track')), 'pad', p.net_id)
+            add(core, r + keep(p.net_id, lambda n: self.config.pad_pair_clearance(p, n, layer, other_type='track')), 'pad', p.net_id, (layer, 'pad', i))
         its, tree = self.fixed
         names = [self.pcb.nets[n].name for n in nets if n in self.pcb.nets]
         for i in tree.query(ground) if its and not skip() else ():
@@ -148,7 +156,15 @@ class Room:
             return [], []
         shapes, needs = np.array(shapes, object), np.array(needs)
         near = np.flatnonzero(shapely.distance(shapes, piece) < needs + reach)
-        return shapely.buffer(shapes[near], needs[near], quad_segs=8), [whom[i] for i in near]
+        # (what lies there is asked for over and over, mostly with the same mm beside it)
+        keys = [(names_[i], needs[i]) if names_[i] is not None else None for i in near]
+        new = [k for k, key in enumerate(keys) if key is None or key not in self._wide]
+        grown = shapely.buffer(shapes[near[new]], needs[near[new]], quad_segs=8)
+        self._wide.update((keys[k], g) for k, g in zip(new, grown) if keys[k] is not None)
+        fresh, out = dict(zip(new, grown)), np.empty(len(near), object)
+        for k, key in enumerate(keys):
+            out[k] = fresh[k] if k in fresh else self._wide[key]
+        return out, [whom[i] for i in near]
 
     def in_the_way(self, layer, a, b, nets, half, reach, own_gap, own=()):
         """{('track', 'via', 'pad' or 'area', its net): mm2} of the ground within REACH to either side of the piece that each thing near takes from a meander"""
@@ -171,13 +187,21 @@ class Room:
             key = layer, a, b, half, far, gap, without
             if key not in self._seen:
                 off = far + half + self.far
-                self._seen[key] = ((min(a[0], b[0]) - off, min(a[1], b[1]) - off, max(a[0], b[0]) + off, max(a[1], b[1]) + off), frozenset(nets),
-                                   self._free(layer, a, b, far, self._near(layer, a, b, nets, half, far, own_gap, own, without, gap is not None)[0]))
+                box = min(a[0], b[0]) - off, min(a[1], b[1]) - off, max(a[0], b[0]) + off, max(a[1], b[1]) + off
+                # (a try that is taken back brings back the tracks that were there: what was found with them holds again)
+                _ends, _halves, whose, ids, boxes = self._tracks[layer]
+                mine = np.isin(whose, nets) == (gap is not None)
+                there = tuple(ids[i] for i in np.flatnonzero(mine & (boxes[:, 0] < box[2]) & (boxes[:, 2] > box[0]) & (boxes[:, 1] < box[3]) & (boxes[:, 3] > box[1]))) if ids else ()
+                known = key, tuple(nets), frozenset(own), there
+                if known not in self._known:
+                    self._known[known] = self._free(layer, a, b, far, self._near(layer, a, b, nets, half, far, own_gap, own, without, gap is not None)[0])
+                self._seen[key] = box, frozenset(nets), self._known[known]
             got = self._seen[key][2]
             out = got if out is None else (got[0], np.minimum(out[1], got[1]), np.minimum(out[2], got[2]))
         t, *free = out
         end = (t < rim) | (t > math.dist(a, b) - rim)
-        return t, *(np.where(end, 0.0, np.minimum(f, reach)) for f in free)
+        # (no choice between bumps that are worth the same hangs on the last digits)
+        return t, *(np.round(np.where(end, 0.0, np.minimum(f, reach)), 9) for f in free)
 
     @staticmethod
     def _free(layer, a, b, reach, shapes):
@@ -188,23 +212,31 @@ class Room:
         (ux, uy), free = ((b[0] - a[0]) / length, (b[1] - a[1]) / length), [np.full(len(t), reach) for _ in range(2)]
         if not len(shapes):
             return t, *free
-        out = shapely.union_all(shapes)
-        for side, off in ((0, BEGINS), (1, -BEGINS)):
-            free[side][shapely.contains_xy(out, a[0] + ux * t - uy * off, a[1] + uy * t + ux * off)] = 0.0
-        rings = [np.asarray(r.coords) for g in shapely.get_parts(out) for r in (g.exterior, *g.interiors)]
-        p, q = np.vstack([r[:-1] for r in rings]), np.vstack([r[1:] for r in rings])
+        # (each shape by itself: the first edge on the way out is one of the shape it belongs to, and a place inside any of them is inside all of them together)
+        shapes = shapely.get_parts(shapes)
+        rings, of = shapely.get_rings(shapes, return_index=True)
+        ends, ring = shapely.get_coordinates(rings, return_index=True)
+        same = ring[1:] == ring[:-1]
         # (along the piece and aside from it)
-        (s0, h0), (s1, h1) = (((e[:, 0] - a[0]) * ux + (e[:, 1] - a[1]) * uy, (e[:, 1] - a[1]) * ux - (e[:, 0] - a[0]) * uy) for e in (p, q))
+        along, aside = (ends[:, 0] - a[0]) * ux + (ends[:, 1] - a[1]) * uy, (ends[:, 1] - a[1]) * ux - (ends[:, 0] - a[0]) * uy
+        low, high = np.full(len(shapes), np.inf), np.full(len(shapes), -np.inf)
+        np.minimum.at(low, of[ring], aside)
+        np.maximum.at(high, of[ring], aside)
+        for side, off in ((0, BEGINS), (1, -BEGINS)):
+            its = shapes[(low <= off) & (high >= off)]
+            if len(its):
+                free[side][shapely.contains_xy(its[:, None], (a[0] + ux * t - uy * off)[None], (a[1] + uy * t + ux * off)[None]).any(axis=0)] = 0.0
+        s0, h0, s1, h1 = (e[same] for e in (along[:-1], aside[:-1], along[1:], aside[1:]))
         on = (np.maximum(s0, s1) >= 0) & (np.minimum(s0, s1) <= length) & (np.minimum(h0, h1) <= reach) & (np.maximum(h0, h1) >= -reach)
-        for x, y, u, v in zip(s0[on], h0[on], s1[on], h1[on]):
-            if u < x:
-                x, y, u, v = u, v, x, y
-            i, j = np.searchsorted(t, (x - 1e-9, u + 1e-9))
-            if i == j:
-                continue
-            for h in ([y + (v - y) * (t[i:j] - x) / (u - x)] if u > x + 1e-9 else [np.full(j - i, y), np.full(j - i, v)]):
-                for f, its in zip(free, (h, -h)):
-                    f[i:j] = np.where(its >= BEGINS, np.minimum(f[i:j], its), f[i:j])
+        s0, h0, s1, h1 = (np.where(back, y, x)[on] for back in [s1 < s0] for x, y in ((s0, s1), (h0, h1), (s1, s0), (h1, h0)))
+        first, last = np.searchsorted(t, s0 - 1e-9), np.searchsorted(t, s1 + 1e-9)
+        n = last - first
+        edge, at = np.repeat(np.arange(len(n)), n), np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n) + np.repeat(first, n)
+        long = s1 - s0 > 1e-9
+        for h in (np.where(long[edge], h0[edge] + (h1 - h0)[edge] * (t[at] - s0[edge]) / np.where(long, s1 - s0, 1.0)[edge], h0[edge]), np.where(long, np.inf, h1)[edge]):
+            for f, its in zip(free, (h, -h)):
+                ok = (its >= BEGINS) & (its < np.inf)
+                np.minimum.at(f, at[ok], its[ok])
         return t, *free
 
 
@@ -212,6 +244,12 @@ def _on_lattice(half, cut):
     """(the step, in how many of it HALF an arms' distance goes, in how many a corner cut by CUT)"""
     n = max(1, round(half / STEP))
     return half / n, n, max(1, math.ceil(cut * n / half - 1e-9))
+
+
+def fits(length, half, cut):
+    """whether a piece as long as LENGTH has the places for a single bump"""
+    h, n, m = _on_lattice(half, cut)
+    return int(length / h + 1e-9) >= 2 * n + 2 * m
 
 
 def bumps(t, left, right, half, cut):
@@ -285,23 +323,35 @@ def follows(one, two, half):
 def just(its, need, half, cut):
     """(mm, bumps): of the bumps ITS the fewest that follow one another and gain NEED mm, the longest where there are several such,
     their longest arms then cut down to it. All of them where they gain no more"""
-    if gained(its, half, cut) <= need:
-        return gained(its, half, cut), its
+    every = gained(its, half, cut)
+    if every <= need:
+        return every, its
     _h, n, m = _on_lattice(half, cut)
-    least = 2 * m * half / n
-    whole = lambda part: (part[0][2] >= least - 1e-9 and part[-1][2] >= least - 1e-9                          # noqa: E731
-                          and all(follows(a, b, half) or min(a[2], b[2]) >= least - 1e-9 for a, b in zip(part, part[1:])))
+    least, corner = 2 * m * half / n, CUT * (m * half / n)
+    # (what all up to each bump reach; how many of them follow the one before; how many places before it no arm of the full height stands on)
+    tall, held, reach, on, low = [b[2] >= least - 1e-9 for b in its], [False] + [follows(a, b, half) for a, b in zip(its, its[1:])], [0.0], [0], [0]
+    for i, (_x, _q, r) in enumerate(its):
+        reach.append(reach[-1] + 2 * r)
+        on.append(on[-1] + held[i])
+        low.append(low[-1] + (i > 0 and not held[i] and not (tall[i - 1] and tall[i])))
     for k in range(1, len(its) + 1):
-        parts = [p for p in (its[i:i + k] for i in range(len(its) - k + 1)) if whole(p) and gained(p, half, cut) >= need]
-        if parts:
-            its = max(parts, key=lambda p: gained(p, half, cut))
+        best = None
+        for i in range(len(its) - k + 1):
+            if tall[i] and tall[i + k - 1] and low[i + k] == low[i + 1]:
+                gain = reach[i + k] - reach[i] - (2 * k - on[i + k] + on[i + 1]) * corner
+                if gain >= need and (best is None or gain > best[0] + 1e-12):
+                    best = gain, i
+        if best:
+            its = its[best[1]:best[1] + k]
             break
-    low, high = least, max(r for *_b, r in its)
-    lower = lambda top: [(x, q, min(r, top)) for x, q, r in its]                                             # noqa: E731
+    # (their longest arms as long as each other)
+    arms, tops = (2 * len(its) - sum(follows(a, b, half) for a, b in zip(its, its[1:]))) * corner, [r for *_b, r in its]
+    low, high = least, max(tops)
     for _ in range(40):
         top = (low + high) / 2
-        low, high = (low, top) if gained(lower(top), half, cut) >= need else (top, high)
-    return gained(lower(high), half, cut), lower(high)
+        low, high = (low, top) if 2 * sum(min(r, top) for r in tops) - arms >= need else (top, high)
+    its = [(x, q, min(r, high)) for x, q, r in its]
+    return gained(its, half, cut), its
 
 
 def line_of(a, b, its, half, cut):

@@ -92,7 +92,7 @@ A line for each group and one for all (of the board in the picture):
     The clock arrives 114 ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling
   DDR group byte_lane_0, U3 to U4: 11 net(s), 10 of them more than 10 ps from their strobe, the farthest 141 ps; now 3, the farthest 55 ps: good for a DDR3 at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1066 (AMD UG933); RAM_D1 45 ps (7.7 mm) too early (RAM_D10 and RAM_UDQS+ beside it), RAM_D3 29 ps (4.1 mm) too early (RAM_D8 and RAM_CKE beside it), RAM_D5 11 ps (1.5 mm) too early (RAM_LDM and RAM_D7 beside it)
   DDR group byte_lane_1, U3 to U4: 11 net(s), 8 of them more than 10 ps from their strobe, the farthest 85 ps; now 0, the farthest 4 ps: good for a DDR3 at its top speed (AMD UG933)
-  Lengths matched: 42 net(s) out of their group's limits, 16 now; 454 bump(s) on 35 net(s), 576.81 mm more track
+  Lengths matched: 42 net(s) out of their group's limits, 16 now; 455 bump(s) on 35 net(s), 576.81 mm more track
 ```
 
 Twelve addresses of this board stay too late for its clock. One of the clock's two tracks runs straight for 3 mm in all and has used what a meander there gives, and a pair can go no further than the poorer of its tracks: that is for the route to mend, not for a meander.

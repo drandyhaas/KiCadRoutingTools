@@ -246,7 +246,7 @@ class _Tuner:
         self.far = set()            # those that stayed short with bumps of SHORT_REACH: theirs reach FAR_REACH from the start
         self.refused = {}           # {a piece: how far a bump may reach there after one that reached further was refused}
         self.laid = []              # [([(net, layer, width, those that went, those that came)], how many bumps, [those that may be drawn anew])], in turn
-        self._ps, self._whole, self._runs = {}, {}, {}
+        self._ps, self._whole, self._runs, self._bumps = {}, {}, {}, {}
 
     def has(self, net, unit):
         """how long the net is now, in mm or in ps"""
@@ -374,8 +374,17 @@ class _Tuner:
 
     def gives(self, pieces, reach, unit):
         """what the longest meanders on the PIECES give, each by itself"""
-        its = [(p, *meander_room.bumps(*self.on(p, reach), p.step, p.cut)) for p in pieces]
-        return sum(mm * self.rate(p, bumps, unit) for p, mm, bumps in its if bumps)
+        return sum(mm * self.rate(p, bumps, unit) for p in pieces for mm, bumps in [self.bumps(p, reach)] if bumps)
+
+    def bumps(self, p, reach):
+        """(mm, [bump]) of the longest meander on a piece, each worked out once for the ground as it is"""
+        if not meander_room.fits(math.dist(p.a, p.b), p.step, p.cut):
+            return 0.0, []
+        t, left, right = self.on(p, reach)
+        key = p.step, p.cut, t[-1], left.tobytes(), right.tobytes()
+        if key not in self._bumps:
+            self._bumps[key] = meander_room.bumps(t, left, right, p.step, p.cut)
+        return self._bumps[key]
 
     def most(self, net, reach, unit, mate=None):
         """what NET could be longer by, in its UNIT, each of its pieces by itself; of a pair, as `_draw` draws it out: with its partner MATE, where both
@@ -411,7 +420,8 @@ class _Tuner:
             _rank, gain, mm, its, p = best
             if unit == 'ps':
                 gain, mm, its = self.exact(p, its, mm, gain, need - done, spare - mm_in_all)
-            if self.lay(p, its):
+            # (the smallest bump there is may be more than a rule still lets it have)
+            if mm <= spare - mm_in_all + 1e-6 and self.lay(p, its):
                 done, mm_in_all = done + gain, mm_in_all + mm
             else:
                 self.refused[p.key] = max(r for _x, _q, r in its) / 2
@@ -549,6 +559,19 @@ class _Tuner:
         for its, bumps, free in gone:
             self._swap(its, free)
             self.laid.append((its, bumps, free))
+
+    def unclear(self, given):
+        """those of the meanders GIVEN back (`again`) that are too near to another net's track as the board stands, as far as they still lie there: one that was drawn out when they were drawn
+        may lie straight again"""
+        out, there = [], {id(s) for s in self.pcb.segments}
+        for entry in given:
+            for k, (net, layer, width, was, new) in enumerate(entry[0]):
+                other = entry[0][1 - k] if len(entry[0]) == 2 and self.pairs.get(net) == entry[0][1 - k][0] else None
+                clears = self.beside[k].of(net, other[0], layer, width, was, other[4]) if other else lambda p, q: self.clears(*p, *q, layer, net, width)          # noqa: B023
+                if not all(clears((s.start_x, s.start_y), (s.end_x, s.end_y)) for s in new if id(s) in there):
+                    out.append(entry)
+                    break
+        return out
 
     def _swap(self, its, free):
         """tracks for others and nobody asked, for all of it was so before: ITS [(net, layer, width, those that go, those that come)], FREE those of
@@ -776,7 +799,7 @@ class _Wave:
 
     def run(self):
         """its nets drawn out, and anew where one stayed short: with the arms of its neighbours closer, and with all brought first to where the last can come"""
-        tuner, best, seen = self.tuner, None, {}
+        tuner, best, seen, doubt = self.tuner, None, {}, []
         self.first, self.level = {}, {}
         self.say(0, 0, 'Lengths: the room beside the nets...')
         mark, room = tuner.mark(), self.rooms(self.held())
@@ -798,7 +821,8 @@ class _Wave:
             left = self.undone()
             # (a turn that wins less than a twentieth is the last)
             enough = best and left[0] >= best[0][0] and left[1] > 0.95 * best[0][1] and self.first
-            if not best or left < best[0]:
+            # (nor does one count that leaves a meander too near to what lies beside it by now)
+            if (not best or left < best[0]) and not tuner.unclear(doubt):
                 best = left, tuner.laid[mark[0]:]
             if not short or enough or turn == TURNS:
                 break
@@ -812,7 +836,9 @@ class _Wave:
             tuner.close |= close
             tuner.far |= short
             anew |= {tuner.pairs[n] for n in anew if n in tuner.pairs}
-            tuner.again([e for e in gone if not any(net in anew for net, *_rest in e[0])])
+            back = [e for e in gone if not any(net in anew for net, *_rest in e[0])]
+            tuner.again(back)
+            doubt = tuner.unclear(back)
         tuner.back_to(mark)
         tuner.again(best[1])
 
