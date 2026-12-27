@@ -3617,11 +3617,31 @@ def release_fill_models(pcb_data):
                 ents[i] = (_gone, e[1])
 
 
+class _NoModel:
+    """What the cache holds of a pour whose model could not be made: `ok` is
+    False, as of a model with nothing to say, and `why` is what went wrong."""
+    ok = False
+
+    def __init__(self, why):
+        self.why = why
+
+
+def why_no_model(pcb_data, zone) -> str:
+    """Why `zone` has no fill model on `pcb_data`, '' where none was asked for
+    or it has one. NO MODEL IS NOT A SOLID POUR (#2290): nobody knows what the
+    pour joins, so no reader may take the pads it covers for joined."""
+    m = (getattr(pcb_data, _CACHE_ATTR, None) or {}).get(
+        (zone.net_id, zone.layer, id(zone)))
+    return getattr(m, 'why', '')
+
+
 def _cached_model(pcb_data, zone):
     """(model, built) for `zone` from `pcb_data`'s cache: built when there is
     none, and made anew -- from the cached one where that can be done
     (ZoneFillModel.updated), else built -- when the cached one no longer
-    matches the board's copper."""
+    matches the board's copper. A pour whose model cannot be made (the
+    memory, an outline the sums cannot take) is said once and kept so
+    (_NoModel)."""
     cache = getattr(pcb_data, _CACHE_ATTR, None)
     if cache is None:
         cache = {}
@@ -3643,9 +3663,16 @@ def _cached_model(pcb_data, zone):
         # cache dropped): one left behind by a board that is gone, or by this
         # board, is brought up to it the same way where it can be.
         _upd = _left_behind(pcb_data, zone)
-    m = _upd(pcb_data, zone) if _upd is not None else None
-    if m is None:
-        m = ZoneFillModel(pcb_data, zone)
+    try:
+        m = _upd(pcb_data, zone) if _upd is not None else None
+        if m is None:
+            m = ZoneFillModel(pcb_data, zone)
+    except Exception as e:                                      # noqa: BLE001
+        m = _NoModel(f'{type(e).__name__}: {e}'.rstrip(': '))
+        net = (getattr(pcb_data, 'nets', None) or {}).get(zone.net_id)
+        print(f"  WARNING: no fill model of the pour of "
+              f"{getattr(net, 'name', None) or zone.net_id} on {zone.layer} "
+              f"({m.why}): the pads it covers are not taken for joined")
     cache[key] = m
     _leave_behind(pcb_data, zone, m)
     # A zone already published for the zone-object lookup gets the fresh

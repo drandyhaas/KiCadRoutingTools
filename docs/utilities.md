@@ -1181,6 +1181,12 @@ always says whether the cross-check ran, agreed, changed something, or could
 not run (no `kicad-cli`, a DRC timeout), so a silent clean pass is never
 ambiguous. `KICAD_NO_GRADE_RECONCILE=1` disables it.
 
+**A pour the check cannot model joins nothing.** What a pour joins is read off a
+model of its fill, whatever the size of the board (#2290). Should the model of one
+fail (the memory, an outline it cannot take), the pads that hang on that pour alone
+are listed as `NOT JUDGED`, with the reason, and the net is an issue; where the
+cross-check runs, KiCad's answer replaces it.
+
 Exit 0 when every checked net is connected, 1 when any issue is found, 2 when
 `--nets` / `--component` matched no net at all (nothing was graded).
 
@@ -3506,7 +3512,10 @@ joins lacking at the same of both (a net in three pieces lacks two), so a
 pass that closes nets at the cost of new violations is kept and its grade says
 so. The first pass that is not kept ends the passes at its sizes, and a tie keeps
 the earlier board. After one of the last steps (7 to 13) a net that reads open and
-did not before is asked of KiCad's own fill as well, where there is a KiCad.
+did not before is asked of KiCad's own fill as well, where there is a KiCad. So is,
+at any pass, a net on a pour that `check_connected` could make no model of; with no
+KiCad to ask it counts as open, and the summary (`unjudged`, `{net: the pour, and
+why}`) and a line at the end say that nobody judged it.
 
 Two variables of the environment change the passes after a rung's first;
 each is off unless set, and with neither set the chain is as described above:

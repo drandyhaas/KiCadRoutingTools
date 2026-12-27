@@ -2918,6 +2918,8 @@ def tap_nets(pcb, tap_ids, model_of=None, pieces=False):
 
         def contains_xy(self, xs, ys):
             xs, ys = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+            if self.fill is None:       # (no model of its fill: where it lies nobody knows, so no via is taken for joined)
+                return np.zeros(len(xs), dtype=bool)
             ok = shapely.contains_xy(self.geom, xs, ys)
             if self.fill is not None and self.main:
                 f = self.fill

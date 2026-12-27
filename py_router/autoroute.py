@@ -1671,7 +1671,9 @@ _CONN_PROBE = (
     "print('AUTOROUTE_OPEN: ' + json.dumps(sorted({i['net_name'] for i in issues"
     " if i.get('net_name')})))\n"
     "print('AUTOROUTE_JOINS: %d' % sum(max(1, (i.get('num_components') or 2) - 1) for i in issues"
-    " if i.get('net_name')))\n")
+    " if i.get('net_name')))\n"
+    "print('AUTOROUTE_UNJUDGED: ' + json.dumps({i['net_name']: ', '.join(sorted({'%s (%s)' % tuple(p) for p in i['unread_pours']}))"
+    " for i in issues if i.get('unjudged_pads')}))\n")
 
 
 #: Prints what KiCad's own check finds unconnected on a board (kicad_oracle.links_on_the_board), {net: links} as one JSON
@@ -1979,6 +1981,7 @@ class Chain(ChainEvents):
         self.finish = False         # (--finish: the last steps on a board that another chain has routed)
         self.lengths = None         # ({net: what it is out of its length group's limits} on the board to ship, once match_lengths has run on it)
         self.timing = None          # (how far from its strobe or clock the farthest net of each DDR group arrives there, memory_timing)
+        self.unjudged = {}          # ({net: its pour, and why no model of it could be made} of the last grade's open nets nobody could judge)
         # the chain input's declared minimum clearance, which a relaxed
         # class is measured against (#2060)
         self.board_min = declared_min_clearance(baseline) if baseline else None
@@ -1995,7 +1998,9 @@ class Chain(ChainEvents):
     def open_nets(self, board, kicad=False):
         """(the nets check_connected reports open on BOARD, the joins they still lack: a net in three pieces lacks two), or
         None when it could not say. Its KiCad cross-check, which takes KiCad's own fill for a pour where our model of one is
-        too coarse to see a pad in it, is asked with KICAD only"""
+        too coarse to see a pad in it, is asked with KICAD only -- and where a net hangs on a pour the check could make no
+        model of: "not known" is neither open nor joined. `self.unjudged` {net: the pour, and why}: those not even KiCad
+        could be asked about, counted open"""
         self.say('Grading: which nets are open' + (', by KiCad\'s own fill...' if kicad else '...'))
         env = _child_env()
         if not kicad:
@@ -2006,6 +2011,15 @@ class Chain(ChainEvents):
         if r.returncode or not m:
             return None
         nets, j = json.loads(m.group(1)), re.search(r'^AUTOROUTE_JOINS: (\d+)$', r.stdout, re.M)
+        u = re.search(r'^AUTOROUTE_UNJUDGED: (\{.*\})$', r.stdout, re.M)
+        blind = json.loads(u.group(1)) if u else {}
+        if blind and not kicad:
+            print("  grade: no fill model of a pour " + ', '.join(f"{n} hangs on: {w}" for n, w in sorted(blind.items())) + "; asking KiCad",
+                  flush=True)
+            asked = self.open_nets(board, kicad=True)
+            if asked is not None:
+                return asked
+        self.unjudged = blind
         return nets, int(j.group(1)) if j else len(nets)
 
     def kicad_links(self, board):
@@ -2051,6 +2065,7 @@ class Chain(ChainEvents):
             return None
         ungraded = ungraded_rule_names(d)
         return {'open': len(open_nets), 'open_nets': open_nets, 'joins': joins, 'drc': int(d['violations']),
+                'unjudged': dict(self.unjudged),
                 'drc_by_type': dict(d.get('by_type') or {}),
                 'drc_items': _named_items(d),
                 # #2060: what the count is not -- the .kicad_dru rules it
@@ -4194,6 +4209,8 @@ def main():
                'open_nets': grade['open_nets'] if grade else None,
                # what KiCad's own check finds unconnected, {net: links}; None: no KiCad was there to ask
                'kicad_links': links,
+               # the open nets nobody could judge, {net: its pour, and why no model of it could be made}
+               'unjudged': grade.get('unjudged', {}) if grade else None,
                'drc': grade['drc'] if grade else None,
                'drc_items': grade['drc_items'] if grade else None,
                # #2060: `drc` is check_drc's count at the classes the board
@@ -4243,6 +4260,9 @@ def main():
                   + ', '.join(f"{n} ({k} link(s))" for n, k in sorted(unseen.items())), flush=True)
         for n, why in summary['no_way'].items():
             print(f"AUTOROUTE: no order of routing closes {n}: {why}", flush=True)
+        for n, why in summary['unjudged'].items():
+            print(f"AUTOROUTE: whether {n} is joined could not be judged: no fill model of its pour on {why}, and no KiCad to ask",
+                  flush=True)
     if summary['thin_supplies']:
         print("AUTOROUTE: supplies with no pour in tracks narrower than asked of them: " + ', '.join(
             f"{n} {r['under_mm']:g} of {r['length_mm']:g} mm under {r['asked_mm']:g} mm"

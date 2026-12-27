@@ -14,7 +14,7 @@ import math
 import fnmatch
 import re
 from typing import List, Dict, Set, Tuple, Optional
-from collections import defaultdict
+from collections import Counter, defaultdict
 from kicad_parser import (parse_kicad_pcb, Segment, Via, Pad, PCBData, Zone, pad_on_layer,
                           pad_drill_capsule)
 from net_queries import expand_pad_layers
@@ -1300,8 +1300,8 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
             (#1063) passes True so a removal never leaves an annulus-only
             joint KiCad grades open.
         fill_model_for: zone -> fill model, replacing the board's cached
-            model as the zone credit's source (None from it = no model, the
-            legacy blob). Default None reads the cached model. The graze
+            model as the zone credit's source (None from it = no model, no
+            credit). Default None reads the cached model. The graze
             prune passes plane_fill_model.trusted_zone_model (#1581) to grade
             a removal that leaves copper joined only by the pour.
         stable_zone_hubs: join a pour's points through its LAST point (a pad's
@@ -1317,6 +1317,10 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
         - num_components: int - number of disconnected components
         - pad_components: dict mapping pad location to component id
         - disconnected_pads: list of pad locations not connected to the main component
+        - unjudged_pads: those of them a pour whose fill could not be modelled
+          may join to it. Such a pour joins nothing here: what it joins is
+          not known, and "not known" is not "connected" (#2290)
+        - unread_pours: [(layer, why)] of the pours so left out
         - debug_info: dict with detailed component info (when verbose=True)
     """
     if zones is None:
@@ -1517,6 +1521,7 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     # Connect points through zones (power planes)
     # All points on the same layer that are inside the same zone are connected
     zone_repr_id = {}  # zone_idx -> a representative point id credited to the zone
+    unread_points, unread_pours = {}, []    # of the pours no model could be made of
     for zone_idx, zone in enumerate(zones):
         zone_layer = zone.layer
         # Validator-parity fill model (KiCad semantics): when the caller
@@ -1524,23 +1529,26 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
         # the SAME fill COMPONENT -- the outline-blob union credited pruned
         # islands (a dogbone via's pinched ring deep in a BGA field graded
         # plane-connected while open at fab; 7 phantom balls on ottercast,
-        # and step8's repair skipped them for the same reason). Points the
-        # model cannot answer (no scipy, oversize zone, out of bbox) keep the
-        # legacy blob credit.
-        _zm = None
+        # and step8's repair skipped them for the same reason). A caller that
+        # hands over no board, for a zone nobody has built a model of yet,
+        # gets the legacy blob credit; a pour whose model was asked for and
+        # could not be made joins nothing, and says so (unread).
+        _zm, _why = None, None
         try:
             if fill_model_for is not None:
                 _zm = fill_model_for(zone)
             elif pcb_data is not None:
-                from plane_fill_model import get_zone_model
+                from plane_fill_model import get_zone_model, why_no_model
                 _zm = get_zone_model(pcb_data, zone)
+                _why = why_no_model(pcb_data, zone) if _zm is None else None
             else:
                 # No pcb_data (removal-pass call sites): a model built
                 # earlier for this same zone OBJECT still applies.
                 from plane_fill_model import lookup_zone_model
                 _zm = lookup_zone_model(zone)
-        except Exception:
-            _zm = None
+        except Exception as _e:
+            _zm, _why = None, f'{type(_e).__name__}: {_e}'.rstrip(': ')
+        _unread = _zm is None and (fill_model_for is not None or pcb_data is not None)
         # Find all points on this zone's layer
         points_on_layer = [(x, y, layer, pid, size) for x, y, layer, pid, size in all_points
                            if layer == zone_layer]
@@ -1569,6 +1577,9 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                 if zone_credit_validator is not None and \
                         not zone_credit_validator(x, y, zone.layer):
                     continue
+                if _unread:
+                    unread_points.setdefault(zone_idx, []).append(pid)
+                    continue
                 if _zm is None:
                     _on = None
                 elif point_info[pid][0] == 'pad':
@@ -1584,7 +1595,7 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                         # pruned-island over-credit class.
                         continue
                     if strict_fragments:
-                        # no model at all (scipy absent / oversize zone):
+                        # no model at all (no board handed over):
                         # keep the legacy blob but DISCLOSE it -- callers
                         # print a degraded-credit note off the graph flag.
                         _zone_blob_fallback = True
@@ -1593,6 +1604,9 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                     # (none: the fill provably does not touch this point, no credit)
                     for _c in _on:
                         points_by_comp.setdefault(_c, []).append(pid)
+
+        if _unread and unread_points.get(zone_idx):
+            unread_pours.append((zone_layer, _why or 'no fill model'))
 
         # Connect points that share a fill component
         if stable_zone_hubs:
@@ -1978,6 +1992,8 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
             'num_components': 0,
             'pad_components': {},
             'disconnected_pads': [],
+            'unjudged_pads': [],
+            'unread_pours': [],
             'message': 'No pads found for this net',
             'debug_info': None,
             'graph': graph,
@@ -1993,6 +2009,18 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     main_root = max(root_counts.keys(), key=lambda r: root_counts[r])
 
     disconnected = _open_pads(pad_roots, pad_locations, main_root)
+    unjudged = []
+    if unread_points and disconnected:
+        # (the pads that would hang together were these pours whole)
+        whole = UnionFind()
+        for a, b in edges:
+            whole.union(a, b)
+        for pids in unread_points.values():
+            for pid in pids[1:]:
+                whole.union(pids[0], pid)
+        roots = [whole.find(pid) for pid in pad_ids]
+        still = _open_pads(roots, pad_locations, Counter(roots).most_common(1)[0][0])
+        unjudged = [loc for loc in disconnected if loc not in still]
 
     # Build debug info if verbose
     debug_info = None
@@ -2037,6 +2065,8 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
         'num_components': len(unique_roots),
         'pad_components': {loc: uf.find(pid) for pid, loc in zip(pad_ids, pad_locations)},
         'disconnected_pads': disconnected,
+        'unjudged_pads': unjudged,
+        'unread_pours': unread_pours if unjudged else [],
         'message': None,
         'debug_info': debug_info,
         'graph': graph,
@@ -2694,6 +2724,10 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                 'message': result.get('message'),
                 'debug_info': result.get('debug_info')
             }
+            if result['unjudged_pads']:
+                # (KiCad's refill below has the last word on it, where it runs)
+                issue['unjudged_pads'] = result['unjudged_pads']
+                issue['unread_pours'] = result['unread_pours']
 
             # Analyze the gap
             if verbose and result.get('debug_info'):
@@ -2810,6 +2844,14 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                 _recon['state'] = 'ran'
                 _recon['links'] = len(_links)
                 _linked_nets = {lk[0] for lk in _links}
+                # A net this check could not judge (no model of its pour) is
+                # KiCad's to judge: its row, or none, replaces ours.
+                for _i in [i for i in issues if i.get('unjudged_pads')]:
+                    issues.remove(_i)
+                    _nl = sum(lk[0] == _i['net_name'] for lk in _links)
+                    print(f"  {_i['net_name']}: no fill model of its pour on "
+                          f"{', '.join(l for l, _w in _i['unread_pours'])}: KiCad's "
+                          f"refill finds {f'{_nl} link(s) open' if _nl else 'it joined'}")
                 _reclass = [i for i in issues
                             if i['net_id'] in _zone_issue_ids
                             and i['net_name'] not in _linked_nets]
@@ -3028,6 +3070,11 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                             print(f"      ({loc[0]:.2f}, {loc[1]:.2f}) on {loc[2]} [{loc[3]}]")
                         if len(issue['disconnected_pads']) > 5:
                             print(f"      ... and {len(issue['disconnected_pads']) - 5} more")
+                    if issue.get('unjudged_pads'):
+                        _pads = issue['unjudged_pads']
+                        print(f"    NOT JUDGED: {len(_pads)} of them stand on a pour no fill model could be made of ("
+                              + '; '.join(f"{l}: {w}" for l, w in issue['unread_pours']) + "), and KiCad was not asked: "
+                              + ', '.join(f"{p[3]} ({p[0]:.2f}, {p[1]:.2f})" for p in _pads[:8]) + (', ...' if len(_pads) > 8 else ''))
                     if issue.get('gap_info'):
                         gap = issue['gap_info']
                         print(f"    Break location: {gap['message']}")
