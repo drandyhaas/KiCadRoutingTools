@@ -42,11 +42,11 @@ A board with no class above the lowest clearance a rescue may lay copper at
 """
 from __future__ import annotations
 
-import contextlib
-import io
 import math
 from collections import defaultdict
 from typing import Dict, List
+
+import rules_said
 
 #: check_drc's own grading tolerance (its default `clearance_margin`), so a
 #: pair this check passes is one check_drc and the step's drc_grazes pass.
@@ -63,7 +63,7 @@ def _pair_config(pcb_data, base, net_clearances, routed_net_ids=None):
     from kicad_dru import install_layer_clearances, install_pair_rule_channels
     layers = list(pcb_data.board_info.copper_layers or ['F.Cu', 'B.Cu'])
     cfg = GridRouteConfig(layers=layers, clearance=base)
-    with contextlib.redirect_stdout(io.StringIO()):
+    with rules_said.quietly():
         install_layer_clearances(cfg, None, None, pcb_data)
     cfg.set_net_clearances(dict(net_clearances), ())
     return cfg, install_pair_rule_channels(cfg, pcb_data, routed_net_ids)

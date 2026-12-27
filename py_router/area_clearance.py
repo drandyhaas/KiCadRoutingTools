@@ -63,6 +63,8 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+import rules_said
+
 #: how far past a tight area's edge a run's track is split, beyond its half
 #: width: the piece outside then stops this far short of the area, round cap
 #: included, so KiCad does not read it as in the area
@@ -100,7 +102,7 @@ _QUERY_PREFIXES = ('is_', 'get_', 'blocked_', 'rung_', 'segment_blocked',
                    'open_via', 'populated')
 
 
-_ANNOUNCED = set()
+_ANNOUNCED = set()          # rules_said.once's record of the rules named as skipped
 
 
 class Region:
@@ -2495,8 +2497,6 @@ def _part_regions(pcb_data, footprint, layers, clearance, track_width):
     """[(region, [(area or courtyard, its rule)])]: the rule regions a run at
     ``clearance`` and ``track_width`` reads on ``layers``, each with the
     areas / courtyards of it that ``footprint``'s pad field stands in."""
-    import contextlib
-    import io
     from shapely.geometry import box
     import os
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
@@ -2508,7 +2508,7 @@ def _part_regions(pcb_data, footprint, layers, clearance, track_width):
     from routing_config import GridRouteConfig
     from kicad_dru import install_layer_clearances
     cfg = GridRouteConfig(layers=copper, clearance=clearance, track_width=track_width)
-    with contextlib.redirect_stdout(io.StringIO()):
+    with rules_said.quietly():
         install_layer_clearances(cfg, None, None, pcb_data)
     area = getattr(cfg, 'area_clearance', None)
     if area is None:
@@ -2597,8 +2597,7 @@ def install(config, pcb_data) -> None:
               f"routes WITHOUT them")
     if area is not None:
         key = (getattr(pcb_data, 'source_path', '') or '', tuple(area.skipped))
-        if area.skipped and key not in _ANNOUNCED:
-            _ANNOUNCED.add(key)
+        if area.skipped and rules_said.once(_ANNOUNCED, key):
             for name, why in area.skipped:
                 kind, _, why = why.partition(': ')
                 if not kind.startswith('courtyard '):

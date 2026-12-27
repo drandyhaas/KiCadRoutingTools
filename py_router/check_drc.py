@@ -4101,14 +4101,13 @@ def board_design_rules(pcb_data):
     key = (path, tuple(stamp))
     if held is not None and held[0] == key:
         return held[1]
-    import contextlib
-    import io
+    import rules_said
     from routing_config import GridRouteConfig
     from kicad_dru import install_layer_clearances
     cfg = GridRouteConfig(layers=list(getattr(getattr(pcb_data, 'board_info', None),
                                               'copper_layers', None) or ['F.Cu', 'B.Cu']))
     try:
-        with contextlib.redirect_stdout(io.StringIO()):
+        with rules_said.quietly():
             install_layer_clearances(cfg, None, None, pcb_data)
         dr = getattr(cfg, 'rules', None)
     except Exception:                                            # noqa: BLE001

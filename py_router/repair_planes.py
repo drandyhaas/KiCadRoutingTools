@@ -65,6 +65,7 @@ from plane_blocker_detection import (find_route_blocker_from_frontier,
                                       find_via_position_blocker, via_site_copper)
 from terminal_colors import GREEN, RED, YELLOW, RESET
 import routing_defaults as defaults
+import rules_said
 from pcb_modification import bump_copper_epoch
 import re
 
@@ -1020,6 +1021,7 @@ def apply_net_widths(config, net_track_widths=None, netclass_width_floors=None):
     return config
 
 
+@rules_said.one_run
 def repair_planes(*args, via_span: Optional[List[str]] = None,
                   via_span_type: Optional[str] = None, **kwargs):
     """`_repair_planes_all`, on a via span when one is given (#1842), or when
@@ -1882,7 +1884,7 @@ def _repair_planes_all(
                     delattr(pcb_data, _PFM_CACHE_O)
             except Exception:
                 pass
-        except Exception as _e:
+        except (Exception, SystemExit) as _e:
             print(f"{RED}    immediate reconnect failed: {_e}{RESET}")
 
     for net_id, (net_name, net_zone_layers) in unique_nets.items():
@@ -2637,7 +2639,7 @@ def _repair_planes_all(
                 if _fail:
                     print(f"{RED}  {_fail} ripped net(s) could NOT be reconnected"
                           f"{RESET}")
-            except Exception as _e:
+            except (Exception, SystemExit) as _e:
                 print(f"{RED}  ripped-net reconnect pass failed: {_e}{RESET}")
 
             # RESTORE-ON-FAILURE custody (#88 for the repair front): a ripped
@@ -3325,7 +3327,7 @@ def _repair_planes_all(
                     print(f"  {RED}[{_nname}] guaranteed-join gate: "
                           f"{len(_r3b.get('disconnected_pads') or [])} pad(s) "
                           f"still disconnected -- ships incomplete{RESET}")
-            except Exception as _e:
+            except (Exception, SystemExit) as _e:
                 print(f"  {RED}[{_nname}] guaranteed-join gate failed: {_e}{RESET}")
 
 

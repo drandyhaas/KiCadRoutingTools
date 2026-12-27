@@ -1912,7 +1912,7 @@ class FanoutTab(wx.Panel):
                     'lattice_rungs': lattice_rungs}
         except RoutingCancelled:
             pass
-        except Exception as exc:                                # noqa: BLE001
+        except (Exception, SystemExit) as exc:                                # noqa: BLE001
             import traceback
             traceback.print_exc()
             self._operation_error = exc

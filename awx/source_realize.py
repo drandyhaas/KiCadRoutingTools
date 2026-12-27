@@ -32,6 +32,7 @@ from kicad_writer import (add_tracks_and_vias_to_pcb,  # noqa: E402
                           remove_vias_from_content)
 import ship_vias  # noqa: E402  a via in a pad declares Type VII (#962)
 from pcb_modification import remove_net_from_pcb_data  # noqa: E402
+import rules_said  # noqa: E402
 from bga_fanout import generate_bga_fanout  # noqa: E402
 import braid as te  # noqa: E402
 import escape_moves as em  # noqa: E402
@@ -387,13 +388,14 @@ def realize(board, src_choice, src_pad, byname, sref, out_path, log=print,
     # segment-segment DRC). The under-pad A* carries the exact registry of
     # every foreign track on the board, which a partial re-fan of an
     # already-fanned array needs.
-    tracks, vias_add, vias_rm, failed = generate_bga_fanout(
-        pcb.footprints[sref], pcb, net_filter=engine_filter(names, pcb),
-        layers=route_layers.stacked(pcb.board_info.copper_layers),
-        track_width=FAN_TRACK, clearance=FAN_CLEAR, via_size=te.VIA_SIZE,
-        via_drill=te.VIA_DRILL,
-        exit_margin=exit_margin_of(pcb, sref), escape_method='underpad', plane_drop='off',
-        escape_dir_hints=hints, net_clearances={})   # class-blind, as the plan (#1529)
+    with rules_said.spoken_for():       # (the bus step names the rules it does not hold itself: route_bus.region_sizes)
+        tracks, vias_add, vias_rm, failed = generate_bga_fanout(
+            pcb.footprints[sref], pcb, net_filter=engine_filter(names, pcb),
+            layers=route_layers.stacked(pcb.board_info.copper_layers),
+            track_width=FAN_TRACK, clearance=FAN_CLEAR, via_size=te.VIA_SIZE,
+            via_drill=te.VIA_DRILL,
+            exit_margin=exit_margin_of(pcb, sref), escape_method='underpad', plane_drop='off',
+            escape_dir_hints=hints, net_clearances={})   # class-blind, as the plan (#1529)
     at_fan_track(tracks)
     got = {t['net_id'] for t in tracks}
     ok = [nm for nm in names if byname[nm][0] in got]

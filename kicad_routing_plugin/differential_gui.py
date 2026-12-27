@@ -1200,7 +1200,7 @@ class DifferentialTab(wx.Panel):
         except RoutingCancelled:
             self._routing_result = None
 
-        except Exception as e:
+        except (Exception, SystemExit) as e:
             import traceback
             traceback.print_exc()
             self._routing_result = {

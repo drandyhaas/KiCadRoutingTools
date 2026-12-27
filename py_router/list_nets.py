@@ -990,10 +990,9 @@ def _print_relaxed_via_nets(pcb_path, rows):
     if not any(r['kind'] in VIA_SIZE_KINDS for r in rows):
         return
     try:
-        import contextlib
-        import io
+        import rules_said
         from design_rules import DesignRules, relaxed_via_nets
-        with contextlib.redirect_stdout(io.StringIO()):
+        with rules_said.quietly():
             pcb = parse_kicad_pcb(pcb_path)
             nets = relaxed_via_nets(DesignRules.from_project(pcb, pcb_path), pcb, rows)
     except Exception as e:                                     # noqa: BLE001

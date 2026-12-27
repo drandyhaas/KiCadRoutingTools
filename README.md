@@ -1004,6 +1004,8 @@ One-line summaries below (all of these modules live in `py_router/`); the
 | `routing_defaults.py` | Every default routing parameter, in one place (`FAB_TIER`, `ESCALATION`, `CLEARANCE`, ...) |
 | `design_rules.py` | KiCad design rules resolved in KiCad's own order (#530): pad overrides, net classes, `.kicad_dru` rules, Board Setup minimums |
 | `kicad_dru.py` | Per-layer clearance rules from the board's `.kicad_dru` (#498) |
+| `rules_said.py` | Who says which of the board's custom rules a run does not hold, and when: once for the outer step, never by an engine it calls or by a read for a question of its own (#2291) |
+| `fanout_rules.py` | What a fan-out held of those rules, told at its end of the copper it laid (#2291) |
 | `fab_tiers.py` | Fab-capability floors (`--fab-tier`) and the escalation policy (`--escalation`) |
 | `routing_state.py` | `RoutingState` class tracking progress, results, and PCB modifications |
 | `routing_context.py` | Helper functions for building obstacles and recording success |

@@ -37,6 +37,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import routing_defaults as defaults
+import rules_said
 from grid_router import GridObstacleMap, GridRouter
 from kicad_parser import Segment, Via, is_immutable_copper, pad_is_plated_through
 from mask_openings import lifted
@@ -633,7 +634,8 @@ def no_way(board, nets, track, via, drill, clearance, grid):
     pcb, nets, out = parse_kicad_pcb(board), set(nets), {}
     config = GridRouteConfig(track_width=track, via_size=via, via_drill=drill, clearance=clearance, grid_step=grid, layers=list(pcb.board_info.copper_layers),
                              board_edge_clearance=effective_board_edge_clearance(board, 0.0))
-    install_layer_clearances(config, None, board, pcb, net_keepouts=True)
+    with rules_said.quietly():
+        install_layer_clearances(config, None, board, pcb, net_keepouts=True)
     with lifted(pcb):                   # (another pad's mask opening is no wall: a gap with no other way is closed through one)
         ways = WaysOn(pcb, config)
         for n in [n for n in ways.nets if pcb.nets[n].name in nets]:

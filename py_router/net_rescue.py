@@ -3029,7 +3029,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                             finally:
                                 pcb_data._fanout_all_foreign_immovable = \
                                     False
-                        except Exception as _fe:
+                        except (Exception, SystemExit) as _fe:
                             print(f"    (fanout-rescue error for "
                                   f"{_pad.component_ref}.{_pad.pad_number}:"
                                   f" {_fe})")
@@ -3069,7 +3069,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                                         config.hole_to_hole_clearance),
                                     net_clearances=dict(
                                         config.net_clearances or {}))
-                            except Exception:
+                            except (Exception, SystemExit):
                                 _ft, _fv = [], []
                             if _ft or _fv:
                                 _conf = _cap_conflicts(pcb_data, _fv,

@@ -61,6 +61,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
+import rules_said
+
 __all__ = [
     'Constraint', 'RuleItem', 'Rule', 'DesignRules', 'Unsupported',
     'parse_dru', 'parse_condition', 'CLEARANCE_KINDS', 'SIZE_KINDS',
@@ -2062,10 +2064,9 @@ _WARNED_NETCLASS_PATTERNS: Set[str] = set()
 
 
 def warn_netclass_pattern(pattern: str) -> None:
-    """Print ``netclass_pattern_problem`` once per pattern per process."""
+    """Print ``netclass_pattern_problem`` once per pattern (`rules_said.once`)."""
     note = netclass_pattern_problem(pattern)
-    if note and pattern not in _WARNED_NETCLASS_PATTERNS:
-        _WARNED_NETCLASS_PATTERNS.add(pattern)
+    if note and rules_said.once(_WARNED_NETCLASS_PATTERNS, pattern):
         print(f"WARNING: {note}")
 
 
@@ -3613,9 +3614,8 @@ def hold_fanout_nets(pcb_data, footprint, net_filter, width, tool='fanout'):
         by_rule.setdefault((r, v), []).append(n)
     for (r, v), nets in sorted(by_rule.items()):
         said = (tool, r, round(v, 4), round(width, 4), tuple(sorted(nets)))
-        if said in _HOLD_SAID:
+        if not rules_said.once(_HOLD_SAID, said):
             continue                  # (a rescue re-fans the part per net: said once)
-        _HOLD_SAID.add(said)
         print(f"  {tool}: .kicad_dru rule '{r}' (track_width min {v:g} mm) is above the "
               f"{width:g} mm this fanout draws: {len(nets)} net(s) left to the route step, "
               f"which joins them at their own width: {', '.join(sorted(nets)[:8])}"
@@ -4491,16 +4491,13 @@ def _install_rule_floors(config, rules, pcb_data) -> None:
 
 
 def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
-                         cli=None, board=None, net_keepouts=False, honour_areas=False):
+                         cli=None, board=None, net_keepouts=False):
     """Build the board's DesignRules and attach it as ``config.rules``. The
     .kicad_dru / .kicad_pro are discovered beside ``input_file`` (else
     ``pcb_data.source_path``), the same way install_layer_clearances does.
-    Prints the unsupported-rule report once per (board, rules). Never raises
-    into the engine: a failure leaves ``config.rules`` at None with a note.
-    ``honour_areas``: the caller holds the rule regions without stamping the
-    net-filtered keep-outs (the QFN lattice, which floors its one clearance
-    and width at them), so the report names the area rules as the route
-    steps do (`area_clearance.mark_honoured`). It changes the report only."""
+    Reports what the step holds of them and what it does not, where the report
+    is this read's to make (`say_rules`, `rules_said`). Never raises into the
+    engine: a failure leaves ``config.rules`` at None with a note."""
     try:
         path = input_file or getattr(pcb_data, 'source_path', '') or ''
         if board is not None:
@@ -4548,7 +4545,7 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
                 config.edge_floors, pcb_data)
         except Exception as e:                                 # noqa: BLE001
             rules.notes.append(f"per-net edge bands not derived ({e})")
-    if (net_keepouts or honour_areas) and pcb_data is not None:
+    if net_keepouts and pcb_data is not None:
         # #1843: and the clearance rules scoped by a rule area
         from area_clearance import mark_honoured
         mark_honoured(rules, pcb_data, config)
@@ -4576,29 +4573,52 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
     except Exception as e:                                     # noqa: BLE001
         print(f"  ERROR: hole_clearance rules not installed ({e}); this run routes "
               f"WITHOUT them")
-    key = (os.path.abspath(rules.source) if rules.source else '',
-           tuple((r.name, r.unsupported, r.honoured, r.router_unhonoured)
-                 for r in rules.rules))
-    if key not in _ANNOUNCED:
-        _ANNOUNCED.add(key)
-        for line in rules.report_lines():
-            print(f"  {line}")
-        guard_unmodelled_rules(rules)
+    say_rules(rules)
     return rules
 
 
-def guard_unmodelled_rules(rules: 'DesignRules') -> List[str]:
+def say_rules(rules: 'DesignRules', met: Iterable[str] = ()) -> None:
+    """A step's report on the board's rules and the rule guard with it, where
+    they are this read's to make (`rules_said`). The report is said once; the
+    guard refuses each time it is asked: a second step on the same board, in
+    the same process, is refused as the first was. ``met``: the kinds of rule
+    the step is there to meet, of which nothing is said."""
+    if not rules_said.speaks():
+        return
+    rules_said.spoken()
+    met = set(met)
+    for r in rules.rules if met else ():
+        r.unconsumed_kinds = [k for k in r.unconsumed_kinds if k not in met]
+    key = (os.path.abspath(rules.source) if rules.source else '',
+           tuple((r.name, r.unsupported, r.honoured, r.router_unhonoured)
+                 for r in rules.rules))
+    first = rules_said.once(_ANNOUNCED, key)
+    if first:
+        for line in rules.report_lines():
+            print(f"  {line}")
+    guard_unmodelled_rules(rules, say=first)
+
+
+def guard_unmodelled_rules(rules: 'DesignRules', say: bool = True) -> List[str]:
     """Print the rules this router does not model (`unmodelled_rules`) as a
-    warning; with KICAD_RULES_STRICT=1 refuse to route (SystemExit, which no
-    `except Exception` around a route step swallows)."""
+    warning (not again without ``say``); with KICAD_RULES_STRICT=1 refuse to
+    route (`refuse_strictly`)."""
     lines = rules.unmodelled_rules()
     risky = [l for l in lines if not l.endswith('no DRC risk]')]
-    if lines:
+    if lines and say:
         print(f"  RULE GUARD: {len(lines)} rule(s) KiCad grades that the router "
               f"does not model ({len(risky)} can add DRC errors):")
         for line in lines:
             print(f"    {line}")
+    refuse_strictly(risky)
+    return lines
+
+
+def refuse_strictly(risky: Sequence[str]) -> None:
+    """With KICAD_RULES_STRICT=1, end a step that does not hold the rules
+    ``risky`` names, one line each: SystemExit, which no `except Exception`
+    around a step swallows. The step that speaks for a run asks this
+    (`rules_said`), never an engine it calls."""
     if risky and os.environ.get('KICAD_RULES_STRICT', '') not in ('', '0'):
         raise SystemExit(f"RULE GUARD (KICAD_RULES_STRICT): {len(risky)} unmodelled "
                          f"rule(s); first: {risky[0]}")
-    return lines

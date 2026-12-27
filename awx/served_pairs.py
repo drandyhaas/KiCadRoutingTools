@@ -71,6 +71,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..', 'py_router'))
 
+import rules_said  # noqa: E402
+
 EPS = 1e-6
 TINY = 1e-3         # mm: a jog or a run shorter is none (no sliver of track)
 # the model's ranks, one above the next: a tooth, then vias, then the far pads' order, then a pour's layer, then the mm
@@ -749,7 +751,7 @@ def make_config(board, pcb, sizes, width):
     from list_nets import net_clearance_map_by_id
     from kicad_dru import install_layer_clearances
     import route_bus as rb
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    with rules_said.quietly(), contextlib.redirect_stderr(io.StringIO()):
         rules = rb.resolve_rules(board, log=lambda *a, **k: None, **{k: v for k, v in sizes.items()
                                                                      if k in rb.SIZE_ARGS})
         ncl = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name}) or {}

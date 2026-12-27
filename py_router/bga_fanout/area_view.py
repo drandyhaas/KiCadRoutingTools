@@ -29,18 +29,12 @@ room the way the route steps do (`area_clearance`, `design_rules.AreaIndex`):
 """
 from __future__ import annotations
 
-import contextlib
-import io
 from typing import Dict, Optional
 
-_ANNOUNCED = set()
+import rules_said
+
+_ANNOUNCED = set()          # rules_said.once's record of the lines below
 _MEMO: Dict[tuple, tuple] = {}
-
-
-def _say(key, line):
-    if key not in _ANNOUNCED:
-        _ANNOUNCED.add(key)
-        print(f"  {line}")
 
 
 class PartAreaView:
@@ -100,7 +94,8 @@ class PartAreaView:
                 f"({self.value:g}mm)")
 
 
-def _derive(pcb_data, footprint):
+def _derive(pcb_data, footprint, say):
+    """The view, or None; ``say(key, line)`` what there is to tell of it."""
     from routing_config import GridRouteConfig
     from kicad_dru import install_layer_clearances
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
@@ -109,7 +104,7 @@ def _derive(pcb_data, footprint):
     ref = getattr(footprint, 'reference', '?')
     src = getattr(pcb_data, 'source_path', '') or ''
     cfg = GridRouteConfig(layers=copper, clearance=0.0)
-    with contextlib.redirect_stdout(io.StringIO()):
+    with rules_said.quietly():
         install_layer_clearances(cfg, None, None, pcb_data)
     rules = getattr(cfg, 'rules', None)
     if rules is None:
@@ -143,10 +138,10 @@ def _derive(pcb_data, footprint):
         hit = sorted(n for n in _ast_area_names(r.area_scoped_condition, set())
                      if any(g.intersects(field) for g in shapes.get(n, ())))
         if hit:
-            _say((src, ref, r.name, 'unread'),
-                 f"Rule area: rule '{r.name}' on area {', '.join(map(repr, hit))} "
-                 f"is not read for {ref}'s ball field ({why}); the escape keeps "
-                 f"the class and rule values there (the wider side)")
+            say((src, ref, r.name, 'unread'),
+                f"Rule area: rule '{r.name}' on area {', '.join(map(repr, hit))} "
+                f"is not read for {ref}'s ball field ({why}); the escape keeps "
+                f"the class and rule values there (the wider side)")
             return None
     touching = [(i, r) for i, r in enumerate(area.regions)
                 if r.value is not None and r.polygon.intersects(field)]
@@ -165,17 +160,17 @@ def _derive(pcb_data, footprint):
                 why = f"its area does not enclose ball {p.pad_number}"
                 break
     if why is not None:
-        _say((src, ref, reg.rule, 'not'),
-             f"Rule area: rule '{reg.rule}' ({reg.value:g}mm in '{reg.area}') "
-             f"is not applied to {ref}'s ball field: {why}; the escape keeps "
-             f"the class and rule values outside the area (the wider side)")
+        say((src, ref, reg.rule, 'not'),
+            f"Rule area: rule '{reg.rule}' ({reg.value:g}mm in '{reg.area}') "
+            f"is not applied to {ref}'s ball field: {why}; the escape keeps "
+            f"the class and rule values outside the area (the wider side)")
         return None
     view = PartAreaView(area, reg, rules, index)
-    _say((src, ref, reg.rule, 'yes'),
-         f"Rule area: {ref}'s ball field lies in {view.describe()}: the escape "
-         f"is spaced at it in place of the net classes and the rules before it "
-         f"in the file (a rule after it still binds what it binds), and its "
-         f"copper past the area is graded at the class and rule values there")
+    say((src, ref, reg.rule, 'yes'),
+        f"Rule area: {ref}'s ball field lies in {view.describe()}: the escape "
+        f"is spaced at it in place of the net classes and the rules before it "
+        f"in the file (a rule after it still binds what it binds), and its "
+        f"copper past the area is graded at the class and rule values there")
     return view
 
 
@@ -191,17 +186,20 @@ def part_view(pcb_data, footprint) -> Optional[PartAreaView]:
     key = (id(pcb_data), getattr(footprint, 'reference', None),
            id(board.keepouts), len(board.keepouts))
     got = _MEMO.get(key)
-    if got is not None and got[0] is pcb_data:
-        return got[1]
-    try:
-        view = _derive(pcb_data, footprint)
-    except Exception as e:                                      # noqa: BLE001
-        _say((getattr(pcb_data, 'source_path', ''), 'error', str(e)),
-             f"Rule area: the area rules over the ball field could not be read "
-             f"({type(e).__name__}: {e}); the escape keeps the class and rule "
-             f"values (the wider side)")
-        view = None
-    if len(_MEMO) > 4:
-        _MEMO.clear()
-    _MEMO[key] = (pcb_data, view)
-    return view
+    if got is None or got[0] is not pcb_data:
+        lines = []
+        try:
+            view = _derive(pcb_data, footprint, lambda *said: lines.append(said))
+        except Exception as e:                                  # noqa: BLE001
+            lines.append(((getattr(pcb_data, 'source_path', ''), 'error', str(e)),
+                          f"Rule area: the area rules over the ball field could not be "
+                          f"read ({type(e).__name__}: {e}); the escape keeps the class and "
+                          f"rule values (the wider side)"))
+            view = None
+        if len(_MEMO) > 4:
+            _MEMO.clear()
+        got = _MEMO[key] = (pcb_data, view, lines)
+    for said, line in got[2]:
+        if rules_said.once(_ANNOUNCED, said):
+            print(f"  {line}")
+    return got[1]

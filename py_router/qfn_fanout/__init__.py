@@ -30,6 +30,7 @@ from bga_fanout.constants import POSITION_TOLERANCE
 from bga_fanout import (single_pad_net_ids, net_filter_misses,
                         filter_miss_lines)
 from net_queries import matches_net_filter, literal_net_patterns, board_net_names
+import rules_said
 from progress_stages import a_run, loops
 from qfn_fanout.layout import analyze_qfn_layout, analyze_pad, single_line_reason
 from qfn_fanout.geometry import along_edge, drop_ways, escape, escape_way, fan_aim
@@ -122,6 +123,10 @@ LAST_HOLE_RULES: List[Dict] = []
 #: is what the step's writeback records as min_hole_to_hole when the step
 #: placed a via (fanout_fix_kwargs), on both fronts.
 LAST_HOLE_TO_HOLE: List[Tuple[float, float, str]] = []
+#: The clearance and the track width the last stub fan-out laid its copper at,
+#: raised to the rules it raises them to, and the edge clearance it was given,
+#: for its report (`fanout_rules`). Refreshed by every generate_qfn_fanout call.
+LAST_LAID_AT: Dict[str, float] = {}
 
 #: The slack, mm, an exact distance prefilter adds to the reach it keeps
 #: (`_near_indices`): far above float residue, so the copper it drops lies at
@@ -2422,7 +2427,44 @@ def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     None reads the KICAD_QFN_METHOD knob, else
     ``lattice_method.DEFAULT_METHOD`` ('auto'). Both fronts call this, so
     the CLI's --method, the knob and the GUI meet here.
+    Its report on the board's rules comes at the end, of the copper it laid
+    (`fanout_rules`), whichever method laid it; a fan-out that another step
+    calls makes none.
     Returns (tracks, vias, failed_nets)."""
+    speaks = rules_said.speaks()
+    with rules_said.spoken_for():       # (the methods' own reads leave the report to the end)
+        result = _qfn_fanout_by_method(footprint, pcb_data, args, kwargs, via_span, via_span_type, method)
+    if speaks:
+        _say_what_it_held(footprint, pcb_data, args, kwargs, result)
+    return result
+
+
+def _say_what_it_held(footprint, pcb_data, args, kwargs, result):
+    """The report on the board's rules (`fanout_rules`), of the method that laid
+    the part: the lattice, which lays a part with its partners, or the stubs."""
+    import inspect
+    import fanout_rules
+    from list_nets import hole_floor_used
+    from qfn_fanout import lattice_method
+    bound = inspect.signature(_generate_qfn_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
+    bound.apply_defaults()
+    a = bound.arguments
+    held = dict(hole_rows=LAST_HOLE_RULES, hole_to_hole=hole_floor_used(LAST_HOLE_TO_HOLE),
+                lowered={e['net']: e['clearance'] for e in LAST_ESCALATED})
+    step = lattice_method.LAST_STEP
+    laid = [r for r, p in lattice_method.LAST_PARTS.items() if str(p.get('path', '')).startswith('lattice')]
+    if laid and step:
+        parts = [pcb_data.footprints[r] for r in laid if r in pcb_data.footprints]
+        fanout_rules.say(pcb_data, parts, result[0], result[1], pairwise=True, **step, **held)
+        return
+    fanout_rules.say(pcb_data, [footprint], result[0], result[1],
+                     layers=[a['layer']], edge_rules=True, edge=LAST_LAID_AT.get('edge') or None,
+                     clearance=LAST_LAID_AT.get('clearance', a['clearance']),
+                     track_width=LAST_LAID_AT.get('track_width', a['track_width']), **held)
+
+
+def _qfn_fanout_by_method(footprint, pcb_data, args, kwargs, via_span, via_span_type, method):
+    """`generate_qfn_fanout` without its report."""
     from qfn_fanout import lattice_method
     args, kwargs, held = _hold_rule_nets(footprint, pcb_data, args, kwargs)
     m = lattice_method.resolve_method(method)
@@ -2433,6 +2475,7 @@ def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     lattice_method.LAST_RUNGS.clear()
     lattice_method.LAST_IGNORED.clear()
     lattice_method.LAST_OFF_GRID = None
+    lattice_method.LAST_STEP.clear()
     if m == 'auto':
         why = lattice_method.auto_stubs_reason(pcb_data)
         if why is None:
@@ -2548,6 +2591,7 @@ def reset_run_records():
     LAST_BOARD_SETUP_VIAS.clear()   # #1775
     LAST_HOLE_RULES.clear()         # #1853
     LAST_HOLE_TO_HOLE.clear()       # #2106
+    LAST_LAID_AT.clear()
     _RULES_SAID.clear()             # #1565: said once per call
     # #619: and the erased-set report, for the same reason. `generate_qfn_fanout`
     # returns early on several paths that never reach `_underpad_via_escape`
@@ -2734,6 +2778,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         pcb_data, footprint, [layer], clearance, track_width)
     for _l in _rlines:
         print(f"  {_l}")
+    LAST_LAID_AT.update(clearance=clearance, track_width=track_width, edge=board_edge_clearance or 0.0)
 
     # Sanity-check pad geometry before escaping: overlapping same-footprint pads
     # mean the pad rotation/size is modelled wrong, so the stubs would be placed

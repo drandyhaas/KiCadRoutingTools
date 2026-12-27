@@ -4256,7 +4256,7 @@ class RoutingDialog(wx.Dialog):
 
         except RoutingCancelled:
             wx.CallAfter(self._routing_finished, self._routing_cancelled)
-        except Exception as e:
+        except (Exception, SystemExit) as e:
             wx.CallAfter(self._routing_finished, self._routing_error, str(e))
         finally:
             # Restore original stdout

@@ -79,6 +79,7 @@ from bga_fanout.reroute import (
     OwnBalls,
 )
 from obstacle_map import build_base_obstacle_map, build_layer_map
+import rules_said
 from progress_stages import a_run, loops, tick, upto
 from routing_config import GridRouteConfig
 from bga_fanout.collision import check_segment_collision
@@ -670,6 +671,10 @@ def create_single_ended_route(
 #: Also the once-per-run announcement record: `manage_vias` runs once per
 #: RETRY pass and the floor cannot change between them.
 LAST_HOLE_TO_HOLE: List[Tuple[float, float, str]] = []
+
+#: the clearance and the track width the last fan-out laid its copper at, raised
+#: to the rules it raises them to, for its report (`fanout_rules`)
+LAST_LAID_AT: Dict[str, float] = {}
 
 
 def _board_copper(pcb_data, net_ids):
@@ -3326,6 +3331,8 @@ def _generate_bga_fanout_core(footprint: Footprint,
     if _rc > clearance:
         _clearance_floor = max(_clearance_floor, _rc)
     clearance, track_width = _rc, _rw
+    LAST_LAID_AT.setdefault('clearance', clearance)     # (the call's own; its passes follow)
+    LAST_LAID_AT.setdefault('track_width', track_width)
 
     from bga_fanout.flip_frame import (is_back_side, to_front_frame, flip_hints,
                                        flip_results, other_layer)
@@ -5393,7 +5400,31 @@ def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     own layer must be one end of the span. Every engine measures its via
     sites off the board, so for the call the board carries only the copper
     the span has (`via_span.only_span_copper`): a pad or track on another
-    layer blocks no site, drilled pads still do."""
+    layer blocks no site, drilled pads still do.
+
+    Its report on the board's rules comes at the end, of the copper it laid
+    (`fanout_rules`), whichever engine laid it; a fan-out that another step
+    calls makes none."""
+    speaks = rules_said.speaks()
+    with rules_said.spoken_for():       # (the engines' own reads leave the report to the end)
+        result = _bga_fanout_held(footprint, pcb_data, args, kwargs, via_span, via_span_type)
+    if speaks:
+        import inspect
+        import fanout_rules
+        from list_nets import hole_floor_used
+        _b = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
+        _b.apply_defaults()
+        fanout_rules.say(pcb_data, [footprint], result[0], result[1],
+                         layers=_b.arguments['layers'] or ['F.Cu', 'B.Cu'],
+                         clearance=LAST_LAID_AT.get('clearance', _b.arguments['clearance']),
+                         track_width=LAST_LAID_AT.get('track_width', _b.arguments['track_width']),
+                         hole_rows=LAST_HOLE_RULES, hole_to_hole=hole_floor_used(LAST_HOLE_TO_HOLE))
+    return result
+
+
+def _bga_fanout_held(footprint, pcb_data, args, kwargs, via_span, via_span_type):
+    """`generate_bga_fanout` without its report: the nets a custom rule holds
+    above the call's width left out, the call on its via span."""
     import inspect
     from design_rules import hold_fanout_nets
     _b = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
@@ -5629,6 +5660,7 @@ def _generate_bga_fanout_all(footprint: Footprint,
     LAST_BOARD_SETUP_VIAS.clear()   # #1775
     LAST_HOLE_RULES.clear()         # #1853
     LAST_HOLE_TO_HOLE.clear()       # #2106
+    LAST_LAID_AT.clear()
     LAST_FILTER_MISSES.clear()
     LAST_FILTER_MISSES.extend(net_filter_misses(footprint, pcb_data, net_filter))
     for _line in filter_miss_lines(LAST_FILTER_MISSES):
@@ -5729,7 +5761,7 @@ def _generate_bga_fanout_all(footprint: Footprint,
         # #1565: a scoped or track .kicad_dru rule binding a drop net is held
         # on the obstacle side, as a class is -- folded into the class map the
         # drop passes take (the same map on a board with no such rule)
-        from bga_fanout.class_clearance import rule_class_map
+        from bga_fanout.class_clearance import mark_laid, rule_class_map
         _drop_nc = rule_class_map(
             pcb_data, clearance, net_clearances,
             sorted({p.net_id for p in footprint.pads if p.net_id and not (
@@ -5811,6 +5843,7 @@ def _generate_bga_fanout_all(footprint: Footprint,
                               f"clearance {_c:.4f}): {len(d2_vias)} more drop via(s), "
                               f"{rep2.get('failed', 0)} of {_failed0} still failed")
                         if d2_tracks or d2_vias:
+                            mark_laid(d2_tracks + d2_vias, _c, clearance)
                             d_tracks = d_tracks + d2_tracks
                             d_vias = d_vias + d2_vias
                             warn_fab_escalation('plane drop')

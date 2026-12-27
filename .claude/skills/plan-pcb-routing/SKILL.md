@@ -746,6 +746,10 @@ manifest routes.
     and `hole_size` rules likewise, in `via_rules`), and `check_drc` for the
     whole board. A via below a rule ships only when nothing else connected the
     net, so read a `BELOW it` as a place to look, not a run to fail.
+  - A fan-out names the rules it does not hold as it ENDS, of the copper it laid
+    (`NOT honoured`, with how many tracks and vias); it names no rule that binds
+    none of it. Read those lines before the route step: a track ban or a region
+    its escapes only cross is not kept by a fan-out, though `route.py` keeps it.
   - A rule with a `hole_clearance` constraint (fab templates carry several)
     is routed to by the route step, which prints `.kicad_dru rule '<name>':
     hole_clearance min X mm: routed tracks and vias are kept that far ...`.
@@ -753,8 +757,10 @@ manifest routes.
     way as above and binds nothing; `check_drc` grades the board against
     every one.
   - An `edge_clearance` rule holds every step's tracks and vias with no flag
-    (`edge_rules` in `JSON_SUMMARY`), and its `(layer ...)` clause scopes only a
-    zone's gap: KiCad applies `(layer inner)` to an F.Cu track too.
+    (`edge_rules` in `JSON_SUMMARY`), but not the escapes of `bga_fanout.py` and
+    of the QFN lattice, which keep the board's own minimum and name a rule that
+    asks more. Its `(layer ...)` clause scopes only a zone's gap: KiCad applies
+    `(layer inner)` to an F.Cu track too.
   - **A pair class the project SOLVED** (its own `diff_pair_width` /
     `diff_pair_gap` from a fab or field solver, not the stock 0.2 / 0.25):
     omit `--track-width` and `--diff-pair-gap`, so each pair is built at its

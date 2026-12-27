@@ -425,6 +425,35 @@ written. The run prints which rules it read, and names each one it cannot obey
 [the API page](api-routing-config.md#clearance-details-and-drc-margins) (`layer_clearances`); the kinds
 of rule that need a word are below.
 
+#### What a step says of them (#2291)
+
+A step says once which of the rules it does not hold: a line `.kicad_dru rule 'x': NOT honoured (why)`
+each, and after them the list `RULE GUARD`. With `KICAD_RULES_STRICT=1` in the environment, a step that
+does not hold a rule KiCad could flag it for ends there, with exit code 1 and no board; in the plugin its
+tab shows the refusal. This holds for each step of a session in the plugin as for each command. A step
+speaks for all it does: an engine it calls (the fan-out by which a route run rescues a pad, a lap over the
+finished board, a fan-out or a `route.py` that the bus step starts) neither reports nor refuses.
+
+A routing step says it as it starts. The fan-outs say it as they end, of the copper they laid. They do not
+name a rule that binds none of it: a track ban on a layer they laid no track on, a via rule where they laid
+no via. What they hold differs from a route step, and between them:
+
+| Rule | `bga_fanout.py` | `qfn_fanout.py`, stubs | `qfn_fanout.py`, lattice |
+|------|-----------------|------------------------|--------------------------|
+| Clearance on a layer | held on the layers it escapes on | held on its layer | held |
+| Clearance between nets, by class, type or name | held | held | held |
+| Clearance off one part | not read | not read | held |
+| Clearance or track width in a rule area or a courtyard | held in one the part stands in, not in one its escapes only cross | the same | the same, for the parts laid together |
+| `edge_clearance` | one distance, the board's own minimum: a rule that asks more is named | held | one distance, as the BGA escapes |
+| `hole_clearance` | held by the vias; a track that falls short is escaped again, wider | held by the vias | not read |
+| `disallow`, `via_count`, `hole_to_hole` | not read | not read | not read |
+
+Whether the copper meets a rule is measured where it can be: the width of the tracks, the size and number of
+the vias, the distance from a hole, from one part's pads and from copper on a layer the fan-out does not
+escape on. A rule that is not read and that no piece happens to break is not named, but for `edge_clearance`
+and `hole_to_hole`, which are named where they ask more than the distance kept. A ball or a pin that gets out
+only at the fab floor is laid below a clearance or a width that a rule asks, and the line says how many are.
+
 #### Keep-outs for some nets only
 
 A KiCad rule area has no net dimension, so a
@@ -659,7 +688,8 @@ KiCad grades (`items_not_allowed` per track, never per via). The console says
 no track on B.Cu`, stub layer switches refuse those layers for those nets, and
 the shipped-board audit above counts any bound-net track left on one. A net
 that cannot reach its pads within its allowed layers fails, as it would by
-hand. A `disallow via` (or `through_via`) rule is not honoured by any routing
+hand. A fan-out keeps off no ban: it names the rule where it laid a track or a
+via the rule forbids. A `disallow via` (or `through_via`) rule is not honoured by any routing
 step and is listed NOT honoured in `design_rules.unsupported_rules`, as is any
 other token (`pad`, `zone`, `hole`, ...); a `micro_via`, `blind_via` or
 `buried_via` ban asks nothing of a step that lays through vias, which is every step but a `route.py --via-span` one ([Via span](#via-span)); a `--via-span` step does not read such a ban either.
@@ -721,9 +751,10 @@ likewise for `via_diameter` and `hole_size`. `design_rules.annular_rules` in
 `smallest_ring` (#1649), and `design_rules.via_rules` each size rule's `kind`,
 `min`, `vias`, `below` and `smallest`. A via counts for the rule that sets its
 minimum (the last matching rule, as KiCad resolves it). An `annular_width` rule
-is also listed NOT honoured at the start of every step that reads the rules,
+is also listed NOT honoured at the start of every routing step that reads the rules,
 whatever the vias are (#1490), since an explicit via and a descent need not hold
-it. `list_nets.py --design-rules` lists the rules that set a minimum below the
+it. A fan-out, which speaks when its vias are laid, lists it only where some of
+them fall short. `list_nets.py --design-rules` lists the rules that set a minimum below the
 Board Setup one, with the condition each binds, and then the nets each via-size
 rule binds (#1805): the nets its condition names, its `(layer ...)` clause read
 as below (a clause that binds no via names no net). A rule scoped by a courtyard term (`A.insideCourtyard('U1')`)
@@ -779,16 +810,17 @@ binds where either release binds it, a relaxing one only where both do.
 
 A `(constraint via_count (min N) (max M))` rule is
 not honoured by any routing step: a net is routed with the vias it needs
-(completion first), so every step that reads the rules lists it NOT honoured on
-the console, and route.py in `design_rules.unsupported_rules`. `check_drc.py`
+(completion first), so every routing step that reads the rules lists it NOT honoured on
+the console, and route.py in `design_rules.unsupported_rules`; a fan-out lists it
+where a net has more vias than it allows with those the fan-out laid. `check_drc.py`
 grades it (`via-count-out-of-range`, KiCad's `too_many_vias`), and board_score
 counts it in `drc`.
 
 #### Edge clearance (#1678)
 
 A `.kicad_dru` `edge_clearance` rule holds the
-tracks and vias of every routing step, on both fronts, with no flag or control,
-and `check_drc.py` grades them at it. It replaces `--board-edge-clearance` and the
+tracks and vias of every routing step but two fan-outs (below), on both fronts,
+with no flag or control, and `check_drc.py` grades them at it. It replaces `--board-edge-clearance` and the
 Board Setup minimum for what it binds, tightening or relaxing, and only the fab
 floor pins it up on what is routed; check_drc grades KiCad's value. It is read as
 kicad-cli 10.0.6 reads it:
@@ -805,12 +837,12 @@ kicad-cli 10.0.6 reads it:
 
 The board's shared edge band is each kind's lowest floor over the nets, and a net
 above it gets the rest while it routes. A step or pass that keeps one number (a
-plane tap, a meander, the oracle, `qfn_fanout.py`) holds the strictest floor of any
+plane tap, a meander, the oracle, the stubs of `qfn_fanout.py`) holds the strictest floor of any
 net, so it cannot break a rule, and can hold a net further from the edge than its
-own rule asks. `bga_fanout.py` has no edge clearance of its own: its obstacle map's band,
-once the copper clearance, is now each kind's lowest floor, so on a board whose rule
-binds some nets harder than others an escape is held by the route step that follows
-and graded by check_drc. The start of
+own rule asks. The escapes of `bga_fanout.py` and of the lattice of `qfn_fanout.py`
+keep one distance too, but the board's own minimum (the copper clearance where it
+declares none, the fab floor at least), and read no such rule: one that asks more of
+what they laid is named NOT honoured, with the distance they keep. The start of
 the step prints `.kicad_dru rule 'x': edge_clearance min 1 mm: the tracks and vias
 it binds are held to 1 mm from Edge.Cuts`, and its end grades the step's copper:
 `... this step's 256 track(s), 36 via(s) it binds: 1 closer to Edge.Cuts`, with

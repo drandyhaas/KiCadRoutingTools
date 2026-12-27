@@ -1247,7 +1247,7 @@ def _pair_unit_lap(output_file, rk, filter_names):
             ok = not f1 and not f2
             why = (f"{f1} pair leg(s) failed" if f1 else
                    f"{f2} crosser(s) failed" if f2 else "")
-        except Exception as e:  # the lap is optional; the board stays
+        except (Exception, SystemExit) as e:  # the lap is optional; the board stays
             why = f"{type(e).__name__}: {e}"
         finally:
             env_knobs.TERMINAL_ESCALATION, _ft._ESCALATION = _knobs
@@ -9818,7 +9818,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                               f"weld to -- nothing to route")
                 except Exception as _pe678:
                     print(f"  (pour-served ball audit skipped: {_pe678})")
-        except Exception as _e:
+        except (Exception, SystemExit) as _e:
             # The failure must name its blast radius: JSON_SUMMARY was
             # already printed BEFORE the finalize, so a grader reading it
             # sees the pre-finalize tally -- nets the raster model
@@ -10467,7 +10467,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                   "re-grade of the shipped board (JSON_REGRADE, folded into "
                   "JSON_SUMMARY_MIN and --json-out). Never scrape the LAST "
                   "JSON_SUMMARY of a route log.")
-        except Exception as _e:
+        except (Exception, SystemExit) as _e:
             _RECONCILE_RAISED[0] = True
             print(f"{RED}  final reconciliation pass failed: {_e}{RESET}")
 
@@ -10677,7 +10677,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 results_data['pour_served'] = summary['pour_served']
             except (NameError, UnboundLocalError):
                 pass
-        except Exception as _pe678b:
+        except (Exception, SystemExit) as _pe678b:
             print(f"  (pour-served ball ship audit skipped: {_pe678b})")
 
     if (_reaudit9 is not None and output_file and not return_results
@@ -10724,7 +10724,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 results_data['post_reconcile_oracle'] = _orc10
             except (NameError, UnboundLocalError):
                 pass  # results_data only exists on the GUI path
-        except Exception as _e10:
+        except (Exception, SystemExit) as _e10:
             print(f"  post-reconciliation re-audit failed: {_e10}")
 
     # #984: the oracle legs lay copper after the run's only whole-scope

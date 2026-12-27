@@ -48,6 +48,9 @@ on a board with a copper layer between its outer two and the stub fanout on a bo
   `--clearance` exactly (the stubs live on one layer, #498); stubs and vias keep the board's
   copper-to-edge clearance; a `--width` below the board's fab track floor is clamped up to
   it (#223); the project's same-net-pad record (#581) is read.
+- **Rules not held, named** - as it ends, the step names each `.kicad_dru` rule that binds copper
+  it laid and that the method that laid it does not hold (`NOT honoured`, `RULE GUARD`); see
+  [What a step says of them](../../docs/configuration.md#what-a-step-says-of-them-2291).
 - **Auto-pick** - with no `--component`, the QFN (else QFP) candidates lose connector and
   marker parts and are ranked by name (QFN/QFP/DFN/MLF in the footprint name), then pin
   count; the ranking is printed.

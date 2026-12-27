@@ -24,6 +24,7 @@ import subprocess
 import threading
 import time
 
+import rules_said
 from freed_memory import trim
 from routing_exceptions import RoutingCancelled
 
@@ -229,16 +230,17 @@ def a_run(engine):
     callback nor cancel_check given -- a command line's run -- it is the engine alone."""
     @functools.wraps(engine)
     def run(*args, progress_callback=None, cancel_check=None, **kw):
-        if progress_callback is None and cancel_check is None:
-            return engine(*args, **kw)
-        outer = getattr(_NOW, 'run', None)
-        _NOW.run = _Loops(progress_callback, cancel_check)
-        if cancel_check is not None:
-            kw['cancel_check'] = cancel_check
-        try:
-            return engine(*args, progress_callback=_NOW.run, **kw)
-        finally:
-            _NOW.run = outer
+        with rules_said.a_run():        # (one report on the board's rules for the run and every engine it calls)
+            if progress_callback is None and cancel_check is None:
+                return engine(*args, **kw)
+            outer = getattr(_NOW, 'run', None)
+            _NOW.run = _Loops(progress_callback, cancel_check)
+            if cancel_check is not None:
+                kw['cancel_check'] = cancel_check
+            try:
+                return engine(*args, progress_callback=_NOW.run, **kw)
+            finally:
+                _NOW.run = outer
     return run
 
 

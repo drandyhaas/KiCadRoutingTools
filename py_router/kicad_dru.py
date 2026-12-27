@@ -72,6 +72,8 @@ import os
 import re
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
+import rules_said
+
 # value with unit suffix; KiCad writes e.g. 0.3mm / 12mil / 0.012in
 _VAL = re.compile(r"^(-?[0-9.]+)\s*(mm|mil|in|um|nm)?$")
 _UNIT_MM = {"mm": 1.0, "mil": 0.0254, "in": 25.4, "um": 0.001, "nm": 1e-6, None: 1.0}
@@ -390,12 +392,12 @@ def _parse_dru_full(text: str, copper_layers: List[str]):
             if 'Area(' in str(condition):
                 # #1843: read by position (area_clearance, design_rules.AreaIndex)
                 notes.append(f"rule '{name}': clearance {clearance_mm}mm scoped by "
-                             f"a rule area -- handled by position (#1843)")
+                             f"a rule area -- no layer's value: read by position (#1843)")
             elif 'Courtyard(' in str(condition):
                 # read by position (area_clearance.courtyard_eligible,
                 # design_rules.CourtyardIndex)
                 notes.append(f"rule '{name}': clearance {clearance_mm}mm scoped by "
-                             f"a part's courtyard -- handled by position")
+                             f"a part's courtyard -- no layer's value: read by position")
             elif _names_a_part(condition):
                 # #2071: read pair by pair (check_drc, through the resolver);
                 # the route steps say what they honour of it
@@ -1185,7 +1187,7 @@ def effective_track_clearances(track_rules: List[TrackRule],
     return eff
 
 
-_TRACK_ANNOUNCED = set()  # (board path, rules) already printed this process
+_TRACK_ANNOUNCED = set()  # (board path, rules) already printed (rules_said.once)
 
 
 def install_track_clearances(config, track_clearances, input_file,
@@ -1249,8 +1251,7 @@ def install_track_clearances(config, track_clearances, input_file,
             tuple(sorted((r.name, r.cls, r.other_only, r.clearance_mm,
                           r.except_coupled, r.layer_clause or '')
                          for r in rules)))
-    if _key not in _TRACK_ANNOUNCED:
-        _TRACK_ANNOUNCED.add(_key)
+    if rules_said.once(_TRACK_ANNOUNCED, _key):
         for r in rules:
             print(f"Track-to-track clearance rule from the board's .kicad_dru "
                   f"(raise-only on seg-seg pairs): '{r.name}' class "
@@ -2061,8 +2062,7 @@ def install_scoped_clearances(config, input_file, pcb_data, routed_net_ids=None,
                            or getattr(pcb_data, 'source_path', '') or '')
     _key = (path, tuple((r.name, r.condition_src,
                          r.constraints['clearance']['min']) for r in sc.rules))
-    if _key not in _SCOPED_ANNOUNCED:
-        _SCOPED_ANNOUNCED.add(_key)
+    if rules_said.once(_SCOPED_ANNOUNCED, _key):
         for r in sc.rules:
             print(f"Class/type-scoped clearance rule from the board's .kicad_dru "
                   f"(#1491): '{r.name}' {r.constraints['clearance']['min']:g}mm "
@@ -2378,26 +2378,23 @@ def install_pair_rule_channels(config, pcb_data, routed_net_ids) -> PairRuleVerd
     its layer map and net classes, quietly, and return the pair-exact verdicts
     for the pairs the engine prices itself. Every value is unchanged on a
     board with no such rule."""
-    import contextlib
-    import io
-    with contextlib.redirect_stdout(io.StringIO()):
+    with rules_said.quietly():
         install_track_clearances(config, None, None, pcb_data,
                                  routed_net_ids=list(routed_net_ids or ()) or None)
     return PairRuleVerdicts(config, pcb_data)
 
 
-_SCOPED_ANNOUNCED = set()  # (board path, rules) already printed this process
+_SCOPED_ANNOUNCED = set()  # (board path, rules) already printed (rules_said.once)
 
-_ANNOUNCED = set()  # (board path, map items) already printed this process
+_ANNOUNCED = set()  # (board path, map items) already printed (rules_said.once)
 
 
-def _install_rules_quietly(config, input_file, pcb_data, net_keepouts=False,
-                           honour_areas=False):
+def _install_rules(config, input_file, pcb_data, net_keepouts=False):
     """#530: attach the full DesignRules table as ``config.rules`` at the same
-    chokepoint every engine already passes through for the layer map. Report-
-    only in this phase (the resolver announces unsupported rules once per
-    board); the legacy channels below keep deciding the copper until each
-    consumer is migrated. Never raises into an engine."""
+    chokepoint every engine already passes through for the layer map. It
+    reports what the step holds of them where that is this read's to do
+    (`rules_said`); the legacy channels below keep deciding the copper until
+    each consumer is migrated. No failure is raised into an engine."""
     if pcb_data is None:
         return
     try:
@@ -2412,7 +2409,7 @@ def _install_rules_quietly(config, input_file, pcb_data, net_keepouts=False,
         except Exception:                                       # noqa: BLE001
             fab = None
         install_design_rules(config, input_file, pcb_data, fab_floor=fab,
-                             net_keepouts=net_keepouts, honour_areas=honour_areas)
+                             net_keepouts=net_keepouts)
     except Exception as e:                                      # noqa: BLE001
         print(f"  WARNING: design rules not installed ({e})")
 
@@ -2563,7 +2560,7 @@ def pair_gap_rule_floor(layer_map: Dict[str, float], layers,
 
 
 def install_layer_clearances(config, layer_clearances, input_file, pcb_data=None,
-                             net_keepouts=False, honour_areas=False):
+                             net_keepouts=False):
     """Resolve and install the #498 per-layer map on ``config``, engine-side so
     BOTH fronts inherit it (the CLI passes nothing; the GUI passes nothing --
     there is deliberately no flag or control, the .kicad_dru is the single
@@ -2574,9 +2571,9 @@ def install_layer_clearances(config, layer_clearances, input_file, pcb_data=None
     and pinned up to the fab tier's clearance floor. Prints what is honored.
     ``net_keepouts``: the caller stamps net-filtered keep-outs (route.py /
     route_diff.py / repair_planes.py), so the design rules derive them
-    (net_keepouts.py). ``honour_areas``: the rules report names the rule
-    regions as honoured without them (`design_rules.install_design_rules`).
-    With them goes the board's own hole rule (`config.board_hole_rule`)."""
+    (net_keepouts.py). A read for a question of the caller's own is made under
+    `rules_said.quietly`. With the map goes the board's own hole rule
+    (`config.board_hole_rule`)."""
     from obstacle_map import declared_hole_clearance
     try:
         config.board_hole_rule = float(declared_hole_clearance(pcb_data, input_file)[0] or 0.0)
@@ -2584,7 +2581,7 @@ def install_layer_clearances(config, layer_clearances, input_file, pcb_data=None
         pass
     if layer_clearances is not None:
         config.layer_clearances = dict(layer_clearances)
-        _install_rules_quietly(config, input_file, pcb_data, net_keepouts, honour_areas)
+        _install_rules(config, input_file, pcb_data, net_keepouts)
         _record_board_copper(config, pcb_data)
         _install_area_clearance(config, pcb_data)
         return
@@ -2592,7 +2589,7 @@ def install_layer_clearances(config, layer_clearances, input_file, pcb_data=None
         # Engines whose signatures carry no input path (planes, fanout, oracle
         # sub-configs) discover the board file via PCBData.source_path.
         input_file = getattr(pcb_data, 'source_path', "") or ""
-    _install_rules_quietly(config, input_file, pcb_data, net_keepouts, honour_areas)
+    _install_rules(config, input_file, pcb_data, net_keepouts)
     lmap, notes, copper = _read_layer_map(input_file, pcb_data, config.layers)
     # The copper list the map is expanded over, for pad_pair_clearance (a
     # `*.Cu` pad's shared layers are the BOARD's, not the routed subset's).
@@ -2601,8 +2598,7 @@ def install_layer_clearances(config, layer_clearances, input_file, pcb_data=None
     # several configs for the same board and would repeat it.
     _key = (os.path.abspath(input_file) if input_file else "",
             tuple(sorted(lmap.items())))
-    if _key not in _ANNOUNCED:
-        _ANNOUNCED.add(_key)
+    if rules_said.once(_ANNOUNCED, _key):
         for note in notes:
             print(f"  .kicad_dru: {note}")
         if lmap:

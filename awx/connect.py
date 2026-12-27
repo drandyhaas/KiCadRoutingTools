@@ -62,10 +62,9 @@ def make_config(pcb: PCBData, track: float, clearance: float,
                           grid_step=grid_step, layers=layers, **kw)
     # the board's per-layer rules (its sibling .kicad_dru, #498 -- an inner layer's clearance, most often), as every
     # routing step installs them: they replace the clearance on their layers
-    import contextlib
-    import io
+    import rules_said
     from kicad_dru import install_layer_clearances
-    with contextlib.redirect_stdout(io.StringIO()):
+    with rules_said.quietly():
         install_layer_clearances(cfg, None, None, pcb)
     return cfg
 

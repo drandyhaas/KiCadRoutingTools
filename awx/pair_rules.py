@@ -27,8 +27,6 @@ rule that matches wins), as the route step reads it -- never a second reader:
   and the board it hands on carries it; the gate is check_drc, which grades a grouped track with its groups.
 """
 import collections
-import contextlib
-import io
 import itertools
 import math
 import os
@@ -51,7 +49,8 @@ def _dru(board):
 
 def _quiet_rules(pcb, board):
     from design_rules import DesignRules
-    with contextlib.redirect_stdout(io.StringIO()):
+    import rules_said
+    with rules_said.quietly():
         return DesignRules.from_project(pcb, board)
 
 

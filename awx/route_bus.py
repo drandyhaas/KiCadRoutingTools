@@ -103,6 +103,7 @@ if __name__ == '__main__':
     swig_compat.keep_pcbnew_out()
 from coherent_nets import block_net_name  # noqa: E402
 import bus_events  # noqa: E402
+import rules_said  # noqa: E402
 from lattice_capture import file_name  # noqa: E402
 
 # the caches are a harness's (awx-caches-off-by-default): the step runs every stage without them
@@ -244,12 +245,18 @@ def shipped_rules(out, board, names, run_rules, log=print):
     return ft.escalation_summary()
 
 
-def unrecorded():
-    """The block's stage processes record nothing in the board's redo manifest (#132): a cap pass, a fanout, a bus's
-    own process are the step's insides -- a replay runs them by running the step, which records itself (main) -- and a
-    self-recording tool among them added its own line beside the step's. Every setting but REDO_MANIFEST given"""
+@contextlib.contextmanager
+def insides():
+    """The block's stages -- a cap pass, a fanout, a route.py, a bus's own process -- are the step's insides, no steps
+    of their own. They record nothing in the board's redo manifest (#132): a replay runs them by running the step,
+    which records itself (main), and a self-recording tool among them added its own line beside the step's. And none
+    of them ends on a rule of the board it does not hold (KICAD_RULES_STRICT=1, #2291): the step names what it cannot
+    hold itself and is refused by that (refuse_unheld), where a stage that refused left its lanes unlaid, and the step
+    went on with every net open. Every setting but those two given"""
     import awx_settings
-    return awx_settings.given({k: v for k, v in awx_settings.environ().items() if k != 'REDO_MANIFEST'})
+    given = {k: v for k, v in awx_settings.environ().items() if k not in ('REDO_MANIFEST', 'KICAD_RULES_STRICT')}
+    with rules_said.spoken_for(), awx_settings.given(given):
+        yield
 
 
 def step_policy(run_rules=None, settings=None):
@@ -452,6 +459,14 @@ def region_sizes(board, pcb, refs, sizes, log=print):
     return out
 
 
+def refuse_unheld(sizes):
+    """The strict check of the board's rules (KICAD_RULES_STRICT=1, design_rules.refuse_strictly), by the step's own account
+    of what the group's `sizes` cannot hold (region_sizes): the step's reads of the rules for a question of their own refuse
+    nothing (rules_said.quietly)"""
+    from design_rules import refuse_strictly
+    refuse_strictly([f".kicad_dru rule '{x_['rule']}': {x_['why']}" for x_ in (sizes.get(REGION) or {}).get('not_obeyed') or ()])
+
+
 #: the kinds of a `.kicad_dru` rule the bus step holds through a group's sizes (region_sizes): a track's width, the
 #: clearance, a via's diameter, drill and ring, the edge clearance and the holes' spacing
 HELD_KINDS = frozenset({'track_width', 'clearance', 'via_diameter', 'hole_size', 'annular_width', 'edge_clearance',
@@ -523,7 +538,7 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0, pairs=None):
     from design_rules import DesignRules, rule_may_match
     none = dict(track=(0.0, None), clearance=(0.0, None), hole_to_hole=(0.0, None), edge=(0.0, None),
                 via=(run_rules.via_size, run_rules.via_drill), via_rule=None, via_floor={}, not_obeyed=[])
-    with contextlib.redirect_stdout(io.StringIO()):
+    with rules_said.quietly():
         dr = DesignRules.from_project(pcb, board)
     custom = {r_.name for r_ in dr.rules}
     parts = [r_ for r_ in dict.fromkeys(refs) if r_ in pcb.footprints]
@@ -689,7 +704,7 @@ def rule_widths(pcb, tracks):
     dr = pcb.__dict__.get('_rule_widths_dr')
     if dr is None:
         from design_rules import DesignRules
-        with contextlib.redirect_stdout(io.StringIO()):
+        with rules_said.quietly():
             dr = pcb.__dict__['_rule_widths_dr'] = DesignRules.from_project(pcb, path)
     if not dr.rules:
         return tracks
@@ -743,6 +758,7 @@ def route_bus(board, out, src, dest, k=None, inproc=False, log=print, json_out=N
     # imported, as it would under the stages below)
     with step_policy(None, settings):
         own_ = region_sizes(board, None, [src] + str(dest).split('+'), sizes, log=lambda *a_, **k_: None)
+    refuse_unheld(own_)
     at_ = step_sizes(own_)
     if at_ != sizes:
         log('route_bus: the bus\'s sizes raised to the board\'s rules: '
@@ -764,7 +780,7 @@ def route_bus(board, out, src, dest, k=None, inproc=False, log=print, json_out=N
     prev = _rules.active()
     _rules.install(run_rules)
     try:
-        with unrecorded(), bus_events.run(bus_events.work_dir(out)), step_policy(run_rules, settings):
+        with insides(), bus_events.run(bus_events.work_dir(out)), step_policy(run_rules, settings):
             got = _route(board, out, src, dest, k, inproc, log, run_rules, json_out, settings)
     finally:
         _rules.install(prev)
@@ -1463,7 +1479,7 @@ def route_buses(board, out, buses=None, k=None, inproc=False, log=print, json_ou
     # one board, and each board they write is read again by the checks they start)
     parses = os.path.join(work, 'parses')
     try:
-        with kicad_parser.shared_parses(parses), unrecorded(), bus_events.run(work), \
+        with kicad_parser.shared_parses(parses), insides(), bus_events.run(work), \
                 awx_settings.given({**awx_settings.environ(), kicad_parser.PARSE_STORE: parses, _pairs_d.DECLARED: class_pairs_setting(board, log)}):
             got = _route_buses(board, out, work, buses, k, inproc, log, json_out, pack, **sizes)
     finally:
@@ -1590,6 +1606,7 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
             sizes = region_sizes(board, pcb, parts, run_sizes, log)
             # (...and the rules those sizes cannot hold, each named in the summary: net_rules)
             unheld += [dict(x_, group=s) for x_ in (sizes.get(REGION) or {}).get('not_obeyed') or ()]
+            refuse_unheld(sizes)
 
             def lay(tag, first=()):
                 return _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, log, first)

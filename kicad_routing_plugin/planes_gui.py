@@ -910,7 +910,7 @@ class PlanesTab(wx.Panel):
         except RoutingCancelled:
             self._operation_result = None
 
-        except Exception as e:
+        except (Exception, SystemExit) as e:
             import traceback
             traceback.print_exc()
             self._operation_result = {'error': str(e)}
@@ -1231,8 +1231,10 @@ class PlanesTab(wx.Panel):
                     # above -- CLI parity with route_planes main.
                     from kicad_dru import (install_layer_clearances,
                                            install_track_clearances)
+                    # (net_keepouts as the CLI: the return vias ask the keep-out
+                    # gate, so the rules report must not name those rules)
                     install_layer_clearances(gnd_config, None, self.board_filename,
-                                             self.pcb_data)
+                                             self.pcb_data, net_keepouts=True)
                     # #1602: and the track/scoped channels, as the CLI does
                     install_track_clearances(
                         gnd_config, None, self.board_filename, self.pcb_data,
@@ -1292,7 +1294,7 @@ class PlanesTab(wx.Panel):
                     traceback.print_exc()
                     print(f"Error adding GND vias: {e}")
 
-        except Exception as e:
+        except (Exception, SystemExit) as e:
             import traceback
             traceback.print_exc()
             print(f"Error creating planes: {e}")

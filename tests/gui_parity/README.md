@@ -164,6 +164,10 @@ Fanout tab and cap placement:
 - `test_1834_fanout_stub_rerun_gui.py` — the same for the QFN stub escape: no
   second stub on a pad that has its surface escape, and the count in the
   completion message.
+- `test_2291_fanout_rules_gui.py` — each fan-out of a session names the custom
+  rules it does not hold, with the command line's line; in strict mode
+  (KICAD_RULES_STRICT=1) each is refused and the tab shows why, and the Route,
+  Differential and Planes tabs end a refused run too.
 - `test_1775_fanout_board_setup_gui.py` — a via the tab sizes itself meets the
   board's own via minimums under Escalation `board`, and is named where it does
   not under `fab` (#1775).

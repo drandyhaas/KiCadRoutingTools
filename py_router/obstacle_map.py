@@ -17,6 +17,7 @@ from kicad_parser import PCBData, Segment, Via, Pad, pad_drill_circles, pad_dril
     plated_drill_exposed, flush_drill_peg
 from routing_config import GridRouteConfig, GridCoord, extra_on_layer, extra_layer_groups
 import routing_defaults as defaults
+import rules_said
 from mask_openings import keep as mask_keep
 from routing_utils import build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
     circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
@@ -3214,7 +3215,7 @@ def block_track_cells_near_override_pad_holes(obstacles: GridObstacleMap,
 
 
 _HOLE_CLR_CACHE = {}          # board path -> (project stamp, (rule, origin))
-_HOLE_CLR_ANNOUNCED = set()   # (board path, floor) pairs already printed
+_HOLE_CLR_ANNOUNCED = set()   # (board path, floor) pairs already printed (rules_said.once)
 _HOLE_CLR_ORIGIN = set()      # paths whose CURRENT floor came from
                               # fab_floor_origin, i.e. a later step's writeback
                               # had relaxed the rule below what the board declared
@@ -3491,8 +3492,7 @@ def resolve_hole_clearance(pcb_data: PCBData, config,
     else:
         _HOLE_CLR_ORIGIN.discard(path)
     if v > defaults.NPTH_TO_TRACK_CLEARANCE \
-            and (path, v) not in _HOLE_CLR_ANNOUNCED:
-        _HOLE_CLR_ANNOUNCED.add((path, v))
+            and rules_said.once(_HOLE_CLR_ANNOUNCED, (path, v)):
         _src = ("the floor the board ORIGINALLY declared, which a later step's "
                 "writeback relaxed in the project"
                 if _source == 'fab_floor_origin' else "the board's own "

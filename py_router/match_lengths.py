@@ -33,8 +33,6 @@ matched, and those that got a part of what they lack, are recorded as such (prot
 takes their meanders out.
 """
 import collections
-import contextlib
-import io
 import json
 import math
 import os
@@ -43,6 +41,7 @@ import sys
 import numpy as np
 
 import meander_room
+import rules_said
 from progress_stages import a_run, line_callback, ticking
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
@@ -853,6 +852,7 @@ def good_for(ps, lead):
 def match(pcb, board, given=None, tolerance=TOLERANCE, spoilt=None, progress_callback=None):
     """(the tracks of PCB, read from the file BOARD, that go; those that come for them; what was done), the tracks that the board
     GIVEN has as well left as they are. SPOILT(those that go, those that come): asked at the end, {layer} whose meanders have to go again"""
+    from design_rules import MATCHED_KINDS, say_rules
     from kicad_parser import pour_zones
     from net_queries import find_differential_pairs
     from pull_straight import rules_of, runs_own
@@ -861,8 +861,10 @@ def match(pcb, board, given=None, tolerance=TOLERANCE, spoilt=None, progress_cal
     said = {'groups': [], 'matched': [], 'held': False, 'tuned': 0, 'bumps': 0, 'added_mm': 0.0}       # (`held`: every track of theirs stays as it is)
     if not any(waves):
         return [], [], said
-    with contextlib.redirect_stdout(io.StringIO()):         # (it says of the very rules this step is for that nobody routes to them)
+    with rules_said.quietly():
         config = rules_of(pcb, board)
+    if config.rules is not None:
+        say_rules(config.rules, met=MATCHED_KINDS)      # (but for the very rules this step is for)
     poured = {z.net_id for z in pour_zones(pcb.zones)}
     free = {id(s): s for s in runs_own(pcb, given) if s.net_id not in poured}
     pairs = {a: b for q in find_differential_pairs(pcb, ['*']).values() for a, b in ((q.p_net_id, q.n_net_id), (q.n_net_id, q.p_net_id))}
