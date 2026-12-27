@@ -100,6 +100,7 @@ if __name__ == '__main__':
     swig_compat.keep_pcbnew_out()
 from coherent_nets import block_net_name  # noqa: E402
 import bus_events  # noqa: E402
+from lattice_capture import file_name  # noqa: E402
 
 # the caches are a harness's (awx-caches-off-by-default): the step runs every stage without them
 STEP_SETTINGS = {'TAUT_MEMO': '0', 'STAGE_CACHE': '0'}
@@ -1511,7 +1512,7 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
         env_['BUS_PACK'] = '1'
     with awx_settings.given(env_):
         for s, grp in groups.items():
-            name = f'{s}-{"_".join(g_[1] for g_ in grp)}'
+            name = file_name(f'{s}-{"_".join(g_[1] for g_ in grp)}', '_.-+~')
             # THE GROUP'S SIZES, the step's raised to the rule regions its parts stand in (region_sizes) -- `sizes`
             # for every stage of the group below: its ends, its lanes, its rungs, its router buses, its ties
             sizes = region_sizes(board, pcb, [s] + [r_ for _s, d_ in grp for r_ in d_.split('+')], run_sizes, log)

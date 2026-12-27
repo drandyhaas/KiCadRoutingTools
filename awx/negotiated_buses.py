@@ -50,6 +50,7 @@ sys.path.insert(0, os.path.join(HERE, '..', 'py_router'))
 import awx_settings  # noqa: E402
 import bus_events  # noqa: E402
 from coherent_nets import block_net_name  # noqa: E402
+from lattice_capture import file_name  # noqa: E402
 
 POLL = 5.0          # (s) between looks at the buses' processes while their captures are made
 # ...and while they route (_run_all): the merge waits for the last bus's process to end and for no more. At POLL it
@@ -581,7 +582,6 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
     shutil.rmtree(caps, ignore_errors=True)
     os.makedirs(caps)
     t0 = time.time() if t0 is None else t0
-    name_of = lambda d_: ''.join(c if c.isalnum() or c in '_.-' else '_' for c in d_)     # noqa: E731  (lattice_capture's)
     log(f'route_bus: {len(buses)} bus{"" if len(buses) == 1 else "es"} off {buses[0][0]} from the group\'s ends -- '
         + ', '.join(b[1] for b in buses))
     bus_events.emit('capture', 'start', group=buses[0][0], bus=None, buses=[f'{s}:{d}' for s, d in buses])
@@ -589,7 +589,7 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
     got = _capture_all([_bus_job(work, 'capture', b, capture_board or board,
                                  {**_env0(), **of_group, 'ENDS_CAPTURE': caps},
                                  k, inproc, sizes) for b in buses],
-                       {b[1]: os.path.join(caps, name_of(b[1]) + '.ends.pkl') for b in buses}, log, src=buses[0][0])
+                       {b[1]: os.path.join(caps, file_name(b[1]) + '.ends.pkl') for b in buses}, log, src=buses[0][0])
     if not all(got.values()):
         log('route_bus: the group\'s ends: no capture of ' + ', '.join(sorted(n_ for n_, ok_ in got.items() if not ok_))
             + ' -- nothing routed')

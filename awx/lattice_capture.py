@@ -7,6 +7,18 @@ import contextlib
 import io
 import os
 import pickle
+import zlib
+
+#: How long a file's name is at most, before what a stage adds to it (.rung2.kicad_pcb, .ends.pkl): no file system takes more than 255 characters
+LONGEST = 120
+
+
+def file_name(name, keep='_.-'):
+    """NAME as a file or a folder is called: its letters, its digits and what is in KEEP, a _ for every other character. A group is named by all its buses, and a bus to a row of small
+    parts by every one of them: five buses to 56 resistors took more than a file system does, and none was laid. Past LONGEST the beginning of it, and a sum over the whole, so that two
+    such groups stay two"""
+    out = ''.join(c if c.isalnum() or c in keep else '_' for c in name)
+    return out if len(out) <= LONGEST else f'{out[:LONGEST - 9]}.{zlib.crc32(name.encode()):08x}'
 
 
 def capture(base, src, dest, names, short, env, work, log=print):
@@ -52,8 +64,7 @@ def capture(base, src, dest, names, short, env, work, log=print):
                 n_stub += 1
         with contextlib.redirect_stdout(io.StringIO()):
             st = bus_state(fpcb, nets)
-        name = ''.join(c if c.isalnum() or c in '_.-' else '_' for c in dest)
-        path = os.path.join(awx_settings.req('ENDS_CAPTURE'), name + '.ends.pkl')
+        path = os.path.join(awx_settings.req('ENDS_CAPTURE'), file_name(dest) + '.ends.pkl')
         with open(path + '.tmp', 'wb') as f:
             pickle.dump(dict(st=st, env=awx_settings.environ()), f, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(path + '.tmp', path)
