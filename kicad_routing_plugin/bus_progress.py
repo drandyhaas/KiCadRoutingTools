@@ -495,10 +495,14 @@ class RunModel:
     def _group(self, src):
         return self._row(('g', src), 0, f"{src} group", None)
 
-    def _bus(self, spec):
-        src = spec.split(':', 1)[0]
-        g = self._group(src)
-        return self._row(('b', spec), 1, spec.replace(':', ' -> '), g['key'])
+    def _bus(self, spec, group=None):
+        """The row of the bus SPEC, under its GROUP: its source's own where none is said (a bus that goes on from chip
+        to chip is in the group of the source its lines come from)."""
+        r = self.rows.get(('b', spec))
+        if r is None:
+            g = self._group(group or spec.split(':', 1)[0])
+            r = self._row(('b', spec), 1, spec.replace(':', ' -> '), g['key'])
+        return r
 
     def _stage_rows(self, owner):
         return [self.rows[k] for k in self.children.get(owner['key'], ())
@@ -572,14 +576,16 @@ class RunModel:
             ev = dict(ev, group=grp)
         self.latest = ev
         if st == 'step':
+            of = {spec: src for src, specs in (ev.get('groups') or {}).items() for spec in specs}
             if kind == 'start':
                 self.step = 'running'
                 for spec in ev.get('buses') or ():
-                    self._bus(spec)
+                    self._bus(spec, of.get(spec))
             elif kind == 'plan':
                 self.plan = {'buses': ev.get('buses') or [], 'left': ev.get('left') or []}
                 for b in self.plan['buses']:
-                    r = self._bus(f"{b['src']}:{b['dest']}")
+                    spec = f"{b['src']}:{b['dest']}"
+                    r = self._bus(spec, of.get(spec))
                     r['nets'] = b.get('nets')
                     r['result'] = r['result'] or f"{b.get('nets')} nets -- {b.get('why')}"
             elif kind == 'end':
@@ -590,7 +596,7 @@ class RunModel:
                     self._finish_group(self.rows[key], t, 'the step ended')
             return
         if bus:
-            owner = self._bus(bus)
+            owner = self._bus(bus, grp)
         elif grp:
             owner = self._group(grp)
         else:
@@ -615,7 +621,7 @@ class RunModel:
             if kind == 'start':
                 g.update(state='running', t0=t, log=ev.get('work'))
                 for spec in ev.get('buses') or ():
-                    self._bus(spec)
+                    self._bus(spec, grp)
             elif kind == 'end':
                 self._own(g)
                 g['result'] = describe(ev)
@@ -640,7 +646,7 @@ class RunModel:
                 self.planned[g['key']] = self.planned.get(g['key'], len(GROUP_STAGES)) + len(GROUP_STAGES)
             self._open(g, 'capture', ev, label=_STAGE_NAMES['capture'])
             for spec in ev.get('buses') or ():
-                b = self._bus(spec)
+                b = self._bus(spec, ev.get('group'))
                 b.update(state='running', t0=b['t0'] or t)
                 self._open(b, 'capture', ev, label=_STAGE_NAMES['capture'])
         elif st == 'ends':
@@ -655,7 +661,7 @@ class RunModel:
             r['exited'] = []
             r['result'] = f"0 of {len(r['buses'])} buses finished"
             for spec in r['buses']:
-                b = self._bus(spec)
+                b = self._bus(spec, ev.get('group'))
                 b.update(state='running')
         elif st == 'coupled' and kind == 'search':
             r = next((r for r in reversed(self._stage_rows(g))

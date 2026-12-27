@@ -12,7 +12,8 @@ model of the step's events.
 3. RunModel on a negotiated group of two buses (events as the step writes them): the rows in order, every bus's
    result, its stages, a capture run's stages kept under its capture row, a loop's re-solve under the loop, the
    coupled solve under the routing stage, and the gauges' fractions -- the group's stages ended of those that will
-   run, its buses finished of the routing stage's;
+   run, its buses finished of the routing stage's; a bus that goes on from chip to chip stands under the group its
+   lines come from, from the first event on;
 4. a bus whose process died (no end event) is FAILED with its log; the step's end closes what is still open;
 5. describe() says something for every kind the step writes; the step's own router, run where the lanes left a net open,
    is a stage of the group: its row running, then what it joined, and one more in the gauge;
@@ -181,6 +182,17 @@ def main():
     ok("the loop's re-solve under the loop", any(d.startswith('re-solve: solve: [OPTIMAL]')
                                                   for d in ast_[4]['details']), ast_[4]['details'])
     ok('elapsed: the loop 29 s', abs(m.elapsed(ast_[4], 2000.0) - 29.0) < 1e-6, m.elapsed(ast_[4], 2000.0))
+
+    line = {'groups': {'U1': ['U1:U2', 'U1:U3', 'U2:U3']}}
+    for first in (ev(0, 'step', 'start', buses=['U1:U2', 'U1:U3', 'U2:U3'], **line),
+                  ev(0, 'step', 'plan', buses=[dict(src=s, dest=d, nets=9, why='w') for s, d in (('U1', 'U2'), ('U1', 'U3'), ('U2', 'U3'))], left=[], **line),
+                  ev(0, 'group', 'start', group='U1', buses=['U1:U2', 'U1:U3', 'U2:U3'])):
+        c = bp.RunModel()
+        c.feed_all([first, ev(1, 'capture', 'start', group='U1', buses=['U1:U2', 'U1:U3', 'U2:U3'])]
+                   + [ev(2 + k, 'capture', 'end', group='U1', bus=b, ok=True, secs=1) for k, b in enumerate(('U1:U2', 'U1:U3', 'U2:U3'))])
+        ok(f"a bus from chip to chip under its lines' group ({first['stage']} {first['kind']} first)",
+           [(r['level'], r['label']) for r in c.flat() if r['level'] < 2] == [(0, 'U1 group'), (1, 'U1 -> U2'), (1, 'U1 -> U3'), (1, 'U2 -> U3')]
+           and next(r for r in c.flat() if r.get('stage') == 'capture')['result'] == '3 bus(es) captured', [(r['level'], r['label'], r['result']) for r in c.flat()])
 
     print('4. a bus whose process died: FAILED with its log; the step end closes the rest')
     b = m.rows[('b', 'U1:J4+J5')]

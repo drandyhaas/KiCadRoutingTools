@@ -106,12 +106,12 @@ Why a process of its own: OR-Tools and KiCad's `pcbnew` cannot share one (a clas
 
 ### Progress events
 
-The step writes what it is doing, as it does it, to `<OUT stem>.bus/events.jsonl` (`awx/bus_events.py`), one JSON object a line -- or to the file the `BUS_EVENTS` setting names. Every process of the step writes to it (the search of the group's ends and each bus's own process too), each line in one write, so `tail -f` follows the step and the Bus tab reads it into its rows. Nothing reads the file back into the routing. Every event has `v` (1), `t` (epoch seconds), `pid`, `stage`, `kind`, `group` (the source part: each source's buses are one group) and `bus` (`SRC:DEST`, or null for the group's own events), plus `phase: "capture"` in a bus's capture run.
+The step writes what it is doing, as it does it, to `<OUT stem>.bus/events.jsonl` (`awx/bus_events.py`), one JSON object a line -- or to the file the `BUS_EVENTS` setting names. Every process of the step writes to it (the search of the group's ends and each bus's own process too), each line in one write, so `tail -f` follows the step and the Bus tab reads it into its rows. Nothing reads the file back into the routing. Every event has `v` (1), `t` (epoch seconds), `pid`, `stage`, `kind`, `group` (the source part: each source's buses are one group, with them those that go on from chip to chip) and `bus` (`SRC:DEST`, or null for the group's own events), plus `phase: "capture"` in a bus's capture run.
 
 | stage | kind | from | payload |
 |-------|------|------|---------|
-| step | start | the step | `board`, `out`, `buses` (the `--bus` specs, or null: the step finds them), `k`, `sizes` |
-| step | plan | the step | `buses` and `left`, each `{src, dest, nets, why}`, and `router`, the buses left to the step's own router (when the step found them) |
+| step | start | the step | `board`, `out`, `buses` (the `--bus` specs, or null: the step finds them) and their `groups` (`{SRC: [SRC:DEST, ..]}`), `k`, `sizes` |
+| step | plan | the step | `buses` and `left`, each `{src, dest, nets, why}`, `router`, the buses left to the step's own router, and the `groups` of the buses (when the step found them) |
 | step | end | the step | `status` (0 every bus routed, 1 one or more left as they came, 2 refused), `out`, `summary` |
 | group | start / end | the step | its `buses`, its `work` folder; its `exit`, `open`, `drc`, `walled` |
 | capture | start / end | the group | the buses; each bus's `ok`, `secs`, `log` |

@@ -8,7 +8,8 @@
    emptied, and stays the file inside;
 3. a process routing one bus (for_bus) has its events carry that bus and its source as the group; an event naming
    no bus (bus=None) keeps the group; one that names a group and a bus carries those; phase "capture" under
-   ENDS_CAPTURE, for a bus's events only;
+   ENDS_CAPTURE, for a bus's events only; a bus that goes on from chip to chip has its group's source for the group, not
+   its own, a tool the step runs for it too;
 4. line-atomic: eight processes writing 200 events each at once leave 1600 whole lines, every one JSON;
 5. read(): whole lines only -- a line still being written is left for the next read, which resumes at the offset;
 6. a write that cannot be made (the file's folder gone) is dropped, never raised;
@@ -89,12 +90,19 @@ def main():
     with awx_settings.given({**env0, bus_events.ENV: path, **bus_events.for_bus('U1', 'U2'), 'ENDS_CAPTURE': td}):
         bus_events.emit('solve', 'end', status='OPTIMAL')
         bus_events.emit('ends', 'solve', group='U1', bus=None)
-    a, b, c, d, e = lines(path)
+    hop = {**env0, bus_events.ENV: path, **bus_events.for_bus('U2', 'U3'), 'GROUP_BUSES': json.dumps([['U1', 'U2'], ['U1', 'U3'], ['U2', 'U3']])}
+    with awx_settings.given(hop):
+        bus_events.emit('lay', 'end')
+        bus_events.emit('coupled', 'search', bus=None)
+    subprocess.run([sys.executable, '-c', "from progress_stages import line_callback\nline_callback()(1, 8, 'a net')"],
+                   env=dict(hop, PYTHONPATH=os.path.join(ROOT, 'py_router')), check=True)
+    a, b, c, d, e, *on = lines(path)
     ok('own bus and group', (a['bus'], a['group']) == ('U1:U4+U3', 'U1'), a)
     ok('bus=None keeps the process\'s group', (b['bus'], b['group']) == (None, 'U1'), b)
     ok('named group and bus win', (c['bus'], c['group']) == ('U9:J2', 'U9'), c)
     ok('a capture run\'s bus event says phase capture', d.get('phase') == 'capture', d)
     ok('...a group event in it does not', 'phase' not in e, e)
+    ok('a bus from chip to chip: its group its lines\' source, in a tool\'s words too', [(o['group'], o['bus']) for o in on] == [('U1', 'U2:U3'), ('U1', None), ('U1', 'U2:U3')], on)
 
     print('4. line-atomic appends from eight processes at once')
     path = os.path.join(td, 'many.jsonl')

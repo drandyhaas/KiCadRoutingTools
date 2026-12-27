@@ -184,7 +184,7 @@ def on_field(tag, plans, settings=True):
     real = rb.board_grade
     nb.standing_order = lambda field_, buses: list(buses)
     nb._bus_job = lambda work_, phase, b, *a, **k: b
-    nb._run_all = lambda jobs, log, buses, ended=None: {LIVE: 0, DEAD: -6}
+    nb._run_all = lambda jobs, log, buses, **k: {LIVE: 0, DEAD: -6}
     nb._bus_out = lambda work_, phase, b, of: (LIVE_BOARD, lsum) if b[1] == LIVE else None
     nb.merge = lambda out_, have, src, log=print, field=None, group=None: (shutil.copyfile(have[0][0], out_), {})[1]
     nb.conflicts = lambda *a, **k: 0

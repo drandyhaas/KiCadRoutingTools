@@ -1517,8 +1517,9 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
     from copy_board import copy_board
     import awx_settings
     import negotiated_buses
+    told = lambda buses: dict(groups={of: [f'{s}:{d}' for s, d in its] for of, its in bus_groups(buses).items()})      # noqa: E731
     bus_events.emit('step', 'start', board=board, out=out, k=k,
-                    buses=None if buses is None else [f'{s}:{d}' for s, d in buses], sizes=sizes)
+                    buses=None if buses is None else [f'{s}:{d}' for s, d in buses], sizes=sizes, **(told(buses) if buses else {}))
     with contextlib.redirect_stdout(sys.stderr):
         pcb = parse_kicad_pcb(board)
     plan = None
@@ -1526,8 +1527,8 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
         plan = bus_plan(pcb, resolve_rules(board, log=lambda *a_, **k_: None, **sizes))
         for ln in plan_lines(plan):
             log('route_bus: ' + ln)
-        bus_events.emit('step', 'plan', buses=plan['buses'], left=plan['left'], router=plan['router'])
         buses = [(b['src'], b['dest']) for b in plan['buses']]
+        bus_events.emit('step', 'plan', buses=plan['buses'], left=plan['left'], router=plan['router'], **told(buses))
         router = plan['router']
     else:
         # (the buses named: their groups' router buses all the same, where asked for -- router_buses, _router_on)

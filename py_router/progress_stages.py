@@ -392,7 +392,7 @@ def line_callback(stream=None, interval=0.25):
         def event(current, total, label=''):
             append_event(path, dict(
                 v=1, t=round(time.time(), 3), pid=os.getpid(), stage='work', kind='progress', bus=bus,
-                group=bus.split(':', 1)[0] if bus else None,
+                group=group_of(bus, os.environ.get) if bus else None,
                 said=str(label) if not total or is_fraction(total) else f'{label} ({current}/{total})'))
         said.append(_sparse(event, 1.0))
     if not said:
@@ -402,6 +402,14 @@ def line_callback(stream=None, interval=0.25):
         for say in said:
             say(*report)
     return cb
+
+
+def group_of(bus, get):
+    """The source of the group the bus BUS, SRC:DEST, is routed in: the first of the group's buses as a bus's process is
+    given them (the setting GROUP_BUSES, read by GET; awx/negotiated_buses.py), else its own."""
+    import json
+    its = json.loads(get('GROUP_BUSES') or '[]')
+    return its[0][0] if bus.split(':', 1) in its else bus.split(':', 1)[0]
 
 
 def append_event(path, rec):

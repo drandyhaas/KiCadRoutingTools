@@ -101,11 +101,11 @@ def _grade_line(log_path):
     return got or why
 
 
-def _run_all(jobs, log, buses, ended=None):
+def _run_all(jobs, log, buses, ended=None, of=None):
     """`jobs` [(name, argv, env, log path)] run at the same time, a process each, in awx/; {name: exit code}.
     `ended(name)` is called as each ends. Every process still running when this one stops is stopped with it. `buses` {name: (its source, its destination)},
-    the group's source's first, for their progress events (bus_events)"""
-    procs, group = {}, next(iter(buses.values()))[0]
+    for their progress events (bus_events), of the group off the source `of` (the first's own, where none is given)"""
+    procs, group = {}, of or next(iter(buses.values()))[0]
     t0 = time.time()
     try:
         for name, argv, env, lp in jobs:
@@ -549,12 +549,12 @@ def buses_setting(buses):
     return {GROUP_BUSES: json.dumps([list(b_) for b_ in buses])}
 
 
-def _capture_all(jobs, files, log, buses):
+def _capture_all(jobs, files, log, buses, of):
     """`jobs` (_bus_job's: each bus by itself, ENDS_CAPTURE) run at the same time, each STOPPED as soon as
     its capture stands (`files` {name: its path}): what the group's search reads of the bus and its run's settings
     (lattice_capture).
-    {name: whether its capture stands}. `buses`: _run_all's"""
-    procs, t0, got, group = {}, time.time(), {}, next(iter(buses.values()))[0]
+    {name: whether its capture stands}. `buses`, `of`: _run_all's"""
+    procs, t0, got = {}, time.time(), {}
     stop = (lambda p: os.killpg(p.pid, signal.SIGTERM)) if hasattr(os, 'killpg') else (lambda p: p.terminate())
     try:
         for name, argv, env, lp in jobs:
@@ -571,7 +571,7 @@ def _capture_all(jobs, files, log, buses):
                 left.discard(name)
                 log(f'  {name}: ' + ('captured' if got[name] else f'NOT captured (exit {p.returncode})')
                     + f' after {int(time.time() - t0)} s')
-                bus_events.emit('capture', 'end', group=group, bus=':'.join(buses[name]), ok=got[name], exit=p.returncode,
+                bus_events.emit('capture', 'end', group=of, bus=':'.join(buses[name]), ok=got[name], exit=p.returncode,
                                 secs=int(time.time() - t0), log=next(lp for n_, _a, _e, lp in jobs if n_ == name))
             if left:
                 # (EXIT_POLL, as the buses' exits are seen: at POLL a capture that stood was read up to 5 s late --
@@ -618,12 +618,12 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
     of = (whole or buses)[0][0]
     names = {rb.bus_name(b, of): b for b in buses}
     log(f'route_bus: {len(buses)} bus{"" if len(buses) == 1 else "es"} off {of} from the group\'s ends -- ' + ', '.join(names))
-    bus_events.emit('capture', 'start', group=buses[0][0], bus=None, buses=[f'{s}:{d}' for s, d in buses])
+    bus_events.emit('capture', 'start', group=of, bus=None, buses=[f'{s}:{d}' for s, d in buses])
     of_group = buses_setting(whole or buses)
     got = _capture_all([_bus_job(work, 'capture', b, capture_board or board,
                                  {**_env0(), **of_group, 'ENDS_CAPTURE': caps},
                                  k, inproc, sizes, of) for b in buses],
-                       {n_: os.path.join(caps, file_name(n_) + '.ends.pkl') for n_ in names}, log, names)
+                       {n_: os.path.join(caps, file_name(n_) + '.ends.pkl') for n_ in names}, log, names, of)
     if not all(got.values()):
         log('route_bus: the group\'s ends: no capture of ' + ', '.join(sorted(n_ for n_, ok_ in got.items() if not ok_))
             + ' -- nothing routed')
@@ -632,7 +632,7 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
     group = os.path.join(work, 'group')
     shutil.rmtree(group, ignore_errors=True)
     glog = group + '.log'
-    bus_events.emit('ends', 'start', group=buses[0][0], bus=None, round=1, rounds=1, log=glog)
+    bus_events.emit('ends', 'start', group=of, bus=None, round=1, rounds=1, log=glog)
     with open(glog, 'w', encoding='utf-8') as f:
         rc = subprocess.run([sys.executable, '-u', '-X', 'utf8', os.path.join(HERE, 'group_ends.py'), caps, group,
                              '--board=' + board]
@@ -642,7 +642,7 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
     for ln in open(glog, encoding='utf-8', errors='replace'):
         if ln.startswith('group ends: '):
             log('  ' + ln.rstrip()[:300])
-    bus_events.emit('ends', 'end', group=buses[0][0], bus=None, round=1, exit=rc, secs=int(time.time() - t_r), log=glog)
+    bus_events.emit('ends', 'end', group=of, bus=None, round=1, exit=rc, secs=int(time.time() - t_r), log=glog)
     if rc == ENDS_NO_ROOM:
         log(f'route_bus: the group\'s ends: no room at these sizes ({os.path.relpath(glog, work)}) -- nothing '
             f'routed at them: a rung below')
@@ -845,7 +845,7 @@ def route_on_field(board, field, out, buses, k=None, inproc=False, log=print, js
     ev0 = awx_settings.get(bus_events.ENV)
     ev0 = os.path.getsize(ev0) if ev0 and os.path.isfile(ev0) else 0    # (the step's events so far: the buses' follow)
     bus_events.emit('route', 'start', group=src, bus=None, buses=[f'{s_}:{d_}' for s_, d_ in buses], negotiated=not one)
-    codes = _run_all(jobs, log, names, ended=lambda d: open(os.path.join(jd, f'{d}.finished'), 'w').close())
+    codes = _run_all(jobs, log, names, ended=lambda d: open(os.path.join(jd, f'{d}.finished'), 'w').close(), of=src)
     if (settings or {}).get('GROUP_ENDS'):
         tell_crossings(settings['GROUP_ENDS'], names, ev0, log)
 

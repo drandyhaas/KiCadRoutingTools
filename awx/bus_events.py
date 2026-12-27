@@ -11,7 +11,8 @@ With no BUS_EVENTS nothing is written: a stage run by itself, a bench, a harness
 
   stage, kind  what happened: a stage's "start" and "end", or another kind of its own. The step's stages and their payloads: docs/bus-routing.md, "Progress
                events"
-  group        the source part: each source's buses are one group (route_bus.route_buses)
+  group        the source part: each source's buses are one group, those with it that go on from chip to chip
+               (route_bus.bus_groups)
   bus          "SRC:DEST" as --bus names it (DEST may be U4+U3), or null for the group's own events
   phase        "capture" in a bus's capture (route_bus under ENDS_CAPTURE), whose process is stopped as soon as
                its capture stands; absent otherwise
@@ -96,7 +97,7 @@ def for_group(src):
 
 def emit(stage, kind, group=_FROM_SETTINGS, bus=_FROM_SETTINGS, **payload):
     """one event, appended to BUS_EVENTS (nothing when it is unset). `bus` not given: the process's own (BUS); given
-    (None included), as given. `group` not given: the bus's source, else the process's own bus's, else the group the
+    (None included), as given. `group` not given: the bus's (progress_stages.group_of), else the process's own bus's, else the group the
     process works for (for_group)"""
     path = awx_settings.get(ENV)
     if not path:
@@ -105,7 +106,7 @@ def emit(stage, kind, group=_FROM_SETTINGS, bus=_FROM_SETTINGS, **payload):
     if bus is _FROM_SETTINGS:
         bus = own
     if group is _FROM_SETTINGS:
-        group = (bus or own).split(':', 1)[0] if (bus or own) else _GROUP[0]
+        group = progress_stages.group_of(bus or own, awx_settings.get) if (bus or own) else _GROUP[0]
     rec = {'v': V, 't': round(time.time(), 3), 'pid': os.getpid(), 'stage': stage, 'kind': kind,
            'group': group, 'bus': bus}
     if bus and awx_settings.get('ENDS_CAPTURE'):
