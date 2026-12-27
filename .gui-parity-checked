@@ -1,4 +1,15 @@
-ffd7d85000abf4c23931985f12970d808eb897ef 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+8cfbdee01ecc53136171ebf5090020831d5f3ac9 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 8cfbdee01: 711c25652..HEAD is thirteen commits: the plugin in the KiCad versions it promises, 9.0.0 to 10.0.9.
+(A) Flags, (B) engine params: none new; run_gui_parity.py takes another KiCad (--kicad APP).
+(C) In the plugin: the Planes tab's keep-outs round milled slots and printed antennas reach the board in every KiCad 10 (they were lost: pours
+  from that tab change on such boards, to the command line's); micro, blind and buried vias stay so in 10.0.0; KiCad 9 answers which nets are
+  open, keeps a via's own tenting and reads a part that allows bridged mask openings; the connectivity check gives the progress bar back
+  counting to 100 (in GTK the end of an Apply was left out on a board of few nets).
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 110: 108 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped. In KiCad 10.0.0 109 of 111, 10.0.5 110 of 110, 10.0.9 110 of 111, 9.0.9 100 of 111: what fails there fails for a reason
+  of its own (tests/gui_parity/README.md). On Linux with 10.0.6 all but the two. Suite on Macs with KiCad: 2018 pass, the 18 that ask git in a
+  checkout; 0 failed. tests/release/check_docs.py: 0 findings.
+ffd7d85000abf4c23931985f12970d808eb897ef 2026-12-26
 Follow-up through ffd7d8500: d2591e940..HEAD is seven commits: the bus step lays the lines that several chips share, and a cooler's screws no longer
   shut a chip in.
 (A) Flags, (B) engine params: none new. (C) The Bus tab runs the same command, whose list has the ways from chip to chip as buses of their own.
