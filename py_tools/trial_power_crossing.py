@@ -33,7 +33,6 @@ from check_drc import pad_copper_layers
 from copy_board import copy_board
 from kicad_parser import pad_zone_connection, parse_kicad_pcb
 from net_queries import expand_net_patterns, literal_net_pattern
-from plane_fill_model import release_fill_models
 from power_drop import read_loads, solve_net
 
 KRT_TOOL = {'scope': ['routing', 'combined'], 'kind': 'conditional'}
@@ -88,44 +87,41 @@ def measure(board, model, mesh):
     pcb = parse_kicad_pcb(str(board))
     by_name = {n.name: i for i, n in pcb.nets.items()}
     rails, calls = {}, 0
-    try:
-        for name, spec in model.items():
-            row = rails[name] = dict(spec, status='unresolved')
-            nid = by_name.get(name)
-            if not nid:
-                row['reason'] = 'unknown rail'
-                continue
-            if any(s.net_id == nid and getattr(s, 'graphic', False) for s in pcb.segments):
-                row['reason'] = 'graphic copper on watched rail is not in the model'
-                continue
-            if unsupported:
-                row['reason'] = unsupported
-                continue
-            zones = [z for z in pcb.zones if z.net_id == nid]
-            pads = pcb.pads_by_net.get(nid, ())
-            if any(z.pad_connection != 'solid' or any(
-                    z.layer in pad_copper_layers(p, pcb.board_info.copper_layers)
-                    and pad_zone_connection(p, z) != 'solid' for p in pads) for z in zones):
-                row['reason'] = 'only solid pad-to-pour connections are modeled'
-                continue
-            calls += 1
-            r = solve_net(pcb, nid, spec['sources'], spec['loads'], pour_mesh_mm=mesh)
-            row['solve'] = r
-            if not r['complete'] or r['max_drop_mv'] is None or any(
-                    not math.isfinite(load['drop_mv']) for load in r['loads']):
-                row['reason'] = 'incomplete load model or disconnected pads'
-                continue
-            if (not zones or Counter(z.layer for z in zones) !=
-                    Counter(p['layer'] for p in r['pours'])):
-                row['reason'] = 'missing or incomplete modeled fill'
-                continue
-            worst = max(r['loads'], key=lambda load: load['drop_mv'])
-            margin = spec['max_drop_mv'] - worst['drop_mv']
-            row.update(worst_load=worst['pad'], drop_mv=worst['drop_mv'],
-                       margin_mv=round(margin, 6), over=r['over'],
-                       status='pass' if margin >= 0 and not r['over'] else 'fail')
-    finally:
-        release_fill_models(pcb)
+    for name, spec in model.items():
+        row = rails[name] = dict(spec, status='unresolved')
+        nid = by_name.get(name)
+        if not nid:
+            row['reason'] = 'unknown rail'
+            continue
+        if any(s.net_id == nid and getattr(s, 'graphic', False) for s in pcb.segments):
+            row['reason'] = 'graphic copper on watched rail is not in the model'
+            continue
+        if unsupported:
+            row['reason'] = unsupported
+            continue
+        zones = [z for z in pcb.zones if z.net_id == nid]
+        pads = pcb.pads_by_net.get(nid, ())
+        if any(z.pad_connection != 'solid' or any(
+                z.layer in pad_copper_layers(p, pcb.board_info.copper_layers)
+                and pad_zone_connection(p, z) != 'solid' for p in pads) for z in zones):
+            row['reason'] = 'only solid pad-to-pour connections are modeled'
+            continue
+        calls += 1
+        r = solve_net(pcb, nid, spec['sources'], spec['loads'], pour_mesh_mm=mesh)
+        row['solve'] = r
+        if not r['complete'] or r['max_drop_mv'] is None or any(
+                not math.isfinite(load['drop_mv']) for load in r['loads']):
+            row['reason'] = 'incomplete load model or disconnected pads'
+            continue
+        if (not zones or Counter(z.layer for z in zones) !=
+                Counter(p['layer'] for p in r['pours'])):
+            row['reason'] = 'missing or incomplete modeled fill'
+            continue
+        worst = max(r['loads'], key=lambda load: load['drop_mv'])
+        margin = spec['max_drop_mv'] - worst['drop_mv']
+        row.update(worst_load=worst['pad'], drop_mv=worst['drop_mv'],
+                   margin_mv=round(margin, 6), over=r['over'],
+                   status='pass' if margin >= 0 and not r['over'] else 'fail')
     return {'rails': rails, 'solves': calls, 'solve_seconds': round(time.monotonic() - start, 4)}
 
 

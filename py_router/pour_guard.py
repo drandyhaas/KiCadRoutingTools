@@ -191,15 +191,11 @@ def _anchor_points(pcb_data, net_id, layer):
 
 
 def _label(mask: np.ndarray):
-    """4-connected component labels of a boolean grid (scipy when present,
-    the plane fill model's numpy labeller otherwise -- KiCad's own python
-    has no scipy)."""
-    try:
-        from scipy import ndimage
-        return ndimage.label(mask)
-    except ImportError:
-        from plane_fill_model import _label_components
-        return _label_components(mask)
+    """4-connected component labels of a boolean grid, as ndimage.label numbers
+    them (KiCad's own python has no scipy)."""
+    from run_raster import Runs
+    labels, n = Runs.of_array(mask).pieces(False)
+    return labels.all(), n
 
 
 #: Hull rasters above this many cells are taken at a coarser step.
@@ -617,7 +613,7 @@ def audit_pour_cuts(before_board, before_copper, after_board, after_copper,
     earlier route steps left to this audit is its reading on the first of
     those steps' input board, so the row covers every step since; such a row
     carries 'since_deferred'."""
-    from plane_fill_model import CopperView, release_fill_models
+    from plane_fill_model import CopperView
     before = CopperView(before_board, *before_copper)
     after = CopperView(after_board, *after_copper)
     b_ids = {n.name: i for i, n in before.nets.items()}
@@ -636,7 +632,6 @@ def audit_pour_cuts(before_board, before_copper, after_board, after_copper,
     # Every "before" first, then every "after": the first state's fill models
     # are brought up to the second's copper instead of each plane being built
     # from nothing a second time.
-    release_fill_models(before)
     rows = []
     for name, ai, ob in graded:
         oa = _open_pads(after, ai)

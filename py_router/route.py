@@ -10494,7 +10494,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         input file on the CLI."""
         if not _gate_input:
             from improvement_gate import net_connectivity_map
-            from plane_fill_model import CopperView, release_fill_models
+            from plane_fill_model import CopperView
             if return_results:
                 # Each state is read through its OWN CopperView: a zone's
                 # fill model is cached on the board it is built for, from
@@ -10508,8 +10508,6 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             else:
                 _b = parse_kicad_pcb(input_file)
             _gate_input.extend((_b, net_connectivity_map(_b)))
-            # (the "after" grade brings these models up to its copper)
-            release_fill_models(_b)
         return _gate_input
 
     # The board the reconciliation hands on (reconcile_laps): a lap may leave

@@ -289,26 +289,6 @@ def main():
             check(not bad, f'tracks {end} mm wide, vias off by '
                   f'({off[0] * 1e6:+.0f}, {off[1] * 1e6:+.0f}) nm: a 0.1 mm neck joins, '
                   f'one of 0.07 mm does not, as in KiCad', '; '.join(bad))
-    if pfm._HAS_SCIPY:
-        pfm._HAS_SCIPY = False
-        try:
-            m2 = pfm.ZoneFillModel(pcb, z)
-        finally:
-            pfm._HAS_SCIPY = True
-        check(same_partition(m.labels, m2.labels),
-              'the scipy-free path (the GUI) labels the same components')
-        from scipy import ndimage
-        rng = np.random.default_rng(1608)
-        ok = True
-        for _ in range(60):
-            g = rng.random(tuple(rng.integers(1, 40, 2))) < rng.uniform(0.3, 0.7)
-            for eight in (False, True):
-                a, na = pfm._label_components(g, eight)
-                b, nb = ndimage.label(g, structure=np.ones((3, 3)) if eight else None)
-                ok &= na == nb and same_partition(a, b)
-        check(ok, '_label_components matches ndimage.label, 4- and 8-connected')
-    else:
-        print('  (scipy absent: the scipy parity checks are skipped)')
 
     print('\nknock-outs around holes (KiCad 10.0.3 fill edges, cell-quantised)')
     for hole in (0.4, 0.0, None):

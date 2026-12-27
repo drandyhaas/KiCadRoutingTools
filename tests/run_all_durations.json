@@ -1286,7 +1286,6 @@
 "test_fanout_unescaped_means_bare.py": 3.5,
 "test_fanout_via_in_pad_clamp.py": 49.4,
 "test_fanout_width_aliases.py": 3.4,
-"test_fill_model_batched_carve.py": 5.5,
 "test_fill_model_edge_rule_live.py": 0.6,
 "test_fill_model_higher_priority.py": 1.9,
 "test_fill_model_left_behind.py": 10.4,
