@@ -7,10 +7,11 @@ its own via, and the vias compete for the room under the parts.
 
 Before the main route every bus net of the pair gets ONE via on the package
 centre line, in row order over two staggered columns, and each pin a stub
-inward to it. Pairs lined up beside each other share the order, and one straight inner track per net joins
-their vias. A piece that does not clear the board's rules
-(`diff_pair_hand.legs_refusal`), or that would cross another net, is not laid, and its pin is left to the
-router. A board without a mirrored pair is not touched.
+inward to it. Pairs lined up beside each other share the order, and one
+straight inner track per net joins their vias. A piece that does not clear the
+board's rules (`diff_pair_hand.legs_refusal`), or that would cross another net,
+is not laid, and its pin is left to the router. A board without a mirrored pair
+is not touched.
 """
 import math
 
