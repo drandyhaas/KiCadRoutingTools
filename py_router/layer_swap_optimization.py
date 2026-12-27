@@ -159,15 +159,23 @@ def _bare_pad_pair_vias_fit(pcb_data, new_vias, config) -> Tuple[bool, str]:
             if point_to_segment_distance(v.x, v.y, sg.start_x, sg.start_y,
                                          sg.end_x, sg.end_y) < need:
                 return False, "pad via grazes a foreign track (via-segment)"
-    # A keep-out rule area forbidding vias, as check_drc grades it, and the
-    # interior of a filled graphic (#1683), which the segment loop cannot see.
-    from check_drc import filled_graphic_refusal, hole_rule_refusal, keepout_refusal
-    why = (keepout_refusal(pcb_data, vias=new_vias) or filled_graphic_refusal(
-        pcb_data, vias=new_vias, clearance=lambda sh: 0.0)
-        or hole_rule_refusal(pcb_data, getattr(config, 'rules', None), vias=new_vias))
+    why = pad_vias_refusal(pcb_data, new_vias, config)
     if why:
         return False, f"pad {why}"
     return True, ""
+
+
+def pad_vias_refusal(pcb_data, vias, config) -> str:
+    """Why vias put into pads may not stand there, by what no measure to the
+    copper round them sees ('' where they may): a keep-out forbidding the via, a
+    rule area to all or a rule to its net, as check_drc grades it; the interior of
+    a filled graphic (#1683); a hole_clearance rule."""
+    from check_drc import filled_graphic_refusal, hole_rule_refusal
+    from single_ended_routing import _keepout_gate
+    gate = _keepout_gate(pcb_data)
+    return ((gate(vias=vias) if gate else '') or filled_graphic_refusal(
+        pcb_data, vias=vias, clearance=lambda sh: 0.0)
+        or hole_rule_refusal(pcb_data, getattr(config, 'rules', None), vias=vias))
 
 
 def _swap_vias_fit_or_shrink(pcb_data, new_vias, config) -> bool:

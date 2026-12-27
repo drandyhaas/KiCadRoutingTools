@@ -677,6 +677,10 @@ LAST_HOLE_TO_HOLE: List[Tuple[float, float, str]] = []
 LAST_LAID_AT: Dict[str, float] = {}
 
 
+#: What `manage_vias` said of the nets a rule allows no via (`rules_said.once`)
+_BAN_SAID: Set[tuple] = set()
+
+
 def _board_copper(pcb_data, net_ids):
     """(vias, tracks) as ball_has_copper takes them: the BOARD's copper of these nets. A rescue asking whether a ball
     is still bare must count it with its own call's -- in the escape-priority second pass the first pass's copper is
@@ -967,6 +971,8 @@ def manage_vias(
     _filled_gate = FilledCopperGate(pcb_data)
     from check_drc import HoleRuleGate
     _hole_gate = HoleRuleGate(pcb_data)        # #1853
+    from net_keepouts import via_ban_rule
+    _banned = {}                               # {net name: the rule that allows its net no via}
 
     def via_in_pad_conflict(x, y, v_size, v_drill, net_id):
         """Reason a via physically cannot go at (x, y), or None (#370 B4):
@@ -1078,6 +1084,10 @@ def manage_vias(
         if site_pad.drill > 0 or find_nearby_via(
                 pad_x, pad_y, route.net_id, via_proximity_threshold):
             return True
+        by = via_ban_rule(pcb_data, route.net_id)
+        if by:
+            _banned[route.pad.net_name or f"net{route.net_id}"] = by
+            return None
         # Size the via to fit its pad up front (#202) so it never bulges
         # past the pad edge into a neighbouring different-net trace.
         v_size, v_drill, status, rung = clamp_via_to_pad(
@@ -1325,9 +1335,15 @@ def manage_vias(
               f"just the refused ball ({len(_names)} net(s))")
     if vias_to_remove:
         print(f"  Removing {len(vias_to_remove)} unnecessary vias at pads on top layer")
-    if via_blocked_routes:
-        names = sorted(r.pad.net_name or f"net{r.net_id}" for r in via_blocked_routes)
-        print(f"  WARNING: {len(via_blocked_routes)} escape(s) dropped: via-in-pad "
+    for by in sorted(set(_banned.values())):
+        names = tuple(sorted(n for n, r in _banned.items() if r == by))
+        if rules_said.once(_BAN_SAID, (by, names)):         # (this runs once per pass)
+            print(f"  .kicad_dru rule '{by}' allows no via: {len(names)} net(s) with no way out on "
+                  f"{top_layer} are not laid: {', '.join(names)}")
+    _hit = [r for r in via_blocked_routes if (r.pad.net_name or f"net{r.net_id}") not in _banned]
+    if _hit:
+        names = sorted(r.pad.net_name or f"net{r.net_id}" for r in _hit)
+        print(f"  WARNING: {len(_hit)} escape(s) dropped: via-in-pad "
               f"would hit an immovable foreign pad (locked part/connector/test "
               f"point, #253), a drill within hole-to-hole of another hole, a "
               f"foreign track (#370), or an existing via's ring (#620): "
@@ -5465,20 +5481,22 @@ def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     Its report on the board's rules comes at the end, of the copper it laid
     (`fanout_rules`), whichever engine laid it; a fan-out that another step
     calls makes none."""
+    from net_keepouts import no_vias_held
     speaks = rules_said.speaks()
-    with rules_said.spoken_for():       # (the engines' own reads leave the report to the end)
-        result = _bga_fanout_held(footprint, pcb_data, args, kwargs, via_span, via_span_type)
-    if speaks:
-        import inspect
-        import fanout_rules
-        from list_nets import hole_floor_used
-        _b = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
-        _b.apply_defaults()
-        fanout_rules.say(pcb_data, [footprint], result[0], result[1],
-                         layers=_b.arguments['layers'] or ['F.Cu', 'B.Cu'],
-                         clearance=LAST_LAID_AT.get('clearance', _b.arguments['clearance']),
-                         track_width=LAST_LAID_AT.get('track_width', _b.arguments['track_width']),
-                         hole_rows=LAST_HOLE_RULES, hole_to_hole=hole_floor_used(LAST_HOLE_TO_HOLE))
+    with no_vias_held(pcb_data, via_span, via_span_type):
+        with rules_said.spoken_for():       # (the engines' own reads leave the report to the end)
+            result = _bga_fanout_held(footprint, pcb_data, args, kwargs, via_span, via_span_type)
+        if speaks:
+            import inspect
+            import fanout_rules
+            from list_nets import hole_floor_used
+            _b = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
+            _b.apply_defaults()
+            fanout_rules.say(pcb_data, [footprint], result[0], result[1],
+                             layers=_b.arguments['layers'] or ['F.Cu', 'B.Cu'],
+                             clearance=LAST_LAID_AT.get('clearance', _b.arguments['clearance']),
+                             track_width=LAST_LAID_AT.get('track_width', _b.arguments['track_width']),
+                             hole_rows=LAST_HOLE_RULES, hole_to_hole=hole_floor_used(LAST_HOLE_TO_HOLE))
     return result
 
 

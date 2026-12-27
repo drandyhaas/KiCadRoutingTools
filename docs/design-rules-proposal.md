@@ -384,7 +384,8 @@ Kinds the router *consumes* and how:
 As shipped, the evaluated predicates are the phase-1 rows plus `memberOfFootprint`,
 `Reference`, `memberOfGroup`, `memberOfSheet`, `memberOfSheetOrChildren` and `getField`. The area
 predicates are evaluated for a `disallow` rule on a named rule area, which becomes a
-net-filtered keep-out (#1278, `net_keepouts.py`), and by position for `clearance`,
+net-filtered keep-out (#1278, `net_keepouts.py`, where a net's track bans, #1527, and a
+net without vias, #865, are read too), and by position for `clearance`,
 `track_width` and `hole_clearance` rules (#1843). The courtyard predicates are evaluated
 by position for via sizes, track widths and clearances (#1805, #1832). Of the kinds, the engines read
 `track_width`, `via_diameter` and `hole_size` through the resolver and copper
@@ -839,7 +840,7 @@ agreement harness green at merge. On main now:
 | 3 | `--escalation`, `--fab-tier auto`, the ledger, the `design_rules` block, the end-of-run line, `--strict-sizes`; GUI Escalation choice | GUI `--strict-sizes` checkbox |
 | 4 | parser for every kind and `min`/`opt`/`max`; phase-1 predicates plus `memberOfFootprint` / `memberOfGroup`; unsupported rules named | hole / edge / hole-to-hole rule kinds in the engines |
 | 5 | per-net via sizes as N via rungs (live when route.py has no `--via-size`) | an `annular_width` consumer (the fab ladder's `annular` floor covers it); aspect ratio (#502) |
-| 6 | partly (#865): rule-area `disallow` rules as net-filtered keep-outs (#1278) | courtyard and diff-pair predicates; `via_count` |
+| 6 | partly (#865): rule-area `disallow` rules as net-filtered keep-outs (#1278), a net's track bans (#1527), a net without vias | courtyard and diff-pair predicates; `via_count` above 0 |
 | 7 | `--clearance` / `--clearance-ceiling` split; chains and manifests on the ceiling | the `.kicad_dru` fab-profile export |
 
 The under-pad rescue cost the corpus A/B surfaced is #864. Later changes to the

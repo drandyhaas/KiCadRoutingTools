@@ -2872,12 +2872,20 @@ def _stitch_plane_area_vias(
                        * config.grid_step)
             r += nudge_step
 
+    from net_keepouts import via_ban_rule
+    from single_ended_routing import _keepout_gate
+    shut = _keepout_gate(pcb_data)          # (the map holds no keep-out that binds some nets only)
+
     new_via_dicts: List[Dict] = []
     for net_id in stitch_net_ids:
         if cancel_check and cancel_check():
             print("\nVia stitching cancelled")
             break
         net_name = net_display[net_id]
+        ban = via_ban_rule(pcb_data, net_id)
+        if ban:
+            print(f"\nVia stitching: rule '{ban}' allows '{net_name}' no via -- skipped")
+            continue
         layers = owned_layers[net_id]
         if progress_callback:
             progress_callback(0, 0, f"Stitching '{net_name}' planes...")
@@ -3058,6 +3066,9 @@ def _stitch_plane_area_vias(
             for x, y in _candidates(cx, cy, max_nudge):
                 gx, gy = coord.to_grid(x, y)
                 if obstacles.is_via_blocked(gx, gy):
+                    continue
+                if shut is not None and shut(vias=[Via(x=x, y=y, size=via_size, drill=via_drill,
+                                                       layers=['F.Cu', 'B.Cu'], net_id=net_id)]):
                     continue
                 if _fill_layers_ok(x, y) < 2:
                     continue
@@ -3950,6 +3961,10 @@ def create_plane(
         # DELETED, review dead-code 3: built per net at O(other
         # nets' pads) and never read since the tap loop went.)
 
+        # what allows the net no via at a site: a keep-out, a rule (#865)
+        from net_keepouts import via_ban_rule
+        from single_ended_routing import _keepout_gate
+        _shut, _ban = _keepout_gate(pcb_data), via_ban_rule(pcb_data, net_id)
         if pads_needing_vias:
             print(f"\nPlacing thermal via arrays under {len(pads_needing_vias)} exposed pad(s) on {plane_layer}:")
 
@@ -3987,6 +4002,10 @@ def create_plane(
                     _agx, _agy = coord.to_grid(_ax, _ay)
                     if obstacles.is_via_blocked(_agx, _agy):
                         continue      # a just-placed array via blocks this cell
+                    if _shut is not None and _shut(vias=[Via(
+                            x=_ax, y=_ay, size=via_size, drill=via_drill,
+                            layers=['F.Cu', 'B.Cu'], net_id=net_id)]):
+                        continue
                     new_vias.append({'x': _ax, 'y': _ay, 'size': via_size,
                                      'drill': via_drill,
                                      'layers': ['F.Cu', 'B.Cu'], 'net_id': net_id})
@@ -4010,7 +4029,7 @@ def create_plane(
                 if _ds is None:
                     _ds = pcb_data._deferred_pad_seeds = {}
                 _ds.setdefault(net_id, []).append((pad.global_x, pad.global_y))
-                _why = _thermal_array_paste_reason(
+                _why = f"rule '{_ban}' allows the net no via" if _ban else _thermal_array_paste_reason(
                     pad, pcb_data, net_id, coord, config, via_size, via_drill,
                     hole_to_hole_clearance, same_net_pad_clearance)
                 print("thermal array did not fit" + (f" ({_why})" if _why else "")

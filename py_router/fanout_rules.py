@@ -222,7 +222,7 @@ def account(pcb_data, parts, tracks, vias, *, clearance: float, track_width: flo
         if r.severity in ('ignore', 'exclusion'):
             for kind in r.constraints:
                 book.note(r, kind)      # KiCad reports nothing by it
-    _bans(book, rules, pcb_data, laid, copper)
+    _bans(book, rules, pcb_data, parts, laid, copper)
     if edge_rules:
         from design_rules import strictest_edge_floor
         edge = strictest_edge_floor(pcb_data, clearance if edge is None else edge)
@@ -255,14 +255,20 @@ def _spread(values) -> str:
     return f"{lo:g} mm" if hi - lo < EPS else f"{lo:g} to {hi:g} mm"
 
 
-def _bans(book, rules, pcb_data, laid, copper):
-    """`disallow` rules. No fan-out keeps off what one forbids: a rule that
-    forbids a piece it laid is named."""
+def _bans(book, rules, pcb_data, parts, laid, copper):
+    """`disallow` rules. A net one allows no via gets none of a fan-out's
+    (`net_keepouts.no_vias_held`). No fan-out keeps off an area or a layer one
+    forbids a net: a rule that forbids a piece it laid is named."""
     if not any('disallow' in r.constraints for r in rules.rules):
         return
     from design_rules import DISALLOW_VIA_TYPES, _rule_matches
     from geometry_utils import via_copper_layers
-    from net_keepouts import audit_items, derive_area_keepouts
+    from net_keepouts import audit_items, derive_area_keepouts, via_ban_rule
+    no_via: Dict[str, set] = {}
+    for p in {id(p): p for fp in parts for p in fp.pads}.values():
+        by = via_ban_rule(pcb_data, p.net_id) if p.net_id else None
+        if by:
+            no_via.setdefault(by, set()).add(p.net_id)
     inside = {}
     for ko, _kind, item in audit_items(pcb_data, laid.segs, laid.vias,
                                        derive_area_keepouts(rules, pcb_data)):
@@ -306,8 +312,10 @@ def _bans(book, rules, pcb_data, laid, copper):
         items = [o for o in laid.segs + laid.vias if forbidden(o)]
         on = sorted({o.layer for o in items if not hasattr(o, 'drill')},
                     key=lambda l: copper.index(l) if l in copper else 0)
-        book.note(r, 'disallow', unheld=items and (
-            f"disallow {', '.join(sorted(tokens))}: a fan-out does not keep off what a rule forbids, and laid "
+        kept = no_via.get(r.name) if not any(hasattr(o, 'drill') for o in items) else None
+        book.note(r, 'disallow', held=kept and (
+            f"honoured: {len(kept)} net(s) of {', '.join(p.reference for p in parts)} get no via"), unheld=items and (
+            f"disallow {', '.join(sorted(tokens))}: a fan-out keeps no net off a layer a rule forbids it, and laid "
             f"{_count(items)} of {len({o.net_id for o in items})} net(s) it binds"
             + (f" on {', '.join(on)}" if on else '')
             + ('; route.py and route_diff.py keep a net\'s tracks off the layers the rule forbids'

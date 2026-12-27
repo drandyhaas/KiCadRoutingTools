@@ -95,8 +95,19 @@ def _rivers(board):
     return rivers
 
 
+def no_via_nets(pcb):
+    """{net id: the rule} of the nets the board's rules file allows no via (net_keepouts.derive_via_bans): no lanes of a
+    bus, which go down at both their ends, but the route step's, on the layer they start on"""
+    got = pcb.__dict__.get('_no_via_nets')
+    if got is None:
+        from net_keepouts import no_vias_held, via_ban_rule
+        with no_vias_held(pcb):
+            got = pcb.__dict__['_no_via_nets'] = {n: by for n in pcb.nets for by in [via_ban_rule(pcb, n)] if by}
+    return got
+
+
 def admissible(pcb, net):
-    """A net the bus router can route ball to ball: two pads on two parts
+    """A net the bus router can route ball to ball, none a rule of the board allows no via (no_via_nets): two pads on two parts
     -- or more, when every extra pad is SERVED UNDER one of the two by a
     via-in-pad (pairs.under_pad: a back-side termination resistor under a
     DDR clock ball) or is a pad of a two-pad part whose other pad is on the
@@ -114,7 +125,7 @@ def admissible(pcb, net):
     for _b, (_pn, _nn) in prs.items():
         partner[_pn], partner[_nn] = _nn, _pn
     pads = list(net.pads)
-    if len({p.component_ref for p in pads}) < 2:
+    if len({p.component_ref for p in pads}) < 2 or net.net_id in no_via_nets(pcb):
         return False
     if len(pads) == 2:
         return True

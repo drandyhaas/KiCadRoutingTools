@@ -300,7 +300,8 @@ recorded-manifest A/B switch). With `--same-net-pad-clearance > 0` there is no
 via-in-pad fallback: a ball with no free gap is left for the route step.
 Every plane ball the call leaves with no copper is named with its reason, on
 the console and in `JSON_SUMMARY.plane_drop.unserved` (`{ball, net, reason}`):
-a drop that found no via site. The other excluded nets whose balls it leaves
+a drop that found no via site, or a net that a rule of the board allows no via
+(#865). The other excluded nets whose balls it leaves
 bare are counted on the console and named in `plane_drop.left_out`: signals
 another step escapes, or a rail nothing tells, to be declared.
 

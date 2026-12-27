@@ -449,7 +449,8 @@ no via. What they hold differs from a route step, and between them:
 | Clearance or track width in a rule area or a courtyard | held in one the part stands in, not in one its escapes only cross | the same | the same, for the parts laid together |
 | `edge_clearance` | one distance, the board's own minimum: a rule that asks more is named | held | one distance, as the BGA escapes |
 | `hole_clearance` | held by the vias; a track that falls short is escaped again, wider | held by the vias | not read |
-| `disallow`, `via_count`, `hole_to_hole` | not read | not read | not read |
+| No via for a net (`disallow via`, `via_count (max 0)`) | held | held | held |
+| Any other `disallow`, `via_count`, `hole_to_hole` | not read | not read | not read |
 
 Whether the copper meets a rule is measured where it can be: the width of the tracks, the size and number of
 the vias, the distance from a hole, from one part's pads and from copper on a layer the fan-out does not
@@ -730,12 +731,32 @@ KiCad grades (`items_not_allowed` per track, never per via). The console says
 no track on B.Cu`, stub layer switches refuse those layers for those nets, and
 the shipped-board audit above counts any bound-net track left on one. A net
 that cannot reach its pads within its allowed layers fails, as it would by
-hand. A fan-out keeps off no ban: it names the rule where it laid a track or a
-via the rule forbids. A `disallow via` (or `through_via`) rule is not honoured by any routing
-step and is listed NOT honoured in `design_rules.unsupported_rules`, as is any
-other token (`pad`, `zone`, `hole`, ...); a `micro_via`, `blind_via` or
-`buried_via` ban asks nothing of a step that lays through vias, which is every step but a `route.py --via-span` one ([Via span](#via-span)); a `--via-span` step does not read such a ban either.
+hand. A fan-out keeps off no track ban: it names the rule where it laid a track
+the rule forbids. A token that names neither a track nor a via (`pad`, `zone`,
+`hole`, ...) is listed NOT honoured in `design_rules.unsupported_rules`.
 check_drc grades every track and via token (`items-not-allowed`).
+
+#### Nets without vias (#865)
+
+A net a rule allows no via is routed without one, by every step and with no
+flag: `(constraint disallow via)`, `through_via`, or `(constraint via_count (max 0))`,
+scoped by a net's name or class (`(condition "A.NetClass == 'XTAL'")`) or by
+nothing, and whatever a `(layer ...)` clause says, since a through via stands on
+every layer. The router's searches, the plan of all nets, stub layer switches,
+taps to a pour, stitching, thermal and ground return vias, KiCad's own welds and
+the fan-outs lay none on it. It still changes layers at a drilled pad of its
+own and at a via the board came with. A `micro_via`, `blind_via` or `buried_via`
+ban binds the vias of a step that lays them ([Via span](#via-span)) and asks
+nothing of any other.
+
+The step says `.kicad_dru rule 'xtal': honoured: 2 of 83 net(s) get no via`. A
+net that cannot be joined so stays open, and the step names the rule for it:
+`.kicad_dru rule 'xtal' held: 1 open net(s) may have no via: ...`, a row
+`{rule, kind: "disallow via", nets}` of `design_rules.held_open` in `JSON_SUMMARY`.
+In a fan-out a ball or a pin of such a net gets out on its own layer or stays
+bare. The bus step lays no lane for one: a lane goes down at both its ends, so the net is the
+route step's. The step names the rule where it binds a rail, whose balls it takes down
+by vias.
 
 #### Via sizes (#1676)
 
@@ -854,7 +875,8 @@ binds where either release binds it, a relaxing one only where both do.
 
 #### Via count (#1707)
 
-A `(constraint via_count (min N) (max M))` rule is
+A `(constraint via_count (min N) (max M))` rule, but for a maximum of 0
+([Nets without vias](#nets-without-vias-865)), is
 not honoured by any routing step: a net is routed with the vias it needs
 (completion first), so every routing step that reads the rules lists it NOT honoured on
 the console, and route.py in `design_rules.unsupported_rules`; a fan-out lists it

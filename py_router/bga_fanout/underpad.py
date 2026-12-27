@@ -1273,7 +1273,10 @@ def generate_underpad_escape(footprint: Footprint,
     top_idx = layers.index(footprint.layer) if footprint.layer in layers else 0
     # the bus's constraints (see the signature): a net's allowed layer indices, the priority set
     _net_lays = {nid: {layers.index(n) for n in names if n in layers} for nid, names in (net_layers or {}).items()}
-    _prio = set(priority_nets or ())
+    # ...and the nets a rule of the board allows no via: they have the balls' own layer alone, so its room first
+    from net_keepouts import via_ban_rule
+    _no_via = {n: by for n in {p.net_id for p in footprint.pads} for by in (via_ban_rule(pcb_data, n),) if by}
+    _prio = set(priority_nets or ()) | set(_no_via)
 
     def _lays(p, S):
         """the layers of S ball p's net may escape on (all of S for a net with no constraint)"""
@@ -1934,6 +1937,8 @@ def generate_underpad_escape(footprint: Footprint,
             vr = via_size / 2.0
         if vdr is None:
             vdr = (via_drill or 0.0) / 2.0
+        if net_id in _no_via:
+            return "a rule that allows the net no via"
         if edge_gate.via_refused(x, y, 2 * vr):
             return "via vs the board edge"
         if filled_gate.via_hit(x, y, 2 * vr, net_id, _filled_cl) is not None:
@@ -4499,6 +4504,13 @@ def generate_underpad_escape(footprint: Footprint,
                             'net': p.net_name, 'layer': _lay,
                             'how': 'pour_track'}
                         continue
+            if p.net_id in _no_via:
+                # (the pour on the ball's own layer, above, is all that serves a net a rule allows no via)
+                n_fail += 1
+                r['failed'] += 1
+                _failed_balls[f"{p.component_ref}.{p.pad_number}"] = {
+                    'net': p.net_name, 'reason': f"rule '{_no_via[p.net_id]}' allows the net no via"}
+                continue
             # TRACK-CONNECT (env-gated, KICAD_FANOUT_TRACK_CONNECT=1 arms): a through-barrel here
             # perforates EVERY foreign pour whose fill covers this (x,y) --
             # the mechanism that shreds middle-layer rail planes. When it

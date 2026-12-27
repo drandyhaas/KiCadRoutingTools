@@ -155,11 +155,8 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
             setattr(cfg, field, rekey_by_name(by_name, pcb.nets))
         try:
             from design_rules import DesignRules
-            from net_keepouts import (attach, derive_area_keepouts, derive_layer_bans,
-                                      derive_mating_keepouts, derive_part_clearance_keepouts)
-            rules = DesignRules.from_project(pcb, src)
-            attach(pcb, derive_area_keepouts(rules, pcb) + derive_layer_bans(rules, pcb)
-                   + derive_part_clearance_keepouts(rules, pcb) + derive_mating_keepouts(pcb))
+            from net_keepouts import attach, derive_mating_keepouts, rule_regions
+            attach(pcb, rule_regions(DesignRules.from_project(pcb, src), pcb, cfg) + derive_mating_keepouts(pcb))
         except Exception as e:                                  # noqa: BLE001
             log(f"  Cut-piece repair: net-filtered keep-outs not derived ({e})")
         if track_live:

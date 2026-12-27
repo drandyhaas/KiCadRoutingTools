@@ -9,8 +9,7 @@ it, check_drc and board_score graded nothing, and KiCad reported one
 items_not_allowed per track. Now:
 
 1. the parse no longer passes it as consumed: `unsupported()` names it until
-   a step honours it, and a `via` token stays named after (no step keeps a
-   net's vias off);
+   a step honours it (a `via` token too: test_865_no_vias_on_a_net);
 2. route.py honours the track ban (`net_keepouts.derive_layer_bans` ->
    forbidden layers per bound net): no HS track on B.Cu, the console says
    so, and the stub-switch validators refuse B.Cu for an HS net;

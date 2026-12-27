@@ -30,7 +30,9 @@ around one GND ball, and the run forbids via-in-pad.
   4. every ball left out with no copper on the written board is named or is
      one of a net named as left out, and no named ball has copper (the CLI's
      JSON_SUMMARY, read off the board);
-  5. an unfiltered run escapes the small rails as signals and names none.
+  5. an unfiltered run escapes the small rails as signals and names none;
+  6. a rail that a rule of the board allows no via gets none, and each of its
+     balls is named with the rule (#865); the other rails drop as before.
 
     python3 tests/test_bga_plane_balls_named.py
 """
@@ -271,6 +273,18 @@ def main():
         _p5, _t5, _v5, rep5 = engine(src)
         ok("nothing unserved, no net left out", rep5.get('unserved') == [] and rep5.get('left_out') == [],
            json.dumps([rep5.get('unserved'), rep5.get('left_out')]))
+
+        print("6. a rail that a rule allows no via")
+        flat = write(tmp, 'flat')
+        with open(flat[:-len('.kicad_pcb')] + '.kicad_dru', 'w', encoding='utf-8') as fh:
+            fh.write('(version 1)\n(rule "flat" (condition "A.NetName == \'+1V8\'") (constraint disallow via))\n')
+        p6, _t6, vi6, rep6 = engine(flat, net_filter=FILTER, plane_net_layers=pnl)
+        n6 = {n: len(balls_with_via(p6, vi6, n)) for n in ('+1V8', 'VAUX', 'GND')}
+        ok("+1V8 gets no via, the others as without the rule",
+           n6 == {'+1V8': 0, 'VAUX': 2, 'GND': len(balls_with_via(pcb, vi, 'GND'))}, str(n6))
+        ok("its two balls are named with the rule",
+           [(u['net'], u['reason']) for u in rep6.get('unserved') or []]
+           == [('+1V8', "rule 'flat' allows the net no via")] * 2, json.dumps(rep6.get('unserved')))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print()

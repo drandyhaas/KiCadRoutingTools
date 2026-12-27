@@ -460,6 +460,14 @@ def main():
         check('[net keep-out] the GUI places the same GND vias as the CLI',
               cli is not None and set(gui) == set(cli),
               f'GUI {sorted(gui)} vs CLI {sorted(cli or ())}')
+        # ...and a ground the rules allow no via at all (#865)
+        with open(os.path.join(d, 'b.kicad_dru'), 'w', encoding='utf-8') as f:
+            f.write('(version 1)\n(rule "flat" (constraint disallow via)\n'
+                    '  (condition "A.NetName == \'GND\'"))\n')
+        gui, _cfg = _gui(board)
+        cli = _cli(d, board)
+        check('[no vias] neither front places a return via of a ground that may have none',
+              gui == {} and cli == {}, f'GUI {sorted(gui)}, CLI {sorted(cli or ())}')
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

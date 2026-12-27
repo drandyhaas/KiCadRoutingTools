@@ -4098,8 +4098,10 @@ def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
     kind, min, nets}`` -- a track_width minimum above the fab tier's
     narrowest track, a via_diameter / hole_size minimum above its smallest
     via -- printed one line per set of open nets (``what`` they are called).
-    A Board Setup minimum or a net class is not a custom rule and is not named.
-    [] without one."""
+    A rule that forbids such a net its vias, or its tracks on some layers, is a
+    row of the kind ``disallow via`` or ``disallow track`` (with ``layers``) and
+    no ``min``. A Board Setup minimum or a net class is not a custom rule and is
+    not named. [] without one."""
     rules = getattr(config, 'rules', None)
     if rules is None or not rules.binds_over_classes or not net_ids:
         return []
@@ -4124,6 +4126,13 @@ def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
         for r, _ast, mn in (getattr(getattr(config, 'hole_rules', None), 'walk', None) or ()):
             rows.setdefault((r.name, 'hole_clearance', round(mn, 4)), []).append(
                 names.get(nid, str(nid)))
+    bans = {}
+    for ko in getattr(pcb_data, '_net_keepouts', None) or ():
+        if ko.get('via_ban') or ko.get('layer_ban'):
+            nets = sorted(names[n] for n in set(net_ids) if names.get(n) in ko['nets'])
+            on = () if ko.get('via_ban') else tuple(sorted(ko['layers']))
+            if nets:
+                bans[ko['rule'], on] = nets
     out = [{'rule': r, 'kind': k, 'min': v, 'nets': sorted(n)}
            for (r, k, v), n in sorted(rows.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
     by_nets = {}                      # one line per set of open nets
@@ -4139,6 +4148,13 @@ def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
         print(f"  {', '.join(said)} held: "
               f"{len(nets)} {what} not taken below {'it' if one else 'them'}: "
               + ', '.join(nets[:8]) + (' ...' if len(nets) > 8 else ''))
+    for (rule, on), nets in sorted(bans.items()):
+        out.append({'rule': rule, 'kind': 'disallow track', 'layers': list(on), 'nets': nets} if on else
+                   {'rule': rule, 'kind': 'disallow via', 'nets': nets})
+        if echo:
+            print(f"  .kicad_dru rule '{rule}' held: {len(nets)} {what} may have no "
+                  f"{'track on ' + ', '.join(on) if on else 'via'}: "
+                  + ', '.join(nets[:8]) + (' ...' if len(nets) > 8 else ''))
     return out
 
 
@@ -4996,22 +5012,8 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
     # this board before the report, which says which are honoured. Never
     # raises into the engine either.
     if net_keepouts and pcb_data is not None:
-        try:
-            from net_keepouts import derive_area_keepouts, derive_layer_bans
-            # #1527: and the track bans of the rules scoped without an area
-            rules.net_keepouts = (derive_area_keepouts(rules, pcb_data)
-                                  + derive_layer_bans(rules, pcb_data))
-        except Exception as e:                                 # noqa: BLE001
-            rules.net_keepouts = []
-            rules.notes.append(f"net-filtered keep-outs not derived ({e})")
-        try:
-            # #2071: a clearance rule bound to one part, as keep-outs round
-            # that part's pads
-            from net_keepouts import derive_part_clearance_keepouts
-            rules.net_keepouts = list(rules.net_keepouts) + derive_part_clearance_keepouts(
-                rules, pcb_data)
-        except Exception as e:                                 # noqa: BLE001
-            rules.notes.append(f"part-scoped clearance keep-outs not derived ({e})")
+        from net_keepouts import rule_regions
+        rules.net_keepouts = rule_regions(rules, pcb_data, config)
     try:
         config.rules = rules
     except Exception:                                          # noqa: BLE001

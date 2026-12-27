@@ -791,11 +791,12 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
                             'ia': k_, 'ib': None} if named else why_)
                 if not named:
                     break
-    why = CD.keepout_refusal(pcb_data, segs, vs)
+    shut = CD.copper_keepout_gate(pcb_data)     # (...a rule that allows a net no via among them)
+    why = shut(segs, vs) if shut else ''
     if why:
         # (named: each piece in a keep-out area graded alone, so the piece is named)
-        each = [(CD.keepout_refusal(pcb_data, [s], []), s.net_id, k_) for k_, s in enumerate(segs)] \
-            + [(CD.keepout_refusal(pcb_data, [], [v]), v.net_id, len(segs) + k_) for k_, v in enumerate(vs)] if named else []
+        each = [(shut([s], []), s.net_id, k_) for k_, s in enumerate(segs)] \
+            + [(shut([], [v]), v.net_id, len(segs) + k_) for k_, v in enumerate(vs)] if named else []
         each = [e_ for e_ in each if e_[0]]
         for w_, net_, k_ in each:
             say(w_, net_, k_)

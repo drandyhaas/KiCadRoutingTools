@@ -23,6 +23,8 @@ Run:
     python3 tests/test_diff_relocation_fans.py
 """
 
+import contextlib
+import io
 import os
 import sys
 
@@ -32,9 +34,12 @@ sys.path.insert(0, ROOT_DIR)
 sys.path.insert(0, os.path.join(ROOT_DIR, 'py_router'))  # #522
 sys.path.insert(0, os.path.join(ROOT_DIR, 'py_tools'))  # #522
 
-from kicad_parser import Pad, Via, PCBData
-from routing_config import GridRouteConfig
-from diff_pair_multipoint import _fans_fit, _attach_fans
+from types import SimpleNamespace
+
+from kicad_parser import Net, Pad, Via, PCBData
+from net_keepouts import attach
+from routing_config import DiffPairNet, GridRouteConfig
+from diff_pair_multipoint import _attach_fans, _fans_fit, _relocate_blocked_terminals
 
 NET = 10
 
@@ -110,6 +115,47 @@ def main():
     except AttributeError:
         bad = "CRASH"
     check("colliding partner still rejected past a None entry", bad is False)
+
+    # 6. No via where the board allows none: in a rule area that forbids vias, and
+    #    on a net a .kicad_dru rule allows none (#865). Neither was asked: a pair
+    #    relocated at a jack kept a via in each of its pads, and KiCad flagged both.
+    ring = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    area = {'polygon': ring, 'holes': [], 'layers': {'F.Cu', 'B.Cu'}, 'name': 'ROOM',
+            'tracks_allowed': True, 'vias_allowed': False}
+    layers = ['F.Cu', 'B.Cu']
+    pcb_area = PCBData(footprints={}, nets={NET: Net(NET, 'SIG')}, segments=[], vias=[], pads_by_net={},
+                       board_info=SimpleNamespace(keepouts=[area], copper_layers=layers, board_bounds=None))
+    check("fan via in a rule area that forbids vias rejected",
+          not _fans_fit(pcb_area, [(_via(0.0, 0.0), None)], [], cfg))
+    check("...and one beside it accepted", _fans_fit(pcb_area, [(_via(3.0, 0.0), None)], [], cfg))
+    pcb_ban = PCBData(footprints={}, nets={NET: Net(NET, 'SIG')}, segments=[], vias=[], pads_by_net={},
+                      board_info=SimpleNamespace(keepouts=[], copper_layers=layers, board_bounds=None))
+    check("fan via of a net no rule binds accepted", _fans_fit(pcb_ban, [(_via(0.0, 0.0), None)], [], cfg))
+    attach(pcb_ban, [dict(area, rule='flat', nets=frozenset({'SIG'}), via_ban=True)])
+    check("fan via of a net a rule allows no via rejected",
+          not _fans_fit(pcb_ban, [(_via(0.0, 0.0), None)], [], cfg))
+
+    # 7. ...so the terminals of such a pair stay where they are: no layer is
+    #    tried, where a free pair boxed in on F.Cu gets a via in each pad.
+    def relocated(bound):
+        mate = NET + 1
+        nets = {NET: Net(NET, 'SIG_P'), mate: Net(mate, 'SIG_N')}
+        ends = [tuple(Pad(ref, str(k), x, y, 0, 0, 0.6, 0.6, 'rect', ['F.Cu'], net, nets[net].name, 0, None, 0.0,
+                          None, 0.0, 0.0, None) for k, (net, y) in enumerate(((NET, 0.0), (mate, 1.0)), 1))
+                for ref, x in (('J1', 0.0), ('J2', 20.0))]
+        pcb = PCBData(footprints={}, nets=nets, segments=[], vias=[],
+                      pads_by_net={n: [e[k] for e in ends] for k, n in enumerate((NET, mate))},
+                      board_info=SimpleNamespace(keepouts=[], copper_layers=cfg.layers, board_bounds=None))
+        attach(pcb, [dict(area, rule='flat', nets=frozenset({'SIG_N'}), via_ban=True)] if bound else None)
+        boxed = SimpleNamespace(is_blocked=lambda _x, _y, layer: layer == 0)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            got, fans = _relocate_blocked_terminals(SimpleNamespace(config=cfg, pcb_data=pcb),
+                                                    DiffPairNet('SIG', NET, mate), ends, boxed, 'In1.Cu')
+        return got == ends, len(fans), len(pcb.vias), said.getvalue().count('Relocat')
+    check("a boxed-in pair is relocated, a via in each pad", relocated(False) == (False, 4, 4, 2), str(relocated(False)))
+    check("...one with a leg a rule allows no via is not, nor said to be", relocated(True) == (True, 0, 0, 0),
+          str(relocated(True)))
 
     # --- _attach_fans ---
     # Fan copper must land on a real leg result (legs[0]) so the writer emits it.

@@ -1203,6 +1203,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     from bga_fanout.geometry import clamp_via_to_pad, endpoint_on_pad
     from fab_notes import via_overlaps_pad
     from list_nets import fab_floor_min, warn_fab_escalation
+    from net_keepouts import via_ban_rule
     from routing_config import GridRouteConfig
 
     # Fab floors for the via-in-pad clamp (#202): when a chosen via sits ON its
@@ -1620,6 +1621,9 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         foreign track or via by net, a pad by REF.PAD, the board edge, ...),
         so a dropped pad can be told what holds its via sites.
         """
+        by = via_ban_rule(pcb_data, net_id)
+        if by:
+            return _refused(why, f"rule '{by}', which allows the net no via")
         if _edge_rings:
             if not _pt_on_board(vx, vy, _edge_outer, _edge_cutouts):
                 return _refused(why, 'the board edge')
@@ -2431,11 +2435,13 @@ def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     (`fanout_rules`), whichever method laid it; a fan-out that another step
     calls makes none.
     Returns (tracks, vias, failed_nets)."""
+    from net_keepouts import no_vias_held
     speaks = rules_said.speaks()
-    with rules_said.spoken_for():       # (the methods' own reads leave the report to the end)
-        result = _qfn_fanout_by_method(footprint, pcb_data, args, kwargs, via_span, via_span_type, method)
-    if speaks:
-        _say_what_it_held(footprint, pcb_data, args, kwargs, result)
+    with no_vias_held(pcb_data, via_span, via_span_type):
+        with rules_said.spoken_for():       # (the methods' own reads leave the report to the end)
+            result = _qfn_fanout_by_method(footprint, pcb_data, args, kwargs, via_span, via_span_type, method)
+        if speaks:
+            _say_what_it_held(footprint, pcb_data, args, kwargs, result)
     return result
 
 

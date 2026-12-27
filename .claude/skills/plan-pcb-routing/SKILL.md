@@ -758,6 +758,11 @@ manifest routes.
     (`NOT honoured`, with how many tracks and vias); it names no rule that binds
     none of it. Read those lines before the route step: a track ban or a region
     its escapes only cross is not kept by a fan-out, though `route.py` keeps it.
+  - A net a rule allows no via (`disallow via`, `via_count (max 0)`) gets none
+    from any step, with no flag. One that cannot be joined so stays open, and
+    the step names the rule for it (`held: ... open net(s) may have no via`,
+    `design_rules.held_open`): report the net with its rule, and do not route it
+    again at other sizes. The bus step leaves such a net to the route step.
   - A rule with a `hole_clearance` constraint (fab templates carry several)
     is routed to by the route step, which prints `.kicad_dru rule '<name>':
     hole_clearance min X mm: routed tracks and vias are kept that far ...`.

@@ -6913,6 +6913,8 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
             from net_keepouts import audit_items
             for ko, kind, item in audit_items(pcb_data, segs, vias, near):
                 net = getattr(pcb_data.nets.get(item.net_id), 'name', item.net_id)
+                if ko.get('via_ban'):
+                    return f"rule '{ko['rule']}' allows {net} no via"
                 return (f"{kind} of {net} would enter net-filtered keep-out "
                         f"{ko.get('name') or '(unnamed)'}")
         return ''

@@ -462,8 +462,11 @@ def _relocate_blocked_terminals(state, pair: DiffPairNet, terminals, obstacles, 
     config = state.config
     pcb_data = state.pcb_data
     # #581: relocation drops a via ON each pad -- forbidden while an active
-    # (> 0) same-net pad via clearance is in force.
-    if getattr(config, 'same_net_pad_clearance', -1.0) > 0:
+    # (> 0) same-net pad via clearance is in force, and for a net that a rule
+    # of the board allows no via (#865).
+    from net_keepouts import via_ban_rule
+    if (getattr(config, 'same_net_pad_clearance', -1.0) > 0
+            or any(via_ban_rule(pcb_data, n) for n in (pair.p_net_id, pair.n_net_id))):
         return list(terminals), []
     centers = [_terminal_center(t) for t in terminals]
     tgt_idx = config.layers.index(target_layer)
@@ -548,6 +551,9 @@ def _fans_fit(pcb_data, fans, relocated_pads, config) -> bool:
     fan_ids = {id(v) for v in fan_vias}
     reloc_ids = {id(p) for p in relocated_pads}
     routing_layers = _routing_copper_layers(pcb_data, config)
+    from layer_swap_optimization import pad_vias_refusal
+    if pad_vias_refusal(pcb_data, fan_vias, config):
+        return False
 
     for i, v in enumerate(fan_vias):
         for w in fan_vias[i + 1:]:

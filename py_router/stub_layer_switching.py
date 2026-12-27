@@ -974,13 +974,16 @@ def via_barrel_clear_of_foreign_copper(pad_x: float, pad_y: float, net_id: int,
                 nm = net.name if net else f"net {pnid}"
                 return False, (f"pad via at ({pad_x:.2f},{pad_y:.2f}) would clash with "
                                f"{nm} pad {pad.component_ref}.{pad.pad_number} (gap {d:.3f}mm)")
-    # A keep-out rule area forbidding vias, as check_drc grades it, and the
-    # interior of a filled graphic (#1683): the track loop above measures to
-    # its strokes only, and a graphic never moves with a swap partner.
-    from check_drc import filled_graphic_refusal, hole_rule_refusal, keepout_refusal
+    # A keep-out forbidding the via, a rule area to all or a rule to its net, as
+    # check_drc grades it, and the interior of a filled graphic (#1683): the
+    # track loop above measures to its strokes only, and a graphic never moves
+    # with a swap partner.
+    from check_drc import filled_graphic_refusal, hole_rule_refusal
+    from single_ended_routing import _keepout_gate
+    gate = _keepout_gate(pcb_data)
     probe = [Via(x=pad_x, y=pad_y, size=2 * via_r, drill=config.via_drill,
                  layers=['F.Cu', 'B.Cu'], net_id=net_id)]
-    why = (keepout_refusal(pcb_data, vias=probe) or filled_graphic_refusal(
+    why = ((gate(vias=probe) if gate else '') or filled_graphic_refusal(
         pcb_data, vias=probe,
         clearance=lambda sh: config.pair_clearance(net_id, sh.net_id, sh.layer))
         or hole_rule_refusal(pcb_data, getattr(config, 'rules', None), vias=probe))
@@ -1193,8 +1196,10 @@ def stub_clear_of_foreign_pads(segments: List[Segment], dest_layer: str, net_id:
                     nm = net.name if net else f"net {pnid}"
                     return False, (f"stub on {dest_layer} would graze {nm} pad "
                                    f"{pad.component_ref}.{pad.pad_number} (gap {best:.3f}mm)")
-    # A keep-out rule area forbidding tracks on dest_layer, as check_drc grades it.
-    from check_drc import keepout_refusal
+    # A keep-out forbidding tracks on dest_layer, a rule area to all or a rule to
+    # the stub's net, as check_drc grades it.
+    from single_ended_routing import _keepout_gate
+    gate = _keepout_gate(pcb_data)
     moved = []
     for seg in segments:
         m = copy.copy(seg)
@@ -1204,7 +1209,7 @@ def stub_clear_of_foreign_pads(segments: List[Segment], dest_layer: str, net_id:
             m.width = config.track_width
         m.layer = dest_layer
         moved.append(m)
-    why = keepout_refusal(pcb_data, segments=moved)
+    why = gate(segments=moved) if gate else ''
     if why:
         return False, f"stub: {why}"
     return True, ""
