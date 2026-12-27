@@ -977,7 +977,8 @@ class Search(Parties, Pairs, Buses, Leaving):
         self.gap_of = gap_of
         self.several = len({g.bus for g in gap_of.values()}) > 1 or any(getattr(a, 'goal', None) is not None for a in self.others.values())
         self._laid, self._line, self._legs, self._outs, self._fellows, self.off_vias = None, {}, {}, {}, {}, {}
-        self._through = None        # {(layer, passage): the lanes that stand in it}, as things stand (full)
+        self._through = None        # {(layer, passage): the lanes that stand in it}, as things stand (through)
+        self.strips = False         # (do the strips before a part's edge put off who finds no room in them? relieve)
         ring = sorted(self.others.values(), key=lambda a: (-a.depth, str(a.key)))
         self.order = [k for k in order if k in self.lanes] + [a.key for a in ring]
         self.way, self.t0, self.asked, self.pen = {}, time.time(), 0, False
@@ -1274,19 +1275,24 @@ class Search(Parties, Pairs, Buses, Leaving):
         over = self.tracks_over(but, *line[:2]) | self.posts(but, (line[1], *line[3:4])) if line is not None else set()
         return sum(self.p[o] if self.pen else self.pres for o in self.on_line(casts, but) | self.meets(pieces, but) | self.full(at, but) | over)
 
+    def through(self):
+        """{(layer, passage): the lanes that stand in it}: made once a change of who stands where, a lane asks it of thousands of ways, and hardly a passage is ever full"""
+        if self._through is None:
+            self._through = {}
+            for j, w in self.way.items():
+                for g in w[5]['mid'][4] if j in self.lanes and w is not None and w[5].get('mid') else ():
+                    self._through.setdefault(g, []).append(j)
+        return self._through
+
     def full(self, at, but):
         """the lanes that must be put off for lane `but` to go through the passages `at` {(layer, passage): how many lanes wide it is}, a pair
-        as wide as it is: of those in one with no room left the ones that cost least"""
+        as wide as it is: of those in one with no room left the ones that cost least. (A strip before a part's edge, (layer, strip, True), from `relieve` on)"""
         out = set()
         if at:
-            # (made once a change of who stands where: a lane asks it of thousands of ways, and hardly a passage is ever full)
-            if self._through is None:
-                self._through = {}
-                for j, w in self.way.items():
-                    for g in w[5]['mid'][4] if j in self.lanes and w is not None and w[5].get('mid') else ():
-                        self._through.setdefault(g, []).append(j)
             for g, room in at.items():
-                there = [j for j in self._through.get(g, ()) if j != but]
+                if len(g) > 2 and not self.strips:
+                    continue
+                there = [j for j in self.through().get(g, ()) if j != but]
                 if sum(self.lanes[j].width for j in there) + self.lanes[but].width - room <= 1e-6:
                     continue
                 there.sort(key=lambda j: (self.p[j], str(j)))
@@ -1990,6 +1996,7 @@ class Search(Parties, Pairs, Buses, Leaving):
         """everybody laid; from the ways `told` (go_on), and in `most` placings or not at all, where they are given. False: not all found one"""
         if told is not None:
             if self.go_on(told, most):
+                self.relieve()
                 return True
             if most is not None:
                 return False
@@ -2005,4 +2012,22 @@ class Search(Parties, Pairs, Buses, Leaving):
         self.shut_ways(True)
         ok = self.rounds() or self.turns()
         self.shut_ways(False)
-        return self.made_cheaper(ok)
+        if self.made_cheaper(ok):
+            self.relieve()
+        return ok
+
+    def relieve(self):
+        """THE STRIPS BEFORE A PART'S EDGE (one_sides.right_before), asked of a field that has settled: where more lanes come out in front of a thing, to one side, than fit between it and the
+        edge, whoever comes out there from now on puts off the one that costs least, as in any passage, and those too many are laid again. Not from the first round on: there every lane still
+        lies where it likes best, on top of the others, and a field that never came to fill one came out another"""
+        room = {g: r for k in self.lanes if self.way.get(k) is not None and self.way[k][5].get('mid') for g, r in self.way[k][5]['mid'][4].items() if len(g) > 2}
+        wide = lambda g: sum(self.lanes[j].width for j in self.through()[g])          # noqa: E731
+        over = [g for g, r in sorted(room.items(), key=lambda t: str(t[0])) if wide(g) > r + 1e-6]
+        if not over or self.strips:
+            return
+        self.log('  ONE SEARCH: too many lanes come out in front of ' + '; '.join(f'{g[1][1]} at {g[1][0]} on {g[0]}: {wide(g):.1f} where {room[g]:.1f} fit' for g in over)
+                 + ' -- laid again with that room kept', flush=True)
+        self.strips = True
+        if not self.lay_again(()):
+            self.strips = False
+            self.log('  ONE SEARCH: not all found a way then: left as it was', flush=True)

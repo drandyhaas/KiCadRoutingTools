@@ -875,6 +875,33 @@ def ways_on(x, B):
     return x.way_to[B.ref]
 
 
+def right_before(x, R, qs):
+    """{layer: [edge point of part R] (the strip, how many lanes wide it is, the way along the edge) or None}: WHAT STANDS RIGHT BEFORE THE PLACES LANES COME OUT BY, so near that no more
+    than a few lanes fit between it and the part's edge. Whoever only passes can go outside of it, but those that come out in front of it get away through that strip alone, to the one side or
+    the other. Nobody counted them: three lanes came out before one capacitor, with room for one, and the lanes' route found no plan for them. A strip is the places in a row before one
+    thing, named (R, what stands there, the side, its first place), as wide as where it is narrowest"""
+    W, out = x.lane_ways, {L: [None] * len(qs) for L in x.layers}
+    far, by = W.MOST * W.beside.pitch, collections.defaultdict(list)
+    for n, q in enumerate(qs):
+        by[R.face(q)].append(n)
+    for face, its in by.items():
+        nx, ny = FL.NRMV[face]
+        its = sorted(its, key=lambda n: np.dot(R.xy(qs[n]), (-ny, nx)))
+        runs = [W.beside.runs(R.xy(qs[n]), (nx, ny), 0.0, far) for n in its]
+        for i, L in enumerate(x.layers):
+            strip = []
+            for n, r in [*zip(its, runs), (None, {i: []})]:
+                a, b, _in, what = r[i][0] if r[i] else (far, far, '', '')
+                what = what.split('.')[0] if a < 1e-6 and b < far - 1e-6 else None
+                if strip and what != strip[0][1]:
+                    for m, w, _b in strip:
+                        out[L][m] = (R.ref, w, face, strip[0][0]), min(b_ for *_, b_ in strip) / W.beside.pitch + 1.0, (-ny, nx)
+                    strip = []
+                if what is not None:
+                    strip.append((n, what, b))
+    return out
+
+
 def body_of(R):
     """the box of array R's pads"""
     return (min(p.global_x - p.size_x / 2 for p in R.pads), min(p.global_y - p.size_y / 2 for p in R.pads),
@@ -909,9 +936,9 @@ class Passing:
     one queue, each with its own reading of the board: a passage is then named by where it stands, the same for all. `tells`: a way tells its line (ask)"""
     many = tells = False
 
-    def __init__(self, W, sides, cols=None):
-        # (`cols` [q]: the places in W's row of the points asked for. A planned lane's bar off a via on every layer: round_room.Beside's)
-        self.cols = cols
+    def __init__(self, W, sides, cols=None, before=None):
+        # (`cols` [q]: the places in W's row of the points asked for. A planned lane's bar off a via on every layer: round_room.Beside's. `before` (the source's, the part's): right_before)
+        self.cols, self.before = cols, before
         self.W, self.sides, self._named = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], getattr(W.W, 'named', {})
         self._cast, self._at, self._hits = OS.Held(OS.CASTS, OS.CAST), OS.Held(OS.CASTS, OS.CAST), {}
 
@@ -923,10 +950,15 @@ class Passing:
         return self._cast((L, p, q), ask)
 
     def crosses(self, L, p, q, round_):
-        """{(layer, passage): how many lanes wide it is} on that way"""
+        """{(layer, passage): how many lanes wide it is} on that way; and of a strip it comes out into at either end, by the side it goes off to: (layer, strip, True)"""
         def ask():
-            names = self.names(L)
-            return dict(names[g] for g in self.W.crosses(L, self.W.points(L, p, q, round_)))
+            names, pts = self.names(L), self.W.points(L, p, q, round_)
+            got = dict(names[g] for g in self.W.crosses(L, pts))
+            for it, tip, on in ((self.before[0][L][p], pts[0], pts[1]), (self.before[1][L][q], pts[-1], pts[-2])) if self.before is not None else ():
+                if it is not None:
+                    strip, wide, along = it
+                    got[(L, (*strip, int(np.sign(np.round(np.dot(np.subtract(on, tip), along), 6)))), True)] = wide
+            return got
         return self._at((L, p, q, round_), ask)
 
     def read(self, crossed):
@@ -1447,7 +1479,7 @@ def search_group(xs, told=None, forks=None, brief=False):
                                             beside=beside, room=WR,
                                             behind={L: np.array([behind(x.RW, B.ref, p, L) for p in ps]) for L, ps in part.items()}, under=FL.VIA,
                                             thru=under(x, S, B, qb, front_of, over_all),
-                                            passing=Passing(W, [over[R.ref] for R in every(x) if R not in (x.A, B)]), ground=x.ground, blocked=blocked if x.front else None,
+                                            passing=Passing(W, [over[R.ref] for R in every(x) if R not in (x.A, B)], before=(right_before(x, x.A, qa), right_before(x, B, qb))), ground=x.ground, blocked=blocked if x.front else None,
                                             bus=xs.index(x))
         gap.slot = 2 * planned(x.rules)[3] * FL.STEP_MM
         gap.front_b = {L: np.array([p[1] == 0 for p in ps]) for L, ps in part.items()}

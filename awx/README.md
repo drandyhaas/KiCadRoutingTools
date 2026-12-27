@@ -1418,6 +1418,14 @@ cuts), which the lay after it reads. A group has one round.
   (`Search.no_room`), and the best start, where it has such a crossing, is
   searched once more, told of it from its first round on
   (`lattice_group.batches`). No other start is touched, nor a field without one.
+- **Right before a part's edge** (`one_sides.right_before`, `Search.relieve`).
+  Lanes that come out in front of something that stands close to the part, as
+  a rule a capacitor, get away through the strip between the two, to the one
+  side or the other, and no more of them than fit there. Whoever only passes
+  can go outside of the thing and does not count. It is asked of a field that
+  has settled: where more come out there than fit, those too many are laid
+  again and the whole is made cheaper round them. A field that fills no strip
+  is not touched (`tests/test_622_strip_before_part.py`).
 - **Several buses** (`one_buses.py`). Each bus's own solve chooses its lanes'
   layers again and knows nothing of the others': the lanes whose layers are
   what keeps them off another bus's are held to them (`kept_apart`, the
