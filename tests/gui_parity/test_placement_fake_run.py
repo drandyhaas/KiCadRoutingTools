@@ -133,8 +133,8 @@ def main():
     check("unsupported backend reverts to Claude",
           tab.backend_choice.GetSelection() == BACKEND_IDS.index('claude')
           and tab.backend.id == 'claude'
-          and "cannot drive placement yet"
-          in tab.status_text.GetLabel().replace("\n", " "),
+          and tab.status_text.GetLabel() == "Placement needs Claude Code, not "
+          "opencode: its agent here may not write files.",
           tab.status_text.GetLabel())
     tab.set_backend_value('opencode')  # persistence restore path, same rule
     check("restore of unsupported backend reverts too",

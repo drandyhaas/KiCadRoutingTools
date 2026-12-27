@@ -73,31 +73,28 @@ cmd = oc.build_cmd("opencode", "P")
 check("opencode argv omits default model/variant",
       "--model" not in cmd and "--variant" not in cmd, str(cmd))
 
-cmd = codex.build_cmd("/usr/bin/codex", "PROMPT", model="gpt-test",
-                      effort="high", datasheet_dir="/tmp/datasheets")
-check("codex analysis argv shape",
-      cmd[:2] == ["/usr/bin/codex", "exec"]
+cmd = codex.build_cmd("/usr/bin/codex", "PROMPT", model="gpt-test", effort="high")
+check("codex argv shape",
+      cmd[:2] == ["/usr/bin/codex", "exec"] and "--json" in cmd and "--ephemeral" in cmd
       and cmd[cmd.index("--sandbox") + 1] == "workspace-write"
-      and cmd[cmd.index("--cd") + 1] == "/tmp/datasheets"
       and "sandbox_workspace_write.network_access=true" in cmd
       and cmd[cmd.index("--model") + 1] == "gpt-test"
-      and 'model_reasoning_effort="high"' in cmd
+      and "model_reasoning_effort=high" in cmd
       and cmd[-1] == "PROMPT", str(cmd))
-cmd = codex.build_cmd("codex", "P", allowed_tools="Read,Write",
-                      add_dirs=("/tmp/run",), working_dir="/tmp/run",
-                      datasheet_dir="/tmp/datasheets")
-check("codex placement confines writes and has no conflicting approval flag",
-      cmd[cmd.index("--sandbox") + 1] == "workspace-write"
-      and cmd[cmd.index("--cd") + 1] == "/tmp/run"
-      and cmd[cmd.index("--add-dir") + 1] == "/tmp/run"
-      and "/tmp/datasheets" in cmd
-      and "--approve-for-me" not in cmd, str(cmd))
-
-cmd = codex.build_cmd("codex.cmd", 'quote " and |', datasheet_dir="C:/tmp")
+check("codex hides the environment's keys from the commands it runs",
+      "shell_environment_policy.ignore_default_excludes=false" in cmd, str(cmd))
+check("codex is started in the run's own folder, the others in the plugin's",
+      [b.start_in("root", "scratch") for b in (claude, oc, codex)] == ["root", "root", "scratch"])
+for asked in ({"add_dirs": ("/tmp/run",)}, {"allowed_tools": "Read,Write"}):
+    try:
+        codex.build_cmd("codex", "P", **asked)
+        check(f"codex refuses {asked}", False)
+    except ValueError as e:
+        check(f"codex refuses {asked}", "Claude backend" in str(e), str(e))
+cmd = codex.build_cmd("codex.cmd", 'quote " and |')
 stdin_cmd, payload = codex.stdin_prompt(cmd, 'quote " and |')
 check("codex Windows shim prompt moves to stdin",
-      stdin_cmd[-1] == "-" and payload == 'quote " and |'
-      and payload not in stdin_cmd, str(stdin_cmd))
+      stdin_cmd == cmd[:-1] + ["-"] and payload == 'quote " and |', str(stdin_cmd))
 
 # The analysis agent the GUI selects must actually exist in the repo config.
 oc_cfg = json.load(open(os.path.join(os.path.dirname(__file__), "..",
@@ -146,9 +143,11 @@ check("claude skill prompt uses slash syntax",
 p = oc.skill_prompt("plan-pcb-routing", "/tmp/b.kicad_pcb", "analysis only")
 check("opencode skill prompt names the skill tool",
       "plan-pcb-routing" in p and "skill" in p.lower() and not p.startswith("/"), p)
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 p = codex.skill_prompt("plan-pcb-routing", "/tmp/b.kicad_pcb", "analysis only")
-check("codex skill prompt names the skill file",
-      ".claude/skills/plan-pcb-routing/SKILL.md" in p, p)
+check("codex skill prompt names the skill file and where its commands run",
+      f"Read {os.path.join(root, '.claude', 'skills', 'plan-pcb-routing', 'SKILL.md')} " in p
+      and f"Change to {root} for every command" in p, p)
 
 # ------------------------------------------------------- claude stream state
 
@@ -228,9 +227,18 @@ check("opencode empty run errors", result is None and "exited with code 1" in er
 # --------------------------------------------------------- codex stream state
 
 state = codex.stream_state()
-t = state.feed({"type": "item.completed", "item": {
-    "type": "command_execution", "command": "python3 check.py"}})
-check("codex command event formatted", t and "Bash: python3 check.py" in t)
+run = {"type": "command_execution", "command": "python3 check.py"}
+t = state.feed({"type": "item.started", "item": run})
+check("codex command is shown when it starts", t == "  -> Bash: python3 check.py\n", t)
+for code, mark in ((0, "ok"), (1, "x"), (None, "x")):
+    t = state.feed({"type": "item.completed", "item": dict(run, exit_code=code, aggregated_output="first line\nsecond")})
+    check(f"codex command that ended with {code}", t == f"     [{mark}] first line\n", t)
+t = state.feed({"type": "item.completed", "item": {"type": "web_search", "query": "a datasheet"}})
+check("codex web search formatted", t == "  -> WebSearch: a datasheet\n", t)
+check("codex says nothing of the other events",
+      [state.feed(e) for e in ({"type": "thread.started", "thread_id": "x"}, {"type": "turn.started"},
+                               {"type": "item.updated", "item": {"type": "todo_list"}},
+                               {"type": "item.completed", "item": {"type": "reasoning", "text": "hm"}})] == [None] * 4)
 t = state.feed({"type": "item.completed", "item": {
     "type": "agent_message", "text": "report\nRESULT=codex-ok"}})
 check("codex message event formatted", t and "RESULT=codex-ok" in t)

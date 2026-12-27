@@ -76,6 +76,16 @@ def test_the_mechanism_this_whole_fix_exists_for():
     check(line.count('|') == 4, "the pipes survive into the command line")
 
 
+def test_nothing_of_a_codex_run_is_left_for_cmd_to_read():
+    """Its prompt goes to stdin and it is started in its folder: no path, no
+    quote and none of cmd.exe's own signs stays on the line (#2138)."""
+    print("--- test_nothing_of_a_codex_run_is_left_for_cmd_to_read")
+    b = ab.CodexBackend()
+    cmd, payload = b.stdin_prompt(b.build_cmd("codex.CMD", PROMPT, effort="high"), PROMPT)
+    line = subprocess.list2cmdline(cmd)
+    check(payload == PROMPT and not set(line) & set('"&|<>^%()!'), "the line is letters and dashes", line)
+
+
 def test_find_cli_prefers_a_real_exe_over_a_windows_shim():
     print("--- test_find_cli_prefers_a_real_exe_over_a_windows_shim")
     with tempfile.TemporaryDirectory() as tmp:

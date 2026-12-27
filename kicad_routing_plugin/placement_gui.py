@@ -18,9 +18,10 @@ At the end REPORT.md and the run folder are surfaced in the tab and the
 result can be explicitly applied back to the live board.
 
 Claude Code is REQUIRED for the two AI actions: the tab's own backend
-dropdown lists every harness but only lets Claude Code be chosen (the opencode
-analysis agent denies edits, and these skills must write), and the buttons are
-disabled with an install hint when the CLI is missing.
+dropdown lists every harness but only lets Claude Code be chosen, and the
+status line says why of another one (AIBackend.no_placement) -- where it is
+picked, and where it is there and Claude Code is not, which disables the
+buttons.
 """
 
 import os
@@ -279,8 +280,7 @@ class PlacementTab(wx.Panel):
         self.sync_pcb_data_callback = sync_pcb_data_callback
         # The backend dropdown shows every harness but only
         # PLACEMENT_SUPPORTED_BACKENDS can actually be selected (today:
-        # Claude Code - the skills must write, and e.g. opencode's analysis
-        # agent denies edits). self.backend always holds a SUPPORTED backend.
+        # Claude Code). self.backend always holds a SUPPORTED backend.
         self.backend = BACKENDS[PLACEMENT_SUPPORTED_BACKENDS[0]]
         # Model/effort entries remembered PER BACKEND, exactly as the
         # Routing tab does: without this, switching backend carried the
@@ -359,8 +359,7 @@ class PlacementTab(wx.Panel):
         self.backend_choice.SetSelection(BACKEND_IDS.index(self.backend.id))
         self.backend_choice.SetToolTip(
             "Harness that runs the /plan-pcb-placement skill. Only Claude Code "
-            "can run it (placement runs must WRITE, and the other harnesses' "
-            "agents deny edits); picking another one reverts.")
+            "can run it so far; picking another one says why and reverts.")
         self.backend_choice.Bind(wx.EVT_CHOICE, self._on_backend_choice)
         sel_grid.Add(self.backend_choice, 0, wx.EXPAND)
         sel_grid.Add(wx.StaticText(self, label="Model:"), 0,
@@ -518,14 +517,8 @@ class PlacementTab(wx.Panel):
     def _on_backend_choice(self, event):
         bid = BACKEND_IDS[self.backend_choice.GetSelection()]
         if bid not in PLACEMENT_SUPPORTED_BACKENDS:
-            # Revert: shown (greyed) so the roadmap is visible, but placement
-            # runs must WRITE and only this backend's agent may edit.
             self.backend_choice.SetSelection(BACKEND_IDS.index(self.backend.id))
-            self.set_status(
-                f"{BACKENDS[bid].label} cannot drive placement yet - these "
-                f"runs must write, and only "
-                f"{BACKENDS[PLACEMENT_SUPPORTED_BACKENDS[0]].label} supports "
-                "that today.")
+            self.set_status(self._why_not(BACKENDS[bid]))
             return
         # Remember the OUTGOING backend's entries first (ai_gui parity).
         self._backend_params[self._last_backend.id] = {
@@ -534,6 +527,10 @@ class PlacementTab(wx.Panel):
         self.backend = BACKENDS[bid]
         self._last_backend = self.backend
         self._refresh_cli_status()
+
+    def _why_not(self, backend):
+        """One line on why a placement run is not started with BACKEND"""
+        return f"Placement needs {self.backend.label}, not {backend.label}: {backend.no_placement}."
 
     def get_backend_value(self):
         """The selected backend id (settings persistence)."""
@@ -566,6 +563,10 @@ class PlacementTab(wx.Panel):
         self.effort_choice.SetToolTip(self.backend.effort_tooltip)
         self.place_btn.Enable(cli is not None)
         self.place_route_btn.Enable(cli is not None)
+        if cli is None:
+            # (who has another one asks why these two buttons are off)
+            other = next((b for b in BACKENDS.values() if b.no_placement and b.find_cli()), None)
+            self.set_status(self._why_not(other) if other else self.backend.not_found_message())
         self.Layout()
 
     # ------------------------------------------------------------- AI runs

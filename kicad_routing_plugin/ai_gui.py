@@ -1,5 +1,5 @@
 """
-KiCad Routing Tools - AI agent CLI integration
+KiCad Routing Tools - AI (Claude Code / opencode / Codex) integration
 
 Runs an agent CLI headless to drive the project's AI skills from the GUI
 (GitHub issues #40, #34, #39; configurable backend: #503).
@@ -27,8 +27,7 @@ import wx
 
 from .ai_backend import (
     ANALYSIS_CONSTRAINT, BACKENDS, BACKEND_IDS, DATASHEET_DIR_ENV,
-    DEFAULT_BACKEND_ID, consume_jsonl, datasheet_scratch, get_backend,
-    extract_result_line,
+    DEFAULT_BACKEND_ID, datasheet_scratch, get_backend, extract_result_line,
 )
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -147,7 +146,6 @@ class AISkillRunner:
         self._thread = None
         self._stream_state = None
         self._stdin_payload = None
-        self._datasheet_context = None
         self._cancel_requested = False
 
     def is_running(self):
@@ -156,16 +154,8 @@ class AISkillRunner:
     def run(self, prompt, model=None, effort=None, **cmd_kwargs):
         if self.is_running():
             raise RuntimeError(f"a {self.backend.label} run is already in progress")
-        self._datasheet_context = datasheet_scratch()
-        datasheets = self._datasheet_context.__enter__()
-        try:
-            cmd = self.backend.build_cmd(
-                self.cli_path, prompt, model=model, effort=effort,
-                datasheet_dir=datasheets, **cmd_kwargs)
-        except Exception:
-            self._datasheet_context.__exit__(*sys.exc_info())
-            self._datasheet_context = None
-            raise
+        cmd = self.backend.build_cmd(self.cli_path, prompt,
+                                     model=model, effort=effort, **cmd_kwargs)
         # npm installs resolve `claude`/`opencode` to a .cmd shim, which
         # Windows launches through an implicit cmd.exe -- and cmd's tokenizer
         # does not understand list2cmdline's \" escaping, so the first embedded
@@ -185,8 +175,7 @@ class AISkillRunner:
             cmd, self._stdin_payload = self.backend.stdin_prompt(cmd, prompt)
         self._stream_state = self.backend.stream_state()
         self._cancel_requested = False
-        self._thread = threading.Thread(
-            target=self._work, args=(cmd, datasheets), daemon=True)
+        self._thread = threading.Thread(target=self._work, args=(cmd,), daemon=True)
         self._thread.start()
 
     def cancel(self):
@@ -198,14 +187,12 @@ class AISkillRunner:
             except OSError:
                 pass
 
-    def _work(self, cmd, datasheets):
-        try:
+    def _work(self, cmd):
+        # The run's datasheet folder lives exactly as long as the run: every
+        # exit below -- a clean finish, a failure, a cancel -- leaves the
+        # `with`, which deletes it (and whatever the run downloaded into it).
+        with datasheet_scratch() as datasheets:
             self._work_in(cmd, datasheets)
-        finally:
-            context = self._datasheet_context
-            self._datasheet_context = None
-            if context is not None:
-                context.__exit__(None, None, None)
 
     def _work_in(self, cmd, datasheets):
         state = self._stream_state
@@ -216,10 +203,11 @@ class AISkillRunner:
             stdin_payload = self._stdin_payload
             self._process = subprocess.Popen(
                 cmd,
-                cwd=ROOT_DIR,  # skill discovery is working-directory based
+                # (skill discovery is working-directory based)
+                cwd=self.backend.start_in(ROOT_DIR, datasheets),
                 env=dict(os.environ, **{DATASHEET_DIR_ENV: datasheets}),
-                stdin=(subprocess.PIPE if stdin_payload is not None
-                       else subprocess.DEVNULL),
+                # (Codex reads on to the end of an open stdin and waits for it)
+                stdin=subprocess.PIPE if stdin_payload is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -242,11 +230,19 @@ class AISkillRunner:
                 target=lambda p: stderr_chunks.append(p.stderr.read()),
                 args=(self._process,), daemon=True)
             stderr_thread.start()
-            consume_jsonl(
-                self._process.stdout, state,
-                on_event=(lambda event: wx.CallAfter(self.on_event, event))
-                if self.on_event is not None else None,
-                on_text=lambda text: wx.CallAfter(self.on_transcript, text))
+            for line in self._process.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if self.on_event is not None:
+                    wx.CallAfter(self.on_event, event)
+                text = state.feed(event)
+                if text:
+                    wx.CallAfter(self.on_transcript, text)
             self._process.wait()
             stderr_thread.join(timeout=5)
             stderr = "".join(stderr_chunks)
@@ -460,8 +456,11 @@ class AITab(wx.Panel):
         self.backend_choice.SetSelection(BACKEND_IDS.index(DEFAULT_BACKEND_ID))
         self.backend_choice.SetToolTip(
             "Agent CLI used for all AI features (this tab and the other tabs' "
-            "'Ask AI' buttons). Claude Code, opencode and Codex are "
-            "supported. Each CLI must be installed and logged in.")
+            "'Ask AI' buttons). Claude Code runs Anthropic models; opencode "
+            "(https://opencode.ai) supports many model providers; Codex runs "
+            "OpenAI's. All use the same skills (.claude/skills/), and need their "
+            "CLI installed and logged in: your own program, on your own account. "
+            "What it reads of your board goes to that company.")
         self.backend_choice.Bind(wx.EVT_CHOICE, self._on_backend_change)
         sel_grid.Add(self.backend_choice, 0, wx.EXPAND)
         sel_grid.Add(wx.StaticText(self, label="Model:"), 0, wx.ALIGN_CENTER_VERTICAL)

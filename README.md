@@ -221,7 +221,7 @@ Other useful skills:
 
 See [Claude Skills](docs/claude-skills.md) for what each skill does and how they fit together.
 
-All of these are also available inside KiCad without leaving the plugin - see [AI assistance in the plugin](#ai-assistance-auto-tab) below. The plugin can run the analysis and routing skills through [opencode](https://opencode.ai) instead of Claude Code (issue #503) - a Backend dropdown on the Auto tab selects the agent CLI, and opencode's `provider/model` strings open the door to other model providers. The placement runs need Claude Code, because they write files and opencode's analysis agent may not. The skills' output contracts are tuned on Claude models; smaller models may follow them less reliably.
+All of these are also available inside KiCad without leaving the plugin - see [AI assistance in the plugin](#ai-assistance-auto-tab) below. The plugin can run the analysis and routing skills through [opencode](https://opencode.ai) instead of Claude Code (issue #503) - a Backend dropdown on the Auto tab selects the agent CLI, and opencode's `provider/model` strings open the door to other model providers. Codex, OpenAI's agent, is the third choice ([what each one sends where](docs/claude-skills.md#what-each-choice-sends-where)). The placement runs need Claude Code, because they write files and check them with KiCad, and the other two may not or cannot. The skills' output contracts are tuned on Claude models; smaller models may follow them less reliably.
 
 **Option C: Command Line -- route a whole board with `autoroute.py`**
 
@@ -297,7 +297,7 @@ The plugin provides a full graphical interface for all routing features, running
   <img src="docs/claude_tab.png" alt="AI tab: planned steps, controls, and live transcript" width="700">
 </p>
 
-With [Claude Code](https://claude.ai/claude-code) or [opencode](https://opencode.ai) installed, the routing dialog gains AI assistance throughout (the plugin spawns the selected agent CLI headless, streams a live transcript, and fills GUI controls from the results). The **Backend** dropdown on the Auto tab picks the CLI: Claude Code runs Anthropic models; opencode takes `provider/model` strings for many providers (including its built-in free tier), with `opencode auth login` adding provider accounts. Both discover the same `.claude/skills/`; opencode runs them under a read-only `pcb-analysis` agent defined in `opencode.json` (the equivalent of the Claude run's read-only tool allowlist). Neither grants a dedicated write tool, though both grant `Bash`, so neither is a sandbox — the allowlist states intent, and `--allowedTools` auto-approves rather than restricts. Both can dispatch a subagent, so an analysis skill can hand its close-out to an independent verifier (#552): the Claude allowlist grants the dispatch tool per run, and the `pcb-analysis` agent grants opencode's `task` tool in `opencode.json`. A caller asking opencode for a tool set naming `Write`/`Edit` is refused rather than silently downgraded.
+With [Claude Code](https://claude.ai/claude-code), [opencode](https://opencode.ai) or [Codex](https://developers.openai.com/codex/cli) installed, the routing dialog gains AI assistance throughout (the plugin spawns the selected agent CLI headless, streams a live transcript, and fills GUI controls from the results). The **Backend** dropdown on the Auto tab picks the CLI: Claude Code runs Anthropic models; opencode takes `provider/model` strings for many providers (including its built-in free tier), with `opencode auth login` adding provider accounts; Codex runs OpenAI's models in its own sandbox, for everything but placement. The first two discover the same `.claude/skills/`, and Codex is told which one to read; opencode runs them under a read-only `pcb-analysis` agent defined in `opencode.json` (the equivalent of the Claude run's read-only tool allowlist). Neither of the two grants a dedicated write tool, though both grant `Bash`, so neither is a sandbox — the allowlist states intent, and `--allowedTools` auto-approves rather than restricts. Both of them can dispatch a subagent, so an analysis skill can hand its close-out to an independent verifier (#552): the Claude allowlist grants the dispatch tool per run, and the `pcb-analysis` agent grants opencode's `task` tool in `opencode.json`. A caller asking opencode for a tool set naming `Write`/`Edit` is refused rather than silently downgraded.
 
 The tab has two sub-tabs:
 
@@ -958,7 +958,7 @@ KiCadRoutingTools/
 │   ├── placement_gui.py      # Auto tab, AI Placement sub-tab
 │   ├── labels_gui.py         # Auto tab, Labels sub-tab (Beautify Labels)
 │   ├── placement_run.py      # Placement run folders, prompts and progress (krt_placement/)
-│   ├── ai_backend.py         # Agent CLI backend selection (Claude Code / opencode)
+│   ├── ai_backend.py         # Agent CLI backend selection (Claude Code / opencode / Codex)
 │   ├── board_swaps.py        # Shared board pad/net swap helpers
 │   ├── deps_check.py         # Plugin dependency checks
 │   ├── about_tab.py          # About tab with version info

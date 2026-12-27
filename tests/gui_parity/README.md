@@ -87,6 +87,9 @@ Plan conversion and delivery:
 - `test_plan_finish_step_gui.py` — a plan's `finish` step gives the live board
   the tracks, vias and zones that `autoroute.py --finish --given` gives the same
   routed board on the command line.
+- `test_2138_codex_stand_in_gui.py` — the AI tab starts Codex as it should, shown
+  on a stand-in program that records its arguments, folder, environment and
+  stdin; the real one is never called (#2138).
 - `test_ai_plan_outcome.py` — a refused AI plan reports its outcome through the
   real tab (#1655).
 

@@ -48,7 +48,23 @@ The `pcb-analysis` agent (defined in the repo's `opencode.json`) denies file edi
 
 Both can start a second agent, so that a skill can have its result checked by one that did not make it (#552). (For developers: the sentence every analysis run and its subagents are given is `ai_backend.ANALYSIS_CONSTRAINT`; `tests/test_552_analysis_constraint.py` keeps every button's prompt on it; `OpencodeBackend.build_cmd` refuses a caller that asks for `Write` or `Edit`.)
 
-`/plan-pcb-placement` writes files (its groups, intent, placed boards and report), so it does not run under the read-only `pcb-analysis` agent; the GUI's placement runs use Claude Code.
+### Using them with Codex
+
+[Codex](https://developers.openai.com/codex/cli) is OpenAI's agent program. In the plugin, choose it as the **Backend** on **Auto › AI Routing**: *Plan Routing*, *Review Routed Board*, *Diagnose Routing Failures* and the **Ask AI** buttons then run with it. Install it and run `codex login` once in a terminal; it is your own program on your own account, and the plugin only starts it. Codex does not know skills by name, so it is told which `SKILL.md` to read. (No run of the real program is among our tests: they start a stand-in that records how it was started.)
+
+### What Each Choice Sends Where
+
+| Backend | What it reads of your board and the skill goes to | What the commands it runs may do |
+|---------|---------------------------------------------------|----------------------------------|
+| Claude Code | Anthropic | what you may do, network included |
+| opencode | the model provider you picked in it | the same |
+| Codex | OpenAI | read what you may read; write only in a folder made for the run, which is deleted after it, and in the temp folders; reach the network, to fetch datasheets; they do not see environment variables with `KEY`, `SECRET` or `TOKEN` in the name |
+
+Each is your own installation on your own account, and none starts before you press a button. The plugin asks for no key, stores none, and writes no transcript to the disk: what a run says stays in the tab until KiCad is closed. The board it reads is a copy in your temp folder.
+
+### Placement Needs Claude Code
+
+`/plan-pcb-placement` writes files (its groups, intent, placed boards and report), so it does not run under the read-only `pcb-analysis` agent, nor under Codex: on a Mac its sandbox stops KiCad's own check, and no such run has been tried with it. The GUI's placement runs use Claude Code, and the tab says so where another one is picked.
 
 The skills' RESULT/plan output contracts are tuned on Claude models; smaller models may follow them less reliably.
 
@@ -61,9 +77,9 @@ The skills' RESULT/plan output contracts are tuned on Claude models; smaller mod
 The plugin exposes the placement, routing, and analysis skills listed in the
 button map below. `/stress-test-router` and `/make-3d-movie` run from the checkout.
 A button starts
-the selected agent CLI - Claude Code or opencode, per the **Backend**
+the selected agent CLI - Claude Code, opencode or Codex, per the **Backend**
 dropdown on **Auto › AI Routing**; the placement runs need Claude Code - without a
-window, in the plugin's folder, shows a live transcript, and puts the answer (the
+window, in the plugin's folder (Codex in one made for the run), shows a live transcript, and puts the answer (the
 `RESULT=` line the skill ends with) into the controls named here:
 
 | Where | Button | Skill | What it fills / shows |
@@ -84,7 +100,7 @@ The AI Routing sub-tab's **Backend**, **Model**, and **Effort** selectors apply 
 above except the two placement buttons, which have their own on the Placement
 sub-tab (Claude Code only), and all of them persist with the other dialog settings (model/effort are remembered per
 backend; opencode models are `provider/model` strings, its effort maps to
-`--variant`). Claude Code runs show a startup header (version, model, discovered
+`--variant`, that of Codex to its `model_reasoning_effort`). Claude Code runs show a startup header (version, model, discovered
 skills) so you can confirm what actually ran.
 
 **Saving and replaying a plan.** Under the step list, beside *Parsed result*, the AI Routing
