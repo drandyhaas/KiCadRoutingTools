@@ -526,7 +526,7 @@ def run(keep, board_file=BOARD, require_moves=False):
         check("the summary says what Apply brings",
               'Apply makes the open board match it' in tab.info_text.GetValue(),
               tab.info_text.GetValue())
-        said = ['DDR memory: WARNING, 1 of 2 bytes not on one layer with the strobe', '  LAYERS byte_lane_0, U1 to U2: 2 layers']
+        said = ['DDR memory: WARNING, 1 of 2 bytes not on one layer, every net in time', '  LAYERS byte_lane_0, U1 to U2: 2 layers']
         check("of a DDR memory it says what the run said of its layers and times, of a board without one no word",
               [ln for ln in tab._final_summary({**s, 'memory': {'good': False, 'said': said}}).splitlines() if ln in said] == said
               and 'DDR' not in tab.info_text.GetValue(), tab.info_text.GetValue())

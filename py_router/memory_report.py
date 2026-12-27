@@ -1,13 +1,15 @@
 """Whether a board's DDR memory is routed as it should be: each byte on one layer with its strobe, and every net in time.
 
 ONE LAYER. The bits of a byte are read by its strobe, so a designer leads them all on the strobe's layer: there they run at one speed, beside the same
-plane, and through as many vias. What the pads of a via add to a signal's time (20 ps at most, Micron TN-41-13), which is not counted here, is then alike
-for all of them. The layers of a net are those that its way between the two chips takes, in turn; the short piece at either end, between a ball and its
-via, is none of them (SHORT). A byte with a net on another layer than its strobe, or with one that changes its layer on the way, is a warning. Addresses
-and commands are no byte: of them the layers are told, and nothing is warned of.
+plane, through vias alike. How late a via makes a signal depends on the layers it begins and ends on, by 20 ps at most, and is not counted here but for its
+height; vias that are all the same can be ignored (Micron TN-41-13, page 11). AMD's UG863 (v1.12, 16 June 2026) asks for it: "DQ and DQS signals in the same byte group
+should be routed on the same layer". The layers of a net are those that its way between the two chips takes, in turn; the short piece at either end, between
+a ball and its via, is none of them (SHORT). A byte with a net on another layer than its strobe, or with one that changes its layer on the way, is a
+warning. Addresses and commands are no byte: of them the layers are told, and nothing is warned of.
 
 IN TIME. Each net arrives within so many ps of its strobe, an address of the clock (match_lengths.TOLERANCE: what AMD's UG933 allows a DDR3 at its top speed).
-One that does not is a violation, said with the speeds that allow for it. The same guide wants the clock's way no shorter than a strobe's.
+One that does not is a violation, said with the speeds of a DDR3 that allow for it. The same guide wants the clock's way no shorter than a strobe's. What kind
+of memory it is no board says for sure, so the words say whose limits they rest on, and what is published for others.
 
 The words are the same wherever they are said: by match_lengths.py after its step, by autoroute.py of the board it ships, in the plugin's Autorouter
 tab, and by py_tools/check_memory.py of any board.
@@ -19,10 +21,11 @@ from signal_time import EDGE
 SHORT = EDGE / 6
 #: How many of a group's nets out of time are named
 NAMED = 12
-#: Said once, where there is a warning of the kind: of the layers, of the times, and what more of these where the limit is that of a DDR3's top speed
-WHY_LAYERS = 'On one layer all nets of a byte run at one speed, beside one plane, through as many vias.'
-WHY_TIMING = 'More than {:g} ps from the strobe, an address from the clock, is a timing violation'
-TOP = ': a DDR3 at its top speed allows no more, a slower one does, as said above (AMD UG933)'
+#: Said once, where there is a warning of the kind: of the layers; of the times, the limit being that of a DDR3's top speed, or another; and whose limits those are
+WHY_LAYERS = 'LAYERS: on one layer all nets of a byte run at one speed, beside one plane, through vias alike; AMD UG863 asks for it.'
+WHY_TIMING = 'TIMING: more than {:g} ps from the strobe, an address from the clock, is a violation'
+TOP = ': a DDR3 at its top speed allows no more (AMD UG933), a slower one does, as said above'
+OTHERS = "The limits are a DDR3's. Another memory has its own: AMD's Versal (UG863) allows a bit 100 ps from its strobe with DDR4 and LPDDR4, 50 ps with DDR5."
 
 
 def layers_of(way, a, b):
@@ -132,18 +135,18 @@ def verdict(groups):
     bytes_, nets, open_ = [g for g in its if g['lead']['is'] == 'strobe'], sum(g['nets'] - g['open'] for g in its), sum(g['open'] for g in its)
     apart, late = [g for g in bytes_ if g['layers']['nets'] and not g['layers']['one']], [g for g in its if g['left']]
     clock = {g['name']: -g['lead']['after_strobes_ps'] for g in its if g['lead'].get('after_strobes_ps', 0.0) < -limit}
-    said = [f"{len(apart)} of {len(bytes_)} byte{'' if len(bytes_) == 1 else 's'} not on one layer with the strobe" if apart else 'each byte on one layer with its strobe'] if bytes_ else []
-    said += [f"{sum(len(g['left']) for g in late)} of {nets} nets more than {limit:g} ps from their strobe or clock" if late else
-             f'every net within {limit:g} ps of its strobe or clock'] if nets else []
-    said += [f'the clock {max(clock.values()):.0f} ps before a strobe'] if clock else []
-    said += [f"{open_} net{'' if open_ == 1 else 's'} not joined by tracks, and not judged"] if open_ else []
+    # (the first line short enough for the plugin's tab: the counts, the nets below)
+    said = [f"{len(apart)} of {len(bytes_)} byte{'' if len(bytes_) == 1 else 's'} not on one layer" if apart else 'each byte on one layer with its strobe'] if bytes_ else []
+    said += [f"{sum(len(g['left']) for g in late)} of {nets} nets out of time" if late else 'every net in time'] if nets else []
+    said += ['the clock before a strobe'] if clock else []
+    said += [f"{open_} net{'' if open_ == 1 else 's'} not joined"] if open_ else []
     if not (apart or late or clock or open_):
-        return True, [f"DDR memory: SUCCESS, {' and '.join(said)}" + (': good for a DDR3 at its top speed (AMD UG933)' if top else '')]
-    out = [f"DDR memory: WARNING, {'; '.join(said)}"]
+        return True, [f"DDR memory: SUCCESS, {', '.join(said)} (within {limit:g} ps" + (", AMD's limit for a DDR3 at its top speed, UG933)" if top else ')')]
+    out = [f"DDR memory: WARNING, {', '.join(said)}"]
     out += [f"  LAYERS {g['name']}: {_layers_line(g)}" for g in apart]
     for g in its:
         out += [f"  TIMING {g['name']}: {_timing_line(g, limit)}"] if g in late else []
         out += [f"  TIMING {g['name']}: the clock arrives {clock[g['name']]:.0f} ps before a strobe; AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write "
                 'leveling'] if g['name'] in clock else []
     out += ['  ' + WHY_LAYERS] if apart else []
-    return False, out + (['  ' + WHY_TIMING.format(limit) + (TOP if top else '') + '.'] if late or clock else [])
+    return False, out + (['  ' + WHY_TIMING.format(limit) + (TOP if top else '') + '.', '  ' + OTHERS] if late or clock else [])
