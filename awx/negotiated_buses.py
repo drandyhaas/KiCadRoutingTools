@@ -593,8 +593,13 @@ def _capture_all(jobs, files, log, buses, of):
 ENDS_NO_ROOM = 7
 
 
+def ends_of(out):
+    """the directory of the group's ends of the lay that wrote (or was to write) the board `out`"""
+    return os.path.join(out[:-len('.kicad_pcb')] + '.bus', 'group')
+
+
 def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=None,
-                  t0=None, rungs_below=None, capture_board=None, whole=None, **sizes):
+                  t0=None, rungs_below=None, capture_board=None, whole=None, after=None, **sizes):
     """The buses off one array routed from THE GROUP'S ENDS (awx/group_ends.py): each bus
     captured by itself on `board` (work/caps, _capture_all), every bus's ends and the arrays' fanout found by one
     search and laid as one field (work/group, its log work/group.log), then every bus routed negotiated on that field
@@ -607,7 +612,9 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
     `board` -- the group's escalation's, a kept board with these buses' arrays bare (route_bus._bare_arrays); the
     field and the lay are on `board`. `whole`: every bus of the group `buses` are of, where they
     are some of it (a rung that routes the buses that failed again, the others kept): which bus lays a net several
-    of the group's would is read off the whole group (GROUP_BUSES). Returns (exit code, grade lines)"""
+    of the group's would is read off the whole group (GROUP_BUSES). `after`: the board an earlier lay of the same
+    buses on the same board at the same sizes wrote: its ends' next best start is laid, nothing searched
+    (lattice_group.starts_left). Returns (exit code, grade lines)"""
     from copy_board import copy_board
     work = out[:-len('.kicad_pcb')] + '.bus'
     caps = os.path.join(work, 'caps')
@@ -637,7 +644,8 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
         rc = subprocess.run([sys.executable, '-u', '-X', 'utf8', os.path.join(HERE, 'group_ends.py'), caps, group,
                              '--board=' + board]
                             + (['--rungs-below=' + ','.join(f'{t_:g}:{v_:g}' for t_, v_ in rungs_below)]
-                               if rungs_below else []),
+                               if rungs_below else [])
+                            + (['--after=' + ends_of(after)] if after else []),
                             cwd=HERE, env={**_env0(), **ONE_THREAD}, stdout=f, stderr=subprocess.STDOUT).returncode
     for ln in open(glog, encoding='utf-8', errors='replace'):
         if ln.startswith('group ends: '):

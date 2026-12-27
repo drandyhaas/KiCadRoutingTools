@@ -2137,7 +2137,8 @@ BACK OFF THE DRAWN COPPER: .. of .. joined`); check the BOARD it hands on all th
 group of buses -- `route_bus: the group's ends left N open, drc N, N walled on the
 board` -- and each bus where its process ends: `U2: exit 0 after 43 s -- BUS U1->U2
 K=.. lanes=../.. vias=.. ... | on the board: ... connected=1 drc=..`. A step that
-laid a group again, at finer sizes or because its lanes had shut a pad in, has
+laid a group again, from the next best of its plans, at finer sizes or because its
+lanes had shut a pad in, has
 such lines for each time: the last ones count.
 `<out stem>.bus/summary.json` names every bus, and each `buses[].summary` every net
 routed and every one refused, with why. It exits 0 whenever

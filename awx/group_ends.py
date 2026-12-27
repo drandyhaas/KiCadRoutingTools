@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""group_ends.py CAPTURES OUT --board=BOARD [--rungs-below=TRACK:VIA,..] --
+"""group_ends.py CAPTURES OUT --board=BOARD [--rungs-below=TRACK:VIA,..] [--after=GROUP] --
 THE GROUP'S ENDS: the ends of every bus off one shared array, and the arrays' whole fanout with them, laid as one
 field for the buses' own routes.
 
@@ -14,7 +14,8 @@ CAPTURES: a directory of DEST.ends.pkl, each bus's plan state as its own run bui
 (lattice_capture under ENDS_CAPTURE): its nets and pads, its frame, its cut, its run's settings. BOARD: the board the
 group is laid on. OUT: group.json (each bus's plan, its frame, its cuts) and shared_field.kicad_pcb (BOARD with the
 arrays' copper on it). --rungs-below: the fab ladder's rungs under these sizes; a field that leaves a bus net without
-an end then ends with NO_ROOM, and the step lays the group again a rung down."""
+an end then ends with NO_ROOM, and the step lays the group again a rung down. --after: the directory OUT of a lay
+before this one, of the same captures, board and sizes: nothing is searched, the best start that it did not lay is laid."""
 KRT_TOOL = {'scope': [], 'kind': 'actor'}   # a research tool (awx), catalogued, shown at no door
 
 import collections
@@ -756,7 +757,7 @@ def main():
         # (a lane the field gives no end at these sizes is the escalation's where it has a rung below them --
         # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
         rc_ = lg_.solve(cap_dir, board, out, own=own_, copies=lg_.may_fork(one_), below=any(
-            a.startswith('--rungs-below=') and a.split('=', 1)[1] for a in flags))
+            a.startswith('--rungs-below=') and a.split('=', 1)[1] for a in flags), after=next((a.split('=', 1)[1] for a in flags if a.startswith('--after=')), None))
         lane_ways.forget()
         log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')
         sys.exit(rc_)

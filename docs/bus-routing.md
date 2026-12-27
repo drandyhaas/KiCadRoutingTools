@@ -71,7 +71,7 @@ These are the bus nets not joined, the violations the step made, and the balls a
 
 ### When something is left undone
 
-- **A few nets open**: go on. The step has tried finer sizes by itself (`--escalation fab`, its default), and `route.py` routes those nets round the lanes.
+- **A few nets open**: go on. The step has laid the buses once more from the next best of its plans, then tried finer sizes (`--escalation fab`, its default), and `route.py` routes those nets round the lanes.
 - **A bus came through as it was**: go on, the other steps route it net by net. The summary's `buses[]` says which (`exit` 1 or 2), and the file it names there why. Its top `exit` is the worst bus's: 0 every bus routed; 1 one or more as they came; 2 the step's own check refused one.
 - **No output board**: only then is the exit code other than 0 (#1738). 2 is a usage error (a part the board does not have, one array in the buses of two sources) or a missing OR-Tools.
 - **To see why**, run again with `--keep-work`, which keeps every stage's board in `bus.bus/` (as a step that left a bus unrouted does), and read `bus.bus/SRC-DEST.bus/group.log`, then `solo/DEST/bus.log` beside it (`neg/DEST/` in a group of several buses, `neg/U2-U3/` for one from chip to chip).

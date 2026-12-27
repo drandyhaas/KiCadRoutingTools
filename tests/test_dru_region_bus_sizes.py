@@ -146,7 +146,7 @@ def _drive(board, out, buses, sizes=SIZES):
     calls, said = [], []
 
     def grouped(board_, out_, grp, *a, rungs_below=None, **kw):
-        calls.append((tuple(grp), {n: v for n, v in kw.items() if n not in ('start', 'capture_board', 't0')},
+        calls.append((tuple(grp), {n: v for n, v in kw.items() if n not in ('start', 'capture_board', 't0', 'after')},
                       list(rungs_below or ())))
         return 1, []
     saved = nb.route_grouped

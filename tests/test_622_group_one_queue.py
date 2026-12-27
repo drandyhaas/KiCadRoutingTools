@@ -21,7 +21,9 @@ The array in the middle, one connector far to its east, the other close on its w
     one's state stands on the arrays afterwards, each one's console is its own; the best one is searched once more, by a copy told of it, where two lanes of two buses cross on its field
     with no room for a dive; a copy that fails is named with its console, and never comes back into the step;
 12. WHAT IS THE SAME IN ALL THE STARTS STANDS ONCE: the two buses read the board between the parts once for both; the starts one at a time, two or four, end alike to the last place; and
-    a copy that writes to a table all of them read ends by an error that says so, with nobody's numbers changed.
+    a copy that writes to a table all of them read ends by an error that says so, with nobody's numbers changed;
+13. LAID ONCE MORE FROM THE NEXT BEST START (group_ends.py --after=the folder of the lay before): nothing is searched, the field is that of the best start that the first lay did not lay, every net with
+    both its ends, its worth what its own search had found; a start that leaves more that must not be than the one laid is none to go on with.
 """
 import contextlib
 import io
@@ -136,6 +138,11 @@ def step(argv, env, what, want):
     return r.stdout or ''
 
 
+def env_():
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('AWX_', 'GROUP_', 'ENDS_', 'BUS_', 'ROUND_'))}
+    return {**env, 'ROUTE_LAYERS': 'F.Cu,B.Cu,In1.Cu,In2.Cu', 'KRT_NO_PCBNEW': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
+
+
 def group(td, text, project=None):
     """the two buses' capture and their group's ends: (what its searches said, group.json's plans, its folder)"""
     inp, caps, grp = os.path.join(td, 'in.kicad_pcb'), os.path.join(td, 'caps'), os.path.join(td, 'group')
@@ -145,8 +152,7 @@ def group(td, text, project=None):
     if project:
         with open(inp[:-3] + 'pro', 'w') as fh:
             json.dump(project, fh)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('AWX_', 'GROUP_', 'ENDS_', 'BUS_', 'ROUND_'))}
-    env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
+    env = env_()
     for j in X_OF:
         step([os.path.join(AWX, 'route_bus.py'), inp, os.path.join(td, f'{j}.kicad_pcb'), '--src', 'U1', '--dest', j, '--json-out', os.path.join(td, f'{j}.json'), '--inproc'] + RULE, {**env, 'ENDS_CAPTURE': caps},
              f'the capture of the bus to {j}', os.path.join(caps, f'{j}.ends.pkl'))
@@ -164,6 +170,21 @@ with tempfile.TemporaryDirectory() as td:
     check('1. both buses\' lanes stand in the one search', f'ONE SEARCH: {len(BUS)} lanes' in said, said[-600:])
     ends = {nm: p['ends'][nm] for p in plans.values() for nm in p['ends']}
     check('1. ...and every net has both its ends', sorted(plans) == sorted(X_OF) and sorted(ends) == sorted(BUS) and all(len(e) == 2 for e in ends.values()), (sorted(plans), sorted(ends)))
+    # ---- 13
+    import lattice_group as LG
+    seen = {i: json.load(open(os.path.join(grp, 'starts', f'{i}.json')))[str(i)] for i in range(4)}
+    first, left = LG.best_of(seen), LG.starts_left(grp)
+    check('13. the lay says which start it laid; the others are there to go on with', json.load(open(os.path.join(grp, 'starts', 'laid.json'))) == [first]
+          and left == {i: w for i, w in seen.items() if i != first and w[0] <= seen[first][0]} and left, (first, seen, left))
+    two, nxt = os.path.join(td, 'group2'), LG.best_of(left)
+    told = step([os.path.join(AWX, 'group_ends.py'), caps, two, f'--board={inp}', f'--after={grp}'], env_(), 'the second lay', os.path.join(two, 'group.json'))
+    ends2 = {nm: p['ends'][nm] for b in json.load(open(os.path.join(two, 'group.json')))['buses'].values() for p in [b['plan']] for nm in p['ends']}
+    check('13. the next best start laid, nothing searched, every net with both its ends', f'START {nxt} (' in told and 'did not lay' in told and 'searched 4 at once' not in told
+          and sorted(ends2) == sorted(BUS) and all(len(e) == 2 for e in ends2.values()) and json.load(open(os.path.join(two, 'starts', 'laid.json'))) == [nxt], told[-1500:])
+    check('13. ...its worth what its own search had found', 'IS NOT AS ITS OWN PROCESS FOUND IT' not in told and str(tuple(seen[nxt][:3])) in told, (seen[nxt], told[-900:]))
+    with open(os.path.join(grp, 'starts', f'{nxt}.json'), 'w') as fh:
+        json.dump({str(nxt): [seen[first][0] + 1, *seen[nxt][1:]]}, fh)
+    check('13. a start that leaves more that must not be than the one laid is none to go on with', nxt not in LG.starts_left(grp) and LG.starts_left(os.path.join(td, 'nowhere')) == {})
     # (by the copper on the board, no frame in it: how far out of the array each net's tracks reach on either side of it)
     half = (N - 1) / 2 * PITCH
     out = {nm: [max((d * (x - UX) - half for s in fld.segments if fld.nets[s.net_id].name == nm for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))

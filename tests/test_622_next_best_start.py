@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""A lay of a group that leaves something is laid once more from the next best start of its ends, before any finer size (awx/route_bus.py: _lay_group, _next_start).
+
+  python3 tests/test_622_next_best_start.py
+
+The ends of a group are searched from several orders of its lanes and one of those fields is laid; what the lanes' route then cannot lay the search does not see. The real second lay, on a field with its
+starts, is test_622_group_one_queue.py 13. Here the lays are stand-ins that leave what they are told, each with the starts that its search would have kept:
+
+1. a first lay that is clean, or that a cheap repair leaves clean, is laid once and no finer size is tried;
+2. one that leaves a net open is laid again from the next best start, at the same sizes, told of the first lay's board; that one clean, it stands and no finer size is tried;
+3. the second no better, the first stands, and the finer sizes go on from it; the second better but not clean, they go on from the second;
+4. of two alike the one that leaves fewer buses to route again;
+5. no second lay where the search kept no other start, where the first lay found no room at its sizes, or has no grade; the finer sizes answer as before;
+6. a pad shut in that a second lay of its own answers (shut_in_alone) comes first: no next start there;
+7. the summary of the board that stands says what both lays left, and the console which one stands.
+"""
+import contextlib
+import json
+import math
+import os
+import sys
+import tempfile
+import types
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router')]
+import bus_events  # noqa: E402
+import route_bus as rb  # noqa: E402
+
+BAD, NCHK = [], [0]
+GRP = [('U1', 'U2'), ('U1', 'J1')]
+SIZES = dict(clearance=0.1, track_width=0.1, via_size=0.45, via_drill=0.2)
+
+
+def check(what, ok, got=None):
+    NCHK[0] += 1
+    if not ok:
+        BAD.append(what)
+    print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
+
+
+def summary(left, by=1):
+    """a lay's summary that leaves `left` (nets open, violations, pads walled in), the open ones of `by` buses; None: no grade"""
+    if left is None:
+        return {}
+    nets = [f'N{i}' for i in range(left[0])]
+    return {'left': left, 'by': by, 'buses': [], 'grade': {'open': nets, 'drc': {'n': left[1]}, 'walled': {'walled': [f'U1.{i}' for i in range(left[2])]}}}
+
+
+def lay(lays, starts=(0, 2), alone=False, room=True):
+    """the group laid with LAYS [(what it leaves, by how many buses, does a cheap repair leave it clean)] one after another, where the first one's search kept the STARTS besides the one laid:
+    (what was done in turn, the board that stands, its summary, what was said)"""
+    done, said, lays = [], [], list(lays)
+    keep = {n: getattr(rb, n) for n in ('_lay_once', '_escalated', '_buses_left', 'shut_in_alone', '_router_step', '_supply_ties', '_pocket_ties', 'router_first', 'bus_leftovers', '_standing_sizes',
+                                        'parse_kicad_pcb_quiet')}
+    emit = bus_events.emit
+    import lattice_group
+    left_ = lattice_group.starts_left
+    with tempfile.TemporaryDirectory(prefix='next_start_') as td:
+        def once(cur, out, js, s, grp, sizes, router, k, inproc, log, after=None):
+            what, by, mended = lays.pop(0)
+            done.append(('lay', os.path.basename(out), after and os.path.basename(after), sizes))
+            sj = summary((0, 0, 0) if mended else what, by)
+            if not room:
+                sj = {'ends': {'exit': 7}}
+            open(out, 'w').close()
+            with open(js, 'w') as f:
+                json.dump(sj, f)
+            return out, js, 0, sj, mended, ({'router': 1} if mended else None)
+
+        def escalated(cur, out, js, code, sj, grp, *_a):
+            if rb._group_key(sj) != (0, 0, 0):
+                done.append(('finer sizes from', os.path.basename(out)))
+            return out, js, code, sj
+        try:
+            rb._lay_once, rb._escalated, rb._buses_left, bus_events.emit = once, escalated, (lambda sj, _grp: sj.get('by', 9)), lambda *_a, **_k: None
+            rb.shut_in_alone, rb.router_first, rb.bus_leftovers, rb.parse_kicad_pcb_quiet = (lambda *_a: alone), (lambda *_a: None), (lambda *_a: []), lambda p: p
+            rb._standing_sizes = lambda *_a: (types.SimpleNamespace(), None)
+            rb._supply_ties, rb._pocket_ties = (lambda cur, out, js, sj, *_a, **_k: (out, js, sj)), lambda cur, out, js, sj, *_a, **_k: (out, js, sj)
+            lattice_group.starts_left = lambda group: {i: [0, 50.0 + i, 0] for i in starts} if group == os.path.join(td, 'g.bus', 'group') else {}
+            was, rb._installed = rb._installed, lambda *_a: contextlib.nullcontext()
+            try:
+                out, js, _code, sj, _got, recs = rb._lay_group(td, 'g', 'U1', GRP, 'cur', SIZES, [], 'board', {'U1': GRP}, None, False, lambda *a: said.append(' '.join(map(str, a))), ('U1',) if alone else ())
+            finally:
+                rb._installed = was
+            kept = json.load(open(js)).get('next_start')
+        finally:
+            for n, v in keep.items():
+                setattr(rb, n, v)
+            bus_events.emit, lattice_group.starts_left = emit, left_
+    return [d[:3] if d[0] == 'lay' else d for d in done], os.path.basename(out), sj, kept, '\n'.join(said), [d[3] for d in done if d[0] == 'lay'], recs
+
+
+ONE, TWO = ('lay', 'g.kicad_pcb', None), ('lay', 'g.next.kicad_pcb', 'g.kicad_pcb')
+done, out, *_r = lay([((0, 0, 0), 0, False)])
+check('1. a clean lay: once, no finer size', (done, out) == ([ONE], 'g.kicad_pcb'), done)
+done, out, sj, kept, said, sizes, recs = lay([((1, 0, 0), 1, True)])
+check('1. ...one that a cheap repair leaves clean: the same, the router\'s record kept', (done, out, len(recs)) == ([ONE], 'g.kicad_pcb', 1) and kept is None, (done, recs))
+
+done, out, sj, kept, said, sizes, recs = lay([((1, 0, 0), 1, False), ((0, 0, 0), 0, False)])
+check('2. a net open: laid again from the next best start at the same sizes, clean, no finer size', (done, out) == ([ONE, TWO], 'g.next.kicad_pcb') and sizes == [SIZES, SIZES], (done, out))
+check('7. ...said on the console and in the summary of the board that stands', 'the next best start of the group\'s ends: 1 open, 0 violation(s), 0 walled' in said and 'the next best start: 0 open' in said
+      and 'it stands' in said and kept == {'first': [1, 0, 0], 'next': [0, 0, 0], 'stands': True}, (said, kept))
+done, out, *_r, recs = lay([((0, 0, 1), 1, False), ((1, 0, 0), 1, True)])
+check('2. ...and where a cheap repair leaves the second one clean', (done, out, len(recs)) == ([ONE, TWO], 'g.next.kicad_pcb', 1), (done, out))
+
+done, out, sj, kept, said, *_r = lay([((1, 0, 0), 1, False), ((2, 0, 0), 1, False)])
+check('3. the second no better: the finer sizes from the first', (done, out) == ([ONE, TWO, ('finer sizes from', 'g.kicad_pcb')], 'g.kicad_pcb') and 'no better, the first stands' in said
+      and kept == {'first': [1, 0, 0], 'next': [2, 0, 0], 'stands': False}, (done, kept))
+done, out, *_r = lay([((3, 0, 0), 2, False), ((1, 0, 0), 1, False)])
+check('3. ...better, not clean: from the second', (done, out) == ([ONE, TWO, ('finer sizes from', 'g.next.kicad_pcb')], 'g.next.kicad_pcb'), (done, out))
+
+done, out, *_r = lay([((2, 0, 0), 2, False), ((2, 0, 0), 1, False)])
+check('4. two alike: the one that leaves fewer buses to route again', out == 'g.next.kicad_pcb', out)
+done, out, *_r = lay([((2, 0, 0), 1, False), ((2, 0, 0), 1, False)])
+check('4. ...as many: the first', out == 'g.kicad_pcb', out)
+
+done, out, *_r = lay([((1, 0, 0), 1, False)], starts=())
+check('5. no other start kept: the finer sizes as before', (done, out) == ([ONE, ('finer sizes from', 'g.kicad_pcb')], 'g.kicad_pcb'), done)
+done, out, *_r = lay([((1, 0, 0), 1, False)], room=False)
+check('5. ...no room at the sizes asked for: the same', done == [ONE, ('finer sizes from', 'g.kicad_pcb')], done)
+done, out, *_r = lay([(None, 0, False)])
+check('5. ...and no grade', done == [ONE, ('finer sizes from', 'g.kicad_pcb')] and rb._group_key({})[0] == math.inf, done)
+
+done, out, sj, kept, said, *_r = lay([((0, 0, 1), 1, False)], alone=True)
+check('6. a pad shut in that a second lay of its own answers: neither', done == [ONE] and 'a via of its own in a second lay' in said, (done, said))
+
+print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
+sys.exit(1 if BAD else 0)

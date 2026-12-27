@@ -1236,36 +1236,19 @@ def plan_lines(plan):
             + [f"not taken {b['src']} -> {b['dest']}, {b['nets']} nets -- {b['why']}" for b in plan['left']])
 
 
-def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, log, first=()):
-    """THE GROUP `s`'s BUSES `grp` LAID on the board `cur`, every stage of it -- its ends and lanes (route_grouped), the
-    router and the supply cuts first, the fab escalation, its router buses (`router`: the step's), its supply ties and
-    its pockets -- at the group's `sizes`, into WORK/TAG.kicad_pcb and the boards its stages write beside it; `board`
-    the board the step came in with and `groups` its every group (the chain's own fanouts are asked of both). `first`: the
-    group's parts, where it may be laid again (_lay_taught): one that fails in nothing but balls of theirs that its lanes
-    shut in is not escalated (shut_in_alone).
-    Returns (the board that stands, its summary's path, the group's exit, its summary, its buses' records, the router
-    records it made)"""
+def _lay_once(cur, step_out, step_json, s, grp, sizes, router, k, inproc, log, after=None):
+    """ONE LAY OF THE GROUP `s`'s BUSES `grp` on the board `cur`, into STEP_OUT, and the cheap repairs of what it leaves: its ends and lanes (route_grouped), the router and the supply cuts
+    first. `after`: the board of a lay before it of the same: this one is laid from the best start of the ends' search that that one did not lay. Returns (the board, its summary's path, the
+    group's exit, its summary, whether a repair left it clean, the router's record or None)"""
     import negotiated_buses
-    recs = []
-    step_out = os.path.join(work, f'{tag}.kicad_pcb')
-    step_json = os.path.join(work, f'{tag}.summary.json')
-    _fresh(step_out, step_json)
-    bus_events.emit('group', 'start', group=s, buses=[f'{s_}:{d_}' for s_, d_ in grp],
-                    work=bus_events.work_dir(step_out))
     rules0_, _pol0, rungs0_ = _ladder(cur, sizes)
     with _installed(rules0_):
         code, _g = negotiated_buses.route_grouped(cur, step_out, grp, k, inproc, log, step_json,
-                                                  rungs_below=_below(rungs0_), **sizes)
+                                                  rungs_below=_below(rungs0_), after=after, **sizes)
     try:
         sj_ = json.load(open(step_json))
     except (OSError, ValueError):
         sj_ = {}
-    # THE GROUP ESCALATED (--escalation, route.py's fab escalation for a whole group of buses): a group whose
-    # buses left nets open (or broke the board's rules, or walled a ball in) routed again WHOLE -- its ends
-    # model, the arrays' fanout and every bus's lanes -- a rung down the fab ladder, the lanes' track, the
-    # escapes' and the vias together (escalation_ladder), rung after rung to the policy's floor until one
-    # leaves the board clean. The fewest open, then violations, then walled balls stands; of two alike the
-    # one with fewer buses left to route again, then the earlier. The clearance is never reduced
     # THE CHEAP REPAIRS FIRST, IN TURN (cheap_first): a group whose lay failed only on loads its lanes cut off a
     # supply island and on nets that are the router's -- those it left open (bus_leftovers -- a short route round the
     # lanes laid into a small part's pads, a single net between two ball arrays) and those of the pads it walled in
@@ -1320,18 +1303,76 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
                 pre_ = cut_ = None
         elif cut_ is not None and not _clean_grade(cut_[2]['grade'], before=sj_['grade']):
             cut_ = None
-    again_ = pre_ is None and cut_ is None and bool(first) and shut_in_alone(step_out, sj_, first)
     if pre_ is not None:
-        step_out, step_json, code, sj_, rec_ = pre_
-        recs.append(rec_)
-    elif cut_ is not None:
-        step_out, step_json, sj_ = cut_
-    elif again_:
+        return (*pre_[:4], True, pre_[4])
+    return (cut_[0], cut_[1], code, cut_[2], True, None) if cut_ is not None else (step_out, step_json, code, sj_, False, None)
+
+
+def _next_start(cur, step_out, step_json, code, sj, s, grp, sizes, router, k, inproc, log):
+    """THE NEXT BEST START, AT THE SIZES ASKED FOR: what _lay_once returned of the group's first lay, which left something that no cheap repair answers, or what it returns of a second one, laid
+    from the best start of the ends' search that the first did not lay (lattice_group.starts_left): the better of the two, as the rungs are judged.
+    The ends are searched from several orders of the lanes, and one of those fields is laid. They are worth nearly the same, the second best five vias behind the best of some 160 in the middle of
+    55 fields, and about every third of them leaves the lanes' route something it cannot lay, which the search does not see. A finer size answered that, dearer to make, its ends searched
+    from the start. The other fields are there: laying one costs the lanes' time alone. EVERY BUS OF IT, the clean ones too: a start's field is one for all of them, and none of its ends
+    is where another field has it"""
+    import shutil
+
+    import lattice_group
+    import negotiated_buses
+    key = _group_key(sj)
+    if key == (0, 0, 0) or key[0] == math.inf or not lattice_group.starts_left(negotiated_buses.ends_of(step_out)):
+        return step_out, step_json, code, sj, False, None
+    out, js = step_out[:-len('.kicad_pcb')] + '.next.kicad_pcb', step_json[:-len('.summary.json')] + '.next.summary.json'
+    say = lambda k_: 'no result' if k_[0] == math.inf else f'{k_[0]} open, {k_[1]} violation(s), {k_[2]} walled'          # noqa: E731
+    log(f'route_bus: === the next best start of the group\'s ends: {say(key)} on the board that stands -- laid again whole from it, at the sizes asked for')
+    _fresh(out, js)
+    shutil.rmtree(out[:-len('.kicad_pcb')] + '.bus', ignore_errors=True)
+    two = _lay_once(cur, out, js, s, grp, sizes, router, k, inproc, log, after=step_out)
+    key2 = _group_key(two[3])
+    # (two alike: the one that leaves fewer buses to route again, then the first)
+    stands = os.path.isfile(two[0]) and (key2, _buses_left(two[3], grp)) < (key, _buses_left(sj, grp))
+    log(f'route_bus: the next best start: {say(key2)} -- ' + ('it stands' if stands else 'no better, the first stands'))
+    got = two if stands else (step_out, step_json, code, sj, False, None)
+    got[3]['next_start'] = dict(first=list(key), next=None if key2[0] == math.inf else list(key2), stands=stands)
+    with open(got[1], 'w', encoding='utf-8') as f:
+        json.dump(got[3], f, indent=1)
+    return got
+
+
+def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, log, first=()):
+    """THE GROUP `s`'s BUSES `grp` LAID on the board `cur`, every stage of it -- its ends and lanes (route_grouped), the
+    router and the supply cuts first, the fab escalation, its router buses (`router`: the step's), its supply ties and
+    its pockets -- at the group's `sizes`, into WORK/TAG.kicad_pcb and the boards its stages write beside it; `board`
+    the board the step came in with and `groups` its every group (the chain's own fanouts are asked of both). `first`: the
+    group's parts, where it may be laid again (_lay_taught): one that fails in nothing but balls of theirs that its lanes
+    shut in is not escalated (shut_in_alone).
+    Returns (the board that stands, its summary's path, the group's exit, its summary, its buses' records, the router
+    records it made)"""
+    import negotiated_buses
+    recs = []
+    step_out = os.path.join(work, f'{tag}.kicad_pcb')
+    step_json = os.path.join(work, f'{tag}.summary.json')
+    _fresh(step_out, step_json)
+    bus_events.emit('group', 'start', group=s, buses=[f'{s_}:{d_}' for s_, d_ in grp],
+                    work=bus_events.work_dir(step_out))
+    step_out, step_json, code, sj_, mended, rec_ = _lay_once(cur, step_out, step_json, s, grp, sizes, router, k, inproc, log)
+    again_ = not mended and bool(first) and shut_in_alone(step_out, sj_, first)
+    if again_:
         log(f'route_bus: {_group_key(sj_)[2]} pad(s) walled in and nothing else, all of nets with a ball let out on its own layer that the lanes shut in: a via of its own in a second lay '
             f'comes before a finer size')
-    else:
+    elif not mended:
+        step_out, step_json, code, sj_, mended, rec_ = _next_start(cur, step_out, step_json, code, sj_, s, grp, sizes, router, k, inproc, log)
+    # THE GROUP ESCALATED (--escalation, route.py's fab escalation for a whole group of buses): a group whose
+    # buses left nets open (or broke the board's rules, or walled a ball in) routed again WHOLE -- its ends
+    # model, the arrays' fanout and every bus's lanes -- a rung down the fab ladder, the lanes' track, the
+    # escapes' and the vias together (escalation_ladder), rung after rung to the policy's floor until one
+    # leaves the board clean. The fewest open, then violations, then walled balls stands; of two alike the
+    # one with fewer buses left to route again, then the earlier. The clearance is never reduced
+    if not mended and not again_:
         step_out, step_json, code, sj_ = _escalated(cur, step_out, step_json, code, sj_, grp, k,
                                                     inproc, log, negotiated_buses, sizes)
+    if rec_ is not None:
+        recs.append(rec_)
     got, neg_g = sj_.get('buses'), sj_.get('grade')
     # (a grade whose check_drc gave no verdict -- a crash -- said so)
     log('route_bus: the group\'s ends left '
@@ -1354,7 +1395,8 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
     # (...and THE GROUP'S OWN NETS ITS LAY LEFT OPEN AT A SMALL PART, bus_leftovers: routed with them. AND THOSE OF THE PADS
     # ITS LANES WALLED IN that no rung freed, where they are the router's (router_first): kept on the field, the group laid
     # again round them, as for a net left open. On a board with no rung left such a net was handed on, and shipped open)
-    if pre_ is not None:
+    rb_ = [r_ for r_ in router if r_['group'] == s]
+    if rec_ is not None:
         rb_ = []
     elif os.path.isfile(step_out) and neg_g and not neg_g.get('dead'):
         rb_ = rb_ + (not again_ and router_first(step_out, sj_, s) or bus_leftovers(parse_kicad_pcb_quiet(step_out), sj_, s))
@@ -2006,6 +2048,12 @@ def _bare_arrays(board, kept, failed, path):
     return gone[0]
 
 
+def _buses_left(sj, grp):
+    """how many of the group's buses a result leaves to route again: those with a net open, or every one where it is not open nets of its buses alone (_failed_buses)"""
+    failed = _failed_buses(sj, grp)
+    return len(failed) if failed is not None else len(grp)
+
+
 def _bus_rung(board, prev, failed, grp, out_i, json_i, k, inproc, log, nb, below, sizes_i):
     """ONE RUNG FOR THE BUSES THAT FAILED, the others kept: `prev` (the group's board that stands, its summary) with
     the buses FAILED's nets as they came (_kept: <OUT_I stem>.bus/kept.kicad_pcb), and those buses routed on it as a
@@ -2084,11 +2132,6 @@ def _escalated(board, step_out, step_json, code, sj, grp, k, inproc, log, nb, si
     best = (key0, 0, step_out, step_json, code, sj)
     res = lambda key_: None if key_[0] == math.inf else list(key_)  # noqa: E731
 
-    def left(sj_):
-        """how many of the group's buses a result leaves to route again: those with a net open, or every one where
-        it is not open nets of its buses alone (_failed_buses)"""
-        f_ = _failed_buses(sj_, grp)
-        return len(f_) if f_ is not None else len(grp)
     tried = [dict(rung=0, **_rules_dict(run_rules), result=res(key0))]
     named = lambda its: [bus_name(b, grp[0][0]) for b in its]            # noqa: E731
     whole = frozenset(named(grp))
@@ -2134,7 +2177,7 @@ def _escalated(board, step_out, step_json, code, sj, grp, k, inproc, log, nb, si
         # their buses: a group came in with a net open by each of two buses, a rung left two nets open by one of
         # them and the other clean, and the rung after it routed both again from the board the group came in with
         # -- the bus that rung had made clean came back with a net open, and the group shipped it)
-        if (key_i, left(sj_i), i) < (best[0], left(best[5]), best[1]) and os.path.isfile(out_i):
+        if (key_i, _buses_left(sj_i, grp), i) < (best[0], _buses_left(best[5], grp), best[1]) and os.path.isfile(out_i):
             best = (key_i, i, out_i, json_i, code_i, sj_i)
         if key_i == (0, 0, 0):
             break

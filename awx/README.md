@@ -1203,7 +1203,22 @@ alone on its array a group of one:
    net on the group's board in 33 s (`tests/test_622_router_left.py` 5).
 4. **One round.** A bus with no capture, or a search with no field, is the
    step's result, named: no fallback.
-5. **The group's escalation** (`--escalation fab|board|off`, route.py's own
+5. **The next best start** (`_next_start`). The ends of a group are searched
+   from four orders of its lanes and the best of the four fields is laid.
+   They are worth nearly the same -- the second best five vias behind the
+   best of some 160, in the middle of 55 fields --, and about every third
+   leaves the lanes' route something that it cannot lay and the search does
+   not see: a landing beside a capacitor's pad, a pair led in among small
+   parts. A lay that leaves a net open or a pad walled in, which none of the
+   cheap repairs answers, is laid again at the sizes asked for from the best
+   start not laid yet (`group_ends.py --after`, `lattice_group.starts_left`):
+   nothing is searched again, so it takes the lanes' time alone, and the
+   same cheap repairs follow it. The better of the two boards stands, judged
+   as the rungs are, and only what that one leaves goes a rung down. Every
+   bus is laid again, the clean ones too: a start's field is one for all of
+   them. (`tests/test_622_next_best_start.py`,
+   `tests/test_622_group_one_queue.py` 13)
+6. **The group's escalation** (`--escalation fab|board|off`, route.py's own
    flag and default). A group that still leaves the board short of clean is
    routed again a rung down the fab ladder (`escalation_ladder`): the
    lanes' track, the escapes' track and the via step down together, two or
@@ -1336,7 +1351,9 @@ one. The step:
 
 `group_ends.py CAPTURES OUT --board=BOARD` runs the ends alone on a bus
 step's captures (a group's `caps/` under `OUT.bus/`, kept with
-`--keep-work`), writing `group.json` and `shared_field.kicad_pcb`.
+`--keep-work`), writing `group.json` and `shared_field.kicad_pcb`; with
+`--after=GROUP`, the `OUT` of an earlier run on the same captures, it lays the
+best start that one searched and did not lay.
 
 #### The ends on the lattice, in one search
 
