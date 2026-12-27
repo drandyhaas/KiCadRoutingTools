@@ -1,4 +1,12 @@
-8cfbdee01ecc53136171ebf5090020831d5f3ac9 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+b220fa97e2a7c3ddb8096ecc541bf4f347d25c2f 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through b220fa97e: ef6b4cbc4..HEAD is five commits: whose lane each piece of a shared line's ends is, the bus film, and a check that
+  took a track's end beside a tiny pad for one on it.
+(A) Flags, (B) engine params: none new. (C) In the plugin the Bus tab shows a bus from chip to chip under the group its lines come from; the
+  connectivity check is the one both fronts ask.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped. Suite on Macs with KiCad: 2018 pass, the 18 that ask git in a checkout, one whose fixture stood on the old joint mended;
+  0 failed. tests/release/check_docs.py: 0 findings, check_movies.py --only bus: pass.
+8cfbdee01ecc53136171ebf5090020831d5f3ac9 2026-12-26
 Follow-up through 8cfbdee01: 711c25652..HEAD is thirteen commits: the plugin in the KiCad versions it promises, 9.0.0 to 10.0.9.
 (A) Flags, (B) engine params: none new; run_gui_parity.py takes another KiCad (--kicad APP).
 (C) In the plugin: the Planes tab's keep-outs round milled slots and printed antennas reach the board in every KiCad 10 (they were lost: pours
