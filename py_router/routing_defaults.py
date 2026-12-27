@@ -393,7 +393,8 @@ PARAM_RANGES = {
     # 4 digits: fab-floor widths/drills carry a 4th decimal (e.g. a 6-layer
     # min track 0.0762mm). At digits=3 the SpinCtrlDouble rounded 0.0762 -> 0.076,
     # so the GUI routed BELOW the floor and every such track tripped a
-    # track-width DRC the CLI (full precision) does not (#362).
+    # track-width DRC the CLI (full precision) does not (#362). So for every size
+    # of copper (tests/test_box_decimals.py): a pair's gap of 0.127 was routed at 0.13.
     'track_width': {'min': 0.05, 'max': 25.0, 'inc': 0.05, 'digits': 4},
     'clearance': {'min': 0.05, 'max': 5.0, 'inc': 0.05, 'digits': 4},
     'via_size': {'min': 0.2, 'max': 2.0, 'inc': 0.05, 'digits': 4},
@@ -440,10 +441,10 @@ PARAM_RANGES = {
     'stitch_max_freq': {'min': 0.0, 'max': 20000.0, 'inc': 50.0, 'digits': 0},
     # Fanout parameters
     'exit_margin': {'min': 0.1, 'max': 5.0, 'inc': 0.1, 'digits': 1},
-    'diff_pair_gap': {'min': 0.05, 'max': 5.0, 'inc': 0.01, 'digits': 2},
+    'diff_pair_gap': {'min': 0.05, 'max': 5.0, 'inc': 0.01, 'digits': 4},
     'qfn_extension': {'min': 0.05, 'max': 10.0, 'inc': 0.05, 'digits': 2},
     # Differential pair routing parameters
-    'diff_pair_width': {'min': 0.05, 'max': 5.0, 'inc': 0.05, 'digits': 2},
+    'diff_pair_width': {'min': 0.05, 'max': 5.0, 'inc': 0.05, 'digits': 4},
     'diff_pair_min_turning_radius': {'min': 0.05, 'max': 2.0, 'inc': 0.05, 'digits': 2},
     'diff_pair_max_setback_angle': {'min': 10.0, 'max': 90.0, 'inc': 5.0, 'digits': 0},
     'diff_pair_max_turn_angle': {'min': 45.0, 'max': 360.0, 'inc': 15.0, 'digits': 0},
