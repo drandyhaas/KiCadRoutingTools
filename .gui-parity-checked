@@ -1,4 +1,16 @@
-3b098cae750d4e7fe066ce4a9ab99f7767ae682b 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+c33d9556f356d6b48c86f1dfa3e624ede9e1875d 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through c33d9556f: a4aa3fd29..HEAD is twelve commits, the mends of seven reports (#2075, #2286 to #2291) and of two faults found with them:
+  a fan-out keeps off the tracks the board has of the nets it escapes; nets drawn in small arcs are measured whole (net_queries, read by both fronts).
+(A) Flags: none new, none gone, no default changed. (B) Engine parameters: none new; every mend is inside an engine both fronts call (generate_bga_fanout,
+  batch_route, batch_route_diff_pairs, create_plane, repair_planes, match_lengths, the fill model, the writer) and none in a CLI main.
+(C) In the plugin: a step refused by KICAD_RULES_STRICT=1 is shown by its tab, where it ended the worker in silence (Route, Differential, Fanout, Planes);
+  the Planes tab's GND vias hand the keep-outs to the rules report as the command line does; the Autorouter tab names a net nobody could judge
+  (`unjudged`), as the closing lines of autoroute.py do. Said once a run, not once a session: what a step says of the board's rules (rules_said.py).
+GATES RUN on this code, all 112 of them: in KiCad 10.0.6 on five Macs and on Linux 110 pass, and the two that ask git in a checkout; in 10.0.0 all but
+  test_714_mirror_pcbnew_parity (KiCad's own flip), in 10.0.9 all but test_bus_tab_gui (#1906). Suite on Macs with KiCad: 2032 pass, the 18 that ask git
+  in a checkout; 0 failed. The autorouter on 391 corpus boards: 387 the same copper as a4aa3fd29, four with 4 vias and 38 mm less, no net more open.
+  tests/release: check_docs.py 0 findings; check_movies.py all four films and check_obstacle_balance.py on the code before the last word on the measure.
+3b098cae750d4e7fe066ce4a9ab99f7767ae682b 2026-12-27
 Follow-up through 3b098cae7: c1074e49e..HEAD is three commits, no engine among them: the routing and the 3D film say "made longer" of the nets that the
   lengths step draws out, the projects of 23 boards here have net classes that KiCad 10.0.0 reads, the gate of the Cancel button clicks by what
   the window shows.
