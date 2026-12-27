@@ -13,7 +13,9 @@ Needs OR-Tools (python3 -m pip install -r requirements.txt). What it is for and 
 THE BUSES (route_buses): those bus_plan finds at the chain's sizes, or those --bus names. A bus is the nets between a
 ball array (is_array) and another part that the whole route admits -- another ball array sharing MIN_BUS_NETS nets or
 more, a ROW PART no track passes between the pads of (row_gap), or a ROW OF SMALL PARTS on one line (small_rows), each
-a bus of its own. (--bus SRC:U4+U3 makes one bus to several parts, taken as one destination: whole_frame.Group.) --find prints the buses, in order, and the parts left
+a bus of its own; and where several ball arrays stand on the same lines (shared_lines: two memories on one controller),
+the way from the one chip on to the next (chip_hops). (--bus SRC:U4+U3 makes one bus to several parts, taken as one
+destination: whole_frame.Group.) --find prints the buses, in order, and the parts left
 to the router, each with why, then whether the full-route ways run the step (routing_defaults.BUS_STEP: which buses the
 plan skill plans it for), then the --bus line that names them, and stops. EACH SOURCE'S BUSES ARE ONE GROUP
 (negotiated_buses.route_grouped): each bus read by itself (its capture), every bus's ends found by one search with
@@ -29,9 +31,10 @@ at the chain's sizes (resolve_rules: the routing CLIs' flags, an omitted one res
 1. The bus: every net between SRC and DEST the ladder admits (make_bench.pair_nets) -- and every one OTHER PADS
    alone keep out (pulled_nets: a pull, a termination, a test point, another part's pin; no rail), laid as a lane,
    its stub pads off its net for the step and back on it in OUT, the stub the rest of the chain's to connect.
-   A net SEVERAL BUSES OF THE GROUP would lay -- a pad on each one's part -- is one bus's lane (lane_owners: the
-   bus whose end of it is nearest its source ball) and no net of the others; its pad on their parts is a stub of
-   that lane, the rest of the chain's to connect as every stub is.
+   A net SEVERAL BUSES OFF THE SOURCE would lay -- a pad on each one's part -- is one bus's lane (lane_owners: the
+   bus nearest to all that arrives together) and no net of the others; its pad on their parts is a stub of
+   that lane, the rest of the chain's to connect as every stub is -- or the ball its line goes on to by a bus from
+   chip to chip, whose lane it is as well (line_buses).
    Refused: a pair leg whose partner is refused or is no lane between the arrays (half_pairs: a pair is laid whole or
    not at all). A pair through a termination part between the arrays is laid as every termination is (waypoint_pairs). The
    bus's copper, if any, is stripped: the step lays both ends of every lane. The whole route names a net by its name's
@@ -8946,7 +8949,8 @@ def main():
                     help='a bus to route, in the order given (repeat for each), instead of the buses bus_plan finds; '
                          'DEST may be a row part (a QFN), and may name several parts, U4+U3 (one bus to all of '
                          'them, taken as one destination). The buses off one source are one group: planned '
-                         'together and routed at the same time')
+                         'together and routed at the same time. Two chips on the same lines are three buses: '
+                         'U1:U2, U1:U3 and U2:U3, the way from chip to chip')
     import routing_defaults as defaults
     ap.add_argument('--k', type=int, help="the ladder's first K nets (default: the whole ladder)")
     ap.add_argument('--rounds', type=int, metavar='R', help='taken and not used (a recorded chain may have it): a group '

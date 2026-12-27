@@ -18,6 +18,7 @@ python3 -X utf8 awx/route_bus.py board.kicad_pcb --find \
 It prints a `bus` line for each bus it would route and a `not taken` line for each part it leaves to the router, each with the reason. With no `bus` line there is nothing for it to do. (`kicad_files/ulx3s.kicad_pcb`, an example board here, has two.) A bus is the nets from a ball array to
 
 - **another ball array**, 8 nets or more;
+- **several ball arrays on the same lines**, such as two DDR chips on one controller: where 8 nets or more have a ball on the same three, each is laid to the one chip and on from there to the other, each differential pair kept together on both halves. `--find` lists the way from chip to chip as a bus of its own;
 - a **row part** -- a QFN, a TSOP, a fine-pitch connector -- that no track passes between the pads of at these sizes: 8 nets or more, or 4 where another such part off the same side of the array has 8;
 - a **row of small parts** on one line, such as coupling capacitors, 8 or more.
 
@@ -40,7 +41,7 @@ python3 -X utf8 awx/route_bus.py poured.kicad_pcb bus.kicad_pcb --inproc \
 python3 -X utf8 awx/chain_after_bus.py poured.kicad_pcb bus.kicad_pcb routed.kicad_pcb
 ```
 
-Give the step the sizes the rest of the board is routed at. The flags are `route.py`'s, and a size left out is the board's own (its Default net class); `--fanout-track-width` is the track under the arrays, where that has to be narrower. In a chain pass `--clearance-ceiling`, as everywhere else. `--bus U1:U2`, repeated, names the buses to route instead of all it finds (`U1:U4+U3` is one bus to two parts). `--help` lists every option.
+Give the step the sizes the rest of the board is routed at. The flags are `route.py`'s, and a size left out is the board's own (its Default net class); `--fanout-track-width` is the track under the arrays, where that has to be narrower. In a chain pass `--clearance-ceiling`, as everywhere else. `--bus U1:U2`, repeated, names the buses to route instead of all it finds (`U1:U4+U3` is one bus to two parts; two chips on the same lines are three buses, `--bus U1:U2 --bus U1:U3 --bus U2:U3`). `--help` lists every option.
 
 To see it work, route an example board of this repository:
 
@@ -73,7 +74,7 @@ These are the bus nets not joined, the violations the step made, and the balls a
 - **A few nets open**: go on. The step has tried finer sizes by itself (`--escalation fab`, its default), and `route.py` routes those nets round the lanes.
 - **A bus came through as it was**: go on, the other steps route it net by net. The summary's `buses[]` says which (`exit` 1 or 2), and the file it names there why. Its top `exit` is the worst bus's: 0 every bus routed; 1 one or more as they came; 2 the step's own check refused one.
 - **No output board**: only then is the exit code other than 0 (#1738). 2 is a usage error (a part the board does not have, one array in the buses of two sources) or a missing OR-Tools.
-- **To see why**, run again with `--keep-work`, which keeps every stage's board in `bus.bus/` (as a step that left a bus unrouted does), and read `bus.bus/SRC-DEST.bus/group.log`, then `solo/DEST/bus.log` beside it (`neg/DEST/` in a group of several buses).
+- **To see why**, run again with `--keep-work`, which keeps every stage's board in `bus.bus/` (as a step that left a bus unrouted does), and read `bus.bus/SRC-DEST.bus/group.log`, then `solo/DEST/bus.log` beside it (`neg/DEST/` in a group of several buses, `neg/U2-U3/` for one from chip to chip).
 
 ### What it does not do
 

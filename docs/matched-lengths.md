@@ -53,6 +53,7 @@ python3 -X utf8 py_router/match_lengths.py ram.kicad_pcb matched.kicad_pcb --giv
 - **The farthest net counts most,** for it decides how fast the memory can run. Where not all can come to the strobe, all are first brought to where the last of them can come, and then on.
 - **Where:** on the outer layers first. A bump reaches 1 mm from the track, 2 mm where that is not enough. Its arms stand three tracks' widths apart, closer only where another net needs the ground. Tracks run at 0, 45 and 90 degrees only.
 - **A pair stays a pair:** both tracks take the same meander, at the gap they have.
+- **Two memories on the same lines** are matched one after the other, the one that the lines come to first before the other one: on the way to the second only what comes after the first is drawn out.
 - **It asks before it draws:** each new track is asked of the same rules that the route step obeys, and none may part a pour from a pad of its net. Where KiCad is installed its own fill has the last word: a net it finds open now and did not before gives back the meanders that lie on the layers of its pours.
 - **What is drawn stays:** the nets matched, and those that got a part of what they lack, are recorded in the project as protected, and no later step rips them.
 
@@ -112,7 +113,7 @@ Every net that stays outside its limits is named, with how much and what stands 
 |---|---|
 | `mm`, `ps` | how much too short or early (below 0), too long or late it is now |
 | `given_mm` | how much longer the step has made it |
-| `straight_mm` | how much of it ran straight before, where a meander could stand. In a memory's group only its way between the two chips counts, not a stub to a resistor, and on the way to a second memory what comes after the nearer one |
+| `straight_mm` | how much of it ran straight before, where a meander could stand. In a memory's group only its way between the two chips counts, not a stub to a resistor, and on the way to a second memory what comes after the first |
 | `gives_mm` | what meanders there could give it in all, their arms as close as they go, those it has now among them: `as_it_stands`, `without_lanes` (were the other nets to be matched away) and `without_tracks` (were all other nets' tracks away) |
 | `in_the_way` | what takes the ground beside it, the most first: `net`, `what` (`lane`, `track`, `via`, `pad` or `area`) and `mm2` |
 

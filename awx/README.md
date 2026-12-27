@@ -313,7 +313,9 @@ is the router's too (`find_buses`' `left`).
 ([below](#each-sources-buses-one-group)): its array buses first -- a memory
 bus first of those (`memory_bus`: half its nets or more read as a DRAM byte
 lane or command and address group, `length_matching.classify_ddr_nets`),
-then the larger -- then its row buses, the larger first. The groups go
+then the larger -- then those from chip to chip
+([below](#lines-that-go-on-from-chip-to-chip)), then its row buses, the
+larger first. The groups go
 largest bus first, each on the board the one before handed on, and no array
 is two groups': a bus that would share an array with an earlier group is
 left, named.
@@ -325,9 +327,10 @@ which buses the plan skill plans it for), then the `--bus` line that names
 them, and stops.
 `--bus SRC:DEST`, repeated, names the buses and their order instead (DEST a
 part, or several, `U4+U3`: a group bus); the buses it names off one source
-are one group too, and a bus that shares an array with another source's is
-a usage error. `--src SRC --dest DEST` names one bus, as `--bus SRC:DEST`
-does.
+are one group too, and with them one between two parts that they end at
+(`U1:U2`, `U1:U3` and `U2:U3`, `bus_groups`). Any other bus that shares an
+array with another source's is a usage error. `--src SRC --dest DEST` names
+one bus, as `--bus SRC:DEST` does.
 
 Every stage runs under the chain's own policy (`step_policy`), the step's own
 imports of the chain's modules included: a module reads its policy when it is
@@ -637,14 +640,19 @@ across its legs, and a net with a test point on it. The stub pads come off
 their nets for the step and go back on in OUT, for the chain to connect the
 stub.
 
-A net with a pad on the parts of several buses of one group -- an address
-line to two memories off one array -- is ONE bus's lane
-(`route_bus.lane_owners`): the bus whose end of it is nearest its source
-ball, a tie the earlier bus of the group, a pair whole to the bus its two
-legs together are nearest. Every bus's process reads the group's buses
-(`negotiated_buses.GROUP_BUSES`) and names the same owner off the board. To
-the other buses it is no bus net, and its pad on their parts a stub off that
-lane. The group's field gives that pad its way out as it gives every pad of
+A net with a pad on the parts of several buses off one source -- an address
+line to two memories -- is ONE lane from that source
+(`route_bus.lane_owners`). Which bus's is decided for all that has to arrive
+together: a byte with its strobe, the addresses with their clock
+(`length_matching.classify_ddr_nets`), a pair, else the net by itself. It is
+the bus whose ends of them all are nearest their source balls, a tie the
+earlier bus of the group. Net by net a byte came apart, and some of its bits
+arrived by way of the farther memory, 120 ps after their strobe. Every bus's
+process reads the group's buses (`negotiated_buses.GROUP_BUSES`) and names
+the same owner off the board. To the other buses off that source it is no bus
+net, and its pad on their parts a stub off that lane, unless its line goes on
+there ([below](#lines-that-go-on-from-chip-to-chip)). The group's field gives
+that pad its way out as it gives every pad of
 its parts, so it carries copper of the lane's net before any lane is laid:
 the lanes' connectivity is read without the copper that stands on a pull pad
 alone (`route_bus.lane_view`), as a row of that copper against its own pad is
@@ -741,6 +749,50 @@ far face left 0.19 mm apart, less than a track and its clearance. The
 embedding parted them round a berth's via the wrong way, across that berth's
 own lane, in the stretch past the route's end where no solve and no layer
 cut has a say, and that net was left open (`tests/test_622_two_end.py`).
+
+#### Lines that go on from chip to chip
+
+A controller's lines to two memories have a ball on three arrays. With a bus
+to either memory alone, such a line is a lane of one of the two, and its other
+half is left to the router, net by net: the strobes came out uncoupled there,
+one of them 82 mm long for bits of 8 to 28. A hand lays two buses in a row, to
+the one memory and straight on from there to the other. So does the step.
+Where `MIN_BUS_NETS` nets or more have one ball each on the same three arrays
+or more (`route_bus.shared_lines`), the way from chip to chip is a bus of the
+group as well (`chip_hops`: each chip joined to the nearest of those before
+it), and each of these nets is a lane of that bus too (`line_buses`). The two
+lanes of a line end at one ball.
+
+- **The ends.** The group's one search has both lanes in its queue. Inside the
+  chip where they meet they share the ball's stub and its via, counted once;
+  from the chip's edge on they are two lanes like any two, leave it at two
+  places and cross at a dive's price. A pair goes through on its two vias,
+  coupled into the chip and out of it.
+- **Where two of them cross.** The lanes of the one bus run along the very edge
+  that those of the other go in at. Read from edge to edge the two only touch
+  there, and ten of forty-five lanes from chip to chip went over one of the
+  source's unseen. In such a group every lane is taken from a step inside its
+  part, and two cross where they CHANGE SIDES (`lane_ways.over`,
+  `one_buses.py`).
+- **The lanes.** To every stage of the one bus the other bus's lane of the same
+  line is a net of another name with no pad (`joint_lanes.foreign`): in the way
+  of all of its lanes, and none of them. The field says whose each piece of the
+  ends is (group.json's `whose`), and what both stand on is locked until the
+  buses are merged, so that neither moves the other's via.
+- **Its name.** A bus off the group's source is called by its destination, one
+  from chip to chip by both its parts, `U2-U3` (`bus_name`): on the console, in
+  the work folders and in the group's plan. Buses that share a line are routed
+  again together, on a rung too.
+
+`tests/test_622_lines_chip_to_chip.py`. Two boards of the stress corpus have
+such lines, 45 to two DDR3 memories and 18 to two SRAMs. On both every bus is
+whole at once, with no net open and no violation. The 45 lines take 126 vias
+where they took 152 with their second halves left to the router, and 133 on
+the designer's board; with the lengths matched at the end of the chain
+([docs/matched-lengths.md](../docs/matched-lengths.md)) their addresses arrive
+within 11 ps of the clock at the one memory and 4 at the other. The 18 lines
+take 60 vias, 64 before and 54 by hand, but the hand keeps all of them off the
+two planes, where the step has 217 mm.
 
 #### After a group's lanes: last hops, ties and packs
 
@@ -1361,7 +1413,9 @@ cuts), which the lay after it reads. A group has one round.
   layers again and knows nothing of the others': the lanes whose layers are
   what keeps them off another bus's are held to them (`kept_apart`, the
   plan's `held_layers`), but one that has to leave its layer for a lane of
-  its own bus.
+  its own bus. Where one bus begins at a part another ends at, two of their
+  lanes cross where they change sides
+  ([above](#lines-that-go-on-from-chip-to-chip)).
 - **Pairs** (`one_pairs.py`): the two legs walk side by side, each with a way
   of its own between its own two places. Pairs are those the names say and
   those the project declares by net class (`net_queries.board_class_pairs`),
@@ -3535,7 +3589,9 @@ The step is in the production chains: `autoroute.py --bus-step`, the
 4. **Multi-drop nets.** Of a net with pads on other parts only the run between
    the bus's two parts is a lane, each other pad a stub left to the chain
    (`pulled_nets`), and a net with more than one pad on either part is no lane.
-   To try: a fly-by net's legs in daisy order.
+   Lines that three ball arrays share go on
+   [from chip to chip](#lines-that-go-on-from-chip-to-chip). To try: the same
+   to a row part, and for fewer than 8 nets.
 5. **Stages as functions.** Each stage is a script driven by its arguments and
    the settings, and importing `whole_ctx` changes the working directory.
 

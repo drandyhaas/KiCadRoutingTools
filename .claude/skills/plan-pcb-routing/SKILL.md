@@ -1774,7 +1774,8 @@ Based on the analysis, generate a step-by-step plan. The general order is:
 1a. **Buses — the topo bus step (EXPERIMENTAL)** — `awx/route_bus.py`, on the
    poured board, before any other fanout, on the buses Step 3's `--find` says:
    with the bus step ON, every bus it lists (a ball array to another ball array
-   -- a DDR, an LVDS bus -- or to a fine-pitch row part: a QFN PHY, an FFC);
+   -- a DDR, two memories on the same lines, an LVDS bus -- or to a fine-pitch
+   row part: a QFN PHY, an FFC);
    OFF, every bus between two ball arrays, or a ball array and a QFN/QFP. It
    plans and lays each whole -- its fanout at both ends, the order and layers
    of every lane, the vias -- handing it on protected. It is still experimental
@@ -2010,6 +2011,10 @@ leaves to the router with why, and the `--bus` line that names the buses. A bus 
 the nets between a BALL ARRAY and another part:
 
 - another ball array sharing 8 nets or more (a memory bus first, then the larger);
+- SEVERAL BALL ARRAYS ON THE SAME LINES (two memories on one controller), 8 nets or
+  more with a ball on the same three: each is laid to the one chip and on from there
+  to the next, a pair together on both halves. The way from chip to chip is a bus of its
+  own in the list (`U2 -> U3 .. from chip to chip, the lines both share with U1`);
 - a ROW PART (a QFN, a fine-pitch connector or FFC) no track passes between the
   pads of at the chain's sizes -- its lanes must arrive in its pins' order. Each row
   part is a bus of its own: off one face of the source those of 4 nets or more when
@@ -2047,7 +2052,9 @@ python3 -X utf8 awx/route_bus.py board_step1.kicad_pcb board_step1a.kicad_pcb \
   find no room, and the step routes the group again, up to twice. `autoroute.py`
   sizes it so too.
 - `--bus SRC:DEST` (repeatable) names buses instead -- to route fewer than the
-  step finds, never to add a mode or layers (there are none to add).
+  step finds, never to add a mode or layers (there are none to add). Two chips on
+  the same lines are three: `--bus U1:U2 --bus U1:U3 --bus U2:U3`. Without the third
+  the halves from chip to chip are `route.py`'s, net by net, their pairs uncoupled.
 - **Time and memory:** 1 to 4 minutes for 45 to 75 nets, 14 to 18 for 120 to 230
   in several buses (Mac minis; the tables in `awx/README.md`), twice as long where
   a group is laid once more; 2 to 3 GB for one bus, 5 to 8 GB for four to seven; up
@@ -2113,7 +2120,8 @@ them. So:
   such an array can close the way out of one of its escapes;
 - `route_diff.py` (Step 2a) gets only the pairs the bus did NOT hand on:
   a multipoint pair (a DDR clock to two channels and its termination parts)
-  is no bus lane, and the bus's own pairs are already routed. (The autorouter first
+  is no bus lane, unless it is one of the lines that go on from chip to chip (a
+  strobe two memories share), and the bus's own pairs are already routed. (The autorouter first
   takes up the step's escapes of such pairs and fans those balls out again as pairs;
   no command does that for a plan, so read whether they coupled.);
 - `route.py --nets "*"` finishes everything else, as always, but **with no plane
@@ -2144,9 +2152,9 @@ what, at which point). Name it in your report with that cause. (`--rounds`,
 `--feedback-rounds` and `--round-edits` of older recorded chains are taken and
 do nothing.)
 
-**Known limits (it is experimental):** the lanes are matched to no length, and
-locked, so no later step tunes them: a board with length rules is told so rule by
-rule (`NOT obeyed by the bus step`); a pair stands as far apart as its net class
+**Known limits (it is experimental):** the step matches no length: a board with length
+rules is told so rule by rule (`NOT obeyed by the bus step`), and the finishing
+command matches them at the end, once it has taken the lanes' locks off; a pair stands as far apart as its net class
 asks only where that is more than the step's own spacing (0.24 mm centre to centre
 at 0.1 mm track and clearance), a class that asks less gets the step's, so state
 it where impedance matters; coarse-pitch connectors and an edge connector the bus
