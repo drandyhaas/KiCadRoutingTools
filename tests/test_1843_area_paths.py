@@ -73,9 +73,8 @@ REGISTRY = {
     'obstacle_map.py:_mirror_rungs_add': ('inside', 'list stamps'),
     'obstacle_map.py:_mirror_rungs_remove': ('inside', 'list stamps'),
     'obstacle_map.py:_batch_cells_one_layer': ('inside', 'builders, the composed route stamp'),
-    'obstacle_map.py:_flush_cell_sink': ('inside', 'builders'),
+    'obstacle_map.py:_Stamps.stamp_all': ('inside', 'build_base_obstacle_map'),
     'obstacle_map.py:_batch_vias': ('inside', 'builders, the composed route stamp'),
-    'obstacle_map.py:_flush_via_sink': ('inside', 'builders'),
     'plane_obstacle_builder.py:_batch_block_circles_via': ('inside', 'builders'),
     'plane_obstacle_builder.py:_batch_block_circles_cell': ('inside', 'builders'),
     'plane_obstacle_builder.py:block_circle': ('inside', 'builders'),
@@ -116,7 +115,6 @@ REGISTRY = {
     'obstacle_map.py:_add_polygon_edge_obstacles': ('exempt', 'board edge rule'),
     'plane_obstacle_builder.py:_add_board_edge_via_obstacles': ('exempt', 'board edge rule'),
     'plane_obstacle_builder.py:_add_board_edge_track_obstacles': ('exempt', 'board edge rule'),
-    'obstacle_map.py:block_via_cells_near_drills': ('exempt', 'hole-to-hole, not copper clearance'),
     'obstacle_map.py:block_track_cells_near_drills': ('exempt', 'copper-to-hole, not copper clearance'),
     'obstacle_map.py:block_track_cells_near_override_pad_holes': ('exempt', 'copper-to-hole'),
     'obstacle_map.py:add_same_net_via_clearance': ('exempt', 'same net: no clearance rule binds it'),
@@ -211,6 +209,7 @@ def _graph():
 # functions that stamp only through a registered helper, with why they need
 # not compose (they are not stamp paths of their own)
 INTERMEDIATE = {
+    'obstacle_map.py:block_via_cells_near_drills': 'hole-to-hole, not copper clearance',
     'plane_obstacle_builder.py:block_via_position': 'same-net stitching via spacing',
     'plane_region_connector.py:keep_vias_apart': 'same-net drill spacing',
     'plane_region_connector.py:extend_base_obstacles':

@@ -732,3 +732,45 @@ def circle_offsets(block_range: int, effective_sq: float) -> "np.ndarray":
         offs = np.column_stack([exg[mask], eyg[mask]]).astype(np.int32)
         _CIRCLE_OFFSETS_CACHE[key] = offs
     return offs
+
+
+def columns_of(cells: "np.ndarray") -> "np.ndarray":
+    """(M, 3) int32 columns (x, y from, y to) of the cells of an (N, 2) array, each cell once: a SHAPE, as
+    GridObstacleMap.add_blocked_shapes takes it. The cells come column by column, y rising, as every rasterizer here gives them."""
+    cells = np.asarray(cells, dtype=np.int32).reshape(-1, 2)
+    if not len(cells):
+        return np.empty((0, 3), dtype=np.int32)
+    new = np.flatnonzero((np.diff(cells[:, 0]) != 0) | (np.diff(cells[:, 1]) != 1)) + 1
+    first, last = np.r_[0, new], np.r_[new, len(cells)] - 1
+    return np.ascontiguousarray(np.column_stack([cells[first], cells[last, 1]]), dtype=np.int32)
+
+
+_SHAPES: Dict[Tuple, "np.ndarray"] = {}
+_SHAPE_ROWS = 0
+_SHAPE_ROW_CAP = 2_000_000      # (24 MB: some tens of thousands of shapes)
+
+
+def kept_shape(key, cells) -> "np.ndarray":
+    """the shape kept as `key`, made of what `cells` gives where it is not kept yet; not to be written on"""
+    global _SHAPE_ROWS
+    out = _SHAPES.get(key)
+    if out is None:
+        out = columns_of(cells())
+        if _SHAPE_ROWS + len(out) > _SHAPE_ROW_CAP:
+            _SHAPES.clear()
+            _SHAPE_ROWS = 0
+        _SHAPES[key] = out
+        _SHAPE_ROWS += len(out)
+    return out
+
+
+def disc_shape(block_range: int, effective_sq: float) -> "np.ndarray":
+    """circle_offsets as a shape about its middle"""
+    return kept_shape(('disc', block_range, float(effective_sq)), lambda: circle_offsets(block_range, effective_sq))
+
+
+def pad_shape(half_width, half_height, margin, grid_step, corner_radius, corner_buffer, off_x, off_y,
+              rotation_deg) -> "np.ndarray":
+    """pad_blocked_cells_array as a shape about the pad's cell"""
+    it = (half_width, half_height, margin, grid_step, corner_radius, corner_buffer, round(off_x, 9), round(off_y, 9), rotation_deg)
+    return kept_shape(it, lambda: pad_blocked_cells_array(0, 0, *it))

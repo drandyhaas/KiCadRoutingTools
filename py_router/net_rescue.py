@@ -1592,8 +1592,9 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window):
         if len(rows):
             obstacles.set_layer_region_cost_batch(np.column_stack(
                 [rows[:, 0], rows[:, 1] + i0 + gx0, rows[:, 2] + j0 + gy0, track[tuple(rows.T)]]).astype(np.int32))
-        for i, j in np.argwhere(via > 0).tolist():
-            obstacles.set_stub_proximity(i + i0 + gx0, j + j0 + gy0, int(via[i, j]))
+        rows = np.argwhere(via > 0)
+        obstacles.set_stub_proximity_batch(np.column_stack(
+            [rows[:, 0] + i0 + gx0, rows[:, 1] + j0 + gy0, via[tuple(rows.T)]]).astype(np.int32))
     return replace(cfg, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
                    stub_proximity_cost=0)
 

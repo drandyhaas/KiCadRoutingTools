@@ -192,6 +192,57 @@ impl CountGrid {
         }
     }
 
+    /// `inc` for every cell of the column gx, lo..=hi: a tile's cells lie column by column, so each tile's part of it is one run
+    #[inline]
+    pub fn inc_span(&mut self, gx: i32, lo: i32, hi: i32) {
+        let mut gy = lo;
+        while gy <= hi {
+            let end = (gy | MASK).min(hi);
+            let (tkey, off) = split(gx, gy);
+            let i = self.find_or_alloc(tkey);
+            let (mut fresh, mut full) = (0u16, false);
+            for c in &mut self.tiles[i][off..=off + (end - gy) as usize] {
+                fresh += (*c == 0) as u16;
+                *c = c.saturating_add(1);
+                full |= *c == SATURATED;
+            }
+            self.nonzero[i] += fresh as u32;
+            self.len += fresh as usize;
+            self.saturated |= full;
+            if end == i32::MAX {
+                break;
+            }
+            gy = end + 1;
+        }
+    }
+
+    /// `dec` for every cell of the column gx, lo..=hi. `gone` is told the cells that left, a run of up to 64 at a time: (the first
+    /// gy, a bit a cell)
+    #[inline]
+    pub fn dec_span(&mut self, gx: i32, lo: i32, hi: i32, mut gone: impl FnMut(i32, u64)) {
+        let mut gy = lo;
+        while gy <= hi {
+            let end = (gy | MASK).min(hi);
+            let (tkey, off) = split(gx, gy);
+            if let Some(i) = self.find_mut(tkey) {
+                let mut bits = 0u64;
+                for (k, c) in self.tiles[i][off..=off + (end - gy) as usize].iter_mut().enumerate() {
+                    bits |= ((*c == 1) as u64) << k;
+                    *c -= (*c != 0 && *c != SATURATED) as u16;
+                }
+                if bits != 0 {
+                    self.nonzero[i] -= bits.count_ones();
+                    self.len -= bits.count_ones() as usize;
+                    gone(gy, bits);
+                }
+            }
+            if end == i32::MAX {
+                break;
+            }
+            gy = end + 1;
+        }
+    }
+
     #[inline]
     pub fn len(&self) -> usize {
         self.len
@@ -371,6 +422,45 @@ mod tests {
         assert!(h.has_saturated());
         h.clear();
         assert!(!h.has_saturated());
+    }
+
+    /// A span is its cells one by one: the same counts, length, tiles and cells that left, on grids with saturated counts too, for spans
+    /// that begin and end anywhere in a tile, take in several and reach the ends of the i32 range.
+    #[test]
+    fn spans_are_their_cells() {
+        let mut s = 5u64;
+        for round in 0..40 {
+            let (mut a, mut b) = (CountGrid::default(), CountGrid::default());
+            for step in 0..600 {
+                let gx = (lcg(&mut s) % 20) as i32 - 10;
+                let lo = (lcg(&mut s) % 260) as i32 - 130;
+                let hi = lo + (lcg(&mut s) % if step % 5 == 0 { 200 } else { 12 }) as i32 - 1;
+                if step % 97 == 0 {
+                    a.add(gx, lo, u16::MAX - 1);
+                    b.add(gx, lo, u16::MAX - 1);
+                }
+                if lcg(&mut s) % 3 == 0 {
+                    let mut left = Vec::new();
+                    a.dec_span(gx, lo, hi, |gy, bits| left.extend((0..64).filter(|k| bits >> k & 1 != 0).map(|k| gy + k)));
+                    assert_eq!(left, (lo..=hi).filter(|&gy| b.dec(gx, gy)).collect::<Vec<_>>());
+                } else {
+                    a.inc_span(gx, lo, hi);
+                    (lo..=hi).for_each(|gy| {
+                        b.inc(gx, gy);
+                    });
+                }
+            }
+            assert_eq!((a.len(), a.has_saturated(), &a.keys, &a.nonzero), (b.len(), b.has_saturated(), &b.keys, &b.nonzero), "round {round}");
+            assert!(a.tiles == b.tiles);
+        }
+        let mut g = CountGrid::default();
+        g.inc_span(3, i32::MAX - 70, i32::MAX);
+        g.inc_span(3, i32::MIN, i32::MIN + 5);
+        g.inc_span(3, 8, 7);
+        assert_eq!(g.len(), 71 + 6);
+        let mut n = 0;
+        g.dec_span(3, i32::MAX - 70, i32::MAX, |_, bits| n += bits.count_ones());
+        assert_eq!((n, g.len()), (71, 6));
     }
 
     /// Cells at the opposite corners of the i32 range land in separate tiles

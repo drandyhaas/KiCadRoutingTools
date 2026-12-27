@@ -30,13 +30,17 @@ fn py_max(a: f64, b: f64) -> f64 {
     }
 }
 
-/// `routing_utils._capsule_mask`: the lattice box around the capsule of
-/// radius `margin` about (x1,y1)-(x2,y2) and, per node, whether its squared
-/// distance to the segment is `< (margin - tie_eps)^2`. Same expressions and
-/// order as the numpy original (elementwise IEEE ops, no FMA), so membership
-/// is bit-identical. Calls `f(gx, gy)` for every member, gx-major.
+/// `routing_utils._capsule_mask`, a column at a time: calls `f(gx, lo, hi)` for each column of the lattice box around the capsule of
+/// radius `margin` about (x1,y1)-(x2,y2) that has a member, gx rising: its members, the nodes whose squared distance to the segment is
+/// `< (margin - tie_eps)^2`, are gy lo..=hi. Same expressions and order as the numpy original (elementwise IEEE ops, no FMA), so
+/// membership is bit-identical.
+///
+/// A capsule is convex, so a column's members are one run, and the next column's lies near it: its two ends are looked for from the
+/// last run's, some four nodes a column where the box has hundreds. Where that finds none (the first column; a capsule thinner than
+/// the grid) the whole column is asked.
 #[inline]
-fn capsule_for_each<F: FnMut(i64, i64)>(
+#[allow(clippy::too_many_arguments)]
+fn capsule_for_each<F: FnMut(i64, i64, i64)>(
     x1: f64,
     y1: f64,
     x2: f64,
@@ -56,10 +60,11 @@ fn capsule_for_each<F: FnMut(i64, i64)>(
     let l2 = dx * dx + dy * dy;
     let m_eff = margin - tie_eps;
     let m2 = m_eff * m_eff;
+    let mut last: Option<(i64, i64)> = None;
     for gx in glo_x..=ghi_x {
         // numpy: int32 lattice index -> float64, times grid_step
         let cx = (gx as i32 as f64) * grid_step;
-        for gy in glo_y..=ghi_y {
+        let member = |gy: i64| {
             let cy = (gy as i32 as f64) * grid_step;
             let t = if l2 <= 0.0 {
                 0.0
@@ -76,10 +81,28 @@ fn capsule_for_each<F: FnMut(i64, i64)>(
             };
             let ddx = cx - (x1 + t * dx);
             let ddy = cy - (y1 + t * dy);
-            if ddx * ddx + ddy * ddy < m2 {
-                f(gx, gy);
+            ddx * ddx + ddy * ddy < m2
+        };
+        let near = last.and_then(|(lo, hi)| (lo..=hi).rev().find(|&gy| member(gy)));
+        let Some(some) = near.or_else(|| (glo_y..=ghi_y).find(|&gy| member(gy))) else {
+            last = None;
+            continue;
+        };
+        let (mut lo, mut hi) = (last.map_or(some, |(from, _)| from.min(some)), some);
+        while hi < ghi_y && member(hi + 1) {
+            hi += 1;
+        }
+        if member(lo) {
+            while lo > glo_y && member(lo - 1) {
+                lo -= 1;
+            }
+        } else {
+            while !member(lo) {
+                lo += 1; // (`some` is one: no further than that)
             }
         }
+        f(gx, lo, hi);
+        last = Some((lo, hi));
     }
 }
 
@@ -120,7 +143,6 @@ fn check_capsule_args(
 
 /// `routing_utils.segment_blocked_spans` uncached body: (M, 3) int32
 /// (gx, gy_lo, gy_hi), one row per column with any member, gx ascending.
-/// Errors when a column is not one contiguous run (the Python assertion).
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn capsule_spans(
@@ -134,21 +156,11 @@ pub fn capsule_spans(
     tie_eps: f64,
 ) -> PyResult<Py<PyArray2<i32>>> {
     check_capsule_args("capsule_spans", x1, y1, x2, y2, margin, grid_step, tie_eps)?;
-    let mut rows: Vec<[i32; 3]> = Vec::new();
-    let mut count: i64 = 0;
-    capsule_for_each(x1, y1, x2, y2, margin, grid_step, tie_eps, |gx, gy| {
-        count += 1;
-        match rows.last_mut() {
-            Some(r) if r[0] as i64 == gx => r[2] = gy as i32,
-            _ => rows.push([gx as i32, gy as i32, gy as i32]),
-        }
+    let mut flat: Vec<i32> = Vec::new();
+    capsule_for_each(x1, y1, x2, y2, margin, grid_step, tie_eps, |gx, lo, hi| {
+        flat.extend([gx as i32, lo as i32, hi as i32]);
     });
-    let covered: i64 = rows.iter().map(|r| (r[2] - r[1] + 1) as i64).sum();
-    if covered != count {
-        return Err(pyo3::exceptions::PyAssertionError::new_err("capsule column not contiguous"));
-    }
-    let flat: Vec<i32> = rows.iter().flat_map(|r| r.iter().copied()).collect();
-    let arr = numpy::ndarray::Array2::from_shape_vec((rows.len(), 3), flat)
+    let arr = numpy::ndarray::Array2::from_shape_vec((flat.len() / 3, 3), flat)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(arr.into_pyarray(py).unbind())
 }
@@ -169,9 +181,8 @@ pub fn capsule_cells(
 ) -> PyResult<Py<PyArray2<i32>>> {
     check_capsule_args("capsule_cells", x1, y1, x2, y2, margin, grid_step, tie_eps)?;
     let mut flat: Vec<i32> = Vec::new();
-    capsule_for_each(x1, y1, x2, y2, margin, grid_step, tie_eps, |gx, gy| {
-        flat.push(gx as i32);
-        flat.push(gy as i32);
+    capsule_for_each(x1, y1, x2, y2, margin, grid_step, tie_eps, |gx, lo, hi| {
+        flat.extend((lo..=hi).flat_map(|gy| [gx as i32, gy as i32]));
     });
     let n = flat.len() / 2;
     let arr = numpy::ndarray::Array2::from_shape_vec((n, 2), flat)
