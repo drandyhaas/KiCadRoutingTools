@@ -1,6 +1,6 @@
 """The stairs taken out of a finished board's tracks.
 
-    python3 py_router/pull_straight.py IN.kicad_pcb OUT.kicad_pcb [--given BOARD]
+    python3 py_router/pull_straight.py IN.kicad_pcb OUT.kicad_pcb [--given BOARD] [--clearance MM]
 
 A lane that goes along and aside is drawn in small steps wherever others lie beside it: each kept to the room there was when it
 was laid, and stepped where its neighbour stepped. A straight run and a diagonal are as long, and that is how a designer draws
@@ -39,6 +39,9 @@ ROUNDS = 12
 #: Why protected_nets holds a net whose way is to be kept but whose shape nobody asked for: a lane of the bus step
 LANES = ('bus', 'router bus')
 
+#: What `--clearance` is to a step on the finished board (match_lengths.py too)
+CLEARANCE_HELP = ("the Default net class's clearance (default: the project's, which a step before that narrowed one net has written down to "
+                  "that net's): for a board that keeps its own rules, theirs")
 #: (mm between the middles) Two members of a pair farther apart than this do not go together
 BESIDE = 1.0
 #: (mm) By how much a pour's neck has to stay wider than its least width where NARROW asks (_Exchange)
@@ -47,8 +50,9 @@ NECK = 0.02
 SAME, BEGIN = 1e-3, 0.02
 
 
-def rules_of(pcb, board):
-    """The config that holds a track of PCB, read from the file BOARD, to all that the route step holds it to"""
+def rules_of(pcb, board, clearance=None):
+    """The config that holds a track of PCB, read from the file BOARD, to all that the route step holds it to. CLEARANCE: the Default
+    class's, where the project may say less: a step before that narrowed one net has written it down for all (#1160)"""
     import routing_defaults as RD
     from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
     from kicad_dru import install_layer_clearances
@@ -57,7 +61,7 @@ def rules_of(pcb, board):
     from net_keepouts import attach
     from routing_config import GridRouteConfig
     config = GridRouteConfig(
-        clearance=board_default_netclass_clearance(board) or RD.CLEARANCE, layers=list(pcb.board_info.copper_layers),
+        clearance=clearance or board_default_netclass_clearance(board) or RD.CLEARANCE, layers=list(pcb.board_info.copper_layers),
         board_edge_clearance=max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board)))
     config.net_clearances = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name}) or {}
     config.keep_away = normalize_keep_away_specs(resolve_keep_away(None, board, pcb, announce=False) or ())
@@ -465,14 +469,14 @@ def runs_own(pcb, given=None):
 
 
 @a_run
-def pull(pcb, board, given=None, progress_callback=None):
+def pull(pcb, board, given=None, progress_callback=None, clearance=None):
     """(the tracks of PCB, read from the file BOARD, that go; those that come for them; what was done), the tracks that the
-    board GIVEN has as well left as they are"""
+    board GIVEN has as well left as they are, the others drawn at CLEARANCE (rules_of)"""
     from collections import Counter
     from list_nets import class_diff_pair_geometry, read_design_rules, resolve_net_class
     from net_queries import find_differential_pairs
     from pcb_modification import collapse_strict_redundant, smooth_octolinear_chains, split_kicad_dangling_hosts
-    config, alone = rules_of(pcb, board), left_alone(pcb, board)
+    config, alone = rules_of(pcb, board, clearance), left_alone(pcb, board)
     rules = read_design_rules(board) or {}
     classes = rules.get('classes') or {}
     gap = lambda name: class_diff_pair_geometry(classes.get(resolve_net_class(name, rules)), classes.get('Default'))[1] or config.clearance  # noqa: E731
@@ -565,9 +569,11 @@ def main():
     p.add_argument('input')
     p.add_argument('output')
     p.add_argument('--given', metavar='BOARD', help='the board the run was given: a track it has as well stays as it is')
+    p.add_argument('--clearance', type=float, metavar='MM', help=CLEARANCE_HELP)
     args = p.parse_args()
     pcb = parse_kicad_pcb(args.input)
-    gone, new, said = pull(pcb, args.input, parse_kicad_pcb(args.given) if args.given else None, progress_callback=line_callback())
+    gone, new, said = pull(pcb, args.input, parse_kicad_pcb(args.given) if args.given else None, progress_callback=line_callback(),
+                           clearance=args.clearance)
     if not write_tracks(args.input, args.output, pcb, gone, new):
         return 1
     a, b = said['corners']

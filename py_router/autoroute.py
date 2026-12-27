@@ -941,7 +941,7 @@ def finish_rails(ch, a, board, grade):
         from protected_nets import pro_path_for_board, read_power_widths
         told = {*read_power_widths(pro_path_for_board(board)), *nodes}
         nodes += [n for n in a.get('power_nets') or () if n not in told and n in a['globs']]
-    out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--rails-only', *(
+    out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--rails-only', *_finish_clearance(a), *(
         ['--power-nets', *[a['globs'][n] for n in nodes], '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in nodes]] if nodes else [])],
         'rails', hold=True)
     if not out:
@@ -1093,12 +1093,19 @@ def _given_args(ch):
         return ['--given', board_frame.shift_board(ch.given, os.path.join(ch.work, 'given_frame.kicad_pcb'), *frame_text(ch.frame))]
 
 
-def pull_straight(ch, board, grade):
+def _finish_clearance(a):
+    """The clearance a step is told that changes the tracks of the finished board: under --board-rules the chain's own. The project
+    says no more than one narrowed net has left of it, for every net of the Default class (#1160), and the step would draw them all at
+    that. Else none: the project's."""
+    return ['--clearance', str(a['clearance'])] if a.get('board_rules') else []
+
+
+def pull_straight(ch, a, board, grade):
     """THE STAIRS TAKEN OUT (pull_straight.py) of the signal tracks of BOARD, the board to ship: every net is laid and none
     needs the room any more. Before the power tracks are drawn wide, which find more room beside straight ones. (the board to
     ship, its grade): with the straight tracks, or BOARD as it was where the step failed or its board grades worse"""
     ch.cur = board
-    out, said, _ = ch.run('pull_straight', ['{IN}', '{OUT}', *_given_args(ch)], 'straight', hold=True)
+    out, said, _ = ch.run('pull_straight', ['{IN}', '{OUT}', *_given_args(ch), *_finish_clearance(a)], 'straight', hold=True)
     got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
@@ -1110,14 +1117,14 @@ def pull_straight(ch, board, grade):
     return (out, got) if kept else (board, grade)
 
 
-def match_lengths(ch, board, grade):
+def match_lengths(ch, a, board, grade):
     """THE LENGTHS MATCHED (match_lengths.py) on BOARD, the board to ship: the nets of the board's length rules drawn equally long, those of
     its DDR memories to arrive with their strobe or clock, and the two lines of each fast pair to one length, by meanders in the ground left
     beside them. Once their stairs are out, which make a net longer than it need be, and before the power tracks are drawn wide and the ground
     is poured, which take what is left. (the board to ship, its grade): with the meanders where no net more is open and no KIND of violation
     has one more, else BOARD as it was"""
     ch.cur, ch.lengths, ch.timing, ch.pairs = board, None, None, None
-    out, said, _ = ch.run('match_lengths', ['{IN}', '{OUT}', *_given_args(ch)], 'lengths', hold=True)
+    out, said, _ = ch.run('match_lengths', ['{IN}', '{OUT}', *_given_args(ch), *_finish_clearance(a)], 'lengths', hold=True)
     if not out or not said:
         ch.end_step()
         return board, grade
@@ -4220,9 +4227,9 @@ def main():
     if final and len(a['layers']) > 2:
         final, grade = ship_by_supplies(ch, a, final, grade)
     if final:
-        final, grade = pull_straight(ch, final, grade)
+        final, grade = pull_straight(ch, a, final, grade)
     if final and (a.get('lengths') or a.get('equal_pairs')):
-        final, grade = match_lengths(ch, final, grade)
+        final, grade = match_lengths(ch, a, final, grade)
     if final and (a['power_nets'] or a['switch_nodes']):
         # (before the plan and the summary are written: they name the board that ships)
         final, grade = finish_with_patches(ch, a, final, grade)

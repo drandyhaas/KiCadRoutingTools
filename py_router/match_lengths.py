@@ -1143,9 +1143,10 @@ def _pairs_of_waves(pairs, waves):
 
 
 @a_run
-def match(pcb, board, given=None, tolerance=TOLERANCE, spoilt=None, progress_callback=None):
+def match(pcb, board, given=None, tolerance=TOLERANCE, spoilt=None, progress_callback=None, clearance=None):
     """(the tracks of PCB, read from the file BOARD, that go; those that come for them; what was done), the tracks that the board
-    GIVEN has as well left as they are. SPOILT(those that go, those that come): asked at the end, {layer} whose meanders have to go again"""
+    GIVEN has as well left as they are. SPOILT(those that go, those that come): asked at the end, {layer} whose meanders have to go again.
+    CLEARANCE: pull_straight.rules_of"""
     from design_rules import MATCHED_KINDS, say_rules
     from kicad_parser import pour_zones
     from net_queries import find_differential_pairs
@@ -1158,7 +1159,7 @@ def match(pcb, board, given=None, tolerance=TOLERANCE, spoilt=None, progress_cal
     if not any(waves) and not twos:
         return [], [], said
     with rules_said.quietly():
-        config = rules_of(pcb, board)
+        config = rules_of(pcb, board, clearance)
     if config.rules is not None:
         say_rules(config.rules, met=MATCHED_KINDS)      # (but for the very rules this step is for)
     poured = {z.net_id for z in pour_zones(pcb.zones)}
@@ -1357,11 +1358,12 @@ def main():
     import argparse
     from kicad_parser import parse_kicad_pcb, pour_zones
     from protected_nets import MATCHED_LANE, persist_protected_nets, pro_path_for_board, read_protected_nets
-    from pull_straight import LANES, write_tracks
+    from pull_straight import CLEARANCE_HELP, LANES, write_tracks
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('input')
     p.add_argument('output')
     p.add_argument('--given', metavar='BOARD', help='the board the run was given: a track it has as well stays as it is')
+    p.add_argument('--clearance', type=float, metavar='MM', help=CLEARANCE_HELP)
     p.add_argument('--tolerance', type=float, default=TOLERANCE, metavar='PS',
                    help='how many ps from its strobe a net of a DDR byte lane may arrive, and an address or command from its clock; half of it is '
                         f'what they are brought to where there is ground (default: {TOLERANCE:g}, for a DDR3 at its top speed)')
@@ -1382,7 +1384,7 @@ def main():
             print(f"  KiCad's own fill leaves {', '.join(sorted(opened))} open: the meanders on {', '.join(sorted(layers))} go again")
         return layers
     gone, new, said = match(pcb, args.input, parse_kicad_pcb(args.given) if args.given else None, args.tolerance, spoilt,
-                            progress_callback=line_callback())
+                            progress_callback=line_callback(), clearance=args.clearance)
     if not write_tracks(args.input, args.output, pcb, gone, new):
         return 1
     if said['matched']:

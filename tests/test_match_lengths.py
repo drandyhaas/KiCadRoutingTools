@@ -529,7 +529,7 @@ def the_chain(td):
         ch = SimpleNamespace(cur=None, given='the given', frame=None, grade=lambda board, before=None, g=grade_: g, end_step=lambda **kw: ended.append(kw),
                              run=lambda kind, args, tag, hold=False, m=made, t=tuned: (asked.append((kind, args, tag)),
                                                                                        (m, {'groups': groups, 'tuned': t, 'added_mm': 9.0} if m else None, None))[1])
-        got = AP.match_lengths(ch, 'old', old)
+        got = AP.match_lengths(ch, {}, 'old', old)
         said = why in ('as good', 'nothing to change')
         check(f'14. {why}: {want} ships', got == (want, grade_ if want == 'new' else old) and len(ended) == 1 and ch.lengths == ({'A': {'mm': -2.0, 'ps': -13.0}} if said else None)
               and [(t['from'], t['farthest_ps']) for t in ch.timing or ()] == ([('strobe', [63.0, 13.0])] if said else [])
