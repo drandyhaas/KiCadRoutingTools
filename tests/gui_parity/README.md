@@ -30,8 +30,20 @@ declared SKIP listed apart, anything else FAIL; a gate past `--timeout` is
 killed with its process group and FAILS) and exits 1 on any failure. Each
 gate's output is kept in `--log-dir` (default: a temp dir).
 
+To run them in another KiCad than the installed one -- the oldest that
+`metadata.json` promises, the newest -- copy its app anywhere, install numpy,
+scipy and shapely into its python, and name it; it is never started:
+
+    python3 tests/gui_parity/run_gui_parity.py --kicad ~/old/KiCad.app
+
+Most gates name the installed KiCad themselves, so `KICAD_PYTHON` given to a
+single gate may not reach it; the runner starts every gate in that python.
+KiCad 9 cannot open the boards here that KiCad 10 saved, so the gates that use
+one fail in it. What a run in one KiCad cannot see -- a call that another
+lacks -- `tests/test_pcbnew_names_per_version.py` looks up without any KiCad.
+
 Plain `python3` is right: a gate that needs pcbnew or wx re-execs itself into
-KiCad's bundled python (`KICAD_PYTHON` names one explicitly), and the dialog is
+KiCad's bundled python, and the dialog is
 built headless (`parent=None`, never shown), so no window appears. Without a
 KiCad python a gate either prints `SKIP:` or refuses with exit 2 (`NOT RUN`);
 neither is a pass. `tests/run_all.py` never collects this directory; many
@@ -121,8 +133,10 @@ part's courtyard), `test_1853_route_hole_clearance_gui.py` (hole clearance),
 Planes tab: `test_plane_all_layers_parity.py`, `test_plane_layer_costs_gui.py`,
 `test_gnd_vias_gui.py`, `test_skip_existing_zones_gui.py`,
 `test_1299_multilayer_zone_replace_gui.py`, `test_1056_renamed_layers_gui.py`,
-`test_1698_plane_step_leaves.py` (all described below), and
-`test_2066_planes_brief_refusal_gui.py` — a design brief the stitching pass
+`test_1698_plane_step_leaves.py` (all described below),
+`test_pour_keepouts_gui.py` — the rule areas that keep a pour off a milled slot
+and a printed antenna reach the live board as `route_planes.py` writes them —
+and `test_2066_planes_brief_refusal_gui.py` — a design brief the stitching pass
 cannot read is refused before the run, as `route_planes.py` refuses it (#2066).
 
 Fanout tab and cap placement:
