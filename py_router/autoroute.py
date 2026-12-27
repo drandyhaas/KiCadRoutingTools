@@ -3217,7 +3217,10 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                     # the ceiling too, as on the route steps: qfn_fanout
                     # honours and keeps the net classes without one (#1529)
                     *_fanout_rules_args(a, r['clearance'])]
-            out = [(base, 'stub escape'),
+            # (--board-rules: the chain's via. Told none, the step takes the Default class's, whose hole may be
+            # smaller than the Board Setup minimum the chain's is held at)
+            own_via = ['--via-size', str(a['via']), '--via-drill', str(a['drill'])] if a.get('board_rules') else []
+            out = [(base + own_via, 'stub escape'),
                    (base + ['--escape-method', 'underpad',
                             '--via-size', str(a['fine_via']), '--via-drill', str(a['fine_drill']),
                             '--allow-via-in-pad'],

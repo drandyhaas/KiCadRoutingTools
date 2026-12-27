@@ -212,6 +212,9 @@ def test_board_rules_and_keep_placement():
                f"{tag}: --clearance {_values(args, '--clearance')} is the board's 0.2")
         expect(_values(args, '--escalation') == ['board'],
                f"{tag}: --escalation {_values(args, '--escalation')} is board")
+        if kind in ('bga', 'qfn', 'diff', 'route'):
+            expect(_values(args, '--via-size') == ['0.6'] and _values(args, '--via-drill') == ['0.3'],
+                   f"{tag}: the chain's via and hole, {_values(args, '--via-size')}/{_values(args, '--via-drill')}")
         if kind == 'diff':
             expect(_values(args, '--diff-pair-gap') == ['0.15']
                    and _values(args, '--track-width') == ['0.18'],
