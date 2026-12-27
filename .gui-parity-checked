@@ -1,4 +1,14 @@
-8c3d928ef2d1e15e044e2ce7745ca6e092477e98 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+d2591e940a748be1e5947b205219b51e2bf27df4 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through d2591e940: 8c3d928ef..HEAD is three commits of pull request 2091 and five faults mended.
+(A) Flags, (B) engine params: none new.
+(C) In the plugin: Apply gives a track or via its uuid on KiCad 9 and 10.0.0 to 10.0.5 too, whose bindings have no SetUuid (it died there,
+  half the copper laid); the check of what is connected may be run inside itself. For both fronts: the late dedup takes off a track that
+  lies wholly on a longer one of its net (26 finished boards, KiCad's own check before and after: 749 taken off, no link open, every
+  violation the same); a KiCad process that did not start is asked again; a net that a length rule holds stops a micrometre inside it.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped; the 109 under KiCad 10.0.5 as well. Suite on Macs with KiCad: 2011 pass, the 21 that ask git in a checkout; 0 failed.
+  tests/release/check_docs.py: 0 findings.
+8c3d928ef2d1e15e044e2ce7745ca6e092477e98 2026-12-26
 Follow-up through 8c3d928ef: 954ab9724..HEAD is the last step that matches lengths, the bus step (several buses off one part), and two faults.
 (A) Flags: autoroute.py --no-match-lengths = the Autorouter tab's box Match lengths (on), saved, restored and reset with the others, and the
   plan parameter match_lengths (manifest_to_plan). match_lengths.py is a program of its own that autoroute.py runs: a plan's `finish` step
