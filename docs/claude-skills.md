@@ -13,7 +13,7 @@ need an agent: the [autorouter](utilities.md#deterministic-plan-router-autoroute
 | [`/plan-pcb-placement`](#plan-pcb-placement) | Place a board by function over 12 seeds (6 started scattered, 6 with each group gathered) and keep the one of the 6 cheapest that fast-routes best; in `full` mode route it with `/plan-pcb-routing` (modes `place` / `full`) | The best board it reached, its groups file, intent and REPORT.md, checked by one independent verifier |
 | [`/plan-pcb-routing`](#plan-pcb-routing) | Placement gate, full board analysis and step-by-step routing plan | Ordered routing commands, saved as `<board>_plan.sh` / `<board>_plan.json` and checked before they run, executed on approval |
 | [`/analyze-power-nets`](#analyze-power-nets) | Identify power nets and track widths via datasheets | `--power-nets` / `--power-nets-widths` arguments |
-| [`/find-high-speed-nets`](#find-high-speed-nets) | Classify nets by speed tier and find impedance-controlled nets via datasheets | `--gnd-via-distance` and `--impedance` recommendations |
+| [`/find-high-speed-nets`](#find-high-speed-nets) | Classify nets by speed tier, find impedance-controlled nets and how equally long the lines of a fast link have to be, via datasheets | `--gnd-via-distance` and `--impedance` recommendations; the lengths recorded on the board |
 | [`/identify-diff-pairs`](#identify-diff-pairs) | Find diff pairs by pin function, not just naming | Per-interface `route_diff.py` commands |
 | [`/recommend-stackup`](#recommend-stackup) | Review/recommend the board stackup | Stackup table + `--impedance`/plane-layer arguments |
 | [`/recommend-plane-mappings`](#recommend-plane-mappings) | Recommend net → plane-layer assignments with SI rationale | Assignment list for the Planes tab / `route_planes.py` arguments |
@@ -190,7 +190,7 @@ Identifies power nets and recommends track widths. Auto-classifies obvious compo
 
 ### /find-high-speed-nets
 
-Classifies nets into speed tiers (ultra-high / high / medium / low) by looking up component datasheets for max interface frequencies and rise times, tracing signals through series passives. Recommends `--gnd-via-distance` values for GND return via placement (see the [planes documentation](route-plane.md)). It also finds the impedance-controlled nets — RF/antenna feeds and other controlled-impedance interfaces — and recommends their target ohms, the `route.py` / `route_diff.py --impedance` commands, and near-fab-floor width and spacing. `/plan-pcb-routing` includes a lightweight name-pattern-only version of this analysis; run this skill first for datasheet-accurate numbers.
+Classifies nets into speed tiers (ultra-high / high / medium / low) by looking up component datasheets for max interface frequencies and rise times, tracing signals through series passives. Recommends `--gnd-via-distance` values for GND return via placement (see the [planes documentation](route-plane.md)). It also finds the impedance-controlled nets — RF/antenna feeds and other controlled-impedance interfaces — and recommends their target ohms, the `route.py` / `route_diff.py --impedance` commands, and near-fab-floor width and spacing. How far apart the two lines of a pair, or the bits of a bus and their clock, may be it records on the board, and the last step of the route [draws them so](matched-lengths.md#what-a-datasheet-asks-for). `/plan-pcb-routing` includes a lightweight name-pattern-only version of this analysis; run this skill first for datasheet-accurate numbers.
 
 ### /identify-diff-pairs
 

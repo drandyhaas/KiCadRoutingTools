@@ -45,6 +45,11 @@ class Way:
         return math.fsum(math.hypot(p[3] - p[1], p[4] - p[2]) for p in self.pieces if p[5] is not None)
 
     @property
+    def copper(self):
+        """the ps of its copper: each track by itself at the speed of its layer, and its barrels, as if no track beside took from another's"""
+        return math.fsum(p[7] for p in self.pieces) + self.die
+
+    @property
     def per_mm(self):
         """ps a mm of its tracks, by themselves"""
         return math.fsum(p[7] for p in self.pieces if p[5] is not None) / max(self.mm, 1e-9)

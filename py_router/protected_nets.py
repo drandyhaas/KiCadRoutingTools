@@ -76,6 +76,15 @@ INTRA_KEY = "intra_pair_tolerance"
 #: (`kicad_dru.recorded_ac_chains`, check_drc). No 'n' key, so the pair
 #: reader passes over it.
 AC_CHAIN_PREFIX = "ac-chain:"
+#: How far apart the nets of a fast link may be, as the skill
+#: find-high-speed-nets read it in the datasheets
+#: (fast_nets.save_length_groups): {name: {'nets': [net, ...], 'tolerance_mm'
+#: or 'tolerance_ps': .., 'within_pairs': True where that holds for the two
+#: lines of each pair among them and not for all of them, 'by': [net, ...] the
+#: strobe or clock they are read by, 'why': the datasheet}}, in the words of
+#: `board_score --length-groups`. The last step of the autorouter draws the
+#: nets so (match_lengths).
+LENGTH_GROUPS_KEY = "length_groups"
 
 _GLOB_CHARS = set('*?[')
 
@@ -394,6 +403,39 @@ def read_power_analysis_for_pcb_data(pcb_data, input_file: Optional[str] = None)
     """(roles, net currents) for the board an engine is working on (the same
     discovery rule as read_impedance_for_pcb_data)."""
     return _power_analysis_from(_pcb_data_namespace(pcb_data, input_file))
+
+
+def persist_length_groups(pro_path: Optional[str], groups: Dict[str, dict],
+                          verbose: bool = True) -> bool:
+    """Store the groups of nets that a datasheet holds to one another
+    (LENGTH_GROUPS_KEY, checked by fast_nets.save_length_groups) into the
+    project, REPLACING the previous record: an analysis is whole."""
+    value = json.loads(json.dumps(groups or {}))
+    if not pro_path or not os.path.isfile(pro_path):
+        if verbose:
+            print(f"  (length groups not recorded: no project file "
+                  f"{pro_path!r} beside the board)")
+        return False
+    proj = tool_records.load_project(pro_path)
+    ns = proj.setdefault(PRO_NAMESPACE, {})
+    if (ns.get(LENGTH_GROUPS_KEY) or {}) == value:
+        return False
+    ns[LENGTH_GROUPS_KEY] = value
+    tool_records.stamp_revision(proj)
+    with open(pro_path, 'w', encoding='utf-8') as f:
+        json.dump(proj, f, indent=2)
+    if verbose:
+        print(f"  Length groups recorded: {len(value)} (the last step of the "
+              f"autorouter draws their nets equally long: match_lengths.py)")
+    return True
+
+
+def read_length_groups_for_pcb_data(pcb_data, input_file: Optional[str] = None
+                                    ) -> Dict[str, dict]:
+    """The recorded length groups of the board an engine is working on (the
+    same discovery rule as read_impedance_for_pcb_data), {} when none."""
+    return _dict_map_from(_pcb_data_namespace(pcb_data, input_file),
+                          LENGTH_GROUPS_KEY)
 
 
 def persist_deferred_audits(pro_path: str, record: Optional[dict],

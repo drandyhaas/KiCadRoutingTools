@@ -1062,7 +1062,9 @@ Differential pairs support length matching with trombone-style meanders. This wo
 
 ### Intra-Pair P/N Length Matching
 
-Use `--diff-pair-intra-match` to match P and N track lengths within each differential pair. This is useful when P and N have different lengths due to:
+On a whole board you need none of this: one of the last steps of `autoroute.py`, and of its `--finish`, makes the two lines of each fast pair equally long on the finished board, across series capacitors too ([Matched Lengths](matched-lengths.md#the-two-lines-of-a-pair)). A pair that this step matched is held there to the tolerance recorded here.
+
+Use `--diff-pair-intra-match` to match P and N track lengths within each differential pair in this step. This is useful when P and N have different lengths due to:
 - Connector regions near pads
 - Curves (inner vs outer radius)
 - Different via positions

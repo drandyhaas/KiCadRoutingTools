@@ -2630,10 +2630,14 @@ Top 10 most-connected nets:
 Differential pairs (`--diff-pairs`):
 ```
 Differential Pairs (5 found):
-  LVDS_CLK_P  /  LVDS_CLK_N
-  LVDS_DATA0_P  /  LVDS_DATA0_N
+  LVDS_CLK_P  /  LVDS_CLK_N    fast: LVDS
+  LVDS_DATA0_P  /  LVDS_DATA0_N    fast: LVDS
+  USB_D+  /  USB_D-
   ...
 ```
+
+`fast:` stands beside a pair whose nets, pins or connector name a fast link: the
+last steps draw its two lines equally long ([Matched Lengths](matched-lengths.md#the-two-lines-of-a-pair)).
 
 Power/ground nets (`--power`):
 ```
@@ -3151,8 +3155,9 @@ Options:
                      settings (awx_settings.CHAIN_ENV). Default:
                      routing_defaults.BUS_STEP, which main ships off.
   --no-match-lengths
-                     Leave out the step that matches the nets of a length rule,
-                     and of a DDR memory, on the finished board (9.)
+                     Leave out the step that matches the nets of a length rule
+                     and of a DDR memory, and the two lines of a fast pair, on
+                     the finished board (9.)
   --write-fill       Write the shipped board with its zones filled by KiCad's
                      own ZONE_FILLER (needs KiCad's python), so it reads no
                      phantom plane opens when opened or graded before a
@@ -3428,15 +3433,17 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    nets with a pour. The board is kept where neither its open nets nor its
    violations grow.
 9. **The lengths matched** (`autoroute.match_lengths`, `match_lengths.py`): the nets of the
-   board's own length and skew rules drawn equally long, and those of its DDR memories to
-   arrive within 10 ps of their strobe or clock. The short ones get meanders
+   board's own length and skew rules drawn equally long, those of its DDR memories to
+   arrive within 10 ps of their strobe or clock, and the two lines of each fast
+   differential pair to within 0.1 mm of each other. The short ones get meanders
    where they run straight and the ground beside them is free: after the stairs, which
    make a net longer than it need be, and before the power tracks and the ground, which
    take what is left. The board is kept where no net more is open and no kind of violation has
    one more. The run's last lines say of each byte lane and the addresses how far the
    farthest net is off and which speeds of a DDR3 that is good for, and name the nets that
-   are still out of their limits. A board
-   with neither rules nor a DDR has no such step, nor has a run with `--no-match-lengths`.
+   are still out of their limits, the pairs still apart, and those that the route laid badly
+   (a line that took a long way round, two lines on different layers). A board
+   with no rule, no DDR and no fast pair has no such step, nor has a run with `--no-match-lengths`.
    More: [Matched Lengths](matched-lengths.md).
 10. **The switch nodes** (`autoroute.patch_switch_nodes`, `switch_patches.py`): the
    net between a converter and its coil carries the converter's whole current
@@ -3607,7 +3614,7 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 | `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it (a later route pass, or the fanout of an array the bus step serves). With `--bus-step`, on a board with a ball array, `bus`: `buses` and `not_taken` (`{src, dest, nets, why}` each), the `arrays` the step serves, its `via`/`drill`, and `missing` (what it lacks, with the install line) or `error` when it cannot run |
 | `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
-| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm}}`), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
+| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm}}`), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines run on different layers (`split_pairs`: `{pair: {layer: mm the first line runs there more than the second}}`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
 
 `KRT_AUTOROUTE_FAIL_STEPS` (step tags, comma separated) makes those steps run
 a stand-in that exits 3, so a test can drive the failure path on a real board.

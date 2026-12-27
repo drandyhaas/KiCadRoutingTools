@@ -1543,7 +1543,7 @@ These options control stub layer switching, which moves stubs to different layer
 
 ### Length Matching Options
 
-Length matching adds trombone-style meanders to match route lengths within groups. Useful for DRAM DQ/DQS signals. At the end of a whole-board route the nets of a board's own length and skew rules, and of its DDR memories, are matched without any of these options: see [Matched Lengths](matched-lengths.md).
+Length matching adds trombone-style meanders to match route lengths within groups. Useful for DRAM DQ/DQS signals. At the end of a whole-board route the nets of a board's own length and skew rules and of its DDR memories, and the two lines of each fast pair, are matched without any of these options: see [Matched Lengths](matched-lengths.md).
 
 | Option | Default | Description |
 |--------|---------|-------------|

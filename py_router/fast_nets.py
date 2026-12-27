@@ -1,0 +1,108 @@
+"""Which differential pairs of a board are fast: by what they are called, and by what the board's records say of them.
+
+BY NAME. A designer names a net after the link it belongs to (`/PCIE_TX0_P`, `CSI_CLK_N`), the maker of a part names its pins so (`PERp0`, `TXRXM_D`),
+and a connector that is made for one link says it as well (HDMI, SATA). Any of the three tells (link_of); this is the one place that knows the names. A pair
+that does without two lines of one length is told by none of them, or by a name of its own: USB 2, CAN, RS-485, sound, the two inputs of an amplifier.
+
+BY ITS DATASHEET, which goes before a name: the skill find-high-speed-nets reads there how far apart the lines of a link may arrive and records it on the
+board (save_length_groups). A record is for any group of nets, not for pairs alone.
+"""
+import collections
+import re
+
+#: {link: (what stands in the name of a net or of a pin, the connectors made for it by the name of their footprint or their value)}, whole words, in capitals
+LINKS = {
+    'PCIe': (r'PCIE?(X\d*)?\d*|PEX\d*|PE[RT]X?[PN]?\d*|OCULINK', r'PCIE\w*|PCIEXPRESS|OCULINK'),
+    # (the port's own D+ and D- are USB 2)
+    'USB 3': (r'(USB)?SS\d* [RT]X\w*|(USB)?SS[RT]X\w*|SUPERSPEED [RT]X\w*|USB3\w* (\d+ )?[RT]X\w*', None),
+    'SATA': (r'E?SATA\d*|SAS\d*', r'E?SATA|SFF8087'),
+    'HDMI, DVI or DisplayPort': (r'HDMI\d*|TMDS\d*|DVI\d*|DDMIC?\d*|[GF]PDI\d*|DISPLAYPORT|EDP\d*', r'HDMI|DISPLAYPORT|DVI'),
+    'MIPI': (r'MIPI\d*|M?CSI\d*|DSI\d*|[DC]PHY\d*|CAM\d* ([A-Z] )?(D\d*|CK\d*|CLK\d*)', None),
+    'LVDS': (r'(SUB|MINI)?LVDS\d*|SLVS\d*|FPDLINK\w*|GMSL\d*', None),
+    'Ethernet': (r'ETH(ERNET|\d*)|E?PHY\d*|S?GMII\d*|QSGMII\d*|XAUI\d*|XFI\d*|MDI[PN]?\d*|TRD[PN]?\d*|TXRX[PNM]?|BI D[A-D]', r'Q?SFP'),
+    'serial video': (r'(3G|6G|12G)?SDI\d*', None),
+    "a memory's strobe or clock": (r'L?P?DDR\d*\w?|[LU]?R?DQS[LU]?\d*|WCK\d*', None),
+}
+#: What a pair of any fast link may be called, whichever it is; but not where a slow one is named beside it
+ANY = {'a clock': r'REFCLK\d*|SYSREF\d*|[A-Z]?CLK\d*|CK\d*', 'a serial link': r'SERDES\d*|GT[XPHYZ]E?\d*|MGT\w*|JESD\d*|SRIO\d*|LTPI|[TR]X[DC]?[PN]?\d*'}
+SLOW = r'USB\d*|UART\d*|CAN(FD)?\d*|RS(232|422|485)|MODBUS|DMX\d*|DALI|I2S\d*|AUDIO|SPDIF'
+#: A pin that can be many things is named after what it could be, not after what it is: an FPGA's, one of a controller's port
+MANY = re.compile(r'^IO|^GPIO|^P[A-K]\d|^P[BLRT]\d+[A-D]\b|/')
+
+
+def words(name):
+    """the words of NAME in capitals, a space between them; a dash inside one is no end of it (PCI-E, RS-485)"""
+    name = re.sub(r'(?<=[a-z])(?=[A-Z])', '_', re.sub(r'\b(PCI|RS|FPD|USB|C|D|SFF)-(?=\w)', r'\1', name or ''))
+    return ' '.join(w for w in re.split(r'[^A-Z0-9]+', name.upper()) if w)
+
+
+def link_of(names, pins=(), connectors=()):
+    """the fast link that a differential pair belongs to by the NAMES of its nets, the functions of the PINS they go to and the names of the
+    CONNECTORS they end at; None for one that nothing calls fast"""
+    told, at = [words(n) for n in names] + [words(n) for n in pins if not MANY.search(n or '')], [words(n) for n in connectors]
+    has = lambda pattern, its: bool(pattern) and any(re.search(rf'(?<!\S)(?:{pattern})(?!\S)', w) for w in its)          # noqa: E731
+    for link, (its, made_for_it) in LINKS.items():
+        if has(its, told) or has(made_for_it, at):
+            return link
+    return None if has(SLOW, told) else next((link for link, its in ANY.items() if has(its, told)), None)
+
+
+def link_of_nets(pcb, nets):
+    """link_of the NETS {id} of one pair, or of one that runs on through parts in series, on the board PCB"""
+    from kicad_parser import non_aperture_pads
+    pads = [q for n in nets for q in pcb.pads_by_net.get(n, ())]
+    parts = {r: pcb.footprints[r] for r in {q.component_ref for q in pads} if r in pcb.footprints}
+    # (a part of two pads is no end of a link, and its pins have no function)
+    ends = {r for r, fp in parts.items() if len(non_aperture_pads(fp)) > 2}
+    named = lambda r: ((parts[r].footprint_name or '').split(':')[-1], getattr(parts[r], 'value', '') or '')             # noqa: E731
+    return link_of([pcb.nets[n].name for n in nets], [q.pinfunction for q in pads if q.component_ref in ends], [w for r in sorted(ends) for w in named(r)])
+
+
+def save_length_groups(board_path, groups):
+    """Record on the board how far apart the nets of its fast links may be, as their datasheets say: GROUPS {name: {'nets': [net, ...], 'tolerance_mm' or
+    'tolerance_ps': .., 'within_pairs': True, 'by': [net, ...], 'why': '...'}}. Two nets are a pair whatever they are called; of more, 'within_pairs' holds the
+    two lines of each pair among them to each other, and without it every net is held to the others, or to the strobe or clock named in 'by'. A pair that runs
+    on through a capacitor or a resistor is named by its two nets on either side. Replaces what was recorded. ValueError, with all that is wrong, where a net is not on
+    the board or a group does not say what it allows"""
+    from kicad_parser import parse_kicad_pcb
+    from net_queries import find_differential_pairs
+    from protected_nets import persist_length_groups, pro_path_for_board
+    pcb = parse_kicad_pcb(board_path)
+    ids, wrong, known = {n.name: i for i, n in pcb.nets.items() if n.name}, [], {'nets', 'tolerance_mm', 'tolerance_ps', 'within_pairs', 'by', 'why'}
+    for name, g in groups.items():
+        nets, by = list(dict.fromkeys(g.get('nets') or ())), list(g.get('by') or ())
+        wrong += [f'{name}: no net {n!r} on the board' for n in dict.fromkeys((*nets, *by)) if n not in ids]
+        wrong += [f'{name}: {k!r} is no word of a group' for k in g if k not in known]
+        given = [g[k] for k in ('tolerance_mm', 'tolerance_ps') if g.get(k) is not None]
+        if len(given) != 1 or not isinstance(given[0], (int, float)) or not given[0] > 0:
+            wrong.append(f"{name}: one of 'tolerance_mm' and 'tolerance_ps' has to be a number above 0")
+        if len(nets) < 2:
+            wrong.append(f'{name}: fewer than two nets')
+        if by and not set(by) <= set(nets):
+            wrong.append(f"{name}: the nets of 'by' belong among its 'nets'")
+        if g.get('within_pairs') and by:
+            wrong.append(f"{name}: 'within_pairs' and 'by' exclude each other")
+        if len(nets) > 2 and g.get('within_pairs'):
+            two = {n for q in find_differential_pairs(pcb, nets).values() if {q.p_net_name, q.n_net_name} <= set(nets) for n in (q.p_net_name, q.n_net_name)}
+            wrong += [f'{name}: {n!r} has no partner in it by its name (record such a pair as a group of its two nets)' for n in nets if n in ids and n not in two]
+        elif len(nets) > 2 and g.get('tolerance_ps'):
+            on = collections.Counter(r for n in nets if n in ids for r in {p.component_ref for p in pcb.pads_by_net.get(ids[n], ())})
+            part, most = max(on.items(), key=lambda t: t[1], default=(None, 0))
+            if most < len(nets):
+                wrong.append(f'{name}: a time is taken from one part, and only {most} of its {len(nets)} nets go to {part}: name the nets between one part and the next')
+    if wrong:
+        raise ValueError('; '.join(wrong))
+    return persist_length_groups(pro_path_for_board(board_path), groups)
+
+
+def recorded_groups(pcb, board):
+    """[(name, [net ids], {'mm' or 'ps': tolerance}, [ids of the strobe or clock], whether it holds for the two lines of each pair)] recorded on the board PCB, read
+    from the file BOARD, of those of whose nets at least two are still on it"""
+    from protected_nets import read_length_groups_for_pcb_data
+    ids, out = {n.name: i for i, n in pcb.nets.items() if n.name}, []
+    for name, g in sorted(read_length_groups_for_pcb_data(pcb, board).items()):
+        nets = [ids[n] for n in dict.fromkeys(g.get('nets') or ()) if n in ids]
+        most = {u: float(g['tolerance_' + u]) for u in ('mm', 'ps') if g.get('tolerance_' + u)}
+        if len(nets) > 1 and len(most) == 1:
+            out.append((name, nets, most, [ids[n] for n in g.get('by') or () if n in ids], bool(g.get('within_pairs')) or len(nets) == 2))
+    return out

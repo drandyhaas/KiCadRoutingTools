@@ -1842,8 +1842,16 @@ def main():
         pairs = find_differential_pairs(pcb_data)
         print(f"\nDifferential Pairs ({len(pairs)} found):")
         if pairs:
-            for p, n in pairs:
-                print(f"  {p}  /  {n}")
+            from fast_nets import link_of_nets
+            ids = {net.name: i for i, net in pcb_data.nets.items()}
+            links = [link_of_nets(pcb_data, [ids[p], ids[n]]) for p, n in pairs]
+            for (p, n), link in zip(pairs, links):
+                print(f"  {p}  /  {n}" + (f"    fast: {link}" if link else ''))
+            if any(links):
+                print("  ('fast' by the names of their nets, pins and connectors: "
+                      "match_lengths.py draws the two\n  lines of such a pair "
+                      "equally long at the end; a datasheet's own tolerance goes "
+                      "first,\n  recorded by the skill find-high-speed-nets)")
         else:
             print("  None detected")
         print()
