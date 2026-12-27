@@ -20,9 +20,10 @@ still waits for its copper may need the room for a via (#958). Here every net is
 - a way is changed for one that is shorter, or as long with fewer corners, at 0, 45 and 90 degrees, clear of all that the
   router keeps clear of (pcb_modification.track_clears_fn) and of the bare openings of the mask, and that cuts no other net's
   pour in two, though another layer may join the parts;
-- the two tracks of a PAIR are pulled together, where both run the same way at one distance (pull_pairs): the line half way
-  between them is pulled as a single track is, and both are drawn from it, or neither. The gap between them stays, and so does
-  the difference of their lengths. Where they do not -- one turns into its pad, the two were laid as singles --, either goes by
+- the two tracks of a PAIR are pulled together, where both run the same way at one distance, but for what the grid they were laid
+  on makes of it (pull_pairs, ON_GRID): the line half way between them is pulled as a single track is, and both are drawn from it, or
+  neither. A piece that stays keeps its distance, a new one has the distance the two go at most of their way, and they come out no
+  more different in length. Where they do not -- one turns into its pad, the two were laid as singles --, either goes by
   itself like a single track, where no more of the pair's way comes out apart, or nearer than its class asks, and the two no more
   different in length;
 - of a net that was pulled, what joins nothing any more goes, as the route step takes it out of its own copper; and of a net with a
@@ -69,6 +70,9 @@ BESIDE = 1.0
 NECK = 0.02
 #: (mm) What two distances may differ by and be one, and how far two members have to run beside each other where a stretch begins and ends
 SAME, BEGIN = 1e-3, 0.02
+#: (mm) ...and by what the grid the two were laid on may make of one distance: 0.2 mm apart on a straight they stand 0.212 apart on a diagonal, the nearest to it there, and
+#: 0.3 at the tip of a bend: up to a cell of 0.1 mm
+ON_GRID = 0.1 + SAME
 #: (mm) A track that runs past a via's middle no farther aside than this is drawn to the middle itself: KiCad asks for the point to its last digit
 KICAD_HAIR = 2.5e-3
 
@@ -458,8 +462,9 @@ def _way(a, b):
 
 
 def stretches(ps, ns):
-    """Where two members of a pair go together: [(layer, width, P's run, its first piece, N's run, its first piece, the pieces, how far
-    N lies to the left of P)], the same directions piece by piece at one distance. A run of N that is walked the other way comes turned."""
+    """Where two members of a pair go together: [(layer, width, P's run, its first piece, N's run, its first piece, the pieces, [how far N
+    lies to the left of P along each])], the same directions piece by piece at one distance, but for what the grid makes of it
+    (ON_GRID). A run of N that is walked the other way comes turned."""
     found = []
     for a, (layer, width, pa, _t) in enumerate(ps):
         ways = [_way(*q) for q in zip(pa, pa[1:])]
@@ -477,26 +482,26 @@ def stretches(ps, ns):
                     return min(along(pa[k + 1]), along(pb_[l + 1])) - max(0.0, along(pb_[l]))
                 for i in range(len(ways)):
                     for j in range(len(others)):
-                        side, m = None, 0
+                        offs, m = [], 0
                         while i + m < len(ways) and j + m < len(others):
                             (dx, dy), (ex, ey), p, q = ways[i + m], others[j + m], pa[i + m], pb_[j + m]
-                            off = dx * (q[1] - p[1]) - dy * (q[0] - p[0])
-                            if dx * ex + dy * ey < 1 - 1e-9 or not width < abs(off) <= BESIDE + SAME or side is not None and abs(off - side) > SAME:
+                            offs.append(dx * (q[1] - p[1]) - dy * (q[0] - p[0]))
+                            if dx * ex + dy * ey < 1 - 1e-9 or not width < abs(offs[m]) <= BESIDE + SAME or max(offs) - min(offs) > ON_GRID:
                                 break
-                            side, m = off if side is None else side, m + 1
+                            m += 1
                         while m > 1 and beside(i + m - 1, j + m - 1) < BEGIN:
                             m -= 1
                         if m > 1 and beside(i, j) >= BEGIN:
-                            found.append((m, a, i, b, j, turned, side))
+                            found.append((m, a, i, b, j, turned, offs[:m]))
     out, used = [], set()
-    for m, a, i, b, j, turned, side in sorted(found, key=lambda f: (-f[0], f[1:])):
+    for m, a, i, b, j, turned, offs in sorted(found, key=lambda f: (-f[0], f[1:])):
         last = len(ns[b][3]) - 1
         its = {('P', a, i + k) for k in range(m)} | {('N', b, last - j - k if turned else j + k) for k in range(m)}
         if its & used:
             continue
         used |= its
         n = (*ns[b][:2], ns[b][2][::-1], ns[b][3][::-1]) if turned else ns[b]
-        out.append((ps[a][0], ps[a][1], ps[a], i, n, j, m, side))
+        out.append((ps[a][0], ps[a][1], ps[a], i, n, j, m, offs))
     return out
 
 
@@ -506,18 +511,20 @@ def _sharp(points):
     return sum(d[0] * e[0] + d[1] * e[1] < 0.7 for d, e in zip(ways, ways[1:]))
 
 
-def legs_beside(line, side):
-    """P's and N's corners, half SIDE to the right and to the left of LINE (N on the left where SIDE is positive); None where a piece of
-    one would go back, or the line turns by more than 90 degrees"""
+def legs_beside(line, sides):
+    """P's and N's corners, half as far to the right and to the left of each piece of LINE as SIDES says of it (N on the left where that is
+    positive); None where a piece of one would go back, or the line turns by more than 90 degrees, or the distance changes where it does
+    not turn"""
     ways, legs = [_way(*q) for q in zip(line, line[1:])], ([], [])
     for k, (x, y) in enumerate(line):
-        (dx, dy), (ex, ey) = ways[max(k - 1, 0)], ways[min(k, len(ways) - 1)]
-        turn = 1 + dx * ex + dy * ey
-        if turn < 1 - 1e-6:
+        i, j = max(k - 1, 0), min(k, len(ways) - 1)
+        (dx, dy), (ex, ey), g, h = ways[i], ways[j], sides[i] / 2, sides[j] / 2
+        across = dx * ey - dy * ex
+        if dx * ex + dy * ey < -1e-6 or abs(across) < 1e-6 and abs(g - h) > SAME / 20:
             return None
-        ox, oy = -(dy + ey) / turn, (dx + ex) / turn
-        for leg, h in zip(legs, (-side / 2, side / 2)):
-            leg.append((x + h * ox, y + h * oy))
+        ox, oy = (-dy * g, dx * g) if abs(across) < 1e-6 else ((ex * g - dx * h) / across, (ey * g - dy * h) / across)
+        for leg, way in zip(legs, (-1, 1)):
+            leg.append((x + way * ox, y + way * oy))
     if any((q[0] - p[0]) * d[0] + (q[1] - p[1]) * d[1] <= 0 for leg in legs for p, q, d in zip(leg, leg[1:], ways)):
         return None
     return legs
@@ -568,12 +575,13 @@ class _BesidePartner:
         return may_lie
 
 
-def pulled(stretch, asks):
+def pulled(stretch, side, asks):
     """(P's corners, N's corners) of a stretch when the line half way between its two members is pulled straight, or None. ASKS: the
-    question may_lie(a, b) for a piece of P's track, and of N's. Both keep the ends they have and the direction they have there. No
-    corner of more than 45 degrees comes in: the two are farther apart round it."""
+    question may_lie(a, b) for a piece of P's track, and of N's. Both keep the ends they have and the direction they have there, and the
+    distance they have along a piece that stays; along a new one they go SIDE apart. No corner of more than 45 degrees comes in: the two
+    are farther apart round it."""
     from pcb_modification import _SMOOTH_DEGENERATE_LEG, octolinear_ways
-    _layer, _width, p, i, n, j, m, side = stretch
+    _layer, _width, p, i, n, j, m, offs = stretch
     pp, pn = p[2][i:i + m + 1], n[2][j:j + m + 1]
     middle = lambda a, b: ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)                                            # noqa: E731
 
@@ -584,10 +592,26 @@ def pulled(stretch, asks):
     first, last = _way(pp[0], pp[1]), _way(pp[-2], pp[-1])
     line = [end(pp[0], pn[0], first), *map(middle, pp[1:-1], pn[1:-1]), end(pp[-1], pn[-1], (-last[0], -last[1]))]
     same = lambda d, e: d[0] * e[0] + d[1] * e[1] > 1 - 1e-9                                                # noqa: E731
+    was_apart = [(a, b, _way(a, b), off) for a, b, off in zip(line, line[1:], offs)]
+
+    def apart(corners):
+        """how far the two go apart along each piece of the line with those CORNERS; None where its one piece would have to be both ends'"""
+        out = []
+        for a, b in zip(corners, corners[1:]):
+            d = _way(a, b)
+            along = lambda q: (q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]                                    # noqa: E731
+            on = [off for p, q, e, off in was_apart if same(d, e) and abs((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]) <= SAME / 10
+                  and along(p) <= math.dist(a, b) + SAME and along(q) >= -SAME]
+            ends = [off for c, e, off in ((a, line[0], offs[0]), (b, line[-1], offs[-1])) if c == e]
+            if len(ends) > 1 and abs(ends[0] - ends[1]) > SAME / 20:
+                return None
+            out.append(ends[0] if ends else min(on, key=lambda off: (round(abs(off - side), 6), off)) if on else side)
+        return out
 
     def may_lie(corners, before):
         """the two legs of the line with those CORNERS, in place of the one with the corners BEFORE, if they may lie"""
-        legs = legs_beside(corners, side) if _sharp(corners) <= _sharp(before) else None
+        sides = apart(corners) if _sharp(corners) <= _sharp(before) else None
+        legs = legs_beside(corners, sides) if sides else None
         return legs if legs and all(ask(a, b) for leg, ask in zip(legs, asks) for a, b in zip(leg, leg[1:])) else None
 
     def lies(poly, a, b, points):
@@ -704,17 +728,25 @@ def pull_pairs(pcb, config, pairs, free):
     for ids in ticking(pairs):
         runs, beside = [own_runs(pcb, i, free, into_pads=True) for i in ids], set()
         for stretch in stretches(*runs):
-            layer, width, p, i, n, j, m, side = stretch
-            was = [[s for its in run[3][k:k + m] for s in its] for run, k in ((p, i), (n, j))]
-            beside.update(id(s) for its in was for s in its)
-            got = pulled(stretch, [q.of(a, b, layer, width, x, y) for q, a, b, x, y in zip(asks, ids, ids[::-1], was, was[::-1])])
+            layer, width, p, i, n, j, m, offs = stretch
+            was, one = [[s for its in run[3][k:k + m] for s in its] for run, k in ((p, i), (n, j))], max(offs) - min(offs) <= SAME
+            if one:
+                beside.update(id(s) for its in was for s in its)
+            # (a new piece as far apart as the two go along most of their way)
+            along = {}
+            for off, *q in zip(offs, p[2][i:], p[2][i + 1:]):
+                along[round(off, 4)] = along.get(round(off, 4), 0.0) + math.dist(*q)
+            side = min(offs, key=lambda off: (-round(along[round(off, 4)], 3), round(off, 4)))
+            got = pulled(stretch, side, [q.of(a, b, layer, width, x, y) for q, a, b, x, y in zip(asks, ids, ids[::-1], was, was[::-1])])
             if not got:
                 continue
             # (a straight piece that stays keeps its tracks)
             old = [{(run[2][q], run[2][q + 1]): run[3][q] for q in range(k, k + m)} for run, k in ((p, i), (n, j))]
             new = [[Segment(*a, *b, width, layer, i_) for a, b in zip(leg, leg[1:]) if (a, b) not in its] for i_, leg, its in zip(ids, got, old)]
             stay = {id(s) for leg, its in zip(got, old) for q in zip(leg, leg[1:]) for s in its.get(q, ())}
-            together += board.lay(ids, {abs(side) - width, pairs[ids]}, [(i_, layer, width, [s for s in w if id(s) not in stay], x) for i_, w, x in zip(ids, was, new)])
+            if board.lay(ids, {abs(side) - width, pairs[ids]}, [(i_, layer, width, [s for s in w if id(s) not in stay], x) for i_, w, x in zip(ids, was, new)], level=not one):
+                together += 1
+                beside.update(id(s) for its in was for s in its)
         for i_, its in zip(ids, runs):
             for run in its:
                 gaps = {pairs[ids], config.clearance}

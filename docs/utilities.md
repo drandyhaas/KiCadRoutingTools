@@ -3451,7 +3451,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    move reaches stays.
    The two tracks of a pair are
    pulled together where they run side by side, both or neither, at the gap they
-   have; elsewhere either by itself, where the two come out no farther apart, no
+   have (laid on a grid they stand a little farther apart on a diagonal, or at the
+   tip of a bend, than on a straight: a new piece has the gap of most of their way);
+   elsewhere either by itself, where the two come out no farther apart, no
    nearer than their class asks and no more different in length. Vias and joints stay, and so does the copper whose shape was asked for:
    tracks of the board the run was given (`--given`), matched groups, nets of a
    declared impedance, nets that keep to a length or skew rule of the board now, and

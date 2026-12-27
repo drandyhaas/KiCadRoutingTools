@@ -15,7 +15,9 @@ corners half the pair's distance off the line between them (pull_straight.legs_b
    rule of the board that it keeps (H), and, without --given, a locked one (L); with --given L is pulled and locked again;
 4. ONLY ONE MEMBER STEPS (O): the other stays, and that one is pulled by itself: no longer apart than it was, no more different in
    length; not where it would be either, nor nearer than the gap of its class for longer than it was (K). Where one straight way for all
-   of its steps would be, a part of them is asked (Q: a little less steep than the other, in steps, after a jog of both): it comes to run beside the other;
+   of its steps would be, a part of them is asked (Q: a little less steep than the other, in steps, after a jog of both): it comes to run beside the other.
+   ON THE GRID (R): two that wind together, 0.2 mm apart on the straights, 0.212 on the diagonals, 0.3 at the tip, as a grid lays them, are pulled together
+   as well: every new piece 0.2 apart, the ends in the lines they had;
 5. BOTH OR NEITHER: where either may not lie, where the new way of either cuts a pour from a pad, or would part a net, or the
    pair would come out more apart than it was, both stay;
 6. NO SHARP CORNER comes in, and one that is there may go;
@@ -43,6 +45,7 @@ from run_utils import evidence, tool                                     # noqa:
 from test_pour_last import BAD, N, check, read, writer                   # noqa: E402
 
 W, SIDE = 0.1, 0.2
+legs = lambda line, side: PS.legs_beside(line, [side] * (len(line) - 1))                                 # noqa: E731
 FAR = {'V': 0.45, 'T': 0.35}                # (a pair as wide as its vias or the pads on it ask)
 
 
@@ -57,7 +60,7 @@ def line(x, y, steps, along=2.0, aside=1.0):
 
 def pair(name, pts, side=SIDE):
     """{net: its corners} of the pair beside that line"""
-    return dict(zip((name + '_P', name + '_N'), PS.legs_beside(pts, side)))
+    return dict(zip((name + '_P', name + '_N'), legs(pts, side)))
 
 
 def ways():
@@ -66,7 +69,7 @@ def ways():
         out.update(pair(f'B{k + 1}', line(2, 5 + 0.62 * k, 9)))
     for name, x, y in (('V', 5, 20), ('G', 5, 30), ('L', 30, 30), ('M', 5, 40), ('I', 30, 40), ('H', 5, 50), ('T', 30, 50)):
         out.update(pair(name, line(x, y, 4), FAR.get(name, SIDE)))
-    p, n = PS.legs_beside(line(5, 60, 4), SIDE)
+    p, n = legs(line(5, 60, 4), SIDE)
     out.update({'O_P': p, 'O_N': [(5, 64.9), (25, 64.9)]})      # (N flat below the last step of P)
     # (K: drawn at the board's clearance for four millimetres and at the wider gap of its class before and after)
     out.update({'K_P': [(30, 62), (50, 62)], 'K_N': [(30, 61.65), (34, 61.65), (34.15, 61.8), (38, 61.8), (38.15, 61.65), (50, 61.65)]})
@@ -76,6 +79,8 @@ def ways():
         n += [(round(n[-1][0] - 0.1, 4), n[-1][1]), (round(n[-1][0] - 0.6, 4), round(n[-1][1] + 0.5, 4))]
     out.update({'Q_P': [(28, 70.7), (22.2, 70.7), (22.1, 70.8), (22, 70.8), (21.9, 70.9), (21.8, 70.9), (14.6, 78.1), (13.5, 78.1)], 'Q_N': [*n, (n[-1][0] - 1.5, n[-1][1])]})
     out['W'] = line(2, 4.55, 9)
+    out['R_P'] = [(30, 73), (31, 73), (32, 74), (33, 74), (33.1, 73.9), (33.2, 73.9), (33.7, 73.4), (33.8, 73.4), (34.3, 73.9), (34.4, 73.9), (34.5, 74), (37, 74)]
+    out['R_N'] = [(30, 72.8), (31.1, 72.8), (32.1, 73.8), (32.9, 73.8), (33, 73.7), (33.1, 73.7), (33.7, 73.1), (33.8, 73.1), (34.4, 73.7), (34.5, 73.7), (34.6, 73.8), (37, 73.8)]
     return out
 
 
@@ -182,7 +187,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='pairs_straight_') as td:
         nothing_loose(td)
         every = ('B1', 'B2', 'B3', 'V', 'G', 'L', 'M', 'I', 'H', 'T', 'O', 'K', 'Q')
-        done = board(os.path.join(td, 'done.kicad_pcb'), every, locked=('L',))
+        done = board(os.path.join(td, 'done.kicad_pcb'), (*every, 'R'), locked=('L',))
         given = board(os.path.join(td, 'given.kicad_pcb'), ('G',))
         was = look(read(done))
         out = os.path.join(td, 'out.kicad_pcb')
@@ -197,7 +202,7 @@ def main():
                   all(y <= x + 1e-6 for x, y in zip(a.mm, b.mm)) and a.ends == b.ends and abs((a.mm[0] - a.mm[1]) - (b.mm[0] - b.mm[1])) < 1e-3
                   and abs(a.gap - b.gap) < 1e-3, f'{a.mm} -> {b.mm}, {a.gap:.4f} -> {b.gap:.4f}')
         check('1. no violation, no track at an odd angle', drc(done) == {} == drc(out) and not odd(pcb), f'{drc(done)} {drc(out)} {len(odd(pcb))}')
-        check('1. the step says how many pairs', '8 of 10 pair(s)' in said, said[-400:])
+        check('1. the step says how many pairs', '9 of 11 pair(s)' in said, said[-400:])
         rounds, PS.ROUNDS = PS.ROUNDS, 1
         one = read(done)
         PS.pull(one, done, read(given))
@@ -228,15 +233,18 @@ def main():
         q = [i for i, x in pcb.nets.items() if x.name.startswith('Q_')]
         apart = [diff_pair_coupling(b, *q, None, 0.375, obstruction=False)['uncoupled_mm'] for b in (read(done), pcb)]
         check('4. Q: a little less steep than the other one, in steps: it runs beside it', was['Q'].corners[1] == 31 and now['Q'].corners[1] <= 8 and apart[1] < apart[0] - 5, f"{was['Q'].corners} -> {now['Q'].corners}, apart {apart}")
+        check('4. R: laid on the grid, wound together, straight together', was['R'].corners == [10, 10] and now['R'].corners == [2, 2] and now['R'].ends == was['R'].ends
+              and abs(now['R'].gap - (SIDE - W)) < 1e-3 and all(b < a - 0.4 for a, b in zip(was['R'].mm, now['R'].mm)) and abs(now['R'].mm[0] - now['R'].mm[1]) < 0.05,
+              f"{was['R'].corners} -> {now['R'].tracks}, {was['R'].mm} -> {now['R'].mm}")
         # ---- 5
         L = line(0, 0, 3)
-        p, n = PS.legs_beside(L, SIDE)
+        p, n = legs(L, SIDE)
         run = lambda pts: ('F.Cu', W, pts, [[k] for k in range(len(pts) - 1)])                          # noqa: E731
         stretch = PS.stretches([run(p)], [run(n)])[0]
         yes, no = (lambda a, b: True), (lambda a, b: False)
-        got = PS.pulled(stretch, (yes, yes))
+        got = PS.pulled(stretch, SIDE, (yes, yes))
         check('5. two legs where both may lie', got and [len(q) for q in got] == [4, 4] and [q[0] for q in got] == [p[0], n[0]] and [q[-1] for q in got] == [p[-1], n[-1]], f'{got}')
-        check('5. none where P or N may not', PS.pulled(stretch, (yes, no)) is None and PS.pulled(stretch, (no, yes)) is None)
+        check('5. none where P or N may not', PS.pulled(stretch, SIDE, (yes, no)) is None and PS.pulled(stretch, SIDE, (no, yes)) is None)
         import pour_guard
         real, asked = (pour_guard.PourSplitCheck.cut, pour_guard.PourSplitCheck.__init__), []
         pour_guard.PourSplitCheck.__init__ = lambda self, *a, **k: (real[1](self, *a, **k), setattr(self, 'zones', self.zones or [1]))[0]
@@ -267,17 +275,17 @@ def main():
         check('5. none that would leave the pair more apart than it was', moved == (0, 0))
         # ---- 6
         square = [(0, 0), (3, 0), (3, 3), (6, 3), (6, 6)]
-        p, n = PS.legs_beside(square, SIDE)
-        got = PS.pulled(PS.stretches([run(p)], [run(n)])[0], (yes, yes))
+        p, n = legs(square, SIDE)
+        got = PS.pulled(PS.stretches([run(p)], [run(n)])[0], SIDE, (yes, yes))
         sharp = lambda pts: sum(1 for a, b, c in zip(pts, pts[1:], pts[2:]) if PS._way(a, b)[0] * PS._way(b, c)[0] + PS._way(a, b)[1] * PS._way(b, c)[1] < 0.7)   # noqa: E731
         check('6. square corners go', sharp(p) == 3 and got and max(map(sharp, got)) == 0, f'{got}')
         bay = [(0, 0), (2, 2), (4, 2), (6, 0)]          # (along the bay's floor; cut off, it is a square corner deeper in)
-        p, n = PS.legs_beside(bay, SIDE)
+        p, n = legs(bay, SIDE)
         only = lambda a, b: min(a[1], b[1]) > -0.5 and not (min(a[1], b[1]) < 0.5 and abs(a[0] - b[0]) > 3)          # noqa: E731
-        got = PS.pulled(PS.stretches([run(p)], [run(n)])[0], (only, only))
+        got = PS.pulled(PS.stretches([run(p)], [run(n)])[0], SIDE, (only, only))
         check('6. ...none comes in', got is None or max(map(sharp, got)) == 0, f'{got}')
         check('6. a line that turns back has no legs, nor one with a piece too short for a corner',
-              PS.legs_beside([(0, 0), (2, 0), (1, 1)], SIDE) is None and PS.legs_beside([(0, 0), (2, 0), (2.05, 0.05), (2.05, 3)], 0.4) is None)
+              legs([(0, 0), (2, 0), (1, 1)], SIDE) is None and legs([(0, 0), (2, 0), (2.05, 0.05), (2.05, 3)], 0.4) is None)
         # ---- 7
         from kicad_parser import Segment
         S = lambda *q, w=W, layer='F.Cu', net=1: Segment(*q, w, layer, net)                             # noqa: E731
@@ -294,14 +302,14 @@ def main():
               f"{size(runs([a, b, c]))} {size(runs([a, b, c], [via]))} {size(runs([a, b, c], (), [at_pad]))} {size(runs([a, b, c, S(2, 0, 2, 5)]))} {size(runs([a, b, S(3, 1, 5, 1, w=0.2)]))}")
         check('7. a track that a via of the net stands on is in none', size(runs([a, b, c], [NS(x=1, y=0.05, size=0.4, net_id=1)])) == [2])
         check('7. two pieces in one line are one', [len(r[2]) for r in runs([a, S(2, 0, 4, 0), S(4, 0, 5, 1)])] == [3])
-        p, n = PS.legs_beside(L, SIDE)
+        p, n = legs(L, SIDE)
         back = PS.stretches([run(p)], [run(n[::-1])])
         check('7. a stretch, also where one member is drawn the other way round', len(back) == 1 and back[0][6] == len(L) - 1 and back[0][4][2][0] == n[0], f'{back[0][5:]}')
         jogs = [(0, 0), (2, 0), (2.01, 0.01), (2.2, 0.01), (2.21, 0), (4, 0), (5, 1), (7, 1)]
-        p_, n_ = PS.legs_beside(jogs, SIDE)
+        p_, n_ = legs(jogs, SIDE)
         check('7. ...and across a jog of 10 um, in one run though its pieces lie on each other', size(runs([S(*a, *b) for a, b in zip(p_, p_[1:])])) == [7]
               and [q[6] for q in PS.stretches([run(p_)], [run(n_)])] == [7], f'{[q[6] for q in PS.stretches([run(p_)], [run(n_)])]}')
-        wide = PS.legs_beside(L, 0.6)[1]
+        wide = legs(L, 0.6)[1]
         check('7. none at two distances', PS.stretches([run(p)], [run(n[:3] + wide[3:])])[0][6] < len(L) - 1)
         b = read(done)
         ids = tuple(sorted(i for i, x in b.nets.items() if x.name.startswith('B3_')))
