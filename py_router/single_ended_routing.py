@@ -4626,12 +4626,15 @@ def _rung_search_pair(config, pcb_data):
 
 
 def _edge_span_mm(sources, targets, grid_step):
-    """Min source->target span (mm): a cheap 'is this a short escape vs a trunk' proxy."""
-    best = float('inf')
-    for s in sources:
-        for t in targets:
-            best = min(best, math.hypot(s[0] - t[0], s[1] - t[1]))
-    return best * grid_step
+    """Min source->target span (mm): a cheap 'is this a short escape vs a trunk' proxy. Both are grid cells, so the squares
+    are whole numbers; a pour offers thousands of them on either side, so they are taken as arrays, some rows at a time."""
+    a, b = (np.array([c[:2] for c in cells], dtype=np.float64).reshape(-1, 2) for cells in (sources, targets))
+    if not len(a) or not len(b):
+        return float('inf')
+    rows = max(1, 1_000_000 // len(b))
+    best = min(float(((a[i:i + rows, :1] - b[:, 0]) ** 2 + (a[i:i + rows, 1:] - b[:, 1]) ** 2).min())
+               for i in range(0, len(a), rows))
+    return math.sqrt(best) * grid_step
 
 
 def _place_shrunk_via_in_pad(pad_obj, obstacles, config, pcb_data, net_id,

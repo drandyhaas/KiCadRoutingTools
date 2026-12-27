@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
-"""The order pour-launch offers a region's cells in (single_ended_routing._best_first) and the fill model's disc
-(plane_fill_model._dilate_disc) are those of the plain loops they stand for, to the last bit.
+"""The order pour-launch offers a region's cells in (single_ended_routing._best_first), the fill model's disc
+(plane_fill_model._dilate_disc) and how near two sets of cells come (single_ended_routing._edge_span_mm) are those of the
+plain loops they stand for, to the last bit.
 
 1. _best_first against every cell scored and sorted one by one: cells on a grid, so that many lie equally far off, some
    exactly on the radius; copper cells among them; taken whole and taken a dozen at a time.
    _CopperNear against each copper cell measured one by one, cells exactly on the radius among them.
 2. _dilate_disc against one shift an offset, masks smaller than the disc and radii on and between whole cells.
+3. _edge_span_mm against each pair of cells measured; and a pour's cells against a net's, 40 million pairs, in under a
+   second: measured pair by pair they were a fifth of a whole route step on a board with one ground pour.
 """
 import itertools
+import math
 import os
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 import numpy as np                                            # noqa: E402
 import plane_fill_model as PFM                                # noqa: E402
-from single_ended_routing import _best_first, _CopperNear     # noqa: E402
+from single_ended_routing import _best_first, _CopperNear, _edge_span_mm     # noqa: E402
 
 FAILS = []
 
@@ -96,6 +101,22 @@ def main():
         r = float(rng.choice([0.0, 0.4, 1.0, 2 ** 0.5, 2.0, 2.5, 5.0, 7.07, float(rng.random()) * 12]))
         same &= np.array_equal(PFM._dilate_disc(m, r), disc_by_offsets(m, r))
     expect(same, 'the cells one shift an offset gives')
+    print('3. how near two sets of cells come')
+
+    def cells(n, far=4000):
+        return [(int(i), int(j), int(k)) for i, j, k in zip(*rng.integers(0, far, (2, n)), rng.integers(0, 6, n))]
+    same = True
+    for _ in range(300):
+        a, b = cells(int(rng.integers(1, 40)), int(rng.choice([5, 60, 4000]))), cells(int(rng.integers(1, 40)))
+        step = float(rng.choice([0.05, 0.1, 0.025]))
+        same &= _edge_span_mm(a, b, step) == min(math.hypot(s[0] - t[0], s[1] - t[1]) for s in a for t in b) * step
+    expect(same, 'the distance the pairs give one by one')
+    expect(_edge_span_mm([], cells(3), 0.1) == _edge_span_mm(cells(3), [], 0.1) == float('inf'), 'no cell: no distance')
+    a, b = cells(20_000), cells(2_000)
+    t = time.process_time()
+    _edge_span_mm(a, b, 0.1)
+    t = time.process_time() - t
+    expect(t < 1.0, f'20,000 cells against 2,000 in under a second of the processor ({t:.2f} s)')
     print(f'\n{len(FAILS)} failure(s)' if FAILS else '\nPASS')
     return 1 if FAILS else 0
 
