@@ -2525,7 +2525,8 @@ def add_board_edge_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
     # cannot ride the hole, and no edge-parallel corridor is exposed (the reach-
     # exemption disk that let chocofi's row0 hug the edge is gone).
     layer_exempt = _edge_band_pad_layer_exemption(
-        pcb_data, coord, edge_clearance, layer_list, board_outlines, board_bounds)
+        pcb_data, coord, edge_clearance, layer_list, board_outlines, board_bounds,
+        max(track_expand, via_expand) + 5)
 
     if board_outlines:
         # Use polygon-based blocking for non-rectangular boards
@@ -2605,7 +2606,7 @@ def track_edge_point_test(pcb_data: PCBData, config: GridRouteConfig,
 
 
 def _edge_band_pad_layer_exemption(pcb_data, coord: GridCoord, edge_clearance: float,
-                                   layer_list, board_outlines, bounds):
+                                   layer_list, board_outlines, bounds, margin: int):
     """Per-layer cells of an in-band pad's OWN copper that lie ON the board --
     exempt from the board-edge TRACK keep-out (#441). A pad whose copper reaches
     into the edge-clearance band (an edge connector / edge-mounted part) must stay
@@ -2613,7 +2614,11 @@ def _edge_band_pad_layer_exemption(pcb_data, coord: GridCoord, edge_clearance: f
     cell past the actual board edge -- so a foreign net cannot ride the hole (it
     would short the pad) and no edge-parallel corridor is exposed. Returns
     ``{layer_idx: set(packed gx<<32 | gy&0xFFFFFFFF)}``; ``{}`` when no pad reaches
-    the band (the common edge-honoring board)."""
+    the band (the common edge-honoring board).
+
+    `margin`: how many cells past the bounds the band is stamped. A pad farther
+    out has no cell in it: of a window that is every pad of the board but the
+    few on it or beside it."""
     min_x, min_y, max_x, max_y = bounds
     layer_index = {name: i for i, name in enumerate(layer_list)}
     step = coord.grid_step
@@ -2621,11 +2626,16 @@ def _edge_band_pad_layer_exemption(pcb_data, coord: GridCoord, edge_clearance: f
     gmnx, gmny = coord.to_grid(min_x, min_y)
     gmxx, gmxy = coord.to_grid(max_x, max_y)
     exempt: Dict[int, set] = {}
+    far_x0, far_x1 = (gmnx - margin - 2) * step, (gmxx + margin + 2) * step
+    far_y0, far_y1 = (gmny - margin - 2) * step, (gmxy + margin + 2) * step
     for fp in pcb_data.footprints.values():
         for pad in fp.pads:
             if getattr(pad, 'pad_type', '') == 'np_thru_hole':
                 continue
             hx, hy = pad.size_x / 2.0, pad.size_y / 2.0
+            if not (far_x0 - hx - hy < pad.global_x < far_x1 + hx + hy
+                    and far_y0 - hx - hy < pad.global_y < far_y1 + hx + hy):
+                continue
             half = max(hx, hy)
             # Coarse pre-filter: only pads whose copper can reach the band matter.
             if not (pad.global_x - half < min_x + edge_clearance or
@@ -2913,6 +2923,14 @@ def _add_polygon_edge_obstacles(obstacles: GridObstacleMap, polygons,
         ring_edges.append((poly_arr[:, 0], poly_arr[:, 1],
                            np.roll(poly_arr[:, 0], -1), np.roll(poly_arr[:, 1], -1)))
     x1, y1, x2, y2 = (np.concatenate([e[i] for e in ring_edges]) for i in range(4))
+
+    # (a window well inside the board: no edge within reach of it, and one cell on the board as all the others are)
+    away = max(max(t for t, _ in track_groups), via_edge_clearance) + coord.grid_step
+    if not np.any((np.maximum(x1, x2) >= gx_lo * coord.grid_step - away) & (np.minimum(x1, x2) <= gx_hi * coord.grid_step + away)
+                  & (np.maximum(y1, y2) >= gy_lo * coord.grid_step - away) & (np.minimum(y1, y2) <= gy_hi * coord.grid_step + away)):
+        at = np.array([gx_lo * coord.grid_step]), np.array([gy_lo * coord.grid_step])
+        if any(_scanline_inside_rows(*at, *edges).any() for edges in ring_edges):
+            return
 
     # #423: process the bounding box in horizontal ROW BANDS instead of one
     # whole-board array. On a large sparse board (split keyboard) the off-board
