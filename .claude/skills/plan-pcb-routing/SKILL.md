@@ -3960,9 +3960,9 @@ still out of its limits, in ps and mm (below 0: too short); the log of its step 
 says what stands beside each, and which strobe or clock has gone astray
 (docs/matched-lengths.md): report them too. Of the fast pairs `pairs_left` names those whose
 two lines are still apart, `round_ways` each line that took a long way round, and
-`split_pairs` each pair whose two lines run on different layers, not side by side: faults of
-the route that no meander mends, so report them, and where the link matters go back and route that
-pair again (`route_diff.py` on its nets alone, first). Under `no_way` it names each net still open that no order of
+`not_side_by_side` each pair whose two lines run side by side for less than half of their way:
+faults of the route that no meander mends, so report them, and where the link matters go back
+and route that pair again (`route_diff.py` on its nets alone, first). Under `no_way` it names each net still open that no order of
 routing closes, with the pads, keep-outs or locked copper that shut it in: spend no
 further route step on it, report it as a finding about the placement or the board. In the GUI plan it is the `finish` action, which the converter
 makes of this line; by hand it is the Autorouter tab with *Finish only*.

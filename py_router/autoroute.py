@@ -178,8 +178,8 @@ each, which the plugin's Autorouter tab reads (and a script may):
                              each DDR group arrives (`memory_timing`), the fast
                              pairs whose two lines are still apart
                              (`pairs_left`), the lines that took a long way
-                             round (`round_ways`), the pairs whose lines run on
-                             different layers (`split_pairs`)
+                             round (`round_ways`), the pairs whose lines hardly
+                             run side by side (`not_side_by_side`)
 """
 from __future__ import annotations
 
@@ -1924,8 +1924,8 @@ def pairs_left(twos):
 
 def pairs_badly_laid(twos):
     """({a line: [the mm it runs, the mm of its partner]} of those of the pairs TWOS, as match_lengths.py said them, whose one line took a long way round,
-    {the two lines: {layer: mm that the first runs there more than the second}} of those whose lines run on different layers)"""
-    return ({q['round']['net']: [q['round']['mm'], q['round']['partner_mm']] for q in twos or () if 'round' in q}, {q['name']: q['split'] for q in twos or () if 'split' in q})
+    {the two lines: [mm that they run beside each other, mm of the shorter]} of those that hardly run side by side)"""
+    return {q['round']['net']: [q['round']['mm'], q['round']['partner_mm']] for q in twos or () if 'round' in q}, {q['name']: q['beside'] for q in twos or () if q.get('alone')}
 
 
 def memory_timing(said):
@@ -4300,7 +4300,7 @@ def main():
     if a.get('lengths') or a.get('equal_pairs'):
         # (None: the step did not end, or its board graded worse and is not the one that ships)
         summary['lengths_left'], summary['memory_timing'] = ch.lengths, ch.timing
-        summary['pairs_left'], summary['round_ways'], summary['split_pairs'] = (None,) * 3 if ch.pairs is None else (pairs_left(ch.pairs), *pairs_badly_laid(ch.pairs))
+        summary['pairs_left'], summary['round_ways'], summary['not_side_by_side'] = (None,) * 3 if ch.pairs is None else (pairs_left(ch.pairs), *pairs_badly_laid(ch.pairs))
         if ch.lengths is None:
             print("AUTOROUTE: the nets of the length groups and pairs are not matched (see the step 'lengths')", flush=True)
         if summary['pairs_left']:
@@ -4309,8 +4309,9 @@ def main():
         if summary['round_ways']:
             print('AUTOROUTE: one line of a fast pair took a long way round: '
                   + ', '.join(f'{n} {mm:g} mm for {partner:g}' for n, (mm, partner) in summary['round_ways'].items()), flush=True)
-        if summary['split_pairs']:
-            print('AUTOROUTE: fast pairs whose two lines run on different layers, not side by side: ' + ', '.join(summary['split_pairs']), flush=True)
+        if summary['not_side_by_side']:
+            print('AUTOROUTE: fast pairs whose two lines hardly run side by side: '
+                  + ', '.join(f'{n} for {near:g} of {mm:g} mm' for n, (near, mm) in summary['not_side_by_side'].items()), flush=True)
         for t in ch.timing or ():
             print(f"AUTOROUTE: {t['group']}: the net farthest from its {t['from']} arrives {t['farthest_ps'][1]:.0f} ps from it (was {t['farthest_ps'][0]:.0f}): "
                   + t['good_for'], flush=True)

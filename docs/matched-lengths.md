@@ -72,7 +72,7 @@ One half of a signal that arrives before the other is noise. The step that lays 
 - **From end to end.** A pair that runs on through capacitors or resistors in series is one pair: what the one half lacks, the other may give. A pair that `route_diff.py` matched itself (`--diff-pair-intra-match`, `--ac-couple-match`) is held to what it recorded there.
 - **By which measure.** Where a rule, the pair step or a datasheet says how many millimetres, it is KiCad's number. For all others a millimetre counts by the time it takes on its layer. Where both lines run on the same layers that is the same thing. The two lines of a memory's strobe or clock are made equal before anything is matched to them; where they run on different layers, or were more than 10 ps apart, they are brought to within 5 ps by the time their signal takes, as the rest of their group is.
 - **Where the bumps stand:** where the two lines run apart anyway, mostly at their ends; only what finds no room there goes beside the stretch that they share, to the side away from the partner.
-- **What it names and does not mend:** a line that took a long way round (`A LONG WAY ROUND`: it runs 41 mm where its partner takes 19), and a pair whose two lines run on different layers and so not side by side (`NOT SIDE BY SIDE`). They arrive together all the same, but a pair of that kind has lost what it is a pair for: route it again.
+- **What it names and does not mend:** a line that took a long way round (`A LONG WAY ROUND`: it runs 41 mm where its partner takes 19), and a pair whose lines run beside each other for less than half of their way and more than 10 mm apart, on two layers perhaps (`NOT SIDE BY SIDE`). They arrive together all the same, but a pair of that kind has lost what it is a pair for: route it again.
 
 ```
   Pairs: 8 whose two lines are to be equally long (8 Ethernet), 8 of them farther apart than they may be, the farthest 9.43 mm; now 0
@@ -144,7 +144,7 @@ A line for each group and one for all (of the board in the picture):
 
 Twelve addresses of this board stay too late for its clock. One of the clock's two tracks runs straight for 3 mm in all and has used what a meander there gives, and a pair can go no further than the poorer of its tracks: that is for the route to mend, not for a meander.
 
-Every net that stays outside its limits is named, with how much and what stands beside it: "too early" by so many picoseconds beyond the 10 it is allowed. A strobe or a clock that has gone astray, and not its nets, is named as a fault of the routing. The autorouter says both again in its last lines, and in its summary (`memory_timing`, `lengths_left`; of the pairs `pairs_left`, `round_ways` and `split_pairs`). In `JSON_SUMMARY`, the last line of `match_lengths.py`, a group (`groups`) has
+Every net that stays outside its limits is named, with how much and what stands beside it: "too early" by so many picoseconds beyond the 10 it is allowed. A strobe or a clock that has gone astray, and not its nets, is named as a fault of the routing. The autorouter says both again in its last lines, and in its summary (`memory_timing`, `lengths_left`; of the pairs `pairs_left`, `round_ways` and `not_side_by_side`). In `JSON_SUMMARY`, the last line of `match_lengths.py`, a group (`groups`) has
 
 | Field | Meaning |
 |---|---|
@@ -173,7 +173,8 @@ and a pair (`pairs`)
 | `mm`, `ps_per_mm` | the length of each line as KiCad counts it, before and now; what a mm of them takes |
 | `left` | where it is still too far apart: the short line (`net`), and the fields of a net (above) from `given_mm` on |
 | `round` | the line that took a long way round: `net`, its `mm`, and those of its partner (`partner_mm`) |
-| `split` | where the two run on different layers for more than 2 mm: for each layer how many mm the first line runs there more than the second |
+| `beside`, `alone` | for how many mm the two ran beside each other when the step began, and how long the shorter of them was; true where that is hardly a pair |
+| `layers` | where the two ran on different layers for more than 2 mm: for each layer how many mm the first line ran there more than the second |
 
 ## What it does not do
 

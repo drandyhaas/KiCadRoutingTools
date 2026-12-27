@@ -11,7 +11,8 @@ THE BOARD: a controller of many pads at x = 10 and a connector at x = 40, their 
 3. a pair of any name is evened out where a rule of the board, the record of the pair step, or a datasheet's (fast_nets.save_length_groups) asks for it, within
    what that allows, in mm or in ps; a record says what is wrong with it before it is written, and it goes with the board;
 4. a pair that runs on through capacitors is one from end to end: also as the pair step recorded it, and a half with a rule of its own keeps to that;
-5. where one line runs on an inner layer, the two are brought together by the time their copper takes, and named as not side by side; a rule in mm still means KiCad's mm;
+5. where one line runs on an inner layer, the two are brought together by the time their copper takes, and named as not side by side; a rule in mm still means
+   KiCad's mm; so is a pair on one layer whose lines hardly run beside each other, and not one that parts only at its ends;
 6. a pair without ground is named with what stands beside the line that is short, and a line that took a long way round with its mm;
 7. the two tracks of a DDR memory's strobe are made equal before its byte is matched to them;
 8. single nets that a datasheet holds together: each to the longest in mm, to their clock in ps, also as far as a resistor in each;
@@ -56,7 +57,7 @@ def by_name(td):
     check('1. ...the longer one as it was, and no other net', all(now[n] == was[n] for n in was if n != '/PCIE_TX0_P'), str([n for n in was if now[n] != was[n]]))
     q, = said['pairs']
     check('1. what is said of it', q['why'] == 'PCIe' and not q['asked'] and q['by'] == 'time' and abs(q['apart'][0] - 2) < 1e-3 and q['apart'][1] <= 0.1 and q['mm'][0] == [30.0, 32.0]
-          and not {'left', 'round', 'split'} & set(q) and '1 whose two lines are to be equally long (1 PCIe), 1 of them farther apart than they may be, the farthest 2.00 mm; now 0' in text,
+          and not {'left', 'round', 'layers'} & set(q) and q['beside'] == [27.0, 30.0] and not q['alone'] and '1 whose two lines are to be equally long (1 PCIe), 1 of them farther apart than they may be, the farthest 2.00 mm; now 0' in text,
           f'{q} {text[-700:]}')
     kinds, broken = grade(out)
     check('1. no violation, nothing open, no slant', not kinds and not broken and not slanted(pcb), f'{kinds} {broken}')
@@ -188,10 +189,27 @@ def two_layers(td):
         if not rules:
             check('5. one line outside, one between two planes: together by the time that their copper takes', q['by'] == 'time' and q['apart'][0] > 3 and q['apart'][1] <= 0.1
                   and abs(ps[0] - ps[1]) <= 0.1 * q['ps_per_mm'] + 1e-6 and lengths(pcb)['/PCIE_TX0_P'] > 43, f'{q} {ps} {lengths(pcb)}')
-            check('5. ...and named as not side by side', q.get('split') == {'F.Cu': q['split']['F.Cu'], 'In1.Cu': -36.0} and q['split']['F.Cu'] > 36
-                  and 'NOT SIDE BY SIDE, for the route to mend: /PCIE_TX0_P / /PCIE_TX0_N' in text, f'{q} {text[-600:]}')
+            check('5. ...and named as not side by side', q['layers'] == {'F.Cu': 36.0, 'In1.Cu': -36.0} and q['alone']
+                  and 'NOT SIDE BY SIDE, for the route to mend: /PCIE_TX0_P / /PCIE_TX0_N only for 0 of 40 mm (' in text, f'{q} {text[-600:]}')
         else:
             check("5. ...but a rule in mm means KiCad's mm", q['by'] == 'length' and abs(off(pcb, '/PCIE_TX0')) <= 0.1, f'{q} {lengths(pcb)}')
+
+
+def side_by_side(td):
+    # (0.5 mm apart, 4 mm apart, 4 mm apart but no more than 9 mm long)
+    ways = {'/PCIE_TX0': (10, 0.5, 40), '/CSI_CLK': (20, 4, 40), '/LVDS_A': (30, 4, 9)}
+    parts, tracks = {}, []
+    chip, plug = [(f'NC{k}', -3, 0.8 * k) for k in range(9)], []
+    for n, (y, gap, mm) in ways.items():
+        for s, at in (('P', y), ('N', y + gap)):
+            chip.append((f'{n}_{s}', 0, at - 10))
+            parts.setdefault(f'J{n[1:3]}', (10 + mm, 10, [(f'M{n[1:3]}{k}', 3, 0.8 * k) for k in range(5)]))[2].append((f'{n}_{s}', 0, at - 10))
+            tracks.append((f'{n}_{s}', 'F.Cu', 10, at, 10 + mm, at))
+    src = write(os.path.join(td, 'beside.kicad_pcb'), {'U1': (10, 10, chip), **parts}, tracks)
+    _p, said, text = step(src, os.path.join(td, 'beside_out.kicad_pcb'))
+    got = {q['name'].split('_P')[0]: (q['beside'], q['alone']) for q in said['pairs']}
+    check('5. a pair on one layer whose lines run far apart is named too, a short one is not', got == {'/PCIE_TX0': ([40.0, 40.0], False), '/CSI_CLK': ([0.0, 40.0], True), '/LVDS_A': ([0.0, 9.0], False)}
+          and text.count('NOT SIDE BY SIDE') == 1 and '/CSI_CLK_P / /CSI_CLK_N only for 0 of 40 mm' in text, f'{got} {text[-600:]}')
 
 
 def no_ground(td):
@@ -261,8 +279,8 @@ def the_autorouter(td):
     check('9. a board with a fast pair has the step in its plan', row and '1 pair(s) equally long (PCIe)' in json.dumps(row) and [q['why'] for q in a.get('equal_pairs', ())] == ['PCIe'], f'{row}')
     a = AP.analyze(memory(td, 'plan_none', rows('/USB_D', '/SENSE')))
     check('9. ...and one without has not', 'equal_pairs' not in a and 'lengths' not in [r['tag'] for r in AP.plan_steps(a)['steps']])
-    twos = [{'name': 'A / B', 'limit': 0.1, 'apart': [3.0, 1.5], 'left': {}, 'round': {'net': 'A', 'mm': 40.0, 'partner_mm': 20.0}}, {'name': 'C / D', 'limit': 0.1, 'apart': [3.0, 0.0], 'split': {'F.Cu': 9.0, 'In1.Cu': -9.0}}]
-    check('9. what the end says', AP.pairs_left(twos) == {'A / B': 1.5} and AP.pairs_badly_laid(twos) == ({'A': [40.0, 20.0]}, {'C / D': {'F.Cu': 9.0, 'In1.Cu': -9.0}}))
+    twos = [{'name': 'A / B', 'limit': 0.1, 'apart': [3.0, 1.5], 'left': {}, 'round': {'net': 'A', 'mm': 40.0, 'partner_mm': 20.0}}, {'name': 'C / D', 'limit': 0.1, 'apart': [3.0, 0.0], 'beside': [2.0, 30.0], 'alone': True}]
+    check('9. what the end says', AP.pairs_left(twos) == {'A / B': 1.5} and AP.pairs_badly_laid(twos) == ({'A': [40.0, 20.0]}, {'C / D': [2.0, 30.0]}))
     ended = []
     ch = SimpleNamespace(cur=None, given='the given', frame=None, grade=lambda board, before=None: {'open': 0, 'drc': 0, 'drc_by_type': {}}, end_step=lambda **kw: ended.append(kw),
                          run=lambda kind, args, tag, hold=False: ('new', {'groups': [], 'pairs': twos, 'tuned': 2, 'added_mm': 4.0}, None))
@@ -294,7 +312,7 @@ def a_whole_chain(td):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='match_pairs_') as td_:
-        for part in (by_name, the_names, asked_for, through_parts, two_layers, no_ground, a_strobe, single_nets, the_autorouter, a_whole_chain):
+        for part in (by_name, the_names, asked_for, through_parts, two_layers, side_by_side, no_ground, a_strobe, single_nets, the_autorouter, a_whole_chain):
             part(td_)
     print(f'{T.N[0] - len(T.BAD)}/{T.N[0]} checks passed' + (f'; FAILED: {T.BAD}' if T.BAD else ''))
     sys.exit(1 if T.BAD else 0)

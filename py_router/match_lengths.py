@@ -81,9 +81,15 @@ LEAST = 4
 EQUAL = RD.LENGTH_MATCH_TOLERANCE
 #: A part of more pads than this is an end of a link, a chip or a connector; one of fewer mostly stands in its way
 FEW = 4
-#: A line of a pair that is so many times as long as its partner, and at least so many mm longer, took a long way round; and one that runs on another layer than
-#: its partner for more mm than this is laid as a track by itself
-ROUND, SPLIT = (1.25, 3.0), 2.0
+#: A line of a pair that is so many times as long as its partner, and at least so many mm longer, took a long way round
+ROUND = 1.25, 3.0
+#: A pair whose lines run beside each other for less than this share of their way, and for more than so many mm apart, is laid as two single tracks: 80 of
+#: 466 fast pairs on our boards were, 5 of 445 on those of designers
+ALONE = 0.5, 10.0
+#: (mm) Two lines that run on different layers for more than this need not be as long as each other to arrive together
+SPLIT = 2.0
+#: (mm) How far from edge to edge two tracks may lie and still run beside each other
+NEAR = 0.6
 #: What a DDR's interface has that no other memory's has as well: a strobe, and a command of a DRAM's own; and the nets that the others are read by
 STROBE, COMMANDS, LEADS = 'DQS', {'BA', 'BG', 'CA', 'CKE', 'ODT', 'ACT', 'RAS/CAS'}, ('strobe', 'clock')
 #: (ps) How far apart AMD's UG933, tables A-1 to A-4, lets a net and its strobe be, and an address and its clock, where a controller runs at its own
@@ -205,22 +211,35 @@ class Pair:
         d = self.longer()
         return d is not None and abs(d) > self.limit + 1e-6
 
-    def split(self):
-        """{layer: mm that the first line runs there more than the second} where the two run on different layers for more than SPLIT mm"""
-        out = collections.Counter()
+    def split(self, was=False):
+        """{layer: mm that the first line runs there more than the second}, now or as it WAS, where the two run on different layers for more than SPLIT mm"""
+        out, ways = collections.Counter(), self.was[1] if was else self.ways
         for side, sign in zip(self.sides, (1, -1)):
-            for p in (p for n in side for p in (self.ways[n].pieces if self.ways.get(n) else ()) if p[5] is not None):
+            for p in (p for n in side for p in (ways[n].pieces if ways.get(n) else ()) if p[5] is not None):
                 out[p[5]] += sign * math.hypot(p[3] - p[1], p[4] - p[2])
         return dict(out) if (math.fsum(map(abs, out.values())) - abs(math.fsum(out.values()))) / 2 > SPLIT else {}
+
+    def beside(self):
+        """(mm that its two lines ran beside each other the first time, mm of the shorter of them), of the ways of their signal"""
+        from net_queries import diff_pair_coupling
+        ways, near = self.was[1], 0.0
+        if not ways or None in ways.values():
+            return None
+        for a, b in zip(*self.sides):
+            its = [[p[0] for p in ways[n].pieces if p[0] is not None] for n in (a, b)]
+            near += diff_pair_coupling(None, a, b, None, NEAR, p_tracks=its[0], n_tracks=its[1], obstruction=False)['coupled_mm']
+        of = min(math.fsum(ways[n].mm for n in side) for side in self.sides)
+        return min(near, of), of
 
     def name(self, pcb):
         return ' / '.join(' + '.join(pcb.nets[n].name for n in side) for side in self.sides)
 
 
 def pairs_on(pcb, board):
-    """[Pair]: the differential pairs of the board PCB, read from the file BOARD, whose two lines are to be equally long: those that a skew rule of the board
-    holds to each other, or the record of the step that laid them; those of a link whose datasheet the skill find-high-speed-nets has read; and those that are fast by
-    what they are called (fast_nets), within EQUAL. A pair of the last two that runs on through parts in series is one from end to end"""
+    """[Pair]: the differential pairs of the board PCB, read from the file BOARD, whose two lines are to be equally long: those that a skew rule of the
+    board holds to each other, or the record of the step that laid them; those of a link whose datasheet the skill find-high-speed-nets has read; and
+    those that are fast by what they are called (fast_nets), within EQUAL. A pair of the last two that runs on through parts in series is one from end to
+    end"""
     from check_drc import _recorded_lanes, recorded_chain_groups, skew_rule_groups
     from diff_xnet import find_ac_coupled_xnets
     from fast_nets import link_of_nets, recorded_groups
@@ -263,9 +282,9 @@ def pairs_on(pcb, board):
 
 
 def ends_of(pcb, pairs):
-    """{net: (pad, pad)}: the way of the signal on each net of a pair, or of the PAIRS [(net, partner)] that parts in series join to one: between places where both lines
-    are, a part that each has one pad on, or the two parts that carry them on to the next pair. The two places farthest from each other, those at parts
-    of more than FEW pads before any other. None where there are no two"""
+    """{net: (pad, pad)}: the way of the signal on each net of a pair, or of the PAIRS [(net, partner)] that parts in series join to one: between places
+    where both lines are, a part that each has one pad on, or the two parts that carry them on to the next pair. The two places farthest from each other,
+    those at parts of more than FEW pads before any other. None where there are no two"""
     from kicad_parser import non_aperture_pads
     whose, size, out = {n: k for k, q in enumerate(pairs) for n in q}, {}, {}
     for k, q in enumerate(pairs):
@@ -338,9 +357,9 @@ def dram_groups(pcb, board, tolerance=TOLERANCE, times=None):
 
 
 def _timed_groups(pcb, times, waves, name, nets, tolerance, by, leads, least, told=False):
-    """the NETS of a bus as Groups that arrive together within TOLERANCE ps, one for each part they go to from the one with the most pads: put into WAVES, that of the part
-    which their lines come to first into the first; by the ways there on the copper, and by how far off they stand where no line is laid to all of them.
-    BY what they are read, LEADS the nets of that; LEAST: how many nets a group has at least"""
+    """the NETS of a bus as Groups that arrive together within TOLERANCE ps, one for each part they go to from the one with the most pads: put into WAVES,
+    that of the part which their lines come to first into the first; by the ways there on the copper, and by how far off they stand where no line is laid
+    to all of them. BY what they are read, LEADS the nets of that; LEAST: how many nets a group has at least"""
     from net_queries import find_differential_pairs
     on = {}                 # {part: {net: its pads there}}
     for n in nets:
@@ -355,8 +374,8 @@ def _timed_groups(pcb, times, waves, name, nets, tolerance, by, leads, least, to
     far = {r: math.dist((chip.x, chip.y), (pcb.footprints[r].x, pcb.footprints[r].y)) for r in ends}
     if not ends:
         # (each goes on through a resistor of its own: as far as that)
-        ends = {'their resistors': {n: (its[0], *(p for p in pcb.pads_by_net[n] if p is not its[0])) for n, its in on[parts[0]].items() if len(pcb.pads_by_net[n]) == 2}}
-        far = {'their resistors': 0.0}
+        two = {n: its[0] for n, its in on[parts[0]].items() if len(pcb.pads_by_net[n]) == 2}
+        ends, far = {'their resistors': {n: (a, *(p for p in pcb.pads_by_net[n] if p is not a)) for n, a in two.items()}}, {'their resistors': 0.0}
     if len(ends) > 1:
         # (a line may pass by the part that stands nearer and come back to it from the other one: with the whole way matched first, no
         # track of the way to the other is left that may still be drawn out)
@@ -518,9 +537,9 @@ class _Tuner:
         return way, fast, math.fsum(math.hypot(u - x, v - y) for s, x, y, u, v in its if id(s) not in fast)
 
     def short_of(self, net, was, lanes, to=(), alone=False):
-        """what stands in the way of a net that stayed too short (ALONE: of one line of a pair, which is to get bumps of its own), as its tracks WAS were laid and the others stand now: {'given_mm': how much longer it
-        has become; 'straight_mm': where a meander could stand; 'gives_mm': what the longest there would give in all, those it has among them,
-        'as_it_stands', 'without_lanes', were the tracks of the other nets to be matched, LANES, away, and 'without_tracks', were all others';
+        """what stands in the way of a net that stayed too short (ALONE: of one line of a pair, which is to get bumps of its own), as its tracks WAS were
+        laid and the others stand now: {'given_mm': how much longer it has become; 'straight_mm': where a meander could stand; 'gives_mm': what the
+        longest there would give in all, those it has among them, 'as_it_stands', 'without_lanes', were the tracks of the other nets to be matched, LANES, away, and 'without_tracks', were all others';
         'in_the_way': [{'net', 'what', 'mm2'}], the most ground taken first}. TO [{net: its two pads}]: of one that is timed, to the memories nearer
         by and last to the one it is too short to: only what comes after those counts"""
         nets, mm = {net, self.pairs.get(net, net)}, self._past(net, to)[2]
@@ -983,7 +1002,7 @@ class _Wave:
         """its nets drawn out, and anew where one stayed short: with the arms of its neighbours closer, and with all brought first to where the last can come"""
         tuner, best, seen, doubt = self.tuner, None, {}, []
         self.first, self.level = {}, {}
-        # (as far as copper goes; two lines that run on different layers, or have come round, are for the turns below to bring together by when their signal arrives)
+        # (as far as copper goes; two that run on different layers are for the turns below to bring together, by when their signal arrives)
         self.even_out([q for q in self.twos if not q.split()])
         self.begin = {n: tuner.has(n, 'ps') for g in self.ddr for n in self.timed(g)}
         self.say(0, 0, 'Lengths: the room beside the nets...')
@@ -1037,8 +1056,8 @@ class _Wave:
 
 
 def _even_out(tuner, pairs, say, held=None):
-    """the shorter line of each of the PAIRS drawn out to its partner by bumps of its own, but no net longer than a rule lets it be (HELD {net: (mm, mm)}); a
-    small lack first, which finds a place where a large one would have taken it"""
+    """the shorter line of each of the PAIRS drawn out to its partner by bumps of its own, but no net longer than a rule lets it be (HELD {net: (mm,
+    mm)}); a small lack first, which finds a place where a large one would have taken it"""
     own = {frozenset(q.nets): q.limit for q in pairs if len(q.nets) == 2}
     has, worth = lambda n: tuner.has(n, 'mm'), WORTH['mm']                                                   # noqa: E731
     lacks = lambda two: has(two[1]) - has(two[0])                                                            # noqa: E731
@@ -1057,8 +1076,8 @@ def _even_out(tuner, pairs, say, held=None):
             elif q.by != 'length':
                 tuner.per[n] = q.per
         # [(net of the line that is short, its partner)]; of a pair that runs on through parts in series the half that lacks most of its partner first, no
-        # further than that, and the last takes what is then still missing from end to end, as far as a half that is to be equal by itself lets it; or, where
-        # that does not do, the other way round
+        # further than that, and the last takes what is then still missing from end to end, as far as a half that is to be equal by itself lets it; or,
+        # where that does not do, the other way round
         halves = list(zip(*q.sides))
         halves = sorted(halves if math.fsum(map(lacks, halves)) > 0 else zip(*q.sides[::-1]), key=lacks, reverse=True)
         mark, best = tuner.mark(), None
@@ -1085,8 +1104,8 @@ def _even_out(tuner, pairs, say, held=None):
 
 
 def _one_line(tuner, net, mate, more, most, spare, reach):
-    """NET, one line of a pair, made longer by MORE mm, by MOST at most and by no more than SPARE mm of track: where it runs apart from its partner MATE, and only
-    what is then still missing on the stretch that the two run side by side, to the side away from the partner"""
+    """NET, one line of a pair, made longer by MORE mm, by MOST at most and by no more than SPARE mm of track: where it runs apart from its partner MATE,
+    and only what is then still missing on the stretch that the two run side by side, to the side away from the partner"""
     pieces = tuner.singles(net, wide=0)
     if not pieces:
         return
@@ -1105,8 +1124,8 @@ def good_for(ps, lead):
 
 
 def _pairs_of_waves(pairs, waves):
-    """(all pairs whose two lines are to be equally long, those that go before each of the WAVES and after them the rest): the PAIRS of pairs_on, one with a net
-    in a group before the first wave that has it; and the two tracks of each strobe and clock that a group is read by, to the part that the group goes to"""
+    """(all pairs whose two lines are to be equally long, those that go before each of the WAVES and after them the rest): the PAIRS of pairs_on, one with a
+    net in a group before the first wave that has it; and the two tracks of each strobe and clock that a group is read by, to the part that it goes to"""
     by_nets, out, led = {frozenset(q.nets): q for q in pairs}, [[] for _ in (*waves, ())], set()
     for k, g in [(k, g) for k, wave in enumerate(waves) for g in wave]:
         for a, b in g.mates.items():
@@ -1243,9 +1262,13 @@ def _said_pair(q, pcb, short_of, longer):
         two = sorted((l, k) for k, l in enumerate(both(q.was[0])))
         if two[1][0] > ROUND[0] * two[0][0] and two[1][0] - two[0][0] > ROUND[1]:
             out['round'] = {'net': ' + '.join(map(name, q.sides[two[1][1]])), 'mm': round(two[1][0], 1), 'partner_mm': round(two[0][0], 1)}
-    if q.split():
-        # (mm that its first line runs on a layer more than the second, below 0 the second more than the first)
-        out['split'] = {layer: round(mm, 1) for layer, mm in sorted(q.split().items(), key=lambda t: -abs(t[1])) if abs(mm) >= 0.05}
+    near = q.beside()
+    if near:
+        out['beside'] = [round(mm, 1) for mm in near]
+        out['alone'] = near[0] < ALONE[0] * near[1] and near[1] - near[0] > ALONE[1]
+    if q.split(True):
+        # (mm that its first line ran on a layer more than the second, below 0 the second more than the first)
+        out['layers'] = {layer: round(mm, 1) for layer, mm in sorted(q.split(True).items(), key=lambda t: -abs(t[1])) if abs(mm) >= 0.05}
     return out
 
 
@@ -1316,10 +1339,11 @@ def lines_of_pairs(pairs):
           + ', '.join(f'{k} {why}' for why, k in collections.Counter(q['why'] for q in pairs).most_common()) + f'), {len(over)} of them farther apart than they may be'
           + (f", the farthest {max(q['apart'][0] for q in over):.2f} mm; now {len(left)}" if over else '') + (f', {unjoined} not joined by tracks' if unjoined else '')
           + (': ' + some([f"{q['name']} {q['apart'][1]:.2f} mm{beside(q['left'])}" for q in left]) if left else ''))
+    on = lambda its, sign: ' and '.join(f'{sign * mm:g} mm on {layer}' for layer, mm in its.items() if sign * mm > 0)            # noqa: E731
     for what, its in (
             ('A LONG WAY ROUND', [f"{q['round']['net']} {q['round']['mm']:g} mm where its partner takes {q['round']['partner_mm']:g}" for q in pairs if 'round' in q]),
-            ('NOT SIDE BY SIDE', [f"{q['name']} ({' and '.join(f'{mm:g} mm on {layer}' for layer, mm in q['split'].items() if mm > 0)} against "
-                                  f"{' and '.join(f'{-mm:g} on {layer}' for layer, mm in q['split'].items() if mm < 0)})" for q in pairs if 'split' in q])):
+            ('NOT SIDE BY SIDE', [f"{q['name']} only for {q['beside'][0]:g} of {q['beside'][1]:g} mm"
+                                  + (f" ({on(q['layers'], 1)}, {on(q['layers'], -1)})" if 'layers' in q else '') for q in pairs if q.get('alone')])):
         if its:
             print(f'    {what}, for the route to mend: {some(its)}')
 
