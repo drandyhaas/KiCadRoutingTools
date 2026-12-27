@@ -3649,6 +3649,13 @@ The step is in the production chains: `autoroute.py --bus-step`, the
   Fang et al. (DAC 2024) and Lin, Guo and Fang (TODAES 2026) -- a region of
   its own for each trace by LP, then meanders within it -- with the regions
   planned with the lanes rather than cut from a finished route.
+- **The farther memory in the ends' price.** At a chip that most of a group's
+  lines come to by the chip before it, the price on
+  [lanes that will be drawn out](#the-ends-on-the-lattice-in-one-search)
+  (`one_matched.py`) holds against each other only the lanes that go there
+  straight. To try, where the last step leaves such a group out of its limits: a
+  line's length there begins where the line stands once the nearer group is drawn
+  out, and only its lane from chip to chip can follow.
 - **An edge connector the bus reaches on both faces,** which `bus_plan` leaves to
   the router: the row model has one face a row.
 - **A small pour kept whole.** The solve prices a run on a plane's layer,
