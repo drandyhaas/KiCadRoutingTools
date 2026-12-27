@@ -1378,7 +1378,7 @@ def _nets_of(sj, routed):
 
 def _lay_taught(lay, work, name, env, log, refs=()):
     """A GROUP LAID (`lay(tag, first)`: _lay_group's of one group, into WORK/TAG.kicad_pcb) AND, WHERE ITS LAY TEACHES IT,
-    LAID AGAIN WITH THE LESSON, once: a pocket the lanes left with fewer ways out than pads, whose poured nets' pads had no
+    LAID AGAIN WITH THE LESSON: a pocket the lanes left with fewer ways out than pads, whose poured nets' pads had no
     tie inside it at any rung (_pocket_ties' `first`), has those pads tied BEFORE the lanes -- a via beside each, on
     the board the group's ends and lanes are read on (the setting TIES_FIRST, added to the run's `env`: group_ends,
     field_ties.lay_rails) -- and the group is laid again, whole, at the same sizes, round them. Named walled in and
@@ -1387,44 +1387,51 @@ def _lay_taught(lay, work, name, env, log, refs=()):
     out on its own layer (let_out_flat; `refs` the parts): it gets a via of its own in the next field (the setting OWN_VIA: lattice_group.solve's `own`). The field sees no fault in
     such a ball, the lanes that close its corridor are not laid yet: two supply balls left side by side between two lanes, four more beneath them, and both nets
     shipped open on a board with no rung left. The lay made again stands where it grades better (nets open, violations,
-    pads walled in: _group_key), else the first as it was; a pocket it still leaves over-full is named in its grade,
-    and nothing is laid a third time. Returns the lay that stands, its summary with `ties_first` / `own_via` {pads, first, again:
-    the two lays' keys, kept} where the group was laid again"""
+    pads walled in: _group_key), else the one before as it was. ONCE MORE only where that lay is better and teaches something
+    new: taught to tie the pads of two pockets first, one left a third pocket elsewhere, and its net shipped open; every lay
+    has to be better than the last, so they end. Returns the lay that stands, its summary with `ties_first` / `own_via` {pads,
+    first, again: the keys of the lay that taught it and of the last one made, kept: does that one stand} where the group was laid again"""
     import awx_settings
-    got = lay(name, refs)
-    if not os.path.isfile(got[0]):
-        return got
-    first = (got[3].get('pocket_ties') or {}).get('first')
-    flat = let_out_flat(got[0], ((got[3].get('grade') or {}).get('walled') or {}).get('walled') or (), set(refs))
-    flat = flat and let_out_flat(got[0], flat, set(refs), _nets_of(got[3], got[0]))
-    if not first and not flat:
-        return got
-    if first:
-        log(f'route_bus: pockets: {len(first)} pad(s) of poured nets in a pocket the lanes left over-full, no tie inside '
-            f'it at any rung ({", ".join(first)}) -- tied before the lanes, and the group laid again at the same sizes')
-    if flat:
-        log(f'route_bus: {len(flat)} ball(s) let out on their own layer and shut in by the lanes, freed by no remedy ({", ".join(flat)}) -- '
-            f'{"a via of its own" if len(flat) == 1 else "a via of their own each"}, and the group laid again')
-    lessons = {k: its for k, its in (('ties_first', first), ('own_via', flat)) if its}
-    files = {k: os.path.join(work, f'{name}.{k}.json') for k in lessons}
-    for k, its in lessons.items():
-        with open(files[k], 'w', encoding='utf-8') as f:
-            json.dump(its, f)
-    t0 = time.time()
-    with awx_settings.given(dict(env, **{k.upper(): p for k, p in files.items()})):
-        again = lay(name + '.again')
-    key0, key1 = _group_key(got[3]), _group_key(again[3])
-    stands = os.path.isfile(again[0]) and key1 < key0
-    log(f'route_bus: {"pockets: " if first else ""}the group laid again grades {key1} (nets open, violations, walled) against {key0} -- '
-        + ('it stands' if stands else 'not kept, the first lay stands') + f' ({int(time.time() - t0)} s)')
-    if stands:
-        got = again
     num = lambda key: [None if v == math.inf else v for v in key]       # noqa: E731
-    sj = dict(got[3], **{k: dict(pads=its, first=num(key0), again=num(key1), kept=stands) for k, its in lessons.items()})
+    got, lessons, record, n = lay(name, refs), {}, {}, 0
+    while os.path.isfile(got[0]):
+        first = [p for p in (got[3].get('pocket_ties') or {}).get('first') or () if p not in lessons.get('ties_first', ())]
+        flat = let_out_flat(got[0], ((got[3].get('grade') or {}).get('walled') or {}).get('walled') or (), set(refs))
+        flat = [p for p in flat and let_out_flat(got[0], flat, set(refs), _nets_of(got[3], got[0])) if p not in lessons.get('own_via', ())]
+        if not first and not flat:
+            break
+        if first:
+            log(f'route_bus: pockets: {len(first)} pad(s) of poured nets in a pocket the lanes left over-full, no tie inside '
+                f'it at any rung ({", ".join(first)}) -- tied before the lanes, and the group laid again at the same sizes')
+        if flat:
+            log(f'route_bus: {len(flat)} ball(s) let out on their own layer and shut in by the lanes, freed by no remedy ({", ".join(flat)}) -- '
+                f'{"a via of its own" if len(flat) == 1 else "a via of their own each"}, and the group laid again')
+        for k, its in (('ties_first', first), ('own_via', flat)):
+            if its:
+                lessons[k] = lessons.get(k, []) + its
+        n += 1
+        tag = name + '.again' + (str(n) if n > 1 else '')
+        files = {k: os.path.join(work, f'{tag}.{k}.json') for k in lessons}
+        for k, its in lessons.items():
+            with open(files[k], 'w', encoding='utf-8') as f:
+                json.dump(its, f)
+        t0 = time.time()
+        with awx_settings.given(dict(env, **{k.upper(): p for k, p in files.items()})):
+            again = lay(tag)
+        key0, key1 = _group_key(got[3]), _group_key(again[3])
+        stands = os.path.isfile(again[0]) and key1 < key0
+        log(f'route_bus: {"pockets: " if first else ""}the group laid again grades {key1} (nets open, violations, walled) against {key0} -- '
+            + ('it stands' if stands else 'not kept, the lay before stands') + f' ({int(time.time() - t0)} s)')
+        record = {k: dict(pads=list(its), first=record.get(k, {}).get('first', num(key0)), again=num(key1), kept=stands) for k, its in lessons.items()}
+        if not stands:
+            break
+        got = again
+    if not record:
+        return got
+    sj = dict(got[3], **record)
     with open(got[1], 'w', encoding='utf-8') as f:
         json.dump(sj, f, indent=1)
     return got[:3] + (sj,) + tuple(got[4:])
-
 
 
 def route_buses(board, out, buses=None, k=None, inproc=False, log=print, json_out=None,

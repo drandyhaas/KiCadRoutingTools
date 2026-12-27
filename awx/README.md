@@ -1047,9 +1047,12 @@ and a via beside each, before a lane is planned, and the lanes go round
 them. The group is laid again, whole, at the same sizes (`_lay_group`: every
 stage of a group, the same for both lays), and the lay made again stands
 only where it grades strictly better -- nets open, violations, pads walled
-in; a pocket it still leaves over-full is named in its grade, and nothing
-is laid a third time. A pocket the board came with is named and teaches
-nothing (`tests/test_622_pocket_ways.py`, `tests/test_622_pocket_room.py`).
+in; a pocket it still leaves over-full is named in its grade. Where that lay
+is the better one and leaves a pocket elsewhere, whose pads the lesson did not
+have, the group is laid once more with both: each lay has to be better than the
+last. A pocket the board came with is named and teaches
+nothing (`tests/test_622_pocket_ways.py`, `tests/test_622_pocket_room.py`,
+`tests/test_622_lay_teaches_the_field.py`).
 
 It teaches a second thing (`let_out_flat`, handed on by the setting
 `OWN_VIA`). A supply ball let out on its own layer is free in the field; the

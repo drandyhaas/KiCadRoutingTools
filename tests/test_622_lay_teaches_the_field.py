@@ -9,7 +9,8 @@ of the lay found a way, no rung was left, and both nets shipped open. What the l
 1. let_out_flat names, of the pads the group's grade has walled in, the ball of a group's part whose stub comes to no via; not one with a via on its stub, not a poured net's, not another part's
    pad, not one the board has not; where there is one, with it those that hang by a spot: let out flat too, room for the finest via alone; and those let
    out flat by the same side of the part;
-2. the group is laid again with those balls named to the field (OWN_VIA) and nothing else: the better grade stands, the first where the second is no better; never a third time;
+2. the group is laid again with those balls named to the field (OWN_VIA) and nothing else: the better grade stands, the first where the second is no better; a third time
+   only where the second is better and teaches something new;
 3. a lay that walls nothing in, or nothing let out flat, is laid once, and one with nothing but a pocket's lesson as before. The first lay alone is told that it is the first, and is not
    escalated where it fails in nothing but such balls and the other pads of their nets (shut_in_alone);
 4. the field's search lets none of the named balls out on its own layer, not one that hangs together with others of its net either, and a way it had so before is not kept
@@ -104,8 +105,8 @@ else:
     check('1. ...and with it the one that hangs by a spot', False)
 
 
-def group(walled, ties=()):
-    """a group's lay stood in for: the n-th lay hands on the board with walled[n] walled in"""
+def group(walled, ties=(), then=()):
+    """a group's lay stood in for: the n-th lay hands on the board with walled[n] walled in; the first teaches to tie the pads `ties`, those after it `then`"""
     seen = []
 
     def lay(tag, first=()):
@@ -115,7 +116,7 @@ def group(walled, ties=()):
         with open(out, 'w') as f:
             f.write(TEXT)
         return out, out[:-len('.kicad_pcb')] + '.summary.json', 0, dict(grade=dict(open=[], drc=dict(n=0), walled=dict(walled=list(walled[n]))),
-                                                                        pocket_ties=dict(first=list(ties) if n == 0 else [])), [], []
+                                                                        pocket_ties=dict(first=list(ties) if n == 0 else list(then))), [], []
     return lay, seen
 
 
@@ -137,6 +138,15 @@ try:
     lay, seen = group([['C1.1'], []], ties=['C1.1'])
     got = rb._lay_taught(lay, td, 'e', {}, said.append, ['U1'])
     check('3. a pocket\'s lesson alone, as before', seen == [('e', None, None), ('e.again', None, ['C1.1'])] and 'own_via' not in got[3] and got[3]['ties_first']['kept'] is True, seen)
+    # (a better lay that teaches something new is taught once more, with all that was learnt)
+    lay, seen = group([['C1.1', 'C1.2'], ['C1.3'], []], ties=['C1.1', 'C1.2'], then=['C1.3'])
+    got = rb._lay_taught(lay, td, 'h', {}, said.append, ['U1'])
+    check('3. a pocket elsewhere after the first is tied: a third lay with both lessons, and it stands', seen == [('h', None, None), ('h.again', None, ['C1.1', 'C1.2']), ('h.again2', None, ['C1.1', 'C1.2', 'C1.3'])]
+          and os.path.basename(got[0]) == 'h.again2.kicad_pcb' and got[3]['ties_first'] == dict(pads=['C1.1', 'C1.2', 'C1.3'], first=[0, 0, 2], again=[0, 0, 0], kept=True), (seen, got[3].get('ties_first')))
+    for tag, walled, then in (('i', [['C1.1', 'C1.2'], ['C1.1']], ['C1.1']), ('j', [['C1.1'], ['C1.3']], ['C1.3'])):
+        lay, seen = group(walled, ties=['C1.1', 'C1.2'], then=then)
+        got = rb._lay_taught(lay, td, tag, {}, said.append, ['U1'])
+        check('3. no third lay where the second ' + ('teaches nothing new' if tag == 'i' else 'is no better'), len(seen) == 2 and got[3]['ties_first']['kept'] is (tag == 'i'), (seen, got[3].get('ties_first')))
 except TypeError as err:
     check(f'2. the group is laid again with what its lay found of its own balls ({err})', False)
 told = []
