@@ -75,6 +75,10 @@ class SignalTime:
             self._speed[key] = own and own.layer_ps_per_mm.get(layer) or get_layer_ps_per_mm(self.pcb, layer, width=width)
         return self._speed[key]
 
+    def barrel(self, one, two, net=0):
+        """ps that a barrel between the layers ONE and TWO takes"""
+        return self.pcb.get_via_barrel_length(one, two) * self._barrel(one, two, net)
+
     def _barrel(self, one, two, net):
         key = one, two, net
         if key not in self._speed:

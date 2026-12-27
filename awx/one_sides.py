@@ -15,6 +15,7 @@ import eight_ways
 import lane_ways
 import lattice_array as RE
 import lattice_ends as FL
+import one_matched
 import one_search as OS
 import pad_agents as PA
 import round_room
@@ -1534,12 +1535,16 @@ def search_group(xs, told=None, forks=None, brief=False):
         lanes = [as_pair(own[L.key], L, by[two[L.key]], kin.get(L.key)) if L.key in two else L for L in lanes if L.key not in two.values()]
         of.update((m, l) for l, m in two.items())
 
+    matched = [list(dict.fromkeys(of[l] for l in g)) for x_ in xs for g in one_matched.groups_of(x_)]
+
     def begun(order, known=None):
         """the search on all that is read, the lanes taken in `order`; `known`: Search's"""
         search[0] = OS.Search(list(S.values()), lanes, {l: kin.get(l) or gaps[ends[l][0].ref, ends[l][1].ref] for l in x.legs}, order, via=FL.VIA, pads=pads, known=known,
                               inside=getattr(xs[0], 'inside', False))
         for x_ in xs:
             way_round(x_).begin(search[0])
+        if matched:
+            search[0].set_matched(matched, one_matched.pace_of(xs[0], planned(x.rules)[0]), FL.STEP_MM)
         return search[0]
     known, boths = None, None
     if forks is not None:
@@ -2104,6 +2109,8 @@ def worth(x, nid=None, count=None, lines=None):
     `nid` the nets of all their lanes, `count` the parts whose parties it counts, `lines` filled with (lane, {layer: its way's turns, a step inside its part before and after them}, as
     Gap.stand)"""
     bad, vias, mm, L, U, rides, cost_of, WR, ways = 0, 0, 0.0, [], [], {}, {}, way_round(x), between(x, nid)
+    together, long = one_matched.groups_of(x), {}
+    drawn, pace = {l for g in together for l in g}, one_matched.pace_of(x, planned(x.rules)[0]) if together else None
     for l in x.legs:
         B = x.dst_of[l]
         a, b = x.A.routes.get(l), B.routes.get(l)
@@ -2148,6 +2155,9 @@ def worth(x, nid=None, count=None, lines=None):
             q = np.array([*b['under']['line'][::-1], B.xy(pb)], float)
             far += float(np.hypot(*(q[1:] - q[:-1]).T).sum())
         mm += min(far, 1000.0) + (len(a['pts']) - 1) * x.A.h / x.A.m + (len(b['pts']) - 1) * B.h / B.m
+        if l in drawn:
+            mid = min((pace.track[L_] * one_matched.mm_of(p) for L_, p in (b.get('way') or {}).items() if b.get('under') is None), default=min(far, 1000.0) * pace.track[Lb])
+            long[l] = pace.lane(mid, (La, Lb), ((a['pts'], x.A.xy), (b['pts'], B.xy)), 1 + (x.mate.get(l) in drawn))
     for R in x.Rs if count is None else count:
         bad += len(FL.unserved(R) - R.un0) + sum(1 for k in R.others if k not in R.routes and k not in x.walled0[R.ref])
         # (the pads that hang on the lanes: a via of their own, their tracks)
@@ -2171,4 +2181,6 @@ def worth(x, nid=None, count=None, lines=None):
         n = collections.Counter(l for e in es for l in e)
         top = min(n, key=lambda l: (-n[l], str(l)))
         es, dive = [e for e in es if top not in e], dive + FL.VIA
-    return bad, float(vias + dive), len(out), round(mm, 3)
+    # (and what the groups that will be drawn out lack of their longest: one_matched)
+    lack = sum(one_matched.lacking([long[l] for l in g if l in long]) for g in together)
+    return bad, float(vias + dive + FL.VIA * FL.STEP_MM * lack), len(out), round(mm, 3)

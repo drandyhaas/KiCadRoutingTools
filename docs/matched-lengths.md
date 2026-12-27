@@ -120,6 +120,6 @@ Every net that stays outside its limits is named, with how much and what stands 
 ## What it does not do
 
 - **It cannot make room.** Where a net's neighbours lie close on both sides it stays short, and is named. Mostly they are nets of the same memory (`without_lanes` below `gives_mm` tells what it could get without them). Give the memory more room, or another layer, and route again.
-- **It does not shorten a net that is too long.** One that took a long way round is a matter of the routing, not of meanders.
+- **It does not shorten a net that is too long.** One that took a long way round is a matter of the routing, not of meanders. The [bus step](bus-routing.md) prefers ways on which the others of its group can still follow.
 - **It leaves a rule in picoseconds alone.** KiCad times such a net by its class's tuning profile; [`--time-matching`](length-matching.md#time-matching) of the route step matches by that.
 - **It is not the route step's `--length-match-group`,** which draws meanders [while it routes](length-matching.md), for the groups you name, with the nets that come later not yet laid.

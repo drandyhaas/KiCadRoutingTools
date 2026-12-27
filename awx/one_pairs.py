@@ -390,7 +390,7 @@ class Pairs:
         for e, (s, W) in enumerate(zip(sides, P.walk)):
             f = np.stack([fN[e][L] for L in s.lay])
             F.append({h: np.where(q[None] >= 0, np.minimum(rims[e][h] + f[:, np.maximum(j, 0)] + W.far[np.maximum(q, 0)], SHUT), SHUT) for h, (q, j) in W.rim.items()})
-        C = g.choice(P, st, under, passes, None if bare else self.at_least(k))
+        C = g.choice(P, st, under, passes, None if bare else self.at_least(k), None if bare else self.by_length(k, None))
         hands = {hs: C.put(F[0][hs[0]], F[1][hs[1]], cross=hs[0] != hs[1], mate=[W.rim[h][1] for W, h in zip(P.walk, hs)]) for hs in ((1, 1), (-1, -1), (1, -1), (-1, 1))}
         got_, seen, kept = {}, set(), (Kept(), Kept())
         while True:             # (every question makes one place at one end dearer or answers: there are so many and no more)
