@@ -1,4 +1,12 @@
-d2591e940a748be1e5947b205219b51e2bf27df4 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+ffd7d85000abf4c23931985f12970d808eb897ef 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through ffd7d8500: d2591e940..HEAD is seven commits: the bus step lays the lines that several chips share, and a cooler's screws no longer
+  shut a chip in.
+(A) Flags, (B) engine params: none new. (C) The Bus tab runs the same command, whose list has the ways from chip to chip as buses of their own.
+  For both fronts the step that matches lengths takes two memories on the same lines in the order the lines come to them.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped. Suite on Macs with KiCad: 2012 pass, the 18 that ask git in a checkout; 0 failed; the 262 of the bus step and the films
+  once more on the last commit. tests/release/check_docs.py: 0 findings.
+d2591e940a748be1e5947b205219b51e2bf27df4 2026-12-26
 Follow-up through d2591e940: 8c3d928ef..HEAD is three commits of pull request 2091 and five faults mended.
 (A) Flags, (B) engine params: none new.
 (C) In the plugin: Apply gives a track or via its uuid on KiCad 9 and 10.0.0 to 10.0.5 too, whose bindings have no SetUuid (it died there,
