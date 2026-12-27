@@ -7,7 +7,7 @@ route.py fills per-layer widths from a rule such as
 ignored it, so a layer with a narrower pair than the class routed at the class
 width. With no --impedance and no --track-width, the pair members' resolved
 per-layer opts become the call's layer widths when every member agrees on
-every routed layer.
+every routed layer, and each pair's own where they do not.
 
 Fixture: cap_chain's two pairs (DPA_*, DPB_*, coupled on F.Cu), Default class
 0.25 mm track / 0.25 mm gap / 0.25 mm clearance, rule F.Cu opt 0.15 mm. Rows:
@@ -21,8 +21,8 @@ Fixture: cap_chain's two pairs (DPA_*, DPB_*, coupled on F.Cu), Default class
     (0.25), F.Cu priced up so the pairs run on B.Cu: the layer no rule scopes
     keeps the 0.25 pair width (KiCad's inDiffPair implicit rule), not 0.3;
   - DPB in a class of its own (diff_pair_width 0.2): the pairs disagree on
-    B.Cu, the engine carries one width per layer, so the rule is NOT applied
-    and the run says which layer disagrees;
+    B.Cu, so each is built at its own widths (#1936), and the run says both;
+    on F.Cu both take the rule's 0.15;
   - an explicit --track-width 0.25 is the route step's custom size (#2014):
     under a rule `track_width (min 0.3mm)` every layer is drawn at 0.3, DRC
     clean and connected; under `(min 0.2mm)`, which allows it, and with no
@@ -163,11 +163,16 @@ def main():
         check('class track_width 0.3: every pair net connected', list(conn1) == [],
               str(conn1)[:200])
 
-        log2, _pcb2, drc2, conn2 = _route(td, dru=True, label='split', pro=PRO_SPLIT)
-        check('split classes: the rule is not applied', 'Design-rule layer widths' not in log2)
-        check('split classes: the run names the layer the pairs disagree on',
-              'NOT applied' in log2 and 'B.Cu (0.2/0.25mm)' in log2,
-              next((l.strip() for l in log2.splitlines() if 'NOT applied' in l), log2[-300:]))
+        log2, pcb2, drc2, conn2 = _route(td, dru=True, label='split', pro=PRO_SPLIT)
+        said = [l.strip() for l in log2.splitlines() if 'Design-rule layer widths of' in l]
+        check('split classes: each pair is built at its own widths, and the run says both',
+              sorted(said) == sorted(
+                  f'Design-rule layer widths of 1 pair(s) ({p}): F.Cu=0.15mm/gap 0.25mm, '
+                  f'B.Cu={w}mm/gap 0.25mm' for p, w in (('DPA', '0.25'), ('DPB', '0.2'))), str(said))
+        p2 = _coupled_pitches(pcb2, 0.15)
+        check("split classes: both run at the rule's width and pitch on F.Cu",
+              sum(abs(p - 0.40) <= 0.002 for p in p2) > len(p2) / 2
+              and all(s.width <= 0.1501 for s in pcb2.segments if s.layer == 'F.Cu'), str(p2))
         check('split classes: DRC clean at 0.25', list(drc2) == [], str(drc2)[:200])
         check('split classes: every pair net connected', list(conn2) == [], str(conn2)[:200])
 

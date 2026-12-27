@@ -66,7 +66,8 @@ DEFAULT_CLASS = {
     "via_drill": 0.3, "wire_width": 6,
 }
 
-NETS = {1: 'A', 2: 'B', 3: 'C', 4: 'D_P', 5: 'D_N'}
+NETS = {1: 'A', 2: 'B', 3: 'C'}
+PAIR_NETS = {4: 'D_P', 5: 'D_N'}        # on a board with tuning profiles
 
 
 def _fp(ref, x, y, net_id, net_name, pad_clearance=None, size=1.0, layer='F.Cu'):
@@ -89,7 +90,8 @@ def write_board(path, *, segments=(), vias=(), footprints=(), rules=None, classe
     footprints: dicts for _fp. rules: rules.min_* dict. classes: extra class
     dicts (Default is always complete). patterns: [(glob, class)]. profiles:
     KiCad 10 tuning profiles (`_profile`). severities: over the defaults."""
-    nets = ''.join(f'\n  (net {i} "{n}")' for i, n in NETS.items())
+    nets = ''.join(f'\n  (net {i} "{n}")'
+                   for i, n in {**NETS, **(PAIR_NETS if profiles else {})}.items())
     segs = ''.join(f'\n  (segment (start {a} {b}) (end {c} {d}) (width {w}) (layer "{l}") (net {n}))'
                    for a, b, c, d, w, l, n in segments)
     vs = ''.join(f'\n  (via (at {x} {y}) (size {s}) (drill {d}) (layers "F.Cu" "B.Cu") (net {n}))'
@@ -143,7 +145,9 @@ def write_board(path, *, segments=(), vias=(), footprints=(), rules=None, classe
 
 
 def pcb_data_for(path):
-    return SimpleNamespace(nets={i: SimpleNamespace(name=n) for i, n in NETS.items()},
+    from tuning_profiles import names_a_profile
+    nets = {**NETS, **(PAIR_NETS if names_a_profile(path) else {})}
+    return SimpleNamespace(nets={i: SimpleNamespace(name=n) for i, n in nets.items()},
                            board_info=SimpleNamespace(copper_layers=['F.Cu', 'B.Cu']),
                            groups={}, source_path=path)
 
