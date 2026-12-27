@@ -284,7 +284,7 @@ def the_autorouter(td):
     ended = []
     ch = SimpleNamespace(cur=None, given='the given', frame=None, grade=lambda board, before=None: {'open': 0, 'drc': 0, 'drc_by_type': {}}, end_step=lambda **kw: ended.append(kw),
                          run=lambda kind, args, tag, hold=False: ('new', {'groups': [], 'pairs': twos, 'tuned': 2, 'added_mm': 4.0}, None))
-    got = AP.match_lengths(ch, 'old', {'open': 0, 'drc': 0, 'drc_by_type': {}})
+    got = AP.match_lengths(ch, {}, 'old', {'open': 0, 'drc': 0, 'drc_by_type': {}})
     check('9. ...and of the step', got[0] == 'new' and '2 -> 1 pair(s) of unequal lines' in ended[0]['result'] and "group's limits" not in ended[0]['result'] and ch.pairs == twos, str(ended))
 
 
