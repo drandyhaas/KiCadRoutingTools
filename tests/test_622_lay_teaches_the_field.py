@@ -7,9 +7,11 @@ The field lets a supply ball out on its own layer, to its part's rim, and sees i
 of the lay found a way, no rung was left, and both nets shipped open. What the lay finds goes back to the field, once.
 
 1. let_out_flat names, of the pads the group's grade has walled in, the ball of a group's part whose stub comes to no via; not one with a via on its stub, not a poured net's, not another part's
-   pad, not one the board has not; where there is one, with it those that hang by a spot: let out flat too, room for the finest via alone;
+   pad, not one the board has not; where there is one, with it those that hang by a spot: let out flat too, room for the finest via alone; and those let
+   out flat by the same side of the part;
 2. the group is laid again with those balls named to the field (OWN_VIA) and nothing else: the better grade stands, the first where the second is no better; never a third time;
-3. a lay that walls nothing in, or nothing let out flat, is laid once, and one with nothing but a pocket's lesson as before;
+3. a lay that walls nothing in, or nothing let out flat, is laid once, and one with nothing but a pocket's lesson as before. The first lay alone is told that it is the first, and is not
+   escalated where it fails in nothing but such balls and the other pads of their nets (shut_in_alone);
 4. the field's search lets none of the named balls out on its own layer, not one that hangs together with others of its net either, and a way it had so before is not kept
    (the round they are given in: test_622_lattice_round_choice, 6)."""
 import contextlib
@@ -72,16 +74,18 @@ check('1. nothing walled: nothing named, the board not read', flat('no such boar
 
 
 def corridors(D=0.35):
-    """two balls of U1, each let out flat into a corridor closed at both ends between two lanes D mm off its middle; beneath the first a lane on every other layer, beneath the second none"""
+    """two balls of U1, each let out flat into a corridor closed at both ends between two lanes D mm off its middle, the first to the right, the second to the left; beneath the first a lane on
+    every other layer, beneath the second none. And two more in the open: the third to the right, the fourth to the left"""
     seg = lambda a, b, L, n: f'  (segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width 0.1) (layer "{L}") (net {n}))\n'       # noqa: E731
-    ring = lambda y: ''.join(seg(a, b, 'F.Cu', 4) for a, b in (((9, y - D), (16, y - D)), ((16, y - D), (16, y + D)), ((16, y + D), (9, y + D)), ((9, y + D), (9, y - D))))       # noqa: E731
+    ring = lambda x, y: ''.join(seg(a, b, 'F.Cu', 4) for a, b in (((x, y - D), (x + 7, y - D)), ((x + 7, y - D), (x + 7, y + D)), ((x + 7, y + D), (x, y + D)), ((x, y + D), (x, y - D))))       # noqa: E731
     beneath = ''.join(seg((8, 10), (17, 10), L, 4) for L in ('In1.Cu', 'In2.Cu', 'B.Cu'))
+    balls = ((1, 0, 'A', 1), (2, 4, 'B', -1), (3, 8, 'C', 1), (5, 10, 'D', -1))
     part = lambda ref, x: f'  (footprint "t:{ref}" (layer "F.Cu") (at {x} 10) (property "Reference" "{ref}" (at 0 -2) (layer "F.SilkS"))\n' + ''.join(        # noqa: E731
-        f'    (pad "{n}" smd rect (at 0 {dy}) (size 0.2 0.2) (layers "F.Cu" "F.Mask") (net {n} "{nm}"))\n' for n, dy, nm in ((1, 0, 'A'), (2, 4, 'B'))) + '  )\n'
+        f'    (pad "{n}" smd rect (at 0 {dy}) (size 0.2 0.2) (layers "F.Cu" "F.Mask") (net {n} "{nm}"))\n' for n, dy, nm, _to in balls) + '  )\n'
     return ('(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6))\n  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))\n'
-            '  (setup (pad_to_mask_clearance 0))\n  (net 0 "") (net 1 "A") (net 2 "B") (net 4 "LANE")\n' + part('U1', 10) + part('R1', 30) + ring(10) + ring(14) + beneath
-            + seg((10, 10), (11, 10), 'F.Cu', 1) + seg((10, 14), (11, 14), 'F.Cu', 2)
-            + '  (gr_rect (start 0 0) (end 40 20) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))\n)\n')
+            '  (setup (pad_to_mask_clearance 0))\n  (net 0 "") (net 1 "A") (net 2 "B") (net 3 "C") (net 4 "LANE") (net 5 "D")\n' + part('U1', 10) + part('R1', 30) + ring(9, 10) + ring(4, 14) + beneath
+            + ''.join(seg((10, 10 + dy), (10 + to, 10 + dy), 'F.Cu', n) for n, dy, _nm, to in balls)
+            + '  (gr_rect (start 0 0) (end 40 26) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))\n)\n')
 
 
 spot = os.path.join(td, 'spot.kicad_pcb')
@@ -89,10 +93,13 @@ with open(spot, 'w') as f:
     f.write(corridors())
 if hasattr(rb, 'let_out_flat'):
     alone, both = rb.let_out_flat(spot, ['U1.1'], {'U1'}), rb.let_out_flat(spot, ['U1.1'], {'U1'}, {'LANE'})
-    check('1. ...and with it the one that hangs by a spot, room for the finest via and none for the standard one', alone == ['U1.1'] and both == ['U1.1', 'U1.2'], (alone, both))
+    check('1. ...and with it the one that hangs by a spot, room for the finest via and none for the standard one, and the one let out in the open by the same side; not the one by another',
+          alone == ['U1.1'] and both == ['U1.1', 'U1.2', 'U1.3'], (alone, both))
     with contextlib.redirect_stdout(io.StringIO()):
         b_ = parse_kicad_pcb(spot)
-    check('1. LIVENESS: at the finest it has a way', rb._caged_on(b_, {'U1': ['1', '2']}, {4}, rb._cage_rung(b_)) == ['U1.1'], rb._caged_on(b_, {'U1': ['1', '2']}, {4}, rb._cage_rung(b_)))
+    check('1. LIVENESS: at the finest it has a way', rb._caged_on(b_, {'U1': ['1', '2', '3', '5']}, {4}, rb._cage_rung(b_)) == ['U1.1'], rb._caged_on(b_, {'U1': ['1', '2', '3', '5']}, {4}, rb._cage_rung(b_)))
+    check('1. ...by which side each leaves', [rb._leaves_by(b_, p) for p in b_.footprints['U1'].pads] == [1, 0, 1, 0] and rb._leaves_by(b_, b_.footprints['R1'].pads[0]) is None,
+          [rb._leaves_by(b_, p) for p in b_.footprints['U1'].pads])
 else:
     check('1. ...and with it the one that hangs by a spot', False)
 
@@ -101,7 +108,7 @@ def group(walled, ties=()):
     """a group's lay stood in for: the n-th lay hands on the board with walled[n] walled in"""
     seen = []
 
-    def lay(tag):
+    def lay(tag, first=()):
         n, given = len(seen), {k: json.load(open(awx_settings.get(k))) if awx_settings.get(k) else None for k in ('OWN_VIA', 'TIES_FIRST')}
         seen.append((tag, given['OWN_VIA'], given['TIES_FIRST']))
         out = os.path.join(td, f'{tag}.kicad_pcb')
@@ -132,6 +139,13 @@ try:
     check('3. a pocket\'s lesson alone, as before', seen == [('e', None, None), ('e.again', None, ['C1.1'])] and 'own_via' not in got[3] and got[3]['ties_first']['kept'] is True, seen)
 except TypeError as err:
     check(f'2. the group is laid again with what its lay found of its own balls ({err})', False)
+told = []
+rb._lay_taught(lambda tag, first=(): told.append((tag, first)) or group([['U1.1']])[0](tag), td, 'f', {}, said.append, ['U1'])
+check('3. the first of the two lays is told the parts, the second is one like any', told == [('f', ['U1']), ('f.again', ())], told)
+fails = lambda walled, n=0, drc=0: rb.shut_in_alone(board, dict(grade=dict(open=['X'] * n, drc=dict(n=drc), walled=dict(walled=walled))), ['U1'])      # noqa: E731
+got = {'its ball': fails(['U1.1']), 'and another pad of its net': fails(['U1.1', 'C1.2']), 'and one of another net': fails(['U1.1', 'C1.1']), 'one with a via': fails(['U1.2']),
+       'a net open too': fails(['U1.1'], 1), 'a violation too': fails(['U1.1'], 0, 1), 'nothing walled in': fails([])}
+check('3. ...failed in nothing but balls let out flat, and in the other pads of their nets', got == {k: k in ('its ball', 'and another pad of its net') for k in got}, got)
 with contextlib.redirect_stdout(io.StringIO()):
     pcb = parse_kicad_pcb(board)
 

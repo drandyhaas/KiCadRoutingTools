@@ -1052,11 +1052,15 @@ nothing (`tests/test_622_pocket_ways.py`, `tests/test_622_pocket_room.py`).
 It teaches a second thing (`let_out_flat`, handed on by the setting
 `OWN_VIA`). A supply ball let out on its own layer is free in the field; the
 lanes then run on past its stub on either side, others beneath, and where no
-remedy of the lay and no rung finds it a way it is walled in at the end. Such
-a ball, and with it those of the group that have room for the finest via
-alone, gets a via of its own in the next field: a round of its own on the
-field that lay had (`lattice_group.solve`'s `own`), so that the lanes find it
-as they knew it but for those balls (`tests/test_622_lay_teaches_the_field.py`).
+remedy of the lay finds it a way it is walled in at the end. Such a ball, and
+with it those of the group that have room for the finest via alone and those
+let out flat by the same side of the part, past which the lanes run, gets a
+via of its own in the next field: a round of its own on the field that lay had
+(`lattice_group.solve`'s `own`), so that the lanes find it as they knew it but
+for those balls. A lay that fails in nothing else -- no net open, no violation,
+any other pad walled in of the net of such a ball -- is laid again so before a
+finer size is tried (`shut_in_alone`)
+(`tests/test_622_lay_teaches_the_field.py`).
 
 #### Each source's buses, one group
 

@@ -260,7 +260,7 @@ with tempfile.TemporaryDirectory() as td:
         open, violations, walled) for the n-th lay, the first teaching GROUND where its key has anything walled"""
         seen = []
 
-        def lay(tag):
+        def lay(tag, first=()):
             n = len(seen)
             lesson = awx_settings.get('TIES_FIRST')
             seen.append((tag, json.load(open(lesson)) if lesson else None))

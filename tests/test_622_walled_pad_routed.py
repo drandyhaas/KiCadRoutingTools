@@ -17,7 +17,7 @@ net the lay left open is.
 3. cheap_first: a load cut and a pad walled in: the loads tied first, then the pad's net; cuts_first names the loads
    with that pad allowed, not without; _clean_grade likewise;
 4. the group's lay with a pad walled in alone: the router asked of its net, the group not laid again, no rung;
-   ...left walled in: the escalation;
+   ...left walled in, a ball with no via of its own: one more lay with a via for it, and that one the escalation's;
 5. _router_step for such a net: route.py's board holds the legs of the board's pairs (none is taken up and laid by
    itself), and the board it leaves holds them no more, a net protected before still as it was; so for a leftover;
 6. ...the group not laid again: a net open after a round and not joined by itself on the lay ends the rounds, no lay
@@ -212,7 +212,8 @@ try:
     check('4. a pad walled in alone: the router asked of its net, the group not laid again, no rung',
           got == [('router', False, ['SIG'])], got)
     got = run_lay(group_sj(walled=['U1.3']), False)
-    check('4. ...left walled in: the escalation', got[:2] == [('router', False, ['SIG']), ('escalation',)], got)
+    check('4. ...left walled in, a ball with no via: the group laid again with one for it first, and only that lay, no better, escalated',
+          got == [('router', False, ['SIG']), ('router', False, ['SIG']), ('escalation',)], got)
 
     # ---- 5., 6. _router_step: the pairs' legs held, and the rounds' end
     pair_runs = []
