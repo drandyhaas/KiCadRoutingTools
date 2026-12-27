@@ -167,7 +167,7 @@ def board():
 {reg}
   )
   (segment (start {x9:.3f} {y9:.3f}) (end {x9 + 0.3:.3f} {y9:.3f}) (width 0.1) (layer "B.Cu") (net {num['JOINED']}))
-  (gr_rect (start 0 0) (end 40 32) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+  (gr_rect (start -3 0) (end 40 32) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
 {zone('GND', 'In1.Cu', '(xy 1 1) (xy 39 1) (xy 39 31) (xy 1 31)')}
 {zone('POUR', 'B.Cu', f'(xy {xa - .3:.2f} {ya - .3:.2f}) (xy {xa + .3:.2f} {ya - .3:.2f}) (xy {xa + .3:.2f} {ya + .3:.2f}) (xy {xa - .3:.2f} {ya + .3:.2f})')}
 {zone('AWAY', 'In2.Cu', '(xy 15 8) (xy 17 8) (xy 17 11) (xy 15 11)')}

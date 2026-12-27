@@ -126,8 +126,9 @@ def tracks_to_pad(a, Q, pad):
 
 class _Copper:
     """what a straight track of the run's width must clear on the board as it stands: other nets' pads, tracks and vias, the places kept for a via (lattice_ends.places_kept), holes with no copper
-    (board_rules.pad_off: the bar the lanes and the router keep off their walls), and the strip of a card
-    edge (net_keepouts.derive_mating_keepouts): another finger's column, and what lies past its own finger's outer end"""
+    (board_rules.pad_off: the bar the lanes and the router keep off their walls), the strip of a card
+    edge (net_keepouts.derive_mating_keepouts): another finger's column, and what lies past its own finger's outer end;
+    and the ground the board keeps tracks off: its areas (plan_audit.keepout_areas), the holes in it and its edges"""
 
     def __init__(self, pcb, rules, box):
         import shapely
@@ -150,6 +151,13 @@ class _Copper:
                       for x, y, d in pad_drill_circles(p) if inside(x, y, 2.0 + d / 2)]
         self.strip = [(shapely.Polygon(k['polygon']), k['layers'], {n.net_id for n in pcb.nets.values() if n.name in k['nets']})
                       for k in derive_mating_keepouts(pcb) if not k['tracks_allowed'] and k.get('finger_band') in ('column', 'tail')]
+        import plan_audit
+        from check_drc import board_edge_geometry
+        layers, rings = list(pcb.board_info.copper_layers or ()), board_edge_geometry(pcb.board_info, rect_ring=True)[0]
+        self.shut = [(shapely.Polygon(P, H), on, self.half + (self.clr if own is None else own))
+                     for (P, H, on, _bb), own in zip(plan_audit.keepout_areas(pcb, layers), plan_audit.keepout_clearances(pcb, layers))]
+        self.shut += [(shapely.MultiLineString([[*r, r[0]] for r in rings]), cu, self.half + RE.edge_rule(pcb, rules))] if rings else []
+        self.shut = [k for k in self.shut if shapely.distance(k[0], shapely.box(x0 - 2.0, y0 - 2.0, x1 + 2.0, y1 + 2.0)) < k[2]]
         self.reads = lambda q: inside(q[0], q[1], 2.0)           # (a track between two points in here meets nothing this does not know)
         self._stands = None, None
 
@@ -162,9 +170,19 @@ class _Copper:
                 ok &= shapely.distance(area, shapely.linestrings(np.stack([np.broadcast_to(np.asarray(a, float), Q.shape), Q], 1))) >= self.half - 1e-6
         return ok
 
+    def allowed(self, a, Q, layer):
+        """[q]: a track a-q on `layer` keeps off the ground the board keeps tracks off. `a` one point is a pad's: where that stands nearer, its track comes no nearer than it does"""
+        import shapely
+        ok, Q, at = np.ones(len(Q), bool), np.asarray(Q, float), np.asarray(a, float)
+        for ground_, on, bar in self.shut:
+            if layer in on:
+                off = shapely.distance(ground_, shapely.linestrings(np.stack([np.broadcast_to(at, Q.shape), Q], 1)))
+                ok &= off >= (bar if at.ndim > 1 else min(bar, shapely.distance(ground_, shapely.Point(at)))) - 1e-6
+        return ok
+
     def clear(self, a, b, net, layer, more=0.0):
         """a track a-b of `net` on `layer` clears every other net's copper"""
-        if self.strip and not self.strips(a, [b], net, layer)[0]:
+        if self.strip and not self.strips(a, [b], net, layer)[0] or self.shut and not self.allowed([a], [b], layer)[0]:
             return False
         from check_drc import segment_to_pad_copper_distance
         from lattice_ends import seg_dist, seg_gap
@@ -244,6 +262,8 @@ class _Copper:
         got[on] = True
         if self.strip and got.any():
             got[got] = self.strips(A[got], Q[got], net, layer)
+        if self.shut and got.any():
+            got[got] = self.allowed(a if np.ndim(a) == 1 else A[got], Q[got], layer)
         return got
 
 

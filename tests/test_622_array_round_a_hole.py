@@ -14,6 +14,9 @@ Twelve by twelve balls at 1 mm without the six by six in the middle, a hole of 4
   3. the board asks what its project says (min_copper_edge_clearance), the clearance where that is more, and what
      the run was told goes before both
   4. the witness: with the edges not read, points and via sites stand in the hole
+  5. a small part's pad on the far side of the hole gets no track straight across it, nor through an area of the
+     board that keeps tracks off, on the layers that says; a pad that itself stands nearer an edge than the board
+     asks still has its ways off, none nearer than it stands
 
     python3 tests/test_622_array_round_a_hole.py
 """
@@ -31,6 +34,7 @@ sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router'), TEST
 import shapely                                                                 # noqa: E402
 
 import lattice_array                                                           # noqa: E402
+import pad_agents                                                              # noqa: E402
 import test_622_array_with_no_lattice as made                                  # noqa: E402
 from kicad_parser import parse_kicad_pcb                                       # noqa: E402
 
@@ -86,6 +90,19 @@ def main():
             check('...and farther off the lattice of a board without the hole',
                   all(A.free[l_] == {q for q in its if far[q] >= r_t} for l_, its in whole.free.items()) and A.site_ok == {q for q in whole.site_ok if far[q] >= r_v},
                   {l_: len(its ^ A.free[l_]) for l_, its in whole.free.items()})
+        # ---- a small part's track (pad_agents._Copper): the tracks that hang its pad on a lane
+        pcb, box = board(folder, 'links', True, 0.4), (AT[0] - 8, AT[1] - 8, AT[0] + 8, AT[1] + 8)
+        pcb.board_info.keepouts = [*(pcb.board_info.keepouts or []), dict(polygon=[(AT[0] - 1, AT[1] - 9), (AT[0] + 1, AT[1] - 9), (AT[0] + 1, AT[1] - 7), (AT[0] - 1, AT[1] - 7)],
+                                                                         holes=[], layers={'In1.Cu'}, tracks_allowed=False, vias_allowed=True)]
+        cu, west, east = pad_agents._Copper(pcb, RULES, box), AT[0] - HALF - 0.5, AT[0] + HALF + 0.5
+        goes = lambda a, b, layer='In1.Cu': bool(cu.ways(a, [b], 0, layer)[1].any())                                                            # noqa: E731
+        got = goes((west, AT[1]), (east, AT[1])), goes((west, AT[1]), (west, AT[1] + 2)), goes((west, AT[1] - 5), (east, AT[1] - 5))
+        check('no track across the hole, one beside it and one past it', got == (False, True, True), got)
+        got = goes((west, AT[1] - 8), (east, AT[1] - 8)), goes((west, AT[1] - 8), (east, AT[1] - 8), 'In2.Cu'), goes((west, AT[1] - 6.9), (east, AT[1] - 6.9)), goes((west, AT[1] - 6.8), (east, AT[1] - 6.8))
+        check('none through an area on the layer it keeps tracks off nor within the clearance of it, one on another layer', got == (False, True, False, True), got)
+        near_ = AT[0] - HALF - 0.2                      # (0.2 mm off the hole, where 0.45 is asked for a track's middle)
+        got = goes((near_, AT[1]), (near_ - 1, AT[1])), goes((near_, AT[1]), (near_ - 1, AT[1] + 2)), goes((near_, AT[1]), (near_ + 0.1, AT[1])), cu.clear((near_, AT[1]), (near_ - 1, AT[1]), 0, 'In1.Cu')
+        check('a pad nearer the hole than that has its way off, none nearer; what is no pad has none', got == (True, True, False, False), got)
         blind = lattice(pcb, edges=False)
         inside = sum(far[q] == 0 for its in blind.free.values() for q in its), sum(far[q] == 0 for q in blind.site_ok)
         check('with the edges not read points and via sites stand in the hole', min(inside) > 20, inside)
