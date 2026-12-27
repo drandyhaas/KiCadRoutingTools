@@ -1466,7 +1466,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     no_small = {nid for nid in want | tapn if small is not None and (
         config.rule_floors(nid) or {}).get('via_diameter', 0.0) > small[0] + 1e-9}
-    if no_small:
+    # (not on a board with a hole_clearance rule: there one pad's small via can close its neighbour's only way out)
+    if no_small and getattr(config, 'hole_rules', None) is None:
         no_small -= board_allows(config, no_small, small[0], small[2])
     boxed_in = set()      # (nets a leg of which found no way while their own SMD pads were closed to their vias)
 
