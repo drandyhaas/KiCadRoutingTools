@@ -5112,10 +5112,18 @@ def fanout_candidate_nets(footprint: Footprint, pcb_data: PCBData,
     return sorted(names)
 
 
-def _is_power_pin(pad) -> bool:
-    """A pad whose schematic pin type is a power pin (power_in / power_out,
-    alone or with KiCad's '+no_connect' suffix)."""
-    return (pad.pintype or '').split('+')[0] in ('power_in', 'power_out')
+def _supply_names(pcb_data) -> Set[str]:
+    """The names of the board's grounds and supplies, by the one answer every
+    step asks (list_nets.net_roles); read once a board. Not by the types of
+    the part's own pins: a symbol with power pins on a memory's address balls
+    makes supplies of seven signals, and one with none on +1V2 hides it."""
+    got = getattr(pcb_data, '_supply_names_memo', None)
+    if got is None:
+        from list_nets import net_roles
+        got = pcb_data._supply_names_memo = {
+            n for n, (role, _why) in net_roles(pcb_data).items()
+            if role in ('ground', 'supply')}
+    return got
 
 
 def plane_drop_net_ids(footprint: Footprint, pcb_data: PCBData,
@@ -5129,12 +5137,12 @@ def plane_drop_net_ids(footprint: Footprint, pcb_data: PCBData,
     escape engines skip exactly those. With a filter, a net the filter leaves
     out (it is not escaped) when it is a plane by any of: >= `plane_min_pads`
     balls on the part; a copper zone of its own; a plane declared for it in
-    `plane_net_layers` (--plane-net-layers); every one of its balls on the
-    part a power pin by its schematic pin type. The last two catch a small
+    `plane_net_layers` (--plane-net-layers); a ground or a supply of the board
+    (`_supply_names`), however few its balls. The last two catch a small
     rail -- a few balls, its pour not drawn yet -- that the count and the
     zone miss, and which was then neither escaped nor dropped. A left-out net
-    that is none of these (a signal another step escapes) gets no via; the
-    audit after the pass names its balls (`unserved_plane_balls`).
+    that is none of these (a signal another step escapes) gets no via, and is
+    named by the audit after the pass (`unserved_plane_balls`).
     """
     fp_pads = [p for p in footprint.pads if p.net_id]
     counts = Counter(p.net_name for p in fp_pads)
@@ -5142,9 +5150,7 @@ def plane_drop_net_ids(footprint: Footprint, pcb_data: PCBData,
     # A net that POURS (a teardrop, #1164, is routing output, not a pour).
     zone_ids = {z.net_id for z in pour_zones(pcb_data.zones) if z.net_id}
     declared = set(plane_net_layers or ())
-    powered: Dict[str, bool] = {}
-    for p in fp_pads:
-        powered[p.net_name] = powered.get(p.net_name, True) and _is_power_pin(p)
+    supplies = _supply_names(pcb_data) if net_filter is not None else ()
     drop_ids: Set[int] = set()
     _bnames = board_net_names(pcb_data)     # (a literal names the net it is: net_queries.named_net)
     for p in fp_pads:
@@ -5152,7 +5158,7 @@ def plane_drop_net_ids(footprint: Footprint, pcb_data: PCBData,
             if matches_net_filter(p.net_name, net_filter, _bnames):
                 continue                      # fanned as a signal, not a plane
             if (counts[p.net_name] >= plane_min_pads or p.net_id in zone_ids
-                    or p.net_name in declared or powered[p.net_name]):
+                    or p.net_name in declared or p.net_name in supplies):
                 drop_ids.add(p.net_id)
         elif counts[p.net_name] >= plane_min_pads:
             drop_ids.add(p.net_id)
@@ -5181,9 +5187,9 @@ def generate_plane_drops(footprint: Footprint,
     Plane nets are auto-detected by `plane_drop_net_ids`: a net the caller
     EXCLUDED via `net_filter` with >= `plane_min_pads` balls on this footprint
     (with no filter, the pad-count heuristic alone), or an excluded net that
-    already owns a copper zone, is declared in `plane_net_layers`, or has
-    only power pins on the part -- so a small rail drops before its pour
-    exists. Each such SMD
+    already owns a copper zone, is declared in `plane_net_layers`, or is a
+    ground or a supply -- so a small rail drops before its pour exists. Each
+    such SMD
     ball gets a dog-bone stub + via in a free inter-ball gap (#128 allocator),
     falling back to an exact-checked, pad-clamped via-in-pad tap; the ball is
     not routed anywhere -- the plane poured later picks the via up at fill.
@@ -6028,33 +6034,38 @@ def _generate_bga_fanout_all(footprint: Footprint,
     # Every plane ball this call leaves with no copper, named with why, on
     # the copper it returns (after the hole_clearance re-escape, which can
     # take a drop off): JSON_SUMMARY plane_drop.unserved and both fronts' log.
+    # And the nets --nets leaves out that are no plane, by name alone.
     if _enabled and _pad_filter is None and not _single_pass:
-        _uns = unserved_plane_balls(
+        _uns, _others = unserved_plane_balls(
             footprint, pcb_data, net_filter, tracks, vias_to_add,
             plane_drop_net_ids(footprint, pcb_data, net_filter, 6,
                                plane_net_layers),
             LAST_PLANE_DROP_REPORT, track_width)
         LAST_PLANE_DROP_REPORT['unserved'] = _uns
-        for _l in unserved_plane_ball_lines(_uns, footprint.reference):
+        LAST_PLANE_DROP_REPORT['left_out'] = _others
+        for _l in unserved_plane_ball_lines(_uns, footprint.reference, _others):
             print(_l)
     return tracks, vias_to_add, vias_to_remove, failed_nets
 
 
 def unserved_plane_balls(footprint, pcb_data, net_filter, tracks, vias,
                          drop_ids, report, track_width: float = 0.0,
-                         plane_min_pads: int = 6) -> List[Dict[str, str]]:
-    """The plane balls of `footprint` a fanout leaves with no copper, each
-    {'ball': 'REF.PAD', 'net', 'reason'}, in pad order.
+                         plane_min_pads: int = 6
+                         ) -> Tuple[List[Dict[str, str]], List[str]]:
+    """(the plane balls of `footprint` a fanout leaves with no copper, each
+    {'ball': 'REF.PAD', 'net', 'reason'}, in pad order; the names of the other
+    nets with a ball it leaves with none, because `net_filter` leaves them out).
 
-    A plane ball is one the escape engines do not escape: with `net_filter`,
-    a ball whose net the filter leaves out; without, one whose net has >=
-    `plane_min_pads` balls on the part. Single-pad, `unconnected-*` and
-    drilled balls are not counted (a barrel already spans every layer). A
-    ball is served when it has copper of its net (`ball_has_copper`, over
-    `tracks`/`vias` and the board's own copper) or a pour promise
-    (`report['pour_served_pads']`, #678). `drop_ids` are the nets the drop
-    pass covered (`plane_drop_net_ids`); `report['failed_balls']` holds the
-    pass's reason per ball."""
+    A plane ball is one of `drop_ids`, the nets the drop pass covers
+    (`plane_drop_net_ids`): the escape engines do not escape it, so a via of
+    that pass is all it gets here. The other nets left out are signals as far
+    as the board tells, for another step to escape: with hundreds of them on
+    a part of which a few nets are fanned out, their balls are not named one
+    by one. Single-pad, `unconnected-*` and drilled balls are not counted (a
+    barrel already spans every layer). A ball is served when it has copper of
+    its net (`ball_has_copper`, over `tracks`/`vias` and the board's own
+    copper) or a pour promise (`report['pour_served_pads']`, #678).
+    `report['failed_balls']` holds the pass's reason per ball."""
     nc = single_pad_net_ids(footprint, pcb_data)
     counts = Counter(p.net_name for p in footprint.pads if p.net_id)
     _bnames = board_net_names(pcb_data)
@@ -6071,7 +6082,7 @@ def unserved_plane_balls(footprint, pcb_data, net_filter, tracks, vias,
             continue
         cand.append(p)
     if not cand:
-        return []
+        return [], []
     ids = {p.net_id for p in cand}
     t_all = [t for t in tracks if t.get('net_id') in ids]
     v_all = [v for v in vias if v.get('net_id') in ids]
@@ -6080,35 +6091,39 @@ def unserved_plane_balls(footprint, pcb_data, net_filter, tracks, vias,
     v_all += b_v
     promised = (report or {}).get('pour_served_pads') or {}
     failed = (report or {}).get('failed_balls') or {}
-    out = []
+    out, others = [], set()
     for p in cand:
         key = f"{footprint.reference}.{p.pad_number}"
         if key in promised or ball_has_copper(p, v_all, t_all, track_width):
             continue
         if p.net_id not in drop_ids:
-            why = (f"left out of --nets but not taken for a plane (fewer "
-                   f"than {plane_min_pads} balls here, no zone, not in "
-                   f"--plane-net-layers, not all power pins)")
-        elif key in failed:
+            others.add(p.net_name)
+            continue
+        if key in failed:
             why = failed[key]['reason']
         else:
             why = "its drop via was taken off by a later pass"
         out.append({'ball': key, 'net': p.net_name, 'reason': why})
-    return out
+    return out, sorted(others)
 
 
-def unserved_plane_ball_lines(unserved, ref: str) -> List[str]:
-    """Console lines for `unserved_plane_balls`: a header, then one line per
-    reason naming every ball it covers. [] when there are none."""
-    if not unserved:
-        return []
-    by: Dict[str, List[str]] = {}
-    for u in unserved:
-        by.setdefault(u['reason'], []).append(f"{u['ball']} {u['net']}")
-    lines = [f"  Plane balls left with no via on {ref}: {len(unserved)} "
-             f"(the route step must reach each another way)"]
-    for why, balls in by.items():
-        lines.append(f"    {why}: {', '.join(balls)}")
+def unserved_plane_ball_lines(unserved, ref: str, left_out=()) -> List[str]:
+    """Console lines for `unserved_plane_balls`: of the plane balls a header,
+    then one line per reason naming every ball it covers; of the other nets
+    `left_out` how many, and the first of them. [] when there are none."""
+    lines = []
+    if unserved:
+        by: Dict[str, List[str]] = {}
+        for u in unserved:
+            by.setdefault(u['reason'], []).append(f"{u['ball']} {u['net']}")
+        lines.append(f"  Plane balls left with no via on {ref}: {len(unserved)} "
+                     f"(the route step must reach each another way)")
+        for why, balls in by.items():
+            lines.append(f"    {why}: {', '.join(balls)}")
+    if left_out:
+        lines.append(f"  Left out of --nets on {ref}, neither ground nor supply, so given no via: "
+                     f"{len(left_out)} net(s) ({', '.join(left_out[:6])}{', ...' if len(left_out) > 6 else ''}). "
+                     f"A supply among them: name it in --plane-net-layers, or in --nets")
     return lines
 
 
@@ -6216,7 +6231,7 @@ def main():
                              'plane step tapping through the finished ball field (#360). '
                              '"auto" (default) detects plane nets from the --nets exclusions '
                              '(>= 6 balls, or an excluded net that owns a zone, is in '
-                             '--plane-net-layers or has only power pins on the part); every '
+                             '--plane-net-layers, or is a ground or a supply); every '
                              'plane ball left with no copper is named in plane_drop.unserved; '
                              '"off" disables. KICAD_FANOUT_PLANE_DROP=0/1 overrides both '
                              '(the recorded-manifest A/B switch).')
