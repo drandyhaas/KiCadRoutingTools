@@ -14,7 +14,9 @@ The map, two copper layers, one lifted track (and, for 3, a second net's on the 
 2. a way that runs along inside the track's ground pays one via's worth for coming in and going out, no more; two
    crossings of the one net pay two;
 3. a via pays one via's worth for each net whose copper on ANY layer it stands too near, and a track over that cell on
-   a layer clear of it next to nothing.
+   a layer clear of it next to nothing;
+3b. of a dozen boards of tracks and vias at random, some past the window's edge, every cell's price is the one counted
+   cell by cell over the whole window, for a net of the run's width and for a wide one.
 
 The search (one gap of net A, one copper layer, 30 x 24 mm; walls with doors, lifted tracks across them):
 4. three lifted nets stand across the straight way and a way round all three costs less than a via's worth: the way
@@ -95,6 +97,54 @@ def map_checks():
           f'a track {m.get_stub_proximity_cost(30, 50)} of a step\'s 1000')
 
 
+def counted():
+    """3b: the prices on the map against the ones of every cell of the window counted one by one"""
+    import random
+    from grid_router import GridObstacleMap
+    from obstacle_cache import _NetItems, precompute_net_obstacles
+    from synth import make_via
+    rnd, wrong = random.Random(5), []
+    for k in range(12):
+        c, w, at = cfg(('F.Cu', 'B.Cu')), 61, lambda: round(rnd.uniform(-0.5, 6.5), 2)
+        if k % 2:
+            c.power_net_widths = {A: 0.5}
+        nets = {n: make_net(n, f'L{n}') for n in (A, 7, 8)}
+        window = make_pcb(nets=nets, segments=[], pads_by_net={}, board_info=BoardInfo(
+            layers={0: 'F.Cu', 1: 'B.Cu'}, copper_layers=['F.Cu', 'B.Cu'], board_bounds=(0.0, 0.0, 6.0, 6.0)))
+        lifted = [(n, [make_seg(at(), at(), at(), at(), net_id=n, width=TRACK, layer=rnd.choice(c.layers)) for _ in range(2)]
+                   + [make_via(at(), at(), net_id=n, size=0.5, drill=0.3)]) for n in (7, 8)]
+        track, via, unit = {}, {}, c.via_cost_units()
+        margins = c.track_margins_for_net(A)
+        for n, copper in lifted:
+            items = _NetItems()
+            for o in copper:
+                (items.vias if hasattr(o, 'drill') else items.segments).append(o)
+            d = precompute_net_obstacles(window, n, c, _items=items)
+            inside = lambda x, y: 0 <= x < w and 0 <= y < w                                             # noqa: E731
+            for li in (0, 1):
+                m = margins[li] if hasattr(margins, '__len__') else margins
+                hit = {(x, y) for x, y, l_ in d.blocked_cells.tolist() if l_ == li and inside(x, y)}
+                hit |= {(x, y) for x, lo, hi, l_ in d.blocked_cell_spans.tolist() if l_ == li for y in range(lo, hi + 1) if inside(x, y)}
+                r = int(m)
+                hit = {(x + i, y + j) for x, y in hit for i in range(-r, r + 1) for j in range(-r, r + 1)
+                       if i * i + j * j <= m * m and inside(x + i, y + j)}
+                for x, y in hit:
+                    if any(inside(x + i, y + j) and (x + i, y + j) not in hit for i in (-1, 0, 1) for j in (-1, 0, 1)):
+                        track[li, x, y] = track.get((li, x, y), 0) + int(round(unit / 2))
+            for x, y in ({tuple(v) for v in d.blocked_vias.tolist()}
+                         | {(x, y) for x, lo, hi in d.blocked_via_spans.tolist() for y in range(lo, hi + 1)}):
+                if inside(x, y):
+                    via[x, y] = via.get((x, y), 0) + int(round(unit / 1000))
+        m = GridObstacleMap(2)
+        NR._price_lifted(m, c, A, lifted, window)
+        cells = [(x, y) for x in range(-3, w + 3) for y in range(-3, w + 3)]
+        got = ({(li, x, y): m.get_layer_region_cost(x, y, li) for x, y in cells for li in (0, 1) if m.get_layer_region_cost(x, y, li)},
+               {(x, y): m.get_stub_proximity_cost(x, y) for x, y in cells if m.get_stub_proximity_cost(x, y)})
+        if got != (track, via) or not track or not via or bool(k % 2) != (max(margins, default=0) > 0 if hasattr(margins, '__len__') else margins > 0):
+            wrong.append((k, len(got[0]), len(track), len(got[1]), len(via), margins))
+    check('3b. the prices counted cell by cell, on a dozen boards of copper at random', not wrong, wrong[:3] or '')
+
+
 def ask(walls, lifted, y=12.0):
     """the way of A's one gap, (3, y) to (27, y), with `lifted` {net: [(x1, y1, x2, y2)]} off the board ->
     (its length, the nets it crosses in the order of its way, how often)"""
@@ -166,6 +216,7 @@ def remedy():
 
 def main():
     map_checks()
+    counted()
     length, hit = ask([], {n: [(9.0 + n, 9.5, 9.0 + n, 14.0)] for n in (3, 4, 5)})
     check('4. a way round three lifted nets for less than a via\'s worth: it takes none', length is not None
           and hit == [], f'way {length and round(length, 1)} mm, across {hit}')

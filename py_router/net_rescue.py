@@ -1456,39 +1456,52 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window):
     margins = cfg.track_margins_for_net(net_id)
     track = np.zeros((n_layers,) + shape, dtype=np.int64)
     via = np.zeros(shape, dtype=np.int64)
+    boxes = []
 
-    def _mark(mask, xs, lo, hi):
-        """the cells (x, lo..hi) of `mask`, those of them the window holds"""
-        for x, a, b in zip(xs - gx0, np.maximum(lo - gy0, 0), np.minimum(hi - gy0, shape[1] - 1)):
-            if 0 <= x < shape[0] and a <= b:
-                mask[x, a:b + 1] = True
+    def _patch(xs, lo, hi, m=0.0):
+        """the cells (x, lo..hi) the window holds and those within `m` cells of one -> (the box they lie in, a cell more round them where
+        the window has it, their mask there); None where there are none"""
+        xs, lo, hi = xs - gx0, np.maximum(lo - gy0, 0), np.minimum(hi - gy0, shape[1] - 1)
+        held = (xs >= 0) & (xs < shape[0]) & (lo <= hi)
+        if not held.any():
+            return None
+        xs, lo, hi, r = xs[held], lo[held], hi[held], int(math.ceil(m)) + 1
+        i0, i1 = max(int(xs.min()) - r, 0), min(int(xs.max()) + r + 1, shape[0])
+        j0, j1 = max(int(lo.min()) - r, 0), min(int(hi.max()) + r + 1, shape[1])
+        mask = np.zeros((i1 - i0, j1 - j0), dtype=bool)
+        for x, a, b in zip((xs - i0).tolist(), (lo - j0).tolist(), (hi - j0 + 1).tolist()):
+            mask[x, a:b] = True
+        boxes.append((i0, i1, j0, j1))
+        return np.s_[i0:i1, j0:j1], mask if m <= 0 else ndimage.distance_transform_edt(~mask) <= m
 
     for nid, copper in lifted:
         items = _NetItems()
         for o in copper:
             (items.vias if hasattr(o, 'drill') else items.segments).append(o)
         data = precompute_net_obstacles(bare, nid, stamp_cfg, _items=items)
-        near, vias = np.zeros((n_layers,) + shape, dtype=bool), np.zeros(shape, dtype=bool)
         for li in range(n_layers):
             c = data.blocked_cells[data.blocked_cells[:, 2] == li]
             sp = data.blocked_cell_spans[data.blocked_cell_spans[:, 3] == li]
-            _mark(near[li], c[:, 0], c[:, 1], c[:, 1])
-            _mark(near[li], sp[:, 0], sp[:, 1], sp[:, 2])
-            m = margins[li] if hasattr(margins, '__len__') else margins
-            if m > 0 and near[li].any():            # (a net wider than the stamps reserve: its search's own margin)
-                near[li] = ndimage.distance_transform_edt(~near[li]) <= m
-            if near[li].any():
-                inside = ndimage.binary_erosion(near[li], np.ones((3, 3), dtype=bool), border_value=1)
-                track[li] += (near[li] & ~inside) * int(round(unit / 2))
-        _mark(vias, data.blocked_vias[:, 0], data.blocked_vias[:, 1], data.blocked_vias[:, 1])
-        _mark(vias, data.blocked_via_spans[:, 0], data.blocked_via_spans[:, 1], data.blocked_via_spans[:, 2])
-        via += vias * int(round(unit / _VIA_TIMES))
-    rows = np.argwhere(track > 0)
-    if len(rows):
-        obstacles.set_layer_region_cost_batch(np.column_stack(
-            [rows[:, 0], rows[:, 1] + gx0, rows[:, 2] + gy0, track[tuple(rows.T)]]).astype(np.int32))
-    for i, j in np.argwhere(via > 0):
-        obstacles.set_stub_proximity(int(i + gx0), int(j + gy0), int(via[i, j]))
+            # (a net wider than the stamps reserve: its search's own margin)
+            got = _patch(np.r_[c[:, 0], sp[:, 0]], np.r_[c[:, 1], sp[:, 1]], np.r_[c[:, 1], sp[:, 2]],
+                         margins[li] if hasattr(margins, '__len__') else margins)
+            if got is not None:
+                at, near = got
+                inside = ndimage.binary_erosion(near, np.ones((3, 3), dtype=bool), border_value=1)
+                track[li][at] += (near & ~inside) * int(round(unit / 2))
+        v, sp = data.blocked_vias, data.blocked_via_spans
+        got = _patch(np.r_[v[:, 0], sp[:, 0]], np.r_[v[:, 1], sp[:, 1]], np.r_[v[:, 1], sp[:, 2]])
+        if got is not None:
+            via[got[0]] += got[1] * int(round(unit / _VIA_TIMES))
+    if boxes:
+        i0, i1, j0, j1 = (f(b[k] for b in boxes) for k, f in enumerate((min, max, min, max)))
+        track, via = track[:, i0:i1, j0:j1], via[i0:i1, j0:j1]
+        rows = np.argwhere(track > 0)
+        if len(rows):
+            obstacles.set_layer_region_cost_batch(np.column_stack(
+                [rows[:, 0], rows[:, 1] + i0 + gx0, rows[:, 2] + j0 + gy0, track[tuple(rows.T)]]).astype(np.int32))
+        for i, j in np.argwhere(via > 0).tolist():
+            obstacles.set_stub_proximity(i + i0 + gx0, j + j0 + gy0, int(via[i, j]))
     return replace(cfg, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
                    stub_proximity_cost=0)
 
