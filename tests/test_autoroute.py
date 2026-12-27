@@ -582,6 +582,27 @@ def test_failed_run():
         expect(not os.path.exists(out), "no output board")
 
 
+def test_no_route_pass_finished():
+    """every route pass dies and the steps before them do not: the board with those is written, and the run says last of all what the passes
+    died of, and ends as a failure (it had ended as any other run, a hundred and more nets open)"""
+    print("a run whose route passes all fail")
+    env = dict(os.environ, KRT_AUTOROUTE_FAIL_STEPS='route')
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, 'routed.kicad_pcb')
+        r = subprocess.run([sys.executable, '-X', 'utf8', SCRIPT, BOARD, out], capture_output=True, text=True, timeout=600, env=env)
+        expect('Traceback' not in r.stdout + r.stderr, "no traceback")
+        expect(r.returncode == 1 and os.path.isfile(out), f"exit 1, and the board of the steps before is written (rc={r.returncode})")
+        summ = [p for tok, p in _events(r.stdout) if tok == 'AUTOROUTE_SUMMARY']
+        why = f'no route pass finished (route: {AP.FAIL_STEP_MESSAGE})'
+        expect(len(summ) == 1 and summ[0].get('error') == why and summ[0]['final_tag'] and summ[0]['open'],
+               f"the summary says what the pass died of ({[(s.get('error'), s['final_tag'], s['open']) for s in summ]})")
+        said = [ln for ln in r.stdout.splitlines() if ln.startswith('AUTOROUTE: ')]
+        expect(said and said[-1].startswith(f'AUTOROUTE: {why}'), f"and so does the last line ({said[-1:]})")
+    steps = lambda *ok: SimpleNamespace(work=os.curdir, steps=[{'tool': 'route', 'tag': f'p{k}', 'ok': o, 'log': os.devnull} for k, o in enumerate(ok)])  # noqa: E731
+    expect(AP.route_deaths(steps(False, True)) == {} == AP.route_deaths(steps()), "one pass that finished, or none asked for: nothing died")
+    expect(AP.route_deaths(steps(False, False)) == dict.fromkeys(('p0', 'p1'), 'nothing in its log'), "a pass that said nothing is named all the same")
+
+
 def test_plane_layers():
     print("plane_layers")
     for n, want in ((2, []), (4, [1, 2]), (6, [1, 4]), (8, [1, 3, 6]), (10, [1, 2, 5, 8])):
@@ -764,6 +785,7 @@ def main():
     with_three_passes(test_skip_reasons)
     test_step_events()
     test_failed_run()
+    test_no_route_pass_finished()
     test_run()
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")

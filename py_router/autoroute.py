@@ -3825,6 +3825,17 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     return ch, (best[1] if best else None), (best[0] if best else None)
 
 
+def route_deaths(ch):
+    """{tag: the last line of its log} of the route passes of the chain so far where not one of them finished; {} where one did, or none was run"""
+    its, out = [s for s in ch.steps if s['tool'] == 'route'], {}
+    if any(s['ok'] for s in its):
+        return out
+    for s in its:
+        with open(os.path.join(ch.work, s['log']), errors='replace') as fh:
+            out[s['tag']] = (_tail(fh.read(), 1) or ['nothing in its log'])[0].strip()
+    return out
+
+
 def _effort_factor(text):
     v = float(text)
     if not math.isfinite(v) or v < 0:
@@ -4045,7 +4056,7 @@ def main():
     if args.given:
         ch.given = os.path.abspath(args.given)
     ch.end_step()
-    note = None
+    note, died = None, '; '.join(f'{tag}: {why}' for tag, why in route_deaths(ch).items())
     if not final and (args.finish or ch.cur != src):
         # No route pass finished: ship the best board the chain has -- the
         # input itself for --finish, else the last step that succeeded.
@@ -4108,7 +4119,7 @@ def main():
                'skipped': [s['tag'] for s in ch.steps if not s.get('ok', True)]}
     if not final:
         print("AUTOROUTE: no route pass produced a board", flush=True)
-        summary['error'] = 'no route pass produced a board'
+        summary['error'] = 'no route pass produced a board' + (f' ({died})' if died else '')
         print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
         return 1
     if getattr(ch, 'frame', None):
@@ -4147,8 +4158,12 @@ def main():
         print("AUTOROUTE: supplies with no pour in tracks narrower than asked of them: " + ', '.join(
             f"{n} {r['under_mm']:g} of {r['length_mm']:g} mm under {r['asked_mm']:g} mm"
             for n, r in summary['thin_supplies'].items()), flush=True)
+    if note or died:
+        # (said last of all, and by the exit code: what ships looks like any other board)
+        summary['error'] = 'no route pass finished' + (f' ({died})' if died else '')
+        print(f"AUTOROUTE: {summary['error']}: the board written has no track of theirs", flush=True)
     print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
-    return 0
+    return 1 if note or died else 0
 
 
 if __name__ == '__main__':
