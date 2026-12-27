@@ -6,7 +6,7 @@ searches and obstacle map, the search of the nets planned together, the placer's
 per-move kernels, and the inner loops of the `awx/` bus step. The rest is Python
 that calls in here.
 
-**Current Version: 0.25.0** (the crate version in `Cargo.toml`)
+**Current Version: 0.25.3** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.25.0](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.25.0)
@@ -243,12 +243,14 @@ removed independently: a cell is blocked while its count is above zero.
 - `add_blocked_vias_batch(vias)` / `remove_blocked_vias_batch(vias)`: N x 2 (gx, gy)
 - `add_blocked_cell_spans_batch(spans)` / `remove_blocked_cell_spans_batch(spans)`: N x 4 (gx, y_lo, y_hi, layer), both y bounds inclusive -- the same cells as the cell form, one row per column
 - `add_blocked_via_spans_batch(spans)` / `remove_blocked_via_spans_batch(spans)`: N x 3 (gx, y_lo, y_hi)
+- `add_blocked_shapes(shapes, at)`: all that a build blocks in one call -- `shapes` a list of N x 3 arrays (gx, y_lo, y_hi: a round via's keep-out as seen from its middle, a track's as it lies), `at` M x 4 (the shape's number in the list, its place gx, gy, the layer; layer -1: where a via may not stand). The same counts as the columns written out one by one
 - `merge_blocked_from(other)`: add another map's counts to this one
 
 **Permanent geometry** (#422): one bit per cell, never removed -- the board
 edge band, outside the outline, cutouts.
 - `add_static_blocked_cell(gx, gy, layer)`, `add_static_blocked_cells_batch(cells)`, `add_static_blocked_cell_spans_batch(spans)`
 - `add_static_blocked_via(gx, gy)`, `add_static_blocked_vias_batch(vias)`, `add_static_blocked_via_spans_batch(spans)`
+- `add_static_blocked_shapes(shapes, at)`: `add_blocked_shapes` for good
 - `freeze_dynamic_to_static()`: move every counted cell and via into the permanent bitmaps (for a base map that is never edited again)
 
 **Via sizes ("rungs", #568/#530).** Rung 0 is the configured via; rung r >= 1
@@ -272,7 +274,7 @@ as rung 0.
 - `add_free_via(gx, gy)`, `add_free_vias_batch([(gx, gy), ...])`, `is_free_via(gx, gy)`, `clear_free_vias()`: existing same-net holes, where a layer change costs nothing and via blocking does not apply
 
 **Proximity costs**
-- `set_stub_proximity(gx, gy, cost)`, `get_stub_proximity_cost(gx, gy)`, `clear_stub_proximity()`
+- `set_stub_proximity(gx, gy, cost)`, `set_stub_proximity_batch(costs)` (N x 3: gx, gy, cost), `get_stub_proximity_cost(gx, gy)`, `clear_stub_proximity()`
 - `add_stub_proximity_costs_batch(stubs, radius, max_cost)`: a linear falloff from `max_cost` at each (gx, gy) to 0 at `radius`, keeping the larger value where fields overlap
 - `add_stub_proximity_costs_grouped(groups, max_zone_rects=None)`: groups of `(points, radius, max_cost)`, the larger value within a group and the sum across groups (the larger inside `max_zone_rects`); what `KICAD_PROXIMITY_SUM` uses
 - `set_layer_proximity(gx, gy, layer, cost)`, `set_layer_proximity_batch(costs)` (N x 4: layer, gx, gy, cost), `get_layer_proximity_cost(gx, gy, layer)`, `clear_layer_proximity()`
@@ -462,6 +464,7 @@ not fit one another are refused.
 | Function | Computes | Called by |
 |---|---|---|
 | `plan_search` | One net's way through the tables of the [joint plan](../docs/configuration.md#planning-the-nets-together): the layers' costs, the places' history and the other nets' ways standing on them | `py_router/plan_together.py` (searches in Python where the binary lacks it) |
+| `plan_search_over` | Nothing: it gives back the tables `plan_search` keeps from one search to the next, once a plan is made | `py_router/plan_together.py` |
 | `cage_test`, `far_cage_test` | The bus step's test of a ball or a pad: is there any way left from it to the rest of its net, at the finest track and via a later step draws | `awx/route_bus.py` |
 | `LatticeState`, `lattice_route` | A ball array's live state on its lattice, and one lane's way out of it | `awx/lattice_ends.py` (`LatticeState`; nothing calls `lattice_route` at present) |
 | `capsule_spans`, `capsule_cells` | The grid cells within a margin of a segment | `py_router/routing_utils.py` |
@@ -507,6 +510,28 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.25.3 (2026-12-27)
+
+The same copper from every step, sooner.
+
+- **`plan_search`: what the least way costs is asked from both ends first** (`plan_search.rs`,
+  `py_router/plan_together.py`). The search went by an empty board's prices, and where others' ways make the ground
+  round the pads dear it asked its whole window before it came to them. Now the sources' side and the targets' side
+  ask in turns what the least way costs, the one next that has less to ask before it is through; a net shut in at either
+  end is known by its pocket. Then the way is found as before among the cells that a way of that cost can lead through:
+  the same cells in the same order, the same way. The tables hold the tiles the search has come to alone, and
+  `plan_search_over` gives them back once the plan is made. `least` (new) says how much cheaper than an empty board's
+  any ground is, for the estimates.
+- **Keep-outs stamped by shapes, a column at a time** (`obstacle_map.rs`, `count_grid.rs`): `add_blocked_shapes` and
+  `add_static_blocked_shapes` take what a map's build blocks in one call, as columns of cells and their places. Every
+  batch call counts a column as a run within its tile, and the bitmaps lie column by column, so a column's bits are set
+  and cleared by the word; and they grow at once to the box of all that is stamped. The same counts and bits.
+- **`capsule_spans`, `capsule_cells`** (`geometry_kernels.rs`) look for a column's ends near the last column's, not
+  through every row of the box. The same cells.
+- **A wide track's box is read by the word** (`segment_blocked`; #2173): off the exclusion zones the test visits the
+  blocked cells of its box alone. The same answers.
+- **`set_stub_proximity_batch`**: `set_stub_proximity` of a table of cells.
 
 ### 0.25.0 (2026-12-25)
 
