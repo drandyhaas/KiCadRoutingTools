@@ -4182,7 +4182,8 @@ def lattice_prep(film):
     # (the bus the film follows -- the group's featured bus, featured_bus -- among the group's. And the nets of its
     # lanes its ends make cross another, each with how many: the film's own solve's crossing pairs)
     bus_of = {l_: b for b, ls in seg['buses'].items() for l_ in ls}
-    bkey = (film.S.dest or '').replace('+', '_')
+    import group_ends
+    bkey = group_ends.bus_key(film.S.dest or '')
     lat.lanes = set(bus_of)
     lat.mine = lambda leg: leg in bus_of and (len(seg['buses']) == 1 or bus_of[leg] == bkey)               # noqa: E731
     lat.crossing = collections.Counter(n_ for pr in (film.S.T.get('windows') or {}) for ln_ in str(pr).split('|')
