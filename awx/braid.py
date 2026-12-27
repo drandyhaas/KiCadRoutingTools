@@ -1272,7 +1272,7 @@ def _route_pair_legs(ctx, base, pid, nid_n, teeth, berths, ways, virt, log):
     stops = [(teeth, ctx.tooth_layer[base], ctx.tooth_dir.get(base), 'tooth')]
     for (pp, pn) in ways:
         stops.append((((pp.global_x, pp.global_y), (pn.global_x, pn.global_y)),
-                      (pp.layers[0] if pp.layers and pp.layers[0].endswith('.Cu') else ctx.tooth_layer[base]),
+                      (pp.layers[0] if pp.layers and pp.layers[0].endswith('.Cu') and '*' not in pp.layers[0] else ctx.tooth_layer[base]),
                       None, pp.component_ref))
     stops.append((berths, ctx.dest_layer[base], ctx.stub_dir.get(base), 'berth'))
     all_segs, all_vias = [], []

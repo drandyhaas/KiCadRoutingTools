@@ -413,16 +413,30 @@ _TRACK_UUID_RE = re.compile(r'\((?:uuid|tstamp)\s+"?([^")\s]+)"?\s*\)')
 _TRACK_WIDTH_RE = re.compile(r'\(width\s+[-\d.eE+]+\s*\)')
 
 
+def _no_layer(what: str, layers, x: float, y: float, net) -> bool:
+    """Whether one of `layers` names a SET of layers ('*.Cu', 'F&B.Cu'), as a
+    pad's list may. KiCad refuses a whole board for one track or via on such a
+    name, so the item is left out of the file, and said: what it was to join is
+    open in the file's own check, not lost with the board."""
+    bad = next((l for l in layers if '*' in l or '&' in l), None)
+    if bad is not None:
+        print(f"ERROR: a {what} of net {net} at ({x:.3f}, {y:.3f}) is on '{bad}', which is no layer: "
+              f"left out, for KiCad would not open the board. Please report this.")
+    return bad is not None
+
+
 def generate_segment_sexpr(start: Tuple[float, float], end: Tuple[float, float],
                            width: float, layer: str, net_id: int,
                            net_name: str = None, mask_exposed: bool = False,
                            mask_margin: float = None) -> str:
-    """Generate KiCad S-expression for a track segment.
+    """Generate KiCad S-expression for a track segment. '' for one on a name that is no layer (`_no_layer`).
 
     Args:
         net_name: If provided, output KiCad 10 format (net "name") instead of (net id).
         mask_exposed, mask_margin: a track with exposed copper (Segment's fields of these names).
     """
+    if _no_layer('track', (layer,), *start, net_name if net_name is not None else net_id):
+        return ''
     layer_str = f'(layer "{layer}")'
     if mask_exposed:
         layer_str = f'(layers "{layer}" "{layer.split(".")[0]}.Mask")' + (
@@ -708,7 +722,8 @@ def generate_via_sexpr(x: float, y: float, size: float, drill: float,
                        net_name: str = None, tenting_attrs: dict = None,
                        inherit_when_unspecified: bool = False,
                        via_type: str = None, file_version: int = None) -> str:
-    """Generate KiCad S-expression for a via.
+    """Generate KiCad S-expression for a via. '' for one on a name that is no
+    layer (`_no_layer`).
 
     Args:
         free: If True, marks the via free so KiCad keeps its net instead of
@@ -736,6 +751,8 @@ def generate_via_sexpr(x: float, y: float, size: float, drill: float,
             `buried` (KiCad 10's word, which KiCad 9 refuses to load) only ever
             goes back into the KiCad 10 file it was read from.
     """
+    if _no_layer('via', layers, x, y, net_name if net_name is not None else net_id):
+        return ''
     layers_str = '" "'.join(layers)
     type_word = f' {via_type}' if via_type in PARTIAL_VIA_TYPES else ''
     free_str = via_free_sexpr(free, file_version)

@@ -11,7 +11,7 @@ import math
 import os
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from kicad_parser import PCBData, Segment, Via, is_immutable_copper
+from kicad_parser import PCBData, Segment, Via, is_immutable_copper, pad_surface_layer
 from routing_utils import pos_key, POSITION_DECIMALS
 import eight_ways
 from geometry_utils import off_eight_directions, point_to_segment_distance, segments_intersect, via_on_layer
@@ -947,10 +947,9 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 # farther apart is a route's business, not a joint's.
                 if g < -0.05 or g >= _vp_tw:
                     continue
-                vp_layers = [L for L in p.layers if L.endswith('.Cu')]
-                if not vp_layers:
+                vp_layer = pad_surface_layer(p, pcb_data.footprints.get(p.component_ref))
+                if vp_layer is None:
                     continue
-                vp_layer = vp_layers[0]
                 if _via_pad_track_served(vp_segs, vp_layer, vx, vy, vr, p,
                                          point_to_pad_distance, rk):
                     continue

@@ -2618,6 +2618,20 @@ def pad_is_plated_through(pad) -> bool:
             and getattr(pad, 'pad_type', '') != 'np_thru_hole')
 
 
+def pad_surface_layer(pad, footprint=None):
+    """The ONE copper layer a track beside `pad` is drawn on, or None where the
+    pad has no copper.
+
+    A pad's layer list may name a set: `'*.Cu'` also ends in `.Cu`, and a track
+    written on it is a file KiCad refuses to open. Such a pad has copper on
+    every layer, so the track runs on the part's own side."""
+    layers = list(getattr(pad, 'layers', None) or ())
+    lay = next((l for l in layers if l.endswith('.Cu') and not l.startswith('*')), None)
+    if lay is None and '*.Cu' in layers:
+        lay = getattr(footprint, 'layer', None) or 'F.Cu'
+    return lay
+
+
 def plated_drill_exposed(pad) -> bool:
     """True when a drilled pad WITH copper has copper SMALLER than its drill
     (#441, vfo_ctrl's U4 "MH": 0.001mm over 2.5mm). The pad-copper obstacle is

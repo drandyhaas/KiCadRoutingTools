@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import eight_ways
 import routing_defaults as defaults
-from kicad_parser import parse_kicad_pcb, Pad, Footprint, PCBData, find_components_by_type
+from kicad_parser import parse_kicad_pcb, Pad, Footprint, PCBData, find_components_by_type, pad_surface_layer
 from net_queries import matches_net_filter, board_net_names
 from mask_openings import pad_asks
 from list_nets import fab_floors, fab_floor_ladder, fab_floor_min, warn_fab_escalation  # noqa: F401
@@ -2613,19 +2613,8 @@ def _underpad_shrink_rescue(footprint, pcb_data, grid, layers, up_kw,
     return tracks, vias_to_add, failed_nets
 
 
-def ball_surface_layer(pad, footprint=None):
-    """The concrete copper layer a ball's surface escape is drawn on, or None.
-
-    A wildcard is no layer: `'*.Cu'` also ends in `.Cu`, and a track written
-    on it is a file KiCad refuses to load -- the #652 surface rescue ran over
-    open_weather_station U8's grid of through-hole thermal pads and wrote 17
-    GND tracks on "*.Cu". A through-hole ball has copper on every layer, so
-    its surface track runs on the part's own mount layer."""
-    layers = list(getattr(pad, 'layers', None) or ())
-    lay = next((l for l in layers if l.endswith('.Cu') and not l.startswith('*')), None)
-    if lay is None and '*.Cu' in layers:
-        lay = getattr(footprint, 'layer', None) or 'F.Cu'
-    return lay
+#: the concrete copper layer a ball's surface escape is drawn on, or None
+ball_surface_layer = pad_surface_layer
 
 
 def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
