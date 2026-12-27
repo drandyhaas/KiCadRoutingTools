@@ -707,8 +707,6 @@ def run_reroute_loop(
                                     # for the casualties-only final reconcile.
                                     record_casualty(state, net_id_tmp, saved_result_tmp,
                                                     ripped_ids, was_in_results)
-                                    if was_in_results:
-                                        successful -= 1
                                     if net_id_tmp in diff_pair_by_net_id:
                                         ripped_pair_name_tmp, ripped_pair_tmp = diff_pair_by_net_id[net_id_tmp]
                                         canonical_id = ripped_pair_tmp.p_net_id
@@ -1169,8 +1167,6 @@ def run_reroute_loop(
                                     # for the casualties-only final reconcile.
                                     record_casualty(state, net_id_tmp, saved_result_tmp,
                                                     ripped_ids, was_in_results)
-                                    if was_in_results:
-                                        successful -= 1
                                     if net_id_tmp in diff_pair_by_net_id:
                                         ripped_pair_name_tmp, ripped_pair_tmp = diff_pair_by_net_id[net_id_tmp]
                                         canonical_id = ripped_pair_tmp.p_net_id

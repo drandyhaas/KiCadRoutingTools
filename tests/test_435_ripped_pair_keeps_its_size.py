@@ -10,7 +10,9 @@ The board is tests/fixtures/pose_heads (six pairs between two arrays, in each
 other's way), its project a Default class at 0.2 / 0.25 mm and a class PAIR at
 0.13 / 0.16 mm that holds the six. Several of them are ripped for another and
 laid again. Every track the step lays for a pair must be 0.13 mm wide, and two
-members side by side 0.29 mm apart.
+members side by side 0.29 mm apart. The run's count of successes is that of the
+pairs it joined: a route taken up for another was subtracted twice, when it was
+ripped and when the other was laid, and the count ended near zero or below.
 
     python3 tests/test_435_ripped_pair_keeps_its_size.py
 """
@@ -79,6 +81,10 @@ def main():
             if name in nets and (s.start_x, s.start_y, s.end_x, s.end_y) not in had:
                 laid.setdefault(nets[name], set()).add(round(s.width, 3))
         print(f"{len(again)} of the 6 pairs were ripped and laid again")
+        said = json.loads(re.findall(r'^JSON_SUMMARY: (.*)$', r.stdout, re.M)[-1])
+        ok(said['successful'] == len(said['routed_diff_pairs']) >= 5,
+           f"the run counts the pairs it joined: {said['successful']} of 6, "
+           f"{said['routed_diff_pairs']}")
         ok(set(laid) == set(pairs) and all(w == {WIDTH} for w in laid.values()),
            f"every track laid for a pair is at its class's {WIDTH} mm: "
            f"{ {k: sorted(v) for k, v in sorted(laid.items())} }")

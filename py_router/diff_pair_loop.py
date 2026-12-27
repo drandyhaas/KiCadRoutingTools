@@ -1739,8 +1739,6 @@ def route_diff_pairs(
                             for net_id, saved_result, ripped_ids, was_in_results in ripped_items:
                                 record_casualty(state, net_id, saved_result,
                                                 ripped_ids, was_in_results)
-                                if was_in_results:
-                                    successful -= 1
                                 if net_id in diff_pair_by_net_id:
                                     ripped_pair_name_tmp, ripped_pair_tmp = diff_pair_by_net_id[net_id]
                                     canonical_id = ripped_pair_tmp.p_net_id
