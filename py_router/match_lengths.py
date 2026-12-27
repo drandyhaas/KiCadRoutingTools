@@ -20,8 +20,9 @@ pair that a skew rule of the board, or the record of the step that laid it, hold
 asks or not, of each that is fast by what it is called (fast_nets: PCIe, HDMI, MIPI, LVDS, Ethernet and the like), within what its
 datasheet allows where the skill has recorded that, else within 0.1 mm, as KiCad's own skew tuner does it. USB 2, CAN and the inputs of an
 amplifier do without. Where nobody says how long, a mm counts by the time it takes on its layer. The two lines of a memory's strobe and
-clock are made equal before its nets are drawn out to them, those of all other pairs after every group. A line that took a long way round, and a pair whose lines
-run on different layers, are named: that is for the route to mend.
+clock are first drawn out together, as far as its nets ask, then made equal, and its nets are drawn out to them then; those of all other
+pairs are made equal after every group. A line that took a long way round, and a pair whose lines run on different layers, are named:
+that is for the route to mend.
 
 HOW LONG. As a length rule says; under a skew rule each net against the longest of its group, as KiCad has it. In a DDR's group the strobe,
 or the clock, is LED: if some of its nets take longer it is made longer first, before any other net takes the ground beside it, as far as
@@ -1027,8 +1028,7 @@ class _Wave:
         """its nets drawn out, and anew where one stayed short: with the arms of its neighbours closer, and with all brought first to where the last can come"""
         tuner, best, seen, doubt = self.tuner, None, {}, []
         self.first, self.level = {}, {}
-        # (as far as copper goes; two that run on different layers are for the turns below to bring together, by when their signal arrives)
-        self.even_out([q for q in self.twos if not q.split()])
+        self.even_out(self.uneven(False))
         self.begin = {n: tuner.has(n, 'ps') for g in self.ddr for n in self.timed(g)}
         self.say(0, 0, 'Lengths: the room beside the nets...')
         mark, room = tuner.mark(), self.rooms(self.held())
@@ -1042,6 +1042,7 @@ class _Wave:
             # the leads first, before anything else takes the ground beside them; then the rules; then all others
             held = self.held()
             draw({n: q for g in self.ddr for n, q in self._goals(g, held, room[1], True).items()}, room[1])
+            self.even_out(self.uneven(True))
             held = self.held()
             draw(self._by_rule(held), room[0])
             if self.first:
@@ -1072,6 +1073,13 @@ class _Wave:
         tuner.again(best[1])
         # (the little that meanders of one line alone have left between the two)
         self.even_out([q for q in self.twos if q.by != 'signal'])
+
+    def uneven(self, leads):
+        """the pairs whose two lines are made equal on the way, as far as copper goes (two that run on different layers are for the turns to bring together, by when their signal arrives): those
+        that a DDR group is timed by (LEADS), or the others, which go before all else. A STROBE IS FIRST DRAWN OUT TO ITS BITS, both its lines together, which takes the ground on either side of
+        it: made equal before that, the bumps of the shorter line stood all along the stretch that the two have in common, and every bit of its byte stayed too late"""
+        by = {n for g in self.ddr for n in g.leads}
+        return [q for q in self.twos if not q.split() and (set(q.nets) <= by) == leads]
 
     def even_out(self, pairs):
         """the two lines of each of the PAIRS made equal, as far as the rules let them"""
