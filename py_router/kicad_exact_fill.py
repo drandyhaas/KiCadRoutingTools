@@ -672,6 +672,17 @@ def _refill_by_cli(cli: str, staged: str, timeout: int):
                      timeout=timeout)
 
 
+#: What Windows says of a process that ended before its first line: a library
+#: that would not start, no memory, no room in the paging file (NTSTATUS)
+NOT_STARTED = frozenset({0xC0000142, 0xC0000017, 0xC000012D})
+
+
+def _not_started(rc: Optional[int]) -> bool:
+    """whether a child with the exit code RC never came to the board it was
+    given: the machine's fault of that moment, not the board's"""
+    return (rc or 0) & 0xFFFFFFFF in NOT_STARTED
+
+
 def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
                       verbose: bool = False, project_from: str = None
                       ) -> Tuple[Optional[Dict[Tuple[str, str],
@@ -712,12 +723,18 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     _t0 = time.monotonic()
     try:
         doing('KiCad fills the pours')
-        filled, r = _filled_copy(board_file, tmpdir, timeout, project_from)
+        for again in range(3):
+            filled, r = _filled_copy(board_file, tmpdir, timeout, project_from)
+            if filled is not None or not _not_started(r.returncode):
+                break
+            print(f"  (KiCad did not start, exit code 0x{r.returncode & 0xFFFFFFFF:08X}"
+                  f"{': once more' if again < 2 else ', three times: its fill is not asked here'})", flush=True)
+            time.sleep(1.0 + again)
         if filled is None:
             _why = (r.stderr or '').strip()[-200:]
             if verbose:
                 print(f"  (exact-fill refill failed: rc={r.returncode} {_why})")
-            if _mk is not None:
+            if _mk is not None and not _not_started(r.returncode):
                 if len(_REFILL_FAILED) >= _REFILL_MEMO_CAP:
                     _REFILL_FAILED.clear()
                 _REFILL_FAILED.add(_mk)
