@@ -8,8 +8,8 @@ a ball and its via, is none of them (SHORT). A byte with a net on another layer 
 warning. Addresses and commands are no byte: of them the layers are told, and nothing is warned of.
 
 IN TIME. Each net arrives within so many ps of its strobe, an address of the clock (match_lengths.TOLERANCE: what AMD's UG933 allows a DDR3 at its top speed).
-One that does not is a violation, said with the speeds of a DDR3 that allow for it. The same guide wants the clock's way no shorter than a strobe's. What kind
-of memory it is no board says for sure, so the words say whose limits they rest on, and what is published for others.
+One that does not is a violation, said with the speeds of a DDR3 that allow for it, or with the limit published for its kind of memory (match_lengths.LIMITS); where the
+names of its nets say no kind, that is said, and what is published for others. The same guide wants the clock's way no shorter than a strobe's.
 
 The words are the same wherever they are said: by match_lengths.py after its step, by autoroute.py of the board it ships, in the plugin's Autorouter
 tab, and by py_tools/check_memory.py of any board.
@@ -24,8 +24,8 @@ NAMED = 12
 #: Said once, where there is a warning of the kind: of the layers; of the times, the limit being that of a DDR3's top speed, or another; and whose limits those are
 WHY_LAYERS = 'LAYERS: on one layer all nets of a byte run at one speed, beside one plane, through vias alike; AMD UG863 asks for it.'
 WHY_TIMING = 'TIMING: more than {:g} ps from the strobe, an address from the clock, is a violation'
-TOP = ': a DDR3 at its top speed allows no more (AMD UG933), a slower one does, as said above'
-OTHERS = "The limits are a DDR3's. Another memory has its own: AMD's Versal (UG863) allows a bit 100 ps from its strobe with DDR4 and LPDDR4, 50 ps with DDR5."
+TOP = ': a DDR3 at its top speed allows no more (AMD UG933); what is allowed else is said above'
+OTHERS = "The names of its nets do not say what kind of memory it is: the speeds are a DDR3's. AMD's Versal (UG863) allows a bit 100 ps from its strobe with DDR4 and LPDDR4, 50 ps with DDR5."
 
 
 def layers_of(way, a, b):
@@ -126,7 +126,7 @@ def _timing_line(g, limit):
 
 def verdict(groups):
     """(whether all is good, [what is said of it, line by line]) of the DDR groups in what match_lengths says of a board's GROUPS; (True, []) without a DDR"""
-    from match_lengths import ALLOWED
+    from match_lengths import ALLOWED, LIMITS, clock_first
     its = [g for g in groups if 'layers' in g]
     if not its:
         return True, []
@@ -134,7 +134,7 @@ def verdict(groups):
     top = 0 < limit <= min(min(by.values()) for rates in ALLOWED.values() for by in rates.values())
     bytes_, nets, open_ = [g for g in its if g['lead']['is'] == 'strobe'], sum(g['nets'] - g['open'] for g in its), sum(g['open'] for g in its)
     apart, late = [g for g in bytes_ if g['layers']['nets'] and not g['layers']['one']], [g for g in its if g['left']]
-    clock = {g['name']: -g['lead']['after_strobes_ps'] for g in its if g['lead'].get('after_strobes_ps', 0.0) < -limit}
+    clock = {g['name']: -g['lead']['after_strobes_ps'] for g in its if g['lead'].get('after_strobes_ps', 0.0) < -max(limit, LIMITS.get(g['memory'], (0,))[-1])}
     # (the first line short enough for the plugin's tab: the counts, the nets below)
     said = [f"{len(apart)} of {len(bytes_)} byte{'' if len(bytes_) == 1 else 's'} not on one layer" if apart else 'each byte on one layer with its strobe'] if bytes_ else []
     said += [f"{sum(len(g['left']) for g in late)} of {nets} nets out of time" if late else 'every net in time'] if nets else []
@@ -146,7 +146,7 @@ def verdict(groups):
     out += [f"  LAYERS {g['name']}: {_layers_line(g)}" for g in apart]
     for g in its:
         out += [f"  TIMING {g['name']}: {_timing_line(g, limit)}"] if g in late else []
-        out += [f"  TIMING {g['name']}: the clock arrives {clock[g['name']]:.0f} ps before a strobe; AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write "
-                'leveling'] if g['name'] in clock else []
+        out += [f"  TIMING {g['name']}: the clock arrives {clock[g['name']]:.0f} ps before a strobe; {clock_first(g)}"] if g['name'] in clock else []
     out += ['  ' + WHY_LAYERS] if apart else []
-    return False, out + (['  ' + WHY_TIMING.format(limit) + (TOP if top else '') + '.', '  ' + OTHERS] if late or clock else [])
+    out += ['  ' + WHY_TIMING.format(limit) + (TOP if top else '') + '.'] if late or clock else []
+    return False, out + (['  ' + OTHERS] if late and not all(g['memory'] for g in late) else [])

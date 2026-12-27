@@ -45,6 +45,7 @@ import collections
 import json
 import math
 import os
+import re
 import sys
 
 import numpy as np
@@ -99,16 +100,20 @@ ALLOWED = {
                800: {800: 10, 1066: 72, 1333: 107, 1600: 113, 1866: 150, 2133: 150}},
     'clock': {1333: {1333: 10, 1600: 30, 1866: 50, 2133: 60}, 1066: {1066: 10, 1333: 83, 1600: 103, 1866: 123, 2133: 133},
               800: {800: 10, 1066: 85, 1333: 150}}}
+#: {another kind of memory: (whose limits, ps between a net and its strobe, between an address and its clock (None: no one figure), by which the clock may come before a strobe)}:
+#: UG933 table 5-9, and AMD's guide for the Versal, UG863 (v1.12, 16 June 2026), "Timing Constraint Rules"
+LIMITS = {'DDR2': ('AMD UG933', 20, 25, 0), 'LPDDR2': ('AMD UG933', 10, 10, 0), 'DDR4': ('AMD UG863', 100, None, 149), 'LPDDR4': ('AMD UG863', 100, 100, 150),
+          'DDR5': ('AMD UG863', 50, 50, 149), 'LPDDR5': ('AMD UG863', 50, 50, 50)}
 
 
 class Group:
     """Nets that belong together. KIND 'length': every one from LOW to HIGH mm long; 'skew': every one between LOW and HIGH mm shorter than the
     longest; both as a rule of the board says (DECLARED) and by all of a net's copper, as KiCad measures it. 'time': every one of them arrives within
     HIGH ps of the LEADS, the strobe or the clock it is read BY, ENDS {net: (pad, pad)} what it is timed between; MATES {net: its partner in a pair}.
-    TOLD: a datasheet says so, by the record of the skill that read it"""
+    TOLD: a datasheet says so, by the record of the skill that read it; MEMORY what kind it is, as far as its nets' names say it (memory_kind)"""
 
-    def __init__(self, name, kind, nets, low, high, declared=True, ends=None, by='', leads=(), mates=None, told=False):
-        self.name, self.kind, self.nets, self.low, self.high = name, kind, list(nets), low, high
+    def __init__(self, name, kind, nets, low, high, declared=True, ends=None, by='', leads=(), mates=None, told=False, memory=''):
+        self.name, self.kind, self.nets, self.low, self.high, self.memory = name, kind, list(nets), low, high, memory
         self.declared, self.ends, self.by, self.leads, self.mates, self.told = declared, ends or {}, by, list(leads), mates or {}, told
         self.unit = 'ps' if kind == 'time' else 'mm'
         self.lengths, self.start, self.ways = {}, {}, {}
@@ -346,20 +351,24 @@ def dram_groups(pcb, board, tolerance=TOLERANCE, times=None):
     from signal_time import SignalTime
     ids = {n.name: i for i, n in pcb.nets.items() if i and n.name}
     names = classify_ddr_nets(sorted(ids))
-    kinds = {p: set(k) for p, k in names['interfaces'].items()}
+    kinds, its_nets = {p: set(k) for p, k in names['interfaces'].items()}, {}
+    for n in ids:
+        its_nets.setdefault((_ddr_read_name(n) or {}).get('prefix'), []).append(n)
     waves, times = [], times or SignalTime(pcb)
     for key, nets in names['groups'].items():
-        has = kinds.get(_ddr_read_name(nets[0])['prefix'], set())
+        prefix = _ddr_read_name(nets[0])['prefix']
+        has = kinds.get(prefix, set())
         if STROBE in has and has & COMMANDS:
             leads = [n for n in nets if (_ddr_read_name(n) or {}).get('role') in LEADS]
-            _timed_groups(pcb, times, waves, key, [ids[n] for n in nets], tolerance, LEADS['command' in key], [ids[n] for n in leads], LEAST)
+            _timed_groups(pcb, times, waves, key, [ids[n] for n in nets], tolerance, LEADS['command' in key], [ids[n] for n in leads], LEAST,
+                          memory=memory_kind(its_nets[prefix]))
     return waves
 
 
-def _timed_groups(pcb, times, waves, name, nets, tolerance, by, leads, least, told=False):
+def _timed_groups(pcb, times, waves, name, nets, tolerance, by, leads, least, told=False, memory=''):
     """the NETS of a bus as Groups that arrive together within TOLERANCE ps, one for each part they go to from the one with the most pads: put into WAVES,
     that of the part which their lines come to first into the first; by the ways there on the copper, and by how far off they stand where no line is laid
-    to all of them. BY what they are read, LEADS the nets of that; LEAST: how many nets a group has at least"""
+    to all of them. BY what they are read, LEADS the nets of that; LEAST: how many nets a group has at least; MEMORY: its kind (memory_kind)"""
     from net_queries import find_differential_pairs
     on = {}                 # {part: {net: its pads there}}
     for n in nets:
@@ -390,7 +399,23 @@ def _timed_groups(pcb, times, waves, name, nets, tolerance, by, leads, least, to
             while len(waves) <= k:
                 waves.append([])
             waves[k].append(Group(f'{name}, {parts[0]} to {r}', 'time', its, None, tolerance, False, ends[r],
-                                  by, [n for n in leads if n in its], {a: b for a, b in mates.items() if a in its and b in its}, told))
+                                  by, [n for n in leads if n in its], {a: b for a, b in mates.items() if a in its and b in its}, told, memory))
+
+
+def memory_kind(names):
+    """'DDR3', 'LPDDR4', ..: what kind of memory the NAMES of its nets say it is: in so many letters, or by a net that no other kind has -- a DDR4's bank group and its ACT, an
+    LPDDR5's WCK, the commands a DDR5 or an LPDDR4 takes over CA0 and on; '' where they do not say it: a DDR2 and a DDR3 have the same nets, and other kinds are drawn with their names"""
+    from length_matching import _ddr_read_name
+    said = {m.upper() for n in names for m in re.findall(r'(?<![A-Za-z])(?:LP)?DDR[2-5]', n, re.IGNORECASE)}
+    if said:
+        return next(iter(said)) if len(said) == 1 else ''
+    its = {(r['kind'], n) for n in names for r in [_ddr_read_name(n)] if r}
+    kinds, last = {k for k, _n in its}, max((int(m) for k, n in its if k == 'CA' for m in re.findall(r'CA(\d+)', n)[-1:]), default=-1)
+    if kinds & {'BG', 'ACT'}:
+        return 'DDR4'
+    if 'WCK' in kinds:
+        return 'LPDDR5'
+    return '' if 'BA' in kinds or last < 0 else 'DDR5' if last > 9 else 'LPDDR4' if last < 6 else ''
 
 
 class _Piece:
@@ -1248,7 +1273,7 @@ def said_of(g, pcb, short_of=None, longer=None):
         out['good_for'] = good_for(out['worst'][1], g.by) if own and others and not g.told else []
         if not g.told:
             # (a group told by a datasheet may be no memory: its layers, and a DDR's speeds, say nothing of it)
-            out['layers'] = layers(g, pcb)
+            out['memory'], out['layers'] = g.memory, layers(g, pcb)
         level = others[len(others) // 2] if others else lead
         by = lambda at: sum(abs(l - at) <= g.high for l in others)                                           # noqa: E731
         if out['lead']['nets'] and abs(level - lead) > g.high and by(level) > by(lead):
@@ -1293,14 +1318,26 @@ def opened_by_kicad(before, after):
 
 
 def good_for_words(g):
-    """what the farthest net of a DDR group of the summary leaves good, in words"""
-    good = g['good_for']
+    """what the farthest net of a DDR group of the summary leaves good, in words: by the limits for its kind of memory; those for a DDR3, and that it is not known to be one, where its nets' names
+    say no kind"""
+    good, kind = g['good_for'], g.get('memory', '')
     if g['open']:
         return f"{g['open']} of its nets not joined by tracks"
+    if kind in LIMITS:
+        source, *most, _early = LIMITS[kind]
+        most = most[LEADS.index(g['lead']['is'])]
+        return f"a {kind}, for whose addresses {source} has no one limit" if most is None else \
+            f"{'within' if g['worst'][1] <= most else 'more than'} the {most} ps that {source} allows a {kind}"
     if not good:
-        return 'more than is allowed at any speed of a DDR3 (AMD UG933)'
-    return 'good for a DDR3 ' + ('at its top speed' if g['worst'][1] <= min(ALLOWED[g['lead']['is']][1333].values()) else 'at ' + ', '.join(
+        return ('' if kind else 'were it a DDR3, ') + 'more than is allowed at any speed of a DDR3 (AMD UG933)'
+    return ('good for a DDR3 ' if kind else 'were it a DDR3, good ') + ('at its top speed' if g['worst'][1] <= min(ALLOWED[g['lead']['is']][1333].values()) else 'at ' + ', '.join(
         f'{rate} Mb/s with a memory rated {m}' for rate, m in good)) + ' (AMD UG933)'
+
+
+def clock_first(g):
+    """what is published on a clock that arrives before a strobe, for the kind of memory of a DDR group of the summary"""
+    source, *_most, early = LIMITS.get(g['memory'], ('AMD UG933', 0))
+    return f'{source} allows a {g["memory"]} {early} ps' if early else "AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling"
 
 
 def line_of(g):
@@ -1334,8 +1371,8 @@ def line_of(g):
         out += (f"\n    FAULT OF THE ROUTING: the {g['lead']['is']} {' / '.join(g['lead']['nets'])} arrives {abs(f['ps']):.0f} ps ({abs(f['mm']):.1f} mm of track) "
                 + ('after the middle one of its nets, which cannot all follow it' if f['ps'] > 0 else 'before the middle one of its nets and can be made no longer')
                 + f"; {f['together']} of them are within {limit:g} ps of one another")
-    if g.get('lead', {}).get('after_strobes_ps', 0) < 0 and not g.get('told'):
-        out += f"\n    The clock arrives {-g['lead']['after_strobes_ps']:.0f} ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling"
+    if g['unit'] == 'ps' and not g.get('told') and lead.get('after_strobes_ps', 0) < -LIMITS.get(g['memory'], (0,))[-1]:
+        out += f"\n    The clock arrives {-g['lead']['after_strobes_ps']:.0f} ps before a strobe: {clock_first(g)}"
     return out
 
 

@@ -128,11 +128,14 @@ Each line of the step says at which speeds the farthest net of a group is within
 | DDR3 at 1333 Mb/s, memory rated 1600 / 1866 / 2133 (tables A-1 to A-4) | 15 / 56 / 69 ps | 30 / 50 / 60 ps |
 | DDR3 at 1066 Mb/s, memory rated 1333 / 1600 / 1866 / 2133 | 45 / 50 / 91 / 104 ps | 83 / 103 / 123 / 133 ps |
 | DDR3 at 800 Mb/s, memory rated 1066 / 1333 / 1600 / 1866 | 72 / 107 / 113 / 150 ps | 85 / 150 / 150 / 150 ps |
-| **another maker's or a newer controller:** DDR4 on AMD's Versal (UG863 v1.12) | 100 ps | 8 ps to a DIMM |
+| DDR4 on AMD's Versal (*Versal PCB Design Guide* UG863 v1.12, 16 June 2026, "Timing Constraint Rules") | 100 ps | 8 ps to a DIMM |
 | LPDDR4 and LPDDR4X on it | 100 ps | 100 ps, `CKE` and `CS` 20 ps |
 | DDR5 on it | 50 ps | 50 ps |
+| LPDDR5 on it | 50 ps from `WCK` | 50 ps, `CS` 20 ps |
 
-(For a controller at its own top speed; the lower of DDR3 and DDR3L.) **The step's words are always a DDR3's limits:** no board says for sure which kind of memory it has, and what is good for a DDR3 at some speed says nothing of an LPDDR4. The nets are brought as near to their strobe on any of them. UG933 wants the clock's way no shorter than a strobe's, for write leveling; the step says where it is shorter, and changes nothing for it.
+(The DDR3 rows: for a controller at its own top speed; the lower of DDR3 and DDR3L.) UG933 wants the clock's way no shorter than a strobe's, for write leveling; UG863 lets the clock of a DDR4, LPDDR4 or DDR5 come 149 ps before a strobe. The step says where it comes earlier, and changes nothing for it.
+
+**Which kind of memory it is** the step reads off the names of the nets: in so many letters (`DDR3_`, `/LPDDR4/`), or by a net that only one kind has (`BG0` and `ACT` a DDR4, `WCK` an LPDDR5, commands over `CA0` and on an LPDDR4 or a DDR5). A DDR2 and a DDR3 have the same nets, and other memories are drawn with their names: where nothing tells them apart the step says that it does not know, and by a DDR3's limits what they would be good for "were it a DDR3". The nets are brought as near to their strobe on any of them.
 
 ## Is the memory routed as it should be?
 
@@ -145,13 +148,13 @@ DDR memory: SUCCESS, each byte on one layer with its strobe, every net in time (
 ```
 DDR memory: WARNING, 2 of 2 bytes not on one layer, 16 of 49 nets out of time, the clock before a strobe
   LAYERS byte_lane_0, U3 to U4: 6 layers, its strobe RAM_LDQS+ on F.Cu then In1.Cu (2 vias) and RAM_LDQS- on In3.Cu then In1.Cu (3 vias), 1 of the 9 other nets on In1.Cu; RAM_D1 on B.Cu (2 vias); ...
-  TIMING byte_lane_0, U3 to U4: 3 of 11 nets more than 10 ps from the strobe, the farthest 55 ps (141 before their lengths were matched): good for a DDR3 at 1333 Mb/s with a memory rated 1866, ...; beyond the 10 ps: RAM_D1 45 ps (7.7 mm) too early, ...
+  TIMING byte_lane_0, U3 to U4: 3 of 11 nets more than 10 ps from the strobe, the farthest 55 ps (141 before their lengths were matched): were it a DDR3, good at 1333 Mb/s with a memory rated 1866, ...; beyond the 10 ps: RAM_D1 45 ps (7.7 mm) too early, ...
   ...
 ```
 
 **A byte on one layer.** The strobe says when to read the bits, so whatever delays the one should delay the others as much. On one layer they run at one speed, beside one plane, and through vias alike: how much a via delays a signal depends on the layers it begins and ends on, by up to 20 ps, and only of vias that are all the same can that be ignored (Micron TN-41-13, page 11). AMD asks for it: "DQ and DQS signals in the same byte group should be routed on the same layer" (*Versal PCB Design Guide* UG863 v1.12, 16 June 2026). So a bit on another layer than its strobe, and one that changes its layer on the way, is a warning, named with its layers in turn and its vias. The short piece between a ball and its via is no layer of its own, up to a sixth of a signal's edge (2.5 mm). It is advice and not a rule: with two layers, or many memories on few, it cannot always be had. Addresses and commands are no byte: their layers are told and nothing is warned of.
 
-**A timing violation** is a net that arrives more than 10 ps from its strobe, an address from the clock: a DDR3 at its top speed allows no more. Other memories have limits of their own. The line says which slower speeds allow for the farthest one ([the table](#what-that-is-good-for)). A clock that arrives more than 10 ps before a strobe is one as well.
+**A timing violation** is a net that arrives more than 10 ps from its strobe, an address from the clock: a DDR3 at its top speed allows no more. Other memories have limits of their own, and the line says them. The line says which slower speeds allow for the farthest one ([the table](#what-that-is-good-for)). A clock that arrives more than 10 ps before a strobe is one as well.
 
 | Where | What says it |
 |---|---|
@@ -167,10 +170,10 @@ A board without a DDR hears nothing of it.
 A line for each group and one for all (of the board in the picture):
 
 ```
-  DDR group command_address, U3 to U4: 27 net(s), 24 of them more than 10 ps from their clock, the farthest 132 ps; now 13, the farthest 109 ps: good for a DDR3 at 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1333 (AMD UG933); 4 on F.Cu, 3 on In2.Cu, 2 on In1.Cu, 1 on In4.Cu, 17 from layer to layer; no more ground for the clock: RAM_D12 and RAM_D14 beside it; RAM_A4 70 ps (12.0 mm) too early (RAM_A12 and RAM_A8 beside it), RAM_WE# 7 ps (1.0 mm) too late, RAM_A5 14 ps (2.0 mm) too late, ... and 1 more
+  DDR group command_address, U3 to U4: 27 net(s), 24 of them more than 10 ps from their clock, the farthest 132 ps; now 13, the farthest 109 ps: were it a DDR3, good at 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1333 (AMD UG933); 4 on F.Cu, 3 on In2.Cu, 2 on In1.Cu, 1 on In4.Cu, 17 from layer to layer; no more ground for the clock: RAM_D12 and RAM_D14 beside it; RAM_A4 70 ps (12.0 mm) too early (RAM_A12 and RAM_A8 beside it), RAM_WE# 7 ps (1.0 mm) too late, RAM_A5 14 ps (2.0 mm) too late, ... and 1 more
     The clock arrives 112 ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling
-  DDR group byte_lane_0, U3 to U4: 11 net(s), 10 of them more than 10 ps from their strobe, the farthest 141 ps; now 3, the farthest 55 ps: good for a DDR3 at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1066 (AMD UG933); 2 on In2.Cu, 2 on In4.Cu, 1 on B.Cu, 1 on F.Cu, 1 on In1.Cu, 1 on In3.Cu, 3 from layer to layer; RAM_D1 45 ps (7.7 mm) too early (RAM_D10 and RAM_UDQS+ beside it), RAM_D3 29 ps (4.1 mm) too early (RAM_D8 and RAM_CKE beside it), RAM_D5 11 ps (1.5 mm) too early (RAM_LDM and RAM_D7 beside it)
-  DDR group byte_lane_1, U3 to U4: 11 net(s), 8 of them more than 10 ps from their strobe, the farthest 85 ps; now 0, the farthest 4 ps: good for a DDR3 at its top speed (AMD UG933); 2 on B.Cu, 2 on In4.Cu, 1 on In1.Cu, 1 on In2.Cu, 5 from layer to layer
+  DDR group byte_lane_0, U3 to U4: 11 net(s), 10 of them more than 10 ps from their strobe, the farthest 141 ps; now 3, the farthest 55 ps: were it a DDR3, good at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1066 (AMD UG933); 2 on In2.Cu, 2 on In4.Cu, 1 on B.Cu, 1 on F.Cu, 1 on In1.Cu, 1 on In3.Cu, 3 from layer to layer; RAM_D1 45 ps (7.7 mm) too early (RAM_D10 and RAM_UDQS+ beside it), RAM_D3 29 ps (4.1 mm) too early (RAM_D8 and RAM_CKE beside it), RAM_D5 11 ps (1.5 mm) too early (RAM_LDM and RAM_D7 beside it)
+  DDR group byte_lane_1, U3 to U4: 11 net(s), 8 of them more than 10 ps from their strobe, the farthest 85 ps; now 0, the farthest 4 ps: were it a DDR3, good at its top speed (AMD UG933); 2 on B.Cu, 2 on In4.Cu, 1 on In1.Cu, 1 on In2.Cu, 5 from layer to layer
   Lengths matched: 42 net(s) out of their group's limits, 16 now; 457 bump(s) on 35 net(s), 581.76 mm more track
 ```
 
@@ -185,6 +188,7 @@ Every net that stays outside its limits is named, with how much and what stands 
 | `apart`, `worst` | how many nets are outside their limits, and how far from its strobe or clock the farthest arrives (of a rule: how far out of it), before and now |
 | `lead` | the strobe or clock: its `nets`, when it arrives before and now (`ps`), and of a clock how much after the latest strobe (`after_strobes_ps`). Where a net is too late for it, the last four fields of a net (below) as well: of a pair, those of the track that has less left |
 | `good_for` | the speeds of a DDR3 that allow for `worst`, each with the slowest memory that does, Mb/s |
+| `memory` | the kind of memory as the nets' names say it (`DDR3`, `LPDDR4`, ...), or empty |
 | `layers` | of a memory's group: the `one` layer that all its nets run on, or null; the layer of its strobe or clock (`lead`); of each of its `nets` the layers in turn and how many vias it takes |
 | `fault` | where the lead has gone astray: how much after the middle one of its nets it arrives, in `ps` and in `mm` of track, and how many of them are `together` |
 | `left` | each net outside its limits, with the fields below |

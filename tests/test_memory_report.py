@@ -13,6 +13,7 @@ on the front, so a net on the back has a via and a millimetre of track at either
 4. a bit, an address, a clock that arrives before a strobe: out of time, named, with the speeds that allow for it, whose limits those are and what another kind of memory
    has; the first line stays short enough for the plugin's tab; with a larger --tolerance none is;
 5. a net that no track joins: said, and no success;
+9. what kind of memory it is: as the names of its nets say it, or by a net that only one kind has; its own limits then, for its clock too; where the names say nothing, that is said;
 6. a strobe whose two tracks run on two layers;
 7. a board without a DDR: match_lengths, autoroute's last lines and its summary say no word of a memory; the check says there is none, and exits 0;
 8. the same words in match_lengths' output, in autoroute's last lines and in its summary, of the board that ships, with --no-match-lengths as well.
@@ -118,10 +119,10 @@ def times(td):
     good, lines, _g = said(path)
     bit, address = (next((l for l in lines if l.startswith('  TIMING ' + g)), '') for g in ('byte_lane_0', 'command_address'))
     check('4. a bit and an address too late: named, with the speeds that allow for it', not good and '2 of 15 nets out of time' in lines[0]
-          and '1 of 8 nets more than 10 ps from the strobe, the farthest' in bit and 'good for a DDR3 at 1333 Mb/s with a memory rated 1866' in bit and 'beyond the 10 ps: DDR_DQ4 ' in bit
+          and '1 of 8 nets more than 10 ps from the strobe, the farthest' in bit and 'were it a DDR3, good at 1333 Mb/s with a memory rated 1866' in bit and 'beyond the 10 ps: DDR_DQ4 ' in bit
           and bit.endswith('too late') and 'DDR_A1 ' in address and 'each byte on one layer with its strobe' in lines[0], '\n'.join(lines))
     check('4. ...and what a violation is, once, whose limits those are and what is published for other memories, with no word on layers', lines[-2].startswith('  TIMING: more than 10 ps from the strobe')
-          and 'is a violation: a DDR3 at its top speed allows no more (AMD UG933)' in lines[-2] and "a DDR3's" in lines[-1] and 'LPDDR4' in lines[-1] and 'UG863' in lines[-1]
+          and 'is a violation: a DDR3 at its top speed allows no more (AMD UG933)' in lines[-2] and "the speeds are a DDR3's" in lines[-1] and 'LPDDR4' in lines[-1] and 'UG863' in lines[-1]
           and sum('violation' in l for l in lines) == 1 and not any('LAYERS' in l for l in lines), '\n'.join(lines))
     good, lines, _g = said(path, 200.0)
     check('4. with 200 ps none is, and nothing is said of a top speed', good and len(lines) == 1 and lines[0].endswith('every net in time (within 200 ps)'), str(lines))
@@ -133,6 +134,34 @@ def times(td):
     check('5. two nets that no track joins', not good and lines[0].endswith('every net in time, 2 nets not joined'), str(lines))
     longest = 'DDR memory: WARNING, 10 of 10 bytes not on one layer, 120 of 130 nets out of time, the clock before a strobe'
     check('4. ...the first line is short enough for the tab', len(longest) <= 110 and all(len(l) <= len(longest) for l in heads), str(heads))
+
+
+def kinds(td):
+    from match_lengths import LIMITS, good_for_words, memory_kind
+    plain = ['X_DQ0', 'X_DQS0_P', 'X_DQS0_N', 'X_A0', 'X_CK_P']
+    for want, names in (('DDR3', ['/DDR3L/DQ0', '/DDR3L/BA0']), ('DDR2', ['/ddr2/DQ0']), ('LPDDR4', ['/LPDDR4X.CA0']), ('', ['DDR_DQ0', 'DDR_BA0', 'DDR_RAS']), ('', ['DDR3_DQ0', 'DDR4_DQ1']),
+                        ('DDR4', [*plain, 'X_BA0', 'X_BG0']), ('DDR4', [*plain, 'X_BA0', 'X_ACT_N']), ('LPDDR5', [*plain, 'X_CA0', 'X_WCK0_T']), ('DDR5', [*plain, 'X_CA0', 'X_CA13']),
+                        ('LPDDR4', [*plain, 'X_CA0', 'X_CA5']), ('', [*plain, 'X_CA0', 'X_CA9'])):
+        check(f'9. {names[-1]}: {want or "not said"}', memory_kind(names) == want, memory_kind(names))
+    path = board(td, 'plain', {'DDR_DQ4': 6.0})
+    text = open(path, encoding='utf-8').read()
+    _good, lines, _g = said(path)
+    check('9. not said: were it a DDR3, and that the names do not say it', 'were it a DDR3, good at 1333 Mb/s' in '\n'.join(lines) and 'do not say what kind of memory it is' in lines[-1], lines[-1])
+    for kind, words, off in (('DDR3', 'good for a DDR3 at 1333 Mb/s', 6.0), ('DDR5', 'within the 50 ps that AMD UG863 allows a DDR5', 6.0)):
+        named = os.path.join(td, kind + '.kicad_pcb')
+        with open(named, 'w', encoding='utf-8') as f:
+            f.write(text.replace('"DDR_', f'"{kind}_'))
+        _good, lines, g = said(named)
+        check(f"9. named {kind}: its own limits, and no word of not knowing", words in '\n'.join(lines) and 'do not say' not in '\n'.join(lines) and g['byte_lane_0']['memory'] == kind, '\n'.join(lines))
+    row = {'open': 0, 'good_for': [], 'lead': {'is': 'strobe'}, 'memory': 'DDR5', 'worst': [0, 51.0]}
+    check('9. past its own limit; and a kind without one figure', good_for_words(row) == 'more than the 50 ps that AMD UG863 allows a DDR5'
+          and good_for_words({**row, 'memory': 'DDR4', 'lead': {'is': 'clock'}}) == 'a DDR4, for whose addresses AMD UG863 has no one limit', good_for_words(row))
+    early = board(td, 'early2', {n: 12.0 for n in BYTE})
+    named = os.path.join(td, 'early_ddr4.kicad_pcb')
+    with open(named, 'w', encoding='utf-8') as f:
+        f.write(open(early, encoding='utf-8').read().replace('"DDR_', '"DDR4_'))
+    good, lines, g = said(named)
+    check('9. a clock 70 ps before a strobe: no fault of a DDR4, which has 149', good and -149 < g['command_address']['lead']['after_strobes_ps'] < -40 and LIMITS['DDR4'][-1] == 149, str(lines))
 
 
 def fronts(td):
@@ -174,7 +203,7 @@ def fronts(td):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='memory_report_') as td_:
-        for part in (layers, times, fronts):
+        for part in (layers, times, kinds, fronts):
             with contextlib.redirect_stderr(io.StringIO()):
                 part(td_)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed' + (f'; FAILED: {BAD}' if BAD else ''))
