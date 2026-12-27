@@ -3429,22 +3429,36 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    best board of the other sizes goes through this step too, when fewer of its open
    nets are ones the step cannot join, and the board with fewer nets open ships
    (`autoroute.ship_by_supplies`).
-8. **The stairs taken out** (`autoroute.pull_straight`, `pull_straight.py`): a lane
+8. **The last look at the tracks: the stairs taken out, each end in the middle**
+   (`autoroute.pull_straight`, `pull_straight.py`): a lane
    that goes along and aside is drawn in small steps wherever others lie beside
    it, for it was laid in the room there was and stepped where its neighbour
    stepped. A straight run and a diagonal are as long, and with every net laid
    none needs the room any more. The route step's smoothing asks the tracks that
-   step laid, each once; this step asks every signal track, the bus step's lanes
+   step laid, each once, and leaves the stairs round a fine-pitch part alone, for a
+   pin that waits for its copper may need the room for a via; this step asks every
+   track, the bus step's lanes
    among them, again and again until none moves: the outermost lane of a bus has
    room first, then the next. A way changes for one that is shorter, or as long
    with fewer corners, clear of all that the router keeps clear of, and never
-   where it would part a pour from a pad of its net. The two tracks of a pair are
+   where it would cut another net's pour in two, though another layer may join the
+   parts. Only a pad that has no copper
+   of its net yet keeps the room round it, for one via with a track beside it.
+   And each track ends in the middle of its pad or via: the track itself drawn on to
+   it, moved over with its corner, or led on in the pad by a piece or two. In a via
+   that is its very middle, as KiCad's own check `track_not_centered_on_via` asks (a
+   project ignores it unless told otherwise); in a pad an end within 0.1 mm that no
+   move reaches stays.
+   The two tracks of a pair are
    pulled together where they run side by side, both or neither, at the gap they
-   have. Vias and joints stay, and so does the copper whose shape was asked for:
+   have; elsewhere either by itself, where the two come out no farther apart, no
+   nearer than their class asks and no more different in length. Vias and joints stay, and so does the copper whose shape was asked for:
    tracks of the board the run was given (`--given`), matched groups, nets of a
-   declared impedance, nets that keep to a length or skew rule of the board now,
-   nets with a pour. The board is kept where neither its open nets nor its
-   violations grow.
+   declared impedance, nets that keep to a length or skew rule of the board now, and
+   tracks in their own net's pour. The board is kept where neither its open nets nor its
+   violations grow. A `route.py` run by hand ends with the same look at the tracks it
+   laid; the autorouter's own route steps leave it to this one, as a route step given
+   `--defer-audits` leaves it to a later one.
 9. **The lengths matched** (`autoroute.match_lengths`, `match_lengths.py`): the nets of the
    board's own length and skew rules drawn equally long, those of its DDR memories to
    arrive within 10 ps of their strobe or clock, and the two lines of each fast
@@ -3652,7 +3666,7 @@ number above.
 |------|---------|---------|
 | 2b. shift the board | `py_router/board_frame.py IN OUT --shift DX DY` | `--shift` (required): mm, at most six decimals. Everything on the board moves together; the opposite shift gives the board back to the digit |
 | 7. areas for supplies in tracks | `py_router/supply_blocks.py IN OUT [--track MM] [--leave NET ...]` | `--track` (default 0.3): the width of the tracks that could join a small supply on its own face, which then gets no area. `--leave`: supplies that stay in their tracks |
-| 8. the stairs taken out | `py_router/pull_straight.py IN OUT [--given BOARD] [--clearance MM]` | `--given`: a track this board has too stays as it is drawn, and a lock it has not is taken for the run's own. Without it every track may be straightened, but a locked one. `--clearance`: the Default net class's, on a board that keeps its own rules; without it the project's, which a step before that narrowed one net has written down |
+| 8. the last look at the tracks | `py_router/pull_straight.py IN OUT [--given BOARD] [--clearance MM]` | `--given`: a track this board has too stays as it is drawn, and a lock it has not is taken for the run's own. Without it every track may be straightened and led to the middle of its pad or via, but a locked one. `--clearance`: the Default net class's, on a board that keeps its own rules; without it the project's, which a step before that narrowed one net has written down |
 | 9. the lengths matched | `py_router/match_lengths.py IN OUT [--given BOARD] [--tolerance PS] [--clearance MM]` | [Matched Lengths](matched-lengths.md#ways-to-run-it) |
 | 10. patches at converters | `py_router/switch_patches.py IN OUT [--at-least MM] [--via-size MM --via-drill MM]` | `--at-least` (default 0.3): lay a patch only where it is this wide at its neck. `--via-size` with `--via-drill`: vias from the patch behind a coil into its net's pours on other layers (needs KiCad; without them, none) |
 | 11. power tracks as wide as they fit | `py_router/route.py IN OUT --rails-only` | [The Finishing Step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
@@ -3944,7 +3958,9 @@ unbranched run of them, whose removal keeps every pad connected and leaves no
 new dangling end, soft joint, copper island or dangling via. On a layer where a
 through-hole pad's `remove_unused_layers` mode leaves it unflashed, a track
 joins that pad only by reaching its drill, as in KiCad, so a tail into the pad
-centre there is not removable. So a plain
+centre there is not removable. Nor is the piece that leads a track on, inside a
+pad or a via, to the middle of it: the last look at a board leaves each track
+there. So a plain
 `route.py` output carries no removable segment on the nets it cleaned; one that
 remains is copper that run did not own (a net outside its `--nets`, or input
 copper kept by `--keep-input-copper`).

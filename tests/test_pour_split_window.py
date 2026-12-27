@@ -41,7 +41,13 @@ What must hold:
      (KiCad 10 fills one of the two: this is the smaller pour, the safe side
      here), and the bracket's answer is that of check 1, as with a plain
      cut-out. Subtracted as it stands, the geometry library refuses it and
-     the route pass ends.
+     the route pass ends;
+ 10. the pieces of a fill are made valid once a board, though each check is
+     handed a copy of its own of the fill; another fill is read anew;
+ 11. asked layer by layer (`by_layer`, the last look at the tracks), the
+     bracket splits the pour also where the net's pour on the back joins the
+     same pads, which the plain check lets pass; and nothing is split that
+     the net's own track joins.
 Check 1 fails on a check without the wider read (it answers no split).
 
     python3 tests/test_pour_split_window.py
@@ -153,7 +159,28 @@ def main():
             got, out = f"{type(e).__name__}: {e}", 0.0
         check(f"9. a {kind} cut-out is taken out of the pour's outline, the split is still seen",
               got == hit and abs(out - area) < 1e-6, f"{got}; {out:g} mm2 taken out")
-    print(f"{10 - len(fails)}/10 checks passed")
+    import pour_guard
+    pcb, real, asked, fill = board(), pour_guard._valid_polygon, [], [list(POUR)]
+    pcb.exact_fill_provider = lambda: {('A', 'F.Cu'): [list(p) for p in fill]}
+    try:
+        pour_guard._valid_polygon = lambda ring: asked.append(1) or real(ring)
+        for _ in range(3):
+            PourSplitCheck(pcb, lambda _n, _L: CLR)._fill()
+        once = len(asked)
+        fill[0][2] = (39.0, 10.0)
+        PourSplitCheck(pcb, lambda _n, _L: CLR)._fill()
+    finally:
+        pour_guard._valid_polygon = real
+    check("10. a fill's pieces are made valid once a board, another fill's anew", (once, len(asked)) == (1, 2), f"{once}, {len(asked)}")
+    pcb, two = board(), {('A', layer): [list(POUR)] for layer in ('F.Cu', 'B.Cu')}
+    pcb.zones.append(Zone(net_id=2, net_name='A', layer='B.Cu', polygon=list(POUR), clearance=CLR, min_thickness=0.25))
+    pcb.exact_fill_provider = lambda: two
+    got = [cut(pcb, BRACKET, PourSplitCheck(pcb, lambda _n, _L: CLR, by_layer=q)) for q in (False, True)]
+    check("11. the pour on the back joins the pads: split by layer, not as a whole", got[0] is None and got[1] is not None, f"{got}")
+    pcb.segments.append(Segment(start_x=PM[0], start_y=PM[1], end_x=PX[0], end_y=PX[1], width=0.2, layer='B.Cu', net_id=2))
+    got = cut(pcb, BRACKET, PourSplitCheck(pcb, lambda _n, _L: CLR, by_layer=True))
+    check("11. nor by layer where the net's own track joins them", got is None, f"{got}")
+    print(f"{13 - len(fails)}/13 checks passed")
     return 1 if fails else 0
 
 

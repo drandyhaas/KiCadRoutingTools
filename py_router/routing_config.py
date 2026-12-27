@@ -343,6 +343,15 @@ class GridRouteConfig:
     # this, lowered to the run's clearance (obstacle_map._via_hole_copper_floor).
     # 0 = the board declares none.
     board_hole_rule: float = 0.0
+    # The last look at a board's tracks (pull_straight.py) alone sets these two,
+    # for pcb_modification.track_clears_fn and clears_in_place.
+    # mm - how far a track drawn anew keeps from the holes of other nets' vias
+    # and plated pads: the project's `min_hole_clearance`, which the board
+    # ships with. 0 = by their copper alone, as the router lays it.
+    plated_hole_clearance: float = 0.0
+    # {net id: mm} - the nets a descent of the run closed nearer than it was
+    # asked to, and at what clearance (fab_tiers.closed_nearer).
+    closed_nearer: Dict[int, float] = field(default_factory=dict)
     max_turn_angle: float = 180.0  # Max cumulative turn angle (degrees) before reset, to prevent U-turns
     # Power-tap neck-down (issue #72): when a wide power-net tap edge fails,
     # retry it at the layer's default track width. Within neckdown_length mm

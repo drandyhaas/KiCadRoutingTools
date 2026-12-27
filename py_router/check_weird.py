@@ -132,7 +132,7 @@ from connectivity import (COINCIDENCE_TOL, end_touches, endpoint_reaches_pad,
                           span_endpoint_degree, via_copper_layers)
 from routing_constants import SOFT_JOINT_MIN_GAP
 from pcb_modification import (_point_anchored, _prune_net_cycles, _pt_seg_dist,
-                              _restore_soft_joint_bridges, own_fill_shapes,
+                              MIDDLE_NEAR, _restore_soft_joint_bridges, own_fill_shapes, pieces_to_middles,
                               StrictRemovalModel, strict_removable_segments,
                               STRICT_REMOVAL_MAX_SEGS)
 
@@ -525,9 +525,13 @@ def _check_cycles(net_id, name, net_segs, net_vias, net_pads, has_zone,
         # the pass that owns loops there, which puts back any edge whose
         # removal would open a soft joint (#319). A sub-cell loop edge on a
         # fine-pitch net is usually exactly that, and reporting it named
-        # copper no pass will ever take out.
+        # copper no pass will ever take out. Nor is one what leads a track on
+        # to the middle of its pad or via, as for the removal model.
         _k, removed = _restore_soft_joint_bridges(list(kept), list(removed),
                                                   net_vias, net_pads)
+        lead = pieces_to_middles(track_segs, net_vias, net_pads, sorted({s.layer for s in track_segs}))
+        lead = {id(track_segs[i]) for i in lead}
+        removed = [s for s in removed if id(s) not in lead]
     for s in removed:
         mx, my = (s.start_x + s.end_x) / 2.0, (s.start_y + s.end_y) / 2.0
         findings.append(_finding(
@@ -547,7 +551,7 @@ def _strict_removable(net_id, name, net_segs, net_vias, net_pads, has_zone,
     the net (zoned, fewer than two pads, over the shared segment cap -- then
     named in ``skipped_nets`` -- or strictly split).
 
-    Three choices make "check_weird calls it removable" imply "the pass
+    Four choices make "check_weird calls it removable" imply "the pass
     removes it" on any board, whatever produced it:
       * vias are graded non-droppable here: the pass drops only vias its own
         run placed, and a finished board does not record which those were, so
@@ -555,7 +559,9 @@ def _strict_removable(net_id, name, net_segs, net_vias, net_pads, has_zone,
       * every unlocked, non-graphic segment is a candidate: provenance and
         ``keep_input_copper`` (a chained step's read-only input) cannot be seen
         on the shipped board, and the default pass removes input copper too;
-      * the segment cap is the pass's own, STRICT_REMOVAL_MAX_SEGS."""
+      * the segment cap is the pass's own, STRICT_REMOVAL_MAX_SEGS;
+      * the piece that leads a track on to the middle of its pad or via is
+        none (keep_middles), as the last look at a board leaves it."""
     if has_zone or len(net_pads) < 2:
         return None
     if not any(not getattr(s, 'graphic', False) for s in net_segs):
@@ -565,7 +571,8 @@ def _strict_removable(net_id, name, net_segs, net_vias, net_pads, has_zone,
         return None
     model = StrictRemovalModel(net_id, net_segs, net_vias, net_pads,
                                copper_layers, web_floor=web_floor,
-                               keep_centre_stubs=keep_centre_stubs)
+                               keep_centre_stubs=keep_centre_stubs,
+                               keep_middles=MIDDLE_NEAR)
     if not model.valid:
         return None
     return strict_removable_segments(model)

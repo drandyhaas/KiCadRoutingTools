@@ -98,7 +98,7 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 
 **Cleanup & verification** — see [Utilities](docs/utilities.md)
 - Post-route copper cleanup reconciled against the connectivity model (no orphaned or ripped-and-not-restored copper), with gap-snap connectors
-- Every track at 0, 45 or 90 degrees, and at the end the little stairs pulled out of them, of single tracks and of both tracks of a pair (`pull_straight.py`)
+- Every track at 0, 45 or 90 degrees, and at the end the little stairs pulled out of them, of single tracks and of both tracks of a pair, and each track ended in the middle of its pad or via (`pull_straight.py`; a `route.py` run by hand ends with the same)
 - **KiCad-oracle reconnect** — routes the exact links KiCad's own DRC reports as unconnected
 - Checkers for DRC, connectivity, orphan stubs, copper hygiene (`check_weird.py`), and pad geometry
 
@@ -821,7 +821,7 @@ KiCadRoutingTools/
 │   ├── run_plan.py               # Run a GUI routing plan headless, through the real plugin dialog
 │   ├── autoroute.py              # Build a routing chain from the board itself and run it, no agent
 │   ├── supply_blocks.py          # Last steps: an area of an inner layer for each supply that lies in tracks
-│   ├── pull_straight.py          # Last steps: the stairs pulled out of the tracks
+│   ├── pull_straight.py          # Last steps: the stairs pulled out of the tracks, each end in the middle
 │   ├── match_lengths.py          # Last steps: the nets of a DDR memory, a fast pair or a length rule matched
 │   ├── switch_patches.py         # Last steps: patches of copper at a voltage converter and its coil
 │   ├── pour_last.py              # Last steps: ground on every copper layer that has none

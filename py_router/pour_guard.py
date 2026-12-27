@@ -839,7 +839,7 @@ class PourSplitCheck:
     WINDOW_MM = 1.0
     WINDOW_GROWTH = 4.0
 
-    def __init__(self, pcb_data, clearance_of, web: float = 0.0, follow: bool = False):
+    def __init__(self, pcb_data, clearance_of, web: float = 0.0, follow: bool = False, by_layer: bool = False):
         """`clearance_of(net_id, layer)` -> mm: the clearance the caller holds
         between that net's copper and another's on the layer. `web`: the
         narrowest copper web the board is graded at
@@ -849,8 +849,12 @@ class PourSplitCheck:
         a change, and read as filled at the start, one parted since is still
         a way round: of a ground on four layers whose piece round one chip
         three harmless changes had cut off on three of them, a fourth change
-        cut it off on the last, and nobody said so."""
-        self.follow = follow
+        cut it off on the last, and nobody said so.
+        `by_layer`: a pour is cut where it joins on its layer no longer what it
+        joined there, pads and vias, whatever joins them on another layer. For
+        a change that nobody needs (the last look at the tracks): it cuts no
+        pour in two."""
+        self.follow, self.by_layer = follow, by_layer
         self._parted = set()         # {(zone net, layer, index of the piece)}: parted by the change asked about last
         self.pcb = pcb_data
         self.web = float(web or 0.0)
@@ -888,13 +892,16 @@ class PourSplitCheck:
                     wanted.setdefault((name, z.layer), []).append(list(z.polygon))
                     ids[(name, z.layer)] = z.net_id
             islands, self.source, self.why = fill_islands(self.pcb, wanted)
-            self._pieces = {}
-            for key, polys in islands.items():
-                if key not in ids:
-                    continue
-                gs = [g for g in (_valid_polygon(p) for p in polys or ())
-                      if g is not None]
-                self._pieces[(ids[key], key[1])] = gs
+            # A pass that asks round after round makes a check of its own each
+            # time, over the one memoised fill (a copy of it every time): its
+            # islands are made valid once.
+            had = getattr(self.pcb, '_valid_islands', None)
+            if had is None or had[0] != islands:
+                had = ({k: [list(p) for p in polys or ()] for k, polys in islands.items()},
+                       {k: [g for g in map(_valid_polygon, polys or ()) if g is not None]
+                        for k, polys in islands.items()})
+                self.pcb._valid_islands = had
+            self._pieces = {(ids[k], k[1]): list(gs) for k, gs in had[1].items() if k in ids}
         return self._pieces
 
     def _build_index(self):
@@ -1298,17 +1305,18 @@ class PourSplitCheck:
         # (every part of the fill joins, in one part after the change, all it joined: nothing falls apart)
         if all(any(t <= u for u in ta) for t in tb if len(t) > 1):
             return None
-        fb = self._groups(cu, layer, k, tb, W, full)
-        fa = self._groups(cu, layer, k, ta, W, full)
-        roots_b = {fb(c) for c in cu.pad_comps}
-        roots_a = {fa(c) for c in cu.pad_comps}
-        if len(roots_a) <= len(roots_b):
+        fb = self._groups(cu, layer, k, tb, W, full, self.by_layer)
+        fa = self._groups(cu, layer, k, ta, W, full, self.by_layer)
+        its = cu.pad_comps if not self.by_layer else set().union(cu.links.get((layer, k), ()), *tb) - {'out'}
+        roots_b = {fb(c) for c in its}
+        roots_a = {fa(c) for c in its}
+        if len(roots_a) <= len(roots_b) and not self.by_layer:
             if self.follow:
                 self._parted.add((zn, layer, k))
             return None
         # a pad the change leaves apart from the rest of its group
         by = {}
-        for c in sorted(cu.pad_comps, key=str):
+        for c in sorted(its, key=str):
             by.setdefault(fb(c), []).append(c)
         for grp in by.values():
             parts = {}
@@ -1316,7 +1324,7 @@ class PourSplitCheck:
                 parts.setdefault(fa(c), []).append(c)
             if len(parts) > 1:
                 keep = max(parts.values(), key=len)
-                lost = sorted(cu.pad_of[c] for p in parts.values()
+                lost = sorted(cu.pad_of.get(c, 'a via') for p in parts.values()
                               if p is not keep for c in p)
                 name = getattr(self.pcb.nets.get(zn), 'name', '') or str(zn)
                 return f"{name} ({', '.join(lost[:3])})"
@@ -1377,16 +1385,17 @@ class PourSplitCheck:
         return out
 
     @staticmethod
-    def _groups(cu, layer, k, joins, W, full):
+    def _groups(cu, layer, k, joins, W, full, by_layer=False):
         """`find` over the net's copper components, joined by its fill: every
-        piece but piece `k` on `layer` as filled, that piece as the window's
+        piece but piece `k` on `layer` (BY_LAYER: every one on that layer) as
+        filled, that piece as the window's
         pieces, `joins` what each of them joins (`_touched`), and (unless the
         window holds it all) one node, 'out', for the rest of it outside the
         window."""
         import shapely
         find, union = _union_find()
         for key, cs in cu.links.items():
-            if key == (layer, k):
+            if key == (layer, k) or by_layer and key[0] != layer:
                 continue
             for c in cs:
                 union(c, ('piece',) + key)

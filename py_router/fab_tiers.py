@@ -1711,6 +1711,16 @@ def note_narrowing(net_id, kind, requested, delivered, site, count=1, net_name=N
     })
 
 
+def closed_nearer():
+    """{net id: the least clearance a descent of this run laid copper of it at},
+    the nets that no way at the clearance they were asked for would close."""
+    out = {}
+    for r in _LEDGER['narrowed']:
+        if r['kind'] == 'clearance' and r['net'] is not None:
+            out[r['net']] = min(r['delivered'], out.get(r['net'], r['delivered']))
+    return out
+
+
 def replace_power_track_rows(power_net_ids, shipped):
     """#1033: make the ledger describe the power-net copper that SHIPS.
 

@@ -1103,8 +1103,8 @@ def _finish_clearance(a):
 
 
 def pull_straight(ch, a, board, grade):
-    """THE STAIRS TAKEN OUT (pull_straight.py) of the signal tracks of BOARD, the board to ship: every net is laid and none
-    needs the room any more. Before the power tracks are drawn wide, which find more room beside straight ones. (the board to
+    """THE STAIRS TAKEN OUT (pull_straight.py) of the tracks of BOARD, the board to ship, and each track ended in the middle of its pad or via: every net is laid
+    and none needs the room any more. Before the power tracks are drawn wide, which find more room beside straight ones. (the board to
     ship, its grade): with the straight tracks, or BOARD as it was where the step failed or its board grades worse"""
     ch.cur = board
     out, said, _ = ch.run('pull_straight', ['{IN}', '{OUT}', *_given_args(ch), *_finish_clearance(a)], 'straight', hold=True)
@@ -1112,7 +1112,8 @@ def pull_straight(ch, a, board, grade):
     if not out:
         ch.end_step()
         return board, grade
-    pulled = '{} -> {} corners, {:g} mm less track; '.format(*said['corners'], said['saved_mm']) if said else ''
+    pulled = '{} -> {} corners, {} ends taken to the middle of their pads and vias, {:g} mm {} track; '.format(
+        *said['corners'], said['ends'], abs(said['saved_mm']), 'less' if said['saved_mm'] >= 0 else 'more') if said else ''
     graded = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
     kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
     ch.end_step(result=pulled + graded + (': kept' if kept else ': not kept'), grade=got, kept=kept)
@@ -2479,7 +2480,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         row('route_supplies', 'route', 'route those supplies alone again, into their pours',
             'nothing else is touched, and the board ships only where it grades no worse; with a net still open the best board '
             'of another start goes through both steps too, where fewer of its open nets are none of theirs', optional=True)
-    row('straight', 'pull_straight', 'take the stairs out of the signal tracks',
+    row('straight', 'pull_straight', 'take the stairs out of the tracks, and end each in the middle of its pad or via',
         'each lane was laid in the room there was and stepped where its neighbour stepped; now that every net is laid, a '
         'straight run and a diagonal take the place of the steps wherever they are clear')
     if a.get('lengths') or a.get('equal_pairs'):

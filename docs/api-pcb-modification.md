@@ -123,8 +123,11 @@ the routing pipeline applies both so the model and the output file agree.
 > **#1063 -- one removability predicate.** `collapse_strict_redundant(results,
 > pcb_data, scope_net_ids, keep_input_copper=False, protect_segment_ids=None,
 > stats=None)` deletes the copper `StrictRemovalModel` accepts, and
-> `check_weird`'s `removable-segment` reports exactly what that model accepts,
-> so the checker never calls copper removable that the cleanup keeps. The model
+> `check_weird`'s `removable-segment` reports what that model accepts,
+> so the checker never calls copper removable that the cleanup keeps. (With
+> `keep_middles`, as the checker and the last look at a board have it, the piece
+> that leads a track on to the middle of its pad or via is none:
+> `pieces_to_middles`.) The model
 > grades a removal of segments (a single one, or an unbranched run) plus the
 > vias it leaves joining nothing: every pad stays connected on the strict
 > graph (track widths clamped; a via joins a pad only by its centre,
@@ -189,6 +192,25 @@ the routing pipeline applies both so the model and the output file agree.
 > A pass that feeds it lines is to be mended itself: `close_soft_joints` lays its
 > connectors clean at once, one into a pad straight through the pad's nearest
 > side.
+
+> **The last look at the tracks.** `pull_straight.pull(pcb, board, given=None,
+> own=None, config=None)` returns the tracks that go, those that come for them
+> and what was done. It asks `smooth_octolinear_chains(..., last=rooms)` again and
+> again until nothing moves. `last` says that nothing is laid after it: the
+> fine-pitch fields (#958) then guard nothing, only the rooms of the pads that
+> still wait for their copper do (`waiting_pad_rooms`: `check_connected.bare_pad_nets`,
+> each pad grown by a via with a track beside it), and a pad holds a track once,
+> not at every corner it has in the pad: in its middle where the track ends there,
+> else at the corner nearest to it (`corners_on_the_way_in`). Before it
+> each end is taken to the middle of its pad or via (`pull_straight.to_middles`).
+> A net that a descent of the run closed nearer than the run's clearance is held to
+> the clearance it was closed at, where its track stands nearer than the run's
+> already (`clears_in_place`): asked at the run's own, none of its stairs could go.
+> The autorouter runs it as a step of its own, on the whole board; route.py at the end
+> of the outermost run, on the tracks the run laid (`route._late_last_look`, both
+> fronts), unless a later step of its chain does. `last_look` in the merged
+> `--json-out` and in the GUI's results: `corners` before and after, `ends` taken to a
+> middle, `saved_mm` (below 0: longer), `nets`.
 
 > **#1261 -- KiCad-locked copper is read-only to every cleanup pass.** A
 > `(locked yes)` segment or via, or copper a `sense:` group holds (#1279) --

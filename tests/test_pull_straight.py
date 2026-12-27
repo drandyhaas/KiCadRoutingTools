@@ -9,7 +9,7 @@ them one such stair, with room all round it, for each net named under 2 and 3.
 
 1. each lane is two bends at the end, no longer than it was, its ends where they were, the board without a violation; one
    round does not do that: L1 has room only when L2 has moved, and so on down to L6;
-2. a stair stays as it is: on the board as it was GIVEN, locked there or not (W, G, K); of a net with a pour (Z), held as matched
+2. a stair stays as it is: on the board as it was GIVEN, locked there or not (W, G, K); in its own net's pour (Z), held as matched
    (M), of a declared impedance (I), or in a length window of the board's rules that it keeps (H);
 3. it goes: of a lane that the bus step has locked and the project's records hold as one (B), locked again when it is
    straight; of a net out of its length window (O), which nobody matched; of either track of a pair whose two go no way together
@@ -26,8 +26,8 @@ them one such stair, with room all round it, for each net named under 2 and 3.
    on the finished board asks so (the supplies poured, the tracks pulled straight, the power tracks drawn wide, the ground
    poured), and its board ships; the passes of the router do not ask;
 9. on a board that the chain moved into a frame of its own no corner stands on a round coordinate: its tracks are pulled the same;
-10. a way pulled straight into a pad (P) ends where it is in: no piece goes on in the pad to the middle, for it joins nothing
-   (check_weird's removable-segment), and the net is as joined as it was;
+10. a way pulled straight into a pad (P) goes on in it to the middle by one piece (test_ends_in_the_middle.py has the ends), which
+   check_weird does not call superfluous, and the net is as joined as it was;
 11. told a larger --clearance than the project's, which a narrowed net has left of the class's, no lane goes nearer another than
    that: L1..L6, 0.25 mm apart, stay, O is straight. autoroute tells it under --board-rules alone.
 """
@@ -70,7 +70,7 @@ def boards(td):
     ways['P'] = into, [('P', 'F.Cu', *a, *b, 0.1) for a, b in zip(into, into[1:])]
     pads = [(f'{n}{e}', *p, n, 'F.Cu', *((0.6, 1.95) if n + e == 'Pb' else (0.2, 0.2)))
             for n, (pts, _t) in ways.items() for e, p in (('a', pts[0]), ('b', pts[-1]))]
-    zone = [('Z', 'B.Cu', [(44, 29), (59, 29), (59, 37), (44, 37)])]
+    zone = [('Z', 'F.Cu', [(44, 29), (59, 29), (59, 37), (44, 37)])]
     out = []
     for name, nets in (('done', ways), ('given', WAS_GIVEN)):
         path = os.path.join(td, name + '.kicad_pcb')
@@ -122,7 +122,7 @@ def main():
         now = ways_of(pcb)
         check('1. two bends a lane, for twenty-six', all(was[n][0] == 26 and now[n][0] <= 2 for n in LANES), f'{[now[n][0] for n in LANES]}')
         check('1. no lane longer, every end where it was', all(now[n][1] <= was[n][1] + 1e-6 and now[n][2] == was[n][2] for n in was if n != 'P'))
-        check('10. P goes straight into its pad and ends there', now['P'][4] == [((30, 60), (32.7, 62.7))], f"{now['P'][4]}")
+        check('10. P goes straight into its pad and on to the middle', now['P'][4] == [((30, 60), (32.7, 62.7)), ((32.7, 62.7), (32.7, 63.2))], f"{now['P'][4]}")
         weird = [subprocess.run([sys.executable, tool('check_weird.py'), f], capture_output=True, text=True).stdout for f in (done, out)]
         check('10. no piece of the board joins nothing', all('NO WEIRD THINGS FOUND' in w for w in weird), weird[1][-600:])
         for f in (done, out):

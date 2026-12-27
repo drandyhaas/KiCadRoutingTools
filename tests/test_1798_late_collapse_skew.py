@@ -26,7 +26,7 @@ Rows:
      and carries the stub (a track from a via's rim to its centre);
   2. check_weird does not call the stub removable (the collapse and the
      checker share StrictRemovalModel, so both keep it) -- on a net a skew
-     rule grades, as this one is; on any other net the model removes it;
+     rule grades, as this one is; on any other net the collapse removes it;
   3. after `route.py --nets '*'` the member's KiCad length is unchanged and
      check_drc grades 0 nets out of range;
   4. the disclosure, CLI: a redundant detour on a net a `.kicad_dru` skew
@@ -38,7 +38,8 @@ Rows:
   7. the same stub with the pair's record taken off the board and a
      `.kicad_dru` length rule binding its net: check_weird and the all-nets
      step keep it and check_drc grades the net inside its window. With the
-     rule on another net the stub is removable, as on any ungraded net.
+     rule on another net the all-nets step removes the stub, as on any
+     ungraded net.
 
     python3 tests/test_1798_late_collapse_skew.py
 """
@@ -317,10 +318,11 @@ def main():
               '1 net(s) graded, 0 out of range' in out,
               (re.search(r'Length rules[^\n]*', out) or [''])[0]
               + f'  (window {want - 0.1:.4f}..{want + 0.1:.4f})')
-        # The rule on another net: this stub is on a net no grade reads.
+        # The rule on another net: this stub is on a net no grade reads. (check_weird
+        # does not list it: the last look at a board leads its tracks to the middles)
         w = graded(tool('check_weird.py'), evidence(ob, 'control board'))
-        check(f"with the rule on {other}, check_weird lists the stub removable",
-              tag in w, tag)
+        check(f"with the rule on {other}, check_weird leaves the stub as well",
+              tag not in w, tag)
         r = py(tool('route.py'), ob, oc, '--nets', '*')
         after = net_len_mm(evidence(oc, 'control routed board'), name)
         check("...and the all-nets step's collapse removes it",

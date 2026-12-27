@@ -16,8 +16,11 @@ Pinned here:
   2. which layers each mode leaves unflashed;
   3. default grading is unchanged, and the opt-in grades the annulus-only end
      open;
-  4. the cleanup and check_weird keep the tail on an unflashed layer, and
-     still remove it where the pad is flashed (the #1063 contract).
+  4. the cleanup and check_weird keep the tail on an unflashed layer; the
+     cleanup still removes it where the pad is flashed (#1063). check_weird
+     does not list it there: it leads the track on to the pad's middle, where
+     the last look at a board takes each (pull_straight.py), and the cleanup
+     told to keep that (`keep_middles`) keeps it.
 
     python3 tests/test_1063_unflashed_pad_hole_joint.py
 """
@@ -37,7 +40,7 @@ from kicad_parser import unconnected_layer_mode_from_text
 from connectivity import pad_unflashed_layers, endpoint_reaches_pad
 from check_connected import check_net_connectivity
 from check_weird import check_weird
-from pcb_modification import collapse_strict_redundant
+from pcb_modification import MIDDLE_NEAR, collapse_strict_redundant
 
 FAILS = []
 NET = 7
@@ -120,10 +123,10 @@ def grading():
                                unflashed_hole_only=True) == {'F.Cu'})
 
 
-def _cleanup(mode, layer):
+def _cleanup(mode, layer, **kw):
     pcb, tail, trunk = _board(mode, layer)
     flagged = [f for f in check_weird(pcb)[0] if f['category'] == 'removable-segment']
-    n, _ = collapse_strict_redundant([], pcb, None)
+    n, _ = collapse_strict_redundant([], pcb, None, **kw)
     return len(flagged), n, tail in pcb.segments, trunk in pcb.segments
 
 
@@ -139,9 +142,12 @@ def cleanup():
     # Controls: where KiCad flashes the pad, the tail is a buried wiggle and
     # #1063 removes it -- so the fixture really exercises the removal.
     flagged, n, tail_kept, trunk_kept = _cleanup('keep_all', 'In1.Cu')
-    check("keep_all: the tail is removable and removed (the #1063 contract)",
-          flagged == 1 and n == 1 and not tail_kept and trunk_kept,
+    check("keep_all: the cleanup removes the tail, check_weird does not list it",
+          flagged == 0 and n == 1 and not tail_kept and trunk_kept,
           f"flagged {flagged}, removed {n}")
+    flagged, n, tail_kept, trunk_kept = _cleanup('keep_all', 'In1.Cu', keep_middles=MIDDLE_NEAR)
+    check("keep_all: told to keep what leads to the middles, the cleanup keeps it",
+          n == 0 and tail_kept and trunk_kept, f"removed {n}")
     flagged, n, tail_kept, trunk_kept = _cleanup('remove_except_start_end', 'F.Cu')
     check("an end layer keeps its pad: the F.Cu tail is removed",
           n == 1 and not tail_kept and trunk_kept, f"removed {n}")
