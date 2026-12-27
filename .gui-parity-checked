@@ -1,4 +1,17 @@
-c33d9556f356d6b48c86f1dfa3e624ede9e1875d 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+b51498d91dfbcf7af6cf850028e6ba60b09e7f7c 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through b51498d91: c33d9556f..HEAD is the release's own two commits and ten more: the last lengths step draws the two lines of each fast pair
+  equally long and names the pairs it cannot mend (#1980, #2207); why KiCad calls a pair uncoupled is said under its row (#2214, #2218); a curve that
+  lies in a pad is measured; the fill model of a pour is kept by its runs, and whoever asks whether a net is joined hands the board over (#2173).
+(A) Flags: none new, none gone, no default changed. (B) Engine parameters: none new at a front; check_net_connectivity gets the board (`pcb_data`) from
+  fourteen callers that left it out, all in shared engines (batch_route, repair_planes, create_plane, the clean-ups). The class clearances the pours of
+  the board written last are filled at are set where the last sweep reads it, as the plugin's copy of the board has them.
+(C) In the plugin: the Autorouter tab's *Match lengths* says that it evens fast pairs too, and shows the chain's lines on them; no control is new. The
+  plan of the tab gets the step where the board has such a pair, from the same autoroute.analyse the command line runs.
+GATES RUN on this code, all 112 of them, in KiCad 10.0.6 on five Macs: 110 pass, and the two that ask git in a checkout. Suite on Macs with KiCad: 2033
+  pass, the 18 that ask git in a checkout; 0 failed. The autorouter on 391 corpus boards against v0.25.2: 330 the same copper, 61 with the bends of
+  their fast pairs (0.08 % more track) or, one of them, what a fix of v0.25.2 had already changed; open nets 114 = 114, no new kind of violation; processor time the same.
+  tests/release/check_docs.py: 0 findings.
+c33d9556f356d6b48c86f1dfa3e624ede9e1875d 2026-12-27
 Follow-up through c33d9556f: a4aa3fd29..HEAD is twelve commits, the mends of seven reports (#2075, #2286 to #2291) and of two faults found with them:
   a fan-out keeps off the tracks the board has of the nets it escapes; nets drawn in small arcs are measured whole (net_queries, read by both fronts).
 (A) Flags: none new, none gone, no default changed. (B) Engine parameters: none new; every mend is inside an engine both fronts call (generate_bga_fanout,
