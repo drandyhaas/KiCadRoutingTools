@@ -1,4 +1,14 @@
-85b212ba79675e4c7f1f09894bc60d78b314e5a9 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+3b098cae750d4e7fe066ce4a9ab99f7767ae682b 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 3b098cae7: c1074e49e..HEAD is three commits, no engine among them: the routing and the 3D film say "made longer" of the nets that the
+  lengths step draws out, the projects of 23 boards here have net classes that KiCad 10.0.0 reads, the gate of the Cancel button clicks by what
+  the window shows.
+(A) Flags, (B) engine params: none new. (C) Nothing in the plugin.
+GATES RUN on this code, all 111 of them: in the installed KiCad 10.0.6 on five Macs, 108 pass, the two that ask git in a checkout, and
+  test_progress_and_cancel_gui after its mend (24 of 24 on five machines); in 10.0.0 all but test_714_mirror_pcbnew_parity (KiCad's own flip); in
+  10.0.9, on the code before this, all but test_bus_tab_gui (#1906); on Linux (KiCad 10.0.6), on the code before this, all. Suite on Macs with
+  KiCad: 2022 pass, the 18 that ask git in a checkout; 0 failed. tests/release: check_docs.py 0 findings, check_movies.py all four films,
+  check_obstacle_balance.py pass.
+85b212ba79675e4c7f1f09894bc60d78b314e5a9 2026-12-27
 Follow-up through 85b212ba7: ad7ce25f9..HEAD is three commits: the bus step adds its lanes' costs exactly, so that a field is worth the same in
   whatever order they come, and the documentation's figures for it.
 (A) Flags, (B) engine params: none new. (C) Nothing in the plugin. (The entry before this one says the lengths step takes a quarter less time:
