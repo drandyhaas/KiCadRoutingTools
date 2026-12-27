@@ -6,14 +6,17 @@ plan_run's `net_clearances`).
 
 It read the run's clearance for every net. So the via it gave a pad of a poured supply stood at the run's clearance from the
 signals planned beside it, and a signal at the run's from the supply's pads, where the supply's class asks more: clearance
-violations in KiCad. And its map held every other net's copper as far off a signal as that supply keeps.
+violations in KiCad. And its map held every other net's copper as far off a signal as that supply keeps. A net of such a class
+that is routed as tracks was left out of the plan, for the search to find a way among the planned routes.
 
 One board, 20 mm square: G poured on an inner layer, one of its pads between two bundles of six signals 0.3 mm apart; the
 run's clearance is 0.15 mm.
 1. G in a class of 0.4 mm: its pads' vias and tracks stand 0.4 mm from every signal, and the signals from its pads.
 2. ...every signal is planned, and beside one another they stand at the run's clearance, not at G's.
 3. ...and a signal goes through a gap between two pads of other nets that has room for it at 0.15 mm and not at 0.4.
-4. Control: with no class of its own a via of G stands nearer than that."""
+4. Two supplies in the class, routed as tracks through the bundles: planned with the others, 0.4 mm from every other net and
+   from one another, the signals as in 2.
+5. Control: with no class of its own a via of G stands nearer than that."""
 import contextlib
 import io
 import itertools
@@ -87,6 +90,8 @@ def main():
     # (T: through a gap of 0.6 mm between two bars that stand on every layer)
     pads += [smd('T1', 'T', 8, 3), smd('T2', 'T', 12, 3)]
     pads += [smd(f'W{k}{L[:-3]}', 'W', 10, y, 0.4, h, L) for L in LAYERS for k, (y, h) in enumerate(((1.35, 2.7), (4.8, 3.0)))]
+    # (V and X: side by side at the bundles' ends, on either side)
+    pads += [smd('V1', 'V', 2.5, 10.4), smd('V2', 'V', 17.5, 10.4), smd('X1', 'X', 2.5, 9.6), smd('X2', 'X', 17.5, 9.6)]
     pour = [('G', 'In1.Cu', [(0.5, 0.5), (19.5, 0.5), (19.5, 19.5), (0.5, 19.5)])]
     with tempfile.TemporaryDirectory(prefix='classes_') as td:
         b = os.path.join(td, 'b.kicad_pcb')
@@ -96,7 +101,7 @@ def main():
                 _pcb, whole, cu, taps = plan(b, [*rows, 'T'], ['G'], {'G': own} if own else {})
             near = least(cu, {'G'}, {*rows, 'T'})
             if own is None:
-                check('4. control: with no class of its own G stands nearer than 0.4 mm to a signal', near < 0.39, f'{near:.4f} mm')
+                check('5. control: with no class of its own G stands nearer than 0.4 mm to a signal', near < 0.39, f'{near:.4f} mm')
                 continue
             check('1. the vias, tracks and pads of a poured supply keep its class\'s 0.4 mm from every signal',
                   near >= 0.4 - 1e-4 and len(taps) == 3, f'{near:.4f} mm, {len(taps)} of 3 pads given a via')
@@ -105,6 +110,13 @@ def main():
                   and 0.15 - 1e-4 <= apart < 0.2, f'{len(whole & set(rows))} of {len(rows)} planned, {apart:.4f} mm apart')
             check('3. a signal goes through a gap with room for it at the run\'s clearance and none at the supply\'s', 'T' in whole
                   and 0.15 - 1e-4 <= least(cu, {'T'}, {'W'}) < 0.4, f"{least(cu, {'T'}, {'W'}):.4f} mm" if 'T' in whole else 'not planned')
+            with contextlib.redirect_stdout(io.StringIO()):
+                _pcb, whole, cu, taps = plan(b, [*rows, 'T', 'V', 'X'], ['G'], dict.fromkeys('GVX', own))
+            near = least(cu, {'G', 'V', 'X'}, {*rows, 'T', 'W', 'G', 'V', 'X'})
+            apart = least(cu, set(rows), set(rows))
+            check('4. two supplies of the class routed as tracks are planned with the signals, all at their clearances',
+                  whole >= {*rows, 'V', 'X'} and near >= 0.4 - 1e-4 and 0.15 - 1e-4 <= apart < 0.2,
+                  f'{len(whole & {*rows, "V", "X"})} of 14 planned, {near:.4f} mm off, the signals {apart:.4f} mm apart')
     print(f'FAILED: {len(BAD)}' if BAD else 'PASS')
     return 1 if BAD else 0
 

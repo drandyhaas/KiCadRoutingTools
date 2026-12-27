@@ -86,7 +86,7 @@ The [plan of all nets](planning-together.md) lays a supply where it can hold it,
 itself too: it finds the way that is narrow over as little as possible and draws it as wide as
 it fits there. This section is about the supplies it
 [leaves to the ordinary search](planning-together.md#what-takes-part-and-what-does-not), such as
-those of a net class with a clearance of its own, and the legs it could not lay.
+those a `.kicad_dru` rule holds to a width, and the legs it could not lay.
 
 A wide power track sometimes cannot fit where it matters most - escaping a fine-pitch pad,
 or threading a congested region. When a power route (a 2-pad route, a multipoint main

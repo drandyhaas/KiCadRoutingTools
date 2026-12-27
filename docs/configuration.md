@@ -1255,6 +1255,7 @@ group of them a step.
 | `--net-priority GLOB:N` | A net of a higher N is found first, and its ground is dearer to the others, the more so the higher its N |
 | `--power-nets`, `--power-nets-widths` | The plan keeps the room for the width; the track is drawn as wide as fits, and never narrower than the run's |
 | `--track-width`, `--clearance`, `--via-size`, `--grid-step` | The sizes and the grid the routes are found at |
+| net classes, `--clearance-ceiling` | A net whose class asks for more clearance is planned at that; the ceiling caps the classes |
 | `--fab-tier`, `--escalation` | How small a via may be for a net or a supply pad that has no way with the run's own |
 | `--impedance`, `--no-power-tap-neckdown`, `--keep-away`, `--guide-corridor` | Leave the nets they bind to the search ([which, and why](planning-together.md#what-takes-part-and-what-does-not)) |
 | `KICAD_PLAN_TOGETHER=0` | Route net by net, without a plan |

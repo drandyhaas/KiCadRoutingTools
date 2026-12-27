@@ -2650,7 +2650,7 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
     """THE PLAN GIVES WAY TO A NET ITS ROUTES WALL IN (KICAD_PLAN_TOGETHER).
 
     The routes the run's plan kept are laid first and no lap of the run rips one (plan_together.KEPT): the plan is one
-    consistent set. A net searched after them -- one with a plane or a clearance of its own, or whose tree the plan kept in
+    consistent set. A net searched after them -- one with a plane or a rule of its own, or whose tree the plan kept in
     part -- whose way they take then has none, and ships open where the run without
     the plan joined it. Measured: a USB connector's supply pad walled in by one planned track of the data pair.
 

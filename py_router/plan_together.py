@@ -54,7 +54,8 @@ Here every net's whole route is found with all the others' before any is laid:
   nets' own copper and every route's ground, each as far as a net of that clearance has to stand off it. A net is searched on the
   tables of its own, and what is kept is judged as drawn at the clearance of the two. Read at the run's clearance alone, the via
   of a supply's pad stood at that from the signals, and a signal from the supply's pads, where the supply's class asks more;
-  and the board, read at the largest, held every signal as far off every other pad.
+  and the board, read at the largest, held every signal as far off every other pad. A net of such a class with no pour was left to
+  the search: on a board with 87 of 88 nets in one no plan was made, and it has 164 vias with one for 227 without.
 - A ROUTE runs from the largest piece of its net's copper to the net's other pieces, one leg after another: a leg
   from any point of the copper and of the legs before it to any point of the nearest piece left. A via of a leg before
   it is the net's copper on every layer, and no via of a later leg stands within the drill hole-to-hole floor of it:
@@ -85,8 +86,8 @@ A route kept is routed by its plan: the run takes it at the net's turn in place 
 it is committed, tidied, checked and written as any route the run found itself. The planned nets go first and are not
 ripped for a net searched after them. A net with a plane (kicad_parser.plane_net_ids: a pour on an inner layer) is
 planned pad by pad (THE SUPPLY PADS, below); one poured on the outer layers alone is a net of tracks. A net of a
-clearance of its own, or of a width an impedance asks or a rule of the board holds, is not planned (the router lays it at
-its own sizes); nor is a net a rule of the board keeps off a layer (net_keepouts.banned_layers)
+width an impedance asks or a rule of the board holds is not planned (the router lays it at
+its own size); nor is a net a rule of the board keeps off a layer (net_keepouts.banned_layers)
 or a keep-away rule prices (keep_away): the router's search holds the first by the net's own layer costs and prices
 the second on its own cost map, and the plan has neither. Whatever is kept is asked the keep-outs once more AS DRAWN, the
 board's and those that bind its net alone (check_drc.copper_keepout_gate, what the router's own ends are asked): a route with
@@ -1452,7 +1453,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     for s in lanes:
         lane(s, +1)
     # THE SHORT JOINS OF THE NETS LEFT TO THE SEARCH (`joins` [(x1, y1, x2, y2, layer, width)], short_joins): two pads
-    # of a net the plan does not route -- a clearance of its own, a rule's -- on one layer and a short way apart, which the
+    # of a net the plan does not route -- a width held, a rule's -- on one layer and a short way apart, which the
     # router joins after every route and via of the plan is laid. Their straight way is priced as a lane's copper is
     # (its reach, its line, a via in its reach), for the routes and the supply pads' vias alike: laid across it, a
     # supply pad's via fenced a pad off the pad of its net beside it, and the router found no other way to it
@@ -3226,15 +3227,16 @@ def _held_wide(config, nid):
 
 
 def plannable_ids(pcb_data, config, nids, net_clearances):
-    """THE NETS OF `nids` THE PLAN CAN ROUTE, in their order. A net with a plane is planned pad by pad (`taps`); a net with a
-    clearance of its own above the run's, or a width held along its whole route -- an impedance's, a rule's of the board
+    """THE NETS OF `nids` THE PLAN CAN ROUTE, in their order. A net with a plane is planned pad by pad (`taps`); a net with
+    a width held along its whole route -- an impedance's, a rule's of the board
     above the run's track, a power net's where the run may neck none -- is the router's, as is a net with a rule of its own
     the plan's search does not hold: a layer the board's rules close to its tracks (the router forbids the layer in the
     net's own layer costs), a keep-away rule that prices ground near another net's copper for it (on the router's own cost
     map), a distance from some of the others alone (_kept_apart), a via above the run's. A run that follows a line drawn
     for its nets (--guide-corridor) plans none. plan_run plans these and no other
     net; a re-plan (net_rescue.plan_gives_way) takes up these and no other. The width of a supply or of a wider net class is
-    no bar: its route is found at the run's track and drawn as wide as it fits (draw_wide)."""
+    no bar: its route is found at the run's track and drawn as wide as it fits (draw_wide); nor is a class's clearance, which
+    the plan keeps for each net (plan_routes' `net_clearances`)."""
     from kicad_parser import plane_net_ids
     poured = plane_net_ids(pcb_data)
     if getattr(config, 'corridor_waypoints', None):
@@ -3245,7 +3247,6 @@ def plannable_ids(pcb_data, config, nids, net_clearances):
         return any(got.get('rule_' + k, 0.0) > v + 1e-9 for k, v in (('via_diameter', config.via_size), ('via_drill', config.via_drill)))
     ids = [nid for nid in nids
            if nid in pcb_data.nets and nid not in poured and not _held_wide(config, nid)
-           and net_clearances.get(nid, config.clearance) <= config.clearance + 1e-9
            and len(pcb_data.nets[nid].pads) >= 2 and not ruled_via(nid)]
     apart = _kept_apart(pcb_data, config, ids, net_clearances)
     ids = [nid for nid in ids if nid not in apart]

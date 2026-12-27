@@ -24,8 +24,8 @@ corner and no route.
 6. P, a net with a pour, is not asked: the plane finalize joins its pads by the pour;
 7. a net with a third pad no way reaches -- boxed in by foreign copper -- is joined only in part, so it is left as it
    was: the board's copper and every result as before the pass, and B's planned route standing;
-8. plannable_ids, which net a re-plan may take up: a signal of two pads and a power net, never a net with a pour, a width
-   an impedance asks, a clearance above the run's, or one pad.
+8. plannable_ids, which net a re-plan may take up: a signal of two pads, a power net and a net whose class keeps a larger
+   clearance, never a net with a pour, a width an impedance asks, or one pad.
 
 A net the plan laid only in part (net A with a third pad west of the wall, joined to its west pad by the plan's track,
 the track laid outside any result and A held as the planned routes are; its east pad open):
@@ -312,8 +312,8 @@ for n in (WALL, BOX, D, A, B, P):
     if n in pcb3.nets:
         pcb3.nets[n].pads = pcb3.pads_by_net.get(n, [])
 got = PT.plannable_ids(pcb3, c3, [A, B, P, WALL, BOX, D], {BOX: CLEAR * 2})
-check('8. plannable_ids: a signal of two pads and a power net, never a net with a pour, an impedance\'s width, a clearance '
-      'above the run\'s, or one pad', got == [A, B, WALL] and PT.plannable_ids(pcb3, c3z, [A, B, WALL], {}) == [A, B], f'{got}')
+check('8. plannable_ids: a signal of two pads, a power net and one of a larger clearance, never a net with a pour, an '
+      'impedance\'s width, or one pad', got == [A, B, WALL, BOX] and PT.plannable_ids(pcb3, c3z, [A, B, WALL], {}) == [A, B], f'{got}')
 PT.KEPT.clear()
 if BAD:
     print(log)
