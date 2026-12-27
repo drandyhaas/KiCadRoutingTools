@@ -2293,22 +2293,22 @@ def _custom_pad_global_polygons(pad_text: str, global_x: float, global_y: float,
                 anchor_local = [(-ax / 2, -ay / 2), (ax / 2, -ay / 2),
                                 (ax / 2, ay / 2), (-ax / 2, ay / 2)]
             else:
-                r = min(ax, ay) / 2.0
-                # Adaptive tessellation (#450): a fixed inscribed 16-gon has a
-                # 38um radial error on a 4mm anchor (scalenode SP6: a via KiCad
-                # measures 70um from the real circle read as 102um here, so a
-                # sub-clearance graze graded clean). Stay INSCRIBED (the
-                # polygon never exceeds the real copper -- no phantom grazes,
-                # no router over-block) but pick the vertex count for a <=5um
-                # sagitta.
-                _eps = 0.005
-                n = 16
-                if r > _eps:
-                    n = max(16, int(math.ceil(math.pi / math.acos(1.0 - _eps / r))))
-                anchor_local = [(r * math.cos(2.0 * i * math.pi / n),
-                                 r * math.sin(2.0 * i * math.pi / n)) for i in range(n)]
+                anchor_local = round_anchor_outline(min(ax, ay) / 2.0)
             polys.append(to_global(anchor_local))
     return polys or None
+
+
+def round_anchor_outline(r: float) -> List[Tuple[float, float]]:
+    """A custom pad's round ANCHOR of radius ``r`` as an outline about it, for
+    both parse paths: drawn ROUND the circle, no more than 1 um past it. KiCad
+    measures from the circle itself, so an outline inside it lets other copper
+    come nearer than the rule (a fixed 16-gon by 38 um on a 4 mm anchor, #450;
+    one within 5 um by up to 4.4 um, eight clearance errors on a spacer pad)."""
+    eps = 0.001
+    n = max(16, int(math.ceil(math.pi / math.acos(r / (r + eps)))))
+    far = r / math.cos(math.pi / n)
+    return [(far * math.cos(2.0 * i * math.pi / n), far * math.sin(2.0 * i * math.pi / n))
+            for i in range(n)]
 
 
 def pad_drill_capsule(pad) -> Tuple[Tuple[float, float], Tuple[float, float], float]:
@@ -2509,6 +2509,17 @@ def pad_to_die_from_pcbnew(pad) -> Tuple[float, float]:
     except Exception:
         delay = 0.0
     return length, delay
+
+
+def _pcbnew_round_anchor(pad, to_mm) -> float:
+    """The radius of a live pcbnew custom pad's round anchor (mm), 0.0 for a
+    rectangular one."""
+    import pcbnew as _pn
+    try:
+        shape, size = pad.GetAnchorPadShape(pad.GetLayer()), pad.GetSize(pad.GetLayer())
+    except TypeError:           # pre-padstack API: no layer argument
+        shape, size = pad.GetAnchorPadShape(), pad.GetSize()
+    return to_mm(min(size.x, size.y)) / 2.0 if shape == getattr(_pn, 'PAD_SHAPE_CIRCLE', 0) else 0.0
 
 
 def _pcbnew_custom_copper_is_anchor(pad, to_mm, eps: float = 1e-4) -> bool:
@@ -10774,6 +10785,11 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                                for i in range(ol.PointCount())]
                         if len(pts) >= 3:
                             polys.append(pts)
+                    _anchor_r = _pcbnew_round_anchor(pad, to_mm)
+                    if polys and _anchor_r:
+                        # pcbnew's outline is up to 5 um inside its curves
+                        polys.append([(global_x + x, global_y + y)
+                                      for x, y in round_anchor_outline(_anchor_r)])
                     pad_polygons = polys or None
                 except Exception:
                     pad_polygons = None

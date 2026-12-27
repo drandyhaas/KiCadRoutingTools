@@ -7,7 +7,7 @@ of plain shapes, a rect's corners past the oval of the front -- is posed at 0 / 
 copper offset (another on the back than on the front), and saved. For every pad and every copper layer it is on:
 
   - `pad_on_layer`'s copper is the pad's effective polygon there: every point round the pad stands as far from the one as from the
-    other, within pcbnew's own 5 um arc error;
+    other, within pcbnew's own 5 um arc error and the 1 um a round anchor's outline stands past its circle;
   - the pad's own model leaves none of it out (clearance is kept from that model);
   - build_pcb_data_from_board and parse_kicad_pcb agree on the pad (compare_pcb_data).
 
@@ -114,7 +114,7 @@ def main():
         mine = [w for w in rows if w['ref'].split('_')[0] == ref]
         for key, what in (('apart', "a layer's copper off KiCad's"), ('left_out', "KiCad's copper outside the pad's own model")):
             w = max(mine, key=lambda m: m[key])
-            expect(w[key] < 0.006, f'{ref}: {what}: at most {w[key] * 1000:.1f} um ({w["ref"]} {w["layer"]})')
+            expect(w[key] < 0.007, f'{ref}: {what}: at most {w[key] * 1000:.1f} um ({w["ref"]} {w["layer"]})')
     expect(not got['diffs'], f'the two parse paths differ on {len(got["diffs"])} pads {got["diffs"][:2]}')
     print(f'\n{len(fails)} FAILED' if fails else '\nPASS')
     return 1 if fails else 0

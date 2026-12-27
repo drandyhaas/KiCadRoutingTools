@@ -11,7 +11,8 @@ Covers:
   4. reading real repo boards: a board with custom-poly pads populates polygons;
   5. gr_circle / gr_rect / gr_line primitives are modelled as their real shape
      (a round mounting/logo pad becomes its disc at the true offset, not the
-     anchor-centred bounding box) -- issue #232.
+     anchor-centred bounding box) -- issue #232;
+  6. a round anchor's outline stands round its circle, by 1 um at most (#2244).
 
 Since #337 a custom pad's copper is the ANCHOR SHAPE union the primitives, so
 _custom_pad_global_polygons appends one extra polygon (circle of min(size)/2
@@ -27,7 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py_tools'))  # #522
 
 from kicad_parser import _custom_pad_global_polygons, parse_kicad_pcb, Pad
-from check_drc import _point_to_polys_distance, _segment_to_polys_distance
+from check_drc import _point_to_polys_distance, _segment_to_polys_distance, point_to_pad_distance
 from routing_config import GridRouteConfig, GridCoord
 from obstacle_map import GridObstacleMap, _add_pad_obstacle
 from obstacle_cache import _collect_pad_obstacles
@@ -84,7 +85,7 @@ def run():
     check("parser returns comb + anchor polygons", polys is not None and len(polys) == 2)
     anchor_poly = polys[1]
     check("anchor polygon is a tiny disc at the pad position",
-          all(abs(x - ANCHOR[0]) <= 0.005 + 1e-9 and abs(y - ANCHOR[1]) <= 0.005 + 1e-9
+          all(abs(x - ANCHOR[0]) <= 0.006 + 1e-9 and abs(y - ANCHOR[1]) <= 0.006 + 1e-9
               for x, y in anchor_poly))
     poly = polys[0]
     xs = [x for x, y in poly]; ys = [y for x, y in poly]
@@ -164,7 +165,7 @@ def run():
         ap = rpolys[1]
         import math as _math
         check("gr_circle: anchor disc r=1.55 at the pad position",
-              all(abs(_math.hypot(x - 100.0, y - 50.0) - 1.55) < 1e-6 for x, y in ap))
+              all(1.55 <= _math.hypot(x - 100.0, y - 50.0) <= 1.551 for x, y in ap))
     if rpolys:
         rp = rpolys[0]
         rxs = [x for x, y in rp]; rys = [y for x, y in rp]
@@ -181,6 +182,21 @@ def run():
         # while the stroke band is.
         check("gr_circle: ring centre is OPEN (fill no)", not _pip(101.35, 50.0, rp))
         check("gr_circle: ring band is copper", _pip(102.7, 50.0, rp))
+
+    # 6. A pad that is nothing but its round anchor (a spacer pad): KiCad measures
+    # from the circle, so no point round it may read as standing farther off than it
+    # does (read from an outline inside the circle, copper came up to 4.4 um nearer
+    # than the rule), nor nearer by more than 1 um -------------------------------
+    import math
+    for size in (0.6, 1.6, 4.0, 9.0):
+        pad = _make_pad(_custom_pad_global_polygons(
+            '(pad "1" thru_hole custom (at 0 0) (size %g %g) (drill 0.3) (options '
+            '(clearance outline) (anchor circle)) (primitives))' % (size, size), *ANCHOR, 0.0))
+        off = [point_to_pad_distance(ANCHOR[0] + (size / 2 + 0.1) * math.cos(a), ANCHOR[1]
+                                     + (size / 2 + 0.1) * math.sin(a), pad) - 0.1
+               for a in (k * math.pi / 720 for k in range(1440))]
+        check(f"round anchor {size:g} mm: a point 0.1 mm off it reads {1000 * min(off):.1f} to "
+              f"{1000 * max(off):.1f} um off that", max(off) < 1e-6 and min(off) > -0.001 - 1e-6)
 
     print("=" * 60)
     if fails:
