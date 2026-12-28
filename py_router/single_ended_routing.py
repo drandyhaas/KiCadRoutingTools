@@ -9662,16 +9662,22 @@ def _apply_neckdown_widths(segments, config: GridRouteConfig, net_id: int,
         return out
 
     # Stepped taper wherever a wide segment meets a narrow one on the same
-    # layer: carve the wide segment's adjoining end into width steps
+    # layer: carve the wide segment's adjoining end into width steps. It is
+    # for the eye alone (at 10 GHz half a millimetre of it leaves 99 % of the
+    # reflection), so a change by up to a fifth, what a fab may miss a track's
+    # width by, is drawn as one. A short track gets fewer steps, not shorter
+    # ones.
     TAPER_STEPS = 4
+    step_len = config.neckdown_taper_length / TAPER_STEPS
 
     def _taper_pieces(seg, narrow_end: str):
         """Split seg into [body + taper steps]; narrow_end is 'start' or 'end'."""
         narrow_w = _nw(seg.layer)
         wide_w = seg.width
-        taper_len = min(config.neckdown_taper_length, _seg_length(seg) / 3)
-        if taper_len <= 0:
+        steps = min(TAPER_STEPS, int(_seg_length(seg) / 3 / step_len + 1e-9))
+        if not steps or narrow_w > 0.8 * wide_w - 1e-9:
             return [seg]
+        taper_len = steps * step_len
         flipped = narrow_end == 'start'
         if flipped:  # work as if the narrow side is at the end
             seg = Segment(start_x=seg.end_x, start_y=seg.end_y,
@@ -9681,14 +9687,13 @@ def _apply_neckdown_widths(segments, config: GridRouteConfig, net_id: int,
         if body is None:
             return [seg]
         pieces = [body]
-        step_len = taper_len / TAPER_STEPS
         remaining = taper
-        for s in range(TAPER_STEPS):
-            if s < TAPER_STEPS - 1 and _seg_length(remaining) > step_len:
+        for s in range(steps):
+            if s < steps - 1 and _seg_length(remaining) > step_len:
                 piece, remaining = _split_segment_at(remaining, _seg_length(remaining) - step_len)
             else:
                 piece, remaining = remaining, None
-            piece.width = wide_w + (narrow_w - wide_w) * (s + 1) / (TAPER_STEPS + 1)
+            piece.width = wide_w + (narrow_w - wide_w) * (s + 1) / (steps + 1)
             pieces.append(piece)
             if remaining is None:
                 break

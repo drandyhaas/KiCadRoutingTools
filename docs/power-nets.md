@@ -105,7 +105,9 @@ the layer's default track width and applies neck-down widths to the result:
 - Farther segments return to the power width wherever the wide clearance actually fits;
   a mid-route pinch stays narrow while open stretches go wide.
 - Each narrow/wide transition gets a stepped width taper (`--neckdown-taper-length`,
-  default 0.5mm, 4 steps; set 0 for an abrupt width change).
+  default 0.5mm, 4 steps; set 0 for an abrupt width change). It is for the eye, so a change by
+  up to a fifth, which is what a fab may miss a track's width by, is drawn in one step, and a
+  short track gets fewer steps, not shorter ones.
 
 Disable the feature with `--no-power-tap-neckdown` (CLI) or the "Power route neck-down"
 checkbox under the Power Widths field in the plugin. The narrowed sections are short pad
