@@ -9,9 +9,9 @@ A way is priced as what it costs in the end: its vias (a pair that leaves on a l
 there, one that has to pass another on its way as many to change its layer and as many to come back to pads there, and an
 outer ball shut in between its two tracks two), its length out and on to its far end, what it takes of the array's own room,
 and two tracks that arrive in the wrong order; the cheapest one that is clear is laid. No pair leaves on the far side of the
-array. The pairs whose far ends stand on the balls' layer choose first there, those with the shortest way out before the
-deeper ones; one that finds no way left goes before the pairs beside it, which move over. The other nets then find their ways
-round them.
+array, or with another's way out between its two tracks: they close in front of it on its layer. The pairs whose far ends
+stand on the balls' layer choose first there, those with the shortest way out before the deeper ones; one that finds no way
+left goes before the pairs beside it, which move over. The other nets then find their ways round them.
 """
 from __future__ import annotations
 
@@ -216,6 +216,8 @@ class Room:
                 if not down and not self.gaps_for(side, lanes, balls, nets):
                     continue
                 for layer in (l for l in layers if spacing[l] == apart):
+                    if any(to(*out)[0] > to(*start)[0] and min(lanes) < to(*out)[1] < max(lanes) for _balls, out, _far in self.bound[layer]):
+                        continue                                                  # (the two would close in front of a pair laid there)
                     shut = between if layer == self.top else []
                     if shut and not (down and all(free for _piece, free in shut)):
                         continue

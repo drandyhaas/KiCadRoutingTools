@@ -17,6 +17,7 @@ On 8 x 8 arrays built here, 0.8 mm pitch, 0.35 mm balls (but for 6), tracks and 
    pair's gap, in the order of their far pads, whichever that is.
 3. Far pads on the back: it leaves there, a via in each ball.
 4. Two pairs whose ways have to cross do not leave on one layer; two that need not do.
+   Nor does a pair right behind another: its two tracks would close in front of it.
 5. A ball of the outer ring between a pair's two tracks leaves on another layer.
 6. Balls smaller than their vias, 0.5 mm apart: a pair's track leaves the vias to come
    their room, that of a plane's ball in the outer ring too.
@@ -189,6 +190,15 @@ def test_crossing():
         ok('that have to cross: not on one layer' if crossing else 'that need not cross: both on the front',
            not one if crossing else one and f.on('D0_P') == {'F.Cu'}, (f.on('D0_P'), f.on('D1_P')))
         ok('...each side by side', f.apart('D0') == f.apart('D1') == BESIDE, (f.apart('D0'), f.apart('D1')))
+    # (one right behind the other: its two tracks pass the outer one's on both sides)
+    mid = y + 3.5 * PITCH
+    for turn in (0, -6, 6):
+        f = Fan({f'D{k}': ((7 - k, 3), (7 - k, 4), (x, mid + k * turn - 0.25), (x + k, mid + k * turn + 0.25), 'F.Cu') for k in (0, 1)})
+        (px, py), (qx, qy) = f.end('D1_P'), f.end('D1_N')
+        shut = f.on('D0_P') & f.on('D1_P') and min(px, qx) > f.end('D0_P')[0] and min(py, qy) < f.end('D0_P')[1] + 0.2 and max(py, qy) > f.end('D0_N')[1] - 0.2
+        ok(f'one behind the other, its far pads {turn} mm across: they do not close in front of the outer pair, both side by side, every ball out',
+           not shut and f.apart('D0') == f.apart('D1') == BESIDE and not f.failed and not f.close(),
+           (f.on('D0_P'), f.on('D1_P'), f.end('D0_P'), f.end('D1_P'), f.apart('D0'), f.apart('D1'), f.failed))
 
 
 def test_shut_in():
