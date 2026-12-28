@@ -814,6 +814,15 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             vias[v.net_id].append(v)
     K = lambda x, y: (round(x, 3), round(y, 3))  # noqa: E731
     lidx = {name: i for i, name in enumerate(layers)}
+    # ---- the grid: the router's own, over the board and a margin
+    G = lambda v: int(round(v / h))  # noqa: E731
+    M = 12
+    I0, J0 = G(bounds[0]) - M, G(bounds[1]) - M
+    W, H = G(bounds[2]) + M - I0 + 1, G(bounds[3]) + M - J0 + 1
+    # (A PART MAY STAND OFF THE BOARD, not placed yet: its pads are on no cell of the tables, and no way leads to them. Their net is
+    # planned among its other pads, and counts as laid in part. A pad at x read past a row's end was a cell of the next row: a
+    # supply's track was drawn from there across the whole board to the pad, over 29 others)
+    here = lambda pt: 0 <= G(pt[0]) - I0 < W and 0 <= G(pt[1]) - J0 < H                                          # noqa: E731
     # A PLANE CLOSED TO THE ROUTES (`shut`: a layer of a cost below 0 that a net of `taps` pours on) takes that net's vias
     # all the same: the ground of its pour is that net's alone (OWN), and a step along it is dearer than any way about
     shut = sorted({lidx[L] for v in taps.values() for L, _w in v if L in lidx and LC[lidx[L]] <= 0})
@@ -934,7 +943,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         net = pcb.nets.get(nid)
         if net is None:
             continue
-        pieces = net_pieces(pcb, nid, layers, segs[nid], vias[nid])
+        every = net_pieces(pcb, nid, layers, segs[nid], vias[nid])
+        pieces = [pc for pc in every if any(here(pt) for pt, _li in pc[1])]
         via_at = {K(v.x, v.y) for v in vias[nid]}
         if nid in tapn:
             zl = [(lidx[L], where) for L, where in taps[nid] if L in lidx]
@@ -975,7 +985,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                      if sg.layer in lidx and (K(sg.start_x, sg.start_y), lidx[sg.layer]) in seen],
                     [(pt, li) for pt, li in seen if (pt in via_at or pt in at_pad) and li in routable])
         starts.append(
-            dict(nid=nid, name=net.name, own=copper(*pieces[k0]),
+            dict(nid=nid, name=net.name, own=copper(*pieces[k0]), off=len(every) > len(pieces),
                  parts=[copper(*pc) for k, pc in enumerate(pieces) if k != k0]))
     rep['nets'] = sum(1 for s in starts if not s.get('tap'))
     rep['taps'].update(asked=sum(1 for s in starts if s.get('tap')), kept=0, left=[], cut=[], boxed=[])
@@ -983,11 +993,6 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     if not starts:
         return {}, rep
 
-    # ---- the grid: the router's own, over the board and a margin
-    G = lambda v: int(round(v / h))  # noqa: E731
-    M = 12
-    I0, J0 = G(bounds[0]) - M, G(bounds[1]) - M
-    W, H = G(bounds[2]) + M - I0 + 1, G(bounds[3]) + M - J0 + 1
     N = W * H
     inz = np.zeros((H, W), dtype=np.uint8)
     inz[M:H - M, M:W - M] = 1
@@ -1381,9 +1386,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 k = max(1, int(math.hypot(x2 - x1, y2 - y1) / h * 2))
                 for t in range(k + 1):
                     pt = (x1 + (x2 - x1) * t / k, y1 + (y2 - y1) * t / k)
-                    at.setdefault(li * N + cell(*pt), pt)
+                    if here(pt):
+                        at.setdefault(li * N + cell(*pt), pt)
         for pt, li in dots:
-            at[li * N + cell(*pt)] = pt
+            if here(pt):
+                at[li * N + cell(*pt)] = pt
         out, own_pads = {}, None
         for u, pt in at.items():
             if OWN[u] in (0, nid):
@@ -1435,7 +1442,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             zl, pts, own_v, more = s['tap']
             reach_ = s.get('reach', TAP_REACH)    # (a piece's join: its gap to the main body more -- piece_joins)
             kr = max(1, int(round(reach_ / h)))
-            tgt = {li * N + cell(*pt) for pt, li in more}
+            tgt = {li * N + cell(*pt) for pt, li in more if here(pt)}
             for x, y in pts:
                 i_, j_ = G(x) - I0, G(y) - J0
                 jj, ii = np.meshgrid(np.arange(max(j_ - kr, 0), min(j_ + kr, H - 1) + 1),
@@ -1448,7 +1455,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     # -- its own pad's --, and a track's end there would stand nearer that copper than the spacing)
                     tgt.update(u for u in (li * N + jj[ok] * W + ii[ok]).tolist() if OWN[u] in (0, s['nid']))
                 for vx, vy in own_v:
-                    if math.hypot(vx - x, vy - y) <= reach_ and any(
+                    if math.hypot(vx - x, vy - y) <= reach_ and here((vx, vy)) and any(
                             where is None or bool(where.contains_xy(np.array([vx]), np.array([vy]))[0])
                             for _li, where in zl):
                         tgt.update(L * N + cell(vx, vy) for L in routable)
@@ -2615,7 +2622,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 continue
             routes[s['nid']] = legs
             rep['vias'] += len(vs)
-            if not s['full']:
+            if not s['full'] or s.get('off'):
                 rep['part'].append(s['name'])
         return routes
 
