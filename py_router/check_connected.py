@@ -129,6 +129,10 @@ class SpatialIndex:
         gx, gy = int(x // cs), int(y // cs)
         # Check neighboring cells based on radius
         n = int(radius / cs) + 1
+        if (2 * n + 1) ** 2 > len(self.grid):
+            # (more cells in reach than hold a point -- a pad as large as the board asks for all of them: those that hold one, in the same order)
+            grid = self.grid
+            return [p for k in sorted(k for k in grid if k[2] == layer and abs(k[0] - gx) <= n and abs(k[1] - gy) <= n) for p in grid[k]]
         get = self.grid.get
         results = []
         ext = results.extend

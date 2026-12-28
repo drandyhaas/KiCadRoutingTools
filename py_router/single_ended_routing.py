@@ -247,7 +247,9 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
     way, so the answer is the per-point walk's minimum without visiting the
     points one by one (the per-sample loop dominated the smoothing pass on a
     board with custom pads: 20k calls, 8.4M abs() and 20k polygon walks for
-    eight custom pads). A single point (the point
+    eight custom pads). Of an outline of very many sides those alone are asked
+    that can be the nearest (check_drc._sides_near_box) or lie across the points'
+    heights: the same answer. A single point (the point
     callers) keeps the scalar path: numpy set-up costs more than one walk.
     `layer`: the pads' mask openings there count too."""
     if not custom:
@@ -256,7 +258,7 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
     custom = custom.reached(*line)
     if not custom:
         return 1e9
-    from check_drc import point_to_pad_distance, _polys_edge_arrays
+    from check_drc import _MANY_SIDES, _polys_edge_arrays, _sides_near_box, _sides_of, point_to_pad_distance
 
     def _area_adj(pad, adj):
         # #1843: `area` = (AreaClearance, the moving copper's region, layer)
@@ -320,6 +322,10 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
                 if d < best:
                     best = d
             continue
+        many = len(arrays[0]) >= _MANY_SIDES
+        if many:
+            k = _sides_near_box(arrays, qx.min(), qy.min(), qx.max(), qy.max())
+            arrays = [a[k] for a in arrays]
         ex1, ey1, edx, edy, el2 = arrays
         qx2, qy2 = qx[:, None], qy[:, None]
         degenerate = (el2 < 1e-10)[None, :]
@@ -335,11 +341,16 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
         # inside any polygon = 0 (check_drc._point_in_poly's even-odd test over the vertex pairs (i, i-1))
         inside = np.zeros(qx.shape[0], dtype=bool)
         for poly in polys:
-            Pp = np.asarray(poly, dtype=float)
-            if len(Pp) < 2:
+            if len(poly) < 2:
                 continue
-            xi, yi = Pp[:, 0][None, :], Pp[:, 1][None, :]
-            xj, yj = np.roll(Pp[:, 0], 1)[None, :], np.roll(Pp[:, 1], 1)[None, :]
+            if many and len(poly) >= _MANY_SIDES:
+                xi, yi, _dx, _dy, _l, xj, yj = _sides_of(poly)
+                k = np.nonzero((np.maximum(yi, yj) > qy.min()) & (np.minimum(yi, yj) <= qy.max()))[0]
+                xi, yi, xj, yj = (a[k][None, :] for a in (xi, yi, xj, yj))
+            else:
+                Pp = np.asarray(poly, dtype=float)
+                xi, yi = Pp[:, 0][None, :], Pp[:, 1][None, :]
+                xj, yj = np.roll(Pp[:, 0], 1)[None, :], np.roll(Pp[:, 1], 1)[None, :]
             cond = (yi > qy2) != (yj > qy2)
             with np.errstate(divide='ignore', invalid='ignore'):
                 xint = (xj - xi) * (qy2 - yi) / (yj - yi) + xi

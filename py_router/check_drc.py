@@ -897,8 +897,54 @@ def _into_pad_frame(x: float, y: float, pad: Pad,
             pad.global_y - dx * sin_r + dy * cos_r)
 
 
+# A PAD DRAWN WITH THOUSANDS OF SIDES -- a ground pad round a whole board has five thousand -- is asked by every pad, track and
+# via near it: side by side in plain Python that was 20 s a grade. From this many sides on, arrays say which can be the nearest
+# (_sides_near), and the scalar formulas measure those alone, as _segment_to_polys_distance does: the same values.
+_MANY_SIDES = 256
+_SIDES_CACHE: Dict[int, tuple] = {}
+
+
+def _sides_of(poly):
+    """The sides i -> i + 1 of a polygon as arrays (x1, y1, dx, dy, length squared) and its corners, each with the one before it
+    (xi, yi, xj, yj). Kept by the list itself, as _polys_edge_arrays keeps a pad's, while four of its corners stand where they did."""
+    n = len(poly)
+    at = [n, *(tuple(poly[k]) for k in (0, n // 3, 2 * n // 3, n - 1))]
+    hit = _SIDES_CACHE.get(id(poly))
+    if hit is not None and hit[0] is poly and hit[1] == at:
+        return hit[2]
+    P = np.asarray(poly, dtype=np.float64)
+    d, before = np.roll(P, -1, axis=0) - P, np.roll(P, 1, axis=0)
+    its = (P[:, 0], P[:, 1], d[:, 0], d[:, 1], d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1], before[:, 0], before[:, 1])
+    if len(_SIDES_CACHE) > 512:
+        _SIDES_CACHE.clear()
+    _SIDES_CACHE[id(poly)] = (poly, at, its)
+    return its
+
+
+def _sides_near_box(sides, x0, y0, x1, y1):
+    """The indices of the `sides` (arrays x1, y1, dx, dy, length squared) that can be the nearest to something in that box: those no
+    farther from its middle than the nearest is and the box is wide."""
+    d = np.sqrt(_pt_edges_d2((x0 + x1) / 2, (y0 + y1) / 2, *sides))
+    return np.nonzero(d <= d.min() + math.hypot(x1 - x0, y1 - y0) + 1e-9)[0]
+
+
+def _sides_near(poly, *points):
+    """[(its two ends)] of the sides of `poly` that can be the nearest to something in the box round `points`: every side, or, of
+    _MANY_SIDES and more, _sides_near_box's."""
+    n = len(poly)
+    if n < _MANY_SIDES:
+        return [(poly[i], poly[(i + 1) % n]) for i in range(n)]
+    xs, ys = zip(*points)
+    return [(poly[i], poly[(i + 1) % n]) for i in _sides_near_box(_sides_of(poly)[:5], min(xs), min(ys), max(xs), max(ys)).tolist()]
+
+
 def _point_in_poly(x: float, y: float, poly) -> bool:
     n = len(poly)
+    if n >= _MANY_SIDES:
+        xi, yi, _dx, _dy, _l, xj, yj = _sides_of(poly)
+        k = np.nonzero((yi > y) != (yj > y))[0]
+        xi, yi, xj, yj = xi[k], yi[k], xj[k], yj[k]
+        return bool(np.count_nonzero(x < (xj - xi) * (y - yi) / (yj - yi) + xi) & 1)
     inside = False
     j = n - 1
     for i in range(n):
@@ -916,10 +962,7 @@ def _point_to_polys_distance(x: float, y: float, polys) -> float:
     for poly in polys:
         if _point_in_poly(x, y, poly):
             return 0.0
-        n = len(poly)
-        for i in range(n):
-            x1, y1 = poly[i]
-            x2, y2 = poly[(i + 1) % n]
+        for (x1, y1), (x2, y2) in _sides_near(poly, (x, y)):
             d = point_to_segment_distance(x, y, x1, y1, x2, y2)
             if d < best:
                 best = d
@@ -2842,7 +2885,7 @@ def _pad_copper_core(pad: Pad):
     its real polygons with radius 0."""
     pad_polys = getattr(pad, 'polygons', None)
     if pad_polys:
-        return [list(p) for p in pad_polys if p], 0.0
+        return [p for p in pad_polys if p], 0.0
     hx, hy = pad.size_x / 2, pad.size_y / 2
     r = min(pad_corner_radius(pad), hx, hy)
     ix, iy = hx - r, hy - r
@@ -2891,6 +2934,15 @@ def _measured_pad_gap(pad_a: Pad, pad_b: Pad) -> float:
                     _point_in_poly(pb[0][0], pb[0][1], pa):
                 return 0.0
             na, nb = len(pa), len(pb)
+            if max(na, nb) >= _MANY_SIDES:
+                # (each side of the one with fewer against those of the other that can be nearest to it)
+                few, many = (pa, pb) if na <= nb else (pb, pa)
+                for i in range(len(few)):
+                    a = (few[i], few[(i + 1) % len(few)])
+                    for b in _sides_near(many, *a):
+                        (p, q), (r, s) = (a, b) if few is pa else (b, a)
+                        best = min(best, _seg_seg_dist_coords(*p, *q, *r, *s))
+                continue
             for i in range(na):
                 ax1, ay1 = pa[i]
                 ax2, ay2 = pa[(i + 1) % na]
@@ -2923,10 +2975,7 @@ def segment_pad_gap(x1: float, y1: float, x2: float, y2: float, pad: Pad) -> flo
         # core meets an edge (distance 0) below.
         if _point_in_poly(x1, y1, poly) or _point_in_poly(x2, y2, poly):
             return 0.0
-        n = len(poly)
-        for i in range(n):
-            ax, ay = poly[i]
-            bx, by = poly[(i + 1) % n]
+        for (ax, ay), (bx, by) in _sides_near(poly, (x1, y1), (x2, y2)):
             d = _seg_seg_dist_coords(x1, y1, x2, y2, ax, ay, bx, by)
             if d < best:
                 best = d

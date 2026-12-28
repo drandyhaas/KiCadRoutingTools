@@ -1670,12 +1670,48 @@ def _polygon_convex_corners(poly) -> "np.ndarray":
     return P[turn * area2 > 0.0]
 
 
-def _steps_to_polygon_distance(ax, ay, bx, by, poly) -> "np.ndarray":
+#: So many pairs at once are compared in one array (_near_parts).
+_PAIRS_AT_ONCE = 1 << 17
+
+
+def _near_parts(a, b, reach):
+    """Pairs of the boxes `a` and `b` (each four arrays: x lo, y lo, x hi, y hi), a part at a time: [(indices of a, indices of
+    b), ..], every pair no farther apart than `reach` in one of them. The boxes of `a` are halved, by place, until those of `b`
+    in their reach make no more than _PAIRS_AT_ONCE pairs with them. A pad drawn round a whole board has thousands of sides,
+    and tens of thousands of steps run beside them: all pairs at once were 4 GB and ten seconds a reading."""
+    todo = [(np.arange(len(a[0])), np.arange(len(b[0])))] if len(a[0]) and len(b[0]) else []
+    while todo:
+        i, j = todo.pop()
+        x0, y0, x1, y1 = a[0][i].min(), a[1][i].min(), a[2][i].max(), a[3][i].max()
+        j = j[(b[0][j] <= x1 + reach) & (b[2][j] >= x0 - reach) & (b[1][j] <= y1 + reach) & (b[3][j] >= y0 - reach)]
+        if not len(j):
+            continue
+        if len(i) == 1 or len(i) * len(j) <= _PAIRS_AT_ONCE:
+            yield i, j
+            continue
+        low = a[0][i] < (x0 + x1) / 2 if x1 - x0 >= y1 - y0 else a[1][i] < (y0 + y1) / 2
+        if low.all() or not low.any():              # (all in one place)
+            low = np.arange(len(i)) < len(i) // 2
+        todo += [(i[low], j), (i[~low], j)]
+
+
+def _steps_to_polygon_distance(ax, ay, bx, by, poly, within) -> "np.ndarray":
     """(K,) the least distance from each segment (ax, ay)-(bx, by) to the
-    closed polygon's outline: 0 where a segment crosses it."""
+    closed polygon's outline: 0 where a segment crosses it. Exact up to `within`;
+    inf, or some distance past it, where the outline is farther than that."""
     P = np.asarray(poly, dtype=np.float64).reshape(-1, 2)
+    Q = np.roll(P, -1, axis=0)
+    out = np.full(len(ax), np.inf)
+    for i, j in _near_parts((np.minimum(ax, bx), np.minimum(ay, by), np.maximum(ax, bx), np.maximum(ay, by)),
+                            (*np.minimum(P, Q).T, *np.maximum(P, Q).T), within + 1e-6):
+        out[i] = _steps_to_sides(ax[i], ay[i], bx[i], by[i], P[j], Q[j])
+    return out
+
+
+def _steps_to_sides(ax, ay, bx, by, P, Q) -> "np.ndarray":
+    """(K,) the least distance from each segment (ax, ay)-(bx, by) to the segments P-Q: 0 where one crosses it."""
     px, py = P[:, 0][None, :], P[:, 1][None, :]
-    qx, qy = np.roll(P[:, 0], -1)[None, :], np.roll(P[:, 1], -1)[None, :]
+    qx, qy = Q[:, 0][None, :], Q[:, 1][None, :]
     ax, ay, bx, by = ax[:, None], ay[:, None], bx[:, None], by[:, None]
 
     def _pt_seg(x, y, x1, y1, x2, y2):
@@ -1718,10 +1754,10 @@ def _polygon_track_more(poly, g, margin, extra, band, gx_lo, gy_lo, nx, ny, mask
             cy = (gy_off + gy_lo).astype(np.float64) * g
             r2 = (margin + extra - GRID_TIE_EPS) ** 2
             near = np.zeros(ring.size, dtype=bool)
-            for k in range(0, len(corners), 256):
-                V = corners[k:k + 256]
-                d2 = (cx[:, None] - V[None, :, 0]) ** 2 + (cy[:, None] - V[None, :, 1]) ** 2
-                near |= (d2 < r2).any(axis=1)
+            for i, j in _near_parts((cx, cy, cx, cy), (*corners.T, *corners.T), margin + extra):
+                V = corners[j]
+                d2 = (cx[i][:, None] - V[None, :, 0]) ** 2 + (cy[i][:, None] - V[None, :, 1]) ** 2
+                near[i] = (d2 < r2).any(axis=1)
             more[ring[near]] = True
     shut = mask | more
     cand = np.flatnonzero(~shut & (edist < band))
@@ -1738,7 +1774,7 @@ def _polygon_track_more(poly, g, margin, extra, band, gx_lo, gy_lo, nx, ny, mask
             iy, ix = np.divmod(i, nx)
             ax = (ix + gx_lo).astype(np.float64) * g
             ay = (iy + gy_lo).astype(np.float64) * g
-            d = _steps_to_polygon_distance(ax, ay, ax + dx * g, ay + dy * g, poly)
+            d = _steps_to_polygon_distance(ax, ay, ax + dx * g, ay + dy * g, poly, margin)
             bad = d < margin - GRID_TIE_EPS
             # the end nearer the outline (both on a tie) -- every intruding
             # step is met from that end, which lies in `cand`
