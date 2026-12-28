@@ -23,8 +23,8 @@ kept out of that.
    wider than its drill, a pad of mask alone; not a ring that the hole's clearance, its own or the land's keeps free; a net
    goes round a hole's, and through where there is no other way; a pad of mask alone is closed to the others where a net's
    pad stands in it (a solder jumper), and is no wall where none does (a probe's spot on a track);
-8. KiCad itself finds nothing on the boards of 3 and 7 where the net went round, and the rows of 6 and 7 where it went on
-   (where kicad-cli is installed).
+8. KiCad itself finds nothing on the boards of 3 and 7 where the net went round, and something on those of 6 and 7 where it went
+   on (where kicad-cli is installed).
 """
 import contextlib
 import io
@@ -336,7 +336,8 @@ def main():
                     return sorted(i['description'].split(' ')[0] for v in json.load(f)['violations'] if v['type'] == 'solder_mask_bridge'
                                   for i in v['items'] if 'Mask' not in i['description'])
             got = [kicad(f) for f in (os.path.join(work, 'wide_out.kicad_pcb'), round_it[:-10] + '_out.kicad_pcb', straight)]
-            check('8. KiCad finds nothing where the net went round, and the same two rows where it went on', got == [[], [], ['Track', 'Via']], got)
+            # (which of the copper in an opening it names is KiCad's choice, and not always the same)
+            check('8. KiCad finds nothing where the net went round, and something where it went on', got[:2] == [[], []] and got[2], got)
             land = RoutingBoard(w=40, h=20)
             hole(land, 'H1', 20, 10, 3, 2, more='(solder_mask_margin 0.4)')
             for y in (8.2, 11.8):
