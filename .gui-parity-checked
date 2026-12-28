@@ -1,4 +1,37 @@
-927a4121c650507fd7b236b27cffdb6eda361b71 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+859cae06e54943614592a921df020e7d23fddc8a 2026-12-28 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 859cae06e: b39d46841..HEAD is, for ordinary boards: the last look at a board's tracks (no stairs, each end in the middle of its pad or via,
+  #1234, #1235), the pairs of a ball array led out side by side and six faults of a pair's start mended, pairs told by their pins named (#2027), one via for a bus
+  net of two chips mirrored on both faces (#2143), and the rescue's questions asked in less time; "Board's own rules" keeps the rules the board came with (#2244).
+(A) Flags: no routing command has a new one and no default changed. New tool closing_grade.py (--given, --clearance, --json-out) grades a routed board by the
+  rules it came with; autoroute.py runs it last on both fronts. --escalation board with no class ceiling now keeps the board's rules in every step
+  (fab_tiers.own_rules_asked), on the CLIs, in the tabs (swig_gui._keeps_board_rules, _own_rule_floors, _writes_drc_settings) and in a plan
+  (ai_plan reads the step's own escalation and ceiling, never the box).
+(B) Engine parameters: `default_class_pair_gap` goes from the CLIs' project and from the live board's Default class (swig_gui._default_class_pair_gap) into the
+  same config key. The last look, the shared vias and the pairs' way out are inside the shared engines; with "run the end passes in a later step" ticked the last
+  look is left to that step on both fronts, as the other copper-changing passes are.
+(C) In the plugin: the Autorouter tab says what the closing grade says and names each net left open with its rule; the Differential tab lists the pairs whose names
+  make none; the Fanout tab's empty pair pattern means every pair of the selected nets, as bga_fanout's; Codex can be chosen for the AI buttons, in a folder of
+  its own and in its sandbox, and its model and effort are kept with the settings; the Placement tab says why another agent than its own is not started.
+  A plan whose steps all keep the board's rules leaves the project's floors alone, as those CLI steps do.
+(D) Custom rules (#865, #1848): hole_to_hole and rules between two kinds of copper are read at the one place both fronts install a board's rules
+  (kicad_dru.install_layer_clearances / install_track_clearances), so every tab holds them as its CLI step does; what check_drc now says of a rule it does not
+  grade is a grader's word (the plugin has no DRC of its own). The chain and the joint plan take the width a rule asks on the layers signals use: inside
+  autoroute.analyze and plan_together.plan_run, which the Autorouter and Route tabs run.
+(E) Timed pairs: route_diff's `config.timed_pairs` is filled inside batch_route_diff_pairs off the board (match_lengths.timed_pairs), from the live board's own
+  path on the Differential tab. The order of pairs joined by capacitors, the board's own least via under --escalation board (DesignRules.least_via, #2244) are
+  inside the shared engines. The chain's new passes (route_floor_on, route_least_on, route_on, route_last: from the best board, what shuts a net in taken up round
+  its pads; route_unpaired: a pair in the way of a net still open given up whole) and the step that asks a supply still open once more (route_supplies_open) are autoroute.py's own, which the Autorouter tab runs as its child; a plan's
+  `finish` step passes --given, so that an agent's chain has them too.
+(F) The Autorouter tab says which open nets no track can join as the board is drawn, and why, as autoroute.py's last lines do (summary key as_drawn).
+(G) The lengths step brings an address of a memory to within 25 ps of its clock and no nearer (match_lengths.ADDRESSES), its bits to 10 ps of their strobe as before:
+  constants of that one tool, which both fronts run as a step of autoroute.py; --tolerance still holds for both. The Autorouter tab's Match lengths says so.
+(H) A net the board is too narrow for comes nearer to its edge, asked after every other pass inside the shared route step (net_rescue.rescue_by_the_edge); the rule for that
+  one net goes into the .kicad_dru by one writer on both fronts (edge_descent.write_rules): fix_project_for_output for a file, gui_utils.live_edge_rules after each tab's
+  step from the open board's own tracks, result_apply for a finished run (test_edge_descent_gui).
+GATES: all 118 window gates in KiCad 10.0.0, 10.0.6 and 10.0.9 on macOS and in 10.0.6 on Linux, on 49808f55e; what failed there: test_714_mirror_pcbnew_parity in 10.0.0
+  and test_bus_tab_gui in 10.0.9, known and each version's own; two that ask git, run and passed in this checkout; test_gui_engine_parity once, whose work folder was cleared by another
+  run, passed alone (copper identical); and test_edge_descent_gui in 10.0.0, whose own project had a net class that version does not read: mended in the test, passed in all three.
+927a4121c650507fd7b236b27cffdb6eda361b71 2026-12-27
 Follow-up through 927a4121c: b51498d91..HEAD is four pieces of work: supplies and other nets of a wider net class are planned with all the others, each at its
   own class's clearance, and what stays narrow is named (#1983, #1872, #2001); KiCad 10's tuning profiles size nets and pairs layer by layer (#1936, #2222); the
   run says whether a DDR memory is routed as it should be; custom rules by sheet and by field, nets a rule allows no via, and a pair's gap by rule (#865, #2268).
