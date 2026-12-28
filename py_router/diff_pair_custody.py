@@ -25,6 +25,7 @@ be imported by diff_pair_loop / reroute_loop without cycles.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Dict, List, Optional, Set, Tuple
 
 from terminal_colors import RED, GREEN, RESET
@@ -998,6 +999,11 @@ def record_casualty(state, net_id: int, saved_result: dict,
                                        was_in_results)
 
 
+#: How many times the steps of a search a pair gets in its last try: one of
+#: 85 mm on a grid of 0.05 mm was found after 1.4 times
+LAST_TRY_STEPS = 3
+
+
 def run_casualty_reconcile(state, progress_callback=None,
                            cancel_check=None, input_ids=None,
                            register_partial=False) -> Dict:
@@ -1012,7 +1018,8 @@ def run_casualty_reconcile(state, progress_callback=None,
          while the net was ripped, so restored copper can never collide with
          newly routed copper);
       C. re-route the still-broken (restore refused) with the restored copper
-         already committed as obstacles - one plain attempt, no rip-up;
+         already committed as obstacles - one plain attempt, no rip-up, that
+         of a pair with LAST_TRY_STEPS times the steps of a search;
       D. last resort: piece-level partial restore of the non-colliding copper
          (parity with route.py's #134 last resort) - a partial net beats zero.
 
@@ -1140,8 +1147,11 @@ def run_casualty_reconcile(state, progress_callback=None,
                 add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
                 ripped_route_layer_costs=state.ripped_route_layer_costs,
                 ripped_route_via_positions=state.ripped_route_via_positions)
+            # Nobody is ripped up for this try and none comes after it, so the
+            # search gets the steps for a long pair on a fine grid.
             res = route_diff_pair_with_obstacles(
-                pcb_data, pair, pcfg, obstacles, base_map, unrouted_stubs)
+                pcb_data, pair, replace(pcfg, max_iterations=LAST_TRY_STEPS * pcfg.max_iterations),
+                obstacles, base_map, unrouted_stubs)
             if res and not res.get('failed') and not res.get('probe_blocked'):
                 state.results.append(res)
                 apply_polarity_swap(pcb_data, res, state.pad_swaps, pair_name,
