@@ -9,6 +9,7 @@ import contextvars as _contextvars
 import env_knobs
 import math
 from contextlib import contextmanager as _contextmanager
+from dataclasses import replace as _replace
 import numpy as np
 from typing import List, Optional, Tuple, Dict
 
@@ -6125,6 +6126,61 @@ def route_diff_pair_with_obstacles(pcb_data: PCBData, diff_pair: DiffPairNet,
                                     obstacles: GridObstacleMap,
                                     *args, **kwargs) -> Optional[dict]:
     """Route a differential pair; see `_route_diff_pair_with_obstacles_impl`.
+
+    THE WAY OF A PAIR THAT OTHER NETS ARE TIMED TO (`config.timed_pairs`: a
+    memory's strobe or clock) is worth what it makes of them too. Each is
+    drawn out to the pair afterwards (match_lengths), so a mm of the pair
+    beyond the longest straight way in its group costs one more for each of
+    them. A strobe led 38 mm round three sides of a memory, to save two vias
+    a line, had nine nets drawn out to it by 227 mm. So where the way found is
+    longer than that straight way the pair is asked for once more, its vias as
+    much cheaper as its length is dearer, and of the two the way is taken that
+    comes to less in all (`_worth_with_its_group`).
+    """
+    others, longest = config.timed_pairs.get(diff_pair.p_net_id, (0, 0.0))
+    if not others:
+        return _route_diff_pair_via_sites(pcb_data, diff_pair, config, obstacles, *args, **kwargs)
+    own = (diff_pair.p_net_id, diff_pair.n_net_id)
+    alone = _replace(config, timed_pairs={})        # (what asks for the pair again inside a search asks for that one way)
+    first = _route_diff_pair_via_sites(pcb_data, diff_pair, alone, obstacles, *args, **kwargs)
+    if not _is_a_way(first) or max(_mm_of(first, own)) <= longest:
+        return first
+    cheap = _replace(alone, via_cost=max(1, round(config.via_cost * 2 / (2 + others))))
+    second = _route_diff_pair_via_sites(pcb_data, diff_pair, cheap, obstacles, *args, **kwargs)
+    if not _is_a_way(second):
+        return first
+    worth = [_worth_with_its_group(r, own, others, longest, config) for r in (first, second)]
+    said = [f"{max(_mm_of(r, own)):.1f} mm with {sum(v.net_id in own for v in r.get('new_vias') or ())} via(s)" for r in (first, second)]
+    better = worth[1] < worth[0] - 1e-6
+    if said[0] != said[1]:
+        print(f"  {others} net(s) are timed to this pair, their longest straight way {longest:.1f} mm: "
+              f"{said[better]} rather than {said[not better]}")
+    return second if better else first
+
+
+def _is_a_way(result) -> bool:
+    return isinstance(result, dict) and not (result.get('failed') or result.get('probe_blocked') or result.get('connector_graze'))
+
+
+def _mm_of(result, own):
+    """[mm of new track of each net of OWN]"""
+    return [sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in result.get('new_segments') or () if s.net_id == n) for n in own]
+
+
+def _worth_with_its_group(result, own, others, longest, config) -> float:
+    """mm of track that a pair's way comes to with the OTHERS timed to it: its two lines, its vias as the router prices them, and what each of
+    the others is drawn out by where the pair is longer than the LONGEST straight way in its group. Shorter than that is no gain: no net of
+    the group can be, so the pair would be drawn out to it again"""
+    mm = [max(m, longest) for m in _mm_of(result, own)]
+    vias = sum(v.net_id in own for v in result.get('new_vias') or ())
+    return sum(mm) + vias * config.via_cost * REFERENCE_GRID_STEP + others * (max(mm) - longest)
+
+
+def _route_diff_pair_via_sites(pcb_data: PCBData, diff_pair: DiffPairNet,
+                               config: GridRouteConfig,
+                               obstacles: GridObstacleMap,
+                               *args, **kwargs) -> Optional[dict]:
+    """`_route_diff_pair_keepouts`, a via site at a time.
 
     A route whose P/N transition via lands inside foreign copper's clearance
     is rejected with the centreline cells that put it there

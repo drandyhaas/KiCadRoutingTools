@@ -533,6 +533,9 @@ class GridRouteConfig:
     # at least the class spacing to it (get_net_clearance() is the #326-only view).
     net_clearances: Dict[int, float] = field(default_factory=dict)
     net_clearance_floor: Optional[float] = None
+    # The pairs other nets are timed to, a memory's strobes and clocks: {either net: (how many others, mm of the longest straight way in
+    # the group)}, match_lengths.timed_pairs. route_diff_pair_with_obstacles weighs such a pair's way with what it makes of the others.
+    timed_pairs: Dict[int, Tuple[int, float]] = field(default_factory=dict)
     # Per-layer clearance from the board's .kicad_dru custom rules (#498),
     # {layer_name: mm}. REPLACEMENT semantics, mirroring KiCad's precedence
     # (custom rules outrank netclasses and the CLI ceiling, tightening OR

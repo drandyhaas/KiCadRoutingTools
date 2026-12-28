@@ -1775,6 +1775,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         config_kwargs['via_span_type'] = _span_type1842
     config = GridRouteConfig(**config_kwargs)
     config.quick = int(quick or 0)
+    from match_lengths import timed_pairs
+    config.timed_pairs = timed_pairs(pcb_data, input_file or getattr(pcb_data, 'source_path', '') or '')
     # the copper-to-hole floor KiCad grades a via's drill at when the run
     # writes no project (--escalation off), as batch_route installs it
     try:

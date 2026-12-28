@@ -351,6 +351,25 @@ def groups_on(pcb, board, tolerance=TOLERANCE):
     return [rules + (waves[0] if waves else []), *waves[1:]] if rules or waves else []
 
 
+def timed_pairs(pcb, board):
+    """{either net of a pair: (how many other nets are timed to it, mm of the longest straight way in its group)} for the pairs that a group is read by, the
+    strobes and clocks of the board's memories: what such a pair takes too much, each of the others has to be drawn out by afterwards"""
+    out = {}
+    for g in (g for wave in groups_on(pcb, board) for g in wave):
+        others = {n for n in g.nets if n not in g.leads}
+        for n in g.leads if others and g.kind == 'time' else ():
+            if n in g.mates:
+                had, longest = out.get(n, (set(), 0.0))
+                out[n] = had | others, max(longest, *(_straight(*g.ends[m]) for m in g.nets if m in g.ends))
+    return {n: (len(its), longest) for n, (its, longest) in out.items()}
+
+
+def _straight(a, b):
+    """mm between two pads at 0, 45 and 90 degrees"""
+    dx, dy = abs(a.global_x - b.global_x), abs(a.global_y - b.global_y)
+    return max(dx, dy) + (math.sqrt(2) - 1) * min(dx, dy)
+
+
 def dram_groups(pcb, board, tolerance=TOLERANCE, times=None):
     """[[Group]] of the board's DDR memories by the names of their nets: first the groups between each controller and the memory that their
     lines come to first, then those with the memories further on"""
