@@ -5028,13 +5028,19 @@ def extract_keepout_zones_from_board(board, layer_name: str = "User.2") -> List[
     return zones
 
 
+class _ClosedHere(list):
+    """A ring of Edge.Cuts whose last point no drawn line joins to its first: an
+    open path that `_chain_segments_into_contours` closed."""
+
+
 def _chain_segments_into_contours(segments: List[Tuple[Tuple[float, float], Tuple[float, float]]],
                                    tol: float = 0.01
                                    ) -> List[List[Tuple[float, float]]]:
     """Chain line segments into closed polygon contours.
 
     Groups segments by connectivity (shared endpoints), chains each group
-    into a closed polygon. Returns list of polygons (each a list of vertices).
+    into a closed polygon. Returns list of polygons (each a list of vertices;
+    a `_ClosedHere` where the last side is not drawn).
     """
     if not segments:
         return []
@@ -5223,7 +5229,7 @@ def _chain_segments_into_contours(segments: List[Tuple[Tuple[float, float], Tupl
             # closed OURSELVES, never to deliberately drawn thin rings).
             if perim < tol or (2.0 * area) / perim < 0.5:
                 continue
-        contours.append(polygon)
+        contours.append(_ClosedHere(polygon) if gap_filled else polygon)
 
     return contours
 
@@ -5276,6 +5282,13 @@ def drop_pad_containing_cutouts(board_info, pads_by_net):
     board_edge_contours keeps the #291 rescue (no pad is marked off-board) while
     restoring the edge clearance the geometry actually demands.
 
+    An OPEN path is milled where it is drawn, and nowhere else: the side that
+    closed it in our reading is no line of the board. A card edge's connector
+    draws the outline of its fingers, open towards the board; closed, it stood
+    as a wall between those fingers and the slot 6 mm behind them, and none of
+    32 pairs had a way that KiCad has no word against. So such a path is kept as
+    a ring that runs along it and back.
+
     Only pads that CARRY COPPER are counted (#1607). An NPTH hole is itself a
     hole, and nothing #291 protects (a routing endpoint) is lost when one
     reads off-board. crkbd's 64-point ring is that milled gap -- the slot
@@ -5311,7 +5324,8 @@ def drop_pad_containing_cutouts(board_info, pads_by_net):
         # Keep them as milled EDGES (#505): not holes, but copper must still
         # hold its board-edge clearance from them.
         board_info.board_edge_contours = list(
-            getattr(board_info, 'board_edge_contours', None) or []) + dropped
+            getattr(board_info, 'board_edge_contours', None) or []) + [
+                c + c[-2:0:-1] if isinstance(c, _ClosedHere) else c for c in dropped]
         print(f"WARNING: reclassified {len(dropped)} Edge.Cuts contour(s) mis-read "
               f"as board cutout(s) -- each encloses pads, so it is an inner outline "
               f"/ keep-out, not a hole (as a cutout it would have marked the "
