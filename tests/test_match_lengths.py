@@ -30,7 +30,9 @@ A BOARD THAT DECLARES NO RULE, a controller and a memory with a byte lane, its s
 13. (_levels) when the lead of a group is to arrive and when the others are; 17. (good_for) what AMD's tables allow;
 19. two memories on the same lines: a byte whose lines pass under the nearer one, go to the other and come back from there is matched for the other first, and
     then for the nearer; the addresses, which come to the nearer first, the other way round; before any track is laid the nearer comes first;
-20. a turn that gives a meander back where another net's track lies again by its end does not count: such a one is found (_Tuner.unclear).
+20. a turn that gives a meander back where another net's track lies again by its end does not count: such a one is found (_Tuner.unclear);
+21. the bumps keep off another net's via what the project's hole rule says from its hole, where that is more than the clearance from its small
+    ring (the step writes no rule of its own, as a routing step does).
 
 THE CHAIN: 14. autoroute.match_lengths ships the board with the meanders where no net more is open and no kind of violation has one
 more, else the board before it; the step stands in the plan after the straightening and before the power tracks, there and where another
@@ -68,9 +70,10 @@ def check(what, good, detail=''):
     print(f"{'ok  ' if good else 'FAIL'} {what}" + (f' -- {detail}' if detail and not good else ''))
 
 
-def write(path, parts, tracks, vias=(), zones=(), areas=(), rules='', w=80, h=90, clearance=0.2, records=None):
-    """PARTS {ref: (x, y, [(net, dx, dy)])}, each pad 0.3 x 0.3 mm on F.Cu; TRACKS (net, layer, x1, y1, x2, y2[, locked])"""
-    nets = [''] + sorted({n for _x, _y, its in parts.values() for n, *_q in its} | {t[0] for t in tracks} | {z[0] for z in zones})
+def write(path, parts, tracks, vias=(), zones=(), areas=(), rules='', w=80, h=90, clearance=0.2, records=None, hole=None):
+    """PARTS {ref: (x, y, [(net, dx, dy)])}, each pad 0.3 x 0.3 mm on F.Cu; TRACKS (net, layer, x1, y1, x2, y2[, locked]); VIAS (net, x, y[, size]);
+    HOLE: the project's hole clearance"""
+    nets = [''] + sorted({n for _x, _y, its in parts.values() for n, *_q in its} | {t[0] for t in tracks} | {z[0] for z in zones} | {v[0] for v in vias})
     out, k = ['(kicad_pcb (version 20241229) (generator "t") (generator_version "9.0")\n  (general (thickness 1.6) (legacy_teardrops no))\n  (paper "A4")\n'
               '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user) (39 "F.Mask" user) (38 "B.Mask" user) (44 "Edge.Cuts" user))\n'
               '  (setup (pad_to_mask_clearance 0))'], 0
@@ -83,9 +86,9 @@ def write(path, parts, tracks, vias=(), zones=(), areas=(), rules='', w=80, h=90
     for n, layer, x1, y1, x2, y2, *lock in tracks:
         k += 1
         out.append(f'  (segment (start {x1} {y1}) (end {x2} {y2}) (width 0.2){" (locked yes)" if lock and lock[0] else ""} (layer "{layer}") (net {nets.index(n)}) (uuid "s{k}"))')
-    for n, x, y in vias:
+    for n, x, y, *size in vias:
         k += 1
-        out.append(f'  (via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net {nets.index(n)}) (uuid "v{k}"))')
+        out.append(f'  (via (at {x} {y}) (size {size[0] if size else 0.6}) (drill 0.3) (layers "F.Cu" "B.Cu") (net {nets.index(n)}) (uuid "v{k}"))')
     ring = lambda pts: ' '.join(f'(xy {x} {y})' for x, y in pts)                                             # noqa: E731
     for n, layer, pts in zones:
         k += 1
@@ -102,7 +105,8 @@ def write(path, parts, tracks, vias=(), zones=(), areas=(), rules='', w=80, h=90
     stem = path[:-len('kicad_pcb')]
     with open(stem + 'kicad_pro', 'w', encoding='utf-8') as f:
         json.dump({'net_settings': {'classes': [{'name': 'Default', 'clearance': clearance, 'track_width': 0.2, 'via_diameter': 0.6, 'via_drill': 0.3}]},
-                   'board': {'design_settings': {'rules': {'min_clearance': clearance, 'min_copper_edge_clearance': 0.3}}}}, f)
+                   'board': {'design_settings': {'rules': {'min_clearance': clearance, 'min_copper_edge_clearance': 0.3,
+                                                           **({'min_hole_clearance': hole} if hole else {})}}}}, f)
     if rules:
         with open(stem + 'kicad_dru', 'w', encoding='utf-8') as f:
             f.write(rules)
@@ -173,6 +177,23 @@ def ruled(td, name='ruled', lock=(), **kw):
             parts[f'Q{k}{x:g}'] = (x, y, [(f'FENCE{k}', 0, 0)])
         tracks.append((f'FENCE{k}', 'F.Cu', 3.0, y, 34.0, y))
     return write(os.path.join(td, name + '.kicad_pcb'), parts, [(*t, t[0] in lock) for t in tracks], rules=RULES, **kw)
+
+
+def a_hole_rule(td):
+    """21."""
+    from geometry_utils import point_to_segment_distance
+    parts, tracks = straight({'W1': (30, 20)})
+    vias = [('V', 5.5 + 0.9 * k, 30 + s, 0.34) for k in range(23) for s in (-0.9, 0.9)]
+    near = {}
+    for hole in (None, 0.4):
+        src = write(os.path.join(td, f'hole{hole or 0}.kicad_pcb'), parts, tracks, vias=vias, rules=RULES, hole=hole)
+        pcb, _said, _log = step(src, src.replace('.kicad_pcb', '_out.kicad_pcb'))
+        w1 = next(i for i, n in pcb.nets.items() if n.name == 'W1')
+        near[hole] = min(point_to_segment_distance(v.x, v.y, s.start_x, s.start_y, s.end_x, s.end_y) - s.width / 2 - v.drill / 2
+                         for v in pcb.vias for s in pcb.segments if s.net_id == w1)
+        check(f"W1 is in its window{' under a hole rule' if hole else ''}", 24 - 1e-3 <= lengths(pcb)['W1'] <= 25 + 1e-3, lengths(pcb)['W1'])
+    check('the bumps keep the hole rule off the vias', near[0.4] >= 0.4 - 1e-4, near)
+    check('...which the clearance from their rings does not (control)', near[None] < 0.4 - 0.01, near)
 
 
 def beside(pcb, one, two):
@@ -605,7 +626,7 @@ def a_check_that_follows(td):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='match_lengths_') as td_:
-        for part in (with_rules, an_area_and_kicads_word, without_rules, given_back, the_chain, a_check_that_follows):
+        for part in (with_rules, an_area_and_kicads_word, a_hole_rule, without_rules, given_back, the_chain, a_check_that_follows):
             part(td_)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed' + (f'; FAILED: {BAD}' if BAD else ''))
     sys.exit(1 if BAD else 0)

@@ -68,10 +68,12 @@ class Room:
         self.regions = list(getattr(getattr(config, 'area_clearance', None), 'regions', None) or ())
         self.pads = {l: (its, shapely.STRtree([core for _p, core, _r in its])) for l, its in pads.items()}
         self.fixed = fixed, shapely.STRtree([f[0] for f in fixed])
-        self.vias = {}
+        # (the project's hole rule, which a small ring and the clearance beyond it may fall short of)
+        self.vias, rule = {}, getattr(config, 'plated_hole_clearance', 0.0) or 0.0
         for l in self.layers:
             its = [v for v in pcb.vias if via_on_layer(v, l)]
-            self.vias[l] = np.array([(v.x, v.y, v.size / 2) for v in its]).reshape(-1, 3), np.array([v.net_id for v in its], np.int64)
+            self.vias[l] = (np.array([(v.x, v.y, v.size / 2, v.drill / 2 + rule if rule and v.drill else 0.0)
+                                      for v in its]).reshape(-1, 4), np.array([v.net_id for v in its], np.int64))
             self._read(l)
 
     def _read(self, layer):
@@ -187,7 +189,8 @@ class Room:
             net = int(whose[i])
             if skip(net):
                 continue
-            add(shapely.Point(disc[i, :2]), disc[i, 2] + keep(net, lambda n: self.apart(n, net, layer, 'layer')), 'via', net, (layer, 'via', i))
+            add(shapely.Point(disc[i, :2]), max(disc[i, 2] + keep(net, lambda n: self.apart(n, net, layer, 'layer')),
+                                                0.0 if net in nets else disc[i, 3] + SPARE), 'via', net, (layer, 'via', i))
         its, tree = self.pads.get(layer, ((), None))
         for i in tree.query(ground) if its else ():
             p, core, r = its[i]
