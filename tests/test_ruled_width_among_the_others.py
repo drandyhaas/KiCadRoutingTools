@@ -14,7 +14,7 @@ escape (design_rules.fanout_at_rule_width), and the plan finds such a net at the
    without them, and the array is laid once.
 3. Which lay is kept: the one that leaves fewer nets without an escape, those left out counted; a complete one at once.
 4. A part with pads on four sides, three of its nets held at 0.2 mm: led out with the others.
-5. route.py, ten nets through one gap that is just wide enough, five of them held at 0.2 mm: all ten planned
+5. route.py, ten nets through one gap with little to spare, five of them held at 0.2 mm: all ten planned
    together, each at its own width, clear of each other.
 6. The same without --track-width, where a step draws each net as the board's rules do, by layer: the outer layers have a rule of their own for those
    five, at least 0.25 mm; and at least the net class's 0.15 with an optimum of 0.25, which is no width of the run's track held in the rule's window. Each
@@ -189,8 +189,9 @@ def drawn(tracks, name, names, own=True):
     return sorted({round(t['width'], 3) for t in tracks if (name[t['net_id']] in names) == own})
 
 
-# (ten nets, a wall with one gap of their tracks and clearances and half a grid step to each side)
-NEED = 5 * 0.2 + 5 * TRACK + 11 * CLEAR + 0.6
+# (ten nets, a wall with one gap of their tracks and clearances and nine grid steps more: they have to lie on rows of the grid)
+SPARE = 0.9
+NEED = 5 * 0.2 + 5 * TRACK + 11 * CLEAR + SPARE
 
 
 def test_plan():
@@ -208,7 +209,7 @@ def by_layer(names, least):
 
 def test_by_layer():
     w = 0.15                           # (the net class's track and clearance: above what any fab asks)
-    plan, tracks, name, mm = through_a_gap(5 * 0.25 + 5 * w + 11 * w + 0.6, by_layer(ODD, 0.25), width=w)
+    plan, tracks, name, mm = through_a_gap(5 * 0.25 + 5 * w + 11 * w + SPARE, by_layer(ODD, 0.25), width=w)
     check('6. no --track-width, a rule of the outer layers for those five, at least 0.25 mm: all ten planned together', plan == (10, 10), plan)
     check('6. ...all laid, those five at 0.25 mm, the others at the class\'s, clear of each other', min(mm.values()) > 29 and drawn(tracks, name, ODD) == [0.25]
           and drawn(tracks, name, ODD, False) == [w] and not near(tracks, w), (mm, drawn(tracks, name, ODD), drawn(tracks, name, ODD, False), near(tracks, w)[:3]))

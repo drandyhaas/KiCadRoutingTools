@@ -77,7 +77,7 @@ PARTS = [
                         smd(3, 6, 0, 0.5, 0.5, OTHER), smd(4, 10, 0, 0.5, 0.5, SIG)]),
     # a pin not connected on a pad of ours
     part('N1', 30, 20, [smd(1, 0, 0, 1.0, 1.0, OTHER)]),
-    part('N2', 30.3, 20, [smd(1, 0, 0, 1.0, 1.0, (5, 'unconnected-(N2-Pad1)'))]),
+    part('N2', 30.2, 20, [smd(1, 0, 0, 1.0, 1.0, (5, 'unconnected-(N2-Pad1)'))]),
     # no such pair: two circuits (also where one is a strap between two pins of
     # its part), two pads of one part, and two parts' on two faces
     part('C1', 6, 14, [smd(1, 0, 0, 1.0, 1.0, POWER)]),

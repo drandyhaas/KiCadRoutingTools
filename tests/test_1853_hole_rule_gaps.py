@@ -102,6 +102,16 @@ def add_second_pad(text):
     return text[:j] + SECOND_PAD + text[j:]
 
 
+def to_the_edges(text):
+    """The wall SIG has to pass 0.1 mm longer at either end: between it and
+    the board's edge a track fitted to the micron."""
+    for was, now in (('(at 15 3.025)\n\t\t\t(size 1 5.05)', '(at 15 2.975)\n\t\t\t(size 1 5.15)'),
+                     ('(at 15 9.0475)\n\t\t\t(size 1 4.905)', '(at 15 9.0975)\n\t\t\t(size 1 5.005)')):
+        assert was in text, 'the fixture has another wall'
+        text = text.replace(was, now)
+    return text
+
+
 def route(td, board, tag, nets, extra=()):
     out = os.path.join(td, tag + '.kicad_pcb')
     summary = os.path.join(td, tag + '.json')
@@ -161,7 +171,7 @@ def sig_reach(pcb, x, y):
 def routed_pad_hole(td):
     print("1. a pad's hole, its own net routed in the same step")
     sub = os.path.join(td, 'tight')
-    out, routed, failed, _log = route(sub, stage(sub, 'pth_tight', edit=add_second_pad),
+    out, routed, failed, _log = route(sub, stage(sub, 'pth_tight', edit=lambda t: to_the_edges(add_second_pad(t))),
                                       'out', ('SIG', 'OTHER'), ('--layers', 'F.Cu'))
     ok('SIG' in failed and 'SIG' not in routed,
        f"pth_tight: SIG is refused the row 0.45 mm from the hole: {routed} / {failed}")

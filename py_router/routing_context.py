@@ -398,8 +398,7 @@ def hybrid_leg_maps(base_obstacles, pcb_data, config, routed_net_ids,
     The run's maps stamp pads and the board edge at each layer's width
     (`stamp_track_width`), so a leg at that width clears them exactly. On a
     fine-pitch part whose layer width is wider than its pads, the one legal
-    leg runs along its own pad's centreline, and the pad stamp's corner
-    keep-out (half a cell at a rectangular corner) can close it. The fallback
+    leg runs along its own pad's centreline. The fallback
     map stamps pads and the edge at the call's track width, as before #1736;
     `_route_direct_coupled_middle` routes the legs on it only when none
     attached on the first, and its assembled-route gate grades every leg at

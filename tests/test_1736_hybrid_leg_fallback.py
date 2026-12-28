@@ -4,16 +4,17 @@ on call-width ones.
 
 route_diff's maps stamp pads and the board edge at each layer's width
 (`stamp_track_width`). On a fine-pitch part whose layer width is wider than
-its pads, the one legal leg runs along its own pad's centreline, and the pad
-stamp's corner keep-out (half a cell at a rectangular corner) can close it.
-The hybrid escape then retries its legs once on a map whose pads and edge are
+its pads, the one legal leg runs along its own pad's centreline. A hybrid
+escape with no way there retries its legs once on a map whose pads and edge are
 stamped at the call's track width; the assembled-route gate still grades each
 leg at its real width.
 
 Rows:
-  * a 0.35 mm-pitch row of 0.18 mm pads, layer width 0.2337 mm: the own pad's
-    centreline is closed at the pad's corner rows on the layer-width stamps
-    and open on the call-width ones (`stamp_pads_at_call_width`);
+  * a 0.35 mm-pitch row of 0.18 mm pads: at a layer width of 0.2337 mm the own
+    pad's centreline is open on the layer-width stamps, whose corners ask no
+    more than the clearance (they closed it, half a cell further); at 0.3 mm,
+    too wide for it, it is closed there and open on the call-width stamps
+    (`stamp_pads_at_call_width`);
   * the fallback base map is built once, on first ask, and the run's lift
     records are put back after it; no builder when no layer is wider;
   * `hybrid_leg_maps` hands back no fallback without a builder, and a
@@ -81,6 +82,7 @@ def geometry_rows(pcb):
         return
     with contextlib.redirect_stdout(io.StringIO()):
         layer = build_base_obstacle_map(pcb, _cfg({'F.Cu': WIDE}), [2])
+        too_wide = build_base_obstacle_map(pcb, _cfg({'F.Cu': 0.3}), [2])
         call = build_base_obstacle_map(pcb, narrow_cfg, [2])
 
     def g(mm):
@@ -88,9 +90,10 @@ def geometry_rows(pcb):
     # x = 5.1 is the grid column on the own pad's centreline; a track there at
     # the layer width clears both neighbours' copper by 0.118 mm.
     column = [(5.1, y) for y in (4.9, 5.0, 5.1, 5.2, 5.3, 5.4, 5.5)]
-    corner_rows = [(x, y) for x, y in column if layer.is_blocked(g(x), g(y), 0)]
-    check("on the layer-width stamps the own pad's centreline is closed at a corner row",
-          bool(corner_rows), f"{corner_rows}")
+    check("on the layer-width stamps the own pad's centreline is open, corner rows and all",
+          not any(layer.is_blocked(g(x), g(y), 0) for x, y in column))
+    check("...and closed where the layer's width does not fit",
+          any(too_wide.is_blocked(g(x), g(y), 0) for x, y in column))
     check("on the call-width stamps the whole centreline is open",
           not any(call.is_blocked(g(x), g(y), 0) for x, y in column))
 

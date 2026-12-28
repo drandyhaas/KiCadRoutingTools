@@ -703,7 +703,9 @@ def _add_pad_via_obstacle(obstacles: GridObstacleMap, pad: Pad,
     gx, gy = coord.to_grid(pad.global_x, pad.global_y)
     half_width = pad.size_x / 2
     half_height = pad.size_y / 2
-    # Add half grid step buffer to account for grid quantization errors.
+    # Half a grid step more all round, and as much again at the corners: a
+    # plane step's via may stand at its pad's own centre, off the cell that was
+    # asked. (The signal maps need neither: routing_utils.shut_by_steps.)
     # Foreign pads are priced at their net's netclass clearance (#434).
     clearance = (config.pad_obstacle_clearance(pad)             # #1491
                  if clearance_override is None else clearance_override)
@@ -741,7 +743,7 @@ def _add_pad_via_obstacle(obstacles: GridObstacleMap, pad: Pad,
     # the plane via map had not yet picked up (#225 -- ~38M scalar cell calls per
     # GND build on daisho).
     cells = pad_blocked_cells_array(gx, gy, half_width, half_height, margin,
-                                    config.grid_step, corner_radius,
+                                    config.grid_step, corner_radius, config.grid_step / 2,
                                     off_x=pad.global_x - gx * coord.grid_step,
                                     off_y=pad.global_y - gy * coord.grid_step,
                                     rotation_deg=pad.rect_rotation)
@@ -1428,7 +1430,7 @@ def build_routing_obstacle_map(
                     # obstacle builder; the plane routing map had kept the scalar
                     # per-cell loop (#225).
                     cells = pad_blocked_cells_array(gx, gy, half_width, half_height, margin,
-                                                    config.grid_step, corner_radius,
+                                                    config.grid_step, corner_radius, config.grid_step / 2,
                                                     off_x=pad.global_x - gx * coord.grid_step,
                                                     off_y=pad.global_y - gy * coord.grid_step,
                                                     rotation_deg=pad.rect_rotation)

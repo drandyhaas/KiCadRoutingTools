@@ -72,6 +72,9 @@ def look(path):
         from geometry_utils import point_to_segment_distance
         if any(v.net_id == n and math.dist((x, y), (v.x, v.y)) < 2e-3 for v in pcb.vias):
             continue
+        # (a track that touches the pad with its other end too, from a via at the pad's edge, is taken nowhere)
+        far = max(((its[0].start_x, its[0].start_y), (its[0].end_x, its[0].end_y)), key=lambda q: math.dist(q, (x, y)))
+        on = [p for p in on if point_depth_in_pad(*far, p) <= -its[0].width / 2]
         if len(its) == 1 and on and min(math.dist((x, y), (p.global_x, p.global_y)) for p in on) > 0.1 and not any(
                 o is not its[0] and o.net_id == n and o.layer == l and point_to_segment_distance(x, y, o.start_x, o.start_y, o.end_x, o.end_y) <= o.width / 2 for o in segs):
             pads.append((pcb.nets[n].name, l, x, y))

@@ -146,25 +146,24 @@ def in_pad(x, y, pad, grow=0.0):
 
 
 def corner_buffer(grid):
-    """The router's corner buffer round a pad's corners for a single's track or via (routing_utils.
-    pad_blocked_cells_array): half a grid step"""
+    """What the bus step keeps more round a pad's corners, for a single's track or via: half a grid step, on the maps its
+    lanes are laid on (build_base_obstacle_map with via_stamp) as in every reading of a planned or a laid lane. (The route
+    step's map measures its steps there and closes next to nothing more: routing_utils.shut_by_steps)"""
     return grid / 2
 
 
 def corner_zone(hx, hy, cr, grid):
     """(ax, ay): a pad's CORNER zone is where a point stands past both |dx| > ax and |dy| > ay from its centre -- its
-    flat edges less the corner radius, or less half a grid step for a square corner (routing_utils.
-    pad_blocked_cells_array)"""
+    flat edges less the corner radius, or less half a grid step for a square corner"""
     thr = grid / 2 * (cr <= 0)
     return hx - cr - thr, hy - cr - thr
 
 
 def pad_corner_buffer(dx, dy, hx, hy, cr, grid):
-    """How much further the router keeps a single's track centre -- or a via's -- off a pad at points (dx, dy) from
+    """How much further the bus step keeps a single's track centre -- or a via's -- off a pad at points (dx, dy) from
     the pad's centre (arrays or numbers): past both its flat edges less the corner radius (half a grid step, a square
-    corner) -- the CORNER's zone -- its bar grows by the corner buffer, and elsewhere not at all
-    (routing_utils.pad_blocked_cells_array). A gap between two pads' corners the flat bar passes can have no grid
-    column the router leaves open: K35 SA4 between R4's and R5's pads, 0.37 mm where a track asks 0.337. (A pair's
+    corner) -- the CORNER's zone -- its bar grows by the corner buffer, and elsewhere not at all. A gap between two
+    pads' corners the flat bar passes can have no grid column the router's map leaves open. (A pair's
     map is read on its centreline, which the pair models already stand wider of: the snap's legs' reach at its
     45-degree corners and half a step.)"""
     import numpy as _np

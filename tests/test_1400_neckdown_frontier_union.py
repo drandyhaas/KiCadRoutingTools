@@ -11,8 +11,9 @@ shipped open. The same board with `--power-nets-widths 0.2 0.2` (narrow
 frontier only) named /PC-RST, ripped it and routed VCC.
 
 The chain: signal routing of everything but VCC/GND, the /PC-RST wall staged
-over VCC's finger (check_join --keep-staged), VCC/GND routed once at 0.2 to
-leave VCC's finger tap open, then again at 0.7 with the rescue ladder off.
+over VCC's finger (check_join --keep-staged), VCC/GND routed once at 0.2 with
+/PC-RST locked, to leave VCC's finger tap open, then again at 0.7, the wall
+free to be ripped, with the rescue ladder off.
 Every step runs with the card edge's finger exits off (KICAD_FINGER_EXITS=0):
 with them, VCC's finger keeps its way in clear of other nets' tracks, so the
 staged wall never closes it and the rip-up this test is about never runs.
@@ -73,6 +74,18 @@ def run(*argv, env=None):
     return r.stdout + r.stderr
 
 
+def lock(board, net, on):
+    """the tracks of `net` locked in the file, or no longer"""
+    with open(board, encoding='utf-8') as f:
+        text = f.read()
+    ours = re.search(r'\(net (\d+) "%s"\)' % re.escape(net), text)
+    ours = f'(net {ours[1]})' if ours else f'(net "{net}")'
+    text = re.sub(r'\(segment\b(?:[^()]|\([^()]*\))*\)', lambda m: m[0] if ours not in m[0] else
+                  m[0].replace('(layer ', '(locked yes) (layer ', 1) if on else re.sub(r'\s*\(locked yes\)', '', m[0]), text)
+    with open(board, 'w', encoding='utf-8') as f:
+        f.write(text)
+
+
 def short_edge():
     """(4) _route_main_connection on a 4 mm edge of a net asked 0.3 mm wide where the run draws 0.1, the search itself a stand-in"""
     cfg = GridRouteConfig(track_width=0.1, clearance=0.1, grid_step=0.1, layers=['F.Cu', 'B.Cu'], power_net_widths={7: 0.3})
@@ -125,12 +138,14 @@ def main():
         if not os.path.isfile(wall):
             check('0. the wall board was staged', False)
             return 1
+        lock(wall, '/PC-RST', True)
         log = run('py_router/route.py', wall, opened, '--nets', 'VCC', 'GND', *COMMON,
                   '--via-cost', '600', '--power-nets', 'GND', 'VCC',
                   '--power-nets-widths', '0.2', '0.2', env=CHAIN)
         m = re.findall(r'"pad_pairs_open": (\{[^}]*\})', log)
         check('precondition: the narrow run leaves VCC open on the staged wall',
               bool(m) and '"VCC"' in m[-1], m[-1] if m else 'no pad_pairs_open')
+        lock(opened, '/PC-RST', False)
 
         log = run('py_router/route.py', opened, w07, '--nets', 'VCC', 'GND', *COMMON,
                   '--via-cost', '600', '--power-nets', 'GND', 'VCC',

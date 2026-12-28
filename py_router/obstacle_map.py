@@ -21,7 +21,7 @@ import rules_said
 from mask_openings import keep as mask_keep
 from routing_utils import build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
     circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
-    capsule_axis_gap_cells, disc_shape, kept_shape, pad_shape
+    capsule_axis_gap_cells, disc_shape, kept_shape, pad_shape, ALL_STEPS, AXIS_STEPS
 from net_queries import expand_pad_layers
 from progress_stages import tick
 
@@ -595,12 +595,16 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             on its two ends alone, so on this map a via's and a track's
             keep-out also close both ends of an axis step that passes inside
             the reach between two centres it leaves open (a round end off the
-            grid: routing_utils.axis_gap_cells). The router's own maps keep the
-            default: its search tests a diagonal on its two end cells alone,
-            which is what the margin is for.
+            grid: routing_utils.axis_gap_cells), and a pad's the nearer end of
+            such a step (routing_utils.shut_by_steps; on the router's maps, of
+            every step). The router's own maps keep the default: its search
+            tests a diagonal on its two end cells alone, which is what the
+            margin is for.
             Or a FUNCTION of the reach, mm -> mm: the vias alone, each about its TRUE centre at what
             it makes of the reach -- for a search that tests a diagonal step on its two end cells
-            only and brings the room its middle needs with it (awx's lanes: pairs.via_stamp).
+            only and brings the room its middle needs with it (awx's lanes: pairs.via_stamp). Round a
+            pad's corners such a map keeps half a grid step more, as those lanes are audited
+            (pairs.pad_corner_buffer).
     """
     # #1842: under a via span this reads the board as the span sees it
     # (via_span.obstacle_board), at every call -- the run's first build and
@@ -1061,6 +1065,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
 
     # Add pads as obstacles (excluding nets we'll route - their pads added per-net)
     # Priced per obstacle: max(routing-side clearance, the pad net's own class clearance)
+    _pad_steps = AXIS_STEPS if via_exact is True else None if via_exact else ALL_STEPS
     _n_pad_nets = len(pcb_data.pads_by_net)
     for _pn_i, (net_id, pads) in enumerate(pcb_data.pads_by_net.items()):
         if (_pn_i & 63) == 0:
@@ -1074,12 +1079,12 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             if _shared or id(pad) in _tie_partner_pad_ids:
                 _rec = _RecordingObstacles(_lift_target if _shared else obstacles)
                 _add_pad_obstacle(_rec, pad, coord, layer_map, config, extra_clearance,
-                                  clearance_override=_obstacle_clearance(net_id, pad))
+                                  clearance_override=_obstacle_clearance(net_id, pad), steps=_pad_steps)
                 if _rec.cell_batches:
                     _tie_recorded.append(('pad', id(pad), _rec.merged_cells()))
                 continue
             _add_pad_obstacle(obstacles, pad, coord, layer_map, config, extra_clearance,
-                              clearance_override=_obstacle_clearance(net_id, pad), stamps=_stamps)
+                              clearance_override=_obstacle_clearance(net_id, pad), stamps=_stamps, steps=_pad_steps)
     _stamps.stamp_all(obstacles)
     if _only is not None:
         # The rest of a build for no net, less a build for `_only`, is these
@@ -2695,8 +2700,9 @@ def _edge_band_pad_layer_exemption(pcb_data, coord: GridCoord, edge_clearance: f
             if not pad_layers:
                 continue
             pgx, pgy = coord.to_grid(pad.global_x, pad.global_y)
+            # (at a margin of nothing: the cells at the pad's corners, up to half a cell off it)
             cells = pad_blocked_cells_array(
-                pgx, pgy, hx, hy, 0.0, step,
+                pgx, pgy, hx, hy, 0.0, step, corner_buffer=step / 2,
                 off_x=pad.global_x - pgx * step, off_y=pad.global_y - pgy * step,
                 rotation_deg=getattr(pad, 'rect_rotation', 0.0) or 0.0)
             if len(cells) == 0:
@@ -4908,7 +4914,7 @@ def _aperture_keepout_cells(ap, coord: "GridCoord", margin: float) -> "np.ndarra
         else:
             cr = 0
         return pad_blocked_cells_array(
-            gx, gy, hw, hh, margin, step, cr,
+            gx, gy, hw, hh, margin, step, cr, step / 2,
             off_x=sp.global_x - gx * step, off_y=sp.global_y - gy * step,
             rotation_deg=getattr(sp, 'rect_rotation', 0.0) or 0.0)
     reach = margin + ap.width / 2.0
@@ -5056,7 +5062,7 @@ def same_net_pad_via_keepout_cells(pcb_data: PCBData, net_id: int,
         else:
             cr = 0
         cells = pad_blocked_cells_array(
-            gx, gy, hw, hh, margin, config.grid_step, cr,
+            gx, gy, hw, hh, margin, config.grid_step, cr, config.grid_step / 2,
             off_x=pad.global_x - gx * coord.grid_step,
             off_y=pad.global_y - gy * coord.grid_step,
             rotation_deg=getattr(pad, 'rect_rotation', 0.0) or 0.0)
@@ -5905,7 +5911,7 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
                       blocked_cells: List[Set[Tuple[int, int]]] = None,
                       blocked_vias: Set[Tuple[int, int]] = None,
                       clearance_override: float = None,
-                      skip_cell=None, stamps=None):
+                      skip_cell=None, stamps=None, steps=ALL_STEPS):
     """Add a pad as obstacle to the map.
 
     Uses rectangular-with-rounded-corners pattern matching other pad blocking functions.
@@ -5924,6 +5930,9 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
             True are left unblocked (used for connector-region exemptions)
         stamps: a build's _Stamps the keep-outs go to, not the map (a pad of an
             outline of its own goes to the map all the same)
+        steps: the steps of a track measured round the pad's corners
+            (routing_utils.shut_by_steps); None: half a grid step more there
+            instead, for a via too (build_base_obstacle_map's `via_exact`)
     """
     gx, gy = coord.to_grid(pad.global_x, pad.global_y)
     # Sub-cell offset of the real pad center from its quantized cell, so blocking
@@ -6045,29 +6054,31 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
     # Expand wildcard layers like "*.Cu" to actual routing layers
     expanded_layers = expand_pad_layers(pad.layers, config.layers)
 
-    # Diff pair routing (extra_clearance > 0) generates the P/N tracks as
-    # sub-grid offsets from the centerline, which adds a few um of deviation
-    # on top of grid discretization - use a larger corner buffer so diagonal
-    # passes by round pads cannot shave below the clearance
-    corner_buffer = config.grid_step * 0.75 if extra_clearance > 0 else None
+    # A track's keep-out measures its steps round the pad's corners
+    # (routing_utils.shut_by_steps); a via takes none. Diff pair routing
+    # (extra_clearance > 0) generates the P/N tracks as sub-grid offsets from
+    # the centerline, which adds a few um of deviation: more is kept round the
+    # corners there, so that diagonal passes by round pads cannot shave below
+    # the clearance
+    steps, corner_buffer = (((), config.grid_step * 0.75) if extra_clearance > 0 else
+                            ((), config.grid_step / 2) if steps is None else (steps, 0.0))
 
     # Batched rasterization (issue #35): pad_blocked_cells_array produces the
     # exact cell set of iter_pad_blocked_cells (verified bit-identical). The
     # rare skip_cell path (per-cell Python predicate, used for connector
     # exemptions) filters the array with the same predicate.
-    _buffer = config.grid_step / 2 if corner_buffer is None else corner_buffer
     for (g_clr, g_ex), g_idxs in (() if isinstance(obstacles, _RungViaSink)   # #1226: vias only
                                   else _clr_groups(expanded_layers).items()):
         if stamps is not None:
-            shape = pad_shape(half_width, half_height, g_clr + g_ex, config.grid_step, corner_radius, _buffer, off_x, off_y,
-                              pad.rect_rotation)
+            shape = pad_shape(half_width, half_height, g_clr + g_ex, config.grid_step, corner_radius, corner_buffer, off_x,
+                              off_y, pad.rect_rotation, steps)
             for layer_idx in g_idxs:
                 stamps.add(shape, layer_idx, gx, gy)
             continue
         cells = pad_blocked_cells_array(gx, gy, half_width, half_height,
                                         g_clr + g_ex,
                                         config.grid_step, corner_radius, corner_buffer,
-                                        off_x, off_y, rotation_deg=pad.rect_rotation)
+                                        off_x, off_y, rotation_deg=pad.rect_rotation, steps=steps)
         if skip_cell is not None and len(cells):
             keep = np.fromiter((not skip_cell(int(cx), int(cy)) for cx, cy in cells),
                                dtype=bool, count=len(cells))
@@ -6080,8 +6091,8 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
         via_margin = (config.via_size / 2 + _via_clr(expanded_layers) + extra_clearance
                       + config.via_hole_extra(_via_clr(expanded_layers), pad=pad))
         if stamps is not None:
-            stamps.add(pad_shape(half_width, half_height, via_margin, config.grid_step, corner_radius, _buffer, off_x, off_y,
-                                 pad.rect_rotation), stamps.PLACES, gx, gy)
+            stamps.add(pad_shape(half_width, half_height, via_margin, config.grid_step, corner_radius, corner_buffer, off_x,
+                                 off_y, pad.rect_rotation), stamps.PLACES, gx, gy)
             return
         via_cells = pad_blocked_cells_array(gx, gy, half_width, half_height, via_margin,
                                             config.grid_step, corner_radius, corner_buffer,
@@ -6177,7 +6188,7 @@ def _pad_via_keepout_cells(pad, coord: GridCoord, config: GridRouteConfig,
         corner_radius = pad.roundrect_rratio * min(pad.size_x, pad.size_y)
     else:
         corner_radius = 0
-    corner_buffer = coord.grid_step * 0.75 if extra_clearance > 0 else None
+    corner_buffer = coord.grid_step * 0.75 if extra_clearance > 0 else 0.0
     via_margin = (config.via_size / 2 + clearance + extra_clearance
                   + config.via_hole_extra(clearance, pad=pad))
     return pad_blocked_cells_array(gx, gy, half_width, half_height, via_margin,

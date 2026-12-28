@@ -1171,15 +1171,21 @@ Euclidean length of one segment.
 ```python
 iter_pad_blocked_cells(pad_gx, pad_gy, half_width, half_height,
                        margin, grid_step,
-                       corner_radius=0.0, corner_buffer=None,
-                       off_x=0.0, off_y=0.0, rotation_deg=0.0)
+                       corner_radius=0.0, corner_buffer=0.0,
+                       off_x=0.0, off_y=0.0, rotation_deg=0.0, steps=())
     # yields (gx, gy) grid cells
 pad_blocked_cells_array(...) -> np.ndarray   # vectorized twin, (N, 2) int32
 ```
 Enumerate the grid cells a pad blocks (rounded-rect aware; `rotation_deg` is
 the pad's `rect_rotation` for a pad on a non-orthogonal angle), used by
 obstacle building and the DRC checker. The two variants produce bit-identical
-cell sets.
+cell sets. A cell is blocked where its centre is nearer the pad's copper than
+`margin`. The router takes a step on its two end cells alone, and round a
+corner the middle of a step is nearer the pad than its ends (0.010 mm on a
+0.1 mm grid, 0.0025 mm on 0.05): for a track's keep-out pass `steps=ALL_STEPS`,
+and of each step that comes nearer than `margin` the end nearer the pad is
+blocked too. A via takes no step. `corner_buffer` is for a caller whose copper
+stands off the cells, as the legs of a diff pair's centreline do.
 
 ```python
 segment_blocked_cells_array(x1, y1, x2, y2, margin, grid_step) -> np.ndarray  # (N, 2)

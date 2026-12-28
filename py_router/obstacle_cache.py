@@ -17,7 +17,7 @@ from routing_config import GridRouteConfig, GridCoord, extra_on_layer
 import routing_defaults as defaults
 from routing_utils import build_layer_map, iter_pad_blocked_cells, \
     pad_blocked_cells_array, segment_blocked_cells_array, segment_blocked_spans, \
-    circle_offsets, GRID_TIE_EPS
+    circle_offsets, GRID_TIE_EPS, ALL_STEPS
 from net_queries import expand_pad_layers
 
 
@@ -1433,6 +1433,10 @@ def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
 
     clearance = config.pad_override_clearance(clearance, pad)
 
+    # (a track's steps are measured round the pad's corners, a via takes none, as in _add_pad_obstacle. On a pair's
+    # centreline map (extra_clearance > 0) the legs stand off the cells: half a cell more for that)
+    steps, more = ((), config.grid_step / 2) if extra_clearance > 0 else (ALL_STEPS, 0.0)
+
     # Custom comb/finger pads: rasterize the real copper polygon(s), leaving the
     # finger channels open, instead of the bounding box (issue #188). This is the
     # per-net obstacle CACHE the routing loop actually uses, so the fix must live
@@ -1444,13 +1448,11 @@ def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
         expanded_layers = expand_pad_layers(pad.layers, config.layers)
         clr_groups = _clr_groups(expanded_layers)
         on_copper = any(l.endswith('.Cu') for l in expanded_layers)
-        via_margin = (config.via_size / 2 + _via_clr(expanded_layers) + config.grid_step / 2
+        via_margin = (config.via_size / 2 + _via_clr(expanded_layers) + more
                       + config.via_hole_extra(_via_clr(expanded_layers), pad=pad))
         for poly in pad_polys:
             for (g_clr, g_ex), g_idxs in clr_groups.items():
                 margin = g_clr + g_ex
-                # the corner buffer this cache's other pad shapes carry
-                # (pad_blocked_cells_array's default, half a cell)
                 _raster = polygon_pad_track_mask(poly, coord, margin, config.grid_step / 2)
                 if _raster is not None:
                     gx_lo, gy_lo, nx, m = _raster
@@ -1487,9 +1489,9 @@ def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
     for (g_clr, g_ex), g_idxs in _clr_groups(expanded_layers).items():
         cells = pad_blocked_cells_array(gx, gy, half_width, half_height,
                                         g_clr + g_ex,
-                                        config.grid_step, corner_radius,
+                                        config.grid_step, corner_radius, more,
                                         off_x=off_x, off_y=off_y,
-                                        rotation_deg=pad.rect_rotation)
+                                        rotation_deg=pad.rect_rotation, steps=steps)
         for layer_idx in g_idxs:
             rows = np.empty((len(cells), 3), dtype=np.int32)
             rows[:, :2] = cells
@@ -1498,11 +1500,10 @@ def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
 
     # Via blocking around pads
     if any(layer.endswith('.Cu') for layer in expanded_layers):
-        # Add half grid step buffer to account for grid quantization errors
-        via_margin = (config.via_size / 2 + _via_clr(expanded_layers) + config.grid_step / 2
+        via_margin = (config.via_size / 2 + _via_clr(expanded_layers) + more
                       + config.via_hole_extra(_via_clr(expanded_layers), pad=pad))
         blocked_vias.append(pad_blocked_cells_array(gx, gy, half_width, half_height,
-                                                    via_margin, config.grid_step, corner_radius,
+                                                    via_margin, config.grid_step, corner_radius, more,
                                                     off_x=off_x, off_y=off_y,
                                                     rotation_deg=pad.rect_rotation))
 

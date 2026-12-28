@@ -27,8 +27,8 @@ Here every net's whole route is found with all the others' before any is laid:
   ONE READING OF A VIA'S AND A TRACK'S REACH, whichever table holds it: a cell is closed where its centre is nearer
   the copper than the reach (the copper's half width, the clearance, half a track), and A CELL AT EXACTLY THE REACH IS
   OPEN -- a track there stands exactly the clearance off, which the board's rules allow (routing_utils.GRID_TIE_EPS).
-  The plan's map is built with each via stamped so (plan_base: build_base_obstacle_map's `via_exact`), as a track's
-  capsule is on every map, and the planned nets' own copper is painted so (_paint). The router's own map closes a
+  The plan's map is built with each via stamped so (plan_base: build_base_obstacle_map's `via_exact`), as a pad and a
+  track's capsule are on every map, and the planned nets' own copper is painted so (_paint). The router's own map closes a
   via's ground a quarter cell wider, the reach rounded up to whole cells, for its search's diagonal steps, which are
   tested on their two end cells alone; a step of the plan's search is taken only between two cells free to the net
   on either side of it, so the plan needs neither. Read both ways -- a planned net's via exact, any other net's

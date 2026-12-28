@@ -164,22 +164,77 @@ def dist_sq_to_rounded_rect(
     return dx * dx + dy * dy
 
 
+#: the steps a search takes on their two end cells alone, one of each two opposite ones: to the next cell of the row and
+#: of the column, and across the corner of a cell either way
+ALL_STEPS = ((1, 0), (0, 1), (1, 1), (1, -1))
+#: ...and of a search that looks at the two cells beside a diagonal step as well, which are nearer any corner than the
+#: step itself (plan_together's)
+AXIS_STEPS = ALL_STEPS[:2]
+
+
+def shut_by_steps(steps, x, y, shut, dist, margin, inner_w, inner_h, radius) -> "np.ndarray":
+    """THE CELLS WITH A STEP THAT PASSES A PAD'S CORNER TOO NEAR, among those `shut` leaves open -> their mask. `x`, `y`: the
+    cells' centres in the pad's own frame, by [column, row], `dist` their distances from it, `margin` what a track's
+    middle keeps; the pad: the rectangle of the half sides `inner_w`, `inner_h`, grown by its corners' `radius`.
+
+    The search takes a step on its two end cells alone. Along a flat side that is enough, for the distance changes evenly
+    from one end to the other. Round a corner it is not: of two points that stand R = margin + radius from the corner's
+    centre, L apart, the middle stands at sqrt(R * R - L * L / 4). The longest step goes from corner to corner of a cell,
+    L = grid * sqrt(2): at R = 0.25 mm its middle is 0.0102 mm nearer than its ends on a 0.1 mm grid, 0.0025 on 0.05,
+    0.0006 on 0.025. So every step between two open cells is measured, and of one that comes nearer than `margin` the end
+    nearer the pad is closed, both where they are as near. A run at 45 degrees is such steps, one after the other.
+
+    `steps`: ALL_STEPS or AXIS_STEPS. A via takes no step, and what stands on its cell is as near as the cell: nothing is
+    added for it."""
+    out = np.zeros_like(shut)
+    if x.shape[0] < 2 or x.shape[1] < 2:
+        return out
+    step = max(float(np.hypot(x[1, 0] - x[0, 0], y[1, 0] - y[0, 0])), float(np.hypot(x[0, 1] - x[0, 0], y[0, 1] - y[0, 0])))
+    near = ~shut & (dist < margin + step)
+    n0, n1 = shut.shape
+    for di, dj in steps:
+        a = np.s_[0:n0 - di, max(0, -dj):n1 - max(0, dj)]
+        b = np.s_[di:n0, max(0, dj):n1 - max(0, -dj)]
+        i, j = np.nonzero(near[a] & near[b])
+        if not len(i):
+            continue
+        ax, ay, bx, by = x[a][i, j], y[a][i, j], x[b][i, j], y[b][i, j]
+        dx, dy = bx - ax, by - ay
+        got = np.full(len(i), np.inf)
+        for cx, cy in ((inner_w, inner_h), (inner_w, -inner_h), (-inner_w, inner_h), (-inner_w, -inner_h)):
+            u = np.clip(((cx - ax) * dx + (cy - ay) * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+            got = np.minimum(got, np.hypot(ax + u * dx - cx, ay + u * dy - cy))
+        # (or from side to side of a pad thinner than the step is long)
+        through = (np.maximum(np.abs(ax), np.abs(bx)) <= inner_w) & (ay * by < 0) \
+            | (np.maximum(np.abs(ay), np.abs(by)) <= inner_h) & (ax * bx < 0)
+        bad = through | (got - radius < margin - GRID_TIE_EPS)
+        da, db = dist[a][i, j], dist[b][i, j]
+        ka, kb = bad & (da <= db + GRID_TIE_EPS), bad & (db <= da + GRID_TIE_EPS)
+        out[a][i[ka], j[ka]] = True
+        out[b][i[kb], j[kb]] = True
+    return out
+
+
 def iter_pad_blocked_cells(
     pad_gx: int, pad_gy: int,
     half_width: float, half_height: float,
     margin: float,
     grid_step: float,
     corner_radius: float = 0.0,
-    corner_buffer: float = None,
+    corner_buffer: float = 0.0,
     off_x: float = 0.0,
     off_y: float = 0.0,
-    rotation_deg: float = 0.0
+    rotation_deg: float = 0.0,
+    steps: Tuple = ()
 ):
     """
     Generate grid cells that should be blocked for a pad.
 
     Yields (gx, gy) tuples for all cells within margin distance of the pad edge.
     Uses rectangular-with-rounded-corners shape matching the actual pad geometry.
+    `steps` (ALL_STEPS, AXIS_STEPS): and those from which such a step of a track
+    would pass the pad's corner too near (shut_by_steps). For a track's
+    keep-out alone: a via takes no step.
 
     rotation_deg rotates the rectangle in the global frame (pad.rect_rotation)
     for diagonal pads; 0 (the common axis-aligned case) is unchanged.
@@ -190,6 +245,8 @@ def iter_pad_blocked_cells(
         margin: Blocking margin in mm (e.g., track_width/2 + clearance)
         grid_step: Grid step size in mm
         corner_radius: Corner radius for roundrect pads (0 for rectangular)
+        corner_buffer: this much more round the corners, for a caller whose
+            copper stands off the cells (the legs of a diff pair's centreline)
         off_x, off_y: pad center's sub-cell offset in mm
             (pad.global_x - pad_gx*grid_step). Measures distance from the REAL
             pad center, not the quantized cell, so a track can't sit a sub-cell
@@ -198,13 +255,6 @@ def iter_pad_blocked_cells(
     Yields:
         (gx, gy) tuples for each blocked cell
     """
-    # Buffer for grid discretization in corner/diagonal regions: a track
-    # through a cell could be up to ~grid_step/2 closer to the pad than the
-    # cell center. This applies to ALL pad shapes since diagonal approaches
-    # can occur with rectangular pads too. Callers whose geometry adds further
-    # sub-grid deviation (diff pair P/N offsets) pass a larger buffer.
-    if corner_buffer is None:
-        corner_buffer = grid_step / 2
     # The sub-cell offset to a nanometre, as in pad_blocked_cells_array
     # (its bit-identical twin): the one absolute-coordinate input.
     off_x = round(off_x, 9)
@@ -244,6 +294,7 @@ def iter_pad_blocked_cells(
     inner_half_w = half_width - corner_radius - corner_threshold
     inner_half_h = half_height - corner_radius - corner_threshold
 
+    held = {}
     for ex in range(-expand_x, expand_x + 1):
         for ey in range(-expand_y, expand_y + 1):
             # Cell center relative to the REAL pad center (issue #70).
@@ -255,14 +306,28 @@ def iter_pad_blocked_cells(
                                   -cell_x * _rs + cell_y * _rc)
             abs_x, abs_y = abs(cell_x), abs(cell_y)
 
-            # Use buffered margin in corner/diagonal regions where grid discretization
-            # can cause tracks to be closer than expected (applies to all pad shapes)
             in_corner = abs_x > inner_half_w and abs_y > inner_half_h
             effective_margin_sq = buffered_margin_sq if in_corner else margin_sq
 
             dist_sq = dist_sq_to_rounded_rect(cell_x, cell_y, half_width, half_height, corner_radius)
-            if dist_sq < effective_margin_sq:
-                yield (pad_gx + ex, pad_gy + ey)
+            held[ex, ey] = cell_x, cell_y, math.sqrt(dist_sq), dist_sq < effective_margin_sq
+    too_near = set()
+    w, h = half_width - corner_radius, half_height - corner_radius
+    for (ex, ey), (ax, ay, da, shut) in held.items() if steps else ():
+        for dx, dy in steps:
+            bx, by, db, shut_b = held.get((ex + dx, ey + dy), (0.0, 0.0, 0.0, True))
+            if shut or shut_b:
+                continue
+            nearest = min(math.hypot(ax + u * (bx - ax) - cx, ay + u * (by - ay) - cy) for cx in (w, -w) for cy in (h, -h)
+                          for u in (max(0.0, min(1.0, ((cx - ax) * (bx - ax) + (cy - ay) * (by - ay))
+                                                 / ((bx - ax) ** 2 + (by - ay) ** 2))),))
+            through = max(abs(ax), abs(bx)) <= w and ay * by < 0 or max(abs(ay), abs(by)) <= h and ax * bx < 0
+            if through or nearest - corner_radius < margin - GRID_TIE_EPS:
+                too_near.update([(ex, ey)] if da <= db + GRID_TIE_EPS else [])
+                too_near.update([(ex + dx, ey + dy)] if db <= da + GRID_TIE_EPS else [])
+    for (ex, ey), (_x, _y, _d, shut) in held.items():
+        if shut or (ex, ey) in too_near:
+            yield (pad_gx + ex, pad_gy + ey)
 
 
 # Relative-offset memo for the pad rasterizer (see docstring below).
@@ -277,10 +342,11 @@ def pad_blocked_cells_array(
     margin: float,
     grid_step: float,
     corner_radius: float = 0.0,
-    corner_buffer: float = None,
+    corner_buffer: float = 0.0,
     off_x: float = 0.0,
     off_y: float = 0.0,
     rotation_deg: float = 0.0,
+    steps: Tuple = (),
 ):
     """Vectorized twin of iter_pad_blocked_cells: returns an (N, 2) int32
     array of blocked (gx, gy) cells.
@@ -306,8 +372,6 @@ def pad_blocked_cells_array(
     frame -- for diagonal pads (pad.rect_rotation). 0 (axis-aligned, the common
     case) takes the original bit-identical code path.
     """
-    if corner_buffer is None:
-        corner_buffer = grid_step / 2
     # The sub-cell offset is the one input that comes from ABSOLUTE
     # coordinates (pad.global_x - pad_gx*grid_step), and it carries their
     # last-bit noise: the same pad on the same board moved 10 mm arrives
@@ -320,7 +384,7 @@ def pad_blocked_cells_array(
     off_x = round(off_x, 9)
     off_y = round(off_y, 9)
     key = (half_width, half_height, margin, grid_step, corner_radius,
-           corner_buffer, off_x, off_y, rotation_deg)
+           corner_buffer, off_x, off_y, rotation_deg, steps)
     offs = _PAD_OFFSETS_CACHE.get(key)
     if offs is not None:
         out = np.empty_like(offs)
@@ -387,6 +451,9 @@ def pad_blocked_cells_array(
 
     dist_sq = np.where(corner_region, corner_dist_sq, rect_dist_sq)
     mask = dist_sq < effective_margin_sq
+    if steps:
+        mask |= shut_by_steps(steps, cell_x, cell_y, mask, np.sqrt(dist_sq), margin, half_width - corner_radius,
+                              half_height - corner_radius, corner_radius)
 
     global _PAD_OFFSETS_ROWS
     offs = np.empty((int(mask.sum()), 2), dtype=np.int32)
@@ -770,7 +837,8 @@ def disc_shape(block_range: int, effective_sq: float) -> "np.ndarray":
 
 
 def pad_shape(half_width, half_height, margin, grid_step, corner_radius, corner_buffer, off_x, off_y,
-              rotation_deg) -> "np.ndarray":
+              rotation_deg, steps=()) -> "np.ndarray":
     """pad_blocked_cells_array as a shape about the pad's cell"""
-    it = (half_width, half_height, margin, grid_step, corner_radius, corner_buffer, round(off_x, 9), round(off_y, 9), rotation_deg)
+    it = (half_width, half_height, margin, grid_step, corner_radius, corner_buffer, round(off_x, 9), round(off_y, 9), rotation_deg,
+          steps)
     return kept_shape(it, lambda: pad_blocked_cells_array(0, 0, *it))

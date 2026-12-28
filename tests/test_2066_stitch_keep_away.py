@@ -14,7 +14,7 @@ Chain (the issue's): route_diff the LVDS pairs, route.py the rest, then
 route_planes --stitch-vias pours /VCC on F.Cu and B.Cu and stitches it.
 
 1. With the brief: the planes log says the rule was read from the brief and
-   the stitch summary counts the band; no new /VCC via is within 0.7 mm (edge
+   the stitch summary counts the band; no new /VCC via is within 0.9 mm (edge
    to edge) of a /CLK+/- or /DATA+/- track, but where it stands within the
    rule's 1.5 mm free radius of a /VCC pad.
 2. Control, the same board with the brief removed: the log names no
@@ -47,7 +47,7 @@ from run_utils import check, evidence, tool                    # noqa: E402
 BOARD = os.path.join(ROOT, 'kicad_files', 'lvds_converter_dualclk_gnd.kicad_pcb')
 AGG = '/VCC'
 VICTIMS = ('/CLK+', '/CLK-', '/DATA+', '/DATA-')
-GAP = 0.7
+GAP = 0.9       # (wide enough that some sites have no place a nudge aside out of the band)
 FREE = 1.5      # (keep_away_free: the band is open that near the net's own pads)
 NUDGE = 0.25    # (a site is tried up to a quarter of the pitch, 1 mm here, aside)
 RULE = f"{AGG}:{','.join(VICTIMS)}:{GAP:g}"

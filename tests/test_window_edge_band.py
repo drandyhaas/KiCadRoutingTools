@@ -106,7 +106,7 @@ def main():
                 if layer in p.layers and (p.global_x - r < x + CLEAR or p.global_x + r > x + w - CLEAR
                                           or p.global_y - r < y + CLEAR or p.global_y + r > y + h - CLEAR):
                     px, py = coord.to_grid(p.global_x, p.global_y)
-                    for cx, cy in pad_blocked_cells_array(px, py, p.size_x / 2, p.size_y / 2, 0.0, STEP, off_x=p.global_x - px * STEP,
+                    for cx, cy in pad_blocked_cells_array(px, py, p.size_x / 2, p.size_y / 2, 0.0, STEP, corner_buffer=STEP / 2, off_x=p.global_x - px * STEP,
                                                           off_y=p.global_y - py * STEP, rotation_deg=p.rect_rotation).tolist():
                         put(want, cx, cy, g0[0] - m, g0[1] - m)
             want &= on

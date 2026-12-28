@@ -891,8 +891,7 @@ from the terminal escapes (`_route_direct_coupled_middle`):
    stamps them at the call's track width (`routing_context.hybrid_leg_maps`,
    #1736), built the first time a hybrid needs it. On a fine-pitch part whose
    layer width is wider than its pads, a leg at that width fits only along its
-   own pad's centreline, and the pad stamp's half-cell corner keep-out can close
-   that line. The assembled route is still graded at the legs' real width against
+   own pad's centreline. The assembled route is still graded at the legs' real width against
    foreign pads, vias and tracks, so a leg that grazes is rejected, not shipped.
 
    **Boxed-endpoint handling.** A bare-pad stub tip can sit in a foreign keep-out

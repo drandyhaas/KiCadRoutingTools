@@ -190,7 +190,8 @@ def test_a_hybrid_pair_is_recorded_in_the_project():
     out = os.path.join(td, 'diff.kicad_pcb')
     # The SAME chain tests/test_watchy_diff_hybrid_escape.py runs -- that file
     # is what established this board takes the hybrid path, and inventing my
-    # own fanout arguments produced no board at all on the first attempt.
+    # own fanout arguments produced no board at all on the first attempt -- but
+    # for the gap, 0.05 mm wider: at 0.15 the pair is led out coupled now.
     _run(['py_router/qfn_fanout.py', board, '--component', 'U4',
           '--nets', '*', '!GND', '!+3V3', '--width', '0.1', '--output', fan])
     if not (os.path.exists(fan) and os.path.getsize(fan) > 0):
@@ -198,7 +199,7 @@ def test_a_hybrid_pair_is_recorded_in_the_project():
         return
     txt = _run(['py_router/route_diff.py', fan, '--nets', 'USB_D+', 'USB_D-',
                 '--layers', 'F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu',
-                '--track-width', '0.1', '--diff-pair-gap', '0.15',
+                '--track-width', '0.1', '--diff-pair-gap', '0.2',
                 '--clearance', '0.1', '--via-size', '0.3', '--via-drill', '0.2',
                 '--no-gnd-vias', '--grid-step', '0.05', '--output', out])
     # ON THE BRANCH FIRST: a run that took the COUPLED path would satisfy the

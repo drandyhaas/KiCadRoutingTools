@@ -136,7 +136,8 @@ def row_map_matches_reference(pcb):
 
 def row_small_rung(pcb):
     """With the #568 small rung armed and POPULATED (C's cache entry stamps
-    it), every raw via cell rung 0 blocks is blocked there too."""
+    it), every raw via cell rung 0 blocks is blocked there too -- but beside
+    C's pads, which the entry holds at the smaller via's own reach."""
     from obstacle_cache import rung_small_armed, precompute_net_obstacles, _small_via_pair
     cfg = _cfg({2: NET_VIA})
     if not (rung_small_armed() and _small_via_pair(cfg, pcb)):
@@ -145,9 +146,11 @@ def row_small_rung(pcb):
     cache = {3: precompute_net_obstacles(pcb, 3, cfg)}
     _, obs = _single_ended_map(pcb, cfg, cache=cache)
     check('small rung is populated by the cache entry', obs.rung_len(1) > 0)
-    miss = sum(1 for gx, gy in _cells(pcb)
-               if obs.is_via_blocked(gx, gy) and not obs.is_via_blocked_rung(gx, gy, 1))
-    check('small rung blocks every via cell rung 0 blocks', miss == 0, f'{miss} cells')
+    small = _cfg(via=_small_via_pair(cfg, pcb))
+    _, own = _single_ended_map(pcb, small, cache={3: precompute_net_obstacles(pcb, 3, small)})
+    miss = sum(1 for gx, gy in _cells(pcb) if obs.is_via_blocked(gx, gy) and not obs.is_via_blocked_rung(gx, gy, 1)
+               and own.is_via_blocked(gx, gy))
+    check('small rung blocks every via cell rung 0 blocks, but where the smaller via fits', miss == 0, f'{miss} cells')
 
 
 def row_list_twins(pcb):
