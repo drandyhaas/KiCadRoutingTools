@@ -180,6 +180,18 @@ def test_analyze():
               why[-160:])
         check('the plain plan does not', '.kicad_dru' not in AP.plan_steps(a0)['rules_why'])
 
+        outer = _board(td, FOUR, 'outer', '(rule o (layer outer) (constraint track_width (min 0.15mm)))\n'
+                                          '(rule i (layer inner) (constraint track_width (min 0.09mm)))\n')
+        a5 = _analyze(outer)
+        open_ = [l for l, c in zip(a5['layers'], a5['layer_costs']) if float(c) >= 0]
+        check('a lower minimum on the inner planes, which no signal takes: the track of the outer layers',
+              open_ == ['F.Cu', 'B.Cu'] and a5['track'] == a5['pair_width'] == 0.15, f"{open_} {a5['track']} {a5['pair_width']}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ps = AP.pair_step_sizes(outer)
+        check('... and pair_step_sizes agrees', ps[0] == 0.15, str(ps))
+        a6 = _analyze(outer, plane_cost=2.0)
+        check('with the planes open to signals: the least minimum of all, as every layer may be used', a6['track'] == a0['track'],
+              str(a6['track']))
         some = _board(td, FOUR, 'some',
                       "(rule w (constraint track_width (min 0.15mm)) (condition \"A.NetName == 'GND'\"))\n")
         a1 = _analyze(some)

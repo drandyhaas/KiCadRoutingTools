@@ -1306,11 +1306,12 @@ def _board_rule_sizes(rules, floor, n_layers=4):
         pair_width=held('track_width', d.get('diff_pair_width'), floor['pair_width'])).items()}
 
 
-def custom_rule_floors(board, pcb, layers):
+def custom_rule_floors(board, pcb, layers, signal_layers=None):
     """What the board's own rules file (its sibling .kicad_dru) holds every
     copper the chain lays to: {'track': (mm, rule) -- the narrowest track_width
-    minimum a custom rule sets for a net of two or more pads on a copper layer
-    (design_rules.DesignRules, KiCad's precedence), when such a rule binds
+    minimum a custom rule sets for a net of two or more pads on a layer the
+    signals take (SIGNAL_LAYERS; None: every one of LAYERS, the copper layers;
+    design_rules.DesignRules, KiCad's precedence), when such a rule binds
     every one; 'clearance': (mm, None) -- the smallest clearance of the layer
     rules every step routes to (kicad_dru.read_board_layer_clearances), when
     they cover every copper layer; 'via': DesignRules.via_meeting_rules, a via
@@ -1340,8 +1341,9 @@ def custom_rule_floors(board, pcb, layers):
                 elif per_layer[layer] is None or c.min < per_layer[layer][0]:
                     per_layer[layer] = (_num(c.min), c.min_rule)
         bound = [v for v in per_layer.values() if v]
-        if bound and len(bound) == len(per_layer):
-            out['track'] = min(bound)
+        taken = [per_layer[l] for l in layers if signal_layers is None or l in signal_layers]
+        if taken and all(taken):
+            out['track'] = min(taken)
         if bound:
             out['fanout_track'] = max(bound)
         lmap, _ = read_board_layer_clearances(board, list(layers))
@@ -1380,6 +1382,16 @@ def _floor_pair_sizes(eff):
             _num(max(0.1, _num(max(eff['fab_track_width'], 0.1)))))
 
 
+def _signal_layers(pcb):
+    """The copper layers `analyze` leaves to the signals: all but the inner
+    planes of a board of four layers or more that has a ground."""
+    from list_nets import net_roles
+    layers, roles = list(pcb.board_info.copper_layers), net_roles(pcb)
+    planes = plane_layers(len(layers)) if len(layers) >= 4 and any(
+        roles.get(n.name, (None,))[0] == 'ground' and len(n.pads) >= 3 for n in pcb.nets.values()) else ()
+    return [l for i, l in enumerate(layers) if i not in planes]
+
+
 def pair_step_sizes(board, board_rules=False):
     """(width, gap): the track and P/N gap the chain's pair step routes a
     differential pair at on BOARD -- analyze's pair_width and pair_gap, read
@@ -1402,7 +1414,7 @@ def pair_step_sizes(board, board_rules=False):
                                            via=0.0, drill=0.0, pair_gap=gap, pair_width=width), n_layers)
         gap, width = br['pair_gap'], br['pair_width']
     up = _raise_to_rules(dict(pair_gap=gap, pair_width=width),
-                         custom_rule_floors(board, pcb, list(pcb.board_info.copper_layers)))
+                         custom_rule_floors(board, pcb, list(pcb.board_info.copper_layers), _signal_layers(pcb)))
     return up['pair_width'], up['pair_gap']
 
 
@@ -1471,27 +1483,6 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         if small or least['track'] < track:
             rungs.append(dict(name='least', clearance=clearance, track=min(least['track'], track),
                               via=least['via'] if small else via, drill=least['drill'] if small else drill))
-    # The board's own rules file binds every copper the chain lays: every size
-    # rung -- the first, which every step starts at, and the narrower ones it
-    # descends to -- the via, the fine via and a pair's sizes meet what its
-    # custom rules hold all the nets to. A rung held to the one above it goes.
-    rule_floors = custom_rule_floors(board, pcb, layers)
-    up = _raise_to_rules(dict(clearance=clearance, track=track, via=via, drill=drill,
-                              pair_gap=pair_gap, pair_width=pair_width), rule_floors)
-    held = []
-    def sizes(r):
-        return {x: r[x] for x in ('clearance', 'track', 'via', 'drill') if x in r}
-    for k, r in enumerate(rungs):
-        nr = dict(r, **_raise_to_rules(sizes(r), rule_floors))
-        if not k and sizes(nr) != sizes(r):
-            nr['name'] = 'rules'
-        if not held or sizes(nr) != sizes(held[-1]):
-            held.append(nr)
-    rungs = held
-    fv = _raise_to_rules(dict(via=fine_via, drill=fine_drill), rule_floors)
-    fine_via, fine_drill = fv['via'], fv['drill']
-    clearance, track, via, drill = up['clearance'], up['track'], up['via'], up['drill']
-    pair_gap, pair_width = up['pair_gap'], up['pair_width']
 
     pairs = []
     for pr in find_differential_pairs(pcb) or []:
@@ -1564,6 +1555,28 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # the inner layers whose pours are supplies' alone (route_rungs)
     grounded = {l for n, l in planes if n in {g for g, _ in gnd}}
     supply_layers = [l for l in layers if l in solid - grounded]
+
+    # The board's own rules file binds every copper the chain lays: every size
+    # rung -- the first, which every step starts at, and the narrower ones it
+    # descends to -- the via, the fine via and a pair's sizes meet what its
+    # custom rules hold all the nets to. A rung held to the one above it goes.
+    rule_floors = custom_rule_floors(board, pcb, layers, [l for l, c in zip(layers, layer_costs) if float(c) >= 0])
+    up = _raise_to_rules(dict(clearance=clearance, track=track, via=via, drill=drill,
+                              pair_gap=pair_gap, pair_width=pair_width), rule_floors)
+    held = []
+    def sizes(r):
+        return {x: r[x] for x in ('clearance', 'track', 'via', 'drill') if x in r}
+    for k, r in enumerate(rungs):
+        nr = dict(r, **_raise_to_rules(sizes(r), rule_floors))
+        if not k and sizes(nr) != sizes(r):
+            nr['name'] = 'rules'
+        if not held or sizes(nr) != sizes(held[-1]):
+            held.append(nr)
+    rungs = held
+    fv = _raise_to_rules(dict(via=fine_via, drill=fine_drill), rule_floors)
+    fine_via, fine_drill = fv['via'], fv['drill']
+    clearance, track, via, drill = up['clearance'], up['track'], up['via'], up['drill']
+    pair_gap, pair_width = up['pair_gap'], up['pair_width']
 
     parts = sorted((ref, tool, pitch) for ref, (tool, pitch, _w) in census.items() if tool)
     fanout_why = {ref: census[ref][2] for ref, _t, _p in parts}

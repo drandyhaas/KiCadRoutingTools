@@ -776,6 +776,15 @@ manifest routes.
     the step names the rule for it (`held: ... open net(s) may have no via`,
     `design_rules.held_open`): report the net with its rule, and do not route it
     again at other sizes. The bus step leaves such a net to the route step.
+  - A `track_width` minimum of the rules file binds each layer at its own (a fab
+    template: 0.127 mm outside, 0.09 inside). Pass as `--track-width`, to the
+    pair step too, the least minimum of the layers the signals take, not of an
+    inner plane: on a 4-layer board with its planes inside, the outer layers'.
+    Below it no pair couples (`none narrower is allowed`). `autoroute.py` does
+    the same (`custom_rule_floors`).
+  - A clearance rule between two kinds of copper (`A.isPlated() && B.Type ==
+    'track'`, `A.Type == 'track' && B.Type == A.Type`) is held by every step
+    with no flag, each kind at its own distance: leave `--clearance` where it is.
   - A rule with a `hole_clearance` constraint (fab templates carry several)
     is routed to by the route step, which prints `.kicad_dru rule '<name>':
     hole_clearance min X mm: routed tracks and vias are kept that far ...`.

@@ -2511,9 +2511,10 @@ def _replan(pcb_data, config, nets, net_clearances, taps=()):
         pads = {t['tap'].rpartition(' at ')[2].split(' ')[0].rpartition('.') for t in taps}
         kw = dict(taps=PT.tap_nets(pcb_data, poured, pieces=True),
                   tap_pads={(ref, num) for ref, _dot, num in pads})
-    base = PT.plan_base(pcb_data, config, list(nets) + poured, net_clearances)
-    small, small_ = PT.plan_small(pcb_data, config, list(nets) + poured, net_clearances)
-    routes, rep = PT.plan_routes(pcb_data, config, list(nets), base, rounds=PT.ROUNDS, small=small, net_clearances=net_clearances, **kw)
+    of_plan = PT.at_rule_width(config, list(nets))
+    base = PT.plan_base(pcb_data, of_plan, list(nets) + poured, net_clearances)
+    small, small_ = PT.plan_small(pcb_data, of_plan, list(nets) + poured, net_clearances)
+    routes, rep = PT.plan_routes(pcb_data, of_plan, list(nets), base, rounds=PT.ROUNDS, small=small, net_clearances=net_clearances, **kw)
     small = (*small_, rep['small']) if small_ else None
     asked = {t['tap'] for t in taps}
     joints = PT._idle_joints(pcb_data, config, small)
@@ -2778,7 +2779,7 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
         and not a net this pass gave a way"""
         kept = [n for n, r in routed.items() if r and n in pcb_data.nets and pcb_data.nets[n].name in PT.KEPT
                 and n not in rippers]
-        return sorted(PT.plannable_ids(pcb_data, config, kept, ncl))
+        return sorted(PT.plannable_ids(pcb_data, PT.at_rule_width(config, kept), kept, ncl))
 
     t0 = time.time()
     summary = {'asked': 0, 'recovered': [], 'left': [], 'moved': {}, 'not_asked': {}}

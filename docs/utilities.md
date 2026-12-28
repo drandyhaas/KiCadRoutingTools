@@ -3198,7 +3198,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    rung -- the first then named `rules` -- the pair width and gap, the via and
    the fine via at what its custom rules hold every net to
    (`autoroute.custom_rule_floors`): the narrowest `track_width` minimum a
-   custom rule sets for every net on every copper layer, the clearance of the
+   custom rule sets for every net on every layer the signals take (not an
+   inner plane, whose own minimum no signal is drawn at), the clearance of the
    layer rules when they cover every copper layer, and the via rules; a rung
    held to the one above it goes. A fanout draws at the widest per-layer floor
    (`fanout_track`), and leaves to the route step a net whose own rule is above
