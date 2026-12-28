@@ -4867,15 +4867,16 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
     # Board-edge floor for the in-pad via (#448): the old blanket
     # board_edge_clearance=0.0 let the via ring land closer to the milled
     # outline than even the pad's own copper (crkbd rJ1 VBUSR: ring 0.141mm
-    # from the edge, sub-fab). Demand the normal edge clearance, RELAXED to
-    # the pad's own copper-to-outline distance when the pad itself overhangs
-    # the band -- the via then never adds edge exposure beyond what the
-    # placed (edge-exempt) pad already establishes. The relaxation is the
-    # IN-PAD arm's only (#1547): an off-pad escape via and its stub are new
-    # copper away from the pad, and keep the full edge clearance.
+    # from the edge, sub-fab). Demand the normal edge clearance; where no via
+    # holds it, in the pad or off it, and the pad itself overhangs the band,
+    # RELAXED to the pad's own copper-to-outline distance -- the via then never
+    # adds edge exposure beyond what the placed (edge-exempt) pad already
+    # establishes. The relaxation is the IN-PAD arm's only (#1547): an off-pad
+    # escape via and its stub are new copper away from the pad, and keep the
+    # full edge clearance.
     _edge_full = (config.board_edge_clearance if config.board_edge_clearance > 0
                   else config.clearance)
-    _edge_eff = _edge_full
+    _edge_eff, _rings = _edge_full, None
     try:
         from check_drc import (board_edge_geometry, _point_to_rings_distance,
                                _pad_perimeter_points)
@@ -4930,11 +4931,17 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
     # Rung order: in-pad (radius 0, unless #581 forbids it), then the off-pad
     # escape stub (PR #535) at KICAD_ESCAPE_STUB_RADIUS. The off-pad rung runs
     # the SAME fab ladder -- a tighter pocket may only fit the smaller via.
-    _radii = ([0.0] if _allow_in_pad else []) + \
-             ([_escape_radius] if _escape_radius > 0 else [])
+    # Last, for a pad that overhangs the edge band, in-pad as near to the edge as
+    # the pad: a pad 1.3 mm long with its end 0.10 mm from the edge got its via
+    # at that end, 0.12 mm from it, with room for one at 0.2 right beside.
+    _tries = [(0.0, _edge_full)] if _allow_in_pad else []
+    if _escape_radius > 0:
+        _tries.append((_escape_radius, _edge_full))
+    if _allow_in_pad and _edge_eff < _edge_full - 1e-6:
+        _tries.append((0.0, _edge_eff))
     tap_res = None
     _used_radius = 0.0
-    for _radius in _radii:
+    for _radius, _edge in _tries:
         for vd, dr in via_pairs:
             # try_default=False: skip the default-parameter pass and go straight to
             # the fine (grid 0.05 / capped clearance) placement. Each pass builds via
@@ -4944,9 +4951,7 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
             # trace, so the fine pass never fails where the default would succeed.
             tap_res = tap_pad_with_escalation(
                 pad_obj, pad_layer, net_id, pcb_data,
-                replace(config, via_size=vd, via_drill=dr,
-                        board_edge_clearance=(_edge_eff if _radius == 0
-                                              else _edge_full)),
+                replace(config, via_size=vd, via_drill=dr, board_edge_clearance=_edge),
                 max_search_radius=_radius, via_size=vd, via_drill=dr,
                 extra_vias=inflight_vias, extra_segments=inflight_segments,
                 try_default=False, fine_for_all=True,
@@ -4958,6 +4963,11 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
                 # MEZZANINE6 vs MEZZANINE5). A graze at this size falls through to
                 # the next (smaller) ladder rung, whose tap may also relocate it.
                 _tv = tap_res.via
+                # (moved off the edge as far as the pad allows, clamp_tap_via_to_edge, it may still stand too near)
+                if _edge == _edge_full and _rings and _point_to_rings_distance(
+                        _tv['x'], _tv['y'], _rings) < _edge + _tv['size'] / 2 - 1e-6:
+                    tap_res = None
+                    continue
                 if _unblock_via_refit(pcb_data, net_id, _tv['x'], _tv['y'],
                                       (_tv['size'], _tv['drill']), config) != (_tv['size'], _tv['drill']):
                     tap_res = None
