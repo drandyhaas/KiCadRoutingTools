@@ -481,8 +481,9 @@ while this repo's own text checkers grade it normally.
 move_copper_text_to_silkscreen(content: str) -> str
 ```
 
-Moves board text (`gr_text` and `gr_text_box`) off every copper layer so it
-doesn't collide with routed copper (board text is not modelled as copper):
+Moves board text (`gr_text` and `gr_text_box`) and the text of parts
+(`fp_text`, and a field drawn on the board, not a hidden one) off every copper
+layer so it doesn't collide with routed copper (text is not modelled as copper):
 `F.Cu`/`B.Cu` to the matching silkscreen layer, an inner copper layer to
 `Cmts.User` (#2104). Knockout text keeps its `knockout` token on the new layer.
 The mapping is `kicad_parser.copper_text_destination(layer)`, which the GUI's

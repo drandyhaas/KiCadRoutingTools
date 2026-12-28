@@ -1225,6 +1225,7 @@ def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
         pcfg.diff_pair_setback_floor = _pairs.handover_setback(cfg)
         pcfg.diff_pair_setback_no_ladder = True
     pcfg.gnd_via_enabled = False          # no return vias inside a bus lane
+    pcfg.pair_laid_again = True           # (too near where it bends: laid again below, _too_near)
     pcfg.diff_pair_intra_match = False
     names = {i: n.name for i, n in pcb.nets.items()}
     dp = DiffPairNet(base_name=names.get(p_id, str(p_id)).rstrip('PN_+-'),

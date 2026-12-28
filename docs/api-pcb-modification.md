@@ -354,7 +354,7 @@ compute_plane_copper_cleanup(pcb, plane_net_names, clearance, grid_step,
 clean_plane_copper(output_file, plane_net_names, clearance, grid_step,
                    board_edge_clearance) -> Tuple[int, int]   # (snapped, removed)
 compute_castellated_landing_retract(pcb, board_edge_clearance, margin=0.02)
-    -> CastellationRetractDelta   # moves: [(segment, 'start'|'end', new_x, new_y)]
+    -> CastellationRetractDelta   # moves: [(segment, 'start'|'end', new_x, new_y)], removed: [segment]
 retract_castellated_landings(output_file, board_edge_clearance) -> int
 ```
 
@@ -365,7 +365,10 @@ drift. The plane cleanup runs the shared post-route cleanup pipeline (gap
 snap, graze prune, re-bend, micro-shift, cycle prune, dead-end sweep,
 soft-joint bridge) on the plane nets' copper. The castellated retract pulls a
 track end that lands on a castellated pad (`Pad.castellated`) back out of the
-board-edge clearance zone to the pad's inner reach.
+board-edge clearance zone to the pad's inner reach. An end in any other pad of
+its net is taken back too where it stands nearer to the outline than the edge
+rule lets copper and the pad reaches further in: along its track, over the
+whole pieces that lie in the pad (`removed`), and never out of it.
 
 ## `geometry_utils.py`
 

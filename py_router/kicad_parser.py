@@ -532,6 +532,14 @@ class Pad:
     # local_clearance, not in it: an opening is no clearance rule, and two pads
     # do not keep it from each other. Set by BOTH parse paths.
     mask_reach: float = 0.0
+    # KiCad's fabrication property as the file spells it, less `pad_prop_`
+    # ('heatsink', 'bga', 'castellated', ...); '' = none. A rule's condition
+    # reads it as A.Fabrication_Property (design_rules.FAB_PROPERTY_NAMES).
+    # Set by BOTH parse paths.
+    fab_property: str = ''
+    # What a bare hole in the middle of a pad of its own part asked round itself, where that ring covers the
+    # pad: the pad asks it now (rings_go_to_their_pads). 0.0 on every other pad. Set by BOTH parse paths.
+    ring_in_pad: float = 0.0
 
 
 def pad_on_layer(pad, layer=None, joins=False):
@@ -1239,9 +1247,16 @@ class BoardInfo:
     # shape, kept apart from the rule areas: read on first use by a router
     # (mask_artwork.board_mask_artwork); None = not read yet.
     mask_artwork: Optional[List[dict]] = None
+    # ... and with it the shapes drawn there one by one, each with the nets
+    # whose pads stand in it (mask_artwork.DrawnOpening).
+    mask_drawn: Optional[list] = None
     # Whether routing keeps new copper out of mask_artwork (route.py
     # --no-mask-keepouts opts out); None = routing_defaults.MASK_KEEPOUTS.
     mask_keepouts: Optional[bool] = None
+    # Whether the copper a part draws is open to the net of the pads it
+    # touches, wherever it is (check_drc.graphic_open_nets): for a gap's last
+    # question alone (mask_openings.lifted).
+    own_copper_open: bool = False
     keepouts: List[dict] = field(default_factory=list)  # Keep-out rule areas: {polygon, layers:set, tracks_allowed, vias_allowed, copper_pour_allowed, pads_allowed, footprints_allowed, owner, name}
     # Smallest copper clearance any routing step actually used on this board this
     # run -- e.g. a fine-pitch tap that escalated below the nominal --clearance.
@@ -1269,6 +1284,9 @@ class BoardInfo:
     # The project's solder_mask_to_copper_clearance (mm): what KiCad's
     # solder_mask_bridge check asks for past a mask opening. 0 = none declared.
     mask_to_copper_clearance: float = 0.0
+    # The board's `(setup (solder_mask_min_width X))`: the least web of mask
+    # that check asks for between two openings. 0 = none asked.
+    mask_min_web: float = 0.0
 
 
 @dataclass
@@ -2494,6 +2512,29 @@ def pad_to_die_from_text(pad_text: str) -> Tuple[float, float]:
     return (float(m.group(1)) if m else 0.0, float(d.group(1)) if d else 0.0)
 
 
+def fab_property_from_text(pad_text: str) -> str:
+    """A pad's fabrication property (`Pad.fab_property`), '' where it has none."""
+    m = re.search(r'\(property\s+pad_prop_(\w+)', pad_text)
+    return m.group(1) if m else ''
+
+
+#: The same by pcbnew's PAD_PROP_<name> (KiCad 9 has no PRESSFIT)
+_PCBNEW_PAD_PROPS = {'BGA': 'bga', 'FIDUCIAL_GLBL': 'fiducial_glob', 'FIDUCIAL_LOCAL': 'fiducial_loc',
+                     'TESTPOINT': 'testpoint', 'HEATSINK': 'heatsink', 'CASTELLATED': 'castellated',
+                     'MECHANICAL': 'mechanical', 'PRESSFIT': 'pressfit'}
+
+
+def fab_property_from_pcbnew(pad) -> str:
+    """The pcbnew twin of fab_property_from_text."""
+    try:
+        import pcbnew
+        value = pad.GetProperty()
+    except Exception:
+        return ''
+    return next((said for name, said in _PCBNEW_PAD_PROPS.items()
+                 if getattr(pcbnew, 'PAD_PROP_' + name, None) == value), '')
+
+
 def pad_to_die_from_pcbnew(pad) -> Tuple[float, float]:
     """The pcbnew twin of pad_to_die_from_text: (mm, ps). KiCad 9 has no
     delay getter, so its delay reads 0.0, as that KiCad's file would."""
@@ -2647,6 +2688,26 @@ def pad_surface_layer(pad, footprint=None):
     if lay is None and '*.Cu' in layers:
         lay = getattr(footprint, 'layer', None) or 'F.Cu'
     return lay
+
+
+def rings_go_to_their_pads(footprints) -> None:
+    """A BARE HOLE IN THE MIDDLE OF A PAD of its own part, with a clearance of its own whose ring covers the whole pad (the feed of a patch antenna): KiCad holds the ring
+    against the pad's own net as well, so that no copper at all may come to the pad, and whoever joins it accepts that finding. The ring is there to keep others away: the PAD
+    asks it of every other net from here on, and the hole nothing of its own, so that the pad's net comes in. `Pad.ring_in_pad` keeps what the hole asked (check_drc names the
+    contact). Both parse paths call it"""
+    for fp in footprints.values():
+        for h in fp.pads:
+            lc = h.local_clearance or 0.0
+            if h.pad_type != 'np_thru_hole' or lc <= 0.0 or not h.drill:
+                continue
+            (ax, ay), (bx, by), r = pad_drill_capsule(h)
+            x, y, ring = (ax + bx) / 2, (ay + by) / 2, math.hypot(bx - ax, by - ay) / 2 + r + lc
+            for q in fp.pads:
+                off, half = math.hypot(q.global_x - x, q.global_y - y), min(q.size_x, q.size_y) / 2
+                far = off + (half if q.shape == 'circle' else math.hypot(q.size_x, q.size_y) / 2)
+                if q is not h and q.net_id and q.pad_type != 'np_thru_hole' and off + ring - lc < half and far <= ring + 1e-6:
+                    q.local_clearance = max(q.local_clearance or 0.0, ring + off - half)
+                    h.ring_in_pad, h.local_clearance = lc, 0.0
 
 
 def pad_is_bare_hole(pad) -> bool:
@@ -4967,13 +5028,19 @@ def extract_keepout_zones_from_board(board, layer_name: str = "User.2") -> List[
     return zones
 
 
+class _ClosedHere(list):
+    """A ring of Edge.Cuts whose last point no drawn line joins to its first: an
+    open path that `_chain_segments_into_contours` closed."""
+
+
 def _chain_segments_into_contours(segments: List[Tuple[Tuple[float, float], Tuple[float, float]]],
                                    tol: float = 0.01
                                    ) -> List[List[Tuple[float, float]]]:
     """Chain line segments into closed polygon contours.
 
     Groups segments by connectivity (shared endpoints), chains each group
-    into a closed polygon. Returns list of polygons (each a list of vertices).
+    into a closed polygon. Returns list of polygons (each a list of vertices;
+    a `_ClosedHere` where the last side is not drawn).
     """
     if not segments:
         return []
@@ -5162,7 +5229,7 @@ def _chain_segments_into_contours(segments: List[Tuple[Tuple[float, float], Tupl
             # closed OURSELVES, never to deliberately drawn thin rings).
             if perim < tol or (2.0 * area) / perim < 0.5:
                 continue
-        contours.append(polygon)
+        contours.append(_ClosedHere(polygon) if gap_filled else polygon)
 
     return contours
 
@@ -5215,6 +5282,13 @@ def drop_pad_containing_cutouts(board_info, pads_by_net):
     board_edge_contours keeps the #291 rescue (no pad is marked off-board) while
     restoring the edge clearance the geometry actually demands.
 
+    An OPEN path is milled where it is drawn, and nowhere else: the side that
+    closed it in our reading is no line of the board. A card edge's connector
+    draws the outline of its fingers, open towards the board; closed, it stood
+    as a wall between those fingers and the slot 6 mm behind them, and none of
+    32 pairs had a way that KiCad has no word against. So such a path is kept as
+    a ring that runs along it and back.
+
     Only pads that CARRY COPPER are counted (#1607). An NPTH hole is itself a
     hole, and nothing #291 protects (a routing endpoint) is lost when one
     reads off-board. crkbd's 64-point ring is that milled gap -- the slot
@@ -5250,7 +5324,8 @@ def drop_pad_containing_cutouts(board_info, pads_by_net):
         # Keep them as milled EDGES (#505): not holes, but copper must still
         # hold its board-edge clearance from them.
         board_info.board_edge_contours = list(
-            getattr(board_info, 'board_edge_contours', None) or []) + dropped
+            getattr(board_info, 'board_edge_contours', None) or []) + [
+                c + c[-2:0:-1] if isinstance(c, _ClosedHere) else c for c in dropped]
         print(f"WARNING: reclassified {len(dropped)} Edge.Cuts contour(s) mis-read "
               f"as board cutout(s) -- each encloses pads, so it is an inner outline "
               f"/ keep-out, not a hole (as a cutout it would have marked the "
@@ -6097,6 +6172,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                     global_x, global_y, _frame_size[0], _frame_size[1],
                     _trap_delta[0], _trap_delta[1], pad_rotation)]
 
+            fab_property = fab_property_from_text(pad_text)
             pad = Pad(
                 component_ref=reference,
                 pad_number=pad_num,
@@ -6123,7 +6199,8 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                 polygons=pad_polygons,
                 hole_x=pad_hole_x,
                 hole_y=pad_hole_y,
-                castellated='pad_prop_castellated' in pad_text,
+                castellated=fab_property == 'castellated',
+                fab_property=fab_property,
                 geometry_approximations=tuple(reason for token, reason in (
                     ('chamfer', 'chamfered pad'),
                     ('padstack', 'per-layer padstack'))
@@ -9073,6 +9150,7 @@ def _with_the_projects_mask(pcb: PCBData, filepath: str) -> PCBData:
     from fix_kicad_drc_settings import read_project_mask_clearance
     pcb.board_info.mask_to_copper_clearance = read_project_mask_clearance(filepath)
     set_mask_reach(pcb.footprints, pcb.board_info)
+    rings_go_to_their_pads(pcb.footprints)
     return pcb
 
 
@@ -9156,10 +9234,10 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
     # the shared builder, fed this path's graphics.
     (board_info.pad_to_paste_clearance, board_info.pad_to_paste_clearance_ratio,
      board_info.via_protection_setup) = extract_board_setup_paste_and_protection(content)
-    _mask_setup = re.search(r'\(pad_to_mask_clearance\s+(-?[\d.]+)\)',
-                            _balanced_token_text(content, 'setup') or '')
-    board_info.pad_to_mask_clearance = (
-        float(_mask_setup.group(1)) if _mask_setup else 0.0)
+    board_info.pad_to_mask_clearance, board_info.mask_min_web = (
+        float(m.group(1)) if m else 0.0 for m in (
+            re.search(r'\(' + token + r'\s+(-?[\d.]+)\)', _balanced_token_text(content, 'setup') or '')
+            for token in ('pad_to_mask_clearance', 'solder_mask_min_width')))
     paste_apertures = build_paste_apertures(
         footprints, board_info, extract_paste_graphics(content))
     graphic_copper_unmeasured = extract_unmodelled_footprint_copper(content)
@@ -10924,14 +11002,6 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
             # #1248: pad-to-die length/delay, parity with the text parser.
             _pad_die = pad_to_die_from_pcbnew(pad)
 
-            # Castellated half-hole property (run-6 fix 1.7), parity with the
-            # text parser's pad_prop_castellated.
-            try:
-                pad_castellated = bool(pad.GetProperty() ==
-                                       pcbnew.PAD_PROP_CASTELLATED)
-            except Exception:
-                pad_castellated = False
-
             geometry_approximations = []
             try:
                 if pad.GetChamferPositions():
@@ -10947,6 +11017,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                 except Exception:
                     geometry_approximations.append('padstack geometry unavailable')
 
+            fab_property = fab_property_from_pcbnew(pad)
             pad_obj = Pad(
                 component_ref=reference,
                 pad_number=pad_num,
@@ -10973,7 +11044,8 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                 polygons=pad_polygons,
                 hole_x=pcb_hole_x,
                 hole_y=pcb_hole_y,
-                castellated=pad_castellated,
+                castellated=fab_property == 'castellated',
+                fab_property=fab_property,
                 geometry_approximations=tuple(geometry_approximations),
                 paste_margin=_pad_paste[0],
                 paste_margin_ratio=_pad_paste[1],
@@ -11263,6 +11335,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
     # the apertures come from the same shared builder, fed this path's graphics.
     _pcbnew_paste_setup(board, board_info, to_mm)
     set_mask_reach(footprints, board_info)
+    rings_go_to_their_pads(footprints)
     _paste_apertures = build_paste_apertures(
         footprints, board_info,
         _pcbnew_paste_graphics(board, _live_fps, _live_keys, get_layer_name, to_mm))
@@ -11373,6 +11446,7 @@ def _pcbnew_paste_setup(board, board_info, to_mm) -> None:
         _ds962 = board.GetDesignSettings()
         board_info.pad_to_mask_clearance = to_mm(_ds962.m_SolderMaskExpansion)
         board_info.mask_to_copper_clearance = to_mm(_ds962.m_SolderMaskToCopperClearance)
+        board_info.mask_min_web = to_mm(_ds962.m_SolderMaskMinWidth)
         board_info.pad_to_paste_clearance = to_mm(_ds962.m_SolderPasteMargin)
         board_info.pad_to_paste_clearance_ratio = float(_ds962.m_SolderPasteMarginRatio)
         board_info.via_protection_setup = via_protection_setup_from_design_settings(_ds962)
@@ -12284,6 +12358,13 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 if not close(bp.mask_reach, fp.mask_reach):
                     diffs.append(f"Pad {ref}:{bp.pad_number} mask_reach: board={bp.mask_reach:.3f} "
                                  f"file={fp.mask_reach:.3f}")
+                # What a bare hole in the middle of the pad asked round itself (rings_go_to_their_pads).
+                if not close(bp.ring_in_pad, fp.ring_in_pad):
+                    diffs.append(f"Pad {ref}:{bp.pad_number} ring_in_pad: board={bp.ring_in_pad:.3f} "
+                                 f"file={fp.ring_in_pad:.3f}")
+                bfb = getattr(bp, 'fab_property', ''); ffb = getattr(fp, 'fab_property', '')
+                if bfb != ffb:
+                    diffs.append(f"Pad {ref}:{bp.pad_number} fab_property: board={bfb!r} file={ffb!r}")
                 # Zone connection override: 'none' keeps the pour off the pad,
                 # so a path that dropped it would credit pour contact KiCad
                 # never makes.
@@ -12556,6 +12637,8 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
     if not close(bi_b.mask_to_copper_clearance, bi_f.mask_to_copper_clearance):
         diffs.append(f"Board mask-to-copper distance: board={bi_b.mask_to_copper_clearance} "
                      f"file={bi_f.mask_to_copper_clearance}")
+    if not close(bi_b.mask_min_web, bi_f.mask_min_web):
+        diffs.append(f"Board mask web: board={bi_b.mask_min_web} file={bi_f.mask_min_web}")
     if bi_b.via_protection_setup != bi_f.via_protection_setup:
         diffs.append(f"Via protection setup: board={bi_b.via_protection_setup} "
                      f"file={bi_f.via_protection_setup}")

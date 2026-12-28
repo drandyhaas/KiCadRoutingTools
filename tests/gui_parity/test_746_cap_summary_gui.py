@@ -162,6 +162,11 @@ def main():
         check('sweep-only: no %r clause is emitted' % clause,
               clause not in S(SWEEP), S(SWEEP))
 
+    # 4b. a cap with no clear place by the supply pin it serves is named with its distance
+    far = S(dict(SWEEP, far={'C9': [2.5312, 0.4], 'C3': [3.1, 0.0]}))
+    check('a cap left far from its supply pin is named with its distance',
+          '2 far from the supply pin they serve (no clear place nearer): C3 3.10 mm, C9 2.53 mm' in far, far)
+
     # 5. The EARLY-RETURN shape. The engine's two early returns carry neither
     # 'via_moves'/'new_segments' nor 'via_resolved'/'regrazed', so every read
     # must be a .get. A KeyError here is a crash in the plugin, on the most

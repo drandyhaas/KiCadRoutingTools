@@ -2581,13 +2581,13 @@ class QfnArray(Array):
     def _read_copper(self, pcb, rules):
         """THE BOARD'S OWN COPPER NEAR THE LATTICE, read for the supply pins' copper, chosen before lattice_ends.prepare
         reads that copper for the lanes: every track, and every stroke of copper a footprint draws -- net-0 copper,
-        foreign to every net but those of its own footprint's pads it touches (check_drc.graphic_own_pad_nets, the
-        lift the router's map and check_drc's crossing test make) --, each on its layer; the filled shapes a footprint
+        foreign to every net but those of its own footprint's pads it touches, where a pad needs it (check_drc.graphic_open_nets,
+        the lift the router's map makes) --, each on its layer; the filled shapes a footprint
         draws (check_drc.FilledCopperGate); and the keep-out areas that keep tracks off the pads' layer. A part's own
         drawn copper round its pads -- a frame round its exposed pad -- is copper all the same, and its own rule area
         under its body as forbidding: a supply pin's stub laid inward across either was a short, or a keep-out
         violation, the step shipped"""
-        from check_drc import FilledCopperGate, copper_width, graphic_own_pad_nets
+        from check_drc import FilledCopperGate, copper_width, graphic_open_nets
         x0, y0, x1, y1 = self.X[0] - 1.0, self.Y[0] - 1.0, self.X[-1] + 1.0, self.Y[-1] + 1.0
         cu = set(pcb.board_info.copper_layers or ())
         lift, segs = None, []
@@ -2598,7 +2598,7 @@ class QfnArray(Array):
             nets = frozenset()
             if getattr(s, 'graphic', False):
                 if lift is None:
-                    lift = graphic_own_pad_nets(pcb)
+                    lift = graphic_open_nets(pcb)
                 nets = frozenset(lift.get(id(s), ()))
             # (a, b, its copper's half width, its modelled half width -- what prepare reads a via site against --, its
             # net, the nets it is lifted for, its layer)

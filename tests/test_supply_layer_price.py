@@ -14,7 +14,10 @@ for what stands in the net's way to move to: at the narrower sizes, routed where
    starts from the board the first one started on.
 3. After a kept bus step: the first rung has the ground's at GROUND_AFTER_BUS_COST in every pass, on a board with no layer
    of supplies too, the supplies' at its own price; the rung after it has both at PLANE_FALLBACK_COST, as every other step.
-4. The best board of both rungs ships: the first rung's where the second closes no net more; no second rung where nothing is
+4. At the narrower sizes the plan is asked both ways, with the supplies' layer shut and with it open: open to both passes there where that
+   leaves fewer nets out, a plane where as many or more are, or where the plan cannot be asked, and said. Not asked without such a
+   layer, nor where the sizes are those of the rung before.
+5. The best board of both rungs ships: the first rung's where the second closes no net more; no second rung where nothing is
    open after the first; the second runs where the first gave no board. With no layer of supplies alone the first rung has
    both forbidden.
 """
@@ -43,9 +46,14 @@ class Passes(RecordingChain):
     """...told how many nets each route pass leaves open ({tag: nets}; None: no board; every other pass one fewer than the
     pass before it), and the board each step started on"""
 
-    def __init__(self, leaves=None):
+    def __init__(self, leaves=None, plans=None):
         super().__init__()
-        self.leaves, self.of, self.inputs = leaves or {}, {}, {}
+        self.leaves, self.of, self.inputs, self.plans, self.asked = leaves or {}, {}, {}, plans, []
+
+    def plan_leaves(self, board, args):
+        """PLANS: how many nets the plan leaves out with the supplies' layer (shut, open)"""
+        self.asked.append((board, costs(args)))
+        return self.plans and dict(nets=['N'], left=['N'] * self.plans[costs(args)[2] > 0])
 
     def run(self, kind, args, tag, **kw):
         self.inputs[tag] = self.cur
@@ -79,8 +87,8 @@ def main():
              layer_costs=[1.0, -1.0, -1.0, 1.0], supply_layers=['In2.Cu'], grid=0.1, congested=False, n_nets=10,
              pair_nets=['D_P', 'D_N'], globs={n: n for n in ('GND', 'V', 'D_P', 'D_N')}, parts=[('U1', 'bga', 0.8)])
 
-    def run(handoff=None, reroute=(), leaves=None, **kw):
-        ch = Passes(leaves)
+    def run(handoff=None, reroute=(), leaves=None, plans=None, **kw):
+        ch = Passes(leaves, plans)
         saved = AP.Chain, AP.bus_step, AP.pair_step_followups
         AP.Chain, AP.bus_step = (lambda *_a, **_k: ch), (lambda *_a, **_k: handoff)
         AP.pair_step_followups = lambda *_a, **_k: ([], list(reroute))
@@ -110,7 +118,21 @@ def main():
                           **dict.fromkeys(('route_floor', 'route_floor_p2'), [1.0, plane, plane, 1.0])}
                and got['diffpairs'] == [1.0, plane, plane, 1.0] and dear > plane, f"{why}: {passes}")
 
-    print('4. which board ships')
+    print('4. the narrower sizes by the word of the plan')
+    free, dearer = [1.0, -1.0, own, 1.0], [1.0, plane, own, 1.0]
+    for why, plans, want, says in (('fewer nets left out with the layer open', (37, 6), (free, dearer), 'open to signals'), ('as many', (6, 6), (shut, [1.0, plane, plane, 1.0]), 'kept for them'),
+                                   ('more', (6, 7), (shut, [1.0, plane, plane, 1.0]), 'kept for them'), ('the plan cannot be asked', None, (shut, [1.0, plane, plane, 1.0]), None)):
+        got, ch, _best = run(plans=plans)
+        told = [d for d in ch.decisions if d.get('nets_out')]
+        expect((got['route_floor'], got['route_floor_p2']) == want and [c for _b, c in ch.asked] == [shut, free] and {b for b, _c in ch.asked} == {ch.inputs['route_floor']}
+               and ([d['tag'] for d in told] == ['route_floor'] and says in told[0]['why'] and told[0]['nets_out'] == dict(shut=plans[0], open=plans[1]) if says else not told),
+               f"{why}: {got['route_floor']} then {got['route_floor_p2']} (asked {ch.asked}, said {told})")
+    same = [dict(name='standard', clearance=0.1, track=0.1), dict(name='floor', clearance=0.09, track=0.1)]
+    for why, kw in (('no layer of supplies alone', dict(supply_layers=[])), ('the sizes of the rung before', dict(size_rungs=same))):
+        got, ch, _best = run(plans=(37, 6), **kw)
+        expect(got.get('route_floor') == shut and not ch.asked, f"{why}: not asked, and a plane ({got.get('route_floor')}, {ch.asked})")
+
+    print('5. which board ships')
     for why, leaves, ships, runs in (
             ('the second rung closes more', {'route': 1, 'route_p2': 1, 'route_floor': 1, 'route_floor_p2': 0}, 'route_floor_p2', True),
             ('it closes no more', {'route': 1, 'route_p2': 1, 'route_floor': 2, 'route_floor_p2': 1}, 'route', True),

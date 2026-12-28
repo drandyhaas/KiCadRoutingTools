@@ -535,6 +535,19 @@ def _hole_rule_via_reach(pcb_data, hr, layer):
     return got
 
 
+def _open_via_excess(config, base_clearance, layer, two_vias=False):
+    """What the openings of vias ask over `base_clearance` of a via and a
+    track on `layer`, or of TWO_VIAS, where the board leaves its vias open
+    (mask_openings.OpenVias); None on every other board, and where they ask
+    no more."""
+    sc = getattr(config, 'scoped_clearance', None) if config is not None else None
+    asked = sc.sc.open_vias if sc is not None and base_clearance is not None else None
+    if asked is None or layer is not None and layer not in asked.layers:
+        return None
+    more = (asked.via if two_vias else asked.track) - base_clearance
+    return more if more > 0 else None
+
+
 def _hole_via_excess(config, pcb_data, near, base_clearance, layer, own_type='track'):
     """#1853: per `near` row of the foreign via arrays, what the board's
     hole_clearance rules ask between the moving copper and the via's body
@@ -542,12 +555,17 @@ def _hole_via_excess(config, pcb_data, near, base_clearance, layer, own_type='tr
     track off another net's via hole at the rule (`hole_rule_routing`), so a
     pass that measures the pair at the copper clearance alone moves the track
     back inside it. A moving VIA (`own_type` 'via') brings a hole of its own:
-    the foreign via's copper stands off it at the rule too. None without such
-    a rule, so callers stay on their own path."""
+    the foreign via's copper stands off it at the rule too. And what the
+    openings of vias ask on a board that leaves them open
+    (`_open_via_excess`). None where neither does, so callers stay on their
+    own path."""
     hr = getattr(config, 'hole_rules', None) if config is not None else None
+    opened = _open_via_excess(config, base_clearance, layer, own_type == 'via')
     if hr is None or base_clearance is None:
-        return None
+        return None if opened is None else np.full(int(np.count_nonzero(near)), opened)
     out = _hole_rule_via_reach(pcb_data, hr, layer)[near] - base_clearance
+    if opened is not None:
+        out = np.fmax(out, opened)
     own = _own_via_hole_excess(config, hr, base_clearance) if own_type == 'via' else None
     if own is not None:
         out = np.fmax(out, own)
@@ -1118,18 +1136,19 @@ def _queries_copper(fn):
 
 
 def _cached_own_pad_nets(pcb_data, sig):
-    """`graphic_own_pad_nets` memoised on pcb_data, keyed on the graphic
+    """`check_drc.graphic_open_nets` memoised on pcb_data, keyed on the graphic
     segments and the footprints it reads (`sig`: the segment list's identity,
     the footprints' identity, the graphic segments' count and the sum of
     their ids). Routing never adds, removes or moves a footprint's own copper,
     so the lift survives the splices that drop the segment arrays (it was
     keyed on their signature and recomputed after every splice)."""
+    sig = (*sig, getattr(pcb_data.board_info, 'own_copper_open', False))
     hit = getattr(pcb_data, '_gopn_cache', None)
     if hit is not None and hit[0] == sig:
         return hit[1]
     try:
-        from check_drc import graphic_own_pad_nets
-        out = graphic_own_pad_nets(pcb_data)
+        from check_drc import graphic_open_nets
+        out = graphic_open_nets(pcb_data)
     except Exception:
         out = {}
     pcb_data._gopn_cache = (sig, out)
@@ -1439,12 +1458,14 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
         # #1630: the pair's own partner at the rule binding the pair
         excess = _fold_scoped_excess(excess, _coupled_excess(
             config, net_id, nid[near], 'track', base_clearance, layer))
-    if (own_type == 'via' and config is not None
-            and getattr(config, 'hole_rules', None) is not None):
-        # #1853: the moving via's hole against the foreign tracks
-        _own = _own_via_hole_excess(config, config.hole_rules, base_clearance)
-        if _own is not None:
-            excess = _raise_excess(excess, np.full(int(near.size), _own))
+    if own_type == 'via' and config is not None:
+        # #1853: the moving via's hole against the foreign tracks, and the
+        # opening of the mask round it
+        for _own in (_own_via_hole_excess(config, config.hole_rules, base_clearance)
+                     if getattr(config, 'hole_rules', None) is not None else None,
+                     _open_via_excess(config, base_clearance, layer)):
+            if _own is not None:
+                excess = _raise_excess(excess, np.full(int(near.size), _own))
     if need is not None and not exact:
         return _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2, hw, excess, need)
     if exact:
@@ -4846,15 +4867,16 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
     # Board-edge floor for the in-pad via (#448): the old blanket
     # board_edge_clearance=0.0 let the via ring land closer to the milled
     # outline than even the pad's own copper (crkbd rJ1 VBUSR: ring 0.141mm
-    # from the edge, sub-fab). Demand the normal edge clearance, RELAXED to
-    # the pad's own copper-to-outline distance when the pad itself overhangs
-    # the band -- the via then never adds edge exposure beyond what the
-    # placed (edge-exempt) pad already establishes. The relaxation is the
-    # IN-PAD arm's only (#1547): an off-pad escape via and its stub are new
-    # copper away from the pad, and keep the full edge clearance.
+    # from the edge, sub-fab). Demand the normal edge clearance; where no via
+    # holds it, in the pad or off it, and the pad itself overhangs the band,
+    # RELAXED to the pad's own copper-to-outline distance -- the via then never
+    # adds edge exposure beyond what the placed (edge-exempt) pad already
+    # establishes. The relaxation is the IN-PAD arm's only (#1547): an off-pad
+    # escape via and its stub are new copper away from the pad, and keep the
+    # full edge clearance.
     _edge_full = (config.board_edge_clearance if config.board_edge_clearance > 0
                   else config.clearance)
-    _edge_eff = _edge_full
+    _edge_eff, _rings = _edge_full, None
     try:
         from check_drc import (board_edge_geometry, _point_to_rings_distance,
                                _pad_perimeter_points)
@@ -4909,11 +4931,17 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
     # Rung order: in-pad (radius 0, unless #581 forbids it), then the off-pad
     # escape stub (PR #535) at KICAD_ESCAPE_STUB_RADIUS. The off-pad rung runs
     # the SAME fab ladder -- a tighter pocket may only fit the smaller via.
-    _radii = ([0.0] if _allow_in_pad else []) + \
-             ([_escape_radius] if _escape_radius > 0 else [])
+    # Last, for a pad that overhangs the edge band, in-pad as near to the edge as
+    # the pad: a pad 1.3 mm long with its end 0.10 mm from the edge got its via
+    # at that end, 0.12 mm from it, with room for one at 0.2 right beside.
+    _tries = [(0.0, _edge_full)] if _allow_in_pad else []
+    if _escape_radius > 0:
+        _tries.append((_escape_radius, _edge_full))
+    if _allow_in_pad and _edge_eff < _edge_full - 1e-6:
+        _tries.append((0.0, _edge_eff))
     tap_res = None
     _used_radius = 0.0
-    for _radius in _radii:
+    for _radius, _edge in _tries:
         for vd, dr in via_pairs:
             # try_default=False: skip the default-parameter pass and go straight to
             # the fine (grid 0.05 / capped clearance) placement. Each pass builds via
@@ -4923,9 +4951,7 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
             # trace, so the fine pass never fails where the default would succeed.
             tap_res = tap_pad_with_escalation(
                 pad_obj, pad_layer, net_id, pcb_data,
-                replace(config, via_size=vd, via_drill=dr,
-                        board_edge_clearance=(_edge_eff if _radius == 0
-                                              else _edge_full)),
+                replace(config, via_size=vd, via_drill=dr, board_edge_clearance=_edge),
                 max_search_radius=_radius, via_size=vd, via_drill=dr,
                 extra_vias=inflight_vias, extra_segments=inflight_segments,
                 try_default=False, fine_for_all=True,
@@ -4937,6 +4963,11 @@ def _place_shrunk_via_in_pad_impl(pad_obj, obstacles, config, pcb_data, net_id, 
                 # MEZZANINE6 vs MEZZANINE5). A graze at this size falls through to
                 # the next (smaller) ladder rung, whose tap may also relocate it.
                 _tv = tap_res.via
+                # (moved off the edge as far as the pad allows, clamp_tap_via_to_edge, it may still stand too near)
+                if _edge == _edge_full and _rings and _point_to_rings_distance(
+                        _tv['x'], _tv['y'], _rings) < _edge + _tv['size'] / 2 - 1e-6:
+                    tap_res = None
+                    continue
                 if _unblock_via_refit(pcb_data, net_id, _tv['x'], _tv['y'],
                                       (_tv['size'], _tv['drill']), config) != (_tv['size'], _tv['drill']):
                     tap_res = None

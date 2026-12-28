@@ -18,6 +18,13 @@ nudge and are grazing after it -- whether or not the pass had fixed them
 first, since copper this pass draws can also break a cap that arrived clean.
 They are in the unresolved list too; this line names the cause, which is us.
 
+A decoupling cap stays by the supply pin it serves: it ends within 2 mm of
+one, pad edge to pin edge, or, where it stood farther off, no farther. Where
+no pose there is clear, another part makes room if one can; else the cap is
+cleared all the same, at the place that is the least too far, and named on
+the `Farther than 2 mm` line. An intent that declares a decap limit of its
+own (`--intent`) is held to that in place of the 2 mm.
+
 A graze is a clearance shortfall; a SHORT is a pad in contact with another
 net's copper. A cap no pose clears, shorted where it stands, is moved to the
 pose apart from every foreign copper that grazes least (#1563), named on the
@@ -179,9 +186,9 @@ Examples:
         "graze the free pass would clear; it stays on the Unresolved "
         "line and in the unresolved key. "
         "Nothing else in the intent is read. The run prints the decap grade "
-        "before and after, and a JSON_SUMMARY line. Omitted (the default), "
-        "the run is identical to one without the flag, and can move a cap "
-        "past a decap limit silently."))
+        "before and after, and a JSON_SUMMARY line. Without such a limit "
+        "each decoupling cap is held to a supply pin it serves: within 2 mm "
+        "of it, or no farther from it than it stood."))
 
     args = __import__("cli_nets").pin_dash_digit_values(parser).parse_args()
     # #768: `type=float` accepts nan and inf. `min(v, nan)` is `v`, so a nan
@@ -442,6 +449,8 @@ Examples:
         # declares Type VII (the GUI fanout tab's twin is in fanout_gui).
         from fab_notes import ship_via_protection_file as _ship962
         _ship962(args.output_file, _input_vias962, context='place_fanout_clearance')
+        from net_tie_order import put_first
+        put_first(args.output_file)
         # Carry the input board's .kicad_pro to the output (issue #160 chain of
         # custody). Without this, the next pipeline step finds no sibling
         # project, seeds a minimal one, and the board's own DRC rules -- notably

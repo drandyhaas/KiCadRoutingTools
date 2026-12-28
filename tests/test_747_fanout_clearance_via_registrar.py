@@ -124,6 +124,8 @@ from placement import fanout_clearance as FC
 from placement.fanout_clearance import (_Repair, nudge_vias_for_unresolved,
                                         repair_fanout_clearance)
 
+FC._smaller_vias = lambda *_a: ()       # (no via is drawn smaller here: test_a_smaller_via_frees_a_part)
+
 # The one board in the repo on which the nudge can be made to FIRE, and the cap
 # test_725 already rigs for the same reason: no tracked board relocates a via at
 # the shipped 0.6mm budget, so every relocation arm here widens `max_shift`.

@@ -25,7 +25,9 @@ the confirmation box, answered Yes) and checks:
   failure  a step made to fail (KRT_AUTOROUTE_FAIL_STEPS) shows FAILED in
            its row, and its exit code and error in the box under the steps; a run
            whose every step fails says FAILED in the status and arms no
-           Apply; Stop kills a run mid-route and says so
+           Apply; Stop kills a run mid-route and says so, and arms no Apply
+           either; stopped after a pass, the run's best board so far is what
+           Apply takes, with that pass's own open nets and violations
 
 Board: kicad_files/splitflap_driver.kicad_pcb (a GND pour on B.Cu, then one
 route pass; about 20 s a run). Needs KiCad python (wx + pcbnew); re-execs
@@ -622,7 +624,17 @@ def run(keep, board_file=BOARD, require_moves=False):
         check("Stop ends the run and says so",
               not tab.is_running() and tab.status_text.GetValue().startswith('Stopped'),
               tab.status_text.GetValue())
-        check("no Apply after a stopped run", not tab.apply_btn.IsEnabled())
+        check("no Apply where no pass had ended", not tab.apply_btn.IsEnabled())
+
+        print("tab: stop after the first pass", flush=True)
+        drive(stop_at='straight')
+        s, st, res = tab.summary or {}, tab.status_text.GetValue(), (tab.summary or {}).get('output') or ''
+        its = next(x for x in tab.argv if str(x).endswith('.kicad_pcb'))          # (the run's own input, the baseline it grades by)
+        g = AR.Chain(its, tmp, clearance=(tab.plan or {})['rules']['clearance'], baseline=its).grade(res) if os.path.isfile(res) else {}
+        check("the status names the best board so far and its grade", not tab.is_running() and st.startswith('Stopped')
+              and f"The best board so far, {s.get('final_tag')}: {g.get('open')} open net(s), {g.get('drc')} real DRC" in st, f"{st} -- its grade {g}")
+        check("it stands with its project, and Apply takes it", tab.apply_btn.IsEnabled() and os.path.isfile(res[:-len('.kicad_pcb')] + '.kicad_pro')
+              and tab._summary_value.startswith('Stopped before it was done. Ships the best board so far'), tab._summary_value)
     finally:
         dlg.Destroy()
         try:

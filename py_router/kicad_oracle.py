@@ -2676,7 +2676,7 @@ def oracle_reconnect(board_file: str, net_names, config,
         nonlocal _net_keepouts, hole_to_hole_clearance
         if _ncl_by_name:
             config.net_clearances = rekey_by_name(_ncl_by_name, pcb.nets)
-        from net_keepouts import attach, derive_mating_keepouts, rule_regions
+        from net_keepouts import attach, derive_mask_openings, derive_mating_keepouts, rule_regions
         if _net_keepouts is None:
             # the rules source's net-filtered keep-outs name nets and
             # polygons, so one derivation serves every parse; an edge
@@ -2684,7 +2684,7 @@ def oracle_reconnect(board_file: str, net_names, config,
             try:
                 from design_rules import DesignRules
                 rules = DesignRules.from_project(pcb, _track_src)
-                _net_keepouts = rule_regions(rules, pcb, config) + derive_mating_keepouts(pcb)
+                _net_keepouts = rule_regions(rules, pcb, config) + derive_mating_keepouts(pcb) + derive_mask_openings(pcb)
             except Exception as _ke:                        # noqa: BLE001
                 print(f"  KiCad-oracle recheck: net-filtered keep-outs not "
                       f"derived ({_ke})")
@@ -2730,9 +2730,12 @@ def oracle_reconnect(board_file: str, net_names, config,
     # leaves the link honestly open, never inside an area that forbids it.
     _nk_rules = getattr(getattr(config, 'rules', None), 'net_keepouts', None) or None
 
-    def _keepout_why(segs=(), vias=()):
+    def _keepout_why(segs=(), vias=(), in_mask=False):
+        # (in_mask: the way was found with the mask openings lifted)
         from check_drc import copper_keepout_gate
-        gate = copper_keepout_gate(pcb_data, net_keepouts=_nk_rules)
+        kos = _nk_rules or getattr(pcb_data, '_net_keepouts', None) or ()
+        gate = copper_keepout_gate(pcb_data, net_keepouts=[
+            ko for ko in kos if not (in_mask and ko.get('mask_opening'))])
         return gate(segments=list(segs), vias=list(vias)) if gate else ''
 
     names = set(net_names)
@@ -3372,7 +3375,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                     _esc2 = None
                 if _esc2 and not _esc2.get('failed'):
                     _ko2 = _keepout_why(_esc2.get('new_segments') or [],
-                                        _esc2.get('new_vias') or [])
+                                        _esc2.get('new_vias') or [], _in_mask)
                     if _ko2:
                         print(f"    {net_name}: exact-fill strap REJECTED "
                               f"({_ko2}, #1778)")
@@ -3793,7 +3796,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                     _esc = None
                 if _esc and not _esc.get('failed'):
                     _ko_esc = _keepout_why(_esc.get('new_segments') or [],
-                                           _esc.get('new_vias') or [])
+                                           _esc.get('new_vias') or [], _in_mask)
                     if _ko_esc:
                         print(f"    {net_name}: weld escalation REJECTED "
                               f"({_ko_esc}, #1778)")

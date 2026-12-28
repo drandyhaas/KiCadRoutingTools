@@ -274,9 +274,8 @@ def main():
         opts.floor_first.SetValue(True)
         opts.keep_placement.SetValue(True)
         opts.write_fill.SetValue(True)
-        # the bus step's box, away from its default (routing_defaults.BUS_STEP)
-        from kicad_routing_plugin.autoroute_gui import DEFAULT_BUS_STEP
-        opts.bus_step.SetValue(not DEFAULT_BUS_STEP)
+        # the bus step's choice, the last of the three, away from the default (routing_defaults.BUS_STEP)
+        opts.bus_step.SetSelection(2)
         # (ticked is the default of this one)
         opts.match_lengths.SetValue(False)
         opts.net_priority.SetValue('CLK*:5')
@@ -288,7 +287,7 @@ def main():
             restore_dialog_settings(dlg2, saved)
             want = {'finish': True, 'effort_factor': 3.5, 'plane_layer_cost': 2.5,
                     'board_rules': True, 'floor_first': True, 'keep_placement': True,
-                    'bus_step': not DEFAULT_BUS_STEP, 'match_lengths': False, 'write_fill': True,
+                    'bus_step': 'off', 'match_lengths': False, 'write_fill': True,
                     'net_priority': 'CLK*:5'}
             got2 = dlg2.autoroute_tab.get_config()
             if got2 != want:

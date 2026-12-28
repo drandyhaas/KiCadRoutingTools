@@ -789,8 +789,8 @@ def analyze_static_blockers(
     own_pad = {}
     if stalled_net_id is not None:
         try:
-            from check_drc import graphic_own_pad_nets
-            own_pad = graphic_own_pad_nets(pcb_data)
+            from check_drc import graphic_open_nets
+            own_pad = graphic_open_nets(pcb_data)
         except Exception:
             own_pad = {}
 

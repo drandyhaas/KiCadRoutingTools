@@ -227,9 +227,10 @@ All of these are also available inside KiCad without leaving the plugin - see [A
 **Option C: Command Line -- route a whole board with `autoroute.py`**
 
 ```bash
-# Route the whole board: planes, buses (experimental, with --bus-step), fanouts, decap
-# clearance, diff pairs and the rest of the nets, planned together before one is laid;
-# all chosen from the board's own rules, footprints and nets
+# Route the whole board: planes, fanouts, decap clearance, diff pairs and the rest of the
+# nets, planned together before one is laid; all chosen from the board's own rules,
+# footprints and nets. Where its first sizes leave a net open on a board with a bus, once
+# more with the buses routed whole first (experimental), and the better board ships
 python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb
 
 # See its plan first, without running anything
@@ -388,14 +389,17 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   [`autoroute.py`](docs/utilities.md#deterministic-plan-router-autoroutepy) as a
   subprocess on a snapshot of the open board (with its `.kicad_pro` / `.kicad_dru`),
   in a temp work folder. Its **Plan** pane shows what it read off the board -- the
-  design rules and where they came from, the planes, the buses its bus step will
-  route whole (and the ones it leaves, with why, or why the step cannot run here),
+  design rules and where they came from, the planes, with the bus step from the start the
+  buses it will route whole (and the ones it leaves, with why, or why it cannot run here),
   the parts it fans out and the ones it does not, with why, the diff pairs and
   power nets -- and its **Steps**
   checklist one row per step, pending / running (time ticking) / done / FAILED /
   skipped, with each step's result (escapes and grazes, caps moved, pairs routed,
   each route pass's open nets and DRC, which pass shipped, why a pass did not run);
-  the rows the run adds (a fanout's next rung, a re-fan) appear as they start.
+  the rows the run adds (a fanout's next rung, a re-fan) appear as they start. Where
+  a net stays open and the run turns to the bus step by itself, the steps of its second
+  chain stand under the row `with_bus`, and at the end the status says which of the two
+  boards ships and why.
   The bus step's row follows that step's own progress events while it runs: its
   result shows the latest event and how many of its group's stages and buses have
   finished, and selecting it lists the step's groups, buses and stages.
@@ -403,9 +407,9 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   one its exit code and error). Options: *Finish only* (`--finish`: the closing
   passes and the last steps, on a board routed already), *Effort factor*
   (`--effort-factor`), *Plane layer cost* (`--plane-layer-cost`), *Board's own rules*
-  (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step, experimental*
-  (`--bus-step`), *Match lengths* (on; off is `--no-match-lengths`), *Write filled zones*
-  (`--write-fill`). **Stop** kills the run and its steps. **Apply Result to Board** makes the open board match the shipped
+  (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step (experimental)*
+  (where a net stays open; from the start, `--bus-step`; never, `--no-bus-step`), *Match lengths* (on; off is `--no-match-lengths`), *Write filled zones*
+  (`--write-fill`). **Stop** kills the run and its steps; from its first route pass on, the best board so far can then be applied. **Apply Result to Board** makes the open board match the shipped
   result -- footprint poses (the decap step moves caps), tracks and vias (live copper
   the result does not have is removed), the zones with their fills (not refilled), and
   the design rules the result was graded against -- after listing every change.
@@ -440,7 +444,7 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
 **Fanout Tab:**
 - BGA fanout with exit margin, escape direction, differential pair support, and plane-net ball drops
 - Escape method: auto (channel router, under-pad retry), channel, under-pad for dense fully-populated BGAs (issue #122), or dog-bone — see [BGA Fanout](py_router/bga_fanout/README.md#escape-methods)
-- "Optimize decoupling cap placement" option (off by default) — after fanout, nudges decoupling caps off foreign-net fanout vias and toward same-net balls — see [Decap Clearance Repair](docs/utilities.md#decap-clearance-repair-place_fanout_clearancepy)
+- "Optimize decoupling cap placement" option (off by default) — after fanout, nudges decoupling caps off foreign-net fanout vias and toward same-net balls, each kept by the supply pin it serves — see [Decap Clearance Repair](docs/utilities.md#decap-clearance-repair-place_fanout_clearancepy)
 - QFN fanout with extension length, escape layer, and an under-pad (via-drop) escape; it fans the part out by `qfn_fanout`'s default method, `auto` -- the part's lattice on a board with inner copper layers, the stub fanout on one without (see [QFN Fanout](py_router/qfn_fanout/README.md#the-lattice-method---method-lattice))
 - **Lattice fanout** (experimental, off by default): ticked on the QFN panel, Fanout runs the [QFN lattice](awx/README.md#a-row-parts-lattice-qfn_latticepy-opt-in) (`awx/qfn_lattice.py`) for the selected part instead -- every lane of the part (the net selection is not used), with its *Partner parts* (a connector or another row part its nets go to, `--component` each), its own *Lattice escalation* (`off` by default, not the shared Escalation) and *Keep each decap's via room* (`--cap-room`), its sizes from the shared panel's override boxes (an unticked one is the board's Default net class). It runs as a **child process** on a snapshot of the open board with the CLI's own command line, so a GUI run and a terminal run of the same arguments are the same run (and, with `REDO_MANIFEST` set, the same `redo_commands.sh` line). It runs under KiCad's own Python, or the Bus tab's *Python* when that is set, probed first, and says why when that one cannot load it. When it ends the open board is made to match its output, as the Bus tab applies its step's: its tracks and vias (a via in solder declared Type VII), the net class `lattice_rung` its escalation declares, the design rules and records; the zones are refilled
 - Net selection for fanout operations
@@ -501,8 +505,9 @@ All `--nets` options support fnmatch-style wildcards and exclusion patterns:
 
 `autoroute.py` routes a whole board with no agent (the other way is the
 `/plan-pcb-routing` skill): it reads the board's rules, footprints and nets, plans the
-chain (planes, buses with `--bus-step`, fanouts, decap clearance, diff pairs, route passes) and runs it, each
-step as its own process. The commands below are the tools it runs, for a hand-built
+chain (planes, fanouts, decap clearance, diff pairs, route passes) and runs it, each
+step as its own process; where its first sizes leave a net open on a board with a bus, once more
+with the buses routed whole first (`--bus-step`: from the start). The commands below are the tools it runs, for a hand-built
 chain.
 
 ```bash

@@ -2609,6 +2609,8 @@ fanout tab, which shares its engine) holds it: at error severity,
 `max_distance_mm` and `max_pin_distance_mm` are held on every cap it moves --
 no move may take a claim past its limit and further than the board as it
 stands, unless no clear pose keeps it, and then the claim it broke is named.
+Without a declared limit it holds each decoupling cap within 2 mm of a supply
+pin it serves, or no farther from one than it stood.
 The key is opt-in, default off, and on its own flag rather than
 folded into `--declare-classes`.
 

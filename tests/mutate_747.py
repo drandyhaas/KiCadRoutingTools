@@ -140,7 +140,7 @@ ROWS = [
 
     # ---- the registrar: the carry-over ---------------------------------
     ('drop-radius-carry-over', 'fc',
-     '                        radius=None if rec is None else rec[1],',
+     '                        radius=None if rec is None else rec[1] - less,',
      '                        radius=None,',
      (T747, T725), 'KILLED'),
 
@@ -150,8 +150,8 @@ ROWS = [
     # became `)` and the anchor matched nothing. Dropping the keep-out
     # carry-over is still the mutation.
     ('drop-keepout-carry-over', 'fc',
-     """                        radius=None if rec is None else rec[1],
-                        keepout=t[3],""",
+     """                        radius=None if rec is None else rec[1] - less,
+                        keepout=t[3] - less if less else t[3],""",
      """                        radius=0.0 if rec is None else rec[1],""",
      (T747,), 'KILLED'),
 

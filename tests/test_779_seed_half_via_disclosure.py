@@ -101,6 +101,8 @@ from test_736_fanout_clearance_regrade_view import (  # noqa: E402
     CAP_XY, CLEAR, DECL_CLASS, DECL_LC, VIA_CLEAR, VIA_DEEP, V_DRILL,
     V_SIZE, _board, _stub)
 
+FC._smaller_vias = lambda *_a: ()       # (no via is drawn smaller here: test_a_smaller_via_frees_a_part)
+
 BOARD = os.path.join(_ROOT, 'kicad_files', 'orangecrab_ext_pll.kicad_pcb')
 # the one tracked configuration that relocates barrels
 BOXED = dict(clearance=CLEAR, max_displacement=0.0, max_passes=1,

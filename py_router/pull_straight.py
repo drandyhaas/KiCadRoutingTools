@@ -372,7 +372,7 @@ def odd_bits(pcb, config, own):
         for s in its:
             for q in {key(e) for e in ends(s)}:
                 at.setdefault((s.layer, q), []).append(s)
-        there = lambda e, layer, but=None: [o for o in at[layer, key(e)] if o is not but and id(o) not in gone]  # noqa: E731
+        there = lambda e, layer, but=None: [o for o in at.get((layer, key(e)), ()) if o is not but and id(o) not in gone]  # noqa: E731
         in_vias = lambda e, layer: [v for v in vias if via_on_layer(v, layer) and math.dist(e, (v.x, v.y)) <= v.size / 2]  # noqa: E731
 
         def leads_on(e, layer, v, but=None):
@@ -1059,6 +1059,8 @@ def write_tracks(board, out, pcb, gone, new):
         end = text.rstrip().rindex(')')
         with open(out, 'w', encoding='utf-8', newline='') as f:
             f.write(text[:end].rstrip() + '\n' + add + '\n' + text[end:])
+        from net_tie_order import put_first
+        put_first(out)
     return True
 
 

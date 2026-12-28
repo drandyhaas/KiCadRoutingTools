@@ -116,6 +116,8 @@ from test_736_fanout_clearance_regrade_view import (  # noqa: E402
     CAP_XY, CLEAR, DECL_CLASS, DECL_LC, VIA_CLEAR, V_DRILL, V_SIZE,
     _board, _run, _stub)
 
+FC._smaller_vias = lambda *_a: ()       # (no via is drawn smaller here: test_a_smaller_via_frees_a_part)
+
 BOARD = os.path.join(_ROOT, 'kicad_files', 'orangecrab_ext_pll.kicad_pcb')
 
 # The two in-repo configurations that relocate a barrel. BOXED is the SHIPPED

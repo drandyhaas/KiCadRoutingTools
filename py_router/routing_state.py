@@ -142,6 +142,9 @@ class RoutingState:
     # Per-pair failure diagnostics for JSON_SUMMARY pair_reports:
     # pair_name -> {'reason', 'stage', 'blocking_nets', 'casualty', ...}.
     pair_diagnostics: Dict[str, Dict] = field(default_factory=dict)
+    # whether a leg of the chain being tried was refused for coming too near a net
+    # still to come (diff_pair_multipoint._route_chain_attempt)
+    leg_refused: bool = False
 
     # Environment
     all_unrouted_net_ids: Set[int] = field(default_factory=set)

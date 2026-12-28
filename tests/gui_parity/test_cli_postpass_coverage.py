@@ -133,6 +133,10 @@ REGISTRY = {
     'apply_stamps_in_memory': ['via_protection_stamps'],
     'print_via_protection_record': ['via_protection_stamps'],
     'via_snapshot': ['via_protection_stamps'],
+    # A track at a net tie stands before the pad in the order of uuids: the CLI
+    # on the written board, the GUI on the live one after its copper is on it
+    # (refill_all_zones), both by net_tie_order.behind.
+    'put_first': ['order_net_ties'],
     # #1195: the fanout writeback -- which floors a step may lower (none for a
     # QFN run with no copper, no via floors without a via) and the keywords
     # they are written with. bga_fanout's and qfn_fanout's mains and the fanout

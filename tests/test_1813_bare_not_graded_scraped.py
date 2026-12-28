@@ -13,7 +13,8 @@ A rule of a constraint KIND check_drc has no pass for (physical_clearance,
 courtyard_clearance, an assertion, ...) printed no line at all, whatever its
 condition, so nothing listed it either. Each is now named `NOT GRADED
 (<kind>)` and reaches the verdict the same way (row 5). A `hole_clearance`
-rule is graded instead, and named only when its condition is not read.
+or `physical_hole_clearance` rule is graded instead, and named only when its
+condition is not read.
 
 No KiCad and no routing needed: the rule is named before anything is measured.
 
@@ -65,7 +66,6 @@ def stage(td, sub, name, constraint, cond):
 #: One unconditional rule of each kind check_drc has no pass for. KiCad
 #: 10.0.7 reports error rows naming each on the routed cap_chain board.
 NO_PASS = (('physical_clearance', '(min 5mm)'),
-           ('physical_hole_clearance', '(min 5mm)'),
            ('courtyard_clearance', '(min 50mm)'),
            ('creepage', '(min 50mm)'),
            ('track_segment_length', '(min 50mm)'),

@@ -29,15 +29,21 @@ A clearance rule bound to one part (#2071, `derive_part_clearance_keepouts`:
 the pad's copper outline with the rule's value as its `clearance`, which the
 rasteriser and `audit_items` both read as an edge-to-edge distance.
 
+A `physical_hole_clearance` rule (#2303, `derive_hole_spacings`) is such a
+region per pad it binds a via beside, measured from the via's HOLE
+(`from_hole`) and bound to the pad's own net too: `A.Type == 'Via' &&
+B.Pad_Type == 'SMD'` is a rule against a via in a pad.
+
 An `edge_clearance` rule that binds some nets harder than others (#1678,
 `derive_edge_bands`) takes the same stamp: the board's static edge band is the
 lowest floor over the nets, and a net above it gets the rest while it routes.
 
-Two kinds come from the board itself, with no rule to name them: a card edge's
-finger strip (#1116, #2022, `derive_mating_keepouts`), and the straight ways
-between a converter and its coil (`derive_converter_ways`), which are a wish and no
-rule: the runs that finish what a route run left open do not hold them, and no
-report blames copper found in one (`graded`).
+Three kinds come from the board itself, with no rule to name them: a card edge's
+finger strip (#1116, #2022, `derive_mating_keepouts`), the openings drawn in the
+solder mask, each for its own pads' nets (`derive_mask_openings`), and the
+straight ways between a converter and its coil (`derive_converter_ways`), which are
+a wish and no rule: the runs that finish what a route run left open do not hold
+them (`handed_on`), and no report blames copper found in one (`graded`).
 
 A region is stamped into the obstacle map only while a net it binds routes:
 `stamp()` wraps the single-ended and diff-pair route entries, adds the cells
@@ -67,6 +73,7 @@ the rule stays the authority.
 """
 from __future__ import annotations
 
+import bisect
 import contextlib
 from collections import OrderedDict
 import math
@@ -76,6 +83,8 @@ from types import SimpleNamespace
 from typing import Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 import numpy as np
+
+import rules_said
 
 #: `disallow` item tokens naming copper the router lays, by the kind it lays.
 #: The router's vias are through vias; KiCad's other tokens (blind_via,
@@ -275,6 +284,7 @@ def _pad_copper_rings(pad) -> List[List[Tuple[float, float]]]:
     (`_pad_copper_core`: the core grown by its corner radius), with every arc
     vertex pushed out so the ring circumscribes the copper."""
     import math
+    from shapely import make_valid
     from shapely.geometry import LineString, Point, Polygon
     from shapely.ops import unary_union
     from check_drc import _pad_copper_core
@@ -284,10 +294,11 @@ def _pad_copper_rings(pad) -> List[List[Tuple[float, float]]]:
         pts = list(dict.fromkeys((float(x), float(y)) for x, y in poly))
         if len(pts) == 1:
             parts.append(Point(pts[0]))
-        elif len(pts) == 2 or Polygon(pts).area <= 1e-12:
-            parts.append(LineString(pts))
-        else:
-            parts.append(Polygon(pts))
+            continue
+        shape = Polygon(pts) if len(pts) > 2 else LineString(pts)
+        if not shape.is_valid:
+            shape = make_valid(shape)           # (an outline that crosses itself: every part of it)
+        parts.append(shape if shape.area > 1e-12 else LineString(pts))
     if not parts:
         return []
     geom = unary_union(parts)
@@ -466,13 +477,140 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
     return out
 
 
+def derive_hole_spacings(rules, pcb_data) -> List[dict]:
+    """#2303: the regions a `physical_hole_clearance` rule makes for the vias a
+    step lays. KiCad holds a hole that far from the outline of anything on a
+    layer it passes, whatever the nets: 0 in a pad of the via's own net. So
+    each pad has a region, its outline with the rule's value as `clearance`,
+    measured from the via's hole (`from_hole`), for the nets whose vias the
+    resolver's last word binds there; and a pad with a hole of its own a
+    second, that hole's outline, measured to the via's copper. A pad of paste
+    or of a mask opening alone is asked too, as KiCad does.
+    What the rule keeps between a via and a track, or two vias, is held by no
+    step (`design_rules.unread_spacings`)."""
+    from kicad_parser import pad_drill_capsule
+    from net_queries import expand_pad_layers
+    kind = 'physical_hole_clearance'
+    mine = [r for r in rules.rules if (r.constraints.get(kind) or {}).get('min') and not r.unsupported]
+    if not mine or rules.severity_of(kind) == 'ignore':
+        return []
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or rules.copper_layers or [])
+    nets = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
+    every, kinds = frozenset(nets.values()), {}
+    for nid in nets:
+        kinds.setdefault(rules.net_kind(nid), []).append(nid)
+    answers: Dict[tuple, dict] = {}         # (a kind of pad, has it a net?, its layers) -> {a kind of net, or None: the pad's own -> {layer: (mm, rule)}}
+    sets: Dict[tuple, FrozenSet[str]] = {}
+    held: Dict[str, List[int]] = {r.name: [0, 0] for r in mine}
+    out: List[dict] = []
+
+    def asks(nid, pad, layers):
+        """{layer: (mm, the rule)} between the hole of a via of the net and the pad"""
+        item, got = rules.item_for_pad(pad), {}
+        for l in layers:
+            c = rules.resolve(kind, rules.item_for_net(nid, 'via', l, via_type='through'), item, l)
+            if c.min and c.min_rule is not None:
+                got[l] = (round(float(c.min), 6), c.min_rule)
+        return got
+    for key, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()):
+        ref = rules.footprint_ids.get(key, (key, None))[0]
+        for pad in fp.pads:
+            if pad.size_x <= 0 or pad.size_y <= 0:
+                continue
+            on = [l for l in expand_pad_layers(list(pad.layers or ()), copper) if l in copper]
+            # (one of no copper stands on the outer layer of its paste or mask)
+            layers = on or sorted({l for l in pad.layers or () if l.split('.')[-1] in ('Paste', 'Mask')})
+            alike = rules.pad_kind(pad), pad.net_id in nets, tuple(layers)
+            if alike not in answers:
+                answers[alike] = {which: asks(nid, pad, layers) for which, ids in kinds.items()
+                                  for nid in [next((n for n in ids if n != pad.net_id), None)] if nid is not None}
+                answers[alike][None] = asks(pad.net_id, pad, layers) if pad.net_id in nets else {}
+            by: Dict[tuple, Tuple[set, set]] = {}      # (mm, rule) -> (the kinds of net, the layers)
+            for which, got in answers[alike].items():
+                for l, asked in got.items():
+                    its = by.setdefault(asked, (set(), set()))
+                    its[0].add(which)
+                    its[1].add(l)
+            rings = _pad_copper_rings(pad) if by else ()
+            for (mm, name), (which, lays) in sorted(by.items(), key=lambda t: t[0]):
+                who = frozenset(which), pad.net_id
+                if who not in sets:
+                    of = {nets[n] for k in which if k is not None for n in kinds[k] if n != pad.net_id}
+                    of |= {nets[pad.net_id]} if None in which else set()
+                    sets[who] = every if len(of) == len(every) else frozenset(of)
+                region = {'name': f"{name} ({ref or key}.{pad.pad_number})", 'rule': name, 'holes': [],
+                          'layers': {l.split('.')[0] + '.Cu' for l in lays}, 'clearance': mm, 'part_clearance': True,
+                          'tracks_allowed': True, 'vias_allowed': False, 'nets': sets[who], 'pad_net': pad.net_id}
+                out += [dict(region, polygon=ring, from_hole=True) for ring in rings]
+                if pad.drill:
+                    a, b, r = pad_drill_capsule(pad)
+                    out.append(dict(region, polygon=_capsule_ring(a, b, r)))
+                held[name][0] += 1
+                held[name][1] += None in which
+    for r in mine:
+        n, own = held[r.name]
+        r.honoured = (f"physical_hole_clearance min {r.constraints[kind]['min']:g} mm: the hole of a via laid keeps it from {n} "
+                      f"pad(s)" + (f", {'those' if own == n else str(own) + ' of them those'} of its own net too" if own else '')
+                      if n else "physical_hole_clearance: it binds no via beside a pad of this board")
+    return out
+
+
+def own_pad_spacing(pcb_data, footprint, via_size: float, via_drill: float) -> float:
+    """What a fan-out of ``footprint`` keeps between the copper of a via and a
+    pad of its own net (its `same_net_pad_clearance`) by the board's
+    `physical_hole_clearance` rules, the most over the part's pads; -1.0 where
+    none binds one, and a via may stand in its pad. Said once a run (#2303)."""
+    from check_drc import board_design_rules
+    dr, kind = board_design_rules(pcb_data), 'physical_hole_clearance'
+    if dr is None or dr.severity_of(kind) == 'ignore' or not any(kind in r.constraints for r in dr.rules):
+        return -1.0
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or dr.copper_layers or [])
+    seen, most = set(), (0.0, None)
+    for pad in footprint.pads:
+        alike = dr.pad_kind(pad)
+        if not pad.net_id or pad.drill or alike in seen:
+            continue
+        seen.add(alike)
+        for l in (l for l in pad.layers if l in copper):
+            c = dr.resolve(kind, dr.item_for_net(pad.net_id, 'via', l, via_type='through'), dr.item_for_pad(pad), l)
+            if c.min and c.min_rule is not None:
+                most = max(most, (float(c.min), c.min_rule))
+    if not most[0]:
+        return -1.0
+    if rules_said.once(_OWN_PAD_SAID, (footprint.reference, most)):
+        print(f"  {footprint.reference}: .kicad_dru rule '{most[1]}' keeps the hole of a via {most[0]:g} mm from the part's pads, "
+              f"those of its own net too: no via in a pad")
+    return max(most[0] - (via_size - via_drill) / 2, 1e-3)
+
+
+#: What `own_pad_spacing` has said (rules_said.once)
+_OWN_PAD_SAID: set = set()
+
+
+def _capsule_ring(a, b, r: float) -> List[Tuple[float, float]]:
+    """The outline of a round hole or a slot, its arcs circumscribed."""
+    from shapely.geometry import LineString, Point
+    q = 8
+    core = Point(a) if math.dist(a, b) < 1e-9 else LineString([a, b])
+    return [(float(x), float(y)) for x, y in core.buffer(r / math.cos(math.pi / (4 * q)), quad_segs=q).exterior.coords][:-1]
+
+
+def past_rim(ko: dict, via_size: float, via_drill: Optional[float]) -> float:
+    """How far the COPPER of a via of that size keeps from the outline of the
+    region ``ko``: its `clearance`, less the via's ring where that is measured
+    from the hole (#2303). A hole not told is taken as wide as the via."""
+    ring = (via_size - via_drill) / 2 if via_drill and ko.get('from_hole') else 0.0
+    return float(ko.get('clearance') or 0.0) - ring
+
+
 def pads_shut_in(pcb_data, net_ids, width: float) -> Dict[Tuple[str, float], Dict[str, List[str]]]:
     """The nets of ``net_ids`` a part's clearance rule shuts in at a pad of
     their own: {(rule, its mm): {net name: ['REF.PAD', ...]}}. No point of such
     a pad is far enough from the pads the rule guards for a track ``width``
     wide, on any layer it has copper on, so none leaves it and keeps the rule."""
     from net_queries import expand_pad_layers
-    parts = [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if ko.get('part_clearance')]
+    parts = [ko for ko in getattr(pcb_data, '_net_keepouts', None) or ()
+             if ko.get('part_clearance') and not ko.get('tracks_allowed', True)]
     if not parts:
         return {}
     from shapely.geometry import Polygon, box
@@ -674,13 +812,15 @@ def no_vias_held(pcb_data, via_span=None, via_span_type=None):
 def rule_regions(rules, pcb_data, config=None) -> List[dict]:
     """Every region the board's rules make for the nets they bind: the areas a
     `disallow` rule names, the layers and the vias it forbids a net, the pads
-    of the parts a clearance rule names. What cannot be derived is a note."""
+    of the parts a clearance rule names, those the hole of a via keeps off.
+    What cannot be derived is a note."""
     out: List[dict] = []
     for what, derive in (
             ('net-filtered keep-outs', lambda: derive_area_keepouts(rules, pcb_data)),
             ('track bans', lambda: derive_layer_bans(rules, pcb_data)),
             ('via bans', lambda: derive_via_bans(rules, pcb_data, config)),
-            ('part-scoped clearance keep-outs', lambda: derive_part_clearance_keepouts(rules, pcb_data))):
+            ('part-scoped clearance keep-outs', lambda: derive_part_clearance_keepouts(rules, pcb_data)),
+            ('spacings of holes', lambda: derive_hole_spacings(rules, pcb_data))):
         try:
             out += derive()
         except Exception as e:                                 # noqa: BLE001
@@ -1202,6 +1342,58 @@ def derive_mating_keepouts(pcb_data) -> List[dict]:
     return derive_contact_fingers(pcb_data) + derive_finger_bands(pcb_data)
 
 
+def derive_mask_openings(pcb_data) -> List[dict]:
+    """The openings DRAWN in the solder mask that pads stand in (a push button's
+    contact field, the bare field under a module: mask_artwork.DrawnOpening),
+    each closed on the outer layer it lays bare to the tracks and vias of every
+    net without a pad in it: they would lie bare beside the pads, KiCad's
+    solder_mask_bridge. No rule names them, and no net stays open for one
+    (mask_openings.lifted). [] in a run told not to keep out of the mask."""
+    from mask_artwork import MASK_REGISTRATION, closed_to_others
+    from plane_pad_tap import fab_floor_clearance_track
+    import routing_defaults
+    info = pcb_data.board_info
+    on = getattr(info, 'mask_keepouts', None)
+    if not (routing_defaults.MASK_KEEPOUTS if on is None else on):
+        return []
+    names = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
+    off = max(MASK_REGISTRATION, float(getattr(info, 'mask_to_copper_clearance', 0.0) or 0.0))
+    least = fab_floor_clearance_track(pcb_data)[0]
+    return [{'name': o.label(), 'rule': None, 'polygon': ring, 'holes': holes, 'layers': {o.layer}, 'tracks_allowed': False,
+             'vias_allowed': False, 'clearance': off, 'mask_opening': True, 'nets': others}
+            for o, may, rings in closed_to_others(pcb_data, least)
+            for others in [frozenset(name for nid, name in names.items() if nid not in may)] for ring, holes in rings
+            ] + _round_pads_for_open_vias(pcb_data, names, least)
+
+
+def _round_pads_for_open_vias(pcb_data, names, least) -> List[dict]:
+    """On a board whose setup leaves its vias OPEN (mask_openings.OpenVias): a
+    region round each pad that names copper, an unplated hole's too, for the
+    vias of the other nets, as far as the two openings and the web between them
+    reach. [] on every other board."""
+    from mask_openings import open_vias
+    from paste_apertures import resolve_mask_margin
+    asked, out, others = open_vias(pcb_data), [], {}
+    if asked is None:
+        return out
+    for key, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()):
+        for pad in fp.pads if 'allow_soldermask_bridges' not in (fp.attrs or ()) else ():
+            both = pad.drill or '*.Cu' in pad.layers or 'F&B.Cu' in pad.layers
+            for layer in asked.layers if any(l.endswith('.Cu') for l in pad.layers) else ():
+                if not (both or layer in pad.layers):
+                    continue
+                is_open = any(m in pad.layers for m in (layer[0] + '.Mask', '*.Mask', 'F&B.Mask'))
+                mm = asked.pad(resolve_mask_margin(pad, fp, pcb_data.board_info), is_open)
+                if mm <= least + 1e-9:
+                    continue
+                if pad.net_id not in others:
+                    others[pad.net_id] = frozenset(name for nid, name in names.items() if nid != pad.net_id)
+                out += [{'name': f"the opening round {key}.{pad.pad_number or 'a hole'} on {layer[0]}.Mask", 'rule': None, 'polygon': ring,
+                         'holes': [], 'layers': {layer}, 'tracks_allowed': True, 'vias_allowed': False, 'clearance': mm,
+                         'part_clearance': True, 'mask_opening': True, 'nets': others[pad.net_id]} for ring in _pad_copper_rings(pad)]
+    return out
+
+
 def _way_round(one, other, stands, room: float, field):
     """The shortest line in the shape FIELD from the pad shape ONE to the pad
     shape OTHER that keeps ROOM from each of the shapes STANDS; None where there
@@ -1451,7 +1643,8 @@ def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False) -> Tuple[int,
 
     What a contact finger keeps free it keeps for its own net's way in, and the
     two nets of a pair come to their two fingers side by side: so such a region
-    binds nets that go together only if it is none of theirs. Closed to a pair
+    binds nets that go together only if it is none of theirs, and an opening of
+    the solder mask (`derive_mask_openings`) likewise. Closed to a pair
     for its other line's sake, the two columns of a pair's fingers left it no
     place to start from within reach of a card edge. `pair`: they are a pair's two
     lines routed as one, which keep off the ways out of the fingers beside theirs too."""
@@ -1462,7 +1655,7 @@ def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False) -> Tuple[int,
         band = ko.get('finger_band')
         if band == 'pair':
             return pair and ko['nets'].issuperset(names) and not ko['beside'].issuperset(names)
-        return (all if band in ('column', 'exit', 'place') else any)(binds(ko, n) for n in names)
+        return (all if band in ('column', 'exit', 'place') or ko.get('mask_opening') else any)(binds(ko, n) for n in names)
     return tuple(i for i, ko in enumerate(kos) if names and not ko.get('layer_ban') and bound(ko))
 
 
@@ -1489,9 +1682,9 @@ def _stamper(pcb_data, idx: Tuple[int, ...], whole: bool = False):
         # is added back: held off the pair's middle alone, the search came by ways with
         # one line inside the region, and the check behind it refused the pair
         off = float(getattr(cfg, 'edge_extra_clearance', 0.0) or 0.0)
-        if off:
-            shim.board_info.keepouts = [ko if ko.get('clearance') is None else
-                                        dict(ko, clearance=ko['clearance'] + off) for ko in areas]
+        if off or any(ko.get('from_hole') for ko in areas):
+            shim.board_info.keepouts = [ko if ko.get('clearance') is None else dict(
+                ko, clearance=past_rim(ko, cfg.via_size, cfg.via_drill) + off) for ko in areas]
         if areas:
             # a centreline config's clearance carries the member half-pitch's
             # scalar; what a layer's own half-pitch adds past it rides here
@@ -1597,8 +1790,14 @@ def _pad_regions_cells(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarr
             mask = np.zeros((at.max(axis=0) - lo + 1)[::-1], dtype=bool)
             mask[tuple((at - lo)[:, ::-1].T)] = True
             return (tuple(map(int, lo)), mask), mask.size
-        (x0, y0, z0), mask = _kept_mask(pcb_data, kos, (width, config.grid_step, size, getattr(
-            config, 'edge_extra_clearance', 0.0), tuple(config.layers)), make)
+        if all(ko.get('tracks_allowed' if width == 3 else 'vias_allowed', True) for ko in kos):
+            out.append(np.empty((0, width), dtype=np.int32))
+            continue
+        # (what a region keeps off a via's hole is told by the drill, whatever the via's size)
+        holes = [bool(ko.get('from_hole')) for ko in kos] if width == 2 else [False]
+        (x0, y0, z0), mask = _kept_mask(pcb_data, kos, (
+            width, config.grid_step, None if all(holes) else size, config.via_drill if any(holes) else None,
+            getattr(config, 'edge_extra_clearance', 0.0), tuple(config.layers)), make)
         if b is not None:
             # (the window's own columns and rows of it, as the rasteriser cuts a region to its map)
             (i0, j0), (i1, j1) = coord.to_grid(*b[:2]), coord.to_grid(*b[2:])
@@ -1838,6 +2037,10 @@ def audit_items(pcb_data, segments, vias, keepouts):
     names = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
     eps = 1e-6
+    # (a board's vias by their place: a region round each pad would ask every one of them)
+    vias = list(vias)
+    by_x = sorted(range(len(vias)), key=lambda i: vias[i].x) if len(vias) > 16 else None
+    xs, widest = [vias[i].x for i in by_x or ()], max((v.size for v in vias), default=0.0) / 2
 
     def bound(ko, nid):
         name = names.get(nid)
@@ -1897,11 +2100,14 @@ def audit_items(pcb_data, segments, vias, keepouts):
                                                s.width / 2 + gap):
                     yield ko, 'track', s
         if not ko.get('vias_allowed', True):
-            for v in vias:
-                if not any(_on_layer(ko['layers'], l) for l in _via_layers(v, copper)):
+            far = widest + gap + eps
+            for v in vias if by_x is None else [vias[i] for i in sorted(
+                    by_x[bisect.bisect_left(xs, x0 - far):bisect.bisect_right(xs, x1 + far)])]:
+                if not (x0 - far <= v.x <= x1 + far and y0 - far <= v.y <= y1 + far) or not any(
+                        _on_layer(ko['layers'], l) for l in _via_layers(v, copper)):
                     continue
-                if bound(ko, v.net_id) and (inside(v.x, v.y)
-                                            or near(v.x, v.y, v.size / 2 + gap)):
+                if bound(ko, v.net_id) and (inside(v.x, v.y) or near(
+                        v.x, v.y, v.size / 2 + past_rim(ko, v.size, getattr(v, 'drill', None)))):
                     yield ko, 'via', v
 
 
@@ -1909,7 +2115,8 @@ def audit_items(pcb_data, segments, vias, keepouts):
 _SITE_SQUARE = 32
 
 
-def via_site_filter(pcb_data, net_id: int, via_size: float, layers=None, grid_step: Optional[float] = None):
+def via_site_filter(pcb_data, net_id: int, via_size: float, layers=None, grid_step: Optional[float] = None,
+                    via_drill: Optional[float] = None):
     """An (x, y) -> bool predicate: may a via of `net_id` (diameter
     `via_size`, spanning `layers`; None = a through via) sit at (x, y)
     without entering a region that forbids it the net's vias? None when no
@@ -1934,11 +2141,11 @@ def via_site_filter(pcb_data, net_id: int, via_size: float, layers=None, grid_st
     view = SimpleNamespace(nets={net_id: net}, board_info=pcb_data.board_info)
     boxes = []
     for ko in kos:
-        r = via_size / 2 + float(ko.get('clearance') or 0.0)
+        r = via_size / 2 + past_rim(ko, via_size, via_drill)
         boxes.append((min(p[0] for p in ko['polygon']) - r, min(p[1] for p in ko['polygon']) - r,
                       max(p[0] for p in ko['polygon']) + r, max(p[1] for p in ko['polygon']) + r))
     vlayers = list(layers or ())
-    held = _site_rasters(pcb_data, kos, via_size, vlayers, grid_step) if grid_step else None
+    held = _site_rasters(pcb_data, kos, via_size, via_drill, vlayers, grid_step) if grid_step else None
 
     def allowed(x, y):
         if held is not None:
@@ -1952,13 +2159,13 @@ def via_site_filter(pcb_data, net_id: int, via_size: float, layers=None, grid_st
                 if x0 <= x <= x1 and y0 <= y <= y1]
         if not near:
             return True
-        via = SimpleNamespace(x=x, y=y, size=via_size, layers=vlayers, net_id=net_id)
+        via = SimpleNamespace(x=x, y=y, size=via_size, drill=via_drill, layers=vlayers, net_id=net_id)
         return next(audit_items(view, (), (via,), near), None) is None
 
     return allowed
 
 
-def _site_rasters(pcb_data, kos, via_size: float, vlayers, grid_step: float):
+def _site_rasters(pcb_data, kos, via_size: float, via_drill: Optional[float], vlayers, grid_step: float):
     """{(column, row) of squares of the grid: the regions `kos` that reach into one,
     each as (the corner and size of its box, a call: a byte a cell, no via there)},
     by the test `audit_items` puts to one via. A region is rasterised when a place
@@ -1973,7 +2180,7 @@ def _site_rasters(pcb_data, kos, via_size: float, vlayers, grid_step: float):
             continue
         if len(ko['polygon']) < 3 or any(len(h) >= 3 for h in ko.get('holes') or ()):
             return None
-        reach = via_size / 2 + float(ko.get('clearance') or 0.0)
+        reach = via_size / 2 + past_rim(ko, via_size, via_drill)
 
         def shut(ko=ko, reach=reach):
             def make():
@@ -1989,10 +2196,17 @@ def _site_rasters(pcb_data, kos, via_size: float, vlayers, grid_step: float):
     return held
 
 
+def handed_on(pcb_data) -> List[dict]:
+    """The regions a run hands to the runs that finish what it left open: all
+    but the ways held free to a converter's coil."""
+    return [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if not ko.get('converter_way')]
+
+
 def graded(pcb_data) -> List[dict]:
     """The regions of the run that a rule of the board makes, for the report on
-    a routed board: all but the ways held free to a converter's coil."""
-    return [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if not ko.get('converter_way')]
+    a routed board: those `handed_on` less the openings drawn in the solder
+    mask, whose nets mask_openings names."""
+    return [ko for ko in handed_on(pcb_data) if not ko.get('mask_opening')]
 
 
 def audit(pcb_data, segments, vias,

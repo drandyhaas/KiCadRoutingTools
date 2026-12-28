@@ -7,10 +7,10 @@ The pair's connector segments are clearance-checked during routing against an
 obstacle map that excludes BOTH halves of the pair, so a connector can graze the
 PARTNER net's pad (e.g. a USB-C P connector cutting across the adjacent N pad)
 completely unseen. `_connector_grazes_foreign_copper` re-validates the final
-geometry against every foreign pad using the SAME geometry + tolerance as
-check_drc, so it rejects a real graze WITHOUT false-rejecting tight-but-legal
-packing that sits exactly at clearance (the over-rejection that sank the first
-attempt).
+geometry against every foreign pad, via and track with check_drc's geometry at
+KiCad's own tolerance, so it rejects whatever KiCad would report WITHOUT
+false-rejecting tight-but-legal packing that sits exactly at clearance (the
+over-rejection that sank the first attempt).
 
 Run:
     python3 tests/test_diff_connector_graze.py
@@ -36,7 +36,7 @@ PAD_HALF = 0.15  # 0.3mm square pad
 # Track edge must clear pad edge by (width/2 + clearance); centerline distance
 # from pad center for a just-legal track = PAD_HALF + WIDTH/2 + CLEARANCE.
 LEGAL_CENTERLINE = PAD_HALF + WIDTH / 2 + CLEARANCE  # 0.45mm
-TOLERANCE = CLEARANCE * 0.05  # check_drc default --clearance-margin = 0.01mm
+TOLERANCE = 0.0005  # KiCad's own (net_queries.KICAD_DRC_EPSILON_MM)
 
 
 def _pad(net_id, net_name, x, y):
@@ -87,13 +87,14 @@ def main():
     check("own-net pad ignored (connector lands on it)", r is None,
           "wrongly rejected own pad" if r else "")
 
-    # 4. Tolerance boundary matches check_drc: overlap <= tol passes, > tol rejects.
-    below = LEGAL_CENTERLINE - (TOLERANCE - 0.001)  # overlap just under tolerance
-    above = LEGAL_CENTERLINE - (TOLERANCE + 0.001)  # overlap just over tolerance
+    # 4. Tolerance boundary is KiCad's: overlap <= tol passes, > tol rejects.
+    # Mutation: 5 % of the clearance forgiven (0.01 mm) -- the second passes.
+    below = LEGAL_CENTERLINE - (TOLERANCE - 0.0001)  # overlap just under tolerance
+    above = LEGAL_CENTERLINE - (TOLERANCE + 0.0001)  # overlap just over tolerance
     r_below = _connector_grazes_foreign_copper([_seg(P_NET, below)], pcb, P_NET, N_NET, cfg)
     r_above = _connector_grazes_foreign_copper([_seg(P_NET, above)], pcb, P_NET, N_NET, cfg)
-    check("overlap just under DRC tolerance passes", r_below is None)
-    check("overlap just over DRC tolerance rejects", r_above is not None)
+    check("overlap just under KiCad's tolerance passes", r_below is None)
+    check("overlap just over KiCad's tolerance rejects", r_above is not None)
 
     # 5. N segment grazing the partner P pad (symmetric case).
     pcb_p = _pcb({P_NET: [_pad(P_NET, '/USB_DP', 0.0, 0.0)]})
@@ -117,6 +118,14 @@ def main():
                      board_info=None, pads_by_net={})
     r = _connector_grazes_foreign_copper([_seg(P_NET, via_clear - 0.12)], pcb_vo, P_NET, N_NET, cfg)
     check("own-net via ignored", r is None, "wrongly rejected own via" if r else "")
+
+    # 8. A foreign TRACK is held to the same tolerance.
+    # Mutation: 0.05 mm forgiven there -- a track 0.03 mm too near passes.
+    for near, wanted in ((0.0, False), (0.03, True)):
+        other = Segment(start_x=-1.0, start_y=0.0, end_x=1.0, end_y=0.0, width=WIDTH, layer='F.Cu', net_id=30)
+        pcb_t = PCBData(footprints={}, nets={}, segments=[other], vias=[], board_info=None, pads_by_net={})
+        r = _connector_grazes_foreign_copper([_seg(P_NET, WIDTH + CLEARANCE - near)], pcb_t, P_NET, N_NET, cfg)
+        check(f"a track {near:.2f} mm inside the clearance {'rejected' if wanted else 'passes'}", (r is not None) == wanted)
 
     passed = sum(1 for _, ok in results if ok)
     total = len(results)

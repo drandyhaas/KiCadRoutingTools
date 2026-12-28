@@ -11,9 +11,13 @@ is doing from the machine-readable lines it prints:
                          with why) and one checklist row per planned step
   AUTOROUTE_STEP      -> a row's state (pending / running with its time
                          ticking / done / failed / skipped), its result, and
-                         the rows the run adds (a fanout's next rung, a re-fan)
+                         the rows the run adds (a fanout's next rung, a re-fan,
+                         under the row with_bus the steps of a second chain,
+                         autoroute.WithTheBuses)
   AUTOROUTE_DECISION  -> what the chain chose about a step and why (the rung
                          kept, a route pass kept or not)
+  AUTOROUTE_OUTPUT    -> the best board so far, which stands at the output:
+                         what Apply takes from a run that is stopped
   AUTOROUTE_SUMMARY   -> the shipped board, its open nets and DRC
 
 Selecting a row shows its command line, decisions, summary and log tail. The
@@ -57,9 +61,20 @@ try:
     DEFAULT_PLANE_LAYER_COST = _AR.PLANE_LAYER_COST
 except Exception:                                               # noqa: BLE001
     DEFAULT_EFFORT_FACTOR, DEFAULT_PLANE_LAYER_COST = 2.0, -1.0
-#: --bus-step's default, the one constant both fronts read.
+#: Whether the chain runs with the bus step from the start where nobody says so, the one constant both fronts read.
 import routing_defaults as _RD                                  # noqa: E402
-DEFAULT_BUS_STEP = bool(_RD.BUS_STEP)
+DEFAULT_BUS_STEP = 'on' if _RD.BUS_STEP else 'by_itself'
+#: When the bus step runs: what is saved, what the tab says, what the CLI is told
+BUS_STEP_CHOICES = (('by_itself', "Where a net stays open", None),
+                    ('on', "From the start (--bus-step)", '--bus-step'),
+                    ('off', "Never (--no-bus-step)", '--no-bus-step'))
+
+
+def bus_step_choice(saved):
+    """The key of BUS_STEP_CHOICES that a SAVED setting stands for. It was a box once: ticked, from the start; empty, the default as it was then"""
+    if isinstance(saved, bool):
+        return 'on' if saved else DEFAULT_BUS_STEP
+    return saved if saved in [key for key, *_more in BUS_STEP_CHOICES] else DEFAULT_BUS_STEP
 
 
 def _drc_text(g):
@@ -71,7 +86,7 @@ def _drc_text(g):
         return f"{g.get('drc')} real DRC"
 
 EVENT_TOKENS = ('AUTOROUTE_PLAN', 'AUTOROUTE_STEP', 'AUTOROUTE_DECISION',
-                'AUTOROUTE_SUMMARY', 'AUTOROUTE_ANALYSIS')
+                'AUTOROUTE_OUTPUT', 'AUTOROUTE_SUMMARY', 'AUTOROUTE_ANALYSIS')
 
 _STATE_COLOURS = {
     'running': wx.Colour(0, 90, 200),
@@ -224,17 +239,20 @@ class AutorouteOptionsPanel(wx.Panel):
             "nor the bus step, which moves the parts by its arrays.")
         grid.Add(self.keep_placement, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
-        self.bus_step = wx.CheckBox(self, label="Bus step, experimental (--bus-step)")
-        self.bus_step.SetValue(DEFAULT_BUS_STEP)
+        grid.Add(wx.StaticText(self, label="Bus step (experimental):"), 0, wx.ALIGN_CENTER_VERTICAL)
+        self.bus_step = wx.Choice(self, choices=[label for _key, label, _flag in BUS_STEP_CHOICES])
+        self.bus_step.SetSelection([key for key, *_more in BUS_STEP_CHOICES].index(DEFAULT_BUS_STEP))
         self.bus_step.SetToolTip(
-            "On a board with a ball array, route the buses the bus step finds whole "
+            "On a board with a ball array, the bus step routes the buses it finds whole "
             "(awx/route_bus.py), after the planes and before every fanout; its arrays' "
             "fanouts then run only if it hands no bus on. It takes a minute to an "
             "hour and needs OR-Tools in KiCad's Python (Bus tab, Check Python); without it "
-            "the run goes on without the step. Unticked, every array is "
-            "fanned out (--no-bus-step).")
-        grid.Add(self.bus_step, 0, wx.ALIGN_CENTER_VERTICAL)
-        grid.AddSpacer(0)
+            "the run goes on without the step.\n"
+            "Where a net stays open: the chain runs without it, and where its first sizes leave a net open "
+            "that can be routed, and the board has a bus, the whole chain runs once more with it; "
+            "where that leaves one open too the finer sizes are tried, and the better of the two boards ships.\n"
+            "From the start: one chain, with it. Never: one chain, every array fanned out.")
+        grid.Add(self.bus_step, 0)
         self.match_lengths = wx.CheckBox(self, label="Match lengths (off: --no-match-lengths)")
         self.match_lengths.SetValue(True)
         self.match_lengths.SetToolTip(
@@ -269,7 +287,7 @@ class AutorouteOptionsPanel(wx.Panel):
                 'board_rules': self.board_rules.GetValue(),
                 'floor_first': self.floor_first.GetValue(),
                 'keep_placement': self.keep_placement.GetValue(),
-                'bus_step': self.bus_step.GetValue(),
+                'bus_step': BUS_STEP_CHOICES[max(0, self.bus_step.GetSelection())][0],
                 'match_lengths': self.match_lengths.GetValue(),
                 'write_fill': self.write_fill.GetValue(),
                 'net_priority': self.net_priority.GetValue().strip()}
@@ -282,10 +300,11 @@ class AutorouteOptionsPanel(wx.Panel):
                 self.effort_factor.SetValue(float(cfg['effort_factor']))
             if 'plane_layer_cost' in cfg:
                 self.plane_layer_cost.SetValue(float(cfg['plane_layer_cost']))
-            for key in ('board_rules', 'floor_first', 'keep_placement', 'bus_step',
-                        'match_lengths', 'write_fill'):
+            for key in ('board_rules', 'floor_first', 'keep_placement', 'match_lengths', 'write_fill'):
                 if key in cfg:
                     getattr(self, key).SetValue(bool(cfg[key]))
+            if 'bus_step' in cfg:
+                self.bus_step.SetSelection([key for key, *_more in BUS_STEP_CHOICES].index(bus_step_choice(cfg['bus_step'])))
             if 'net_priority' in cfg:
                 self.net_priority.SetValue(str(cfg['net_priority'] or ''))
         except (TypeError, ValueError):
@@ -315,10 +334,7 @@ class AutorouteOptionsPanel(wx.Panel):
         for key in ('board_rules', 'floor_first', 'keep_placement', 'write_fill'):
             if cfg.get(key):
                 args.append('--' + key.replace('_', '-'))
-        # (said only where it differs from the CLI's default, both read from
-        # routing_defaults.BUS_STEP)
-        if bool(cfg.get('bus_step', DEFAULT_BUS_STEP)) != DEFAULT_BUS_STEP:
-            args.append('--bus-step' if cfg.get('bus_step') else '--no-bus-step')
+        args += [flag for key, _label, flag in BUS_STEP_CHOICES if flag and key == cfg['bus_step']]
         if not cfg.get('match_lengths', True):
             args.append('--no-match-lengths')
         if cfg.get('net_priority'):
@@ -360,7 +376,7 @@ class AutorouteTab(wx.Panel):
         self.rows = []              # one dict per checklist row
         self.between = None         # (what the run does between two steps, as it says it)
         self.plan = None
-        self.summary = None
+        self.summary = self.stands = None
         self.decisions = []
         self.other_lines = []       # the child's prose (and any traceback)
         self.returncode = None
@@ -672,7 +688,7 @@ class AutorouteTab(wx.Panel):
                 # (its grading, mostly: of the step it still counts as running, or between two)
                 self.between = said[2]
                 for row in self.rows:
-                    if row.get('state') == 'running':
+                    if row.get('state') == 'running' and row.get('tool') != 'chain':
                         row['live'] = said[2]
                 return True
             if line.strip():
@@ -693,6 +709,9 @@ class AutorouteTab(wx.Panel):
             row = self._row(p.get('tag'))
             if row is not None:
                 row.setdefault('decisions', []).append(p)
+            return True
+        if tok == 'AUTOROUTE_OUTPUT':
+            self.stands = p
             return True
         if tok == 'AUTOROUTE_SUMMARY':
             self.summary = p
@@ -736,13 +755,18 @@ class AutorouteTab(wx.Panel):
             row['frac'] = None
         self.between = None
         for k in ('n', 'cmd', 'log', 'board', 'input', 'rc', 'seconds', 'summary',
-                  'result', 'error_tail', 'grade', 'kept', 'reason', 'iterations'):
+                  'result', 'error_tail', 'grade', 'kept', 'reason', 'iterations', 'first_seconds'):
             if k in p:
                 row[k] = p[k]
         if state == 'running':
             row['t0'] = time.time()
         if state == 'skipped':
             row['result'] = 'skipped: ' + (p.get('reason') or '')
+        if p.get('steps'):
+            # (a second chain: what it means to run stands under its row, and the bar, all but full, goes back to where the run is now)
+            at = self.rows.index(row) + 1
+            self.rows[at:at] = [dict(r, state='pending', planned=True, parent=tag) for r in p['steps']]
+            self.progress_bar.SetValue(int(100 * self._done()))
         return True
 
     # ----------------------------------------------------------- display
@@ -846,6 +870,9 @@ class AutorouteTab(wx.Panel):
             return
         c = self._counts()
         running = [r for r in self.rows if r.get('state') == 'running']
+        # (a second chain: its row runs as long as its steps do)
+        again = next((r for r in running if r.get('tool') == 'chain'), None)
+        running = [r for r in running if r is not again]
         # (never back: a step the plan did not list makes the whole longer)
         self.progress_bar.SetValue(max(self.progress_bar.GetValue(), int(100 * self._done())))
         el = _fmt_secs(time.time() - (self.t_start or time.time()))
@@ -858,6 +885,8 @@ class AutorouteTab(wx.Panel):
             what = "analysing the board"
         else:
             what = self.between or "between two steps"
+        if again:
+            what = f"the second chain, with the bus step (the first has taken {_fmt_secs(again.get('first_seconds'))}): {what}"
         self.set_status(f"{el} -- {what}; {c['done']} done, {c['failed']} failed, "
                         f"{c['skipped']} skipped, {c['pending']} to go")
 
@@ -958,14 +987,25 @@ class AutorouteTab(wx.Panel):
         s = self.summary or {}
         ok = (self.returncode == 0 and s.get('output') and os.path.isfile(s['output']))
         if self._stopped:
-            self.set_status(f"Stopped after {el}; the work folder keeps what ran.")
-            self._summary_value = "Stopped: no result to apply."
+            b = self.stands or {}
+            ok = bool(b) and os.path.isfile(b['output'])
+            if ok:
+                # (the best board of the passes that had ended, without the steps after it)
+                self.summary = dict(b, final_tag=b['tag'], final_step='the best board so far')
+                self.set_status(f"Stopped after {el}. The best board so far, {b['tag']}: {b['open']} open net(s), "
+                                f"{_drc_text(b)}. Review, then Apply Result to Board, or run it again.")
+                self._summary_value = (f"Stopped before it was done. {self._final_summary(self.summary)}")
+            else:
+                self.set_status(f"Stopped after {el}; the work folder keeps what ran.")
+                self._summary_value = "Stopped before a route pass had ended: no result to apply."
             self._render_info()
         elif ok:
+            chains = s.get('chains') or {}
             self.set_status(
                 f"Finished in {el}: shipped {s.get('final_tag')} -- "
-                f"{s.get('open')} open net(s), {_drc_text(s)}. "
-                f"Review, then Apply Result to Board.")
+                f"{s.get('open')} open net(s), {_drc_text(s)}"
+                + (f"; of two chains the one {chains['ships']} the bus step: {chains['why']}" if chains.get('why') else '')
+                + ". Review, then Apply Result to Board.")
             self._summary_value = self._final_summary(s)
             self._render_info()
         else:
@@ -985,7 +1025,7 @@ class AutorouteTab(wx.Panel):
                 + "--- its last output ---\n" + "\n".join(tail))
             self._shown_row = None
             self._render_info()
-        self.apply_btn.Enable(bool(ok and not self._stopped))
+        self.apply_btn.Enable(bool(ok))
         self.append_log(f"Autorouter finished (exit code {self.returncode}) in {el}\n")
         if self._plan_run:
             self._plan_run = False
@@ -1015,9 +1055,11 @@ class AutorouteTab(wx.Panel):
                                      ('vias', 'via'), ('zones', 'zone'))}
         except OSError:
             pass
+        # (of the chain that ships: a run may have made two, autoroute.WithTheBuses)
+        second = lambda tag: (tag or '').startswith('with_bus:')                             # noqa: E731
         moved = sum(int((r.get('summary') or {}).get('moved') or 0)
                     for r in self.rows
-                    if r.get('tool') in ('decap', 'pose') and r.get('state') == 'done')
+                    if r.get('tool') in ('decap', 'pose') and r.get('state') == 'done' and second(r.get('tag')) == second(s.get('final_tag')))
         open_nets = s.get('open_nets') or []
         lines = [f"Ships {s.get('final_step')} ({s.get('final_tag')}): "
                  f"{s.get('open')} open net(s)"
@@ -1045,6 +1087,9 @@ class AutorouteTab(wx.Panel):
             lines.append(f"Whether {net} is joined could not be judged: no fill model of its pour on {why}, and no KiCad to ask.")
         # (of a DDR memory: whether each byte runs on one layer with its strobe, and every net arrives in time)
         lines += (s.get('memory') or {}).get('said') or []
+        if s.get('chains'):
+            from autoroute import said_of_two
+            lines += [line[0].upper() + line[1:] + '.' for line in said_of_two(s['chains'])]
         if s.get('failed'):
             from autoroute import said_of_failed
             lines.append(said_of_failed(s['failed']) + '.')

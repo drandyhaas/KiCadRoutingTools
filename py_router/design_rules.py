@@ -361,6 +361,7 @@ class RuleItem:
     footprint_lib: Optional[str] = None      # the part's library id, 'lib:name'
     pad_type: Optional[str] = None           # smd | thru_hole | np_thru_hole | connect
     pad_number: Optional[str] = None         # as the file spells it; '' is a pad with no number
+    fab_property: Optional[str] = None       # a pad's, as KiCad names it: 'Heatsink pad', 'None'
     via_type: Optional[str] = None           # through | micro | blind_buried
     groups: FrozenSet[str] = frozenset()
     diff_pair: Optional[str] = None
@@ -704,7 +705,8 @@ def parse_dru(text: str) -> Tuple[List[Rule], List[str]]:
 
 
 # KiCad's error key for what each constraint kind reports (`severity_of`)
-_SEVERITY_KEY = {'edge_clearance': 'copper_edge_clearance', 'hole_size': 'drill_out_of_range'}
+_SEVERITY_KEY = {'edge_clearance': 'copper_edge_clearance', 'hole_size': 'drill_out_of_range',
+                 'physical_clearance': 'clearance', 'physical_hole_clearance': 'hole_clearance'}
 # (KiCad's report type, check_drc's row) of a via below a rule (`via_size_grade`)
 _VIA_SIZE_FLAGS = {'via_diameter': ('via_diameter', 'VIA-SIZE'),
                    'hole_size': ('drill_out_of_range', 'VIA-DRILL-SIZE')}
@@ -735,7 +737,8 @@ def _via_attr(v, key):
 #   Pad_Number (#1660: a string compared as a NetName is, so '1' is not '01' and
 #   a plain number is not a pad number -- `kicad_condition_refusal`),
 #   Reference (#2071: a pad's part, compared as a NetName is, undefined on a
-#   track or via -- what memberOfFootprint() reads, spelled as a property)
+#   track or via -- what memberOfFootprint() reads, spelled as a property),
+#   Fabrication_Property (#2303: a pad's, FAB_PROPERTY_NAMES)
 # Supported functions: hasNetclass, hasExactNetclass, existsOnLayer (a wildcard is
 #   a layer pattern), isMicroVia,
 #   isBlindBuriedVia, isPlated, memberOfFootprint, memberOfGroup,
@@ -767,7 +770,7 @@ _TOKEN = re.compile(r"""
     )""", re.VERBOSE)
 
 _SUPPORTED_PROPS = {'netclass', 'netname', 'net', 'type', 'layer', 'pad_type',
-                    'via_type', 'pad_number', 'reference'}
+                    'via_type', 'pad_number', 'reference', 'fabrication_property'}
 _SUPPORTED_FUNCS = {'hasnetclass', 'hasexactnetclass', 'onlayer', 'existsonlayer',
                     'ismicrovia', 'isblindburiedvia', 'isplated',
                     'memberoffootprint', 'memberofgroup', 'indiffpair',
@@ -1639,6 +1642,12 @@ _PAD_TYPE_NAMES = {'smd': 'SMD', 'thru_hole': 'Through-hole', 'connect': 'Edge c
                    'np_thru_hole': 'NPTH, mechanical'}
 _VIA_TYPE_NAMES = {'through': 'Through', 'micro': 'Micro', 'blind': 'Blind', 'buried': 'Buried',
                    'blind_buried': 'Blind'}
+#: ... and `A.Fabrication_Property` (#2303) for `Pad.fab_property`. A pad that has none
+#: reads 'None'; KiCad 9 does not know 'pressfit' and reads 'None' there too.
+FAB_PROPERTY_NAMES = {'': 'None', 'bga': 'BGA pad', 'fiducial_glob': 'Fiducial, global to board',
+                      'fiducial_loc': 'Fiducial, local to footprint', 'testpoint': 'Test point pad',
+                      'heatsink': 'Heatsink pad', 'castellated': 'Castellated pad',
+                      'mechanical': 'Mechanical pad', 'pressfit': 'Press-fit pad'}
 
 
 def _eval(node, a: RuleItem, b: Optional[RuleItem], layer: Optional[str],
@@ -1734,9 +1743,9 @@ def _cmp_strings(lhs_node, lv: str, rv: str, rhs_node=None) -> bool:
         # on the RIGHT is a wildcard ('A*' == A.Pad_Number does not bind A1).
         return netname_matches(lv, rv, wildcard=rhs_node is not None
                                and rhs_node[0] == 'lit')
-    if prop in ('type', 'pad_type', 'via_type', 'netname', 'reference') or (
+    if prop in ('type', 'pad_type', 'via_type', 'netname', 'reference', 'fabrication_property') or (
             rhs_node is not None and rhs_node[0] == 'prop'
-            and rhs_node[2] in ('type', 'pad_type', 'via_type', 'reference')):
+            and rhs_node[2] in ('type', 'pad_type', 'via_type', 'reference', 'fabrication_property')):
         # KiCad's string compare, as for a net name: case-insensitive, and a
         # literal on the right a wildcard ('T*' binds a through-hole pad)
         return netname_matches(lv, rv, wildcard=rhs_node is not None
@@ -1819,6 +1828,8 @@ def _value(node, a, b, layer, ctx=None):
         if name == 'pad_number':
             return (it.pad_number if it.type == 'pad' and it.pad_number is not None
                     else _UNDEFINED)
+        if name == 'fabrication_property':
+            return (it.fab_property or 'None') if it.type == 'pad' else _UNDEFINED
         if name == 'reference':
             # #2071: a pad reads its part's reference, measured on kicad-cli
             # 10.0.6 (tests/oracle/constraint_agreement.py, part_* rows): a
@@ -2730,6 +2741,7 @@ class DesignRules:
             other_layers=frozenset(l for l in layers if not l.endswith('.Cu')),
             footprint_ref=fp_ref, footprint_lib=fp_lib, pad_type=getattr(pad, 'pad_type', None),
             pad_number=getattr(pad, 'pad_number', None),
+            fab_property=FAB_PROPERTY_NAMES.get(getattr(pad, 'fab_property', ''), 'None'),
             groups=self.groups.get(ref, frozenset()),
             sheet_name=self.sheets.get(ref),
             xy=(getattr(pad, 'global_x', None), getattr(pad, 'global_y', None))
@@ -4330,7 +4342,8 @@ def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
     (``net_ids``): one row per rule, ``{rule, kind, min, nets}`` -- a
     track_width minimum above the fab tier's narrowest track, a via_diameter /
     hole_size minimum above its smallest via, a hole_to_hole one that set the
-    distance its vias kept -- printed one line per set of
+    distance its vias kept, a physical_hole_clearance one that keeps them off
+    the net's own pads (#2303) -- printed one line per set of
     open nets (``what`` they are called). A rule that forbids such a net its
     vias, or its tracks on some layers, is a row of the kind ``disallow via``
     or ``disallow track`` (with ``layers``) and no ``min``; a clearance rule
@@ -4383,13 +4396,19 @@ def _custom_rules_held(config, pcb_data, net_ids, echo: bool, what: str) -> List
             if not r.board_setup:
                 rows.setdefault((r.name, 'hole_clearance', round(mn, 4)), []).append(
                     names.get(nid, str(nid)))
-    bans = {}
+    bans, own = {}, {}
     for ko in getattr(pcb_data, '_net_keepouts', None) or ():
+        if ko.get('from_hole') and names.get(ko['pad_net']) in ko['nets']:
+            # #2303: the net's own vias keep their holes off its own pads
+            own.setdefault((ko['rule'], 'physical_hole_clearance', round(ko['clearance'], 4)), set()).add(ko['pad_net'])
         if ko.get('via_ban') or ko.get('layer_ban'):
             nets = sorted(names[n] for n in set(net_ids) if names.get(n) in ko['nets'])
             on = () if ko.get('via_ban') else tuple(sorted(ko['layers']))
             if nets:
                 bans[ko['rule'], on] = nets
+    for row, its in own.items():
+        if its & set(net_ids):
+            rows[row] = [names[n] for n in its & set(net_ids)]
     out = [{'rule': r, 'kind': k, 'min': v, 'nets': sorted(n)}
            for (r, k, v), n in sorted(rows.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
     by_nets = {}                      # one line per set of open nets
@@ -5316,8 +5335,10 @@ def unread_spacings(rules, pcb_data, holes, nets=None, lays=('track', 'via'),
     """The rules of ``kinds`` that bind copper of a step and ask more of it than
     the step keeps: (rule, kind, why). ``holes``: the distance (mm) it keeps
     between the holes of its vias and every other; by a physical spacing it
-    keeps nothing. ``nets``: the ids of the nets it lays (None: any), ``lays``
-    what it lays of them. A rule about pads alone binds nothing a step lays."""
+    keeps nothing, but for the hole of a via and a pad (#2303,
+    `net_keepouts.derive_hole_spacings`). ``nets``: the ids of the nets it lays
+    (None: any), ``lays`` what it lays of them. A rule about pads alone binds
+    nothing a step lays."""
     mine = [(r, k, float(r.constraints[k]['min'])) for r in rules.rules for k in kinds
             if (r.constraints.get(k) or {}).get('min') and not r.unsupported and rules.severity_of(k) != 'ignore'
             and not (k == 'hole_to_hole' and ('via' not in lays or r.constraints[k]['min'] <= holes + 1e-6
@@ -5357,12 +5378,17 @@ def unread_spacings(rules, pcb_data, holes, nets=None, lays=('track', 'via'),
         meets = ('via',) if kind == 'hole_to_hole' else ('track', 'via')
         ctx = (kind, rules._net_name_set())
         by_layer = r.layer_clause is not None or _layer_dependent(r.condition)
+        # (the hole of a via is held off the pads; what is left of such a rule is that hole and a track or a via, and a pad's
+        # hole and a track)
+        held = kind == 'physical_hole_clearance'
         if 'diffpair' in (r.condition_src or '').lower() or any(
                 _rule_matches(r, a, b, l, copper, ctx) for l in (copper if by_layer else copper[:1])
-                for a in items(own, what, l) for b in items(every, meets, l) + list(pads.values())):
+                for a in items(own, what, l) for b in items(every, ('via',) if held and a.type == 'track' else meets, l) + [
+                    p for p in pads.values() if not held or a.type == 'track' and p.pad_type in ('thru_hole', 'np_thru_hole')]):
             out.append((r, kind, f"{kind} min {least:g} mm: " + (
                 f"this step keeps the holes of its vias {holes:g} mm from every other, and no more for a rule "
                 f"that names some of them; check_drc grades it" if kind == 'hole_to_hole' else
+                "the holes of the vias laid are kept off pads alone, not off tracks or one another; check_drc grades it" if held else
                 "no routing step keeps copper off by it, and check_drc does not grade it")))
     return out
 
@@ -5420,6 +5446,12 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
             rules.net_keepouts = list(rules.net_keepouts) + derive_mating_keepouts(pcb_data)
         except Exception as e:                                 # noqa: BLE001
             rules.notes.append(f"edge-connector keep-outs not derived ({e})")
+        try:
+            # and no other net in an opening drawn in the solder mask round pads
+            from net_keepouts import derive_mask_openings
+            rules.net_keepouts = list(rules.net_keepouts) + derive_mask_openings(pcb_data)
+        except Exception as e:                                 # noqa: BLE001
+            rules.notes.append(f"openings drawn in the solder mask not kept free ({e})")
         try:
             # and no other net between a converter and its coil
             from net_keepouts import derive_converter_ways

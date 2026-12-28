@@ -162,9 +162,10 @@ laptop's files at their own paths.
 ### The bus step on a real board
 
 `route_bus.py` is the bus step of the production chains: the
-`/plan-pcb-routing` skill's Step 1a, the GUI's Bus tab, and, with
-`--bus-step`, `py_router/autoroute.py`'s step 2a; each runs it as the skill
-does. It takes a board
+`/plan-pcb-routing` skill's Step 1a, the GUI's Bus tab, and
+`py_router/autoroute.py`'s step 2a, with `--bus-step` from the start, else in
+the second chain it runs where the first leaves a net open; each runs it as the
+skill does. It takes a board
 as the chain hands it on, finds its buses, and writes the board back with
 them laid, in the board's own frame:
 
@@ -3672,11 +3673,12 @@ With nothing supplied, as on the benches:
 Ordered, highest value first. An item leaves this list when it is done or
 abandoned with a measurement. Untried ideas live here and nowhere else.
 
-### First, the bus step on by default
+### First, the bus step from the start by default
 
-The step is in the production chains: `autoroute.py --bus-step`, the
-`/plan-pcb-routing` skill's Step 1a, the Bus tab. It is off by default
-(`routing_defaults.BUS_STEP`). Left before it is on:
+The step is in the production chains: `autoroute.py` (where its chain leaves a net
+open, or from the start with `--bus-step`), the `/plan-pcb-routing` skill's Step 1a,
+the Bus tab. It does not run from the start by default
+(`routing_defaults.BUS_STEP`). Left before it does:
 
 1. **The gate.** The full chain with and without the step on the recorded boards
    that have a bus: open nets and real DRC not worse, the bus's vias down, paired

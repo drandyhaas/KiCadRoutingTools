@@ -23,12 +23,14 @@ VIA_DRILL = 0.3  # mm
 FAB_TIER = 'auto'        # 'standard' | 'advanced' | 'auto'
 ESCALATION = 'fab'       # 'off' | 'board' | 'fab'
 
-# Whether the full-route ways run the bus step, EXPERIMENTAL, on every board
-# where it finds a bus: autoroute's step 2a (its --bus-step / --no-bus-step
-# default, and the Autorouter tab's box), and the plan checker's R21, which then
+# Whether the full-route ways run the bus step, EXPERIMENTAL, FROM THE START on
+# every board where it finds a bus: autoroute's step 2a (what --bus-step says of
+# one run, and the Autorouter tab's choice), and the plan checker's R21, which then
 # refuses a plan that leaves such a bus to the fanouts (its --bus-step /
-# --no-bus-step default). Off, autoroute fans every array out as before and R21
-# holds every plan; the skill's own Step 1a and the Bus tab run the step either way.
+# --no-bus-step default). Off, autoroute's chain fans every array out and turns to
+# the step by itself where that leaves a net open (autoroute.WithTheBuses),
+# and R21 holds every plan; the skill's own Step 1a and the Bus tab run the step
+# either way.
 BUS_STEP = False
 
 # Grid parameters
@@ -267,6 +269,11 @@ BGA_TRACK_WIDTH = 0.3  # mm
 BGA_CLEARANCE = 0.25  # mm
 BGA_VIA_SIZE = 0.5  # mm
 BGA_VIA_DRILL = 0.3  # mm
+
+# How far from the supply pin it serves a routing step may set a decoupling
+# capacitor, pad edge to pin edge (placement/fanout_clearance): one that stands
+# farther already may move, and get no farther.
+DECAP_REACH = 2.0  # mm
 BGA_EXIT_MARGIN = 0.5  # mm
 BGA_DIFF_PAIR_GAP = 0.1  # mm
 

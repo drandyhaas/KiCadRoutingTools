@@ -272,19 +272,23 @@ def _touching_ends(board, segments, net_id, config):
 
 def _mask_openings(board):
     """{outer copper layer: (its solder-mask openings that reach farther than the copper they open, their (x, y, reach,
-    net) as an array)}"""
+    net) as an array)}, those that are drawn or a pad without copper has among them"""
     import numpy as np
+    from mask_artwork import board_drawn_openings
     from paste_apertures import mask_openings
     out, more = {}, getattr(board.board_info, 'mask_to_copper_clearance', 0.0) or 0.0     # (the project's distance off one)
     for o in mask_openings(board):
         if o.margin + more > 0.0:
             out.setdefault(o.layer[0] + '.Cu', []).append(replace(o, margin=o.margin + more))
-    return {L: (got, np.array([(*o.centre, o.reach, o.net_id) for o in got], dtype=float)) for L, got in out.items()}
+    for o in board_drawn_openings(board):
+        if o.nets or o.kind != 'pad':
+            out.setdefault(o.layer, []).append(replace(o, margin=more))
+    return {L: (got, np.array([(*o.centre, o.reach, getattr(o, 'net_id', 0)) for o in got], dtype=float)) for L, got in out.items()}
 
 
 def _mask_room(openings, net_id, track, top):
-    """How far from its centre line `track` may reach before it enters a solder-mask opening of another net's pad beside
-    it (KiCad's solder_mask_bridge); one it lies in already does not count. `top`: the widest it is asked for"""
+    """How far from its centre line `track` may reach before it enters a solder-mask opening of other nets beside it
+    (KiCad's solder_mask_bridge); one it lies in already does not count. `top`: the widest it is asked for"""
     import numpy as np
     if track.layer not in openings:
         return math.inf
@@ -293,7 +297,8 @@ def _mask_room(openings, net_id, track, top):
     dx, dy = at[:, 0] - track.start_x, at[:, 1] - track.start_y
     t = np.clip((dx * vx + dy * vy) / max(vx * vx + vy * vy, 1e-18), 0.0, 1.0)
     near = np.flatnonzero((np.hypot(dx - t * vx, dy - t * vy) < at[:, 2] + top / 2.0) & (at[:, 3] != net_id))
-    rooms = (got[i].track_distance(track.start_x, track.start_y, track.end_x, track.end_y) for i in near.tolist())
+    rooms = (got[i].track_distance(track.start_x, track.start_y, track.end_x, track.end_y) for i in near.tolist()
+             if net_id not in getattr(got[i], 'nets', ()))
     return min((r for r in rooms if r >= track.width / 2.0 - 1e-6), default=math.inf)
 
 

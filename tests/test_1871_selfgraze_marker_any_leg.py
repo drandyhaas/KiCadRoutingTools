@@ -57,7 +57,7 @@ def merged_of(markers):
     real = (dpm.candidate_terminal_chains, dpm._route_chain_attempt,
             dpm.build_diff_pair_leg_obstacles, diff_pair_routing.seam_reask_chain_leg)
     dpm.candidate_terminal_chains = lambda terminals: [list(terminals)]
-    dpm._route_chain_attempt = lambda state, pair, name, chain: (legs, [])
+    dpm._route_chain_attempt = lambda state, pair, name, chain, *_own_pitch: (legs, [])
     dpm.build_diff_pair_leg_obstacles = lambda *a, **k: None
     diff_pair_routing.seam_reask_chain_leg = lambda *a, **k: None
     state = SimpleNamespace(

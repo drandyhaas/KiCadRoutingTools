@@ -31,8 +31,8 @@ from kicad_parser import PCBData, Pad
 from routing_config import GridRouteConfig, GridCoord, DiffPairNet
 from diff_pair_routing import (
     route_diff_pair_with_obstacles, get_pair_end_direction, _pn_tracks_cross,
-    _DRC_CLEARANCE_MARGIN, _routing_copper_layers, _seg_to_seglist_min_edge,
-    _route_direct_coupled_middle, pads_reach
+    _routing_copper_layers, _seg_to_seglist_min_edge,
+    _route_direct_coupled_middle, _routed_length, pads_reach
 )
 from layer_swap_fallback import add_own_stubs_as_obstacles_for_diff_pair, rank_fallback_layers
 from stub_layer_switching import apply_bare_pad_target_via, bare_pad_stubs_refusal
@@ -542,7 +542,10 @@ def _fans_fit(pcb_data, fans, relocated_pads, config) -> bool:
         return (clearance if a == b
                 else config.pair_clearance(a, b, kind='stack'))
     h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
-    margin = _DRC_CLEARANCE_MARGIN
+    from layer_swap_optimization import _DRC_CLEARANCE_MARGIN as margin
+    from net_queries import KICAD_DRC_EPSILON_MM
+    # (two holes too near are no graze a later step moves a via off: KiCad's own tolerance, as a share of the distance)
+    hole_margin = KICAD_DRC_EPSILON_MM / max(h2h, 1e-9)
     # A fan entry's via is None when apply_bare_pad_target_via REUSED an existing
     # same-net via (#282) instead of drilling a new one - there is no new via to
     # validate (the reused via is already committed and gets checked as an
@@ -560,7 +563,7 @@ def _fans_fit(pcb_data, fans, relocated_pads, config) -> bool:
             if check_via_via_overlap(v, w, _via_clr(v.net_id, w.net_id),
                                      margin)[0]:
                 return False
-            if h2h and check_via_drill_overlap(v, w, h2h, margin)[0]:
+            if h2h and check_via_drill_overlap(v, w, h2h, hole_margin)[0]:
                 return False
         # Drill hole-to-hole is net-INDEPENDENT at the fab (#282), so unlike the
         # body checks the drill pass excludes nothing (mirrors
@@ -571,7 +574,7 @@ def _fans_fit(pcb_data, fans, relocated_pads, config) -> bool:
             if check_via_via_overlap(v, ev, _via_clr(v.net_id, ev.net_id),
                                      margin)[0]:
                 return False
-            if h2h and check_via_drill_overlap(v, ev, h2h, margin)[0]:
+            if h2h and check_via_drill_overlap(v, ev, h2h, hole_margin)[0]:
                 return False
         for pads in pcb_data.pads_by_net.values():
             for pad in pads:
@@ -589,7 +592,7 @@ def _fans_fit(pcb_data, fans, relocated_pads, config) -> bool:
                 pad_margin = margin if pad_clr == pad_base else 0.0
                 if check_pad_via_overlap(pad, v, pad_clr, routing_layers, pad_margin)[0]:
                     return False
-                if h2h and check_pad_drill_via_overlap(pad, v, h2h, margin)[0]:
+                if h2h and check_pad_drill_via_overlap(pad, v, h2h, hole_margin)[0]:
                     return False
         for seg in pcb_data.segments:
             if seg.net_id == v.net_id:
@@ -1048,6 +1051,14 @@ def _switch_blocked_terminal_stubs(state, pair: DiffPairNet, terminals):
     return switched
 
 
+def two_single_lines_mm(terminals: List[Tuple[Pad, Pad]]) -> float:
+    """What two single lines between TERMINALS would ask for (`diff_pair_custody.way_asked_mm`): twice the straight way
+    from one to the next in the shortest order, at 0, 45 and 90 degrees."""
+    at = [_terminal_center(t) for t in candidate_terminal_chains(terminals)[0]]
+    return 2 * sum(max(dx, dy) + (math.sqrt(2) - 1) * min(dx, dy)
+                   for dx, dy in ((abs(a[0] - b[0]), abs(a[1] - b[1])) for a, b in zip(at, at[1:])))
+
+
 def _route_terminal_set(state, pair: DiffPairNet, pair_name: str,
                         terminals: List[Tuple[Pad, Pad]]):
     """Route a fixed set of terminals as a coupled chain, trying alternative
@@ -1061,10 +1072,19 @@ def _route_terminal_set(state, pair: DiffPairNet, pair_name: str,
     if len(terminals) < 2:
         return None, None, []
     chains = candidate_terminal_chains(terminals)
-    for attempt, chain in enumerate(chains):
+
+    def tries():
+        """the orders of the chain one by one, and where none is laid and a leg of one came too near a net still to come,
+        all once more on maps that hold those nets as the pair needs (_route_chain_attempt)"""
+        state.leg_refused = False
+        yield from ((chain, False) for chain in chains)
+        if state.leg_refused:
+            yield from ((chain, True) for chain in chains)
+    for attempt, (chain, own_pitch) in enumerate(tries()):
         if attempt > 0:
-            print(f"  Trying alternative chain order ({attempt + 1}/{len(chains)})...")
-        leg_results, se_terminals = _route_chain_attempt(state, pair, pair_name, chain)
+            print(f"  Trying alternative chain order ({attempt % len(chains) + 1}/{len(chains)}"
+                  f"{', further off the nets to come' if own_pitch else ''})...")
+        leg_results, se_terminals = _route_chain_attempt(state, pair, pair_name, chain, own_pitch)
         if leg_results is not None:
             if not leg_results:
                 # Every leg was electrically short - nothing coupled to merge,
@@ -1114,8 +1134,18 @@ def _route_terminal_set(state, pair: DiffPairNet, pair_name: str,
 
 
 def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
-                         chain: List[Tuple[Pad, Pad]]):
+                         chain: List[Tuple[Pad, Pad]], own_pitch: bool = False):
     """Route one chain ordering leg by leg.
+
+    A leg is searched on a map that holds the pads and stubs of the nets still
+    to come as for ONE track, half the pair's pitch nearer than the pair may
+    come, and the gate its route passes sees exactly what is too near
+    (`_connector_grazes_foreign_copper`). A leg refused there is asked for once
+    more on a map that holds them as the pair needs, with OWN_PITCH every leg is,
+    and the chain is laid only where it asks for no more than two single lines.
+    Not on such maps from the first: their stamps are careful at a pad's
+    corners, and with them alone the pairs of a crowded board ran side by side
+    for 64 % of their way instead of 78.
 
     Returns (leg_results, se_terminals): leg_results is the list of coupled leg
     results (possibly empty if every leg was electrically short), se_terminals is
@@ -1214,7 +1244,8 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                 exclude_cells=corridor_cells, exempt_capsules=capsules,
                 exempt_pads=leg_pad_ids)
 
-        def leg_map():
+        def leg_map(own_pitch=own_pitch):
+            """(the leg's map, the stubs about); OWN_PITCH: the nets still to come held as the pair needs"""
             return build_diff_pair_obstacles(
                 state.diff_pair_base_obstacles, pcb_data, config,
                 state.routed_net_ids, state.remaining_net_ids,
@@ -1222,7 +1253,7 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                 state.gnd_net_id, state.track_proximity_cache, state.layer_map,
                 state.diff_pair_extra_clearance,
                 add_own_stubs_func=leg_own_obstacles,
-                net_obstacles_cache=state.net_obstacles_cache,
+                net_obstacles_cache=None if own_pitch else state.net_obstacles_cache,
                 ripped_route_layer_costs=state.ripped_route_layer_costs,
                 ripped_route_via_positions=state.ripped_route_via_positions)
 
@@ -1234,34 +1265,46 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                 and tgt_dir[0] * (centers[i + 2][0] - centers[i + 1][0]) + tgt_dir[1] * (centers[i + 2][1] - centers[i + 1][1]) > 0):
             sides = [dict(flip_target=True)] + ([dict(flip_source=True, flip_target=True)] if forced_dir_next is None else []) + sides
 
-        def lay_leg(side):
-            """(the leg's coupled route on a map built now, why it is none, that map), its ends turned as SIDE says"""
-            obstacles, unrouted_stubs = leg_map()
-            result = route_diff_pair_with_obstacles(
-                pcb_data, pair, config, obstacles, state.base_obstacles,
-                unrouted_stubs, endpoints=endpoints,
-                forced_source_dir=forced_dir_next,
-                swap_allowed_ends=swap_ends, **side)
+        def refused(result):
+            """whether a way of the leg was refused for a net still to come, held on the leg's map as for one track"""
+            its = {(result or {}).get('graze_net_id'), *((result or {}).get('refused_at') or ())}
+            its = its.intersection(state.net_obstacles_cache or (), state.remaining_net_ids)
+            state.leg_refused |= bool(its)
+            return bool(its)
 
-            failed_reason = None
+        def why_none(result):
+            """why the leg's route is none, None where it is one"""
             if not result or result.get('failed') or result.get('probe_blocked'):
-                failed_reason = "could not route"
-            elif _pn_tracks_cross(result.get('new_segments', []), pair.p_net_id, pair.n_net_id):
+                return "could not route"
+            if _pn_tracks_cross(result.get('new_segments', []), pair.p_net_id, pair.n_net_id):
                 # Wrapping legs can fold back on themselves - never commit a crossing leg
-                failed_reason = "crosses itself"
-            elif _crosses_committed_legs(result.get('new_segments', []), committed_segments):
+                return "crosses itself"
+            if _crosses_committed_legs(result.get('new_segments', []), committed_segments):
                 # A wrap-around leg can cross an earlier leg's tracks inside the
                 # shared terminal's corridor exemption (issue #56)
-                failed_reason = "crosses an earlier leg"
-            elif _pn_self_overlaps(result.get('new_segments', []), pair.p_net_id,
-                                   pair.n_net_id, config, pcb_data):
+                return "crosses an earlier leg"
+            if _pn_self_overlaps(result.get('new_segments', []), pair.p_net_id,
+                                 pair.n_net_id, config, pcb_data):
                 # The leg's P/N pinch below clearance -- against its own connectors or
                 # the partner's carried-through fanout stub (#215); no hybrid fallback
                 # here, so reject and let it go single-ended
-                failed_reason = "P/N graze below clearance"
-            elif result.get('target_base_dir') is None:
-                failed_reason = "missing target direction"
-            return result, failed_reason, obstacles
+                return "P/N graze below clearance"
+            return "missing target direction" if result.get('target_base_dir') is None else None
+
+        def lay_leg(side):
+            """(the leg's coupled route on a map built now, why it is none, that map), its ends turned as SIDE says"""
+            got = []
+            for own in (True,) if own_pitch else (False, True):
+                obstacles, unrouted_stubs = leg_map(own)
+                got.append((route_diff_pair_with_obstacles(
+                    pcb_data, pair, config, obstacles, state.base_obstacles,
+                    unrouted_stubs, endpoints=endpoints,
+                    forced_source_dir=forced_dir_next,
+                    swap_allowed_ends=swap_ends, **side), obstacles))
+                if not refused(got[-1][0]):
+                    break
+            result, obstacles = min((g for g in got if why_none(g[0]) is None), key=lambda g: _routed_length(g[0]), default=got[-1])
+            return result, why_none(result), obstacles
 
         for side in sides:
             result, failed_reason, obstacles = lay_leg(side)
@@ -1367,6 +1410,15 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
             print(f"  Chain FAILED: layer-change via at ({_v.x:.3f},{_v.y:.3f}) lands "
                   f"{_sh:.3f}mm inside the clearance of {_what} (issue #2077) - "
                   f"ripping {len(leg_results)} committed leg(s)")
+            rip_attempt()
+            return None, []
+    if own_pitch and leg_results:
+        # (a pair at any price is none: with the neighbours' ground kept free one went 113 mm round for 55 straight, and
+        # its neighbour with it, where two single lines took 60)
+        from diff_pair_custody import way_asked_mm
+        asked = way_asked_mm(state, pair_name, pair, dict.fromkeys((pair.p_net_id, pair.n_net_id), leg_results[-1]))
+        if asked > two_single_lines_mm(chain):
+            print(f"  The pair's way asks for {asked:.1f} mm, two single lines for {two_single_lines_mm(chain):.1f}: not laid")
             rip_attempt()
             return None, []
     return leg_results, se_terminals

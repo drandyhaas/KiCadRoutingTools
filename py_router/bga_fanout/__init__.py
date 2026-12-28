@@ -975,7 +975,8 @@ def manage_vias(
     _edge_gate = BoardEdgeGate(pcb_data, laid_copper_edge_clearance(pcb_data, clearance))
     _filled_gate = FilledCopperGate(pcb_data)
     from check_drc import HoleRuleGate
-    _hole_gate = HoleRuleGate(pcb_data)        # #1853
+    from bga_fanout.geometry import moved_later
+    _hole_gate = HoleRuleGate(pcb_data, later=moved_later(pcb_data))        # #1853
     from net_keepouts import via_ban_rule
     _banned = {}                               # {net name: the rule that allows its net no via}
 
@@ -3348,12 +3349,11 @@ def _generate_bga_fanout_core(footprint: Footprint,
             progress_callback(0, 0, f"BGA fanout {_ref_prog}: {what}")
 
     # #581: an active (> 0) same-net pad via clearance forbids via-in-pad, so
-    # an under-pad escape runs in DOG-BONE mode (#128: via in the diagonal
-    # inter-ball gap) instead. Explicit param wins; None auto-reads the record
-    # a chain step persisted into the sibling .kicad_pro. The 'auto' fallback
-    # re-enters this function with escape_method='underpad' and the resolved
-    # value forwarded, so it is remapped there too. The channel engine places
-    # no via-in-pad and is untouched.
+    # the escape runs in DOG-BONE mode (#128: via in the diagonal inter-ball
+    # gap): the under-pad one, and the channel engine's, which puts a via in
+    # each ball it leads out on another layer and laid them there all the
+    # same. Explicit param wins; None auto-reads the record a chain step
+    # persisted into the sibling .kicad_pro.
     if same_net_pad_clearance is None:
         from protected_nets import read_snpc_for_pcb_data as _read_snpc581
         same_net_pad_clearance = _read_snpc581(pcb_data)
@@ -3368,9 +3368,9 @@ def _generate_bga_fanout_core(footprint: Footprint,
     if cancel_check and cancel_check():
         return [], [], [], []
 
-    if same_net_pad_clearance > 0 and escape_method == 'underpad':
+    if same_net_pad_clearance > 0 and escape_method in ('auto', 'channel', 'underpad'):
         print(f"  Same-net pad via clearance {same_net_pad_clearance:g}mm "
-              f"(#581): under-pad escape runs dog-bone (no via-in-pad)")
+              f"(#581): the escape runs dog-bone (no via-in-pad)")
         escape_method = 'dogbone'
     # the joint escape engine takes the same rule as its own dog-bone mode:
     # the method stays 'jointescape', so the frames and passes below keep it
@@ -5792,6 +5792,9 @@ def _generate_bga_fanout_all(footprint: Footprint,
     if same_net_pad_clearance is None:
         from protected_nets import read_snpc_for_pcb_data as _read_snpc581
         same_net_pad_clearance = _read_snpc581(pcb_data)
+    # ... or a rule of the board against vias in or beside its pads (#2303)
+    from net_keepouts import own_pad_spacing
+    same_net_pad_clearance = max(same_net_pad_clearance, own_pad_spacing(pcb_data, footprint, via_size, via_drill))
     _ref = getattr(footprint, 'reference', '?')
     # The plane under the array (plane_lattice): a pour over it that cannot
     # pass between two of this fanout's vias one pitch apart is islands under
@@ -6311,7 +6314,7 @@ def main():
                              'Automatic when the gap between balls cannot hold the track at '
                              'clearance (#1518).')
     parser.add_argument('--same-net-pad-clearance', type=float, default=None,
-                        help='#581: > 0 forbids via-in-pad entirely (under-pad escapes and '
+                        help='#581: > 0 forbids via-in-pad entirely (every escape and the '
                              'plane drops run dog-bone; balls with no legal off-pad via site '
                              'fail visibly) and is recorded in the sibling .kicad_pro so later '
                              'chain steps inherit it. -1 explicitly allows via-in-pad. '

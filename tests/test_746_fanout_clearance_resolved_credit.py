@@ -160,6 +160,8 @@ from placement import fanout_clearance as FC
 from placement.fanout_clearance import repair_fanout_clearance
 from synth import make_net, make_pad, make_pcb, make_seg, make_via
 
+FC._smaller_vias = lambda *_a: ()       # (no via is drawn smaller here: test_a_smaller_via_frees_a_part)
+
 # --- the rig, and every number it is worth --------------------------------
 CLEAR = 0.1                 # place_fanout_clearance.py's own --help example
 CU = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
