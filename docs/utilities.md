@@ -3400,12 +3400,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (`route_floor`, or `route_least` with `--board-rules`). It begins with one pass
    from the best board so far (`route_floor_on`), where one of the nets still open has
    a way there at these sizes (`ways_on.ways_from`, asked in seconds): the pass joins it
-   in the time of a second pass, and every other net keeps the wider sizes. A net that
-   other tracks shut in is given the ground round its pads: what the chain has laid
-   within 2 mm of them is taken up (`routing_defaults.GIVE_WAY_REACH`), and the pass plans
-   it all together with that net. The router alone lifts one net at a time for another,
-   and round such a pad several have to move at once. Where no net has a way, or one
-   stays open all the same, the whole step
+   in the time of a second pass, and every other net keeps the wider sizes. Where no net
+   has a way, or one stays open all the same, the whole step
    is routed again from the board it started on (two passes, all layers of planes
    forbidden to the first), the
    skill's congestion escalation; a narrower rung ships only when it ranks above the
@@ -3430,6 +3426,15 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    ... under the pass's row), its router iterations summed for the effort
    budget and the pass graded and kept as one.
 
+   A pass that goes on from a board with nets open gives a net that other tracks shut in
+   the ground round its pads: what the chain has laid within 2 mm of them is taken up
+   (`routing_defaults.GIVE_WAY_REACH`), where the net has its way then, and the pass
+   plans it all together with that net. The router alone lifts one net at a time for
+   another, and round such a pad several have to move at once. So begin the second pass
+   of every rung, the standard sizes' too, the one a narrower rung begins with, and the
+   first of `--finish`. Where there is nothing to take up, the second pass goes on from
+   the board as it stands.
+
    No pass moves a routed differential pair. But a pair is not worth a net: where one
    has a way from the best board only without the stretch of a pair round a pad of its
    own, what lies within 2 mm of that pad is taken up (`routing_defaults.GIVE_WAY_REACH`),
@@ -3446,8 +3451,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    for one last pass from the best board (`route_unpaired`): a pair takes room along its
    whole way, not only round one pad. Never a pair with a track of the given board or a
    locked one, nor one recorded as matched in length or with an impedance. The run's last
-   lines name the pair and how much of it still runs side by side. A board for which
-   something was taken up ships only with fewer nets open.
+   lines name the pair and how much of it still runs side by side. A board for which a
+   pair gave way, whole or in part, ships only with fewer nets open.
 7. **The supplies that lie in tracks** (`autoroute.lay_supplies`), on the finished
    board of four layers and more: `supply_blocks.py` gives each supply designers
    would pour (`poured_supplies.py`: 17 pads on four layers, 10 on six, 6 on

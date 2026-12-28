@@ -13,6 +13,9 @@ there, one pass of 12 seconds planned them all together and joined every one.
 2. IN THE CHAIN (autoroute.route_passes): the pass a finer size begins with goes on from the best board without them; so does one more when every other
    pass is done, and the very last, in which a differential pair gives way too. No pass runs twice from the same board, and each ships only with fewer
    nets open than the board it went on from.
+3. ...and before any finer size the SECOND PASS, at the sizes of the first: of 29 boards with such a net open after the first it closes 12, where one that
+   lifts a net at a time closed one. Where there is nothing to clear it is the second pass it was. With --finish the first pass goes on from a board with
+   nets open as well, and begins so too.
 """
 import contextlib
 import io
@@ -93,7 +96,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # ---- 2
 class Scripted(AP.ChainEvents):
-    """a chain whose passes end as LEAVES says, {tag: a grade}, and whose open nets have the WAYS it says, {(board, the last pass?): ways_from's answer}"""
+    """a chain whose passes end as LEAVES says, {tag: a grade}, and whose open nets have the WAYS it says, {(board, the last pass?): ways_from's answer},
+    {(board, the last pass?, every pass done?): ...} where that makes a difference"""
 
     def __init__(self, leaves, ways):
         self.cur, self.steps, self.leaves, self.ways, self.last_iterations, self.runs, self.asked = 'start', [], leaves, ways, 10, [], []
@@ -113,17 +117,17 @@ class Scripted(AP.ChainEvents):
     def ways_from(self, board, nets, pairs, sizes, last=False, since=None, tried=False):
         self.asked.append((board, last, since))
         self.tried.append(tried)
-        return {**NONE, **self.ways.get((board, last), {})}
+        return {**NONE, **self.ways.get((board, last, tried), self.ways.get((board, last), {}))}
 
 
 def g(*nets, drc=0, joins=0):
     return dict(open=len(nets), drc=drc, joins=joins, open_nets=[*nets])
 
 
-def passes(leaves, ways, finish=False):
+def passes(leaves, ways, finish=False, sizes=2):
     """(the board that ships, [(tag, the board it starts from)], what was taken up, the chain)"""
     a = dict(clearance=0.12, track=0.12, via=0.45, drill=0.2, grid=0.1, power_nets=[], congested=False, globs={}, size_rungs=[
-        dict(name='standard', clearance=0.12, track=0.12), dict(name='floor', clearance=0.1, track=0.1)])
+        dict(name='standard', clearance=0.12, track=0.12), dict(name='floor', clearance=0.1, track=0.1)][:sizes])
     ch, taken, real = Scripted(leaves, ways), [], AP.take_up_laid
     AP.take_up_laid = lambda ch, before, after, names, tag, parent, said=None, within=None, near=None: taken.append((before, after, near, parent, said(names, 3, 1))) or f'{after}, {tag}'
     try:
@@ -143,14 +147,14 @@ check('2. a finer size begins on the best board with the ground round the pads c
 check('2. ...of what the chain has laid, round each net\'s own pads, and it is said on the row of the pass', [t[:4] for t in taken] == [("the chain's input", 'route_p2', {'IN': [(5, 10)], 'OUT': [(5, 10), (15, 10)]}, 'route_floor_on')]
       and '2 mm of 2 pad(s)' in taken[0][4] and '3 track(s), 1 via(s) of 2 net(s)' in taken[0][4], taken)
 leaves = {**std, 'route': g('S', 'T', 'U'), 'route_floor_on': g('T', 'V'), 'route_floor': g('S'), 'route_floor_p2': g('S'), 'route_on': g('S'), 'route_last': g()}
-best, runs, taken, ch = passes(leaves, {('route_p2', False): ground, ('route_floor', False): ground, ('route_floor', True): {**ground, 'without': [['A_P', 'A_N', [[5, 10]]]]}})
+best, runs, taken, ch = passes(leaves, {('route_p2', False): ground, ('route_floor', False, True): ground, ('route_floor', True): {**ground, 'without': [['A_P', 'A_N', [[5, 10]]]]}})
 check('2. as many open: that board does not ship, the step is laid anew; when all is done one more goes on from the best board then, and the very last with a pair giving way as well',
       runs == FIRST + [('route_floor_on', 'route_p2, ground_cleared')] + ANEW + [('route_on', 'route_floor, ground_cleared'), ('route_last', 'route_floor, ground_cleared, pair_stretches')] and best == 'route_last', runs)
-check('2. ...those two are told that every pass left the nets open', ch.tried == [False, True, True], ch.tried)
+check('2. ...those two are told that every pass left the nets open', ch.tried == [False, False, False, True, True], ch.tried)
 best, runs, taken, ch = passes({**std, 'route': g('S', 'T', 'U'), 'route_floor_on': g('S', 'T'), 'route_floor': g('S', 'T', 'V'), 'route_floor_p2': g('S', 'T', 'V')}, {('route_p2', k): ground for k in (False, True)})
 check('2. nothing better came of the step laid anew: the same pass from the same board does not run again', [r[0] for r in runs] == ['route', 'route_p2', 'route_floor_on', 'route_floor', 'route_floor_p2'] and best == 'route_p2'
       and all('went on from there before' in ch.skipped[t] for t in AP.LAST_PASSES), (runs, ch.skipped))
-best, runs, taken, ch = passes({**leaves, 'route_on': g(), 'route_floor_on': g('S', 'T')}, {('route_floor', False): ground})
+best, runs, taken, ch = passes({**leaves, 'route_on': g(), 'route_floor_on': g('S', 'T')}, {('route_floor', False, True): ground})
 check('2. the first of the two closes the board: the second says why it did not run', best == 'route_on' and ch.skipped['route_last'] == 'no open net left', (runs, ch.skipped))
 best, runs, taken, ch = passes({**std, 'start': g('S', 'T'), 'route_floor_on': g()}, {('start', False): ground}, finish=True)
 check('2. --finish: what the board that chain began with has is not taken up', taken and taken[0][0] == 'given' and {since for _b, _l, since in ch.asked} == {'given'}, (taken, ch.asked))
@@ -162,6 +166,23 @@ try:
 finally:
     AP.route_passes, AP.Chain = real
 check('2. ...that is the one --given names, without it the board it is handed', made == ['the start', 'given'], made)
+
+# ---- 3
+best, runs, taken, ch = passes({'route': g('S', 'T'), 'route_p2': g()}, {('route', False): ground})
+check('3. the second pass goes on from the first with the ground round the pads cleared: it closes the board, and no finer size runs', runs == [('route', 'start'), ('route_p2', 'route, ground_cleared')] and best == 'route_p2'
+      and [t[:4] for t in taken] == [("the chain's input", 'route', {'IN': [(5, 10)], 'OUT': [(5, 10), (15, 10)]}, 'route_p2')], (runs, taken))
+best, runs, taken, ch = passes({'route': g('S', 'T'), 'route_p2': g('S', 'V'), 'route_floor_on': g()}, {('route', False): ground})
+check('3. as many open, others among them: it does not ship, and the finer size begins on the board of the first pass', best == 'route_floor_on' and runs[2] == ('route_floor_on', 'route, ground_cleared') and len(runs) == 3, runs)
+best, runs, taken, ch = passes({'route': g('S', 'T', joins=7), 'route_p2': g('S', 'V', joins=5), 'route_floor_on': g()}, {('route', False): ground, ('route_p2', False): ground})
+check('3. ...as many open, and fewer joins lacking: it ranks above the first as any pass does, and the finer size begins on it', best == 'route_floor_on' and runs[2] == ('route_floor_on', 'route_p2, ground_cleared') and len(runs) == 3, runs)
+best, runs, taken, ch = passes({'route': g('S', 'T'), 'route_p2': g('S', 'V')}, {('route', False): ground}, sizes=1)
+check('3. ...with no finer size to come: when all is done the same pass does not run a second time', [q[0] for q in runs] == ['route', 'route_p2'] and best == 'route' and 'went on from there before' in ch.skipped['route_on'], (runs, ch.skipped))
+best, runs, taken, ch = passes({'route': g('S', 'T', drc=1), 'route_p2': g('S', 'T')}, {})
+check('3. nothing to clear: the second pass is the one it was, and ships for one violation less', runs[1] == ('route_p2', 'route') and best == 'route_p2' and not taken, (runs, taken))
+best, runs, taken, ch = passes({'route': g('S', 'T'), 'route_p2': g('S', 'T'), 'route_floor': g('S', 'V'), 'route_floor_p2': g()}, {('route_floor', False): ground})
+check('3. the second pass of a finer size likewise', runs[-1] == ('route_floor_p2', 'route_floor, ground_cleared') and best == 'route_floor_p2', runs)
+best, runs, taken, ch = passes({'start': g('S', 'T'), 'route': g()}, {('start', False): ground}, finish=True)
+check('3. --finish: its first pass goes on from a board with nets open, and begins so', runs == [('route', 'start, ground_cleared')] and best == 'route' and taken[0][0] == 'given', (runs, taken))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

@@ -101,17 +101,18 @@ congestion before the router starts:
                    deeper rip-up on
                    congested boards, and leave to rip the stubs of any pair
                    route_diff could not couple; one more pass on the result
-                   while nets are left open, which may cross the planes at
+                   while nets are left open, the tracks that shut one in taken
+                   up round its pads and planned together with it
+                   (route_passes), which may cross the planes at
                    PLANE_FALLBACK_COST (after a kept bus step every step
                    prices them so, the first pass too, and these passes the
                    ground's at GROUND_AFTER_BUS_COST: the bus step's lanes
                    cross the planes); then, while nets stay open, at each
                    narrower size rung one pass from the best board so far, where
                    a net still open has a way there, and the same two passes from
-                   the step's start, shipping the best pass; the tracks that shut
-                   a net in are taken up round its pads and planned together with
-                   it, a pair's only where nothing else helps, and so once every
-                   pass is done (route_passes); where the board to
+                   the step's start, shipping the best pass; a pair gives way so
+                   only where nothing else helps, and two more passes follow
+                   once every other is done (route_passes); where the board to
                    ship has a net open after
                    the supplies are poured as well, the best of another start,
                    whose open nets that step may join (ship_by_supplies)
@@ -2646,6 +2647,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 'best board so far (#2021)', optional=True)
         for i, tag in enumerate(tags[1:], start=2):
             row(tag, 'route', f'route pass {i} on the best board so far',
+                f'the tracks that shut an open net in are taken up round its pads and planned together with it; '
                 f'only while nets stay open, the last pass was kept, and the router '
                 f'effort stays within --effort-factor {effort_factor:g} x the first '
                 f"pass's at these sizes; may cross the planes at "
@@ -4018,7 +4020,12 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     So what the chain has laid within 2 mm of such pads is taken up, where that
     gives the net its way (never what no pass moves, nor a track of the board the
     chain began with), and the pass plans it all together with the shut-in net.
-    With every pass done two more go on from the best board so (LAST_PASSES).
+    So begins every pass that goes on from a board with nets open: the second of
+    each rung (at the sizes of the first it closed 12 of 29 boards so, and one
+    without), the one a narrower rung begins with, the first of --finish. Where
+    there is nothing to take up the second pass goes on from the board as it
+    stands. With every pass done two more go on from the best board so
+    (LAST_PASSES).
 
     A PAIR IS NOT WORTH A NET, BUT ONLY THE STRETCH OF IT THAT IS IN THE WAY.
     PAIRS: {'laid': the nets (P, N) of each pair the pair step laid coupled,
@@ -4217,6 +4224,21 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     # (the board that has no track of the chain's: what it has as well is not taken up)
     since = getattr(ch, 'given' if finish else 'baseline', None)
 
+    def ways(r, g0, board, laid=(), last=False, left=False):
+        """(what ch.ways_from says of the nets open on BOARD, graded G0, at R's sizes; the ground to clear there, {net: [(x, y)]})"""
+        got = ch.ways_from(board, g0['open_nets'], laid, dict(
+            track=r['track'], clearance=r['clearance'], via=r.get('via', a['via']), drill=r.get('drill', a['drill']), grid=a['grid'],
+            **({'own_rules': True} if a.get('board_rules') else {})), last, since, left)
+        return got, {n: [tuple(q) for q in at] for n, at in got['ground'].items()}
+
+    def cleared(board, ground, tag):
+        """The board pass TAG starts from: BOARD without that GROUND"""
+        pads = len({q for at in ground.values() for q in at})
+        return take_up_laid(ch, since, board, list(ground), 'ground_cleared', tag, near=ground, said=lambda nets, n_s, n_v: (
+            f"the tracks within {routing_defaults.GIVE_WAY_REACH:g} mm of {pads} pad(s) of the nets left open taken up "
+            f"({n_s} track(s), {n_v} via(s) of {len(nets)} net(s)): they shut them in, and one net at a time gives no way; "
+            f"this pass plans them all together")) if ground else board
+
     def goes_on(r, tag):
         """ONE PASS FROM THE BEST BOARD OF ALL at R's sizes, where that gives a net open on it a way: as it stands, with the ground round
         its pads cleared, or without the stretches of pairs that keep it from one. When every other pass is done (LAST_PASSES), only
@@ -4226,13 +4248,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             ch.skip(tag, 'there is no graded board to go on from')
             return None
         g0, board = best
-        ways = ch.ways_from(board, g0['open_nets'], (pairs or {}).get('laid') or (), dict(
-            track=r['track'], clearance=r['clearance'], via=r.get('via', a['via']), drill=r.get('drill', a['drill']), grid=a['grid'],
-            **({'own_rules': True} if a.get('board_rules') else {})), tag == LAST_PASSES[-1], since, tag in LAST_PASSES)
-        ground = {n: [tuple(q) for q in at] for n, at in ways['ground'].items()}
-        gives = bool(ways['without'] or ground)
-        it = (board, r['track'], r['clearance'], r.get('via'), json.dumps([ways['without'], ground]))
-        why = ('no net left open has a way on the best board' if not ways['way'] else
+        got, ground = ways(r, g0, board, (pairs or {}).get('laid') or (), tag == LAST_PASSES[-1], tag in LAST_PASSES)
+        gives = bool(got['without'] or ground)
+        it = (board, r['track'], r['clearance'], r.get('via'), json.dumps([got['without'], ground]))
+        why = ('no net left open has a way on the best board' if not got['way'] else
                'nothing to take up on the best board gives a net left open a way' if tag in LAST_PASSES and not gives else
                'a pass at these sizes went on from there before' if it in tried else
                'the next pass starts from that board' if board == start and not gives else '')
@@ -4240,28 +4259,22 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             ch.skip(tag, why)
             return None
         tried.add(it)
-        print(f"  {', '.join(ways['way'][:6])}{', ..' * (len(ways['way']) > 6)}: a way on {os.path.basename(board)} at these sizes "
+        print(f"  {', '.join(got['way'][:6])}{', ..' * (len(got['way']) > 6)}: a way on {os.path.basename(board)} at these sizes "
               f"({rung_text(r)}): a pass goes on from there", flush=True)
-        ch.cur = board
-        if ground:
-            pads = len({q for at in ground.values() for q in at})
-            ch.cur = take_up_laid(ch, since, board, list(ground), 'ground_cleared', tag, near=ground, said=lambda nets, n_s, n_v: (
-                f"the tracks within {routing_defaults.GIVE_WAY_REACH:g} mm of {pads} pad(s) of the nets left open taken up "
-                f"({n_s} track(s), {n_v} via(s) of {len(nets)} net(s)): they shut them in, and one net at a time gives no way; "
-                f"this pass plans them all together"))
-        if ways['without']:
+        ch.cur = cleared(board, ground, tag)
+        if got['without']:
             near = {}
-            for p, n, at in ways['without']:
+            for p, n, at in got['without']:
                 for x in (p, n):
                     near.setdefault(x, []).extend(map(tuple, at))
-            words = ', '.join(dict.fromkeys(f"{p}/{n}" for p, n, _at in ways['without']))
+            words = ', '.join(dict.fromkeys(f"{p}/{n}" for p, n, _at in got['without']))
             ch.cur = take_up_laid(ch, pairs['before'], ch.cur, list(near), 'pair_stretches', 'diffpairs', near=near, said=lambda _nets, n_s, n_v: (
                 f"{words}: the stretch round a pad of a net left open taken up ({n_s} track(s), {n_v} via(s)), which has a way only without "
                 f"it; the pass from the best board joins the two lines there again"))
         out = route_pass(_later_args(base_for(r) + ['--layers', *L, '--layer-costs', *[
             str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in rung_costs(a, r, L, costs)]], getattr(ch, 'env', None)), tag)
         g = graded(out) if out else None
-        if g is None or not kept(g, out, tag, (g0, board), fewer=gives):
+        if g is None or not kept(g, out, tag, (g0, board), fewer=bool(got['without'])):
             return None
         ch.starts.append((g, out))
         return g
@@ -4327,7 +4340,14 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                      f"--effort-factor {effort_factor:g} x the rung's "
                                      f"first pass's {first}")
                     break
-            args = base + ['--layers', *L, '--layer-costs', *(crossing if i else layer_costs)]
+            args, ground = base + ['--layers', *L, '--layer-costs', *(crossing if i else layer_costs)], {}
+            # (a pass that goes on from a board with nets open: with the ground round their pads cleared, where that gives one its way)
+            on = rung_best if i else best if finish and not k else None
+            if on:
+                ground = ways(r, *on)[1]
+                if ground:
+                    tried.add((on[1], r['track'], r['clearance'], r.get('via'), json.dumps([[], ground])))
+                    ch.cur = cleared(on[1], ground, passes[i])
             if i:
                 args = _later_args(args, getattr(ch, 'env', None))
             out = route_pass(args, passes[i])

@@ -4305,8 +4305,9 @@ hunt for.
    ("Finish the board: the chain's last command", with `--given`): that takes up what
    your chain laid within 2 mm of the pads that are shut in, plans it together with
    their nets, and routes the whole step again only where that does not close the board.
-   (`autoroute.py` does so in every chain of its own: `route_floor_on`, `route_floor`,
-   `route_on`, `route_last`, `route_unpaired`.)
+   (`autoroute.py` does so in every chain of its own, at the standard sizes first:
+   `route_p2`, `route_floor_on`, `route_floor`, `route_on`, `route_last`,
+   `route_unpaired`.)
 3. **Keep only the nets that NEED width wide — by rule, not by sweep.**
    Power/high-current nets stay wide via `--power-nets`/`--power-nets-widths`, and
    impedance-controlled nets keep their calculated width (`--impedance`, or
