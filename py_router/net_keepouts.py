@@ -814,7 +814,8 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
     (#1116): a PCB-edge plug (`floorplan.is_board_copper_plug`, #1098) or
     card-edge fingers (`part_class.is_card_fingers`) whose fingers stand at
     the outline (`floorplan.fingers_at_outline`) and are strips
-    (`_elongated_fingers`). A drilled hole in a
+    (`_elongated_fingers`), and the parts on record as a card's edge
+    (`card_edges`), whose pads KiCad does not mark. A drilled hole in a
     contact finger damages the plating the socket wipes against, so no net's
     via may touch the pad's copper; tracks stay allowed, since they must
     leave the finger. [] when the board has no such footprint.
@@ -827,6 +828,7 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
     Tag-Connect at the edge stands 1.0 mm from it too. A finger is a strip
     (`_elongated_fingers`), a pogo target a dot."""
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
+    from card_edges import recorded
     from placement.floorplan import is_board_copper_plug, fingers_at_outline
     from placement.legality import BoardOutlineGate
     from placement.part_class import is_card_fingers
@@ -835,15 +837,19 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
     names = frozenset(n.name for nid, n in pcb_data.nets.items() if nid and n.name)
     out: List[dict] = []
-    gate = None
+    gate, on_record = None, recorded(pcb_data)
     for ref, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()):
-        if not (is_board_copper_plug(fp) or is_card_fingers(fp)):
+        fingers = fp.pads
+        if ref in on_record:       # (a hole of the part, the screw's of a module, is no finger)
+            fingers = [p for p in fp.pads if not p.drill]
+        elif not (is_board_copper_plug(fp) or is_card_fingers(fp)):
             continue
-        if gate is None:
-            gate = BoardOutlineGate(pcb_data.board_info, 0.0)
-        if not (fingers_at_outline(fp, gate) and _elongated_fingers(fp)):
-            continue
-        for p in fp.pads:
+        else:
+            if gate is None:
+                gate = BoardOutlineGate(pcb_data.board_info, 0.0)
+            if not (fingers_at_outline(fp, gate) and _elongated_fingers(fp)):
+                continue
+        for p in fingers:
             if not pad_has_copper(p) or p.size_x <= 0 or p.size_y <= 0:
                 continue
             out.append({'name': f"contact finger {ref}.{p.pad_number}", 'rule': None,
@@ -857,13 +863,18 @@ def _strip_footprints(pcb_data):
     """[(ref, footprint)] of the mating-contact footprints whose pads are
     strips and whose copper stays on the board: a plug or card-edge fingers
     (the parts `derive_contact_fingers` reads, before its at-the-outline
-    test). `derive_finger_bands` judges the edge itself."""
+    test), and those on record as a card's edge. `derive_finger_bands` judges
+    the edge itself."""
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
+    from card_edges import recorded
     from placement.floorplan import is_board_copper_plug, _copper_pads
     from placement.legality import BoardOutlineGate, pad_copper_overrun_mm, EPS
     from placement.part_class import is_card_fingers
-    out, gate = [], None
+    out, gate, on_record = [], None, recorded(pcb_data)
     for ref, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()):
+        if ref in on_record:
+            out.append((ref, fp))
+            continue
         if not (is_board_copper_plug(fp) or is_card_fingers(fp)):
             continue
         if gate is None:
@@ -900,6 +911,9 @@ FINGER_VIA_PLACE_MM = 0.6
 #: column that via closes the column: the finger has to step into a neighbour's column on its way in, so no finger of
 #: its run may close its column to it.
 FINGER_WAY_MIN_COLUMN_MM = 0.45 + 0.1 + 3 * 0.1
+
+#: What of a finger strip's regions is the router's own wish and no rule KiCad grades: no report blames copper in one.
+FINGER_WISHES = ('exit', 'place', 'under', 'pair')
 
 
 def derive_finger_bands(pcb_data) -> List[dict]:
@@ -960,6 +974,15 @@ def derive_finger_bands(pcb_data) -> List[dict]:
       facing a pair's step aside past the pair's vias, one column over, and
       the fingers beside them with them. A finger alone on its net leads
       nowhere and keeps none.
+    * ...and A PAIR KEEPS OFF the exits and the via places of the fingers beside its own (`finger_band` 'pair', on
+      the finger's own layer; it binds a pair's two lines routed as one, `_binding`): the pairs are laid before the
+      nets beside them, which they cannot ask, and stay. One came down from its memory to within half a millimetre of
+      three other fingers' tips before it turned to its own, and none of them had a way off left. The designers of
+      the 16 boards of the corpus with such an edge run no pair that near across any of their 838 fingers.
+    * No track UNDER the strip (`finger_band` 'under'), but a net's to a pad of its own there: on a layer none of the
+      part's fingers stands on there is nothing else to reach, no via may stand there, and the edge is ground off at a slant. A pair whose lines had to
+      cross ran in under its fingers on an inner layer and out again to its vias, 5 mm for nothing. The designers
+      of those 16 boards have no track there at all.
 
     Regions carry clearance 0: they forbid copper overlap, the way KiCad
     grades a rule area, and a finger's own net reaches its finger down the
@@ -1085,6 +1108,18 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                             'tracks_allowed': True, 'vias_allowed': False,
                             'nets': names, 'clearance': 0.0, 'finger_band': 'via',
                             'ref': ref})
+                under = set(copper) - set(layers)
+                if under:
+                    # (a net with a pad of its own there reaches it)
+                    (x0, y0), (x1, y1) = (tuple(f(c) for c in zip(*stair)) for f in (min, max))
+                    there = {q.net_name for f_ in pcb_data.footprints.values() for q in f_.pads
+                             if ('*.Cu' in q.layers or under.intersection(q.layers))
+                             and x0 <= q.global_x <= x1 and y0 <= q.global_y <= y1}
+                    out.append({'name': f"under the fingers of {ref} {layer}", 'rule': None,
+                                'polygon': stair, 'holes': [], 'layers': under,
+                                'tracks_allowed': False, 'vias_allowed': True,
+                                'nets': names - there, 'clearance': 0.0, 'finger_band': 'under',
+                                'ref': ref})
                 for i, p in enumerate(run):
                     own = p.net_name if p.net_id else ''
                     out.append({'name': f"finger band {ref}.{p.pad_number} {layer}",
@@ -1119,6 +1154,19 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                         # net by a via alone: each has one way off, straight in on its own layer to its via place --
                         # the first where its column leaves it room past the facing finger's via)
                         leaves = bool(own) and (pad_count.get(p.net_id, 0) > 1 or own in pour_layers)
+                        if leaves:
+                            # (a pair whose two fingers stand on either side of this one has to pass it)
+                            out.append({'name': f"finger exit {ref}.{p.pad_number} {layer}, for pairs",
+                                        'rule': None,
+                                        'polygon': rect(lefts[i], rights[i],
+                                                        inner[i] - sign * (FINGER_EXIT_MM + FINGER_VIA_PLACE_MM),
+                                                        inner[i]),
+                                        'holes': [], 'layers': {layer},
+                                        'tracks_allowed': False, 'vias_allowed': True,
+                                        'nets': names - {own}, 'clearance': 0.0,
+                                        'beside': {q.net_name for q in run[max(i - 1, 0):i + 2]},
+                                        'finger_band': 'pair', 'ref': ref,
+                                        'pad': p.pad_number})
                         if leaves and ((wide and (facing(p) - {own}))
                                        or (own in pour_layers and not (pour_layers[own] & set(p.layers)))):
                             out.append({'name': f"finger way to its via {ref}.{p.pad_number} {layer}",
@@ -1317,8 +1365,8 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
 
 
 def binds(ko: dict, net_name: str) -> bool:
-    """True when keep-out `ko` forbids its items to net `net_name`."""
-    return net_name in ko.get('nets', ())
+    """True when keep-out `ko` forbids its items to net `net_name` (what only a pair keeps off, to no net alone)."""
+    return net_name in ko.get('nets', ()) and ko.get('finger_band') != 'pair'
 
 
 def attach(pcb_data, keepouts: Optional[List[dict]]) -> None:
@@ -1397,7 +1445,7 @@ class _Recorder:
         self.vias.append(np.asarray(arr, dtype=np.int32))
 
 
-def _binding(pcb_data, net_ids: Iterable[int]) -> Tuple[int, ...]:
+def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False) -> Tuple[int, ...]:
     """Indices of the keep-out REGIONS that bind any of `net_ids` (a layer
     ban is no region: `config_for_nets` honours it).
 
@@ -1405,11 +1453,17 @@ def _binding(pcb_data, net_ids: Iterable[int]) -> Tuple[int, ...]:
     two nets of a pair come to their two fingers side by side: so such a region
     binds nets that go together only if it is none of theirs. Closed to a pair
     for its other line's sake, the two columns of a pair's fingers left it no
-    place to start from within reach of a card edge."""
+    place to start from within reach of a card edge. `pair`: they are a pair's two
+    lines routed as one, which keep off the ways out of the fingers beside theirs too."""
     kos = getattr(pcb_data, '_net_keepouts', None) or []
     names = [n for n in (getattr(pcb_data.nets.get(nid), 'name', '') for nid in set(net_ids) if nid) if n]
-    return tuple(i for i, ko in enumerate(kos) if names and not ko.get('layer_ban')
-                 and (all if ko.get('finger_band') in ('column', 'exit', 'place') else any)(binds(ko, n) for n in names))
+
+    def bound(ko):
+        band = ko.get('finger_band')
+        if band == 'pair':
+            return pair and ko['nets'].issuperset(names) and not ko['beside'].issuperset(names)
+        return (all if band in ('column', 'exit', 'place') else any)(binds(ko, n) for n in names)
+    return tuple(i for i, ko in enumerate(kos) if names and not ko.get('layer_ban') and bound(ko))
 
 
 def _stamper(pcb_data, idx: Tuple[int, ...], whole: bool = False):
@@ -1418,27 +1472,27 @@ def _stamper(pcb_data, idx: Tuple[int, ...], whole: bool = False):
     ``whole``: not cut to the bounds of the map asked for (a window's)."""
     from obstacle_map import add_rule_area_keepout_obstacles
     from routing_config import extra_past_scalar
-    kos = pcb_data._net_keepouts
+    kos = [pcb_data._net_keepouts[i] for i in idx]
     # mask_keepouts=False: the board's own map stamps the mask artwork; this
     # pass adds only the net-filtered keep-outs
-    plain = [kos[i] for i in idx
-             if not kos[i].get('edge_band') and not kos[i].get('part_clearance')]
-    parts = [kos[i] for i in idx if kos[i].get('part_clearance')]
+    areas = [ko for ko in kos if not ko.get('edge_band')]
     shim = SimpleNamespace(board_info=SimpleNamespace(
-        keepouts=plain + parts,
+        keepouts=areas,
         board_bounds=None if whole else getattr(pcb_data.board_info, 'board_bounds', None),
         mask_keepouts=False))
-    bands = [kos[i] for i in idx if kos[i].get('edge_band')]
+    bands = [ko for ko in kos if ko.get('edge_band')]
 
     def stamp_into(sink, cfg):
-        if parts:
-            # a part's clearance region (#2071) carries its own clearance,
-            # which replaces the config's -- and with it the member offset a
-            # centreline config folds into its clearance, so that is added back
-            off = float(getattr(cfg, 'edge_extra_clearance', 0.0) or 0.0)
-            shim.board_info.keepouts = plain + [
-                dict(ko, clearance=ko['clearance'] + off) for ko in parts]
-        if shim.board_info.keepouts:
+        # a region with a clearance of its own (a part's, #2071; the 0 of a finger
+        # strip's; a converter's way) takes that in place of the config's -- and with
+        # it the member offset a centreline config folds into its clearance, so that
+        # is added back: held off the pair's middle alone, the search came by ways with
+        # one line inside the region, and the check behind it refused the pair
+        off = float(getattr(cfg, 'edge_extra_clearance', 0.0) or 0.0)
+        if off:
+            shim.board_info.keepouts = [ko if ko.get('clearance') is None else
+                                        dict(ko, clearance=ko['clearance'] + off) for ko in areas]
+        if areas:
             # a centreline config's clearance carries the member half-pitch's
             # scalar; what a layer's own half-pitch adds past it rides here
             add_rule_area_keepout_obstacles(
@@ -1600,7 +1654,8 @@ def block(obstacles, pcb_data, net_ids: Iterable[int], config):
     rows), so a search at any rung sees the region."""
     if obstacles is None or not getattr(pcb_data, '_net_keepouts', None):
         return lambda: None
-    idx = _binding(pcb_data, net_ids)
+    # (a map of centrelines is a pair's: centerline_config)
+    idx = _binding(pcb_data, net_ids, pair=bool(getattr(config, 'edge_extra_clearance', 0.0)))
     if not idx:
         return lambda: None
     if any(pcb_data._net_keepouts[i].get('via_ban') for i in idx):
@@ -1789,9 +1844,8 @@ def audit_items(pcb_data, segments, vias, keepouts):
         return bool(name) and binds(ko, name)
 
     for ko in keepouts:
-        if ko.get('edge_band') or ko.get('finger_band') in ('exit', 'place'):
-            # (edge_rule_grade's, and KiCad reports it under another name; a finger's exit is a routing
-            # preference, no rule KiCad grades)
+        if ko.get('edge_band') or ko.get('finger_band') in FINGER_WISHES:
+            # (edge_rule_grade's, and KiCad reports it under another name)
             continue
         if ko.get('layer_ban'):
             # a track ban covers the board: every bound-net track on one of
@@ -1915,7 +1969,7 @@ def _site_rasters(pcb_data, kos, via_size: float, vlayers, grid_step: float):
     on = _via_layers(SimpleNamespace(layers=vlayers), copper)
     held: Dict[Tuple[int, int], list] = {}
     for ko in kos:
-        if ko.get('finger_band') in ('exit', 'place') or not any(_on_layer(ko['layers'], l) for l in on):
+        if ko.get('finger_band') in FINGER_WISHES or not any(_on_layer(ko['layers'], l) for l in on):
             continue
         if len(ko['polygon']) < 3 or any(len(h) >= 3 for h in ko.get('holes') or ()):
             return None

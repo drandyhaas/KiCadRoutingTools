@@ -87,7 +87,7 @@ check('1. one of the open nets has a way on the best board: a pass goes on from 
 its = lambda t, flag, n: args[t][args[t].index(flag) + 1:][:n]                                            # noqa: E731
 check('1. ...at the finer sizes, over every layer a second pass may use', its('route_floor_on', '--track-width', 1) == ['0.1'] and its('route_floor_on', '--clearance-ceiling', 1) == ['0.1']
       and its('route_floor_on', '--layer-costs', 2) == its('route_p2', '--layer-costs', 2) != its('route', '--layer-costs', 2), args['route_floor_on'])
-check('1. ...the question was put at those sizes', ch.asked == [('route_p2', dict(track=0.1, clearance=0.1, via=0.45, drill=0.2, grid=0.1), False)], ch.asked)
+check('1. ...the question was put at those sizes', ch.asked[1:] == [('route_p2', dict(track=0.1, clearance=0.1, via=0.45, drill=0.2, grid=0.1), False)], ch.asked)
 check('1. ...and the plan\'s other rows say why they did not run', all(ch.skipped.get(t) == 'no open net left' for t in ('route_floor', 'route_floor_p2', 'route_on', 'route_last')), ch.skipped)
 best, runs, args, ch = passes({**std, 'route_floor_on': g('T'), 'route_floor': g('U', 'V'), 'route_floor_p2': g('U')}, {'route_p2': way('S')})
 check('1. it leaves one open: the step is laid anew from its start, and its second pass goes on from that, as ever',
@@ -114,7 +114,7 @@ least = [dict(name='board', clearance=0.2, track=0.2), dict(name='least', cleara
 best, runs, args, ch = passes({**std, 'route_least_on': g()}, {'route_p2': way('S', 'T')}, board_rules=True, clearance=0.2, track=0.2, via=0.6, drill=0.3, size_rungs=least)
 check('4. under the board\'s own rules: the least they allow, from the best board', runs == FIRST + [('route_least_on', 'route_p2')] and its('route_least_on', '--via-size', 1) == ['0.4']
       and its('route_least_on', '--escalation', 1) == ['board'], runs)
-check('4. ...and the question is told that they are kept', ch.asked == [('route_p2', dict(track=0.15, clearance=0.2, via=0.4, drill=0.2, grid=0.1, own_rules=True), False)], ch.asked)
+check('4. ...and the question is told that they are kept', ch.asked[1:] == [('route_p2', dict(track=0.15, clearance=0.2, via=0.4, drill=0.2, grid=0.1, own_rules=True), False)], ch.asked)
 
 # ---- 5
 given = {'start': g('S', 'T'), 'route': g('S', 'T'), 'route_floor': g('S'), 'route_floor_p2': g('S')}

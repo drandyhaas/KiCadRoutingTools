@@ -22,6 +22,9 @@ dropped escapes.
    control); shorts left re-fan the BGA from its own input with the part
    held, replay a later fanout at its accepted rung only, run the clearance
    step again, and keep the better board; a worse re-fan is not kept.
+4. which rungs the re-fan lays: one the first round laid and beat is left out,
+   whichever was kept; one it never came to -- the first size had escaped every
+   ball -- is laid, and may win. The ladder says itself which it laid.
 
     python3 tests/test_1521_refan_held_parts.py
 """
@@ -177,11 +180,11 @@ def parsed_as(pcb):
 FANS = [{'ref': 'U1', 'tool': 'bga', 'input': 'u1_in',
          'ladder': [['{IN}', '--component', 'U1'],
                     ['{IN}', '--component', 'U1', '--escape-method', 'dogbone']],
-         'best': {'escaped': 36, 'failed': 0, 'out': 'u1_out', 'rung': 0}},
+         'best': {'escaped': 36, 'failed': 0, 'out': 'u1_out', 'rung': 0, 'laid': [0]}},
         {'ref': 'U3', 'tool': 'qfn', 'input': 'u1_out',
          'ladder': [['{IN}', '--component', 'U3'],
                     ['{IN}', '--component', 'U3', '--escape-method', 'underpad']],
-         'best': {'escaped': 10, 'failed': 0, 'out': 'u3_out', 'rung': 1}}]
+         'best': {'escaped': 10, 'failed': 0, 'out': 'u3_out', 'rung': 1, 'laid': [0, 1]}}]
 
 
 def test_held_parts():
@@ -267,10 +270,47 @@ def test_refan():
           ch.cur == 'decap.out' and not ch.steps[-1]['kept'], (ch.cur, ch.steps[-1]))
 
 
+def test_beaten_rungs():
+    print("autoroute.refan: a rung laid in the first round and beaten there is not laid again")
+    pcb = fixture()
+    short = {'violations': 1, 'items': [_item('C1.1', 'N15')]}
+    sizes = [['{IN}', '--via-size', v] for v in ('0.5', '0.4', '0.3', '0.25')]
+
+    def rounds(first, second):
+        """the tags run in the first round and in the second, and the rung each kept; `first`, `second`: {rung: balls dropped}"""
+        tag = lambda i, held: 'fanout_U1' + (f'_r{i}' if i else '') + held
+        ch = ScriptedChain('u1_in', {'decap.out': short, 'decap_refan.out': {'violations': 0, 'items': []}},
+                           failed={**{tag(i, ''): n for i, n in first.items()}, **{tag(i, '_held'): n for i, n in second.items()}})
+        fan = {'ref': 'U1', 'tool': 'bga', 'ladder': sizes, 'input': 'u1_in'}
+        fan['best'] = AP.fan_ladder(ch, fan)
+        one, kept, ch.cur = [r[1] for r in ch.runs], fan['best']['rung'], 'decap.out'
+        with parsed_as(pcb):
+            AP.refan(ch, [fan], ['{IN}', '{OUT}'])
+        two = [r[1] for r in ch.runs[len(one):] if r[1].endswith('_held')]
+        dropped = {t: ch.failed.get(t, 0) for t in two}
+        return one, kept, two, min(two, key=lambda t: (dropped[t], two.index(t))), fan['best'].get('laid')
+
+    one, kept, two, won, laid = rounds({0: 8, 1: 11, 2: 3, 3: 14}, {0: 9, 1: 12, 2: 5, 3: 15})
+    check('all four laid, the third kept: the second round lays that one alone',
+          len(one) == 4 and kept == 2 and two == ['fanout_U1_r2_held'], (one, kept, two))
+    one, kept, two, won, laid = rounds({0: 5, 1: 6, 2: 6, 3: 30}, {0: 8, 1: 8, 2: 8, 3: 31})
+    check('all four laid, the first kept: the second round lays the first alone, though it drops more balls than before',
+          kept == 0 and two == ['fanout_U1_held'], (one, kept, two))
+    one, kept, two, won, laid = rounds({0: 0}, {0: 22, 1: 21, 2: 15, 3: 0})
+    check('control: the first size escaped every ball, no other was laid: held, the ladder goes on, and a finer one wins',
+          one == ['fanout_U1'] and won == 'fanout_U1_r3_held'
+          and two == ['fanout_U1_held', 'fanout_U1_r1_held', 'fanout_U1_r2_held', 'fanout_U1_r3_held'], (one, two, won))
+    check('the ladder says which rungs it laid', laid == [0], laid)
+    one, kept, two, won, laid = rounds({0: 4, 1: 0}, {0: 6, 1: 3, 2: 2, 3: 2})
+    check('two laid, the second kept: the first is left out, the two not tried yet are laid',
+          kept == 1 and two == ['fanout_U1_r1_held', 'fanout_U1_r2_held', 'fanout_U1_r3_held'], (one, kept, two))
+
+
 def main():
     test_engine()
     test_held_parts()
     test_refan()
+    test_beaten_rungs()
     if FAILS:
         print(f"\nFAIL: {len(FAILS)} check(s)")
         return 1

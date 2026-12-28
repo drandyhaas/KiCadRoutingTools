@@ -42,7 +42,9 @@ themselves.
   escape clearance is floored at the largest rule on the escape layers), the project's
   same-net-pad record (#581), and the fab floors and escalation policy every routing step
   shares (`--fab-tier` / `--escalation`, below); net classes (#1529) and the `.kicad_dru`
-  clearance rules scoped by net class or item type and the track-scoped ones (#1565), below
+  clearance rules scoped by net class or item type and the track-scoped ones (#1565), below;
+  a `track_width` rule above `--track-width` for nets of the part, for which the whole array
+  is spaced ([how](../../docs/utilities.md#bga-fanout-generator-bga_fanoutpy))
 - **Rules not held, named** - as it ends, a fan-out names each `.kicad_dru` rule that binds copper
   it laid and that it does not hold (`NOT honoured`, `RULE GUARD`), whichever escape laid it; see
   [What a step says of them](../../docs/configuration.md#what-a-step-says-of-them-2291)
@@ -424,8 +426,11 @@ track of a pair takes the gap on its own side of the row, the outer balls ahead 
 and the two meet past the last one: no via, and apart for a few millimetres only. On the other
 layers vias stand in place of the balls and the same holds with their size. Together the two run
 at `--diff-pair-gap`, raised to the clearance they are graded at and held inside the board's
-`diff_pair_gap` rules on that layer, as the pair step builds them. Where the pair step's tracks are
-wider than the fan-out's, give it that much more gap: its tracks go on from these ends.
+`diff_pair_gap` rules on that layer, as the pair step builds them. The middle between their ends
+stands on the routing grid (`--grid-step`), where the pair step sets out: from off the grid it
+had to begin with a jog of both lines at one height, and there they stand nearer than their gap.
+Where the pair step's tracks are wider than the fan-out's, give it that much more gap: its tracks
+go on from these ends.
 
 Every such way is priced for what it costs in the end, at the router's own price of a via
 (7.5 mm):

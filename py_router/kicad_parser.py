@@ -2649,6 +2649,29 @@ def pad_surface_layer(pad, footprint=None):
     return lay
 
 
+def pad_is_bare_hole(pad) -> bool:
+    """True for an unplated hole with no copper round it: its land, on
+    whatever layers it is listed, is no wider than the drill -- a connector's
+    locating peg, a screw's hole, as KiCad's own footprints write them.
+
+    KiCad holds copper off such a hole by the hole clearance alone: neither a
+    net class's clearance nor a clearance rule reaches it (asked of KiCad
+    10.0.6, #2304). A land wider than the drill is copper to it like any
+    other pad's, the hole unplated or not, so that one is no bare hole."""
+    if getattr(pad, 'pad_type', '') != 'np_thru_hole':
+        return False
+    if not any(l.endswith('.Cu') for l in (getattr(pad, 'layers', None) or ())):
+        return True
+    if getattr(pad, 'hole_x', None) is not None:
+        return False                      # (beside its land, not in the middle of it)
+    drill = getattr(pad, 'drill', 0.0) or 0.0
+    w, h = (getattr(pad, a, 0.0) or drill for a in ('drill_w', 'drill_h'))
+    if pad.shape == 'circle':
+        return w >= pad.size_x - 1e-6
+    # (an oval land's sides stand as they do on the board, the slot's as they do in the pad)
+    return pad.shape == 'oval' and all(a >= b - 1e-6 for a, b in zip(sorted((w, h)), sorted((pad.size_x, pad.size_y))))
+
+
 def plated_drill_exposed(pad) -> bool:
     """True when a drilled pad WITH copper has copper SMALLER than its drill
     (#441, vfo_ctrl's U4 "MH": 0.001mm over 2.5mm). The pad-copper obstacle is

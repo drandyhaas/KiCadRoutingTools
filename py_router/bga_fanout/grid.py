@@ -5,6 +5,7 @@ Analyzes BGA footprint geometry to extract grid parameters and routing channels.
 """
 from __future__ import annotations
 
+import copy
 import math
 from typing import List, Optional, Tuple
 import math as _math
@@ -138,6 +139,17 @@ def ball_row_gap(footprint: Footprint, grid: BGAGrid) -> float:
     size_x, size_y = dominant_ball(footprint, lambda p: p.size_x, lambda p: p.size_y)
     return min(grid.pitch_x - size_x, grid.pitch_y - size_y)
 
+
+
+def in_own_frame(footprint: Footprint) -> Footprint:
+    """`footprint` as it stands in its library: every pad where it is in the part
+    itself. A question about its rows is asked there, for on the board a ball
+    array turned by 45 degrees has its rows in one another's gaps."""
+    own = copy.copy(footprint)
+    own.pads = [copy.copy(p) for p in footprint.pads]
+    for p in own.pads:
+        p.global_x, p.global_y = p.local_x, p.local_y
+    return own
 
 
 def staggered_lattice_diagnosis(footprint, grid) -> Optional[str]:

@@ -377,6 +377,11 @@ GIVE_WAY_REACH = 2.0              # mm: what gives way to a pad that stands shut
                                   # in, this near it: a differential pair with no
                                   # more than that stretch, every other track there
                                   # at once (geometry_utils.stretch, ways_on)
+PLAN_ENDED = 4                    # route.py's exit code where a run ended by its
+                                  # own plan, no board written (KICAD_PLAN_FEWER)
+PLAN_ASKED = 8                    # as many nets, or pairs, the autorouter asks the
+                                  # plan of one by one: each question is a run of
+                                  # route.py up to its plan
 RESCUE_MAX_ITERATIONS = 1_000_000  # per-rung A* backstop. Deliberately generous:
                                    # hopeless rungs exhaust the small fenced window
                                    # in far fewer iterations no matter the budget

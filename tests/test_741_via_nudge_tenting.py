@@ -676,8 +676,8 @@ class TestTheHash489DefaultMovedAndThisFileFollowsIt(unittest.TestCase):
         dict-shaped sentinel into a plain `{}` that lands straight back on the
         front+back default. That matters because `dict(...)` is EXACTLY the
         idiom this repo uses to carry a spec: fanout_clearance.py's move dict
-        and plane_io.py:783 both spell it that way, and CLAUDE.md sends the
-        next author to those very sites.
+        and the stub repair_planes puts back both spell it that way, and
+        CLAUDE.md sends the next author to those very sites.
 
         A flag carried beside the value cannot be undone by copying the value.
         Found by a cold review of this branch."""
@@ -1178,20 +1178,20 @@ class TestOneEmitSiteOneSpecArgument(unittest.TestCase):
     # MUTATION: build the dict in two places; drop the key.
 
     def test_the_pattern_this_fix_COPIES_still_exists(self):
-        """#741's fix is not novel: py_router/plane_io.py already carries the
-        identical pair, for the identical reason (a via that came OFF the board
-        and goes back on). If plane_io drops it, this file's docstring claim
-        that it is a house pattern has rotted, and so has half of #489."""
-        import plane_io
-        pl = _code(plane_io)
+        """#741's fix is not novel: repair_planes carries the identical pair,
+        for the identical reason (a via that came OFF the board and goes back
+        on: the escape stub it keeps). If it drops it, this file's docstring
+        claim that it is a house pattern has rotted, and so has half of #489."""
+        import repair_planes
+        pl = _code(repair_planes)
         self.assertEqual(
-            len([1 for l in pl if "'tenting_attrs': dict(getattr(" in l]), 1,
-            'plane_io no longer carries the move-dict half of the pattern')
+            len([1 for l in pl if "'tenting_attrs': dict(" in l]), 1,
+            'repair_planes no longer carries the move-dict half of the pattern')
         self.assertGreaterEqual(
             len([ln for ln, a in _calls(pl, 'generate_via_sexpr')
-                 if 'tenting_attrs' in a]), 2,
-            'plane_io no longer carries the emit half of the pattern')
-    # MUTATION 22: strip the pair out of plane_io.
+                 if 'tenting_attrs' in a]), 1,
+            'repair_planes no longer carries the emit half of the pattern')
+    # MUTATION 22: strip the pair out of repair_planes.
 
     def test_the_count_arms_are_not_searching_for_dead_strings(self):
         """ANTI-ROT. Every count arm above passes after a rename. Assert the

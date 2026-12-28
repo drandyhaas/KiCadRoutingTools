@@ -1517,6 +1517,25 @@ cuts), which the lay after it reads. A group has one round.
   `ends` stage's `progress` events). One that ends by an error is named on the
   step's console, and the best of the others is taken; only where every one
   fails does the group end.
+- **How long a search goes on**: ten placings a party, counted from where fewer
+  last waited, forty in all, and past the ten no more than 20000 placings: on a
+  board of 1530 parties each takes ten times as long. An array of 204 balls on
+  two layers, where each ball without a pour has a way on to find, still had 48
+  of its 453 parties waiting after ten, fewer and fewer; after 36 every one was
+  served, and by fewer vias. The balls left waiting had been walled in by the
+  field, and the group was laid at the next tier's sizes for it
+  (`tests/test_622_one_search.py` 22).
+- **Which of the four is laid** (`one_sides.worth`): the one that costs least by
+  the prices the search paid, which are the lanes' route's own: a via, a run on
+  a plane's layer or beside small parts, a net past two vias. On two layers
+  the lanes' route has no price for small parts, and a lane that must change
+  its layer comes in on the other, so there THE VIAS ARE COUNTED: those at the
+  ends, one for each two lanes out of order on one layer, one for a lane that
+  the way round a part has no room for. Over 128 pairs of boards of one bench on
+  two layers, laid with different vias, the prices had 81 in the right order,
+  the count 112; on a 41-net bus it takes the start that makes 53 vias where
+  they took one that makes 67. Over more layers the two order boards alike.
+  (`tests/test_622_group_one_queue.py` 14)
 
 **The field, and what it teaches**
 

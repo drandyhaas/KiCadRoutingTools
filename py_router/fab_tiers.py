@@ -247,7 +247,7 @@ _OWN_RULES = None
 OWN_RULES_KEY = 'own_rules'
 
 # The per-run LEDGER: what went below a requested size, where, and by how much.
-_LEDGER = {'narrowed': [], 'fab_tier': [], 'ceiling_lowered': {}}
+_LEDGER = {'narrowed': [], 'fab_tier': [], 'ceiling_lowered': {}, 'not_the_edge': set()}
 
 
 def set_default_fab_tier(tier, overrides=None):
@@ -1693,6 +1693,7 @@ def reset_ledger():
     _LEDGER['narrowed'] = []
     _LEDGER['fab_tier'] = []
     _LEDGER['ceiling_lowered'] = {}
+    _LEDGER['not_the_edge'] = set()
     _escalation_warned.clear()
     _escalation_lever_said.clear()
 
@@ -1831,6 +1832,12 @@ def annotate_narrowing(**said):
     """Say more of the narrowing just recorded, as keys of its row."""
     if _LEDGER['narrowed']:
         _LEDGER['narrowed'][-1].update(said)
+
+
+def not_the_edge():
+    """The open nets, by name, that this run found no nearer way along the board's edge would join (edge_descent). Pads and edges
+    wall a net in and no lap of a run moves those, so none asks again; the next run starts with none."""
+    return _LEDGER['not_the_edge']
 
 
 def closed_nearer():

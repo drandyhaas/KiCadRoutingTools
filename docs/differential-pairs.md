@@ -105,7 +105,8 @@ Nets with _P/_N, -P/-N, P/N, or +/- suffixes will be paired automatically.
 A `--nets` (or positional) pattern token may list several patterns separated by
 commas, e.g. `--nets "/DVI_CK_P,/DVI_CK_N"`; the token is split so each pattern
 is matched on its own rather than as a single glob containing a comma (which
-would match nothing). `route_diff.py` also warns loudly about any pattern that
+would match nothing). A token that is a net's name as it stands, commas in its
+sheet's name included, is left whole. `route_diff.py` also warns loudly about any pattern that
 matches no real net on the board, instead of silently dropping it (issue #143).
 
 **Escape layers (4+ layer boards):** `--layers` defaults to `F.Cu B.Cu` only.
@@ -560,18 +561,28 @@ The ladder's last rung, before it gives up, is the **polarity crossover**
 (#1055): the legs cross at a layer change, the way a designer does it, on a
 site along the centreline the rejected no-swap route found. Each leg keeps one
 via; the two spans either side of the crossover are routed by the pair router
-itself. The rung tries the sites one at a time, all of a site's layer choices
-before the next site.
+itself. The rung tries every site along the path, through every layer the run
+may lay track on, and the pair crosses where that costs least: the length of its
+two lines, each layer at its price, and its vias at theirs. (The site that routes
+first is next to an end, where a pair may have to turn round once to arrive at
+its pads in the other order: a loop beside them that shuts in whatever lies
+within.) It leaves the rest once a crossing costs no more than the path itself
+would with as many vias, for none can be much cheaper, and once the sites have
+taken as many steps as one search of the pair may:
+
+```
+  Crossover: of 5 that route the cheapest taken, at (157.40,81.20) F.Cu->In2.Cu: 80.7 mm with its vias, the first 95.7
+```
 
 A pair the hybrid escape left **uncoupled** -- its copper reads `uncoupled`,
 every pad of both members connected; its two ends usually need opposite hands
 -- gets one more coupled try at the end of the run, once every other net is on
 the board (`couple_uncoupled_hybrids`). Its hybrid copper is lifted and the
 pair is routed again under the crossover's **second search**. After the
-rung's own attempts, the second search spreads its attempts over the sites
-along the whole path. Each entry keeps the router's setback of straight run
-before it, so the span arriving there does not loop round and cross its own
-legs. The spans are laid with the crossover's hand. A lay refused because its
+rung's own sites come others, whose entry and exit each keep the router's
+setback of straight run before and after them, so the span arriving there does
+not loop round and cross its own legs. The spans are laid with the crossover's
+hand. A lay refused because its
 legs cross reaches the crossover even when no mismatch was suspected. The new
 route replaces the hybrid only if it is coupled, connects every pad of both
 members and clears every other net's copper. Otherwise the hybrid copper is

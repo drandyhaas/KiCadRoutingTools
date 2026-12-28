@@ -48,6 +48,7 @@ from bga_fanout.grid import (
     analyze_bga_grid,
     ball_row_gap,
     dominant_ball,
+    in_own_frame,
     staggered_lattice_diagnosis,
     calculate_channels,
     is_edge_pad,
@@ -3192,7 +3193,7 @@ def _on_the_board(pcb_data, tracks, vias):
 
 
 def _lay_pairs_first(footprint, pcb_data, patterns, net_filter, layers, layer_costs, track_width, clearance, gap, via_size, via_drill,
-                     exit_margin, net_clearances, hole_to_hole, vias_too, no_inner_top_layer, tell):
+                     exit_margin, net_clearances, hole_to_hole, vias_too, no_inner_top_layer, tell, grid_step=0.0):
     """(tracks, vias, [the pairs laid]): pair_ways for the pairs of FOOTPRINT that PATTERNS name, both of whose balls this call
     fans out and none has copper yet"""
     from bga_fanout.pair_ways import Room, pairs_first
@@ -3216,7 +3217,7 @@ def _lay_pairs_first(footprint, pcb_data, patterns, net_filter, layers, layer_co
     install_pair_rule_channels(config, pcb_data, nets)
     others = {p.net_id for p in footprint.pads if p.net_id and p.net_id not in nets and len(pcb_data.pads_by_net.get(p.net_id, ())) > 1
               and (not net_filter or matches_net_filter(p.net_name, net_filter, board_net_names(pcb_data)))}
-    tracks, vias, on = pairs_first(Room(footprint, pcb_data, grid, open_, costs, config, gap, exit_margin, nets, others), pairs, via_drill,
+    tracks, vias, on = pairs_first(Room(footprint, pcb_data, grid, open_, costs, config, gap, exit_margin, nets, others, grid_step), pairs, via_drill,
                                    hole_to_hole, vias_too, lambda net: top_layer_barred(no_inner_top_layer, net))
     if on:
         print(f"  {len(on)} of {len(pairs)} differential pair(s) laid first, side by side: " + ', '.join(
@@ -3656,7 +3657,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
         _pt, _pv, _on = _lay_pairs_first(footprint, pcb_data, diff_pair_patterns, net_filter, layers, layer_costs, track_width, clearance,
                                          diff_pair_gap, via_size, via_drill, exit_margin, net_clearances, hole_to_hole_clearance,
                                          vias_too=escape_method != 'dogbone' and not same_net_pad_clearance > 0,
-                                         no_inner_top_layer=no_inner_top_layer, tell=_prog)
+                                         no_inner_top_layer=no_inner_top_layer, tell=_prog, grid_step=grid_step)
         if _on:
             _names = frozenset(p.net_name for q in _on for p in (q.p_pad, q.n_pad))
             _args = dict(_entry_args, _class_checked=True, _pairs_laid=_names, clearance=clearance, track_width=track_width,
@@ -5559,7 +5560,7 @@ def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     speaks = rules_said.speaks()
     with no_vias_held(pcb_data, via_span, via_span_type):
         with rules_said.spoken_for():       # (the engines' own reads leave the report to the end)
-            result = _bga_fanout_held(footprint, pcb_data, args, kwargs, via_span, via_span_type)
+            result = _bga_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type)
         if speaks:
             import inspect
             import fanout_rules
@@ -5574,9 +5575,31 @@ def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     return result
 
 
+def _bga_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type):
+    """`generate_bga_fanout` without its report: the array spaced for the widest
+    minimum a custom rule sets one of its nets, where a track of that width
+    passes between two of its balls (`design_rules.fanout_at_rule_width`)."""
+    import inspect
+    from design_rules import fanout_at_rule_width
+    bound = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
+    bound.apply_defaults()
+    every = {k: v for k, v in bound.arguments.items() if k not in ('footprint', 'pcb_data')}
+
+    def passes(width):
+        grid = analyze_bga_grid(footprint)
+        return grid is None or width + 2 * every['clearance'] <= 1e-6 + max(
+            ball_row_gap(footprint, grid), min(grid.pitch_x, grid.pitch_y) - every['via_size'])
+
+    def lay(width):
+        its = (args, kwargs) if width == every['track_width'] else ((), dict(every, track_width=width))
+        return _bga_fanout_held(footprint, pcb_data, *its, via_span, via_span_type)
+    return fanout_at_rule_width(pcb_data, footprint, every['net_filter'], every['track_width'],
+                                lay, passes, tool='bga_fanout')
+
+
 def _bga_fanout_held(footprint, pcb_data, args, kwargs, via_span, via_span_type):
-    """`generate_bga_fanout` without its report: the nets a custom rule holds
-    above the call's width left out, the call on its via span."""
+    """`_bga_fanout_ruled` at the call's width: the nets a custom rule holds
+    above it left out, the call on its via span."""
     import inspect
     from design_rules import hold_fanout_nets
     _b = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
@@ -6458,8 +6481,10 @@ def main():
     # (impossible for any via), and the run took 2967s of dropping balls and
     # retrying under-pad before finishing. qfn_fanout does the same chip in
     # 2.4s, 39/39, DRC-clean. Fail in a second with that command instead.
-    _grid_for_guard = analyze_bga_grid(footprint)
-    _stagger_why = staggered_lattice_diagnosis(footprint, _grid_for_guard)
+    # Asked in the part's own frame, where the engine routes it (rotate_frame):
+    # an ordinary ball array placed at 45 degrees is none.
+    _own = in_own_frame(footprint)
+    _stagger_why = staggered_lattice_diagnosis(_own, analyze_bga_grid(_own))
     if _stagger_why and not env_knobs.ALLOW_STAGGERED_BGA:
         print(f"\nERROR: {footprint.reference} ({footprint.footprint_name}) is "
               f"not a grid array: {_stagger_why}.")

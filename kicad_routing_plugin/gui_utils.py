@@ -1828,6 +1828,23 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
     return _clamped
 
 
+def record_card_edges(board_filename, parts, pcb_data, log):
+    """Record on the open board which of its parts are a card's edge, PARTS
+    {reference: what it is} as the skill find-high-speed-nets names them:
+    every step reads it there and keeps vias out of their fingers
+    (card_edges). LOG(text) is told what came of it. -> whether they are on
+    record now"""
+    import pcbnew
+    from card_edges import save_card_edges
+    try:
+        new = save_card_edges(board_filename, parts, live=pcbnew.GetBoard(), pcb=pcb_data)
+    except ValueError as e:
+        log(f"card edges not recorded: {e}")
+        return False
+    log(f"card edges {'recorded on the board' if new else 'on record already'}, no via goes into their fingers: {', '.join(sorted(parts))}")
+    return True
+
+
 def apply_cap_moves_to_live_board(board, pcb_data, moves):
     """#666's scoped cap move on the LIVE board.
 

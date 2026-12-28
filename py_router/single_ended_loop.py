@@ -645,7 +645,7 @@ def route_single_ended_nets(
             from rip_restore import _copper_conflicts
             _why = None
             if _copper_conflicts(pcb_data, config, {net_id}, _plan_res['new_segments'], _plan_res['new_vias'],
-                                 tol=KICAD_DRC_EPSILON_MM):
+                                 tol=KICAD_DRC_EPSILON_MM, holes=False):       # (new copper: the plan's maps have asked)
                 _why = 'its copper no longer clears the board'
             else:
                 from check_connected import check_net_connectivity as _cnc

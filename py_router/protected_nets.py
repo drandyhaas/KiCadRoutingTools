@@ -85,6 +85,10 @@ AC_CHAIN_PREFIX = "ac-chain:"
 #: `board_score --length-groups`. The last step of the autorouter draws the
 #: nets so (match_lengths).
 LENGTH_GROUPS_KEY = "length_groups"
+#: The parts that are a card's edge though their pads are not of KiCad's type
+#: for it, as the same skill told them by what they are
+#: (card_edges.save_card_edges): {ref: {'why': what it is, 'by': who said so}}.
+CARD_EDGES_KEY = "card_edges"
 
 _GLOB_CHARS = set('*?[')
 
@@ -436,6 +440,47 @@ def read_length_groups_for_pcb_data(pcb_data, input_file: Optional[str] = None
     same discovery rule as read_impedance_for_pcb_data), {} when none."""
     return _dict_map_from(_pcb_data_namespace(pcb_data, input_file),
                           LENGTH_GROUPS_KEY)
+
+
+def persist_card_edges(pro_path: str, parts: Dict[str, dict],
+                       verbose: bool = True, board=None) -> bool:
+    """Store the parts that are a card's edge (CARD_EDGES_KEY, checked by
+    card_edges.save_card_edges), REPLACING the previous record: the skill
+    looks at every part. FILE (``board`` None) into the project, LIVE into
+    the open board's records, as persist_deferred_audits."""
+    value = json.loads(json.dumps(parts or {}))
+
+    def _apply(ns):
+        if (ns.get(CARD_EDGES_KEY) or {}) == value:
+            return False
+        ns[CARD_EDGES_KEY] = value
+        return True
+    if board is not None:
+        changed = tool_records.update_live_namespace(board, _apply)
+    elif not pro_path or not os.path.isfile(pro_path):
+        if verbose:
+            print(f"  (card edges not recorded: no project file {pro_path!r} "
+                  f"beside the board)")
+        return False
+    else:
+        proj = tool_records.load_project(pro_path)
+        changed = _apply(proj.setdefault(PRO_NAMESPACE, {}))
+        if changed:
+            tool_records.stamp_revision(proj)
+            with open(pro_path, 'w', encoding='utf-8') as f:
+                json.dump(proj, f, indent=2)
+    if changed and verbose:
+        print(f"  Card edges recorded: {', '.join(sorted(value)) or 'none'} (no "
+              f"step lays a via in or between their fingers)")
+    return changed
+
+
+def read_card_edges_for_pcb_data(pcb_data, input_file: Optional[str] = None
+                                 ) -> Dict[str, dict]:
+    """The recorded card edges of the board an engine is working on (the
+    same discovery rule as read_impedance_for_pcb_data), {} when none."""
+    return _dict_map_from(_pcb_data_namespace(pcb_data, input_file),
+                          CARD_EDGES_KEY)
 
 
 def persist_deferred_audits(pro_path: str, record: Optional[dict],

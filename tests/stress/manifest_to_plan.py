@@ -599,6 +599,9 @@ IGNORE_FLAGS = {'--output', '--summary-json', '--schematic-dir', '--report',
                 # delivered below its requested size); changes no copper, and
                 # the GUI's results panel is its equivalent.
                 '--strict-sizes',
+                # #2064: likewise, for nets that ship broken or a run that was
+                # rejected; the GUI shows both.
+                '--strict-outcome',
                 # route_bus.py's: it changes only --find's printed line (which
                 # buses the plan skill plans the step for); a route of the
                 # buses reads nothing from it.

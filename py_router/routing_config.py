@@ -7,6 +7,7 @@ import math
 from typing import List, Optional, Tuple, Dict, FrozenSet
 from dataclasses import dataclass, field
 
+from kicad_parser import pad_is_bare_hole
 from mask_openings import keep as mask_keep
 from routing_constants import FORBIDDEN_LAYER_COST
 
@@ -860,6 +861,8 @@ class GridRouteConfig:
         rule reads as KiCad's `Graphic` type, never `Track` (#1931)."""
         s1897 = self.scoped_clearance
         _kind = None
+        if pad is not None and (s1897 is not None or self.layer_clearances) and pad_is_bare_hole(pad):
+            return fallback                      # (#2304: no clearance rule reaches it)
         if s1897 is not None and pad is not None:
             _kind = getattr(pad, 'pad_type', None) or 'smd'
         elif s1897 is not None and graphic:
@@ -909,6 +912,8 @@ class GridRouteConfig:
         ruled lower, since the board may have copper on layers outside
         config.layers. `net_id` / `pad` order each layer's rule against the
         scoped channel as `layer_clearance` does."""
+        if pad is not None and pad_is_bare_hole(pad):
+            return fallback                      # (#2304)
         s1897 = self.scoped_clearance
         layered = (s1897.layered_layers if s1897 is not None
                    and (net_id is not None or pad is not None) else ())
@@ -921,6 +926,19 @@ class GridRouteConfig:
                                                + [l for l in sorted(layered)
                                                   if l not in (self.layer_clearances or ())])])
         return max([fallback] + list(self.layer_clearances.values()))
+
+    def pad_layers_clearance(self, pad, clearance: float) -> float:
+        """`clearance` of a foreign PAD, or the widest that a rule for one of
+        the layers its copper is on asks of it: a `.kicad_dru` rule of the
+        layer (#498), or one of a class or a kind with a `(layer ...)` clause
+        (#1897). For a stamp that holds one value on all of them."""
+        s1897 = self.scoped_clearance
+        if not self.layer_clearances and not (s1897 is not None and s1897.layered_layers):
+            return clearance
+        on = [l for l in (pad.layers or ()) if l.endswith('.Cu') and l != '*.Cu']
+        if '*.Cu' in (pad.layers or ()) or not on:
+            return self.stack_clearance(clearance, pad=pad)
+        return max(self.layer_clearance(l, clearance, pad=pad) for l in on)
 
     def obstacle_clearance(self, net_id: int, graphic: bool = False) -> float:
         """KiCad cross-class clearance for an obstacle belonging to `net_id`.
@@ -972,7 +990,12 @@ class GridRouteConfig:
         pad value for its net and pad type, else `default` (the class-resolved
         value; `obstacle_clearance` without the scoped channel when None). A
         relaxed track/via stamp never reaches a pad: a rule that binds tracks
-        does not bind pads."""
+        does not bind pads. An unplated hole with no copper round it keeps the
+        run's own clearance, whatever class or rule the routed nets have
+        (#2304): KiCad grades it by the hole clearance, which the keep-outs
+        of the holes hold."""
+        if pad_is_bare_hole(pad):
+            return self.clearance
         nid = int(getattr(pad, 'net_id', 0) or 0)
         if default is None:
             floor = (self.net_clearance_floor if self.net_clearance_floor is not None
@@ -1170,6 +1193,8 @@ class GridRouteConfig:
         mask opening on `layer` (mask_openings.keep; none named: a via, which
         reaches both sides)."""
         opening = mask_keep(pad, layer) if other_pad is None else 0.0
+        if pad_is_bare_hole(pad) or (other_pad is not None and pad_is_bare_hole(other_pad)):
+            return max(opening, self.clearance if base is None else base)    # (#2304)
         pad_net = getattr(pad, 'net_id', 0) or 0
         shared = None
         if layer is None and self.layer_clearances:

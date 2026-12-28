@@ -47,6 +47,7 @@ from collections import defaultdict
 from typing import Dict, List
 
 import rules_said
+from kicad_dru import pad_kind
 
 #: check_drc's own grading tolerance (its default `clearance_margin`), so a
 #: pair this check passes is one check_drc and the step's drc_grazes pass.
@@ -391,7 +392,7 @@ def class_violations(pcb_data, tracks, vias, base, net_clearances,
                 if need is not None:
                     hit = check_via_via_overlap(oa, ob, need, _MARGIN)[0]
             elif kind_b == 'pad':
-                _pt = (('pad', getattr(ob, 'pad_type', None) or 'smd'),)
+                _pt = (('pad', pad_kind(ob)),)
                 if kind_a == 'seg':
                     need, is_low = verdict(na, nb, at, oa.layer, types=(('track',), _pt), pair=(a, b))
                     if need is not None:

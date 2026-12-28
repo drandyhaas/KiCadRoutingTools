@@ -57,7 +57,8 @@ SITES = {
     'py_router/length_matching.py': ['get_safe_amplitude_at_point',
                                      'get_safe_amplitude_for_diff_pair',
                                      '_meander_pair_pricing'],
-    'py_router/plane_blocker_detection.py': ['_restored_piece_collides'],
+    # (every put-back's test: plane_blocker_detection._restored_piece_collides asks it of the tap alone)
+    'py_router/rip_up_reroute.py': ['_saved_route_colliders'],
     'py_router/single_ended_routing.py': ['_unblock_via_refit',
                                           '_merge_terminal_to_exact'],
     'py_router/diff_pair_routing.py': ['_collapse_leg_attach_join',
@@ -80,6 +81,9 @@ _LM = 'py_router/length_matching.py'
 
 #: (file, function, expression code) -> (count, why)
 ALLOWED = {
+    ('py_router/rip_up_reroute.py', '_saved_route_colliders', 'c > clearance'):
+        (1, 'foreign copper the step was handed is priced at no more than the '
+            'flat clearance it stood beside (#980)'),
     ('py_router/layer_swap_optimization.py', '_bare_pad_pair_vias_fit',
      'clearance = config.clearance'): (1, _SAME_NET + ' (two new vias of '
                                           'one net); also the pads\' inert '

@@ -835,6 +835,7 @@ ROUTE_CLI_ONLY = {
     '--json-out': "writes the JSON_SUMMARY to a file for a harness; the GUI "
                   "consumes results in memory",
     '--strict-sizes': "a harness EXIT-CODE flag (#857); changes no copper",
+    '--strict-outcome': "a harness EXIT-CODE flag (#2064); changes no copper",
     '--keep-thermal': "deprecated no-op (#856)",
     # Taken so that a recorded chain replays (py_router/retired_flags.py).
     **{f_: 'taken and not used: the bus mode is gone, the bus step routes '
@@ -2019,6 +2020,8 @@ _POST_PARSE_WITNESSES = (
      '--force-reroute --nets X_P X_N', None),
     ('_keep_away', 'route.py a.kicad_pcb b.kicad_pcb --nets X --keep-away A:B:x',
      '--keep-away'),
+    ('_strict_outcome_deferred', 'route.py a.kicad_pcb b.kicad_pcb --nets X --strict-outcome --defer-audits',
+     'closing grade'),
     ('_net_priority', 'route.py a.kicad_pcb b.kicad_pcb --nets X --net-priority CLK',
      '--net-priority'),
     ('_net_priority', 'route.py a.kicad_pcb b.kicad_pcb --nets X --net-priority CLK*:3',

@@ -2759,6 +2759,8 @@ def _rk_node(layer, x, y):
 #: (mm) What a distance may be past a bound and be at it: the middles of pads and the ends of tracks lie on grids of 5 and 50 um, so many a distance is the
 #: bound to the last digit of a float, which is not the same in the file as in the plugin.
 AT_BOUND = 1e-6
+#: (mm) A track that ends no farther than this from the middle line of another of its net ends on it: a micron of the file's either way
+JOINED = 0.002
 #: (mm) A track that ends in a pad no farther than this from its middle ends as good as in it: the piece that would lead it on is a crumb.
 MIDDLE_NEAR = 0.05 + AT_BOUND
 #: ...and one that ends farther off is led on in the pad by this many pieces at most, an elbow; more are a wiggle.
@@ -4738,8 +4740,8 @@ def _pt_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: floa
 
 
 def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
-    """Neck any routed segment wider than its layer default that VIOLATES clearance
-    with a foreign-net pad on its layer.
+    """Neck any routed segment wider than its layer default, or than the pad it ends
+    in, that VIOLATES clearance with a foreign-net pad on its layer.
 
     A wide power trunk that ROUTES SUCCESSFULLY at full width (necked_down=False,
     so the routing-time neck-down never runs) keeps its full width into a fanout
@@ -4748,7 +4750,15 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
     GND pad U7.C1). Necking the offending segment to the layer default restores
     clearance without moving the centreline, so connectivity is preserved.
 
-    Only segments that (a) violate at full width AND (b) clear at the default width
+    A track of the run's own width may be too wide for the pad it ends in: in the
+    middle of a pin of 0.2 mm at 0.4 mm pitch, 0.3 mm of track stand 0.15 from the
+    next one, which the pin itself is 0.2 from. The router necks the ends of the
+    routes it searches (_neck_terminal_grazes), the plan of all nets lays its own as
+    wide as the rest. Such an end goes to its pad's width, where the run may narrow:
+    whether it clears there or not, for it is then no nearer to the next pin than
+    the pad is.
+
+    Else only segments that (a) violate at full width AND (b) clear at the default width
     are necked -- a legitimately-clear wide trunk is left alone, and a violation
     necking can't fix is left for the DRC report. The default width is no less
     than what a rule of the board asks of the net on the layer, or in the rule
@@ -4757,14 +4767,32 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
     from net_queries import expand_pad_layers
     from collections import defaultdict
     from dataclasses import replace
-    from check_drc import check_pad_segment_overlap
-    from single_ended_routing import _OutlinePads, _apart_at_least
+    from check_drc import check_pad_segment_overlap, point_to_pad_distance
+    from fab_tiers import may_narrow, note_narrowing
+    from single_ended_routing import _OutlinePads, _apart_at_least, _fab_track_floor
+    fab_w = _fab_track_floor(pcb_data) if may_narrow() else None
+    by_net = defaultdict(list)              # [(the width of a pad of the net, the pad)], the finest first
+
+    def _end_pad_width(seg):
+        """The width of the finest pad of the net that `seg` ends in and is wider than, no less than the run may draw; None: none"""
+        if fab_w is None:
+            return None
+        for w, p in by_net.get(seg.net_id, ()):
+            if w >= seg.width - 1e-6:
+                return None
+            if seg.layer in expand_pad_layers(p.layers, config.layers) and min(
+                    point_to_pad_distance(seg.start_x, seg.start_y, p), point_to_pad_distance(seg.end_x, seg.end_y, p)) <= 1e-6:
+                return max(w, fab_w)
+        return None
     pads_by_layer = defaultdict(list)       # (a pad, and the box round its copper where it has an outline of its own)
     for fp in pcb_data.footprints.values():
         for pad in fp.pads:
+            by_net[pad.net_id].append((min(pad.size_x, pad.size_y), pad))
             box = _OutlinePads([(pad.net_id, pad)]).boxes[0] if getattr(pad, 'polygons', None) else None
             for layer in expand_pad_layers(pad.layers, config.layers):
                 pads_by_layer[layer].append((pad, box))
+    for its in by_net.values():
+        its.sort(key=lambda wp: wp[0])
     # #436: pairwise clearance = max(seg-net floor, foreign-pad class,
     # pad local_clearance override), not the flat global clearance.
     nc = getattr(config, 'net_clearances', None) or None
@@ -4776,12 +4804,13 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
     necked = 0
     for r in ticking(results):
         for seg in r.get('new_segments', []):
-            default_w = config.get_track_width(seg.layer)
-            if seg.width <= default_w + 1e-9:
+            # (the widths it may go to, the widest first: the run's, and that of the finer pad it ends in)
+            default_w, end_w = config.get_track_width(seg.layer), _end_pad_width(seg)
+            to = [w for w in (default_w, end_w) if w is not None and w < seg.width - 1e-9 and w <= default_w]
+            to = [w for w in (config.neck_floor(seg.net_id, seg.layer, w, seg) for w in to) if w < seg.width - 1e-9]
+            if not to:
                 continue
-            default_w = config.neck_floor(seg.net_id, seg.layer, default_w, seg)
-            if seg.width <= default_w + 1e-9:
-                continue
+            in_pad, widths = to[-1] if end_w is not None and end_w <= default_w else None, len(to)
             own = _own(seg.net_id)
             _own_i = (-1 if _area is None else
                       _area.own_index(seg.start_x, seg.start_y, seg.end_x, seg.end_y,
@@ -4809,13 +4838,18 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
                 # Decide on the exact copper check_drc grades (rect/roundrect/
                 # oval/custom polygon, rect_rotation). The circle alone necked
                 # legal traces beside elongated pads and missed real grazes.
-                if (check_pad_segment_overlap(pad, seg, clr, config.layers, 0.0)[0]
-                        and not check_pad_segment_overlap(
-                            pad, replace(seg, width=default_w), clr,
-                            config.layers, 0.0)[0]):
-                    seg.width = default_w
-                    necked += 1
-                    break
+                if check_pad_segment_overlap(pad, seg, clr, config.layers, 0.0)[0]:
+                    w = next((w for w in to if not check_pad_segment_overlap(
+                        pad, replace(seg, width=w), clr, config.layers, 0.0)[0]), in_pad)
+                    if w is None:
+                        continue
+                    if w < default_w - 1e-9:
+                        note_narrowing(seg.net_id, 'track_width', seg.width, w, 'an end in a finer pad')
+                    seg.width = w
+                    necked += len(to) == widths     # (once a track, whatever stands beside it)
+                    to = [x for x in to if x < w - 1e-9]
+                    if not to:
+                        break
     return necked
 
 
@@ -6959,6 +6993,11 @@ def nudge_grazing_octolinear(results, pcb_data: PCBData, scope_net_ids=None,
             nets_changed, original_to_remove, added_segments)
 
 
+def _lies_on(e, way):
+    """whether the point E is on the line through the points WAY (JOINED)"""
+    return any(_pt_seg_dist(*e, *a, *b) < JOINED for a, b in zip(way, way[1:]))
+
+
 def _nearest_by_ends(a, b, o):
     """(how near, the point on AB): where the leg AB and the track O come
     nearest at an end of either, AB's own first. Of several as near the first,
@@ -7568,7 +7607,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
         min_gain is never an allowance to get longer;
       * strands no same-net copper: mid-span via taps, pad touches, and
         T/X-touching sibling tracks hold their span un-collapsed unless the
-        touch sits at a kept endpoint;
+        touch sits at a kept endpoint; and a sibling that ENDS on the copper
+        replaced has to end on the connector too (#2300);
       * on a net a --keep-away rule prices, puts no more track inside the
         band than the copper it replaces, measured as keep_away_report
         measures the shipped board (#2006). The router bent the staircase
@@ -7875,6 +7915,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             for k in range(n):
                                 if pad_touched(pad, *vpts[k], *vpts[k + 1], w):
                                     pad_touches.append((pad, k))
+                        # (where other tracks of the net end on this one. A new way that leaves such an end beside it
+                        # joins it by less than its width, and nothing that grades a board says so, #2300)
+                        joined = []
                         for o in net_segs:
                             if id(o) in chain_ids or o.layer != layer:
                                 continue
@@ -7889,6 +7932,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                     min(o.start_y, o.end_y) - r,
                                     max(o.start_x, o.end_x) + r,
                                     max(o.start_y, o.end_y) + r)
+                            joined += [e for e in ((o.start_x, o.start_y), (o.end_x, o.end_y)) if _lies_on(e, vpts)]
                             for k in range(n):
                                 if (max(vpts[k][0], vpts[k + 1][0]) < _obb[0] or
                                         min(vpts[k][0], vpts[k + 1][0]) > _obb[2] or
@@ -8060,6 +8104,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             return not any(_seg_hits_box(*a, *b, room) for a, b in zip(pts, pts[1:]) for room in _rooms)
 
                         def lies(poly, i, j, pts):
+                            if any(_lies_on(e, poly[i:j + 1]) and not _lies_on(e, pts) for e in joined):
+                                return False
                             return clears_in_place(clears_m, config, pts, poly[i:j + 1], layer, net_id, w) and band_kept(poly, i, j, pts)
 
                         spans = octolinear_ways(vpts, lies, held, outside_rooms if _rooms else outside_fields if _dense_boxes else None, min_gain, to_the_nm)

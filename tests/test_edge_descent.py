@@ -203,6 +203,10 @@ def main():
            'a net that pads wall in is not asked at the edge')
         looks = looked(os.path.join(d, 'w.kicad_pcb'), os.path.join(d, 'w2.kicad_pcb'), 'WALLED')
         ok(looks[0] == 1 and len(looks) > 1 and not any(looks[1:]), f'and it is looked at in the first of {len(looks)} laps alone: {looks}')
+        import fab_tiers
+        left = fab_tiers.not_the_edge() == {'WALLED'}
+        fab_tiers.set_escalation_policy('fab')
+        ok(left and not fab_tiers.not_the_edge(), 'the next run in the same process, of whatever kind, begins without it')
 
         print('4. a pad with a slot through it')
         off, asks, mine, said = route(board(d, 'm', milled=True), os.path.join(d, 'm1.kicad_pcb'), 'MILLED', more=('--clearance', '0.1'))

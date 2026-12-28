@@ -6098,8 +6098,8 @@ def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
                                # the nudge silently re-tents it (#489 s8) -- a
                                # via-in-pad needing IPC-4761 Type VII ships
                                # tented from a pass whose job is clearance.
-                               # Same reason and same spelling as the rip-up
-                               # restore dict, plane_io.py:777-783.
+                               # Same reason and same spelling as the escape
+                               # stub repair_planes puts back.
                                # `dict(...)` copies the SPEC specifically: it is
                                # the one value here a consumer could mutate back
                                # into the parser Via this pass still holds live.

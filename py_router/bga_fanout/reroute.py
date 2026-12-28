@@ -9,6 +9,7 @@ import math
 from typing import List, Dict, Tuple, Optional, Set
 
 import eight_ways
+from kicad_dru import pad_kind
 from kicad_parser import PCBData, Footprint
 from mask_openings import pad_asks
 from bga_fanout.types import (
@@ -117,7 +118,7 @@ class PadFreeMap:
             if c is not None and c > pc:
                 pc, pb = c, c
             if self._scoped:
-                s = cfg.scoped_stamp(p.net_id, getattr(p, 'pad_type', None) or 'smd', None)
+                s = cfg.scoped_stamp(p.net_id, pad_kind(p), None)
                 if s is not None:
                     pc = pb = s
             need = max(pc, cfg.pad_override_clearance(pb, p, layer=layer))

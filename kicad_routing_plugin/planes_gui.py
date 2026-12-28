@@ -481,7 +481,8 @@ class CreatePlanesOptionsPanel(wx.Panel):
             self.ask_claude_btn.SetToolTip(
                 "Run the find-high-speed-nets skill: looks up component datasheets to "
                 "classify nets by speed and recommends this distance for GND return "
-                "vias. Takes a few minutes (web lookups).")
+                "vias, and records on the board which parts are a card's edge, whose "
+                "fingers no via may be drilled in. Takes a few minutes (web lookups).")
             self.ask_claude_btn.Bind(wx.EVT_BUTTON, lambda event: self.on_ask_ai())
             dist_sizer.Add(self.ask_claude_btn, 0)
             gnd_grid.Add(dist_sizer, 0, wx.EXPAND)
@@ -714,8 +715,9 @@ class PlanesTab(wx.Panel):
         self.SetSizer(main_sizer)
 
     def _on_ask_ai_gnd_via(self):
-        """Run find-high-speed-nets headless and fill the GND via distance
-        field from its recommendation (issue #39)."""
+        """Run find-high-speed-nets headless, fill the GND via distance
+        field from its recommendation (issue #39) and put the card edges it
+        names on the open board's records (card_edges)."""
         from .ai_gui import run_skill_dialog, board_path_for_analysis
         from .ai_backend import ANALYSIS_CONSTRAINT
 
@@ -728,7 +730,10 @@ class PlanesTab(wx.Panel):
             ANALYSIS_CONSTRAINT + " After the report, end "
             "your reply with exactly one line of the form "
             "RESULT=<recommended --gnd-via-distance in mm> "
-            "(a bare number), e.g. RESULT=2.5",
+            "(a bare number), and after it, for each part that is a card's "
+            "edge (the skill's Step 8), ;<reference>=<what edge it is, "
+            "without a semicolon>, e.g. RESULT=2.5 where the board has none, "
+            "or RESULT=2.5;J1=mini PCI Express card edge",
             intro=f"Running find-high-speed-nets on {os.path.basename(board)} ...\n"
                   "(datasheet lookups; typically a few minutes)",
             # Obey the backend/model/effort selected on the AI tab
@@ -794,6 +799,8 @@ class PlanesTab(wx.Panel):
 
     def _apply_gnd_via_recommendation(self, value):
         """Validate the AI's RESULT value and apply it to the GUI controls."""
+        value, _sep, edges = value.partition(';')
+        self._record_card_edges(edges)
         try:
             distance = float(value)
         except ValueError:
@@ -808,6 +815,18 @@ class PlanesTab(wx.Panel):
             note = "" if clamped == distance else f" (clamped from {distance})"
             self.append_log(f"AI recommended GND via distance: {clamped} mm{note}; "
                             "enabled 'Add GND vias near signal vias'\n")
+
+    def _record_card_edges(self, text):
+        """Record the parts that the skill's RESULT line names as a card's
+        edge on the open board. None named: what is on record stays."""
+        from card_edges import from_result
+        from .gui_utils import record_card_edges
+        parts, rest = from_result(text)
+        log = lambda said: self.append_log(f"AI: {said}\n") if self.append_log else None      # noqa: E731
+        if rest:
+            log(f"no card edge in {', '.join(rest)!r}")
+        if parts:
+            record_card_edges(self.board_filename, parts, self.pcb_data, log)
 
     def _on_cancel_or_close(self, event):
         """Handle cancel/close button."""

@@ -711,12 +711,8 @@ def _add_pad_via_obstacle(obstacles: GridObstacleMap, pad: Pad,
     # it -> max over the per-layer resolution ('*.Cu' = the whole stack).
     # FOREIGN pads only: an explicit override (same-net pads) is not a KiCad
     # clearance pair and keeps its value.
-    if clearance_override is None and getattr(config, 'layer_clearances', None):
-        _pls = [l for l in (pad.layers or []) if l.endswith('.Cu') and l != '*.Cu']
-        if '*.Cu' in (pad.layers or []) or not _pls:
-            clearance = config.stack_clearance(clearance, pad=pad)
-        else:
-            clearance = max(config.layer_clearance(l, clearance, pad=pad) for l in _pls)
+    if clearance_override is None:
+        clearance = config.pad_layers_clearance(pad, clearance)
     # Honor a per-pad local clearance override (fiducial keep-clear rings etc.)
     # unless an explicit same-net override was supplied.
     if clearance_override is None:

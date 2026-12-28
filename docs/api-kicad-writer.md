@@ -299,7 +299,6 @@ still matters, because emitting the board's own dialect is right regardless.
 | `bga_fanout`, `qfn_fanout`, `route_planes` | new | nothing -> inherits `(setup ...)`, EXCEPT a via in a pad or paste opening: Type VII (see below) |
 | `kicad_oracle` (3 weld/link sites) | new | nothing, spelled out as `None` (#749 B) |
 | `plane_io.write_plane_output` (`create_plane`) / `repair_planes` | new | the via's own spec, else nothing |
-| `plane_io.restore_failed_reroute_nets` | RESTORED | own spec + `inherit_when_unspecified=True` (#749 C) |
 | `py_placer/placement/writer.py` | re-placed (the #313 nudge) | own spec + `inherit_when_unspecified=True` (#741) |
 | `py_tools/check_join.py` | staged join vias | the via's own spec: Type VII when under solder (#962), else nothing |
 

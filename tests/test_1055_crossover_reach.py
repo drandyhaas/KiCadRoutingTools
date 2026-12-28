@@ -1,26 +1,29 @@
 #!/usr/bin/env python3
-"""#1055: the polarity crossover's second search, and where it runs.
+"""#1055: where the polarity crossover is tried, which one is taken, and its
+second search.
 
 The crossover (py_router/diff_pair_crossover.py, the polarity ladder's last
 rung) crosses a pair's legs at a layer change when its two ends need opposite
-hands. Its search, as main has it, spends its whole budget on ONE site's layer
-choices, and a run site's entry can stand on a corner of the path, where the
-span routed to it loops round and lays its legs across each other. The second
-search spreads the attempts over the sites along the whole path and keeps each
-entry off a corner.
-
-Changing which site a pair takes moves copper that other pairs then route
-around, so the ladder keeps main's search exactly, and the second search runs
-only for a pair the hybrid escape left UNCOUPLED, at the end of the run, in
-place of its hybrid copper (diff_pair_loop.couple_uncoupled_hybrids).
+hands. It is tried at sites along the whole path and taken where it costs
+least. A run site's entry can stand on a corner of the path, where the span
+routed to it loops round and lays its legs across each other: the second search
+keeps each entry off a corner. It runs only for a pair the hybrid escape left
+UNCOUPLED, at the end of the run, in place of its hybrid copper
+(diff_pair_loop.couple_uncoupled_hybrids).
 
   A. try_crossover in process (a synthetic six-layer board, a centreline with
      a corner before its long run, a span router that records where it was
-     sent and fails): outside the second search it is main's -- every attempt
-     at one site; under it, main's attempts and then the second search's,
-     which reach several sites, every entry keeping the router setback plus a
-     grid step of straight run before it. A caller with no single-track map
-     gets the same attempts, checked against the pair's own map.
+     sent and fails): every site along the path is tried, through every other
+     layer the run may lay track on and no plane, a layer at a time; under the
+     second search the same attempts and then others, every entry keeping the
+     router setback plus a grid step of straight run before it. A caller with
+     no single-track map gets the same attempts, checked against the pair's own
+     map. The attempts end with the steps of one search of the pair.
+  A2. the same path, a span router that lays straight tracks and, where the
+     crossing stands near an end, a loop: the pair crosses where that costs
+     least, not at the first site that routes; at the first of two that cost
+     the same; and once one costs no more than the path itself the other sites
+     are left.
   B. route_diff on a synthetic pair whose ends need opposite hands, its hand
      detector made blind to the mismatch (as it is at two pads stacked in line
      with the route), so the pair ships through the hybrid escape:
@@ -66,12 +69,13 @@ class _Board6(RoutingBoard):
     _IDS = {'F.Cu': 0, 'In1.Cu': 1, 'In2.Cu': 2, 'In3.Cu': 3, 'In4.Cu': 4, 'B.Cu': 31}
 
 
-def part_a(td):
-    print("A. try_crossover: main's search on the ladder; the second search spread over sites")
+def _a_pair(td):
+    """(the arguments of try_crossover for a pair on an empty six-layer board
+    with two planes, the corner of its path): a short run, a 45-degree corner,
+    then the long run most sites stand on"""
     from kicad_parser import parse_kicad_pcb
     from routing_config import GridRouteConfig
     from obstacle_map import build_base_obstacle_map
-    import diff_pair_crossover as dpc
     b = _Board6(w=40, h=30, layers=LAYERS6)
     # the pair's pads, well away from where the crossover is tried
     b.pad('J1', 35.0, 25.0, 'DX_P', sx=0.4, sy=0.4)
@@ -81,74 +85,127 @@ def part_a(td):
         fh.write(b.text())
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(path)
-    p_id = next(i for i, n in pcb.nets.items() if n.name == 'DX_P')
-    n_id = next(i for i, n in pcb.nets.items() if n.name == 'DX_N')
+    ids = {n.name: i for i, n in pcb.nets.items()}
     cfg = GridRouteConfig(layers=list(LAYERS6), grid_step=0.1, track_width=0.1, clearance=0.1,
-                          via_size=0.3, via_drill=0.15, diff_pair_gap=0.1, hole_to_hole_clearance=0.2)
+                          via_size=0.3, via_drill=0.15, diff_pair_gap=0.1, hole_to_hole_clearance=0.2,
+                          layer_costs=[1.0, -1.0, 1.0, 1.0, -1.0, 1.0])
     with contextlib.redirect_stdout(io.StringIO()):
-        obs = build_base_obstacle_map(pcb, cfg, [p_id, n_id])
-    # a short run, a 45-degree corner, then the long run every site stands on
+        obs = build_base_obstacle_map(pcb, cfg, [ids['DX_P'], ids['DX_N']])
     corner = (6.7, 10.7)
     natural = {'centerline': [(5.0, 10.0, 0), (6.0, 10.0, 0), (corner[0], corner[1], 0), (30.0, 10.7, 0)],
                'p_sign': 1, 'src_ep': (50, 100, 50, 102, 0, 5.0, 10.0, 5.0, 10.2),
                'tgt_ep': (300, 106, 300, 108, 0, 30.0, 10.6, 30.0, 10.8),
                'src_forced': None, 'tgt_forced': None}
+    pair = types.SimpleNamespace(p_net_id=ids['DX_P'], n_net_id=ids['DX_N'])
+    return pcb, pair, cfg, obs, natural, corner
+
+
+def _to_an_end(natural, corner, at):
+    """mm along the path from AT, on its long run, to the nearer end"""
+    pts = natural['centerline']
+    total = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(pts, pts[1:]))
+    a = total - math.hypot(pts[-1][0] - corner[0], pts[-1][1] - corner[1]) + (at[0] - corner[0])
+    return min(a, total - a)
+
+
+def part_a(td):
+    print("A. try_crossover: every site along the path, through every layer the run may use")
+    import diff_pair_crossover as dpc
+    pcb, pair, cfg, obs, natural, corner = _a_pair(td)
     entries = []
 
-    def route_fn(pcb_data, diff_pair, config, obstacles, base_obstacles, unrouted_stubs, endpoints=None,
-                 **kw):
-        ep = endpoints[1]
-        entries.append(((ep[5] + ep[7]) / 2, (ep[6] + ep[8]) / 2))
-        return {'failed': True, 'iterations': 0}
-    pair = types.SimpleNamespace(p_net_id=p_id, n_net_id=n_id)
-    M = dpc.MAX_SITE_ATTEMPTS
-    with contextlib.redirect_stdout(io.StringIO()):
-        res = dpc.try_crossover(pcb, pair, cfg, obs, obs, [], natural, route_fn)
-    ladder = list(entries)
-    # Mutation: the second search outside `second_search` -- 16 attempts.
-    check(f"outside the second search it is main's: {M} attempts, all at one site",
-          res is None and len(ladder) == M
-          and len({(round(x, 3), round(y, 3)) for x, y in ladder}) == 1,
-          f'{len(ladder)} at {sorted(set(ladder))}')
-    entries.clear()
+    def route_fn(pcb_data, diff_pair, config, obstacles, base_obstacles, unrouted_stubs, endpoints=None, **kw):
+        """the span to the crossover routes, the one from it on does not"""
+        a, z = endpoints
+        if z[:4] != natural['tgt_ep'][:4]:
+            entries.append(((z[5] + z[7]) / 2, (z[6] + z[8]) / 2))
+            return {'new_segments': [], 'new_vias': [], 'iterations': steps}
+        entries[-1] += (LAYERS6[a[4]],)
+        return {'failed': True, 'iterations': steps}
+
+    def ask(single=obs):
+        entries.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            res = dpc.try_crossover(pcb, pair, cfg, obs, single, [], natural, route_fn)
+        return res, list(entries)
+    steps = 0
+    res, ladder = ask()
+    check('no attempt is shipped (the span router fails every one)', res is None)
+    sites = {(round(x, 3), round(y, 3)) for x, y, _l in ladder}
+    # Mutation: a budget of eight attempts, site after site (the old loop) --
+    # all eight stand at the site nearest an end.
+    check('sites along the whole path are tried', min(x for x, _y in sites) < 10 < 20 < max(x for x, _y in sites), sorted(sites))
+    check('...the one nearest an end first', _to_an_end(natural, corner, ladder[0])
+          <= min(_to_an_end(natural, corner, e) for e in ladder) + 1e-6, ladder[0])
+    # Mutation: every other layer of the list as the far side -- In1 and In4.
+    check('...through each layer the run may lay track on, and through no plane',
+          {l for _x, _y, l in ladder} == {'In2.Cu', 'In3.Cu', 'B.Cu'}, {l for _x, _y, l in ladder})
+    order = [LAYERS6.index(l) for _x, _y, l in ladder]
+    check('...a layer at a time', order == sorted(order), order)
     # A caller of route_diff_pair_with_obstacles may have no single-track map:
     # the crossover checks its copper against the pair's own instead.
     # Mutation: the check against `base_obstacles` as given -- AttributeError,
     # 'NoneType' object has no attribute 'is_blocked'.
-    with contextlib.redirect_stdout(io.StringIO()):
-        try:
-            res = dpc.try_crossover(pcb, pair, cfg, obs, None, [], natural, route_fn)
-            why = f'{len(entries)} attempts'
-        except AttributeError as ex:
-            res, why = 'raised', str(ex)
+    try:
+        res, tried = ask(None)
+        why = f'{len(tried)} attempts'
+    except AttributeError as ex:
+        res, tried, why = 'raised', None, str(ex)
     check('with no single-track map it makes the same attempts, against the map of the pair',
-          res is None and entries == ladder, why)
-    entries.clear()
-    with contextlib.redirect_stdout(io.StringIO()), dpc.second_search():
-        res = dpc.try_crossover(pcb, pair, cfg, obs, obs, [], natural, route_fn)
-    check('no attempt is shipped (the span router fails every one)', res is None)
-    check(f'under it both searches spend their budget: {2 * M} attempts', len(entries) == 2 * M,
-          f'{len(entries)}')
-    first, second = entries[:M], entries[M:]
-    check("the first search is main's, attempt for attempt", first == ladder)
-    sites = sorted({(round(x, 3), round(y, 3)) for x, y in second})
-    # Mutation: one site's layers before the next site (the old loop) -- all
-    # eight attempts stand at the run's first site.
-    check('the second search reaches at least three sites along the path', len(sites) >= 3, f'{sites}')
+          res is None and tried == ladder, why)
+    with dpc.second_search():
+        res, both = ask()
+    check('the second search makes the same attempts first', res is None and both[:len(ladder)] == ladder)
+    second = both[len(ladder):]
+    others = {(round(x, 3), round(y, 3)) for x, y, _l in second}
+    check('...and then others, at sites the first left out', len(others) >= 2 and not others & sites, sorted(others))
     setback = cfg.diff_pair_centerline_setback or (cfg.track_width + cfg.diff_pair_gap) / 2 * 4
-    room = min(x - corner[0] for x, _y in second)
+    room = min(x - corner[0] for x, _y, _l in second)
     # Mutation: the entry on the run's first point (no approach room) -- 0.0.
     check("every entry of the second search keeps the router setback plus a grid step of run before it",
           room >= setback + cfg.grid_step - 1e-6, f'{room:.3f} < {setback + cfg.grid_step:.3f}')
-    pts = natural['centerline']
-    total = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(pts, pts[1:]))
-    to_corner = total - math.hypot(pts[-1][0] - corner[0], pts[-1][1] - corner[1])
+    check('the second search starts at the site nearest an end of the path', _to_an_end(natural, corner, second[0])
+          <= min(_to_an_end(natural, corner, e) for e in second) + 1e-6, second[0])
+    steps = 4 * cfg.max_iterations              # (of each span: one search of a pair takes 16 at most)
+    _res, few = ask()
+    # Mutation: no bound on the steps -- as many attempts as before.
+    check('the attempts end with the steps of one search of the pair', len(few) == 3 < len(ladder), len(few))
 
-    def to_an_end(e):
-        a = to_corner + (e[0] - corner[0])
-        return min(a, total - a)
-    check('the second search starts at the site nearest an end of the path',
-          to_an_end(second[0]) <= min(to_an_end(e) for e in second) + 1e-6, f'{second[0]}')
+
+def part_a2(td):
+    print('A2. the crossing at the site that costs least')
+    from kicad_parser import Segment
+    import diff_pair_crossover as dpc
+    pcb, pair, cfg, obs, natural, corner = _a_pair(td)
+
+    def ask(loop, over=2.0):
+        """(how near an end of the path the pair crosses, how near one the
+        first crossing tried stood, how many were routed) where the pair's
+        lines without the crossing are OVER mm longer than its path, and by
+        LOOP more where they cross nearer than 5 mm to an end"""
+        at = []
+
+        def route_fn(pcb_data, diff_pair, config, obstacles, base_obstacles, unrouted_stubs, endpoints=None, **kw):
+            a, z = endpoints
+            if z[:4] == natural['tgt_ep'][:4]:
+                return {'new_segments': [], 'new_vias': [], 'iterations': 10}
+            at.append(((z[5] + z[7]) / 2, (z[6] + z[8]) / 2))
+            mm = 25.3 + (over + (loop if _to_an_end(natural, corner, at[-1]) < 5 else 0.0)) / 2
+            # (each line on a stretch of the board of its own: its length is all that counts)
+            return {'new_segments': [Segment(2.0, y, 2.0 + mm, y, 0.1, 'F.Cu', i) for y, i in ((20.0, pair.p_net_id), (22.0, pair.n_net_id))],
+                    'new_vias': [], 'iterations': 10}
+        with contextlib.redirect_stdout(io.StringIO()):
+            res = dpc.try_crossover(pcb, pair, cfg, obs, obs, [], natural, route_fn)
+        return _to_an_end(natural, corner, res['crossover']['at']), _to_an_end(natural, corner, at[0]), len(at)
+    taken, first, tries = ask(loop=20.0, over=8.0)
+    # Mutation: the first site that routes -- within 5 mm of an end, with the loop.
+    check('the first site that routes stands near an end, with its loop; the pair crosses elsewhere',
+          first < 5 < taken and tries > 1, f'{first:.2f}, {taken:.2f} mm from an end, {tries} tried')
+    taken, first, tries = ask(loop=0.0, over=8.0)
+    check('of sites that cost the same the first is taken', tries > 1 and abs(taken - first) < 1.0,
+          f'{taken:.2f}, {first:.2f} mm from an end, {tries} tried')
+    taken, first, tries = ask(loop=0.0, over=-6.0)
+    check('the others are left once one costs no more than the path itself', tries == 1, tries)
 
 
 #: route_diff with the hand detector blind to a mismatch -- the reading it
@@ -311,6 +368,7 @@ def main():
     td = tempfile.mkdtemp(prefix='t1055r_')
     try:
         part_a(td)
+        part_a2(td)
         part_b(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)

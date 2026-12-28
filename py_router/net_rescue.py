@@ -2409,10 +2409,10 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
     fewer parts, every moved net as few as before, and no pour the new copper reaches has a pad more off it; the moved
     nets' results then hold their new copper in place of what was taken. Otherwise the board is restored exactly.
     On success the gap's own copper is NOT on the board: the caller lays it as any rescued gap's."""
-    from types import SimpleNamespace
     from kicad_parser import is_immutable_copper
     from protected_nets import exchange_refusal
     from rip_restore import _conflict_sweep
+    from rip_up_reroute import copper_alone
     pcb_data, config = state.pcb_data, state.config
     routed = getattr(state, 'routed_results', None) or {}
     mark = getattr(pcb_data, '_input_copper', None)
@@ -2454,7 +2454,7 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
     if result is None:
         return None
     way_s, way_v = list(result['new_segments']), list(result.get('new_vias') or [])
-    way = SimpleNamespace(segments=way_s, vias=way_v)
+    way = copper_alone(pcb_data, way_s, way_v)
     take = [o for o in lift_s if _conflict_sweep(way, config, set(), [o], [])]
     take += [o for o in lift_v if _conflict_sweep(way, config, set(), [], [o])]
     moved = sorted({owner[id(o)] for o in take})
@@ -2577,8 +2577,8 @@ def _give_way_net(state, net_id, net_clearances, planned, taps=(), fine=False):
     than before and no pour the new copper reaches has a pad more off it: the nets taken up then hold their new
     copper in place of their old. A net with no gap needing a planned route moved is no wall of the plan's, and the
     rescue's to join. On success the ways are NOT on the board: the caller lays them."""
-    from types import SimpleNamespace
     from rip_restore import _conflict_sweep
+    from rip_up_reroute import copper_alone
     pcb_data, config = state.pcb_data, state.config
     routed = state.routed_results
     # (what may be taken up, each an agent of its own: (0, a planned net's id) or (1, the number of a supply pad's via))
@@ -2649,7 +2649,7 @@ def _give_way_net(state, net_id, net_clearances, planned, taps=(), fine=False):
             failed.add(key)
             continue
         way_s, way_v = list(result['new_segments']), list(result.get('new_vias') or [])
-        way = SimpleNamespace(segments=way_s, vias=way_v)
+        way = copper_alone(pcb_data, way_s, way_v)
         # (a route the way passes at the clearance itself, which measures a rounding error under it, is not in its way)
         take = [o for o in lift_s if _conflict_sweep(way, config, set(), [o], [], tol=1e-6)]
         take += [o for o in lift_v if _conflict_sweep(way, config, set(), [], [o], tol=1e-6)]
@@ -2978,13 +2978,12 @@ def rescue_by_the_edge(state, single_ended_nets, **kw):
     nearest = edge_descent.least(config, pcb_data)
     if nearest is None or not env_knobs.NET_RESCUE:
         return None
-    if getattr(config, 'final_reconcile', True):    # (the run itself, not a lap of it)
-        edge_descent.FREE.clear()
+    from fab_tiers import not_the_edge
     named = {nid: name for name, nid, _kind in rescue_candidates(pcb_data, state.routed_results, single_ended_nets)
-             if name not in edge_descent.FREE and edge_descent.nameable(name)}
+             if name not in not_the_edge() and edge_descent.nameable(name)}
     held = edge_descent.ruled(pcb_data, config, named)
     shut = edge_descent.walled_in(pcb_data, config, set(named) - held, nearest)
-    edge_descent.FREE.update(name for nid, name in named.items() if nid not in shut)
+    not_the_edge().update(name for nid, name in named.items() if nid not in shut)
     if not shut:
         return None
     with edge_descent.bands_lifted(pcb_data):

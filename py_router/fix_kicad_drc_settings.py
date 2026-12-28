@@ -2921,7 +2921,8 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
     footprints' pads); the step's own items may or may not be on it already
     -- a duplicate pair measures the same distance.
 
-    A pair whose two COPPER items already sit closer than ``clearance`` is
+    A pair whose two COPPER items already sit closer than ``clearance``, by
+    more than KiCad's own play, is
     skipped: KiCad reports such a pair once, as a copper clearance violation
     (or a short), and not again as a hole one -- the census found exactly one
     such pair, a P via overlapping its own N track, which KiCad's
@@ -2940,6 +2941,7 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
                                 segment_to_segment_distance, via_on_layer)
     from kicad_parser import pad_drill_capsule
     from check_drc import point_to_pad_distance, segment_pad_gap
+    from net_queries import KICAD_DRC_EPSILON_MM
     clearance = float(clearance or 0.0)
     if not limit or limit <= 0 or (not segments and not vias):
         return None
@@ -3027,10 +3029,10 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
             d = hole_dist(h, s.start_x, s.start_y, s.end_x, s.end_y)
             if d - w - h[4] >= limit:
                 continue
-            if h[6] is not None and d - w - h[6].size / 2.0 < clearance - 1e-6:
+            if h[6] is not None and d - w - h[6].size / 2.0 < clearance - KICAD_DRC_EPSILON_MM:
                 continue      # a copper violation, not a hole one
             if h[7] is not None and segment_pad_gap(
-                    s.start_x, s.start_y, s.end_x, s.end_y, h[7]) - w < pad_clearance(h[7]) - 1e-6:
+                    s.start_x, s.start_y, s.end_x, s.end_y, h[7]) - w < pad_clearance(h[7]) - KICAD_DRC_EPSILON_MM:
                 continue
             note(d - w - h[4], is_micro(h[6]))
 
@@ -3088,10 +3090,10 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
             d = hole_dist(h, v.x, v.y, v.x, v.y)
             if d - r_cu - h[4] >= limit:
                 continue
-            if h[6] is not None and d - r_cu - h[6].size / 2.0 < clearance - 1e-6:
+            if h[6] is not None and d - r_cu - h[6].size / 2.0 < clearance - KICAD_DRC_EPSILON_MM:
                 continue
             if h[7] is not None and point_to_pad_distance(v.x, v.y, h[7]) - r_cu \
-                    < pad_clearance(h[7]) - 1e-6:
+                    < pad_clearance(h[7]) - KICAD_DRC_EPSILON_MM:
                 continue
             note(d - r_cu - h[4], vm or is_micro(h[6]))
         if r_hole <= 0:
@@ -3102,13 +3104,13 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
                 continue
             d = point_to_segment_distance(v.x, v.y, s.start_x, s.start_y,
                                           s.end_x, s.end_y) - s.width / 2.0
-            if d - r_cu >= clearance - 1e-6:
+            if d - r_cu >= clearance - KICAD_DRC_EPSILON_MM:
                 note(d - r_hole, vm)
         for o in near(via_grid, *box):
             if o is v or o.net_id == v.net_id:
                 continue
             d = math.hypot(o.x - v.x, o.y - v.y) - o.size / 2.0
-            if d - r_cu >= clearance - 1e-6:
+            if d - r_cu >= clearance - KICAD_DRC_EPSILON_MM:
                 note(d - r_hole, vm or is_micro(o))
         for p in near(pad_grid, *box):
             if p.net_id == v.net_id:
@@ -3117,7 +3119,7 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
                     via_on_layer(v, l) for l in pad_copper_layers(p, copper)):
                 continue
             d = point_to_pad_distance(v.x, v.y, p)
-            if d - r_cu >= pad_clearance(p) - 1e-6:
+            if d - r_cu >= pad_clearance(p) - KICAD_DRC_EPSILON_MM:
                 note(d - r_hole, vm)
         # Its drill against a footprint's own copper, which has no net, so
         # KiCad grades the hole against it for every net. A net tie's bridge
@@ -3141,7 +3143,7 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
             ring = s.graphic_ring if s.graphic_filled else None
             if ring and point_in_polygon(v.x, v.y, ring):
                 d = -d
-            if d - r_cu >= clearance - 1e-6 or own:
+            if d - r_cu >= clearance - KICAD_DRC_EPSILON_MM or own:
                 note(d - r_hole, vm)
     return None if best[0] is None else round(max(best[0], 0.0), 6)
 

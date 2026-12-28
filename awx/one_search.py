@@ -1473,10 +1473,17 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
     EACH = 10           # (placings a party: of 447 orders that settled half took no more than 2, all but seven no more than 12, and of runs of several orders those
     #                       seven gave the best once; with pads that hang on the lanes some take 8 to 10. An order that goes on fights for its own sake, and all the
     #                       others wait for it)
+    MOST, LONG = 4, 20000            # (...counted from where fewer last waited, and that many times it in all: a large array on two layers, where every ball without a pour has a
+    #                       way on to find, still had 48 of 453 parties waiting at the limit, fewer and fewer, and served every one of them after 36 a party. But for so many
+    #                       placings no more than LONG in all: with 1530 parties a placing takes ten times as long, and one search with half of them waiting took 1000 s to
+    #                       come to the limit)
 
     def turns(self, lim=None, say=500, old=None):
-        """`old` {party: way}: from these ways, nothing laid yet; else from those that stand"""
+        """`old` {party: way}: from these ways, nothing laid yet; else from those that stand. In `lim` placings; where none are given in EACH a party, and the whole search, from no ways of a
+        field before, goes on from there for as long as it comes to fewer that wait"""
+        whole = lim is None and old is None
         lim, kept = self.EACH * len(self.order) if lim is None else lim, old is not None
+        most = max(lim, min(self.MOST * lim, self.LONG)) if whole else lim
         if old is None:
             old = dict(self.way)
             for k in list(self.order):
@@ -1518,9 +1525,9 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         # when those are settled: laid again the moment it falls, it stands in the next one's way and falls again with whom it hangs on)
         rank = {k: self.rank(k) for k in self.order}
         qs = [collections.deque(k for k in q if rank[k] == r) for r in range(3)]
-        n, since, back, dry, now, low, best = 0, 0, 0, 0, 0, None, None
+        n, since, back, dry, now, low, best, fell = 0, 0, 0, 0, 0, None, None, 0
         self.hist = []
-        while any(qs) and n < lim:
+        while any(qs) and n < min(fell + lim, most):
             while now < 3 and dry >= len(qs[now]):          # (none of this rank waits, or none of those that do has a way at all)
                 now, dry = now + 1, 0
             if now == 3:
@@ -1571,7 +1578,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             if low is None or m <= low:
                 best = (dict(self.way), [list(d) for d in qs])
                 if low is None or m < low:
-                    since = n
+                    since = fell = n
                 low = m
             elif any(m) and n - since >= len(self.order):
                 for h in list(self.way):

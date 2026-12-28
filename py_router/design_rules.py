@@ -4169,25 +4169,22 @@ def ruled_drop_widths(pcb_data, footprint, width: float) -> Dict[int, float]:
     return out
 
 
-def hold_fanout_nets(pcb_data, footprint, net_filter, width, tool='fanout'):
-    """A fanout draws every escape at one ``width``: the fan-out's net filter
-    ``net_filter`` with each net of ``footprint``'s pads left out whose custom
-    rule (the board's .kicad_dru, or a tuning profile KiCad grades) sets a
-    track_width minimum above it on a copper layer -- the route step joins
-    those pads at the net's own width --
-    and {net name: (minimum, rule)} of the nets left out, printed. The filter
-    comes back unchanged on a board with neither."""
+def nets_ruled_wider(pcb_data, footprint, net_filter, width) -> Dict[str, Tuple[float, str]]:
+    """{net name: (minimum, rule)} of the nets of ``footprint``'s pads in the
+    net filter ``net_filter`` whose custom rule (the board's .kicad_dru, or a
+    tuning profile KiCad grades) sets a track_width minimum above ``width`` on
+    a copper layer. {} on a board with neither."""
     from tuning_profiles import names_a_profile
     path = getattr(pcb_data, 'source_path', '') or ''
     if not path or not (os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru')
                         or names_a_profile(path)):
-        return net_filter, {}
+        return {}
     from net_queries import matches_net_filter, board_net_names
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or ())
     try:
         dr = DesignRules.from_project(pcb_data, path, copper_layers=copper)
     except Exception:                                           # noqa: BLE001
-        return net_filter, {}
+        return {}
     names = board_net_names(pcb_data)
     held = {}
     for pad in footprint.pads:
@@ -4204,6 +4201,57 @@ def hold_fanout_nets(pcb_data, footprint, net_filter, width, tool='fanout'):
                 best = (float(v), c.min_rule)
         if best:
             held[name] = best
+    return held
+
+
+def fanout_at_rule_width(pcb_data, footprint, net_filter, width, lay, passes=lambda width: True, tool='fanout'):
+    """The fan-out of ``footprint``, by ``lay(width)``: the engine's result,
+    tracks first, the nets with no escape last, the nets a custom rule holds
+    above that width left out (`hold_fanout_nets`).
+
+    A fan-out spaces every escape for one width. Where custom rules hold nets
+    of the part above ``width``, the call's (`nets_ruled_wider`), the whole
+    part is spaced for the widest of their minimums, if ``passes(width)``, and
+    each track drawn at its own net's width on its layer (drawn_width),
+    narrower than it is spaced for, never wider. That lay is kept if it leaves
+    fewer nets without an escape than the call's own width does with those nets
+    left out. Left out, they met the route step as bare balls in the middle of
+    an array: a memory's hundred lines, whose class has a width of its own,
+    were still open after an hour."""
+    held = nets_ruled_wider(pcb_data, footprint, net_filter, width)
+    if not held:
+        return lay(width)
+    w = max(v for v, _r in held.values())
+    got = lay(w) if passes(w) else None
+    if got is None or got[-1]:
+        rest = lay(width)
+        if got is None or len(set(got[-1])) >= len({*rest[-1], *held}):
+            return rest
+        got = lay(w)                    # (again: the engine's records are of its last lay)
+    from routing_config import GridRouteConfig
+    own = GridRouteConfig(track_width=width)
+    own.rules = DesignRules.from_project(pcb_data, getattr(pcb_data, 'source_path', '') or '',
+                                         copper_layers=list(getattr(pcb_data.board_info, 'copper_layers', None) or ()))
+    for t in got[0]:
+        if abs(t['width'] - w) <= 1e-9:
+            t['width'] = min(w, own.drawn_width(t['net_id'], t['layer'], width))
+    said = (tool, footprint.reference, round(w, 4), round(width, 4), tuple(sorted(held)))
+    if rules_said.once(_HOLD_SAID, said):
+        rules = sorted({r for _v, r in held.values()})
+        print(f"  {tool}: {len(held)} net(s) of {footprint.reference} are drawn at the track_width minimum a rule sets them "
+              f"({', '.join(rule_label(r) for r in rules[:3])}{', ...' if len(rules) > 3 else ''}); every escape of the part "
+              f"is spaced for {w:g} mm")
+    return got
+
+
+def hold_fanout_nets(pcb_data, footprint, net_filter, width, tool='fanout'):
+    """A fanout draws every escape at one ``width``: the fan-out's net filter
+    ``net_filter`` with each net of ``footprint``'s pads left out that a rule
+    holds above it (`nets_ruled_wider`) -- the route step joins those pads at
+    the net's own width --
+    and {net name: (minimum, rule)} of the nets left out, printed. The filter
+    comes back unchanged where none is."""
+    held = nets_ruled_wider(pcb_data, footprint, net_filter, width)
     if not held:
         return net_filter, {}
     esc = lambda n: n.replace('[', '[[]').replace('*', '[*]').replace('?', '[?]')
@@ -4556,25 +4604,39 @@ def _courtyard_confines(node) -> bool:
     return false_without(node)
 
 
+def of_laid_copper(node):
+    """A condition without the terms that every pad, track and via meets:
+    `A.Type != 'Zone'`, which rule files put beside a place a rule binds in.
+    What is left binds each of these as the whole does. None: no term is left."""
+    if isinstance(node, tuple) and node and node[0] == 'and':
+        left = [n for n in map(of_laid_copper, node[1:]) if n is not None]
+        return ('and', *left) if len(left) > 1 else left[0] if left else None
+    if (isinstance(node, tuple) and len(node) == 4 and node[:2] == ('cmp', '!=')
+            and node[2] in (('prop', 'A', 'type'), ('prop', 'B', 'type'))
+            and str(node[3][1]).lower() == 'zone' and node[3][0] == 'lit'):
+        return None
+    return node
+
+
 def courtyard_scope(node) -> Optional[List[Tuple[str, Optional[str]]]]:
     """The (footprint pattern, side) of each term of a `courtyard_condition`
     that is one courtyard predicate on A or an OR of them, in order; None for
     any other condition. ``side`` is the predicate's (`_COURTYARD_FUNCS`):
     None, 'front' or 'back'. Such a rule binds an item by where it stands and
-    by nothing else, so it is a region: the courtyards it names."""
-    if not isinstance(node, tuple) or not node:
-        return None
-    if node[0] == 'courtyard':
-        return [(node[3], node[2])] if node[1] == 'A' else None
-    if node[0] == 'or':
-        out: List[Tuple[str, Optional[str]]] = []
-        for part in node[1:]:
-            got = courtyard_scope(part)
-            if got is None:
-                return None
-            out += [g for g in got if g not in out]
-        return out or None
-    return None
+    by nothing else (`of_laid_copper`), so it is a region: the courtyards it
+    names. The same predicate on B beside A's adds nothing: KiCad asks of a
+    pair both ways round."""
+    terms, todo = [], [of_laid_copper(node)]
+    while todo:
+        n = todo.pop(0)
+        if isinstance(n, tuple) and n and n[0] == 'or':
+            todo[:0] = n[1:]
+        elif isinstance(n, tuple) and n and n[0] == 'courtyard':
+            terms.append((n[1], (n[3], n[2])))
+        else:
+            return None
+    out = list(dict.fromkeys(term for item, term in terms if item == 'A'))
+    return out if out and all(term in out for _item, term in terms) else None
 
 
 def _courtyard_negated(node, odd: bool = False) -> bool:

@@ -64,6 +64,7 @@ ROOT_EXCLUDE = {
     "build_router.py",
     "install_plugin.py",
     "package_pcm.py",
+    "release_build.py",
     "update_metadata.py",
     # The repo metadata.json is rewritten to the zip root separately by
     # write_top_level(); it must not also appear under plugins/.

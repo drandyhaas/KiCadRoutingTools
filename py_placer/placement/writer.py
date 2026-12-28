@@ -1638,13 +1638,13 @@ def write_placed_output(input_file: str, output_file: str,
                 nm = _net_name(v['net_id'])
                 # Every via in via_moves came OFF this board a few lines up,
                 # so its OWN spec is the whole answer. That much is
-                # plane_io.py:862-866's form -- the rip-up restore, which is
-                # structurally the same act. Falling back to the majority
+                # repair_planes' form for an escape stub it puts back, which
+                # is structurally the same act. Falling back to the majority
                 # spec of OTHER vias would be a THIRD answer for one that
                 # already existed: it would stamp their spec onto this one.
                 #
                 # `inherit_when_unspecified=True` is where this call goes
-                # BEYOND plane_io's form, and it is the second half of #741. An
+                # BEYOND that form, and it is the second half of #741. An
                 # absent or empty spec is not silence from the CALLER, it is the
                 # board saying nothing about this via -- so emit nothing and let
                 # it keep inheriting `(setup (tenting ...))`. Without the flag,
@@ -1652,9 +1652,7 @@ def write_placed_output(input_file: str, output_file: str,
                 # GAINS a fab attribute it never had. The GUI twin has never
                 # done that: gui_utils.apply_via_protection returns early on an
                 # empty spec, because pcbnew's *_MODE_FROM_BOARD already means
-                # inherit. plane_io's restore carries the spec but not this
-                # flag, so it still has the residue; #749 rather than changed
-                # from here.
+                # inherit.
                 #
                 # Stating the rule HERE rather than relying on the engine key
                 # means the two halves of #741 fail independently: a move dict

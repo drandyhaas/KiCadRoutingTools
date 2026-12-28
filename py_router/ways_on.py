@@ -755,7 +755,8 @@ def ways_from(board, nets, pairs=(), last=False, since=None, tried=False, **size
     That is asked for a net that has no way past what no pass moves either, those pairs whole; with LAST, no other pass being left, for any net: where other tracks are in its way as well
     as the pair, the step laid anew joined one in two with the pair whole.
     TRIED: every pass left these nets open. One that has a way on the board as it stands was not joined by it, and is given the ground round its loose pads all the same, with LAST the
-    stretch of the nearest pair there"""
+    stretch of the nearest pair there.
+    'of', where more than one net is given ground: that of each by itself, {the net: its 'ground'}"""
     out = {'way': [], 'without': [], 'ground': {}}
     with _of_file(board, nets, **sizes) as (pcb, config):
         marks = dict.fromkeys(pcb.pads_by_net, 0)       # ({net: a mark, another once its copper has changed}: the maps look at that net again)
@@ -769,8 +770,11 @@ def ways_from(board, nets, pairs=(), last=False, since=None, tried=False, **size
             drawn = {o.uuid for o in [*first.segments, *first.vias] if o.uuid}
         rooms, asks = lambda n: ways.apart(n, good=False, afresh=True), iter(range(ASKS))        # noqa: E731
 
+        first, touched = (pcb.segments, pcb.vias), set()
+
         def lay(segments, vias, its):
             pcb.segments, pcb.vias = segments, vias
+            touched.update(its)
             for n in its:
                 marks[n] += 1
 
@@ -800,8 +804,8 @@ def ways_from(board, nets, pairs=(), last=False, since=None, tried=False, **size
             groups = sorted(([(q.global_x, q.global_y) for p in g for q, _on in p.pads] for g in (its if len(its) > 1 else [[p] for p in ways.pieces(n)])), key=len)
             return [at for g in groups if len(g) <= FEW for at in g]
 
-        def cleared(n):
-            """the ground round those pads is off the board, where the net has its way then: the tracks and vias of nets a pass may lay elsewhere (none with a locked one is among them)"""
+        def cleared(n, ground):
+            """the ground round those pads is off the board, where the net has its way then, and noted in GROUND: the tracks and vias of nets a pass may lay elsewhere (none with a locked one is among them)"""
             at, own, was = shut(n), {}, (pcb.segments, pcb.vias)
             for o in [*pcb.segments, *pcb.vias] if at else ():
                 if o.net_id and o.net_id not in ways.held | theirs and o.net_id not in mine and o.uuid not in drawn:
@@ -812,7 +816,9 @@ def ways_from(board, nets, pairs=(), last=False, since=None, tried=False, **size
             if len(rooms(n)) > 1:
                 return lay(*was, its)
             for m in its:
-                out['ground'].setdefault(pcb.nets[m].name, []).extend([round(x, 4), round(y, 4)] for x, y in at)
+                ground.setdefault(pcb.nets[m].name, []).extend([round(x, 4), round(y, 4)] for x, y in at)
+            return bool(its)
+        gave = []
         for n in mine:
             must, has = len(ways.apart(n)) > 1, len(rooms(n)) < 2       # (no way past what no pass moves; one on the board as it stands)
             if has and not tried:
@@ -822,9 +828,14 @@ def ways_from(board, nets, pairs=(), last=False, since=None, tried=False, **size
                 if left < 2 and not has:
                     break
                 given(n, at, left)
-            if not must and (has or len(rooms(n)) > 1):
-                cleared(n)
+            if not must and (has or len(rooms(n)) > 1) and cleared(n, out['ground']):
+                gave.append(n)
         out['way'] = sorted(pcb.nets[n].name for n in mine if len(rooms(n)) < 2)
+        for n in gave if len(gave) > 1 else ():
+            lay(*first, set(touched))
+            own = {}
+            if cleared(n, own):
+                out.setdefault('of', {})[pcb.nets[n].name] = own
     return out
 
 
