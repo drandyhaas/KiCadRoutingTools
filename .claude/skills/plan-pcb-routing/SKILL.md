@@ -2366,9 +2366,11 @@ re-fanning that BGA with the part held** -- the loop `autoroute.py` runs itself
 `pad-segment` item on a 2-pad C/R/FB part, against a via or track of a net of
 that BGA's balls. A `short: true` item always qualifies; a graze below the
 clearance does too. Re-fan that BGA from the board it was fanned on, holding
-those parts: add `--immovable-refs <REF ...>` to its fanout command (and walk its
-retry ladder again: holding parts can drop balls a rung escaped before, and
-`--escape-method dogbone` may escape them), replay every later fanout unchanged,
+those parts: add `--immovable-refs <REF ...>` to the fanout command you kept. If it
+now drops balls, go on to the rungs of its retry ladder you had not tried (holding
+parts can drop balls a rung escaped before, and `--escape-method dogbone` may escape
+them), but do not lay a rung again that you had laid and that was beaten: it has won
+no second round, and on a large array each takes minutes. Replay every later fanout unchanged,
 and run this step again. The fanout then keeps its vias and escapes off the held
 parts and drops a ball it cannot escape instead (the route step routes it from
 the bare ball). Grade both boards with `check_drc` and keep the one with fewer

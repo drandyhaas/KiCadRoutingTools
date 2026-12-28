@@ -3615,12 +3615,13 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
     every ball and leaves no graze; returns the rung that escaped most, then
     grazed least (#1685), the earliest of equals, as {'escaped', 'failed',
     'grazes', 'out', 'rung', 'had_their_way' (the escaped nets it laid nothing
-    for), 'unescaped' (the nets of its balls it did not escape)}, or None when
-    no rung produced a board. HOLD names the parts the fanout keeps off as if
-    locked (bga_fanout --immovable-refs)."""
+    for), 'unescaped' (the nets of its balls it did not escape), 'laid' (the
+    rungs run)}, or None when no rung produced a board. HOLD names the parts
+    the fanout keeps off as if locked (bga_fanout --immovable-refs)."""
     ref = fan['ref']
-    best = None
+    best, laid = None, []
     for i in (range(len(fan['ladder'])) if rungs is None else rungs):
+        laid.append(i)
         args = fan['ladder'][i] + (['--immovable-refs', *hold] if hold else [])
         step = f'fanout_{ref}' + (f'_r{i}' if i else '') + tag
         out, s, _ = ch.run('bga' if fan['tool'] == 'bga' else 'qfn', args, step,
@@ -3640,6 +3641,8 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
                     'off_grid': (s or {}).get('off_grid_ends')}
         if s is not None and failed == 0 and grazes == 0:
             break
+    if best:
+        best['laid'] = laid
     return best
 
 
@@ -3808,7 +3811,12 @@ def refan(ch, fans, decap):
     started on, holding those parts (dropping a ball it cannot escape, which
     the route step routes from the bare ball), every later fanout replayed
     with the rung it was accepted at, and the clearance step run again. The
-    board with fewer shorts, then fewer dropped escapes, is kept."""
+    board with fewer shorts, then fewer dropped escapes, is kept.
+
+    A rung the first round laid and beat is not laid again: it won none of the
+    second rounds on record, and on a large array each takes minutes. One the
+    first round never came to stays in the ladder: where the first size had
+    escaped every ball, a finer one won once parts were held."""
     d = ch.check_drc(ch.cur)
     if d is None:
         return
@@ -3825,7 +3833,9 @@ def refan(ch, fans, decap):
         if not f['best']:
             continue
         if f['ref'] in held:
-            best = fan_ladder(ch, f, hold=held[f['ref']], tag='_held')
+            won, laid = f['best']['rung'], f['best']['laid']
+            best = fan_ladder(ch, f, rungs=[i for i in range(len(f['ladder'])) if i == won or i not in laid],
+                              hold=held[f['ref']], tag='_held')
         else:
             best = fan_ladder(ch, f, rungs=[f['best']['rung']], tag='_refan')
         if not best or best['escaped'] == 0:
