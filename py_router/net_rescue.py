@@ -2284,11 +2284,7 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
     out = {}
     for net_id, edges in got.items():
         segs, vias = _copper([edges])
-        for _r, u in edges:
-            if u.clearance < config.clearance - 1e-9:
-                from plane_pad_tap import note_clearance_used
-                note_clearance_used(pcb_data, u.clearance, net_id=net_id, requested=config.clearance,
-                                    site='net routed first at the fine grid')
+        _note_rungs(pcb_data, config, [(net_id, u, r) for r, u in edges], 'net routed first at the fine grid')
         widths = sorted({round(float(x.width), 4) for x in segs})
         print(f"  Routed first at grid {min(u.grid_step for _r, u in edges):g}: {pcb_data.nets[net_id].name} "
               f"({len(segs)} segs, {len(vias)} vias, track {'/'.join(f'{w:g}' for w in widths)})")
@@ -2304,7 +2300,7 @@ def _rejoin_parts(pcb_data, net_id, config, net_clearances, parts_goal, used_out
     """The net's parts joined again by this module's search, each way laid as it is found, until it stands in no more
     than `parts_goal` parts -> its part count after (the ways it laid stay on the board; the caller undoes them). A way
     that leaves the net in no fewer parts is taken back at once. `used_out`: a list each kept way's (net id, rung
-    config) is appended to, for the caller to disclose once it keeps them (_note_rungs)."""
+    config, way) is appended to, for the caller to disclose once it keeps them (_note_rungs)."""
     from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
     num, comp_points, comp_pads = _net_component_info(pcb_data, net_id)
     failed, tries = set(), _gap_tries(num)
@@ -2340,18 +2336,19 @@ def _rejoin_parts(pcb_data, net_id, config, net_clearances, parts_goal, used_out
             continue
         num = n2
         if used_out is not None:
-            used_out.append((net_id, used))
+            used_out.append((net_id, used, result))
     return num
 
 
 def _note_rungs(pcb_data, config, used, site):
-    """the narrowings of the ways a transaction KEPT, each against the sizes its net was asked at (`used`: [(net id,
-    rung config)] from _rejoin_parts): a clearance below the run's (note_clearance_used, which also lowers the
-    board's running minimum), a narrower track, a smaller via (fab_tiers.note_narrowing) -- as the rescue's own joins
-    disclose theirs"""
+    """the narrowings of the ways KEPT, each against the sizes its net was asked at (`used`: [(net id, rung config,
+    way)], as _rejoin_parts gives them; the way may be left out): a clearance below the run's (note_clearance_used,
+    which also lowers the board's running minimum), a narrower track, a smaller via (fab_tiers.note_narrowing) -- as
+    the rescue's own joins disclose theirs. The track is the way's, as drawn: one asked at its net's own width may
+    have a neck in it."""
     from fab_tiers import note_narrowing
     from plane_pad_tap import note_clearance_used
-    for nid, u in used:
+    for nid, u, *way in used:
         if u is None:
             continue
         name = getattr((getattr(pcb_data, 'nets', None) or {}).get(nid), 'name', None)
@@ -2359,8 +2356,10 @@ def _note_rungs(pcb_data, config, used, site):
             note_clearance_used(pcb_data, u.clearance, net_id=nid, requested=config.clearance, site=site)
         try:
             L0 = config.layers[0]
-            note_narrowing(nid, 'track_width', config.get_net_track_width(nid, L0), u.get_net_track_width(nid, L0),
-                           site, net_name=name)
+            tracks = [(config.get_net_track_width(nid, s.layer), s.width) for r in way for s in r['new_segments']]
+            note_narrowing(nid, 'track_width',
+                           *max(tracks or [(config.get_net_track_width(nid, L0), u.get_net_track_width(nid, L0))],
+                                key=lambda w: w[0] - w[1]), site, net_name=name)
             note_narrowing(nid, 'via_diameter', config.net_via(nid)[0], u.net_via(nid)[0], site, net_name=name)
         except Exception:                                       # noqa: BLE001
             pass

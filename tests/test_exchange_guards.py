@@ -14,6 +14,7 @@
 3. ...and reports the rung of a way it keeps, which net_rescue._note_rungs then discloses as the rescue discloses its
    own joins: a clearance below the run's and a narrower track as design_rules rows (fab_tiers' ledger), and the
    board's running minimum clearance lowered -- else the copper ships below the floor the project is written with.
+   A way asked at its net's own width may have a neck in it: that is named, by the width it was drawn at.
 
 Checks 1, 2, 2b and 3 fail on a tree without these guards (2b and 3 for want of `used_out`).
 """
@@ -128,10 +129,23 @@ def main():
     kinds = sorted(r['kind'] for r in rows)
     check('3. the net is joined, its rung reported, and the rung disclosed: a clearance and a track-width row, the '
           "board's minimum clearance at the rung's",
-          err is None and got == 1 and used == [(1, rung)] and kinds == ['clearance', 'track_width']
+          err is None and got == 1 and [u[:2] for u in used] == [(1, rung)] and kinds == ['clearance', 'track_width']
           and abs((getattr(pcb.board_info, 'min_clearance_used', None) or 9) - 0.1) < 1e-9,
           f'parts {got}, rungs {len(used)}, rows {kinds}, min clearance {getattr(pcb.board_info, "min_clearance_used", None)}'
           + (f', {type(err).__name__}: {err}' if err else ''))
+
+    # ...of a way at its net's own width the neck in it, layer by layer: what a layer asks for itself is no narrowing
+    ohms = replace(cfg, net_layer_widths={1: {'F.Cu': 0.2, 'B.Cu': 0.15}})
+
+    def named(*tracks):
+        F.reset_ledger()
+        way = {'new_segments': [make_seg(0.0, 0.0, 5.0, 0.0, net_id=1, width=w, layer=L) for w, L in tracks], 'new_vias': []}
+        NR._note_rungs(pcb, ohms, [(1, ohms, way)], 'test')
+        rows = [(r['requested'], r['delivered']) for r in F._LEDGER['narrowed'] if r['kind'] == 'track_width']
+        F.reset_ledger()
+        return rows
+    got = named((0.2, 'F.Cu'), (0.12, 'F.Cu')), named((0.2, 'F.Cu'), (0.15, 'B.Cu')), named((0.2, 'F.Cu'), (0.1, 'B.Cu'))
+    check('3b. a neck in a way at the own width is named by the width it was drawn at', got == ([(0.2, 0.12)], [], [(0.15, 0.1)]), got)
 
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
