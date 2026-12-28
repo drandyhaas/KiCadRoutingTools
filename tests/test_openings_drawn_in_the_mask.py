@@ -13,7 +13,8 @@ kept out of that.
    is none, nor is a shape of a part that allows such bridges;
 2. the regions made of them: closed to the other nets' tracks and vias on that outer layer alone; none where the pads'
    clearance keeps as much, none in a run told not to keep out of the mask; a pair is not shut out of its own two pads' ones;
-3. another net goes round on both fronts, the pad's own net goes in; told not to keep out the other goes straight on;
+3. another net goes round on both fronts, by the board's mask margin farther where it has one, which KiCad's check gives a
+   drawn shape too, the pad's own net goes in; told not to keep out the other goes straight on;
 4. a net whose only way lies through an opening is joined and named, and so is one whose only way lies through a logo;
 5. a via beside the pad is refused to another net by the gates the later passes ask, and allowed to a way found with the
    openings lifted; the step that widens power tracks stops at the opening;
@@ -175,6 +176,13 @@ def main():
             copper = [s for r in res['results'] for s in r.get('new_segments') or []]
             there.append((bool(copper), bool(mask_openings.rows_of(given, copper, [])), res['mask_openings']))
         check('3. ...in the plugin too, and told not to keep out it goes straight on', there == [(True, True, []), (True, False, [])], there)
+        far = put(work, 'margin', beside(), 0.25)
+        a, _said = routed(far, os.path.join(work, 'margin_out.kicad_pcb'))
+        from shapely.geometry import LineString
+        opening = max(board_drawn_openings(a), key=lambda o: o.shape.area).shape
+        off = min(opening.distance(LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)])) - s.width / 2 for s in a.segments
+                  if a.nets[s.net_id].name == 'A' and s.layer == 'F.Cu')
+        check('3. ...the board\'s margin farther off', joined(a) and not foreign(a) and off >= 0.25, round(off, 3))
         own = beside()
         part(own, 'R5', 20, 3, [('1', 0, 0, 'B', 1, 1, TOP)], [])
         from route import batch_route
@@ -335,9 +343,9 @@ def main():
                 with open(out, encoding='utf-8') as f:
                     return sorted(i['description'].split(' ')[0] for v in json.load(f)['violations'] if v['type'] == 'solder_mask_bridge'
                                   for i in v['items'] if 'Mask' not in i['description'])
-            got = [kicad(f) for f in (os.path.join(work, 'wide_out.kicad_pcb'), round_it[:-10] + '_out.kicad_pcb', straight)]
+            got = [kicad(f) for f in (os.path.join(work, 'wide_out.kicad_pcb'), os.path.join(work, 'margin_out.kicad_pcb'), round_it[:-10] + '_out.kicad_pcb', straight)]
             # (which of the copper in an opening it names is KiCad's choice, and not always the same)
-            check('8. KiCad finds nothing where the net went round, and something where it went on', got[:2] == [[], []] and got[2], got)
+            check('8. KiCad finds nothing where the net went round, and something where it went on', got[:3] == [[], [], []] and got[3], got)
             land = RoutingBoard(w=40, h=20)
             hole(land, 'H1', 20, 10, 3, 2, more='(solder_mask_margin 0.4)')
             for y in (8.2, 11.8):

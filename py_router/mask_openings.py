@@ -289,13 +289,15 @@ def _drawn_rows(pcb_data, layer, items) -> List[dict]:
     opened = [o for o in board_drawn_openings(pcb_data) if o.layer == layer]
     if not opened or not items:
         return []
-    need = float(getattr(pcb_data.board_info, 'mask_to_copper_clearance', 0.0) or 0.0)
+    to_copper = float(getattr(pcb_data.board_info, 'mask_to_copper_clearance', 0.0) or 0.0)
     ends = [(it.start_x, it.start_y, it.end_x, it.end_y) if kind == 'track' else (it.x, it.y, it.x, it.y) for kind, it in items]
     half = np.array([(it.width if kind == 'track' else it.size) / 2 for kind, it in items])
     met: Dict[int, list] = {}
     lines = [Point(e[:2]) if e[:2] == e[2:] else LineString([e[:2], e[2:]]) for e in ends]
-    for i, k in zip(*STRtree([o.shape for o in opened]).query(lines, predicate='dwithin', distance=half + need)):
+    for i, k in zip(*STRtree([o.shape for o in opened]).query(lines, predicate='dwithin',
+                                                              distance=half + to_copper + max(o.grown for o in opened))):
         kind, it = items[i]
+        need = to_copper + opened[k].grown
         if it.net_id not in opened[k].nets:
             gap = opened[k].track_distance(*ends[i]) - half[i]
             if gap < need - EPS:
@@ -309,7 +311,7 @@ def _drawn_rows(pcb_data, layer, items) -> List[dict]:
         o = opened[k]
         # (an unplated land is copper of its own to KiCad: one net there is one too many)
         alone = not o.nets and o.kind != 'land' and len({r['net_id'] for r in got} | {
-            net for net, pour in poured if pour.intersects(o.shape)}) < 2
+            net for net, pour in poured if pour.intersects(o.checked)}) < 2
         # (alone at a probe's spot it is where it should be)
         out += [] if alone and o.kind == 'pad' else [dict(r, alone=True) for r in got] if alone else got
     return out

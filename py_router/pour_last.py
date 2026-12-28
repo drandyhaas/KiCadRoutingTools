@@ -56,7 +56,7 @@ SPOKE_REACH = 1.0
 #: mm the pour stays from a contact finger, sideways the finger beside it: the gaps between two are closed
 FINGER_RIM = 0.5
 
-#: mm a pour stays from what is drawn in the mask with another net's copper in it
+#: mm a pour stays, at least, from what is drawn in the mask with another net's copper in it
 MASK_PAD_RIM = 0.05
 
 #: Cut-outs nearer than this (mm) are one: the ground between two balls of an array joins nothing on a finished board
@@ -92,6 +92,13 @@ def raise_pours(content, by):
                 text = f"{text[:at]}(priority {by}){pad or ' '}{text[at:]}"
         out.append(text)
     return '\n'.join(out)
+
+
+def _rim(pcb, grown=0.0, to_mask=0.0):
+    """mm a pour stays from an opening with another net's copper in it: past what KiCad's check asks, GROWN round the shape
+    (mask_artwork.DrawnOpening) and the project's distance from the mask to copper"""
+    more = max(to_mask, getattr(pcb.board_info, 'mask_to_copper_clearance', 0.0) or 0.0)
+    return max(MASK_PAD_RIM, grown + more + 0.01 if grown + more else 0.0)
 
 
 def alike_on_one_spot(pcb, layer, net_id, clearance):
@@ -141,15 +148,19 @@ def mask_cutouts(opened):
 def clear_of_openings(pcb, layer, net_id, outline, clearance, to_mask=0.0):
     """([(outline, [cut-out])], the clearance it keeps): the pour OUTLINE of NET_ID that stands on the outer LAYER while the
     board is routed, kept out of the openings of other nets' pads in the solder mask by the rule a pour laid last keeps
-    (mask_needs). The gap between two cut-outs stays pour: it is a way of the net. Where they part the outline, each piece
+    (mask_needs), and out of the drawn ones that such a pad stands in and the bare holes' (bared_drawings). OUTLINE itself
+    where nothing is cut. The gap between two cut-outs stays pour: it is a way of the net. Where they part the outline, each piece
     with a pad of the net in it, or, with a pad in none, the largest"""
     from shapely.geometry import MultiPoint, Polygon
     from shapely.ops import unary_union
+    from mask_artwork import board_drawn_openings
     from paste_apertures import pad_on_copper_side
     keep, opened = mask_needs(pcb, layer, net_id, clearance, to_mask) if layer in ('F.Cu', 'B.Cu') else (clearance, [])
-    if not opened:
+    off = mask_cutouts(opened) + [o.shape.buffer(_rim(pcb, o.grown, to_mask)) for o in board_drawn_openings(pcb)
+                                  if o.layer == layer and (o.kind == 'land' or o.nets - {net_id})]
+    if not off:
         return [(outline, [])], keep
-    left = Polygon(outline).buffer(0).difference(unary_union(mask_cutouts(opened)))
+    left = Polygon(outline).buffer(0).difference(unary_union(off))
     stands = MultiPoint([(p.global_x, p.global_y) for p in pcb.pads_by_net.get(net_id, ()) if pad_on_copper_side(p, layer)])
     parts = [g for g in getattr(left, 'geoms', [left]) if not g.is_empty]
     ring = lambda r: [(round(x, 4), round(y, 4)) for x, y in list(r.coords)[:-1]]        # noqa: E731
@@ -231,30 +242,35 @@ def beside_impedance(pcb, layer, board):
 
 
 def bared_drawings(pcb, layer):
-    """[(shape, {the nets whose copper lies bare in it})] of what is drawn in the solder mask over the outer LAYER
-    (mask_artwork): a second net there would be a solder bridge away from the first"""
+    """[(shape, {the nets whose copper lies bare in it})] of what is drawn in the solder mask over the outer LAYER, and of what
+    a pad without copper opens there (mask_artwork): a second net there would be a solder bridge away from the first. The land
+    of an unplated hole, no net's, is an item of its own to KiCad, so that one net there is enough: -1 stands for it"""
     from shapely import STRtree
     from shapely.geometry import LineString, Point, Polygon
     from geometry_utils import via_on_layer
-    from mask_artwork import extract_mask_artwork
+    from mask_artwork import board_drawn_openings, extract_mask_artwork
     from paste_apertures import pad_on_copper_side
     from geometry_utils import pad_copper_shape, shape_geom
-    path = getattr(pcb, 'source_path', '') or ''
-    if not os.path.isfile(path):
-        return []
+    from kicad_parser import pour_zones
+    path, grown = getattr(pcb, 'source_path', '') or '', max(getattr(pcb.board_info, 'pad_to_mask_clearance', 0.0) or 0.0, 0.0)
+    drawn = [(o.shape.buffer(_rim(pcb)), {-1} if o.kind == 'land' else set()) for o in board_drawn_openings(pcb)
+             if o.layer == layer and o.kind in ('hole', 'land', 'pad')]
     # (as it is drawn: what a router keeps out of, board_mask_artwork, has the pads it opens cut out of it, and half a mm
     # round them, where a pour has its clearance and no more)
-    with open(path, encoding='utf-8') as f:
-        drawn = [Polygon(a['polygon'], a['holes']).buffer(MASK_PAD_RIM, join_style=2)
-                 for a in extract_mask_artwork(f.read()) if layer in a['layers']]
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8') as f:
+            drawn += [(Polygon(a['polygon'], a['holes']).buffer(_rim(pcb, grown), join_style=2), set())
+                      for a in extract_mask_artwork(f.read()) if layer in a['layers']]
     if not drawn:
         return []
     copper = [(i, shape_geom(*pad_copper_shape(p))) for i, ps in pcb.pads_by_net.items() for p in ps if pad_on_copper_side(p, layer)]
     copper += [(s.net_id, LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2)) for s in pcb.segments
                if s.layer == layer and not s.graphic]
     copper += [(v.net_id, Point(v.x, v.y).buffer(v.size / 2)) for v in pcb.vias if via_on_layer(v, layer)]
+    copper += [(z.net_id, Polygon(z.polygon, [h for h in z.holes or () if len(h) > 2]).buffer(0)) for z in pour_zones(pcb.zones)
+               if z.net_id and z.layer == layer and len(z.polygon) > 2]
     tree = STRtree([g for _n, g in copper])
-    return [(d, {copper[k][0] for k in tree.query(d, predicate='intersects')}) for d in drawn]
+    return [(d, its | {copper[k][0] for k in tree.query(d, predicate='intersects')}) for d, its in drawn]
 
 
 class KeepOff:

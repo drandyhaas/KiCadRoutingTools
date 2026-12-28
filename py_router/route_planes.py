@@ -4379,11 +4379,12 @@ def create_plane(
             _parts, _keep = [(_zd['polygon_points'], [])], _zd.get('clearance')
             if not _zd.get('keepout'):
                 _parts, _keep = clear_of_openings(pcb_data, _zd['layer'], _zd['net_id'], _zd['polygon_points'], _keep, _to_mask)
-            if _keep == _zd.get('clearance') and not any(_holes for _o, _holes in _parts) and len(_parts) == 1:
+            # (cut out at its rim, a pour has no hole for it)
+            if _keep == _zd.get('clearance') and _parts[0][0] is _zd['polygon_points']:
                 _sexprs.append(_sexpr)
                 _data.append(_zd)
                 continue
-            print(f"  {_zd['net_name']} on {_zd['layer']}: kept out of other nets' pads' openings in the solder mask: "
+            print(f"  {_zd['net_name']} on {_zd['layer']}: kept out of other nets' openings in the solder mask: "
                   f"clearance {_keep:g} mm, {sum(len(_holes) for _o, _holes in _parts)} cut-out(s), {len(_parts)} piece(s)")
             for _outline, _holes in _parts:
                 _data.append(dict(_zd, polygon_points=_outline, holes=_holes, clearance=_keep))

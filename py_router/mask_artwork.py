@@ -423,12 +423,19 @@ class DrawnOpening:
     nets: FrozenSet[int]          # of the pads that stand in it
     near: List[tuple]             # [(net id, its copper's shape)] of the pads in it and within 2 * OWN_MARGIN
     margin: float = 0.0           # mm copper keeps from it: what a reader asks for (as of a pad's, paste_apertures.MaskOpening)
+    grown: float = 0.0            # mm KiCad's check takes it for larger: the board's mask margin, which it gives a drawn shape
+                                  # as it gives a pad's (the fab opens it as drawn)
 
     @property
     def centre(self) -> Point:
         """the middle of its box"""
         x0, y0, x1, y1 = self.shape.bounds
         return (x0 + x1) / 2.0, (y0 + y1) / 2.0
+
+    @property
+    def checked(self):
+        """its shape as KiCad's check has it"""
+        return self.shape.buffer(self.grown) if self.grown else self.shape
 
     @property
     def reach(self) -> float:
@@ -462,11 +469,13 @@ def _openings(drawn, pcb_data) -> List[DrawnOpening]:
     from net_keepouts import _pad_copper_rings
     from paste_apertures import pad_on_copper_side
     footprints = getattr(pcb_data, 'footprints', None) or {}
+    margin = max(getattr(pcb_data.board_info, 'pad_to_mask_clearance', 0.0) or 0.0, 0.0)
     out: List[DrawnOpening] = []
     exact: Dict[int, object] = {}
     for g, mask, kind, owner, make in drawn:
         if make is not None and 'allow_soldermask_bridges' not in (getattr(footprints.get(owner), 'attrs', None) or ()):
-            out.append(DrawnOpening(kind, owner, _MASK_TO_CU[mask], g if kind in _DRAWN else make()[0], frozenset(), []))
+            out.append(DrawnOpening(kind, owner, _MASK_TO_CU[mask], g if kind in _DRAWN else make()[0], frozenset(), [],
+                                    grown=0.0 if kind in ('hole', 'land', 'pad') else margin))
             exact[id(out[-1])] = make
     for cu in sorted({o.layer for o in out}):
         here = [o for o in out if o.layer == cu]
@@ -519,8 +528,9 @@ def closed_to_others(pcb_data, least: float) -> List[Tuple[DrawnOpening, FrozenS
                for may in [o.nets or frozenset(net for net, _copper in o.near if o.kind != 'pad')] if may]
         shut = union_all([Polygon(a['polygon'], a['holes']) for a in pcb_data.board_info.mask_artwork if cu in a['layers']])
         prepare(shut)
-        for (o, may), closed in zip(its, covers(shut, [o.shape for o, _may in its]) if its else ()):
-            room = None if closed else o.shape.difference(shut)
+        wide = [o.checked for o, _may in its]
+        for (o, may), whole, closed in zip(its, wide, covers(shut, wide) if its else ()):
+            room = None if closed else whole.difference(shut)
             if room is not None and room.difference(
                     union_all([copper.buffer(least) for net, copper in o.near if net in may])).area > 1e-4:
                 by.setdefault((cu, may), (o, []))[1].append(room)

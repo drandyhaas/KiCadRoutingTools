@@ -16,7 +16,13 @@ round a pad of GND, G3, one round nothing.
 3. the piece inside the ring round G3 is a pour of its own, the one inside the empty ring is none;
 4. the inner layer is poured as it was: whole, at 0.127;
 5. a board whose pads open no farther than the clearance: poured as it was, to the byte but for the ids;
-6. the results a dialog draws the pours from hold the same outlines and cut-outs as the file.
+6. the results a dialog draws the pours from hold the same outlines and cut-outs as the file;
+7. a pad so near the board's edge that its cut-out opens to the pour's rim: the outline has the notch, though the pour has no hole
+   for it (such a pour was taken for unchanged and written whole);
+8. the land of an unplated hole, whose opening reaches farther than the hole keeps free, is cut out, and a spot of bare mask with a
+   pad of another net in it; not one with nothing or the ground's own pad in it;
+9. the pour laid last likewise, out of such a spot where another net's track passes, and out of a drawing that another net's pour
+   reaches into, by the board's mask margin farther; KiCad names none of it (where kicad-cli is installed).
 """
 import contextlib
 import io
@@ -36,7 +42,7 @@ RING = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
 
 
 def main():
-    from shapely.geometry import LineString, Point, Polygon
+    from shapely.geometry import LineString, Point, Polygon, box
     th = lambda ref, net, x, y, s=0.6: (ref, x, y, net, 'th', s, s)                          # noqa: E731
     pads = [th('G1', 'GND', 5, 25), th('G2', 'GND', 35, 5), th('P1', 'P', 10, 10), th('P2', 'P', 12, 10), th('A', 'A', 20, 5), th('G3', 'GND', 15, 20, 0.4)]
     rings = [(f'{r}{k}', x + dx, y + dy) for r, x, y in (('R', 15, 20), ('Q', 28, 20)) for k, (dx, dy) in enumerate(RING)]
@@ -88,6 +94,50 @@ def main():
         key = lambda outline, holes: (round(Polygon(outline, holes).area, 2), len(holes))      # noqa: E731
         check('6. the same for a dialog', sorted(key(z['polygon_points'], z.get('holes') or ()) for z in data if z['layer'] == 'B.Cu')
               == sorted(key(z.polygon, z.holes) for z in back) and all(z['clearance'] == 0.135 for z in data if z['layer'] == 'B.Cu'))
+
+        # 7 to 9
+        extra = lambda ref, x, y, pad: (f'  (footprint "x:{ref}" (layer "F.Cu") (uuid "{ref}") (at {x} {y}) (property "Reference" "{ref}" (at 0 0) '    # noqa: E731
+                                        f'(layer "F.SilkS") (uuid "{ref}r"))\n    (pad "" {pad} (uuid "{ref}p")))\n')
+        spot = 'smd circle (at 0 0) (size 2 2) (layers "B.Mask")'
+        more_ = [('H1', 25, 25, 'np_thru_hole circle (at 0 0) (size 3 3) (drill 2.6) (layers "*.Cu" "*.Mask") (solder_mask_margin 0.4)'),
+                 ('S1', 12, 25, spot), ('S2', 35, 5, spot), ('S3', 28, 10, spot)]
+        pads[:] = [th('G1', 'GND', 5, 25), th('G2', 'GND', 35, 5), th('P1', 'P', 0.9, 10), th('P2', 'P', 12, 25), th('A', 'A', 20, 5)]
+        board(at('rim'), {'P1': 0.4})
+        text = open(at('rim'), encoding='utf-8').read().rstrip()
+        with open(at('rim'), 'w', encoding='utf-8') as f:
+            f.write(text[:-1] + ''.join(extra(*m) for m in more_) + ')\n')
+        pcb, said = poured(at('rim'), at('rim_out'))
+        back = max((z for z in pcb.zones if z.layer == 'B.Cu'), key=lambda z: Polygon(z.polygon).area)
+        shape = Polygon(back.polygon, back.holes)
+        check("7. the notch in the pour's rim", not shape.intersects(Point(0.9, 10).buffer(0.69)) and shape.covers(Point(3, 10)), f'{len(back.holes)} cut-outs')
+        check("8. the land of a bare hole, a spot with another net's pad", not shape.intersects(Point(25, 25).buffer(1.89)) and not shape.intersects(Point(12, 25).buffer(1.0)))
+        check("8. ...not one with the ground's own or with none", shape.covers(Point(35, 5).buffer(1.0)) and shape.covers(Point(28, 10).buffer(1.0)))
+        # the pour laid last: tracks are there, one of A through the empty spot, on the back
+        text = open(at('rim'), encoding='utf-8').read().rstrip()
+        a = next(i for i, n in pcb.nets.items() if n.name == 'A')
+        with open(at('last'), 'w', encoding='utf-8') as f:
+            f.write(text[:-1] + ''.join(f'  (segment (start {p}) (end {q}) (width 0.2) (layer "B.Cu") (net {a}) (uuid "t{k}"))\n' for k, (p, q) in enumerate(
+                (('20 5', '25 10'), ('25 10', '32 10'))))
+                + '  (gr_rect (start 33 18) (end 37 22) (stroke (width 0) (type solid)) (fill solid) (layer "B.Mask") (uuid "art"))\n'
+                f'  (zone (net {a}) (net_name "A") (layer "B.Cu") (uuid "za") (hatch edge 0.5) (priority 1) (connect_pads (clearance 0.127)) (min_thickness 0.1) '
+                '(fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3)) (polygon (pts (xy 31 10) (xy 34 10) (xy 34 19) (xy 31 19))))\n)\n')
+        subprocess.run([sys.executable, tool('pour_last.py'), at('last'), at('last_out'), '--net', 'GND'], capture_output=True)
+        back = max((z for z in read(evidence(at('last_out'), 'the pour laid last')).zones if z.layer == 'B.Cu'), key=lambda z: Polygon(z.polygon).area)
+        shape = Polygon(back.polygon, back.holes)
+        check('9. the pour laid last', [shape.intersects(Point(x, y).buffer(r)) for x, y, r in ((25, 25, 1.89), (12, 25, 1.0), (28, 10, 1.0), (35, 5, 1.0))] == [
+            False, False, False, True] and not shape.intersects(box(33, 18, 37, 22).buffer(0.049)), 'the drawing' if shape.intersects(box(33, 18, 37, 22)) else '')
+        from kicad_oracle import find_kicad_cli
+        cli = find_kicad_cli(warn=False)
+        if cli:
+            import json
+            named = {}
+            for n in ('rim_out', 'last_out'):
+                subprocess.run([cli, 'pcb', 'drc', '--refill-zones', '--severity-error', '--format', 'json', '-o', at(n)[:-9] + 'json', at(n)], capture_output=True)
+                with open(at(n)[:-9] + 'json', encoding='utf-8') as f:
+                    named[n] = [[i['description'] for i in v['items']] for v in json.load(f)['violations'] if v['type'] == 'solder_mask_bridge']
+            check('9. KiCad names no pour in an opening', not any(any('Zone' in d for d in its) for v in named.values() for its in v), named)
+        else:
+            print('SKIP 9. no kicad-cli here')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
