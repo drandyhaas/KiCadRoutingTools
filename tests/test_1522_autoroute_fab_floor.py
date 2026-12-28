@@ -19,7 +19,9 @@ fab floor alone on demand (#1522), the board's own rules with --board-rules.
    better ships nothing, and no rung runs once nothing is open.
 4. --board-rules: every routing step is told the board's own Default class
    as --clearance with --escalation board, never the ceiling, and every
-   route step --class-track-widths (each other class at its own width).
+   route step --class-track-widths (each other class at its own width); the
+   rung after the class's sizes is the least track and via the board's rules
+   allow, at the same clearance.
 """
 import os
 import sys
@@ -178,6 +180,15 @@ def test_board_rules_and_keep_placement():
                                 dict(clearance=0.1, track=0.1, via=0.5, drill=0.3, pair_gap=0.1, pair_width=0.1))
     expect((held['clearance'], held['track']) == (0.15, 0.2),
            f"a Default class under the Board Setup minimums is held at them: {held['clearance']}, {held['track']}")
+    # (the class says what the board is drawn with, Board Setup what is allowed: the second rung)
+    rungs, c = br['size_rungs'], read_design_rules(BOARD)['constraints']
+    expect([r['name'] for r in rungs] == ['board', 'least'] and rungs[1]['clearance'] == rungs[0]['clearance'] == br['clearance']
+           and rungs[1]['track'] == c['min_track_width'] and (br['via'], br['drill']) == (0.6, 0.3)
+           and (rungs[1]['via'], rungs[1]['drill']) == (c['min_via_diameter'], c['min_through_hole_diameter']),
+           f"the rung after the class's sizes is the least the board's rules allow, at the same clearance ({rungs})")
+    one = [dict(name='board', clearance=0.2, track=0.2), dict(name='least', clearance=0.2, track=0.2, via=0.56, drill=0.3)]
+    expect([len(AP.size_rungs(dict(track=0.2, via=0.6, grid=g, size_rungs=one))) for g in (0.1, 0.02)] == [1, 2],
+           "a second one with the via alone, smaller by less than a step of the board's grid, is not run")
     a = dict(layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], clearance=0.2,
              track=0.2, via=0.6, drill=0.3, fine_via=0.6, fine_drill=0.3,
              pair_gap=0.15, pair_width=0.18, board_rules=True,
@@ -197,6 +208,16 @@ def test_board_rules_and_keep_placement():
     ch2 = RecordingChain()
     AP.route_passes(ch2, a, a['layers'], ['1.0', '-1.0', '1.0', '1.0'])
     runs = ch.runs + ch2.runs
+    # (while nets stay open the step runs again at the second rung, its via too, from the board it started on)
+    ch3 = OpenChain([2, 2, 0])
+    ch3.cur = 'start'
+    AP.route_passes(ch3, dict(a, size_rungs=[dict(name='board', clearance=0.2, track=0.2),
+                                             dict(name='least', clearance=0.2, track=0.13, via=0.5, drill=0.25)]),
+                    a['layers'], ['1.0', '-1.0', '1.0', '1.0'], effort_factor=100.0)
+    last = ch3.runs[-1][2]
+    expect([t for t, _ in ch3.inputs] == ['route', 'route_p2', 'route_least'] and ch3.inputs[-1][1] == 'start'
+           and [_values(last, f) for f in ('--clearance', '--escalation', '--track-width', '--via-size', '--via-drill')]
+           == [['0.2'], ['board'], ['0.13'], ['0.5'], ['0.25']], f"the second rung's sizes ({ch3.inputs}, {last})")
     expect(not [t for k, t, _ in runs if k == 'decap' or 'decap' in t],
            "--keep-placement: no decap pass ran")
     # (the decap step's --clearance is a ceiling: given, it wrote every net class of the project down to it, and each

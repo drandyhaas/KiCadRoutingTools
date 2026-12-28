@@ -3189,7 +3189,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    deepest tier: 0.09 mm clearance on 4+ layers, 0.10 on 2). A net class above
    them is taken as aspirational, as the skill takes a stock class;
    `--board-rules` [keeps the board's own rules](configuration.md#the-boards-own-rules---escalation-board)
-   instead --
+   instead: its first rung is what the Default class draws with, and where Board Setup
+   allows a thinner track or a smaller via than that a second, `least`, is those, at the
+   same clearance --
    with the working via and the fine via for fine-pitch escapes
    (`list_nets.read_design_rules`). A board's own `.kicad_dru` holds every
    rung -- the first then named `rules` -- the pair width and gap, the via and
@@ -3389,7 +3391,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (`autoroute.GROUND_AFTER_BUS_COST`), but for those of the
    narrower sizes. While nets stay open, the whole step
    is routed again from the board it started on at each narrower size rung
-   (`route_floor`, two passes again, all layers of planes forbidden to its first), the
+   (`route_floor`, or `route_least` with `--board-rules`: two passes again, all layers
+   of planes forbidden to its first), the
    skill's congestion escalation; a narrower rung ships only when it ranks above the
    best board so far. A rung that would route exactly as the one before it
    is not run (`autoroute.rung_repeats`): with the same track, the rungs

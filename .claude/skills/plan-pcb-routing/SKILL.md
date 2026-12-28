@@ -743,6 +743,16 @@ manifest routes.
     OMITTED so each class routes at its own clearance, as the project grades
     it; leave `--hole-to-hole-clearance` / `--board-edge-clearance` omitted
     too (they then read the board's own).
+  - **While nets stay open at the class's sizes, route the whole signal step again
+    from the same board at the least the rules allow**, and ship the better of the two
+    boards, of two alike the first. `--clearance` as before, `--track-width` at
+    `min_track_width`, `--via-size` / `--via-drill` at `min_via_diameter` /
+    `min_through_hole_diameter` with a ring of `min_via_annular_width`
+    (`autoroute.py --board-rules` does so by itself, its `route_least` passes). The class
+    says what the board is drawn with, not what is forbidden, and a step narrows only the
+    net that fails: beside a row of pins 0.5 mm apart the class vias of the neighbours are
+    what shuts it in. Say which of the two boards you kept: the second has thin signals
+    all over.
   - A rule with an `annular_width` constraint prints `.kicad_dru rule '<name>':
     NOT honoured (annular_width ...)` at the start of a routing step, whatever
     the vias are: a step that was given no via size holds it, an explicit

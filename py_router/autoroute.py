@@ -1445,9 +1445,15 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         clearance, track = rungs[0]['clearance'], rungs[0]['track']
     if board_rules:
         # --board-rules: the board's own declared rules instead of the fab
-        # floor; no via smaller than the board allows, so the fine via is the
-        # working one (a fanout that cannot escape at it is left to the route
-        # step, which routes the part from its pads).
+        # floor. The class says what the board is drawn with, the Board Setup
+        # minimums what is still allowed: a part whose pins stand closer than
+        # a class via leaves room for is escaped again, and while nets stay
+        # open the route step runs again, at the least track and via, at the
+        # same clearance.
+        least = _board_rule_sizes(dict(rules, classes={'Default': {k: v for k, v in (
+            (rules.get('classes') or {}).get('Default') or {}).items() if k == 'clearance'}}),
+            dict(clearance=clearance, track=track, via=fine_via, drill=fine_drill, pair_gap=pair_gap,
+                 pair_width=pair_width), n_layers)
         br = _board_rule_sizes(rules, dict(clearance=clearance, track=track,
                                            via=via, drill=drill, pair_gap=pair_gap,
                                            pair_width=pair_width), n_layers)
@@ -1455,6 +1461,10 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         fine_via, fine_drill = via, drill
         pair_gap, pair_width = br['pair_gap'], br['pair_width']
         rungs = [dict(name='board', clearance=clearance, track=track)]
+        small = least['via'] < via and least['drill'] <= drill
+        if small or least['track'] < track:
+            rungs.append(dict(name='least', clearance=clearance, track=min(least['track'], track),
+                              via=least['via'] if small else via, drill=least['drill'] if small else drill))
     # The board's own rules file binds every copper the chain lays: every size
     # rung -- the first, which every step starts at, and the narrower ones it
     # descends to -- the via, the fine via and a pair's sizes meet what its
@@ -1463,12 +1473,13 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     up = _raise_to_rules(dict(clearance=clearance, track=track, via=via, drill=drill,
                               pair_gap=pair_gap, pair_width=pair_width), rule_floors)
     held = []
+    def sizes(r):
+        return {x: r[x] for x in ('clearance', 'track', 'via', 'drill') if x in r}
     for k, r in enumerate(rungs):
-        h = _raise_to_rules(dict(clearance=r['clearance'], track=r['track']), rule_floors)
-        nr = dict(r, clearance=h['clearance'], track=h['track'])
-        if not k and (nr['clearance'], nr['track']) != (r['clearance'], r['track']):
+        nr = dict(r, **_raise_to_rules(sizes(r), rule_floors))
+        if not k and sizes(nr) != sizes(r):
             nr['name'] = 'rules'
-        if not held or (nr['clearance'], nr['track']) != (held[-1]['clearance'], held[-1]['track']):
+        if not held or sizes(nr) != sizes(held[-1]):
             held.append(nr)
     rungs = held
     fv = _raise_to_rules(dict(via=fine_via, drill=fine_drill), rule_floors)
@@ -2485,8 +2496,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         + (f"; {len(a['route_groups'])} route.py calls per pass, each group a "
            f".kicad_dru clearance rule keeps apart first, then the other nets"
            if a.get('route_groups') else ''))
-    rungs = a.get('size_rungs') or [{'name': 'floor', 'clearance': a['clearance'],
-                                     'track': a['track']}]
+    rungs = size_rungs(a)
     for k, (r, tags) in enumerate(zip(route_rungs(a), route_tags(a))):
         if k:
             row(tags[0], 'route',
@@ -2553,7 +2563,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                            'class, held at its Board Setup minimums, every other class '
                            'at its own, a net narrowed only down to those minimums or '
                            'left open, and the project as it came (--escalation '
-                           'board); read from ' + src)
+                           'board)' + (f"; while nets stay open the route step runs again at the least "
+                                       f"those rules allow ({rung_text(rungs[-1])})" if len(rungs) > 1 else '')
+                           + '; read from ' + src)
                           if a.get('board_rules') else
                           ('the fab floor for every step (--floor-first): a net class '
                            'above it is aspirational, so the route steps cap every '
@@ -2907,11 +2919,11 @@ def fanout_track(a, r):
 
 def _bga_variants(a, ref, pitch, L, costs, r, nets, extra=(), dogbone=True):
     """REF's escape attempts with bga_fanout at size rung R, as (args, name):
-    the working via, then the fine via (one rung when they are the same via),
-    then (DOGBONE) the fine via with dogbone escapes. NETS: its --nets; EXTRA:
+    the working via, then the fine via (one rung when they are the same via, or
+    the rung brings its own), then (DOGBONE) the fine via with dogbone escapes. NETS: its --nets; EXTRA:
     more of its arguments."""
-    fine = pitch <= FINE_VIA_PITCH
-    v, d = (a['fine_via'], a['fine_drill']) if fine else (a['via'], a['drill'])
+    fine_via, fine_drill = r.get('via', a['fine_via']), r.get('drill', a['fine_drill'])
+    v, d = (a['via'], a['drill']) if pitch > FINE_VIA_PITCH and not r.get('via') else (fine_via, fine_drill)
     # (the array's pairs leave it side by side, as far apart, middle to middle, as the pair step lays them, whatever the
     # rung's own width and clearance: its tracks go on from their ends)
     track, gap = fanout_track(a, r), max(a.get('pair_gap') or 0.1, a['clearance'])
@@ -2923,7 +2935,7 @@ def _bga_variants(a, ref, pitch, L, costs, r, nets, extra=(), dogbone=True):
             # the ceiling too, as on the route steps: bga_fanout
             # honours and keeps the net classes without one (#1529)
             *_fanout_rules_args(a, r['clearance']), *extra]
-    vias = dict.fromkeys([(v, d), (a['fine_via'], a['fine_drill'])])
+    vias = dict.fromkeys([(v, d), (fine_via, fine_drill)])
     out = [(base + ['--via-size', str(sv), '--via-drill', str(sd)],
             f'{sv:g}/{sd:g} via') for sv, sd in vias]
     if dogbone:
@@ -3200,8 +3212,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
     excl = list(dict.fromkeys(excl))
     fanned = False
     fans = []
-    rungs = a.get('size_rungs') or [dict(name='floor', clearance=a['clearance'],
-                                         track=a['track'])]
+    rungs = size_rungs(a)
     # (a differential pair's pins on a part the bus step served: the pair
     # step's, which leaves them side by side -- the four-sided fanout splays
     # each pin's stub its own way, and a pair escaped so did not couple)
@@ -3235,6 +3246,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             if tool == 'bga':
                 return _bga_variants(a, ref, pitch, L, costs, r, ['*', *excl])
             tw = str(fanout_track(a, r))
+            fv, fd = r.get('via', a['fine_via']), r.get('drill', a['fine_drill'])
             base = ['{IN}', '--output', '{OUT}', '--component', ref,
                     '--nets', '*', *excl_, '--width', tw,
                     '--grid-step', str(a['grid']),
@@ -3243,12 +3255,12 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                     *_fanout_rules_args(a, r['clearance'])]
             # (--board-rules: the chain's via. Told none, the step takes the Default class's, whose hole may be
             # smaller than the Board Setup minimum the chain's is held at)
-            own_via = ['--via-size', str(a['via']), '--via-drill', str(a['drill'])] if a.get('board_rules') else []
+            own_via = ['--via-size', str(r.get('via', a['via'])), '--via-drill', str(r.get('drill', a['drill']))] if a.get('board_rules') else []
             out = [(base + own_via, 'stub escape'),
                    (base + ['--escape-method', 'underpad',
-                            '--via-size', str(a['fine_via']), '--via-drill', str(a['fine_drill']),
+                            '--via-size', str(fv), '--via-drill', str(fd),
                             '--allow-via-in-pad'],
-                    f"under-pad escape, {a['fine_via']:g}/{a['fine_drill']:g} via in pad")]
+                    f"under-pad escape, {fv:g}/{fd:g} via in pad")]
             return out[1:] if tool == 'mezz' else out
         ladder, names = _rung_ladder(variants, rungs)
         fan = {'ref': ref, 'tool': tool, 'ladder': ladder, 'input': ch.cur,
@@ -3671,6 +3683,13 @@ def _improves(g, best):
     return tuple(g.get(k, 0) for k in ('open', 'drc', 'joins')) < tuple(best.get(k, 0) for k in ('open', 'drc', 'joins'))
 
 
+def size_rungs(a):
+    """A's size rungs, those of the board's own rules without a last one that has only its via smaller than the class's, by
+    less than a step of the grid the board routes on: between two such vias stands no track that had no place before."""
+    its = a.get('size_rungs') or [dict(name='floor', clearance=a.get('clearance'), track=a.get('track'))]
+    return [r for r in its if 'via' not in r or r['track'] < a['track'] - 1e-9 or a['via'] - r['via'] >= a.get('grid', GRID_COARSE) - 1e-9]
+
+
 def route_rungs(a):
     """The rungs of the route step, each run from the board the step started on
     and only while nets stay open after the one before, the best board of all
@@ -3687,7 +3706,7 @@ def route_rungs(a):
     After a kept bus step ('after_bus') the first rung is `priced` too, and has the ground
     planes at GROUND_AFTER_BUS_COST in every pass, on a board with no layer of
     supplies as well; the rungs after it cross them at PLANE_FALLBACK_COST."""
-    sizes = a.get('size_rungs') or [dict(name='floor', clearance=a.get('clearance'), track=a.get('track'))]
+    sizes = size_rungs(a)
     # (the plan is written before the bus step runs: it takes a step it means to run as kept)
     bus = a.get('bus') or {}
     after = a.get('after_bus', bool(bus.get('buses') and not bus.get('missing')) and any(float(c) < 0 for c in a.get('layer_costs') or ()))
@@ -3792,7 +3811,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         b = ['{IN}', '{OUT}', '--nets', '*', '--no-bga-zones',
              *_rules_args(a, r['clearance']),
              '--track-width', str(r['track']),
-             '--via-size', str(a['via']), '--via-drill', str(a['drill']),
+             '--via-size', str(r.get('via', a['via'])), '--via-drill', str(r.get('drill', a['drill'])),
              '--grid-step', str(a['grid'])]
         if a.get('board_rules'):
             # the board's own rules: --track-width sizes the Default class,
@@ -3855,7 +3874,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             for tag in tags[j][i if j == k else 0:]:
                 ch.skip(tag, why)
     finest = dict(track=min(r['track'] for r in rungs), clearance=min(r['clearance'] for r in rungs),
-                  via=a['via'], drill=a['drill'], grid=a['grid'],
+                  via=rungs[-1].get('via', a['via']), drill=rungs[-1].get('drill', a['drill']), grid=a['grid'],
                   **({'own_rules': True} if a.get('board_rules') else {}))
     told = set()
 
