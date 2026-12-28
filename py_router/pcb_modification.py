@@ -2759,6 +2759,8 @@ def _rk_node(layer, x, y):
 #: (mm) What a distance may be past a bound and be at it: the middles of pads and the ends of tracks lie on grids of 5 and 50 um, so many a distance is the
 #: bound to the last digit of a float, which is not the same in the file as in the plugin.
 AT_BOUND = 1e-6
+#: (mm) A track that ends no farther than this from the middle line of another of its net ends on it: a micron of the file's either way
+JOINED = 0.002
 #: (mm) A track that ends in a pad no farther than this from its middle ends as good as in it: the piece that would lead it on is a crumb.
 MIDDLE_NEAR = 0.05 + AT_BOUND
 #: ...and one that ends farther off is led on in the pad by this many pieces at most, an elbow; more are a wiggle.
@@ -6959,6 +6961,11 @@ def nudge_grazing_octolinear(results, pcb_data: PCBData, scope_net_ids=None,
             nets_changed, original_to_remove, added_segments)
 
 
+def _lies_on(e, way):
+    """whether the point E is on the line through the points WAY (JOINED)"""
+    return any(_pt_seg_dist(*e, *a, *b) < JOINED for a, b in zip(way, way[1:]))
+
+
 def _nearest_by_ends(a, b, o):
     """(how near, the point on AB): where the leg AB and the track O come
     nearest at an end of either, AB's own first. Of several as near the first,
@@ -7568,7 +7575,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
         min_gain is never an allowance to get longer;
       * strands no same-net copper: mid-span via taps, pad touches, and
         T/X-touching sibling tracks hold their span un-collapsed unless the
-        touch sits at a kept endpoint;
+        touch sits at a kept endpoint; and a sibling that ENDS on the copper
+        replaced has to end on the connector too (#2300);
       * on a net a --keep-away rule prices, puts no more track inside the
         band than the copper it replaces, measured as keep_away_report
         measures the shipped board (#2006). The router bent the staircase
@@ -7875,6 +7883,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             for k in range(n):
                                 if pad_touched(pad, *vpts[k], *vpts[k + 1], w):
                                     pad_touches.append((pad, k))
+                        # (where other tracks of the net end on this one. A new way that leaves such an end beside it
+                        # joins it by less than its width, and nothing that grades a board says so, #2300)
+                        joined = []
                         for o in net_segs:
                             if id(o) in chain_ids or o.layer != layer:
                                 continue
@@ -7889,6 +7900,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                     min(o.start_y, o.end_y) - r,
                                     max(o.start_x, o.end_x) + r,
                                     max(o.start_y, o.end_y) + r)
+                            joined += [e for e in ((o.start_x, o.start_y), (o.end_x, o.end_y)) if _lies_on(e, vpts)]
                             for k in range(n):
                                 if (max(vpts[k][0], vpts[k + 1][0]) < _obb[0] or
                                         min(vpts[k][0], vpts[k + 1][0]) > _obb[2] or
@@ -8060,6 +8072,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             return not any(_seg_hits_box(*a, *b, room) for a, b in zip(pts, pts[1:]) for room in _rooms)
 
                         def lies(poly, i, j, pts):
+                            if any(_lies_on(e, poly[i:j + 1]) and not _lies_on(e, pts) for e in joined):
+                                return False
                             return clears_in_place(clears_m, config, pts, poly[i:j + 1], layer, net_id, w) and band_kept(poly, i, j, pts)
 
                         spans = octolinear_ways(vpts, lies, held, outside_rooms if _rooms else outside_fields if _dense_boxes else None, min_gain, to_the_nm)
