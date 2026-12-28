@@ -28,6 +28,7 @@ from stub_layer_switching import (
 from diff_pair_routing import get_diff_pair_endpoints
 from geometry_utils import point_to_segment_distance
 from connectivity import get_net_endpoints, get_multipoint_net_pads
+from net_queries import KICAD_DRC_EPSILON_MM
 
 
 _DRC_CLEARANCE_MARGIN = 0.05
@@ -66,6 +67,8 @@ def _bare_pad_pair_vias_fit(pcb_data, new_vias, config) -> Tuple[bool, str]:
     _inert = config.pair_clearance_inert()
     h2h = config.hole_to_hole_clearance
     margin = _DRC_CLEARANCE_MARGIN
+    # (two holes too near are no graze a later step moves a via off: KiCad's own tolerance, as a share of the distance)
+    hole_margin = KICAD_DRC_EPSILON_MM / max(h2h, 1e-9)
     routing_layers = [l for l in config.layers if l.endswith('.Cu')]
     new_ids = {id(v) for v in new_vias}
     # The pair's own nets (P and N of a coupled diff pair). Used ONLY by the
@@ -87,7 +90,7 @@ def _bare_pad_pair_vias_fit(pcb_data, new_vias, config) -> Tuple[bool, str]:
                       config.pair_clearance(v.net_id, w.net_id, kind='stack'))
             if check_via_via_overlap(v, w, vw_clr, margin)[0]:
                 return False, "P/N pad vias collide (via-via)"
-            if check_via_drill_overlap(v, w, h2h, margin)[0]:
+            if check_via_drill_overlap(v, w, h2h, hole_margin)[0]:
                 return False, "P/N pad via drills collide (hole-to-hole)"
         # vs existing vias: bodies only for FOREIGN nets (same-net copper may
         # touch), but drills for EVERY net -- hole-to-hole is a fab rule, not
@@ -100,7 +103,7 @@ def _bare_pad_pair_vias_fit(pcb_data, new_vias, config) -> Tuple[bool, str]:
                     v, ev, config.pair_clearance(v.net_id, ev.net_id,
                                                  kind='stack'), margin)[0]:
                 return False, "pad via grazes a foreign via (via-via)"
-            if check_via_drill_overlap(v, ev, h2h, margin)[0]:
+            if check_via_drill_overlap(v, ev, h2h, hole_margin)[0]:
                 return False, "pad via drill grazes a via drill (hole-to-hole)"
         # vs foreign AND partner pads. Exclude only the via's OWN-net pad (the one
         # it legitimately sits on); the PARTNER net's pad IS checked, since a P-pad
@@ -127,7 +130,7 @@ def _bare_pad_pair_vias_fit(pcb_data, new_vias, config) -> Tuple[bool, str]:
                             pad, v, pad_clr, routing_layers, pad_margin)[0]:
                         return False, "pad via grazes a foreign pad (pad-via)"
                 # drills: net-independent (same-net THT pad drill still conflicts)
-                if check_pad_drill_via_overlap(pad, v, h2h, margin)[0]:
+                if check_pad_drill_via_overlap(pad, v, h2h, hole_margin)[0]:
                     return False, "pad via drill grazes a pad drill (hole-to-hole)"
         # vs foreign SEGMENTS (#336): a through-via's barrel spans every layer,
         # so any foreign track within (via_r + w/2 + clearance) is a VIA-SEGMENT
