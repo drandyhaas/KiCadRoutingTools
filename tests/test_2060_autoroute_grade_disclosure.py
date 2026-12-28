@@ -60,7 +60,7 @@ DRU = '\n'.join([
     '(rule "hv" (constraint clearance (min 0.6mm)) '
     '(condition "A.hasNetclass(\'HV\') && A.Net != B.Net"))',
     '(rule "sheet" (constraint clearance (min 0.3mm)) (condition "A.hasComponentClass(\'x\')"))',
-    '(rule "plated" (constraint clearance (min 0.3mm)) (condition "A.isPlated()"))'])
+    '(rule "micro" (constraint clearance (min 0.3mm)) (condition "A.isMicroVia()"))'])
 HV = [{'name': 'HV', 'clearance': 0.2, 'priority': 0}]
 
 
@@ -99,7 +99,7 @@ def grade(td):
     check('ungraded_rules counts the two rules check_drc cannot read',
           g.get('ungraded_rules') == 2, g.get('ungraded_rules'))
     check('ungraded_rule_names names them, and not the HV rule (#2055)',
-          g.get('ungraded_rule_names') == ['plated', 'sheet'], g.get('ungraded_rule_names'))
+          g.get('ungraded_rule_names') == ['micro', 'sheet'], g.get('ungraded_rule_names'))
     rel = g.get('relaxed_rules')
     check('relaxed_rules carries the Default class the descent lowered',
           rel == [{'class': 'Default', 'from': 0.2, 'to': 0.15, 'nets': ['B'],
@@ -130,12 +130,12 @@ def phrase():
     if not hasattr(AR, 'drc_phrase'):
         check('autoroute.drc_phrase exists', False)
         return
-    g = {'drc': 0, 'ungraded_rules': 2, 'ungraded_rule_names': ['plated', 'sheet'],
+    g = {'drc': 0, 'ungraded_rules': 2, 'ungraded_rule_names': ['micro', 'sheet'],
          'relaxed_rules': [{'class': 'Default', 'from': 0.2, 'to': 0.15, 'nets': ['B']}]}
     s = AR.drc_phrase(g)
     check('at relaxed rules, and the ungraded rules',
           s == '0 DRC at relaxed rules (Default 0.2 -> 0.15); '
-               '2 .kicad_dru rule(s) NOT GRADED (plated, sheet)', s)
+               '2 .kicad_dru rule(s) NOT GRADED (micro, sheet)', s)
     check('a plain grade is the plain count',
           AR.drc_phrase({'drc': 3, 'ungraded_rules': 0, 'relaxed_rules': []}) == '3 DRC')
     check('a grade from before the keys existed reads as the plain count',
@@ -157,7 +157,7 @@ def end_to_end(td):
     check('the summary grades the shipped board with nothing open',
           s.get('open') == 0 and s.get('drc') == 0, {k: s.get(k) for k in ('open', 'drc')})
     check('the summary carries ungraded_rules and their names',
-          s.get('ungraded_rules') == 2 and s.get('ungraded_rule_names') == ['plated', 'sheet'],
+          s.get('ungraded_rules') == 2 and s.get('ungraded_rule_names') == ['micro', 'sheet'],
           {k: s.get(k) for k in ('ungraded_rules', 'ungraded_rule_names')})
     check('the summary carries the relaxed Default class',
           [(x['class'], x['from'], x['to']) for x in s.get('relaxed_rules') or []]
@@ -166,7 +166,7 @@ def end_to_end(td):
     check('the last prose line says the count is at relaxed rules and names the '
           'ungraded rules',
           len(last) == 1 and 'DRC at relaxed rules (Default 0.2 -> 0.15' in last[0]
-          and '2 .kicad_dru rule(s) NOT GRADED (plated, sheet)' in last[0], last)
+          and '2 .kicad_dru rule(s) NOT GRADED (micro, sheet)' in last[0], last)
 
 
 def main():

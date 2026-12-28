@@ -1319,7 +1319,8 @@ def install_track_clearances(config, track_clearances, input_file,
 # condition engine (commutative, last match wins, the rule REPLACING the class
 # value -- KiCad's precedence), on the subset that reads only the two items'
 # classes, types and net names: NetClass / hasNetclass / hasExactNetclass,
-# Type, Pad_Type, Via_Type, NetName (#1528: `A.NetName == '/GND' && B.NetClass
+# Type, Pad_Type, Via_Type, isPlated(), the two items' class, type or pad type
+# against each other (`B.Type == A.Type`), NetName (#1528: `A.NetName == '/GND' && B.NetClass
 # == 'HS'`, compared as KiCad compares it -- case-insensitive, a '*'/'?'
 # literal a wildcard), joined by && || !. A rule with a layer clause, a layer,
 # area, diff-pair or coupled term stays out (layer and coupled rules have their
@@ -1341,6 +1342,8 @@ def install_track_clearances(config, track_clearances, input_file,
 # a relaxing rule's stamp up, the run says so (`report`).
 
 _SCOPED_PROPS = frozenset({'netclass', 'type', 'pad_type', 'via_type', 'netname'})
+#: ... and those the two items may be compared in with each other
+_LIKE_PROPS = frozenset({'netclass', 'type', 'pad_type'})
 
 
 def _netname_literals(node, out: set) -> set:
@@ -1354,7 +1357,7 @@ def _netname_literals(node, out: set) -> set:
             for c in node[1:]:
                 _netname_literals(c, out)
     return out
-_SCOPED_FUNCS = frozenset({'hasnetclass', 'hasexactnetclass', 'memberofgroup'})
+_SCOPED_FUNCS = frozenset({'hasnetclass', 'hasexactnetclass', 'isplated', 'memberofgroup'})
 #: the item types whose KiCad group a scoped item carries (`ScopedClearanceRules`
 #: is asked of a track or a via with its groups, `PCBData.copper_groups`)
 _GROUPED_TYPES = ('track', 'via')
@@ -1423,6 +1426,8 @@ def _scoped_terms_ok(node) -> bool:
         sides = (node[2], node[3])
         props = [s for s in sides if s[0] == 'prop']
         lits = [s for s in sides if s[0] == 'lit']
+        if len(props) == 2:             # `B.Type == A.Type`, as fab templates spell it
+            return {p[1] for p in props} == {'A', 'B'} and props[0][2] == props[1][2] in _LIKE_PROPS
         return (len(props) == 1 and len(lits) == 1 and props[0][1] in ('A', 'B')
                 and props[0][2] in _SCOPED_PROPS)
     if op == 'call':

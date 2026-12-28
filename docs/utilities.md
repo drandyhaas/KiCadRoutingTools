@@ -679,7 +679,8 @@ The verdict is `placement.legality.grade_pad_legality` — the same numbers
 `.kicad_dru`-aware — on the candidate board against the same grade on the
 input. A pad pair is priced as `check_drc` grades it, through check_drc's own
 resolver (`PairRuleChannels`, #1575): a `.kicad_dru` clearance rule scoped by
-net class, item type or net name (`A.NetClass == 'HS' && B.Type == 'Pad'`)
+net class, item type or net name (`A.NetClass == 'HS' && B.Type == 'Pad'`,
+`A.isPlated() && B.Type == 'track'`)
 replaces the class value for the pairs it binds, and a diff pair's P against
 its N takes a coupled-pair rule or the class's `diff_pair_gap` (KiCad's
 "(diff pair)" rule); a requirement above the floor names the rule that set
