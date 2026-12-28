@@ -907,6 +907,38 @@ class PourSplitCheck:
         self._shapes: Dict[bytes, object] = {}
         self.secs = 0.0
         self.checked = 0
+        self._undo = None           # what `commit` changed since `mark`, for `rollback`
+
+    # -- taking a net's changes back ----------------------------------------
+    def mark(self):
+        """Remember the state now, so that `rollback` can return to it: the
+        smoothing straightens a whole net before it checks the net once."""
+        self._undo = {'no_index': self._index is None, 'alive': [], 'extra': {},
+                      'pieces': None, 'nets': set(),
+                      'gone': {L: (len(its), len(boxes)) for L, (its, boxes) in (self._gone or {}).items()}}
+
+    def rollback(self):
+        """Back to the state at `mark`: the changes committed since leave."""
+        u, self._undo = self._undo, None
+        if u is None:
+            return
+        if u['no_index']:
+            self._index, self._gone = None, None
+        else:
+            for row, i in u['alive']:
+                row['alive'][i] = True
+            for L, extra in u['extra'].items():
+                self._index[L]['extra'] = extra
+            for L, (n, m) in u['gone'].items():
+                its, boxes = self._gone[L]
+                del its[n:], boxes[m:]
+        self._gone_box = {}
+        if u['pieces'] is not None:
+            self._pieces = u['pieces']
+        for n in u['nets']:
+            self._copper.pop(n, None)
+        self._around = None
+        self._parted = set()
 
     # -- the fill, and the copper standing on it now ------------------------
     def _fill(self):
@@ -1049,14 +1081,22 @@ class PourSplitCheck:
         """The chain was straightened: `removed` left the board, `added` is on
         it."""
         self._around = None
+        u = self._undo
         if self.follow and self._index is None:
             self._build_index()
         if self._index is not None:
+            if u is not None and not u['no_index']:
+                for L in {s.layer for s in removed + added}:
+                    if L in self._index and L not in u['extra']:
+                        u['extra'][L] = list(self._index[L]['extra'])
             for s in removed:
                 self._gives_back(s)
                 row = self._index.get(s.layer)
                 if row is not None and id(s) in row['pos']:
-                    row['alive'][row['pos'][id(s)]] = False
+                    i = row['pos'][id(s)]
+                    if u is not None and row['alive'][i]:
+                        u['alive'].append((row, i))
+                    row['alive'][i] = False
                 elif row is not None:
                     row['extra'] = [e for e in row['extra'] if e is not s]
             for s in added:
@@ -1064,6 +1104,11 @@ class PourSplitCheck:
                     self._index[s.layer]['extra'].append(s)
         self._copper.pop(net_id, None)
         parted, self._parted = self._parted, set()
+        if u is not None:
+            u['nets'].add(net_id)
+            if parted and u['pieces'] is None:
+                u['pieces'] = {k: list(v) for k, v in self._fill().items()}
+            u['nets'].update(zn for zn, _l, _k in parted)
         for zn, layer, k in sorted(parted):
             self._part(zn, layer, k)
 
