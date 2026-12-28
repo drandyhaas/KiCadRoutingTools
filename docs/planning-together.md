@@ -94,7 +94,8 @@ it.)
    That via is a small route of the same plan, from the pad to the pour: within
    1 mm where there is room, up to 5 mm where not. So it is not laid later on
    ground a signal has already taken. Neighbouring pads of one net may share a
-   way and a via.
+   way and a via. A pin beside the thermal pad of its own part gets no via if both are
+   of one net: a short track joins the two, and the ground beside the next pin stays free.
 6. **Power nets and nets with many pads.** For a power net that has a width of its
    own, no pour and three pieces or more to join, the plan first finds the way it
    would take alone, and keeps the room for its width: other nets pay more to run
@@ -206,6 +207,7 @@ Further lines:
 
 | Line | Meaning |
 |---|---|
+| `..., N of them a track to the large pad of its part` | Pins joined to the thermal pad beside them, with no via of their own |
 | `... left to the plane step: GND at C3.2` | The plan found no place for this pad's via. The plane finalize at the end of the run looks for one |
 | `Plan: pass 1 over the pads not joined with the plan's routes laid: ...` | Step 7: which pads the routes would have cut off their pour |
 | `Plan: N of M piece(s) of a pour off its main body joined to it by the same plan` | A pour lies in pieces, and the plan joined them |

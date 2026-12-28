@@ -151,7 +151,10 @@ TAPS OF ONE NET ARE NO FOES (siblings): each is found with its net's other taps 
 costing KIN of a step and a via at theirs next to nothing, so two pins side by side share one way out and one via. Each on
 ground of its own, two such pins ran two tracks a pitch apart round the corner of a part, across the one way out of the
 signal pin between them. AND A PAD WITH NO PLACE FOR A VIA WITHIN TAP_REACH has a way further off (farther): to its net's pour
-within WIN_MM, or to any copper of its net a via joins to it. A FINGER OF A CARD'S EDGE has its via straight ahead, in its own
+within WIN_MM, or to any copper of its net a via joins to it. A PIN BESIDE THE LARGE PAD OF ITS OWN PART (a thermal pad, of
+the pin's net) may end on that as well (large_pads), and as a rule it does: a third of a millimetre of track in the place of
+a via in a pin, beside the way out of the pin next to it. Of 1286 such pins on 171 boards the designers gave 9 a via in the
+pin, the plan 310. A FINGER OF A CARD'S EDGE has its via straight ahead, in its own
 column past its inner end (net_keepouts.derive_finger_bands: no via stands among the fingers).
 
 THE PADS THE PLAN'S OWN ROUTES STRAND. A pad on a layer
@@ -234,6 +237,8 @@ CROSS = 600            # ...and a step onto its line so many cells within its pi
 KEPT = set()           # the names of the nets the run routed by its plan: no lap of it rips one (a top-level
                        # batch_route empties it as it starts: the GUI runs every step in one process)
 TAP_REACH = 1.0        # (mm) how far from its pad a supply pad's via may stand
+LARGE = 4.0            # a pad this many times a pin's area is a large one beside it (large_pads)...
+TIE_MM = 2.0           # ...(mm) and a way to it longer than this is none: a pin's ground by a thin track round a corner is worse than a via
 JOIN_MM = 2.0          # (mm) two pads of a net left to the search this near on one layer: a join the plan keeps clear
 MAX_PADS = 6           # a tree of more pads gives way first, and a leg of it is asked for this many less one at a time
 CUT_PASSES = 4         # the most passes that give a via to the supply pads the routes cut off their pour
@@ -763,7 +768,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     seconds, small ({net id: the places, on the grid, of vias that only `small`'s size fits}). `search`: 'py' for this module's own search (the crate's
     plan_search is the same search, and is used where the crate has it)."""
     from routing_config import REFERENCE_GRID_STEP
-    from check_drc import copper_keepout_gate, point_to_pad_distance
+    from check_drc import copper_keepout_gate, point_depth_in_pad, point_to_pad_distance
     t0 = time.time()
     paint = functools.partial(_paint, holes=getattr(config, 'hole_rules', None))
     log = log or (lambda *_a: None)
@@ -854,6 +859,24 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                   if sg.layer in lidx and (K(sg.start_x, sg.start_y), lidx[sg.layer]) in seen],
                  [(pt, li) for pt, li in seen if pt in at_pad and li in routable]),
             tap=(zl, [(q.global_x, q.global_y) for q in pads_], [(v.x, v.y) for v in vias[nid]], list(more)))
+
+    def large_pads(nid, pads_, joined=False):
+        """THE LARGE PADS OF THEIR OWN PART AND NET that the pins `pads_` stand beside -- LARGE times a pin's area or
+        more, on a layer of both, within TAP_REACH of it --: [(the pad, layer index, the pin)]. `joined`: those alone
+        that a plated hole or a via joins to the pour already"""
+        ours, via_at = {id(q) for q in pads_}, {K(v.x, v.y) for v in vias[nid]}
+        out = []
+        for q in pads_:
+            for p in pcb.nets[nid].pads:
+                if (id(p) in ours or p.component_ref != q.component_ref or p.pad_type == 'np_thru_hole'
+                        or p.size_x * p.size_y < LARGE * q.size_x * q.size_y
+                        or point_to_pad_distance(q.global_x, q.global_y, p) > TAP_REACH + max(q.size_x, q.size_y) / 2.0):
+                    continue
+                if joined and not any(r.drill for pc in tap_pieces[nid][1] if any(r is p for r in pc[0]) for r in pc[0]) \
+                        and not any(pt in via_at for pc in tap_pieces[nid][1] if any(r is p for r in pc[0]) for pt, _li in pc[1]):
+                    continue
+                out += [(p, li, q) for li in routable if _on(q.layers, layers[li]) and _on(p.layers, layers[li])]
+        return out
 
     def piece_joins(nid, zl, pieces):
         """THE JOINS OF A POUR'S PIECES THAT ARE NOT ITS MAIN BODY (the module's text), each a start: the copper of
@@ -982,6 +1005,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                         continue
                     rep['taps']['named'].append(f'{net.name} at {pads_[0].component_ref}.{pads_[0].pad_number}')
                 starts.append(tap_start(nid, pads_, seen, z_, more))
+                starts[-1]['large'] = large_pads(nid, pads_, joined=z_ is not zl)
                 tap_of[nid, id(pads_[0])] = starts[-1]
             # ...AND THE POUR'S PIECES THAT ARE NOT ITS MAIN BODY (piece_joins): each one's join a start of the plan
             for st in piece_joins(nid, zl, pieces):
@@ -1483,6 +1507,15 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                             where is None or bool(where.contains_xy(np.array([vx]), np.array([vy]))[0])
                             for _li, where in zl):
                         tgt.update(L * N + cell(vx, vy) for L in routable)
+            s['tie'] = set()
+            for p, li, q in s.get('large') or ():
+                # (to the large pad of its own part: its cells a track's end stands in with all its width, near the pin)
+                r_, half = reach_ + max(q.size_x, q.size_y) / 2.0, math.hypot(p.size_x, p.size_y) / 2.0
+                (i0, i1), (j0, j1) = ((max(int(math.ceil(max(a - r_, b - half) / h)) - o, 0), min(int(math.floor(min(a + r_, b + half) / h)) - o, n - 1))
+                                      for a, b, o, n in ((q.global_x, p.global_x, I0, W), (q.global_y, p.global_y, J0, H)))
+                s['tie'] |= {u for j in range(j0, j1 + 1) for i in range(i0, i1 + 1) for u in (li * N + j * W + i,)
+                             if OWN[u] in (0, s['nid']) and point_depth_in_pad((i + I0) * h, (j + J0) * h, p) >= track / 2.0 - 1e-6}
+            tgt |= s['tie']
             tgt -= set(srcpt)
             s['tparts'] = [(tgt, sorted({(G(x) - I0, G(y) - J0) for x, y in pts}
                                         | {(G(x) - I0, G(y) - J0) for (x, y), _li in more}))] if tgt else []
@@ -1675,7 +1708,13 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         held_ = {i for leg in hold for i in own_vias(leg)}
         tiny = {i for i in s.get('tiny') or () if i in held_}
         try:
-            return search_kin(s, pf, first, hold, its)
+            out = search_kin(s, pf, first, hold, its)
+            if out and out[-1] in s.get('tie', ()) and h * sum(1.0 if abs(a - b) in (1, W) else SQ2 for a, b in zip(out, out[1:])) > TIE_MM:
+                every = s['tparts']
+                s['tparts'] = [(t - s['tie'], xy) for t, xy in every if t - s['tie']]
+                out = s['tparts'] and search_kin(s, pf, first, hold, its) or None
+                s['tparts'] = every
+            return out
         finally:
             for t in its:
                 tiny |= {i for i in t.get('tiny') or () if i in t['vat']}
@@ -2718,6 +2757,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             if not s.get('tap') or s.get('again', 0) >= 2:
                 continue
             u = s['path'][-1]
+            if u in s['tie']:
+                continue                          # (it ends on the large pad of its part, on no pour)
             x, y, li = np.array([(u % N % W + I0) * h]), np.array([(u % N // W + J0) * h]), u // N
             lay = {l_ for l_, _w in s['tap'][0]}
 
@@ -2831,6 +2872,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     rep['small'].update(small_at)
     rep.update(planned=len(routes) - len(rep['part']), seconds=round(time.time() - t0, 1))
     tapped = {name for _nid, name, _legs_ in rep['tap_routes']}
+    rep['taps']['tied'] = sum(1 for s in starts if s.get('tap') and s['name'] in tapped and s['path'] and s['path'][-1] in s['tie'])
     moment('kept', kept=[k for k, s in enumerate(starts) if (s['name'] in tapped if s.get('tap') else s['nid'] in routes)], nets=rep['nets'],
            planned=rep['planned'], part=len(rep['part']), rounds=rep['rounds'], pads=rep['taps']['asked'], pads_kept=rep['taps']['kept'])
     if fast is not None:
@@ -3576,7 +3618,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
         tl = rep['taps']['left']
         tc = (rep['taps'].get('named') or []) + (rep['taps'].get('cut') or [])
         print(f"Plan: {rep['taps']['kept']} of {rep['taps']['asked']} supply pad(s) with no via given one by the same "
-              f"plan" + (f"; {len(tc)} of them on an island of their own layer's pour "
+              f"plan" + (f", {rep['taps']['tied']} of them a track to the large pad of its part" if rep['taps'].get('tied') else '')
+              + (f"; {len(tc)} of them on an island of their own layer's pour "
                          f"({', '.join(n.split('/')[-1] for n in tc[:8])}{', ...' if len(tc) > 8 else ''})"
                          if tc else '')
               + (f"; left to the plane step: {', '.join(n.split('/')[-1] for n in tl[:8])}"
