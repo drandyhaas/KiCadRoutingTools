@@ -56,6 +56,10 @@ Here every net's whole route is found with all the others' before any is laid:
   of a supply's pad stood at that from the signals, and a signal from the supply's pads, where the supply's class asks more;
   and the board, read at the largest, held every signal as far off every other pad. A net of such a class with no pour was left to
   the search: on a board with 87 of 88 nets in one no plan was made, and it has 164 vias with one for 227 without.
+  SO IS A RULE BETWEEN KINDS OF COPPER (_Kinds): a `.kicad_dru` clearance rule may ask more of a via or of a pad and a track than
+  of two tracks. The planned nets' own pads are painted at what it asks, a via's reach from a track and from a via is made of it,
+  and two tracks keep their nets' clearance. A plan that painted the pads at the clearance alone laid tracks 0.14 mm from pads
+  whose rule asks 0.2; and one that asked only whether any two items have to stand farther apart left every net out.
 - A ROUTE runs from the largest piece of its net's copper to the net's other pieces, one leg after another: a leg
   from any point of the copper and of the legs before it to any point of the nearest piece left. A via of a leg before
   it is the net's copper on every layer, and no via of a later leg stands within the drill hole-to-hole floor of it:
@@ -288,18 +292,21 @@ class _Regions:
     within its ring, where the run's own search holds every stamp at the region's values. `vcls` [H, W]: a via
     place's, the largest over the layers (a via stands on each). Two pieces of copper keep the larger of their two
     classes' clearances, each at its own class's width: `tt` two tracks' centres, `vt` a via's (class first) and a
-    track's, `vv` two vias'. Class 0 pairs are the run's own pitch and reaches, to the bit."""
+    track's, `vv` two vias', these no less than a rule between kinds of copper asks (`kinds`, _Kinds). Class 0 pairs are
+    the run's own pitch and reaches, to the bit."""
 
-    def __init__(self, c, w, cls, vcls, via, vv_floor, start):
+    def __init__(self, c, w, cls, vcls, via, vv_floor, start, kinds=None):
         self.c, self.w, self.cls, self.vcls = c, w, cls, vcls
-        self.via, self.vv_floor, self.start = via, vv_floor, start
+        self.via, self.vv_floor, self.start, self.kinds = via, vv_floor, start, kinds
+        self.k_vt, self.k_vv = (kinds.vt, kinds.vv) if kinds is not None else (0.0, 0.0)
         self.K = len(c)
         self.flat = cls.reshape(-1)
         self.vflat = vcls.reshape(-1)
 
     def at(self, c):
         """the regions as two nets read them that keep the clearance `c` outside: none asks less inside"""
-        return _Regions([max(v, c) for v in self.c], self.w, self.cls, self.vcls, self.via, self.vv_floor, self.start)
+        return _Regions([max(v, c) for v in self.c], self.w, self.cls, self.vcls, self.via, self.vv_floor, self.start,
+                        self.kinds)
 
     def tt(self, a, b):
         if a == 0 and b == 0:
@@ -308,14 +315,14 @@ class _Regions:
 
     def vt(self, a, b):
         if a == 0 and b == 0:
-            return self.via / 2.0 + self.c[0] + self.w[0] / 2.0
-        return self.via / 2.0 + max(self.c[a], self.c[b]) + self.w[b] / 2.0
+            return self.via / 2.0 + max(self.c[0], self.k_vt) + self.w[0] / 2.0
+        return self.via / 2.0 + max(self.c[a], self.c[b], self.k_vt) + self.w[b] / 2.0
 
     def vv(self, a, b):
         cc = self.c[0] if a == 0 and b == 0 else max(self.c[a], self.c[b])
-        r = max(self.via + cc, self.vv_floor)
+        r = max(self.via + max(cc, self.k_vv), self.vv_floor)
         if self.start:
-            r = max(r, self.via + 2 * cc + max(self.w[a], self.w[b]))
+            r = max(r, self.via + 2 * max(cc, self.k_vt) + max(self.w[a], self.w[b]))
         return r
 
     def widest(self):
@@ -349,7 +356,7 @@ class _Regions:
         return k
 
 
-def _plan_regions(config, layers, track, clearance, via, h, I0, J0, W, H, start=False):
+def _plan_regions(config, layers, track, clearance, via, h, I0, J0, W, H, start=False, kinds=None):
     """the run's rule regions as the plan reads them (_Regions), or None where no region sets a clearance above
     `clearance` or a track_width minimum above `track` on a layer of `layers` -- the plan as it is without one"""
     area = getattr(config, 'area_clearance', None)
@@ -391,11 +398,53 @@ def _plan_regions(config, layers, track, clearance, via, h, I0, J0, W, H, start=
     if not cls.any():
         return None
     vv_floor = (getattr(config, 'via_drill', 0.0) or 0.0) + (getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0)
-    return _Regions([v[0] for v in vals], [v[1] for v in vals], cls, cls.max(axis=0), via, vv_floor, start)
+    return _Regions([v[0] for v in vals], [v[1] for v in vals], cls, cls.max(axis=0), via, vv_floor, start, kinds)
+
+
+class _Kinds:
+    """WHAT THE BOARD ASKS BETWEEN TWO KINDS OF COPPER (the module's text): a `.kicad_dru` clearance rule may ask more of a
+    via, or of a pad, and a track than two tracks keep -- in the rules file most used for one fab 0.2 mm where two tracks
+    keep 0.127. `vt`: the most a rule asks of a via and a track of two of the nets `nids`, `vv` of two vias, 0.0 where the
+    clearances the two nets keep are enough (`keep` {net id: that clearance}); `pad`: what a pad keeps."""
+
+    def __init__(self, asks, nids, keep):
+        self.asks, self.keep, self.rules, self.memo = asks, keep, asks.cfg.scoped_clearance, {}
+        alike = collections.defaultdict(list)
+        for nid in sorted(nids):
+            alike[asks.group_key(nid)].append(nid)
+        self.reps = [nid for its in alike.values() for nid in its[:2]]
+        self.vt, self.vv = (max(v) for v in zip((0.0, 0.0), *itertools.starmap(self.past, itertools.combinations(self.reps, 2))))
+
+    def ask(self, a, b, kinds, c, layers=None):
+        """the clearance items of the two `kinds` of the nets `a` and `b` keep, by a rule where one binds them, else `c`"""
+        on = layers or (None, *sorted(self.rules.layered_layers))
+        return max(self.rules.pair(a, b, kinds[:1], kinds[1:], c, layer=L) for L in on)
+
+    def past(self, a, b):
+        """what a rule asks of a via and a track of the two nets, and of two vias; 0.0 where it is no more than they keep"""
+        c = max(self.keep(a), self.keep(b))
+        got = [self.ask(a, b, kinds, c) if self.rules is not None else c for kinds in (('via', 'track'), ('via', 'via'))]
+        return tuple(v if v > c + 1e-9 else 0.0 for v in got)
+
+    def pad(self, p, layer, clearance, via_mover):
+        """the clearance another planned net's track, or its via, keeps from the pad `p` on `layer`: `clearance` at least"""
+        kind = ('pad', getattr(p, 'pad_type', None) or 'smd')
+        key = (self.asks.group_key(p.net_id), kind, layer, clearance, via_mover)
+        if key not in self.memo:
+            self.memo[key] = max([clearance] + [self.ask(p.net_id, n, (kind, 'via' if via_mover else 'track'), clearance, (layer,))
+                                                for n in self.reps if n != p.net_id and self.rules is not None])
+        return self.memo[key]
+
+
+def _kinds(config, pcb, nids, net_clearances=None):
+    """_Kinds of the nets `nids`, or None on a board with no clearance rule between nets or kinds"""
+    from kicad_dru import PairRuleVerdicts
+    asks = PairRuleVerdicts(config, pcb)
+    return _Kinds(asks, nids, lambda nid: own_clearance(config, nid, net_clearances)) if asks.live else None
 
 
 def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False, axis_steps=False, rg=None,
-           via_mover=False, art=False, openings=True, holes=None):
+           via_mover=False, art=False, openings=True, holes=None, kinds=None):
     """The copper of the nets `nets` on a grid (cell (i, j) of the window at ((I0 + i) h, (J0 + j) h)), each piece at
     the reach a track's centre keeps from it, per layer of `layers`: 0 free, a net's id (its own copper's reach
     alone), -1 two nets' reaches. A cell at EXACTLY the reach is free (the module's text: one reading): every reach
@@ -416,7 +465,7 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
     A PAD'S MASK OPENING on an outer layer is kept off as its clearance is, the larger of the two (mask_openings);
     not with `openings` False: a question of what TOUCHES a pad, no distance between two nets. A HOLE keeps other nets'
     copper as far off as a hole_clearance rule of the board says (`holes`: config.hole_rules), where its ring and the
-    clearance stand nearer."""
+    clearance stand nearer; and a pad, a via or a track as far as a rule between kinds of copper does (`kinds`: _Kinds)."""
     from kicad_parser import pad_drill_capsule
     from mask_openings import keep as mask_keep
     from routing_utils import GRID_TIE_EPS, axis_gap_cells
@@ -424,6 +473,9 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
     G = lambda v: int(round(v / h))  # noqa: E731
     own = np.zeros((nL, H, W), dtype=np.int32)
     r_t = clearance + track / 2.0
+    # (from a track and from a via: a track's own clearance, or what a rule asks where a via is one of the two)
+    c_t, c_v = (clearance, clearance) if kinds is None else (max(clearance, kinds.vt), max(clearance, kinds.vv)) if via_mover \
+        else (clearance, max(clearance, kinds.vt))
 
     def mark(li, a0, b0, a1, b1, fn, nid, only=None):
         a0, b0, a1, b1 = max(a0, 0), max(b0, 0), min(a1, W - 1), min(b1, H - 1)
@@ -522,6 +574,8 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
             for L, li in index.items():
                 if _on(p.layers, L):
                     asks[li] = max(asks.get(li, own_), mask_keep(p, L) if openings else 0.0)
+                    if kinds is not None and openings and not getattr(p, 'local_clearance', 0.0):
+                        asks[li] = max(asks[li], kinds.pad(p, L, clearance, via_mover))
             for li in sorted(asks):
                 held = asks[li]
                 r = held + track / 2.0
@@ -550,7 +604,8 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
     drawn = [s for s in pcb.segments if s.net_id in nets and s.layer in index and getattr(s, 'graphic', False)]
     for s in drawn if pads_only else [s for s in pcb.segments if s.net_id in nets and s.layer in index]:
         if near(s.start_x, s.start_y, 1.0) or near(s.end_x, s.end_y, 1.0):
-            capsule(index[s.layer], s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2 + r_t, s.net_id)
+            held = clearance if getattr(s, 'graphic', False) else c_t
+            capsule(index[s.layer], s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2 + (held + track / 2.0), s.net_id, held)
     if drawn:
         from check_drc import filled_graphic_shapes
         from obstacle_map import filled_graphic_interior_runs
@@ -567,7 +622,7 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
         if v.net_id in nets and near(v.x, v.y, 1.0):
             for li in range(nL):
                 far = holes.via_value(v, layers[li], 'via' if via_mover else 'track') if holes is not None else None
-                disc(li, v.x, v.y, v.size / 2 + r_t, v.net_id)
+                disc(li, v.x, v.y, v.size / 2 + (c_v + track / 2.0), v.net_id, c_v)
                 if far is not None:
                     disc(li, v.x, v.y, (v.drill or 0.0) / 2 + far + track / 2.0, v.net_id, math.inf)
     return own
@@ -922,8 +977,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     if soft:
         C = C[-1:]                                # (beside lanes one for all, the largest)
     LV = {nid: next((k for k, c in enumerate(C) if c >= keeps[nid]), 0) for nid in want | tapn}
+    # WHAT A RULE BETWEEN KINDS OF COPPER ASKS of a via and a track, and of two vias, past the clearance two tracks keep
+    KD = _kinds(config, pcb, want | tapn, net_clearances)
+    k_vt, k_vv = (KD.vt, KD.vv) if KD is not None else (0.0, 0.0)
+    paint = functools.partial(paint, kinds=KD)
     # THE RULE REGIONS (the module's text): a cell's class, read by every table below; None where the board has none
-    RG = _plan_regions(config, layers, track, C[0], via, h, I0, J0, W, H, start=start_reach is not None)
+    RG = _plan_regions(config, layers, track, C[0], via, h, I0, J0, W, H, start=start_reach is not None, kinds=KD)
     # The search is the crate's where it has one (plan_search: search_leg below, ported exactly); it reads the same
     # tables as arrays, kept in step with these.
     fast = None
@@ -1045,7 +1104,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             # ...AND ITS ROOM IS GROUND TOO (`room`): where such a route lies, the cells nearer it than its width keeps, and the
             # places of vias, are dearer to every other net by as much, so that what is laid beside it stands off by its width where
             # that costs little
-            t.rings[w_] = ring_of((w_ + track) / 2.0 + c), ring_of((w_ + via) / 2.0 + c)
+            t.rings[w_] = ring_of((w_ + track) / 2.0 + c), ring_of((w_ + via) / 2.0 + max(c, k_vt))
         # THE FAB FLOOR'S VIA (`small`: its diameter, and the base map made with it): its places, for the nets and the supply
         # pads that have no way with the run's (search); a net's own SMD pads are open to it
         if small is not None:
@@ -1216,18 +1275,19 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         return off, [np.asarray([o for o in off.tolist() if o + d not in have], dtype=np.int64) for d in STEPS]
     for t in AT:
         t.sep = track + t.c
-        t.r_vs = via / 2.0 + t.c + track / 2.0
-        t.r_vv = max(via + t.c, drill + h2h)
+        t.c_vt, t.c_vv = max(t.c, k_vt), max(t.c, k_vv)
+        t.r_vs = via / 2.0 + t.c_vt + track / 2.0
+        t.r_vv = max(via + t.c_vv, drill + h2h)
         if start_reach is not None:
-            t.r_vv = max(t.r_vv, via + 2 * t.c + track)   # (two starts' vias a track's room apart, on every layer)
+            t.r_vv = max(t.r_vv, via + 2 * t.c_vt + track)   # (two starts' vias a track's room apart, on every layer)
         vs_a, vv_a = ring(t.r_vs, steps=True), ring(t.r_vv)
         # EACH VIA KEEPS ITS OWN SIZE'S ROOM: the run's, or the fab floor's (`small`) where a route has that (`tiny`, its
         # places) -- from a track, from the run's via and from the floor's. (In a rule region the floor's keeps the run's room)
         vs_sa, vv_ma, vv_sa = vs_a, vv_a, vv_a
         if small is not None and RG is None:
-            vs_sa = ring(small[0] / 2.0 + t.c + track / 2.0, steps=True)
-            vv_ma = ring(max((via + small[0]) / 2.0 + t.c, (drill + small[2]) / 2.0 + h2h))
-            vv_sa = ring(max(small[0] + t.c, small[2] + h2h))
+            vs_sa = ring(small[0] / 2.0 + t.c_vt + track / 2.0, steps=True)
+            vv_ma = ring(max((via + small[0]) / 2.0 + t.c_vv, (drill + small[2]) / 2.0 + h2h))
+            vv_sa = ring(max(small[0] + t.c_vv, small[2] + h2h))
         t.vv = vv_a, vv_ma, vv_sa
         t.vs_all, t.vs_all_s = ((np.arange(nL, dtype=np.int64)[:, None] * N + a_[None, :]).reshape(-1)      # (a via: on every layer)
                                 for a_ in (vs_a, vs_sa))
@@ -2366,8 +2426,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         routes = {}
         via_s, drill_s = (_ground_of(config, small[0], small[2]), small[2]) if small is not None and RG is None else (via, drill)
         for t in AT:
-            t.v_t = [d_ / 2.0 + t.c + track / 2.0 for d_ in (via, via_s)]            # (by a via's size: the run's, the floor's)
-            t.v_v = [[max((a_ + b_) / 2.0 + t.c, (c_ + d_) / 2.0 + h2h) for b_, d_ in ((via, drill), (via_s, drill_s))]
+            t.v_t = [d_ / 2.0 + t.c_vt + track / 2.0 for d_ in (via, via_s)]         # (by a via's size: the run's, the floor's)
+            t.v_v = [[max((a_ + b_) / 2.0 + t.c_vv, (c_ + d_) / 2.0 + h2h) for b_, d_ in ((via, drill), (via_s, drill_s))]
                      for a_, c_ in ((via, drill), (via_s, drill_s))]
             t.v_v[0][0] = t.r_vv
             t.rg = RG and RG.at(t.c)
@@ -3181,9 +3241,10 @@ def plan_base(pcb_data, config, planned, net_clearances=None, clearance=None, vi
 
 def _kept_apart(pcb_data, config, nids, net_clearances=None):
     """THE NETS A PAIRWISE RULE OF THE BOARD SETS APART: of `nids`, those to leave out so that no two of the rest have to
-    stand farther from one another than the clearances they keep, or their layer's -- a `.kicad_dru` clearance rule of a class, of
-    a kind of copper or of tracks. The plan holds its routes one pitch apart. Whole groups that the rules read alike, the
-    smallest first: a high voltage net goes and a hundred signals stay"""
+    stand farther from one another than the clearances they keep, or their layer's -- a `.kicad_dru` clearance rule of a class or
+    of tracks. The plan holds its routes one pitch apart, and a via of theirs from a track and from a via as far as the rules
+    ask of the most of them (_Kinds). Whole groups that the rules read alike, the smallest first: a high voltage net goes and a
+    hundred signals stay"""
     from kicad_dru import PairRuleVerdicts
     asks = PairRuleVerdicts(config, pcb_data)
     if not asks.live:
@@ -3192,11 +3253,13 @@ def _kept_apart(pcb_data, config, nids, net_clearances=None):
     for nid in nids:
         alike[asks.group_key(nid)].append(nid)
     ruled = getattr(config, 'layer_clearances', None) or {}
+    keep = lambda nid: own_clearance(config, nid, net_clearances)       # noqa: E731
+    usual = _Kinds(asks, max(alike.values(), key=len, default=[])[:2], keep)
 
     def far(a, b):
-        c = max(own_clearance(config, n, net_clearances) for n in (a, b))
-        return any(asks(a, b, layer, base=config.clearance, kind=kind) > max(c, ruled.get(layer, 0.0)) + 1e-9
-                   for layer in config.layers for kind in ('track', 'layer'))
+        c, (vt, vv) = max(keep(a), keep(b)), usual.past(a, b)
+        return vt > usual.vt + 1e-9 or vv > usual.vv + 1e-9 or any(
+            asks(a, b, layer, base=config.clearance, kind='track') > max(c, ruled.get(layer, 0.0)) + 1e-9 for layer in config.layers)
     left = sorted(alike.values(), key=lambda g: (len(g), g[0]))
     out = [g for g in left if len(g) > 1 and far(*g[:2])]
     left = [g for g in left if g not in out]

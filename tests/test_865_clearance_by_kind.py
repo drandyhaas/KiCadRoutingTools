@@ -13,7 +13,10 @@ GRADED, where KiCad found twenty violations on a small board.
   1. a board with every two kinds of items 0.15 mm apart: what each spelling
      binds, by KiCad where it is at hand, and check_drc the same;
   2. route.py between two rows of plated pads: 0.2 mm from them with the rule,
-     nearer without it, all joined both times; KiCad finds nothing.
+     nearer without it, all joined both times; KiCad finds nothing;
+  3. the joint plan of a run's nets holds such a rule: it plans them all, a via
+     and a pad stand off the tracks by the rule and two tracks by the class, where
+     it used to leave every net out; a net of a rule of its own it leaves out still.
 
     python3 tests/test_865_clearance_by_kind.py
 """
@@ -178,10 +181,48 @@ def the_route(td):
     ok('0.2 mm from the plated pads with it, nearer without', near['without'] < 0.19 < 0.2 - 1e-4 <= near['with'], near)
 
 
+def the_plan(td):
+    print('3. the joint plan')
+    from kicad_parser import parse_kicad_pcb
+    from geometry_utils import point_to_segment_distance, segment_to_segment_distance
+    from kicad_oracle import find_kicad_cli
+    import test_865_no_vias_on_a_net as cut
+    cli = find_kicad_cli(warn=False)
+    # (eight nets across a track that cuts the board in two on their layer, 0.5 mm apart: two vias each)
+    nets, near = [(f'N{k}', x, 6 + 0.5 * k, 0.8, 0.25) for k in range(8) for x in (17, 23)], {}
+    sizes = ['--track-width', '0.15', '--clearance', '0.15', '--via-size', '0.45', '--via-drill', '0.3']
+    far = '(rule "far" (constraint clearance (min 0.25mm)) (condition "%s"))'
+    for name, dru, planned in (
+            ('no rule', None, 8), ('a plated pad or a via and a track', far % "A.isPlated() && B.Type == 'track'", 8),
+            ('a pad and a track', far % "A.Type == 'pad' && B.Type == 'track'", 8),
+            ('one net and all others', far % "A.NetName == 'N3'", 7)):
+        out, log, doc = cut.step(td, 'route', cut.board(td, f'plan_{len(name)}', dru, nets), '--nets', 'N*', *sizes)
+        got = re.search(r'Plan: (\d+) of (\d+) net', log)
+        ok(f'{name}: {planned} nets planned, all eight joined', got and int(got.group(2)) == planned and not doc.get('failed'),
+           (got and got.group(0), doc.get('failed')))
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(out)
+        mine = [s for s in pcb.segments if pcb.nets[s.net_id].name != 'CUT']
+        of_two = min(segment_to_segment_distance(a.start_x, a.start_y, a.end_x, a.end_y, b.start_x, b.start_y, b.end_x, b.end_y)
+                     - (a.width + b.width) / 2 for i, a in enumerate(mine) for b in mine[:i] if a.net_id != b.net_id and a.layer == b.layer)
+        of_a_via = min(point_to_segment_distance(v.x, v.y, s.start_x, s.start_y, s.end_x, s.end_y) - v.size / 2 - s.width / 2
+                       for v in pcb.vias for s in pcb.segments if s.net_id != v.net_id)
+        near[name] = round(of_a_via, 4), round(of_two, 4)
+        if cli and dru:
+            rep = out + '.drc.json'
+            subprocess.run([cli, 'pcb', 'drc', '--format', 'json', '--severity-error', '-o', rep, out], capture_output=True)
+            with open(run_utils.evidence(rep, "KiCad's report"), encoding='utf-8') as fh:
+                n = sum(v['type'] == 'clearance' for v in json.load(fh)['violations'])
+            ok('... and KiCad finds nothing', n == 0, n)
+    a_via, no_rule = near['a plated pad or a via and a track'], near['no rule']
+    ok('a via stands 0.25 mm from the tracks by the rule, nearer without', no_rule[0] < 0.24 and a_via[0] >= 0.25 - 1e-6, near)
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         the_grade(td)
         the_route(td)
+        the_plan(td)
     print()
     if FAILS:
         print(f'FAILED ({len(FAILS)}):')
