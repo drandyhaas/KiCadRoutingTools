@@ -175,6 +175,9 @@ def cap_optimization_summary(result):
     summary = f"Decoupling caps optimized: {moved} moved"
     if nudged:
         summary += f"; {nudged} via(s) nudged with reconnect (#313)"
+        smaller = sum('size_was' in m[2] for m in result['via_moves'])
+        if smaller:
+            summary += f", {smaller} of them drawn smaller"
     if via_resolved:
         summary += f"; {len(via_resolved)} cap(s) freed by that nudge"
     # #1686: unresolved because a via landed below the board's hole-to-hole

@@ -3029,7 +3029,10 @@ still replay.
   its own net too. The run prints the
   value (`Cap pads held off via drills at ...`).
 - **Vias.** The last resort for a cap still not clear moves the offending via
-  at most 0.6 mm, with a connector back to where it stood. It prefers the
+  at most 0.6 mm, with a connector back to where it stood. Where the via has no
+  room at its own size it is drawn at the next smaller one of the fab tier that
+  the board's via rules allow, in its place or beside it, and the run says so.
+  It prefers the
   board's own `min_hole_to_hole`, raised to its `hole_to_hole` rules; if nothing clears at that it takes a landing
   at the fab floor rather than leave the via on the part. KiCad fails that hole
   pair, so the part counts as unresolved and the pair is named on the

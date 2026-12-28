@@ -37,6 +37,7 @@ displacement cap; if it still can't, it's reported unresolved.
 """
 from __future__ import annotations
 
+import itertools
 import math
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -2209,7 +2210,7 @@ class _Repair:
         between any pad and any via (`pad_via_physical_required`) where that is
         more; 0.0 where the
         checker grades no such pair (or the hole channel is off). `pad` and
-        `via` are parser objects; the answer is pose-independent, so it is
+        `via` are parser objects; the clearance is pose-independent, so it is
         memoised on the pair.
 
         Every via-vs-cap-pad test in this module takes max(this, the copper
@@ -2220,17 +2221,16 @@ class _Repair:
             return 0.0
         key = (id(pad), id(via))
         got = self._via_hole_ko.get(key)
-        if got is not None and got[0] is pad and got[1] is via:
-            return got[2]
-        from check_drc import pad_via_hole_required, pad_via_physical_required
-        req = pad_via_hole_required(pad, via, self.via_hole_clearance,
-                                    self._all_cu_ordered, self._hole_binder)
-        if self._any_net_binder is not None:
-            req = max(req or 0.0, pad_via_physical_required(
-                pad, via, self._all_cu_ordered, self._any_net_binder) or 0.0) or None
-        ko = 0.0 if req is None else _via_drill_radius(via) + req
-        self._via_hole_ko[key] = (pad, via, ko)
-        return ko
+        if got is None or got[0] is not pad or got[1] is not via:
+            from check_drc import pad_via_hole_required, pad_via_physical_required
+            req = pad_via_hole_required(pad, via, self.via_hole_clearance,
+                                        self._all_cu_ordered, self._hole_binder)
+            if self._any_net_binder is not None:
+                req = max(req or 0.0, pad_via_physical_required(
+                    pad, via, self._all_cu_ordered, self._any_net_binder) or 0.0) or None
+            got = self._via_hole_ko[key] = (pad, via, req)
+        # (the drill as it is now: the nudge may draw a via smaller)
+        return 0.0 if got[2] is None else _via_drill_radius(via) + got[2]
 
     def _cap_hole_reach(self, cap) -> float:
         """How far past a via's drill radius the via prune must reach for
@@ -2922,10 +2922,12 @@ class _Repair:
                     # that assignment.
                     rec = self._via_radius_by_id.get(id(t))
                     obj = self._via_obj_by_id.get(id(t))
+                    # (...and so much less where it came back smaller)
+                    less = (spec.get('size_was', 0.0) - spec['size']) / 2.0 if 'size_was' in spec else 0.0
                     moved = self._register_via(
                         nx, ny, t[2],
-                        radius=None if rec is None else rec[1],
-                        keepout=t[3],
+                        radius=None if rec is None else rec[1] - less,
+                        keepout=t[3] - less if less else t[3],
                         via=None if obj is None else obj[1])
                     # #779: carry the SEED position forward. `.get` with
                     # the current tuple as the fallback is what makes a
@@ -4360,12 +4362,12 @@ def _held_to_own_pins(pcb_data, kw) -> Dict:
     import io
 
     def copper():
-        return list(pcb_data.segments), [(v, v.x, v.y) for v in pcb_data.vias]
+        return list(pcb_data.segments), [(v, v.x, v.y, v.size, v.drill) for v in pcb_data.vias]
 
     def put(state):
         pcb_data.segments[:] = state[0]
-        for v, x, y in state[1]:
-            v.x, v.y = x, y
+        for v, *was in state[1]:
+            v.x, v.y, v.size, v.drill = was
     came, said = copper(), io.StringIO()        # (what a pass says is held until it is the one kept)
     try:
         with contextlib.redirect_stdout(said):
@@ -5392,6 +5394,21 @@ def _point_in_poly(px, py, poly) -> bool:
     return inside
 
 
+def _smaller_vias(pcb_data, size, drill):
+    """The sizes (diameter, drill) below a via's own that it may come down to,
+    the largest first: the fab's ladder, raised to the board's via rules, and no
+    less than two thirds of its own (a wide via of a supply is not made a small
+    one). None where the policy lets no size go down, or where the via has none
+    that can be read."""
+    if not size or not drill:
+        return
+    from design_rules import install_board_via_rule_floors
+    from fab_tiers import escalation_rungs
+    install_board_via_rule_floors(pcb_data)
+    rungs = {(g['via_diameter'], g['via_drill']) for g in escalation_rungs(len(pcb_data.board_info.copper_layers) or 2)}
+    yield from sorted((g for g in rungs if size * 2 / 3 - EPS <= g[0] < size - EPS and g[1] <= drill + EPS), reverse=True)
+
+
 def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
                               max_shift: float = 0.6):
     """Last resort for caps still grazing at the displacement cap (#313): the
@@ -5405,7 +5422,8 @@ def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
     (via_moves, new_segments) for the writer:
       via_moves    = [(old_x, old_y, via dict {'x','y','size',
                        'drill','layers','net_id','tenting_attrs',
-                       'via_type'})]
+                       'via_type'; 'size_was' of one drawn smaller, which
+                       may stand where it stood})]
       new_segments = [segment dicts {'start','end','width','layer','net_id'}]
     """
     via_moves, new_segments = [], []
@@ -5938,8 +5956,9 @@ def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
     # pcb_data.vias", and the wider claim is the one that invites the bug:
     # the nudger relocates vias IN PLACE (`v.x, v.y = nx, ny` below) and
     # processes caps one after another, so a via's COORDINATES do change
-    # between iterations. This tuple caches only the DRILL RADIUS, which no
-    # path writes, and the gate still reads `ov.x`/`ov.y` live. Folding the
+    # between iterations. This tuple caches only the DRILL RADIUS, which the
+    # commit of a smaller via alone writes (and renews here), and the gate
+    # still reads `ov.x`/`ov.y` live. Folding the
     # coordinates in here -- the obvious tidy-up, since they are right there
     # -- is a real defect: measured on a two-cap rig, the second via lands at
     # (5.1061, 6.1061) instead of (5.0500, 6.0000).
@@ -6306,22 +6325,32 @@ def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
             # place copper worse than the pre-#735 pass did.
             trk_ladder = [True, False] if _trk_on else [True]
             found, trk_relaxed, below_floor = None, False, None
+            # ...and within each rung the via at the sizes below its own that
+            # the board's rules allow, where it stands or beside: a part
+            # 1.45 mm wide between two rows of vias 2 mm apart lacked 0.05 mm
+            # a side, and shipped that near to both.
+            was = v.size, v.drill
             for TRK_STRICT in trk_ladder:
                 for H2H_VIA, H2H_PAD in drill_ladder:
-                    r = 0.05
-                    while found is None and r <= max_shift + 1e-9:
-                        for k in range(16):
-                            ang = k * math.pi / 8
-                            nx = round(v.x + r * math.cos(ang), 4)
-                            ny = round(v.y + r * math.sin(ang), 4)
-                            if not valid_via_pos(v, nx, ny):
-                                continue
-                            if all(connector_clear(v.net_id, layer, w,
-                                                   v.x, v.y, nx, ny, TRK_STRICT)
-                                   for layer, w in conn_layers.items()):
-                                found = (nx, ny)
-                                break
-                        r += 0.05
+                    for v.size, v.drill in itertools.chain((was,), _smaller_vias(pcb_data, *was)):
+                        r = 0.05 if v.size == was[0] else 0.0
+                        while found is None and r <= max_shift + 1e-9:
+                            for k in range(16 if r else 1):
+                                ang = k * math.pi / 8
+                                nx = round(v.x + r * math.cos(ang), 4)
+                                ny = round(v.y + r * math.sin(ang), 4)
+                                if not r:
+                                    nx, ny = v.x, v.y
+                                if not valid_via_pos(v, nx, ny):
+                                    continue
+                                if not r or all(connector_clear(v.net_id, layer, w,
+                                                                v.x, v.y, nx, ny, TRK_STRICT)
+                                                for layer, w in conn_layers.items()):
+                                    found = (nx, ny)
+                                    break
+                            r += 0.05
+                        if found is not None:
+                            break
                     if found is not None:
                         if (H2H_VIA, H2H_PAD) != drill_ladder[0]:
                             # Said out loud: the board asked for more than this
@@ -6361,10 +6390,15 @@ def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
             if found is None:
                 print(f"  via-nudge: no clear spot for {ref}'s offending via "
                       f"at ({v.x:.2f}, {v.y:.2f}) within {max_shift}mm")
+                v.size, v.drill = was
                 continue
+            if v.size < was[0]:
+                print(f"  via-nudge: {ref}'s via at ({v.x:.2f}, {v.y:.2f}) has room at no larger size than "
+                      f"{v.size:g}/{v.drill:g} mm (it had {was[0]:g}/{was[1]:g})")
+                board_via_drills[:] = [(ov, v.drill / 2.0 if ov is v else r_) for ov, r_ in board_via_drills]
             nx, ny = found
             old = (v.x, v.y)
-            for layer, w in conn_layers.items():
+            for layer, w in (conn_layers.items() if (nx, ny) != old else ()):
                 sd = {'start': (old[0], old[1]), 'end': (nx, ny),
                       'width': w, 'layer': layer, 'net_id': v.net_id}
                 new_segments.append(sd)
@@ -6425,9 +6459,12 @@ def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
                                # ...and its blind/micro type word, which the
                                # writer and the plugin's twin re-emit too.
                                'via_type': getattr(v, 'via_type', 'through'),
+                               **({'size_was': was[0]} if v.size < was[0] else {}),
                                **({'below_hole_floor': below_floor}
                                   if below_floor else {})}))
             nm = pcb_data.nets[v.net_id].name if v.net_id in pcb_data.nets else v.net_id
+            if (nx, ny) == old:
+                continue
             print(f"  via-nudge: moved {nm} via ({old[0]:.3f},{old[1]:.3f}) -> "
                   f"({nx:.3f},{ny:.3f}) to free {ref}; {len(conn_layers)} "
                   f"connector segment(s) back to the stub start")
