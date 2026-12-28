@@ -2673,7 +2673,7 @@ def oracle_reconnect(board_file: str, net_names, config,
 
     def _install_net_maps(pcb):
         """Install the by-name maps on the board just parsed, by ITS ids."""
-        nonlocal _net_keepouts
+        nonlocal _net_keepouts, hole_to_hole_clearance
         if _ncl_by_name:
             config.net_clearances = rekey_by_name(_ncl_by_name, pcb.nets)
         from net_keepouts import attach, derive_mating_keepouts, rule_regions
@@ -2692,6 +2692,10 @@ def oracle_reconnect(board_file: str, net_names, config,
         attach(pcb, _net_keepouts)
         if _own_rules:
             oracle_custom_rules(config, pcb, _track_src)
+        if getattr(config, 'rules', None) is not None:
+            from design_rules import install_hole_spacing
+            install_hole_spacing(config, config.rules, pcb)     # (#865: over the caller's number, set above)
+            hole_to_hole_clearance = config.hole_to_hole_clearance
         # #1133: the weld's power-layer discipline and width ladder read
         # these by net id, so they follow the parse too
         for _f, _m in _w_by_name.items():

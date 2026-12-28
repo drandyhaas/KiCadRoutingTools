@@ -298,6 +298,10 @@ class GridRouteConfig:
     hole_to_hole_clearance: float = 0.20  # mm - edge-to-edge via drill spacing; JLC "Via
                                            # Hole-to-Hole Spacing" (keep in sync with
                                            # routing_defaults.HOLE_TO_HOLE_CLEARANCE)
+    # #865: the scalar above is raised to what a .kicad_dru hole_to_hole rule
+    # asks of any via (design_rules.install_hole_spacing); this is what the
+    # rules ask of two vias of ONE net (`own_net_hole_spacing`). None: nothing.
+    hole_to_hole_own_net: Optional[float] = None
     board_edge_clearance: float = 0.0  # mm - clearance from board edge (0 = use track clearance)
     # #1678: with a .kicad_dru edge_clearance rule binding copper, the scalar
     # above is the STRICTEST floor any net's tracks or vias are held to, for
@@ -1590,6 +1594,13 @@ class GridRouteConfig:
             estimated_cost = total_weight * self.proximity_heuristic_factor
             return self.cell_cost(estimated_cost)
         return 0
+
+
+def own_net_hole_spacing(config) -> float:
+    """The distance (mm) two vias of ONE net keep between their holes: what the
+    board's rules ask of those two, else what every pair of holes keeps."""
+    own = getattr(config, 'hole_to_hole_own_net', None)
+    return own if own is not None else getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
 
 
 class GridCoord:

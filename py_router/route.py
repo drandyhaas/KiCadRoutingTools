@@ -50,7 +50,7 @@ from cleanup_pipeline import (run_post_route_cleanup, verify_board_file_parity,
 from schematic_updater import apply_swaps_to_schematics
 
 # Import from refactored modules
-from routing_config import GridRouteConfig, GridCoord
+from routing_config import GridRouteConfig, GridCoord, own_net_hole_spacing
 from connectivity import (
     get_stub_endpoints, find_stub_free_ends, find_connected_groups,
     is_edge_stub, get_net_endpoints, find_connected_segment_positions
@@ -7390,14 +7390,14 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         for _v in _r0.get('new_vias', [])}
         close_via_findings = close_same_net_via_pairs(
             _vias_by_net, lambda _v: id(_v) in _new_via_ids,
-            config.hole_to_hole_clearance,
+            own_net_hole_spacing(config),
             lambda _n: (pcb_data.nets[_n].name if _n in pcb_data.nets
                         else f"Net {_n}"))
     except Exception as _cve:
         print(f"  (close-via check failed: {_cve})")
     if close_via_findings:
         print(f"\n{RED}WARNING: {len(close_via_findings)} same-net via pair(s) "
-              f"closer than the {config.hole_to_hole_clearance} mm drill "
+              f"closer than the {own_net_hole_spacing(config)} mm drill "
               f"hole-to-hole floor that no fold onto one via could join "
               f"(check_drc grades VIA-DRILL-HOLE):{RESET}")
         for _f in close_via_findings[:8]:

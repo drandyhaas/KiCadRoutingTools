@@ -393,7 +393,8 @@ by position for via sizes, track widths and clearances (#1805, #1832). Of the ki
 and hole-to-hole kinds are not read from rules (Board Setup supplies those floors), and
 `via_count`, `length`, `skew` and `track_angle` have no consumer. (Since then: `edge_clearance`,
 #1678, and `hole_clearance`, #1853, are read, `diff_pair_gap` sizes the gap a pair is built at on
-each layer, and a `hole_to_hole` or physical spacing a step does not keep is named, #865.)
+each layer, `hole_to_hole` rules raise the one distance a step keeps between holes, and one
+that names some vias alone, or a physical spacing, is named, #865.)
 
 ### 4.3 Sizes: KiCad's `opt` / `min` split
 

@@ -611,7 +611,8 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0, pairs=None):
     'track': (the largest track_width minimum a rule sets the group's BUS nets -- the nets its lanes carry, every
               destination's make_bench.pair_nets -- on any copper layer, its rule), else (0, None);
     'clearance': (the largest clearance a rule sets between two bus nets, tracks and vias, its rule);
-    'hole_to_hole': (the largest hole spacing a rule sets two bus nets' vias, its rule);
+    'hole_to_hole': (the largest hole spacing a rule sets two bus nets' vias or, whatever its net, a via and another
+                    hole (hole_spacings), its rule);
     'edge': (the largest edge clearance a rule sets a track or via of a net on the group's parts, its rule);
     'via': (diameter, drill) the run's via raised to every rule a via of a net on the parts meets
            (DesignRules.via_meeting_rules), 'via_rule' the rule that raised it;
@@ -691,6 +692,10 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0, pairs=None):
         h_ = dr.resolve_for_copper('hole_to_hole', dr.item_for_net(a, 'via'), dr.item_for_net(b, 'via'))
         if ruled(h_) and h_.min > h_best[0]:
             h_best = (float(h_.min), h_.min_rule)
+    # (...and what the rules ask of any via, a pad's hole beside it included: one number for the board, as every step has it)
+    most, _own, said = dr.hole_spacings(pcb)
+    if most > h_best[0]:
+        h_best = (most, next(r_.name for r_ in said if r_.constraints['hole_to_hole']['min'] >= most - 1e-9))
     out['clearance'], out['hole_to_hole'] = c_best, h_best
     C = max(run_rules.clearance, c_best[0], clearance)
     # (the edge, a via: every net on the parts, by signature)

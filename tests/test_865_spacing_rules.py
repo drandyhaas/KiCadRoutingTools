@@ -2,15 +2,16 @@
 """#865: what the routing steps say of `.kicad_dru` rules on other spacings than
 the clearance, and of rules KiCad ignores.
 
-A `hole_to_hole` rule (a fab's rule file has several), a `physical_clearance` or
+A `hole_to_hole` rule that names a net or a class, a `physical_clearance` or
 `physical_hole_clearance` one was read by no routing step, and none said so. Of
 a rule of severity ignore they said "KiCad will still enforce it", and refused
 it under KICAD_RULES_STRICT=1.
 
-  1. a hole_to_hole rule is named with the distance the step keeps, where it
-     asks more of a via: not where it asks no more, not one between pads, not
-     where the project ignores the check; a physical one where it can bind a
-     track or a via of this board. Strict, the step is refused by them;
+  1. a hole_to_hole rule of some nets is named with the distance the step
+     keeps, where it asks more of a via: not where it asks no more, not one
+     between pads, not where the project ignores the check, not one of any two
+     nets, which is held (test_865_hole_spacing_held.py); a physical one where it
+     can bind a track or a via of this board. Strict, the step is refused by them;
   2. a rule of severity ignore: KiCad reports nothing by it, and strict lets it
      stand. KiCad does read one of severity exclusion;
   3. a fan-out says the same of the vias it laid, and nothing where it laid none.
@@ -75,18 +76,19 @@ HOLES = '(rule "holes" (constraint hole_to_hole (min %smm)) (condition "%s"))\n'
 
 def other_spacings(td):
     print('1. rules on other spacings')
-    two = "A.Net != B.Net"
+    two = "A.NetName == 'FREE' && A.Net != B.Net"
     said, _r = says(td, HOLES % ('0.5', two))
     ok('hole_to_hole above what the step keeps: named, with the distance it keeps',
        len(said) == 1 and 'hole_to_hole min 0.5 mm: this step keeps the holes of its vias 0.25 mm' in said[0], said)
     ok('... strict, the step is refused', "'holes'" in says(td, HOLES % ('0.5', two), strict=True)[1])
-    for what, args in (('no more than it keeps', (HOLES % ('0.25', two),)),
+    for what, args in (('of any two nets', (HOLES % ('0.5', 'A.Net != B.Net'),)),
+                       ('no more than it keeps', (HOLES % ('0.25', two),)),
                        ('between pads', (HOLES % ('0.5', "A.Type == 'pad' && B.Type == A.Type"),)),
                        ('about a net that is not there', (HOLES % ('0.5', "A.NetName == 'NOT_HERE'"),)),
                        ('that the project ignores', (HOLES % ('0.5', two), 0.25, False, {'hole_to_hole': 'ignore'}))):
         said, _r = says(td, *args)
         ok(f'one {what}: not named', not said, said)
-    same = "A.Type == 'via' && B.Type == A.Type && A.Net == B.Net"
+    same = "A.Type == 'via' && B.Type == A.Type && A.Net == B.Net && A.NetName == 'FREE'"
     ok('one between two vias of a net: named', len(says(td, HOLES % ('0.5', same))[0]) == 1)
     near = ('(rule "near" (constraint physical_hole_clearance (min 0.25mm)) '
             '(condition "A.Type == \'Via\' && B.Pad_Type == \'SMD\' && B.memberOfFootprint(\'%s\')"))\n')

@@ -52,7 +52,7 @@ from kicad_writer import (generate_segment_sexpr, generate_gr_line_sexpr,
                           generate_via_sexpr, via_net_name)
 from geometry_utils import PARTIAL_VIA_TYPES
 from net_queries import expand_pad_layers
-from routing_config import GridRouteConfig
+from routing_config import GridRouteConfig, own_net_hole_spacing
 from plane_io import extract_zones
 from plane_region_connector import (route_disconnected_regions,
                                     find_disconnected_zone_regions,
@@ -1395,6 +1395,7 @@ def _repair_planes_all(
     from kicad_dru import install_layer_clearances, install_track_clearances
     install_layer_clearances(config, layer_clearances, input_file, pcb_data,
                              net_keepouts=True)
+    hole_to_hole_clearance = config.hole_to_hole_clearance      # (#865: raised to the board's rules)
     # Net-filtered keep-outs bind repair copper too: the base map blocks them
     # (build_base_obstacles) and the pad taps check them. An in-run finalize
     # takes the parent's list, for the same reason as the layer map above.
@@ -3813,7 +3814,7 @@ def _repair_planes_all(
     # paths, so CLI and GUI emit the same merged set.
     from pcb_modification import merge_close_same_net_vias
     merge_close_same_net_vias(all_new_vias, all_new_segments, pcb_data,
-                              config.hole_to_hole_clearance)
+                              config.hole_to_hole_clearance, own_net=own_net_hole_spacing(config))
     if _span_cfg is not None:
         # #1842: every via this step laid joins the span (the board it was
         # placed on was the span's); a via it only put back keeps its own

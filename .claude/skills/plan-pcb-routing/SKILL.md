@@ -2547,6 +2547,9 @@ spells it that way.
    routes real, graded drill-pair violations (verified in code by two
    independent plan audits). Pass the BOARD's own `min_hole_to_hole`
    (from `--design-rules`), or omit the flag and let route.py derive it.
+   A `.kicad_dru` `hole_to_hole` rule needs no flag: every step raises its
+   distance to the most the rules ask of any via, and names a rule it cannot
+   hold so (one about a net, a class, a part or an area).
 2. **Direction preference: leave it at the default and do not pass 5**
    (`--direction-preference-cost`, default: 250). #663 moved the default to 5
    on a corpus screen whose image had no KiCad, so every oracle leg was a

@@ -360,7 +360,8 @@ def resolve_drill_floors(pcb_data):
 
       via_mm    via-drill <-> via-drill   (the nudger's ``H2H_VIA``)
       pad_mm    via-drill <-> pad-drill   (the nudger's ``H2H_PAD``)
-      declared  the board's own ``min_hole_to_hole`` in mm, or None
+      declared  the board's own ``min_hole_to_hole`` in mm, raised to what its
+                ``hole_to_hole`` rules ask of any via, or None
       source    'board constraint' | 'fixed default' | 'unreadable project'
                 (`board_floor`'s vocabulary, minus 'cli' -- there is no flag)
       fab_via   the fab floor the first two are raised FROM, and the second
@@ -483,6 +484,10 @@ def resolve_drill_floors(pcb_data):
     # disclosure compares a fallback against itself and announces a board
     # declaration that does not exist.
     declared, src = board_floor(path, 'hole_to_hole', None, None)
+    from design_rules import board_hole_spacings
+    ruled = board_hole_spacings(pcb_data, 0.0)[0]
+    if ruled > (declared or 0.0):       # (#865: what the board's hole_to_hole rules ask of any via)
+        declared, src = ruled, 'board constraint'
     if declared is None:
         return fab_via, fab_pad, None, src, fab_via, fab_pad
     return (max(declared, fab_via), max(declared, fab_pad), declared, src,

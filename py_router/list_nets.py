@@ -727,7 +727,11 @@ def resolve_fanout_hole_to_hole(pcb_data, explicit, copper_layer_count,
     ``[board constraint]`` / ``[fixed default]`` words `resolve_cli_floor`
     uses, and appended -- so the step's writeback records the floor its drills
     were spaced at (:func:`hole_floor_used`, ``fanout_fix_kwargs``) rather
-    than deriving it again. ``None``: resolve only."""
+    than deriving it again. ``None``: resolve only.
+
+    What the engine is told to keep is that floor raised to the board's
+    `hole_to_hole` rules (`design_rules.board_hole_spacings`, #865); what it
+    records is not: a rule is the rules file's, not the project's minimum."""
     from fab_tiers import fab_floor_min
     from routing_defaults import HOLE_TO_HOLE_CLEARANCE
     fab = fab_floor_min(copper_layer_count).get('hole_to_hole',
@@ -739,6 +743,8 @@ def resolve_fanout_hole_to_hole(pcb_data, explicit, copper_layer_count,
         declared, src = board_floor(path, 'hole_to_hole', explicit,
                                     HOLE_TO_HOLE_CLEARANCE)
     floor = max(declared, fab)
+    from design_rules import board_hole_spacings
+    kept = board_hole_spacings(pcb_data, floor)[0]
     entry = (floor, declared, src)
     if said is not None and entry not in said:
         said.append(entry)
@@ -750,7 +756,9 @@ def resolve_fanout_hole_to_hole(pcb_data, explicit, copper_layer_count,
         else:
             print(f"  Hole-to-hole {floor:g}mm "
                   f"({_HOLE_FLOOR_WHERE.get(src, src)}) [{src}]")
-    return floor, declared, src
+        if kept > floor:
+            print(f"  The board's hole_to_hole rules ask more: the vias of this fan-out keep {kept:g}mm")
+    return kept, declared, src
 
 
 def hole_floor_used(said):

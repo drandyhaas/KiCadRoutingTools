@@ -2134,9 +2134,10 @@ def _finalize_plane_copper(all_new_segments, all_new_vias, pcb_data, clearance,
     #    plane taps landing a grid cell apart -> overlapping drills). MUST run before
     #    the graze/soft-joint passes so they see the merged via set + reconnected
     #    segment endpoints.
+    from design_rules import board_hole_spacings
     from pcb_modification import merge_close_same_net_vias
-    merge_close_same_net_vias(all_new_vias, all_new_segments, pcb_data,
-                              hole_to_hole_clearance)
+    merge_close_same_net_vias(all_new_vias, all_new_segments, pcb_data, hole_to_hole_clearance,
+                              own_net=board_hole_spacings(pcb_data, hole_to_hole_clearance)[1])
 
     # 1. neck grazing taps (mutates all_new_segments in place)
     _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
@@ -3722,6 +3723,7 @@ def create_plane(
     from kicad_dru import install_layer_clearances, install_track_clearances
     install_layer_clearances(config, None, input_file, pcb_data,
                              net_keepouts=True)
+    hole_to_hole_clearance = config.hole_to_hole_clearance      # (#865: raised to the board's rules)
     # Net-filtered keep-outs bind plane copper too, as repair_planes attaches
     # them: the soft-joint bridges and GND return vias ask the keep-out gate
     # (check_drc.copper_keepout_gate), which reads pcb_data's list. Attached

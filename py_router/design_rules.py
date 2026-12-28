@@ -2002,6 +2002,22 @@ def _rule_matches(rule: Rule, a: RuleItem, b: Optional[RuleItem],
     return False
 
 
+def _names_nothing(node) -> bool:
+    """Whether a condition tells two items apart by what they are and by whether
+    they share a net alone, so that it reads alike for every net, part and place."""
+    if node is None:
+        return True
+    if node[0] in ('and', 'or', 'not'):
+        return all(map(_names_nothing, node[1:]))
+    if node[0] == 'call':
+        return node[2] in ('isplated', 'ismicrovia', 'isblindburiedvia')
+    if node[0] != 'cmp':
+        return False
+    asked = {side[2] for side in node[2:] if side[0] == 'prop'}
+    return asked <= {'type', 'pad_type', 'via_type'} or (
+        asked <= {'net', 'netname'} and all(side[0] == 'prop' for side in node[2:]))
+
+
 # --------------------------------------------------------------------------
 # Net-class membership as the .kicad_pro declares it
 # --------------------------------------------------------------------------
@@ -3344,6 +3360,38 @@ class DesignRules:
         self._cache[key] = out
         return out
 
+    def hole_spacings(self, pcb_data=None, via_type: str = 'through') -> Tuple[float, Optional[float], List[Rule]]:
+        """#865: what the board's `hole_to_hole` rules ask of any via a step may
+        lay, whatever its net and wherever it stands: (the most they ask between
+        its hole and another via's or a pad's, 0.0 with no such rule; what they
+        ask of two vias of ONE net, no less than the fab's floor, None where they
+        ask those nothing; the rules that say it). The last rule that binds a pair
+        decides, as KiCad has it. A
+        rule that names a net, a class, a part or an area binds some vias alone
+        and is passed over: `unread_spacings` names it."""
+        mine = [r for r in self.rules if (r.constraints.get('hole_to_hole') or {}).get('min')
+                and not r.unsupported and _names_nothing(r.condition)]
+        if not mine or self.severity_of('hole_to_hole') == 'ignore':
+            return 0.0, None, []
+        copper, ctx = list(self.copper_layers), ('hole_to_hole', frozenset())
+
+        def via(net):
+            return RuleItem(type='via', net_id=net, net_name=str(net), via_type=via_type,
+                            layers=frozenset(copper))
+        kinds = sorted({p.pad_type for fp in (pcb_data.footprints.values() if pcb_data is not None else ())
+                        for p in fp.pads if (p.drill or 0) > 0})
+        others = [via(2)] + [RuleItem(type='pad', net_id=net, net_name=str(net), pad_type=kind, layers=frozenset(copper))
+                             for kind in kinds for net in (1, 2)]
+
+        def decides(other):
+            return next((r for r in reversed(mine) if _rule_matches(r, via(1), other, None, copper, ctx)), None)
+        one, rest = decides(via(1)), [r for r in map(decides, others) if r is not None]
+        said = [r for r in mine if r is one or any(r is o for o in rest)]
+        asks = {id(r): float(r.constraints['hole_to_hole']['min']) for r in said}
+        from fab_tiers import fab_floor_min
+        own = None if one is None else max(asks[id(one)], fab_floor_min(len(copper) or 2)['hole_to_hole'])
+        return max(asks.values(), default=0.0), own, said
+
     def via_meeting_rules(self, size: float, drill: float, net_id: int = 0) -> Tuple[float, float]:
         """(size, drill) raised as far as the rules `via_floors` names require:
         the drill to a `hole_size` minimum, the diameter to a `via_diameter`
@@ -4201,7 +4249,8 @@ def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
     grades) a step held its descents at, for the nets it left open
     (``net_ids``): one row per rule, ``{rule, kind, min, nets}`` -- a
     track_width minimum above the fab tier's narrowest track, a via_diameter /
-    hole_size minimum above its smallest via -- printed one line per set of
+    hole_size minimum above its smallest via, a hole_to_hole one that set the
+    distance its vias kept -- printed one line per set of
     open nets (``what`` they are called). A rule that forbids such a net its
     vias, or its tracks on some layers, is a row of the kind ``disallow via``
     or ``disallow track`` (with ``layers``) and no ``min``; a clearance rule
@@ -4233,7 +4282,13 @@ def _custom_rules_held(config, pcb_data, net_ids, echo: bool, what: str) -> List
         return []
     names = {i: n.name for i, n in pcb_data.nets.items()}
     rows = {}
+    # (#865: the rules that set the one distance between holes the step kept)
+    apart = [(r.name, 'hole_to_hole', round(v, 4)) for r in rules.hole_spacings(pcb_data)[2]
+             for v in [float(r.constraints['hole_to_hole']['min'])]
+             if v > deep.get('hole_to_hole', 0.0) + 1e-9 and v >= (config.hole_to_hole_clearance or 0.0) - 1e-9]
     for nid in sorted(set(net_ids)):
+        for row in apart:
+            rows.setdefault(row, []).append(names.get(nid, str(nid)))
         tw, rule = config.custom_track_min(nid) if hasattr(config, 'custom_track_min') else (None, None)
         if tw and tw > deep.get('track_width', 0.0) + 1e-9:
             rows.setdefault((rule, 'track_width', round(tw, 4)), []).append(names.get(nid, str(nid)))
@@ -5081,16 +5136,58 @@ def _groups_by_ref(pcb_data) -> Dict[str, FrozenSet[str]]:
 _ANNOUNCED = set()
 
 
+def install_hole_spacing(config, rules, pcb_data) -> List[Rule]:
+    """#865: `config.hole_to_hole_clearance` raised to what the board's
+    `hole_to_hole` rules ask of any via (`DesignRules.hole_spacings`): ONE number,
+    which every step keeps between the hole of a via it lays and every other.
+    Two vias of one net may stand nearer where the rules say so; a step that asks
+    about those alone reads `routing_config.own_net_hole_spacing`. What the step
+    writes to the project is the number it was given: a rule is the rules file's.
+    Returns the rules so held."""
+    from via_span import via_kind
+    most, own, said = rules.hole_spacings(pcb_data, via_kind(config))
+    given = config.hole_to_hole_clearance or 0.0
+    if own is not None or most > given:
+        config.hole_to_hole_own_net = given if own is None else own
+    if most > given:
+        config.hole_to_hole_clearance = most
+    return said
+
+
+def board_hole_spacings(pcb_data, base: float) -> Tuple[float, float]:
+    """(from every other hole, two vias of one net): the hole spacings of a step
+    that has no config in hand and was given ``base`` (`install_hole_spacing`)."""
+    path = getattr(pcb_data, 'source_path', '') or ''
+    if not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
+        return base, base
+    try:
+        most, own, _said = DesignRules.from_project(pcb_data, path).hole_spacings(pcb_data)
+    except (OSError, ValueError):
+        return base, base
+    return max(base, most), base if own is None else own
+
+
 def _install_rule_floors(config, rules, pcb_data) -> None:
     """The floors the board's `.kicad_dru` sets on what a routing step lays,
     installed at the chokepoint every engine passes through, so both fronts get
-    them with no flag: the via rungs' first choice (#1676) and each net's edge
-    clearance (#1678). Never raises into the engine."""
+    them with no flag: the via rungs' first choice (#1676), the distance between
+    holes (#865) and each net's edge clearance (#1678). Never raises into the
+    engine."""
     try:
         from fab_tiers import set_rule_via_floors
         set_rule_via_floors(rules.via_floors(0))
     except Exception as e:                                     # noqa: BLE001
         rules.notes.append(f"via rule floors not installed ({e})")
+    try:
+        from routing_config import own_net_hole_spacing
+        for r in install_hole_spacing(config, rules, pcb_data):
+            own = own_net_hole_spacing(config)
+            r.honoured = '; '.join(filter(None, (r.honoured, (
+                f"hole_to_hole min {r.constraints['hole_to_hole']['min']:g} mm: the hole of a via laid keeps "
+                f"{config.hole_to_hole_clearance:g} mm from every other"
+                + (f", {own:g} mm from a via's of its own net" if own < config.hole_to_hole_clearance else '')))))
+    except Exception as e:                                     # noqa: BLE001
+        rules.notes.append(f"hole_to_hole rules not resolved for routing ({e})")
     if pcb_data is None:
         return
     try:
@@ -5129,7 +5226,8 @@ def unread_spacings(rules, pcb_data, holes, nets=None, lays=('track', 'via'),
     what it lays of them. A rule about pads alone binds nothing a step lays."""
     mine = [(r, k, float(r.constraints[k]['min'])) for r in rules.rules for k in kinds
             if (r.constraints.get(k) or {}).get('min') and not r.unsupported and rules.severity_of(k) != 'ignore'
-            and not (k == 'hole_to_hole' and ('via' not in lays or r.constraints[k]['min'] <= holes + 1e-6))]
+            and not (k == 'hole_to_hole' and ('via' not in lays or r.constraints[k]['min'] <= holes + 1e-6
+                                              or _names_nothing(r.condition)))]     # (`hole_spacings` held it)
     if not mine:
         return []
     from net_keepouts import _layer_dependent
@@ -5169,8 +5267,8 @@ def unread_spacings(rules, pcb_data, holes, nets=None, lays=('track', 'via'),
                 _rule_matches(r, a, b, l, copper, ctx) for l in (copper if by_layer else copper[:1])
                 for a in items(own, what, l) for b in items(every, meets, l) + list(pads.values())):
             out.append((r, kind, f"{kind} min {least:g} mm: " + (
-                f"this step keeps the holes of its vias {holes:g} mm from every other, whatever a rule asks; "
-                f"check_drc grades it" if kind == 'hole_to_hole' else
+                f"this step keeps the holes of its vias {holes:g} mm from every other, and no more for a rule "
+                f"that names some of them; check_drc grades it" if kind == 'hole_to_hole' else
                 "no routing step keeps copper off by it, and check_drc does not grade it")))
     return out
 

@@ -482,7 +482,8 @@ no via. What they hold differs from a route step, and between them:
 | `edge_clearance` | one distance, the board's own minimum: a rule that asks more is named | held | one distance, as the BGA escapes |
 | `hole_clearance` | held by the vias; a track that falls short is escaped again, wider | held by the vias | not read |
 | No via for a net (`disallow via`, `via_count (max 0)`) | held | held | held |
-| Any other `disallow`, `via_count`, `hole_to_hole` | not read | not read | not read |
+| `hole_to_hole` | held, one distance for the board | the same | the same |
+| Any other `disallow`, `via_count` | not read | not read | not read |
 
 Whether the copper meets a rule is measured where it can be: the width of the tracks, the size and number of
 the vias, the distance from a hole, from one part's pads and from copper on a layer the fan-out does not
@@ -928,13 +929,20 @@ counts it in `drc`.
 
 #### Hole-to-hole and physical spacings (#865)
 
-A step keeps the holes of its vias one distance from every other hole
-(`--hole-to-hole-clearance`, else the board's own `min_hole_to_hole`), whatever
-a `(constraint hole_to_hole ...)` rule asks. A rule that asks more of one of its
-vias is named NOT honoured with that distance, and `check_drc.py` grades it; one
-that asks no more, or that binds pads alone, is not named. Where such a rule
-should hold for the whole board, pass its value as `--hole-to-hole-clearance`.
-A `physical_clearance` or `physical_hole_clearance` rule that can bind a track
+A step keeps the holes of its vias one distance from every other hole:
+`--hole-to-hole-clearance`, else the board's own `min_hole_to_hole`, raised to
+the most a `(constraint hole_to_hole ...)` rule asks of any via, whatever its net
+and wherever it stands. (Of a rule of 0.5 mm between two nets and one of 0.45 to
+a drilled pad, 0.5 for all.) Every step that lays a via does so, the fan-outs and
+the bus step included, with no flag and no control. Two vias of one net stand
+nearer where the rules say so: along one net's own route, and where two of its
+vias would be made one. The board's project keeps its own minimum. The last rule
+that binds a pair decides, and KiCad reads no `(layer ...)` clause of these.
+
+A rule that names a net, a class, a part or an area asks it of some vias alone.
+Where that is more than the distance kept, it is named NOT honoured with that
+distance, and `check_drc.py` grades it; to hold it, pass its value as
+`--hole-to-hole-clearance`. A `physical_clearance` or `physical_hole_clearance` rule that can bind a track
 or a via of the board is named too: no step keeps copper off by it, and
 `check_drc.py` does not grade it.
 
@@ -1318,7 +1326,7 @@ See [Power Net Analysis](power-nets.md) for automatic detection, AI-powered anal
 | `--ripup-abandon-metric` | `stranded` | `route.py`: keep-retry vs abandon rule for multipoint tap rip-ups (see [rip-up-reroute.md](rip-up-reroute.md#abandon-metrics)) |
 | `--ripup-blocker-select` | `count` | Which blocker the rip-up ladder rips first: `count`, `near-target`, `bidir`, `mincut` or `cost` (see [rip-up-reroute.md](rip-up-reroute.md#blocker-selection-algorithms)). `route.py`, `route_diff.py`, `route_planes.py`, `repair_planes.py` |
 | `--routing-clearance-margin` | 1.0 | Diff pairs only (a pair the run routes or restores): multiplier on the track-to-via distance that sets the P/N via offset and the centerline's via keep-out (1.0 = minimum DRC). Single-ended tracks and vias do not read it |
-| `--hole-to-hole-clearance` | board's `min_hole_to_hole` (else 0.20) | Minimum drill hole edge-to-edge clearance (mm). Omitted → the board's own constraint minimum (#439) |
+| `--hole-to-hole-clearance` | board's `min_hole_to_hole` (else 0.20) | Minimum drill hole edge-to-edge clearance (mm). Omitted → the board's own constraint minimum (#439). Raised to the board's [`hole_to_hole` rules](#hole-to-hole-and-physical-spacings-865) either way |
 | `--board-edge-clearance` | board's `min_copper_edge_clearance` (else 0.0) | Clearance from board edge in mm. Omitted → the board's own constraint minimum (#439) |
 | `--proximity-heuristic-factor` | 0.02 | Factor for proximity-aware A* heuristic (higher = faster but may find suboptimal paths, 0 = disabled) |
 | `--ripped-route-avoidance-radius` | 1.0 | Radius around ripped route corridors to apply soft penalty (mm) |
@@ -1809,6 +1817,7 @@ class GridRouteConfig:
     max_setback_angle: float = 45.0  # degrees
     routing_clearance_margin: float = 1.0  # diff-pair via spacing only: track-to-via distance multiplier (1.0 = min DRC)
     hole_to_hole_clearance: float = 0.20  # mm - drill-to-drill fab floor
+    hole_to_hole_own_net: float = None    # two vias of one net, where the board's rules say
     board_edge_clearance: float = 0.0    # mm - clearance from board edge (0 = use clearance)
     same_net_pad_clearance: float = -1.0  # mm via to same-net pad (> 0 = no via-in-pad; -1 = allowed)
     proximity_heuristic_factor: float = 0.0  # proximity-aware heuristic (0 = off; the CLIs pass 0.02)

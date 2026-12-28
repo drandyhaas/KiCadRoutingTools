@@ -9734,7 +9734,8 @@ def _pt_seg_dist_t(x, y, s):
 
 
 def merge_close_same_net_vias(all_new_vias, all_new_segments, pcb_data,
-                              hole_to_hole_clearance, verbose: bool = True):
+                              hole_to_hole_clearance, verbose: bool = True,
+                              own_net: Optional[float] = None):
     """Merge newly-placed plane vias that violate hole-to-hole clearance against a
     SAME-NET via into the existing/kept one (REUSE), reconnecting attached segments
     to the survivor. Returns the number of vias merged away.
@@ -9750,6 +9751,8 @@ def merge_close_same_net_vias(all_new_vias, all_new_segments, pcb_data,
 
     A NEW via is dropped in favor of a survivor of the SAME net when
         center_dist < drill_a/2 + drill_b/2 + hole_to_hole_clearance
+    (`own_net` in its place between two vias, where the board's rules let those
+    stand nearer, `routing_config.own_net_hole_spacing`)
     AND the survivor's layer span covers the dropped via's span (so connectivity is
     preserved). The survivor is preferentially a pre-existing pcb_data via, else an
     earlier-kept new via. Segment endpoints coincident with a dropped via are moved
@@ -9759,6 +9762,8 @@ def merge_close_same_net_vias(all_new_vias, all_new_segments, pcb_data,
     if not all_new_vias:
         return 0
     EPS = 1e-4
+    if own_net is None:
+        own_net = hole_to_hole_clearance
 
     def _span(layers):
         return frozenset(layers or [])
@@ -9802,7 +9807,7 @@ def merge_close_same_net_vias(all_new_vias, all_new_segments, pcb_data,
         # reviewing #1268): a through via covers every layer, a typed
         # blind/micro via the run between its ends.
         survivors_by_net.setdefault(v.net_id, []).append(
-            (v.x, v.y, v.drill, _span(via_copper_layers(v, _cu_layers))))
+            (v.x, v.y, v.drill, _span(via_copper_layers(v, _cu_layers)), own_net))
     # #479 reuse-audit gap 3: plated THT PAD barrels are reuse targets too --
     # they span every copper layer, and a new via within hole-to-hole of one
     # is the U12.10 class (KiCad's hole_to_hole is net-independent, so the
@@ -9818,7 +9823,7 @@ def merge_close_same_net_vias(all_new_vias, all_new_segments, pcb_data,
                 survivors_by_net.setdefault(_p.net_id, []).append(
                     (_p.hole_x if _p.hole_x is not None else _p.global_x,
                      _p.hole_y if _p.hole_y is not None else _p.global_y,
-                     _p.drill, _all_cu))
+                     _p.drill, _all_cu, hole_to_hole_clearance))
 
     kept, merged, unmergeable = [], 0, 0
     moved = set()   # id() of segments re-anchored onto a survivor
@@ -9829,8 +9834,8 @@ def merge_close_same_net_vias(all_new_vias, all_new_segments, pcb_data,
         nspan = _span(via_copper_layers(nv, _cu_layers))
         survivor = None
         blocked = False
-        for (sx, sy, sdrill, sspan) in survivors_by_net.get(nid, []):
-            if math.hypot(nx - sx, ny - sy) < (ndrill + sdrill) / 2 + hole_to_hole_clearance - EPS:
+        for (sx, sy, sdrill, sspan, apart) in survivors_by_net.get(nid, []):
+            if math.hypot(nx - sx, ny - sy) < (ndrill + sdrill) / 2 + apart - EPS:
                 if nspan <= sspan:
                     survivor = (sx, sy)
                     break
@@ -9868,7 +9873,7 @@ def merge_close_same_net_vias(all_new_vias, all_new_segments, pcb_data,
         if blocked:
             unmergeable += 1
         kept.append(nv)
-        survivors_by_net.setdefault(nid, []).append((nx, ny, ndrill, nspan))
+        survivors_by_net.setdefault(nid, []).append((nx, ny, ndrill, nspan, own_net))
 
     if merged:
         all_new_vias[:] = kept
@@ -9940,7 +9945,8 @@ def merge_close_route_vias(results, segs_by_net, vias_by_net, pcb_data, config,
     will carry); they, the results and `pcb_data` are updated in lockstep.
     Returns (vias merged away, set of net ids changed).
     """
-    h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
+    from routing_config import own_net_hole_spacing
+    h2h = own_net_hole_spacing(config)
     if h2h <= 0:
         return 0, set()
     via_owner = {}

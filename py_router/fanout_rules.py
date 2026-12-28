@@ -387,12 +387,14 @@ def _holes(book, rules, pcb_data, laid, hole_rows):
 
 
 def _via_rules(book, rules, pcb_data, laid, copper, hole_to_hole):
-    """`via_count` and `hole_to_hole` rules, which no fan-out reads."""
+    """`via_count` rules, which no fan-out reads, and `hole_to_hole` ones: one
+    number for the board."""
     mine = [r for r in rules.rules if not r.unsupported and {'via_count', 'hole_to_hole'} & set(r.constraints)]
     if not mine:
         return
     from design_rules import _rule_matches
     names = rules._net_name_set()
+    keeps = max(hole_to_hole or 0.0, rules.hole_spacings(pcb_data)[0])      # (as `resolve_fanout_hole_to_hole` has it)
 
     def item(net_id):
         return rules.item_for_net(net_id, 'via', None, layers=frozenset(copper), via_type='through')
@@ -412,12 +414,11 @@ def _via_rules(book, rules, pcb_data, laid, copper, hole_to_hole):
                 f"via_count max {most:g}: no net it binds has more with the vias of this fan-out"))
         least = (r.constraints.get('hole_to_hole') or {}).get('min')
         if least is not None and (hole_to_hole or not vias):
-            binds = bool(vias) and least > hole_to_hole + EPS and any(
+            binds = bool(vias) and any(
                 _rule_matches(r, item(a), item(b), None, copper, ('hole_to_hole', names))
                 for a in alike for b in alike)
-            book.note(r, 'hole_to_hole', unheld=binds and (
-                f"hole_to_hole min {least:g} mm: this fan-out keeps its holes {hole_to_hole:g} mm from "
-                f"every other"))
+            words = binds and f"hole_to_hole min {least:g} mm: this fan-out keeps its holes {keeps:g} mm from every other"
+            book.note(r, 'hole_to_hole', **{'unheld' if least > keeps + EPS else 'held': words})
 
 
 def _widths(rules, laid, place) -> Dict[int, Dict[int, object]]:

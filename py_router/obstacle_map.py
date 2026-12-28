@@ -15,7 +15,7 @@ import math
 
 from kicad_parser import PCBData, Segment, Via, Pad, pad_drill_circles, pad_drill_capsule, \
     plated_drill_exposed, flush_drill_peg
-from routing_config import GridRouteConfig, GridCoord, extra_on_layer, extra_layer_groups
+from routing_config import GridRouteConfig, GridCoord, extra_on_layer, extra_layer_groups, own_net_hole_spacing
 import routing_defaults as defaults
 import rules_said
 from mask_openings import keep as mask_keep
@@ -5051,7 +5051,7 @@ def same_net_via_ring_mm(config: GridRouteConfig, net_id: int,
     it is not (0.25/0.15, clearance 0.09, h2h 0.3: 0.34 vs 0.45).
     """
     ring = config.via_size + config.clearance
-    h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
+    h2h = own_net_hole_spacing(config)
     if h2h > 0 and (existing_drill or 0.0) > 0:
         ring = max(ring, (existing_drill + same_net_new_via_drill(config, net_id)) / 2.0
                    + h2h)

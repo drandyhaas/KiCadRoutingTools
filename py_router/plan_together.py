@@ -1238,7 +1238,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         t.REACH = np.zeros(nL * N, dtype=np.int16)
         t.VNEAR, t.TNEAR, t.VNEAR_S, t.TNEAR_S = (np.zeros(N, dtype=np.int16) for _k in range(4))
     # ...and from a via of its own route the drill hole-to-hole floor alone (two of a net's barrels may touch)
-    r_own = drill + h2h
+    from routing_config import own_net_hole_spacing
+    h2h_own = own_net_hole_spacing(config)
+    r_own = drill + h2h_own
     ko = int(r_own / h) + 1
     own_off = [dj * W + di for di in range(-ko, ko + 1) for dj in range(-ko, ko + 1)
                if (di or dj) and math.hypot(di, dj) * h < r_own - 1e-9]
@@ -2487,7 +2489,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 vs += v_
             tiny = s.get('tiny') or ()
             size_ = lambda v: int((G(v[1]) - J0) * W + G(v[0]) - I0 in tiny)                    # noqa: E731
-            d_own = lambda v, w: ((drill, drill_s)[size_(v)] + (drill, drill_s)[size_(w)]) / 2.0 + h2h - 1e-6     # noqa: E731
+            d_own = lambda v, w: ((drill, drill_s)[size_(v)] + (drill, drill_s)[size_(w)]) / 2.0 + h2h_own - 1e-6     # noqa: E731
             mine_v = sorted(set(vs))
             if any(math.dist(v, w) < d_own(v, w) for k, v in enumerate(mine_v) for w in mine_v[k + 1:]):
                 stamp(s, -1)
@@ -2499,7 +2501,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             runs, cl_ = classes(runs, vs)
             zs, bx_, k = [size_(v) for v in vs], boxes(runs, vs), LV[s['nid']]
             if any(close_(AT[max(k, LV[n_])], runs, vs, cl_, zs, bx_, oruns, ovs, ocl, ozs, obx) if n_ != s['nid'] else
-                   any(1e-6 < math.dist(v, w) < ((drill, drill_s)[z] + (drill, drill_s)[y]) / 2.0 + h2h - 1e-6
+                   any(1e-6 < math.dist(v, w) < ((drill, drill_s)[z] + (drill, drill_s)[y]) / 2.0 + h2h_own - 1e-6
                        for v, z in zip(vs, zs) for w, y in zip(ovs, ozs))
                    for oruns, ovs, obox, ocl, n_, ozs, obx in kept if near_(box, obox)):
                 stamp(s, -1)

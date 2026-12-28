@@ -20,7 +20,7 @@ from routing_defaults import PAD_ENTRY_NECK_MM
 from dataclasses import replace
 from kicad_parser import (PCBData, Segment, Via, pad_is_plated_through,
                           plated_drill_exposed, flush_drill_peg, segment_layer_edits)
-from routing_config import GridRouteConfig, GridCoord
+from routing_config import GridRouteConfig, GridCoord, own_net_hole_spacing
 from via_span import via_layer_pair, via_kind
 from routing_utils import build_layer_map, pad_rect_halfspan
 from connectivity import (
@@ -1795,7 +1795,7 @@ def _unblock_via_refit(pcb_data, net_id, x, y, rec, config):
         # shrunk via-in-pad could be approved inside hole-to-hole of its own
         # net's via -- the class #671 reports.
         if ok:
-            _h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
+            _h2h = own_net_hole_spacing(config)
             if _h2h > 0:
                 for _v in (pcb_data.vias or ()):
                     if _v.net_id != net_id:
@@ -2923,17 +2923,18 @@ def _via_drill_exclusion_radius(config: 'GridRouteConfig') -> int:
     """Grid-cell radius for the Rust router's same-path via-spacing guard, sized
     from the DRILL hole-to-hole minimum (same-net vias may touch copper but not
     drills). The router's check blocks Chebyshev dist <= 2*radius (issue #230)."""
-    if config.hole_to_hole_clearance <= 0 or config.grid_step <= 0:
+    spacing = own_net_hole_spacing(config)
+    if spacing <= 0 or config.grid_step <= 0:
         return 0
-    return max(1, int(math.ceil(
-        (config.via_drill + config.hole_to_hole_clearance) / config.grid_step / 2.0)))
+    return max(1, int(math.ceil((config.via_drill + spacing) / config.grid_step / 2.0)))
 
 
 def _path_has_close_vias(path: Optional[List], config: 'GridRouteConfig') -> bool:
     """True if the path drops two of its OWN vias closer than the drill hole-to-hole
     minimum (a same-net VIA-DRILL-HOLE the obstacle map can't prevent within one
     A* path). A via is a layer change at a fixed (gx, gy)."""
-    if not path or config.hole_to_hole_clearance <= 0:
+    spacing = own_net_hole_spacing(config)
+    if not path or spacing <= 0:
         return False
     via_cells = []
     for i in range(1, len(path)):
@@ -2942,7 +2943,7 @@ def _path_has_close_vias(path: Optional[List], config: 'GridRouteConfig') -> boo
             via_cells.append((path[i][0], path[i][1]))
     if len(via_cells) < 2:
         return False
-    min_cc = (config.via_drill + config.hole_to_hole_clearance) / config.grid_step
+    min_cc = (config.via_drill + spacing) / config.grid_step
     min_cc_sq = min_cc * min_cc
     seen = set()
     for gx, gy in via_cells:
@@ -8897,7 +8898,7 @@ def _reusable_same_net_via(pcb_data, net_id, x, y, new_drill, config,
     if pcb_data is None or not getattr(pcb_data, 'vias', None):
         return None
     from geometry_utils import via_on_layer
-    h2h = getattr(config, 'hole_to_hole_clearance', 0.25) or 0.25
+    h2h = own_net_hole_spacing(config) or 0.25
     best = None
     for v in pcb_data.vias:
         if v.net_id != net_id:

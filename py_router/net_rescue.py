@@ -64,6 +64,7 @@ from typing import Dict, List, Optional, Tuple
 import mask_openings
 import routing_defaults as defaults
 from geometry_utils import UnionFind
+from routing_config import own_net_hole_spacing
 from routing_state import record_net_event
 from terminal_colors import RED, GREEN, YELLOW, RESET
 from keep_away import stamp_keep_away   # #1146
@@ -191,6 +192,7 @@ def _via_site_clear(pcb_data: "PCBData", x: float, y: float, config,
     vr = (getattr(config, 'via_size', 0.6) or 0.6) / 2.0
     vd = (getattr(config, 'via_drill', 0.3) or 0.3) / 2.0
     h2h = getattr(config, 'hole_to_hole_clearance', 0.2) or 0.2
+    h2h_own = own_net_hole_spacing(config) or 0.2
     clr = config.clearance
     _inert = config.pair_clearance_inert()
     for v in pcb_data.vias:
@@ -206,7 +208,7 @@ def _via_site_clear(pcb_data: "PCBData", x: float, y: float, config,
         # same rule in single_ended_routing: "same-net vias may touch copper but
         # not drills". Skipping same-net vias here let a rescue via land inside
         # hole-to-hole of its OWN net's barrel, which KiCad flags.
-        if d < vd + (v.drill or 0.0) / 2.0 + h2h:
+        if d < vd + (v.drill or 0.0) / 2.0 + (h2h_own if v.net_id == net_id else h2h):
             return False
     for fp in pcb_data.footprints.values():
         for p in fp.pads:
@@ -3274,7 +3276,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     # only the board's vias, and this escape's own drills are
                     # not on it yet.
                     if _short666 is None and _drills_too_close(
-                            _gvias, config.hole_to_hole_clearance):
+                            _gvias, own_net_hole_spacing(config)):
                         _short666 = 'via'
                     # ...and against the pour islands this run must not cut
                     # (#1260, #1783): the fanout ladder's maps never get them,
