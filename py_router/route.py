@@ -1112,6 +1112,8 @@ def _ship_via_protection962(pcb_data, output_file, return_results, results_data,
                 results_data['via_in_pad'] = record
         elif output_file and os.path.exists(output_file):
             record = fab_notes.ship_via_protection_file(output_file, input_snapshot, 'route')
+            from net_tie_order import put_first
+            put_first(output_file)
     except Exception as e:                                       # noqa: BLE001
         print(f"  (via protection stamp skipped: {type(e).__name__}: {e})")
         record = None

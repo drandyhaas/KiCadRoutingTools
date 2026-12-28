@@ -449,6 +449,8 @@ Examples:
         # declares Type VII (the GUI fanout tab's twin is in fanout_gui).
         from fab_notes import ship_via_protection_file as _ship962
         _ship962(args.output_file, _input_vias962, context='place_fanout_clearance')
+        from net_tie_order import put_first
+        put_first(args.output_file)
         # Carry the input board's .kicad_pro to the output (issue #160 chain of
         # custody). Without this, the next pipeline step finds no sibling
         # project, seeds a minimal one, and the board's own DRC rules -- notably

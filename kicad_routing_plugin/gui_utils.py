@@ -833,6 +833,32 @@ def bar_the_pour(zone):
     zone.SetDoNotAllowFootprints(False)
 
 
+def order_net_ties(board):
+    """The command line's `net_tie_order.put_first` on the live board: the
+    tracks and vias at the pads of a net tie stand before those pads in the
+    order of uuids, the only one KiCad's DRC asks for the tie in. A uuid can be
+    set from Python from KiCad 10.0.6 on; before that the copper stays as it is
+    and the count of what KiCad may report is printed. Their number."""
+    try:
+        import pcbnew
+        if not any(fp.IsNetTie() for fp in board.GetFootprints()):
+            return 0
+        from kicad_parser import build_pcb_data_from_board
+        from net_tie_order import behind_on, uuid_before
+        first = {item.uuid: u for item, u in behind_on(build_pcb_data_from_board(board), board.GetFileName())}
+        its = [t for t in board.GetTracks() if t.m_Uuid.AsString() in first]
+        if its and not hasattr(its[0], 'SetUuid'):
+            print(f"{len(its)} track(s) and via(s) at net ties stand after the pad in KiCad's order: its DRC may report a short of "
+                  f"two nets there, which the part allows. (KiCad 10.0.6 and later let a plugin change that.)")
+            return 0
+        for t in its:
+            t.SetUuid(pcbnew.KIID(uuid_before(first[t.m_Uuid.AsString()])))
+        return len(its)
+    except Exception as e:                                       # noqa: BLE001
+        print(f"(net-tie order skipped: {e})")
+        return 0
+
+
 def refill_all_zones(board):
     """Re-fill EVERY copper zone, then rebuild connectivity -- the ONLY safe
     way to register freshly added copper while filled zones exist (#362).
@@ -862,6 +888,7 @@ def refill_all_zones(board):
         if zones:
             pcbnew.ZONE_FILLER(board).Fill(zones)
         board.BuildConnectivity()
+        order_net_ties(board)
         return len(zones)
     except Exception as e:
         print(f"(zone refill skipped: {e})")

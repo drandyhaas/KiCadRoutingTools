@@ -4574,6 +4574,8 @@ Examples:
             _rec962 = ship_via_protection_file(
                 args.output_file, via_snapshot(_in962.vias, _in962),  # #1171
                 'repair_planes')
+            from net_tie_order import put_first
+            put_first(args.output_file)
             if _rec962 and _rec962.get('count'):
                 import json as _json962
                 print('VIA_IN_PAD_JSON: ' + _json962.dumps(_rec962))

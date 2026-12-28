@@ -123,6 +123,10 @@ Engine parameters and defaults:
 - `test_1698_typed_ceiling_gui.py` — a clearance ceiling typed into the dialog
   reads as a plan's and `--clearance-ceiling` do, and a value pinned to the fab
   floor is named in the log of the run it concerns (#1698).
+- `test_net_tie_order_gui.py` — a track at a net tie gets a uuid that sorts before
+  the tied pad's once a tab's copper is on the live board, as the commands do on the
+  file they write, and kicad-cli accepts the saved board; on a KiCad before 10.0.6,
+  where a plugin cannot set one, the run says so. Seconds to run.
 - `test_2244_own_rules_gui.py` — Escalation `board` keeps the board's own rules as
   `route.py --escalation board` does: every tab's step is told the sizes the command
   resolves, the floors and the copper-to-hole distance are the live board's, and a

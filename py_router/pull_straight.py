@@ -1059,6 +1059,8 @@ def write_tracks(board, out, pcb, gone, new):
         end = text.rstrip().rindex(')')
         with open(out, 'w', encoding='utf-8', newline='') as f:
             f.write(text[:end].rstrip() + '\n' + add + '\n' + text[end:])
+        from net_tie_order import put_first
+        put_first(out)
     return True
 
 

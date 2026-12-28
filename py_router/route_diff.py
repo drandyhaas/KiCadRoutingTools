@@ -3887,6 +3887,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         elif output_file and os.path.exists(output_file):
             _rec962 = _fn962.ship_via_protection_file(output_file, _input_vias962,
                                                       'route_diff')
+            from net_tie_order import put_first
+            put_first(output_file)
         if _rec962 and _rec962.get('count') and not return_results:
             import json as _json962
             print(f"VIA_IN_PAD_JSON: {_json962.dumps(_rec962)}")
