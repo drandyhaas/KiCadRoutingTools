@@ -31,7 +31,7 @@ from kicad_parser import PCBData, Pad
 from routing_config import GridRouteConfig, GridCoord, DiffPairNet
 from diff_pair_routing import (
     route_diff_pair_with_obstacles, get_pair_end_direction, _pn_tracks_cross,
-    _DRC_CLEARANCE_MARGIN, _routing_copper_layers, _seg_to_seglist_min_edge,
+    _routing_copper_layers, _seg_to_seglist_min_edge,
     _route_direct_coupled_middle, pads_reach
 )
 from layer_swap_fallback import add_own_stubs_as_obstacles_for_diff_pair, rank_fallback_layers
@@ -542,7 +542,10 @@ def _fans_fit(pcb_data, fans, relocated_pads, config) -> bool:
         return (clearance if a == b
                 else config.pair_clearance(a, b, kind='stack'))
     h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
-    margin = _DRC_CLEARANCE_MARGIN
+    from layer_swap_optimization import _DRC_CLEARANCE_MARGIN as margin
+    from net_queries import KICAD_DRC_EPSILON_MM
+    # (two holes too near are no graze a later step moves a via off: KiCad's own tolerance, as a share of the distance)
+    hole_margin = KICAD_DRC_EPSILON_MM / max(h2h, 1e-9)
     # A fan entry's via is None when apply_bare_pad_target_via REUSED an existing
     # same-net via (#282) instead of drilling a new one - there is no new via to
     # validate (the reused via is already committed and gets checked as an
@@ -560,7 +563,7 @@ def _fans_fit(pcb_data, fans, relocated_pads, config) -> bool:
             if check_via_via_overlap(v, w, _via_clr(v.net_id, w.net_id),
                                      margin)[0]:
                 return False
-            if h2h and check_via_drill_overlap(v, w, h2h, margin)[0]:
+            if h2h and check_via_drill_overlap(v, w, h2h, hole_margin)[0]:
                 return False
         # Drill hole-to-hole is net-INDEPENDENT at the fab (#282), so unlike the
         # body checks the drill pass excludes nothing (mirrors
@@ -571,7 +574,7 @@ def _fans_fit(pcb_data, fans, relocated_pads, config) -> bool:
             if check_via_via_overlap(v, ev, _via_clr(v.net_id, ev.net_id),
                                      margin)[0]:
                 return False
-            if h2h and check_via_drill_overlap(v, ev, h2h, margin)[0]:
+            if h2h and check_via_drill_overlap(v, ev, h2h, hole_margin)[0]:
                 return False
         for pads in pcb_data.pads_by_net.values():
             for pad in pads:
@@ -589,7 +592,7 @@ def _fans_fit(pcb_data, fans, relocated_pads, config) -> bool:
                 pad_margin = margin if pad_clr == pad_base else 0.0
                 if check_pad_via_overlap(pad, v, pad_clr, routing_layers, pad_margin)[0]:
                     return False
-                if h2h and check_pad_drill_via_overlap(pad, v, h2h, margin)[0]:
+                if h2h and check_pad_drill_via_overlap(pad, v, h2h, hole_margin)[0]:
                     return False
         for seg in pcb_data.segments:
             if seg.net_id == v.net_id:
