@@ -149,7 +149,8 @@ TAPS OF ONE NET ARE NO FOES (siblings): each is found with its net's other taps 
 costing KIN of a step and a via at theirs next to nothing, so two pins side by side share one way out and one via. Each on
 ground of its own, two such pins ran two tracks a pitch apart round the corner of a part, across the one way out of the
 signal pin between them. AND A PAD WITH NO PLACE FOR A VIA WITHIN TAP_REACH has a way further off (farther): to its net's pour
-within WIN_MM, or to any copper of its net a via joins to it.
+within WIN_MM, or to any copper of its net a via joins to it. A FINGER OF A CARD'S EDGE has its via straight ahead, in its own
+column past its inner end (net_keepouts.derive_finger_bands: no via stands among the fingers).
 
 THE PADS THE PLAN'S OWN ROUTES STRAND. A pad on a layer
 its net pours on is left to that pour -- and the routes the plan lays across the pour part the pad's ground from the
@@ -828,11 +829,22 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     shut = sorted({lidx[L] for v in taps.values() for L, _w in v if L in lidx and LC[lidx[L]] <= 0})
     LC_TAP = [SHUT * cmin if li in shut else c for li, c in enumerate(LC)]
 
+    # (where each finger of a card's edge has room for a via: its column from its inner end to the end of its via place)
+    columns = collections.defaultdict(list)
+    for ko in getattr(pcb, '_net_keepouts', None) or ():
+        if ko.get('finger_band') in ('exit', 'place') and not ko['vias_allowed']:
+            columns[ko['ref'], ko['pad']] += ko['polygon']
+
     def tap_start(nid, pads_, seen, zl, more=()):
         """a supply pad's via as a route to find: from the piece `pads_` (its copper's points `seen`) to a layer of
-        `zl` [(layer index, where its pour is the net's own)], or to a point of `more` [((x, y), layer index)]"""
+        `zl` [(layer index, where its pour is the net's own)], or to a point of `more` [((x, y), layer index)].
+        `finger`: of a FINGER OF A CARD'S EDGE the box (x0, y0, x1, y1) its via stands in. The fingers are longer than
+        TAP_REACH and no via stands among them: looked for round the finger's middle, its via had no place, and the pad took
+        whatever via of its net stood in reach, up to four fingers at one"""
         at_pad = {K(q.global_x, q.global_y) for q in pads_} | {K(v.x, v.y) for v in vias[nid]}
+        way = columns.get((pads_[0].component_ref, pads_[0].pad_number)) if len(pads_) == 1 and not more else None
         return dict(
+            finger=way and tuple(f(c) for f in (min, max) for c in zip(*way)),
             nid=nid, name=f'{pcb.nets[nid].name} at {pads_[0].component_ref}.{pads_[0].pad_number}', parts=[],
             own=([(sg.start_x, sg.start_y, sg.end_x, sg.end_y, lidx[sg.layer]) for sg in segs[nid]
                   if sg.layer in lidx and (K(sg.start_x, sg.start_y), lidx[sg.layer]) in seen],
@@ -1443,10 +1455,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             reach_ = s.get('reach', TAP_REACH)    # (a piece's join: its gap to the main body more -- piece_joins)
             kr = max(1, int(round(reach_ / h)))
             tgt = {li * N + cell(*pt) for pt, li in more if here(pt)}
-            for x, y in pts:
-                i_, j_ = G(x) - I0, G(y) - J0
-                jj, ii = np.meshgrid(np.arange(max(j_ - kr, 0), min(j_ + kr, H - 1) + 1),
-                                     np.arange(max(i_ - kr, 0), min(i_ + kr, W - 1) + 1), indexing='ij')
+            # (the cells asked, a box for each of `pts`: the reach round a pad, or a finger's own)
+            boxes = [(G(x) - I0 - kr, G(y) - J0 - kr, G(x) - I0 + kr, G(y) - J0 + kr) for x, y in pts]
+            if s.get('finger'):
+                x0, y0, x1, y1 = s['finger']
+                up, down = (lambda v: int(math.ceil(v / h - 1e-6))), (lambda v: int(math.floor(v / h + 1e-6)))
+                pts, boxes, own_v = [((x0 + x1) / 2.0, (y0 + y1) / 2.0)], [(up(x0) - I0, up(y0) - J0, down(x1) - I0, down(y1) - J0)], ()
+            for (x, y), (i0, j0, i1, j1) in zip(pts, boxes):
+                jj, ii = np.meshgrid(np.arange(max(j0, 0), min(j1, H - 1) + 1), np.arange(max(i0, 0), min(i1, W - 1) + 1), indexing='ij')
                 jj, ii = jj.reshape(-1), ii.reshape(-1)
                 for li, where in zl:
                     ok = np.ones(len(jj), dtype=bool) if where is None else \
@@ -2130,10 +2146,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     price = [CROSSING * 2.0 * via_mm / (SQUEEZE * (2 * int((track + C[0] - 1e-9) / h) + 1) * h)]     # (over the cells across a track)
 
     def farther(s):
-        """A SUPPLY PAD WITH NO PLACE FOR A VIA within TAP_REACH, `s`, asked once more: to its net's pours within WIN_MM, or
-        to any copper of the net that a via or a plated hole joins to them, wherever it is. False where that was asked"""
+        """A SUPPLY PAD WITH NO PLACE FOR A VIA within TAP_REACH (a finger: in its column), `s`, asked once more: to its net's
+        pours within WIN_MM, or to any copper of the net that a via or a plated hole joins to them, wherever it is. False where
+        that was asked"""
         if not s.get('tap') or s.get('join') or s.get('reach'):
             return False
+        s['finger'] = None
         zl, pts, own_v, more = s['tap']
         joined = {(pt, li) for pads_, seen in tap_pieces[s['nid']][1]
                   if any(q.drill for q in pads_) or any(pt in tap_pieces[s['nid']][2] for pt, _l in seen)
