@@ -47,7 +47,10 @@ on a board with a copper layer between its outer two and the stub fanout on a bo
 - **Board rules honoured** - a `.kicad_dru` clearance rule for the escape layer replaces
   `--clearance` exactly (the stubs live on one layer, #498); stubs and vias keep the board's
   copper-to-edge clearance; a `--width` below the board's fab track floor is clamped up to
-  it (#223); the project's same-net-pad record (#581) is read.
+  it (#223); where a `track_width` rule holds nets of the part above `--width`, the whole part
+  is spaced for the widest of them and each stub drawn at its own net's width (unless that
+  leaves more nets without an escape than leaving those to the route step does); the project's
+  same-net-pad record (#581) is read.
 - **Rules not held, named** - as it ends, the step names each `.kicad_dru` rule that binds copper
   it laid and that the method that laid it does not hold (`NOT honoured`, `RULE GUARD`); see
   [What a step says of them](../../docs/configuration.md#what-a-step-says-of-them-2291).

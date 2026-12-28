@@ -2811,8 +2811,10 @@ class between the two is graded there, and a ball that cannot meet its class
 is reported unescaped rather than shipped below it (#1567). A plane drop's
 fab-floor retry likewise stops at its net's class (or `.kicad_dru` rule), and
 a drop that cannot meet it is left for the plane tap. A `.kicad_dru`
-`track_width` rule holds the widths the same way: a net held above
-`--track-width` is left to the route step (#2084), a plane drop is drawn at the
+`track_width` rule holds the widths the same way: where it holds nets of the part
+above `--track-width`, the whole part is spaced for the widest of them and each
+track drawn at its own net's width, unless that leaves more nets without an escape
+than leaving those to the route step does (#2084); a plane drop is drawn at the
 width the rule asks on the part's layer, and no retry at the fab floor goes
 below a rule (#2288). The
 output project keeps the classes, or caps each at `min(class, ceiling)` under

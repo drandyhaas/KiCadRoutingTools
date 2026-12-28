@@ -499,6 +499,7 @@ no via. What they hold differs from a route step, and between them:
 |------|-----------------|------------------------|--------------------------|
 | Clearance on a layer | held on the layers it escapes on | held on its layer | held |
 | Clearance between nets, by class, type or name | held | held | held |
+| A `track_width` minimum for some nets, above the call's width | held: the part is spaced for it, each track drawn at its own net's, or those nets left to the route step where fewer get out so | the same | the same |
 | Clearance off one part | not read | not read | held |
 | Clearance or track width in a rule area or a courtyard | held in one the part stands in, not in one its escapes only cross | the same | the same, for the parts laid together |
 | `edge_clearance` | one distance, the board's own minimum: a rule that asks more is named | held | one distance, as the BGA escapes |

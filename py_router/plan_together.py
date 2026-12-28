@@ -61,7 +61,9 @@ Here every net's whole route is found with all the others' before any is laid:
   and two tracks keep their nets' clearance. A plan that painted the pads at the clearance alone laid tracks 0.14 mm from pads
   whose rule asks 0.2; and one that asked only whether any two items have to stand farther apart left every net out.
   AND A RULE'S WIDTH (at_rule_width): where a track_width minimum above the run's track binds the most of the nets on some layer
-  routed, the plan is made at it, and the run draws each track as its layer asks. A net of a wider minimum is left out.
+  routed, the plan is made at it, and the run draws each track as its layer asks. A net of a wider minimum is found at the
+  plan's track with so much more clearance as it is wider (rule_width). Left out, a memory's hundred lines, whose class has a
+  width of its own, were the search's, and the board was still open after an hour.
 - A ROUTE runs from the largest piece of its net's copper to the net's other pieces, one leg after another: a leg
   from any point of the copper and of the legs before it to any point of the nearest piece left. A via of a leg before
   it is the net's copper on every layer, and no via of a later leg stands within the drill hole-to-hole floor of it:
@@ -92,8 +94,8 @@ A route kept is routed by its plan: the run takes it at the net's turn in place 
 it is committed, tidied, checked and written as any route the run found itself. The planned nets go first and are not
 ripped for a net searched after them. A net with a plane (kicad_parser.plane_net_ids: a pour on an inner layer) is
 planned pad by pad (THE SUPPLY PADS, below); one poured on the outer layers alone is a net of tracks. A net of a
-width an impedance asks or a rule of the board holds is not planned (the router lays it at
-its own size); nor is a net a rule of the board keeps off a layer (net_keepouts.banned_layers)
+width an impedance asks is not planned (the router lays it at its own size); nor is a net a
+rule of the board keeps off a layer (net_keepouts.banned_layers)
 or a keep-away rule prices (keep_away): the router's search holds the first by the net's own layer costs and prices
 the second on its own cost map, and the plan has neither. Whatever is kept is asked the keep-outs once more AS DRAWN, the
 board's and those that bind its net alone (check_drc.copper_keepout_gate, what the router's own ends are asked): a route with
@@ -1015,7 +1017,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     k_vt, k_vv = (KD.vt, KD.vv) if KD is not None else (0.0, 0.0)
     paint = functools.partial(paint, kinds=KD)
     # THE CLEARANCES THE NETS KEEP (the module's text): `C`, the least first, and which of them each net does, `LV`
-    keeps = {nid: max(own_clearance(config, nid, net_clearances), KD.tt if KD is not None else 0.0) for nid in want | tapn}
+    # (...a net that a rule holds to a wider track so much more: rule_width. Its pads and the copper it has stand as they are,
+    # and ask the clearance alone, `asks`)
+    asks = {nid: max(own_clearance(config, nid, net_clearances), KD.tt if KD is not None else 0.0) for nid in want | tapn}
+    keeps = {**asks, **{nid: round(asks[nid] + rule_width(config, nid) - track, 6) for nid in want if rule_width(config, nid) > track + 1e-9}}
     C = sorted({keeps[nid] for nid in tapn.union(s['nid'] for s in starts)})
     if soft:
         C = C[-1:]                                # (beside lanes one for all, the largest)
@@ -1032,7 +1037,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         except ImportError:
             fast = None
     wide = {nid: round(w_, 6) for nid in sorted(want | tapn) for w_ in (own_width(config, nid),)
-            if w_ > track + 1e-9 and nid in pcb.nets}
+            if w_ > max(track, rule_width(config, nid)) + 1e-9 and nid in pcb.nets}
     pad_vias = collections.defaultdict(list)      # (a net -> the places in its own SMD pads, opened to it when boxed)
 
     # (no via on a pad of the planned nets, the net's own included: a pad's reach for a via's rim, and a cell more --
@@ -1052,7 +1057,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         at the larger of that and its own"""
         by = collections.defaultdict(set, {c: set()})
         for nid in nets:
-            by[max(keeps.get(nid, c), c)].add(nid)
+            by[max(asks.get(nid, c), c)].add(nid)
         return functools.reduce(_both, [paint(of, by[c_], layers, size, c_, h, I0, J0, W, H, rg=RG and RG.at(c_), **kw) for c_ in sorted(by)])
 
     def ground(c):
@@ -2949,7 +2954,8 @@ def route_results(config, routes, small=None, joints=lambda nid: None):
             vs += v_
         segs = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1],
                         # (never wider than it was found: draw_wide widens where there is room)
-                        width=min(config.track_width, config.get_net_track_width(nid, config.layers[li])), layer=config.layers[li], net_id=nid)
+                        width=config.rule_width_bounds(nid, config.layers[li], min(config.track_width, config.get_net_track_width(
+                            nid, config.layers[li]))), layer=config.layers[li], net_id=nid)
                 for a, b, li in runs if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9]
         vias = [Via(x=x, y=y, size=v_, drill=d_, layers=via_layer_pair(config), via_type=via_kind(config), net_id=nid)
                 for x, y in vs for v_, d_ in (_via_at(config, small, nid, x, y),)]
@@ -3344,35 +3350,45 @@ def at_rule_width(config, nids):
     planned: the run gives each net its track layer by layer, as a rule asks there. That is none of the net's own"""
     if not hasattr(config, 'custom_track_min'):
         return config
-    least = collections.Counter(round(config.custom_track_min(nid)[0] or 0.0, 6) for nid in nids)
-    w = max(least, key=lambda v: (least[v], -v), default=0.0)
-    if w <= config.track_width + 1e-9:
-        return config
+    ruled = {nid: round(config.custom_track_min(nid)[0] or 0.0, 6) for nid in {*nids, *(config.net_layer_widths or ())}}
+    least = collections.Counter(ruled[nid] for nid in nids)
+    w = max(max(least, key=lambda v: (least[v], -v), default=0.0), config.track_width)
     from dataclasses import replace
     asked = lambda nid, L, v: abs(v - config.rule_width_bounds(nid, L, config.track_width)) <= 1e-6                # noqa: E731
-    return replace(config, track_width=w, net_layer_widths={
-        nid: by for nid, by in (config.net_layer_widths or {}).items() if not all(asked(nid, L, v) for L, v in by.items())})
+    own = {nid: by for nid, by in (config.net_layer_widths or {}).items() if not (ruled[nid] and all(asked(nid, L, v) for L, v in by.items()))}
+    if w <= config.track_width + 1e-9 and own == (config.net_layer_widths or {}):
+        return config
+    return replace(config, track_width=w, net_layer_widths=own)
+
+
+def rule_width(config, nid):
+    """the width a custom rule of the board holds the net's track to along its whole route, on the layer it asks the most on, where
+    that is above the run's track; else the run's track. Such a net is planned at the run's track with so much more
+    clearance (plan_routes' `keeps`), which holds two of them apart as wide as they are, and drawn at what the rule
+    asks on each layer (route_results)"""
+    w = (config.custom_track_min(nid)[0] or 0.0) if hasattr(config, 'custom_track_min') else 0.0
+    return max(round(w, 6), config.track_width)
 
 
 def _held_wide(config, nid):
     """whether the net is wider than the run's track AND keeps its width along its whole route, so that no way found at the
-    run's track is one for it: an impedance's, the run's own or a stored one; one a custom rule holds above the run's track;
-    a supply's where the run may neck none (--no-power-tap-neckdown); any under --escalation off, which draws nothing
-    narrower than asked"""
+    run's track is one for it: an impedance's, the run's own or a stored one; a supply's where the run may neck none
+    (--no-power-tap-neckdown); any under --escalation off, which draws nothing narrower than asked"""
     from fab_tiers import may_narrow
     if nid in (getattr(config, 'net_layer_widths', None) or ()):
         return True
     if own_width(config, nid) <= config.track_width + 1e-9:
         return False
+    if own_width(config, nid) <= rule_width(config, nid) + 1e-9:
+        return False
     return (not may_narrow()
-            or (not getattr(config, 'power_tap_neckdown', True) if nid in config.power_net_widths else nid not in (config.net_track_widths or ()))
-            or hasattr(config, 'custom_track_min') and (config.custom_track_min(nid)[0] or 0.0) > config.track_width + 1e-9)
+            or (not getattr(config, 'power_tap_neckdown', True) if nid in config.power_net_widths else nid not in (config.net_track_widths or ())))
 
 
 def plannable_ids(pcb_data, config, nids, net_clearances):
     """THE NETS OF `nids` THE PLAN CAN ROUTE, in their order. A net with a plane is planned pad by pad (`taps`); a net with
-    a width held along its whole route -- an impedance's, a rule's of the board
-    above the run's track, a power net's where the run may neck none -- is the router's, as is a net with a rule of its own
+    a width held along its whole route -- an impedance's, a power net's where
+    the run may neck none -- is the router's, as is a net with a rule of its own
     the plan's search does not hold: a layer the board's rules close to its tracks (the router forbids the layer in the
     net's own layer costs), a keep-away rule that prices ground near another net's copper for it (on the router's own cost
     map), a distance from some of the others alone (_kept_apart), a via above the run's. A run that follows a line drawn

@@ -213,7 +213,7 @@ def the_plan(td):
             ('two tracks', far % "A.Type == 'track' && B.Type == A.Type", 8),
             ('a wider track', '(rule "far" (constraint track_width (min 0.2mm)))', 8),
             ('a wider track in front', '(rule "far" (layer "F.Cu") (constraint track_width (min 0.2mm)))', 8),
-            ('a wider track of one net', '(rule "far" (constraint track_width (min 0.2mm)) (condition "A.NetName == \'N3\'"))', 7))):
+            ('a wider track of one net', '(rule "far" (constraint track_width (min 0.2mm)) (condition "A.NetName == \'N3\'"))', 8))):
         out, log, doc = cut.step(td, 'route', cut.board(td, f'plan_{k}', dru, nets), '--nets', 'N*', *sizes)
         got = re.search(r'Plan: (\d+) of (\d+) net', log)
         ok(f'{name}: {planned} nets planned, all eight joined', got and int(got.group(2)) == planned and not doc.get('failed'),

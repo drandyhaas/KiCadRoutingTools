@@ -5560,7 +5560,7 @@ def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     speaks = rules_said.speaks()
     with no_vias_held(pcb_data, via_span, via_span_type):
         with rules_said.spoken_for():       # (the engines' own reads leave the report to the end)
-            result = _bga_fanout_held(footprint, pcb_data, args, kwargs, via_span, via_span_type)
+            result = _bga_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type)
         if speaks:
             import inspect
             import fanout_rules
@@ -5575,9 +5575,31 @@ def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     return result
 
 
+def _bga_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type):
+    """`generate_bga_fanout` without its report: the array spaced for the widest
+    minimum a custom rule sets one of its nets, where a track of that width
+    passes between two of its balls (`design_rules.fanout_at_rule_width`)."""
+    import inspect
+    from design_rules import fanout_at_rule_width
+    bound = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
+    bound.apply_defaults()
+    every = {k: v for k, v in bound.arguments.items() if k not in ('footprint', 'pcb_data')}
+
+    def passes(width):
+        grid = analyze_bga_grid(footprint)
+        return grid is None or width + 2 * every['clearance'] <= 1e-6 + max(
+            ball_row_gap(footprint, grid), min(grid.pitch_x, grid.pitch_y) - every['via_size'])
+
+    def lay(width):
+        its = (args, kwargs) if width == every['track_width'] else ((), dict(every, track_width=width))
+        return _bga_fanout_held(footprint, pcb_data, *its, via_span, via_span_type)
+    return fanout_at_rule_width(pcb_data, footprint, every['net_filter'], every['track_width'],
+                                lay, passes, tool='bga_fanout')
+
+
 def _bga_fanout_held(footprint, pcb_data, args, kwargs, via_span, via_span_type):
-    """`generate_bga_fanout` without its report: the nets a custom rule holds
-    above the call's width left out, the call on its via span."""
+    """`_bga_fanout_ruled` at the call's width: the nets a custom rule holds
+    above it left out, the call on its via span."""
     import inspect
     from design_rules import hold_fanout_nets
     _b = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)

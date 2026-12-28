@@ -42,7 +42,9 @@ themselves.
   escape clearance is floored at the largest rule on the escape layers), the project's
   same-net-pad record (#581), and the fab floors and escalation policy every routing step
   shares (`--fab-tier` / `--escalation`, below); net classes (#1529) and the `.kicad_dru`
-  clearance rules scoped by net class or item type and the track-scoped ones (#1565), below
+  clearance rules scoped by net class or item type and the track-scoped ones (#1565), below;
+  a `track_width` rule above `--track-width` for nets of the part, for which the whole array
+  is spaced ([how](../../docs/utilities.md#bga-fanout-generator-bga_fanoutpy))
 - **Rules not held, named** - as it ends, a fan-out names each `.kicad_dru` rule that binds copper
   it laid and that it does not hold (`NOT honoured`, `RULE GUARD`), whichever escape laid it; see
   [What a step says of them](../../docs/configuration.md#what-a-step-says-of-them-2291)
