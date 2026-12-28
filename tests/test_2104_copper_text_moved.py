@@ -41,6 +41,13 @@ BOARD = f'''(kicad_pcb
 \t(gr_line (start 0 0) (end 1 1) (stroke (width 0.2) (type solid)) (layer "In1.Cu") (uuid "i"))
 \t(segment (start 0 0) (end 1 1) (width 0.2) (layer "In1.Cu") (net 1) (uuid "j"))
 \t(gr_text "OLD" (at 1 1 0) (layer In1.Cu) (uuid "k") {TAIL})
+\t(footprint "x" (layer "F.Cu") (uuid "l") (at 5 5)
+\t\t(property "Reference" "C7" (at 5 0 0) (layer "F.Cu") (uuid "m") {TAIL})
+\t\t(property "Value" "a \\"(layer" (at 5 0 0) (unlocked yes) (layer "F.Cu") (hide yes) (uuid "n") {TAIL})
+\t\t(fp_text user "+" (at 1 4.5 180) (unlocked yes) (layer "B.Cu" knockout) (uuid "o") {TAIL})
+\t\t(fp_text user "says (hide yes)" (at 1 1) (layer "In1.Cu") (uuid "p") {TAIL})
+\t\t(fp_text user plain (at 1 1) (layer F.Cu) (uuid "q") {TAIL})
+\t\t(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (uuid "r")))
 )
 '''
 
@@ -57,6 +64,13 @@ EXPECTED = {
     'i': '(layer "In1.Cu")',              # a graphic is not text
     'j': '(layer "In1.Cu")',              # routed copper is not text
     'k': '(layer Cmts.User)',             # unquoted layer token
+    'l': '(footprint "x" (layer "F.Cu")',  # the part itself stands where it stood
+    'm': '(layer "F.SilkS")',             # a field of a part
+    'n': '(layer "F.Cu") (hide yes)',     # a hidden one is not drawn
+    'o': '(layer "B.SilkS" knockout)',    # a part's text
+    'p': '(layer "Cmts.User")',           # ...whose words spell "hidden"
+    'q': '(layer F.SilkS)',               # ...unquoted
+    'r': '(layers "F.Cu" "F.Mask")',      # a pad is no text
 }
 
 

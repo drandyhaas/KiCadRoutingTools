@@ -899,16 +899,17 @@ def live_footprints_by_key(board):
 
 
 def move_copper_text_off_copper_board(board):
-    """Move board-level text (PCB_TEXT, PCB_TEXTBOX) off copper layers on the
-    live pcbnew board -- the GUI twin of
+    """Move text off copper layers on the live pcbnew board, the board's own
+    (PCB_TEXT, PCB_TEXTBOX) and its parts' (their texts, and their fields drawn
+    on the board) -- the GUI twin of
     kicad_writer.move_copper_text_to_silkscreen (#2104).
 
     Both fronts ask `kicad_parser.copper_text_destination` with the layer's
     file token: F.Cu -> F.SilkS, B.Cu -> B.SilkS, any inner copper layer
     -> Cmts.User. A knockout text keeps its knockout flag (SetLayer does not
     touch it). Matched by GetClass, never isinstance: a PCB_TEXTBOX is a
-    PCB_SHAPE and a dimension is a PCB_TEXT in pcbnew's class tree. Footprint
-    text is not touched. Returns the number of texts moved.
+    PCB_SHAPE and a dimension is a PCB_TEXT in pcbnew's class tree. A hidden
+    text of a part is not drawn and stays. Returns the number of texts moved.
     """
     from kicad_parser import copper_text_destination, pcbnew_layer_maps
 
@@ -919,9 +920,10 @@ def move_copper_text_off_copper_board(board):
     by_name = {name: lid for lid, name in id_to_name.items()}
 
     moved = 0
-    for drawing in board.GetDrawings():
-        if drawing.GetClass() not in ('PCB_TEXT', 'PCB_TEXTBOX'):
-            continue
+    texts = [d for d in board.GetDrawings() if d.GetClass() in ('PCB_TEXT', 'PCB_TEXTBOX')]
+    for fp in board.GetFootprints():
+        texts += [t for t in (*fp.GetFields(), *(g for g in fp.GraphicalItems() if g.GetClass() == 'PCB_TEXT')) if t.IsVisible()]
+    for drawing in texts:
         dest = copper_text_destination(get_layer_name(drawing.GetLayer()))
         if dest and dest in by_name:
             drawing.SetLayer(by_name[dest])
