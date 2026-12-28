@@ -3638,7 +3638,7 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
     if grading:
         for fp in pcb_data.footprints.values():
             for pad in fp.pads:
-                lc = getattr(pad, 'local_clearance', 0.0) or 0.0
+                lc = max(getattr(pad, 'local_clearance', 0.0) or 0.0, getattr(pad, 'ring_in_pad', 0.0) or 0.0)
                 if lc > max_ovr:
                     max_ovr = lc
         reach = max(reach, bm, max_ovr)
@@ -3770,10 +3770,14 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
             holes.append(('via', via, (via.x, via.y), (via.x, via.y),
                           via.drill / 2.0, via.net_id, 'via', via_layers[id(via)], None))
     hole_part = {}      # id(pad) -> the key of the part whose pad it is
+    rings = {}          # id(a bare hole) -> the pads of its part it stands in, which ask its ring now (Pad.ring_in_pad)
     for fp_key, fp in pcb_data.footprints.items():
         for pad in fp.pads:
             if (pad.drill or 0.0) > 0.0:
                 hole_part[id(pad)] = fp_key
+                if grading and getattr(pad, 'ring_in_pad', 0.0):
+                    rings[id(pad)] = [q for q in fp.pads if q is not pad and q.net_id and point_to_pad_distance(
+                        pad.global_x, pad.global_y, q) <= 0.0]
                 p1, p2, hr = pad_drill_capsule(pad)
                 if _pad_has_no_copper(pad) or plated_drill_exposed(pad):
                     bare = 'bare'
@@ -3858,6 +3862,13 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
             if ckind == 'track' and getattr(cobj, 'graphic', False) and _tie_excluded(
                     hnet, cobj, h1x, h1y, h2x, h2y):
                 continue
+            # a hole in the middle of a pad of its own part, its ring covering it: KiCad reports no pad of that net in the
+            # ring, every other net's copper, and the pad's own net's tracks and vias as well, which no copper
+            # that comes to the pad can keep (accepted below, once it keeps the floor of any hole)
+            ring = getattr(hobj, 'ring_in_pad', 0.0) if id(hobj) in rings else 0.0
+            if ring and ckind == 'pad' and any(q.net_id == cobj.net_id for q in rings[id(hobj)]):
+                continue
+            to_pad = [q for q in rings[id(hobj)] if q.net_id == cobj.net_id] if ring else ()
             # a track on the pad that one of its net's own lies on as the board
             # is given: the copper grade names that contact, this hole with it
             if ckind == 'track' and hkind == 'pad' and id(hobj) in getattr(
@@ -3925,7 +3936,12 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
                     # the one spelling the placer's NPTH keep-out mirrors
                     floor = npth_track_clearance(0.0, clearance,
                                                  0.0 if by_rule else ncf)
+            if ring and not to_pad and ring > (kreq or 0.0):
+                kreq, ksrc, rule = ring, 'pad override', None
             req = max(kreq or 0.0, floor)
+            forced = to_pad and round(req - gap, 6) <= _grade_tol(req, clearance_margin)
+            if forced:
+                req, kreq, ksrc, rule = ring, ring, 'pad override', None
             if req <= 0.0:
                 continue
             overlap = round(req - gap, 6)       # KiCad measures in whole nm
@@ -3984,6 +4000,11 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
                 v['layer'] = layer
                 v['pad_ref'] = _pad_ref(cobj)
                 v['pad_loc'] = (cobj.global_x, cobj.global_y)
+            if forced:
+                v.update({'accepted': 'forced-contact', 'pad_ref': _pad_ref(to_pad[0]), 'ring_mm': ring,
+                          'kicad_class': 'hole_clearance',
+                          'why': "the hole stands in the pad and asks more room round itself than the pad is wide: "
+                                 "no copper reaches the pad without it"})
             # one row per hole and item, a filled graphic's perimeter being
             # one item, as KiCad reports it (#1952)
             _csh = shape_of.get(id(cobj)) if ckind == 'track' else None
@@ -11203,13 +11224,14 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     own_copper = [a for a in _accepted_edge
                   if a.get('accepted') == 'footprint-own-copper']
     tie_order = [a for a in _accepted_edge if a.get('accepted') == 'net-tie-order']
-    forced = [a for a in _accepted_edge if a.get('accepted') == 'forced-contact' and 'own_pad_ref' not in a]
+    forced = [a for a in _accepted_edge if a.get('accepted') == 'forced-contact' and not {'own_pad_ref', 'ring_mm'} & a.keys()]
+    in_ring = [a for a in _accepted_edge if 'ring_mm' in a]
     overlaid = [a for a in _accepted_edge if 'own_pad_ref' in a]
     own_hole = [a for a in _accepted_edge if a.get('accepted') == 'own-part-hole']
 
     def _warn_note():
         _nw = (len(warnings) + len(own_copper) + len(_sev_warn) + len(_own_gap_rows)
-               + len(tie_order) + len(forced) + len(overlaid) + len(own_hole))
+               + len(tie_order) + len(forced) + len(overlaid) + len(own_hole) + len(in_ring))
         if _nw:
             print(f"\nWARNINGS ({_nw}, not DRC failures):")
             if own_hole:
@@ -11221,6 +11243,12 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                       f"Both move with the part, so no pose can create or remove it; KiCad reports each as "
                       f"hole_clearance (behind a failing copper row of the same pair, only under "
                       f"--all-track-errors)")
+            if in_ring:
+                # Pad.ring_in_pad: what KiCad reports at a pad with a hole in its middle that asks more room than the pad is wide
+                _by = sorted({f"{a['pad_ref']} ({a['ring_mm']:g} mm round its hole)" for a in in_ring})
+                print(f"  A HOLE IN THE PAD: {len(in_ring)} contact(s) with a pad in whose middle a hole of the part asks more "
+                      f"room round itself than the pad is wide ({', '.join(_by)}). No copper reaches such a pad without coming "
+                      f"nearer to the hole; every other net keeps that room. KiCad reports each as hole_clearance")
             if overlaid:
                 # PCBData.overlaid_pads: what KiCad reports where the board as given has two parts' pads on each other
                 _by = sorted({f"{a['own_pad_ref']} on {a['pad_ref']}" for a in overlaid})

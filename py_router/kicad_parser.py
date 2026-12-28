@@ -537,6 +537,9 @@ class Pad:
     # reads it as A.Fabrication_Property (design_rules.FAB_PROPERTY_NAMES).
     # Set by BOTH parse paths.
     fab_property: str = ''
+    # What a bare hole in the middle of a pad of its own part asked round itself, where that ring covers the
+    # pad: the pad asks it now (rings_go_to_their_pads). 0.0 on every other pad. Set by BOTH parse paths.
+    ring_in_pad: float = 0.0
 
 
 def pad_on_layer(pad, layer=None, joins=False):
@@ -2675,6 +2678,26 @@ def pad_surface_layer(pad, footprint=None):
     if lay is None and '*.Cu' in layers:
         lay = getattr(footprint, 'layer', None) or 'F.Cu'
     return lay
+
+
+def rings_go_to_their_pads(footprints) -> None:
+    """A BARE HOLE IN THE MIDDLE OF A PAD of its own part, with a clearance of its own whose ring covers the whole pad (the feed of a patch antenna): KiCad holds the ring
+    against the pad's own net as well, so that no copper at all may come to the pad, and whoever joins it accepts that finding. The ring is there to keep others away: the PAD
+    asks it of every other net from here on, and the hole nothing of its own, so that the pad's net comes in. `Pad.ring_in_pad` keeps what the hole asked (check_drc names the
+    contact). Both parse paths call it"""
+    for fp in footprints.values():
+        for h in fp.pads:
+            lc = h.local_clearance or 0.0
+            if h.pad_type != 'np_thru_hole' or lc <= 0.0 or not h.drill:
+                continue
+            (ax, ay), (bx, by), r = pad_drill_capsule(h)
+            x, y, ring = (ax + bx) / 2, (ay + by) / 2, math.hypot(bx - ax, by - ay) / 2 + r + lc
+            for q in fp.pads:
+                off, half = math.hypot(q.global_x - x, q.global_y - y), min(q.size_x, q.size_y) / 2
+                far = off + (half if q.shape == 'circle' else math.hypot(q.size_x, q.size_y) / 2)
+                if q is not h and q.net_id and q.pad_type != 'np_thru_hole' and off + ring - lc < half and far <= ring + 1e-6:
+                    q.local_clearance = max(q.local_clearance or 0.0, ring + off - half)
+                    h.ring_in_pad, h.local_clearance = lc, 0.0
 
 
 def pad_is_bare_hole(pad) -> bool:
@@ -9103,6 +9126,7 @@ def _with_the_projects_mask(pcb: PCBData, filepath: str) -> PCBData:
     from fix_kicad_drc_settings import read_project_mask_clearance
     pcb.board_info.mask_to_copper_clearance = read_project_mask_clearance(filepath)
     set_mask_reach(pcb.footprints, pcb.board_info)
+    rings_go_to_their_pads(pcb.footprints)
     return pcb
 
 
@@ -11287,6 +11311,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
     # the apertures come from the same shared builder, fed this path's graphics.
     _pcbnew_paste_setup(board, board_info, to_mm)
     set_mask_reach(footprints, board_info)
+    rings_go_to_their_pads(footprints)
     _paste_apertures = build_paste_apertures(
         footprints, board_info,
         _pcbnew_paste_graphics(board, _live_fps, _live_keys, get_layer_name, to_mm))
@@ -12308,6 +12333,10 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 if not close(bp.mask_reach, fp.mask_reach):
                     diffs.append(f"Pad {ref}:{bp.pad_number} mask_reach: board={bp.mask_reach:.3f} "
                                  f"file={fp.mask_reach:.3f}")
+                # What a bare hole in the middle of the pad asked round itself (rings_go_to_their_pads).
+                if not close(bp.ring_in_pad, fp.ring_in_pad):
+                    diffs.append(f"Pad {ref}:{bp.pad_number} ring_in_pad: board={bp.ring_in_pad:.3f} "
+                                 f"file={fp.ring_in_pad:.3f}")
                 bfb = getattr(bp, 'fab_property', ''); ffb = getattr(fp, 'fab_property', '')
                 if bfb != ffb:
                     diffs.append(f"Pad {ref}:{bp.pad_number} fab_property: board={bfb!r} file={ffb!r}")
