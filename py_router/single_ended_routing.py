@@ -1136,18 +1136,19 @@ def _queries_copper(fn):
 
 
 def _cached_own_pad_nets(pcb_data, sig):
-    """`graphic_own_pad_nets` memoised on pcb_data, keyed on the graphic
+    """`check_drc.graphic_open_nets` memoised on pcb_data, keyed on the graphic
     segments and the footprints it reads (`sig`: the segment list's identity,
     the footprints' identity, the graphic segments' count and the sum of
     their ids). Routing never adds, removes or moves a footprint's own copper,
     so the lift survives the splices that drop the segment arrays (it was
     keyed on their signature and recomputed after every splice)."""
+    sig = (*sig, getattr(pcb_data.board_info, 'own_copper_open', False))
     hit = getattr(pcb_data, '_gopn_cache', None)
     if hit is not None and hit[0] == sig:
         return hit[1]
     try:
-        from check_drc import graphic_own_pad_nets
-        out = graphic_own_pad_nets(pcb_data)
+        from check_drc import graphic_open_nets
+        out = graphic_open_nets(pcb_data)
     except Exception:
         out = {}
     pcb_data._gopn_cache = (sig, out)

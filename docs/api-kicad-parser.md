@@ -378,6 +378,13 @@ measured the same way -- strokes, then the interior -- for check_drc, the
 placement gate and check_assembly. A footprint's OWN pads against each other
 are `check_drc.footprint_own_pad_census` (#1306), keyed by the index into
 `footprint.pads`, so a pair can be found again on a `--baseline` board.
+The **net of the pad** such copper touches keeps off it like every other net
+(`check_drc.graphic_open_nets`), because KiCad gives the copper no net and names
+each track and via on it: a connector's stub from its round ground pin to the
+middle of its flat ground pad leaves most of that pad to land on. It is open to
+that net where a pad has no landing clear of it (the tab of a SOT89 that covers
+its pad, the foot of an antenna), on a declared net tie, and for the last
+question a gap is asked (`mask_openings.lifted`), so no net stays open for it.
 
 ### `Zone`
 

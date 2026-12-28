@@ -310,7 +310,8 @@ def build_base_obstacle_map(pcb_data, config, nets_to_route, extra_clearance=0.0
         obstacles.set_bga_zone(min_gx, min_gy, max_gx, max_gy)
 
     # 2. Existing segments, and a footprint's own copper (an SOT89 tab, an
-    #    antenna: #908), each expanded by its clearance
+    #    antenna: #908), each expanded by its clearance; the latter is open
+    #    to the net of its pad only where the pad needs it
     # 3. Existing vias
     # 4. Pads (pcb_data.pads_by_net) -- each foreign obstacle priced at
     #    max(routing-side clearance, that net's own class clearance)

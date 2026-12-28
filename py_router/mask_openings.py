@@ -105,8 +105,9 @@ def open_vias(pcb_data) -> Optional[OpenVias]:
 
 
 def bind(pcb_data, config, windows=None) -> bool:
-    """Has the board an opening that keeps a way free of other nets' copper: a pad's that asks for more than the least
-    clearance a gap is asked at, or a drawn one? `windows` [(x0, y0, x1, y1)]: of the drawn ones those that reach into one"""
+    """Is there anything `lifted` would lift: an opening that keeps a way free of other nets' copper, a pad's that asks for more
+    than the least clearance a gap is asked at, or a drawn one; or copper a part draws that is closed to its own pads' net?
+    `windows` [(x0, y0, x1, y1)]: of what is drawn, that which reaches into one"""
     from plane_pad_tap import fab_floor_clearance_track
     least = min(config.clearance, fab_floor_clearance_track(pcb_data)[0]) + 1e-6
     if open_vias(pcb_data) is not None or any(
@@ -115,6 +116,8 @@ def bind(pcb_data, config, windows=None) -> bool:
     from mask_artwork import routing_keepouts
     drawn = [ko['polygon'] for ko in [*(getattr(pcb_data, '_net_keepouts', None) or ()), *routing_keepouts(pcb_data)]
              if ko.get('mask_opening') or ko.get('mask_artwork')]
+    from check_drc import own_copper_shut
+    drawn += [line for _part, _layer, *line in own_copper_shut(pcb_data)]
     return bool(drawn) if windows is None else any(
         min(xs) <= x1 and max(xs) >= x0 and min(ys) <= y1 and max(ys) >= y0
         for xs, ys in (zip(*ring) for ring in drawn) for x0, y0, x1, y1 in windows)
@@ -122,16 +125,19 @@ def bind(pcb_data, config, windows=None) -> bool:
 
 @contextlib.contextmanager
 def lifted(pcb_data):
-    """The board without its mask openings for the block, those of its pads and those that are drawn: for the last question
-    a gap is asked. What was read off them is read anew; a window cut inside the block shares the pads and keeps stores of
-    its own (plane_pad_tap.make_local_window)"""
+    """The board without its mask openings for the block, those of its pads and those that are drawn, and with the copper a
+    part draws open to the net of its pads (check_drc.graphic_open_nets): for the last question a gap is asked. What was
+    read off them is read anew; a window cut inside the block shares the pads and keeps stores of its own
+    (plane_pad_tap.make_local_window)"""
     from net_keepouts import attach
     had = [(p, p.mask_reach) for ps in pcb_data.pads_by_net.values() for p in ps if getattr(p, 'mask_reach', 0.0)]
     kept = pcb_data.__dict__.pop('_foreign_pad_arr_cache', None)
+    pcb_data._foreign_seg_arr_cache = None
     for p, _r in had:
         p.mask_reach = 0.0
     info, regions = pcb_data.board_info, getattr(pcb_data, '_net_keepouts', None) or []
     on, info.mask_keepouts = getattr(info, 'mask_keepouts', None), False
+    opened, info.own_copper_open = getattr(info, 'own_copper_open', False), True
     stores = {k: v for k, v in pcb_data.__dict__.items() if k.startswith('_net_keepout')}
     if any(ko.get('mask_opening') for ko in regions):
         attach(pcb_data, [ko for ko in regions if not ko.get('mask_opening')])
@@ -141,7 +147,8 @@ def lifted(pcb_data):
         for p, r in had:
             p.mask_reach = r
         pcb_data._foreign_pad_arr_cache = kept
-        info.mask_keepouts = on
+        pcb_data._foreign_seg_arr_cache = None
+        info.mask_keepouts, info.own_copper_open = on, opened
         pcb_data.__dict__.update(stores)
 
 

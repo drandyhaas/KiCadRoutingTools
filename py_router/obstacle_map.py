@@ -798,11 +798,11 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             raise DeltaIneligible('copper graphic in a copper delta')
     elif any(getattr(s, 'graphic', False) and getattr(s, 'owner_ref', '')
              for s in pcb_data.segments):
-        from check_drc import graphic_own_pad_nets
+        from check_drc import graphic_open_nets
         # NOT wrapped: this decides whether a pad is REACHABLE, not what gets
         # printed. Losing it silently reinstates the seal it exists to prevent,
         # indistinguishable from a routing failure.
-        _own_pad_nets = graphic_own_pad_nets(pcb_data)
+        _own_pad_nets = graphic_open_nets(pcb_data)
         # ...and where a part's bridging shape COVERS one of its pads, the edges of that pad that run inside the
         # shape, never lifted: the pad's net comes in through the pieces lifted within the pad and keeps its
         # clearance from the shape beyond it, as check_drc measures it (check_drc.forced_pad_windows)

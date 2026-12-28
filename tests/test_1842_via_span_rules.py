@@ -212,6 +212,8 @@ def d_lift_records(td):
     nid = next(n for n, v in pcb.nets.items() if v.name == 'S01')
     ok(any(getattr(s, 'owner_ref', '') == 'J1' for s in pcb.segments if s.graphic),
        "J1 carries F.Cu graphic copper notched around its pad 1 (S01)")
+    # (the pad's other side is free, so its net is let onto the tab in a gap's last question alone: check_drc.graphic_open_nets)
+    pcb.board_info.own_copper_open = True
     config = span_config()
     with contextlib.redirect_stdout(io.StringIO()):
         # the run's base build, as batch_route makes it: handed the view

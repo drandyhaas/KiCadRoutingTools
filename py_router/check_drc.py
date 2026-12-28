@@ -1427,6 +1427,84 @@ class _OwnPadLift(dict):
     windowed = frozenset()
 
 
+def graphic_open_nets(pcb_data):
+    """`graphic_own_pad_nets` as a step that LAYS copper reads it: a shape that no pad of its net needs is closed to that
+    net too.
+
+    KiCad gives the copper a part draws no net and names every track and via on it, those of the net whose pad it is
+    drawn from as well: a connector's stub runs from a round ground pin to the middle of a flat ground pad, and the route
+    of the ground ended on that middle, or stood a via there, with most of the pad free beside it. So it is copper of
+    another net to every net, as KiCad reads it, where each pad it touches is reached clear of it: the pad has a landing
+    beside it, a track's end the clearance off (the fab floor's sizes: the run's map asks with its own), or it is plated
+    through and the part leaves one of its copper layers free. A shape that covers its pad (a SOT-89's tab, the foot
+    of an antenna) is reached through the shape, and the contact is a disclosed one (#995). A declared net tie is as it was.
+
+    No net stays open for it: a gap with no way is asked once more with all of it lifted
+    (mask_openings.lifted, `board_info.own_copper_open`)."""
+    own = graphic_own_pad_nets(pcb_data)
+    if not own or getattr(pcb_data.board_info, 'own_copper_open', False):
+        return own
+    shut = own_copper_shut(pcb_data)
+    shut = {id(g) for g in pcb_data.segments if id(g) in own and _own_copper_key(g) in shut} if shut else ()
+    out = _OwnPadLift({k: v for k, v in own.items() if k not in shut})
+    out.windowed = own.windowed
+    return out
+
+
+def _own_copper_key(g):
+    return getattr(g, 'owner_ref', ''), g.layer, (g.start_x, g.start_y), (g.end_x, g.end_y)
+
+
+def own_copper_shut(pcb_data) -> frozenset:
+    """{(part, layer, start, end)}: the pieces of copper parts draw that are closed to the net of the pads they touch too
+    (graphic_open_nets). Read once, off the whole board, and told by their place: a window holds a part of a shape, and a
+    pass may work on a copy of the board."""
+    shut = pcb_data.__dict__.get('_own_copper_shut')
+    if shut is None:
+        shapes = {}
+        for g, fp, nets in _own_pad_touches(pcb_data):
+            if not g.net_id and not getattr(fp, 'net_tie_groups', None):
+                key = id(fp), _graphic_shape_key(g) or ('item', id(g))
+                got = shapes.setdefault(key, (fp, g.layer, [], set()))
+                got[2].append(g)
+                got[3].update(nets)
+        try:
+            shut = frozenset(_own_copper_key(g) for fp, layer, pieces, nets in shapes.values()
+                             if len(nets) == 1 and not _needs_own_copper(pcb_data, fp, layer, pieces, nets) for g in pieces)
+        except ImportError:                                    # (no shapely: all open to it)
+            shut = frozenset()
+        pcb_data.__dict__['_own_copper_shut'] = shut
+    return shut
+
+
+def _needs_own_copper(pcb_data, fp, layer, pieces, nets) -> bool:
+    """Does the shape PIECES that FP draws on LAYER leave a pad of NETS it touches no landing clear of it (graphic_open_nets)?"""
+    from shapely.geometry import Polygon
+    from check_pads import pad_outline_polygon
+    from kicad_parser import pad_is_plated_through
+    from net_queries import expand_pad_layers
+    from plane_pad_tap import fab_floor_clearance_track
+    clearance, track = fab_floor_clearance_track(pcb_data)
+    drawn = {layer: _shape_polygon(pieces)}
+    for pad in fp.pads:
+        on = expand_pad_layers(pad.layers or [], pcb_data.board_info.copper_layers)
+        if pad.net_id not in nets or layer not in on:
+            continue
+        outline = [Polygon(pts).buffer(0) for pts in getattr(pad, 'polygons', None) or [pad_outline_polygon(pad)]
+                   if len(pts) > 2]
+        if all(p.distance(drawn[layer]) > 1e-6 for p in outline):
+            continue
+        for side in on if pad_is_plated_through(pad) else (layer,):
+            if side not in drawn:
+                drawn[side] = _shape_polygon([g for g in pcb_data.segments if getattr(g, 'graphic', False) and g.layer == side
+                                              and getattr(g, 'owner_ref', '') == getattr(pieces[0], 'owner_ref', '')])
+            if any(not p.difference(drawn[side].buffer(clearance + track / 2.0)).is_empty for p in outline):
+                break
+        else:
+            return True
+    return False
+
+
 def _own_pad_touches(pcb_data):
     """[(graphic segment, its footprint, the nets of that footprint's own pads the segment touches)] for every piece
     of copper a footprint draws -- touch judged at the segment's endpoints, on the pad's layers (`graphic_own_pad_nets`'
@@ -1695,7 +1773,7 @@ class FilledCopperGate:
             nets = set()
             if shape.owner_ref:
                 if self._own_pad_nets is None:
-                    self._own_pad_nets = graphic_own_pad_nets(self.pcb_data)
+                    self._own_pad_nets = graphic_open_nets(self.pcb_data)
                 nets |= filled_graphic_lift_nets(
                     shape, self._own_pad_nets,
                     getattr(self.pcb_data, 'footprints', None) or {})

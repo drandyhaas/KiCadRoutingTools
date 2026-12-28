@@ -1253,6 +1253,10 @@ class BoardInfo:
     # Whether routing keeps new copper out of mask_artwork (route.py
     # --no-mask-keepouts opts out); None = routing_defaults.MASK_KEEPOUTS.
     mask_keepouts: Optional[bool] = None
+    # Whether the copper a part draws is open to the net of the pads it
+    # touches, wherever it is (check_drc.graphic_open_nets): for a gap's last
+    # question alone (mask_openings.lifted).
+    own_copper_open: bool = False
     keepouts: List[dict] = field(default_factory=list)  # Keep-out rule areas: {polygon, layers:set, tracks_allowed, vias_allowed, copper_pour_allowed, pads_allowed, footprints_allowed, owner, name}
     # Smallest copper clearance any routing step actually used on this board this
     # run -- e.g. a fine-pitch tap that escalated below the nominal --clearance.

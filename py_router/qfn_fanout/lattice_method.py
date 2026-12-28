@@ -671,7 +671,7 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
     b_vias = [w for w in pcb_data.vias if near(_via_box(w))]
     b_pads = [p for fp in pcb_data.footprints.values() for p in fp.pads if near(_pad_box(p))]
     # (a footprint's drawn stroke is lifted, against a crossing, for the nets of that footprint's own pads it touches)
-    own_lift = CD.graphic_own_pad_nets(pcb_data) if any(getattr(t, 'graphic', False) for t in b_segs) else {}
+    own_lift = CD.graphic_open_nets(pcb_data) if any(getattr(t, 'graphic', False) for t in b_segs) else {}
     # (the board's items and the new ones, one table: kind, object, box, new?)
     table = [('s', t, _seg_box(t), False) for t in b_segs] + [('v', w, _via_box(w), False) for w in b_vias] \
         + [('p', p, _pad_box(p), False) for p in b_pads] \
