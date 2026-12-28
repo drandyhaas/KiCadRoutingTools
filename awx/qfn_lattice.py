@@ -48,6 +48,8 @@ KRT_TOOL = {'scope': [], 'kind': 'actor'}   # a research tool (awx), catalogued,
 import argparse
 import collections
 import contextlib
+import copy
+import dataclasses
 import io
 import itertools
 import json
@@ -93,9 +95,9 @@ def default_sizes(pro):
 def lattice_rules(sz, grid, board_rules, handoff=None):
     """the lattice's rules for sizes `sz` (SIZE_KEYS), the grid and the board's Board Setup rules; `handoff`: the pitch
     the route beyond the lattice lays two tracks at, where the lattice runs finer (an escalated rung). A VIA'S HOLE that
-    has to stand farther off other copper than its ring and the clearance hold it (`board_rules`' 'kept_holes', in a run
-    that keeps the board's own rules): the lattice spaces a via by one size, so by the one whose ring does, and lays it
-    at `via_drawn`"""
+    has to stand farther off other copper than its ring and the clearance hold it (`board_rules`' 'kept_holes': a rule of
+    the board's file, its Board Setup in a run that keeps it): the lattice spaces a via by one size, so by the one whose
+    ring does, and lays it at `via_drawn`; the vias it finds on the board count as large (lay_part)"""
     rules = dict(clearance=sz['clearance'], track=sz['track_width'], fan_track=sz['track_width'], via_size=sz['via_diameter'],
                  via_drill=sz['via_drill'], grid=grid, hole_to_hole=float(board_rules.get('min_hole_to_hole', 0.25)),
                  edge=float(board_rules.get('min_copper_edge_clearance', 0.3)))
@@ -103,6 +105,7 @@ def lattice_rules(sz, grid, board_rules, handoff=None):
         rules['handoff_pitch'] = handoff
     rules['via_drawn'] = rules['via_size']
     if board_rules.get('kept_holes'):
+        rules['kept_holes'] = board_rules['kept_holes']
         rules['via_size'] = max(rules['via_size'], round(rules['via_drill'] + 2 * (board_rules['kept_holes'] - rules['clearance']), 4))
     return rules
 
@@ -165,6 +168,11 @@ def lay_part(board, ref, rules, partners=None, ends=None, plan=False, cap_room=F
     `progress`: progress(fraction done, stage, detail) as it lays (QfnLanes' PROGRESS), or None"""
     import lattice_qfn as LQ
     pcb = _quiet_parse(board) if isinstance(board, str) else board
+    if rules.get('kept_holes'):
+        # (the vias on the board, a lane's laid before among them, as large as their holes' distance makes them)
+        need = lambda v: v.drill + 2 * (rules['kept_holes'] - rules['clearance'])               # noqa: E731
+        pcb = copy.copy(pcb)
+        pcb.vias = [dataclasses.replace(v, size=need(v)) if v.size < need(v) - 1e-9 else v for v in pcb.vias]
     cu = list(pcb.board_info.copper_layers)
     t0 = time.time()
     was = (LQ.PLAN_TARGETS, LQ.CAP_ROOM)

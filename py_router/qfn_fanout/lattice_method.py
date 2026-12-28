@@ -1036,9 +1036,9 @@ def _fanned(pcb, fp):
     return False
 
 
-def _step_context(pcb_data, a, QL, RE, QF, track_floor=0.0):
-    """what a step reads once for every part it lays: its sizes, the net classes (read as the stub fanout reads them),
-    the hole-to-hole and board-edge clearances, the nets by name; `track_floor` the track no rung of the ladder goes
+def _step_context(pcb_data, a, QL, RE, QF, track_floor=0.0, parts=()):
+    """what a step reads once for every one of `parts` it lays: its sizes, the net classes (read as the stub fanout
+    reads them), the hole-to-hole and board-edge clearances, the nets by name; `track_floor` the track no rung of the ladder goes
     below (_region_floors)"""
     n_cu = len(pcb_data.board_info.copper_layers)
     step = dict(clearance=float(a['clearance']), track_width=float(a['track_width']),
@@ -1059,12 +1059,18 @@ def _step_context(pcb_data, a, QL, RE, QF, track_floor=0.0):
             print(f"QFN lattice method: .kicad_dru clearance rules held by the lattice's guard: {rules.describe()}",
                   flush=True)
     LAST_STEP.update(clearance=step['clearance'], track_width=step['track_width'], edge=edge)
+    # (THE HOLE OF A VIA OFF OTHER COPPER: what the board's rules file asks between two nets of the parts, a via's hole
+    # and a track or a via (#1853), and the Board Setup's own distance in a run that keeps it)
     from check_drc import board_design_rules
+    from hole_rule_routing import RoutedHoleRules
     own = board_design_rules(pcb_data)
+    theirs = {p.net_id for r in parts for p in pcb_data.footprints[r].pads if p.net_id}
+    ask = RoutedHoleRules(own, pcb_data) if own is not None else None
+    holes = max([own.kept_board_holes] + [ask.new_via_value(kind, theirs) or 0.0 for kind in ('track', 'via')]) if ask else 0.0
     return types.SimpleNamespace(pcb_data=pcb_data, a=a, QL=QL, RE=RE, QF=QF, n_cu=n_cu, step=step, nc=nc, h2h=h2h, edge=edge,
                                  rules=rules, track_floor=float(track_floor or 0.0),
                                  board_rules={'min_hole_to_hole': h2h, 'min_copper_edge_clearance': edge,
-                                              'kept_holes': own.kept_board_holes if own is not None else 0.0},
+                                              'kept_holes': holes},
                                  names={n.name: nid for nid, n in pcb_data.nets.items()},
                                  # (the step's --extension: a floor on how far past the pads the lattice's boundary
                                  # stands -- QfnArray's 'extension' rule)
@@ -2345,7 +2351,8 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     # (the step's clearance and track raised to the rule regions the part and its partners stand in, as the stub
     # fanout raises its own: _region_floors. The stub fanout, where it lays the part, reads them itself from `a`)
     a_lat, track_floor = _region_floors(pcb_data, ref, a)
-    ctx = _step_context(pcb_data, a_lat, QL, RE, QF, track_floor)
+    ctx = _step_context(pcb_data, a_lat, QL, RE, QF, track_floor,
+                        parts=[r for r in dict.fromkeys([ref] + list(partner_group(pcb_data, ref))) if r in pcb_data.footprints])
     ctx.prog = prog
     # ---- THE PINS WHOSE WAY OUT THE BOARD CARRIES ALREADY (_finished), read before this step's own joins and dives: no
     # lane for them; a part with no other pin that joins anything is laid nothing

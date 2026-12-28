@@ -21,6 +21,11 @@ Each: the lattice lays the part (path lattice or lattice+stubs, not the stub fan
 clearance row the rule adds (the output graded with the .kicad_dru and without it agree), and the step names the rules
 its guard holds. Before the change the lattice laid rows below each rule (9, 76, 27 and 61 on this bench).
 
+  6. THE HOLE OF A VIA: `A.isPlated() && B.Type == 'track'`, a hole_clearance rule 0.1 mm beyond what a via's ring and the
+     step's clearance hold (a manufacturer's template asks 0.33 mm so). The lattice spaced a via by its ring alone and laid
+     84 rows inside the rule; a run that keeps the board's rules then took those lanes off again. Now it spaces each via
+     by the ring the rule needs, its own and those it finds on the board (a row of another net's stands before the pins).
+
   5. INERT: a .kicad_dru with only a track-width rule lays the very copper of the run with no .kicad_dru, and names no
      rule held; PairRules.for_step is None for both.
 
@@ -147,6 +152,53 @@ def held(td, raw, spec, n, label, dru, hv_no_rung=False):
         ok('no lane of an HV net takes a rung', not hv, hv)
 
 
+def add_vias(board, spec):
+    """a via of the ground's in front of every eighth pin of the part, between it and the next"""
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(board)
+    fp = pcb.footprints[spec['ref']]
+    gnd = next(i for i, n in pcb.nets.items() if n.name == 'GND')
+    out, seen = [], 0
+    for p in fp.pads:
+        dx, dy = p.global_x - fp.x, p.global_y - fp.y
+        if max(abs(dx), abs(dy)) < 2 or p.net_id == gnd:
+            continue
+        seen += 1
+        if seen % 8:
+            continue
+        side = (1 if dx > 0 else -1, 0) if abs(dx) > abs(dy) else (0, 1 if dy > 0 else -1)
+        x, y = p.global_x + 1.6 * side[0] + 0.25 * abs(side[1]), p.global_y + 1.6 * side[1] + 0.25 * abs(side[0])
+        out.append(f'  (via (at {x:.3f} {y:.3f}) (size {spec["via"]}) (drill {spec["drill"]}) (layers "F.Cu" "B.Cu") (net {gnd})'
+                   f' (uuid "00000000-0000-4000-8000-{seen:012d}"))\n')
+    with open(board, encoding='utf-8') as fh:
+        text = fh.read().rstrip()
+    with open(board, 'w', encoding='utf-8') as fh:
+        fh.write(text[:-1] + ''.join(out) + ')\n')
+    return len(out)
+
+
+def holes(td, raw, spec):
+    print("6. a rule for the distance from a hole to a track")
+    least = round((spec['via'] - spec['drill']) / 2 + spec['clearance'] + 0.1, 4)
+    dru = f'(rule "holes" (constraint hole_clearance (min {least}mm)) (condition "A.isPlated() && B.Type == \'track\'"))'
+    for name, given in (('of its own vias', False), ('of the vias it finds on the board', True)):
+        inp = stage(raw, os.path.join(td, f'holes{given:d}.kicad_pcb'), dru)
+        n = add_vias(inp, spec) if given else 0
+        out = os.path.join(td, f'holes{given:d}_fan.kicad_pcb')
+        js, _log = fanout(inp, out, spec)
+        r = (js.get('fanout_paths') or {}).get(spec['ref']) or {}
+        found = os.path.join(td, 'holes.json')
+        subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'check_drc.py'), out, '--quiet',
+                        '--no-size-checks', '--json', found], capture_output=True, text=True)
+        # (a lane with no way has the stub fanout's stub, straight past what stands before its pin: not the lattice's)
+        with open(found, encoding='utf-8') as fh:
+            near = [x for x in json.load(fh)['items'] if x['type'] == 'track-hole' and x['net2'] not in (r.get('stubbed') or ())]
+        ok(f'the lattice lays the part, clear of the holes {name}' + (f' ({n})' if n else ''),
+           r.get('path') in ('lattice', 'lattice+stubs') and not near and (n > 4 or not given), (r.get('path'), len(near), near[:2], n))
+        ok('...and leaves few of its lanes behind', r.get('out', 0) >= r.get('lanes', 99) - (n or 2), r)
+
+
 def inert(td, raw, spec):
     print('5. a .kicad_dru with no clearance rule: inert')
     from kicad_parser import parse_kicad_pcb
@@ -186,6 +238,7 @@ def main():
         held(td, raw, spec, 4, 'a rule bound to one part',
              rule.format(c=c2, cond=f"A.NetClass == 'HV' && B.Reference == '{spec['ref']}'"), hv_no_rung=True)
         inert(td, raw, spec)
+        holes(td, raw, spec)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print()

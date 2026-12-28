@@ -162,10 +162,10 @@ class RoutedHoleRules:
     def __bool__(self):
         return bool(self.walk)
 
-    def _others(self, own: int):
+    def _others(self, own: int, groups=None):
         """One net of each group other than ``own``: a group reads alike to
         the rules, and two different nets never compare equal by net."""
-        for g in self.groups.values():
+        for g in (self.groups if groups is None else groups).values():
             nid = g[0] if g[0] != own else (g[1] if len(g) > 1 else None)
             if nid is not None:
                 yield nid
@@ -281,21 +281,28 @@ class RoutedHoleRules:
         self._memo[key] = best
         return best
 
-    def new_via_value(self, kind: str = 'track') -> Optional[float]:
+    def new_via_value(self, kind: str = 'track', among=None) -> Optional[float]:
         """The largest value the rules give between the hole of a via a step
         may ADD and another net's ``kind`` of copper ('track' or 'via') the
-        step lays, on any layer the new via is on."""
-        mk = ('new', kind)
+        step lays, on any layer the new via is on. ``among``: a step that lays
+        these nets alone (a fan-out, its part's)."""
+        mk = ('new', kind, None if among is None else frozenset(among))
         if mk in self._memo:
             return self._memo[mk]
+        groups = self.groups
+        if among is not None:
+            groups = {}
+            for nid in sorted(among):
+                if nid in self._net_key:
+                    groups.setdefault(self._net_key[nid], []).append(nid)
         best = None
-        for g in self.groups.values():
+        for g in groups.values():
             a = g[0]
             hole = self._copper(a, None, 'via')
             for layer in self.layers:
                 if layer not in self._new_via_reps():
                     continue
-                for b in self._others(a):
+                for b in self._others(a, groups):
                     got = self._decide(self._copper(b, layer, kind), hole, layer)
                     if got is not None and (best is None or got > best):
                         best = got

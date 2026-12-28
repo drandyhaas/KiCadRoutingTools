@@ -503,7 +503,7 @@ no via. What they hold differs from a route step, and between them:
 | Clearance off one part | not read | not read | held |
 | Clearance or track width in a rule area or a courtyard | held in one the part stands in, not in one its escapes only cross | the same | the same, for the parts laid together |
 | `edge_clearance` | one distance, the board's own minimum: a rule that asks more is named | held | one distance, as the BGA escapes |
-| `hole_clearance` | held by the vias; a track that falls short is escaped again, wider | held by the vias | not read |
+| `hole_clearance` | held by the vias; a track that falls short is escaped again, wider | held by the vias | held, one distance for the parts laid together |
 | No via for a net (`disallow via`, `via_count (max 0)`) | held | held | held |
 | `hole_to_hole` | held, one distance for the board | the same | the same |
 | `physical_hole_clearance` of a via and a pad (#2303) | held | held | held |

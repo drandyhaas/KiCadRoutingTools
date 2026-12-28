@@ -197,6 +197,14 @@ was. On the in-repo QFN-76 with #1565's HV rule (0.2 mm over a 0.1 mm class),
 the lattice laid 222 rows `check_drc` grades below it (KiCad: 154); it now lays
 the part with none, its time about doubled by the lanes laid again.
 
+A rule for the distance from a HOLE (`hole_clearance`, #1853) is held from the
+first lattice on. It binds where a via's ring is narrow -- a widely used
+manufacturer's template asks 0.33 mm from any plated hole to a track, 0.1 mm more
+than a 0.45 mm via with a 0.3 mm drill holds at 0.15 mm -- so each via is spaced
+as if its ring were as wide as the rule needs, the largest value the file sets
+between two nets of the parts laid, and drawn at its own size. The vias the
+lattice finds on the board count the same way.
+
 The part is laid by the
 QFN lattice (`awx/qfn_lattice.py`, see
 [awx/README.md](../../awx/README.md#a-row-parts-lattice-qfn_latticepy-opt-in)):
