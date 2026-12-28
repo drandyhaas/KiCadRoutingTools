@@ -302,7 +302,7 @@ class _Vias:
         from protected_nets import read_snpc_for_pcb_data
         from routing_config import GridRouteConfig
         import routing_defaults as RD
-        self.pcb, self.size, self.drill, self.done, self.laid, self.pours = pcb, size, drill, done, [], None
+        self.pcb, self.board, self.size, self.drill, self.done, self.laid, self.pours = pcb, board, size, drill, done, [], None
         self.config = GridRouteConfig(
             clearance=own_rule_floor('clearance') or board_default_netclass_clearance(board) or RD.CLEARANCE, via_size=size, via_drill=drill, grid_step=GRID_MM,
             layers=list(pcb.board_info.copper_layers), board_edge_clearance=done.edge,
@@ -348,6 +348,8 @@ class _Vias:
         import shapely
         from shapely.geometry import LineString, Point
         from shapely.ops import nearest_points, unary_union
+        import rules_said
+        from kicad_dru import install_track_clearances
         from kicad_parser import Via, pour_zones
         from net_keepouts import via_site_filter
         from plane_obstacle_builder import build_via_obstacle_map
@@ -379,6 +381,8 @@ class _Vias:
             return out, 0
         if done.classes:
             self.config.set_net_clearances(done.classes, [net_id])
+        with rules_said.quietly():
+            install_track_clearances(self.config, None, self.board, self.pcb, routed_net_ids=[net_id])
         sites = build_via_obstacle_map(self.pcb, self.config, net_id, verbose=False, same_net_pad_clearance=self.off_pads, keepout_track_cells=False)
         allowed, cell = via_site_filter(self.pcb, net_id, size, grid_step=GRID_MM), GridCoord(GRID_MM).to_grid
         steps = lambda a, b: np.arange(round(a / GRID_MM), round(b / GRID_MM) + 1) * GRID_MM      # noqa: E731

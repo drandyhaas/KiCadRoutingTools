@@ -24,7 +24,8 @@ GRADED, where KiCad found twenty violations on a small board.
      ring stands, the plan finds its ways so for a via of the fab floor's size too:
      it found them by the ring, and its own check of them as drawn left them out;
   6. a supply's pads, given their vias by the plan, are tapped at the width a
-     track_width rule asks, as the nets' routes are drawn: not at the run's track.
+     track_width rule asks, as the nets' routes are drawn: not at the run's track;
+  7. pull_straight.py draws no track nearer to a pad than such a rule asks.
 
     python3 tests/test_865_clearance_by_kind.py
 """
@@ -306,6 +307,25 @@ def the_tap(td):
         ok(f'... every track {least} mm', by == dict.fromkeys('ABC', [least]), by)
 
 
+def the_pull(td):
+    print('7. pull_straight.py')
+    from kicad_parser import parse_kicad_pcb
+    for name, dru, straight in (('without the rule', None, True), ('with it', RULE % ('', "A.isPlated() && B.Type == 'track'"), False)):
+        # (a track that goes round a plated pad: 0.25 mm from it, and pulled straight 0.15 mm)
+        way = [(8, 20), (17.9, 20), (18, 19.9), (22, 19.9), (22.1, 20), (32, 20)]
+        path = write(os.path.join(td, f'pull_{len(name)}.kicad_pcb'), dru, [(*a, *b, 0.2, 1) for a, b in zip(way, way[1:])],
+                     pads=[(8, 20, 'smd', 0.6, 1), (32, 20, 'smd', 0.6, 1), (20, 20.85, 'plated', 1.2, 2), (20, 30, 'plated', 1.2, 2)])
+        out = path[:-len('.kicad_pcb')] + '_out.kicad_pcb'
+        r = subprocess.run([sys.executable, '-X', 'utf8', run_utils.tool('pull_straight.py'), path, out],
+                           capture_output=True, text=True, encoding='utf-8', errors='replace')
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(run_utils.evidence(out, 'the board pulled straight'))
+        its = [s for s in pcb.segments if s.net_id == 1]
+        near = min(20.25 - max(s.start_y, s.end_y) - s.width / 2 for s in its if min(s.start_x, s.end_x) < 20 < max(s.start_x, s.end_x))
+        ok(f"{name}: {'one straight track' if straight else 'the way round kept, 0.2 mm off the pad'}",
+           near < 0.16 if straight else near >= 0.2 - 1e-4, (near, len(its), r.stderr[-300:]))
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         the_grade(td)
@@ -314,6 +334,7 @@ def main():
         the_maps(td)
         the_hole(td)
         the_tap(td)
+        the_pull(td)
     print()
     if FAILS:
         print(f'FAILED ({len(FAILS)}):')

@@ -717,7 +717,7 @@ def no_way(board, nets, track, via, drill, clearance, grid, own_rules=False):
     these draws. The copper a pass lays itself is not on that board, and its other tracks count for nothing: the next pass may lay them elsewhere.
     OWN_RULES: the passes keep the board's own rules (fab_tiers.keeps_board_rules, installed for this process), its distance of copper from holes too"""
     from fix_kicad_drc_settings import effective_board_edge_clearance
-    from kicad_dru import install_layer_clearances
+    from kicad_dru import install_layer_clearances, install_track_clearances
     from kicad_parser import parse_kicad_pcb
     from net_keepouts import attach, via_ban_rule
     from routing_config import GridRouteConfig
@@ -730,6 +730,7 @@ def no_way(board, nets, track, via, drill, clearance, grid, own_rules=False):
             set_policy_from_args(SimpleNamespace(escalation='board', clearance=clearance), board)
     with rules_said.quietly():
         install_layer_clearances(config, None, board, pcb, net_keepouts=True)
+        install_track_clearances(config, None, board, pcb, routed_net_ids=[i for i, n in pcb.nets.items() if n.name in nets])
     # (what a rule of the board keeps a net from. A region that no rule makes is let be: a later step may give it up)
     attach(pcb, [k for k in getattr(config.rules, 'net_keepouts', None) or () if k.get('rule') or k.get('edge_band')])
     with lifted(pcb):                   # (another pad's mask opening is no wall: a gap with no other way is closed through one)
