@@ -47,7 +47,13 @@ What must hold:
  11. asked layer by layer (`by_layer`, the last look at the tracks), the
      bracket splits the pour also where the net's pour on the back joins the
      same pads, which the plain check lets pass; and nothing is split that
-     the net's own track joins.
+     the net's own track joins;
+ 12. the pour's one way from PU to PL runs by the corner a round pad has not,
+     0.3 mm wide between the pad and a track, and through a passage that the
+     change closes: split, whatever name the pad's round shape has, and not
+     by a change that leaves the passage. (Read with square corners the pad
+     closes the way before the change and after it, and the change splits
+     nothing: a board shipped without its last look for that.)
 Check 1 fails on a check without the wider read (it answers no split).
 
     python3 tests/test_pour_split_window.py
@@ -59,7 +65,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 
-from kicad_parser import Pad, Net, PCBData, BoardInfo, Segment, Zone
+from kicad_parser import Footprint, Pad, Net, PCBData, BoardInfo, Segment, Zone
 from pour_guard import PourSplitCheck, _eroded, _in_box
 
 CLR = 0.1
@@ -111,6 +117,28 @@ def cut(pcb, path, chk=None):
     segs = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1], width=J_W,
                     layer='F.Cu', net_id=1) for a, b in zip(path, path[1:])]
     return chk.cut(1, 'F.Cu', J_W, [], segs)
+
+
+PASSAGE = [(19.05, 5.2), (19.75, 5.2)]
+
+
+def round_pad(shape):
+    """Net W's round pad, 2 mm across at (21,5), tied to the pour's right edge by a track; its other track runs aslant from edge to edge 0.3 mm (and
+    the clearances) off the pad's upper left. The fill as KiCad leaves it: PU's part above and PL's below hang together between the two alone"""
+    from shapely.geometry import LineString, Point, Polygon
+    pad = _pad('W1', (21.0, 5.0))
+    pad.size_x, pad.size_y, pad.shape, pad.net_id, pad.net_name, pad.roundrect_rratio = 2.0, 2.0, shape, 3, 'W', 0.5
+    aslant, tie = [(23.9524, -0.25), (13.4524, 10.25)], [(21.0, 5.0), (40.5, 5.0)]
+    fill = Polygon(POUR).difference(LineString(aslant).buffer(0.125 + CLR)).difference(Point(21.0, 5.0).buffer(1.0 + CLR)).difference(LineString(tie).buffer(0.1 + CLR))
+    fill = [list(g.exterior.coords)[:-1] for g in fill.geoms if g.area > 1]
+    segs = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1], width=w, layer='F.Cu', net_id=3) for (a, b), w in ((aslant, 0.25), (tie, 0.2))]
+    own = [_pad('PU', (30.0, 2.0)), _pad('PL', (25.0, 8.0))]
+    pcb = PCBData(footprints={'W1': Footprint(reference='W1', footprint_name='', x=21.0, y=5.0, rotation=0.0, layer='F.Cu', pads=[pad])},
+                  nets={1: Net(1, 'J'), 2: Net(2, 'A'), 3: Net(3, 'W')}, segments=segs, vias=[],
+                  board_info=BoardInfo(layers={}, copper_layers=['F.Cu', 'B.Cu'], board_bounds=(-1.0, -1.0, 41.0, 11.0)), pads_by_net={2: own, 3: [pad]},
+                  zones=[Zone(net_id=2, net_name='A', layer='F.Cu', polygon=list(POUR), clearance=CLR, min_thickness=0.25)])
+    pcb.exact_fill_provider = lambda: {('A', 'F.Cu'): fill}
+    return pcb
 
 
 def main():
@@ -180,7 +208,11 @@ def main():
     pcb.segments.append(Segment(start_x=PM[0], start_y=PM[1], end_x=PX[0], end_y=PX[1], width=0.2, layer='B.Cu', net_id=2))
     got = cut(pcb, BRACKET, PourSplitCheck(pcb, lambda _n, _L: CLR, by_layer=True))
     check("11. nor by layer where the net's own track joins them", got is None, f"{got}")
-    print(f"{13 - len(fails)}/13 checks passed")
+    for shape in ('circle', 'oval', 'roundrect'):
+        got = [cut(round_pad(shape), path) for path in (PASSAGE, PASSAGE[:1] + [(19.2, 5.2)])]
+        check(f"12. {shape}: the way by the pad's round corner is one: closed further on, the pour is split; left, not",
+              got[0] is not None and got[1] is None, f"{got}")
+    print(f"{16 - len(fails)}/16 checks passed")
     return 1 if fails else 0
 
 

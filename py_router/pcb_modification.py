@@ -7159,7 +7159,8 @@ def bare_openings(pcb_data):
                 sides = {L for L in sides if not any(pad_has_copper(q) and (L in q.layers or '*.Cu' in q.layers)
                                                      and _pad_shape(q).buffer(AT_BOUND).contains(ring) for q in fp.pads if q is not pad)}
                 if sides:
-                    areas.append(([list(ring.exterior.coords)[:-1]], ring.bounds, sides, None, max(0.0, resolve_mask_margin(pad, fp, pcb_data.board_info) + off)))
+                    areas.append(([list(g.exterior.coords)[:-1] for g in getattr(ring, 'geoms', [ring])], ring.bounds, sides, None,
+                                  max(0.0, resolve_mask_margin(pad, fp, pcb_data.board_info) + off)))
     return areas
 
 

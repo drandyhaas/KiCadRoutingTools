@@ -697,18 +697,18 @@ def _valid_polygon(ring):
 
 
 def _pad_shape(pad, grow: float = 0.0):
-    """The pad's copper outline in board space, grown by `grow`."""
-    from shapely.geometry import Point, box
-    from shapely import affinity
-    if getattr(pad, 'shape', '') == 'circle':
-        return Point(pad.global_x, pad.global_y).buffer(
-            pad.size_x / 2.0 + grow, quad_segs=4)
-    g = box(pad.global_x - pad.size_x / 2.0, pad.global_y - pad.size_y / 2.0,
-            pad.global_x + pad.size_x / 2.0, pad.global_y + pad.size_y / 2.0)
-    rot = getattr(pad, 'rect_rotation', 0.0) or 0.0
-    if rot:
-        g = affinity.rotate(g, rot, origin=(pad.global_x, pad.global_y))
-    return g.buffer(grow, quad_segs=4) if grow > 0 else g
+    """The pad's copper outline in board space, grown by `grow`, as check_drc
+    measures it: a round corner is round, a custom pad its polygons. A pad read
+    with corners it has not closes necks of the pour that KiCad pours: the way
+    round the pad is none before the change and none after it, and a track that
+    closes the only other way cuts nothing."""
+    from shapely.geometry import box
+    from design_rules import _pad_copper_geometry
+    g, r = _pad_copper_geometry(pad)
+    if g is None:
+        g = box(pad.global_x - pad.size_x / 2.0, pad.global_y - pad.size_y / 2.0,
+                pad.global_x + pad.size_x / 2.0, pad.global_y + pad.size_y / 2.0)
+    return g.buffer(r + grow, quad_segs=4) if r + grow > 0 else g
 
 
 def _eroded(shape, rim, quad_segs=16):
@@ -1003,9 +1003,10 @@ class PourSplitCheck:
 
     def _pad_shape(self, p, grow):
         return self._kept(
-            struct.pack('<6d?', p.global_x, p.global_y, p.size_x, p.size_y,
+            struct.pack('<7d', p.global_x, p.global_y, p.size_x, p.size_y,
                         getattr(p, 'rect_rotation', 0.0) or 0.0, grow,
-                        getattr(p, 'shape', '') == 'circle'),
+                        getattr(p, 'roundrect_rratio', 0.0) or 0.0)
+            + repr((getattr(p, 'shape', ''), getattr(p, 'polygons', None))).encode(),
             lambda: _pad_shape(p, grow))
 
     def _via_shape(self, v, r):
