@@ -604,6 +604,8 @@ def run(keep, board_file=BOARD, require_moves=False):
         check("that box still leads with the run's summary",
               detail.startswith('Ships ') and detail.index('Ships ') < detail.index('exit code 3'),
               detail[:200])
+        check("and that names the step the board has nothing of",
+              AR.said_of_failed({'planes': AR.FAIL_STEP_MESSAGE}) in tab._summary_value, tab._summary_value)
         check("the chain went on: route done", rows.get('route', (0, {}))[1].get('state') == 'done')
 
         # ---- every step fails

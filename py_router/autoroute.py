@@ -489,6 +489,7 @@ def mezzanine_pitch(fp):
 def fanout_census(pcb):
     """{ref: (tool or None, pitch or None, why)} for every footprint: the
     decision fanout_parts takes on it and the reason, in words."""
+    from qfn_fanout.layout import single_line_reason
     out = {}
     for ref, fp in pcb.footprints.items():
         name = (fp.footprint_name or '').upper()
@@ -500,6 +501,10 @@ def fanout_census(pcb):
         th = sum(1 for p in pads if (p.drill or 0) > 0)
         if th > len(pads) - th and 'PGA' not in name:
             out[ref] = (None, None, 'mostly through-hole pins')
+            continue
+        if single_line_reason(fp):
+            # (qfn_fanout's own question, which refuses it: a card edge's fingers, on both sides of the board, lie on one another)
+            out[ref] = (None, None, 'one line of pads: routed from its pads')
             continue
         shape = pad_shape(fp)
         if shape is None:
@@ -1892,6 +1897,35 @@ def _tail(text, n=ERROR_TAIL_LINES):
     return lines[-n:]
 
 
+#: The lines of a step's log that are its echo of the run (cli_banner.py) or a program's, not what it has to say.
+_NOT_SAID = ('CMD:', 'EXIT=', 'ENV KNOBS:', 'Wall time:', 'JSON_', 'PROJECT_WRITES_JSON:')
+
+
+def last_word(text):
+    """The line of a step's log TEXT that says why it ended: the last that names an error, else the last that says anything"""
+    lines = [ln.strip() for ln in (text or '').splitlines() if ln.strip() and not ln.strip().startswith(_NOT_SAID)]
+    return next((ln for ln in reversed(lines) if re.search(r'\b(\w+(Error|Exception)|ERROR|Error)\b', ln)), lines[-1] if lines else 'nothing in its log')
+
+
+def failed_steps(steps):
+    """{tag: why} of the STEPS of a chain that ended with an error, so that the board which ships has nothing of them. Not one whose like was
+    done after it (the next rung of a fan-out), nor a move of parts place_pose found worse for the board (its exit code 4): that is an answer,
+    and the chain goes by it ('align')"""
+    out = {}
+    for k, s in enumerate(steps):
+        root = s.get('parent') or s['tag']
+        if not (s.get('ok', True) or s['tool'] == 'pose' and s['rc'] == 4
+                or any(o.get('ok', True) and root in (o['tag'], o.get('parent')) for o in steps[k + 1:])):
+            out.setdefault(root, s.get('why') or f"exit code {s['rc']}")
+    return out
+
+
+def said_of_failed(failed):
+    """The closing line of FAILED (failed_steps); '' for none"""
+    return (f"{len(failed)} step(s) ended with an error, and the board has nothing of them: "
+            + '; '.join(f'{tag} ({why})' for tag, why in failed.items())) if failed else ''
+
+
 def bus_summary_path(out):
     """The summary route_bus writes for its OUT: <OUT stem>.bus/summary.json."""
     return out[:-len('.kicad_pcb')] + '.bus/summary.json'
@@ -2416,7 +2450,7 @@ class Chain(ChainEvents):
             compact = {}
             result = ((f"exit code {rc}" if rc else "exit code 0 but no output board")
                       + "; the chain continues from the board before it")
-        self.steps.append({'tool': kind, 'tag': tag, 'parent': parent, 'rc': rc, 'ok': ok,
+        self.steps.append({'tool': kind, 'tag': tag, 'parent': parent, 'rc': rc, 'ok': ok, **({} if ok else {'why': last_word(text)}),
                            'iterations': self.last_iterations,
                            'argv': argv[4:], 'log': os.path.basename(log),
                            'seconds': seconds, 'summary': compact,
@@ -4351,7 +4385,7 @@ def route_deaths(ch):
         return out
     for s in its:
         with open(os.path.join(ch.work, s['log']), errors='replace') as fh:
-            out[s['tag']] = (_tail(fh.read(), 1) or ['nothing in its log'])[0].strip()
+            out[s['tag']] = last_word(fh.read())
     return out
 
 
@@ -4653,7 +4687,7 @@ def main():
                'ungraded_rule_names': grade.get('ungraded_rule_names', []) if grade else None,
                'steps': len(ch.steps),
                'seconds': round(time.time() - t_start, 1),
-               'skipped': [s['tag'] for s in ch.steps if not s.get('ok', True)]}
+               'skipped': [s['tag'] for s in ch.steps if not s.get('ok', True)], 'failed': failed_steps(ch.steps)}
     if not final:
         print("AUTOROUTE: no route pass produced a board", flush=True)
         summary['error'] = 'no route pass produced a board' + (f' ({died})' if died else '')
@@ -4736,6 +4770,9 @@ def main():
             print('AUTOROUTE: ' + line, flush=True)
     for line in summary.get('memory', {}).get('said', ()):
         print('AUTOROUTE: ' + line, flush=True)
+    if summary['failed'] and not died:
+        # (what ships can be connected and clean all the same: a board whose pair step died has its pairs as single tracks)
+        print('AUTOROUTE: ' + said_of_failed(summary['failed']), flush=True)
     if note or died:
         # (said last of all, and by the exit code: what ships looks like any other board)
         summary['error'] = 'no route pass finished' + (f' ({died})' if died else '')
