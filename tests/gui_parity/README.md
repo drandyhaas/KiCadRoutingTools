@@ -82,6 +82,9 @@ Plan conversion and delivery:
   the next step.
 - `test_fix_drc_preference_plan.py` — a plan keeps the user's "Fix DRC
   settings" choice (#693).
+- `test_card_edges_gui.py` — the parts that a skill's run names as a card's edge
+  (a plan's `card_edges` step, the Planes tab's Ask AI button) stand on the open
+  board's records, and the route step after it lays no via in their fingers.
 - `test_plan_refused_step_stops.py` — a step that produces nothing stops the
   plan.
 - `test_plan_finish_step_gui.py` — a plan's `finish` step gives the live board

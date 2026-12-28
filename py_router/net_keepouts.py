@@ -814,7 +814,8 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
     (#1116): a PCB-edge plug (`floorplan.is_board_copper_plug`, #1098) or
     card-edge fingers (`part_class.is_card_fingers`) whose fingers stand at
     the outline (`floorplan.fingers_at_outline`) and are strips
-    (`_elongated_fingers`). A drilled hole in a
+    (`_elongated_fingers`), and the parts on record as a card's edge
+    (`card_edges`), whose pads KiCad does not mark. A drilled hole in a
     contact finger damages the plating the socket wipes against, so no net's
     via may touch the pad's copper; tracks stay allowed, since they must
     leave the finger. [] when the board has no such footprint.
@@ -827,6 +828,7 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
     Tag-Connect at the edge stands 1.0 mm from it too. A finger is a strip
     (`_elongated_fingers`), a pogo target a dot."""
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
+    from card_edges import recorded
     from placement.floorplan import is_board_copper_plug, fingers_at_outline
     from placement.legality import BoardOutlineGate
     from placement.part_class import is_card_fingers
@@ -835,15 +837,19 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
     names = frozenset(n.name for nid, n in pcb_data.nets.items() if nid and n.name)
     out: List[dict] = []
-    gate = None
+    gate, on_record = None, recorded(pcb_data)
     for ref, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()):
-        if not (is_board_copper_plug(fp) or is_card_fingers(fp)):
+        fingers = fp.pads
+        if ref in on_record:       # (a hole of the part, the screw's of a module, is no finger)
+            fingers = [p for p in fp.pads if not p.drill]
+        elif not (is_board_copper_plug(fp) or is_card_fingers(fp)):
             continue
-        if gate is None:
-            gate = BoardOutlineGate(pcb_data.board_info, 0.0)
-        if not (fingers_at_outline(fp, gate) and _elongated_fingers(fp)):
-            continue
-        for p in fp.pads:
+        else:
+            if gate is None:
+                gate = BoardOutlineGate(pcb_data.board_info, 0.0)
+            if not (fingers_at_outline(fp, gate) and _elongated_fingers(fp)):
+                continue
+        for p in fingers:
             if not pad_has_copper(p) or p.size_x <= 0 or p.size_y <= 0:
                 continue
             out.append({'name': f"contact finger {ref}.{p.pad_number}", 'rule': None,
@@ -857,13 +863,18 @@ def _strip_footprints(pcb_data):
     """[(ref, footprint)] of the mating-contact footprints whose pads are
     strips and whose copper stays on the board: a plug or card-edge fingers
     (the parts `derive_contact_fingers` reads, before its at-the-outline
-    test). `derive_finger_bands` judges the edge itself."""
+    test), and those on record as a card's edge. `derive_finger_bands` judges
+    the edge itself."""
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
+    from card_edges import recorded
     from placement.floorplan import is_board_copper_plug, _copper_pads
     from placement.legality import BoardOutlineGate, pad_copper_overrun_mm, EPS
     from placement.part_class import is_card_fingers
-    out, gate = [], None
+    out, gate, on_record = [], None, recorded(pcb_data)
     for ref, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()):
+        if ref in on_record:
+            out.append((ref, fp))
+            continue
         if not (is_board_copper_plug(fp) or is_card_fingers(fp)):
             continue
         if gate is None:

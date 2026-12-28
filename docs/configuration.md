@@ -1382,7 +1382,7 @@ The options above are on both `route.py` and `route_diff.py` unless marked.
 
 The contact fingers on the two faces of a card edge stand back to back, so a via at the tip of
 one closes the only way out of the finger on the other face. Every routing step therefore keeps
-ground free in front of each finger of a mating edge connector, without being told:
+ground free in front of each finger of a mating edge connector:
 
 - its **exit**: the finger's column carried on 1 mm past its inner end, on every layer, where no
   other net may place a via;
@@ -1396,6 +1396,27 @@ The two nets of a differential pair, routed as one, count as one at their two fi
 finger's column is closed to them. A finger whose net goes nowhere else keeps none of these.
 They are preferences of the router, not rules of the board: `check_drc` does not grade them.
 `KICAD_FINGER_EXITS=0` turns them off.
+
+The strip of the fingers itself, from their inner ends to the board's edge, is closed whatever the
+settings: no via of any net in a finger or between two, no track of another net across one. The
+socket's springs wipe there, and the edge is ground off at a slant. `check_drc` reports what lies in
+it as `keepout`.
+
+**Which parts are such an edge.** KiCad says it of its own footprints by the type of their pads
+(`connect`), and every step knows those. M.2, SODIMM and cartridge edges are mostly drawn with
+plain pads, and then nothing on the board says it: a connector soldered at the edge has the same
+rows. The skill [`/find-high-speed-nets`](claude-skills.md#find-high-speed-nets), which looks up
+what each part is, records them on the board, and every later step of the chain and the plugin
+read the record. By hand, once, before the first step:
+
+```python
+from card_edges import save_card_edges
+save_card_edges('board.kicad_pcb', {'J1': 'mini PCI Express card edge, 52 fingers'})
+```
+
+It is kept in the project beside the board (`card_edges` in `kicad_routing_tools`); `{}` takes it
+back. `autoroute.py` started by itself has nobody to look a part up: it holds the edges that KiCad
+marks and those on record.
 (`net_keepouts.derive_finger_bands`. Over the nine boards of the test corpus that have a card
 edge, the autorouter left two nets fewer open with them, and none more.)
 

@@ -1272,6 +1272,15 @@ Step 3 of the example chain (what a return via needs):
 It ALSO records how equally long the lines of each link have to be (its Step 7), on the
 board this chain starts from: no command of the plan names it, the finishing command reads it.
 
+And it records which parts are a CARD'S EDGE (its Step 8): the rows of contact fingers by which
+an M.2 or SODIMM module, a PCIe card or a cartridge plugs in. **Do this one on every board that
+is such a card, even where the scan above needs no datasheet**, before the first command of the
+chain: `connect` pads are known to every step, plain ones are not, and a via drilled in a contact
+finger makes the card useless. No command names it either: every step, from the fan-outs on, reads the
+record and keeps vias and other nets' tracks out of the fingers, and `check_drc.py` reports any
+there as `keepout`. (`autoroute.py` run by itself has no one to tell it: it knows the edges that
+KiCad's pad type marks and those on record.) Say in the report which parts were recorded.
+
 `/find-high-speed-nets` ALSO reports **controlled-impedance nets** (its Step 4.5):
 RF/antenna feeds (radio/PA/LNA -> SMA/U.FL/chip-antenna = **50 ohm single-ended**,
 or 100 ohm if balanced), DDR SSTL, and the impedance-controlled diff interfaces.

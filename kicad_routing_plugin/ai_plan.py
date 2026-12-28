@@ -13,13 +13,16 @@ import json
 
 import wx
 
-KNOWN_ACTIONS = ("fanout", "optimize_caps", "bus", "route_diff", "route",
+KNOWN_ACTIONS = ("card_edges", "fanout", "optimize_caps", "bus", "route_diff", "route",
                  "route_planes", "repair_planes", "finish")
 
 # Appended to the /plan-pcb-routing prompt so the plan lands as parseable JSON.
 PLAN_RESULT_SCHEMA = (
     'RESULT=<compact single-line JSON> with this exact schema: '
     '{"steps": [ '
+    '{"action": "card_edges", "parts": {"<ref>": "<what card edge it is>", ...}} '
+    '(the first step, on a board with parts that the skill has you record as a '
+    'card\'s edge; else none) | '
     '{"action": "fanout", "component": "<ref e.g. U1>", "kind": "bga"|"qfn", '
     '"nets": ["<glob>", ...], '
     '"params": {"escape_method": "auto"|"underpad"|"channel"|"dogbone", "exit_margin": <mm>, '
@@ -116,6 +119,9 @@ def parse_plan_result(value):
             continue
         if action == "fanout" and not step.get("component"):
             errors.append(f"step {i + 1}: fanout without component, dropped")
+            continue
+        if action == "card_edges" and not (isinstance(step.get("parts"), dict) and step["parts"]):
+            errors.append(f"step {i + 1}: card_edges without parts, dropped")
             continue
         if action == "route_planes" and not step.get("assignments"):
             errors.append(f"step {i + 1}: route_planes without assignments, dropped")
@@ -263,6 +269,8 @@ def step_label(index, step):
         if kind != "BGA" and (step.get("params") or {}).get("qfn_lattice"):
             kind += " lattice"      # the QFN panel's lattice option (experimental)
         return f"{index}. Fanout {step.get('component')} ({kind})"
+    if action == "card_edges":
+        return f"{index}. Record the card edges, no via in their fingers: {', '.join(sorted(step.get('parts') or {}))}"
     if action == "optimize_caps":
         return f"{index}. Optimize decoupling cap placement"
     if action == "bus":
@@ -1576,6 +1584,9 @@ class PlanExecutor:
             # The chain's last steps, a child process too (the Autorouter tab).
             "finish": (lambda: d.autoroute_tab.run_for_plan(self._given),
                        lambda: d.autoroute_tab.is_busy()),
+            # Written at once, on the open board, where every later step
+            # reads it (synchronous like optimize_caps).
+            "card_edges": (self._record_card_edges, lambda: False),
             # Obsolete (#562): plane repair runs inside every route step's
             # finalize. Legacy plans' repair steps complete instantly as
             # no-ops (synchronous like optimize_caps; the start-grace period
@@ -1585,6 +1596,16 @@ class PlanExecutor:
                                   "runs inside every route step's finalize)"),
                               lambda: False),
         }[action]
+
+    def _record_card_edges(self):
+        """The parts the plan's card_edges steps name, on the open board's
+        records (gui_utils.record_card_edges). Not recorded, the plan stops:
+        the steps after it would lay vias in their fingers."""
+        from .gui_utils import record_card_edges
+        parts = {ref: why for s in self.steps if s["action"] == "card_edges" for ref, why in s["parts"].items()}
+        if not record_card_edges(self.dialog.board_filename, parts, self.dialog.pcb_data,
+                                 log=lambda text: self.log(f"AI plan: {text}")):
+            raise ValueError("the card edges of the plan could not be recorded")
 
     # -- sequencing ----------------------------------------------------------
 
