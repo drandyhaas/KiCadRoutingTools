@@ -148,6 +148,29 @@ def test_rescue_failed_nets_end_to_end():
     assert pcb.board_info.min_clearance_used < cfg.clearance
 
 
+def test_a_way_between_two_points_of_the_rescues_grid():
+    """The channel at the fab's least sizes, so that no rung narrows, its
+    middle half a step of the rescue's grid off the grid and 3 um to spare on
+    either side: joined on half that grid, along the middle. With 3 um too
+    little it stays open."""
+    import routing_defaults as d
+    from plane_pad_tap import fab_floor_clearance_track
+    mid = d.RESCUE_GRID_STEP / 2
+    for spare, joined in ((0.003, 1), (-0.003, 0)):
+        pcb = _board()
+        cfg = _cfg()
+        cfg.clearance, cfg.track_width = fab_floor_clearance_track(pcb)
+        far = 0.1 + cfg.clearance + cfg.track_width / 2 + spare
+        for s in pcb.segments:
+            s.start_y = s.end_y = mid + (far if s.start_y > 0 else -far)
+        got = rescue_failed_nets(_state(pcb, cfg), [('VICTIM', VICTIM)])
+        assert got['recovered'] == (['VICTIM'] if joined else []), (spare, got)
+        ways = [s for s in pcb.segments if s.net_id == VICTIM]
+        assert bool(ways) == bool(joined), (spare, len(ways))
+        inside = [s for s in ways if 0.5 < min(s.start_x, s.end_x) and max(s.start_x, s.end_x) < 2.5]
+        assert all(abs(y - mid) < 0.003 for s in inside for y in (s.start_y, s.end_y)), inside
+
+
 def test_rescue_env_kill_switch():
     pcb = _board(wall_y=0.32)
     state = _state(pcb, _cfg())

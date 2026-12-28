@@ -34,6 +34,9 @@ Design constraints (#331/#371 review):
     width rides the search as a track margin whose cost grows with its
     square, so a rung whose margin is too wide gets a coarser grid -- never
     coarser than the run's own.
+  - A part shut in on the rescue's grid is asked once more at half that grid
+    (_attempt_edge's half_grid): its one way out may lie between two of the
+    grid's points.
   - A gap with no way in its own square window is asked once more in the
     window the cell budget leaves at the finest grid (_attempt_edge's
     fit_gap): a part walled in by the copper round it has its way out where
@@ -1249,17 +1252,20 @@ def _asked_before(pcb_data, window, net_id, config, net_clearances, how):
 
 def _tally_search(stats, result):
     """Add one search's iterations to a gap attempt's `stats` (None: no
-    tally kept)."""
+    tally kept); 'least': the fewest cells a side of any of them came to."""
     if stats is not None:
         stats['searches'] = stats.get('searches', 0) + 1
         stats['iterations'] = (stats.get('iterations', 0)
                                + int((result or {}).get('iterations') or 0))
+        for side in ('iterations_forward', 'iterations_backward'):
+            if (result or {}).get(side):
+                stats['least'] = min(stats.get('least', math.inf), result[side])
 
 
 def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                   strict_endpoints: bool = False, island_points=None,
                   endpoints=None, stats=None, fit_gap: bool = False,
-                  run_grid: bool = False, lifted=None, run_sizes: bool = False):
+                  run_grid: bool = False, lifted=None, run_sizes: bool = False, half_grid: bool = False):
     """Try to route one gap inside a scoped window. Returns (result, cfg_used)
     or (None, None). Routes through free space only - no rip-up.
 
@@ -1278,6 +1284,9 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
 
     run_sizes: one rung only, the rescue's first: its finer grid, its window
     and its budget of steps, at the run's own sizes.
+
+    half_grid: one rung only, the same at half that grid (none where the
+    window then holds more cells than the budget).
 
     lifted: [(net id, [tracks and vias])] taken off the board for this
     search, each a route its way may cross at the price of laying it again
@@ -1311,7 +1320,7 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     in_vain = pcb_data.__dict__.setdefault('_asked_in_vain', {})
     asked = None if lifted else _asked_before(
         pcb_data, window, net_id, config, net_clearances,
-        (gap, fit_gap, run_grid, run_sizes, strict_endpoints, sorted(map(repr, island_points or ())), repr(endpoints)))
+        (gap, fit_gap, run_grid, run_sizes, half_grid, strict_endpoints, sorted(map(repr, island_points or ())), repr(endpoints)))
     if asked is not None and asked[0] in in_vain:
         if stats is not None:
             stats['before'] = stats.get('before', 0) + 1
@@ -1336,6 +1345,11 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         rungs = [replace(config, grid_step=fine_grid,
                          max_iterations=max(config.max_iterations, defaults.RESCUE_MAX_ITERATIONS))
                  ] if fine_grid < config.grid_step - 1e-9 else []
+    elif half_grid:
+        fine_grid /= 2.0
+        rungs = [replace(config, grid_step=fine_grid,
+                         max_iterations=max(config.max_iterations, defaults.RESCUE_MAX_ITERATIONS))
+                 ] if (2 * half / fine_grid) * (2 * (half_y or half) / fine_grid) <= defaults.RESCUE_MAX_WINDOW_CELLS else []
     else:
         rungs = _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=fit_gap)
     searched = None     # the last rung whose search ran and kept nothing
@@ -3557,6 +3571,17 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                                                      net_clearances,
                                                      island_points=_isl, stats=_gst)
                 elif ask == 1:
+                    # A PART SHUT IN on the rescue's grid may have its way out
+                    # between two of the grid's points: a diagonal between the
+                    # corners of two pads, a hundredth of a millimetre to
+                    # spare. Its own window once more, at half that grid and
+                    # the run's sizes -- where a side of the search came to its
+                    # end within its probe, so that this one does too.
+                    if _gst.get('least', 0) < config.max_probe_iterations:
+                        result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
+                                                         net_clearances,
+                                                         island_points=_isl, stats=_gst,
+                                                         half_grid=True)
                     # No way in the gap's own square window: a part walled in
                     # by the copper round it (a ball in a fine-pitch array,
                     # its neighbours' vias and lanes on every side) has its
@@ -3567,10 +3592,11 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     # Such a way may run far from its gap, across other nets'
                     # pours: it is kept only if it leaves no other net in more
                     # parts (a pad its pour joined, cut off).
-                    result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
-                                                     net_clearances,
-                                                     island_points=_isl, stats=_gst,
-                                                     fit_gap=True)
+                    if result is None:
+                        result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
+                                                         net_clearances,
+                                                         island_points=_isl, stats=_gst,
+                                                         fit_gap=True)
                 elif ask == 2:
                     # No way in either window: where another net's route of
                     # this run takes the only one, a transaction moves it
