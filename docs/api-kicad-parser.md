@@ -172,7 +172,7 @@ two circuits: theirs has no net, or one of a single pin (a pin not connected),
 or a net that `net_tie_groups` join to ours. A module's footprint without nets over the header
 it plugs into, a net tie of a Kelvin line on the shunt's pad. A **track** of
 `net_id` may leave across that one pad: the obstacle map opens it where our pad
-has no free cell of its own, `check_drc` accepts and names the contact
+has no free cell of its own, and so does the plan of all nets; `check_drc` accepts and names the contact
 (`forced-contact`), the route step's end lists it (`forced_contacts`) and does
 not rip it. No via, no other pad of that part and no other copper of that net.
 Where the two are circuits the board keeps apart (two capacitors placed on each
