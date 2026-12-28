@@ -3763,7 +3763,12 @@ def build_base_obstacles(
     # (cparti: repair joins landed 0.2mm from SMA-class copper whose class
     # demands 0.35). Group by (size, clearance) so batching stays intact;
     # all-Default boards collapse to the old single-clearance groups.
-    foreign_centers_by_size: Dict[Tuple[float, float], List[Tuple[int, int]]] = {}
+    # #1853: a hole_clearance rule of the board holds a join off the HOLE of
+    # another net's via, and a join's own via hole off that via, where that
+    # reaches past the ring's keep-out: as on the map the nets are routed on.
+    held = getattr(config, 'hole_rules', None) is not None
+    from hole_rule_routing import via_track_reach
+    foreign_centers_by_size: Dict[tuple, List[Tuple[int, int]]] = {}
     for via in pcb_data.vias:
         if via.net_id in exclude_net_ids:
             continue
@@ -3771,14 +3776,19 @@ def build_base_obstacles(
         # -- conservative on relaxed layers (over-blocks a repair join near a
         # foreign via), never under the rule on tightened ones.
         _clr = config.stack_clearance(config.obstacle_clearance(via.net_id), via.net_id)
-        foreign_centers_by_size.setdefault((via.size, _clr), []).append(
+        off_hole = tuple(via_track_reach(config, via, layer, track_width, cushion) or 0.0
+                         for layer in routing_layers) if held else (0.0,) * num_layers
+        foreign_centers_by_size.setdefault(
+            (via.size, _clr, config.via_hole_extra(_clr, via), off_hole), []).append(
             coord.to_grid(via.x, via.y))
-    for (vsize, _clr), centers in foreign_centers_by_size.items():
+    for (vsize, _clr, hole_extra, off_hole), centers in foreign_centers_by_size.items():
         track_keepout_mm = vsize / 2 + track_width / 2 + _clr + cushion
-        track_offs = _precompute_circle_offsets((track_keepout_mm / coord.grid_step) ** 2)
+        offs = {mm: _precompute_circle_offsets((mm / coord.grid_step) ** 2)
+                for mm in {max(track_keepout_mm, h) for h in off_hole}}
         for layer_idx in range(num_layers):
-            _batch_block_circles_cell(obstacles, centers, track_offs, layer_idx)
-        via_keepout_mm = vsize / 2 + config.via_size / 2 + _clr + cushion
+            _batch_block_circles_cell(obstacles, centers,
+                                      offs[max(track_keepout_mm, off_hole[layer_idx])], layer_idx)
+        via_keepout_mm = vsize / 2 + config.via_size / 2 + _clr + hole_extra + cushion
         via_offs = _precompute_circle_offsets((via_keepout_mm / coord.grid_step) ** 2)
         _batch_block_circles_via(obstacles, centers, via_offs)
 
@@ -3914,7 +3924,8 @@ def build_base_obstacles(
                     obstacles.add_blocked_cells_batch(np.hstack([rect_cells, layer_col]))
             # Also block vias around pad - new via radius + clearance from pad edge
             # (issue #173 parity: was config.via_size/2 + the flat 0.8 constant).
-            via_expansion_mm = config.via_size / 2 + pad_clr + cushion
+            via_expansion_mm = (config.via_size / 2 + pad_clr
+                                + config.via_hole_extra(pad_clr, pad=pad) + cushion)
             via_half_w, via_half_h = pad_rect_halfspan(pad, via_expansion_mm)
             via_min_gx, _ = coord.to_grid(pad.global_x - via_half_w, 0)
             via_max_gx, _ = coord.to_grid(pad.global_x + via_half_w, 0)
@@ -3940,6 +3951,15 @@ def build_base_obstacles(
         block_track_cells_near_drills(obstacles, npth_holes, track_width,
                                       npth_clr, config.grid_step,
                                       list(range(num_layers)))
+
+    if held:        # #1853: and off the holes of other nets' pads (the cushion as a wider track's half)
+        from dataclasses import replace
+        from obstacle_map import stamp_hole_rule_pad_holes
+        stamp_hole_rule_pad_holes(
+            obstacles, [p for nid, ps in pcb_data.pads_by_net.items()
+                        if nid not in exclude_net_ids for p in ps],
+            replace(config, layers=list(routing_layers), track_width=track_width + 2 * cushion,
+                    hole_to_hole_clearance=hole_to_hole_clearance))
 
     # Holes of pads carrying a clearance OVERRIDE (pad.local_clearance): KiCad's
     # hole_clearance rule is net-independent and honors the override, so even
@@ -4021,8 +4041,8 @@ def _stamp_base_segment(obstacles, seg, coord, layer_map, config, track_width, c
         # must still respect it (audit H8; obstacle_map.py grew the same
         # guard for butterstick DQ11). Stamp the via keep-out only.
         if seg.layer.endswith('.Cu'):
-            via_seg_expansion_mm = (config.via_size / 2 + seg.width / 2
-                                    + _seg_clr + cushion)
+            via_seg_expansion_mm = (config.via_size / 2 + seg.width / 2 + _seg_clr
+                                    + config.via_hole_extra(_seg_clr) + cushion)
             _block_segment_via_obstacle(obstacles, seg, coord,
                                         via_seg_expansion_mm)
         return
@@ -4034,7 +4054,8 @@ def _stamp_base_segment(obstacles, seg, coord, layer_map, config, track_width, c
                         + cushion)
     _block_segment_obstacle(obstacles, seg, coord, layer_idx, seg_expansion_mm)
     # Also block vias along this segment - must include segment width for proper clearance
-    via_seg_expansion_mm = config.via_size / 2 + seg.width / 2 + _seg_clr + cushion
+    via_seg_expansion_mm = (config.via_size / 2 + seg.width / 2 + _seg_clr
+                            + config.via_hole_extra(_seg_clr) + cushion)
     _block_segment_via_obstacle(obstacles, seg, coord, via_seg_expansion_mm)
 
 

@@ -956,6 +956,12 @@ pad around the hole plus the copper clearance:
   plated pad and unplated pad, on each layer the rule names;
 - a via the step adds keeps its own hole that far from other nets' tracks, vias
   and pads, and its copper that far from their holes;
+- the joins between the pieces of a pour, the repair step's and those KiCad's own
+  fill asks for at the end of a step, are laid on a map of their own that holds the
+  same three (`plane_region_connector.build_base_obstacles`): two pieces no join
+  reaches within the rule stay apart, and the net is named open. The last bit of a wide
+  track at its pad, which is measured again exactly where the map refuses it, keeps
+  its width by the same rule;
 - a via placed off the obstacle map (the rescue's pad escape, a layer-swap or
   stub-switch via) is refused by `check_drc.hole_rule_refusal`, which runs the
   grader over the board near it;

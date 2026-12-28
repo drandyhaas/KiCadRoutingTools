@@ -33,6 +33,11 @@ Checks:
      measure a track against a pad's hole as the grader does: they read the
      rule for a via's hole alone, and pulled a track straight that the router
      had led round a pad with a narrow ring (#2244).
+  4. so do the joins between the pieces of a pour, which the repair step and the
+     last look at KiCad's own fill lay on a map of their own: it knew the copper
+     of other nets' vias and pads, and no hole rule.
+  5. and the last bit of a wide track at its pad: refused by the map, it is asked
+     again exactly, and was let through by the copper alone.
 """
 import json
 import math
@@ -40,6 +45,7 @@ import os
 import shutil
 import sys
 import tempfile
+from dataclasses import replace
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TESTS)
@@ -334,11 +340,52 @@ def moved(td):
     ok([w for _g, _p, _h, w, _a in got] == [0.009, 0.004, 0.0004, None, None], "and how far a graze has to move is told by the hole")
 
 
+def joined(td):
+    print("4. the map the joins between a pour's pieces are laid on, against the grader")
+    from plane_region_connector import build_base_obstacles
+    for name, what in (('track_fits', "a via's hole"), ('pth_fits', "a pad's hole")):
+        b = stage(os.path.join(td, 'joined_' + name), name)
+        pcb = load(b)
+        cfg, sig = rules_of(b, pcb), net_id(pcb, 'SIG')
+        layers = list(pcb.board_info.copper_layers)
+        for kind, half in (('track', 0.05), ('via', 0.3)):
+            first = {}
+            for rule in (True, False):
+                c = cfg if rule else replace(cfg, hole_rules=None)
+                on, _layers = build_base_obstacles({sig}, layers, pcb, c, 0.1, 0.2, hole_to_hole_clearance=0.25)
+                shut = lambda i: on.is_via_blocked(i, 600) if kind == 'via' else on.is_blocked(i, 600, 0)       # noqa: E731,B023
+                first[rule] = next(i for i in range(1500, 1700) if not shut(i))
+            # the first free cell right of the hole, as the distance from its edge
+            gap = {rule: round(i / 100.0 - 15.0 - 0.15 - half, 4) for rule, i in first.items()}
+            ok(not grader(pcb, cfg, gap[True], kind=kind) and gap[True] < 0.254 + 0.03,
+               f"{what}: the nearest {kind} it leaves room for is one the grader allows ({gap[True]:g} mm, 0.254 asked)")
+            ok(bool(grader(pcb, cfg, gap[False], kind=kind)), f"...and without the rule one it refuses ({gap[False]:g} mm)")
+
+
+def entered(td):
+    print("5. a wide track's last bit at its pad, asked again exactly where the map refuses it")
+    from kicad_parser import Segment
+    from single_ended_routing import _neck_zone_exact_fits
+    for name, what in (('track_fits', "a via's hole"), ('pth_fits', "a pad's hole")):
+        b = stage(os.path.join(td, 'entered_' + name), name)
+        pcb = load(b)
+        cfg, sig = rules_of(b, pcb), net_id(pcb, 'SIG')
+        got = []
+        for gap in (0.245, 0.25, 0.2536, 0.2544, 0.3):
+            x = 15.0 + 0.15 + gap + 0.05
+            s = Segment(x, 5.9, x, 6.1, width=0.1, layer='F.Cu', net_id=sig)
+            got.append((gap, *(_neck_zone_exact_fits(s, pcb, sig, c) for c in (replace(cfg, hole_rules=None), cfg)), not grader(pcb, cfg, gap)))
+        ok(all(plain for _g, plain, *_r in got) and all(kept == allowed for _g, _p, kept, allowed in got) and not got[0][2] and got[-1][2],
+           f"{what}: it keeps its width where the grader allows it, by the copper alone nearer: {got}")
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         routed_pad_hole(td)
         walk(td)
         moved(td)
+        joined(td)
+        entered(td)
     if FAILS:
         print(f"\nFAILED ({len(FAILS)}):")
         for f in FAILS:
