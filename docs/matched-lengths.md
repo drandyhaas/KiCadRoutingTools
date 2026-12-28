@@ -10,7 +10,7 @@ The bits of a byte have to arrive together with the strobe that says when to rea
 
 | The board has | What is matched | In |
 |---|---|---|
-| a DDR memory | each byte with its strobe, the addresses and commands with the clock, between the controller and each memory | the time a signal takes: within 10 ps, and within 5 where there is ground |
+| a DDR memory | each byte with its strobe, the addresses and commands with the clock, between the controller and each memory | the time a signal takes: a bit within 10 ps of its strobe, and within 5 where there is ground; [an address within 25 ps of the clock](#why-an-address-may-be-later-than-a-bit) |
 | a fast differential pair: PCIe, USB 3, SATA, HDMI or DisplayPort, MIPI, LVDS, Ethernet, a serial link or a clock | [its two lines](#the-two-lines-of-a-pair), to within 0.1 mm of each other, as KiCad's skew tuner does it | the time their copper takes, which is millimetres where both run on the same layers |
 | a length or a skew rule in its custom rules (`.kicad_dru`) | the nets of that rule | millimetres, as the rule says and as KiCad grades it |
 | [what a datasheet asks for](#what-a-datasheet-asks-for), recorded on it by the skill `/find-high-speed-nets` | the pairs and the groups of nets named there | millimetres or picoseconds, as recorded |
@@ -34,7 +34,7 @@ python3 -X utf8 py_router/match_lengths.py routed.kicad_pcb matched.kicad_pcb --
 ```
 
 - `--given BOARD`: the board you started from. A track that it has too stays as you drew it. Without it every track may be drawn anew, but a locked one.
-- `--tolerance PS` (default 10): how far from its strobe a bit may arrive, and an address from its clock. Half of it is what they are brought to where there is ground.
+- `--tolerance PS`: how far from its strobe a bit may arrive, and an address from its clock: one limit for both, and both are brought to within half of it where there is ground. Without it a bit may be 10 ps off and an address 25, and an address is brought no nearer than that.
 - `--clearance MM`: the Default net class's clearance, on a board that keeps [its own rules](configuration.md#the-boards-own-rules---escalation-board), whose distance from holes the bends then keep too. Without it the project's is taken, which a routing step that narrowed one net has written down for all of the class.
 
 By itself it grades nothing, so run [`check_connected.py`](utilities.md#connectivity-checker-check_connectedpy) and [`check_drc.py`](utilities.md#drc-checker-check_drcpy) on what it wrote. The autorouter does, and keeps the board as it was where a net more is open or there is one violation more of any kind.
@@ -138,24 +138,32 @@ Each line of the step says at which speeds the farthest net of a group is within
 
 **Which kind of memory it is** the step reads off the names of the nets: in so many letters (`DDR3_`, `/LPDDR4/`), or by a net that only one kind has (`BG0` and `ACT` a DDR4, `WCK` an LPDDR5, commands over `CA0` and on an LPDDR4 or a DDR5). A DDR2 and a DDR3 have the same nets, and other memories are drawn with their names: where nothing tells them apart the step says that it does not know, and by a DDR3's limits what they would be good for "were it a DDR3". The nets are brought as near to their strobe on any of them.
 
+### Why an address may be later than a bit
+
+A bit is read twice a clock, an address once, so it has twice the time. The guides give it more: AMD 30 ps against 15 for a DDR3 at 1333 Mb/s with a memory rated 1600 (the table above), [Microchip](https://onlinedocs.microchip.com/oxy/GUID-FF8061A7-7A15-470F-A6F5-E733C24D85F0-en-US-11/GUID-F644A442-EEC8-417D-9325-2349FBFCBD11.html) 100 ps against 25 for a DDR4. And designers do the same. On 28 finished boards half of all bits arrive within 4 ps of their strobe, and half of all addresses within 22 ps of the clock.
+
+So a bit is brought as near to its strobe as the ground allows, and an address to within 25 ps of the clock and no nearer: what it would get beyond that is only track, and ground that a bit may need. Where one cannot come so near without another one falling out of its 25 ps, it may stay up to 50 ps off, and no track steps aside for it. Every address beyond 25 ps is named all the same.
+
+A memory that reads its addresses twice a clock as well (LPDDR2, LPDDR3, LPDDR5) has them held to 10 ps, like its bits.
+
 ## Is the memory routed as it should be?
 
 The run says so at the end, in one line where all is good and with a line for each byte and each group that is not:
 
 ```
-DDR memory: SUCCESS, each byte on one layer with its strobe, every net in time (within 10 ps, AMD's limit for a DDR3 at its top speed, UG933)
+DDR memory: SUCCESS, each byte on one layer with its strobe, every net in time (bits within 10 ps, addresses within 25: good for a DDR3 at 1333 Mb/s with a memory rated 1600, AMD UG933)
 ```
 
 ```
-DDR memory: WARNING, 2 of 2 bytes not on one layer, 16 of 49 nets out of time, the clock before a strobe
-  LAYERS byte_lane_0, U3 to U4: 6 layers, its strobe RAM_LDQS+ on F.Cu then In1.Cu (2 vias) and RAM_LDQS- on In3.Cu then In1.Cu (3 vias), 1 of the 9 other nets on In1.Cu; RAM_D1 on B.Cu (2 vias); ...
-  TIMING byte_lane_0, U3 to U4: 3 of 11 nets more than 10 ps from the strobe, the farthest 55 ps (141 before their lengths were matched): were it a DDR3, good at 1333 Mb/s with a memory rated 1866, ...; beyond the 10 ps: RAM_D1 45 ps (7.7 mm) too early, ...
+DDR memory: WARNING, 2 of 2 bytes not on one layer, 13 of 49 nets out of time, the clock before a strobe
+  LAYERS byte_lane_0, U3 to U4: 6 layers, its strobe RAM_LDQS+ on In1.Cu (2 vias) and RAM_LDQS- on In3.Cu then In1.Cu (3 vias), 1 of the 9 other nets on In1.Cu; RAM_D1 on B.Cu (2 vias); ...
+  TIMING byte_lane_0, U3 to U4: 2 of 11 nets more than 10 ps from the strobe, the farthest 33 ps (140 before their lengths were matched): were it a DDR3, good at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1333, 800 Mb/s with a memory rated 1066 (AMD UG933); beyond the 10 ps: RAM_D4 23 ps (3.3 mm) too late, RAM_D1 21 ps (3.5 mm) too early
   ...
 ```
 
 **A byte on one layer.** The strobe says when to read the bits, so whatever delays the one should delay the others as much. On one layer they run at one speed, beside one plane, and through vias alike: how much a via delays a signal depends on the layers it begins and ends on, by up to 20 ps, and only of vias that are all the same can that be ignored (Micron TN-41-13, page 11). AMD asks for it: "DQ and DQS signals in the same byte group should be routed on the same layer" (*Versal PCB Design Guide* UG863 v1.12, 16 June 2026). So a bit on another layer than its strobe, and one that changes its layer on the way, is a warning, named with its layers in turn and its vias. The short piece between a ball and its via is no layer of its own, up to a sixth of a signal's edge (2.5 mm). It is advice and not a rule: with two layers, or many memories on few, it cannot always be had. [The bus step](bus-routing.md) leads a byte on one layer at a price, where its lanes have three or more, and says what came of it. Addresses and commands are no byte: their layers are told and nothing is warned of.
 
-**A timing violation** is a net that arrives more than 10 ps from its strobe, an address from the clock: a DDR3 at its top speed allows no more. Other memories have limits of their own, and the line says them. The line says which slower speeds allow for the farthest one ([the table](#what-that-is-good-for)). A clock that arrives more than 10 ps before a strobe is one as well.
+**A timing violation** is a bit that arrives more than 10 ps from its strobe, or an address more than 25 ps from the clock. Within that a DDR3 is good for its top speed with a memory rated one speed faster. Other memories have limits of their own, and the line says them. The line says which slower speeds allow for the farthest one ([the table](#what-that-is-good-for)). A clock that arrives more than 10 ps before a strobe is one as well.
 
 | Where | What says it |
 |---|---|
@@ -171,16 +179,16 @@ A board without a DDR hears nothing of it.
 A line for each group and one for all (of the board in the picture):
 
 ```
-  DDR group command_address, U3 to U4: 27 net(s), 24 of them more than 10 ps from their clock, the farthest 132 ps; now 13, the farthest 105 ps: were it a DDR3, good at 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1333 (AMD UG933); 4 on F.Cu, 3 on In2.Cu, 2 on In1.Cu, 1 on In4.Cu, 17 from layer to layer; no more ground for the clock: RAM_D12 and RAM_D14 beside it; RAM_A4 74 ps (12.8 mm) too early (RAM_A8 and RAM_A12 beside it), RAM_WE# 3 ps (0.4 mm) too late, RAM_A5 9 ps (1.3 mm) too late, RAM_A0 10 ps (1.4 mm) too late, ...
-    The clock arrives 108 ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling
-  DDR group byte_lane_0, U3 to U4: 11 net(s), 10 of them more than 10 ps from their strobe, the farthest 141 ps; now 3, the farthest 55 ps: were it a DDR3, good at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1066 (AMD UG933); 2 on In2.Cu, 2 on In4.Cu, 1 on B.Cu, 1 on F.Cu, 1 on In1.Cu, 1 on In3.Cu, 3 from layer to layer; RAM_D1 45 ps (7.7 mm) too early (RAM_D10 and RAM_UDQS+ beside it), RAM_D3 43 ps (6.1 mm) too early (RAM_CKE and RAM_D8 beside it), RAM_D5 11 ps (1.5 mm) too early (RAM_LDM and RAM_D7 beside it)
-  DDR group byte_lane_1, U3 to U4: 11 net(s), 8 of them more than 10 ps from their strobe, the farthest 85 ps; now 0, the farthest 4 ps: were it a DDR3, good at its top speed (AMD UG933); 2 on B.Cu, 2 on In4.Cu, 1 on In1.Cu, 1 on In2.Cu, 5 from layer to layer
-  Lengths matched: 42 net(s) out of their group's limits, 16 now; 393 bump(s) on 35 net(s), 566.81 mm more track
+  DDR group command_address, U3 to U4: 27 net(s), 22 of them more than 25 ps from their clock, the farthest 132 ps; now 11, the farthest 110 ps: were it a DDR3, good at 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1333 (AMD UG933); 4 on F.Cu, 3 on In2.Cu, 2 on In1.Cu, 2 on In4.Cu, 16 from layer to layer; no more ground for the clock: RAM_D12 and RAM_D14 beside it; RAM_A4 66 ps (11.3 mm) too early (GND and /sheetHyperRAM/RAM_VDD beside it), RAM_A8 58 ps (9.9 mm) too early (RAM_A11 and RAM_A9 beside it), RAM_A2 5 ps (0.7 mm) too late, RAM_BA2 8 ps (1.2 mm) too late, RAM_A3 10 ps (1.4 mm) too late, RAM_CS# 13 ps (1.8 mm) too late, RAM_A10 22 ps (3.3 mm) too late, RAM_RAS# 26 ps (3.6 mm) too late, RAM_CAS# 29 ps (5.0 mm) too late, RAM_BA0 38 ps (5.5 mm) too late, RAM_ODT 85 ps (12.1 mm) too late
+    The clock arrives 84 ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling
+  DDR group byte_lane_0, U3 to U4: 11 net(s), 10 of them more than 10 ps from their strobe, the farthest 140 ps; now 2, the farthest 33 ps: were it a DDR3, good at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1333, 800 Mb/s with a memory rated 1066 (AMD UG933); 2 on In1.Cu, 2 on In2.Cu, 2 on In4.Cu, 1 on B.Cu, 1 on F.Cu, 1 on In3.Cu, 2 from layer to layer; RAM_D1 21 ps (3.5 mm) too early (RAM_D10 and RAM_UDQS+ beside it), RAM_D4 23 ps (3.3 mm) too late
+  DDR group byte_lane_1, U3 to U4: 11 net(s), 9 of them more than 10 ps from their strobe, the farthest 85 ps; now 0, the farthest 4 ps: were it a DDR3, good at its top speed (AMD UG933); 2 on B.Cu, 2 on In4.Cu, 1 on In1.Cu, 1 on In2.Cu, 5 from layer to layer
+  Lengths matched: 41 net(s) out of their group's limits, 13 now; 349 bump(s) on 34 net(s), 462.2 mm more track
 ```
 
-Twelve addresses of this board stay too late for its clock. One of the clock's two tracks runs straight for 3 mm in all and has used what a meander there gives, and a pair can go no further than the poorer of its tracks: that is for the route to mend, not for a meander.
+Nine addresses of this board stay too late for its clock. One of the clock's two tracks runs straight for 3 mm in all and has used what a meander there gives, and a pair can go no further than the poorer of its tracks: that is for the route to mend, not for a meander.
 
-Every net that stays outside its limits is named, with how much and what stands beside it: "too early" by so many picoseconds beyond the 10 it is allowed. A strobe or a clock that has gone astray, and not its nets, is named as a fault of the routing. The autorouter says both again in its last lines, and in its summary (`memory`, `memory_timing`, `lengths_left`; of the pairs `pairs_left`, `round_ways` and `not_side_by_side`). In `JSON_SUMMARY`, the last line of `match_lengths.py`, a group (`groups`) has
+Every net that stays outside its limits is named, with how much and what stands beside it: "too early" by so many picoseconds beyond what it is allowed. A strobe or a clock that has gone astray, and not its nets, is named as a fault of the routing. The autorouter says both again in its last lines, and in its summary (`memory`, `memory_timing`, `lengths_left`; of the pairs `pairs_left`, `round_ways` and `not_side_by_side`). In `JSON_SUMMARY`, the last line of `match_lengths.py`, a group (`groups`) has
 
 | Field | Meaning |
 |---|---|

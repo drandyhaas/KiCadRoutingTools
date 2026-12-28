@@ -3509,9 +3509,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    laid; the autorouter's own route steps leave it to this one, as a route step given
    `--defer-audits` leaves it to a later one.
 9. **The lengths matched** (`autoroute.match_lengths`, `match_lengths.py`): the nets of the
-   board's own length and skew rules drawn equally long, those of its DDR memories to
-   arrive within 10 ps of their strobe or clock, and the two lines of each fast
-   differential pair to within 0.1 mm of each other. The short ones get meanders
+   board's own length and skew rules drawn equally long, the bits of its DDR memories to
+   arrive within 10 ps of their strobe, the addresses within 25 ps of the clock, and the two
+   lines of each fast differential pair to within 0.1 mm of each other. The short ones get meanders
    where they run straight and the ground beside them is free, and where a net of a memory
    lacks ground, single tracks of the same memory step aside for it: after the stairs, which
    make a net longer than it need be, and before the power tracks and the ground, which
@@ -4128,9 +4128,9 @@ python3 py_tools/check_memory.py routed.kicad_pcb [--tolerance PS]
 It prints a line for each byte and for the addresses (their layers, and how far from the
 strobe or the clock the farthest net arrives), then the verdict: `SUCCESS` in one line, or a
 `WARNING` that names each byte that is not on one layer, net by net with its layers and vias,
-and each net out of time with the speeds of a DDR3 that allow for it. `--tolerance` (default
-10): how many ps from its strobe a bit may arrive, and an address from its clock. Exit code 1
-with a warning, 0 without one or without a DDR. The last line is `JSON_SUMMARY`: `good`, and
+and each net out of time with the speeds of a DDR3 that allow for it. `--tolerance`:
+how many ps from its strobe a bit may arrive, and an address from its clock (without it 10
+and 25). Exit code 1 with a warning, 0 without one or without a DDR. The last line is `JSON_SUMMARY`: `good`, and
 `groups` as [Matched Lengths](matched-lengths.md#what-you-get) has them. What a layer and what a
 violation is: [there](matched-lengths.md#is-the-memory-routed-as-it-should-be).
 

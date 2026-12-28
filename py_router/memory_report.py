@@ -7,8 +7,8 @@ should be routed on the same layer". The layers of a net are those that its way 
 a ball and its via, is none of them (SHORT). A byte with a net on another layer than its strobe, or with one that changes its layer on the way, is a
 warning. Addresses and commands are no byte: of them the layers are told, and nothing is warned of.
 
-IN TIME. Each net arrives within so many ps of its strobe, an address of the clock (match_lengths.TOLERANCE: what AMD's UG933 allows a DDR3 at its top speed).
-One that does not is a violation, said with the speeds of a DDR3 that allow for it, or with the limit published for its kind of memory (match_lengths.LIMITS); where the
+IN TIME. Each bit arrives within match_lengths.TOLERANCE ps of its strobe, each address within ADDRESSES ps of the clock: with a memory rated 1600 AMD's UG933
+allows a DDR3 more than that at its top speed. One that does not is a violation, said with the speeds of a DDR3 that allow for it, or with the limit published for its kind of memory (match_lengths.LIMITS); where the
 names of its nets say no kind, that is said, and what is published for others. The same guide wants the clock's way no shorter than a strobe's.
 
 The words are the same wherever they are said: by match_lengths.py after its step, by autoroute.py of the board it ships, in the plugin's Autorouter
@@ -21,10 +21,12 @@ from signal_time import EDGE
 SHORT = EDGE / 6
 #: How many of a group's nets out of time are named
 NAMED = 12
-#: Said once, where there is a warning of the kind: of the layers; of the times, the limit being that of a DDR3's top speed, or another; and whose limits those are
+#: Said once, where there is a warning of the kind: of the layers; of the times, by one limit or by one for the bits and one for the addresses, and what a DDR3 is
+#: good for within them; and whose limits those are
 WHY_LAYERS = 'LAYERS: on one layer all nets of a byte run at one speed, beside one plane, through vias alike; AMD UG863 asks for it.'
 WHY_TIMING = 'TIMING: more than {:g} ps from the strobe, an address from the clock, is a violation'
-TOP = ': a DDR3 at its top speed allows no more (AMD UG933); what is allowed else is said above'
+WHY_TWO = 'TIMING: more than {:g} ps from the strobe, an address more than {:g} from the clock, is a violation'
+TOP = ': within that a DDR3 is good for {} Mb/s with a memory rated {} (AMD UG933); what is allowed else is said above'
 OTHERS = "The names of its nets do not say what kind of memory it is: the speeds are a DDR3's. AMD's Versal (UG863) allows a bit 100 ps from its strobe with DDR4 and LPDDR4, 50 ps with DDR5."
 
 
@@ -63,7 +65,7 @@ def read(pcb, board, tolerance=None, before=None):
     its strobe or clock before the lengths were matched}. [] where there is none"""
     import match_lengths as ML
     from signal_time import SignalTime
-    groups, times = [g for wave in ML.dram_groups(pcb, board, tolerance or ML.TOLERANCE) for g in wave], SignalTime(pcb)
+    groups, times = [g for wave in ML.dram_groups(pcb, board, tolerance) for g in wave], SignalTime(pcb)
     for g in groups:
         g.read(pcb, times)
     said = [ML.said_of(g, pcb) for g in groups]
@@ -114,10 +116,15 @@ def _layers_line(g):
     return f"{len({layer for on, _v in nets.values() for layer in on})} layers, {strobe}" + (f'; {rest}' if rest else '')
 
 
-def _timing_line(g, limit):
-    """the nets of a group that arrive more than LIMIT ps from its strobe or clock, the farthest first"""
+def _limit(g):
+    """how many ps from its strobe or clock a net of the group may arrive"""
+    return (g['window'][1] - g['window'][0]) / 2
+
+
+def _timing_line(g):
+    """the nets of a group that arrive farther from its strobe or clock than they may, the farthest first"""
     from match_lengths import good_for_words
-    left = sorted(g['left'].items(), key=lambda t: -abs(t[1]['ps']))
+    limit, left = _limit(g), sorted(g['left'].items(), key=lambda t: -abs(t[1]['ps']))
     was = f" ({g['worst'][0]:.0f} before their lengths were matched)" if g['worst'][0] - g['worst'][1] > 0.5 else ''
     return (f"{len(left)} of {g['nets'] - g['open']} nets more than {limit:g} ps from " + (f"the {g['lead']['is']}, the farthest {g['worst'][1]:.0f} ps{was}: {good_for_words(g)}" if g['lead']['nets']
                                                                                            else f"one another (no {g['lead']['is']} among them)")
@@ -130,8 +137,11 @@ def verdict(groups):
     its = [g for g in groups if 'layers' in g]
     if not its:
         return True, []
-    limit = next(((g['window'][1] - g['window'][0]) / 2 for g in its if g['window'][1] is not None), 0.0)
-    top = 0 < limit <= min(min(by.values()) for rates in ALLOWED.values() for by in rates.values())
+    most = {'strobe': None, 'clock': None}          # (the limit of the bits, and of the addresses)
+    most.update((g['lead']['is'], _limit(g)) for g in its if g['window'][1] is not None)
+    limits = sorted({v for v in most.values() if v is not None})
+    limit, top = min(limits, default=0.0), max(ALLOWED['strobe'])
+    rated = next((m for m in sorted(ALLOWED['strobe'][top]) if limits and all(v is None or v <= ALLOWED[by][top][m] for by, v in most.items())), None)
     bytes_, nets, open_ = [g for g in its if g['lead']['is'] == 'strobe'], sum(g['nets'] - g['open'] for g in its), sum(g['open'] for g in its)
     apart, late = [g for g in bytes_ if g['layers']['nets'] and not g['layers']['one']], [g for g in its if g['left']]
     clock = {g['name']: -g['lead']['after_strobes_ps'] for g in its if g['lead'].get('after_strobes_ps', 0.0) < -max(limit, LIMITS.get(g['memory'], (0,))[-1])}
@@ -141,12 +151,13 @@ def verdict(groups):
     said += ['the clock before a strobe'] if clock else []
     said += [f"{open_} net{'' if open_ == 1 else 's'} not joined"] if open_ else []
     if not (apart or late or clock or open_):
-        return True, [f"DDR memory: SUCCESS, {', '.join(said)} (within {limit:g} ps" + (", AMD's limit for a DDR3 at its top speed, UG933)" if top else ')')]
+        return True, [f"DDR memory: SUCCESS, {', '.join(said)} (" + (f"bits within {most['strobe']:g} ps, addresses within {most['clock']:g}" if len(limits) > 1 else f'within {limit:g} ps')
+                      + (f': good for a DDR3 at {top} Mb/s with a memory rated {rated}, AMD UG933)' if rated else ')')]
     out = [f"DDR memory: WARNING, {', '.join(said)}"]
     out += [f"  LAYERS {g['name']}: {_layers_line(g)}" for g in apart]
     for g in its:
-        out += [f"  TIMING {g['name']}: {_timing_line(g, limit)}"] if g in late else []
+        out += [f"  TIMING {g['name']}: {_timing_line(g)}"] if g in late else []
         out += [f"  TIMING {g['name']}: the clock arrives {clock[g['name']]:.0f} ps before a strobe; {clock_first(g)}"] if g['name'] in clock else []
     out += ['  ' + WHY_LAYERS] if apart else []
-    out += ['  ' + WHY_TIMING.format(limit) + (TOP if top else '') + '.'] if late or clock else []
+    out += ['  ' + (WHY_TWO.format(most['strobe'], most['clock']) if len(limits) > 1 else WHY_TIMING.format(limit)) + (TOP.format(top, rated) if rated else '') + '.'] if late or clock else []
     return False, out + (['  ' + OTHERS] if late and not all(g['memory'] for g in late) else [])

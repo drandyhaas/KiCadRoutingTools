@@ -59,8 +59,8 @@ class Ground:
         return tuple(sorted((n, mate))) if mate in self.groups else (n,)
 
     def needs(self, q):
-        """{net: how many ps later it is to arrive} of a party: a lead half the limit before the last net of its group, any other as long before the lead"""
-        has, aim = self.tuner.has, lambda n, g: (self.last if n in g.leads else self.level)[id(g)] - g.high / 2 + (0.0 if n in g.leads else self.sure)
+        """{net: how many ps later it is to arrive} of a party: a lead a group's AIM before the last net of it, any other as long before the lead"""
+        has, aim = self.tuner.has, lambda n, g: (self.last if n in g.leads else self.level)[id(g)] - g.aim + (0.0 if n in g.leads else self.sure)
         out = {n: max(0.0, *(aim(n, g) - has(n, 'ps') for g in self.groups[n])) for n in q if n in self.groups}
         # (a rule may ask for more, and lets none get longer than it says: a mm of track takes 5 to 8 ps)
         out = {n: max(ps, 7.0 * (self.held[n][0] - has(n, 'mm'))) if n in self.ruled else ps for n, ps in out.items()}
@@ -444,8 +444,8 @@ class Ground:
         out, got = [], self.got()
         for q in self.order:
             lack = max(ps - got[n] for n, ps in self.needs(q).items())
-            late = lambda n: any(off[m][0] > g.high / 2 + 0.5 for g in self.groups[n] for m in self.wave.timed(g) if m in off)       # noqa: E731
-            early = lambda n: n in off and off[n][0] < 1.0 - off[n][1] / 2                                   # noqa: E731
+            late = lambda n: any(off[m][0] > g.aim + 0.5 for g in self.groups[n] for m in self.wave.timed(g) if m in off)       # noqa: E731
+            early = lambda n: n in off and off[n][0] < 1.0 - self.groups[n][-1].aim                              # noqa: E731
             if lack > 3 * self.worth and (any(late(n) for n in q if n in self.leads) or any(early(n) for n in q if n not in self.leads)):
                 out.append((q[0] not in self.leads, -lack, q))
         return [(q, -less) for _lead, less, q in sorted(out)]

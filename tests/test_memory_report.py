@@ -11,7 +11,7 @@ on the front, so a net on the back has a via and a millimetre of track at either
    vias, and the strobe's; a piece at an end longer than a sixth of an edge is a layer of its own;
 3. addresses on two layers: said, no warning;
 4. a bit, an address, a clock that arrives before a strobe: out of time, named, with the speeds that allow for it, whose limits those are and what another kind of memory
-   has; the first line stays short enough for the plugin's tab; with a larger --tolerance none is;
+   has; an address may be as late as a bit may not; the first line stays short enough for the plugin's tab; with a larger --tolerance none is;
 5. a net that no track joins: said, and no success;
 9. what kind of memory it is: as the names of its nets say it, or by a net that only one kind has; its own limits then, for its clock too; where the names say nothing, that is said;
 6. a strobe whose two tracks run on two layers;
@@ -87,8 +87,8 @@ def run(name, *args):
 
 def layers(td):
     good, lines, _g = said(board(td, 'front'))
-    check('1. all on the front, in time: SUCCESS, one line', good and lines == ["DDR memory: SUCCESS, each byte on one layer with its strobe, every net in time (within 10 ps, AMD's limit for a "
-                                                                          'DDR3 at its top speed, UG933)'], str(lines))
+    check('1. all on the front, in time: SUCCESS, one line', good and lines == ["DDR memory: SUCCESS, each byte on one layer with its strobe, every net in time (bits within 10 ps, addresses "
+                                                                          'within 25: good for a DDR3 at 1333 Mb/s with a memory rated 1600, AMD UG933)'], str(lines))
     good, lines, g = said(board(td, 'back', byte=BACK, orders=BACK))
     check('1. all on the back: the same, and the pieces beside the pads are no layer', good and len(lines) == 1 and g['byte_lane_0']['layers']['one'] == 'B.Cu'
           and set(map(str, g['byte_lane_0']['layers']['nets'].values())) == {"[['B.Cu'], 2]"}, f"{lines} {g['byte_lane_0']['layers']}")
@@ -122,9 +122,15 @@ def times(td):
     check('4. a bit and an address too late: named, with the speeds that allow for it', not good and '2 of 15 nets out of time' in lines[0]
           and '1 of 8 nets more than 10 ps from the strobe, the farthest' in bit and 'were it a DDR3, good at 1333 Mb/s with a memory rated 1866' in bit and 'beyond the 10 ps: DDR_DQ4 ' in bit
           and bit.endswith('too late') and 'DDR_A1 ' in address and 'each byte on one layer with its strobe' in lines[0], '\n'.join(lines))
-    check('4. ...and what a violation is, once, whose limits those are and what is published for other memories, with no word on layers', lines[-2].startswith('  TIMING: more than 10 ps from the strobe')
-          and 'is a violation: a DDR3 at its top speed allows no more (AMD UG933)' in lines[-2] and "the speeds are a DDR3's" in lines[-1] and 'LPDDR4' in lines[-1] and 'UG863' in lines[-1]
+    check('4. ...and what a violation is, once, whose limits those are and what is published for other memories, with no word on layers', lines[-2].startswith('  TIMING: more than 10 ps from the strobe, an address more than 25 from the clock, is a violation: ')
+          and 'within that a DDR3 is good for 1333 Mb/s with a memory rated 1600 (AMD UG933)' in lines[-2] and "the speeds are a DDR3's" in lines[-1] and 'LPDDR4' in lines[-1] and 'UG863' in lines[-1]
           and sum('violation' in l for l in lines) == 1 and not any('LAYERS' in l for l in lines), '\n'.join(lines))
+    for who, fine in (('DDR_A1', True), ('DDR_DQ4', False)):
+        good, lines, _g = said(board(td, 'some' + who, {who: 3.0}))
+        check(f"4. 18 ps too late: {'an address may be' if fine else 'a bit may not'}", good is fine and (fine or '1 of 15 nets out of time' in lines[0]), '\n'.join(lines))
+    good, lines, _g = said(path, 10.0)
+    check('4. one limit for both: said once, and what it is good for', 'more than 10 ps from the strobe, an address from the clock, is a violation: within that a DDR3 is good for 1333 Mb/s with a memory rated 1333'
+          in '\n'.join(lines), '\n'.join(lines))
     good, lines, _g = said(path, 200.0)
     check('4. with 200 ps none is, and nothing is said of a top speed', good and len(lines) == 1 and lines[0].endswith('every net in time (within 200 ps)'), str(lines))
     good, lines, g = said(board(td, 'early', {n: 12.0 for n in BYTE}))

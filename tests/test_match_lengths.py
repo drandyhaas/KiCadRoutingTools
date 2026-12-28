@@ -21,8 +21,9 @@ long) and W2 (30 mm); F, whom no rule names.
 9. where KiCad's own fill leaves a net open that was whole, the meanders on the layers of its pours go again, and the rest stays.
 
 A BOARD THAT DECLARES NO RULE, a controller and a memory with a byte lane, its strobe pair, and addresses with the clock:
-10. each bit arrives within 5 ps of the strobe, each address of the clock, read anew from the file (signal_time); the strobe, which is the shortest, is
-    made longer with its partner; the arms of a meander stand three widths apart; with --tolerance 30 less is laid;
+10. each bit arrives within 5 ps of the strobe, each address within 25 of the clock and is brought no nearer, read anew from the file (signal_time); the strobe,
+    which is the shortest, is made longer with its partner; the arms of a meander stand three widths apart; a --tolerance holds for both, with 30 less is laid;
+    addresses that are read twice a clock are held as near as the bits;
 11. the same nets without a strobe (a synchronous DRAM), and with a strobe but no command of a DRAM's (a HyperRAM), are left alone;
     where the board has a length rule for two of its bits, they stay inside it and all others are matched as without it;
 12. a bit more than three times as late as the others: they are not drawn out to it, and it is named; a strobe that long, and bits without the
@@ -388,8 +389,8 @@ def without_rules(td):
     out = os.path.join(td, 'ddr_out.kicad_pcb')
     pcb, said, text = step(src, out)
     was, now, mm = arrivals(src), arrivals(out), lengths(pcb)
-    check('10. each bit within 5 ps of the strobe, each address of the clock', from_lead(was, LANE, 'DDR_DQS0') > 35 and from_lead(now, LANE, 'DDR_DQS0') <= 5
-          and from_lead(now, ORDERS, 'DDR_CK') <= 5 and [g['apart'][1] for g in said['groups']] == [0, 0] and not any(g['declared'] for g in said['groups']),
+    check('10. each bit within 5 ps of the strobe, each address within 25 of the clock and brought no nearer', from_lead(was, LANE, 'DDR_DQS0') > 35 and from_lead(now, LANE, 'DDR_DQS0') <= 5
+          and from_lead(was, ORDERS, 'DDR_CK') > 25 >= from_lead(now, ORDERS, 'DDR_CK') > 20 and [g['apart'][1] for g in said['groups']] == [0, 0] and not any(g['declared'] for g in said['groups']),
           f'{now} {str(said)[:300]}')
     check('10. the strobe, the shortest of them, is made longer', now['DDR_DQS0_P'] > was['DDR_DQS0_P'] + 25, f"{was['DDR_DQS0_P']} {now['DDR_DQS0_P']}")
     kinds, broken = grade(out)
@@ -403,6 +404,15 @@ def without_rules(td):
     check('6. a memory matched already stays as it is', copper(again) == copper(pcb) and twice['tuned'] == 0, str(twice)[:200])
     _w, less, _t = step(src, os.path.join(td, 'ddr30.kicad_pcb'), '--tolerance', '30')
     check('10. with 30 ps less is laid', 0 < less['added_mm'] < said['added_mm'] / 2, f"{less['added_mm']} {said['added_mm']}")
+    step(src, os.path.join(td, 'ddr10.kicad_pcb'), '--tolerance', '10')
+    ten = arrivals(os.path.join(td, 'ddr10.kicad_pcb'))
+    check('10. ...with 10 ps the addresses are as near to the clock as the bits to the strobe', from_lead(ten, ORDERS, 'DDR_CK') <= 5 and from_lead(ten, LANE, 'DDR_DQS0') <= 5, str(ten))
+    ca = lambda last: {'DDR_CK_P': (17, 0), 'DDR_CK_N': (17.125, 0), 'DDR_CKE': (16, 0), **{f'DDR_CA{k}': (18 + k, 0) for k in range(last + 1)}}       # noqa: E731
+    held = {what: {g.by: (g.high, g.aim, g.stay, g.lines) for w in ML.dram_groups(read(f), f, given) for g in w} for what, given, f in (
+        ('with a bank', None, src), ('over CA0 to CA5', None, memory(td, 'ca5', {**LANE, **ca(5)})), ('over CA0 to CA9', None, memory(td, 'ca9', {**LANE, **ca(9)})), ('told', 30, src))}
+    check('10. addresses read once a clock are held to 25 ps, those read twice to 10 as the bits are; the two lines of the clock to 10; and all to what --tolerance says', held == {
+        'with a bank': {'strobe': (10, 5, 10, 10), 'clock': (25, 24, 50, 10)}, 'over CA0 to CA5': {'strobe': (10, 5, 10, 10), 'clock': (25, 24, 50, 10)},
+        'over CA0 to CA9': {'strobe': (10, 5, 10, 10), 'clock': (10, 5, 10, 10)}, 'told': {'strobe': (30, 15, 30, 30), 'clock': (30, 15, 30, 30)}}, str(held))
     # (nothing laid of the lane but its strobe, and of the addresses all but one)
     src_ = memory(td, 'bare', {n: v for n, v in {**LANE, **ORDERS}.items() if 'DQ' not in n or 'DQS' in n and n != 'DDR_DM0'})
     pcb = read(src_)
@@ -416,11 +426,11 @@ def without_rules(td):
     apart = os.path.join(td, 'apart_out.kicad_pcb')
     step(memory(td, 'apart', {**LANE, **far_ck}), apart)
     now = arrivals(apart)
-    check('10. a clock whose two tracks run apart: each is made longer, and they arrive together', from_lead(now, far_ck, 'DDR_CK') <= 5
-          and abs(now['DDR_CK_P'] - now['DDR_CK_N']) <= 5 and now['DDR_CK_P'] > 195, str({n: now[n] for n in far_ck}))
+    check('10. a clock whose two tracks run apart: each is made longer, and they arrive together', from_lead(now, far_ck, 'DDR_CK') <= 25
+          and abs(now['DDR_CK_P'] - now['DDR_CK_N']) <= 5 and now['DDR_CK_P'] > 188, str({n: now[n] for n in far_ck}))
     # (the same clock, its one track between walls but for 1.5 mm of its way)
     walls = [(f'G{x0}{dy}', 'F.Cu', x0, 76 + dy, x1, 76 + dy) for x0, x1 in ((11, 24), (25.5, 39)) for dy in (-0.45, 0.45)]
-    _p, said, text = step(memory(td, 'held_ck', {**LANE, **far_ck, 'DDR_CK_N': (18, 0)}, walls), os.path.join(td, 'held_ck_out.kicad_pcb'))
+    _p, said, text = step(memory(td, 'held_ck', {**LANE, **far_ck, 'DDR_CK_N': (18, 0), 'DDR_A2': (19, 16)}, walls), os.path.join(td, 'held_ck_out.kicad_pcb'))
     lead = next(g['lead'] for g in said['groups'] if 'command' in g['name'])
     check('10. ...of a clock that can go no further what the track with the least ground has, and what stands beside that', lead.get('straight_mm') == 30
           and 0 < lead['given_mm'] - 0.1 < lead['gives_mm']['as_it_stands'] < 5 and lead['in_the_way'][0]['net'].startswith('G') and 'no more ground for the clock: G' in text, f'{lead} {text[-900:]}')
@@ -444,7 +454,7 @@ def without_rules(td):
     check('11. a net a few nanometres out: said with its digits, and the right way', '0.000004 too long' in ML.line_of({**said_, 'left': {'N': {'mm': 4e-6}}})
           and '0.000004 too short' in ML.line_of({**said_, 'left': {'N': {'mm': -4e-6}}}) and '1.50 too long' in ML.line_of({**said_, 'left': {'N': {'mm': 1.5}}}),
           ML.line_of({**said_, 'left': {'N': {'mm': 4e-6}}}))
-    check('11. ...the others within the limit of the strobe', from_lead(now, free, 'DDR_DQS0') <= 10 and from_lead(now, ORDERS, 'DDR_CK') <= 5, str(now))
+    check('11. ...the others within the limit of the strobe', from_lead(now, free, 'DDR_DQS0') <= 10 and from_lead(now, ORDERS, 'DDR_CK') <= 25, str(now))
     # (a rule leaves DQ0 0.05 mm, less than the smallest bump there is)
     rule = '(version 1)\n(rule "own" (condition "A.NetName == \'DDR_DQ0\'") (constraint length (max 30.05mm)))\n'
     pcb, said, _t = step(memory(td, 'hair', all_, rules=rule), os.path.join(td, 'hair_out.kicad_pcb'))
@@ -465,9 +475,9 @@ def without_rules(td):
     check('12. a strobe far too long: a fault of the routing, with its numbers, and the bits are with one another', lane.get('fault', {}).get('ps', 0) > 100 and lane['fault']['mm'] > 15
           and lane['fault']['together'] == 9 and max(bits) - min(bits) <= 20 and 'FAULT OF THE ROUTING: the strobe DDR_DQS0_N / DDR_DQS0_P arrives' in text, f'{lane} {now} {text[-900:]}')
     # (DQ0 between walls but for 1.4 mm of its way, and on to a resistor 20 mm further; A0 between walls all the way to the memory nearer by, and but
-    # for 1.5 mm from there to the one behind it)
+    # for 1.5 mm from there to the one behind it; three others so late that the clock goes farther from A0 than it may be)
     walls = [(f'G{x0}{dy}', 'F.Cu', x0, y + dy, x1, y + dy) for y, x0, x1 in ((4, 11, 24), (4, 25.4, 39), (52, 11, 39), (52, 41, 54), (52, 55.5, 69)) for dy in (-0.45, 0.45)]
-    src = memory(td, 'two', {**LANE, **ORDERS, 'DDR_CKE': (16, 8)}, [*walls, ('DDR_DQ0', 'F.Cu', 40, 4, 60, 4)], on=[*ORDERS])
+    src = memory(td, 'two', {**LANE, **ORDERS, 'DDR_A1': (13, 12), 'DDR_BA0': (14, 12), 'DDR_CKE': (16, 12)}, [*walls, ('DDR_DQ0', 'F.Cu', 40, 4, 60, 4)], on=[*ORDERS])
     said = step(src, os.path.join(td, 'two_out.kicad_pcb'))[1]
     left = {g['name'].split('_')[0] + g['name'][-3:]: g['left'] for g in said['groups']}
     d, near, far = left['byte U2'].get('DDR_DQ0', {}), *(left['command ' + u].get('DDR_A0', {}) for u in ('U2', 'U3'))
@@ -501,6 +511,9 @@ def without_rules(td):
     top, level = levels(lead(200, a=100, b=105, c=110, d=95), some(a=20.0, b=20.0, c=20.0, d=20.0), 'PN', 10)
     check('13. a lead that none can follow: they go as near to it as they can come together', top == 200 and 115 <= level <= 135, f'{top} {level}')
     check('13. without a lead: with one another', levels({'a': 100, 'b': 90, 'c': 125}, some(), '', 10)[1] in (125, 120), str(levels({'a': 100, 'b': 90, 'c': 125}, some(), '', 10)))
+    late, held = {'P': 100, 'N': 100, 'a': 140, 'b': 95, 'c': 90}, {'P': 50.0, 'N': 50.0}
+    check('13. one 40 ps late, that the others cannot all follow: the lead goes out to it where that is more than it may stay off, and stays where it is not',
+          [ML._levels(late, held, 'PN', most, aim=24) for most in (25, 50)] == [(116, 116), (100, 100)], str([ML._levels(late, held, 'PN', most, aim=24) for most in (25, 50)]))
     check("17. AMD's limits: 10 ps at every speed, 50 with a memory rated a speed or two faster, 151 nowhere",
           ML.good_for(10, 'strobe') == [(1333, 1333), (1066, 1066), (800, 800)] and ML.good_for(50, 'strobe') == [(1333, 1866), (1066, 1600), (800, 1066)]
           and ML.good_for(103, 'clock') == [(1066, 1600), (800, 1333)] and ML.good_for(151, 'clock') == [], f"{ML.good_for(50, 'strobe')} {ML.good_for(103, 'clock')}")
@@ -588,8 +601,8 @@ def the_chain(td):
                        capture_output=True, text=True, encoding='utf-8', errors='replace')
     end = json.loads(r.stdout.split('AUTOROUTE_SUMMARY: ')[1].splitlines()[0]) if 'AUTOROUTE_SUMMARY: ' in r.stdout else {}
     check('14. of a memory: how far from its strobe and its clock the farthest net arrives, and what that is good for', [t['from'] for t in end.get('memory_timing') or ()] == ['clock', 'strobe']
-          and all(5 < t['farthest_ps'][0] < 10 and t['farthest_ps'][1] <= 5 for t in end['memory_timing']) and end['lengths_left'] == {}
-          and 'AUTOROUTE: DDR memory: SUCCESS, ' in r.stdout and "AMD's limit for a DDR3 at its top speed" in r.stdout, r.stdout[-1200:])
+          and all(5 < t['farthest_ps'][0] < 10 and t['farthest_ps'][1] <= (5 if t['from'] == 'strobe' else 10) for t in end['memory_timing']) and end['lengths_left'] == {}
+          and 'AUTOROUTE: DDR memory: SUCCESS, ' in r.stdout and 'good for a DDR3 at 1333 Mb/s with a memory rated 1600, AMD UG933)' in r.stdout, r.stdout[-1200:])
     was, end, text = ends['without']
     check('14. --no-match-lengths: as it came, and no word of it', all(abs(was[n] - mm) < 1e-6 for n, (_y, mm) in WAYS.items()) and 'lengths_left' not in end
           and '"tag": "lengths"' not in text, str(was))
