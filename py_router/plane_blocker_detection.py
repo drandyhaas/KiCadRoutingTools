@@ -485,7 +485,7 @@ def _restored_piece_collides(seg: Optional[Dict], via: Optional[Dict],
     THE QUESTION IS THE COMMON ONE of every put-back
     (`rip_up_reroute._saved_route_collides`), asked beside that copper alone:
     copper to copper at the two nets' price (#1136: the classes, the .kicad_dru
-    rules), hole to hole, and hole to copper. It had a
+    rules, a rule area's value), hole to hole, and hole to copper. It had a
     geometry of its own here, which lacked first the holes' distance from each
     other and then theirs from copper. Without `config` and both nets, or on a
     board that declares no class and no rule, a pair is priced at the flat
