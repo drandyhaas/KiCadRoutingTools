@@ -1401,6 +1401,23 @@ def pins_phase(off, h, tol=0.02):
     return 0.0 if abs(best) <= tol else best
 
 
+def pin_pitch(gaps):
+    """The pitch a row's pins stand at, of the GAPS between them (0.0 where there are none). Pins drawn in mils or to a
+    thousandth of a millimetre alternate about their pitch: 0.498 and 0.5004 for a pitch of 0.5. That is the mean of the
+    gaps that are one pitch, and the multiple of 0.05 mm beside it where it stands within 2 um: stepped by the smallest
+    gap, the lattice's lines run off the outer pins, and no smallest gap is a multiple of the grid, so that the lattice
+    was laid six times as fine (qfn_lattice.grid_for)"""
+    if not gaps:
+        return 0.0
+    least = min(gaps)
+    one = [g for g in gaps if g < least + 0.03]
+    if max(one) - least < 1e-6:
+        return least
+    mean = sum(one) / len(one)
+    near = round(round(mean / 0.05) * 0.05, 2)
+    return near if abs(near - mean) <= 0.002 else mean
+
+
 def qfn_geometry(fp, tol=0.02):
     """A ROW PART, its pins on two faces or more (a QFN, a QFP, a two-row connector): its pins in rows along the sides of a rectangle, every pin's pad longer
     across its row than along it, and what stands inside the rows -- one net at most (an exposed pad, or its pieces),
@@ -1438,8 +1455,8 @@ def qfn_geometry(fp, tol=0.02):
     def gaps(ps, ax):
         v = sorted(getattr(p, 'global_x' if ax == 0 else 'global_y') for p in ps)
         return [b - a for a, b in zip(v, v[1:]) if b - a > tol]
-    px = min([g for f in ('N', 'S') if f in faces for g in gaps(faces[f], 0)] or [0.0])
-    py = min([g for f in ('W', 'E') if f in faces for g in gaps(faces[f], 1)] or [0.0])
+    px = pin_pitch([g for f in ('N', 'S') if f in faces for g in gaps(faces[f], 0)])
+    py = pin_pitch([g for f in ('W', 'E') if f in faces for g in gaps(faces[f], 1)])
     if not px and not py:
         return None
     px, py = px or py, py or px
@@ -1489,7 +1506,7 @@ def _one_row(fp, toward=None, tol=0.02):
         if any(half(p)[ac] <= half(p)[ax] for p in pins) or max(at(p)[ac] - half(p)[ac] for p in pins) >= min(at(p)[ac] + half(p)[ac] for p in pins):
             continue
         v = sorted(at(p)[ax] for p in pins)
-        pitch = min((b - a for a, b in zip(v, v[1:]) if b - a > tol), default=0.0)
+        pitch = pin_pitch([b - a for a, b in zip(v, v[1:]) if b - a > tol])
         if not pitch:
             return None
         far = toward is not None and toward[ac] > c[ac]
