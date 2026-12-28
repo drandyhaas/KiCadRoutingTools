@@ -21,15 +21,13 @@ the doubled stretch stops and joins them there. Checked:
      the middle, one on another layer, a middle whose tail carries the net's
      via, and an overlap that starts further up the middle than its end stub;
   3. the issue's route end to end: no Z* net has copper laid along itself,
-     and the pairs' records are what they were. Since #1441 corrected the
-     coupled middle's search, Z9 no longer routes as a pair here and its
-     doubled leg is gone; and since a hybrid leg's lane is priced rather than
-     rewarded (grid_router 0.24.5), Z0_P keeps beside its partner and no leg
-     of this route runs along its middle at all, so the route folds nothing;
-     and since a pair is asked whether the pieces of a net still to come can
-     MEET past it (ways_on) rather than each go on by itself, Z1 is left to
-     the single-ended follow-up and Z6 is laid another way: three nets are cut
-     apart for good on this board where seven were;
+     and each pair's record says what its copper on the shipped board does:
+     the skew that is measured there, `matched` where that is within the
+     tolerance and `unmatched` where it is not, and no verdict of a pair that
+     was not laid as one. (Which pairs are laid, and how, is the router's to
+     change. Since #1441 corrected the coupled middle's search and a hybrid
+     leg's lane is priced rather than rewarded, no leg of this route runs
+     along its middle any more, and the route folds nothing.)
   4. the fold IN the route step, which 3 no longer reaches: the same command
      with leg coupling off (KICAD_HYBRID_COUPLE=0, its declared off switch),
      where legs route unguided and several run back along their own middle.
@@ -151,11 +149,15 @@ def left_alone():
     ok(fold(middle(), leg(), [], (9,))[2] == {}, "a net that is not asked for")
 
 
+TOLERANCE = 0.127
+
+
 def route_z(td, name, **env):
     """The issue's command on a copy of glasgow_revC, with `env` over this
     process's environment (KICAD_HYBRID_COUPLE taken from `env` alone): its
-    log, its intra-pair records by pair, and each Z* net's copper laid along
-    itself on the shipped board."""
+    log, its intra-pair records by pair (with `shipped`, the skew of the
+    pair's copper on the shipped board, and `outcome`, how the step says it
+    was laid), and each Z* net's copper laid along itself on that board."""
     src = os.path.join(REPO, 'kicad_files', 'glasgow_revC.kicad_pcb')
     board, out = (os.path.join(td, f'{name}_{x}.kicad_pcb') for x in ('in', 'out'))
     summary = os.path.join(td, f'{name}_out.json')
@@ -166,18 +168,32 @@ def route_z(td, name, **env):
     r = check(PY + [os.path.join(REPO, 'py_router', 'route_diff.py'), board, out,
                     '--nets', '/IO_Banks/Z*', '--diff-pair-gap', '0.2', '--clearance', '0.1',
                     '--grid-step', '0.025', '--diff-pair-intra-match',
-                    '--length-match-tolerance', '0.127', '--json-out', summary],
+                    '--length-match-tolerance', str(TOLERANCE), '--json-out', summary],
               accept=True, timeout=1800, env=child)
     log = r.stdout or ''
     with open(evidence(summary, 'the summary'), encoding='utf-8') as fh:
         doc = json.load(fh)
     recs = {x['pair']: x for x in doc.get('intra_pair_matching') or []}
     from kicad_parser import parse_kicad_pcb
-    from net_queries import net_self_overlap
+    from net_queries import diff_pair_skew, net_self_overlap
     pcb = parse_kicad_pcb(evidence(out, 'the routed board'))
+    ids = {n.name: i for i, n in pcb.nets.items()}
+    for row in doc.get('pair_reports') or []:
+        recs.setdefault(row['pair'], {}).update(
+            outcome=row['outcome'],
+            shipped=diff_pair_skew(pcb, ids[row['p_net']], ids[row['n_net']])['skew_mm'])
     laid = {n.name: net_self_overlap(pcb, n.net_id)[0] for n in pcb.nets.values()
             if n.name.startswith('/IO_Banks/Z')}
     return log, recs, laid
+
+
+def says_what_ships(rec):
+    """Whether a pair's record says what its copper on the shipped board does."""
+    status, mm, real = rec.get('status'), rec.get('delta_mm'), rec.get('shipped')
+    if rec.get('outcome') != 'coupled':
+        return status == 'not-matchable'
+    return (real is not None and mm is not None and abs(mm - real) < 1e-3
+            and status in (('matched', 'within-tolerance') if real <= TOLERANCE else ('unmatched',)))
 
 
 def the_route(td):
@@ -185,11 +201,11 @@ def the_route(td):
     log, recs, laid = route_z(td, 'route')
     ok('Self-overlap:' not in log and not any(x.get('self_overlap_mm') for x in recs.values()),
        "no pair has copper laid along itself")
-    want = {'/IO_Banks/Z0': ('matched', 0.0006), '/IO_Banks/Z1': ('not-matchable', None),
-            '/IO_Banks/Z3': ('within-tolerance', 0.02), '/IO_Banks/Z6': ('matched', 0.0015),
-            '/IO_Banks/Z8': ('unmatched', 0.1758)}
-    got = {k: (recs.get(k, {}).get('status'), recs.get(k, {}).get('delta_mm')) for k in want}
-    ok(got == want, f"the pairs' records are what they were: {got}")
+    wrong = {k: v for k, v in recs.items() if not says_what_ships(v)}
+    ok(len(recs) == 13 and not wrong,
+       f"each of the 13 pairs' records says what its copper on the shipped board does: "
+       f"{len(recs)} records, {wrong or 'none wrong'}")
+    ok(any(v.get('status') == 'matched' for v in recs.values()), "and the step has matched some")
     ok(laid and not any(laid.values()),
        f"and no Z* net on the shipped board reads any: {[k for k, v in laid.items() if v]}")
 
