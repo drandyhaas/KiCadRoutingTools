@@ -16,6 +16,8 @@ is doing from the machine-readable lines it prints:
                          autoroute.chain_with_the_buses)
   AUTOROUTE_DECISION  -> what the chain chose about a step and why (the rung
                          kept, a route pass kept or not)
+  AUTOROUTE_OUTPUT    -> the best board so far, which stands at the output:
+                         what Apply takes from a run that is stopped
   AUTOROUTE_SUMMARY   -> the shipped board, its open nets and DRC
 
 Selecting a row shows its command line, decisions, summary and log tail. The
@@ -84,7 +86,7 @@ def _drc_text(g):
         return f"{g.get('drc')} real DRC"
 
 EVENT_TOKENS = ('AUTOROUTE_PLAN', 'AUTOROUTE_STEP', 'AUTOROUTE_DECISION',
-                'AUTOROUTE_SUMMARY', 'AUTOROUTE_ANALYSIS')
+                'AUTOROUTE_OUTPUT', 'AUTOROUTE_SUMMARY', 'AUTOROUTE_ANALYSIS')
 
 _STATE_COLOURS = {
     'running': wx.Colour(0, 90, 200),
@@ -374,7 +376,7 @@ class AutorouteTab(wx.Panel):
         self.rows = []              # one dict per checklist row
         self.between = None         # (what the run does between two steps, as it says it)
         self.plan = None
-        self.summary = None
+        self.summary = self.stands = None
         self.decisions = []
         self.other_lines = []       # the child's prose (and any traceback)
         self.returncode = None
@@ -708,6 +710,9 @@ class AutorouteTab(wx.Panel):
             if row is not None:
                 row.setdefault('decisions', []).append(p)
             return True
+        if tok == 'AUTOROUTE_OUTPUT':
+            self.stands = p
+            return True
         if tok == 'AUTOROUTE_SUMMARY':
             self.summary = p
             return True
@@ -982,8 +987,17 @@ class AutorouteTab(wx.Panel):
         s = self.summary or {}
         ok = (self.returncode == 0 and s.get('output') and os.path.isfile(s['output']))
         if self._stopped:
-            self.set_status(f"Stopped after {el}; the work folder keeps what ran.")
-            self._summary_value = "Stopped: no result to apply."
+            b = self.stands or {}
+            ok = bool(b) and os.path.isfile(b['output'])
+            if ok:
+                # (the best board of the passes that had ended, without the steps after it)
+                self.summary = dict(b, final_tag=b['tag'], final_step='the best board so far')
+                self.set_status(f"Stopped after {el}. The best board so far, {b['tag']}: {b['open']} open net(s), "
+                                f"{_drc_text(b)}. Review, then Apply Result to Board, or run it again.")
+                self._summary_value = (f"Stopped before it was done. {self._final_summary(self.summary)}")
+            else:
+                self.set_status(f"Stopped after {el}; the work folder keeps what ran.")
+                self._summary_value = "Stopped before a route pass had ended: no result to apply."
             self._render_info()
         elif ok:
             chains = s.get('chains') or {}
@@ -1011,7 +1025,7 @@ class AutorouteTab(wx.Panel):
                 + "--- its last output ---\n" + "\n".join(tail))
             self._shown_row = None
             self._render_info()
-        self.apply_btn.Enable(bool(ok and not self._stopped))
+        self.apply_btn.Enable(bool(ok))
         self.append_log(f"Autorouter finished (exit code {self.returncode}) in {el}\n")
         if self._plan_run:
             self._plan_run = False

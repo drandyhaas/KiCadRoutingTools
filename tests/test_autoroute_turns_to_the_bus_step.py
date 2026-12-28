@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
 check("1. nor in the chain on from a bus step's own board: that one has had its bus step", len(after) > 3 and not any(t == 'with_bus' for t, *_r in after), after)
 
 # ---- 2, 3
-SAID, BEGAN, REAL = [], [], AP.emit
+SAID, BEGAN, STOOD, REAL = [], [], [], AP.emit
 AP.emit = lambda what, ev: SAID.append((what, dict(ev)))
 
 
@@ -107,12 +107,13 @@ def routed(open_=(), drc=0, joins=None, links=None, drawn=(), ways=None, never=(
 def turned(first, second=None, bus=None):
     """(whose board ships, whether a second chain ran, the row's last event, the closing lines) of a run"""
     SAID.clear()
-    ran, said = [], io.StringIO()
+    ran, said, given = [], io.StringIO(), []
     work = tempfile.mkdtemp(dir=TMP)
     first.work = work
     real = AP.whole_chain, AP.read_board, AP.plan_steps
-    def chain(args, a, plan, src, out, work, row=None):
+    def chain(args, a, plan, src, out, work, row=None, stands=None):
         ran.append((src, work, row))
+        STOOD[:] = given                # (what stands at the output path when the second chain begins)
         if isinstance(second, Exception):
             raise second
         return second
@@ -121,7 +122,8 @@ def turned(first, second=None, bus=None):
     AP.plan_steps = lambda *_a, **_k: {'steps': [{'tag': 'planes'}, {'tag': 'bus'}]}
     try:
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
-            got = AP.chain_with_the_buses(types.SimpleNamespace(effort_factor=2.0, keep_placement=False), first, BOARD, None)
+            got = AP.chain_with_the_buses(types.SimpleNamespace(effort_factor=2.0, keep_placement=False), first, BOARD,
+                                          types.SimpleNamespace(path=None, takes=lambda _ch, g, board, finished=False: given.append((g['open'], board, finished))))
     finally:
         AP.whole_chain, AP.read_board, AP.plan_steps = real
     if ran:
@@ -168,8 +170,9 @@ with tempfile.TemporaryDirectory() as TMP:
     long_one = routed(['A'])
     long_one.seconds = 883.0
     turned(long_one, good)
-    words = 'the whole chain begins once more, now with the bus step (U1 -> U2). The first one took 15 minutes; this one takes about as long, and up to an hour more on a large board'
+    words = 'the whole chain begins once more, now with the bus step (U1 -> U2). The first one took 15 minutes; this one takes about as long, and up to an hour more on a large board. Stopped before it ends, the run leaves the best board so far at the output'
     check('2. before it begins the run says so, and how long the first one took, on the console and in the row', 'AUTOROUTE: ' + words + '\n' in BEGAN[1] and (BEGAN[0]['result'], BEGAN[0]['first_seconds']) == (words, 883.0), BEGAN)
+    check("2. ...and that one's finished board stands at the output by then", STOOD == [(1, 'a.kicad_pcb', True)], STOOD)
     who, ran, row, lines = turned(routed(['A']), good, {'buses': [], 'not_taken': []})
     check('2. a net is open and the board has no bus: not run, and nothing is said of it at the end', (who, ran, row['state'], row['reason'], lines) == ('first', False, 'skipped', AP.NO_BUS, []), (row, lines))
     who, ran, row, lines = turned(routed(['A']), good, {'buses': [{}], 'missing': 'the bus step needs ortools: not installed'})
@@ -257,7 +260,7 @@ def run(first, second, *flags):
     with tempfile.TemporaryDirectory() as tmp:
         src, out = write(os.path.join(tmp, 'b.kicad_pcb'), []), os.path.join(tmp, 'o.kicad_pcb')
 
-        def chain(args, a, plan, src, out, work, row=None):
+        def chain(args, a, plan, src, out, work, row=None, stands=None):
             ch = AP.Chain(src, work, clearance=0.1, baseline=src)
             ch.under = row
             r = AP.Routed(ch, a, plan, work, write(os.path.join(work, 'step01_route.kicad_pcb'), second if row else first))

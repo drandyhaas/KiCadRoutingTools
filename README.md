@@ -409,7 +409,7 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   (`--effort-factor`), *Plane layer cost* (`--plane-layer-cost`), *Board's own rules*
   (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step (experimental)*
   (where a net stays open; from the start, `--bus-step`; never, `--no-bus-step`), *Match lengths* (on; off is `--no-match-lengths`), *Write filled zones*
-  (`--write-fill`). **Stop** kills the run and its steps. **Apply Result to Board** makes the open board match the shipped
+  (`--write-fill`). **Stop** kills the run and its steps; from its first route pass on, the best board so far can then be applied. **Apply Result to Board** makes the open board match the shipped
   result -- footprint poses (the decap step moves caps), tracks and vias (live copper
   the result does not have is removed), the zones with their fills (not refilled), and
   the design rules the result was graded against -- after listing every change.

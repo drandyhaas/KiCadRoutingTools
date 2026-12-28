@@ -160,6 +160,10 @@ when a pass reported no iterations. If no route pass succeeds, the best board
 the chain has ships (with --finish, the input board itself). The chain and
 every grade are written to <output>.autoroute/plan.json.
 
+While the run goes on the best board so far stands at the output path, from the
+first route pass that is kept on, with its project and its rules (Output): a run
+that is stopped, by hand or by a time limit, leaves that.
+
 Besides its prose the run prints machine-readable lines, one JSON object
 each, which the plugin's Autorouter tab reads (and a script may):
 
@@ -188,6 +192,10 @@ each, which the plugin's Autorouter tab reads (and a script may):
   AUTOROUTE_DECISION: {...}  a choice the chain made about a step (`tag`), kept
                              or not, and why: a fanout's rung, the bus step, a
                              route pass, the grid the board routes on
+  AUTOROUTE_OUTPUT: {...}    the best board so far now stands at the output
+                             path: the step that made it (`tag`), its open nets
+                             and violations, `finished` once the last steps have
+                             begun
   AUTOROUTE_SUMMARY: {...}   the shipped board and its grade, last; its
                              supplies with no pour in tracks narrower than
                              asked of them, and where (`thin_supplies`), the nets out of
@@ -2139,6 +2147,7 @@ class ChainEvents:
     gets it by inheriting this class alone."""
 
     under = None                    # the row of the run that the steps of a second chain stand under (WITH_BUS)
+    stands = None                   # what stands at the output path meanwhile (Output)
     no_buses = None                 # why a second chain ended at its bus step
     held = None                     # a step whose ending waits on its grade
     ended = False                   # whether the last step was a route pass that ended by its own plan (Chain.run's FEWER)
@@ -3384,11 +3393,12 @@ def pairs_routed(board):
     return [(its[True], its[False]) for its in of.values() if len(its) == 2]
 
 
-def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_placement=False, given=None, row=None):
+def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_placement=False, given=None, row=None, stands=None):
     """The chain on BOARD. GIVEN, with FINISH: the board the chain before this one started from. ROW: it is a second chain, for the bus step's sake
-    (chain_with_the_buses), and its steps stand under that row; without a kept bus step it would be the first one over again, and ends there"""
+    (chain_with_the_buses), and its steps stand under that row; without a kept bus step it would be the first one over again, and ends there. STANDS: what
+    is at the output path meanwhile (Output)"""
     ch = Chain(board, work, clearance=a['clearance'], baseline=os.path.abspath(board))
-    ch.finish, ch.under = finish, row
+    ch.finish, ch.under, ch.stands = finish, row, stands
     if given:
         ch.given = given
     L = a['layers']
@@ -4324,6 +4334,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             ch.accept(out)
             ch.end_step(result=f"{g['open']} open, {g['drc']} DRC: best so far",
                         grade=g, kept=True)
+            if ch.stands:
+                ch.stands.takes(ch, g, out)
         else:
             ch.end_step(result=f"{g['open']} open, {g['drc']} DRC: best at these "
                                f"sizes, not above {os.path.basename(best[1])}",
@@ -4658,15 +4670,24 @@ def _write_fill(out, input_board):
     return why
 
 
-def _ship(src, dst):
+def _ship(src, dst, given=None):
     """Copy board SRC and its siblings to DST, removing any sibling DST has
-    that SRC does not, so the shipped set is exactly SRC's."""
+    that SRC does not, so the shipped set is exactly SRC's; the bus step's own locks off it (unlock_lanes, GIVEN: how many). Each file is written
+    beside its place and moved there when it is whole, the board last: a run that is cut off here leaves no half one"""
     from copy_board import copy_board, SIBLING_EXTS
-    sb, db = src[:-len('.kicad_pcb')], dst[:-len('.kicad_pcb')]
-    for ext in SIBLING_EXTS:
-        if os.path.exists(db + ext) and not os.path.exists(sb + ext):
-            os.remove(db + ext)
-    copy_board(src, dst)
+    db = dst[:-len('.kicad_pcb')]
+    beside = next(d for d in (dst + '.autoroute', os.path.dirname(os.path.abspath(dst))) if os.path.isdir(d))        # (the run's own folder: nothing of ours is left elsewhere)
+    with tempfile.TemporaryDirectory(prefix='.output_', dir=beside) as tmp:
+        whole = os.path.join(tmp, os.path.basename(dst))
+        copy_board(src, whole)
+        off = unlock_lanes(whole, given)
+        for ext in (*SIBLING_EXTS, '.kicad_pcb'):
+            it = whole[:-len('.kicad_pcb')] + ext
+            if os.path.exists(it):
+                os.replace(it, db + ext)
+            elif os.path.exists(db + ext):
+                os.remove(db + ext)
+    return off
 
 
 def unlock_lanes(board, given):
@@ -4706,6 +4727,36 @@ def unlock_lanes(board, given):
         with open(board, 'w', encoding='utf-8', newline='') as fh:
             fh.write(''.join(out) + text[i:])
     return n
+
+
+class Output:
+    """WHAT STANDS AT THE OUTPUT PATH while the run goes on: the best board so far, of whichever chain, from the first route pass that is kept on, as the
+    finished one will: whole, with its project and its rules, in the board's own frame, the bus step's locks off. So a run that is stopped, by hand or by a
+    time limit, leaves that and not nothing"""
+
+    def __init__(self, path):
+        self.path, self.grade, self.tag = path, None, None
+
+    def takes(self, ch, grade, board, finished=False):
+        """BOARD of chain CH, graded GRADE, where none better stands there; where one as good does, only a FINISHED one, through the last steps or some of them"""
+        if not grade or self.grade and not _improves(grade, self.grade) and not (finished and not _improves(self.grade, grade)):
+            return
+        fr = getattr(ch, 'frame', None)
+        try:
+            if fr:
+                import board_frame
+                board = board_frame.shift_board(board, os.path.join(ch.work, 'so_far.kicad_pcb'), board_frame.nm_text(-fr['dx']), board_frame.nm_text(-fr['dy']))
+            _ship(board, self.path, ch.given)
+        except (OSError, ValueError) as e:                  # (the run goes on; what it cannot write in the end it says itself)
+            print(f"  {os.path.basename(board)} does not stand at the output: {e}", flush=True)
+            return
+        self.grade, self.tag = grade, under(ch, {'tag': ch.steps[-1]['tag'] if ch.steps else 'input'})['tag']
+        emit('AUTOROUTE_OUTPUT', {'tag': self.tag, 'output': self.path, 'finished': finished, **{k: grade.get(k) for k in ('open', 'open_nets', 'drc')}})
+
+    def said(self):
+        """what a run that is stopped leaves, in words"""
+        return f"the best board so far stands at {self.path}: {self.grade['open']} open, {drc_phrase(self.grade)} ({self.tag})" if self.grade else (
+            'no route pass had ended, and nothing stands at the output')
 
 
 #: The row the steps of a second chain stand under, and the folder in the run's own that holds them (chain_with_the_buses)
@@ -4775,12 +4826,12 @@ def read_board(args, board, bus_step):
     return a
 
 
-def whole_chain(args, a, plan, src, out, work, row=None):
-    """THE CHAIN of PLAN from the board SRC to the one it would ship, its steps in the folder WORK (Routed). ROW: run_plan's"""
+def whole_chain(args, a, plan, src, out, work, row=None, stands=None):
+    """THE CHAIN of PLAN from the board SRC to the one it would ship, its steps in the folder WORK (Routed). ROW, STANDS: run_plan's"""
     ch, final, grade = run_plan(src, out, a, work, finish=args.finish,
                                 effort_factor=args.effort_factor,
                                 keep_placement=args.keep_placement,
-                                given=args.given and os.path.abspath(args.given), row=row)
+                                given=args.given and os.path.abspath(args.given), row=row, stands=stands)
     ch.end_step()
     r = Routed(ch, a, plan, work)
     r.died = '; '.join(f'{tag}: {why}' for tag, why in route_deaths(ch).items())
@@ -4801,17 +4852,13 @@ def whole_chain(args, a, plan, src, out, work, row=None):
                                               'state': 'skipped', 't': round(time.time(), 3),
                                               'reason': ch.skipped.get(p['tag'], 'its bus step was not kept' if ch.no_buses else 'not reached')}))
     ch.ships_from = final
-    if final and len(a['layers']) > 2:
-        final, grade = ship_by_supplies(ch, a, final, grade)
-    if final:
-        final, grade = pull_straight(ch, a, final, grade)
-    if final and (a.get('lengths') or a.get('equal_pairs')):
-        final, grade = match_lengths(ch, a, final, grade)
-    if final and (a['power_nets'] or a['switch_nodes']):
-        # (before the plan and the summary are written: they name the board that ships)
-        final, grade = finish_with_patches(ch, a, final, grade)
-    if final and a.get('grounds'):
-        final, grade = pour_ground(ch, a, final, grade)
+    # (before the plan and the summary are written: they name the board that ships)
+    for last, called_for in ((ship_by_supplies, len(a['layers']) > 2), (pull_straight, True), (match_lengths, a.get('lengths') or a.get('equal_pairs')),
+                             (finish_with_patches, a['power_nets'] or a['switch_nodes']), (pour_ground, a.get('grounds'))):
+        if final and called_for:
+            final, grade = last(ch, a, final, grade)
+            if stands:
+                stands.takes(ch, grade, final, finished=True)
     if final:
         final, grade, r.links = join_by_kicad(ch, a, final, grade)
     r.final, r.grade = final, grade
@@ -4819,11 +4866,12 @@ def whole_chain(args, a, plan, src, out, work, row=None):
     return r
 
 
-def chain_with_the_buses(args, first, src, out):
+def chain_with_the_buses(args, first, src, stands):
     """THE RUN TURNS TO THE BUS STEP BY ITSELF. FIRST, the chain without it, has done all it can. Where a net is open that another chain may join
     (to_be_routed), the step's own finder names a bus and what it needs is installed (bus_census), the whole chain runs once more from the same board SRC,
     the buses routed whole before every fan-out. None of the first one's steps is used again: the frame, the sizes and the fan-outs are others then, and
-    the planes take seconds. It ends at its bus step where that is not kept, and an error of it costs the run nothing but its time.
+    the planes take seconds. It ends at its bus step where that is not kept, and an error of it costs the run nothing but its time: the first one's board
+    stands at the output (STANDS), and only a better one takes its place.
     Returns the chain whose board ships: the one with fewer nets open, then fewer violations, then fewer joins lacking, as every pass of a chain is ranked
     (_improves); on a level the one with less copper, a via as dear as the router has it; on a level still the first. `first.turned` (the summary's
     `chains`) says what came of it, None where no net was open that another chain may join."""
@@ -4855,11 +4903,13 @@ def chain_with_the_buses(args, first, src, out):
     plan = plan_steps(a, effort_factor=args.effort_factor, keep_placement=args.keep_placement)
     # (said before it begins: the run seems to have ended, and goes on for as long again)
     begins = (f"the whole chain begins once more, now with the bus step ({', '.join(b['src'] + ' -> ' + b['dest'] for b in bus['buses'])}). The first one took "
-              + (f'{first.seconds / 60:.0f} minutes' if first.seconds > 90 else f'{first.seconds:.0f} seconds') + '; this one takes about as long, and up to an hour more on a large board')
+              + (f'{first.seconds / 60:.0f} minutes' if first.seconds > 90 else f'{first.seconds:.0f} seconds') + '; this one takes about as long, and up to an hour more on a large board. '
+              'Stopped before it ends, the run leaves the best board so far at the output')
     print('AUTOROUTE: ' + begins, flush=True)
+    stands.takes(ch, first.rank(), first.final, finished=True)
     ended('running', n=ch.n + 1, result=begins, first_seconds=round(first.seconds, 1), steps=[dict(p, tag=f"{WITH_BUS}:{p['tag']}") for p in plan['steps']])
     try:
-        second = whole_chain(args, a, plan, board, out, work, row=WITH_BUS)
+        second = whole_chain(args, a, plan, board, stands.path, work, row=WITH_BUS, stands=stands)
     except Exception as e:                                  # noqa: BLE001  (the first one's board is finished, and ships)
         traceback.print_exc()
         first.turned = {'ships': 'without', 'open': left, 'not_run': f'it ended with an error, {type(e).__name__}: {e}', 'seconds': round(time.time() - t0, 1)}
@@ -5032,10 +5082,15 @@ def main():
         copy_board(staged, src)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
-    ships = first = whole_chain(args, a, plan, src, out, work)
-    first.seconds = time.time() - t_start
-    if by_itself:
-        ships = chain_with_the_buses(args, first, src, out)
+    stands = Output(out)
+    try:
+        ships = first = whole_chain(args, a, plan, src, out, work, stands=stands)
+        first.seconds = time.time() - t_start
+        if by_itself:
+            ships = chain_with_the_buses(args, first, src, stands)
+    except KeyboardInterrupt:
+        print(f"AUTOROUTE: stopped; {stands.said()}", flush=True)
+        return 130
     ch, a, final, grade, links, note, died = ships.ch, ships.a, ships.final, ships.grade, ships.links, ships.note, ships.died
     final_tag = None
     if final:
@@ -5085,8 +5140,7 @@ def main():
             return 1
         ships.final = final
         ships.record()                 # (with the shift back, the last step of the board that ships)
-    _ship(final, out)
-    summary['unlocked'] = unlock_lanes(out, ch.given)
+    summary['unlocked'] = _ship(final, out, ch.given)
     if summary['unlocked']:
         print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step after it is left to keep off them",
               flush=True)

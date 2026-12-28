@@ -4041,7 +4041,8 @@ board.kicad_pcb --grid-step 0`: every track the chain laid runs at 0, 45 or 90 d
 however short, and each it lists is a defect to report. Report its last lines as they stand, whatever the rules: which
 rules of the board it was routed finer than and how far (`routed to a fab's limits ...`),
 what KiCad finds by the rules the board came with, and each net left open with the rules
-that held it. Never report a "0 DRC" alone where rules were relaxed. The finishing command writes
+that held it. Never report a "0 DRC" alone where rules were relaxed. Where the command was stopped before it
+ended, what stands at its output is the best board so far without the last steps: run it again. The finishing command writes
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
 its `AUTOROUTE_SUMMARY` names the supplies left in tracks thinner than asked of
 them (`thin_supplies`) and where (`places`: how long, how narrow, at which pad): one
