@@ -21,8 +21,6 @@ from typing import Dict, Optional
 KIND = 'board_edge'
 #: what each rule's name begins with; the net's follows
 RULE = 'kicad_routing_tools edge of '
-#: the open nets of this run that no nearer distance helps, by name: pads and edges wall a net in, and no lap of a run moves those, so none asks again
-FREE = set()
 
 
 def nameable(net_name) -> bool:

@@ -2978,13 +2978,12 @@ def rescue_by_the_edge(state, single_ended_nets, **kw):
     nearest = edge_descent.least(config, pcb_data)
     if nearest is None or not env_knobs.NET_RESCUE:
         return None
-    if getattr(config, 'final_reconcile', True):    # (the run itself, not a lap of it)
-        edge_descent.FREE.clear()
+    from fab_tiers import not_the_edge
     named = {nid: name for name, nid, _kind in rescue_candidates(pcb_data, state.routed_results, single_ended_nets)
-             if name not in edge_descent.FREE and edge_descent.nameable(name)}
+             if name not in not_the_edge() and edge_descent.nameable(name)}
     held = edge_descent.ruled(pcb_data, config, named)
     shut = edge_descent.walled_in(pcb_data, config, set(named) - held, nearest)
-    edge_descent.FREE.update(name for nid, name in named.items() if nid not in shut)
+    not_the_edge().update(name for nid, name in named.items() if nid not in shut)
     if not shut:
         return None
     with edge_descent.bands_lifted(pcb_data):
