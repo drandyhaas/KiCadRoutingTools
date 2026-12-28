@@ -121,6 +121,10 @@ supply pin's via sites. The lattice lays no lane for it and keeps its lanes off 
 ``fanout_paths``' ``dives``). Laid out to the boundary, such a lane ran away from its destination and the route after,
 coming back for it, met the lattice's lanes and its own copper there.
 
+A PIN BESIDE ITS PART'S OWN THERMAL PAD, of that pad's net, a poured one, IS LEFT TO THE PLAN OF ALL NETS (by_thermal_pad,
+rules 'finished_pins'): that ties the two by a third of a millimetre of track, and gives the pin a via where it has no way
+there. A via of the lattice's own was one more hole beside those the pad has, or, outside the row, in the way of the lanes.
+
 THE LANES' ENDS ON THE ROUTE'S GRID (_grid_tips): the step's ``--grid-step`` is read as the stub fanout reads it -- every
 tip of the lattice's copper off that grid moves onto a grid point beside it by one step at 45 degrees (a pair's two flush
 stubs as one), the steps of lanes a clearance apart one behind the other, and the tips the step leaves off it, its
@@ -1136,6 +1140,24 @@ def _region_floors(pcb_data, ref, a):
     return dict(a, clearance=c, track_width=w), floor
 
 
+def by_thermal_pad(pcb, ref):
+    """THE PINS BESIDE THEIR PART'S OWN THERMAL PAD, of its net, one with a pour (a pad of `ref` inside its rows,
+    plan_together.LARGE times a pin's area or more, within that plan's TAP_REACH): their numbers. The plan of all nets ties
+    such a pin to that pad, a quarter of a millimetre away, with no via of its own -- and gives it one where it has no way
+    there --; so the lattice lays it nothing. Its via stood on that pad's edge, one more hole beside those the pad has."""
+    from check_drc import point_to_pad_distance
+    from plan_together import LARGE, TAP_REACH
+    memo = pcb.__dict__.setdefault('_by_thermal_pad_memo', {})
+    if ref not in memo:
+        geo = _lattice_modules()[1].qfn_geometry(pcb.footprints[ref])
+        ep = geo['ep'] if geo else None
+        memo[ref] = frozenset() if ep is None or ep.net_id not in {z.net_id for z in pcb.zones or () if z.net_id} else frozenset(
+            p.pad_number for ps in geo['faces'].values() for p in ps
+            if p.net_id == ep.net_id and ep.size_x * ep.size_y >= LARGE * p.size_x * p.size_y
+            and point_to_pad_distance(p.global_x, p.global_y, ep) <= TAP_REACH + max(p.size_x, p.size_y) / 2.0)
+    return memo[ref]
+
+
 def _rules_for(ctx, grid):
     """the lattice's rules at sizes `sz` on `grid`, the step's extension and net classes"""
     def rules_at(sz, **kw):
@@ -1153,7 +1175,8 @@ def _rules_for(ctx, grid):
         # (the pins whose lane dived at the pin -- _dives -- and those whose way the board carries already -- _finished:
         # no lane of the lattice's)
         r_['dive_pins'] = {k_: set(v_) for k_, v_ in getattr(ctx, 'dive_pins', {}).items()}
-        r_['finished_pins'] = {k_: set(v_) for k_, v_ in getattr(ctx, 'finished', {}).items()}
+        r_['finished_pins'] = {k_: set(getattr(ctx, 'finished', {}).get(k_, ())) | by_thermal_pad(ctx.pcb_data, k_)
+                               for k_ in {*getattr(ctx, 'finished', {}), *getattr(ctx, 'dive_pins', {})}}
         return r_
     return rules_at
 

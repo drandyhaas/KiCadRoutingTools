@@ -253,6 +253,13 @@ poured net that the lattice gives no via site (inward and outward) gets no lane
 of its own out to the boundary -- such a lane ended there with no via, among the
 parts in front -- and is named in `fanout_paths`' `supply_left`.
 
+**A pin beside its part's own thermal pad is left to the plan of all nets.** Where
+that pad is of the pin's net and the net has a pour
+(`lattice_method.by_thermal_pad`), the plan ties the two by a third of a
+millimetre of track, and gives the pin a via where it has no way there
+([`docs/planning-together.md`](../../docs/planning-together.md)). A via of the
+lattice's own was one more hole beside those the pad has.
+
 **Supply and local pins are served on their own layer.** A pin whose net's
 other pads all stand right in front of its face on the pads' layer (the nearest
 within the face's fan depth, every one nearer than a change of layer needs room),
