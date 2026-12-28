@@ -5771,7 +5771,9 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
     cynthion escape leaves the sense tab with an 11um graze past the
     partner's edge, accepted by kicad-cli). Cell-level equivalent: a
     centerline cell is corridor-legal iff its copper disc cannot touch
-    partner copper OUTSIDE the own pad --
+    partner copper OUTSIDE the own pad (but at a rectangle, where the point
+    of contact below is KiCad's own question and decides alone: an own pad no
+    wider than the track had no way in left) --
 
         dist(cell, partner_minus_own_pad) >= track_half_width
 
@@ -5794,8 +5796,8 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
     corridors: Dict[int, dict] = {}
     fine = 0.01
     try:
-        from check_drc import (point_to_pad_distance, net_tie_contact_point,
-                               NET_TIE_CONTACT_EPS)
+        from check_drc import (point_to_pad_distance, net_tie_contact_point, tie_contact_on_edge,
+                               KICAD_DRC_EPSILON_MM, NET_TIE_CONTACT_EPS)
     except Exception:
         return corridors
     for fp in pcb_data.footprints.values():
@@ -5879,7 +5881,7 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                     GX, GY = np.meshgrid(xs, ys)
                     cxm = GX.ravel() * coord.grid_step
                     cym = GY.ravel() * coord.grid_step
-                    if bad_x.size:
+                    if bad_x.size and not tie_contact_on_edge(partner):
                         # Chunked min-distance: bounds the temporaries to
                         # ~chunk x boundary-points instead of one dense
                         # cells x points matrix.
@@ -5915,8 +5917,10 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                     if _near_idx.size:
                         _cp = np.array([net_tie_contact_point(partner, cxm[i], cym[i])
                                         for i in _near_idx], dtype=np.float64)
-                        ok[_near_idx[~_pad_dist_le_batch(
-                            _cp[:, 0], _cp[:, 1], own, NET_TIE_CONTACT_EPS)]] = False
+                        # (at a rectangle this very point is KiCad's question; at the other
+                        # shapes it asks where the track goes on to: net_tie_contacts)
+                        ok[_near_idx[~_pad_dist_le_batch(_cp[:, 0], _cp[:, 1], own, KICAD_DRC_EPSILON_MM if tie_contact_on_edge(partner)
+                                                         else NET_TIE_CONTACT_EPS)]] = False
                     if not ok.any():
                         continue
                     entry.setdefault(id(partner), set()).update(

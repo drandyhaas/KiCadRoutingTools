@@ -3097,6 +3097,8 @@ def check_pad_pad_overlap(pad1: Pad, pad2: Pad, clearance: float,
 #: How far a net-tie contact may stand off the tied net's own pad and still be
 #: waived: one 0.01 mm sample step plus KiCad's collision epsilon headroom.
 NET_TIE_CONTACT_EPS = 0.011
+#: The one contact KiCad itself asks about (`net_tie_contacts`) may stand off it by
+#: KICAD_DRC_EPSILON_MM (0.45 um was accepted, 0.55 reported).
 
 
 def net_tie_contact_point(partner_pad, px, py):
@@ -3121,6 +3123,32 @@ def net_tie_contact_point(partner_pad, px, py):
         return (partner_pad.global_x + qx * c - qy * s,
                 partner_pad.global_y + qx * s + qy * c)
     return (partner_pad.global_x + qx, partner_pad.global_y + qy)
+
+
+def tie_contact_on_edge(partner_pad) -> bool:
+    """Whether KiCad places a net tie's contact on the edge of this PARTNER pad (a rectangle, however turned; measured for the
+    other polygons too, whose edge we do not have) or on the track's centre line (circle, oval, rounded rectangle)."""
+    return getattr(partner_pad, 'shape', '') == 'rect' and not getattr(partner_pad, 'polygons', None)
+
+
+def net_tie_contacts(partner_pad, seg) -> list:
+    """[(x, y)]: where KiCad places the contact of track `seg` with a net tie's PARTNER pad, to ask whether it lies on the net's
+    own pad; [] where the track runs right across, which is a short. Measured, kicad-cli 10.0.6, 200 tracks at ties of a dozen
+    shapes: an end of the track in the pad is the contact; else it is the point of the pad's edge nearest to the track, or the
+    point of the track's centre line nearest to the pad (`tie_contact_on_edge`), every one of them where the track runs along
+    the pad."""
+    ends = [(seg.start_x, seg.start_y), (seg.end_x, seg.end_y)]
+    inside = [q for q in ends if point_to_pad_distance(*q, partner_pad) <= 0]
+    if inside:
+        return inside
+    n = max(2, int(math.dist(*ends) / 0.01) + 1)
+    line = [tuple(a + (b - a) * i / n for a, b in zip(*ends)) for i in range(n + 1)]
+    line.append(check_pad_segment_overlap(partner_pad, seg, 1e3, [seg.layer])[2] or ends[0])
+    off = [point_to_pad_distance(*q, partner_pad) for q in line]
+    if min(off) <= 0:
+        return []
+    near = [q for q, d in zip(line, off) if d <= min(off) + 1e-7]
+    return [net_tie_contact_point(partner_pad, *q) for q in near] if tie_contact_on_edge(partner_pad) else near
 
 
 def kicad_tests_tie_waiver(seg, partner_pad) -> bool:
@@ -3244,9 +3272,12 @@ def _net_tie_span_waived(pcb_data, seg, seg_net: int, partner_pad, clearance: fl
         if best_pt is None:
             return False
         contacts = [_cp_on_partner(best_pt[0], best_pt[1])]
-    return all(
-        any(point_to_pad_distance(cx, cy, own) <= eps for own in own_pads)
-        for cx, cy in contacts)
+
+    def on_own(q, off):
+        return any(point_to_pad_distance(*q, own) <= off for own in own_pads)
+    # ... and the one contact KiCad asks about lies on the own pad as KiCad has it
+    asked = net_tie_contacts(partner_pad, seg)
+    return bool(asked) and all(on_own(q, KICAD_DRC_EPSILON_MM) for q in asked) and all(on_own(q, eps) for q in contacts)
 
 
 def segment_to_pad_copper_distance(x1: float, y1: float, x2: float, y2: float,
