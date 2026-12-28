@@ -82,7 +82,8 @@ def board(folder, name, dru=None, walled=False, milled=False):
         f.write(text[:a] + lines + ')\n')
     with open(path[:-3] + 'pro', 'w', encoding='utf-8') as f:
         json.dump({'board': {'design_settings': {'rules': RULES}}, 'net_settings': {'classes': [
-            {'name': 'Default', 'clearance': 0.15, 'track_width': 0.2, 'via_diameter': 0.6, 'via_drill': 0.3}]}}, f)
+            # (a class without these two is none to KiCad 10.0.0)
+            {'name': 'Default', 'clearance': 0.15, 'track_width': 0.2, 'via_diameter': 0.6, 'via_drill': 0.3, 'priority': 2147483647, 'tuning_profile': ''}]}}, f)
     if dru:
         with open(path[:-3] + 'dru', 'w', encoding='utf-8') as f:
             f.write('(version 1)\n' + dru)
