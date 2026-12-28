@@ -48,7 +48,12 @@ Checks:
      rule's inner layer and an SMD pad on F.Cu (check_drc used to crash);
   9. route_diff.coupled_pair_floors takes such a rule binding a pair's P
      against its N on the layer it names, and floors the gap at it only when
-     the pair routes on that layer alone.
+     the pair routes on that layer alone;
+ 10. the maps of the plane steps -- a pad's tap, its escape in the route
+     step's rescue, the join of a pour's pieces -- hold a via off a pad by such
+     a rule, on a layer the pad has copper on, where it is the board's only
+     layer rule. They asked for a plain layer rule first, and a tap's via stood
+     0.18 mm from a pad under a class rule of 0.4 for the outer layers.
 """
 import json
 import os
@@ -203,6 +208,37 @@ def grade_pads(td):
            f"{tag}: {rows} rows, {pad_via} of them pad against via")
 
 
+def plane_maps(td):
+    print("10. a via beside a pad on the maps of the plane steps")
+    import contextlib
+    import io
+    from kicad_dru import install_layer_clearances, install_track_clearances
+    from kicad_parser import parse_kicad_pcb
+    from list_nets import net_clearance_map_by_id
+    from plane_obstacle_builder import build_via_obstacle_map
+    from plane_region_connector import build_base_obstacles
+    from routing_config import GridCoord, GridRouteConfig
+    # (0.45 mm from each pad to the via's middle: clear by the classes' 0.1, not by 0.3)
+    sites = {'the through-hole pad': (22, 18.25), 'the F.Cu pad': (30, 18.25)}
+    for tag, dru, want in (('no rule', '', ()), ('a rule for In1.Cu', scoped(0.3), ('the through-hole pad',)),
+                           ('a rule for F.Cu', scoped(0.3, '"F.Cu"'), tuple(sites))):
+        board = with_pads(stage(os.path.join(td, 'maps_' + tag.replace(' ', '_').replace('.', '')), 'pairs', dru='(version 1)\n' + dru))
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(board)
+            names = {i: n.name for i, n in pcb.nets.items() if n.name}
+            a1 = next(i for i, n in names.items() if n == 'A1')
+            cfg = GridRouteConfig(clearance=0.1, track_width=0.1, via_size=0.5, via_drill=0.25, grid_step=0.05,
+                                  layers=list(pcb.board_info.copper_layers), board_edge_clearance=0.1)
+            cfg.set_net_clearances(net_clearance_map_by_id(board, names) or {}, [a1])
+            install_layer_clearances(cfg, None, board, pcb)
+            install_track_clearances(cfg, None, board, pcb, routed_net_ids=[a1])
+            maps = {'the tap': build_via_obstacle_map(pcb, cfg, a1, verbose=False),
+                    'the joins': build_base_obstacles({a1}, list(cfg.layers), pcb, cfg, 0.1, 0.1, 0.1)[0]}
+        for who, m in maps.items():
+            shut = tuple(k for k, at in sites.items() if m.is_via_blocked(*GridCoord(0.05).to_grid(*at)))
+            ok(shut == want, f"{tag}, {who}: no via beside {' and '.join(want) or 'neither'}: {shut}")
+
+
 def pair_floor(td):
     print("9. route_diff reads a layered scoped rule binding a pair's P against its N")
     from types import SimpleNamespace
@@ -298,6 +334,7 @@ def main():
         grade_apart(td)
         route_apart(td)
         pair_floor(td)
+        plane_maps(td)
         whole_board(td)
 
         print("2. a rule that tightens In1.Cu")

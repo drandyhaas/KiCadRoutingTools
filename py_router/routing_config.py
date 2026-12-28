@@ -922,6 +922,19 @@ class GridRouteConfig:
                                                   if l not in (self.layer_clearances or ())])])
         return max([fallback] + list(self.layer_clearances.values()))
 
+    def pad_layers_clearance(self, pad, clearance: float) -> float:
+        """`clearance` of a foreign PAD, or the widest that a rule for one of
+        the layers its copper is on asks of it: a `.kicad_dru` rule of the
+        layer (#498), or one of a class or a kind with a `(layer ...)` clause
+        (#1897). For a stamp that holds one value on all of them."""
+        s1897 = self.scoped_clearance
+        if not self.layer_clearances and not (s1897 is not None and s1897.layered_layers):
+            return clearance
+        on = [l for l in (pad.layers or ()) if l.endswith('.Cu') and l != '*.Cu']
+        if '*.Cu' in (pad.layers or ()) or not on:
+            return self.stack_clearance(clearance, pad=pad)
+        return max(self.layer_clearance(l, clearance, pad=pad) for l in on)
+
     def obstacle_clearance(self, net_id: int, graphic: bool = False) -> float:
         """KiCad cross-class clearance for an obstacle belonging to `net_id`.
 
