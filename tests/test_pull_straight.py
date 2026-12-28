@@ -27,7 +27,9 @@ them one such stair, with room all round it, for each net named under 2 and 3.
    poured), and its board ships; the passes of the router do not ask;
 9. on a board that the chain moved into a frame of its own no corner stands on a round coordinate: its tracks are pulled the same;
 10. a way pulled straight into a pad (P) ends where it is in: no piece goes on in the pad to the middle, for it joins nothing
-   (check_weird's removable-segment), and the net is as joined as it was.
+   (check_weird's removable-segment), and the net is as joined as it was;
+11. told a larger --clearance than the project's, which a narrowed net has left of the class's, no lane goes nearer another than
+   that: L1..L6, 0.25 mm apart, stay, O is straight. autoroute tells it under --board-rules alone.
 """
 import json
 import math
@@ -139,6 +141,10 @@ def main():
         check('3. B is straight, and locked as it was', now['B'][0] <= 2 and was['B'][3] and now['B'][3], f"{was['B'][0]} -> {now['B'][0]}")
         check('3. D_P and D_N are straight, each by itself', now['D_P'][0] <= 2 and now['D_N'][0] <= 2, f"{was['D_P'][0]} -> {now['D_P'][0]}, {now['D_N'][0]}")
         check('3. O is straight', now['O'][0] <= 2 and not now['O'][3], f"{was['O'][0]} -> {now['O'][0]}")
+        far, _said = step(done, os.path.join(td, 'far.kicad_pcb'), '--given', given, '--clearance', '0.3')
+        far = ways_of(far)
+        check('11. at --clearance 0.3 the lanes a quarter of a millimetre apart stay, a track with room is straight', all(far[n] == was[n] for n in LANES)
+              and far['O'][0] <= 2, f"{[far[n][0] for n in LANES]}, {far['O'][0]}")
         alone, _said = step(done, os.path.join(td, 'alone.kicad_pcb'))
         alone = ways_of(alone)
         check('4. without --given B and K stay, G goes', alone['B'] == was['B'] and alone['K'] == was['K'] and alone['G'][0] <= 2)
@@ -164,9 +170,11 @@ def main():
             ended, asked = [], []
             ch = SimpleNamespace(cur=None, given='the given', frame=None, grade=lambda board, before=None, grade=grade: grade, end_step=lambda **kw: ended.append(kw),
                                  run=lambda kind, args, tag, hold=False, made=made: (asked.append((kind, args)), (made, None, None))[1])
-            got = AP.pull_straight(ch, 'old', old)
+            got = AP.pull_straight(ch, {}, 'old', old)
             check(f'6. {why}: {want} ships', got == (want, grade if want == 'new' else old) and len(ended) == 1
                   and asked == [('pull_straight', ['{IN}', '{OUT}', '--given', 'the given'])], f'{got} {asked}')
+        check('11. autoroute tells the steps on the finished board its clearance under --board-rules', AP._finish_clearance(
+            {'board_rules': True, 'clearance': 0.2}) == ['--clearance', '0.2'] and AP._finish_clearance({'clearance': 0.2}) == [])
         a = AP.analyze(done)
         tags = [r['tag'] for r in AP.plan_steps(a)['steps']]
         check('6. in the plan, before the power tracks', 'straight' in tags and (
@@ -212,7 +220,7 @@ def main():
         a = dict(grounds=['GND'], layers=['F.Cu', 'B.Cu'], layer_costs=[1.0, 1.0], clearance=0.1, track=0.1, via=0.45, drill=0.2, grid=0.1)
         ch.end_step = ch.decide = lambda *_a, **_kw: None
         ch.run = lambda kind, args, tag, hold=False, parent=None: (done, {'rails': ['V'], 'poured': []} if kind == 'supply_blocks' else None, None)
-        for what, ship in (('the supplies poured', lambda: AP.lay_supplies(ch, a, 'old', was)), ('pulled straight', lambda: AP.pull_straight(ch, 'old', was)),
+        for what, ship in (('the supplies poured', lambda: AP.lay_supplies(ch, a, 'old', was)), ('pulled straight', lambda: AP.pull_straight(ch, a, 'old', was)),
                            ('the power tracks wide', lambda: AP.finish_rails(ch, a, 'old', was)), ('the ground poured', lambda: AP.pour_ground(ch, a, 'old', was))):
             for kicad, want in (([], (done, [])), (['V'], ('old', []))):
                 AP.subprocess.run = lambda argv, env=None, kicad=kicad, **_kw: SimpleNamespace(

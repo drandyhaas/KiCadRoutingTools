@@ -93,6 +93,7 @@ TW = 0.25
 def t_rule(td):
     import fab_tiers
     from diff_pair_custody import disclose_coupled_pair_widths
+    from pair_geometry import PairGeometry
     from routing_common import segment_identity
     from routing_config import GridRouteConfig
     from synth import make_net, make_pcb, make_seg
@@ -131,7 +132,7 @@ def t_rule(td):
         fab_tiers.note_narrowing(5, 'track_width', 0.3, 0.1, 'terminal neck')
         disclose_coupled_pair_widths(
             pcb, cfg, pairs, ['B_P', 'B_N'], {segment_identity(old, 'A_N')},
-            pair_geom={6: (0.15, 0.1)})
+            pair_geom={6: PairGeometry(0.15, 0.1)})
         rows = sorted((x['net'], x['kind'], x['site'], x['delivered'],
                        x.get('length_mm'))
                       for x in fab_tiers.escalation_summary()['narrowed'])

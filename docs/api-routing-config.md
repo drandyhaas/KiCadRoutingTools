@@ -611,7 +611,9 @@ on the corpus.
 |-------|---------|---------|
 | `impedance_target` | `None` | Target Z0 in Ω; when set, per-layer widths come from `layer_widths` |
 | `layer_widths` | `{}` | Layer name → width (filled by `impedance.calculate_layer_widths_for_impedance`) |
-| `pair_layer_gaps` | `{}` | #1747: layer name → P/N gap where it differs from `diff_pair_gap`. Set only on the config of a diff pair narrowed to fit (#1742): a narrowed layer takes the gap that holds the impedance target at the narrowed width (`impedance.differential_gap_for_impedance`), floored at the pair's own clearance floor. `layer_pair_spacing` reads it |
+| `pair_layer_gaps` | `{}` | #1747: layer name → P/N gap where it differs from `diff_pair_gap`. Set on the config of a diff pair narrowed to fit (#1742): a narrowed layer takes the gap that holds the impedance target at the narrowed width (`impedance.differential_gap_for_impedance`), floored at the pair's own clearance floor; and on that of a pair the board sizes layer by layer (#1936). `pair_gap(layer)` answers it with `diff_pair_gap` as the default; `layer_pair_spacing` reads it |
+| `legs_at_layer_width` | `False` | The config of a pair the board gives a width and a gap for each layer (a KiCad tuning profile, a layer-scoped `.kicad_dru` rule, #1936; `pair_geometry.pair_config`): its legs off the coupled run are drawn at the layer's width and kept at the layer's gap from the partner, not at the call's width and the clearance |
+| `run_config` | `None` | On the config of a pair with a geometry of its own: the call's config, whose width the obstacle maps all nets share are stamped for (`shared_config()`) |
 | `coplanar_gap` | `0.0` | #486 **declaration**: design gap (mm) from a controlled-impedance trace's edge to the same-layer ground pour. `> 0` means outer-layer widths came from the coplanar-waveguide-over-ground model rather than microstrip. Set from `route.py --coplanar-gap` / `route_diff.py --coplanar-gap` |
 | `coplanar_net_ids` | `set()` | #486: net ids the coplanar declaration applies to. **Empty with a non-zero `coplanar_gap` means the whole call is coplanar**, and `layer_widths` already holds the CPW widths. Non-empty means only these nets are, and their widths live in `coplanar_layer_widths` |
 | `coplanar_layer_widths` | `{}` | #486: layer name → CPW-derived width, used only for `coplanar_net_ids`. Lets one call mix coplanar and microstrip nets |
@@ -619,7 +621,7 @@ on the corpus.
 | `stamp_pads_at_call_width` | `False` | On a `reserve_layer_widths` map, stamp pads and the board edge at the call's `track_width` anyway (#1736). Set only on the hybrid escape's leg fallback map, used when no leg attaches on the layer-width stamps; the assembled route's foreign-copper gate grades the legs at their real width |
 | `power_net_widths` | `{}` | net_id → width override for power nets (never below `track_width`) |
 | `net_track_widths` | `{}` | net_id → the net's OWN netclass width (mm, #435), used EXACTLY (may be *narrower* than `track_width`); auto-read from the `.kicad_pro` only when `--track-width` is omitted AND no `--impedance` is set (impedance-solved widths would be overridden otherwise, #610), floored at the fab minimum by the caller. Lower priority than a manual `power_net_widths` override |
-| `net_layer_widths` | `{}` | Per-net per-layer widths reapplied from stored `.kicad_pro` impedance declarations on a redo (#521); outranks the netclass scalar |
+| `net_layer_widths` | `{}` | Per-net per-layer widths: reapplied from stored `.kicad_pro` impedance declarations on a redo (#521), else what a layer-scoped `.kicad_dru` rule or the net's tuning profile (#1936) draws; outranks the netclass scalar |
 | `netclass_width_floors` | `{}` | net_id → netclass-declared width (mm) as an **escalation floor** only: loaded even when an explicit `--track-width` suppresses `net_track_widths`, so the rescue/terminal ladders may narrow a stuck net down to min(nominal, fab track floor, its netclass width) — designer-sanctioned geometry — without changing nominal routing. Clamped at the advanced-tier fab floor at load |
 | `net_clearances` | `{}` | net_id → netclass clearance (mm, #326): each net's own copper is stamped as an obstacle at `max(clearance, its value)` so same-run nets keep the class spacing to it; `get_net_clearance(net_id)` resolves it (never below `clearance`) |
 
@@ -813,7 +815,7 @@ mm}, 'layer': {layer: mm}, 'stack': mm}}`), which `pair_clearance` reads first;
 caps `rules.min_clearance` at the rule (`kicad_dru.min_rule_clearance`), because KiCad
 grades a pair's gap at max(that minimum, the class `diff_pair_gap`).
 
-Two more rules bind P against its own N and take the same path:
+Three more rules bind P against its own N and take the same path:
 
 - **The net class's own pair gap (#1542).** When a class has `0 < diff_pair_gap <
   clearance`, KiCad adds an implicit rule, reported as `netclass '<class>' (diff
@@ -829,6 +831,13 @@ Two more rules bind P against its own N and take the same path:
   alone. KiCad's coupling check still grades the gap itself at the board minimum
   clearance (the `diff_pair_gap` minimum), which an explicit clearance rule does not
   lower, so such a pair's gap is floored at that minimum too.
+- **A tuning profile's gap (#1936).** On a layer where the profile of the pair's class
+  gives it a gap below the class clearance, KiCad grades P against N at that gap, as the
+  next implicit rule after the class's own pair gap: a track of either on `A.Layer`. It
+  reads that rule only where it asks its clearance rules one by one, on a board with a
+  custom clearance rule or with a class whose `diff_pair_gap` is below its clearance;
+  elsewhere the class clearance holds (measured on kicad-cli 10.0.0 to 10.0.9,
+  `DesignRules.walks_clearance_rules`). The map holds such a pair's layers one by one.
 
 Under any of these rules the hybrid escape's single-ended pieces keep the rule as the
 coupled middle does: a terminal leg (`_route_hybrid_leg`) stamps the partner's copper
@@ -870,8 +879,14 @@ is outside the scoped subset -- so no step routes to it and `check_drc` lists it
 
 `A.inDiffPair('pattern')` is
 evaluated by the resolver as KiCad's `inDiffPairFunc`, so a layer-scoped `track_width`
-rule conditioned on it sets the pair's per-layer width; no consumer reads a
-`.kicad_dru` `diff_pair_gap` rule yet, whatever its condition.
+rule conditioned on it sets the pair's per-layer width. A `.kicad_dru` `diff_pair_gap`
+rule bounds the gap the pair is built at, on each layer the rule binds (#865, `route_diff`):
+raised to the rule's `min`, lowered to its `max` but not below what the pair's clearance
+allows, where the step names the rule NOT honoured; with no gap given the pair takes the
+rule's `opt`. Where the layers ask different gaps the pair has one for each
+(`pair_layer_gaps`), but under `--impedance`, which solves one for all and names the rule it
+breaks. For a pair with a tuning profile a rule with a minimum and a maximum of its own takes
+the profile's place, else the profile's gap is clamped into it.
 
 ```python
 from routing_config import GridRouteConfig

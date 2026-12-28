@@ -387,21 +387,71 @@ def calculate_max_current_ipc2152(
 calculate_max_current_ipc = calculate_max_current_ipc2221
 
 
-def stackup_copper_oz(pcb_data, layer: str, default_oz: float = 1.0) -> float:
-    """Copper weight in oz for `layer`, read from the board's own stackup.
+#: What an inner layer often is where a board does not say: the standard
+#: 4-layer stacks of the common fabs have half-ounce copper inside.
+THIN_INNER_OZ = 0.5
 
-    Both plane call sites omitted copper_oz, so every board was graded at 1 oz
-    even when its stackup said 2 (#489 §6) -- while the thickness sat unread in
-    the same PCBData. Falls back to `default_oz` when the board has no stackup
-    or the layer is absent from it.
-    """
+
+def stated_copper_oz(pcb_data, layer: str) -> Optional[float]:
+    """Copper weight in oz of `layer` as the board's stackup states it, None
+    where it states none (no stackup, the layer absent, no thickness)."""
     stackup = getattr(getattr(pcb_data, 'board_info', None), 'stackup', None) or []
     for entry in stackup:
         if entry.name == layer and entry.layer_type == 'copper':
             thickness_mm = entry.thickness or 0.0
             if thickness_mm > 0:
                 return thickness_mm / (OZ_TO_METERS * 1e3)
-    return default_oz
+    return None
+
+
+def stackup_copper_oz(pcb_data, layer: str, default_oz: float = 1.0) -> float:
+    """Copper weight in oz for `layer`, read from the board's own stackup.
+
+    Both plane call sites omitted copper_oz, so every board was graded at 1 oz
+    even when its stackup said 2 (#489 §6) -- while the thickness sat unread in
+    the same PCBData. Falls back to `default_oz` when the board states none
+    (`stated_copper_oz`): a caller that reports the number says it is assumed.
+    """
+    oz = stated_copper_oz(pcb_data, layer)
+    return default_oz if oz is None else oz
+
+
+def is_inner_layer(layer: str) -> bool:
+    return layer not in ('F.Cu', 'B.Cu')
+
+
+def assumed_copper_layers(pcb_data, layers) -> List[str]:
+    """Those of `layers` the board states no copper weight for (#2222): every
+    width, current and resistance on them is for an assumed 1 oz."""
+    return [l for l in layers if stated_copper_oz(pcb_data, l) is None]
+
+
+def assumed_inner_copper_note(pcb_data, layers) -> str:
+    """What to know before power runs on `layers`, '' where the board states
+    the copper of every inner one. Outer copper is 1 oz at any fab unless
+    ordered otherwise; inner copper often is not."""
+    inner = [l for l in assumed_copper_layers(pcb_data, layers) if is_inner_layer(l)]
+    if not inner:
+        return ''
+    less = round(100 * (1 - THIN_INNER_OZ ** IPC_2221_EXPONENT_AREA), -1)
+    return (f"the board states no copper weight for {', '.join(inner)}: power widths, currents and "
+            f"resistances there are for 1 oz (35 um). Inner layers of common stacks are often "
+            f"{THIN_INNER_OZ:g} oz: a track then carries about {less:.0f}% less, and a plane has twice "
+            f"the resistance. State it in Board Setup > Physical Stackup, or allow for it in the widths.")
+
+
+_copper_note_said = set()
+
+
+def warn_assumed_inner_copper(pcb_data, layers) -> bool:
+    """Print `assumed_inner_copper_note` as a warning, once per board and
+    process (every step builds several configs). Returns whether there is one."""
+    note = assumed_inner_copper_note(pcb_data, layers)
+    key = (getattr(pcb_data, 'source_path', '') or id(pcb_data), note)
+    if note and key not in _copper_note_said:
+        _copper_note_said.add(key)
+        print(f"WARNING: {note}")
+    return bool(note)
 
 
 def analyze_single_net_plane(
@@ -536,13 +586,20 @@ def analyze_power_trace_net(pcb_data, net_id: int,
     narrowest copper on the thinnest layer -- so walk every segment, price
     each at its layer's stackup copper weight, and report the bottleneck.
     IPC-2152 chart fit, with the 2221 figure alongside (same convention as
-    the plane metrics). Report-only: nothing is gated on it."""
+    the plane metrics). Report-only: nothing is gated on it.
+
+    `copper_oz_assumed`: the board does not state the bottleneck layer's
+    copper. `max_current_thin_inner`: where it states none for an inner layer
+    the net runs on, the net's worst segment with that copper at
+    THIN_INNER_OZ, None otherwise (#2222)."""
     segs = [s for s in pcb_data.segments
             if s.net_id == net_id and s.width and s.width > 0.001]
     if not segs:
         return None
     oz_by_layer: Dict[str, float] = {}
-    worst = None
+    assumed = set(assumed_copper_layers(pcb_data, {s.layer for s in segs}))
+    thin = {l for l in assumed if is_inner_layer(l)}
+    worst = worst_thin = None
     total_len = 0.0
     for s in segs:
         seg_len = math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
@@ -555,6 +612,10 @@ def analyze_power_trace_net(pcb_data, net_id: int,
             s.width, oz, temp_rise_c, s.layer.startswith('In'))
         if worst is None or i2152 < worst[0]:
             worst = (i2152, s)
+        if thin:
+            i_thin = i2152 if s.layer not in thin else calculate_max_current_ipc2152(
+                s.width, THIN_INNER_OZ, temp_rise_c, True)
+            worst_thin = i_thin if worst_thin is None else min(worst_thin, i_thin)
     i2152, s = worst
     oz = oz_by_layer[s.layer]
     is_internal = s.layer.startswith('In')
@@ -562,9 +623,11 @@ def analyze_power_trace_net(pcb_data, net_id: int,
         'bottleneck_width': s.width,
         'bottleneck_layer': s.layer,
         'copper_oz': oz,
+        'copper_oz_assumed': s.layer in assumed,
         'max_current': calculate_max_current_ipc2221(
             s.width, oz, temp_rise_c, is_internal),
         'max_current_ipc2152': i2152,
+        'max_current_thin_inner': worst_thin,
         'temp_rise_c': temp_rise_c,
         'trace_length': total_len,
         'segments': len(segs),
@@ -577,9 +640,11 @@ def print_power_trace_ampacity(results: Dict[str, Dict]):
         return
     print(f"\nPower trace ampacity (bottleneck segment, IPC-2152):")
     for name, r in sorted(results.items()):
+        thin = r.get('max_current_thin_inner')
         print(f"  {name}: {r['max_current_ipc2152']:.2f}A max "
               f"({r['bottleneck_width']:.3f}mm on {r['bottleneck_layer']} "
-              f"{_conditions_label(r)}, IPC-2221: {r['max_current']:.2f}A)")
+              f"{_conditions_label(r)}, IPC-2221: {r['max_current']:.2f}A)"
+              + (f"; {thin:.2f}A if the inner copper is {THIN_INNER_OZ:g} oz" if thin is not None else ''))
 
 
 # Process-local collector (#487): the plane analyzers run deep inside
@@ -603,11 +668,13 @@ def consume_resistance_results() -> Dict[str, Dict]:
 
 def _conditions_label(result: Dict) -> str:
     """"(2 oz copper, 10°C rise)" from the conditions the result was computed at
-    -- the header used to assert "1 oz" regardless of what was used."""
+    -- the header used to assert "1 oz" regardless of what was used, and then
+    said it as if the board had, where the board states nothing (#2222)."""
     oz = result.get('copper_oz', 1.0)
     rise = result.get('temp_rise_c', 10.0)
     oz_str = f"{oz:.2f}".rstrip('0').rstrip('.')
-    return f"({oz_str} oz copper, {rise:g}°C rise)"
+    known = ' assumed' if result.get('copper_oz_assumed') else ''
+    return f"({oz_str} oz copper{known}, {rise:g}°C rise)"
 
 
 def print_single_net_resistance(result: Dict, net_name: str):

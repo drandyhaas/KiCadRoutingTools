@@ -219,10 +219,10 @@ def account(pcb_data, parts, tracks, vias, *, clearance: float, track_width: flo
     book = _Book()
     refs = ', '.join(p.reference for p in parts)
     for r in rules.rules:
-        if r.severity in ('ignore', 'exclusion'):
+        if r.severity == 'ignore':
             for kind in r.constraints:
                 book.note(r, kind)      # KiCad reports nothing by it
-    _bans(book, rules, pcb_data, laid, copper)
+    _bans(book, rules, pcb_data, parts, laid, copper)
     if edge_rules:
         from design_rules import strictest_edge_floor
         edge = strictest_edge_floor(pcb_data, clearance if edge is None else edge)
@@ -232,6 +232,11 @@ def account(pcb_data, parts, tracks, vias, *, clearance: float, track_width: flo
     _edges(book, rules, pcb_data, laid, edge, refs)
     _holes(book, rules, pcb_data, laid, hole_rows)
     _via_rules(book, rules, pcb_data, laid, copper, hole_to_hole)
+    from design_rules import unread_spacings
+    lays = [t for t, its in (('track', laid.segs), ('via', laid.vias)) if its]
+    for r, kind, why in unread_spacings(rules, pcb_data, 0.0, laid.nets, lays,
+                                        ('physical_clearance', 'physical_hole_clearance')):
+        book.note(r, kind, unheld=why)
     place = _Place(rules, pcb_data)
     widths = _widths(rules, laid, place)
     _sizes(book, rules, pcb_data, laid, widths)
@@ -255,14 +260,20 @@ def _spread(values) -> str:
     return f"{lo:g} mm" if hi - lo < EPS else f"{lo:g} to {hi:g} mm"
 
 
-def _bans(book, rules, pcb_data, laid, copper):
-    """`disallow` rules. No fan-out keeps off what one forbids: a rule that
-    forbids a piece it laid is named."""
+def _bans(book, rules, pcb_data, parts, laid, copper):
+    """`disallow` rules. A net one allows no via gets none of a fan-out's
+    (`net_keepouts.no_vias_held`). No fan-out keeps off an area or a layer one
+    forbids a net: a rule that forbids a piece it laid is named."""
     if not any('disallow' in r.constraints for r in rules.rules):
         return
     from design_rules import DISALLOW_VIA_TYPES, _rule_matches
     from geometry_utils import via_copper_layers
-    from net_keepouts import audit_items, derive_area_keepouts
+    from net_keepouts import audit_items, derive_area_keepouts, via_ban_rule
+    no_via: Dict[str, set] = {}
+    for p in {id(p): p for fp in parts for p in fp.pads}.values():
+        by = via_ban_rule(pcb_data, p.net_id) if p.net_id else None
+        if by:
+            no_via.setdefault(by, set()).add(p.net_id)
     inside = {}
     for ko, _kind, item in audit_items(pcb_data, laid.segs, laid.vias,
                                        derive_area_keepouts(rules, pcb_data)):
@@ -306,8 +317,10 @@ def _bans(book, rules, pcb_data, laid, copper):
         items = [o for o in laid.segs + laid.vias if forbidden(o)]
         on = sorted({o.layer for o in items if not hasattr(o, 'drill')},
                     key=lambda l: copper.index(l) if l in copper else 0)
-        book.note(r, 'disallow', unheld=items and (
-            f"disallow {', '.join(sorted(tokens))}: a fan-out does not keep off what a rule forbids, and laid "
+        kept = no_via.get(r.name) if not any(hasattr(o, 'drill') for o in items) else None
+        book.note(r, 'disallow', held=kept and (
+            f"honoured: {len(kept)} net(s) of {', '.join(p.reference for p in parts)} get no via"), unheld=items and (
+            f"disallow {', '.join(sorted(tokens))}: a fan-out keeps no net off a layer a rule forbids it, and laid "
             f"{_count(items)} of {len({o.net_id for o in items})} net(s) it binds"
             + (f" on {', '.join(on)}" if on else '')
             + ('; route.py and route_diff.py keep a net\'s tracks off the layers the rule forbids'
@@ -387,7 +400,7 @@ def _via_rules(book, rules, pcb_data, laid, copper, hole_to_hole):
     for v in list(pcb_data.vias) + laid.vias:
         have[v.net_id] = have.get(v.net_id, 0) + 1
     vias = {v.net_id for v in laid.vias}
-    alike = list({_signature(rules, i): i for i in sorted(vias)}.values())
+    alike = list({rules.net_kind(i): i for i in sorted(vias)}.values())
     for r in mine:
         most = (r.constraints.get('via_count') or {}).get('max')
         if most is not None:
@@ -405,19 +418,6 @@ def _via_rules(book, rules, pcb_data, laid, copper, hole_to_hole):
             book.note(r, 'hole_to_hole', unheld=binds and (
                 f"hole_to_hole min {least:g} mm: this fan-out keeps its holes {hole_to_hole:g} mm from "
                 f"every other"))
-
-
-def _signature(rules, net_id):
-    """Two nets with one signature read alike to every rule: the classes, and
-    which of the conditions' literals match the name."""
-    import re
-    from design_rules import netname_matches
-    lits = rules.__dict__.get('_literals')
-    if lits is None:
-        lits = rules.__dict__['_literals'] = sorted(
-            {m for r in rules.rules for m in re.findall(r"'([^']*)'", r.condition_src or '')})
-    name = rules.net_names.get(net_id, '')
-    return rules.class_constituents(net_id), frozenset(l for l in lits if netname_matches(name, l))
 
 
 def _widths(rules, laid, place) -> Dict[int, Dict[int, object]]:
@@ -637,7 +637,7 @@ def _clearances(book, rules, pcb_data, laid, place, copper, layers, pairwise, cl
     wants, so there they are measured; and a ball that gets out only at the fab
     floor is laid at that."""
     from area_clearance import _layer_orders
-    from net_keepouts import _ONE_PART_PREFIX, audit_items, derive_part_clearance_keepouts
+    from net_keepouts import _ONE_PART_PREFIX, audit_items, derive_part_clearance_keepouts, named_few
     orders = _layer_orders(rules, copper)       # {layer: the rule that sets its value, by its place in the file}
     escapes = set(layers or copper)
     for r in rules.rules:
@@ -677,9 +677,9 @@ def _clearances(book, rules, pcb_data, laid, place, copper, layers, pairwise, cl
         if pairwise or not binds:
             book.note(r, 'clearance', held=binds and what)
             continue
-        off = sorted({ko['name'].rsplit(' (', 1)[-1].split('.')[0] for ko in binds})
+        off = named_few({ko['name'].rsplit(' (', 1)[-1].split('.')[0] for ko in binds})
         got = list((near.get(r.name) or {}).values())
-        what = f"clearance min {r.constraints['clearance']['min']:g} mm off the pads of {', '.join(off)}: "
+        what = f"clearance min {r.constraints['clearance']['min']:g} mm off the pads of {off}: "
         book.note(r, 'clearance', **({'unheld': (
             f"{what}this fan-out keeps {clearance:g} mm from every part's pads, and {_count(got)} of it "
             f"{'stands' if len(got) == 1 else 'stand'} nearer than the rule allows")} if got else {

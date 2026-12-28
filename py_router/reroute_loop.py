@@ -19,6 +19,7 @@ from pcb_modification import add_route_to_pcb_data
 from single_ended_routing import (route_net_with_obstacles,
                                   route_multipoint_main, route_multipoint_taps,
                                   route_oracle_links)
+from pair_geometry import PairFrame, pair_frame
 from diff_pair_routing import (route_diff_pair_with_obstacles, get_diff_pair_endpoints,
                                _route_direct_coupled_middle)
 from blocking_analysis import analyze_frontier_blocking, print_blocking_analysis, filter_rippable_blockers, invalidate_obstacle_cache, record_frontier_blocking
@@ -145,6 +146,7 @@ def run_reroute_loop(
 
     def _victim_priority_sweep622() -> bool:
         nonlocal successful
+        config = state.config
         import env_knobs as _ek622
         from rip_restore import try_terminal_restore, conflict_owner_ids
         from obstacle_cache import (add_net_obstacles_from_cache,
@@ -288,6 +290,8 @@ def run_reroute_loop(
                       f"-- stub state kept")
         return _queued_any
 
+    own_frame = PairFrame(config, diff_pair_base_obstacles, diff_pair_extra_clearance,
+                          base_obstacles)
     while (reroute_index < len(reroute_queue) or release_deferred(state)
            or _victim_priority_sweep622()):
         # Check for cancellation at start of each reroute iteration
@@ -298,6 +302,11 @@ def run_reroute_loop(
         reroute_item = reroute_queue[reroute_index]
         reroute_index += 1
         state.reroute_index = reroute_index   # #510 churn: push-back origin
+        # A pair comes back at the geometry it was first routed at (#435,
+        # #1936): its own settings and maps for this turn, else the run's.
+        config, diff_pair_base_obstacles, diff_pair_extra_clearance, base_obstacles = (
+            pair_frame(state, reroute_item[2], again=True) if reroute_item[0] == 'diff_pair'
+            else own_frame)
 
         if reroute_item[0] == 'single':
             _, ripped_net_name, ripped_net_id = reroute_item
@@ -698,8 +707,6 @@ def run_reroute_loop(
                                     # for the casualties-only final reconcile.
                                     record_casualty(state, net_id_tmp, saved_result_tmp,
                                                     ripped_ids, was_in_results)
-                                    if was_in_results:
-                                        successful -= 1
                                     if net_id_tmp in diff_pair_by_net_id:
                                         ripped_pair_name_tmp, ripped_pair_tmp = diff_pair_by_net_id[net_id_tmp]
                                         canonical_id = ripped_pair_tmp.p_net_id
@@ -1160,8 +1167,6 @@ def run_reroute_loop(
                                     # for the casualties-only final reconcile.
                                     record_casualty(state, net_id_tmp, saved_result_tmp,
                                                     ripped_ids, was_in_results)
-                                    if was_in_results:
-                                        successful -= 1
                                     if net_id_tmp in diff_pair_by_net_id:
                                         ripped_pair_name_tmp, ripped_pair_tmp = diff_pair_by_net_id[net_id_tmp]
                                         canonical_id = ripped_pair_tmp.p_net_id

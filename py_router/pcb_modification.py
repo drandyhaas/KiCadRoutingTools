@@ -6879,7 +6879,9 @@ def track_keepouts(pcb_data, config=None):
         areas.append(([_poly] + [h for h in (_ko.get('holes') or []) if len(h) >= 3],
                       (min(p[0] for p in _poly), min(p[1] for p in _poly),
                        max(p[0] for p in _poly), max(p[1] for p in _poly)),
-                      set(_ko.get('layers') or ()) or None, _ko, None))
+                      set(_ko.get('layers') or ()) or None, _ko,
+                      # (a part's clearance rule, #2071: its own distance)
+                      _ko.get('clearance') or None))
     if getattr(config, 'keepout_enabled', False):
         for _kz in (getattr(pcb_data, 'keepout_zones', None) or []):
             if len(_kz.points) >= 3:

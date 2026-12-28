@@ -479,15 +479,15 @@ def t_in_diff_pair():
         log, _out = _route_diff(
             d, 'x', dru(('x', "A.inDiffPair('XYZ*')", 'track_width', 'opt', 0.15, 'F.Cu')),
             pro=WPRO, diff_pair_width_from_class=True, layers=['F.Cu', 'B.Cu'])
-        check("an inDiffPair('XYZ*') rule does not", 'Design-rule layer widths' not in log
-              and 'NOT applied' not in log)
+        check("an inDiffPair('XYZ*') rule does not", 'Design-rule layer widths' not in log)
         log, out = _route_diff(
             d, 'a', dru(('a', "A.inDiffPair('DPA')", 'track_width', 'opt', 0.15, 'F.Cu')),
             pro=WPRO, diff_pair_width_from_class=True, layers=['F.Cu', 'B.Cu'])
+        said = [ln.strip() for ln in log.splitlines() if 'Design-rule layer widths' in ln]
         check("an inDiffPair('DPA') rule takes DPA_P/DPA_N alone (the base before "
-              "the trailing '_'), so the pairs disagree on F.Cu",
-              'NOT applied' in log and 'F.Cu (0.15/0.25mm)' in log,
-              next((ln.strip() for ln in log.splitlines() if 'NOT applied' in ln), log[-300:]))
+              "the trailing '_'): that pair has the rule's F.Cu width, the other none of it",
+              said == ['Design-rule layer widths of 1 pair(s) (DPA): F.Cu=0.15mm/gap 0.25mm, '
+                       'B.Cu=0.25mm/gap 0.25mm'], str(said))
         put_rules(out, dru(('m', "A.inDiffPair('DPA')", 'track_width', 'min', 0.3, None)))
         v = [x for x in drc(out, clearance=0.25, sizes=True) if x.get('type') == 'track-width']
         nets = {x.get('net1') for x in v}

@@ -499,6 +499,24 @@ It reports, per net: length over a reference-plane void, plane-split crossings,
 the measured coplanar side-gap distribution, and the implied Z0 error against
 what the route call assumed.
 
+For a net whose class names a KiCad 10 tuning profile it also reports the
+shipped copper against the profile's own geometry (#1936): the length on layers
+the profile gives a width and how much of it is drawn at another width (past
+0.001 mm), the length on layers it gives none (not graded), and for a
+differential profile the length that faces the partner, measured as the pair's
+impedance is, and how much of that is at another gap (past 0.005 mm). A member
+fanning in to its pads does not face its partner and is graded on width alone.
+KiCad's own DRC reports the same copper only where its severity "Tuning profile
+track geometries" is on (off by default). A net
+with more than 0.01 mm off is marked `OFF PROFILE` with the layer, the drawn
+value, the profile's and the length; the JSON has `totals.nets_off_profile`
+and each net's `profile_*` keys. It is a disclosure and never changes the exit
+code: a route step pins a profile width up at the fab floor and a gap up at
+the clearance, and narrows a track that does not fit, so copper it routed can
+be listed here by design (the run names each). The measurement is
+`check_impedance.profile_geometry(segs, partner_segs, profile)`, the profiles
+come from `tuning_profiles.geometry_profiles(pcb_data, board_path)`.
+
 A split is a move from one piece of reference copper to another: a different
 fill component, or another net's pour. Two pours of the same net that overlap
 on a layer fill as one sheet of copper, so their overlapping components count

@@ -30,6 +30,7 @@ from diff_pair_multipoint import (
     leg_electrically_short, pair_leg_electrically_short,
     diff_pair_min_coupled_length,
 )
+from pair_geometry import PairGeometry, pair_frame
 from routing_context import (build_diff_pair_obstacles, hybrid_leg_maps,
                              record_pair_paths)
 from diff_pair_custody import (classify_diff_pair_failure, record_casualty,
@@ -151,11 +152,12 @@ def route_afresh(state, pair, config, dp_base, extra_clearance):
         add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
         ripped_route_layer_costs=state.ripped_route_layer_costs,
         ripped_route_via_positions=state.ripped_route_via_positions)
+    base_map = pair_frame(state, pair).base_map
     result = route_diff_pair_with_obstacles(state.pcb_data, pair, config, obstacles,
-                                            state.base_obstacles, stubs)
+                                            base_map, stubs)
     if result and not (result.get('failed') or result.get('probe_blocked') or result.get('connector_graze')):
         result = _maybe_swap_to_hybrid(
-            result, pair, state.pcb_data, config, obstacles, state.base_obstacles,
+            result, pair, state.pcb_data, config, obstacles, base_map,
             state.routed_net_ids, state.remaining_net_ids, state.all_unrouted_net_ids,
             state.gnd_net_id, state.track_proximity_cache, state.layer_map)
     return result
@@ -171,7 +173,7 @@ def hybrid_afresh(state, pair, config, dp_base, extra_clearance):
         ripped_route_layer_costs=state.ripped_route_layer_costs,
         ripped_route_via_positions=state.ripped_route_via_positions)
     legs, fallback = hybrid_leg_maps(
-        state.base_obstacles, state.pcb_data, config, state.routed_net_ids, state.remaining_net_ids,
+        pair_frame(state, pair).base_map, state.pcb_data, config, state.routed_net_ids, state.remaining_net_ids,
         state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id, state.gnd_net_id,
         state.track_proximity_cache, state.layer_map)
     return _route_direct_coupled_middle(state.pcb_data, pair, config, obstacles, config.layers,
@@ -230,8 +232,9 @@ def pair_width_holds(config, pcb_data, pair) -> List[dict]:
 
 def width_holds_text(holds) -> str:
     """`pair_width_holds` in words, '' for none."""
+    from design_rules import rule_label
     return '; '.join(f"{', '.join(h['layers'])} no narrower than {h['min']:g} mm by "
-                     + (f".kicad_dru rule '{h['rule']}'" if h['rule'] else "the Board Setup minimum")
+                     + (rule_label(h['rule']) if h['rule'] else "the Board Setup minimum")
                      for h in holds)
 
 
@@ -280,13 +283,14 @@ def narrowed_pair_config(config, width, gaps=None, floors=None):
     the layer's own floor (`floors`, `pair_width_floors`) where that is above
     it; the call's track width (the connectors') too where it is wider -- a
     connector is drawn inside its layer's rule (diff_pair_routing._leg_width).
-    `gaps` ({layer: gap}, #1747) sets the P/N gap of a narrowed layer."""
+    `gaps` ({layer: gap}, #1747) sets the P/N gap of a narrowed layer; a layer
+    it does not name keeps the gap the config gives that layer."""
     floors = floors or {}
     return replace(config,
                    layer_widths={l: min(w, max(width, floors.get(l, 0.0)))
                                  for l, w in config.layer_widths.items()},
                    track_width=min(config.track_width, width),
-                   pair_layer_gaps=dict(gaps or {}))
+                   pair_layer_gaps={**(config.pair_layer_gaps or {}), **(gaps or {})})
 
 
 def narrowed_pair_gaps(config, pcb_data, width, target, gap_floor, floors=None):
@@ -332,10 +336,9 @@ def _route_narrowed_to_fit(state, pair, pair_name, config):
     if builder is None or not rungs:
         return None
     from diff_pair_routing import centreline_extra_clearance, narrowed_pair_widening
-    pgeom = getattr(state, 'pair_diff_geom', None) or {}
-    geom = pgeom.get(pair.p_net_id, getattr(state, 'global_pair_geom', None))
-    dp_base = ((getattr(state, 'diff_pair_base_obstacles_by_geom', None) or {}).get(geom)
-               or state.diff_pair_base_obstacles)
+    geom = (getattr(state, 'pair_diff_geom', None) or {}).get(
+        pair.p_net_id, getattr(state, 'global_pair_geom', None))
+    frame = pair_frame(state, pair)
     cache = state.__dict__.setdefault('narrowed_pair_maps', {})
     own = (pair.p_net_id, pair.n_net_id)
     routed = [n for n in state.routed_net_ids if n not in own]
@@ -349,7 +352,7 @@ def _route_narrowed_to_fit(state, pair, pair_name, config):
             ripped_route_layer_costs=state.ripped_route_layer_costs,
             ripped_route_via_positions=state.ripped_route_via_positions)
 
-    full_map, _ = pair_map(dp_base, config)
+    full_map, _ = pair_map(frame.centreline_map, config)
     # #1747: the impedance target the layer widths were solved for, and the
     # narrowest P/N gap this pair's clearance allows
     target = getattr(state, 'pair_narrow_target', None)
@@ -367,7 +370,7 @@ def _route_narrowed_to_fit(state, pair, pair_name, config):
         nobs, stubs = pair_map(cache[key], ncfg)
         with narrowed_pair_widening(config, full_map):
             res = route_diff_pair_with_obstacles(state.pcb_data, pair, ncfg, nobs,
-                                                 state.base_obstacles, stubs)
+                                                 frame.base_map, stubs)
         if not res or res.get('failed') or res.get('probe_blocked'):
             return None
         # both members at one width at every point (`_match_member_necks`
@@ -423,11 +426,7 @@ def couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route, se_summary) ->
             continue
         if len(get_diff_pair_terminals(pcb_data, pair.p_net_id, pair.n_net_id)) != 2:
             continue
-        config = state.config
-        _pgeom = getattr(state, 'pair_diff_geom', None)
-        if _pgeom:
-            _dw, _dg = _pgeom.get(pair.p_net_id, (config.track_width, config.diff_pair_gap))
-            config = replace(config, track_width=_dw, diff_pair_gap=_dg)
+        config = pair_frame(state, pair).config
         # why the pair is not coupled, where a rule of the board had a part in
         # it: the run says so (`single_ended_followup_lines`, `pair_reports`)
         holds = pair_width_holds(config, pcb_data, pair) if getattr(config, 'layer_widths', None) else []
@@ -587,7 +586,6 @@ def couple_uncoupled_hybrids(state, diff_pair_ids_to_route, input_keys=None,
     from pcb_modification import remove_route_from_pcb_data
     from diff_pair_custody import audit_pair_members, measure_pair_copper
     from diff_pair_crossover import second_search
-    from diff_pair_routing import centreline_extra_clearance
     from check_drc import new_copper_refusal
     pcb_data = state.pcb_data
     routed_results = state.routed_results
@@ -601,18 +599,16 @@ def couple_uncoupled_hybrids(state, diff_pair_ids_to_route, input_keys=None,
             continue
         if len(get_diff_pair_terminals(pcb_data, pair.p_net_id, pair.n_net_id)) != 2:
             continue
-        config = state.config
-        _pgeom = getattr(state, 'pair_diff_geom', None)
-        geom = (config.track_width, config.diff_pair_gap)
-        if _pgeom:
-            geom = _pgeom.get(pair.p_net_id, geom)
-            config = replace(config, track_width=geom[0], diff_pair_gap=geom[1])
+        frame = pair_frame(state, pair)
+        config = frame.config
+        geom = (getattr(state, 'pair_diff_geom', None) or {}).get(
+            pair.p_net_id, PairGeometry(config.track_width, config.diff_pair_gap))
 
         def measured(results):
             """(complete, copper record) of the pair as the board stands"""
             aud = audit_pair_members(pcb_data, [(pair_name, pair)]).get(pair_name, {})
             rec = measure_pair_copper(pcb_data, [(pair_name, pair)], results,
-                                      lambda _pr: geom).get(pair_name)
+                                      lambda _pr: geom.widest()).get(pair_name)
             return all(aud.get(t, True) for t in ('p', 'n')), rec
         complete, rec = measured(routed_results)
         # route_diff's own outcome: an incomplete pair reads 'incomplete', and
@@ -630,19 +626,17 @@ def couple_uncoupled_hybrids(state, diff_pair_ids_to_route, input_keys=None,
         remove_route_from_pcb_data(pcb_data, hyb)
         refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
                               pcb_data, config, committed_net_ids(hyb, own))
-        dp_base = ((getattr(state, 'diff_pair_base_obstacles_by_geom', None) or {}).get(geom)
-                   or state.diff_pair_base_obstacles)
         obstacles, unrouted_stubs = build_diff_pair_obstacles(
-            dp_base, pcb_data, config, [n for n in state.routed_net_ids if n not in own],
+            frame.centreline_map, pcb_data, config, [n for n in state.routed_net_ids if n not in own],
             state.remaining_net_ids, state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id,
             state.gnd_net_id, state.track_proximity_cache, state.layer_map,
-            centreline_extra_clearance(config),
+            frame.extra_clearance,
             add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
             ripped_route_layer_costs=state.ripped_route_layer_costs,
             ripped_route_via_positions=state.ripped_route_via_positions)
         with second_search():
             res = route_diff_pair_with_obstacles(pcb_data, pair, config, obstacles,
-                                                 state.base_obstacles, unrouted_stubs)
+                                                 frame.base_map, unrouted_stubs)
         why = None
         if not res or res.get('failed') or res.get('probe_blocked'):
             why = 'no coupled route'
@@ -670,7 +664,7 @@ def couple_uncoupled_hybrids(state, diff_pair_ids_to_route, input_keys=None,
                                       + committed_net_ids(res or {}, own))))
             print(f"  {pair_name} keeps its hybrid route ({why})")
             if input_keys is not None and _couple_by_other_hand(
-                    state, pair_name, pair, hyb, config, geom, measured, input_keys,
+                    state, pair_name, pair, hyb, frame, measured, input_keys,
                     bare_pad_swaps):
                 coupled += 1
             continue
@@ -692,7 +686,7 @@ def couple_uncoupled_hybrids(state, diff_pair_ids_to_route, input_keys=None,
     return coupled
 
 
-def _couple_by_other_hand(state, pair_name, pair, hyb, config, geom, measured,
+def _couple_by_other_hand(state, pair_name, pair, hyb, frame, measured,
                           input_keys, bare_pad_swaps=None) -> bool:
     """The hybrid `hyb` of a pair the second search left uncoupled, tried once
     more with one end's legs in the OTHER order (`diff_pair_hand`): two pads
@@ -717,10 +711,10 @@ def _couple_by_other_hand(state, pair_name, pair, hyb, config, geom, measured,
     coupled."""
     from pcb_modification import remove_route_from_pcb_data, bump_copper_epoch
     from diff_pair_crossover import second_search
-    from diff_pair_routing import centreline_extra_clearance
     from check_drc import new_copper_refusal
     from routing_common import segment_identity, via_identity
     from diff_pair_hand import other_hand_legs, swap_legs, legs_refusal
+    config = frame.config
     pcb_data = state.pcb_data
     routed_results = state.routed_results
     own = (pair.p_net_id, pair.n_net_id)
@@ -775,19 +769,17 @@ def _couple_by_other_hand(state, pair_name, pair, hyb, config, geom, measured,
         else:
             refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
                                   pcb_data, config, own)
-            dp_base = ((getattr(state, 'diff_pair_base_obstacles_by_geom', None) or {})
-                       .get(geom) or state.diff_pair_base_obstacles)
             obstacles, unrouted_stubs = build_diff_pair_obstacles(
-                dp_base, pcb_data, config, [n for n in state.routed_net_ids if n not in own],
+                frame.centreline_map, pcb_data, config, [n for n in state.routed_net_ids if n not in own],
                 state.remaining_net_ids, state.all_unrouted_net_ids, pair.p_net_id,
                 pair.n_net_id, state.gnd_net_id, state.track_proximity_cache,
-                state.layer_map, centreline_extra_clearance(config),
+                state.layer_map, frame.extra_clearance,
                 add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
                 ripped_route_layer_costs=state.ripped_route_layer_costs,
                 ripped_route_via_positions=state.ripped_route_via_positions)
             if hybrid:
                 leg_obstacles, leg_fallback = hybrid_leg_maps(
-                    state.base_obstacles, pcb_data, config,
+                    frame.base_map, pcb_data, config,
                     [n for n in state.routed_net_ids if n not in own],
                     state.remaining_net_ids, state.all_unrouted_net_ids,
                     pair.p_net_id, pair.n_net_id, state.gnd_net_id,
@@ -798,7 +790,7 @@ def _couple_by_other_hand(state, pair_name, pair, hyb, config, geom, measured,
             else:
                 with second_search():
                     res = route_diff_pair_with_obstacles(pcb_data, pair, config, obstacles,
-                                                         state.base_obstacles, unrouted_stubs)
+                                                         frame.base_map, unrouted_stubs)
             if not res or res.get('failed') or res.get('probe_blocked'):
                 why = 'no hybrid escape' if hybrid else 'no coupled route'
             elif res.get('polarity_fixed'):
@@ -921,21 +913,14 @@ def route_diff_pairs(
     while _qi < len(_pair_queue):
         pair_name, pair = _pair_queue[_qi]
         _qi += 1
-        # #435: per-pair impedance geometry. Each pair routes at its OWN netclass
-        # diff_pair_gap/width (resolved engine-side when the CLI/GUI did not
-        # explicitly override), with a precise per-(width,gap) obstacle channel.
-        # replace() changes only the two geometry fields -- all other config is
-        # identical -- so using it for the whole iteration is safe. Inert when
-        # pair_diff_geom is unset (all-explicit / no netclass diff geometry).
-        _pgeom = getattr(state, 'pair_diff_geom', None)
-        if _pgeom:
-            _dw, _dg = _pgeom.get(pair.p_net_id,
-                                  (state.config.track_width, state.config.diff_pair_gap))
-            config = replace(state.config, track_width=_dw, diff_pair_gap=_dg)
-            from diff_pair_routing import centreline_extra_clearance as _cec1729
-            diff_pair_extra_clearance = _cec1729(config)
-            diff_pair_base_obstacles = (getattr(state, 'diff_pair_base_obstacles_by_geom', None)
-                                        or {}).get((_dw, _dg), state.diff_pair_base_obstacles)
+        # #435, #1936: each pair routes at its OWN geometry (its net class's
+        # diff_pair_width / diff_pair_gap where the CLI / GUI gave none, or a
+        # width and a gap for each layer), on maps with a channel made for it
+        # (`pair_geometry.pair_frame`). Only the geometry's own settings differ
+        # from the run's, so the whole iteration uses them; a pair without a
+        # geometry of its own gets the run's own settings and maps.
+        config, diff_pair_base_obstacles, diff_pair_extra_clearance, base_obstacles = \
+            pair_frame(state, pair)
         # Check for cancellation request
         if state.cancel_check is not None and state.cancel_check():
             print("\nRouting cancelled by user")
@@ -992,8 +977,8 @@ def route_diff_pairs(
 
         if len(terminals) > 2:
             # #530: the multipoint router reads state.config /
-            # state.diff_pair_extra_clearance / state.diff_pair_base_obstacles,
-            # not the per-pair values resolved above, so a pair whose gap was
+            # state.diff_pair_extra_clearance / state.diff_pair_base_obstacles /
+            # state.base_obstacles, not the per-pair values resolved above, so a pair whose gap was
             # raised to its class clearance (or set by its class, #435) was
             # chained at the GLOBAL gap: ghoul's D+/D- (class 0.2, --diff-pair-gap
             # 0.13) announced 0.2 and shipped 0.13 -> 222 KiCad clearance items.
@@ -1001,10 +986,11 @@ def route_diff_pairs(
             _swap = config is not state.config
             if _swap:
                 _saved = (state.config, state.diff_pair_extra_clearance,
-                          state.diff_pair_base_obstacles)
+                          state.diff_pair_base_obstacles, state.base_obstacles)
                 state.config = config
                 state.diff_pair_extra_clearance = diff_pair_extra_clearance
                 state.diff_pair_base_obstacles = diff_pair_base_obstacles
+                state.base_obstacles = base_obstacles
             # The deferred branch below reads this reason back, so one left by
             # an earlier attempt must not outlive it. A guard: no caller routes
             # a deferred pair twice on one state today (the bare-pad retry
@@ -1018,7 +1004,7 @@ def route_diff_pairs(
             finally:
                 if _swap:
                     (state.config, state.diff_pair_extra_clearance,
-                     state.diff_pair_base_obstacles) = _saved
+                     state.diff_pair_base_obstacles, state.base_obstacles) = _saved
             elapsed = time.time() - start_time
             total_time += elapsed
             if leg_results is None:
@@ -1753,8 +1739,6 @@ def route_diff_pairs(
                             for net_id, saved_result, ripped_ids, was_in_results in ripped_items:
                                 record_casualty(state, net_id, saved_result,
                                                 ripped_ids, was_in_results)
-                                if was_in_results:
-                                    successful -= 1
                                 if net_id in diff_pair_by_net_id:
                                     ripped_pair_name_tmp, ripped_pair_tmp = diff_pair_by_net_id[net_id]
                                     canonical_id = ripped_pair_tmp.p_net_id

@@ -110,6 +110,10 @@ def test_finish_rails(tmp, widths):
         i, j = args.index('--power-nets'), args.index('--power-nets-widths')
         expect(args[i + 1:j] == want and [float(w) for w in args[j + 1:]] == [AP.RAIL_WIDTH, 0.8][:len(want)],
                f"{'--finish' if finish else 'the own board'}: {args[i:]}")
+        expect('--clearance' not in args, "at the clearance of the project")
+        AP.finish_rails(ch, dict(a, board_rules=True, clearance=0.2), board, None)
+        k = asked[1].index('--clearance') if '--clearance' in asked[1] else 0
+        expect(asked[1][k:k + 2] == ['--clearance', '0.2'], f"under --board-rules at the board's own: {asked[1]}")
 
 
 def main():

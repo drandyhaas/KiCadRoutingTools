@@ -377,7 +377,7 @@ def without_rules(td):
     check('10. arms three widths apart where there is ground', abs(arms_apart(pcb, 'DDR_DQ0') - 0.8) < 1e-3, str(arms_apart(pcb, 'DDR_DQ0')))
     lane = next(g for g in said['groups'] if g['name'].startswith('byte'))
     check('10. what is said of it', lane['lead']['nets'] == ['DDR_DQS0_N', 'DDR_DQS0_P'] and lane['lead']['is'] == 'strobe' and lane['unit'] == 'ps' and lane['worst'][0] > 35
-          and abs(lane['worst'][1] - from_lead(now, LANE, 'DDR_DQS0')) < 0.1 and 'good for a DDR3 at its top speed (AMD UG933)' in text, f'{lane} {text[-900:]}')
+          and abs(lane['worst'][1] - from_lead(now, LANE, 'DDR_DQS0')) < 0.1 and 'were it a DDR3, good at its top speed (AMD UG933)' in text, f'{lane} {text[-900:]}')
     again, twice, _t = step(out, os.path.join(td, 'ddr_again.kicad_pcb'))
     check('6. a memory matched already stays as it is', copper(again) == copper(pcb) and twice['tuned'] == 0, str(twice)[:200])
     _w, less, _t = step(src, os.path.join(td, 'ddr30.kicad_pcb'), '--tolerance', '30')
@@ -529,7 +529,7 @@ def the_chain(td):
         ch = SimpleNamespace(cur=None, given='the given', frame=None, grade=lambda board, before=None, g=grade_: g, end_step=lambda **kw: ended.append(kw),
                              run=lambda kind, args, tag, hold=False, m=made, t=tuned: (asked.append((kind, args, tag)),
                                                                                        (m, {'groups': groups, 'tuned': t, 'added_mm': 9.0} if m else None, None))[1])
-        got = AP.match_lengths(ch, 'old', old)
+        got = AP.match_lengths(ch, {}, 'old', old)
         said = why in ('as good', 'nothing to change')
         check(f'14. {why}: {want} ships', got == (want, grade_ if want == 'new' else old) and len(ended) == 1 and ch.lengths == ({'A': {'mm': -2.0, 'ps': -13.0}} if said else None)
               and [(t['from'], t['farthest_ps']) for t in ch.timing or ()] == ([('strobe', [63.0, 13.0])] if said else [])
@@ -568,7 +568,7 @@ def the_chain(td):
     end = json.loads(r.stdout.split('AUTOROUTE_SUMMARY: ')[1].splitlines()[0]) if 'AUTOROUTE_SUMMARY: ' in r.stdout else {}
     check('14. of a memory: how far from its strobe and its clock the farthest net arrives, and what that is good for', [t['from'] for t in end.get('memory_timing') or ()] == ['clock', 'strobe']
           and all(5 < t['farthest_ps'][0] < 10 and t['farthest_ps'][1] <= 5 for t in end['memory_timing']) and end['lengths_left'] == {}
-          and 'AUTOROUTE: byte_lane_0, U1 to U2: the net farthest from its strobe arrives' in r.stdout and 'good for a DDR3 at its top speed (AMD UG933)' in r.stdout, r.stdout[-1200:])
+          and 'AUTOROUTE: DDR memory: SUCCESS, ' in r.stdout and "AMD's limit for a DDR3 at its top speed" in r.stdout, r.stdout[-1200:])
     was, end, text = ends['without']
     check('14. --no-match-lengths: as it came, and no word of it', all(abs(was[n] - mm) < 1e-6 for n, (_y, mm) in WAYS.items()) and 'lengths_left' not in end
           and '"tag": "lengths"' not in text, str(was))

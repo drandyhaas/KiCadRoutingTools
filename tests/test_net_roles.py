@@ -177,7 +177,10 @@ def t_last_lines(tmp):
     with contextlib.redirect_stdout(io.StringIO()):
         said = thin_supplies(parse_kicad_pcb(path), lambda _n: 0.3, path)
     expect(list(said) == ['+5V', 'SMALL', 'THIN'], f'{said}')
+    places = {n: r.pop('places') for n, r in said.items()}
     expect(said['THIN'] == dict(asked_mm=0.3, under_mm=9.0, length_mm=9.0, narrowest_mm=0.1), 'with its millimetres')
+    expect([(p['mm'], p['narrowest_mm'], p['layers'], len(p['pads'])) for p in places['THIN']] == [(9.0, 0.1, ['F.Cu'], 1)],
+           f"and the place: {places['THIN']}")
     with contextlib.redirect_stdout(io.StringIO()):
         end = autoroute.of_the_shipped(path, dict(grid=0.1, power_widths={'THIN': 0.1}), path)
     expect(list(end['thin_supplies']) == ['+5V', 'SMALL'], 'against the width the plan asks of each')

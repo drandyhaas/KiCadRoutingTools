@@ -1045,6 +1045,17 @@ def print_design_rules(pcb_path):
                            ('clearance', 'track_width', 'via_diameter', 'via_drill',
                             'diff_pair_gap', 'diff_pair_width') if k in c)
         print(f"  [{name}] {fields}")
+    from tuning_profiles import read_tuning_profiles
+    profiles, named = read_tuning_profiles(pcb_path)
+    for _prio, name, prof in named:
+        p = profiles.get(prof)
+        if p is not None and p.layer_width_mm:
+            sizes = {l: p.geometry(l, True) for l in p.layer_width_mm}
+            print(f"  [{name}] follows KiCad's tuning profile '{prof}' "
+                  f"({'pairs' if p.differential else 'single-ended'}): "
+                  + ", ".join(f"{l} {w:g}" + (f" gap {g:g}" if g else '')
+                              for l, (w, g) in sizes.items() if w)
+                  + " mm. The routers draw its nets so: pass no --impedance for them")
     non_default = {n: c for n, c in dr['assignments'].items() if c != 'Default'}
     if non_default:
         print(f"  ({len(non_default)} net(s) assigned to non-default classes — "

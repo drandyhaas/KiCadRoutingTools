@@ -17,6 +17,9 @@ whatever is routed first, and the route step ran up to eight passes over the who
 4. A POUR: the pads it joins are one piece, one it does not reach is asked;
 5. THE WORDS: the area a pad stands in, by its part or its name; else the walls, those that close the most first, a few of them;
 6. A BOARD FILE: the nets asked for alone, each with why;
+6b. ...WITH RULES OF ITS OWN (#865), which bind a net while it is asked, as they do while it routes: one that may have no via, with pads on
+   two layers and nothing of its own between them, has no way; with a drilled pad it has; one kept off a layer, or an area, none out of it;
+   nor one whose pad stands nearer to a part than that part's rule lets it come;
 7. THE ROUTE PASSES stop where no open net has a way, and go on while one has; asked of the board the step starts from, at its finest sizes;
    with --finish before the first pass; a question that fails stops nothing; no net is asked twice.
 """
@@ -219,6 +222,44 @@ with tempfile.TemporaryDirectory() as tmp:
         routed, asked_so = asked(parse_kicad_pcb(opened))[0], WO.no_way(opened, ['SHUT'], **SIZES)
     check('6. a pad shut in by the mask openings round it has a way: the last a gap is asked goes through them',
           routed == [['R1.1']] and asked_so == {}, (routed, asked_so))
+
+    # (each net a pad of R1 on F.Cu; FLIP's other end is on B.Cu, LINK's too, with a drilled pad of its own between; FLAT's is on F.Cu)
+    part = lambda ref, layer, x, y, *pads: (f'(footprint "made:up" (layer "{layer}") (at {x} {y}) (property "Reference" "{ref}" (at 0 0)'    # noqa: E731
+                                            f' (layer "F.SilkS"))' + ''.join(pads) + ')\n')
+    own = {1: 'FLIP', 2: 'LINK', 3: 'FLAT'}
+    smd = lambda n, y, net, layer='F.Cu': f'(pad "{n}" smd rect (at 0 {y}) (size 0.4 0.4) (layers "{layer}") (net {net} "{own[net]}"))'     # noqa: E731
+    ruled = os.path.join(tmp, 'ruled.kicad_pcb')
+    with open(ruled, 'w') as fh:
+        fh.write('''(kicad_pcb (version 20241229) (generator "made_up") (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "FLIP") (net 2 "LINK") (net 3 "FLAT")
+''' + part('R1', F, 5, 5, smd(1, 0, 1), smd(2, 2, 2), smd(3, 4, 3)) + part('R2', B, 15, 5, smd(1, 0, 1, B), smd(2, 2, 2, B)) + part(
+            'R3', F, 15, 9, smd(1, 0, 3)) + part('J1', F, 10, 12, '(pad "1" thru_hole circle (at 0 0) (size 1.2 1.2) (drill 0.7) (layers "*.Cu") (net 2 "LINK"))')
+                 + '''  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+)
+''')
+
+    def by_rule(rule):
+        with open(ruled[:-len('.kicad_pcb')] + '.kicad_dru', 'w') as fh:
+            fh.write('(version 1)\n' + rule)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return WO.no_way(ruled, ['FLIP', 'LINK', 'FLAT'], **SIZES)
+    got = by_rule('')
+    check('6b. no rule: each has a way', got == {}, got)
+    got = by_rule('(rule "flat" (constraint disallow via))')
+    check('6b. no net may have a via: the one with a pad on either side and nothing between has none', got == {
+        'FLIP': "R1.1 at (5.00, 5.00) and R2.1 at (15.00, 5.00) have no layer in common, and the rule 'flat' allows the net no via"}, got)
+    got = by_rule('''(rule "flat" (condition "A.NetName == 'FL*'") (constraint disallow via))
+(rule "off" (layer "F.Cu") (condition "A.NetName == 'FLAT'") (constraint disallow track))''')
+    check('6b. ...nor a track on the layer its pads are on', got.get('FLAT', '').startswith("R1.3 at (5.00, 9.00) stands in the ground the rule 'off' keeps")
+          and got['FLAT'].endswith("and the rule 'flat' allows the net no via") and set(got) == {'FLIP', 'FLAT'}, got)
+
+    got = by_rule('(rule "off" (layer "F.Cu") (condition "A.NetName == \'FLAT\'") (constraint disallow track))')
+    check('6b. ...which alone shuts it in as well: the router ends no via on a layer the net is kept off', got == {
+        'FLAT': "R1.3 at (5.00, 9.00) stands in the ground the rule 'off' keeps the net off"}, got)
+    got = by_rule('(rule "guard" (condition "B.Reference == \'R3\'") (constraint clearance (min 13mm)))')
+    check('6b. a part whose rule keeps other nets farther off its pads than theirs stand from them', set(got) == {'FLIP', 'LINK'} and
+          "is walled in by the 13 mm of the rule 'guard'" in got['FLIP'], got)
 
     # ---- 7
     ch = AP.Chain(at, tmp)

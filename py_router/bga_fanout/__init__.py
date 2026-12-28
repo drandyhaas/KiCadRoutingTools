@@ -677,6 +677,10 @@ LAST_HOLE_TO_HOLE: List[Tuple[float, float, str]] = []
 LAST_LAID_AT: Dict[str, float] = {}
 
 
+#: What `manage_vias` said of the nets a rule allows no via (`rules_said.once`)
+_BAN_SAID: Set[tuple] = set()
+
+
 def _board_copper(pcb_data, net_ids):
     """(vias, tracks) as ball_has_copper takes them: the BOARD's copper of these nets. A rescue asking whether a ball
     is still bare must count it with its own call's -- in the escape-priority second pass the first pass's copper is
@@ -967,6 +971,8 @@ def manage_vias(
     _filled_gate = FilledCopperGate(pcb_data)
     from check_drc import HoleRuleGate
     _hole_gate = HoleRuleGate(pcb_data)        # #1853
+    from net_keepouts import via_ban_rule
+    _banned = {}                               # {net name: the rule that allows its net no via}
 
     def via_in_pad_conflict(x, y, v_size, v_drill, net_id):
         """Reason a via physically cannot go at (x, y), or None (#370 B4):
@@ -1078,6 +1084,10 @@ def manage_vias(
         if site_pad.drill > 0 or find_nearby_via(
                 pad_x, pad_y, route.net_id, via_proximity_threshold):
             return True
+        by = via_ban_rule(pcb_data, route.net_id)
+        if by:
+            _banned[route.pad.net_name or f"net{route.net_id}"] = by
+            return None
         # Size the via to fit its pad up front (#202) so it never bulges
         # past the pad edge into a neighbouring different-net trace.
         v_size, v_drill, status, rung = clamp_via_to_pad(
@@ -1325,9 +1335,15 @@ def manage_vias(
               f"just the refused ball ({len(_names)} net(s))")
     if vias_to_remove:
         print(f"  Removing {len(vias_to_remove)} unnecessary vias at pads on top layer")
-    if via_blocked_routes:
-        names = sorted(r.pad.net_name or f"net{r.net_id}" for r in via_blocked_routes)
-        print(f"  WARNING: {len(via_blocked_routes)} escape(s) dropped: via-in-pad "
+    for by in sorted(set(_banned.values())):
+        names = tuple(sorted(n for n, r in _banned.items() if r == by))
+        if rules_said.once(_BAN_SAID, (by, names)):         # (this runs once per pass)
+            print(f"  .kicad_dru rule '{by}' allows no via: {len(names)} net(s) with no way out on "
+                  f"{top_layer} are not laid: {', '.join(names)}")
+    _hit = [r for r in via_blocked_routes if (r.pad.net_name or f"net{r.net_id}") not in _banned]
+    if _hit:
+        names = sorted(r.pad.net_name or f"net{r.net_id}" for r in _hit)
+        print(f"  WARNING: {len(_hit)} escape(s) dropped: via-in-pad "
               f"would hit an immovable foreign pad (locked part/connector/test "
               f"point, #253), a drill within hole-to-hole of another hole, a "
               f"foreign track (#370), or an existing via's ring (#620): "
@@ -5112,6 +5128,59 @@ def fanout_candidate_nets(footprint: Footprint, pcb_data: PCBData,
     return sorted(names)
 
 
+def _supply_names(pcb_data) -> Set[str]:
+    """The names of the board's grounds and supplies, by the one answer every
+    step asks (list_nets.net_roles); read once a board. Not by the types of
+    the part's own pins: a symbol with power pins on a memory's address balls
+    makes supplies of seven signals, and one with none on +1V2 hides it."""
+    got = getattr(pcb_data, '_supply_names_memo', None)
+    if got is None:
+        from list_nets import net_roles
+        got = pcb_data._supply_names_memo = {
+            n for n, (role, _why) in net_roles(pcb_data).items()
+            if role in ('ground', 'supply')}
+    return got
+
+
+def plane_drop_net_ids(footprint: Footprint, pcb_data: PCBData,
+                       net_filter: Optional[List[str]] = None,
+                       plane_min_pads: int = 6,
+                       plane_net_layers: Optional[Dict[str, List[str]]] = None
+                       ) -> Set[int]:
+    """The nets whose balls on `footprint` the drop pass gives a via (#424 D2).
+
+    With no filter, a net with >= `plane_min_pads` balls on the part: the
+    escape engines skip exactly those. With a filter, a net the filter leaves
+    out (it is not escaped) when it is a plane by any of: >= `plane_min_pads`
+    balls on the part; a copper zone of its own; a plane declared for it in
+    `plane_net_layers` (--plane-net-layers); a ground or a supply of the board
+    (`_supply_names`), however few its balls. The last two catch a small
+    rail -- a few balls, its pour not drawn yet -- that the count and the
+    zone miss, and which was then neither escaped nor dropped. A left-out net
+    that is none of these (a signal another step escapes) gets no via, and is
+    named by the audit after the pass (`unserved_plane_balls`).
+    """
+    fp_pads = [p for p in footprint.pads if p.net_id]
+    counts = Counter(p.net_name for p in fp_pads)
+    from kicad_parser import pour_zones
+    # A net that POURS (a teardrop, #1164, is routing output, not a pour).
+    zone_ids = {z.net_id for z in pour_zones(pcb_data.zones) if z.net_id}
+    declared = set(plane_net_layers or ())
+    supplies = _supply_names(pcb_data) if net_filter is not None else ()
+    drop_ids: Set[int] = set()
+    _bnames = board_net_names(pcb_data)     # (a literal names the net it is: net_queries.named_net)
+    for p in fp_pads:
+        if net_filter is not None:
+            if matches_net_filter(p.net_name, net_filter, _bnames):
+                continue                      # fanned as a signal, not a plane
+            if (counts[p.net_name] >= plane_min_pads or p.net_id in zone_ids
+                    or p.net_name in declared or p.net_name in supplies):
+                drop_ids.add(p.net_id)
+        elif counts[p.net_name] >= plane_min_pads:
+            drop_ids.add(p.net_id)
+    return drop_ids
+
+
 def generate_plane_drops(footprint: Footprint,
                          pcb_data: PCBData,
                          layers: Optional[List[str]] = None,
@@ -5131,11 +5200,12 @@ def generate_plane_drops(footprint: Footprint,
                          ) -> Tuple[List[Dict], List[Dict], Dict]:
     """Drop a via for every plane-net ball of `footprint` (#424 D2).
 
-    Plane nets are auto-detected with the SAME classification the escape
-    engines use to skip them: a net the caller EXCLUDED via `net_filter` with
-    >= `plane_min_pads` balls on this footprint (with no filter, the pad-count
-    heuristic alone) -- plus any excluded net that already owns a copper zone,
-    so boards with existing pours drop regardless of ball count. Each such SMD
+    Plane nets are auto-detected by `plane_drop_net_ids`: a net the caller
+    EXCLUDED via `net_filter` with >= `plane_min_pads` balls on this footprint
+    (with no filter, the pad-count heuristic alone), or an excluded net that
+    already owns a copper zone, is declared in `plane_net_layers`, or is a
+    ground or a supply -- so a small rail drops before its pour exists. Each
+    such SMD
     ball gets a dog-bone stub + via in a free inter-ball gap (#128 allocator),
     falling back to an exact-checked, pad-clamped via-in-pad tap; the ball is
     not routed anywhere -- the plane poured later picks the via up at fill.
@@ -5151,20 +5221,8 @@ def generate_plane_drops(footprint: Footprint,
     so the caller can lay each class at its own clearance.
     """
     _bnames = board_net_names(pcb_data)     # (a literal names the net it is: net_queries.named_net)
-    fp_pads = [p for p in footprint.pads if p.net_id]
-    counts = Counter(p.net_name for p in fp_pads)
-    from kicad_parser import pour_zones
-    # A net that POURS (a teardrop, #1164, is routing output, not a pour).
-    zone_ids = {z.net_id for z in pour_zones(pcb_data.zones) if z.net_id}
-    drop_ids: Set[int] = set()
-    for p in fp_pads:
-        if net_filter is not None:
-            if matches_net_filter(p.net_name, net_filter, _bnames):
-                continue                      # fanned as a signal, not a plane
-            if counts[p.net_name] >= plane_min_pads or p.net_id in zone_ids:
-                drop_ids.add(p.net_id)
-        elif counts[p.net_name] >= plane_min_pads:
-            drop_ids.add(p.net_id)
+    drop_ids = plane_drop_net_ids(footprint, pcb_data, net_filter,
+                                  plane_min_pads, plane_net_layers)
     if net_ok is not None:
         drop_ids = {n for n in drop_ids if net_ok(n)}
     if not drop_ids:
@@ -5423,20 +5481,22 @@ def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     Its report on the board's rules comes at the end, of the copper it laid
     (`fanout_rules`), whichever engine laid it; a fan-out that another step
     calls makes none."""
+    from net_keepouts import no_vias_held
     speaks = rules_said.speaks()
-    with rules_said.spoken_for():       # (the engines' own reads leave the report to the end)
-        result = _bga_fanout_held(footprint, pcb_data, args, kwargs, via_span, via_span_type)
-    if speaks:
-        import inspect
-        import fanout_rules
-        from list_nets import hole_floor_used
-        _b = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
-        _b.apply_defaults()
-        fanout_rules.say(pcb_data, [footprint], result[0], result[1],
-                         layers=_b.arguments['layers'] or ['F.Cu', 'B.Cu'],
-                         clearance=LAST_LAID_AT.get('clearance', _b.arguments['clearance']),
-                         track_width=LAST_LAID_AT.get('track_width', _b.arguments['track_width']),
-                         hole_rows=LAST_HOLE_RULES, hole_to_hole=hole_floor_used(LAST_HOLE_TO_HOLE))
+    with no_vias_held(pcb_data, via_span, via_span_type):
+        with rules_said.spoken_for():       # (the engines' own reads leave the report to the end)
+            result = _bga_fanout_held(footprint, pcb_data, args, kwargs, via_span, via_span_type)
+        if speaks:
+            import inspect
+            import fanout_rules
+            from list_nets import hole_floor_used
+            _b = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
+            _b.apply_defaults()
+            fanout_rules.say(pcb_data, [footprint], result[0], result[1],
+                             layers=_b.arguments['layers'] or ['F.Cu', 'B.Cu'],
+                             clearance=LAST_LAID_AT.get('clearance', _b.arguments['clearance']),
+                             track_width=LAST_LAID_AT.get('track_width', _b.arguments['track_width']),
+                             hole_rows=LAST_HOLE_RULES, hole_to_hole=hole_floor_used(LAST_HOLE_TO_HOLE))
     return result
 
 
@@ -5882,6 +5942,9 @@ def _generate_bga_fanout_all(footprint: Footprint,
                                     _r['in_pad'] = _r.get('in_pad', 0) + _r2.get('in_pad', 0)
                                     _r['failed'] = _r2.get('failed', 0)
                         _left += rep2.get('failed', 0)
+                        # the latest attempt's reason for each ball it failed
+                        rep.setdefault('failed_balls', {}).update(
+                            rep2.get('failed_balls') or {})
                     if len(_rungs) > 1:
                         rep['failed'] = _left
             return d_tracks, d_vias, rep
@@ -5986,7 +6049,100 @@ def _generate_bga_fanout_all(footprint: Footprint,
                   f"each (#1217):")
             for _l in _nb:
                 print(_l)
+    # Every plane ball this call leaves with no copper, named with why, on
+    # the copper it returns (after the hole_clearance re-escape, which can
+    # take a drop off): JSON_SUMMARY plane_drop.unserved and both fronts' log.
+    # And the nets --nets leaves out that are no plane, by name alone.
+    if _enabled and _pad_filter is None and not _single_pass:
+        _uns, _others = unserved_plane_balls(
+            footprint, pcb_data, net_filter, tracks, vias_to_add,
+            plane_drop_net_ids(footprint, pcb_data, net_filter, 6,
+                               plane_net_layers),
+            LAST_PLANE_DROP_REPORT, track_width)
+        LAST_PLANE_DROP_REPORT['unserved'] = _uns
+        LAST_PLANE_DROP_REPORT['left_out'] = _others
+        for _l in unserved_plane_ball_lines(_uns, footprint.reference, _others):
+            print(_l)
     return tracks, vias_to_add, vias_to_remove, failed_nets
+
+
+def unserved_plane_balls(footprint, pcb_data, net_filter, tracks, vias,
+                         drop_ids, report, track_width: float = 0.0,
+                         plane_min_pads: int = 6
+                         ) -> Tuple[List[Dict[str, str]], List[str]]:
+    """(the plane balls of `footprint` a fanout leaves with no copper, each
+    {'ball': 'REF.PAD', 'net', 'reason'}, in pad order; the names of the other
+    nets with a ball it leaves with none, because `net_filter` leaves them out).
+
+    A plane ball is one of `drop_ids`, the nets the drop pass covers
+    (`plane_drop_net_ids`): the escape engines do not escape it, so a via of
+    that pass is all it gets here. The other nets left out are signals as far
+    as the board tells, for another step to escape: with hundreds of them on
+    a part of which a few nets are fanned out, their balls are not named one
+    by one. Single-pad, `unconnected-*` and drilled balls are not counted (a
+    barrel already spans every layer). A ball is served when it has copper of
+    its net (`ball_has_copper`, over `tracks`/`vias` and the board's own
+    copper) or a pour promise (`report['pour_served_pads']`, #678).
+    `report['failed_balls']` holds the pass's reason per ball."""
+    nc = single_pad_net_ids(footprint, pcb_data)
+    counts = Counter(p.net_name for p in footprint.pads if p.net_id)
+    _bnames = board_net_names(pcb_data)
+    cand = []
+    for p in footprint.pads:
+        if not p.net_id or p.net_id in nc or (p.drill or 0) > 0:
+            continue
+        if (p.net_name or '').lower().startswith('unconnected-'):
+            continue
+        if net_filter:
+            if matches_net_filter(p.net_name, net_filter, _bnames):
+                continue
+        elif counts[p.net_name] < plane_min_pads:
+            continue
+        cand.append(p)
+    if not cand:
+        return [], []
+    ids = {p.net_id for p in cand}
+    t_all = [t for t in tracks if t.get('net_id') in ids]
+    v_all = [v for v in vias if v.get('net_id') in ids]
+    b_v, b_t = _board_copper(pcb_data, ids)
+    t_all += b_t
+    v_all += b_v
+    promised = (report or {}).get('pour_served_pads') or {}
+    failed = (report or {}).get('failed_balls') or {}
+    out, others = [], set()
+    for p in cand:
+        key = f"{footprint.reference}.{p.pad_number}"
+        if key in promised or ball_has_copper(p, v_all, t_all, track_width):
+            continue
+        if p.net_id not in drop_ids:
+            others.add(p.net_name)
+            continue
+        if key in failed:
+            why = failed[key]['reason']
+        else:
+            why = "its drop via was taken off by a later pass"
+        out.append({'ball': key, 'net': p.net_name, 'reason': why})
+    return out, sorted(others)
+
+
+def unserved_plane_ball_lines(unserved, ref: str, left_out=()) -> List[str]:
+    """Console lines for `unserved_plane_balls`: of the plane balls a header,
+    then one line per reason naming every ball it covers; of the other nets
+    `left_out` how many, and the first of them. [] when there are none."""
+    lines = []
+    if unserved:
+        by: Dict[str, List[str]] = {}
+        for u in unserved:
+            by.setdefault(u['reason'], []).append(f"{u['ball']} {u['net']}")
+        lines.append(f"  Plane balls left with no via on {ref}: {len(unserved)} "
+                     f"(the route step must reach each another way)")
+        for why, balls in by.items():
+            lines.append(f"    {why}: {', '.join(balls)}")
+    if left_out:
+        lines.append(f"  Left out of --nets on {ref}, neither ground nor supply, so given no via: "
+                     f"{len(left_out)} net(s) ({', '.join(left_out[:6])}{', ...' if len(left_out) > 6 else ''}). "
+                     f"A supply among them: name it in --plane-net-layers, or in --nets")
+    return lines
 
 
 def main():
@@ -6092,7 +6248,9 @@ def main():
                              'plane poured later picks the ball up directly instead of the '
                              'plane step tapping through the finished ball field (#360). '
                              '"auto" (default) detects plane nets from the --nets exclusions '
-                             '(>= 6 balls, or any excluded net that already owns a zone); '
+                             '(>= 6 balls, or an excluded net that owns a zone, is in '
+                             '--plane-net-layers, or is a ground or a supply); every '
+                             'plane ball left with no copper is named in plane_drop.unserved; '
                              '"off" disables. KICAD_FANOUT_PLANE_DROP=0/1 overrides both '
                              '(the recorded-manifest A/B switch).')
     parser.add_argument('--grid-step', type=float, default=defaults.GRID_STEP,

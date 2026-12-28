@@ -14,7 +14,8 @@ THE BOARD: a controller of many pads at x = 10 and a connector at x = 40, their 
 5. where one line runs on an inner layer, the two are brought together by the time their copper takes, and named as not side by side; a rule in mm still means
    KiCad's mm; so is a pair on one layer whose lines hardly run beside each other, and not one that parts only at its ends;
 6. a pair without ground is named with what stands beside the line that is short, and a line that took a long way round with its mm;
-7. the two tracks of a DDR memory's strobe are made equal before its byte is matched to them;
+7. the two tracks of a DDR memory's strobe are made equal before its byte is matched to them, but not before the two together are drawn out to it: the bumps of the one
+   line took the ground that the two need together, and all bits stayed too late;
 8. single nets that a datasheet holds together: each to the longest in mm, to their clock in ps, also as far as a resistor in each;
 9. autoroute.py: a board whose only wish is a fast pair has the step in its plan, and the end says which pairs are still apart and which the route laid badly; what
    was recorded on the bare board holds at the end of a whole chain.
@@ -233,6 +234,17 @@ def a_strobe(td):
     now = T.arrivals(out)
     check('7. the two tracks of a strobe are equally long, and its byte with them', abs(off(pcb, 'DDR_DQS0')) <= 0.1 and T.from_lead(now, lane, 'DDR_DQS0') <= 6
           and any(q['name'].startswith('DDR_DQS0') and q['apart'][0] > 0.5 for q in said['pairs']), f'{lengths(pcb)} {said["pairs"]} {now}')
+    # (30 mm of lane, its rows 0.8 mm apart, the strobe among its bits, which are 2 to 6 mm longer)
+    mm = {'DDR_DQ0': 6, 'DDR_DQ1': 5, 'DDR_DQ2': 6, 'DDR_DQ3': 4, 'DDR_DQS0_P': 0, 'DDR_DQS0_N': 0, 'DDR_DQ4': 5, 'DDR_DQ5': 4, 'DDR_DQ6': 3, 'DDR_DQ7': 4, 'DDR_DM0': 2}
+    for long in ('DDR_DQS0_P', 'DDR_DQS0_N'):
+        ways = {n: (30 + 0.8 * k, mm[n] + 1.5 * (n == long)) for k, n in enumerate(mm)}
+        ways |= {n: (y, 0) for n, y in (('DDR_A0', 60), ('DDR_A1', 64), ('DDR_BA0', 68), ('DDR_RAS', 72), ('DDR_CK_P', 76), ('DDR_CK_N', 76.5))}
+        parts = {'U1': (10, 0, [(n, -more, y) for n, (y, more) in ways.items()] + [(f'NC{k}', -3, 5 + 0.8 * k) for k in range(20)]), 'U2': (40, 0, [(n, 0, y) for n, (y, _more) in ways.items()])}
+        src = write(os.path.join(td, 'first' + long + '.kicad_pcb'), parts, [(n, 'F.Cu', 10 - more, y, 40, y) for n, (y, more) in ways.items()], h=100)
+        _pcb, said, _text = step(src, src.replace('first', 'first_out'))
+        byte, two = next(g for g in said['groups'] if g['name'].startswith('byte')), next(q for q in said['pairs'] if q['name'].startswith('DDR_DQS0'))
+        check(f'7. {long} 1.5 mm longer than its partner: all nine bits in time, and the two equal', byte['apart'] == [9, 0] and two['apart'][0] > 1 and two['apart'][1] <= two['limit'],
+              f"{byte['apart']} {byte['worst']} {two['apart']}")
 
 
 def single_nets(td):
@@ -284,7 +296,7 @@ def the_autorouter(td):
     ended = []
     ch = SimpleNamespace(cur=None, given='the given', frame=None, grade=lambda board, before=None: {'open': 0, 'drc': 0, 'drc_by_type': {}}, end_step=lambda **kw: ended.append(kw),
                          run=lambda kind, args, tag, hold=False: ('new', {'groups': [], 'pairs': twos, 'tuned': 2, 'added_mm': 4.0}, None))
-    got = AP.match_lengths(ch, 'old', {'open': 0, 'drc': 0, 'drc_by_type': {}})
+    got = AP.match_lengths(ch, {}, 'old', {'open': 0, 'drc': 0, 'drc_by_type': {}})
     check('9. ...and of the step', got[0] == 'new' and '2 -> 1 pair(s) of unequal lines' in ended[0]['result'] and "group's limits" not in ended[0]['result'] and ch.pairs == twos, str(ended))
 
 

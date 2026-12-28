@@ -87,6 +87,8 @@ from plane_resistance import (
     print_single_net_resistance,
     print_multi_net_resistance,
     stackup_copper_oz,
+    stated_copper_oz,
+    warn_assumed_inner_copper,
     note_resistance_result
 )
 from progress_stages import a_run, tick, ticking, upto
@@ -570,9 +572,10 @@ def _bound_tap_neck(segments, net_id, pad_layer, config):
     # unconnected rather than tapped below it
     least = config.rule_width_bounds(net_id, pad_layer, config.track_width)
     if config.track_width < least - 1e-9:
+        from design_rules import rule_label
         rule = config.custom_track_min(net_id, pad_layer)[1]
         print(f"    {YELLOW}plane tap for net {net_id} refused: "
-              + (f".kicad_dru rule '{rule}'" if rule else 'the Board Setup minimum')
+              + (rule_label(rule) if rule else 'the Board Setup minimum')
               + f" holds it at {least:g}mm, above the {config.track_width:g}mm tap{RESET}")
         return None
     from fab_tiers import may_narrow, note_narrowing
@@ -1894,6 +1897,8 @@ def _generate_multinet_layer_zones(
             result = analyze_single_net_plane(largest_polygon, layer, copper_oz=copper_oz)
             if result is not None:
                 result['path_basis'] = 'diagonal'
+        if result is not None:
+            result['copper_oz_assumed'] = stated_copper_oz(pcb_data, layer) is None
         resistance_results[net_name] = result
         # #487: main() folds these into JSON_SUMMARY (stdout-only before).
         note_resistance_result(net_name, result)
@@ -2867,12 +2872,20 @@ def _stitch_plane_area_vias(
                        * config.grid_step)
             r += nudge_step
 
+    from net_keepouts import via_ban_rule
+    from single_ended_routing import _keepout_gate
+    shut = _keepout_gate(pcb_data)          # (the map holds no keep-out that binds some nets only)
+
     new_via_dicts: List[Dict] = []
     for net_id in stitch_net_ids:
         if cancel_check and cancel_check():
             print("\nVia stitching cancelled")
             break
         net_name = net_display[net_id]
+        ban = via_ban_rule(pcb_data, net_id)
+        if ban:
+            print(f"\nVia stitching: rule '{ban}' allows '{net_name}' no via -- skipped")
+            continue
         layers = owned_layers[net_id]
         if progress_callback:
             progress_callback(0, 0, f"Stitching '{net_name}' planes...")
@@ -3053,6 +3066,9 @@ def _stitch_plane_area_vias(
             for x, y in _candidates(cx, cy, max_nudge):
                 gx, gy = coord.to_grid(x, y)
                 if obstacles.is_via_blocked(gx, gy):
+                    continue
+                if shut is not None and shut(vias=[Via(x=x, y=y, size=via_size, drill=via_drill,
+                                                       layers=['F.Cu', 'B.Cu'], net_id=net_id)]):
                     continue
                 if _fill_layers_ok(x, y) < 2:
                     continue
@@ -3698,6 +3714,9 @@ def create_plane(
                   f"record, #581)")
     if same_net_pad_clearance > 0:
         config.same_net_pad_clearance = same_net_pad_clearance
+    # #2222: what the planes' resistance and current are worth where the board
+    # states no copper for the layer
+    warn_assumed_inner_copper(pcb_data, plane_layers)
     # #498: per-layer .kicad_dru clearance rules -- tap tracks/vias, region
     # joins and blocker reroutes must obey them like every other routed copper.
     from kicad_dru import install_layer_clearances, install_track_clearances
@@ -3942,6 +3961,10 @@ def create_plane(
         # DELETED, review dead-code 3: built per net at O(other
         # nets' pads) and never read since the tap loop went.)
 
+        # what allows the net no via at a site: a keep-out, a rule (#865)
+        from net_keepouts import via_ban_rule
+        from single_ended_routing import _keepout_gate
+        _shut, _ban = _keepout_gate(pcb_data), via_ban_rule(pcb_data, net_id)
         if pads_needing_vias:
             print(f"\nPlacing thermal via arrays under {len(pads_needing_vias)} exposed pad(s) on {plane_layer}:")
 
@@ -3979,6 +4002,10 @@ def create_plane(
                     _agx, _agy = coord.to_grid(_ax, _ay)
                     if obstacles.is_via_blocked(_agx, _agy):
                         continue      # a just-placed array via blocks this cell
+                    if _shut is not None and _shut(vias=[Via(
+                            x=_ax, y=_ay, size=via_size, drill=via_drill,
+                            layers=['F.Cu', 'B.Cu'], net_id=net_id)]):
+                        continue
                     new_vias.append({'x': _ax, 'y': _ay, 'size': via_size,
                                      'drill': via_drill,
                                      'layers': ['F.Cu', 'B.Cu'], 'net_id': net_id})
@@ -4002,7 +4029,7 @@ def create_plane(
                 if _ds is None:
                     _ds = pcb_data._deferred_pad_seeds = {}
                 _ds.setdefault(net_id, []).append((pad.global_x, pad.global_y))
-                _why = _thermal_array_paste_reason(
+                _why = f"rule '{_ban}' allows the net no via" if _ban else _thermal_array_paste_reason(
                     pad, pcb_data, net_id, coord, config, via_size, via_drill,
                     hole_to_hole_clearance, same_net_pad_clearance)
                 print("thermal array did not fit" + (f" ({_why})" if _why else "")
@@ -4060,6 +4087,8 @@ def create_plane(
             result = analyze_single_net_plane(
                 zone_polygon, plane_layer,
                 copper_oz=stackup_copper_oz(pcb_data, plane_layer))
+            if result is not None:
+                result['copper_oz_assumed'] = stated_copper_oz(pcb_data, plane_layer) is None
             print_single_net_resistance(result, net_name)
             # #487: main() folds these into JSON_SUMMARY (stdout-only before).
             note_resistance_result(net_name, result)
@@ -5274,6 +5303,7 @@ Examples:
                  "max_current_a": round(_r.get("max_current", 0.0), 2),
                  "max_current_ipc2152_a": round(_r.get("max_current_ipc2152", 0.0), 2),
                  "copper_oz": _r.get("copper_oz"),
+                 "copper_oz_assumed": bool(_r.get("copper_oz_assumed")),
                  "temp_rise_c": _r.get("temp_rise_c"),
                  "path_length_mm": round(_r.get("path_length", 0.0), 2),
                  # 'route': the longest routed path between the net's vias; 'diagonal': its region's bounding

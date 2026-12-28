@@ -172,11 +172,13 @@ each, which the plugin's Autorouter tab reads (and a script may):
                              route pass, the grid the board routes on
   AUTOROUTE_SUMMARY: {...}   the shipped board and its grade, last; its
                              supplies with no pour in tracks narrower than
-                             asked of them (`thin_supplies`), the nets out of
+                             asked of them, and where (`thin_supplies`), the nets out of
                              their group's length limits (`lengths_left`), how
                              far from its strobe or clock the farthest net of
-                             each DDR group arrives (`memory_timing`), the fast
-                             pairs whose two lines are still apart
+                             each DDR group arrives (`memory_timing`), whether
+                             each byte runs on one layer with its strobe and
+                             every net of a DDR arrives in time (`memory`), the
+                             fast pairs whose two lines are still apart
                              (`pairs_left`), the lines that took a long way
                              round (`round_ways`), the pairs whose lines hardly
                              run side by side (`not_side_by_side`)
@@ -941,7 +943,7 @@ def finish_rails(ch, a, board, grade):
         from protected_nets import pro_path_for_board, read_power_widths
         told = {*read_power_widths(pro_path_for_board(board)), *nodes}
         nodes += [n for n in a.get('power_nets') or () if n not in told and n in a['globs']]
-    out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--rails-only', *(
+    out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--rails-only', *_finish_clearance(a), *(
         ['--power-nets', *[a['globs'][n] for n in nodes], '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in nodes]] if nodes else [])],
         'rails', hold=True)
     if not out:
@@ -1093,12 +1095,19 @@ def _given_args(ch):
         return ['--given', board_frame.shift_board(ch.given, os.path.join(ch.work, 'given_frame.kicad_pcb'), *frame_text(ch.frame))]
 
 
-def pull_straight(ch, board, grade):
+def _finish_clearance(a):
+    """The clearance a step is told that changes the tracks of the finished board: under --board-rules the chain's own. The project
+    says no more than one narrowed net has left of it, for every net of the Default class (#1160), and the step would draw them all at
+    that. Else none: the project's."""
+    return ['--clearance', str(a['clearance'])] if a.get('board_rules') else []
+
+
+def pull_straight(ch, a, board, grade):
     """THE STAIRS TAKEN OUT (pull_straight.py) of the signal tracks of BOARD, the board to ship: every net is laid and none
     needs the room any more. Before the power tracks are drawn wide, which find more room beside straight ones. (the board to
     ship, its grade): with the straight tracks, or BOARD as it was where the step failed or its board grades worse"""
     ch.cur = board
-    out, said, _ = ch.run('pull_straight', ['{IN}', '{OUT}', *_given_args(ch)], 'straight', hold=True)
+    out, said, _ = ch.run('pull_straight', ['{IN}', '{OUT}', *_given_args(ch), *_finish_clearance(a)], 'straight', hold=True)
     got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
@@ -1110,14 +1119,14 @@ def pull_straight(ch, board, grade):
     return (out, got) if kept else (board, grade)
 
 
-def match_lengths(ch, board, grade):
+def match_lengths(ch, a, board, grade):
     """THE LENGTHS MATCHED (match_lengths.py) on BOARD, the board to ship: the nets of the board's length rules drawn equally long, those of
     its DDR memories to arrive with their strobe or clock, and the two lines of each fast pair to one length, by meanders in the ground left
     beside them. Once their stairs are out, which make a net longer than it need be, and before the power tracks are drawn wide and the ground
     is poured, which take what is left. (the board to ship, its grade): with the meanders where no net more is open and no KIND of violation
     has one more, else BOARD as it was"""
     ch.cur, ch.lengths, ch.timing, ch.pairs = board, None, None, None
-    out, said, _ = ch.run('match_lengths', ['{IN}', '{OUT}', *_given_args(ch)], 'lengths', hold=True)
+    out, said, _ = ch.run('match_lengths', ['{IN}', '{OUT}', *_given_args(ch), *_finish_clearance(a)], 'lengths', hold=True)
     if not out or not said:
         ch.end_step()
         return board, grade
@@ -1276,7 +1285,7 @@ def _board_rule_sizes(rules, floor):
     def pos(*vals):
         vs = [float(v) for v in vals if v]
         return max(vs) if vs else None
-    clearance = d.get('clearance') or c.get('min_clearance') or floor['clearance']
+    clearance = pos(d.get('clearance'), c.get('min_clearance')) or floor['clearance']
     track = pos(d.get('track_width'), c.get('min_track_width')) or floor['track']
     via = pos(d.get('via_diameter'), c.get('min_via_diameter')) or floor['via']
     drill = pos(d.get('via_drill'), c.get('min_through_hole_diameter')) or floor['drill']
@@ -1628,6 +1637,24 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     switch_nodes, coil_outputs = ([n for n in nets if n in globs] for nets in (switch_nodes, coil_outputs))
     # the width each route step asks of a power net: what the board asks of it
     widths = rail_widths(pcb, power_nets + switch_nodes + coil_outputs, board)
+    if power_nets:
+        # (#2222: the steps say it in their logs, the chain on its own console)
+        from plane_resistance import warn_assumed_inner_copper
+        warn_assumed_inner_copper(pcb, layers)
+    # (#1936: and the nets the board sizes by a tuning profile, which every step
+    # draws so whatever width the chain gives it)
+    from tuning_profiles import names_a_profile
+    if names_a_profile(board):
+        from collections import Counter
+        from design_rules import DesignRules
+        with contextlib.redirect_stdout(sys.stderr):
+            dr = DesignRules.from_project(pcb, board)
+        by = Counter(dr.tuning_profile(i).name for i, n in pcb.nets.items()
+                     if i and len(n.pads) > 1 and dr.profile_widths(i, layers))
+        if by:
+            print(f"AUTOROUTE: {sum(by.values())} net(s) follow a tuning profile of the project "
+                  f"({', '.join(f'{k}: {v}' for k, v in sorted(by.items()))}): each step draws "
+                  f"them at its widths and pair gaps", flush=True)
     pairs = [n for i in range(0, len(pairs) - 1, 2) for n in pairs[i:i + 2]
              if pairs[i] in globs and pairs[i + 1] in globs]
 
@@ -1709,17 +1736,23 @@ _WAY_PROBE = (
     "print('AUTOROUTE_NO_WAY: ' + json.dumps(out))\n")
 
 
-def of_the_shipped(board, a, given):
+def of_the_shipped(board, a, given, timing=()):
     """What the board the run ships says of itself, for the last lines: {'odd_angle_tracks': how many of its tracks longer
     than a step of the grid run at no multiple of 45 degrees, those of the board GIVEN to the run left out;
-    'thin_supplies': its supplies with no pour in tracks narrower than asked of them (rail_widths.thin_supplies)}"""
+    'thin_supplies': its supplies with no pour in tracks narrower than asked of them (rail_widths.thin_supplies);
+    'memory', where it has a DDR: {'good': whether each byte runs on one layer with its strobe and every net arrives in time,
+    'said': that in words, 'groups': net by net} (memory_report)}. TIMING: memory_timing's, before and after the lengths were matched"""
     from geometry_utils import odd_angle_tracks
     from kicad_parser import parse_kicad_pcb
+    from memory_report import read, verdict
     from rail_widths import thin_supplies
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(board)
+        groups = read(pcb, board, before={t['group']: t['farthest_ps'][0] for t in timing or ()})
+        good, said = verdict(groups)
         return {'odd_angle_tracks': len(odd_angle_tracks(pcb, a['grid'], before=parse_kicad_pcb(given))),
-                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board)}
+                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board),
+                **({'memory': {'good': good, 'said': said, 'groups': groups}} if groups else {})}
 
 
 def _recorded_clearance(board):
@@ -1929,11 +1962,20 @@ def pairs_badly_laid(twos):
 
 
 def memory_timing(said):
-    """[{'group', 'from': 'strobe' or 'clock', 'farthest_ps': [before, now], 'good_for': in words, by published limits}] of the DDR groups in what
-    match_lengths.py SAID"""
+    """[{'group', 'from': 'strobe' or 'clock', 'farthest_ps': [before, now], 'good_for': in words, by published limits}] of the groups in ps in what
+    match_lengths.py SAID: a DDR's, and with 'told' for 'good_for' those that a datasheet asks to be together, which need be no memory"""
     from match_lengths import good_for_words
-    return [{'group': g['name'], 'from': g['lead']['is'], 'farthest_ps': g['worst'], 'good_for': good_for_words(g)}
+    return [{'group': g['name'], 'from': g['lead']['is'], 'farthest_ps': g['worst'], **({'told': True} if g.get('told') else {'good_for': good_for_words(g)})}
             for g in (said or {}).get('groups') or () if g.get('lead', {}).get('nets') and g['nets'] - g['open'] > len(g['lead']['nets'])]
+
+
+def lines_of_lengths(lengths, timing, memory):
+    """[line] on the length groups that are no DDR's, for the last lines: how far off the farthest net of each group in ps is that a datasheet asks to be together (TIMING, memory_timing's),
+    and the nets out of their group's limits (LENGTHS, lengths_left's). Those of a DDR stand in its own lines (MEMORY, of_the_shipped's)"""
+    out = [f"{t['group']}: the net farthest from its {t['from']} arrives {t['farthest_ps'][1]:.0f} ps from it (was {t['farthest_ps'][0]:.0f})" for t in timing or () if t.get('told')]
+    named = {n for g in (memory or {}).get('groups', ()) for n in g['left']}
+    its = {n: d for n, d in sorted((lengths or {}).items()) if n not in named}
+    return out + (["out of their group's length limits: " + ', '.join(f"{n} {abs(d['mm']):.2f} mm too {'long' if d['mm'] > 0 else 'short'}" for n, d in its.items())] if its else [])
 
 
 class ChainEvents:
@@ -2293,6 +2335,18 @@ def _fanout_rules_args(a, clearance=None):
         return _rules_args(a, clearance)
     c = a['clearance'] if clearance is None else clearance
     return ['--clearance', str(c)] + _rules_args(a, clearance)
+
+
+def _decap_rules_args(a, board):
+    """The decap step's clearance. Its --clearance is a ceiling (#768): every
+    net class of the project is written down to it. So --board-rules gives none,
+    and each pair keeps its own classes' -- as the skill has it for the user's
+    own rules -- but where BOARD's Default class names none, which the step
+    would take for the built-in 0.25."""
+    from list_nets import board_default_netclass_clearance
+    if a.get('board_rules') and board_default_netclass_clearance(board):
+        return []
+    return ['--clearance', str(a['clearance'])]
 
 
 def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
@@ -3231,7 +3285,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                          + (', only the pairs\' balls of one it served, every part held'
                             if refanned else ''))
     elif fanned:
-        decap = ['{IN}', '{OUT}', '--clearance', str(a['clearance'])] + (['--near', *near] if near else [])
+        decap = ['{IN}', '{OUT}', *_decap_rules_args(a, ch.cur)] + (['--near', *near] if near else [])
         out, _, _ = ch.run('decap', decap, 'decap')
         ch.accept(out)
         if out:
@@ -4208,9 +4262,9 @@ def main():
     if final and len(a['layers']) > 2:
         final, grade = ship_by_supplies(ch, a, final, grade)
     if final:
-        final, grade = pull_straight(ch, final, grade)
+        final, grade = pull_straight(ch, a, final, grade)
     if final and (a.get('lengths') or a.get('equal_pairs')):
-        final, grade = match_lengths(ch, final, grade)
+        final, grade = match_lengths(ch, a, final, grade)
     if final and (a['power_nets'] or a['switch_nodes']):
         # (before the plan and the summary are written: they name the board that ships)
         final, grade = finish_with_patches(ch, a, final, grade)
@@ -4274,7 +4328,7 @@ def main():
     if summary['unlocked']:
         print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step after it is left to keep off them",
               flush=True)
-    summary.update(of_the_shipped(out, a, ch.given))
+    summary.update(of_the_shipped(out, a, ch.given, ch.timing))
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
     if grade:
@@ -4297,6 +4351,10 @@ def main():
         print("AUTOROUTE: supplies with no pour in tracks narrower than asked of them: " + ', '.join(
             f"{n} {r['under_mm']:g} of {r['length_mm']:g} mm under {r['asked_mm']:g} mm"
             for n, r in summary['thin_supplies'].items()), flush=True)
+        places = [(n, r['asked_mm'], p) for n, r in summary['thin_supplies'].items() for p in r['places']]
+        if places:
+            from rail_widths import said_places
+            print("AUTOROUTE: ...for longer than a pad's neck, the worst first: " + said_places(places), flush=True)
     if a.get('lengths') or a.get('equal_pairs'):
         # (None: the step did not end, or its board graded worse and is not the one that ships)
         summary['lengths_left'], summary['memory_timing'] = ch.lengths, ch.timing
@@ -4312,13 +4370,10 @@ def main():
         if summary['not_side_by_side']:
             print('AUTOROUTE: fast pairs whose two lines hardly run side by side: '
                   + ', '.join(f'{n} for {near:g} of {mm:g} mm' for n, (near, mm) in summary['not_side_by_side'].items()), flush=True)
-        for t in ch.timing or ():
-            print(f"AUTOROUTE: {t['group']}: the net farthest from its {t['from']} arrives {t['farthest_ps'][1]:.0f} ps from it (was {t['farthest_ps'][0]:.0f}): "
-                  + t['good_for'], flush=True)
-        if ch.lengths:
-            print("AUTOROUTE: out of their group's length limits: " + ', '.join(
-                f"{n} " + (f"{abs(d['ps']):.0f} ps ({abs(d['mm']):.1f} mm) too {'late' if d['ps'] > 0 else 'early'}" if 'ps' in d else
-                           f"{abs(d['mm']):.2f} mm too {'long' if d['mm'] > 0 else 'short'}") for n, d in sorted(ch.lengths.items())), flush=True)
+        for line in lines_of_lengths(ch.lengths, ch.timing, summary.get('memory')):
+            print('AUTOROUTE: ' + line, flush=True)
+    for line in summary.get('memory', {}).get('said', ()):
+        print('AUTOROUTE: ' + line, flush=True)
     if note or died:
         # (said last of all, and by the exit code: what ships looks like any other board)
         summary['error'] = 'no route pass finished' + (f' ({died})' if died else '')

@@ -601,7 +601,8 @@ def current_to_width_mm(current_ma: float) -> float:
     """Recommended track width (mm) for a current in mA: the IPC-2221 width
     table (see docs/power-nets.md) with a 2x safety factor -- manufacturing
     tolerance margin, thermal headroom, trace resistance reduction. That table
-    is IPC-2221's, not IPC-2152's as this claimed before #489 Sec. 6. The one
+    is IPC-2221's, not IPC-2152's as this claimed before #489 Sec. 6, and it is
+    for 1 oz copper: on half of that the factor is used up. The one
     table: the skill's recommendations and the width autoroute asks of a
     traced power net (autoroute.rail_width_sources) both read it."""
     if current_ma < 50:
@@ -650,6 +651,12 @@ def get_power_net_recommendations(pcb_data: PCBData,
             f"classify_component(..., supply_nets=[...])", stacklevel=2)
     for line in root_regulator_warnings(components) + joined_input_warnings(components, paths):
         warnings.warn(line, stacklevel=2)
+
+    from plane_resistance import assumed_inner_copper_note
+    note = assumed_inner_copper_note(
+        pcb_data, getattr(getattr(pcb_data, 'board_info', None), 'copper_layers', None) or ())
+    if note:
+        warnings.warn(note, stacklevel=2)
 
     net_currents = net_currents_ma(components, paths)
 

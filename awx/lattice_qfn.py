@@ -129,7 +129,8 @@ PAIR_APART = 2.0        # (a pair as a pair at the boundary, its legs laid apart
 # and no lane: it is drawn its straight start alone, out of its pad on the pads' layer (flat_stub), and its FRONT -- the
 # way straight on from it to the boundary -- is kept from every other way's track on the pads' layer and from every
 # other net's via, so the route after joins it to the pads in front on its own layer. A via there only took the room in
-# front a pin beside it needed for its own via, and the route after came back up to the pads' layer. 0 off)
+# front a pin beside it needed for its own via, and the route after came back up to the pads' layer. So is every pin
+# whose net a rule of the board allows no via, wherever its other pads stand: it has the pads' layer alone. 0 off)
 FRONT_FLAT = 1
 # (A GROUND'S WAY WITH NO VIA STOPS AT ITS PAD: a rail's way out (RAIL_WAYS) of a GROUND (list_nets.board_grounds) is
 # drawn only where it takes a via -- in the fan, onto a layer beneath the pads' -- or where it ends at a pad of its net
@@ -380,6 +381,9 @@ class QfnLanes:
         self.pairs, self.mate, self.pair_why, self.pair_geo, self.pair_sg, self.pair_swap = [], {}, {}, {}, {}, {}
         self.together, self.tube_for, self.only, self.pair_first, self.pair_note, self._geo = set(), {}, {}, {}, {}, {}
         self.pin_hand, self.unpin = {}, False
+        # (THE LANES A RULE OF THE BOARD ALLOWS NO VIA, net_keepouts.via_ban_rule: pins served on the pads' layer, FRONT_FLAT's)
+        from net_keepouts import via_ban_rule
+        self.no_via = {k for k in self.lanes if via_ban_rule(pcb, self.nid[k])}
         self.pair_apart = {}                        # (a pair of two lanes here whose pins do not stand side by side)
         self.left_to_route = {}                     # (a pair in a stacked twin's room: what its legs leave to the route)
         self.hold = {}                              # (...and the layer its legs leave on, the pads')
@@ -407,9 +411,10 @@ class QfnLanes:
         self.flat, self.flat_front, self.flat_vban = [], set(), {}
         if FRONT_FLAT:
             fl_ = front_local_pins(pcb, ref, geo, R.pad_layer, rules, {self.pad[k].pad_number for k in self.lanes})
-            self.flat = sorted(k for k in self.lanes if self.pad[k].pad_number in fl_ and k not in self.mate
-                               and k in self.keepers and self.pad[k].pad_number in R.ball
-                               and not isinstance(self.dest[k], End) and self.dest[k].component_ref not in (partners or ()))
+            self.flat = sorted(k for k in self.lanes if self.pad[k].pad_number in R.ball and k not in self.mate
+                               and (k in self.no_via or self.pad[k].pad_number in fl_ and k in self.keepers
+                                    and not isinstance(self.dest[k], End)
+                                    and self.dest[k].component_ref not in (partners or ())))
             self.lanes = [k for k in self.lanes if k not in self.flat]
             self.round_ = [k for k in self.round_ if k not in self.flat]
             self.keepers -= set(self.flat)
@@ -769,6 +774,9 @@ class QfnLanes:
                 self.pair_why[nm_] = (f'its pins {self.pad[pn].pad_number} and {self.pad[nn].pad_number} do not stand side by '
                                       f'side on one face of {self.ref}: laid as two lanes')
                 self.pair_apart[nm_] = (pn, nn)
+                continue
+            if {pn, nn} & self.no_via:
+                self.pair_why[nm_] = 'a rule of the board allows it no via: each leg its straight start, the route after couples it'
                 continue
             key = (pn, nn)
             self.pairs.append(key)

@@ -158,7 +158,9 @@ def fixture(td):
                for s in res['segments']),
        f"over their rating: tracks {over}; the 0.3 A branch and the vias, rated "
        f"{res['vias'][0]['rating_a']} A (by hand {via_rating:.4f}), are not")
-    ok(not res['not_modelled'] and not res['errors'], "nothing is left out of this solve")
+    # (#2222: the fixture has no stackup, so its copper weight is an assumption, and the result says so)
+    ok(len(res['not_modelled']) == 1 and res['not_modelled'][0].startswith('copper weight: the board states none for F.Cu, B.Cu')
+       and not res['errors'], f"nothing is left out of this solve but the board's word for its copper: {res['not_modelled']}")
 
 
 def networks(td):
@@ -247,7 +249,7 @@ def via_heights(td):
     pcb, nid, _ = load(td, 'h2', sub=(('(thickness 1.6)', '(thickness 1.0)'),))
     res = power_drop.solve_net(pcb, nid, ['J1.1'], LOADS)
     ok(near(drops(res)['U1.1'], u1(1.0)) and res['via_height_from'] == 'board thickness'
-       and not res['not_modelled'],
+       and not any('via height' in n for n in res['not_modelled']),
        f"from the board's thickness, 1.0 mm: {drops(res)['U1.1']} mV "
        f"(by hand {u1(1.0):.4f})")
     # neither: 1.6 mm, and the result says it was assumed

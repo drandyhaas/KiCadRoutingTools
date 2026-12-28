@@ -50,6 +50,7 @@ VIOLATION_TYPES = {
     'hole_to_hole': {'hole_near_hole', 'hole_to_hole'},
     'hole_clearance': {'hole_clearance'},
     'edge_clearance': {'copper_edge_clearance'},
+    'diff_pair_gap': {'diff_pair_gap_out_of_range'},
 }
 
 
@@ -66,6 +67,7 @@ DEFAULT_CLASS = {
 }
 
 NETS = {1: 'A', 2: 'B', 3: 'C'}
+PAIR_NETS = {4: 'D_P', 5: 'D_N'}        # on a board with tuning profiles
 
 
 def _fp(ref, x, y, net_id, net_name, pad_clearance=None, size=1.0, layer='F.Cu'):
@@ -82,11 +84,14 @@ def _fp(ref, x, y, net_id, net_name, pad_clearance=None, size=1.0, layer='F.Cu')
 
 
 def write_board(path, *, segments=(), vias=(), footprints=(), rules=None, classes=None,
-                patterns=(), assignments=None, dru=None, edge=(0, 0, 40, 40)):
+                patterns=(), assignments=None, dru=None, edge=(0, 0, 40, 40),
+                profiles=(), severities=None):
     """segments: (x1,y1,x2,y2,width,layer,net); vias: (x,y,size,drill,net);
     footprints: dicts for _fp. rules: rules.min_* dict. classes: extra class
-    dicts (Default is always complete). patterns: [(glob, class)]."""
-    nets = ''.join(f'\n  (net {i} "{n}")' for i, n in NETS.items())
+    dicts (Default is always complete). patterns: [(glob, class)]. profiles:
+    KiCad 10 tuning profiles (`_profile`). severities: over the defaults."""
+    nets = ''.join(f'\n  (net {i} "{n}")'
+                   for i, n in {**NETS, **(PAIR_NETS if profiles else {})}.items())
     segs = ''.join(f'\n  (segment (start {a} {b}) (end {c} {d}) (width {w}) (layer "{l}") (net {n}))'
                    for a, b, c, d, w, l, n in segments)
     vs = ''.join(f'\n  (via (at {x} {y}) (size {s}) (drill {d}) (layers "F.Cu" "B.Cu") (net {n}))'
@@ -105,7 +110,9 @@ def write_board(path, *, segments=(), vias=(), footprints=(), rules=None, classe
 '''
     open(path, 'w', encoding='utf-8').write(text)
     base = os.path.splitext(path)[0]
-    cls = [dict(DEFAULT_CLASS)] + [dict(c) for c in (classes or [])]
+    cls = [dict(c) for c in (classes or [])]
+    if not any(c['name'] == 'Default' for c in cls):
+        cls.insert(0, dict(DEFAULT_CLASS, **({'tuning_profile': ''} if profiles else {})))
     proj = {
         "board": {"design_settings": {
             "rules": {"min_clearance": 0.0, "min_track_width": 0.0, "min_via_diameter": 0.0,
@@ -118,11 +125,16 @@ def write_board(path, *, segments=(), vias=(), footprints=(), rules=None, classe
                                 "lib_footprint_issues": "ignore", "lib_footprint_mismatch": "ignore",
                                 "footprint_type_mismatch": "ignore", "missing_courtyard": "ignore",
                                 "silk_over_copper": "ignore", "solder_mask_bridge": "ignore",
-                                "footprint_filters_mismatch": "ignore"}}},
+                                "footprint_filters_mismatch": "ignore",
+                                **(severities or {})}}},
         "meta": {"filename": os.path.basename(base) + ".kicad_pro", "version": 1},
-        "net_settings": {"classes": cls, "meta": {"version": 3},
+        # (5: KiCad 10's own; it drops a class's profile from an older one)
+        "net_settings": {"classes": cls, "meta": {"version": 5 if profiles else 3},
                          "netclass_patterns": [{"pattern": p, "netclass": c} for p, c in patterns],
                          **({"netclass_assignments": assignments} if assignments else {})},
+        **({"tuning_profiles": {"meta": {"version": 0},
+                                "tuning_profiles_impedance_geometric": list(profiles)}}
+           if profiles else {}),
     }
     json.dump(proj, open(base + ".kicad_pro", "w"), indent=2)
     dru_path = base + ".kicad_dru"
@@ -133,7 +145,9 @@ def write_board(path, *, segments=(), vias=(), footprints=(), rules=None, classe
 
 
 def pcb_data_for(path):
-    return SimpleNamespace(nets={i: SimpleNamespace(name=n) for i, n in NETS.items()},
+    from tuning_profiles import names_a_profile
+    nets = {**NETS, **(PAIR_NETS if names_a_profile(path) else {})}
+    return SimpleNamespace(nets={i: SimpleNamespace(name=n) for i, n in nets.items()},
                            board_info=SimpleNamespace(copper_layers=['F.Cu', 'B.Cu']),
                            groups={}, source_path=path)
 
@@ -178,17 +192,27 @@ def _pad_and_track(gap, pad_clearance, pad_net=1, track_net=2):
             [(5, y, 15, y, W, 'F.Cu', track_net)])
 
 
+def _profile(name, layers, differential=False):
+    """A tuning profile as KiCad 10 stores one; layers: {layer: (width, gap)} mm."""
+    return {"profile_name": name, "type": int(differential), "target_impedance": 50.0,
+            "enable_time_domain_tuning": False, "via_prop_delay": 0, "via_overrides": [],
+            "layer_entries": [{"signal_layer": l, "top_reference_layer": "",
+                               "bottom_reference_layer": "", "delay": 0,
+                               "width": round(w * 1e6), "diff_pair_gap": round(g * 1e6)}
+                              for l, (w, g) in layers.items()]}
+
+
 class Row:
-    def __init__(self, name, kind, krt, geometry, board_kw, note=''):
-        self.name, self.kind, self.krt_fn, self.geometry, self.board_kw, self.note = \
-            name, kind, krt, geometry, board_kw, note
+    def __init__(self, name, kind, krt, geometry, board_kw, note='', since=0):
+        self.name, self.kind, self.krt_fn, self.geometry, self.board_kw, self.note, self.since = \
+            name, kind, krt, geometry, board_kw, note, since
 
 
 def _rows():
     rows = []
 
-    def add(name, kind, board_kw, krt, geometry, note=''):
-        rows.append(Row(name, kind, krt, geometry, board_kw, note))
+    def add(name, kind, board_kw, krt, geometry, note='', since=0):
+        rows.append(Row(name, kind, krt, geometry, board_kw, note, since))
 
     # -- clearance rows -------------------------------------------------
     def cl(a=1, b=2, layer='F.Cu'):
@@ -428,6 +452,81 @@ def _rows():
              dru='(rule "v" (constraint via_diameter (min 0.3mm)) (condition "A.Type == \'Via\'"))'),
         vd, lambda v: dict(vias=[(10, 10, v, 0.15, 1)]),
         'a Type-scoped via rule below the board minimum wins')
+
+    # -- tuning profiles (#1936): KiCad 10's implicit rules between the net
+    # classes and the custom rules, graded where their severity is on or where
+    # a custom rule of the kind matches the item too ---------------------------
+    graded = {'severities': {'tuning_profile_track_geometries': 'error'}}
+    # (their classes with every key KiCad writes: 10.0.0 drops one that lacks any)
+    one = dict(classes=[dict(DEFAULT_CLASS, name='S', track_width=0.25, priority=0,
+                             tuning_profile='P50')], patterns=[('A', 'S')],
+               profiles=[_profile('P50', {'F.Cu': (0.3, 0)})])
+
+    def pair(cls_gap=0.25, **kw):
+        return dict(classes=[dict(DEFAULT_CLASS, name='D', track_width=0.25, priority=0,
+                                  diff_pair_width=W, diff_pair_gap=cls_gap,
+                                  tuning_profile='P90')],
+                    patterns=[('D_*', 'D')], rules={'min_clearance': 0.05},
+                    profiles=[_profile('P90', {'F.Cu': (W, kw.pop('gap', 0.3))}, True)], **kw)
+
+    def width(end):
+        return lambda dr: getattr(dr.resolve('track_width', dr.item_for_net(1, 'track', 'F.Cu'),
+                                             None, 'F.Cu'), end)
+
+    def gap(end):
+        return lambda dr: getattr(dr.resolve(
+            'diff_pair_gap', dr.item_for_net(4, 'track', 'F.Cu'),
+            dr.item_for_net(5, 'track', 'F.Cu'), 'F.Cu'), end)
+
+    def over(limit, draw):
+        """The probes of a MAXIMUM: beyond it at -EPS, inside it at +EPS."""
+        return lambda v: draw(round(2 * limit - v, 4))
+
+    def track(v):
+        return dict(segments=[(5, 10, 15, 10, v, 'F.Cu', 1)])
+
+    def coupled(v, layer='F.Cu'):
+        return dict(segments=_pair_tracks(v, layer, nets=(4, 5)))
+    wide = '(rule "w" (constraint track_width (max 1mm)))'
+    thin = '(rule "w" (constraint track_width (min 0.1mm)))'
+    add('profile_width_is_a_minimum', 'track_width', dict(one, dru=wide), width('min'), track,
+        'profile 0.3 over class 0.25; a rule of the kind matches and leaves the minimum open',
+        since=10)
+    add('profile_width_is_a_maximum', 'track_width', dict(one, dru=thin), width('max'),
+        over(0.3, track), 'the same, and the rule leaves the maximum open', since=10)
+    add('profile_severity_grades_it', 'track_width', dict(one, **graded), width('max'),
+        over(0.3, lambda v: dict(segments=[(5, 10, 15, 10, max(v, 0.3), 'F.Cu', 1)])),
+        'no custom rule: the severity alone', since=10)
+    add('profile_leaves_other_layers', 'track_width',
+        dict(one, dru=wide, rules={'min_track_width': 0.15}),
+        lambda dr: dr.resolve('track_width', dr.item_for_net(1, 'track', 'B.Cu'), None,
+                              'B.Cu').min,
+        lambda v: dict(segments=[(5, 10, 15, 10, v, 'B.Cu', 1)]),
+        'a layer without an entry: the board minimum', since=10)
+    add('profile_gap_is_a_minimum', 'diff_pair_gap',
+        pair(dru='(rule "g" (constraint diff_pair_gap (max 2mm)))'), gap('min'), coupled,
+        'profile gap 0.3 over class gap 0.25', since=10)
+    add('profile_gap_is_a_maximum', 'diff_pair_gap', dict(pair(), **graded), gap('max'),
+        over(0.3, lambda v: coupled(max(v, 0.3))), 'the severity alone', since=10)
+
+    def cl_pair(layer):
+        return lambda dr: dr.resolve('clearance', dr.item_for_net(4, 'track', layer),
+                                     dr.item_for_net(5, 'track', layer), layer).min
+    any_rule = '(rule "c" (constraint clearance (min 0.4mm)) (condition "A.NetName == \'C\'"))'
+    add('profile_gap_is_no_clearance', 'clearance', dict(pair(gap=0.1), **graded),
+        cl_pair('F.Cu'), coupled,
+        'profile gap 0.1 under class clearance 0.2: KiCad takes the class clearance straight',
+        since=10)
+    add('profile_gap_is_the_clearance_1', 'clearance',
+        dict(pair(gap=0.1, dru=any_rule), **graded), cl_pair('F.Cu'), coupled,
+        '...but on a board with a custom clearance rule, whomever it binds, the profile gap',
+        since=10)
+    add('profile_gap_is_the_clearance_2', 'clearance', dict(pair(0.15, gap=0.1), **graded),
+        cl_pair('F.Cu'), coupled, '...or with a class whose own pair gap is under its clearance',
+        since=10)
+    add('profile_gap_on_its_layer_only', 'clearance', dict(pair(0.15, gap=0.1), **graded),
+        cl_pair('B.Cu'), lambda v: coupled(v, 'B.Cu'),
+        'a layer without an entry: the class pair gap 0.15', since=10)
     return rows
 
 
@@ -497,12 +596,14 @@ def main(argv=None):
         print("SKIP: kicad-cli not found (set KICAD_CLI); the agreement harness needs KiCad")
         return 0
     workdir = args.workdir or tempfile.mkdtemp(prefix='krt_agree_')
-    rows = _rows()
+    said = subprocess.run([cli, 'version'], capture_output=True, text=True).stdout.strip()
+    major = int(said.split('.')[0]) if said.split('.')[0].isdigit() else 0
+    rows = [r for r in _rows() if r.since <= major]
     if args.row:
         rows = [r for r in rows if r.name in set(args.row)]
     results = []
     bad = 0
-    print(f"kicad-cli: {cli}\n{'row':38} {'kind':13} {'KRT':>7} {'-eps':>5} {'+eps':>5}  verdict")
+    print(f"kicad-cli: {cli} ({said})\n{'row':38} {'kind':13} {'KRT':>7} {'-eps':>5} {'+eps':>5}  verdict")
     for row in rows:
         try:
             res = run_row(row, cli, workdir, keep=args.keep)

@@ -83,7 +83,7 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 - [The last steps on the finished board](docs/power-nets.md#power-and-ground-on-a-whole-board), which `autoroute.py` takes by itself: an area for each larger supply that ended in tracks, patches of copper at a voltage converter, power tracks as wide as they fit, ground on every layer
 
 **Signal integrity**
-- [Matched lengths](docs/matched-lengths.md): on the finished board, the nets of a DDR memory made to arrive with their strobe or clock, the two lines of each fast differential pair with each other, and those of a length or skew rule drawn equally long, by meanders in the ground left beside them (`match_lengths.py`)
+- [Matched lengths](docs/matched-lengths.md): on the finished board, the nets of a DDR memory made to arrive with their strobe or clock, the two lines of each fast differential pair with each other, and those of a length or skew rule drawn equally long, by meanders in the ground left beside them (`match_lengths.py`); at the end the run says whether each byte runs on one layer with its strobe and every net arrives in time (`check_memory.py` says it of any board)
 - [Length matching](docs/length-matching.md) in a route step — trombone meanders, auto DQ/DQS grouping, via-barrel aware
 - [Time matching](docs/length-matching.md#time-matching) — propagation delay, microstrip vs stripline
 - [Bus routing](docs/bus-routing.md) (experimental): a DDR, or another bus from one large chip to the next, planned whole -- every net's way out of both chips, order and layers -- before any of it is laid
@@ -903,6 +903,7 @@ KiCadRoutingTools/
 │   ├── check_mounting_holes.py   # Other-net copper under a mounting hole's screw head
 │   ├── check_cycles.py           # Redundant-loop (cycle) + overlapping-via checker
 │   ├── check_orthonormal.py      # Long non-orthonormal track detector
+│   ├── check_memory.py           # Each byte of a DDR on one layer with its strobe, and in time?
 │   ├── net_forensics.py          # Per-net copper forensics
 │   ├── kicad_unconnected.py      # Unconnected-item listing
 │   ├── validate_pcb_data.py      # PCBData validation
@@ -1015,7 +1016,7 @@ One-line summaries below (all of these modules live in `py_router/`); the
 | `obstacle_cache.py` | Net obstacle caching for incremental obstacle map builds |
 | `obstacle_costs.py` | Stub and track proximity cost calculations |
 | `sense_branch.py` | Protected Kelvin sense branches (#1279), declared by a KiCad group named `sense:<REF>.<PAD>` (the join pad): the member copper and its sense pads are foreign to their own net except on the join pad, so new copper joins the branch only there |
-| `net_keepouts.py` | Net-filtered copper keep-outs from the board's `.kicad_dru` (`disallow` rules on a named rule area): the regions, stamped into the obstacle map only while a net a rule binds routes, and the audit of bound-net copper the shipped board has inside one |
+| `net_keepouts.py` | Net-filtered copper keep-outs from the board's `.kicad_dru` (`disallow` rules: a named rule area, layers a net may have no track on, a net that may have no via): the regions, stamped into the obstacle map only while a net a rule binds routes, and the audit of bound-net copper the shipped board has inside one |
 | `area_clearance.py` | Clearance and track-width rules scoped by a rule area (`A.insideArea('ROOM')`) or by a part's courtyard (`A.insideCourtyard('U1')`), routed to as KiCad binds them, per item: the regions, the composition of every keep-out stamp over them (class values outside an area, the rule's value inside), the pair reading the post-route passes share, the split of a track where it leaves a tightened area, the necking of a track where it needs a room's width, and the widening of one below a room's track-width minimum where it keeps its clearance |
 | `keep_away.py` | Pairwise keep-away between net groups (#1146): the per-net band cost and the in-band report; the design brief's `keep_away` rules, read for the router and the placement grade alike (#1253) |
 | `bresenham_utils.py` | Bresenham line-walking utilities for grid-based segment operations |

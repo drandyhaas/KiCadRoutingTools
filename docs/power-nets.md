@@ -82,6 +82,12 @@ every step's are, by the finishing step below.
 
 ## Neck-Down for Failed Power Routes
 
+The [plan of all nets](planning-together.md) lays a supply where it can hold it, one routed by
+itself too: it finds the way that is narrow over as little as possible and draws it as wide as
+it fits there. This section is about the supplies it
+[leaves to the ordinary search](planning-together.md#what-takes-part-and-what-does-not), such as
+those a `.kicad_dru` rule holds to a width, and the legs it could not lay.
+
 A wide power track sometimes cannot fit where it matters most - escaping a fine-pitch pad,
 or threading a congested region. When a power route (a 2-pad route, a multipoint main
 connection, or a tap edge) fails at its power width, the router automatically retries it at
@@ -117,6 +123,24 @@ its taper together stay within 2 mm at each pad. The trunk keeps the power width
 the pin entry narrows. When no such route exists the edge fails at the power width rather
 than shipping a thin trunk, and the log says so: `Neck-down refused (--escalation off)`
 with the edge's span, and a hint naming the allowance instead of advising a smaller track.
+
+## The Narrow Places That Remain
+
+A route step, the finishing step below and `autoroute.py` say in their last lines where a
+supply is narrower than asked for longer than a pad's neck (2.5 mm): the net, how long, how
+narrow, and the pads the place ends on, the worst first.
+
+```
+Power widths: narrow for longer than a pad's neck, the worst first: +12V 36.2 mm down to 0.25 of 3 mm at J12.5, J13.5, J7.5 (F); +12V 14.3 mm down to 0.25 of 3 mm at J6.5 (F)
+```
+
+A place that ends on no pad is given by its middle, `round (108.65, 118.4)`; `(F/B)` is one that
+goes on through a via. The summary (`--json-out`) has them all, under
+`power_widths.<net>.narrow_places` of a route step, `rail_widths.narrow_places.<net>` of the
+finishing step and `thin_supplies.<net>.places` of `autoroute.py`: `mm`, `narrowest_mm`, `layers`,
+`pads`, `at`, and `more_squares`, what the place adds to the net's resistance, in squares of copper
+(one square of 35 um copper is half a milliohm). Not counted are a neck at a pad, a branch to pads
+that carry no current, and a net with a pour, which carries its current.
 
 ## The Finishing Step: Power Tracks as Wide as They Fit
 
@@ -353,6 +377,17 @@ recommended column already carries safety margin over the bare formula.
 | 1-2A    | 0.60mm (24 mil)   | 0.45mm (18 mil)   | 0.60mm      |
 | 2-5A    | 1.00mm (40 mil)   | 0.75mm (30 mil)   | 1.00mm      |
 | >5A     | Use planes        | Use planes        | Plane       |
+
+The table is for 1 oz (35 µm) copper. Half the copper needs twice the width for
+the same current, or carries about 40% less at the same width, and the inner
+layers of common 4-layer stacks are often 0.5 oz. The router reads each layer's
+copper from the board's stackup (Board Setup > Physical Stackup). Where power
+widths are given and the board states none for an inner layer the run may use,
+it warns; its current report then says `1 oz copper assumed` and what the
+current is if the inner copper is 0.5 oz (`copper_oz_assumed` and
+`max_current_thin_inner_a` in `power_trace_ampacity` of `JSON_SUMMARY`). Outer
+copper is 1 oz at any fab unless it is ordered otherwise, so a two-layer board
+gets the word `assumed` and no warning.
 
 ### General Recommendations
 

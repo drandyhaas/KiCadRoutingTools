@@ -35,6 +35,8 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 #: profile delays are stored in attoseconds per mm
 _AS_PER_PS = 1e6
+#: profile widths and gaps are stored in nanometres
+_NM_PER_MM = 1e6
 _DEFAULT_PRIORITY = 2147483647
 _WARNED: set = set()
 
@@ -56,6 +58,26 @@ class TuningProfile(NamedTuple):
     #: {(signal layer from, signal layer to, via layer from, via layer to): ps},
     #: each entry as the project stores it
     via_overrides: Dict[tuple, float]
+    #: signal layer -> the track width (mm) the profile gives that layer, and
+    #: for a differential profile the pair gap (mm); a layer whose entry
+    #: stores 0 is absent
+    layer_width_mm: Dict[str, float] = {}
+    layer_gap_mm: Dict[str, float] = {}
+    differential: bool = False        # profile type 1
+
+    def geometry(self, layer: Optional[str], in_pair: bool
+                 ) -> Tuple[Optional[float], Optional[float]]:
+        """(track width, pair gap) in mm the profile gives a net on ``layer``,
+        None where it gives none, as KiCad 10's implicit rules read an entry
+        (measured on 10.0.0 and 10.0.9): a single-ended profile gives every
+        net of the class its width; a differential one gives a net that is in
+        a pair (``in_pair``) a width and a gap, and only where the layer's
+        entry stores both."""
+        width = self.layer_width_mm.get(layer)
+        if not self.differential:
+            return width, None
+        gap = self.layer_gap_mm.get(layer)
+        return (width, gap) if in_pair and width and gap else (None, None)
 
 
 def _is_num(v) -> bool:
@@ -178,17 +200,23 @@ def _read_project(board_path: str):
             break
         if not p.get('profile_name'):
             continue
-        layers = {}
+        layers, widths, gaps = {}, {}, {}
         entries = p.get('layer_entries')
         for e in entries if isinstance(entries, list) else []:
             if isinstance(e, dict) and e.get('signal_layer') and isinstance(
                     e.get('delay'), (int, float)):
                 layers[str(e['signal_layer'])] = float(e['delay']) / _AS_PER_PS
+                # width and diff_pair_gap are stored in nanometres
+                for key, into in (('width', widths), ('diff_pair_gap', gaps)):
+                    v = e.get(key)
+                    if _is_num(v) and v > 0:
+                        into[str(e['signal_layer'])] = float(v) / _NM_PER_MM
         via = p.get('via_prop_delay')
         profiles[str(p['profile_name'])] = TuningProfile(
             str(p['profile_name']), bool(p.get('enable_time_domain_tuning')), layers,
             float(via) / _AS_PER_PS if isinstance(via, (int, float)) else 0.0,
-            _via_overrides(p.get('via_overrides')))
+            _via_overrides(p.get('via_overrides')), widths, gaps,
+            p.get('type') == 1)
     classes = []
     settings = proj.get('net_settings')
     for c in ((settings if isinstance(settings, dict) else {}).get('classes') or []):
@@ -308,6 +336,54 @@ class DelayModel:
 
 
 _MODEL_ATTR = '_tuning_delay_model'
+
+
+def names_a_profile(board_path: str) -> bool:
+    """Does a net class of the board's project name a tuning profile?"""
+    return bool(board_path) and bool(read_tuning_profiles(board_path)[1])
+
+
+def drawn_at_profile_lines(rules, drawn, fab_track: float = 0.0
+                           ) -> Tuple[List[str], List[str]]:
+    """What a route step says of the nets it draws at their tuning profile's
+    widths (#1936): (its lines, the widths below ``fab_track``, the standard
+    tier's track floor, to disclose as a descent). ``drawn``: {net id:
+    {layer: mm}} as `DesignRules.profile_widths` gives it, ``rules`` the
+    board's `DesignRules`. The first line counts the nets by profile; each
+    layer of a profile drawn at another width than the project stores has a
+    line of its own (`DesignRules.profile_departure`)."""
+    by, said, under = {}, [], []
+    for nid, widths in sorted(drawn.items()):
+        name = rules.tuning_profile(nid).name
+        by[name] = by.get(name, 0) + 1
+        for layer, w in widths.items():
+            why = rules.profile_departure('track_width', nid, layer)
+            for row, into in (((f"  profile '{name}' {layer}: {why}") if why else None, said),
+                              (f"tuning profile '{name}' width {w:g} on {layer}"
+                               if w < fab_track - 1e-9 else None, under)):
+                if row and row not in into:
+                    into.append(row)
+    return ([f"Tuning-profile widths: {len(drawn)} net(s) are drawn at their profile's "
+             f"width on each layer (" + ", ".join(f"{k}: {v}" for k, v in sorted(by.items()))
+             + ")."] + said, under)
+
+
+def geometry_profiles(pcb_data, board_path: str = None) -> Dict[int, TuningProfile]:
+    """{net id: its tuning profile} for the nets whose class names a profile
+    that gives a width on some layer -- what a check of shipped copper
+    against the profile's geometry reads."""
+    path = board_path or getattr(pcb_data, 'source_path', '') or ''
+    if not path:
+        return {}
+    model = DelayModel(path, pcb_data)
+    if not model.profiles:
+        return {}
+    out = {}
+    for nid in pcb_data.nets:
+        prof = model.profile_of(nid) if nid else None
+        if prof is not None and prof.layer_width_mm:
+            out[nid] = prof
+    return out
 
 
 def net_time_profile(pcb_data, net_id) -> Optional[TuningProfile]:

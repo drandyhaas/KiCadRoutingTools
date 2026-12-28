@@ -1107,9 +1107,12 @@ def _jogs(far, beside, d):
 
 def _leg_width(config, net_id, layer_name):
     """The width a member is drawn at off the coupled run: the call's track
-    width, to match the stub it starts on, inside the window a rule of the
+    width, to match the stub it starts on, or the layer's own where the board
+    sizes the pair layer by layer (#1936); inside the window a rule of the
     board sets the net on that layer."""
-    return config.drawn_width(net_id, layer_name, config.track_width)
+    return config.drawn_width(net_id, layer_name,
+                              config.get_track_width(layer_name) if config.legs_at_layer_width
+                              else config.track_width)
 
 
 def _way_segments(way, net_id, layer_name, width):
@@ -1307,6 +1310,7 @@ def _layer_track_via_offset(config, pn_clr):
     if not getattr(config, 'layer_widths', None):
         return 0.0
     costs = config.get_layer_costs()
+    gaps = getattr(config, 'pair_layer_gaps', None) or {}
     need = 0.0
     for i, name in enumerate(config.layers):
         if i < len(costs) and costs[i] < 0:
@@ -1314,7 +1318,7 @@ def _layer_track_via_offset(config, pn_clr):
         w = config.get_track_width(name)
         need = max(need, (pn_clr + w / 2 + config.via_size / 2)
                    * config.routing_clearance_margin
-                   - (w + config.diff_pair_gap) / 2)
+                   - (w + gaps.get(name, config.diff_pair_gap)) / 2)
     return need
 
 
@@ -1740,12 +1744,14 @@ def _create_gnd_vias(simplified_path, coord, config, layer_names, spacing_mm, gn
                 # blocker is usually a GND via already there.
                 why = _gnd_via_drill_conflict(gx, gy, config, pcb_data,
                                               gnd_vias + pair_vias, _ignore)
-                if why is None:     # #1682: a filled graphic's interior
+                if why is None:     # a keep-out; #1682: a filled graphic's interior
                     from check_drc import filled_graphic_refusal
-                    why = filled_graphic_refusal(pcb_data, vias=[Via(
-                        x=gx, y=gy, size=config.via_size, drill=config.via_drill,
-                        layers=["F.Cu", "B.Cu"], net_id=gnd_net_id)],
-                        clearance=lambda sh: config.pair_clearance(
+                    from single_ended_routing import _keepout_gate
+                    gate = _keepout_gate(pcb_data)
+                    site = [Via(x=gx, y=gy, size=config.via_size, drill=config.via_drill,
+                                layers=["F.Cu", "B.Cu"], net_id=gnd_net_id)]
+                    why = (gate(vias=site) if gate else '') or filled_graphic_refusal(
+                        pcb_data, vias=site, clearance=lambda sh: config.pair_clearance(
                             gnd_net_id, sh.net_id, sh.layer)) or None
                 if why is not None:
                     print(f"  GND return via at ({gx:.3f},{gy:.3f}) not placed: "
@@ -2243,8 +2249,9 @@ def layer_pair_spacing(config):
     With per-layer widths (impedance solve or a layer-scoped design rule) a pair
     on a stripline layer is narrower than on the outer microstrip; keeping the
     outer pitch there widens the edge gap and misses the declared impedance.
-    A layer in `config.pair_layer_gaps` (a pair narrowed to fit, #1747) takes
-    its own gap. Returns a float when every layer shares one width."""
+    A layer in `config.pair_layer_gaps` (a pair narrowed to fit, #1747, or one
+    the board gives a gap of its own on each layer, #1936) takes that gap.
+    Returns a float when every layer shares one width."""
     if not getattr(config, 'layer_widths', None):
         return (config.track_width + config.diff_pair_gap) / 2
     names = list(config.layers)
@@ -3988,8 +3995,9 @@ def _pad_obstacle_segments(pad, layer_names):
         cu = list(layer_names)  # THT / unknown copper -> block every routing layer
     else:
         cu = [L for L in cu if L in layer_names]
-    return [Segment(start_x=a[0], start_y=a[1], end_x=a[2], end_y=a[3],
-                    width=a[4], layer=L, net_id=pad.net_id) for L in cu]
+    # (owner_ref: this is a part's copper, no track, `_route_hybrid_leg`)
+    return [Segment(start_x=a[0], start_y=a[1], end_x=a[2], end_y=a[3], width=a[4], layer=L, net_id=pad.net_id,
+                    owner_ref=getattr(pad, 'component_ref', '') or 'pad') for L in cu]
 
 
 #: #1542: how many times a layer combination whose coupled middle crossed its
@@ -5079,7 +5087,7 @@ def _collapse_leg_attach_join(leg_segs, attach_xy, config, pcb_data, net_id, par
     # its class, not the flat Default.
     _pn = (config.pair_clearance(net_id, partner_segs[0].net_id, pen.layer)
            if partner_segs else config.clearance)   # min'd with the gap below
-    intra = min(_pn, config.diff_pair_gap)
+    intra = min(_pn, config.pair_gap(pen.layer))
     # Only act on a REAL local violation: the grid corner (penultimate's far end)
     # must currently sit below the intra-pair floor to the partner copper.
     before = _seg_to_seglist_min_edge(pen.start_x, pen.start_y, pen.end_x, pen.end_y,
@@ -5527,15 +5535,23 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
     # class clearance: the coupled middle is laid at that rule's gap, so at a
     # gap below the class value the leg's own middle end and every cell around
     # it sat inside the partner middle's class halo and no leg could attach.
+    # A pair the board gives a gap of its own on a layer (#1936) keeps it here
+    # too: a leg attracted to its partner else runs beside it at the clearance.
+    # The gap is one between tracks; a pad of the partner's (owner_ref) keeps
+    # the clearance, whatever the parts' pitch.
     _partner_groups = []
     for _s in partner_segs:
         _cpv = config.coupled_pair_value(net_id, _s.net_id, 'track', _s.layer)
         _extra = 0.0
-        if _cpv is not None:
+        _own_gap = config.legs_at_layer_width and not _s.owner_ref
+        if _cpv is not None or _own_gap:
             _base = config.track_obstacle_clearance(
                 _s.net_id, config.layer_clearance(
                     _s.layer, config.obstacle_clearance(_s.net_id), _s.net_id))
-            _extra = _cpv - _base
+            _want = _base if _cpv is None else _cpv
+            if _own_gap:
+                _want = max(_want, config.pair_gap(_s.layer))
+            _extra = _want - _base
         if _partner_groups and _partner_groups[-1][0] == _extra:
             _partner_groups[-1][1].append(_s)
         else:
@@ -5768,7 +5784,10 @@ def pull_to_pair_gap(cand_segs, pcb_data, p_net_id, n_net_id, mover,
     fix = [s for s in cand_segs if s.net_id == fixed]
 
     def _target(layer):
-        return max(rule[layer], config.diff_pair_gap or 0.0) + 0.001
+        # A micron above a least gap, for the rounding. A tuning profile's gap
+        # is the greatest one too (#1936): that is met as it stands.
+        own = config.legs_at_layer_width
+        return max(rule[layer], config.pair_gap(layer) or 0.0) + (0.0 if own else 0.001)
 
     # Per-segment shift vector toward the partner (absent = not shifted).
     shift = {}

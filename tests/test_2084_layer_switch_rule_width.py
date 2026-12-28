@@ -15,7 +15,8 @@ Invariants gated here, on a synthetic four-layer board and its .kicad_dru:
      layer's rule window and records old/new width in the mod.
   2. revert_stub_layer_switch restores the old layer AND the old width.
   3. A net no rule binds keeps the segment's own width (a neck-down is not
-     widened), even when it has per-layer default widths.
+     widened), even when it has per-layer default widths; a segment AT the
+     width of the layer it leaves takes the one of the layer it goes to.
   4. modify_segment_layers writes the new width into the file text, and a
      chained move (F -> In1 -> B) lands at the final layer's width.
   5. The keep-out/foreign-pad legality checks size the stub at the destination
@@ -162,6 +163,9 @@ def main():
         check("per-layer default width without a rule: not resized",
               relayer_width is not None
               and relayer_width(fan, 'B.Cu', layered) == 0.12)
+        check("at the layer's own width: it takes the next layer's",
+              relayer_width is not None
+              and relayer_width(_seg(0, 5, 3, 5, sig, width=0.2), 'B.Cu', layered) == 0.3)
 
         print("4: writer rewrites the width; a chain lands at the final width")
         out, n = modify_segment_layers(FILE, [m[0]])

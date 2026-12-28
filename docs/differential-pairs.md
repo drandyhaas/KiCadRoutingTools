@@ -373,8 +373,9 @@ emitted, the same fab-floored neck the terminal legs get.
 
 P and N paths are created as perpendicular offsets from the simplified centerline.
 The offset is half the P/N centre pitch, `(width + gap) / 2`. With per-layer widths
-(an `--impedance` solve, a stored impedance declaration, or a layer-scoped
-`.kicad_dru` width rule) it is taken per layer from that layer's own width
+(an `--impedance` solve, a stored impedance declaration, a layer-scoped
+`.kicad_dru` width rule, or a tuning profile) it is taken per layer from that
+layer's own width, and its own gap where a tuning profile gives one
 (`layer_pair_spacing`), so a narrower stripline layer keeps the declared gap:
 
 ```python
@@ -402,16 +403,29 @@ pair width on that layer when neither `--track-width` nor `--impedance` is given
 coupled-pair track: its net class's `diff_pair_width`, then the rules that match it
 on that layer, clamped into their min/max and the fab floor. A layer no rule scopes
 therefore keeps the class pair width, not the class's single-ended track width. The
-run prints `Design-rule layer widths: ...`. The engine draws one width per layer per
-call, so when the targeted pairs resolve different widths on a layer (pairs in
-different classes, a rule scoped to some of them) the rules are not applied and the
-run prints a NOTE naming the layer; route each group of pairs in its own call. An
+run prints `Design-rule layer widths: ...`. Pairs that resolve different widths on a
+layer (pairs in different classes, a rule scoped to some of them) are each built at
+their own (`Design-rule layer widths of 2 pair(s) (...)`, #1936). An
 explicit `--track-width` is `route.py`'s custom size (#2014): drawn as asked where
 the rules binding the members allow it, and clamped into their window on a layer
-where they exclude it (the legs off the coupled run too, each on the layer it is on),
-on the same one-width-per-layer terms. A width solved for `--impedance` that a
+where they exclude it (the legs off the coupled run too, each on the layer it is on).
+A width solved for `--impedance` that a
 rule excludes is drawn at the rule's too, for every pair of the call, and the run
 says so (`Impedance widths held by the board's track_width rules: ...`, #2288).
+
+A KiCad 10 differential tuning profile gives the same thing from the project (#1936):
+per signal layer, the member width and the P/N gap that meet its target impedance
+there. A pair whose class names one is coupled on each layer at the profile's width
+and gap for that layer, its legs to the pads at the width of the layer they are on,
+whatever width and gap the call was given; the other pairs of the call are built as
+before. A leg routed by itself (the hybrid escape, a re-ask) keeps the layer's gap from
+the partner's track, not the clearance alone, and a polarity crossover has each
+layer's width and pitch. Two profiles in one call are two geometries, each with obstacle maps of its
+own (`pair_geometry.PairGeometry`, `pair_frame`), and a pair that is ripped comes back
+at the geometry it was first built at. The run prints `Tuning-profile pair geometry:
+...` for each. What outranks a profile, how a gap below the class clearance is built,
+and what KiCad grades is under
+[Tuning profiles](configuration.md#tuning-profiles-1936).
 
 ### Corner Handling (Miters)
 
@@ -996,7 +1010,7 @@ This helps visualize the routing structure without affecting the actual routed c
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--via-span TOP BOTTOM` | none (through vias) | Route the pairs on this run of neighbouring copper layers and lay vias that join exactly it (micro, blind or buried, by where it sits in the stack; `--via-span-type` overrides), as `route.py --via-span` does. See [Configuration](configuration.md#via-span) (#1842) |
-| `--diff-pair-gap` | board class, else 0.101 | Gap between P and N traces (mm). Omitted (the GUI: override unchecked), each pair takes its net class's `diff_pair_gap` and the call the Default class's; a class that leaves it unset inherits Default's, and a 0 is unset, falling back to the class clearance (the same rule makes an omitted `--track-width` the class `diff_pair_width`, else the class track width). Raised, never lowered, to the clearance (#441), the pair's net class (#530) and any `.kicad_dru` clearance rule that binds the pair on a layer it routes on (#1145): KiCad grades P against N as two nets. A pair a coupled-pair rule grades -- a clearance rule whose condition ANDs in `AB.isCoupledDiffPair()`, e.g. `AB.isCoupledDiffPair() && A.hasNetclass('USB')` -- keeps the gap asked for, floored at that rule alone (#1293). So does a pair whose net class has a `diff_pair_gap` below its clearance -- KiCad then grades P against N at that gap (its implicit "netclass '...' (diff pair)" rule, floored at the board minimum clearance; #1542) -- and a pair a class-scoped clearance rule binds, e.g. `A.NetClass == 'CSI' && B.NetClass == 'CSI'` (floored at the board minimum clearance too, which KiCad's coupling check grades the gap at; #1526). Under `--escalation board --no-fix-drc-settings` such a rule still floors at the board minimum, not at the Default class the clearance base descends to there (#1630), and the post-route graze passes price P against N at the same rule, so the cleanup no longer moves the pair off its gap. A "keep pairs apart" rule (`!AB.isCoupledDiffPair()`) never raises it: KiCad exempts a pair's own partner, by name (#1295) |
+| `--diff-pair-gap` | board class, else 0.101 | Gap between P and N traces (mm). Omitted (the GUI: override unchecked), each pair takes its net class's `diff_pair_gap` and the call the Default class's; a class that leaves it unset inherits Default's, and a 0 is unset, falling back to the class clearance (the same rule makes an omitted `--track-width` the class `diff_pair_width`, else the class track width). Raised, never lowered, to the clearance (#441), the pair's net class (#530) and any `.kicad_dru` clearance rule that binds the pair on a layer it routes on (#1145): KiCad grades P against N as two nets. A pair a coupled-pair rule grades -- a clearance rule whose condition ANDs in `AB.isCoupledDiffPair()`, e.g. `AB.isCoupledDiffPair() && A.hasNetclass('USB')` -- keeps the gap asked for, floored at that rule alone (#1293). So does a pair whose net class has a `diff_pair_gap` below its clearance -- KiCad then grades P against N at that gap (its implicit "netclass '...' (diff pair)" rule, floored at the board minimum clearance; #1542) -- and a pair a class-scoped clearance rule binds, e.g. `A.NetClass == 'CSI' && B.NetClass == 'CSI'` (floored at the board minimum clearance too, which KiCad's coupling check grades the gap at; #1526). Under `--escalation board --no-fix-drc-settings` such a rule still floors at the board minimum, not at the Default class the clearance base descends to there (#1630), and the post-route graze passes price P against N at the same rule, so the cleanup no longer moves the pair off its gap. A "keep pairs apart" rule (`!AB.isCoupledDiffPair()`) never raises it: KiCad exempts a pair's own partner, by name (#1295). A `.kicad_dru` `diff_pair_gap` rule bounds it, whatever was asked (#865): raised to the rule's `min` and lowered to its `max`, but not below what the clearance allows (the step then names the rule NOT honoured); omitted, the gap is the rule's `opt` where it has one. Rules of one layer, `(layer inner)` say, hold there alone: the pair is built at its own gap on each layer, and the step says so. `--impedance` solves its widths for one gap on every layer, and names a rule that gap breaks on one of them |
 | `--track-width` | board class, else 0.3 | Each leg's width (mm). Omitted, the net class's `diff_pair_width` (see above). With `--impedance` it is the min-width floor and the no-stackup fallback |
 | `--impedance` | - | Target differential impedance (ohms, e.g. 100): solves each layer's leg width from the board stackup at the gap the pairs are BUILT at -- `--diff-pair-gap` after every floor above, or, with it omitted, each pair's own class gap -- and records that gap with the declaration (#1630). Pairs of one call built at different gaps get one width per layer, which is said; route each gap in its own call. `check_impedance.py` reads the declared ohms back off the shipped width and P/N gap (disclosure) |
 | `--impedance-declare-only` | off | With `--impedance`: record the target ohms and the gap each pair is built at (a `declare_only` net_impedance record) and change nothing else -- the pairs route as without `--impedance`, at their class geometry, and `check_impedance.py` grades the shipped width and P/N gap against the ohms. No later step recomputes widths from such a record. For a pair class the project solved itself (#1630); the Differential tab's Declare Only box |

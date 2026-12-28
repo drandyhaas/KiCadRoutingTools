@@ -2985,11 +2985,13 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     changed, 'pieces': drawn from them, 'mm': of them wider than before,
     'nets': [...], 'shortest_mm': the shortest piece a track was cut into,
     'pour_held': tracks drawn narrower than fits, or left, for another net's
-    pour}, or None where it did not run."""
+    pour, 'narrow_places' (not in a dry run): {net: where it is narrower than
+    asked still} (rail_widths.narrow_places)}, or None where it did not run."""
     import copy as _copy
     import math as _math
     from protected_nets import GEOMETRY_REASONS, read_for_pcb_data
-    from rail_widths import widen_rails, without_needless_ends
+    from rail_widths import (narrow_places, said_places, widen_rails,
+                             without_needless_ends)
     _held = (set(getattr(config, 'net_layer_widths', None) or ())
              | set(getattr(config, 'coplanar_net_ids', None) or ()))
     try:
@@ -3071,7 +3073,22 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
         if pairs and not dry_run:
             pairs = _ship_widths(pcb_data, output_file, rd, pairs, name_of,
                                  'rail_widths', 'rail widths')
+        if not dry_run:
+            # (`board` holds the pieces: widen_rails left them there)
+            _left = {nm: narrow_places(
+                board, [s for s in board.segments if s.net_id == n
+                        and not getattr(s, 'graphic', False)],
+                n, rails[nm], skip) for nm, n in sorted(asked.items())}
+            rec['narrow_places'] = {nm: q for nm, q in _left.items() if q}
+
+        def _say_places():
+            if rec.get('narrow_places'):
+                print("  Rail widths: narrow still for longer than a pad's "
+                      "neck, the worst first: " + said_places(
+                          [(nm, rails[nm], q) for nm, qs in
+                           rec['narrow_places'].items() for q in qs]))
         if not pairs:
+            _say_places()
             return rec
         rec.update(
             under_mm=round(under - sum(less[id(h)] for h, _ps in pairs), 2),
@@ -3090,6 +3107,7 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
                   f"under the width asked for"
                   + (f"; {rec['pour_held']} held narrower for another net's pour"
                      if rec['pour_held'] else ''))
+            _say_places()
         return rec
     except Exception as _e:                                     # noqa: BLE001
         print(f"  (rail widths skipped: {type(_e).__name__}: {_e})")
@@ -4024,6 +4042,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # met unbound names. No file -> no class widths or vias, as for tracks.
     _per_net, _per_layer, _per_net_via = {}, {}, {}
     _per_layer_explicit = {}   # explicit --track-width clamped per layer
+    _profiled, _profile_said = {}, lambda _nids: None   # #1936, set below
     if input_file and os.path.isfile(input_file):
         try:
             from list_nets import net_track_width_map_by_id, fab_floors
@@ -4079,13 +4098,21 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     w_all, by_layer = _dr.track_draw_widths(nid, _cu)
                     if by_layer:
                         _per_layer[nid] = by_layer
+                    # #1936: the widths the net's tuning profile gives it
+                    _pw = _dr.profile_widths(nid, _cu) if impedance is None else {}
+                    if _pw:
+                        _profiled[nid] = _pw
                     # An explicit --track-width is the PNS 'custom size': it
                     # wins where a layer's rule allows it and is clamped into
                     # the window where the rule excludes it (measured: a
                     # 55-ohm class fixed at 0.18 outer / 0.102 inner drew
-                    # 0.18 on inner layers, 199 track_width errors).
+                    # 0.18 on inner layers, 199 track_width errors). It is
+                    # the call's width, for all its nets; one the project
+                    # sizes for its impedance by a tuning profile keeps the
+                    # profile's, as one with a stored --impedance does (#521).
                     if not track_width_from_class and impedance is None and _cu:
-                        _xl = {l: _dr.clamp_track_width(nid, l, track_width) for l in _cu}
+                        _xl = {l: _pw.get(l) or _dr.clamp_track_width(nid, l, track_width)
+                               for l in _cu}
                         if any(abs(w - track_width) > 1e-9 for w in _xl.values()):
                             _per_layer_explicit[nid] = _xl
                     if w_all is not None and (_dflt_w is None or abs(w_all - _dflt_w) > 1e-9
@@ -4105,9 +4132,19 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         if _vd and _vh and _vh < _vd and (
                                 abs(_vd - via_size) > 1e-9 or abs(_vh - via_drill) > 1e-9):
                             _per_net_via[nid] = (round(_vd, 4), round(_vh, 4))
+
+                def _profile_said(_nids):
+                    """What the step says of the nets it draws at their profile."""
+                    from tuning_profiles import drawn_at_profile_lines
+                    _lines, _under = drawn_at_profile_lines(
+                        _dr, {_n: _profiled[_n] for _n in _nids}, _twfloor)
+                    print("\n".join(_lines))
+                    for _what in _under:
+                        _wfe435(_what)
             except Exception as _dre:                          # noqa: BLE001
                 print(f"Warning: design-rule widths unavailable ({_dre}); "
                       f"falling back to the net-class map.")
+                _profiled.clear()
                 _per_net = dict(net_track_width_map_by_id(
                     input_file, {nid: n.name for nid, n in pcb_data.nets.items()}))
             for nid, w in _per_net.items():
@@ -4556,10 +4593,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     if coplanar_net_ids and coplanar_layer_widths:
         config_kwargs['coplanar_net_ids'] = coplanar_net_ids
         config_kwargs['coplanar_layer_widths'] = coplanar_layer_widths
+    # #1936: the nets of this step a tuning profile sizes (#521 pinned the ones
+    # with a stored --impedance)
+    _at_profile = sorted({_nid for _nm, _nid in _targets
+                          if _nid in _profiled and _nid not in net_layer_widths_map})
+    if _at_profile:
+        _profile_said(_at_profile)
     # #530: layer-scoped .kicad_dru width opts (e.g. a 50R class drawn 0.2 on
     # outer and 0.11 on inner layers) ride the same per-net per-layer channel,
-    # only when the operator gave no --track-width and no --impedance (both
-    # outrank a draw default) and #521 did not already pin the net.
+    # and a tuning profile's widths with them (#1936), only when the operator
+    # gave no --track-width and no --impedance (both outrank a draw default)
+    # and #521 did not already pin the net.
     if (track_width_from_class or class_track_widths) and impedance is None:
         for _nid, _bl in (_per_layer or {}).items():
             if _nid not in net_layer_widths_map:
@@ -4742,6 +4786,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     print(f"  {width}mm: {', '.join(names)}")
                 else:
                     print(f"  {width}mm: {len(names)} nets ({', '.join(names[:3])}...)")
+            if not _SUMMARY_SINK:       # (said once, by the run and not by its laps)
+                # #2222: what the widths are worth where the board states no copper
+                from plane_resistance import warn_assumed_inner_copper
+                warn_assumed_inner_copper(pcb_data, config.routable_layers())
 
     # Find net IDs and filter already-routed nets
     net_ids = resolve_net_ids(pcb_data, net_names)
@@ -8264,8 +8312,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                  'bottleneck_width_mm': round(_r['bottleneck_width'], 4),
                  'bottleneck_layer': _r['bottleneck_layer'],
                  'copper_oz': _r['copper_oz'],
+                 'copper_oz_assumed': _r['copper_oz_assumed'],
                  'max_current_a': round(_r['max_current'], 2),
                  'max_current_ipc2152_a': round(_r['max_current_ipc2152'], 2),
+                 **({'max_current_thin_inner_a': round(_r['max_current_thin_inner'], 2)}
+                    if _r['max_current_thin_inner'] is not None else {}),
                  'temp_rise_c': _r['temp_rise_c'],
                  'trace_length_mm': round(_r['trace_length'], 1)}
                 for _n, _r in sorted(_amp.items())]
@@ -10942,9 +10993,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _board1033 = None
             _segs1033 = None
             if return_results:
-                _board1033 = pcb_data
-                _as1033, _ = _gui_write_model(results_data)
+                _board1033 = copy.copy(pcb_data)
+                _as1033, _av1033 = _gui_write_model(results_data)
                 _segs1033 = [s for _l in _as1033.values() for s in _l]
+                _board1033.vias = [v for _l in _av1033.values() for v in _l]
             elif output_file and os.path.isfile(output_file):
                 from kicad_parser import parse_kicad_pcb as _pk1033
                 _board1033 = _pk1033(output_file)
@@ -10971,6 +11023,18 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     lambda _ni: (_board1033.nets[_ni].name
                                  if _ni in _board1033.nets else f"Net {_ni}"),
                     branch_ids=_branch1033)
+                # ...and where each is narrow: how long, how narrow, at
+                # which pad (#1872)
+                from rail_widths import narrow_places, said_places
+                _places1033 = []
+                for _nm, _r in _pw1033.items():
+                    _r['narrow_places'] = narrow_places(
+                        _board1033, [_s for _s in _segs1033
+                                     if _s.net_id == _ids1033[_nm]
+                                     and not getattr(_s, 'graphic', False)],
+                        _ids1033[_nm], _r['requested_mm'], _branch1033)
+                    _places1033 += [(_nm, _r['requested_mm'], _q)
+                                    for _q in _r['narrow_places']]
                 # #1033: WHICH power nets this run routed. The block above
                 # measures every --power-nets net on the board (disclosure);
                 # the design_rules rows and --strict-sizes below judge only
@@ -11052,6 +11116,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                               f" (min {_r['min_mm']:g})"
                               for _nm, _r in _short1033)
                           + f" -- JSON_SUMMARY power_widths{RESET}")
+                if _places1033:
+                    print("Power widths: narrow for longer than a pad's neck, "
+                          "the worst first: " + said_places(_places1033))
                 _br1033 = [(_nm, _r['branch_mm']) for _nm, _r in _pw1033.items()
                            if _r.get('branch_mm')]
                 if _br1033:

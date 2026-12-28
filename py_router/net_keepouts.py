@@ -21,6 +21,9 @@ nets come from the resolver's own evaluator (NetName, NetClass, Type, layer
 predicates ...), separately for tracks and for vias; a rule it cannot model
 completely stays reported as NOT honoured rather than half-applied.
 
+A rule that forbids a net its vias (#865, `derive_via_bans`) is a region as
+large as the board, shut to those vias alone.
+
 A clearance rule bound to one part (#2071, `derive_part_clearance_keepouts`:
 `A.NetName == '/PH' && B.Reference == 'C12'`) is a region per pad of the part,
 the pad's copper outline with the rule's value as its `clearance`, which the
@@ -79,6 +82,10 @@ import numpy as np
 #: micro_via, buried_via, pad, zone, text, graphic, hole, footprint) name
 #: nothing a routing step places, so they are left to KiCad's DRC.
 _ROUTED_TOKENS = {'track': 'track', 'via': 'via', 'through_via': 'via'}
+
+#: ... and those that can name a via this run lays (a micro, blind or buried one
+#: where it routes on a via span)
+_VIA_TOKENS = frozenset({'via', 'through_via', 'micro_via', 'blind_via', 'buried_via'})
 
 #: A converter and its coil farther apart than this (mm) have no way held free
 CONVERTER_WAY_MM = 4.0
@@ -302,10 +309,48 @@ def _pad_copper_rings(pad) -> List[List[Tuple[float, float]]]:
 _ONE_PART_PREFIX = 'clearance scoped by '
 
 
+def named_few(refs, most: int = 8) -> str:
+    """'C1, C2', or the first of many with their number: a rule by sheet names
+    every part on it."""
+    refs = sorted(refs)
+    return ', '.join(refs) if len(refs) <= most else f"{', '.join(refs[:most])} ... ({len(refs)} parts)"
+
+
+def _part_rule_hits(rules, rule, pad, layers, copper, nets, kinds, names_ctx, lay_dep, layered):
+    """Which kinds of net ``rule`` keeps off ``pad``, at what: {(track or via,
+    value): {layers: [net kind]}}, each kind asked by one net of it that is
+    not the pad's."""
+    from design_rules import _rule_matches
+    pit = rules.item_for_pad(pad)
+    out: Dict[Tuple[str, float], Dict[FrozenSet[str], list]] = {}
+    for which, ids in kinds.items():
+        nid = next((n for n in ids if n != pad.net_id), None)
+        if nid is None:
+            continue
+        for kind in ('track', 'via'):
+            facts = {'via_type': 'through'} if kind == 'via' else {}
+            probe = layers if lay_dep else layers[:1]
+            if not any(_rule_matches(rule, rules.item_for_net(nid, kind, l, **facts),
+                                     pit, l, copper, names_ctx) for l in probe):
+                continue
+            base = max([v for v in (rules.class_value(nid, 'clearance'),
+                                    rules.class_value(pad.net_id, 'clearance'))
+                        if v is not None] or [0.0])
+            on: Dict[float, set] = {}
+            for l in (layers if layered else layers[:1]):
+                c = rules.resolve('clearance', rules.item_for_net(nid, kind, l, **facts), pit, l)
+                if c.min_rule == rule.name and c.min is not None and c.min > base + 1e-9:
+                    on.setdefault(round(float(c.min), 6), set()).update([l] if layered else layers)
+            for value, lays in on.items():
+                out.setdefault((kind, value), {}).setdefault(frozenset(lays), []).append(which)
+    return out
+
+
 def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
     """#2071: the keep-outs a clearance rule bound to one PART defines --
     `(rule "x" (constraint clearance (min 3mm)) (condition "A.NetName ==
-    '/PH' && B.Reference == 'C12'"))`, or `B.memberOfFootprint('C12')`. The
+    '/PH' && B.Reference == 'C12'"))`, or `B.memberOfFootprint('C12')` -- or to
+    the parts of a schematic sheet, `B.memberOfSheet('/Mains/')`. The
     obstacle map prices a net against a pad type, never against one part, so
     such a rule becomes one region per pad of the part, on the pad's copper
     layers: the pad's copper outline with the rule's value as the region's
@@ -321,8 +366,8 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
     router already keeps. A rule the resolver cannot land on a part's pads
     alone -- a part term under `!`, beside an `||`, `Reference != 'X'` --
     keeps its NOT honoured line. Sets `rule.honoured` on each rule read."""
-    from design_rules import (_footprint_named, _part_confines, _part_patterns,
-                              _reads_one_part, _rule_matches, netname_matches)
+    from design_rules import (_part_confines, _reads_one_part, binds_no_copper_item,
+                              names_part_of, part_terms)
     from net_queries import expand_pad_layers
     from paste_apertures import pad_has_copper
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None)
@@ -330,6 +375,7 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
     nets = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
     out: List[dict] = []
     names_ctx = None
+    kinds: Dict[tuple, List[int]] = {}      # net kind -> its nets
     # whether any clearance rule the resolver reads can answer differently by
     # layer: when none can, a pair is resolved once for all its pad's layers
     layered = any(r.layer_clause is not None or _layer_dependent(r.condition)
@@ -341,25 +387,34 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
                 or not str(rule.router_unhonoured or '').startswith(_ONE_PART_PREFIX)):
             continue
         term = _reads_one_part(rule.condition) or ''
-        if term.endswith('.Pad_Number') and not _part_patterns(rule.condition, set()):
+        if binds_no_copper_item(rule.condition):
+            rule.router_unhonoured = None
+            rule.honoured = ("read: it binds no copper, for only a footprint has "
+                             "fields (KiCad reads getField() as '' on a pad, a "
+                             "track or a via)")
+            continue
+        terms = part_terms(rule.condition)
+        if term.endswith('.Pad_Number') and not terms:
             continue                  # one pad number across every part
         if not _part_confines(rule.condition):
             rule.router_unhonoured = (
                 f"{_ONE_PART_PREFIX}{term}: routed to only where the condition holds "
-                f"on the named parts' pads alone (B.Reference == 'X' or "
-                f"B.memberOfFootprint('X') ANDed in, not negated or OR'ed)")
+                f"on the named parts' pads alone (B.Reference == 'X', "
+                f"B.memberOfFootprint('X') or B.memberOfSheet('/S/') ANDed in, not "
+                f"negated or OR'ed)")
             continue
-        pats = _part_patterns(rule.condition, set())
         if names_ctx is None:
             names_ctx = ('clearance', frozenset(nets.values()))
+            for nid in nets:
+                kinds.setdefault(rules.net_kind(nid), []).append(nid)
         lay_dep = rule.layer_clause is not None or _layer_dependent(rule.condition)
         refs: set = set()
         n_pads = 0
         bound_nets: set = set()
+        answers: Dict[tuple, dict] = {}
         for key, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()):
-            ref, lib = rules.footprint_ids.get(key, (key, None))
-            if not any(_footprint_named(p, ref, lib) or netname_matches(ref or '', p)
-                       for p in pats):
+            ref = rules.footprint_ids.get(key, (key, None))[0]
+            if not fp.pads or not names_part_of(terms, rules.item_for_pad(fp.pads[0])):
                 continue
             for pad in fp.pads:
                 if not pad_has_copper(pad) or pad.size_x <= 0 or pad.size_y <= 0:
@@ -368,38 +423,22 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
                           if l in copper]
                 if not layers:
                     continue
-                pit = rules.item_for_pad(pad)
-                # (kinds, value) -> net name -> layers
-                hits: Dict[Tuple[str, float], Dict[str, set]] = {}
-                for nid, net in nets.items():
-                    if nid == pad.net_id:
-                        continue           # a clearance binds two nets
-                    for kind in ('track', 'via'):
-                        facts = {'via_type': 'through'} if kind == 'via' else {}
-                        probe = layers if lay_dep else layers[:1]
-                        if not any(_rule_matches(rule, rules.item_for_net(nid, kind, l, **facts),
-                                                 pit, l, copper, names_ctx) for l in probe):
-                            continue
-                        base = max([v for v in (rules.class_value(nid, 'clearance'),
-                                                rules.class_value(pad.net_id, 'clearance'))
-                                    if v is not None] or [0.0])
-                        for l in (layers if layered else layers[:1]):
-                            it = rules.item_for_net(nid, kind, l, **facts)
-                            c = rules.resolve('clearance', it, pit, l)
-                            if (c.min_rule != rule.name or c.min is None
-                                    or c.min <= base + 1e-9):
-                                continue
-                            hits.setdefault((kind, round(float(c.min), 6)), {}).setdefault(
-                                net, set()).update([l] if layered else layers)
-                if not hits:
-                    continue
+                # the pad against the nets, a kind of net at a time; pads the
+                # rules cannot tell apart get one answer
+                alike = (rules.pad_kind(pad), tuple(layers))
+                hits = answers.get(alike)
+                if hits is None:
+                    hits = answers[alike] = _part_rule_hits(
+                        rules, rule, pad, layers, copper, nets, kinds, names_ctx, lay_dep, layered)
                 groups: Dict[Tuple[float, FrozenSet[str], FrozenSet[str]], set] = {}
-                for (kind, value), by_net in hits.items():
-                    by_layers: Dict[FrozenSet[str], set] = {}
-                    for net, lays in by_net.items():
-                        by_layers.setdefault(frozenset(lays), set()).add(net)
-                    for lays, nset in by_layers.items():
-                        groups.setdefault((value, frozenset(nset), lays), set()).add(kind)
+                for (kind, value), by_layers in hits.items():
+                    for lays, of in by_layers.items():
+                        nset = frozenset(nets[n] for k in of for n in kinds[k]
+                                         if n != pad.net_id)      # a clearance binds two nets
+                        if nset:
+                            groups.setdefault((value, nset, lays), set()).add(kind)
+                if not groups:
+                    continue
                 rings = _pad_copper_rings(pad)
                 if not rings:
                     continue
@@ -420,10 +459,44 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
         if n_pads:
             rule.honoured = (f"honoured as a part keep-out: {len(bound_nets)} net(s) kept "
                              f"{spec['min']:g} mm (copper edge to pad edge) from {n_pads} "
-                             f"pad(s) of {', '.join(sorted(refs))}")
+                             f"pad(s) of {named_few(refs)}")
         else:
             rule.honoured = ("read as a part keep-out: it binds no pad of this board "
                              "above its class clearance, so it keeps nothing out")
+    return out
+
+
+def pads_shut_in(pcb_data, net_ids, width: float) -> Dict[Tuple[str, float], Dict[str, List[str]]]:
+    """The nets of ``net_ids`` a part's clearance rule shuts in at a pad of
+    their own: {(rule, its mm): {net name: ['REF.PAD', ...]}}. No point of such
+    a pad is far enough from the pads the rule guards for a track ``width``
+    wide, on any layer it has copper on, so none leaves it and keeps the rule."""
+    from net_queries import expand_pad_layers
+    parts = [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if ko.get('part_clearance')]
+    if not parts:
+        return {}
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
+    out: Dict[Tuple[str, float], Dict[str, List[str]]] = {}
+    for nid in sorted(set(net_ids)):
+        net = getattr(pcb_data.nets.get(nid), 'name', '')
+        mine = [ko for ko in parts if binds(ko, net)] if net else []
+        for pad in pcb_data.pads_by_net.get(nid, ()) if mine else ():
+            own = unary_union([Polygon(r) for r in _pad_copper_rings(pad)])
+            layers = copper if pad.drill else [l for l in expand_pad_layers(pad.layers, copper) if l in copper]
+            by: Dict[Tuple[str, float], int] = {}
+            for layer in layers:
+                off = {}
+                for ko in mine:
+                    r = ko['clearance'] + width / 2
+                    if layer in ko['layers'] and box(*own.bounds).distance(Polygon(ko['polygon'])) < r:
+                        off.setdefault((ko['rule'], ko['clearance']), []).append(Polygon(ko['polygon']).buffer(r - 1e-6))
+                for key, its in off.items():
+                    by[key] = by.get(key, 0) + own.within(unary_union(its))
+            for key, shut in by.items():
+                if shut == len(layers):
+                    out.setdefault(key, {}).setdefault(net, []).append(f'{pad.component_ref}.{pad.pad_number}')
     return out
 
 
@@ -445,7 +518,7 @@ def derive_layer_bans(rules, pcb_data) -> List[dict]:
     `layer_ban` True, no polygon -- so `audit` grades the shipped copper
     against it like any region. Sets each rule's `honoured` to what it
     honours and leaves `router_unhonoured` naming only what it does not (a
-    `via` token: no step keeps a net's vias off)."""
+    `via` token, which `derive_via_bans` takes)."""
     from design_rules import _rule_matches, disallow_router_reason
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None)
                   or rules.copper_layers or [])
@@ -481,6 +554,137 @@ def derive_layer_bans(rules, pcb_data) -> List[dict]:
                          f"net(s) route no track on "
                          f"{', '.join(layers_hit) or 'any layer'}")
         rule.router_unhonoured = disallow_router_reason(tokens, {'track'})
+    return out
+
+
+def derive_via_bans(rules, pcb_data, config=None) -> List[dict]:
+    """The nets the board's rules allow no via (#865):
+    `(rule "xtal" (constraint disallow via) (condition "A.NetClass == 'XTAL'"))`
+    keeps the class's nets on the layer they start on, and so does a
+    `via_count` whose maximum is 0. Such a rule names no rule area. What it
+    binds is a set of nets, and the region it makes is the board, shut to their
+    vias alone (``via_ban``): whatever keeps a net out of a region while it
+    routes, and whatever judges a via's site by the regions, so holds the ban
+    with no code of its own. A layer change at a drilled pad of the net's own,
+    or at a via it has already, lays none and stays open.
+
+    Which nets, and by which rule, is what check_drc grades
+    (`DesignRules.via_disallow_rule`) for the vias this run lays: through vias,
+    or those of ``config``'s span (#1842). Sets each rule's `honoured`."""
+    from design_rules import disallow_router_reason
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None)
+                  or rules.copper_layers or [])
+
+    def forbids(r):
+        """The tokens of a rule that can forbid a via."""
+        return set((r.constraints.get('disallow') or {}).get('disallow') or ()) & _VIA_TOKENS
+
+    def allows_none(r):
+        most = (r.constraints.get('via_count') or {}).get('max')
+        return most is not None and most <= 0
+    mine = [r for r in rules.rules if not r.unsupported and r.area_condition is None
+            and (forbids(r) or allows_none(r))]
+    if not mine:
+        return []
+    from via_span import via_kind
+    kind = via_kind(config) if config is not None else 'through'
+    span = list(getattr(config, 'via_span', None) or copper)
+    counted = any(allows_none(r) for r in mine)
+    bound: Dict[str, set] = {}
+    n_nets = 0
+    for nid, net in pcb_data.nets.items():
+        if not nid or not net.name:
+            continue
+        n_nets += 1
+        by = getattr(rules.via_disallow_rule(nid, kind, span), 'name', None)
+        if by is None and counted:
+            c = rules.resolve('via_count', rules.item_for_net(nid, 'via', via_type=kind), None, None)
+            by = c.source.replace('rule ', '').strip('"') if c.max is not None and c.max <= 0 else None
+        if by is not None:
+            bound.setdefault(by, set()).add(net.name)
+    x0, y0, x1, y1 = _whole_board(pcb_data)
+    out = []
+    for rule in mine:
+        nets = bound.pop(rule.name, set())
+        if nets:
+            out.append({'name': f"{rule.name} (no vias)", 'rule': rule.name,
+                        'polygon': [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], 'holes': [],
+                        'layers': set(copper), 'tracks_allowed': True, 'vias_allowed': False,
+                        'nets': frozenset(nets), 'via_ban': True})
+        if nets or allows_none(rule) or forbids(rule) & {'via', 'through_via'}:
+            rule.honoured = '; '.join(filter(None, (
+                rule.honoured, f"honoured: {len(nets)} of {n_nets} net(s) get no via")))
+        if forbids(rule):
+            tokens = set(rule.constraints['disallow']['disallow'])
+            rule.router_unhonoured = disallow_router_reason(tokens, _VIA_TOKENS | ({'track'} & tokens))
+    return out
+
+
+def _whole_board(pcb_data) -> Tuple[float, float, float, float]:
+    """A box round everything on the board, and more."""
+    b = getattr(pcb_data.board_info, 'board_bounds', None)
+    xs, ys = [b[0], b[2]] if b else [], [b[1], b[3]] if b else []
+    for fp in pcb_data.footprints.values():
+        xs += [p.global_x for p in fp.pads]
+        ys += [p.global_y for p in fp.pads]
+    m = 10.0
+    return (min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m) if xs else (0.0, 0.0, 0.0, 0.0)
+
+
+def via_ban_rule(pcb_data, net_id: int) -> Optional[str]:
+    """The rule that forbids `net_id` its vias (`derive_via_bans`), or None:
+    for a step that has nothing to look for where the net may have none."""
+    kos = getattr(pcb_data, '_net_keepouts', None)
+    if not kos:
+        return None
+    name = getattr(pcb_data.nets.get(net_id), 'name', '')
+    return next((ko['rule'] for ko in kos if ko.get('via_ban') and name in ko['nets']), None)
+
+
+@contextlib.contextmanager
+def no_vias_held(pcb_data, via_span=None, via_span_type=None):
+    """While a fan-out lays its copper: the bans on the vias it lays
+    (`derive_via_bans`) as the board's net-bound keep-outs, where its engines
+    ask (`via_ban_rule`). A route step that calls one has put its own there,
+    which stay; those an earlier run left on the plugin's one board do not."""
+    import rules_said
+    had = getattr(pcb_data, '_net_keepouts', None)
+    if had and not rules_said.speaks():
+        yield
+        return
+    bans, path = None, getattr(pcb_data, 'source_path', '') or ''
+    if path and os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
+        from design_rules import DesignRules
+        try:
+            with rules_said.quietly():
+                rules = DesignRules.from_project(pcb_data, path)
+            bans = derive_via_bans(rules, pcb_data, SimpleNamespace(
+                via_span=via_span, via_span_type=via_span_type))
+        except Exception as e:                                 # noqa: BLE001
+            print(f"  WARNING: the board's rules could not be read for bans on vias ({e}): none is held")
+    if bans or had:
+        attach(pcb_data, bans)
+    try:
+        yield
+    finally:
+        if bans or had:
+            attach(pcb_data, had)
+
+
+def rule_regions(rules, pcb_data, config=None) -> List[dict]:
+    """Every region the board's rules make for the nets they bind: the areas a
+    `disallow` rule names, the layers and the vias it forbids a net, the pads
+    of the parts a clearance rule names. What cannot be derived is a note."""
+    out: List[dict] = []
+    for what, derive in (
+            ('net-filtered keep-outs', lambda: derive_area_keepouts(rules, pcb_data)),
+            ('track bans', lambda: derive_layer_bans(rules, pcb_data)),
+            ('via bans', lambda: derive_via_bans(rules, pcb_data, config)),
+            ('part-scoped clearance keep-outs', lambda: derive_part_clearance_keepouts(rules, pcb_data))):
+        try:
+            out += derive()
+        except Exception as e:                                 # noqa: BLE001
+            rules.notes.append(f"{what} not derived ({e})")
     return out
 
 
@@ -1337,6 +1541,56 @@ def block(obstacles, pcb_data, net_ids: Iterable[int], config):
     idx = _binding(pcb_data, net_ids)
     if not idx:
         return lambda: None
+    if any(pcb_data._net_keepouts[i].get('via_ban') for i in idx):
+        # no via anywhere: every cell, at every via's size
+        shut = _shut_to_vias(obstacles, pcb_data, config)
+        rest = [i for i in idx if not pcb_data._net_keepouts[i].get('via_ban')]
+        more = _block_regions(obstacles, pcb_data, tuple(rest), config) if rest else None
+
+        def reopen():
+            shut()
+            if more is not None:
+                more()
+        return reopen
+    return _block_regions(obstacles, pcb_data, idx, config)
+
+
+def _shut_to_vias(obstacles, pcb_data, config):
+    """Every via cell of the map blocked, on every via map it has; returns the
+    call that opens them again."""
+    from obstacle_map import _per_net_rung_geometry, _rung_small_armed, populated_via_rungs
+    b = getattr(pcb_data.board_info, 'board_bounds', None) or _whole_board(pcb_data)
+    key = (config.grid_step, b)
+    cache = pcb_data.__dict__.setdefault('_every_via_cell_cache', OrderedDict())
+    cells = cache.get(key)
+    if cells is None:
+        while len(cache) >= 4:              # (a rescue asks for one window after another)
+            cache.popitem(last=False)
+        xs, ys = (np.arange(math.floor(b[k] / config.grid_step) - 1,
+                            math.ceil(b[k + 2] / config.grid_step) + 2, dtype=np.int32) for k in (0, 1))
+        cells = cache[key] = np.empty((len(xs) * len(ys), 2), dtype=np.int32)
+        cells[:, 0], cells[:, 1] = np.repeat(xs, len(ys)), np.tile(ys, len(xs))
+    small = (_rung_small_armed() and hasattr(obstacles, 'add_blocked_vias_small_batch')
+             and 1 in populated_via_rungs(obstacles))
+    rungs = [r for r, _d, _h in _per_net_rung_geometry(obstacles, config)] \
+        if hasattr(obstacles, 'rung_count') else []
+    obstacles.add_blocked_vias_batch(cells)
+    if small:
+        obstacles.add_blocked_vias_small_batch(cells)
+    for r in rungs:
+        obstacles.add_blocked_vias_rung_batch(r, cells)
+
+    def reopen():
+        obstacles.remove_blocked_vias_batch(cells)
+        if small:
+            obstacles.remove_blocked_vias_small_batch(cells)
+        for r in rungs:
+            obstacles.remove_blocked_vias_rung_batch(r, cells)
+    return reopen
+
+
+def _block_regions(obstacles, pcb_data, idx: Tuple[int, ...], config):
+    """`block` for the regions ``idx``, by the cells each covers."""
     cells, vias = _cells_for(pcb_data, idx, config)
     from obstacle_map import (_rung_small_armed, _stamp_rungs_at_own_via,
                               populated_via_rungs)
@@ -1483,6 +1737,11 @@ def audit_items(pcb_data, segments, vias, keepouts):
                         and bound(ko, s.net_id)):
                     yield ko, 'track', s
             continue
+        if ko.get('via_ban'):
+            for v in vias:
+                if bound(ko, v.net_id):
+                    yield ko, 'via', v
+            continue
         ring = ko['polygon']
         rings = [ring] + [h for h in (ko.get('holes') or []) if len(h) >= 3]
         edges = [e for rg in rings for e in zip(rg, rg[1:] + rg[:1])]
@@ -1546,6 +1805,8 @@ def via_site_filter(pcb_data, net_id: int, via_size: float, layers=None):
            and not ko.get('vias_allowed', True) and name and binds(ko, name)]
     if not kos:
         return None
+    if any(ko.get('via_ban') for ko in kos):
+        return lambda x, y: False
     view = SimpleNamespace(nets={net_id: net}, board_info=pcb_data.board_info)
     boxes = []
     for ko in kos:

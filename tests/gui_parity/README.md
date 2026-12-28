@@ -127,6 +127,13 @@ Engine parameters and defaults:
   engine from a plan as from `route_diff.py --diff-pair-intra-lane` (#1869).
 - `test_rails_only_gui.py` — the finishing step (`route.py --rails-only`) gives
   the same power tracks the same widths through a plan as on the command line.
+- `test_1936_profile_pair_gui.py` — a pair step through the Differential tab
+  takes a differential tuning profile's per-layer width and gap as
+  `route_diff.py` does, and the tab's width override sizes the other pairs (#1936).
+- `test_1936_profile_width_constraint.py` — KiCad's own answer to "at what width
+  would you draw this net on this layer" (`PCB_TRACK.GetWidthConstraint`), for
+  tuning profiles, net classes and custom rules together, against
+  `design_rules.DesignRules` (#1936). Needs KiCad 10.
 - `test_settings_roundtrip.py` — the dialog's settings save and restore.
 
 Rules read from the board's `.kicad_dru`, with no flag and no control: both

@@ -283,7 +283,7 @@ def rip_up_net(net_id: int, pcb_data: PCBData, routed_net_ids: List[int],
         if working_obstacles is not None and net_obstacles_cache is not None:
             if net_id in net_obstacles_cache:
                 remove_net_obstacles_from_cache(working_obstacles, net_obstacles_cache[net_id])
-            net_obstacles_cache[net_id] = precompute_net_obstacles(pcb_data, net_id, config)
+            net_obstacles_cache[net_id] = precompute_net_obstacles(pcb_data, net_id, config.shared_config())
             add_net_obstacles_from_cache(working_obstacles, net_obstacles_cache[net_id])
         # Ripped-route avoidance: steer the retry away from the branch we freed,
         # exactly as the whole-net path does for the copper it removed.
@@ -373,7 +373,7 @@ def rip_up_net(net_id: int, pcb_data: PCBData, routed_net_ids: List[int],
             if rid in net_obstacles_cache:
                 remove_net_obstacles_from_cache(working_obstacles, net_obstacles_cache[rid])
             # Recompute cache - now only has stubs (route was removed from pcb_data)
-            net_obstacles_cache[rid] = precompute_net_obstacles(pcb_data, rid, config)
+            net_obstacles_cache[rid] = precompute_net_obstacles(pcb_data, rid, config.shared_config())
             add_net_obstacles_from_cache(working_obstacles, net_obstacles_cache[rid])
 
     # Compute and store ripped route avoidance costs if enabled
@@ -1132,7 +1132,7 @@ def restore_net(net_id: int, saved_result: dict, ripped_net_ids: List[int],
             if rid in net_obstacles_cache:
                 remove_net_obstacles_from_cache(working_obstacles, net_obstacles_cache[rid])
             # Recompute cache - now has route again (restored to pcb_data)
-            net_obstacles_cache[rid] = precompute_net_obstacles(pcb_data, rid, config)
+            net_obstacles_cache[rid] = precompute_net_obstacles(pcb_data, rid, config.shared_config())
             add_net_obstacles_from_cache(working_obstacles, net_obstacles_cache[rid])
 
     # Clear ripped route avoidance costs since net is restored

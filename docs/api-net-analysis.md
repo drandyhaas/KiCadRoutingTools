@@ -580,6 +580,37 @@ built once and kept on `pcb_data`, from `pcb_data.source_path`'s project --
 on the GUI front, the project file next to the board as last saved.
 `route_delay_ps` times one net's copper with a profile, without pad-to-die.
 
+A profile also stores the track width (and, for a differential profile, the
+pair gap) that meets its target impedance on each signal layer (#1936); the
+`TuningProfile` carries them as `layer_width_mm` and `layer_gap_mm`, with
+`differential`, and `TuningProfile.geometry(layer, in_pair)` answers `(width,
+gap)` as KiCad reads an entry. They are resolved with the board's other rules:
+
+```python
+# design_rules.DesignRules
+tuning_profile(net_id) -> Optional[TuningProfile]
+profile_widths(net_id, layers, diff_pair=None) -> Dict[str, float]
+profile_departure(kind, net_id, layer, diff_pair=None) -> Optional[str]
+profiles_graded -> bool
+# tuning_profiles
+names_a_profile(board_path) -> bool
+drawn_at_profile_lines(rules, drawn, fab_track=0.0) -> (List[str], List[str])
+geometry_profiles(pcb_data, board_path) -> Dict[int, TuningProfile]
+```
+
+`DesignRules.resolve` and `draw_size` give a net its profile's width, or a pair
+its gap, on a layer the profile has an entry for: over the net class, under the
+custom rules, field by field, and as a minimum and a maximum only where KiCad
+grades it (`profiles_graded`, or a custom rule of the kind that matches the net
+too). `profile_widths` is what the route step draws, for the layers the profile
+sizes; `profile_departure` says why a layer is not drawn as the project stores
+it. [Tuning profiles](configuration.md#tuning-profiles-1936) has what it means
+for a run.
+
+`geometry_profiles` gives the nets whose class names a profile with widths;
+`check_impedance.py` reads it to report shipped copper that is off its
+profile's width or pair gap ([Impedance API](api-impedance.md)).
+
 ```python
 from kicad_parser import parse_kicad_pcb
 from net_queries import kicad_net_length_parts_nm

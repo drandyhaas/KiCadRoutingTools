@@ -295,6 +295,12 @@ Split the result into **single-ended impedance nets** (RF 50, DDR SSTL 40 — th
 need the single-ended impedance routing step, plan-pcb-routing's Step 2b) and **differential impedance
 pairs** (the rest — handled by `route_diff.py --impedance`).
 
+> **A net class that names a KiCad 10 tuning profile needs no `--impedance`**
+> (#1936): `list_nets.py --design-rules` prints `[CLASS] follows KiCad's tuning
+> profile ...`, and every routing step draws its nets at the profile's width, and
+> its pairs at the profile's gap, on each layer. Report such nets as sized by the
+> project, not as nets that need the impedance step.
+
 > **Stackup is required.** `--impedance` computes the trace width per layer from
 > the board stackup. If the board has only KiCad's default stackup (see
 > `/plan-pcb-routing` Step 2 / `/recommend-stackup`), the width will be wrong —

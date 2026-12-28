@@ -1398,8 +1398,6 @@ def route_single_ended_nets(
                                 # the diff front's 43e6d10).
                                 record_casualty(state, rid, saved_result,
                                                 ripped_ids, was_in_results)
-                                if was_in_results:
-                                    successful -= 1
                                 if rid in diff_pair_by_net_id:
                                     ripped_pair_name_tmp, ripped_pair_tmp = diff_pair_by_net_id[rid]
                                     canonical_id = ripped_pair_tmp.p_net_id

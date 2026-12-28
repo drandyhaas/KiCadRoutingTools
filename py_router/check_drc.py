@@ -6913,6 +6913,8 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
             from net_keepouts import audit_items
             for ko, kind, item in audit_items(pcb_data, segs, vias, near):
                 net = getattr(pcb_data.nets.get(item.net_id), 'name', item.net_id)
+                if ko.get('via_ban'):
+                    return f"rule '{ko['rule']}' allows {net} no via"
                 return (f"{kind} of {net} would enter net-filtered keep-out "
                         f"{ko.get('name') or '(unnamed)'}")
         return ''
@@ -7723,6 +7725,12 @@ def _severity_pass(pcb_file, pcb_data, violations, clearance, overrides,
         except Exception:                                        # noqa: BLE001
             rules, layer_orders = [], {}
     rule_sev = {r.name: r.severity for r in rules if r.severity}
+    if size_rules is not None and size_rules.profiles_graded:
+        # #1936: copper off its tuning profile is reported at the severity the
+        # project gives that, not at the one of a track's width
+        from design_rules import TUNING_PROFILE_SEVERITY
+        rule_sev.update({f"tuning profile '{n}'": project.get(TUNING_PROFILE_SEVERITY)
+                         for n in size_rules.tuning_profiles})
     order_sev = {r.order: (r.name, r.severity) for r in rules if r.severity}
     relaxed = {k for k, s in project.items() if s in ('warning', 'ignore')}
     if not rule_sev and not relaxed:
@@ -7862,7 +7870,8 @@ def _severity_pass(pcb_file, pcb_data, violations, clearance, overrides,
     vias_at = {}
 
     def _size_rule(v):
-        """(KiCad reports this row, the rule that set its minimum)."""
+        """(KiCad reports this row, the rule that set its minimum, or the last
+        that binds it for a track above a maximum)."""
         kind, typ, field = _size_kinds[v['type']]
         if size_rules is None:
             return False, None
@@ -7886,6 +7895,9 @@ def _severity_pass(pcb_file, pcb_data, violations, clearance, overrides,
                     *v['seg_loc'], v['width'] / 2.0))
         c = size_rules.resolve(kind, item, None, layer)
         val = v.get(field)
+        if 'max_width' in v:
+            rule = c.source[6:-1] if c.source.startswith('rule "') else c.source
+            return c.max is not None and val > c.max + 1e-9, rule
         if c.kicad_min is None or not isinstance(val, (int, float)):
             return False, None
         return val < c.kicad_min - 1e-9, c.min_rule
@@ -8908,8 +8920,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                                            copper_layers=copper_layers)
             # #1844: a micro via is graded at KiCad's micro via minimums even
             # on a board that declares none (its drill at KiCad's 0.1 mm)
-            if not (_size_rules.board_min or _size_rules.rules or any(
-                    getattr(v, 'via_type', None) == 'micro' for v in pcb_data.vias)):
+            if not (_size_rules.board_min or _size_rules.rules or _size_rules.class_profiles
+                    or any(getattr(v, 'via_type', None) == 'micro' for v in pcb_data.vias)):
                 _size_rules = None
         except Exception as _dre:                              # noqa: BLE001
             if not quiet:
@@ -8933,6 +8945,14 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             v = _size_rules.resolve('track_width', _size_rules.track_item(seg, _courtyards),
                                     None, seg.layer).min
             return v if v is not None else eff_min_track
+
+        def _track_ceiling(seg):
+            """The widest track a rule allows there, None for no limit: a
+            .kicad_dru maximum, or a tuning profile KiCad grades (#1936)."""
+            if _size_rules is None:
+                return None
+            return _size_rules.resolve('track_width', _size_rules.track_item(seg, _courtyards),
+                                       None, seg.layer).max
 
         def _via_ring_floor(via):
             """#1490: the annular ring KiCad requires of this via -- Board
@@ -10752,6 +10772,18 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                     'shortfall_mm': shortfall,
                     'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
                 })
+            _tc = _track_ceiling(seg)
+            if _tc is not None and seg.width > _tc + max(size_margin, SIZE_EPS_MM):
+                violations.append({
+                    'type': 'track-width',
+                    'net1': (pcb_data.nets[seg.net_id].name if seg.net_id in pcb_data.nets
+                             else f"net_{seg.net_id}"),
+                    'layer': seg.layer,
+                    'width': seg.width,
+                    'max_width': _tc,
+                    'shortfall_mm': seg.width - _tc,
+                    'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
+                })
         for via in pcb_data.vias:
             if matching_net_ids is not None and via.net_id not in matching_net_ids:
                 continue
@@ -11424,6 +11456,11 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         print(f"  Pad:{v['net1']} ({v['pad_ref']}) {where}")
                         print(f"    Overlap: {v['overlap_mm']:.3f}mm")
                         print(f"    Pad: ({v['pad_loc'][0]:.2f},{v['pad_loc'][1]:.2f})")
+                    elif vtype == 'track-width' and 'max_width' in v:
+                        print(f"  {v['net1']} track wider than its rule allows")
+                        print(f"    Layer: {v['layer']}, Width: {v['width']:.4f}mm "
+                              f"> max {v['max_width']:.4f}mm (over by {v['shortfall_mm']:.4f}mm)")
+                        print(f"    Seg: ({v['seg_loc'][0]:.2f},{v['seg_loc'][1]:.2f})-({v['seg_loc'][2]:.2f},{v['seg_loc'][3]:.2f})")
                     elif vtype == 'track-width':
                         print(f"  {v['net1']} track too thin for fab")
                         print(f"    Layer: {v['layer']}, Width: {v['width']:.4f}mm "

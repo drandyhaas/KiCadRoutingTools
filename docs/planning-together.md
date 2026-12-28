@@ -126,16 +126,19 @@ narrowing, the run says so at its end.
 
 ## What takes part, and what does not
 
-Every net of the run takes part, signals and supplies alike, and every pad of a
-poured net that needs a via. These are left to the ordinary search:
+Every net of the run takes part, signals and supplies alike, each at the clearance of
+its net class (two nets keep the larger of their two, as in KiCad), and every pad of a
+poured net that needs a via. A run of one net alone is planned too where that net has
+a width of its own, a supply of `--power-nets-widths` for one: the plan finds the way
+that is narrow over as little as possible. Any other net alone is the ordinary
+search's, as these are:
 
 | Left to the search | Why |
 |---|---|
-| A net with a clearance of its own above the run's, from its net class or a rule | The plan keeps one distance between all its routes. `--clearance-ceiling` caps the classes and so brings their nets back in |
 | A net held to a width above the run's track along its whole length: an impedance, a `.kicad_dru` minimum, a power net under `--no-power-tap-neckdown`, any wider net under `--escalation off` | The plan finds its ways at the run's track width |
 | A net a `.kicad_dru` rule gives a larger via, or keeps off a layer | The plan has the run's via and the run's layers for all |
 | A net under a [keep-away](configuration.md#proximity-penalty-options) rule | Its price depends on whose copper is near. `--keep-away "/CLK:*:0.5"` has every net on one side and leaves the plan none: name the nets that matter |
-| The smaller of two groups of nets that a rule keeps farther apart than the run's clearance | The larger group stays in the plan |
+| The smaller of two groups of nets that a `.kicad_dru` rule keeps farther apart than their net classes do | The larger group stays in the plan |
 | Every net of a run with `--guide-corridor` | It follows the line you drew |
 
 Differential pairs are not in it either: `route_diff.py` lays them in a step of

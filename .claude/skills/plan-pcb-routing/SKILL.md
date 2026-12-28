@@ -174,6 +174,9 @@ for layer in pcb.board_info.stackup:  # List[StackupLayer], ordered top to botto
   (`impedance.achievability_note`, Step 10 rule 1) — on many 2-layer boards the honest
   verdict is that the target is neither achievable nor needed, and that is a stronger
   result than "skipped".
+- A board with inner layers and no stackup: the widths and currents of its power nets
+  are for 1 oz copper there, and inner copper is often 0.5 oz. `route.py` warns where
+  power widths are given; put it in the report too.
 - A 2-layer board with multiple differential pairs or planes-worth of power nets is
   itself worth flagging (no inner layers for reference planes).
 - If the stackup looks deliberate, say so in one line and move on.
@@ -584,7 +587,8 @@ places vias itself, so this is about choosing its options, not via positions):
 **Plane-net balls are dropped to vias automatically (#424).** With any escape
 method, after the signal escape each SMD ball on a plane net — a net excluded
 from the fanout with ≥ 6 balls on the part, or an excluded net that already
-owns a copper zone — gets a via immediately: a dog-bone via in a free
+owns a copper zone, is declared in `--plane-net-layers`, or is a ground or a
+supply, however few its balls — gets a via immediately: a dog-bone via in a free
 inter-ball gap, else a via-in-pad tap. The Step 1 pour — run BEFORE fanout and
 before any routing — picks these vias up at fill while the pour is
 still intact, which kills the tap-behind-the-ball-wall failure class (#360)
@@ -595,6 +599,10 @@ for the plan:
 - Keep excluding plane nets from the FANOUT's `--nets` — the exclusion is
   exactly what marks them for drops. (The ROUTE step later includes them,
   #562 — its pour-launch anchors and in-run finalize complete them.)
+- Read `JSON_SUMMARY.plane_drop`: `unserved` is every plane ball left with no
+  copper, with why, and `left_out` the other nets `--nets` leaves out, whose balls
+  get nothing here. A supply among those that no name or part tells: name it in
+  `--plane-net-layers` (or pour it first) and re-run the fanout.
 - Pour the planes in Step 1, BEFORE fanout (see the Routing Order Rationale),
   so the drop pass sees real fill.
 - The route step's plane finalize rarely needs to do more than verify under
@@ -750,6 +758,11 @@ manifest routes.
     (`NOT honoured`, with how many tracks and vias); it names no rule that binds
     none of it. Read those lines before the route step: a track ban or a region
     its escapes only cross is not kept by a fan-out, though `route.py` keeps it.
+  - A net a rule allows no via (`disallow via`, `via_count (max 0)`) gets none
+    from any step, with no flag. One that cannot be joined so stays open, and
+    the step names the rule for it (`held: ... open net(s) may have no via`,
+    `design_rules.held_open`): report the net with its rule, and do not route it
+    again at other sizes. The bus step leaves such a net to the route step.
   - A rule with a `hole_clearance` constraint (fab templates carry several)
     is routed to by the route step, which prints `.kicad_dru rule '<name>':
     hole_clearance min X mm: routed tracks and vias are kept that far ...`.
@@ -1228,6 +1241,13 @@ RF/antenna feeds (radio/PA/LNA -> SMA/U.FL/chip-antenna = **50 ohm single-ended*
 or 100 ohm if balanced), DDR SSTL, and the impedance-controlled diff interfaces.
 Thread these into the plan:
 
+- **A net whose class names a KiCad 10 tuning profile is sized already** (#1936):
+  `list_nets.py --design-rules` prints `[CLASS] follows KiCad's tuning profile
+  ...`. Every step draws it at the profile's width on each layer, and couples a
+  pair at the profile's gap, whatever `--track-width` and `--diff-pair-gap` the
+  step is given. So give it no `--impedance` and no step of its own: it stays in
+  the diff-pair step or the general signal route. `check_impedance.py` lists any
+  of its copper that came out off the profile.
 - **Differential** impedance nets stay in the diff-pair step (Step 2) — just add
   `route_diff.py --impedance <ohms>`.
 - **Single-ended** impedance nets (RF 50, DDR SSTL 40) get a **dedicated
@@ -1830,7 +1850,8 @@ Based on the analysis, generate a step-by-step plan. The general order is:
    them — pours never block the router; the fragility field only prices
    plane-severing paths.)
 2b. **Impedance-controlled single-ended nets** (only if `/find-high-speed-nets`
-   found any - RF/antenna feeds = 50 ohm, DDR SSTL = 40 ohm). A dedicated
+   found any - RF/antenna feeds = 50 ohm, DDR SSTL = 40 ohm - whose net class
+   names no tuning profile: one that does is sized by it in every step). A dedicated
    `route.py --impedance <ohms>` pass, routed here - after diff pairs, before the
    bulk signal route - because they need a stackup-derived width and a short,
    direct path over a clean ground reference, so (like diff pairs) they must claim
@@ -3341,7 +3362,9 @@ rail's width capped at the pad's short side wherever that fits, and at
 `--track-width` only where it does not (#1318): a 0.3 mm rail into a 0.3 mm
 LQFP pin keeps 0.3 where the neighbours allow. What still ships narrow is in
 the JSON summary's `power_widths` (and one `power copper shipped under width`
-row per net in `design_rules`).
+row per net in `design_rules`), and the step's last lines name each place longer
+than a pad's neck, the worst first: `+12V 36.2 mm down to 0.25 of 3 mm at J7.5`
+(`power_widths.<net>.narrow_places`).
 
 ### Target Swap Optimization (Memory Routing)
 
@@ -3952,10 +3975,14 @@ board.kicad_pcb`: every track the chain laid runs at 0, 45 or 90 degrees, and ea
 lists is a defect to report. The finishing command writes
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
 its `AUTOROUTE_SUMMARY` names the supplies left in tracks thinner than asked of
-them (`thin_supplies`): one tight spot, or a pour that wants a second layer; say
-so in the summary. Under `memory_timing` it says for each byte lane and the addresses of a
-DDR how far from its strobe or clock the farthest net arrives, and which speeds of a DDR3
-AMD's published limits allow with that: report it. Under `lengths_left` it names each net
+them (`thin_supplies`) and where (`places`: how long, how narrow, at which pad): one
+tight spot, or a pour that wants a second layer; say so in the summary. On a board with a DDR its last lines say
+`DDR memory: SUCCESS`, or `WARNING` with each byte that does not run on one layer with its strobe (which nets, on
+which layers, through how many vias) and each net out of time, with the speeds of a DDR3 that AMD's published
+limits allow with that (`memory` in the summary; `python3 -X utf8 py_tools/check_memory.py BOARD`
+says it of any board): report it, the success as well. A byte over several layers is advice, not an
+error: with two layers it cannot be had. Under `memory_timing` it says how far the farthest net of each
+group was off before its lengths were matched and is now. Under `lengths_left` it names each net
 still out of its limits, in ps and mm (below 0: too short); the log of its step `lengths`
 says what stands beside each, and which strobe or clock has gone astray
 (docs/matched-lengths.md): report them too. Of the fast pairs `pairs_left` names those whose
@@ -3963,7 +3990,7 @@ two lines are still apart, `round_ways` each line that took a long way round, an
 `not_side_by_side` each pair whose two lines run side by side for less than half of their way:
 faults of the route that no meander mends, so report them, and where the link matters go back
 and route that pair again (`route_diff.py` on its nets alone, first). Under `no_way` it names each net still open that no order of
-routing closes, with the pads, keep-outs or locked copper that shut it in: spend no
+routing closes, with the pads, keep-outs, locked copper or rule that shut it in: spend no
 further route step on it, report it as a finding about the placement or the board. In the GUI plan it is the `finish` action, which the converter
 makes of this line; by hand it is the Autorouter tab with *Finish only*.
 

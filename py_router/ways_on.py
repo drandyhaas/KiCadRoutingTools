@@ -201,10 +201,14 @@ class _Ground:
         JOINS, past what no later step moves; neither where all its pieces may meet. A piece in a pocket: a search from it alone ends before it has seen
         another piece of the net, on the run's grid and, where a gap or a via may fit that the run's grid rounds away, REACH round it on the finest. Or
         two rooms with a wall between them, a slot across the board, pairs from edge to edge: asked of a net without a pour, on the run's grid and
-        in the widest window the rescue looks in"""
-        from net_keepouts import stamp
-        shut = self.pockets(net_id)
+        in the widest window the rescue looks in. Of a net that a rule of the board allows no via, two on layers that none of its pieces links: no search tells
+        more"""
+        from net_keepouts import stamp, via_ban_rule
         w, its, router = self.of, self.of.pieces(net_id), self.of.router(net_id)
+        apart = self._on_layers_apart(its) if via_ban_rule(w.pcb, net_id) else None
+        if apart:
+            return [], (*apart, [])
+        shut = self.pockets(net_id)
         if len(its) < 2:
             return [], None
         if shut or net_id in w.poured or self._asked(net_id, self.map, lambda: self._rooms(self.map, router, its)) is None:
@@ -215,6 +219,17 @@ class _Ground:
         with stamp(on, view, (net_id,), config), _ends_marked(on, (p.cells for p in its)):
             rooms = self._rooms(on, router, its)
         return [], None if rooms is None or self._joined(net_id, *rooms[:2]) else (rooms[0][0], rooms[1][0], _nearest(*rooms[2:]))
+
+    @staticmethod
+    def _on_layers_apart(its):
+        """(a piece, one that stands on none of its layers, nor on those of any piece it may meet), each with a pad; None where there are no such two"""
+        groups = []
+        for p in its:
+            on = {layer for _x, _y, layer in p.cells}
+            met = [g for g in groups if g[0] & on]
+            groups = [g for g in groups if g not in met] + [(on.union(*(g[0] for g in met)), [*(q for g in met for q in g[1]), p])]
+        named = [q[0] for _on, g in groups for q in ([p for p in g if p.pads],) if q]
+        return tuple(named[:2]) if len(named) > 1 else None
 
     @staticmethod
     def _rooms(on, router, its):
@@ -386,8 +401,8 @@ class _Ground:
 
 
 def _nearest(cells, others):
-    """those of `cells` that `others` come nearest to, a step of the grid more in each round"""
-    if not cells or not others:
+    """those of `cells` that `others` come nearest to, a step of the grid more in each round; all of them where the two have no layer in common"""
+    if not {c[2] for c in cells} & {c[2] for c in others}:
         return cells
     a, b = np.array(cells), np.array(others)
     low, high = np.minimum(a.min(0), b.min(0)) - 1, np.maximum(a.max(0), b.max(0)) + 2
@@ -630,24 +645,30 @@ def no_way(board, nets, track, via, drill, clearance, grid):
     from fix_kicad_drc_settings import effective_board_edge_clearance
     from kicad_dru import install_layer_clearances
     from kicad_parser import parse_kicad_pcb
+    from net_keepouts import attach, via_ban_rule
     from routing_config import GridRouteConfig
     pcb, nets, out = parse_kicad_pcb(board), set(nets), {}
     config = GridRouteConfig(track_width=track, via_size=via, via_drill=drill, clearance=clearance, grid_step=grid, layers=list(pcb.board_info.copper_layers),
                              board_edge_clearance=effective_board_edge_clearance(board, 0.0))
     with rules_said.quietly():
         install_layer_clearances(config, None, board, pcb, net_keepouts=True)
+    # (what a rule of the board keeps a net from. A region that no rule makes is let be: a later step may give it up)
+    attach(pcb, [k for k in getattr(config.rules, 'net_keepouts', None) or () if k.get('rule') or k.get('edge_band')])
     with lifted(pcb):                   # (another pad's mask opening is no wall: a gap with no other way is closed through one)
         ways = WaysOn(pcb, config)
         for n in [n for n in ways.nets if pcb.nets[n].name in nets]:
             shut, rooms = ways.good.last_word(n)
             shut = [(p, closed) for p, closed in shut if p.pads]
+            rule = via_ban_rule(pcb, n)
+            flat = f", and the rule '{rule}' allows the net no via" if rule else ''
             if shut:
                 why = [f"{_pin(p)} {_said(*walls(ways, n, p, closed))}" for p, closed in shut[:NAMED]]
-                out[pcb.nets[n].name] = '; '.join(why) + (f'; and {len(shut) - NAMED} more' if len(shut) > NAMED else '')
+                out[pcb.nets[n].name] = '; '.join(why) + (f'; and {len(shut) - NAMED} more' if len(shut) > NAMED else '') + flat
             elif rooms and rooms[0].pads and rooms[1].pads:
                 a, b, closed = rooms
-                out[pcb.nets[n].name] = f"{_pin(a)} and {_pin(b)} stand in rooms that do not meet" + (
-                    f': between them {its}' if (its := walls(ways, n, a, closed)[1]) else '')
+                areas, its = walls(ways, n, a, closed)
+                out[pcb.nets[n].name] = (f'{_pin(a)} {_said(areas, its)}' if areas else f'{_pin(a)} and {_pin(b)} ' + (
+                    'have no layer in common' if rule and not closed else 'stand in rooms that do not meet' + (f': between them {its}' if its else ''))) + flat
     return out
 
 
@@ -663,16 +684,17 @@ def _said(areas, its):
 def walls(ways, net_id, piece, closed):
     """(the no-tracks areas a pad of the piece stands in, what closes those cells round its room), in words, what closes the most of them first"""
     from check_drc import point_to_pad_distance
-    from net_keepouts import _binding, _expand_layers
+    from net_keepouts import _expand_layers, binds
     from net_queries import expand_pad_layers
     from obstacle_map import point_in_polygon, point_to_polygon_edge_distance, point_to_segment_distance
     pcb, c = ways.pcb, ways.config
     info, half, held = pcb.board_info, c.track_width / 2, ways.held | set(ways.stays())
-    areas = [(k, set(_expand_layers(k.get('layers'), c.layers))) for k in [*(info.keepouts or ()), *(pcb._net_keepouts[i] for i in _binding(pcb, (net_id,)))]
+    ruled = [k for k in getattr(pcb, '_net_keepouts', None) or () if binds(k, pcb.nets[net_id].name)]
+    areas = [(k, set(_expand_layers(k.get('layers'), c.layers))) for k in [*(info.keepouts or ()), *ruled]
              if not k.get('tracks_allowed', True) and not k.get('edge_band') and not k.get('part_clearance')]
-    called = lambda k: (f"the rule '{k['rule']}'" if k.get('rule') else f"the no-tracks area of {k['owner']}" if k.get('owner') else       # noqa: E731
+    called = lambda k: (f"the ground the rule '{k['rule']}' keeps the net off" if k.get('rule') else f"the no-tracks area of {k['owner']}" if k.get('owner') else       # noqa: E731
                         f"the no-tracks area '{k['name']}'" if k.get('name') else 'a no-tracks area')
-    within = lambda x, y, k: point_in_polygon(x, y, k['polygon']) and not any(point_in_polygon(x, y, h) for h in k.get('holes') or ())       # noqa: E731
+    within = lambda x, y, k: k.get('layer_ban') or point_in_polygon(x, y, k['polygon']) and not any(point_in_polygon(x, y, h) for h in k.get('holes') or ())       # noqa: E731
     on_it = sorted({called(k) for q, on in piece.pads for k, names in areas if within(q.global_x, q.global_y, k) and any(c.layers[i] in names for i in on)})
     x0, y0, x1, y1 = min(x for x, _y in piece.at), min(y for _x, y in piece.at), max(x for x, _y in piece.at), max(y for _x, y in piece.at)
     cells = sorted(closed)[::max(1, len(closed) // SAMPLE)]
@@ -692,6 +714,9 @@ def walls(ways, net_id, piece, closed):
     for v in pcb.vias:
         if v.net_id != net_id and (v.net_id in held or is_immutable_copper(v)) and near(v.x, v.y, v.size):
             its.append((ways.staying(v), set(c.layers), half + v.size / 2 + c.clearance, lambda x, y, v=v: float(np.hypot(v.x - x, v.y - y))))
+    for k in (k for k in ruled if k.get('part_clearance') and not k.get('tracks_allowed', True)):
+        its.append((f"the {k['clearance']:g} mm of the rule '{k['rule']}'", set(_expand_layers(k['layers'], c.layers)), half + k['clearance'],
+                    lambda x, y, k=k: 0.0 if within(x, y, k) else point_to_polygon_edge_distance(x, y, k['polygon'])))
     b = info.board_bounds
     rings = [r for r in [*(info.board_outlines or ([info.board_outline] if info.board_outline else [])), *(info.board_cutouts or ())] if r] or (
         [[(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]] if b else [])

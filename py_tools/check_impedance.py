@@ -35,6 +35,13 @@ pour's clearance of it, are reported apart and never counted (#1582). Exit 0
 otherwise, so it can gate a build the way check_drc.py does. ``--exit-zero``
 suppresses that.
 
+A net whose class names a KiCad 10 tuning profile is also reported against
+the width, and a pair the P/N gap, the profile stores for each layer (#1936):
+the length drawn at another width, and the coupled length at another gap.
+Disclosure only, like the declared-impedance rows: never in the exit code.
+KiCad's own DRC reports the same copper where the severity "Tuning profile
+track geometries" (Board Setup, off by default) is on.
+
 The coplanar gap is read on KiCad's own fill at exact distance (#1624): the
 (filled_polygon ...) KiCad stored in the board, else the fill model at the
 project's net-class clearances (no refill is run). The report's
@@ -110,6 +117,17 @@ FACING_TILT_DEG = 4.0
 # of an arc pair the gap changes by about twice that sag, up to 0.012 mm at a
 # 1 mm pitch, so a pair of facing chords stays one piece.
 FACING_GAP_STEP = 0.015
+# How far a track may sit off its tuning profile's width, and a coupled pair
+# off the profile's gap, before the audit counts that length (#1936), mm. A
+# width is a stored number: a board file keeps it to the nanometre and the
+# routers round to a tenth of a micron, so a micron is past both. A gap is
+# measured, between two members whose ends are each rounded and whose legs
+# beside a via or a corner converge by a fraction of a degree, so it gets
+# 5 um. A net is named when more than PROFILE_OFF_MM of it is off.
+# Disclosure only -- the exit code ignores it.
+PROFILE_WIDTH_TOLERANCE = 0.001
+PROFILE_GAP_TOLERANCE = 0.005
+PROFILE_OFF_MM = 0.01
 
 # A net's coplanar promise is broken when more than this length of it has no
 # ground beside it or misses the declared gap (mm). board_score reads the same
@@ -194,6 +212,25 @@ class NetImpedance:
     ohms_length_mm: float = 0.0         # length the reading covers (a pair: coupled)
 
     gap_runs: List[dict] = field(default_factory=list)   # #2200, per straight segment
+    # --- tuning-profile geometry (#1936, disclosure): the width, and for a
+    # pair the gap, the net's KiCad 10 tuning profile stores for each layer,
+    # against the shipped copper (`profile_geometry`).
+    profile_name: str = ''
+    profile_differential: bool = False
+    profile_length_mm: float = 0.0      # on layers the profile gives a width
+    profile_off_width_mm: float = 0.0   # of that, drawn at another width
+    profile_unsized_mm: float = 0.0     # on layers it gives none (not graded)
+    profile_coupled_mm: float = 0.0     # parallel to the partner, gap given
+    profile_off_gap_mm: float = 0.0     # of that, at another gap
+    # [{'layer', 'what': 'width'|'gap', 'drawn_mm', 'profile_mm', 'length_mm'}],
+    # a gap row with 'drawn_max_mm' too: the range of gaps on that layer
+    profile_off: List[dict] = field(default_factory=list)
+
+    @property
+    def off_profile(self) -> bool:
+        """Is more than PROFILE_OFF_MM of this net off its profile's width
+        or gap?"""
+        return max(self.profile_off_width_mm, self.profile_off_gap_mm) > PROFILE_OFF_MM
 
     @property
     def ohms_off_pct(self) -> Optional[float]:
@@ -879,6 +916,76 @@ def shipped_impedance(pcb, segs, partner_segs, spec: dict,
     return (math.fsum(weighted) / length if length else 0.), length
 
 
+def profile_geometry(segs, partner_segs, profile, in_pair: Optional[bool] = None) -> dict:
+    """A net's shipped copper against its tuning profile's geometry (#1936).
+
+    `profile` is the net's `tuning_profiles.TuningProfile`: per signal layer
+    the track width, and for a differential profile the P/N gap, that meet
+    its target impedance there. Both are read as KiCad reads them
+    (`TuningProfile.geometry`): a differential profile sizes only the nets of
+    a pair (`in_pair`; None: one with `partner_segs`), and only on a layer it
+    stores a width and a gap for. Returns the lengths (mm) `NetImpedance`
+    carries: `length` on layers the profile gives a width and `off_width` of
+    it drawn more than PROFILE_WIDTH_TOLERANCE off that width; `unsized` on
+    layers it gives none, which nothing is graded on; and for a differential
+    profile with `partner_segs`, `coupled` -- the length that faces the
+    partner on its layer (`_facing`), within COUPLED_GAP_FACTOR x the
+    profile's gap -- and `off_gap` of it more than PROFILE_GAP_TOLERANCE off
+    that gap. A member fanning in to its pads is not parallel to its partner,
+    so it is graded on width alone. `rows` lists what is off with its length,
+    longest first: each (layer, drawn width), and per layer the range of gaps
+    (`drawn_mm` to `drawn_max_mm`)."""
+    out = {'length': 0.0, 'off_width': 0.0, 'unsized': 0.0, 'coupled': 0.0,
+           'off_gap': 0.0}
+    rows: Dict[Tuple[str, float, float], float] = {}     # (layer, width, want)
+    gap_rows: Dict[str, List[float]] = {}                 # layer: [mm, min, max]
+    paired = bool(partner_segs) if in_pair is None else in_pair
+    sizes = {layer: profile.geometry(layer, paired) for layer in profile.layer_width_mm}
+    widths = {layer: w for layer, (w, _g) in sizes.items() if w}
+    gaps = {layer: g for layer, (_w, g) in sizes.items() if g}
+    partners: Dict[str, list] = {}
+    for mate in partner_segs:
+        axis = _axis(mate)
+        if axis:
+            partners.setdefault(mate.layer, []).append((mate, axis))
+    for seg in segs:
+        seg_len = math.hypot(seg.end_x - seg.start_x, seg.end_y - seg.start_y)
+        if seg_len <= 0 or not seg.width:
+            continue
+        want = widths.get(seg.layer)
+        if want is None:
+            out['unsized'] += seg_len
+        else:
+            out['length'] += seg_len
+            if abs(seg.width - want) > PROFILE_WIDTH_TOLERANCE:
+                out['off_width'] += seg_len
+                key = (seg.layer, round(seg.width, 4), want)
+                rows[key] = rows.get(key, 0.0) + seg_len
+        gap_want = gaps.get(seg.layer)
+        if gap_want is None:
+            continue
+        for a, b, gap, _status in _facing(_axis(seg), seg.width, partners.get(seg.layer, ()),
+                                          COUPLED_GAP_FACTOR * gap_want):
+            if gap is None:                 # no partner beside it, or two
+                continue
+            out['coupled'] += b - a
+            if abs(gap - gap_want) > PROFILE_GAP_TOLERANCE:
+                out['off_gap'] += b - a
+                row = gap_rows.setdefault(seg.layer, [0.0, gap, gap])
+                row[0] += b - a
+                row[1], row[2] = min(row[1], gap), max(row[2], gap)
+    out['rows'] = sorted(
+        [{'layer': layer, 'what': 'width', 'drawn_mm': drawn, 'profile_mm': want,
+          'length_mm': round(length, 4)}
+         for (layer, drawn, want), length in rows.items()]
+        + [{'layer': layer, 'what': 'gap', 'drawn_mm': round(lo, 4),
+            'drawn_max_mm': round(hi, 4), 'profile_mm': gaps[layer],
+            'length_mm': round(length, 4)}
+           for layer, (length, lo, hi) in gap_rows.items()],
+        key=lambda r: (-r['length_mm'], r['layer'], r['what'], r['drawn_mm']))
+    return out
+
+
 def publish_class_clearances(pcb) -> None:
     """Give the fill model the clearances KiCad fills at (#1624).
 
@@ -969,6 +1076,7 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
                       net_declared_gaps: Optional[Dict[int, float]] = None,
                       fill_source: str = 'auto',
                       net_declared_ohms: Optional[Dict[int, dict]] = None,
+                      net_profiles: Optional[Dict[int, object]] = None,
                       *, require_stored_fill: bool = False
                       ) -> BoardImpedanceReport:
     """Walk every routed segment and measure what the pre-route model assumed.
@@ -1011,6 +1119,11 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
             coplanar_gap), auto-read like the gaps. Each such net reports the
             model's impedance of its shipped copper against the declared one
             (#1630, `shipped_impedance`); disclosure only.
+        net_profiles: Per-net KiCad 10 tuning profiles that give a width
+            (net_id -> `TuningProfile`, `tuning_profiles.geometry_profiles`),
+            auto-read like the declarations. Each such net reports its
+            shipped widths, and a pair its P/N gap, against the profile's
+            for each layer (#1936, `profile_geometry`); disclosure only.
 
     Returns:
         BoardImpedanceReport. Diagnostic only; pcb's copper is not modified
@@ -1395,6 +1508,22 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
             result.shipped_ohms, result.ohms_length_mm = shipped_impedance(
                 pcb, segments_by_net[net_id], mates, spec, sample_step, runs=result.ohms_runs)
 
+        # #1936: the tuning profile's width and gap against the copper
+        prof = (net_profiles or {}).get(net_id)
+        if prof is not None:
+            got = profile_geometry(
+                segments_by_net[net_id],
+                segments_by_net.get(partners.get(net_id), []), prof,
+                in_pair=partners.get(net_id) is not None)
+            result.profile_name = prof.name
+            result.profile_differential = bool(prof.differential)
+            result.profile_length_mm = got['length']
+            result.profile_off_width_mm = got['off_width']
+            result.profile_unsized_mm = got['unsized']
+            result.profile_coupled_mm = got['coupled']
+            result.profile_off_gap_mm = got['off_gap']
+            result.profile_off = got['rows']
+
         if result.routed_length_mm > 0:
             report.nets.append(result)
 
@@ -1572,6 +1701,39 @@ def format_report(report: BoardImpedanceReport, verbose: bool = False,
                 z = 'unread' if run['ohms'] is None else f"{run['ohms']:.2f} ohm"
                 lines.append(f"  {name} {run['layer']} {run['start_mm']} to {run['end_mm']}"
                              f" {run['length_mm']:.3f} mm {z} ({run['status']})")
+    # --- tuning-profile geometry (#1936) ---
+    profiled = [n for n in report.nets if n.profile_name]
+    if profiled:
+        lines.append("")
+        lines.append(f"-- Tuning-profile width and pair gap vs the shipped copper "
+                     f"(disclosure; width +/-{PROFILE_WIDTH_TOLERANCE:g} mm, "
+                     f"gap +/-{PROFILE_GAP_TOLERANCE:g} mm) --")
+        lines.append(f"  {'net':<28} {'profile':<14} {'sized mm':>9} {'off width':>10} "
+                     f"{'coupled mm':>11} {'off gap':>9}")
+        ranked = sorted(profiled, key=lambda n: (
+            -(n.profile_off_width_mm + n.profile_off_gap_mm), n.net_name))
+        for n in ranked[:top]:
+            pair = n.profile_differential
+            lines.append(
+                f"  {n.net_name[:28]:<28} {n.profile_name[:14]:<14} "
+                f"{n.profile_length_mm:>9.2f} {n.profile_off_width_mm:>10.2f} "
+                + (f"{n.profile_coupled_mm:>11.2f} {n.profile_off_gap_mm:>9.2f}"
+                   if pair else f"{'-':>11} {'-':>9}")
+                + ('  OFF PROFILE' if n.off_profile else ''))
+            for row in (n.profile_off if n.off_profile else []):
+                drawn = f"{row['drawn_mm']:g}"
+                if row.get('drawn_max_mm', row['drawn_mm']) != row['drawn_mm']:
+                    drawn += f" to {row['drawn_max_mm']:g}"
+                lines.append(f"      {row['layer']}: {row['length_mm']:.2f} mm at "
+                             f"{row['what']} {drawn} (profile {row['profile_mm']:g})")
+            if n.profile_unsized_mm > PROFILE_OFF_MM:
+                lines.append(f"      {n.profile_unsized_mm:.2f} mm on layers the "
+                             f"profile gives no width (not graded)")
+        if len(ranked) > top:
+            lines.append(f"  ... and {len(ranked) - top} more nets")
+        lines.append(f"  {sum(1 for n in profiled if n.off_profile)} of {len(profiled)} "
+                     f"profiled net(s) off their profile's width or gap (not "
+                     f"counted in the exit code).")
 
     # --- side gap / CPW ---
     gaps = report.all_gaps
@@ -1642,6 +1804,10 @@ def report_to_dict(report: BoardImpedanceReport) -> dict:
             'declared_ohms_tolerance_pct': DECLARED_OHMS_TOLERANCE_PCT,
             'nets_ohms_off_target': sorted(
                 n.net_name for n in report.nets if n.ohms_off_target),
+            # #1936: disclosure, not in the exit code
+            'nets_profiled': sum(1 for n in report.nets if n.profile_name),
+            'nets_off_profile': sorted(n.net_name for n in report.nets
+                                       if n.off_profile),
         },
         'nets': [
             {
@@ -1678,6 +1844,15 @@ def report_to_dict(report: BoardImpedanceReport) -> dict:
                     r['length_mm'] for r in n.ohms_runs if r['status'] in ('high', 'low')), 6),
                 'ohms_off_pct': (None if n.ohms_off_pct is None
                                  else round(n.ohms_off_pct, 3)),
+                'profile': n.profile_name,
+                'profile_differential': n.profile_differential,
+                'profile_length_mm': round(n.profile_length_mm, 4),
+                'profile_off_width_mm': round(n.profile_off_width_mm, 4),
+                'profile_unsized_mm': round(n.profile_unsized_mm, 4),
+                'profile_coupled_mm': round(n.profile_coupled_mm, 4),
+                'profile_off_gap_mm': round(n.profile_off_gap_mm, 4),
+                'off_profile': n.off_profile,
+                'profile_off': n.profile_off,
                 'crossing_detail': [
                     {'kind': c.kind, 'layer': c.layer, 'ref_layer': c.ref_layer,
                      'x': round(c.x, 4), 'y': round(c.y, 4),
@@ -1792,6 +1967,20 @@ def main() -> int:
     except Exception:
         pass
 
+    # #1936: the KiCad 10 tuning profile a net's class names stores the width
+    # (and a pair's gap) for each layer; auto-read like the declarations.
+    net_profiles = {}
+    try:
+        from tuning_profiles import geometry_profiles
+        net_profiles = geometry_profiles(pcb, args.input)
+        if net_profiles:
+            print(f"Auto-read the tuning profile of {len(net_profiles)} net(s) "
+                  f"from the sibling .kicad_pro ("
+                  + ", ".join(sorted({p.name for p in net_profiles.values()}))
+                  + ") -- their widths and pair gaps are reported per layer")
+    except (OSError, ValueError) as _pe:
+        print(f"Warning: tuning profiles unavailable ({_pe}).")
+
     report = analyze_impedance(
         pcb,
         net_patterns=args.nets,
@@ -1803,7 +1992,8 @@ def main() -> int:
         gap_tolerance=args.gap_tolerance,
         board_name=os.path.basename(args.input),
         net_declared_gaps=net_declared_gaps,
-        net_declared_ohms=net_declared_ohms)
+        net_declared_ohms=net_declared_ohms,
+        net_profiles=net_profiles)
 
     print(format_report(report, verbose=args.verbose, top=args.top, min_run_mm=args.min_run_mm))
 

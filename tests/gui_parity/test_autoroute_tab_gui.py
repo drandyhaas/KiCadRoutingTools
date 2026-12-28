@@ -526,6 +526,10 @@ def run(keep, board_file=BOARD, require_moves=False):
         check("the summary says what Apply brings",
               'Apply makes the open board match it' in tab.info_text.GetValue(),
               tab.info_text.GetValue())
+        said = ['DDR memory: WARNING, 1 of 2 bytes not on one layer, every net in time', '  LAYERS byte_lane_0, U1 to U2: 2 layers']
+        check("of a DDR memory it says what the run said of its layers and times, of a board without one no word",
+              [ln for ln in tab._final_summary({**s, 'memory': {'good': False, 'said': said}}).splitlines() if ln in said] == said
+              and 'DDR' not in tab.info_text.GetValue(), tab.info_text.GetValue())
         skipped = [rw for rw in tab.rows if rw['state'] == 'skipped']
         check("a skipped row says why",
               all(rw.get('result', '').startswith('skipped: ') and len(rw['result']) > 9

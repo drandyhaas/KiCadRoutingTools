@@ -23,6 +23,16 @@ verified against the 9.0 and master sources on 2026-09-03:
                                                  between a pair's P and N
                                                  ("(diff pair)" rule, #1542;
                                                  pair_gap_clearance)
+         + [the class's tuning profile]          on each layer it has an entry
+                                                 for: track_width and
+                                                 diff_pair_gap min = opt = max,
+                                                 and a gap below the class
+                                                 clearance is the clearance
+                                                 between P and N there (#1936;
+                                                 graded only where a custom
+                                                 rule matches too, or the
+                                                 project's severity for it is
+                                                 on: `profiles_graded`)
          + [.kicad_dru rules, file order]        each matching rule overwrites
                                                  the fields it sets
     3  zone local clearance: max(result, zone clearance)
@@ -272,6 +282,9 @@ NETCLASS_OPT_KEYS = {
     'diff_pair_width': 'diff_pair_width',
     'diff_pair_gap': 'diff_pair_gap',
 }
+# #1936: KiCad's error key for copper off its tuning profile ("Tuning profile
+# track geometries"), ignored unless the project says otherwise.
+TUNING_PROFILE_SEVERITY = 'tuning_profile_track_geometries'
 # kind -> fab_tiers FLOOR_KEYS entry (the tool's own raise-only floor).
 FAB_FLOOR_KEYS = {
     'clearance': 'clearance',
@@ -369,6 +382,14 @@ class RuleItem:
     # (`CourtyardIndex`). None = not measured: a courtyard term then reads as
     # unknown and the rule stays unread, as it always was.
     courtyards: Optional[FrozenSet[Tuple[str, Optional[str], str]]] = None
+    # The schematic sheet of the part the item sits on, as the file spells it
+    # (`Footprint.sheet_name`; '' is the root sheet). None: the item sits on no
+    # part (a track, a via), which memberOfSheet() reads as false.
+    sheet_name: Optional[str] = None
+    # A footprint item's fields as sorted (name, value) pairs
+    # (`Footprint.fields`). Only an item of type 'footprint' has them:
+    # getField() is '' on a pad, a track or a via, measured on kicad-cli 10.0.8.
+    fields: Optional[Tuple[Tuple[str, str], ...]] = None
 
 
 @dataclass
@@ -423,7 +444,8 @@ class Rule:
 
     def layers_for(self, copper_layers: Sequence[str]) -> Optional[List[str]]:
         """Concrete copper layers this rule's (layer ...) clause names, or None
-        for "every layer" (no clause)."""
+        for "every layer" (no clause); [] for a clause naming no copper layer
+        (a non-copper layer, or a copper one the board lacks)."""
         lc = self.layer_clause
         if lc is None:
             return None
@@ -435,6 +457,48 @@ class Rule:
         if lc in ('*.Cu', '*'):
             return list(copper_layers)
         return [lc] if lc in copper_layers else []
+
+
+#: The non-copper layers KiCad's own spelling names (a board's layer table).
+#: A name outside it -- a user's alias, a wildcard like '*.SilkS' -- is not read.
+NON_COPPER_LAYERS = frozenset(
+    {'F.Adhes', 'B.Adhes', 'F.Paste', 'B.Paste', 'F.SilkS', 'B.SilkS', 'F.Mask', 'B.Mask',
+     'Dwgs.User', 'Cmts.User', 'Eco1.User', 'Eco2.User', 'Edge.Cuts', 'Margin',
+     'F.CrtYd', 'B.CrtYd', 'F.Fab', 'B.Fab'} | {f'User.{i}' for i in range(1, 10)})
+#: The kinds KiCad tests a rule's (layer ...) clause for on every item the
+#: graders measure: a rule of only these on a non-copper layer binds no copper
+#: item at all. Measured on kicad-cli 10.0.8, one rule per kind on F.SilkS,
+#: Edge.Cuts, F.Mask and User.1 (and on F.Cu as the control). The kinds it does
+#: not test -- hole_size, hole_to_hole, edge_clearance -- bind whatever the
+#: clause says, and what binds text, graphics, pads on F.Mask (`disallow`
+#: pad / text / graphic / hole) or silk (silk_clearance) is not copper: a rule
+#: of those stays unsupported.
+LAYER_TESTED_KINDS = frozenset({'clearance', 'track_width', 'via_diameter',
+                                'annular_width', 'hole_clearance', 'via_count'})
+#: `disallow` items that sit on copper only: a rule on a non-copper layer
+#: binds none of them (measured as above)
+_COPPER_DISALLOW_ITEMS = frozenset({'track', 'via'})
+
+
+def binds_no_copper(rule: Rule) -> bool:
+    """Does ``rule``, whose (layer ...) clause names a non-copper layer, bind
+    no item at all that the graders measure (tracks, vias, pads, zones)?
+    `layers_for` is then [] and `_rule_matches` says no, so the rule is read as
+    such -- parsed and scoped, nothing to grade -- rather than called
+    unsupported. False when the layer is not one KiCad names, when any of the
+    rule's constraints is a kind KiCad does not test the clause for, and for a
+    coupled-pair rule (the pair step reads those itself, #1293)."""
+    if rule.layer_clause not in NON_COPPER_LAYERS or not rule.constraints \
+            or rule.coupled or rule.keep_apart:
+        return False
+    for kind, spec in rule.constraints.items():
+        if kind == 'disallow':
+            items = spec.get('disallow') or ()
+            if not items or not set(items) <= _COPPER_DISALLOW_ITEMS:
+                return False
+        elif kind not in LAYER_TESTED_KINDS:
+            return False
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -594,11 +658,14 @@ def parse_dru(text: str) -> Tuple[List[Rule], List[str]]:
                                               or rule.courtyard_condition is not None):
             lc = rule.layer_clause
             if not (lc in ('outer', 'inner', '*.Cu', '*') or lc.endswith('.Cu')):
-                rule.unsupported = rule.unsupported or f"layer clause {lc!r} (non-copper)"
-                rule.courtyard_condition = None
-        # An area rule (#1843) keeps its condition under a non-copper layer
-        # clause: `layers_for` is then empty, so it binds no copper, which is
-        # how kicad-cli 10.0.6 grades a clearance rule on F.SilkS.
+                if rule.unsupported is not None or not binds_no_copper(rule):
+                    rule.unsupported = rule.unsupported or f"layer clause {lc!r} (non-copper)"
+                    rule.courtyard_condition = None
+        # A rule `binds_no_copper` accepts is read, not unsupported: `layers_for`
+        # is [] for it, so it binds nothing the graders measure. An area rule
+        # (#1843) keeps its condition under a non-copper layer clause as well:
+        # `layers_for` is empty, so it binds no copper, which is how kicad-cli
+        # 10.0.6 grades a clearance rule on F.SilkS.
         rule.unconsumed_kinds = sorted(k for k in rule.constraints
                                        if k not in CONSUMED_KINDS)
         if 'clearance' in rule.constraints and rule.unsupported is None:
@@ -611,8 +678,9 @@ def parse_dru(text: str) -> Tuple[List[Rule], List[str]]:
                 rule.router_unhonoured = (f"clearance scoped by {term}: routing keeps "
                                           f"a net off one part's pads (a B.Reference "
                                           f"== 'X' or B.memberOfFootprint('X') term "
-                                          f"ANDed in), never off one pad number "
-                                          f"across parts")
+                                          f"ANDed in) or a sheet's (B.memberOfSheet("
+                                          f"'/S/')), never off one pad number across "
+                                          f"parts")
         if 'disallow' in rule.constraints and rule.unsupported is None:
             # #1527: evaluable, so nothing of it is "consumed" until a step
             # honours it -- it used to pass silently as consumed
@@ -658,6 +726,10 @@ def _via_attr(v, key):
 # Supported functions: hasNetclass, hasExactNetclass, existsOnLayer (a wildcard is
 #   a layer pattern), isMicroVia,
 #   isBlindBuriedVia, isPlated, memberOfFootprint, memberOfGroup,
+#   memberOfSheet('path') and memberOfSheetOrChildren('path') (the part's
+#   schematic sheet; false on a track or a via: `_sheet_matches`),
+#   getField('name') compared with == or != (a footprint's field; '' on a pad, a
+#   track or a via: `_call`),
 #   inDiffPair('pattern') (#1295), and AB.isCoupledDiffPair() as a term of an
 #   AND only, positive (#1293: the pair's own P<->N rule) or negated (#1295:
 #   KiCad's "keep pairs apart" rule); OR'ed or compared it stays Unsupported
@@ -665,9 +737,8 @@ def _via_attr(v, key):
 #   insideArea (each modelled ONLY for a `disallow` rule's net-filtered keep-out:
 #   parse_condition(areas=True), net_keepouts.derive_area_keepouts),
 #   intersectsCourtyard, intersectsFrontCourtyard, intersectsBackCourtyard,
-#   isCoupledDiffPair in any other position, fromTo, memberOfSheet,
-#   memberOfSheetOrChildren, hasComponentClass, getField, and any numeric
-#   comparison (<, >, arithmetic).
+#   isCoupledDiffPair in any other position, fromTo, hasComponentClass, and any
+#   numeric comparison (<, >, arithmetic).
 # Read, though KiCad refuses it (`kicad_condition_refusal`, which is what says
 #   so): onLayer, the spelling existsOnLayer replaced. Whether the tools should
 #   read a rule KiCad will not load is a question they have not been asked to
@@ -686,7 +757,8 @@ _SUPPORTED_PROPS = {'netclass', 'netname', 'net', 'type', 'layer', 'pad_type',
                     'via_type', 'pad_number', 'reference'}
 _SUPPORTED_FUNCS = {'hasnetclass', 'hasexactnetclass', 'onlayer', 'existsonlayer',
                     'ismicrovia', 'isblindburiedvia', 'isplated',
-                    'memberoffootprint', 'memberofgroup', 'indiffpair'}
+                    'memberoffootprint', 'memberofgroup', 'indiffpair',
+                    'memberofsheet', 'memberofsheetorchildren', 'getfield'}
 #: Rule-area predicates. KiCad's insideArea() is the older spelling of
 #: intersectsArea() and KiCad 10 still grades it.
 _AREA_FUNCS = {'insidearea', 'intersectsarea', 'enclosedbyarea'}
@@ -703,8 +775,7 @@ _COURTYARD_FUNCS = {'insidecourtyard': None, 'intersectscourtyard': None,
 _KNOWN_UNSUPPORTED_FUNCS = {
     'insidearea', 'intersectsarea', 'enclosedbyarea', 'intersectscourtyard',
     'intersectsfrontcourtyard', 'intersectsbackcourtyard',
-    'iscoupleddiffpair', 'fromto', 'memberofsheet', 'memberofsheetorchildren',
-    'hascomponentclass', 'getfield', 'isbetween',
+    'iscoupleddiffpair', 'fromto', 'hascomponentclass', 'isbetween',
 }
 
 
@@ -732,46 +803,76 @@ _NUMERIC_OPS = ('<', '>', '<=', '>=', '+', '-', '*', '/')
 _KICAD_REFUSES = 'KiCad refuses'
 
 
+_PART_FUNCS = {'memberoffootprint': 'memberOfFootprint', 'memberofsheet': 'memberOfSheet',
+               'memberofsheetorchildren': 'memberOfSheetOrChildren', 'getfield': 'getField'}
+
+
 def _reads_one_part(node) -> Optional[str]:
     """The first term of a parsed condition that scopes it to one pad or one
-    part (A.Pad_Number, memberOfFootprint()), or None."""
+    part (A.Pad_Number, memberOfFootprint(), memberOfSheet()), or None."""
     if not isinstance(node, tuple) or not node:
         return None
     if node[0] == 'prop':
         return ({'pad_number': f'{node[1]}.Pad_Number',
                  'reference': f'{node[1]}.Reference'}.get(node[2]))
     if node[0] == 'call':
-        return f'{node[1]}.memberOfFootprint()' if node[2] == 'memberoffootprint' else None
+        return f'{node[1]}.{_PART_FUNCS[node[2]]}()' if node[2] in _PART_FUNCS else None
     if node[0] in ('cmp', 'and', 'or', 'not'):
         return next(filter(None, map(_reads_one_part, node[1:])), None)
     return None
 
 
-def _part_term(node) -> Optional[str]:
-    """The part pattern a condition term names, when the term holds only on
-    an item of that part: `X.memberOfFootprint('P')` or `X.Reference == 'P'`
-    (either way round). None for anything else (`!=` binds every OTHER part)."""
+def _part_term(node) -> bool:
+    """Is a condition term one that holds only on an item of the parts it
+    names: `X.memberOfFootprint('P')`, `X.Reference == 'P'` (either way round),
+    `X.memberOfSheet('/S/')` or `X.memberOfSheetOrChildren('/S/')`? False for
+    anything else (`!=` binds every OTHER part)."""
     if not isinstance(node, tuple) or not node:
+        return False
+    if node[0] == 'call':
+        return node[2] in ('memberoffootprint', 'memberofsheet', 'memberofsheetorchildren') and len(node[3]) == 1
+    return node[0] == 'cmp' and node[1] == '==' and any(
+        p[0] == 'prop' and p[2] == 'reference' and q[0] == 'lit'
+        for p, q in ((node[2], node[3]), (node[3], node[2])))
+
+
+def part_terms(node) -> list:
+    """Every term of an AST that names parts (`_part_term`)."""
+    if not isinstance(node, tuple) or not node:
+        return []
+    if _part_term(node):
+        return [node]
+    return [t for x in node[1:] for t in part_terms(x)]
+
+
+def binds_no_copper_item(node) -> bool:
+    """Is a parsed condition false on every track, via and pad, whatever its
+    other terms say? `getField('X') == 'Y'` is: only a footprint has fields, and
+    KiCad reads '' for one of anything else."""
+    def value(n):               # True / False on all copper, None: it depends
+        if not isinstance(n, tuple) or not n:
+            return None
+        if n[0] == 'cmp' and n[1] in ('==', '!='):
+            for p, q in ((n[2], n[3]), (n[3], n[2])):
+                if p[0] == 'call' and p[2] == 'getfield' and q[0] == 'lit':
+                    same = _cmp_strings(n[2], *(('', q[1]) if p is n[2] else (q[1], '')), n[3])
+                    return same if n[1] == '==' else not same
+            return None
+        got = [value(c) for c in n[1:]] if n[0] in ('and', 'or', 'not') else []
+        if n[0] == 'not':
+            return None if got[0] is None else not got[0]
+        if n[0] == 'and':
+            return False if False in got else True if got and all(got) else None
+        if n[0] == 'or':
+            return True if True in got else False if got and not any(g is None for g in got) else None
         return None
-    if node[0] == 'call' and node[2] == 'memberoffootprint' and len(node[3]) == 1:
-        return node[3][0]
-    if node[0] == 'cmp' and node[1] == '==':
-        for p, q in ((node[2], node[3]), (node[3], node[2])):
-            if p[0] == 'prop' and p[2] == 'reference' and q[0] == 'lit':
-                return q[1]
-    return None
+    return value(node) is False
 
 
-def _part_patterns(node, out: set) -> set:
-    """Every part pattern the confining part terms of an AST name."""
-    if isinstance(node, tuple) and node:
-        pat = _part_term(node)
-        if pat is not None:
-            out.add(pat)
-        else:
-            for x in node[1:]:
-                _part_patterns(x, out)
-    return out
+def names_part_of(terms, item) -> bool:
+    """Does one of the ``terms`` (`part_terms`) name the part `item`, a pad's
+    `RuleItem`, sits on? Asked of the item on either side of the pair."""
+    return any(_eval(t, item, item, None) for t in terms)
 
 
 def _part_confines(node) -> bool:
@@ -782,7 +883,7 @@ def _part_confines(node) -> bool:
     def false_without(n):
         if not isinstance(n, tuple) or not n:
             return False
-        if _part_term(n) is not None:
+        if _part_term(n):
             return True
         if n[0] == 'and':
             return any(false_without(c) for c in n[1:])
@@ -806,14 +907,15 @@ def _part_confines(node) -> bool:
 
 
 def _reads_part(node) -> bool:
-    """Does a parsed condition read which part an item belongs to:
-    `X.Reference` or `X.memberOfFootprint()` anywhere in it?"""
+    """Does a parsed condition read which part an item belongs to, or a fact
+    of that part: `X.Reference`, `X.memberOfFootprint()`, `X.memberOfSheet()`
+    or `X.getField()` (`_PART_FUNCS`) anywhere in it?"""
     if not isinstance(node, tuple) or not node:
         return False
     if node[0] == 'prop':
         return node[2] == 'reference'
     if node[0] == 'call':
-        return node[2] == 'memberoffootprint'
+        return node[2] in _PART_FUNCS
     return any(_reads_part(c) for c in node[1:])
 
 
@@ -1328,8 +1430,8 @@ def parse_condition(src: str, areas: bool = False, courtyards: bool = False):
 
 def parse_condition_maybe(src: Optional[str]):
     """AST for ANY rule condition, for a three-valued reading (`_eval3`):
-    the constructs `parse_condition` refuses (insideCourtyard(), getField(),
-    numeric comparisons, ...) become ('unknown',) leaves, and a condition
+    the constructs `parse_condition` refuses (insideCourtyard(),
+    hasComponentClass(), numeric comparisons, ...) become ('unknown',) leaves, and a condition
     that does not even tokenize is ('unknown',) as a whole. None for an
     unconditioned rule."""
     if src is None:
@@ -1563,7 +1665,9 @@ def _eval(node, a: RuleItem, b: Optional[RuleItem], layer: Optional[str],
             eq = (lv == rv)
         return eq if cop == '==' else not eq
     if op == 'call':
-        return bool(_call(node, a, b, layer, ctx))
+        v = _call(node, a, b, layer, ctx)
+        # a string alone is false, as for a property: a bare getField('x')
+        return False if isinstance(v, str) else bool(v)
     if op == 'area':
         it = _item(node[1], a, b)
         if it is None:
@@ -1602,6 +1706,13 @@ def _eval(node, a: RuleItem, b: Optional[RuleItem], layer: Optional[str],
 
 
 def _cmp_strings(lhs_node, lv: str, rv: str, rhs_node=None) -> bool:
+    sides = [n for n in (lhs_node, rhs_node) if n is not None]
+    if any(n[0] == 'call' and n[2] == 'getfield' for n in sides) \
+            and all(n[0] in ('call', 'lit') for n in sides):
+        # getField() against a literal or another getField(), measured on
+        # kicad-cli 10.0.8: the NetName compare. Case-insensitive, and only a
+        # literal on the RIGHT is a wildcard ('AB*' == getField() is exact).
+        return netname_matches(lv, rv, wildcard=rhs_node is not None and rhs_node[0] == 'lit')
     prop = lhs_node[2] if lhs_node[0] == 'prop' else None
     if 'pad_number' in (prop, rhs_node[2] if rhs_node is not None
                         and rhs_node[0] == 'prop' else None):
@@ -1713,6 +1824,14 @@ def _call(node, a, b, layer, ctx=None):
     if which == 'AB':
         raise Unsupported(f"AB.{fn}")
     it = _item(which, a, b)
+    if fn == 'getfield':
+        # A footprint's field, '' for the name it lacks and for every item but a
+        # footprint -- a pad, a track, a via, a missing B: measured on kicad-cli
+        # 10.0.8, where `A.getField('MPN') == 'x'` binds a part and none of its
+        # pads, and `!= 'x'` binds every pad. Field names are case-sensitive.
+        if len(args) != 1 or it is None or it.type != 'footprint':
+            return ''
+        return next((v for k, v in it.fields or () if k == args[0]), '')
     if it is None:
         return False
     if it is _EDGE_ITEM and fn in ('hasnetclass', 'hasexactnetclass'):
@@ -1756,6 +1875,9 @@ def _call(node, a, b, layer, ctx=None):
         # and a track of a group nested in 'ESC'; RuleItem.groups holds the
         # enclosing groups' names, kicad_parser.extract_copper_groups)
         return bool(args) and any(_wx_matches(args[0], g) for g in it.groups)
+    if fn in ('memberofsheet', 'memberofsheetorchildren'):
+        return (len(args) == 1 and it.sheet_name is not None
+                and _sheet_matches(args[0], it.sheet_name, fn == 'memberofsheetorchildren'))
     if fn == 'indiffpair':
         return bool(args) and _in_diff_pair(it, args[0], ctx)
     raise Unsupported(f"predicate {fn}()")
@@ -1767,6 +1889,38 @@ def _footprint_named(pattern: str, ref: Optional[str], lib: Optional[str]) -> bo
     library id too (#1690)."""
     return ref is not None and (_wx_matches(pattern, ref) or (
         ':' in pattern and lib is not None and _wx_matches(pattern, lib)))
+
+
+def _sheet_matches(pattern: str, sheet: str, children: bool) -> bool:
+    """memberOfSheet() / memberOfSheetOrChildren() of a part on ``sheet`` (the
+    sheet name as the file spells it: '/Power/', '/Power/Buck/', '' for the
+    root), measured on kicad-cli 10.0.8.
+
+    KiCad compares the sheet NAME, not the uuid path, case-sensitively and with
+    wxString::Matches wildcards. Both sides read as a path ending in '/', so
+    '/Power', '/Power/' and a part whose sheet is spelled '/Power' all agree,
+    and the root sheet ('' or '/') is '/'. An empty pattern binds nothing.
+    memberOfSheet() matches the whole path, a '*' reaching across '/'
+    ('/Power/*' binds '/Power/Buck/' and not '/Power/'). With ``children`` the
+    pattern is a parent: it is matched against as many leading components of
+    the sheet as it has, so '*' stays inside one component and '/Power/' binds
+    '/Power/Buck/' too; the pattern '/' binds every part, and the root sheet
+    matches no other pattern. Not reproduced: the pattern '//', which KiCad
+    reads as the root sheet."""
+    if not pattern:
+        return False
+    sheet = sheet if sheet.endswith('/') else sheet + '/'
+    pattern = pattern if pattern.endswith('/') else pattern + '/'
+    if not children:
+        return _wx_matches(pattern, sheet)
+    if pattern == '/':
+        return True
+    if sheet == '/':
+        return False
+    depth = pattern.count('/')
+    if sheet.count('/') > depth:
+        sheet = '/'.join(sheet.split('/')[:depth]) + '/'
+    return _wx_matches(pattern, sheet)
 
 
 #: #1805: the first kicad-cli release that tests a `via_diameter` rule's
@@ -2086,8 +2240,14 @@ class DesignRules:
     memberships: Dict[int, FrozenSet[str]] = field(default_factory=dict)  # net_id -> classes
     # footprint key -> (its reference as the file spells it, its library id)
     footprint_ids: Dict[str, Tuple[str, str]] = field(default_factory=dict)
+    # footprint key -> the schematic sheet it sits on (`Footprint.sheet_name`)
+    sheets: Dict[str, str] = field(default_factory=dict)
     # class name -> the fields its project entry leaves unset (`class_constituents`)
     unset_fields: Dict[str, FrozenSet[str]] = field(default_factory=dict)
+    # #1936: the project's tuning profiles by name (tuning_profiles.
+    # TuningProfile), and {class name: the profile it names}
+    tuning_profiles: Dict[str, object] = field(default_factory=dict)
+    class_profiles: Dict[str, str] = field(default_factory=dict)
     net_names: Dict[int, str] = field(default_factory=dict)
     rules: List[Rule] = field(default_factory=list)
     copper_layers: List[str] = field(default_factory=list)
@@ -2140,6 +2300,8 @@ class DesignRules:
         dr.groups = _groups_by_ref(pcb_data)
         dr.copper_groups = dict(getattr(pcb_data, 'copper_groups', None) or {})
         dr.footprint_ids = _footprint_ids(pcb_data)
+        dr.sheets = {key: getattr(fp, 'sheet_name', '') or ''
+                     for key, fp in (getattr(pcb_data, 'footprints', None) or {}).items()}
         if path:
             dr._load_project_file(os.path.splitext(path)[0] + '.kicad_pro', path)
             dru = os.path.splitext(path)[0] + '.kicad_dru'
@@ -2275,6 +2437,11 @@ class DesignRules:
                 self.unset_fields[name] = frozenset(
                     k for k in _CLASS_COMPLETE_FIELDS
                     if not isinstance(c.get(k), (int, float)))
+            if any(isinstance(c, dict) and c.get('tuning_profile')
+                   for c in ns.get('classes') or []):
+                from tuning_profiles import read_tuning_profiles
+                self.tuning_profiles, named = read_tuning_profiles(pcb_path)
+                self.class_profiles = {cls: prof for _prio, cls, prof in named}
             # every membership form, KiCad 6's classes[].nets included (#1304)
             assignments, patterns = project_class_membership(ns)
             ds = (proj.get('board', {}) or {}).get('design_settings', {}) or {}
@@ -2358,16 +2525,120 @@ class DesignRules:
             members.append('Default')
         return tuple(members)
 
+    def profile_departure(self, kind: str, net_id: int, layer: str,
+                          diff_pair: Optional[str] = None) -> Optional[str]:
+        """Why the width (``kind`` 'track_width') or the pair gap
+        ('diff_pair_gap') drawn on ``layer`` is not the one the net's tuning
+        profile stores, or why a custom rule's is not; None where the
+        profile's own is drawn and no rule asks another."""
+        a = self.item_for_net(net_id, 'track', layer, diff_pair=diff_pair)
+        _name, width, gap = self.profile_geometry(a, layer)
+        stored, what = (width, 'width') if canonical_kind(kind) == 'track_width' else (gap, 'gap')
+        if not stored:
+            return None
+        c = self.resolve_for_copper(kind, a, None, layer)
+        v = self.draw_size(kind, net_id, layer, diff_pair=diff_pair)
+        if c.opt is not None and abs(c.opt - stored) > 1e-9:
+            if abs(v - c.opt) <= 1e-9:
+                return f".kicad_dru {c.source} sets the {what} there, {v:g} mm"
+            return (f".kicad_dru {c.source} asks {what} {c.opt:g} mm, but KiCad then holds the "
+                    f"net to {v:g} mm: a rule outranks a profile only with a min and a max "
+                    f"of its own")
+        if abs(v - stored) > 1e-9:
+            return (f"{what} {stored:g} mm is {'below' if v > stored else 'above'} what the "
+                    f"board's rules, Board Setup and the fab floor allow, drawn at {v:g} mm")
+        return None
+
+    def _classes_in_order(self, net_id: int) -> List[str]:
+        """The net's classes as KiCad reads a field of its effective class
+        from them: by priority, then name, Default last."""
+        members = [c for c in self.memberships.get(net_id, ()) if c in self.classes]
+        members.sort(key=lambda c: (self.classes[c].get('priority', 0), c))
+        return members + ['Default']
+
+    def net_kind(self, net_id: int) -> tuple:
+        """What the rules can tell a net by: its classes, and which of the
+        texts in their conditions match its name. Two nets of one kind read
+        alike to every rule. A rule about differential pairs asks which net is
+        whose partner, so with one on the board every net is a kind of its own."""
+        texts = self._cache.get('_condition_texts')
+        if texts is None:
+            conds = [r.condition_src or '' for r in self.rules]
+            texts = self._cache['_condition_texts'] = (
+                None if any('diffpair' in c.lower() for c in conds) else
+                sorted({t for c in conds for t in re.findall(r"'([^']*)'", c)}))
+        if texts is None:
+            return (net_id,)
+        name = self.net_names.get(net_id, '')
+        return self.class_constituents(net_id), frozenset(t for t in texts if netname_matches(name, t))
+
+    def pad_kind(self, pad) -> tuple:
+        """`net_kind` for a pad: what the rules can tell it by, its place apart."""
+        numbered = any('pad_number' in (r.condition_src or '').lower() for r in self.rules)
+        it = self.item_for_pad(pad)
+        return self.net_kind(it.net_id), replace(
+            it, net_id=0, net_name='', xy=None, pad_number=it.pad_number if numbered else None)
+
     def class_value(self, net_id: int, prop: str) -> Optional[float]:
         """``prop`` from the aggregate class: the highest-priority member class
         that SETS it, else Default's, else None."""
-        members = [c for c in self.memberships.get(net_id, ()) if c in self.classes]
-        members.sort(key=lambda c: (self.classes[c].get('priority', 0), c))
-        for c in members + ['Default']:
+        for c in self._classes_in_order(net_id):
             v = self.classes.get(c, {}).get(prop)
             if isinstance(v, (int, float)) and v > 0:
                 return float(v)
         return None
+
+    # ---------------- tuning profiles (#1936) ----------------
+
+    def tuning_profile(self, net_id: int):
+        """The tuning profile of the net (`tuning_profiles.TuningProfile`):
+        the one named by the first of its classes, by priority, that names
+        any (Default last). None where none does, or where the project has no
+        profile of that name."""
+        if not self.class_profiles:
+            return None
+        name = next((self.class_profiles[c] for c in self._classes_in_order(net_id)
+                     if c in self.class_profiles), None)
+        return self.tuning_profiles.get(name)
+
+    def profile_geometry(self, a: RuleItem, layer: Optional[str]
+                         ) -> Tuple[Optional[str], Optional[float], Optional[float]]:
+        """(profile name, track width, pair gap) the tuning profile of the net
+        of track ``a`` gives it on ``layer``, the sizes None where it gives
+        none (`TuningProfile.geometry`). A net is in a pair as KiCad's
+        ``inDiffPair('*')`` reads the names, or where the caller routes it as
+        a member of one (``a.diff_pair``)."""
+        prof = self.tuning_profile(a.net_id) if layer and a.type == 'track' else None
+        if prof is None:
+            return None, None, None
+        in_pair = bool(a.diff_pair) or _in_diff_pair(a, '*', (None, self._net_name_set()))
+        return (prof.name,) + prof.geometry(layer, in_pair)
+
+    @property
+    def profiles_graded(self) -> bool:
+        """KiCad's DRC reports copper off its tuning profile: the project's
+        severity for it ("Tuning profile track geometries" in Board Setup) is
+        not "ignore", which it is until the user changes it."""
+        return self.rule_severities.get(TUNING_PROFILE_SEVERITY, 'ignore') != 'ignore'
+
+    @property
+    def binds_over_classes(self) -> bool:
+        """The board has rules a step holds its copper to over the net
+        classes: a .kicad_dru's, or a tuning profile KiCad grades (#1936)."""
+        return bool(self.rules) or bool(self.class_profiles and self.profiles_graded)
+
+    def profile_widths(self, net_id: int, layers: Iterable[str],
+                       diff_pair: Optional[str] = None) -> Dict[str, float]:
+        """{layer: the track width to draw} on those of ``layers`` the net's
+        tuning profile gives a width for: the profile's, inside what the
+        board's custom rules and minimums make of it (`draw_size`). {} for a
+        net without one. ``diff_pair`` as in `draw_size`."""
+        if self.tuning_profile(net_id) is None:
+            return {}
+        return {l: self.draw_size('track_width', net_id, l, diff_pair=diff_pair)
+                for l in layers
+                if self.profile_geometry(self.item_for_net(
+                    net_id, 'track', l, diff_pair=diff_pair), l)[1]}
 
     def item_for_net(self, net_id: int, type: str = 'track',
                      layer: Optional[str] = None, **facts) -> RuleItem:
@@ -2401,9 +2672,23 @@ class DesignRules:
             footprint_ref=fp_ref, footprint_lib=fp_lib, pad_type=getattr(pad, 'pad_type', None),
             pad_number=getattr(pad, 'pad_number', None),
             groups=self.groups.get(ref, frozenset()),
+            sheet_name=self.sheets.get(ref),
             xy=(getattr(pad, 'global_x', None), getattr(pad, 'global_y', None))
             if getattr(pad, 'global_x', None) is not None else None,
             clearance_override=(getattr(pad, 'local_clearance', 0) or None))
+
+    def item_for_footprint(self, key: str, fp) -> RuleItem:
+        """A RuleItem for the footprint itself (type 'footprint'), the one item
+        getField() reads: its fields, besides the facts a pad of it carries.
+        No grader measures a footprint against a copper rule, so the model's
+        steps do not build one; a caller asking what a rule says of a part does."""
+        ref, lib = self.footprint_ids.get(key, (key, None))
+        return RuleItem(type='footprint', footprint_ref=ref, footprint_lib=lib,
+                        sheet_name=self.sheets.get(key, ''),
+                        groups=self.groups.get(key, frozenset()),
+                        fields=tuple(sorted((getattr(fp, 'fields', None) or {}).items())),
+                        xy=(getattr(fp, 'x', None), getattr(fp, 'y', None))
+                        if getattr(fp, 'x', None) is not None else None)
 
     # ---------------- resolution ----------------
 
@@ -2485,7 +2770,7 @@ class DesignRules:
                 cur['min'] = v
                 names = sorted({self.effective_class(x.net_id) for x in (a, b) if x is not None})
                 source = 'netclass ' + '/'.join(names)
-            dp = self.pair_gap_clearance(a, b)
+            dp = self.pair_gap_clearance(a, b, layer)
             if dp is not None:
                 cur['min'], implicit_rule = dp
                 source = implicit_rule
@@ -2514,8 +2799,24 @@ class DesignRules:
                 cur['opt'] = v
                 source = f'netclass {self.effective_class(a.net_id)}'
 
+        # 2b'. the tuning profile of the net's class, KiCad's next implicit
+        # rule (#1936): its width, or gap, is the minimum, the value drawn and
+        # the maximum at once. (One below the board's own minimum is held at
+        # that: KiCad's window is then empty.)
+        profile, before = None, None
+        if kind in ('track_width', 'diff_pair_gap') and self.class_profiles:
+            name, width, gap = self.profile_geometry(a, layer)
+            v = width if kind == 'track_width' else gap
+            if v:
+                held = max(v, self.board_min.get('min_track_width' if kind == 'track_width'
+                                                 else 'min_clearance') or 0.0)
+                profile, before = f"tuning profile '{name}'", dict(cur)
+                cur.update(min=held, opt=v, max=held)
+                source = profile
+
         # 2c. custom rules, file order, per field, last wins.
         disallow: set = set()
+        by_rule = set()             # the fields a custom rule sets
         min_from_rule = False
         min_rule = None
         ctx = (kind, self._net_name_set())
@@ -2546,6 +2847,7 @@ class DesignRules:
             for f in ('min', 'opt', 'max'):
                 if f in spec:
                     cur[f] = spec[f]
+                    by_rule.add(f)
                     if f == 'min':
                         min_from_rule = True
                         min_rule = rule
@@ -2553,6 +2855,18 @@ class DesignRules:
 
         if kind == 'disallow':
             return Constraint(kind, source=source, disallow=frozenset(disallow))
+        if profile and not (by_rule or self.profiles_graded):
+            # KiCad draws the net at its profile and grades nothing by it: its
+            # severity is off, and the last rule that matched is the profile's.
+            # A custom rule that matches brings its own severity, and what it
+            # leaves open is then graded at the profile's value.
+            cur['min'], cur['max'], profile = before['min'], before['max'], None
+        elif profile and 'min' in by_rule and 'max' not in by_rule:
+            # a custom rule's one bound that excludes the profile: the rule's
+            # holds (KiCad reports such a track at any width)
+            cur['max'] = max(cur['max'], cur['min'])
+        elif profile and 'max' in by_rule and 'min' not in by_rule:
+            cur['min'] = min(cur['min'], cur['max'])
 
         # 3. zone local clearance: max with the rule result.
         if kind == 'clearance':
@@ -2584,7 +2898,8 @@ class DesignRules:
             # clearance replaced it
             rule_name, rule_coupled = implicit_rule, True
         else:
-            rule_name, rule_coupled = None, False
+            # (a tuning profile KiCad grades binds as a custom rule does)
+            rule_name, rule_coupled = profile, False
         c = Constraint(kind, min=cur['min'], opt=cur['opt'], max=cur['max'],
                        source=source, kicad_min=cur['min'],
                        min_rule=rule_name, min_rule_coupled=rule_coupled)
@@ -2594,7 +2909,8 @@ class DesignRules:
             return c
         return self._fab(kind, c)
 
-    def pair_gap_clearance(self, a: Optional[RuleItem], b: Optional[RuleItem]
+    def pair_gap_clearance(self, a: Optional[RuleItem], b: Optional[RuleItem],
+                           layer: Optional[str] = None
                            ) -> Optional[Tuple[float, str]]:
         """KiCad's implicit "netclass '<class>' (diff pair)" clearance rule
         (#1542): (the class diff_pair_gap, the rule's name) when ``a`` and
@@ -2609,12 +2925,25 @@ class DesignRules:
         "netclass 'HS' (diff pair) clearance 0.2000 mm", a class that sets no
         gap of its own takes Default's (``class_value``), and the board
         minimum clearance still floors it (step 4). Where both classes carry
-        one, the wider is taken."""
+        one, the wider is taken.
+
+        A tuning profile's gap (#1936) replaces it on ``layer`` in the same
+        way, where one of the two is a track of a net the profile gives a gap
+        there below its class clearance: KiCad's next implicit rule, on
+        ``A.Layer``, which a via or a pad does not have. It reads that rule on
+        some boards only (`walks_clearance_rules`)."""
         if a is None or b is None or not a.net_name or not b.net_name:
             return None
         if a.net_id == b.net_id or not _is_coupled(a, b, None):
             return None
         best = None
+        for x in (a, b) if self.class_profiles and self.walks_clearance_rules() else ():
+            name, _width, gap = self.profile_geometry(x, layer)
+            clr = self.class_value(x.net_id, 'clearance')
+            if gap and clr is not None and gap < clr - 1e-9 and (best is None or gap > best[0]):
+                best = (gap, f"tuning profile '{name}'")
+        if best is not None:
+            return best
         for x in (a, b):
             gap = self.class_value(x.net_id, 'diff_pair_gap')
             clr = self.class_value(x.net_id, 'clearance')
@@ -2624,18 +2953,43 @@ class DesignRules:
                 best = (gap, f"netclass '{self.effective_class(x.net_id)}' (diff pair)")
         return best
 
+    def walks_clearance_rules(self) -> bool:
+        """KiCad asks its clearance rules of two items one by one: on a board
+        with a custom clearance rule, or with a net class whose diff_pair_gap
+        is below its clearance. On any other it takes the wider of the two
+        class clearances straight, so a tuning profile's gap is not the
+        clearance between P and N there, though its rule says so. Measured on
+        10.0.0, 10.0.5 and 10.0.9: class clearance 0.12, profile gap 0.08; a
+        pair at 0.08 on the profile's layer is clean on the first two boards
+        and a violation on the third."""
+        h = self._cache.get('_walks_clearance_rules')
+        if h is None:
+            def under(c):
+                gap, clr = c.get('diff_pair_gap'), c.get('clearance')
+                return gap is not None and clr is not None and gap < clr
+            h = self._cache['_walks_clearance_rules'] = (
+                any('clearance' in r.constraints for r in self.rules)
+                or any(under(c) for c in self.classes.values())
+                or any(under({k: self.class_value(n, k) for k in ('diff_pair_gap', 'clearance')})
+                       for n in self.memberships))
+        return h
+
     def has_pair_gap_classes(self) -> bool:
         """A net class (aggregate, as ``class_value`` reads it) whose
-        diff_pair_gap is below its clearance: KiCad's implicit "(diff pair)"
-        rule (#1542) can then bind some pair's P against its N."""
+        diff_pair_gap, or a gap of the tuning profile it names (#1936), is
+        below its clearance: one of KiCad's implicit pair rules
+        (`pair_gap_clearance`) can then bind some pair's P against its N."""
         h = self._cache.get('_has_pair_gap_classes')
         if h is None:
             nids = set(self.memberships) | {0}
             h = False
             for nid in nids:
-                gap = self.class_value(nid, 'diff_pair_gap')
+                prof = self.tuning_profile(nid) if self.walks_clearance_rules() else None
+                gaps = ([self.class_value(nid, 'diff_pair_gap')]
+                        + list(prof.layer_gap_mm.values()
+                               if prof is not None and prof.differential else ()))
                 clr = self.class_value(nid, 'clearance')
-                if gap is not None and clr is not None and gap < clr - 1e-9:
+                if clr is not None and any(g is not None and g < clr - 1e-9 for g in gaps):
                     h = True
                     break
             self._cache['_has_pair_gap_classes'] = h
@@ -2733,13 +3087,15 @@ class DesignRules:
 
         The first value is :meth:`draw_size` with no layer (None when nothing
         declares one). The dict is ``{layer: width}`` over ``layers`` when a
-        layer-scoped rule gives the net different widths on different layers,
-        else empty: a net with one width everywhere needs no per-layer map."""
+        layer-scoped rule or a tuning profile (#1936) gives the net another
+        width than that on some layer, else empty: a net with one width
+        everywhere needs no per-layer map."""
+        everywhere = self.draw_size('track_width', net_id)
         by_layer = {l: self.draw_size('track_width', net_id, l) for l in layers}
         by_layer = {l: w for l, w in by_layer.items() if w is not None}
-        if len(set(by_layer.values())) < 2:
+        if set(by_layer.values()) <= {everywhere}:
             by_layer = {}
-        return self.draw_size('track_width', net_id), by_layer
+        return everywhere, by_layer
 
     def clamp_track_width(self, net_id: int, layer: str, width: float,
                           diff_pair: Optional[str] = None) -> float:
@@ -3033,7 +3389,8 @@ class DesignRules:
         sized = [r for r in self.rules if 'track_width' in r.constraints]
         placed = {r.name for r in sized if r.courtyard_condition is not None
                   or r.area_scoped_condition is not None}
-        if len(placed) == len({r.name for r in sized}):
+        if len(placed) == len({r.name for r in sized}) and not (
+                self.class_profiles and (sized or self.profiles_graded)):
             return []
         courtyards = (self.courtyard_index(pcb_data, board_path, kinds=('track_width',))
                       if placed else None)
@@ -3133,9 +3490,12 @@ class DesignRules:
         """Every constraint of ``r`` is a bare minimum no larger than the
         smallest value the router applies without the rule (net class floored
         by Board Setup): skipping it leaves the router stricter than KiCad,
-        so it adds no DRC error, only lost room."""
+        so it adds no DRC error, only lost room. So does skipping a rule of
+        severity ignore, by which KiCad reports nothing."""
         if not r.constraints:
             return False
+        if r.severity == 'ignore':
+            return True
         for kind, spec in r.constraints.items():
             if kind not in self._RELAX_CLASS_FIELD or not isinstance(spec, dict):
                 return False
@@ -3173,9 +3533,10 @@ class DesignRules:
         out = kicad_refusal_lines(self.kicad_refused)
         for name, what in self.honoured_rules():
             out.append(f".kicad_dru rule '{name}': {what}")
+        ignored = {r.name for r in self.rules if r.severity == 'ignore'}
         for name, why in self.unsupported():
             out.append(f".kicad_dru rule '{name}': NOT honoured ({why})"
-                       + ('' if _KICAD_REFUSES in why
+                       + ('' if _KICAD_REFUSES in why else '; KiCad reports nothing by it' if name in ignored
                           else '; KiCad will still enforce it'))
         for name, kinds in self.unconsumed():
             # #1313: a length window is graded (check_drc) but not routed to.
@@ -3199,6 +3560,9 @@ class DesignRules:
         return {
             'board_min': dict(sorted(self.board_min.items())),
             'classes': {k: dict(sorted(v.items())) for k, v in sorted(self.classes.items())},
+            'tuning_profiles': {k: self.tuning_profiles.get(v)._asdict()
+                                if v in self.tuning_profiles else None
+                                for k, v in sorted(self.class_profiles.items())},
             'memberships': {int(k): sorted(v) for k, v in sorted(self.memberships.items())},
             'rules': [{
                 'name': r.name, 'order': r.order,
@@ -3351,12 +3715,16 @@ def relaxed_via_nets(dr: 'DesignRules', pcb_data, rows) -> Dict[str, Dict[str, o
     return out
 
 
+def rule_label(name: str) -> str:
+    """How a line names the rule ``name`` (`Constraint.min_rule`): one of the
+    board's .kicad_dru, or a tuning profile KiCad grades (#1936)."""
+    return name if name.startswith("tuning profile '") else f".kicad_dru rule '{name}'"
+
+
 def _grade_rule_label(row) -> str:
     """What a via-grade row names: a `.kicad_dru` rule, or (#1775) the
     Board Setup minimum a via no rule binds is graded against."""
-    if row.get('board_setup'):
-        return row['rule']
-    return f".kicad_dru rule '{row['rule']}'"
+    return row['rule'] if row.get('board_setup') else rule_label(row['rule'])
 
 
 def annular_grade_lines(rows) -> List[str]:
@@ -3678,12 +4046,15 @@ def ruled_drop_widths(pcb_data, footprint, width: float) -> Dict[int, float]:
 def hold_fanout_nets(pcb_data, footprint, net_filter, width, tool='fanout'):
     """A fanout draws every escape at one ``width``: the fan-out's net filter
     ``net_filter`` with each net of ``footprint``'s pads left out whose custom
-    rule (the board's .kicad_dru) sets a track_width minimum above it on a
-    copper layer -- the route step joins those pads at the net's own width --
+    rule (the board's .kicad_dru, or a tuning profile KiCad grades) sets a
+    track_width minimum above it on a copper layer -- the route step joins
+    those pads at the net's own width --
     and {net name: (minimum, rule)} of the nets left out, printed. The filter
-    comes back unchanged on a board with no rules file."""
+    comes back unchanged on a board with neither."""
+    from tuning_profiles import names_a_profile
     path = getattr(pcb_data, 'source_path', '') or ''
-    if not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
+    if not path or not (os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru')
+                        or names_a_profile(path)):
         return net_filter, {}
     from net_queries import matches_net_filter, board_net_names
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or ())
@@ -3717,7 +4088,7 @@ def hold_fanout_nets(pcb_data, footprint, net_filter, width, tool='fanout'):
         said = (tool, r, round(v, 4), round(width, 4), tuple(sorted(nets)))
         if not rules_said.once(_HOLD_SAID, said):
             continue                  # (a rescue re-fans the part per net: said once)
-        print(f"  {tool}: .kicad_dru rule '{r}' (track_width min {v:g} mm) is above the "
+        print(f"  {tool}: {rule_label(r)} (track_width min {v:g} mm) is above the "
               f"{width:g} mm this fanout draws: {len(nets)} net(s) left to the route step, "
               f"which joins them at their own width: {', '.join(sorted(nets)[:8])}"
               + (' ...' if len(nets) > 8 else ''))
@@ -3726,15 +4097,19 @@ def hold_fanout_nets(pcb_data, footprint, net_filter, width, tool='fanout'):
 
 def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
                    what: str = 'open net(s)') -> List[dict]:
-    """The custom rules (the board's .kicad_dru) a step held its descents at,
-    for the nets it left open (``net_ids``): one row per rule, ``{rule,
-    kind, min, nets}`` -- a track_width minimum above the fab tier's
-    narrowest track, a via_diameter / hole_size minimum above its smallest
-    via -- printed one line per set of open nets (``what`` they are called).
-    A Board Setup minimum or a net class is not a custom rule and is not named.
-    [] without one."""
+    """The custom rules (the board's .kicad_dru, or a tuning profile KiCad
+    grades) a step held its descents at, for the nets it left open
+    (``net_ids``): one row per rule, ``{rule, kind, min, nets}`` -- a
+    track_width minimum above the fab tier's narrowest track, a via_diameter /
+    hole_size minimum above its smallest via -- printed one line per set of
+    open nets (``what`` they are called). A rule that forbids such a net its
+    vias, or its tracks on some layers, is a row of the kind ``disallow via``
+    or ``disallow track`` (with ``layers``) and no ``min``; a clearance rule
+    that names parts, where their pads shut in a pad of the net's own, one of
+    the kind ``clearance`` with those ``pads``. A Board Setup minimum or a net
+    class is not a custom rule and is not named. [] without one."""
     rules = getattr(config, 'rules', None)
-    if rules is None or not getattr(rules, 'rules', None) or not net_ids:
+    if rules is None or not rules.binds_over_classes or not net_ids:
         return []
     try:
         from fab_tiers import fab_floor_min
@@ -3757,17 +4132,43 @@ def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
         for r, _ast, mn in (getattr(getattr(config, 'hole_rules', None), 'walk', None) or ()):
             rows.setdefault((r.name, 'hole_clearance', round(mn, 4)), []).append(
                 names.get(nid, str(nid)))
+    bans = {}
+    for ko in getattr(pcb_data, '_net_keepouts', None) or ():
+        if ko.get('via_ban') or ko.get('layer_ban'):
+            nets = sorted(names[n] for n in set(net_ids) if names.get(n) in ko['nets'])
+            on = () if ko.get('via_ban') else tuple(sorted(ko['layers']))
+            if nets:
+                bans[ko['rule'], on] = nets
     out = [{'rule': r, 'kind': k, 'min': v, 'nets': sorted(n)}
            for (r, k, v), n in sorted(rows.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
     by_nets = {}                      # one line per set of open nets
     for row in out:
         by_nets.setdefault(tuple(row['nets']), []).append(
-            f"'{row['rule']}' ({row['kind']} min {row['min']:g} mm)")
+            f"{rule_label(row['rule'])} ({row['kind']} min {row['min']:g} mm)")
+    head = ".kicad_dru rule '"
     for nets, said in (by_nets.items() if echo else ()):
         one = len(said) == 1
-        print(f"  .kicad_dru rule{'' if one else 's'} {', '.join(said)} held: "
+        mine = [s[len(head) - 1:] for s in said if s.startswith(head)]
+        said = ([f".kicad_dru rule{'s' if len(mine) > 1 else ''} {', '.join(mine)}"] if mine
+                else []) + [s for s in said if not s.startswith(head)]
+        print(f"  {', '.join(said)} held: "
               f"{len(nets)} {what} not taken below {'it' if one else 'them'}: "
               + ', '.join(nets[:8]) + (' ...' if len(nets) > 8 else ''))
+    for (rule, on), nets in sorted(bans.items()):
+        out.append({'rule': rule, 'kind': 'disallow track', 'layers': list(on), 'nets': nets} if on else
+                   {'rule': rule, 'kind': 'disallow via', 'nets': nets})
+        if echo:
+            print(f"  .kicad_dru rule '{rule}' held: {len(nets)} {what} may have no "
+                  f"{'track on ' + ', '.join(on) if on else 'via'}: "
+                  + ', '.join(nets[:8]) + (' ...' if len(nets) > 8 else ''))
+    from net_keepouts import pads_shut_in
+    for (rule, value), its in sorted(pads_shut_in(pcb_data, net_ids, deep.get('track_width', 0.0)).items()):
+        nets, pads = sorted(its), sorted({p for ps in its.values() for p in ps})
+        out.append({'rule': rule, 'kind': 'clearance', 'min': round(value, 4), 'nets': nets, 'pads': pads})
+        if echo:
+            said = [f"{n} ({', '.join(its[n][:3])}{', ...' if len(its[n]) > 3 else ''})" for n in nets]
+            print(f"  .kicad_dru rule '{rule}' (clearance min {value:g} mm) held: {len(nets)} {what} with a pad that no "
+                  f"track leaves at that distance: " + ', '.join(said[:8]) + (' ...' if len(said) > 8 else ''))
     return out
 
 
@@ -4598,6 +4999,66 @@ def _install_rule_floors(config, rules, pcb_data) -> None:
         config.edge_floors = floors
 
 
+#: The spacings a rule can ask of a track or a via that no routing step holds
+#: it to (`diff_pair_gap` is the pair step's)
+UNREAD_SPACINGS = ('hole_to_hole', 'physical_clearance', 'physical_hole_clearance')
+
+
+def unread_spacings(rules, pcb_data, holes, nets=None, lays=('track', 'via'),
+                    kinds=UNREAD_SPACINGS) -> List[Tuple['Rule', str, str]]:
+    """The rules of ``kinds`` that bind copper of a step and ask more of it than
+    the step keeps: (rule, kind, why). ``holes``: the distance (mm) it keeps
+    between the holes of its vias and every other; by a physical spacing it
+    keeps nothing. ``nets``: the ids of the nets it lays (None: any), ``lays``
+    what it lays of them. A rule about pads alone binds nothing a step lays."""
+    mine = [(r, k, float(r.constraints[k]['min'])) for r in rules.rules for k in kinds
+            if (r.constraints.get(k) or {}).get('min') and not r.unsupported and rules.severity_of(k) != 'ignore'
+            and not (k == 'hole_to_hole' and ('via' not in lays or r.constraints[k]['min'] <= holes + 1e-6))]
+    if not mine:
+        return []
+    from net_keepouts import _layer_dependent
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or rules.copper_layers or [])
+    texts = sorted({t for r, _k, _v in mine for t in re.findall(r"'([^']*)'", r.condition_src or '')})
+
+    def alike(nid):
+        """what these rules can tell a net by"""
+        name = rules.net_names.get(nid, '')
+        return rules.class_constituents(nid), frozenset(t for t in texts if netname_matches(name, t))
+
+    def two_each(ids):
+        """two nets of each kind: a pair of one net, and one of two"""
+        got: Dict[tuple, List[int]] = {}
+        for nid in sorted(i for i in ids if i):
+            its = got.setdefault(alike(nid), [])
+            if len(its) < 2:
+                its.append(nid)
+        return [nid for its in got.values() for nid in its]
+    pads: Dict[tuple, RuleItem] = {}
+    for fp in pcb_data.footprints.values():
+        for p in fp.pads:
+            it = rules.item_for_pad(p)
+            pads.setdefault((alike(it.net_id), replace(it, net_id=0, net_name='', xy=None, pad_number=None)), it)
+    every, own = two_each(pcb_data.nets), two_each(pcb_data.nets if nets is None else nets)
+
+    def items(ids, what, layer):
+        return [rules.item_for_net(n, t, layer) if t == 'track' else rules.item_for_net(
+            n, 'via', None, layers=frozenset(copper), via_type='through') for n in ids for t in what]
+    out = []
+    for r, kind, least in mine:
+        what = ('via',) if kind == 'hole_to_hole' else lays
+        meets = ('via',) if kind == 'hole_to_hole' else ('track', 'via')
+        ctx = (kind, rules._net_name_set())
+        by_layer = r.layer_clause is not None or _layer_dependent(r.condition)
+        if 'diffpair' in (r.condition_src or '').lower() or any(
+                _rule_matches(r, a, b, l, copper, ctx) for l in (copper if by_layer else copper[:1])
+                for a in items(own, what, l) for b in items(every, meets, l) + list(pads.values())):
+            out.append((r, kind, f"{kind} min {least:g} mm: " + (
+                f"this step keeps the holes of its vias {holes:g} mm from every other, whatever a rule asks; "
+                f"check_drc grades it" if kind == 'hole_to_hole' else
+                "no routing step keeps copper off by it, and check_drc does not grade it")))
+    return out
+
+
 def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
                          cli=None, board=None, net_keepouts=False):
     """Build the board's DesignRules and attach it as ``config.rules``. The
@@ -4625,22 +5086,8 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
     # this board before the report, which says which are honoured. Never
     # raises into the engine either.
     if net_keepouts and pcb_data is not None:
-        try:
-            from net_keepouts import derive_area_keepouts, derive_layer_bans
-            # #1527: and the track bans of the rules scoped without an area
-            rules.net_keepouts = (derive_area_keepouts(rules, pcb_data)
-                                  + derive_layer_bans(rules, pcb_data))
-        except Exception as e:                                 # noqa: BLE001
-            rules.net_keepouts = []
-            rules.notes.append(f"net-filtered keep-outs not derived ({e})")
-        try:
-            # #2071: a clearance rule bound to one part, as keep-outs round
-            # that part's pads
-            from net_keepouts import derive_part_clearance_keepouts
-            rules.net_keepouts = list(rules.net_keepouts) + derive_part_clearance_keepouts(
-                rules, pcb_data)
-        except Exception as e:                                 # noqa: BLE001
-            rules.notes.append(f"part-scoped clearance keep-outs not derived ({e})")
+        from net_keepouts import rule_regions
+        rules.net_keepouts = rule_regions(rules, pcb_data, config)
     try:
         config.rules = rules
     except Exception:                                          # noqa: BLE001
@@ -4681,6 +5128,12 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
     except Exception as e:                                     # noqa: BLE001
         print(f"  ERROR: hole_clearance rules not installed ({e}); this run routes "
               f"WITHOUT them")
+    if net_keepouts and pcb_data is not None:
+        try:
+            for rule, _kind, why in unread_spacings(rules, pcb_data, config.hole_to_hole_clearance or 0.0):
+                rule.router_unhonoured = '; '.join(filter(None, (rule.router_unhonoured, why)))
+        except Exception as e:                                 # noqa: BLE001
+            rules.notes.append(f"rules on other spacings not read ({e})")
     say_rules(rules)
     return rules
 

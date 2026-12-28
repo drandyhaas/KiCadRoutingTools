@@ -366,7 +366,10 @@ def region_sizes(board, pcb, refs, sizes, log=print):
     strap -- is drawn at the width that binds ITS net (rule_widths). A rule the group's sizes cannot hold is named
     (net_rules' `not_obeyed`, the group's REGION and the step's summary). A relaxing rule changes nothing. `sizes`
     itself where no rule binds the group and none is to be named -- and a board with no rules file is not read at
-    all: the group as it was. `pcb` None: BOARD is parsed here."""
+    all: the group as it was. `pcb` None: BOARD is parsed here. The bus nets whose class names a tuning profile are
+    said too (profile_lanes)"""
+    for ln in profile_lanes(board, pcb, refs, sizes):
+        log(f'route_bus: {ln}')
     if not os.path.isfile(os.path.splitext(board)[0] + '.kicad_dru'):
         return sizes
     from area_clearance import part_region_floors, part_rule_width_minimum
@@ -402,6 +405,9 @@ def region_sizes(board, pcb, refs, sizes, log=print):
         w = nr['track'][0]
     if nr['track'][0] > low + 1e-9 and (floor is None or nr['track'][0] > floor):
         floor = nr['track'][0]
+    for by, ns in nr['no_via'].items():
+        said.append(f".kicad_dru rule '{by}' allows no via: {len(ns)} net(s) of the group's parts are no lanes of a bus, "
+                    f"the route step's to lay: {', '.join(ns[:8])}" + (' ...' if len(ns) > 8 else ''))
     if nr['clearance'][0] > c + 1e-9:
         said.append(f".kicad_dru rule '{nr['clearance'][1]}': the bus is spaced at its clearance, {c:g} -> "
                     f"{nr['clearance'][0]:g} mm")
@@ -457,6 +463,39 @@ def region_sizes(board, pcb, refs, sizes, log=print):
             + (f', nor below via {via_floor.get("via_diameter", 0):g}/{via_floor.get("via_drill", 0):g}'
                if via_floor else ''))
     return out
+
+
+def bus_net_names(pcb, parts):
+    """the names of a group's BUS nets, those its lanes carry: every destination's make_bench.pair_nets off its
+    source, `parts` the group's parts, the source first"""
+    with step_policy():
+        import make_bench as mb
+    return {n for d_ in parts[1:] for n in mb.pair_nets(pcb, parts[0], d_)}
+
+
+def profile_lanes(board, pcb, refs, sizes):
+    """[what to say of a group's bus nets whose net class names a KiCad 10 tuning profile (#1936)], a line a profile:
+    the profile asks a track width for each layer (a pair, a gap too), and the step lays a lane at one track on all of
+    them. The route step draws such a net at its profile's widths, so a lane is off them where they differ from the
+    bus's track. [] for a board whose classes name none (nothing is parsed)"""
+    from tuning_profiles import names_a_profile
+    if not names_a_profile(board):
+        return []
+    from design_rules import DesignRules
+    if pcb is None:
+        pcb = parse_kicad_pcb_quiet(board)
+    with rules_said.quietly():
+        dr = DesignRules.from_project(pcb, board)
+    parts, by = [r_ for r_ in dict.fromkeys(refs) if r_ in pcb.footprints], {}
+    names = bus_net_names(pcb, parts) if parts else set()
+    track = resolve_rules(board, log=lambda *a_, **k_: None, **step_sizes(sizes)).track
+    for i, n in sorted(pcb.nets.items()):
+        asks = dr.profile_widths(i, pcb.board_info.copper_layers) if n.name in names else {}
+        if any(abs(w_ - track) > 1e-9 for w_ in asks.values()):
+            by.setdefault((dr.tuning_profile(i).name, tuple(asks.items())), []).append(n.name)
+    return [f"tuning profile '{p_}' asks {', '.join(f'{L} {w_:g}' for L, w_ in asks)} mm of {len(its)} net(s) of the "
+            f"bus ({', '.join(its[:4])}{', ...' if len(its) > 4 else ''}): their lanes are laid at the bus's one "
+            f"track, {track:g} mm" for (p_, asks), its in sorted(by.items())]
 
 
 def refuse_unheld(sizes):
@@ -525,6 +564,8 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0, pairs=None):
            (DesignRules.via_meeting_rules), 'via_rule' the rule that raised it;
     'via_floor': {via_diameter, via_drill, annular} the largest minimums those rules set (via_floors), held by every
                  rung;
+    'no_via': {rule: [net names]} -- the nets on the group's parts a rule allows no via (coherent_nets.no_via_nets),
+              which the group lays no lane for; a rail is not among them, whose balls the group takes down by vias;
     'not_obeyed': [{rule, kind, why}] -- each rule that binds, or may bind, copper the group lays and that its sizes
                   cannot hold: a clearance asked between some of its copper and other copper above the group's one
                   clearance (the largest of the run's, the bus nets' rule's and `clearance`, a rule region's); a
@@ -537,7 +578,7 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0, pairs=None):
     import itertools
     from design_rules import DesignRules, rule_may_match
     none = dict(track=(0.0, None), clearance=(0.0, None), hole_to_hole=(0.0, None), edge=(0.0, None),
-                via=(run_rules.via_size, run_rules.via_drill), via_rule=None, via_floor={}, not_obeyed=[])
+                via=(run_rules.via_size, run_rules.via_drill), via_rule=None, via_floor={}, no_via={}, not_obeyed=[])
     with rules_said.quietly():
         dr = DesignRules.from_project(pcb, board)
     custom = {r_.name for r_ in dr.rules}
@@ -547,11 +588,15 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0, pairs=None):
     layers = list(pcb.board_info.copper_layers or ())
     names = {i: n.name for i, n in pcb.nets.items()}
     on = sorted({p.net_id for r_ in parts for p in pcb.footprints[r_].pads if p.net_id})
-    with step_policy():
-        import make_bench as mb
-    bus_names = set()
-    for d_ in parts[1:]:
-        bus_names |= set(mb.pair_nets(pcb, parts[0], d_))
+    # (the nets a rule allows no via, but for the rails: no copper of theirs is the group's)
+    from coherent_nets import no_via_nets
+    rails = {z.net_id for z in (pcb.zones or []) if z.net_id} \
+        | {i for i, n in pcb.nets.items() if len({p.component_ref for p in n.pads}) > LEFT_PARTS}
+    shut, no_via = {n: by for n, by in no_via_nets(pcb).items() if n not in rails}, {}
+    for n in sorted(set(on) & set(shut), key=lambda n: names.get(n, '')):
+        no_via.setdefault(shut[n], []).append(names.get(n, str(n)))
+    on = [n for n in on if n not in shut]
+    bus_names = bus_net_names(pcb, parts)
     bus = [n for n in on if names.get(n) in bus_names]
     sig_on, sig_bus = _sig_nets(dr, on, names), _sig_nets(dr, bus, names)
 
@@ -563,7 +608,7 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0, pairs=None):
     def ruled(c):
         return c.min is not None and c.min_rule in custom
 
-    out = dict(none, not_obeyed=[])
+    out = dict(none, no_via=no_via, not_obeyed=[])
     # (the lanes' and escapes' track: every bus net's minimum, every layer)
     lo, tops = (0.0, None), []
     for ns in sig_bus.values():
@@ -8213,7 +8258,8 @@ def shared_lines(pcb):
     or more that stand on the same arrays. A line has one pad on each of three arrays or more (is_array), the one with the most balls its source, and is no rail
     (pulled_nets': a zone's net, one on more than LEFT_PARTS parts). Each is a lane from the source to one of the others (lane_owners) and goes on from chip to chip
     (chip_hops). Fewer than a bus's nets are no lines: each a lane to one of the arrays, its pads on the others stubs"""
-    zone_ids = {z.net_id for z in (pcb.zones or []) if z.net_id}
+    from coherent_nets import no_via_nets
+    zone_ids = {z.net_id for z in (pcb.zones or []) if z.net_id} | set(no_via_nets(pcb))
     arr, got = {}, collections.defaultdict(list)
 
     def isa(r):
@@ -8564,8 +8610,9 @@ def pulled_nets(pcb, src, dest, names):
     on their net, the strap nearest a lane's end was taken for the part it starts at, and the lane was in no plan"""
     import pairs as _pairs
     import rules as _rules
+    from coherent_nets import no_via_nets
     zone_ids = {z.net_id for z in (pcb.zones or []) if z.net_id}
-    rails = zone_ids | {i for i, n in pcb.nets.items() if len({p.component_ref for p in n.pads}) > LEFT_PARTS}
+    rails = zone_ids | {i for i, n in pcb.nets.items() if len({p.component_ref for p in n.pads}) > LEFT_PARTS} | set(no_via_nets(pcb))
     have = set(names)
     legs = {n for pr in _pairs.pair_names([n.name for n in pcb.nets.values() if n.name], admit_all=True).values() for n in pr}
     out = {}

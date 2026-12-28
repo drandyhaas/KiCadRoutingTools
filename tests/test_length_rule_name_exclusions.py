@@ -97,7 +97,7 @@ def main():
            "`!=` leaves out what the wildcard, case-insensitive `==` matches")
         print("3. anything else ANDed in stays unsupported")
         for cond in ("A.NetName == 'P' && A.Type == 'track'",
-                     "A.hasNetclass('TIMED') && !A.inDiffPair('*')",
+                     "A.hasNetclass('TIMED') && !A.hasComponentClass('x')",
                      "A.hasNetclass('TIMED') && A.NetName != 'P' && B.NetName != 'Q'"):
             rr, _ = parse_dru_length_rules('(version 1)\n' + rule(cond), time_domain=True)
             ok(rr[0].terms is None and 'not an ||-list' in rr[0].unsupported

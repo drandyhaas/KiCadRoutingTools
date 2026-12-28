@@ -184,7 +184,7 @@ python3 py_router/route_diff.py in.kicad_pcb out.kicad_pcb --nets "/DQS_P" "/DQS
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--track-width` | Default net-class track width (else 0.3) | Track width in mm. `route.py` ignores it when `--impedance` is given. `route_diff.py`: the pair's leg width, defaulting to the Default class's `diff_pair_width` (else 0.3); with `--impedance` it is the minimum width and the fallback when the board has no stackup |
+| `--track-width` | Default net-class track width (else 0.3) | Track width in mm. `route.py` ignores it when `--impedance` is given. `route_diff.py`: the pair's leg width, defaulting to the Default class's `diff_pair_width` (else 0.3); with `--impedance` it is the minimum width and the fallback when the board has no stackup. Omitted, `route.py` draws each net at its net class's track width. A net whose class names a KiCad 10 tuning profile keeps the profile's width on each layer either way (see [Tuning profiles](#tuning-profiles-1936)) |
 | `--class-track-widths` | off | `route.py`: with an explicit `--track-width` (which then sizes the Default class only), every net of a non-Default net class still routes at its OWN class width (`.kicad_pro` class, `.kicad_dru` `track_width` rule), as it does when `--track-width` is omitted, through rip-up and reroute, with clearance priced at that width. A power net with a class width of its own routes at the wider of it and `--power-nets-widths`. No effect with `--impedance`. GUI: the Route tab's *Net-class widths with a set track width* box. `autoroute.py --board-rules` passes it |
 | `--impedance` | - | Target single-ended impedance in ohms (calculates width per layer from stackup) |
 | `--impedance-declare-only` | off | With `--impedance`: record the target ohms (a `declare_only` net_impedance record) and change nothing else -- the nets route as without `--impedance`, at their own widths, and `check_impedance.py` grades the shipped copper against the ohms. No later step recomputes widths from such a record. For a net class the project sized itself (#1630); the GUI's "declare only" box beside Impedance |
@@ -449,13 +449,50 @@ no via. What they hold differs from a route step, and between them:
 | Clearance or track width in a rule area or a courtyard | held in one the part stands in, not in one its escapes only cross | the same | the same, for the parts laid together |
 | `edge_clearance` | one distance, the board's own minimum: a rule that asks more is named | held | one distance, as the BGA escapes |
 | `hole_clearance` | held by the vias; a track that falls short is escaped again, wider | held by the vias | not read |
-| `disallow`, `via_count`, `hole_to_hole` | not read | not read | not read |
+| No via for a net (`disallow via`, `via_count (max 0)`) | held | held | held |
+| Any other `disallow`, `via_count`, `hole_to_hole` | not read | not read | not read |
 
 Whether the copper meets a rule is measured where it can be: the width of the tracks, the size and number of
 the vias, the distance from a hole, from one part's pads and from copper on a layer the fan-out does not
 escape on. A rule that is not read and that no piece happens to break is not named, but for `edge_clearance`
-and `hole_to_hole`, which are named where they ask more than the distance kept. A ball or a pin that gets out
+and `hole_to_hole`, which are named where they ask more than the distance kept, and the
+[spacings no step reads](#hole-to-hole-and-physical-spacings-865). A ball or a pin that gets out
 only at the fab floor is laid below a clearance or a width that a rule asks, and the line says how many are.
+
+#### Tuning profiles (#1936)
+
+KiCad 10 lets a project store, for each layer, the track width that gives a target impedance there,
+and for pairs the gap too (Board Setup, Tuning Profiles); a net class names the profile its nets
+follow. To KiCad such a profile is a rule, and it stands between the net classes and the custom
+rules. So it does here: nothing to pass and no control, on the command line and in the plugin.
+
+- **A net** of such a class is drawn at the profile's width on each layer: 0.287 mm on the outer
+  layers and 0.12 mm inside, say, for one impedance. The run counts them (`Tuning-profile widths: 3
+  net(s) ...`).
+- **A pair** is coupled at the profile's width and gap on each layer, its legs to the pads included,
+  and each pair of a call at its own profile's (`Tuning-profile pair geometry: ...` names each
+  geometry with its pairs). A differential profile sizes only nets that are in a pair, and only on a
+  layer it stores both a width and a gap for.
+- **What comes before it:** `--power-nets-widths` naming the net, the `--impedance` of the call, a
+  stored impedance declaration, and a custom rule. **What comes after it:** `--track-width` and
+  `--diff-pair-gap`, which size every other net of the call, then the net class. A layer the profile
+  has no entry for takes what the net would have without it.
+- **A custom rule outranks it only with a minimum and a maximum of its own.** Where a `track_width` or
+  `diff_pair_gap` rule matches a net, KiCad grades whatever the rule leaves open at the profile's
+  value, so a rule that gives a size alone would be drawn in violation. The profile's is drawn, and
+  the run says so.
+- **A width below** Board Setup's minimum or the fab floor is drawn at that. **A gap below the class
+  clearance** is built at the clearance, but where KiCad takes the profile's gap for the clearance
+  between P and N: on a board with a net class whose own pair gap is below its clearance, or with any
+  custom clearance rule (measured on 10.0.0 to 10.0.9). Each is named.
+- **What grades it.** KiCad reports a track or a gap off its profile only where the severity "Tuning
+  profile track geometries" (Board Setup, Violation Severity) is not "ignore", which is what it is
+  until somebody changes it, or where a custom rule of that kind matches the net too. There the
+  profile binds like a custom rule in every step: no neck goes below it, and `check_drc.py` reports a
+  track off it. Otherwise a net that does not fit may be narrowed, as one of any net class may, and
+  the run says so. `check_impedance.py` lists what is off its profile in either case.
+- **The bus step** lays the lanes of a bus at one width on every layer. It names the lanes whose class
+  has a profile.
 
 #### Keep-outs for some nets only
 
@@ -498,7 +535,11 @@ A `.kicad_dru` clearance rule that keeps a net
 or class away from one part, e.g.
 `(rule "phase_c_off_C12" (constraint clearance (min 3mm)) (condition "A.NetName == '/OUT_E_PHASE_C' && B.Reference == 'C12'"))`
 or the same with KiCad's `B.memberOfFootprint('C12')` (#2071), is routed to by
-every routing step (no flag, no GUI control). Each pad of the part becomes a
+every routing step (no flag, no GUI control). So is one that names the parts of a
+schematic sheet, `A.memberOfSheet('/Mains/')` or `A.memberOfSheetOrChildren(...)`:
+the way to keep everything 2 mm from the pads of one circuit. KiCad knows the sheet
+of a part, not of a track, so such a rule holds a track off those pads whichever
+circuit the track belongs to. Each pad of the part becomes a
 net-filtered keep-out on the pad's copper layers: the pad's copper outline with
 the rule's value as its clearance, so a bound net's track and via EDGES stay that
 far from the pad's copper, as KiCad measures a clearance. Which nets, layers and
@@ -508,7 +549,11 @@ is respected; a pad is kept out only where the rule is above the pair's class
 clearance. The console says `.kicad_dru rule 'phase_c_off_C12': honoured as a
 part keep-out: 1 net(s) kept 3 mm (copper edge to pad edge) from 2 pad(s) of C12`,
 and the shipped-board audit above counts bound-net copper left inside a pad's
-reach. `B.Reference` reads the pad's part, compared as a net name is
+reach. A net whose own pad stands so near to pads the rule guards that no track
+leaves it at the rule's distance stays open, and the step names the rule with the
+pad: `rule 'mains' (clearance min 2 mm) held: 1 open net(s) with a pad that no track
+leaves at that distance: SENSE (R7.2)`, a row `{rule, kind: "clearance", min, nets, pads}` of
+`design_rules.held_open` in `JSON_SUMMARY`. `B.Reference` reads the pad's part, compared as a net name is
 (case-insensitive, a `*` / `?` literal a wildcard), and is undefined on a track
 or via (kicad-cli 10.0.6, `tests/oracle/constraint_agreement.py` `part_*` rows).
 A part term under `!`, beside an `||`, or `B.Reference != 'X'` (every other part)
@@ -691,12 +736,35 @@ KiCad grades (`items_not_allowed` per track, never per via). The console says
 no track on B.Cu`, stub layer switches refuse those layers for those nets, and
 the shipped-board audit above counts any bound-net track left on one. A net
 that cannot reach its pads within its allowed layers fails, as it would by
-hand. A fan-out keeps off no ban: it names the rule where it laid a track or a
-via the rule forbids. A `disallow via` (or `through_via`) rule is not honoured by any routing
-step and is listed NOT honoured in `design_rules.unsupported_rules`, as is any
-other token (`pad`, `zone`, `hole`, ...); a `micro_via`, `blind_via` or
-`buried_via` ban asks nothing of a step that lays through vias, which is every step but a `route.py --via-span` one ([Via span](#via-span)); a `--via-span` step does not read such a ban either.
+hand. A fan-out keeps off no track ban: it names the rule where it laid a track
+the rule forbids. A token that names neither a track nor a via (`pad`, `zone`,
+`hole`, ...) is listed NOT honoured in `design_rules.unsupported_rules`.
 check_drc grades every track and via token (`items-not-allowed`).
+
+#### Nets without vias (#865)
+
+A net a rule allows no via is routed without one, by every step and with no
+flag: `(constraint disallow via)`, `through_via`, or `(constraint via_count (max 0))`,
+scoped by a net's name or class (`(condition "A.NetClass == 'XTAL'")`) or by
+nothing, and whatever a `(layer ...)` clause says, since a through via stands on
+every layer. The router's searches, the plan of all nets, stub layer switches,
+taps to a pour, stitching, thermal and ground return vias, KiCad's own welds and
+the fan-outs lay none on it. It still changes layers at a drilled pad of its
+own and at a via the board came with. A `micro_via`, `blind_via` or `buried_via`
+ban binds the vias of a step that lays them ([Via span](#via-span)) and asks
+nothing of any other.
+
+The step says `.kicad_dru rule 'xtal': honoured: 2 of 83 net(s) get no via`. A
+net that cannot be joined so stays open, and the step names the rule for it:
+`.kicad_dru rule 'xtal' held: 1 open net(s) may have no via: ...`, a row
+`{rule, kind: "disallow via", nets}` of `design_rules.held_open` in `JSON_SUMMARY`.
+`autoroute.py` does not route the board again for a net that no order of routing joins
+under its rules, one with pads on two layers and no drilled pad between them: it names the
+pads and the rule (`no_way`).
+In a fan-out a ball or a pin of such a net gets out on its own layer or stays
+bare. The bus step lays no lane for one: a lane goes down at both its ends, so the net is the
+route step's. The step names the rule where it binds a rail, whose balls it takes down
+by vias.
 
 #### Via sizes (#1676)
 
@@ -815,13 +883,30 @@ binds where either release binds it, a relaxing one only where both do.
 
 #### Via count (#1707)
 
-A `(constraint via_count (min N) (max M))` rule is
+A `(constraint via_count (min N) (max M))` rule, but for a maximum of 0
+([Nets without vias](#nets-without-vias-865)), is
 not honoured by any routing step: a net is routed with the vias it needs
 (completion first), so every routing step that reads the rules lists it NOT honoured on
 the console, and route.py in `design_rules.unsupported_rules`; a fan-out lists it
 where a net has more vias than it allows with those the fan-out laid. `check_drc.py`
 grades it (`via-count-out-of-range`, KiCad's `too_many_vias`), and board_score
 counts it in `drc`.
+
+#### Hole-to-hole and physical spacings (#865)
+
+A step keeps the holes of its vias one distance from every other hole
+(`--hole-to-hole-clearance`, else the board's own `min_hole_to_hole`), whatever
+a `(constraint hole_to_hole ...)` rule asks. A rule that asks more of one of its
+vias is named NOT honoured with that distance, and `check_drc.py` grades it; one
+that asks no more, or that binds pads alone, is not named. Where such a rule
+should hold for the whole board, pass its value as `--hole-to-hole-clearance`.
+A `physical_clearance` or `physical_hole_clearance` rule that can bind a track
+or a via of the board is named too: no step keeps copper off by it, and
+`check_drc.py` does not grade it.
+
+A rule of severity `ignore`, by which KiCad reports nothing, is listed as not
+read and does not count for `KICAD_RULES_STRICT=1`: a rule or a class it was
+written to waive is still held.
 
 #### Edge clearance (#1678)
 
@@ -1255,6 +1340,7 @@ group of them a step.
 | `--net-priority GLOB:N` | A net of a higher N is found first, and its ground is dearer to the others, the more so the higher its N |
 | `--power-nets`, `--power-nets-widths` | The plan keeps the room for the width; the track is drawn as wide as fits, and never narrower than the run's |
 | `--track-width`, `--clearance`, `--via-size`, `--grid-step` | The sizes and the grid the routes are found at |
+| net classes, `--clearance-ceiling` | A net whose class asks for more clearance is planned at that; the ceiling caps the classes |
 | `--fab-tier`, `--escalation` | How small a via may be for a net or a supply pad that has no way with the run's own |
 | `--impedance`, `--no-power-tap-neckdown`, `--keep-away`, `--guide-corridor` | Leave the nets they bind to the search ([which, and why](planning-together.md#what-takes-part-and-what-does-not)) |
 | `KICAD_PLAN_TOGETHER=0` | Route net by net, without a plan |
@@ -1480,7 +1566,7 @@ These options are only available in `route_diff.py`. All nets passed to route_di
 |--------|---------|-------------|
 | `--impedance` | - | Target differential impedance in ohms (calculates width per layer from stackup) |
 | `--impedance-declare-only` | off | With `--impedance`: record the target ohms and the gap each pair is built at (a `declare_only` net_impedance record) and change nothing else -- the pairs route as without `--impedance`, at their class geometry, and `check_impedance.py` grades the shipped width and P/N gap against the ohms. No later step recomputes widths from such a record. For a pair class the project solved itself (#1630); the Differential tab's Declare Only box |
-| `--diff-pair-gap` | Default net-class `diff_pair_gap` (else 0.101) | Gap between P and N traces (mm), also used as spacing for impedance calculation |
+| `--diff-pair-gap` | Default net-class `diff_pair_gap` (else 0.101) | Gap between P and N traces (mm), also used as spacing for impedance calculation. A pair whose class names a differential tuning profile keeps the profile's gap on each layer (see [Tuning profiles](#tuning-profiles-1936)) |
 | `--diff-pair-centerline-setback` | 2x P-N dist | Distance in front of stubs to start centerline (mm) |
 | `--min-turning-radius` | 0.2 | Minimum turning radius for pose-based routing (mm) |
 | `--max-turn-angle` | 180 | Max cumulative turn angle (degrees) to prevent U-turns |

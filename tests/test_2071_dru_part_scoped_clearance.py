@@ -1,34 +1,42 @@
 #!/usr/bin/env python3
 """#2071: a `.kicad_dru` clearance rule that keeps a net away from ONE part is
-routed to and graded, under both of KiCad's spellings.
+routed to and graded, under each of KiCad's spellings.
 
     (rule "phase_c_off_C12" (constraint clearance (min 3mm))
       (condition "A.NetName == '/OUT_E_PHASE_C' && B.Reference == 'C12'"))
 
-or `B.memberOfFootprint('C12')`. route.py used to print `NOT honoured` and
+or `B.memberOfFootprint('C12')`, or `B.memberOfSheet('/Snubber/')`, which names
+every part of a schematic sheet (here C12 alone; #865). route.py used to print `NOT honoured` and
 lay /OUT_E_PHASE_C 0.31 mm from C12's pad 2 (kicad-cli: 3 violations of the
 rule, the first at 1.857 mm to pad 1), and check_drc printed `NOT GRADED
 (clearance)` and `NO DRC VIOLATIONS FOUND!`. `B.Reference` did not parse at
 all; `memberOfFootprint()` parsed and no channel priced one part.
 
-  1. the parse: `B.Reference == 'C12'` is read (no `unsupported`), and both
-     spellings derive one keep-out per C12 pad, at the rule's 3 mm, bound to
+  1. the parse: `B.Reference == 'C12'` is read (no `unsupported`), and each
+     spelling derives one keep-out per C12 pad, at the rule's 3 mm, bound to
      /OUT_E_PHASE_C alone; a `B.Reference != 'C12'` rule (every OTHER part)
-     derives none and stays NOT honoured;
+     derives none and stays NOT honoured; one on a part's field derives none
+     and is honoured, for it binds no copper;
   2. route /OUT_E_PHASE_C under each spelling: the route step says the rule
      is honoured, the net routes, and every track and via of the net is at
-     least 3.0 mm edge to edge from C12's pads, MEASURED ON THE BOARD;
+     least 3.0 mm edge to edge from C12's pads, MEASURED ON THE BOARD; nor do
+     the passes that draw a track anew after the router (the smoothing, the
+     widening of supplies, the meanders) lay it nearer: they held such a pad
+     off at the run's own clearance, and gave back what the router had kept;
   3. grade: the same net routed with no rule file runs closer than 3 mm to
      C12, and check_drc with the rule beside it exits 1 naming a
-     `phase_c_off_C12` violation (both spellings), not NOT GRADED;
+     `phase_c_off_C12` violation (each spelling), not NOT GRADED;
   4. control: a `B.NetName == 'GND'` rule (no part term) takes the scoped
      channel as before -- no part keep-out, no part-scoped grade line, and it
      routes;
   5. control: a rule naming a part the net never comes near (C1) lays
      exactly the copper the rule-less route lays;
-  6. (kicad-cli present) KiCad reports 0 violations of the rule on each
+  6. a pin whose own neighbours stand nearer than the rule asks: no track
+     leaves it and keeps the rule, its net stays open, and the step names the
+     rule and the pin; the outer pins of the row get out;
+  7. (kicad-cli present) KiCad reports 0 violations of the rule on each
      routed board and >= 1 on the rule-less one. Without kicad-cli the file
-     exits 77 after 1-5.
+     exits 77 after 1-6.
 
     python3 tests/test_2071_dru_part_scoped_clearance.py
 """
@@ -56,11 +64,13 @@ FIXTURE = os.path.join(ROOT, 'kicad_files', 'splitflap_driver.kicad_pcb')
 NET = '/OUT_E_PHASE_C'
 PART = 'C12'
 FAR_PART = 'C1'
+SHEET = '/Snubber/'
 RULE = 'phase_c_off_C12'
 VALUE = 3.0
 SPELLINGS = {
     'reference': f"A.NetName == '{NET}' && B.Reference == '{PART}'",
     'member': f"A.NetName == '{NET}' && B.memberOfFootprint('{PART}')",
+    'sheet': f"A.NetName == '{NET}' && B.memberOfSheet('{SHEET}')",
 }
 failures = []
 
@@ -78,10 +88,15 @@ def dru_text(condition, name=RULE, value=VALUE):
 
 
 def stage(tmp, name, condition=None):
-    """A fresh copy of the fixture (with its .kicad_pro) and, given a
-    condition, a .kicad_dru beside it."""
+    """A fresh copy of the fixture (with its .kicad_pro), PART alone on a
+    schematic sheet in it, and, given a condition, a .kicad_dru beside it."""
     board = os.path.join(tmp, f'{name}.kicad_pcb')
     run_utils.run_step([run_utils.tool('copy_board.py'), FIXTURE, board], outputs=[board])
+    with open(board, encoding='utf-8') as fh:
+        text = fh.read()
+    at = text.index('(property', text.rindex('(footprint ', 0, text.index(f'"{PART}"')))
+    with open(board, 'w', encoding='utf-8') as fh:
+        fh.write(f'{text[:at]}(sheetname "{SHEET}")\n\t\t{text[at:]}')
     if condition is not None:
         with open(os.path.splitext(board)[0] + '.kicad_dru', 'w', encoding='utf-8') as fh:
             fh.write(dru_text(condition))
@@ -160,6 +175,55 @@ def kicad_rule_violations(cli, board, rule=RULE):
                 if f"rule '{rule}'" in v.get('description', '')]
 
 
+def drawn_anew(gap, net):
+    """May such a pass lay a track of the net `gap` mm from a pad whose part's
+    rule keeps SIG 3 mm off, and no other net?"""
+    from kicad_parser import BoardInfo, Net, PCBData
+    from net_keepouts import attach
+    from pcb_modification import track_clears_fn
+    from routing_config import GridRouteConfig
+    layers = ['F.Cu', 'B.Cu']
+    info = BoardInfo(layers=dict(enumerate(layers)), copper_layers=layers, board_bounds=(0, 0, 30, 30),
+                     board_outline=[(0, 0), (30, 0), (30, 30), (0, 30)])
+    pcb = PCBData(board_info=info, nets={1: Net(1, 'SIG'), 2: Net(2, 'OTHER')}, footprints={}, vias=[],
+                  segments=[], pads_by_net={})
+    attach(pcb, [{'name': RULE, 'rule': RULE, 'polygon': [(14, 14), (16, 14), (16, 16), (14, 16)], 'holes': [],
+                  'layers': {'F.Cu'}, 'clearance': VALUE, 'tracks_allowed': False, 'vias_allowed': False,
+                  'nets': frozenset({'SIG'}), 'part_clearance': True}])
+    y = 16 + gap + 0.1
+    return track_clears_fn(pcb, GridRouteConfig(layers=layers), 0.1)[0](
+        10, y, 20, y, 'F.Cu', 1 if net == 'SIG' else 2, 0.2)
+
+
+def row_of_pins(tmp):
+    """A board with three pins 0.2 mm apart on U1, nets A, B and C, each to a
+    part of its own, and a rule that keeps every other net 0.4 mm off U1's pins."""
+    def part(ref, x, y, *pads):
+        return (f'  (footprint "made:up" (layer "F.Cu") (at {x} {y})\n    (property "Reference" "{ref}" (at 0 0) '
+                f'(layer "F.SilkS"))\n' + ''.join(
+                    f'    (pad "{n}" smd rect (at {dx} 0) (size {w} {h}) (layers "F.Cu") (net {i} "{net}"))\n'
+                    for n, (dx, w, h, i, net) in enumerate(pads, 1)) + '  )\n')
+    nets = list(enumerate('ABC', 1))
+    text = ('(kicad_pcb (version 20241229) (generator "made_up")\n  (general (thickness 1.6))\n  (paper "A4")\n'
+            '  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))\n  (net 0 "")\n'
+            + ''.join(f'  (net {i} "{n}")\n' for i, n in nets)
+            + part('U1', 10, 8, *((0.6 * (i - 2), 0.4, 0.8, i, n) for i, n in nets))
+            + ''.join(part(f'J{i}', 4 * i + 2, 16, (0, 1, 1, i, n)) for i, n in nets)
+            + '  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))\n)\n')
+    path = os.path.join(tmp, 'pins.kicad_pcb')
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+    with open(path[:-len('.kicad_pcb')] + '.kicad_dru', 'w', encoding='utf-8') as fh:
+        fh.write('(version 1)\n(rule "guard" (constraint clearance (min 0.4mm)) (condition "B.Reference == \'U1\'"))\n')
+    out = os.path.join(tmp, 'pins_routed.kicad_pcb')
+    r = subprocess.run([sys.executable, '-X', 'utf8', run_utils.tool('route.py'), path, out, '--nets', '*',
+                        '--track-width', '0.127', '--clearance', '0.127', '--via-size', '0.45', '--via-drill', '0.2',
+                        '--json-out', out + '.json'], capture_output=True, text=True, cwd=ROOT,
+                       encoding='utf-8', errors='replace', timeout=600)
+    with open(run_utils.evidence(out + '.json', "the step's report"), encoding='utf-8') as fh:
+        return json.load(fh), r.stdout
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='t2071_')
     routed = {}
@@ -187,6 +251,13 @@ def main():
               not kos and bool(rule.router_unhonoured) and not rule.honoured,
               f"{len(kos)} keep-out(s), {rule.router_unhonoured!r}")
 
+        board = stage(tmp, 'parse_field', f"A.NetName == '{NET}' && B.getField('Value') == '100n'")
+        dr, kos = derive(board)
+        rule = next(r for r in dr.rules if r.name == RULE)
+        check("a part's field: no keep-out, and honoured: it binds no copper",
+              not kos and rule.router_unhonoured is None and 'binds no copper' in str(rule.honoured),
+              f"{len(kos)} keep-out(s), {rule.router_unhonoured!r} / {rule.honoured!r}")
+
         print("2. route under each spelling")
         for form, cond in SPELLINGS.items():
             out, log = route(stage(tmp, form, cond))
@@ -202,6 +273,10 @@ def main():
             gap, n = copper_gap(out)
             check(f"{form}: every item of {NET} is >= {VALUE:g} mm from {PART}'s pads",
                   n > 0 and gap >= VALUE - 1e-6, f"{n} item(s), closest {gap:.4f} mm")
+
+        got = [drawn_anew(*q) for q in ((VALUE - 0.1, 'SIG'), (VALUE + 0.1, 'SIG'), (VALUE - 0.1, 'OTHER'))]
+        check(f"a pass that draws a track anew keeps it {VALUE:g} mm off as well, another net's not",
+              got == [False, True, True], str(got))
 
         print("3. grade a board laid closer than the rule")
         plain_out, _log = route(stage(tmp, 'plain'))
@@ -251,14 +326,25 @@ def main():
               net_copper(far_out) == net_copper(plain_out),
               f"{net_copper(far_out)} vs {net_copper(plain_out)}")
 
+        print("6. a pin its own neighbours shut in under the rule")
+        doc, log = row_of_pins(tmp)
+        check("the middle pin's net is open, the outer ones are routed", doc.get('failed_single') == ['B']
+              and sorted(doc.get('routed_single') or ()) == ['A', 'C'],
+              str((doc.get('routed_single'), doc.get('failed_single'))))
+        rows = (doc.get('design_rules') or {}).get('held_open')
+        check("the rule is named for it, with the pin", rows == [
+            {'rule': 'guard', 'kind': 'clearance', 'min': 0.4, 'nets': ['B'], 'pads': ['U1.2']}]
+              and "rule 'guard' (clearance min 0.4 mm) held: 1 open net(s) with a pad that no track leaves "
+                  "at that distance: B (U1.2)" in log, str(rows))
+
         cli = find_kicad_cli()
         if not cli:
-            print("\nSKIP: 6. needs kicad-cli, not found (checks 1-5 ran and passed)")
+            print("\nSKIP: 7. needs kicad-cli, not found (checks 1-6 ran and passed)")
             if failures:
                 print(f"\nFAILED: {len(failures)} check(s): {failures}")
                 return 1
             return 77
-        print("6. KiCad's DRC")
+        print("7. KiCad's DRC")
         for form, out in routed.items():
             v = kicad_rule_violations(cli, out)
             check(f"{form}: kicad-cli reports 0 violations of the rule", not v,

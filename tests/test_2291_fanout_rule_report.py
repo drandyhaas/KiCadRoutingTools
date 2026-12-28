@@ -24,7 +24,8 @@ tests/stress/qfn_synth:
   5. rule regions: held where the part stands, named where its escapes only
      cross, not named where they do not come; the lattice says the same;
   6. what binds none of the copper is not named: a ban on a layer without a
-     track of it, a via rule where no via was laid;
+     track of it, a via rule where no via was laid. A net a rule allows no via
+     (#865) gets none of any escape's, the others theirs, and that is said;
   7. a route run in strict mode, with a net that is rescued by a fan-out, ends
      with its board: the outer step spoke, once, for the whole run. So do a
      plane step, whose closing passes read the rules again and called the ban
@@ -397,18 +398,42 @@ def regions(td, bench):
 def nothing_bound(td, bench):
     print('6. a rule that binds none of the copper is not named')
     ban = '(rule "ban" (condition "A.Layer == \'B.Cu\'") (constraint disallow track))\n'
-    ring = ('(rule "ring" (constraint annular_width (min 0.1mm)))\n(rule "novia" (constraint disallow via))\n'
-            '(rule "few" (constraint via_count (max 0)))\n')
+    ring = '(rule "ring" (constraint annular_width (min 0.1mm)))\n(rule "few" (constraint via_count (max 1)))\n'
     with strict():
         run, = fan(bench.board('none_q', ban + ring), 'qfn', method='stubs', **bench.sizes)
-    ok('stubs on F.Cu, without a via: none of a ban on B.Cu and three via rules, and strict lets them stand',
+    ok('stubs on F.Cu, without a via: none of a ban on B.Cu and two via rules, and strict lets them stand',
        run.tracks and not run.vias and not run.lines and not run.refused, run.lines or run.refused)
-    vias, = fan(bga(td, 'ring', ring), escape_method='underpad', plane_drop='off', via_size=0.3, via_drill=0.15)
+    board = bga(td, 'ring', ring)
+    with open(board, encoding='utf-8') as fh:
+        text = fh.read()
+    with open(board, 'w', encoding='utf-8') as fh:
+        fh.write(text.replace('(net "A35")', '(net "A34")', 1))         # (two balls of one net, a via each)
+    vias, = fan(board, escape_method='underpad', plane_drop='off', via_size=0.3, via_drill=0.15)
     n = len(vias.vias)
-    ok('an escape with vias: each of the three, with the number of vias', n and all(
+    ok('an escape with vias: each of the two, with the number of vias', n and all(
         named(vias, r) and w in named(vias, r)[0] for r, w in
-        (('ring', f'{n} of the {n} via(s)'), ('novia', f'laid {n} vias'), ('few', f'{n} net(s) have more'))),
-       vias.lines)
+        (('ring', f'{n} of the {n} via(s)'), ('few', '1 net(s) have more'))), vias.lines)
+
+
+def no_vias(td, bench):
+    print('   and a net a rule allows no via gets none (#865)')
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(io.StringIO()):
+        pins = {i: n.name for i, n in parse_kicad_pcb(bench.board('bare_q', '')).nets.items()}
+    odd = [f'S{k:02d}' for k in range(1, 65, 2)]
+    ways = [('bga', m, dict(escape_method=m)) for m in ('channel', 'auto', 'underpad', 'dogbone', 'jointescape')]
+    ways += [('qfn', 'stubs, by via-drop', dict(method='stubs', escape_method='underpad', **bench.sizes)),
+             ('qfn', 'lattice', dict(method='lattice', **bench.sizes))]
+    for kind, what, kw in ways:
+        cond = "A.NetClass == 'GRP_A'" if kind == 'bga' else ' || '.join(f"A.NetName == '{n}'" for n in odd)
+        dru = f'(rule "novia" (condition "{cond}") (constraint disallow via))\n'
+        with strict():
+            run, = fan(bga(td, 'novia', dru) if kind == 'bga' else bench.board('novia_q', dru), kind, **kw)
+        bound = [_group(v) == 'A' if kind == 'bga' else pins[v['net_id']] in odd for v in run.vias]
+        ok(f'{what}: no via for a net it binds, vias for the others', bound and not any(bound),
+           f'{sum(bound)} of {len(bound)} vias; {run.refused[:80]}')
+        ok(f'{what}: which it says, and strict lets it stand', not run.refused and len(about(run, 'novia')) >= 1
+           and re.search(r"honoured: \d+ net\(s\) of U1 get no via$", about(run, 'novia')[-1]), about(run, 'novia'))
 
 
 def in_a_route_run(td):
@@ -568,6 +593,7 @@ def main():
         edges(td, bench)
         regions(td, bench)
         nothing_bound(td, bench)
+        no_vias(td, bench)
         in_a_route_run(td)
         in_the_other_steps(td)
         by_their_own_account(td)

@@ -935,11 +935,12 @@ def disclose_coupled_pair_widths(pcb_data, config, pairs, fallback_names,
     :func:`disclose_member_fallback_widths`) is graded instead on the copper
     it ships, against the width the pair router asks for: the layer's width
     (`get_track_width`, the impedance width where the run has one) on the
-    pair's own config, whose track width is the pair's class geometry
-    (`pair_geom`, {p_net_id: (width, gap)}) or the call's. The connectors the
+    pair's own config (`pair_geom`, {p_net_id: PairGeometry}), whose track
+    width is the pair's class geometry, or the call's. The connectors the
     router draws at that track width to land on the pads and stubs are
     delivered as asked, so a pair shipped coupled at full width records
-    nothing. KiCad grades a track only against the board's minimum track
+    nothing; those of a pair the board sizes layer by layer (#1936) are asked
+    for at their layer's width as its coupled run is. KiCad grades a track only against the board's minimum track
     width and `.kicad_dru` track_width rules (a net class width is the
     router's default, not a DRC limit), so a row here is disclosure of a
     request not met, not a DRC flag.
@@ -950,25 +951,26 @@ def disclose_coupled_pair_widths(pcb_data, config, pairs, fallback_names,
     matched narrowing reads apart from a neck. Their connectors are drawn at
     the narrowed width where it is below the pair's track width, so that
     copper is graded too."""
-    from dataclasses import replace
+    from pair_geometry import pair_config
     fallback_names = set(fallback_names or ())
     pair_geom = pair_geom or {}
     narrowed = narrowed or {}
     members, narrowed_members = {}, {}
     for _name, pair in pairs or ():
-        geom = pair_geom.get(pair.p_net_id)
-        pcfg = config if geom is None else replace(config, track_width=geom[0])
+        pcfg = pair_config(config, pair_geom.get(pair.p_net_id))
         nar = narrowed.get(pair.p_net_id)
         for nid, nm in ((pair.p_net_id, pair.p_net_name),
                         (pair.n_net_id, pair.n_net_name)):
             if nm in fallback_names:
                 continue
             if nar is None:
-                members[nid] = (pcfg.get_track_width, pcfg.track_width)
+                members[nid] = (pcfg.get_track_width,
+                                None if pcfg.legs_at_layer_width else pcfg.track_width)
             else:
                 narrowed_members[nid] = (
                     pcfg.get_track_width,
-                    pcfg.track_width if nar > pcfg.track_width + DRAWN_WIDTH_TOL else None)
+                    pcfg.track_width if nar > pcfg.track_width + DRAWN_WIDTH_TOL
+                    and not pcfg.legs_at_layer_width else None)
     area = getattr(config, 'area_clearance', None)
     short = disclose_pair_widths(pcb_data, members, input_keys,
                                  COUPLED_PAIR_WIDTH_SITE, area=area)
@@ -1126,24 +1128,26 @@ def run_casualty_reconcile(state, progress_callback=None,
             from diff_pair_routing import route_diff_pair_with_obstacles
             from layer_swap_fallback import add_own_stubs_as_obstacles_for_diff_pair
             from polarity_swap import apply_polarity_swap
+            # at the pair's own geometry, as it was first routed (#435, #1936)
+            from pair_geometry import pair_frame
+            pcfg, centreline_map, extra_clearance, base_map = pair_frame(state, pair, again=True)
             obstacles, unrouted_stubs = build_diff_pair_obstacles(
-                state.diff_pair_base_obstacles, pcb_data, config,
+                centreline_map, pcb_data, pcfg,
                 state.routed_net_ids, state.remaining_net_ids,
                 state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id,
                 state.gnd_net_id, state.track_proximity_cache, state.layer_map,
-                state.diff_pair_extra_clearance,
+                extra_clearance,
                 add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
                 ripped_route_layer_costs=state.ripped_route_layer_costs,
                 ripped_route_via_positions=state.ripped_route_via_positions)
             res = route_diff_pair_with_obstacles(
-                pcb_data, pair, config, obstacles, state.base_obstacles,
-                unrouted_stubs)
+                pcb_data, pair, pcfg, obstacles, base_map, unrouted_stubs)
             if res and not res.get('failed') and not res.get('probe_blocked'):
                 state.results.append(res)
                 apply_polarity_swap(pcb_data, res, state.pad_swaps, pair_name,
                                     state.polarity_swapped_pairs)
                 record_diff_pair_success(
-                    pcb_data, res, pair, pair_name, config,
+                    pcb_data, res, pair, pair_name, pcfg,
                     state.remaining_net_ids, state.routed_net_ids,
                     state.routed_net_paths, state.routed_results,
                     state.diff_pair_by_net_id, state.track_proximity_cache,
