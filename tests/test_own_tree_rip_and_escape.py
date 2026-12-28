@@ -18,7 +18,7 @@ ghosts themselves:
 
 Rows:
   - a contention rip records the ghost; an own-tree rip records none and
-    drops one an earlier rip left, and both rip_up_net sites go through it;
+    drops one an earlier rip left, and rip_up_net records it there alone;
   - an escape via that joins nothing across layers once the net is whole is
     withdrawn -- the via only: an offset dogbone's trace stays in the result
     for the dead-end sweep -- while a via the route runs through is kept, and
@@ -58,7 +58,7 @@ def test_own_tree_rip_leaves_no_ghost():
     rr._record_ripped_ghost(result, [7], cfg, layer_map, lc2, {}, False)
     assert lc2 == {}, "an own-tree rip records nothing"
     src = inspect.getsource(rr.rip_up_net)
-    assert src.count('_record_ripped_ghost(') == 2, src.count('_record_ripped_ghost(')
+    assert src.count('_record_ripped_ghost(') == 1, src.count('_record_ripped_ghost(')
     assert 'compute_ripped_route_costs' not in src, "a ghost recorded around it"
 
 
