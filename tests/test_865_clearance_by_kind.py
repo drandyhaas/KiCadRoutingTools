@@ -19,7 +19,10 @@ GRADED, where KiCad found twenty violations on a small board.
      it used to leave every net out; so with a track_width minimum above the run's
      track; a net of a rule of its own it leaves out still;
   4. the run's maps hold two tracks at what two tracks are asked, not at what a
-     via and a track are.
+     via and a track are;
+  5. where a hole_clearance rule holds a via's hole farther from a track than its
+     ring stands, the plan finds its ways so for a via of the fab floor's size too:
+     it found them by the ring, and its own check of them as drawn left them out.
 
     python3 tests/test_865_clearance_by_kind.py
 """
@@ -64,10 +67,12 @@ TABLE = {
 
 
 def write(path, dru, segments=(), vias=(), pads=()):
-    """A board of 40 x 40 mm, 0.1 mm between two nets by its class. `pads`: (x, y, plated or smd, its size, net), each a part."""
+    """A board of 40 x 40 mm, 0.1 mm between two nets by its class. `pads`: (x, y, plated or smd or -- on the back -- under, its
+    size, net), each a part."""
     def pad(k, x, y, kind, size, net):
+        side = 'B' if kind == 'under' else 'F'
         copper = (f'thru_hole circle (at 0 0) (size {size} {size}) (drill 0.7) (layers "*.Cu" "*.Mask")' if kind == 'plated' else
-                  f'smd rect (at 0 0) (size {size} {size}) (layers "F.Cu" "F.Mask")')
+                  f'smd rect (at 0 0) (size {size} {size}) (layers "{side}.Cu" "{side}.Mask")')
         return (f'  (footprint "t:P" (layer "F.Cu") (at {x} {y}) (property "Reference" "P{k}" (at 0 0 0) (layer "F.Fab") (hide yes)\n'
                 f'    (effects (font (size 1 1) (thickness 0.15)))) (attr {"through_hole" if kind == "plated" else "smd"})\n'
                 f'    (pad "1" {copper} (net {net} "{"ABC"[net - 1]}")))\n')
@@ -250,12 +255,38 @@ def the_maps(td):
         ok(f"{tag}: (another net's track from a via, from a track) {want}", got == want, got)
 
 
+def the_hole(td):
+    print("5. a small via's own hole")
+    from kicad_oracle import find_kicad_cli
+    cli = find_kicad_cli(warn=False)
+    # (a room 1 mm wide between pads, for no via but the fab floor's: a net goes along it, and one of a pad in it to the back)
+    walls = [(x + 0.5, y, 'smd', 1.0, 3) for y in (19.5, 21.5) for x in range(12, 28)] + [(x, 20.5, 'smd', 1.0, 3) for x in (11.5, 28.5)]
+    ends = [(13, 20.7, 'smd', 0.2, 2), (27, 20.7, 'smd', 0.2, 2), (20, 20.3, 'smd', 0.2, 1), (24, 20.3, 'under', 0.2, 1)]
+    rule = '(rule "far" (constraint hole_clearance (min 0.33mm)) (condition "A.isPlated() && B.Type == \'track\' && A.Net != B.Net"))'
+    path = write(os.path.join(td, 'hole.kicad_pcb'), rule, pads=walls + ends)
+    out = os.path.join(td, 'hole_out.kicad_pcb')
+    r = subprocess.run([sys.executable, '-X', 'utf8', run_utils.tool('route.py'), path, out, '--nets', 'A', 'B', '--layers', 'F.Cu', 'B.Cu',
+                        '--track-width', '0.127', '--clearance', '0.1', '--via-size', '1.0', '--via-drill', '0.5', '--grid-step', '0.1',
+                        '--json-out', out + '.json'], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    with open(run_utils.evidence(out + '.json', "the run's record"), encoding='utf-8') as fh:
+        ok('both nets joined', not json.load(fh).get('failed'), r.stdout[-300:])
+    got = re.search(r'Plan: (\d+) of (\d+) net.*', r.stdout)
+    ok('... both by the plan', got and got.group(1, 2) == ('2', '2'), got and got.group(0))
+    if cli:
+        rep = out + '.drc.json'
+        subprocess.run([cli, 'pcb', 'drc', '--format', 'json', '--severity-error', '-o', rep, out], capture_output=True)
+        with open(run_utils.evidence(rep, "KiCad's report"), encoding='utf-8') as fh:
+            rows = [v['description'] for v in json.load(fh)['violations'] if v['type'] in ('hole_clearance', 'clearance')]
+        ok('... and KiCad finds nothing', not rows, rows)
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         the_grade(td)
         the_route(td)
         the_plan(td)
         the_maps(td)
+        the_hole(td)
     print()
     if FAILS:
         print(f'FAILED ({len(FAILS)}):')

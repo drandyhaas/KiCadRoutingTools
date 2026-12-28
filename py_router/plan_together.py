@@ -297,9 +297,10 @@ class _Regions:
     track's, `vv` two vias', these no less than a rule between kinds of copper asks (`kinds`, _Kinds). Class 0 pairs are
     the run's own pitch and reaches, to the bit."""
 
-    def __init__(self, c, w, cls, vcls, via, vv_floor, start, kinds=None):
+    def __init__(self, c, w, cls, vcls, via, vv_floor, start, kinds=None, off=0.0):
+        # (`off`: how far a hole_clearance rule holds a track off a via's centre, _hole_reach)
         self.c, self.w, self.cls, self.vcls = c, w, cls, vcls
-        self.via, self.vv_floor, self.start, self.kinds = via, vv_floor, start, kinds
+        self.via, self.vv_floor, self.start, self.kinds, self.off = via, vv_floor, start, kinds, off
         self.k_vt, self.k_vv = (kinds.vt, kinds.vv) if kinds is not None else (0.0, 0.0)
         self.K = len(c)
         self.flat = cls.reshape(-1)
@@ -308,7 +309,7 @@ class _Regions:
     def at(self, c):
         """the regions as two nets read them that keep the clearance `c` outside: none asks less inside"""
         return _Regions([max(v, c) for v in self.c], self.w, self.cls, self.vcls, self.via, self.vv_floor, self.start,
-                        self.kinds)
+                        self.kinds, self.off)
 
     def tt(self, a, b):
         if a == 0 and b == 0:
@@ -316,15 +317,14 @@ class _Regions:
         return max(self.c[a], self.c[b]) + (self.w[a] + self.w[b]) / 2.0
 
     def vt(self, a, b):
-        if a == 0 and b == 0:
-            return self.via / 2.0 + max(self.c[0], self.k_vt) + self.w[0] / 2.0
-        return self.via / 2.0 + max(self.c[a], self.c[b], self.k_vt) + self.w[b] / 2.0
+        cc = self.c[0] if a == 0 and b == 0 else max(self.c[a], self.c[b])
+        return max(self.via / 2.0 + max(cc, self.k_vt), self.off) + self.w[b] / 2.0
 
     def vv(self, a, b):
         cc = self.c[0] if a == 0 and b == 0 else max(self.c[a], self.c[b])
         r = max(self.via + max(cc, self.k_vv), self.vv_floor)
         if self.start:
-            r = max(r, self.via + 2 * max(cc, self.k_vt) + max(self.w[a], self.w[b]))
+            r = max(r, 2 * max(self.via / 2.0 + max(cc, self.k_vt), self.off) + max(self.w[a], self.w[b]))
         return r
 
     def widest(self):
@@ -399,8 +399,10 @@ def _plan_regions(config, layers, track, clearance, via, h, I0, J0, W, H, start=
             sub[inside & (sub < k)] = k
     if not cls.any():
         return None
-    vv_floor = (getattr(config, 'via_drill', 0.0) or 0.0) + (getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0)
-    return _Regions([v[0] for v in vals], [v[1] for v in vals], cls, cls.max(axis=0), via, vv_floor, start, kinds)
+    drill = getattr(config, 'via_drill', 0.0) or 0.0
+    vv_floor = max(drill + (getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0), _hole_reach(config, drill, 'via') + via / 2.0)
+    return _Regions([v[0] for v in vals], [v[1] for v in vals], cls, cls.max(axis=0), via, vv_floor, start, kinds,
+                    _hole_reach(config, drill))
 
 
 class _Kinds:
@@ -451,7 +453,7 @@ def _kinds(config, pcb, nids, net_clearances=None):
 
 
 def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False, axis_steps=False, rg=None,
-           via_mover=False, art=False, openings=True, holes=None, kinds=None):
+           via_mover=False, art=False, openings=True, holes=None, kinds=None, drill=0.0):
     """The copper of the nets `nets` on a grid (cell (i, j) of the window at ((I0 + i) h, (J0 + j) h)), each piece at
     the reach a track's centre keeps from it, per layer of `layers`: 0 free, a net's id (its own copper's reach
     alone), -1 two nets' reaches. A cell at EXACTLY the reach is free (the module's text: one reading): every reach
@@ -472,7 +474,8 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
     A PAD'S MASK OPENING on an outer layer is kept off as its clearance is, the larger of the two (mask_openings);
     not with `openings` False: a question of what TOUCHES a pad, no distance between two nets. A HOLE keeps other nets'
     copper as far off as a hole_clearance rule of the board says (`holes`: config.hole_rules), where its ring and the
-    clearance stand nearer; and a pad, a via or a track as far as a rule between kinds of copper does (`kinds`: _Kinds)."""
+    clearance stand nearer -- a pad's or a via's hole, and the mover's own (`drill`: a via's) from the copper here; and a pad, a
+    via or a track as far as a rule between kinds of copper does (`kinds`: _Kinds)."""
     from kicad_parser import pad_drill_capsule
     from mask_openings import keep as mask_keep
     from routing_utils import GRID_TIE_EPS, axis_gap_cells
@@ -483,6 +486,16 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
     # (from a track and from a via: a track's own clearance, or what a rule asks where a via is one of the two)
     c_t, c_v = (clearance, clearance) if kinds is None else (max(clearance, kinds.vt), max(clearance, kinds.vv)) if via_mover \
         else (clearance, max(clearance, kinds.vt))
+
+    def rims(held, far):
+        """[(how far from a piece's edge a mover's centre stays, the clearance that holds)]: by the clearance `held`, and where
+        its own hole has to stay farther, by the rule's `far`"""
+        out = [(held + track / 2.0, held)]
+        if far is not None and drill / 2.0 + far > out[0][0] + 1e-9:
+            out.append((drill / 2.0 + far, math.inf))
+        return out
+    mover = holes if holes is not None and drill and via_mover and openings else None
+    by_track = mover.new_via_value('track') if mover is not None else None
 
     def mark(li, a0, b0, a1, b1, fn, nid, only=None):
         a0, b0, a1, b1 = max(a0, 0), max(b0, 0), min(a1, W - 1), min(b1, H - 1)
@@ -583,9 +596,8 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
                     asks[li] = max(asks.get(li, own_), mask_keep(p, L) if openings else 0.0)
                     if kinds is not None and openings and not getattr(p, 'local_clearance', 0.0):
                         asks[li] = max(asks[li], kinds.pad(p, L, clearance, via_mover))
-            for li in sorted(asks):
-                held = asks[li]
-                r = held + track / 2.0
+            far = mover.pad_copper_value(p) if mover is not None else None
+            for li, (r, held) in [(li, it) for li in sorted(asks) for it in rims(asks[li], far)]:
                 if p.shape == 'circle':
                     disc(li, p.global_x, p.global_y, p.size_x / 2 + r, nid, held)
                 elif p.shape == 'oval':
@@ -611,8 +623,8 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
     drawn = [s for s in pcb.segments if s.net_id in nets and s.layer in index and getattr(s, 'graphic', False)]
     for s in drawn if pads_only else [s for s in pcb.segments if s.net_id in nets and s.layer in index]:
         if near(s.start_x, s.start_y, 1.0) or near(s.end_x, s.end_y, 1.0):
-            held = clearance if getattr(s, 'graphic', False) else c_t
-            capsule(index[s.layer], s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2 + (held + track / 2.0), s.net_id, held)
+            for r, held in rims(clearance if getattr(s, 'graphic', False) else c_t, by_track):
+                capsule(index[s.layer], s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2 + r, s.net_id, held)
     if drawn:
         from check_drc import filled_graphic_shapes
         from obstacle_map import filled_graphic_interior_runs
@@ -629,7 +641,8 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
         if v.net_id in nets and near(v.x, v.y, 1.0):
             for li in range(nL):
                 far = holes.via_value(v, layers[li], 'via' if via_mover else 'track') if holes is not None else None
-                disc(li, v.x, v.y, v.size / 2 + (c_v + track / 2.0), v.net_id, c_v)
+                for r, held in rims(c_v, mover.via_copper_value(v) if mover is not None else None):
+                    disc(li, v.x, v.y, v.size / 2 + r, v.net_id, held)
                 if far is not None:
                     disc(li, v.x, v.y, (v.drill or 0.0) / 2 + far + track / 2.0, v.net_id, math.inf)
     return own
@@ -717,13 +730,12 @@ def net_pieces(pcb, nid, layers, tracks, vias):
     return list(out.values())
 
 
-def _ground_of(config, size, drill):
-    """the size a via of `size` takes ground as: its own, or wider where a hole_clearance rule of the board holds its hole
-    farther from another net's copper than its ring and the clearance do"""
-    if getattr(config, 'hole_rules', None) is None:
-        return size
-    from dataclasses import replace
-    return size + 2.0 * replace(config, via_size=size, via_drill=drill).via_hole_extra(config.clearance)
+def _hole_reach(config, drill, kind='track'):
+    """how far from its centre a hole_clearance rule of the board holds another net's `kind` of copper ('track', 'via') off a
+    via the run lays with the hole `drill`; 0.0 with no such rule"""
+    rules = getattr(config, 'hole_rules', None)
+    far = rules.new_via_value(kind) if rules is not None and drill else None
+    return 0.0 if far is None else drill / 2.0 + far
 
 
 def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None, dbg=None, soft=None,
@@ -753,7 +765,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     layers = list(config.layers)
     nL = len(layers)
     h = config.grid_step
-    track, via = config.track_width, _ground_of(config, config.via_size, getattr(config, 'via_drill', 0.0))
+    track, via = config.track_width, config.via_size
+    h2h, drill = (getattr(config, k_, 0.0) or 0.0 for k_ in ('hole_to_hole_clearance', 'via_drill'))
     LC = [c / 1000.0 if c > 0 else -1.0 for c in config.get_layer_costs()]
     routable = [i for i in range(nL) if LC[i] > 0]
     rep = dict(nets=0, planned=0, boxed=[], shared=[], close=[], partial=[], part=[], keepout=[], rounds=0, vias=0,
@@ -1037,9 +1050,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             own = _both(own, painted(soft, c, track, pads_only=True, axis_steps=True, art=True))
         # where a via may stand: its barrel clear of the planned nets' copper on every layer (drawn as the walls are: a
         # place is closed where a via's centre there is nearer the copper than the spacing)
-        vown = functools.reduce(_both, painted((want | tapn) - soft, c, via, via_mover=True))
+        vown = functools.reduce(_both, painted((want | tapn) - soft, c, via, via_mover=True, drill=drill))
         if soft:
-            vown = functools.reduce(_both, painted(soft, c, via, pads_only=True, via_mover=True, art=True), vown)
+            vown = functools.reduce(_both, painted(soft, c, via, pads_only=True, via_mover=True, art=True, drill=drill), vown)
         vown[vblk] = -1
         own_pad = undrilled & (vown > 0)
         pad_net = np.where(own_pad, vown, 0)            # (the net whose own pad it is: no other's reach on the place)
@@ -1080,7 +1093,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             if ghosts:
                 fake = types.SimpleNamespace(nets={}, segments=ghosts, vias=[])
                 own[painted({-7}, c, track, of=fake, axis_steps=True) != 0] = -1
-                g_v = (painted({-7}, c, via, of=fake, via_mover=True) != 0).any(axis=0)
+                g_v = (painted({-7}, c, via, of=fake, via_mover=True, drill=drill) != 0).any(axis=0)
                 vown[g_v] = -1
                 own_pad &= ~g_v
             rep['exits'] = len(ghosts)
@@ -1111,15 +1124,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             # ...AND ITS ROOM IS GROUND TOO (`room`): where such a route lies, the cells nearer it than its width keeps, and the
             # places of vias, are dearer to every other net by as much, so that what is laid beside it stands off by its width where
             # that costs little
-            t.rings[w_] = ring_of((w_ + track) / 2.0 + c), ring_of((w_ + via) / 2.0 + max(c, k_vt))
+            t.rings[w_] = ring_of((w_ + track) / 2.0 + c), ring_of(w_ / 2.0 + off_track(via, drill, max(c, k_vt)))
         # THE FAB FLOOR'S VIA (`small`: its diameter, and the base map made with it): its places, for the nets and the supply
         # pads that have no way with the run's (search); a net's own SMD pads are open to it
         if small is not None:
             via_s, base_s, drill_s = small
             if not run:
                 base_s = plan_base(pcb, config, sorted(want | tapn), net_clearances, clearance=c, via=(via_s, drill_s))
-            via_s = _ground_of(config, via_s, drill_s)
-            own_s = functools.reduce(_both, painted((want | tapn) - soft, c, via_s, via_mover=True))
+            own_s = functools.reduce(_both, painted((want | tapn) - soft, c, via_s, via_mover=True, drill=drill_s))
             own_s[_base_blocked(base_s, routable, nL, I0, J0, W, H)[1]] = -1
             holed = types.SimpleNamespace(nets={n_: types.SimpleNamespace(pads=[q for q in pcb.nets[n_].pads if (q.drill or 0) > 0])
                                                 for n_ in want | tapn if n_ in pcb.nets})
@@ -1130,6 +1142,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         t.USE_A, t.VUSE_A, t.VUSE_SA = (np.zeros(k_, dtype=np.int32) if fast is not None else None for k_ in (nL * N, N, N))
         t.USE, t.VUSE = ([0] * k_ if fast is None else None for k_ in (nL * N, N))
         return t
+    # A VIA'S REACH, its size and drill given: from its centre to another net's track, and to another's via -- by the clearance, the
+    # drill floor, and a hole_clearance rule where that holds its hole farther off than its ring stands
+    off_track = lambda size, d_, c_: max(size / 2.0 + c_, _hole_reach(config, d_))                               # noqa: E731
+    off_via = lambda a_, b_, c_: max((a_[0] + b_[0]) / 2.0 + c_, (a_[1] + b_[1]) / 2.0 + h2h,                    # noqa: E731
+                                     *(_hole_reach(config, p_[1], 'via') + q_[0] / 2.0 for p_, q_ in ((a_, b_), (b_, a_))))
     ring_of = lambda r_: np.asarray([(di, dj) for k_ in (int(r_ / h) + 1,) for di in range(-k_, k_ + 1)           # noqa: E731
                                      for dj in range(-k_, k_ + 1) if math.hypot(di, dj) * h < r_ - 1e-9], dtype=np.int64)
     AT = [ground(c) for c in C]
@@ -1267,7 +1284,6 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # Two routes are compared cell to cell at the track pitch (what is kept is checked as drawn, at the end), that of the larger of
     # the clearances the two keep: `t` of AT holds the reaches of two nets that keep `t.c` from one another. A via
     # keeps its own reach from a track, and from another route's via the larger of the copper's and the holes' spacing.
-    h2h, drill = (getattr(config, k_, 0.0) or 0.0 for k_ in ('hole_to_hole_clearance', 'via_drill'))
     # (the reaches as arrays: a route's cells are stamped a leg at a time, every cell's reach in one step -- the same
     # cells, and the same sets, as one cell at a time, which spent seconds of a plan in Python's set updates)
     def ring(r, steps=False):
@@ -1283,18 +1299,18 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     for t in AT:
         t.sep = track + t.c
         t.c_vt, t.c_vv = max(t.c, k_vt), max(t.c, k_vv)
-        t.r_vs = via / 2.0 + t.c_vt + track / 2.0
-        t.r_vv = max(via + t.c_vv, drill + h2h)
+        t.r_vs = off_track(via, drill, t.c_vt) + track / 2.0
+        t.r_vv = off_via((via, drill), (via, drill), t.c_vv)
         if start_reach is not None:
-            t.r_vv = max(t.r_vv, via + 2 * t.c_vt + track)   # (two starts' vias a track's room apart, on every layer)
+            t.r_vv = max(t.r_vv, 2 * t.r_vs)   # (two starts' vias a track's room apart, on every layer)
         vs_a, vv_a = ring(t.r_vs, steps=True), ring(t.r_vv)
         # EACH VIA KEEPS ITS OWN SIZE'S ROOM: the run's, or the fab floor's (`small`) where a route has that (`tiny`, its
         # places) -- from a track, from the run's via and from the floor's. (In a rule region the floor's keeps the run's room)
         vs_sa, vv_ma, vv_sa = vs_a, vv_a, vv_a
         if small is not None and RG is None:
-            vs_sa = ring(small[0] / 2.0 + t.c_vt + track / 2.0, steps=True)
-            vv_ma = ring(max((via + small[0]) / 2.0 + t.c_vv, (drill + small[2]) / 2.0 + h2h))
-            vv_sa = ring(max(small[0] + t.c_vv, small[2] + h2h))
+            tiny_ = small[0], small[2]
+            vs_sa = ring(off_track(*tiny_, t.c_vt) + track / 2.0, steps=True)
+            vv_ma, vv_sa = (ring(off_via(o_, tiny_, t.c_vv)) for o_ in ((via, drill), tiny_))
         t.vv = vv_a, vv_ma, vv_sa
         t.vs_all, t.vs_all_s = ((np.arange(nL, dtype=np.int64)[:, None] * N + a_[None, :]).reshape(-1)      # (a via: on every layer)
                                 for a_ in (vs_a, vs_sa))
@@ -2431,11 +2447,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         for s, _p in held:
             stamp(s, -1)
         routes = {}
-        via_s, drill_s = (_ground_of(config, small[0], small[2]), small[2]) if small is not None and RG is None else (via, drill)
+        via_s, drill_s = (small[0], small[2]) if small is not None and RG is None else (via, drill)
         for t in AT:
-            t.v_t = [d_ / 2.0 + t.c_vt + track / 2.0 for d_ in (via, via_s)]         # (by a via's size: the run's, the floor's)
-            t.v_v = [[max((a_ + b_) / 2.0 + t.c_vv, (c_ + d_) / 2.0 + h2h) for b_, d_ in ((via, drill), (via_s, drill_s))]
-                     for a_, c_ in ((via, drill), (via_s, drill_s))]
+            sizes_ = (via, drill), (via_s, drill_s)                                  # (by a via's size: the run's, the floor's)
+            t.v_t = [off_track(*z_, t.c_vt) + track / 2.0 for z_ in sizes_]
+            t.v_v = [[off_via(a_, b_, t.c_vv) for b_ in sizes_] for a_ in sizes_]
             t.v_v[0][0] = t.r_vv
             t.rg = RG and RG.at(t.c)
         kept = []                                     # (runs, vias, their box, their classes ..) of the routes kept, as drawn
