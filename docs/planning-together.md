@@ -167,7 +167,8 @@ are part of its routes.
 *Eight memory chips, four on the front and four behind them. Above: each pin routed for
 itself; the board has 552 vias, and one net stays open. Middle: with shared vias, 372
 vias and no net open. Below: as its designer drew it, 247 vias. The winding tracks there
-make the lines equally long. (The board is open hardware, under the Apache License 2.0.)*
+make the lines equally long. (The board is antmicro's open hardware
+[stm32h7-hdmi-board-sodimm](https://github.com/antmicro/stm32h7-hdmi-board-sodimm), Apache License 2.0.)*
 
 It is done where two chips with two rows of pins stand back to back and at least eight
 lines change sides between them, on a board with an inner layer open to signals. There is
