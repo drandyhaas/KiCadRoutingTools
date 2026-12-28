@@ -5574,20 +5574,6 @@ class _RecordingObstacles:
         return getattr(self._real, name)
 
 
-# #625: cache of the expensive per-(own, partner) pad sampling below --
-# the partner-minus-own bad region reduced to its boundary points. It is a
-# pure function of the two pads' geometry (fine is a constant), yet it was
-# recomputed inside EVERY build_base_obstacle_map call: ~48 s per pass on
-# core64_logic's 14 custom-pad solder jumpers (2.16M point_to_pad_distance
-# calls -> 134M segment distances), multiplied by every rescue-rung window,
-# plane-finalize leg and reconcile sub-run rebuild -- hours of CPU on
-# 1.5 mm jumpers. Keyed by pad identity + position + size so a GUI process
-# that reloads an edited board never reuses stale samples. Value:
-# (bad_x, bad_y, bad_keys) post-boundary-reduction, or None when the
-# partner sampling found no in-pad points.
-_TIE_PAIR_SAMPLE_CACHE: Dict[tuple, object] = {}
-
-
 def _tie_pad_key(pad):
     return (pad.component_ref, pad.pad_number, tuple(pad.layers or ()),
             round(pad.global_x, 6), round(pad.global_y, 6),
@@ -5765,26 +5751,18 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
     exemption lets that net's copper pass that pad, whose stamp the corridor
     lifts there.
 
-    KiCad (DRC_ENGINE::IsNetTieExclusion) waives a (track, partner) pair when
-    the pair's deepest contact lies on the track's OWN pad of the group --
-    shallower grazes of the same pair are then not re-flagged (the human
-    cynthion escape leaves the sense tab with an 11um graze past the
-    partner's edge, accepted by kicad-cli). Cell-level equivalent: a
-    centerline cell is corridor-legal iff its copper disc cannot touch
-    partner copper OUTSIDE the own pad (but at a rectangle, where the point
-    of contact below is KiCad's own question and decides alone: an own pad no
-    wider than the track had no way in left) --
+    KiCad (DRC_ENGINE::IsNetTieExclusion) waives a (track, partner) pair where
+    their contact lies on the track's OWN pad of the group, however much of the
+    track's copper lies on the partner beside it. So a cell within the partner
+    stamp's reach is legal where the partner point its copper meets lies on the
+    own pad (check_drc.net_tie_contact_point, the grader's own question): a
+    graze along the partner's side away from the own pad is not waived (#1728).
 
-        dist(cell, partner_minus_own_pad) >= track_half_width
-
-    -- full overlap inside the own pad, graze-only passage beyond it, hard
-    block anywhere the copper would reach partner copper off the own pad.
-    The partner-minus-own region is sampled at 0.01mm (guard = one step).
-    And (#1728) a cell within the partner stamp's reach is legal only when
-    the partner point its copper meets lies on the own pad
-    (check_drc.net_tie_contact_point, the grader's own question): a graze
-    along the partner's side away from the own pad is not waived by KiCad,
-    so the corridor does not open it.
+    That is the whole rule. A second one kept a cell shut wherever the track's
+    disc reached partner copper off the own pad: it held back nothing KiCad
+    reports, and a pad no wider than the track had no way out (2640 tied pads,
+    nine shapes turned and shifted against the grid: 52 shut in for it, now 2,
+    and of the ways laid out of them KiCad reports as many with it as without).
 
     A tie of three pads (one side of it drawn as a circle and a rectangle) has
     two partners for the third, and a cell that is right by the far one may lie
@@ -5794,9 +5772,8 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
     Returns {tied_net_id: {id(partner pad): set[(gx,gy)]}}.
     """
     corridors: Dict[int, dict] = {}
-    fine = 0.01
     try:
-        from check_drc import (point_to_pad_distance, net_tie_contact_point, tie_contact_on_edge,
+        from check_drc import (net_tie_contact_point, pad_copper_gap, tie_contact_on_edge,
                                KICAD_DRC_EPSILON_MM, NET_TIE_CONTACT_EPS)
     except Exception:
         return corridors
@@ -5822,55 +5799,6 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                     pex = partner.size_x / 2 + partner.size_y / 2
                     x0, x1 = partner.global_x - pex, partner.global_x + pex
                     y0, y1 = partner.global_y - pex, partner.global_y + pex
-                    # #625: the (bad_x, bad_y, bad_keys) sampling below is a
-                    # pure function of the two pads -- serve repeat builds
-                    # (rescue windows, finalize legs, reconcile sub-runs)
-                    # from the cache instead of re-sampling ~63k points
-                    # through custom-pad polygon distances every time.
-                    _ck = (_tie_pad_key(own), _tie_pad_key(partner))
-                    if _ck in _TIE_PAIR_SAMPLE_CACHE:
-                        _cv = _TIE_PAIR_SAMPLE_CACHE[_ck]
-                        if _cv is None:
-                            continue
-                        bad_x, bad_y, _bad_packed = _cv
-                    else:
-                        sx = np.arange(x0, x1 + fine, fine)
-                        sy = np.arange(y0, y1 + fine, fine)
-                        SX, SY = np.meshgrid(sx, sy)
-                        SXf, SYf = SX.ravel(), SY.ravel()
-                        in_p = _pad_dist_le_batch(SXf, SYf, partner, 1e-9)
-                        if not in_p.any():
-                            _TIE_PAIR_SAMPLE_CACHE[_ck] = None
-                            continue
-                        px, py = SXf[in_p], SYf[in_p]
-                        out_o = ~_pad_dist_le_batch(px, py, own, 1e-9)
-                        bad_x, bad_y = px[out_o], py[out_o]
-                        # Memory: the dense cells x bad-points distance matrix hit
-                        # GB-scale temporaries (a 1.5mm pad sampled at 0.01mm is
-                        # ~20k points; 7GB footprint on hackrf's NT jumpers).
-                        # Split the test: (a) a cell whose disc CENTER falls in
-                        # the bad region fails by set membership (no distances
-                        # needed); (b) for the rest, the nearest bad point is on
-                        # the region BOUNDARY, so the distance matrix only needs
-                        # boundary points -- identical results, ~100x smaller.
-                        _bad_packed = None
-                        if bad_x.size > 256:
-                            _kx = np.round(bad_x / fine).astype(np.int64)
-                            _ky = np.round(bad_y / fine).astype(np.int64)
-                            # Interior = all 4 lattice neighbors present; test
-                            # via packed int64 keys (np.isin) instead of 4 set
-                            # probes per point. The packed key array replaces
-                            # the old tuple set (item 13): its only other
-                            # consumer, the center-in-region kill below, is
-                            # an np.isin too.
-                            _pk = (_kx << 32) + _ky
-                            _bad_packed = np.sort(_pk)
-                            _boundary = ~(np.isin(_pk + (1 << 32), _bad_packed)
-                                          & np.isin(_pk - (1 << 32), _bad_packed)
-                                          & np.isin(_pk + 1, _bad_packed)
-                                          & np.isin(_pk - 1, _bad_packed))
-                            bad_x, bad_y = bad_x[_boundary], bad_y[_boundary]
-                        _TIE_PAIR_SAMPLE_CACHE[_ck] = (bad_x, bad_y, _bad_packed)
                     # Candidate cells: everything a stamp of this partner's
                     # copper could have blocked (bbox + keep-out reach + 1).
                     reach = half_w + config.clearance + coord.grid_step
@@ -5881,26 +5809,7 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                     GX, GY = np.meshgrid(xs, ys)
                     cxm = GX.ravel() * coord.grid_step
                     cym = GY.ravel() * coord.grid_step
-                    if bad_x.size and not tie_contact_on_edge(partner):
-                        # Chunked min-distance: bounds the temporaries to
-                        # ~chunk x boundary-points instead of one dense
-                        # cells x points matrix.
-                        thr = (half_w + fine) ** 2
-                        ok = np.empty(cxm.shape, dtype=bool)
-                        _B = 2048
-                        for _s in range(0, cxm.size, _B):
-                            d2 = ((cxm[_s:_s + _B, None] - bad_x[None, :]) ** 2 +
-                                  (cym[_s:_s + _B, None] - bad_y[None, :]) ** 2).min(axis=1)
-                            ok[_s:_s + _B] = d2 >= thr
-                        if _bad_packed is not None:
-                            # (a) center-in-region kill (boundary points alone
-                            # under-measure distances for interior cells).
-                            _ckx = np.round(cxm / fine).astype(np.int64)
-                            _cky = np.round(cym / fine).astype(np.int64)
-                            _inside = np.isin((_ckx << 32) + _cky, _bad_packed)
-                            ok &= ~_inside
-                    else:
-                        ok = np.ones(cxm.shape, dtype=bool)
+                    ok = np.ones(cxm.shape, dtype=bool)
                     # #1728: the waiver is LOCAL. A cell inside the partner
                     # stamp's reach is lifted only when the partner point its
                     # copper meets (or grazes) lies on the own pad, as the
@@ -5912,9 +5821,11 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                             config.obstacle_clearance(partner.net_id), partner)
                     except Exception:                         # noqa: BLE001
                         _pcl = config.clearance
-                    _near_idx = np.flatnonzero(ok & _pad_dist_le_batch(
+                    _near_idx = np.flatnonzero(_pad_dist_le_batch(
                         cxm, cym, partner, half_w + _pcl + coord.grid_step))
-                    if _near_idx.size:
+                    if _near_idx.size and pad_copper_gap(own, partner) > NET_TIE_CONTACT_EPS:
+                        ok[_near_idx] = False       # (no point of the partner lies on the own pad)
+                    elif _near_idx.size:
                         _cp = np.array([net_tie_contact_point(partner, cxm[i], cym[i])
                                         for i in _near_idx], dtype=np.float64)
                         # (at a rectangle this very point is KiCad's question; at the other

@@ -3107,6 +3107,18 @@ def net_tie_contact_point(partner_pad, px, py):
     KiCad waives the contact when this lies on the tied net's own pad; the
     grader (_net_tie_span_waived) and the router's net-tie corridor
     (obstacle_map._compute_net_tie_corridors, #1728) both ask it here."""
+    if getattr(partner_pad, 'polygons', None):
+        # (a pad drawn as polygons: their edges, not the rectangle round them)
+        if point_to_pad_distance(px, py, partner_pad) <= 0:
+            return (px, py)
+
+        def on(a, b):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            d2 = dx * dx + dy * dy
+            k = min(1.0, max(0.0, ((px - a[0]) * dx + (py - a[1]) * dy) / d2)) if d2 else 0.0
+            return a[0] + k * dx, a[1] + k * dy
+        return min((on(a, b) for poly in partner_pad.polygons for a, b in zip(poly, [*poly[1:], poly[0]])),
+                   key=lambda q: math.dist(q, (px, py)))
     rot = getattr(partner_pad, 'rect_rotation', 0.0) or 0.0
     dx, dy = px - partner_pad.global_x, py - partner_pad.global_y
     if rot:
@@ -3126,9 +3138,9 @@ def net_tie_contact_point(partner_pad, px, py):
 
 
 def tie_contact_on_edge(partner_pad) -> bool:
-    """Whether KiCad places a net tie's contact on the edge of this PARTNER pad (a rectangle, however turned; measured for the
-    other polygons too, whose edge we do not have) or on the track's centre line (circle, oval, rounded rectangle)."""
-    return getattr(partner_pad, 'shape', '') == 'rect' and not getattr(partner_pad, 'polygons', None)
+    """Whether KiCad places a net tie's contact on the edge of this PARTNER pad (a rectangle, however turned, and a pad drawn as
+    polygons) or on the track's centre line (circle, oval, rounded rectangle)."""
+    return getattr(partner_pad, 'shape', '') == 'rect' or bool(getattr(partner_pad, 'polygons', None))
 
 
 def net_tie_contacts(partner_pad, seg) -> list:

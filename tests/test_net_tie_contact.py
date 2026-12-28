@@ -18,6 +18,8 @@ KiCad.
      cell of the own pad's middle, where a search begins, there is a way out for a
      track as wide as the pad: every cell about it was shut where the track's
      copper, not the contact, came to lie off the own pad, and the net stayed open.
+  3. So at every tie: eight shapes that boards carry, turned, and shifted against
+     the grid: a search of each net, begun where the search begins, gets out.
 
     python3 tests/test_net_tie_contact.py
 """
@@ -62,6 +64,69 @@ ROWS += [('rect', EDGE, ((0.72, -3), (0.72, 3)), 'past the partner', 'reported')
          ('rect', INNER, ((3, 0), (-3, 0)), 'right across', 'reported'), ('rect', INNER, ((-0.2, 0.05), (0.1, 0)), 'begins in the partner, off the own pad', 'reported'),
          ('rect', EDGE, ((3, 0), (0, 0)), 'over the own pad and on into the partner', 'reported'),
          ('roundrect', EDGE, ((3, 0), (0, 0)), 'over the own pad and on into the partner', 'reported')]
+
+
+def side(*pads):
+    return [(sh, x, 0.0, w, h) for sh, x, w, h in pads]
+
+
+# the ties of real boards: the pads of the one side, of the other (shape, x, width, height; all on one line)
+TIES = {'two rectangles apart': (side(('rect', -0.65, 1, 1.5)), side(('rect', 0.65, 1, 1.5))),
+        'two circles apart': (side(('circle', -0.5, 0.5, 0.5)), side(('circle', 0.5, 0.5, 0.5))),
+        'two circles that touch': (side(('circle', -0.127, 0.254, 0.254)), side(('circle', 0.127, 0.254, 0.254))),
+        'two small circles': (side(('circle', 0, 0.2, 0.2)), side(('circle', 0.4, 0.2, 0.2))),
+        'a sense pad on the edge of a shunt\'s': (side(('roundrect', -0.325, 0.8, 0.95)), side(('rect', 0, 0.15, 0.5))),
+        'three pads, 0.2': (side(('circle', -0.2, 0.2, 0.2), ('rect', 0, 0.4, 0.2)), side(('circle', 0.2, 0.2, 0.2))),
+        'three pads, 0.3': (side(('circle', -0.3, 0.3, 0.3), ('rect', 0, 0.6, 0.3)), side(('circle', 0.3, 0.3, 0.3))),
+        'three pads, 0.4': (side(('circle', -0.4, 0.4, 0.4), ('rect', 0, 0.8, 0.4)), side(('circle', 0.4, 0.4, 0.4)))}
+
+
+def shut_in(path, one, two):
+    """[(net side, the tie's turn and shift, grid, track)]: the tied pads a search does not get out of, and how many were asked"""
+    from obstacle_map import build_base_obstacle_map
+    from routing_config import GridCoord, GridRouteConfig
+    from single_ended_routing import _augment_blocked_pad_terminals
+    at = [(turn, dx, dy) for turn in (0, 90) for dx in (0, 0.013, 0.025, 0.04, 0.05) for dy in (0, 0.025)]
+    nets, out = [''], []
+    for i, (turn, dx, dy) in enumerate(at):
+        nets += [f'A{i}', f'B{i}']
+        pads = ''.join(f'  (pad "{1 + k}" smd {sh} (at {x} {y} {turn}) (size {w} {h}) (layers "F.Cu"){" (roundrect_rratio 0.25)" if sh == "roundrect" else ""} '
+                       f'(net {2 * i + 1 + k} "{nets[2 * i + 1 + k]}") (uuid "{i}{k}{j}"))\n' for k, pads_ in enumerate((one, two)) for j, (sh, x, y, w, h) in enumerate(pads_))
+        out.append(f' (footprint "t:tie" (layer "F.Cu") (uuid "f{i}") (at {8 + 8 * (i % 10) + dx} {8 + 8 * (i // 10) + dy} {turn}) (net_tie_pad_groups "1, 2")\n'
+                   f'  (property "Reference" "NT{i}" (at 0 -2) (layer "F.Fab"))\n{pads} )')
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write('(kicad_pcb (version 20241229) (generator "pcbnew") (general (thickness 1.6)) (paper "A3")\n'
+                 ' (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (35 "F.Fab" user))\n (setup (pad_to_mask_clearance 0))\n'
+                 + ''.join(f' (net {i} "{n}")\n' for i, n in enumerate(nets)) + '\n'.join(out)
+                 + '\n (gr_rect (start 0 0) (end 90 30) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "e")))\n')
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(path)
+    bad, asked = [], 0
+    for grid, width in ((0.1, 0.1), (0.1, 0.2), (0.05, 0.2)):
+        cfg, coord = GridRouteConfig(grid_step=grid, clearance=0.1, track_width=width, via_size=0.45, via_drill=0.2, layers=['F.Cu', 'B.Cu']), GridCoord(grid)
+        for i, tie in enumerate(at):
+            for k, its in enumerate((one, two)):
+                if min(min(w, h) for _s, _x, _y, w, h in its) < width - 1e-9:
+                    continue            # (a track wider than the pad: the step's to narrow)
+                net = 2 * i + 1 + k
+                with contextlib.redirect_stdout(io.StringIO()):
+                    m = build_base_obstacle_map(pcb, cfg, [net])
+                    ends = _augment_blocked_pad_terminals([(*coord.to_grid(p.global_x, p.global_y), 0, p.global_x, p.global_y) for p in pcb.pads_by_net[net]],
+                                                          pcb, net, cfg, m)
+                asked += 1
+                (x0, y0), far = ends[0][:2], round(1.6 / grid)
+                seen = {e[:2] for e in ends if not m.is_blocked(e[0], e[1], 0)}
+                todo, gone = list(seen), False
+                while todo and not gone:
+                    gx, gy = todo.pop()
+                    gone = max(abs(gx - x0), abs(gy - y0)) >= far
+                    for c in ((gx + a, gy + b) for a in (-1, 0, 1) for b in (-1, 0, 1)):
+                        if c not in seen and not m.is_blocked(*c, 0):
+                            seen.add(c)
+                            todo.append(c)
+                if not gone:
+                    bad.append(('AB'[k], tie, grid, width))
+    return bad, asked
 
 
 def check(name, ok, got=''):
@@ -129,8 +194,13 @@ def main():
                 if c not in seen and abs(c[0] - 400) < 12 and abs(c[1] - 197) < 12 and not maps[1].is_blocked(*c, 0):
                     seen.add(c)
                     todo.append(c)
-        # Mutation: shut wherever the track's copper reaches the partner off the own pad -- one cell.
+        # Mutation: shut too wherever the track's copper reaches the partner off the own pad (before this) -- one cell.
         check('from the own pad\'s middle a track as wide as the pad gets out', min(y for _x, y in seen) <= 187, f'{len(seen)} cells')
+        print('3. every tied pad has a way out')
+        for name, (one, two) in TIES.items():
+            # Mutation: as above -- the touching circles, the sense pad, and the three pads of 0.2 are shut in.
+            bad, asked = shut_in(os.path.join(td, 'ties.kicad_pcb'), one, two)
+            check(f'{name}: all {asked}', not bad, f'{len(bad)} shut in, {bad[:2]}')
     print('FAILED ' + '; '.join(FAILS) if FAILS else 'ALL PASS')
     return 1 if FAILS else 0
 
