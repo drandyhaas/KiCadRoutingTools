@@ -216,12 +216,14 @@ the routing pipeline applies both so the model and the output file agree.
 > (`prune_redundant_cycles`, `collapse_strict_redundant`) are given `keep_middles`,
 > so that a finished board routed once more stays as it is. `last_look` in the merged
 > `--json-out` and in the GUI's results: `corners` before and after, `ends` taken to a
-> middle, `saved_mm` (below 0: longer), `nets`, `odd_left`.
+> middle, `saved_mm` (below 0: longer), `nets`, `cut` (square corners), `odd_left`.
 > A piece at no multiple of 45 degrees counts in it as long as the way at 0, 45 and 90
 > between its ends, and as more pieces than such a way has (`octolinear_ways`): the line
 > itself is the shortest there is, and none ever went. What no pull reaches, the last bit
 > to a middle off the grid, is taken out where it joins nothing and drawn at such angles
-> otherwise (`pull_straight.odd_bits`); `odd_left` are those with no clear way.
+> otherwise (`pull_straight.odd_bits`); `odd_left` are those with no clear way. A corner
+> that is square still, the whole way across not being free, is cut at 45 degrees as far
+> from it as is clear (`pull_straight.cut_corners`), the two tracks of a pair together.
 
 > **#1261 -- KiCad-locked copper is read-only to every cleanup pass.** A
 > `(locked yes)` segment or via, or copper a `sense:` group holds (#1279) --
