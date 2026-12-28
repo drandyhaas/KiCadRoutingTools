@@ -8,14 +8,15 @@ printed "Length matching group: no nets routed this run, skipping", wrote no
 `member_status` (docs/length-matching.md promises one per member) and named
 no remedy, while the pair shipped 0.500 mm out of its 0.127 mm group.
 
-The board is run32's placed_v2; step 1 routes the pair single-ended (P 9.550,
-N 10.025 mm, to the middles of their pads), step 2 names it in a group alongside
-a net that still routes.
+The board is run32's placed_v2; step 1 routes the pair single-ended (P half a
+millimetre shorter than N), step 2 names it in a group alongside a net that still
+routes.
 
 Rows:
   1. step 2 exits 0 (disclosed, not refused);
   2. its JSON_SUMMARY group carries member_status: N `matched`, P
-     `unmatched_board_copper` with its shortfall;
+     `unmatched_board_copper` with its shortfall; both lengths are those of
+     the copper the step was given;
   3. the skip lines -- route.py's and the matcher's -- name --force-reroute
      with the group's members;
   4. the unmatched group is NOT recorded protected (#521), so a later glob
@@ -23,7 +24,10 @@ Rows:
 
     python3 tests/test_1762_board_copper_group_status.py
 """
+import contextlib
+import io
 import json
+import math
 import os
 import shutil
 import sys
@@ -36,6 +40,7 @@ ROOT = os.path.dirname(TESTS)
 sys.path.insert(0, TESTS)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
+from kicad_parser import parse_kicad_pcb                        # noqa: E402
 from run_utils import check as run_check, evidence, tool        # noqa: E402
 
 FAILS = []
@@ -52,6 +57,14 @@ def check(name, cond, detail=''):
 def py(*argv):
     return run_check([sys.executable, '-B', '-X', 'utf8'] + [str(a) for a in argv],
                      accept=True)
+
+
+def drawn(board, net):
+    """mm of the net's tracks on the board"""
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(board)
+    return sum(math.dist((s.start_x, s.start_y), (s.end_x, s.end_y)) for s in pcb.segments
+               if pcb.nets[s.net_id].name == net)
 
 
 def main():
@@ -80,8 +93,11 @@ def main():
         sp = ms.get(P) or {}
         check("P is unmatched_board_copper with its shortfall",
               sp.get('status') == 'unmatched_board_copper'
-              and abs((sp.get('shortfall_mm') or 0) - 0.475) < 0.01
+              and (sp.get('shortfall_mm') or 0) > 0.127
               and abs(sp['target_mm'] - sp['length_mm'] - sp['shortfall_mm']) < 0.002, str(sp))
+        on_board = {n: drawn(se, n) for n in (P, N)}
+        check("both lengths are those of the copper the step was given",
+              all(abs(on_board[n] - (ms.get(n) or {}).get('length_mm', 0)) < 0.002 for n in (P, N)), str(on_board))
         print("3. the skip lines name the re-route")
         want = f"--force-reroute and --length-match-group '{P}' '{N}'"
         check("route.py's already-connected NOTE names it",
