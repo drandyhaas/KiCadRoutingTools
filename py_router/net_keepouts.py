@@ -1398,11 +1398,17 @@ class _Recorder:
 
 def _binding(pcb_data, net_ids: Iterable[int]) -> Tuple[int, ...]:
     """Indices of the keep-out REGIONS that bind any of `net_ids` (a layer
-    ban is no region: `config_for_nets` honours it)."""
+    ban is no region: `config_for_nets` honours it).
+
+    What a contact finger keeps free it keeps for its own net's way in, and the
+    two nets of a pair come to their two fingers side by side: so such a region
+    binds nets that go together only if it is none of theirs. Closed to a pair
+    for its other line's sake, the two columns of a pair's fingers left it no
+    place to start from within reach of a card edge."""
     kos = getattr(pcb_data, '_net_keepouts', None) or []
-    names = [getattr(pcb_data.nets.get(nid), 'name', '') for nid in set(net_ids) if nid]
-    return tuple(i for i, ko in enumerate(kos)
-                 if not ko.get('layer_ban') and any(n and binds(ko, n) for n in names))
+    names = [n for n in (getattr(pcb_data.nets.get(nid), 'name', '') for nid in set(net_ids) if nid) if n]
+    return tuple(i for i, ko in enumerate(kos) if names and not ko.get('layer_ban')
+                 and (all if ko.get('finger_band') in ('column', 'exit', 'place') else any)(binds(ko, n) for n in names))
 
 
 def _stamper(pcb_data, idx: Tuple[int, ...]):

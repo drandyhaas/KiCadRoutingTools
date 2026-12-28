@@ -27,7 +27,10 @@ a shorter presence finger in line with the others.
   4. check_drc grades a via in the strip, another net's track in a column and
      a finger's own track past its outer end as `keepout` rows
      (`finger_band` via / column / tail), each accepted `inherited-keepout`
-     with the board itself as `--baseline`.
+     with the board itself as `--baseline`;
+  5. the two nets of a pair whose fingers stand side by side: neither column of
+     theirs is closed to the two together, every other net's is, and the via
+     strip and both tails bind them as they bind each alone.
 
     python3 tests/test_2022_finger_band.py
 """
@@ -259,12 +262,31 @@ def grade(tmp):
        f"{len(rows2)} violation(s), {len(acc2)} accepted")
 
 
+def pair(tmp):
+    print('5. a pair at its two fingers')
+    from net_keepouts import _binding, derive_finger_bands
+    pcb = parse(write_board(os.path.join(tmp, 'pair.kicad_pcb')))
+    pcb._net_keepouts = derive_finger_bands(pcb)
+    ids = {n.name: i for i, n in pcb.nets.items()}
+
+    def bound(*names):
+        its = [pcb._net_keepouts[i] for i in _binding(pcb, [ids[n] for n in names])]
+        return {(k['finger_band'], k['pad']) for k in its if k['finger_band'] in ('column', 'tail')}
+    both = bound('N2', 'N3')
+    ok("neither column of the two is closed to them, every other finger's is",
+       {p for b, p in both if b == 'column'} == {'1', '4'}, str(sorted(both)))
+    ok('both tails bind them', {p for b, p in both if b == 'tail'} == {'2', '3'}, str(sorted(both)))
+    ok("one of the two alone keeps off the other's column (control)",
+       ('column', '3') in bound('N2') and ('column', '2') in bound('N3'), str((sorted(bound('N2')), sorted(bound('N3')))))
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         derive(tmp)
         controls(tmp)
         route(tmp)
         grade(tmp)
+        pair(tmp)
     if failures:
         print(f"FAIL: {len(failures)} check(s)")
         sys.exit(1)

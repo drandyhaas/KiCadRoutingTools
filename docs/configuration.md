@@ -1318,8 +1318,10 @@ ground free in front of each finger of a mating edge connector, without being to
   supply finger has one, since it reaches its plane by a via alone, and so has every finger that
   faces another net, where the column is at least 0.85 mm wide.
 
-A finger whose net goes nowhere else keeps none of these. They are preferences of the router,
-not rules of the board: `check_drc` does not grade them. `KICAD_FINGER_EXITS=0` turns them off.
+The two nets of a differential pair, routed as one, count as one at their two fingers: neither
+finger's column is closed to them. A finger whose net goes nowhere else keeps none of these.
+They are preferences of the router, not rules of the board: `check_drc` does not grade them.
+`KICAD_FINGER_EXITS=0` turns them off.
 (`net_keepouts.derive_finger_bands`. Over the nine boards of the test corpus that have a card
 edge, the autorouter left two nets fewer open with them, and none more.)
 
