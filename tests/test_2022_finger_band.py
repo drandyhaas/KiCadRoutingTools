@@ -30,12 +30,18 @@ a shorter presence finger in line with the others.
      with the board itself as `--baseline`;
   5. the two nets of a pair whose fingers stand side by side: neither column of
      theirs is closed to the two together, every other net's is, and the via
-     strip and both tails bind them as they bind each alone.
+     strip and both tails bind them as they bind each alone;
+  6. a pair is looked for with both its lines out of another net's column. The
+     map held off the pair's middle alone, half the pair's pitch too little:
+     the search came by the shorter way, beside the strip, with one line in the
+     first finger's column, the check behind it refused the pair, and the longer
+     way that was free was never asked for.
 
     python3 tests/test_2022_finger_band.py
 """
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -280,6 +286,26 @@ def pair(tmp):
        ('column', '3') in bound('N2') and ('column', '2') in bound('N3'), str((sorted(bound('N2')), sorted(bound('N3')))))
 
 
+def both_lines(tmp):
+    print('6. a pair beside the strip')
+    # (the columns begin at x = 5.0; a pair 0.2 mm wide with a 0.2 mm gap reaches 0.3 mm to either side of its middle.
+    # A wall across its way ends 0.1 mm too near the strip for it, and leaves it room at the other end, farther off)
+    path = write_board(os.path.join(tmp, 'both.kicad_pcb'), extra=''.join(
+        [_pad(ref, x, y, net) for ref, x, y, net in (('U3', 2.6, 5, 'A_P'), ('U4', 4.0, 5, 'A_N'),
+                                                     ('U5', 2.6, 18.5, 'A_P'), ('U6', 4.0, 18.5, 'A_N'))]
+        + [_segment(1.75, 15, 4.175, 15, 'F.Cu', 'N4')]))
+    out, said = os.path.join(tmp, 'both_out.kicad_pcb'), os.path.join(tmp, 'both.json')
+    r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route_diff.py'), path, out,
+                        '--nets', 'A_P', 'A_N', '--layers', 'F.Cu', '--track-width', '0.2', '--clearance', '0.2',
+                        '--diff-pair-gap', '0.2', '--grid-step', '0.05', '--via-size', '0.5', '--via-drill', '0.3'],
+                       capture_output=True, text=True, timeout=300)
+    laid = [json.loads(l[len('JSON_SUMMARY:'):]).get('routed_diff_pairs') for l in r.stdout.splitlines() if l.startswith('JSON_SUMMARY:')]
+    ok('the pair is laid as a pair, by the way that is free', laid[-1:] == [['A']], f'exit {r.returncode}, {laid}')
+    if os.path.isfile(out):
+        rows = [x for x in band_rows(out)[0] if x['net1'] in ('A_P', 'A_N')]
+        ok("... with neither line in a finger's column", not rows, str(rows))
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         derive(tmp)
@@ -287,6 +313,7 @@ def main():
         route(tmp)
         grade(tmp)
         pair(tmp)
+        both_lines(tmp)
     if failures:
         print(f"FAIL: {len(failures)} check(s)")
         sys.exit(1)

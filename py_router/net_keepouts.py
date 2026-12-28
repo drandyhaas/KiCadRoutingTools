@@ -1418,27 +1418,27 @@ def _stamper(pcb_data, idx: Tuple[int, ...], whole: bool = False):
     ``whole``: not cut to the bounds of the map asked for (a window's)."""
     from obstacle_map import add_rule_area_keepout_obstacles
     from routing_config import extra_past_scalar
-    kos = pcb_data._net_keepouts
+    kos = [pcb_data._net_keepouts[i] for i in idx]
     # mask_keepouts=False: the board's own map stamps the mask artwork; this
     # pass adds only the net-filtered keep-outs
-    plain = [kos[i] for i in idx
-             if not kos[i].get('edge_band') and not kos[i].get('part_clearance')]
-    parts = [kos[i] for i in idx if kos[i].get('part_clearance')]
+    areas = [ko for ko in kos if not ko.get('edge_band')]
     shim = SimpleNamespace(board_info=SimpleNamespace(
-        keepouts=plain + parts,
+        keepouts=areas,
         board_bounds=None if whole else getattr(pcb_data.board_info, 'board_bounds', None),
         mask_keepouts=False))
-    bands = [kos[i] for i in idx if kos[i].get('edge_band')]
+    bands = [ko for ko in kos if ko.get('edge_band')]
 
     def stamp_into(sink, cfg):
-        if parts:
-            # a part's clearance region (#2071) carries its own clearance,
-            # which replaces the config's -- and with it the member offset a
-            # centreline config folds into its clearance, so that is added back
-            off = float(getattr(cfg, 'edge_extra_clearance', 0.0) or 0.0)
-            shim.board_info.keepouts = plain + [
-                dict(ko, clearance=ko['clearance'] + off) for ko in parts]
-        if shim.board_info.keepouts:
+        # a region with a clearance of its own (a part's, #2071; the 0 of a finger
+        # strip's; a converter's way) takes that in place of the config's -- and with
+        # it the member offset a centreline config folds into its clearance, so that
+        # is added back: held off the pair's middle alone, the search came by ways with
+        # one line inside the region, and the check behind it refused the pair
+        off = float(getattr(cfg, 'edge_extra_clearance', 0.0) or 0.0)
+        if off:
+            shim.board_info.keepouts = [ko if ko.get('clearance') is None else
+                                        dict(ko, clearance=ko['clearance'] + off) for ko in areas]
+        if areas:
             # a centreline config's clearance carries the member half-pitch's
             # scalar; what a layer's own half-pitch adds past it rides here
             add_rule_area_keepout_obstacles(
