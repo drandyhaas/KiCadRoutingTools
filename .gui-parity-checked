@@ -1,4 +1,19 @@
-b51498d91dfbcf7af6cf850028e6ba60b09e7f7c 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+927a4121c650507fd7b236b27cffdb6eda361b71 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 927a4121c: b51498d91..HEAD is four pieces of work: supplies and other nets of a wider net class are planned with all the others, each at its
+  own class's clearance, and what stays narrow is named (#1983, #1872, #2001); KiCad 10's tuning profiles size nets and pairs layer by layer (#1936, #2222); the
+  run says whether a DDR memory is routed as it should be; custom rules by sheet and by field, nets a rule allows no via, and a pair's gap by rule (#865, #2268).
+(A) Flags: `--clearance` at match_lengths.py and pull_straight.py, which autoroute.py passes them under --board-rules, on both fronts the same chain; the new
+  tool check_memory.py reads a board and changes nothing. No routing command has a new flag, no default changed.
+(B) Engine parameters: none new at a front. Profiles, classes' clearances, bans on vias and rules by sheet are read inside the shared engines, from the project and
+  the .kicad_dru the plugin's PCBData names by source_path (DesignRules, net_keepouts.rule_regions, plan_together.plan_base).
+(C) In the plugin: the Autorouter tab shows the memory's verdict in the words of autoroute.py's closing lines; the Fanout tab's help says that a ground or a supply
+  left out of a ball array's nets is dropped to vias. Two new gates: test_1936_profile_pair_gui (the Differential tab builds a profile's pair as
+  route_diff.py does) and test_1936_profile_width_constraint (our width against KiCad's own answer).
+GATES RUN on this code, all 114 of them, in KiCad 10.0.6 on five Macs: 112 pass, and the two that ask git in a checkout. Suite on Macs with KiCad: 2051
+  pass, the 18 that ask git in a checkout; 0 failed. The autorouter on 391 corpus boards against d3fa1a6f0: 384 the same copper, five of the other seven have a
+  DDR memory (its strobes are drawn out first), one has 3 vias fewer, one is v0.25.2's to the piece; open nets 114 = 114, no new kind of violation. 17
+  boards with their net classes kept, before and after: open nets 54 > 24, vias 2997 > 2019. tests/release/check_docs.py: 0 findings.
+b51498d91dfbcf7af6cf850028e6ba60b09e7f7c 2026-12-27
 Follow-up through b51498d91: c33d9556f..HEAD is the release's own two commits and ten more: the last lengths step draws the two lines of each fast pair
   equally long and names the pairs it cannot mend (#1980, #2207); why KiCad calls a pair uncoupled is said under its row (#2214, #2218); a curve that
   lies in a pad is measured; the fill model of a pour is kept by its runs, and whoever asks whether a net is joined hands the board over (#2173).
