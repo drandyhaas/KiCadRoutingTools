@@ -171,7 +171,9 @@ otherwise excluded from the obstacle map and the offset P/N tracks could cross
 the partner polarity's pad mid-route. Capsule-shaped corridors from each
 pad-pair center out past the setback position, which is counted from the end of
 the pads, stay open so the route can still reach its endpoints and fan out to the
-pads.
+pads. The straight line between the two pads is closed while the pair is routed,
+on their layer: with both sides open a way could lead through between them, one
+track over the other's pad, and round again.
 
 ### Bare-Pad Target on a Different Layer (Connector Fanout)
 
@@ -372,7 +374,7 @@ For each angle:
 
 A long bare pad launches from its edge rather than its centre, and the setback is then pulled in by the same distance so the setback point stands where a centre launch would put it.
 
-The first distance with a clear angle wins (0° is preferred unless it sits too close to a neighbouring stub). If no distance works, the ladder is re-run with the launch direction rotated 90°, −90° and 180°, so a terminal buried in a dense row can launch sideways or backwards; such a launch routes like a flipped end (it must wrap around its endpoint).
+The first distance with a clear angle wins (0° is preferred unless it sits too close to a neighbouring stub). If no distance works, the ladder is re-run with the launch direction rotated 90°, −90° and 180°, so a terminal buried in a dense row can launch sideways or backwards; such a launch routes like a flipped end (it must wrap around its endpoint). A launch backwards that would end over the pair's own pads is left out: the opposite side, from its own end of the pads, takes its place.
 
 A pulled-in launch has two far rungs as well, tried straight and then rotated, only once the whole ladder has failed in every direction (#1736). They stand where a centre launch's 1.5× and 2× rungs stand: half and one configured setback past the pulled-in setback. 1.5× and 2× of the pulled-in setback leave even the outermost rung within a third of a millimetre of a long pad's edge, short of where a pair priced at its layer width clears the pads beside its own. They come last because a far launch, tried with the ladder, wins over the rotated launch that routes such a pair better.
 

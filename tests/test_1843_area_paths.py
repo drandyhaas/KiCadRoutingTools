@@ -139,6 +139,7 @@ REGISTRY = {
     'single_ended_routing.py:_route_multipoint_taps_impl._register_inprogress_via': ('exempt', 'same-net ring'),
     'obstacle_map.py:add_connector_region_via_blocking': ('exempt', "a pair's own breakout corridor"),
     'diff_pair_routing.py:_route_hybrid_leg': ('exempt', "the pair's own partner (the pair gap)"),
+    'diff_pair_routing.py:_route_diff_pair_keepouts': ('exempt', "the line between a pair's own two pads, closed while it is routed"),
     'net_keepouts.py:_EdgeBandSink._cells': ('exempt', 'edge band'),
     'net_keepouts.py:_EdgeBandSink._vias': ('exempt', 'edge band'),
     'net_keepouts.py:_block_regions': ('exempt', 'net-filtered keep-out area'),

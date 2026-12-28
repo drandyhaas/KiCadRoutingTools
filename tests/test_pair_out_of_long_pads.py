@@ -5,12 +5,18 @@ The pair's own pads are obstacles to its centre line but for a way in at each
 end. That way was measured from the pads' middle, 0.75 mm or so, while the pair
 sets out from their end (#165): at pads longer than about a millimetre (M.2, FFC
 and DIMM connectors, card edges, castellated modules) it stood in its own
-keep-out at every distance, and the pair went by single legs or not at all.
+keep-out at every distance, and the pair went by single legs or not at all. And
+open from the middle on both sides, the way led through between the two pads: a
+search went through, round in a loop and in from the far side, one track over the
+other's pad, and the pair was thrown away. So did one that set out backwards, from
+one end of the pads over the pads themselves.
 
 On a board written here, two connectors of two rows, their pads 0.3 x 2.4 mm at
 0.5 mm:
 
-1. The way beyond either end of the pads is open.
+1. The way beyond either end of the pads is open; the line between the two pads is
+   closed while the pair is routed, on their layer, and only then; two pads with
+   room for the pair between them are none of that.
 2. Pads that face each other: the pair is coupled from its pads on, by the
    ordinary route.
 3. Pads whose outer side is shut by the board's edge: it leaves on the inner side
@@ -32,6 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
+import diff_pair_routing as D                                              # noqa: E402
 from kicad_parser import parse_kicad_pcb                                   # noqa: E402
 from routing_config import GridCoord, GridRouteConfig                      # noqa: E402
 from run_utils import check as run_check, evidence                         # noqa: E402
@@ -93,6 +100,23 @@ def test_way_in(work):
     ok('beyond the end that faces the other part it is open', not any(shut(LONG / 2 + 0.05, LONG / 2 + 0.6)), shut(LONG / 2 + 0.05, LONG / 2 + 0.6))
     ok('and beyond the other end', not any(shut(-LONG / 2 - 0.05, -LONG / 2 - 0.6)), shut(-LONG / 2 - 0.05, -LONG / 2 - 0.6))
 
+    pair, seen = D.DiffPairNet(base_name='/D', p_net_id=1, n_net_id=2, p_net_name='/D_P', n_net_name='/D_N'), []
+
+    def between(layer):
+        gy = round(y / 0.05)
+        return [m.is_blocked(gx, gy, layer) for gx in range(round(pads[0].global_x / 0.05), round(pads[1].global_x / 0.05) + 1)]
+    had = D._route_diff_pair_bound
+    D._route_diff_pair_bound = lambda *a, **k: seen.append((all(between(0)), any(between(1))))
+    try:
+        D._route_diff_pair_keepouts(pcb, pair, config, m)
+    finally:
+        D._route_diff_pair_bound = had
+    ok('while the pair is routed the line between its two pads is closed, on their layer', seen == [(True, False)], seen)
+    ok('...and only then', not all(between(0)), between(0))
+    for q in pcb.footprints['J1'].pads + pcb.footprints['J2'].pads:
+        q.global_x += 1.5 * (q.net_id == 2)
+    ok('two pads with room for the pair between them: nothing is closed', D._between_own_pads(pcb, pair, config) is None)
+
 
 def pair_step(src, dst):
     r = run_check([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route_diff.py'), src, dst, '--nets', '/D_P', '/D_N',
@@ -126,11 +150,23 @@ def test_from_the_vias(work):
     ok('...and joined to the pads', 'ALL NETS FULLY CONNECTED' in r.stdout, r.stdout[-400:])
 
 
+def test_not_back_over_its_pads():
+    had, config = D._find_open_positions, GridRouteConfig(layers=['F.Cu'], track_width=0.1, clearance=0.1, diff_pair_gap=0.1, grid_step=0.05)
+    D._find_open_positions = lambda x, y, dx, dy, layer, s, *a, **k: [(0, 0, dx, dy, 0.0, 9.0)] if dy < -0.9 else []      # (open behind alone)
+    try:
+        found = [bool(D._find_open_positions_laddered(0.0, 0.0, 0.0, 1.0, 0, 0.5, 0.25, 'source', ['F.Cu'], 0.1, config, None, None,
+                                                      GridCoord(0.05), [], quiet=True, behind=back)[0]) for back in (0.0, LONG)]
+    finally:
+        D._find_open_positions = had
+    ok('no launch backwards that ends over the own pads (one from a stub may)', found == [True, False], found)
+
+
 def main():
     work = tempfile.mkdtemp(prefix='krt_long_pads_')
     try:
         test_way_in(work)
         test_routes(work)
+        test_not_back_over_its_pads()
         test_from_the_vias(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
