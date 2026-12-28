@@ -105,11 +105,11 @@ with tempfile.TemporaryDirectory() as td:
     json.dump({'1': [1, 12.0, 4, 1.0]}, open(os.path.join(g, 'starts', '1.json'), 'w'))
     open(os.path.join(td, 'G.bus', 'group.log'), 'w').write('\n'.join([
         'group ends: 1 buses -- U2',
-        '  START 0 (by name): (what must not be, vias + 2 x dips, crossings) (0, 9.5, 2)',
-        '  START 1 (by place across the trunk at the source): (what must not be, vias + 2 x dips, crossings) (1, 12.0, 4)',
-        '  START 4 (by rivers): (what must not be, vias + 2 x dips, crossings) (0, 8.0, 3)',
+        '  START 0 (by name): (what must not be, what it will cost in vias, pairs out of order on one layer) (0, 9.5, 2)',
+        '  START 1 (by place across the trunk at the source): (what must not be, what it will cost in vias, pairs out of order on one layer) (1, 12.0, 4)',
+        '  START 4 (by rivers): (what must not be, what it will cost in vias, pairs out of order on one layer) (0, 8.0, 3)',
         '  the best of 3 starts, searched 2 at once: 4 (by rivers)  [12.5 s]',
-        '  START 4 (by rivers): (what must not be, vias + 2 x dips, crossings) (0, 8.0, 3)  -- its state as its own '
+        '  START 4 (by rivers): (what must not be, what it will cost in vias, pairs out of order on one layer) (0, 8.0, 3)  -- its state as its own '
         'process found it, put on the arrays here',
         'PAIR OF ARRAYS U1 -> U2: 6 legs; the best of 1 start(s) 4 (by rivers), (0, 8.0, 3); not out 0; ENDS FOUND IN 0.3 s',
         '  U1: 10 supply balls -- 8 vias (0 finer, in a pad), 12 stubs and straps, 1 left unserved',
@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory() as td:
         '  the field walls in 1 pad(s) later routes must reach -- C1.2 (/P1V): the site(s) (11.50, 21.00) left to no '
         'other net\'s via  [0.2 s]',
         '  ...the field laid again with 1 more site(s) left to those pads\' own nets (round 2)',
-        '  START 4 (by rivers): (what must not be, vias + 2 x dips, crossings) (0, 7.5, 2)',
+        '  START 4 (by rivers): (what must not be, what it will cost in vias, pairs out of order on one layer) (0, 7.5, 2)',
         'PAIR OF ARRAYS U1 -> U2: 6 legs; the best of 1 start(s) 4 (by rivers), (0, 7.5, 2); not out 0; ENDS FOUND IN 1.0 s',
         '  U1: 10 supply balls -- 9 vias (0 finer, in a pad), 11 stubs and straps, 0 left unserved',
         '  U2: 6 of 6 nets with both ends; teeth by layer {\'F.Cu\': 5, \'B.Cu\': 1}, berths {\'F.Cu\': 6}, ends on two layers 1',

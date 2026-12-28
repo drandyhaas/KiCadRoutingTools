@@ -23,7 +23,10 @@ The array in the middle, one connector far to its east, the other close on its w
 12. WHAT IS THE SAME IN ALL THE STARTS STANDS ONCE: the two buses read the board between the parts once for both; the starts one at a time, two or four, end alike to the last place; and
     a copy that writes to a table all of them read ends by an error that says so, with nobody's numbers changed;
 13. LAID ONCE MORE FROM THE NEXT BEST START (group_ends.py --after=the folder of the lay before): nothing is searched, the field is that of the best start that the first lay did not lay, every net with
-    both its ends, its worth what its own search had found; a start that leaves more that must not be than the one laid is none to go on with.
+    both its ends, its worth what its own search had found; a start that leaves more that must not be than the one laid is none to go on with;
+14. WHICH START IS LAID, ON TWO LAYERS: the one that will cost the fewest vias, counted (one_sides.worth): those at its ends, one for each lane whose two ends stand on two layers, and one for each two
+    lanes out of order on one layer, whether of one bus or of two; nothing for a run beside small parts, which the lanes' route has no price for there. By what the search pays to lead a lane somewhere
+    the starts stood in the wrong order for one pair of laid boards in three. Over more layers the search's prices stand.
 """
 import contextlib
 import io
@@ -278,6 +281,52 @@ with tempfile.TemporaryDirectory() as td:
     check('8. ...and the field is worth what those ways owe where they meet', w3[2] == 0 and w2[2] == int(one) and (w2[1] > w3[1] or w2[0] > w3[0]) == one, (w2, w3, one))
     for l, v in were.items():
         far[l]['way'] = v
+
+    class Past:
+        """the ways to a part, `n` groups of small parts beside each of them on its layer"""
+        def __init__(self, W, n):
+            self.W, self.n = W, n
+
+        def __getattr__(self, name):
+            return getattr(self.W, name)
+
+        def passes(self, L):
+            return np.full(np.shape(self.W.length(L)), self.n)
+
+    def read_on(layers, n=0):
+        """the field's worth as one of the `layers`' number, `n` groups of small parts beside every way"""
+        were_ = [(x.layers, dict(x.way_to)) for x in xs]
+        for x, (_all, to) in zip(xs, were_):
+            x.layers = layers
+            x.way_to.update({r: (run_, SI.priced(x, Past(W_, n))[1], Past(W_, n), at_) for r, (run_, _cost, W_, at_) in to.items()})
+        try:
+            return SI.worth_of(xs)[0]
+        finally:
+            for x, (all_, to) in zip(xs, were_):
+                x.layers = all_
+                x.way_to.update(to)
+
+    four = xs[0].layers
+    two, w4 = four[:2], read_on(four)
+    w = read_on(two)
+    lanes_ = sum(len(x.legs) for x in xs)
+    ends = sum((a['via'] is not None) + (far[l]['via'] is not None) + (a['exit'][0] != far[l]['exit'][0]) for x in xs for l in x.legs for a in (x.A.routes[l],))
+    hung_, late_ = (sum(n) for n in zip(*((sum(t[4] is not None for t in R.told[1] if isinstance(t[5], tuple)), len(getattr(R, 'later', ()))) for x in xs for R in x.Rs)))
+    check('14. on two layers a field is worth its vias: at its ends and at the pads that hang on its lanes, one for each pair out of order, two for a pad left to a later step', ends > 0
+          and abs(w[1] - ends - hung_ - w[2] - 2 * late_) < 1e-9, (w, ends, hung_, late_))
+    check('14. ...a run beside small parts nothing, as the lanes\' route has it there; over four layers its two vias a lane', read_on(two, 1) == w and len(four) == 4
+          and abs(read_on(four, 1)[1] - w4[1] - 2 * lanes_) < 1e-9, (w, read_on(two, 1), w4, read_on(four, 1), lanes_))
+    on_ = {l: on for x in xs for l, (on, _free) in SI.between(x, {k: n_ for y in xs for k, n_ in y.nid.items()}).items()}
+    pair_ = next(((l, m) for x in xs for l in x.legs for m in x.legs if l < m and set(on_[l]) & set(on_[m]) and far[l]['exit'][0] == far[m]['exit'][0]), None)
+    if pair_ is None:
+        raise SystemExit(f'BROKEN TEST: no two lanes of one bus on one layer: {on_}')
+    l, m = pair_
+    far[l]['exit'], far[m]['exit'] = far[m]['exit'], far[l]['exit']
+    w5 = read_on(two)
+    far[l]['exit'], far[m]['exit'] = far[m]['exit'], far[l]['exit']
+    check('14. ...two lanes of one bus that come in at each other\'s places: a via more for each pair then out of order', w5[2] > w[2] and abs(w5[1] - w[1] - (w5[2] - w[2])) < 1e-9, (w, w5))
+    seen_ = {0: [0, 60.0, 2, 900.0], 1: [0, 58.0, 9, 950.0], 2: [1, 40.0, 0, 800.0], 3: [0, 58.0, 9, 951.0]}
+    check('14. ...and the start with the fewest is laid, but none that leaves more that must not be', LG.best_of(seen_) == 1 and LG.best_of({k: v for k, v in seen_.items() if k != 1}) == 3, LG.best_of(seen_))
 
 with tempfile.TemporaryDirectory() as td:
     said, plans, grp, caps, inp = group(td, board(WITH), PROJECT)
