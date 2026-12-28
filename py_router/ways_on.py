@@ -168,8 +168,7 @@ class _Ground:
     def _window(self, net_id, cx, cy, half, half_y, step, more=((), ()), lifted=False):
         """(a map of its own of what is a wall to that net in a window of the board on a grid of `step`, with the copper `more` laid as well; the window's
         board; its config; its grid; what of a list of cells lies in it). Its sides are walls: past them stands none of the copper. `lifted`: the map the
-        rescue routes this one net on, which has what is no wall to it taken off (what its own part draws round its pad), and no hole rule, which the
-        rescue's last rung drops"""
+        rescue routes this one net on, which has what is no wall to it taken off (what its own part draws round its pad)"""
         from net_rescue import _pristine_rescue_map
         from obstacle_map import build_base_obstacle_map
         from plane_pad_tap import make_local_window
@@ -179,7 +178,7 @@ class _Ground:
         view.segments, view.vias = ([o for o in its_ if not self.good or o.net_id in stays or o.net_id not in w.asked or is_immutable_copper(o)] + list(new)
                                     for its_, new in zip((w.pcb.segments, w.pcb.vias), more))
         view = make_local_window(view, cx, cy, half, half_y)
-        config, at = replace(w.config, grid_step=step, **({'hole_rules': None} if lifted else {})), GridCoord(step)
+        config, at = replace(w.config, grid_step=step), GridCoord(step)
         on = _pristine_rescue_map(view, SimpleNamespace(), config, net_id, None, None) if lifted else build_base_obstacle_map(view, config, [net_id])
         x0, y0, x1, y1 = view.board_info.board_bounds
         (i0, j0), (i1, j1) = at.to_grid(x0, y0), at.to_grid(x1, y1)

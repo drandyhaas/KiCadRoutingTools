@@ -241,7 +241,7 @@ def main():
     got = {}
     for more in (0.0, 0.03):
         ruled = GridRouteConfig(**CONFIG)
-        ruled.hole_rules = SimpleNamespace(pad_value=lambda pad, layer, far=floor + more: far) if more else None
+        ruled.hole_rules = SimpleNamespace(pad_value=lambda pad, layer, kind='track', far=floor + more: far) if more else None
         b = board([bit], pads=[*ends_, hole])
         b.footprints = {'H': SimpleNamespace(pads=[hole])}
         turned, left = turn_odd_tracks(b, ruled, {1}, 0.1)

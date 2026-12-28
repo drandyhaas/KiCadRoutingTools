@@ -829,7 +829,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
 
     from check_drc import copper_keepout_gate, FilledCopperGate
     _ko_refuses = copper_keepout_gate(pcb_data)
-    _area_cfg = config if getattr(config, 'area_clearance', None) is not None else None
+    _area_cfg = config if _rules_by_place(config) else None
     _close_fills = FilledCopperGate(pcb_data)
 
     def clears(nid, x1, y1, x2, y2, layer, w):
@@ -5415,10 +5415,11 @@ def weld_redundant_grazing_detours(results, pcb_data: PCBData, scope_net_ids=Non
             return clearance
         return max(clearance, net_clearances.get(nid, clearance))
 
-    # #1843: `config` carries the board's area clearance rules; only they
-    # are read from it here (a rule area binds a pair at its value)
+    # #1843: `config` carries the board's area clearance rules (a rule area
+    # binds a pair at its value) and its hole rules; without either it is not
+    # read here
     _area = getattr(config, 'area_clearance', None) if config is not None else None
-    _area_cfg = config if _area is not None else None
+    _area_cfg = config if _rules_by_place(config) else None
     _fs_area = {}
 
     def _area_rows(layer, arr):
@@ -6725,9 +6726,9 @@ def nudge_grazing_octolinear(results, pcb_data: PCBData, scope_net_ids=None,
         for s in r.get('new_segments') or []:
             routed_seg_result[id(s)] = r
 
-    # #1843: the detector reads a rule area's value too (only the area rules
-    # come from `config` here, so a board without one is graded as before)
-    _area_cfg = config if getattr(config, 'area_clearance', None) is not None else None
+    # #1843: the detector reads a rule area's value too, and a hole rule's
+    # (a board without either is graded as before)
+    _area_cfg = config if _rules_by_place(config) else None
 
     def grazes(s):
         eff = eff_clr(s.net_id)
@@ -7152,34 +7153,20 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
         return not len(near) or bool(np.all(
             _seg_capsule_axis_dist(x1, y1, x2, y2, *near.T[1:5]) - near[:, 5] >= far))
 
-    # What only some boards have: a rule that says how far copper stands off a
-    # hole (#1853; a pad's here, a via's is read with the vias), an unplated
-    # hole on the net's own pad, which is no copper of it, and a protected
-    # sense branch of the net (#1279), which its other tracks keep off.
-    import numpy as np
+    # What only some boards have: an unplated hole on the net's own pad, which is
+    # no copper of it, and a protected sense branch of the net (#1279), which its
+    # other tracks keep off. (The holes of other nets at a hole_clearance rule are
+    # read with their pads and vias.)
     from geometry_utils import segment_to_segment_distance
     from kicad_parser import pad_drill_capsule
     from sense_branch import protected_branches, terminal_sense_dist
-    _rules, _sensed, _drilled_on = getattr(config, 'hole_rules', None), {}, {}
-    _drilled = [(p, *pad_drill_capsule(p)) for f in pcb_data.footprints.values() for p in f.pads if p.drill
-                and (_rules is not None or p.pad_type == 'np_thru_hole' and p.net_id)]
+    _sensed, _own_holes = {}, {}
+    for _p in (p for f in pcb_data.footprints.values() for p in f.pads if p.drill and p.pad_type == 'np_thru_hole' and p.net_id):
+        _own_holes.setdefault(_p.net_id, []).append(pad_drill_capsule(_p))
 
-    def drilled_clears(x1, y1, x2, y2, layer, w, net_id):
-        if layer not in _drilled_on:
-            # (each hole with the distance others keep from it and the one its own net does, and the box that reaches as far)
-            its = [(pad.net_id, p, q, r, _rules.pad_value(pad, layer) if _rules is not None else None,
-                    npth_clr if pad.pad_type == 'np_thru_hole' else None) for pad, p, q, r in _drilled]
-            box = [(min(p[0], q[0]) - m, min(p[1], q[1]) - m, max(p[0], q[0]) + m, max(p[1], q[1]) + m)
-                   for _net, p, q, r, far, own in its for m in (r + max(far or 0.0, own or 0.0),)]
-            _drilled_on[layer] = its, np.array(box, dtype=float).reshape(-1, 4)
-        (its, box), half = _drilled_on[layer], w / 2.0
-        for k in np.flatnonzero((box[:, 0] < max(x1, x2) + half) & (box[:, 2] > min(x1, x2) - half)
-                                & (box[:, 1] < max(y1, y2) + half) & (box[:, 3] > min(y1, y2) - half)).tolist():
-            net, p, q, r, far, own = its[k]
-            far = own if net_id and net == net_id else far
-            if far is not None and segment_to_segment_distance(x1, y1, x2, y2, *p, *q) - r < far + half - 1e-4:
-                return False
-        return True
+    def own_holes_clear(x1, y1, x2, y2, w, net_id):
+        return all(segment_to_segment_distance(x1, y1, x2, y2, *p, *q) - r >= npth_clr + w / 2.0 - 1e-4
+                   for p, q, r in _own_holes.get(net_id, ()))
 
     def sense_clears(x1, y1, x2, y2, layer, w, net_id, eff):
         if net_id not in _sensed:
@@ -7278,7 +7265,7 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
             return False
         if _plated and not plated_clears(x1, y1, x2, y2, w, net_id):
             return False
-        if _drilled and not drilled_clears(x1, y1, x2, y2, layer, w, net_id) or not sense_clears(x1, y1, x2, y2, layer, w, net_id, eff):
+        if not own_holes_clear(x1, y1, x2, y2, w, net_id) or not sense_clears(x1, y1, x2, y2, layer, w, net_id, eff):
             return False
         if _art and _art.segment_hit(x1, y1, x2, y2, w, layer, net_id, eff) is not None:
             return False
@@ -8738,6 +8725,22 @@ def _seg_worst_offender(pcb_data, net_id, s, clearance, net_clearances=None,
             i, j = np.unravel_index(int(np.argmin(d)), d.shape)
             consider(float(d[i, j]), i, qx[i, j], qy[i, j], hole_required)
 
+    # #1853: the holes of other nets' pads at the rules binding them
+    if getattr(config, 'hole_rules', None) is not None:
+        from single_ended_routing import _pad_hole_rows
+        rows = _pad_hole_rows(pcb_data, config.hole_rules, s.layer, 'track')
+        hnid, hax, hay, hbx, hby, hr, far = rows
+        reach = hr + far + s.width
+        near = ((hnid != net_id) & (np.maximum(hax, hbx) + reach >= sx.min()) & (np.minimum(hax, hbx) - reach <= sx.max()) &
+                (np.maximum(hay, hby) + reach >= sy.min()) & (np.minimum(hay, hby) - reach <= sy.max()))
+        for _nid, ax, ay, bx, by, rr, need in rows[:, near].T:
+            abx, aby = bx - ax, by - ay
+            tt = np.clip(((sx - ax) * abx + (sy - ay) * aby) / (abx * abx + aby * aby or 1.0), 0.0, 1.0)
+            qx, qy = ax + tt * abx, ay + tt * aby
+            d = np.hypot(sx - qx, sy - qy) - rr
+            i = int(np.argmin(d))
+            consider(float(d[i]), i, qx[i], qy[i], need + s.width / 2.0)
+
     if best is None or best[0] <= 1e-4:
         return None
     shortfall, t, qx, qy = best
@@ -8746,6 +8749,12 @@ def _seg_worst_offender(pcb_data, net_id, s, clearance, net_clearances=None,
     if norm < 1e-6:
         return None  # centreline inside the offender: an overlap, not a graze
     return (shortfall, t, (px - qx) / norm, (py - qy) / norm)
+
+
+def _rules_by_place(config):
+    """Has the board rules that bind copper by where it stands: a rule area's
+    clearance (#1843) or a distance from holes (#1853)"""
+    return getattr(config, 'area_clearance', None) is not None or getattr(config, 'hole_rules', None) is not None
 
 
 def _trusted_foreign_seg_cache(fn):
@@ -9635,6 +9644,14 @@ def nudge_grazing_vias(results, pcb_data: PCBData, scope_net_ids=None,
             layers=list(v.layers or ['F.Cu', 'B.Cu']), net_id=v.net_id,
             via_type=getattr(v, 'via_type', 'through') or 'through')]))
 
+    def _in_a_hole_rule(v, x, y):
+        """#1853: would the via stand inside a hole_clearance rule of the board
+        there, its hole to other copper or its copper to other holes"""
+        from check_drc import hole_rule_refusal
+        return bool(hole_rule_refusal(pcb_data, config.rules, vias=[Via(
+            x=x, y=y, size=v.size, drill=v.drill, layers=list(v.layers or ['F.Cu', 'B.Cu']), net_id=v.net_id,
+            via_type=getattr(v, 'via_type', 'through') or 'through')]))
+
     for v in scoped:
         if not (copper_flagged(v) or hole_flagged(v) or npth_copper_flagged(v)
                 or edge_flagged(v)):
@@ -9666,6 +9683,7 @@ def nudge_grazing_vias(results, pcb_data: PCBData, scope_net_ids=None,
         # a via already inside one (input-era geometry) may still move; it
         # just may not move INTO one
         _ko_free = _ko_refuses is not None and not _ko_at(v, v.x, v.y)
+        _holes_free = getattr(config, 'hole_rules', None) is not None and not _in_a_hole_rule(v, v.x, v.y)
 
         for ang in (0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0):
             a = math.radians(ang)
@@ -9681,6 +9699,8 @@ def nudge_grazing_vias(results, pcb_data: PCBData, scope_net_ids=None,
             if worst_gap(nx, ny, v, near)[0] < -1e-6:
                 continue
             if _ko_free and _ko_at(v, nx, ny):
+                continue
+            if _holes_free and _in_a_hole_rule(v, nx, ny):
                 continue
 
             # apply, verify connectivity, revert on regression

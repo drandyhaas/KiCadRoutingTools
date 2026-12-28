@@ -553,6 +553,49 @@ def _hole_via_excess(config, pcb_data, near, base_clearance, layer, own_type='tr
     return out if (~np.isnan(out)).any() else None
 
 
+def _pad_hole_rows(pcb_data, hr, layer, kind):
+    """(net id, both ends of the hole's axis, its radius, the rule's value) as
+    arrays: the drilled pads whose hole a hole_clearance rule of the board
+    holds another net's ``kind`` of copper off on `layer`
+    (`RoutedHoleRules.pad_value`). Cached per rule set, layer and kind."""
+    from kicad_parser import pad_drill_capsule
+    sig = (sum(map(len, pcb_data.pads_by_net.values())), id(hr))
+    cache = getattr(pcb_data, '_pad_hole_rule_cache', None)
+    if cache is None or cache[0] != sig:
+        cache = pcb_data._pad_hole_rule_cache = (sig, {})
+    got = cache[1].get((layer, kind))
+    if got is None:
+        rows = []
+        for nid, pads in pcb_data.pads_by_net.items():
+            for pad in pads:
+                far = hr.pad_value(pad, layer, kind) if (getattr(pad, 'drill', 0) or 0) > 0 else None
+                if far is not None:
+                    a, b, r = pad_drill_capsule(pad)
+                    rows.append((nid, *a, *b, r, far))
+        got = cache[1][(layer, kind)] = np.asarray(rows, dtype=float).reshape(-1, 7).T
+    return got
+
+
+def _seg_pad_hole_rule_dist(config, pcb_data, net_id, x1, y1, x2, y2, layer, base_clearance, own_type='track'):
+    """How far a segment's axis stands from the nearest HOLE of another net's
+    pad that a hole_clearance rule of the board binds, less what the rule asks
+    above `base_clearance` (the pad's copper is `_seg_foreign_pad_dist`'s own):
+    the router holds a track off that hole at the rule (`stamp_hole_rule_pad_
+    holes`), and round a pad with a narrow ring that is more than the
+    clearance. 1e9 without such a rule."""
+    hr = getattr(config, 'hole_rules', None) if config is not None else None
+    if hr is None or base_clearance is None:
+        return 1e9
+    nid, ax, ay, bx, by, r, far = _pad_hole_rows(pcb_data, hr, layer, own_type)
+    R = _FOREIGN_PAD_WINDOW
+    near = ((np.maximum(ax, bx) + r >= min(x1, x2) - R) & (np.minimum(ax, bx) - r <= max(x1, x2) + R) &
+            (np.maximum(ay, by) + r >= min(y1, y2) - R) & (np.minimum(ay, by) - r <= max(y1, y2) + R) & (nid != net_id))
+    if not near.any():
+        return 1e9
+    d = _seg_capsule_axis_dist(x1, y1, x2, y2, ax[near], ay[near], bx[near], by[near])
+    return float(np.min(d - r[near] - far[near] + base_clearance))
+
+
 def _own_via_hole_excess(config, hr, base_clearance):
     """#1853: what the rules ask between the body of a via this run lays and
     another net's copper over `base_clearance` (its hole to that copper at
@@ -684,9 +727,11 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     _t = np.linspace(0.0, 1.0, n + 1)
     sx = x1 + (x2 - x1) * _t
     sy = y1 + (y2 - y1) * _t
-    best_custom = _custom_pad_min_dist(
+    best_custom = min(_custom_pad_min_dist(
         custom, net_id, np.column_stack((sx, sy)), base_clearance, net_clearances,
-        area=_custom_area_ctx(config, x1, y1, x2, y2, layer), layer=layer, need=need)
+        area=_custom_area_ctx(config, x1, y1, x2, y2, layer), layer=layer, need=need),
+        # #1853: the holes of the pads at the rules binding them
+        _seg_pad_hole_rule_dist(config, pcb_data, net_id, x1, y1, x2, y2, layer, base_clearance, own_type))
     if cx.size == 0:
         return best_custom
     R = _FOREIGN_PAD_WINDOW

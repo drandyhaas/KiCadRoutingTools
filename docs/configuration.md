@@ -961,9 +961,8 @@ pad around the hole plus the copper clearance:
   grader over the board near it;
 - the post-route passes that move copper (smoothing, the graze prune and re-bend,
   the micro-shift, the via nudge) measure a track or a via against another net's
-  via with the rule folded in (`single_ended_routing._hole_via_excess`), and the
-  smoothing and the last look at the tracks a track against a pad's hole
-  (`pcb_modification.track_clears_fn`), so they
+  via, and against the hole of another net's pad, with the rule folded in
+  (`single_ended_routing._hole_via_excess`, `_seg_pad_hole_rule_dist`), so they
   cannot move copper back inside the distance the router held.
 
 Every rung of the terminal escalation holds the rule (`net_rescue._escalation_ladder`),

@@ -29,6 +29,10 @@ Checks:
      (d) a rule whose condition is not read binds nothing and is named NOT
          honoured, and the rules before it still bind -- it used to end the
          walk, so a rule above it bound nothing while named honoured.
+  3. the passes that move copper once it is routed (smoothing, the graze passes)
+     measure a track against a pad's hole as the grader does: they read the
+     rule for a via's hole alone, and pulled a track straight that the router
+     had led round a pad with a narrow ring (#2244).
 """
 import json
 import math
@@ -307,10 +311,34 @@ def walk(td):
        f"(d) a is honoured, odd named NOT honoured: {honoured} / {named}")
 
 
+def moved(td):
+    print("3. the passes that move copper after the route, against the grader")
+    from pcb_modification import _seg_worst_offender
+    from kicad_parser import Segment
+    from single_ended_routing import _seg_foreign_pad_dist
+    b = stage(os.path.join(td, 'moved'), 'pth_fits')
+    pcb = load(b)
+    cfg = rules_of(b, pcb)
+    sig = net_id(pcb, 'SIG')
+    got = []
+    for gap in (0.245, 0.25, 0.2536, 0.2544, 0.3):         # (its ring is 0.15 mm wide: from 0.2389 on it keeps the clearance)
+        x = 15.0 + 0.15 + gap + 0.05
+        line = (x, 5.9, x, 6.1)          # (between the two halves of the wall)
+        stands = [_seg_foreign_pad_dist(pcb, sig, *line, 'F.Cu', base_clearance=0.0889, config=c) >= 0.0889 + 0.05 for c in (None, cfg)]
+        s = Segment(*line, width=0.1, layer='F.Cu', net_id=sig)
+        worst = _seg_worst_offender(pcb, sig, s, 0.0889, config=cfg)
+        got.append((gap, *stands, worst and round(float(worst[0]), 4), not grader(pcb, cfg, gap)))
+    ok(all(plain for _g, plain, *_r in got) and all(held == allowed for _g, _p, held, _w, allowed in got)
+       and [g for g, _p, held, *_r in got if held] == [0.2544, 0.3],
+       f"a track beside a pad's hole stands as far off as the grader asks, by the pad's copper alone nearer: {got}")
+    ok([w for _g, _p, _h, w, _a in got] == [0.009, 0.004, 0.0004, None, None], "and how far a graze has to move is told by the hole")
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         routed_pad_hole(td)
         walk(td)
+        moved(td)
     if FAILS:
         print(f"\nFAILED ({len(FAILS)}):")
         for f in FAILS:
