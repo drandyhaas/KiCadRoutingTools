@@ -2516,15 +2516,18 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 return runs, None
             cut, rc = [], []
             for a_, b_, l_ in runs:
-                # (read half a cell at a time, each half step at its middle: the copper nearest a cell is that
-                # cell's, so the judge cuts a run where the cells' own classes change)
-                n_ = max(1, int(math.ceil(math.dist(a_, b_) / h * 2 - 1e-9)))
-                pts = [(a_[0] + (b_[0] - a_[0]) * t / n_, a_[1] + (b_[1] - a_[1]) * t / n_) for t in range(n_ + 1)]
-                ks = [RG.of_points(l_, [((pts[t][0] + pts[t + 1][0]) / 2.0, (pts[t][1] + pts[t + 1][1]) / 2.0)],
-                                   h, I0, J0) for t in range(n_)]
-                t0 = 0
-                for t in range(1, n_ + 1):
-                    if t == n_ or ks[t] != ks[t0]:
+                # (cut at the cells it passes. Between two of different classes it is of the LESSER one: the tables hold
+                # each cell to its own class and nothing between two, and a region's cells reach a whole one past where
+                # its rule asks it, so what the greater class asks ends at its last cell)
+                ax = 0 if abs(b_[0] - a_[0]) >= abs(b_[1] - a_[1]) else 1
+                u_, v_ = a_[ax] / h, b_[ax] / h
+                on = range(int(math.floor(min(u_, v_) + 1e-6)) + 1, int(math.ceil(max(u_, v_) - 1e-6)))
+                ts = [0.0, *sorted((c_ - u_) / (v_ - u_) for c_ in on), 1.0]
+                pts = [(a_[0] + (b_[0] - a_[0]) * t, a_[1] + (b_[1] - a_[1]) * t) for t in ts]
+                at = [RG.of_points(l_, [p_], h, I0, J0) for p_ in pts]
+                ks, t0 = [min(p_, q_) for p_, q_ in zip(at, at[1:])], 0
+                for t in range(1, len(pts)):
+                    if t == len(ks) or ks[t] != ks[t0]:
                         cut.append((pts[t0], pts[t], l_))
                         rc.append(ks[t0])
                         t0 = t
