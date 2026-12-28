@@ -31,7 +31,8 @@ keeps it only where the pair comes out coupled, complete and clean.
        4. where no coupled route starts from the legs' ends in the other order
           either (a setback the escape row walls in), the pair's last resort in
           its turn -- the hybrid escape -- is laid from them, and the pair
-          ships coupled, DRC clean and connected.
+          ships coupled, DRC clean and connected (its far pads reached on
+          another layer than its legs run on, as where that layer is shut there).
 
     python3 -X utf8 tests/test_1055_pair_other_hand.py
 """
@@ -261,6 +262,10 @@ if '--no-plain' in args:
             return {'failed': True, 'iterations': 0}
         return _plain(pcb_data, pair, *a, **k)
     dl1.route_diff_pair_with_obstacles = _walled
+    # and the far pads reached on another layer than the legs run on
+    import layer_swap_fallback as f1
+    _rank = f1.rank_fallback_layers
+    f1.rank_fallback_layers = lambda *a, comes_on=None, **k: _rank(*a, **k)
 if '--no-hand' in args:
     args.remove('--no-hand')
     try:

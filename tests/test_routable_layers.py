@@ -124,6 +124,12 @@ def fallback(cfg6):
     ranked = rank_fallback_layers(cfg6, SimpleNamespace(zones=[]), _OpenMap(),
                                   10.0, 10.0, "F.Cu")
     check("only routable launch layers offered", sorted(ranked) == ["B.Cu", "In2.Cu"], ranked)
+    # The far pad of a pair that comes on B.Cu: any other layer would have it
+    # change over on the way, so B.Cu, unless it is mostly shut there
+    for share, want in ((0.0, ["B.Cu", "In2.Cu"]), (0.3, ["B.Cu", "In2.Cu"]), (0.7, ["In2.Cu", "B.Cu"])):
+        back = SimpleNamespace(is_blocked=lambda gx, gy, layer: cfg6.layers[layer] == "B.Cu" and (gx * 7 + gy * 3) % 10 < 10 * share)      # noqa: B023
+        ranked = rank_fallback_layers(cfg6, SimpleNamespace(zones=[]), back, 10.0, 10.0, "F.Cu", comes_on="B.Cu")
+        check(f"the layer the pair comes on, {share:.0%} of it shut there", ranked == want, ranked)
 
 
 def diff_multipoint():

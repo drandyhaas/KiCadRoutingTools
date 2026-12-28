@@ -168,13 +168,15 @@ def _layer_is_plane_at(pcb_data, layer_name: str, x: float, y: float) -> bool:
 
 
 def rank_fallback_layers(config, pcb_data, obstacles, center_x: float, center_y: float,
-                         current_layer: str, probe_radius_mm: float = 1.5) -> list:
+                         current_layer: str, probe_radius_mm: float = 1.5, comes_on: str = None) -> list:
     """Order candidate launch layers for the layer-swap fallback, best first.
 
     A terminal whose own layer is fully blocked can launch by via-ing the pair
     down to another layer; pick the layer that is most open around the terminal,
-    preferring non-plane (signal) layers over plane layers (issue #121). Returns
-    layer names excluding current_layer.
+    preferring non-plane (signal) layers over plane layers (issue #121). The
+    layer the pair COMES ON goes before both where it is no plane and less than
+    half shut there: on any other the pair has two more vias to change to it.
+    Returns layer names excluding current_layer.
     """
     from routing_config import GridCoord
     coord = GridCoord(config.grid_step)
@@ -198,7 +200,7 @@ def rank_fallback_layers(config, pcb_data, obstacles, center_x: float, center_y:
         is_plane = _layer_is_plane_at(pcb_data, layer_name, center_x, center_y)
         ranked.append((is_plane, frac, layer_name))
     # Non-plane first, then most-open (lowest blocked fraction)
-    ranked.sort(key=lambda t: (t[0], t[1]))
+    ranked.sort(key=lambda t: (t[0], -1.0 if t[2] == comes_on and t[1] < 0.5 else t[1]))
     return [name for _, _, name in ranked]
 
 

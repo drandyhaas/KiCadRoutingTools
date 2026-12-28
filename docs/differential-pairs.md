@@ -185,7 +185,8 @@ can't reach it through the surface channel. The upfront layer-swap pass handles
 this with a **bare-pad target swap**: it drops a through-via on each pad and
 grows a short stub on the source layer (aimed toward the source), turning the
 bare pad into a stub the router lands on while the via carries the connection
-back to the pad's outer layer. See the layer-optimization options in
+back to the pad's outer layer. Where more than half of the source layer is shut
+round the pad, the stub goes on the most open layer instead. See the layer-optimization options in
 [configuration.md](configuration.md#layer-optimization-options).
 
 ### Multi-Point Differential Pairs

@@ -887,16 +887,16 @@ def apply_diff_pair_layer_swaps(
                 # right way for the launcher.
                 src_cx = (sources[0][5] + sources[0][7]) / 2
                 src_cy = (sources[0][6] + sources[0][8]) / 2
-                # Fan onto the most-open layer around the target (non-plane first)
-                # rather than blindly src_layer, which can be fully blocked by a
-                # connector pad wall while inner layers are open (issue #121).
+                # Fan onto the layer the pair comes on, or where it is shut round
+                # the target (a connector's wall of pads, with inner layers open:
+                # issue #121) onto the most open one, a plane's last.
                 fan_layer = src_layer
                 if probe_obstacles is not None:
                     from layer_swap_fallback import rank_fallback_layers
                     tgt_cx = (p_tgt_x + n_tgt_x) / 2
                     tgt_cy = (p_tgt_y + n_tgt_y) / 2
                     ranked = rank_fallback_layers(
-                        config, pcb_data, probe_obstacles, tgt_cx, tgt_cy, tgt_layer)
+                        config, pcb_data, probe_obstacles, tgt_cx, tgt_cy, tgt_layer, comes_on=src_layer)
                     if ranked:
                         fan_layer = ranked[0]
                         if fan_layer != src_layer:
