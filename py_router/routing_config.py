@@ -709,12 +709,8 @@ class GridRouteConfig:
                      default=0.0)
             if tw:
                 out['track_width'] = tw
-            vd = rules.floor('via_diameter', net_id, layer, type='via')
-            if vd:
-                out['via_diameter'] = vd
-            hs = rules.floor('hole_size', net_id, layer, type='via')
-            if hs:
-                out['via_drill'] = hs
+            for k, v in rules.least_via(net_id, layer).items():
+                out[k] = max(out.get(k, 0.0), v)
         except Exception:                                      # noqa: BLE001
             return out
         return out

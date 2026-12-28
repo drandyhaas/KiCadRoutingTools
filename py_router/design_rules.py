@@ -3360,6 +3360,38 @@ class DesignRules:
         self._cache[key] = out
         return out
 
+    def least_via(self, net_id: int = 0, layer: Optional[str] = None) -> Dict[str, float]:
+        """The least via the BOARD allows a net, in fab_tiers FLOOR_KEYS vocabulary
+        (`via_diameter`, `via_drill`, `annular`): what its rules and Board Setup's
+        minimums ask, at KiCad's own values. Not `floor`, which has this tool's fab
+        floor on top: a ladder of descents has a rung at each fab tier's own, and
+        held at the standard one it lost the finer rungs on a board that allows
+        them (#2244). A minimum that a step before this one lowered counts as the
+        board first had it, and one of a rule whose condition is not read here
+        binds every net. `annular` is there only for one of those two: else the
+        ladder has the board's ring already."""
+        key = ('_least_via', net_id, layer)
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit
+        kinds = (('via_diameter', 'via_diameter'), ('hole_size', 'via_drill'), ('annular_width', 'annular'))
+        held = self._cache.get('_least_via_held')
+        if held is None:
+            from fix_kicad_drc_settings import declared_fab_floor
+            held = self._cache['_least_via_held'] = {kind: max(
+                [declared_fab_floor(self.source, BOARD_MIN_KEYS[kind]) or 0.0 if self.source else 0.0]
+                + [q.constraints[kind].get('min') or 0.0 for q in self.rules
+                   if q.unsupported and q.unsupported != 'severity ignore' and kind in q.constraints]) for kind, _k in kinds}
+        out: Dict[str, float] = {}
+        item = self.item_for_net(net_id, 'via', layer)
+        for kind, floor_key in kinds:
+            c = self.resolve_for_copper(kind, item, None, layer)
+            v = max((c.kicad_min if c.fab_bound else c.min) or 0.0, held[kind])
+            if v > 0 and (kind != 'annular_width' or held[kind] > 0):
+                out[floor_key] = float(v)
+        self._cache[key] = out
+        return out
+
     def hole_spacings(self, pcb_data=None, via_type: str = 'through') -> Tuple[float, Optional[float], List[Rule]]:
         """#865: what the board's `hole_to_hole` rules ask of any via a step may
         lay, whatever its net and wherever it stands: (the most they ask between
