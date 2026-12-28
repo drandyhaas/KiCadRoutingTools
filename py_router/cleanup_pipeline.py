@@ -679,7 +679,10 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
 
     if neck:
         _prog("width neck")
-        _necked = neck_wide_segments_grazing_pads(results, pcb_data, config)
+        # (with what the plan of all nets laid ahead: the routes it kept as far as they reach and its supply taps are
+        # on the board and in the file, but no result of the run's)
+        _ahead = [*(getattr(config, '_planned_parts', None) or {}).values(), *(getattr(config, '_planned_taps', None) or ())]
+        _necked = neck_wide_segments_grazing_pads([*results, *_ahead], pcb_data, config)
         counts['width_necked'] = _necked
         _trace('neck')
         if _necked:
