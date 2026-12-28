@@ -24,7 +24,9 @@ themselves.
   rotation transform above still applies after it -- and the copper is mirrored back
   (`bga_fanout/flip_frame.py`), so a board and its mirror get the same escapes. A part on the
   front skips it entirely.
-- **Differential pair routing** - P/N pairs routed together on same layer
+- **Differential pairs side by side** - the pairs of the part, told by the names of their nets, are laid
+  before all other balls, P and N on one layer and together from the array on; see
+  [Differential pairs first](#differential-pairs-first)
 - **Collision-free routing** - Automatic layer assignment to avoid conflicts
 - **Multi-layer support** - Distributes routes evenly across available layers
 - **Adjacent same-net optimization** - Connects neighboring pads on same net directly
@@ -62,9 +64,9 @@ python3 py_router/bga_fanout.py kicad_files/input.kicad_pcb --component U3 --out
 python3 py_router/bga_fanout.py kicad_files/input.kicad_pcb --component U3 --output kicad_files/output.kicad_pcb \
     --nets "*" "!GND" "!VCC"
 
-# Differential pairs
+# The LVDS nets, their pairs side by side at the pair step's gap
 python3 py_router/bga_fanout.py kicad_files/input.kicad_pcb --component IC1 --output kicad_files/output.kicad_pcb \
-    --nets "*lvds*" --diff-pairs "*lvds*" --primary-escape vertical
+    --nets "*lvds*" --diff-pair-gap 0.127 --primary-escape vertical
 
 # Specify layers
 python3 py_router/bga_fanout.py kicad_files/input.kicad_pcb --component U3 --output kicad_files/output.kicad_pcb \
@@ -104,8 +106,8 @@ board written, as `route.py` refuses one.
 | `--via-drill` | Via drill size (mm) | the board's Default class, else 0.3 |
 | `--hole-to-hole-clearance` | Drill hole-to-hole floor of every via the step places (mm); the step prints the floor and its source, and records it as the output project's `min_hole_to_hole` when it places a via (#2106) | the board's `min_hole_to_hole`, else 0.2 |
 | `--nets`, `-n` | Net patterns to include | All nets |
-| `--diff-pairs`, `-d` | Differential pair patterns | None |
-| `--diff-pair-gap` | Gap between P/N traces (mm) | 0.1 |
+| `--diff-pairs`, `-d` | Which differential pairs leave side by side, as net patterns; with no pattern: none | every pair of the part, by the names of its nets |
+| `--diff-pair-gap` | Gap between P/N traces (mm); give the pair step's | 0.1 |
 | `--exit-margin` | Distance past BGA boundary (mm) | 0.5 |
 | `--primary-escape`, `-p` | Primary escape direction | horizontal |
 | `--force-escape-direction` | Only use primary direction | False |
@@ -370,8 +372,9 @@ degrees has its escapes along its own rows.)
   - **Power/plane nets are skipped as escapes** - but every skipped plane ball
     still gets a **plane-drop via** (below), so excluding them with `--nets` is
     all the setup a later plane pour needs.
-  - **Differential pairs are escaped coupled** when `--diff-pairs` is given
-    (issue #182): each pair's P and N exit on the **same layer**, converged to
+  - **Differential pairs are escaped coupled** (issue #182), those that found no
+    straight way ahead of the method ([below](#differential-pairs-first)):
+    each pair's P and N exit on the **same layer**, converged to
     the diff spacing and extended past the boundary, so `route_diff` picks them
     up. Edge pairs escape **via-free on the top layer** (broadside pairs straight
     off the boundary; stacked pairs *END-ON*, the trail ball running through the
@@ -402,11 +405,45 @@ degrees has its escapes along its own rows.)
     invisible or not depending on which end KiCad wrote first.
 
 ```bash
-# Dense BGA that the channel router can't fully escape (diff pairs escaped coupled)
+# Dense BGA that the channel router can't fully escape
 python3 py_router/bga_fanout.py board.kicad_pcb -c U1 -o out.kicad_pcb \
-    --layers F.Cu In1.Cu In2.Cu B.Cu --diff-pairs "*" \
+    --layers F.Cu In1.Cu In2.Cu B.Cu \
     --escape-method underpad --via-size 0.35 --track-width 0.12 --clearance 0.1
 ```
+
+## Differential pairs first
+
+A pair is to run as one from the array on. Led out ball by ball, its two nets mostly leave on
+two layers or some way apart, and the pair step finds no two ends to go on from. So the pairs
+of the part whose two balls the call fans out are laid before all other balls, whichever method
+does those (`pair_ways.py`). They are told by the names of their nets; `--diff-pairs` picks some
+of them, and a bare `--diff-pairs` none.
+
+A gap between two rows of balls mostly holds one track, not two. On the balls' own layer each
+track of a pair takes the gap on its own side of the row, the outer balls ahead between them,
+and the two meet past the last one: no via, and apart for a few millimetres only. On the other
+layers vias stand in place of the balls and the same holds with their size. Together the two run
+at `--diff-pair-gap`, raised to the clearance they are graded at and held inside the board's
+`diff_pair_gap` rules on that layer, as the pair step builds them. Where the pair step's tracks are
+wider than the fan-out's, give it that much more gap: its tracks go on from these ends.
+
+Every such way is priced for what it costs in the end, at the router's own price of a via
+(7.5 mm):
+
+- the vias in the two balls, and those at the far end if its pads are not on that layer;
+- a pair already laid on that layer that it has to cross: two vias to change the layer, two more
+  to come back to pads there;
+- an outer ball shut in between the two tracks: two vias, for it leaves on another layer;
+- its length out, where a millimetre inside the array counts three, and on to its far end;
+- one via if P and N would arrive the wrong way round.
+
+The cheapest one that keeps every clearance is laid, never to the far side of the array. The
+other balls' vias to come keep their room, the outer balls their straight ways out; where vias
+stand in the gaps (`dogbone`), the two tracks shut in no more balls than there are gaps between
+them. A pair whose far pads stand on the balls' own layer chooses before one that has to go
+down, the outermost first; one that finds no way left because those beside it hold the gaps it
+needs goes before them, and one to three of them move over. An outer ball whose net a rule allows
+no via is not shut in. What finds no way of this kind goes to the method with the other balls.
 
 ## Planned moves: following a caller's plan (full-move hints)
 
@@ -498,6 +535,7 @@ bga_fanout/
 ├── collision.py         # Low-level collision detection utilities
 ├── grid.py              # BGA grid analysis
 ├── diff_pair.py         # Differential pair detection
+├── pair_ways.py         # The pairs' own ways out, laid before all other balls
 └── constants.py         # Configuration constants
 ```
 
@@ -505,7 +543,8 @@ bga_fanout/
 
 - **`generate_bga_fanout()`** - Main function that generates fanout tracks
 - **`generate_tracks_from_routes()`** - Converts FanoutRoute objects to track dictionaries
-- **`find_differential_pairs()`** - Finds P/N pairs in a footprint
+- **`find_differential_pairs()`** - Finds P/N pairs in a footprint; `own_pairs()` those a call fans out whole
+- **`pairs_first()`** - Lays each pair's cheapest way out, P and N side by side, before the method
 - **`assign_layers_smart()`** - Assigns routes to layers avoiding collisions
 - **`rebalance_layers()`** - Rebalances routes across layers for even distribution
 - **`detect_collisions()`** - Detects track spacing violations between nets and pairs

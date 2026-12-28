@@ -150,9 +150,10 @@ machine before):
   `--via-size 0.35 --track-width 0.12 --clearance 0.1`): each ball vias in a free
   inter-ball gap (the dominant method on human-routed BGAs) and falls back
   per-ball to via-in-pad, so it escapes everything `underpad` can (→ 0) while
-  keeping the inner-layer streets clear of barrels. Both dogbone and underpad
-  escape diff pairs coupled when given `--diff-pairs` (#182; a pair with no room
-  for a coupled corridor falls back to single-ended), and skip plane nets as
+  keeping the inner-layer streets clear of barrels. Whichever method runs, the
+  array's diff pairs are led out side by side ahead of it, found by their names
+  (give the pair step's gap, `--diff-pair-gap`; a pair with no room for a coupled
+  way falls back to single-ended); dogbone and underpad skip plane nets as
   escapes, dropping a plane via for each plane ball instead (#424). Don't start
   signal routing with balls still dropped.
 - Track liveness from disk (results JSON + run-dir activity) via

@@ -294,7 +294,7 @@ ROWS = [
      (T756,), 'KILLED'),
 
     ('bga-announces-on-a-call-with-no-routes', 'bga',
-     "        said=LAST_HOLE_TO_HOLE if routes else None)",
+     "        said=LAST_HOLE_TO_HOLE if routes and not ask else None)",
      "        said=LAST_HOLE_TO_HOLE)",
      (T756,), 'KILLED'),
 

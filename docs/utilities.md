@@ -2718,8 +2718,10 @@ Options:
   --hole-to-hole-clearance  Spacing between drill holes in mm (default: the
                       board's own min_hole_to_hole, else 0.2)
   --nets, -n          Net patterns to include
-  --diff-pairs, -d    Differential pair patterns (e.g., "*lvds*")
-  --diff-pair-gap     Gap between P/N traces in mm (default: 0.1)
+  --diff-pairs, -d    Which differential pairs leave side by side, as net patterns
+                      (e.g., "*lvds*"; default: every pair of the part, by the names
+                      of its nets; given with no pattern: none)
+  --diff-pair-gap     Gap between P/N traces in mm (default: 0.1): give the pair step's
   --exit-margin       Distance past the BGA boundary the escape stubs extend to, in mm
                       (default: 0.5)
   --primary-escape, -p  Primary escape direction: horizontal or vertical (default: horizontal).
@@ -2830,9 +2832,9 @@ override below `--clearance` leaves `--clearance` in force here.
 ### Example
 
 ```bash
-# Generate fanout for LVDS differential pairs on IC1
+# Generate fanout for the LVDS nets on IC1, its differential pairs side by side
 python3 py_router/bga_fanout.py board.kicad_pcb --component IC1 --output fanout.kicad_pcb \
-    --nets "*lvds*" --diff-pairs "*lvds*" --primary-escape vertical
+    --nets "*lvds*" --diff-pair-gap 0.127 --primary-escape vertical
 
 # Generate fanout for data nets on U3 with 4 layers
 python3 py_router/bga_fanout.py board.kicad_pcb --component U3 --output fanout.kicad_pcb \

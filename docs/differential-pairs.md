@@ -893,8 +893,8 @@ skew is born. The pair report therefore discloses it rather than reclassifying i
 
 plus a `Hybrid escape: N pair(s) ...` line in the printed summary. **If you hold an
 intra-pair skew budget, gate on `coupled_terminals`** — a `false` there is the
-signal that the pair's terminals want a coupled fanout (see `bga_fanout.py
---escape-method underpad --diff-pairs`) rather than more routing effort.
+signal that the pair's terminals want a coupled fanout (`bga_fanout.py` gives it
+to the pairs of the array it fans out) rather than more routing effort.
 Deliberately *not* demoted to `partial`: a partial pair's terminals are peeled to a
 downstream single-ended pass, whereas a hybrid's are already routed, so demoting
 would drop it out of the routed column and imply follow-up work that does not exist.

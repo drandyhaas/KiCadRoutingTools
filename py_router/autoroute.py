@@ -2888,9 +2888,14 @@ def _bga_variants(a, ref, pitch, L, costs, r, nets, extra=(), dogbone=True):
     more of its arguments."""
     fine = pitch <= FINE_VIA_PITCH
     v, d = (a['fine_via'], a['fine_drill']) if fine else (a['via'], a['drill'])
+    # (the array's pairs leave it side by side, as far apart, middle to middle, as the pair step lays them, whatever the
+    # rung's own width and clearance: its tracks go on from their ends)
+    track, gap = fanout_track(a, r), max(a.get('pair_gap') or 0.1, a['clearance'])
+    gap = _num(max(gap, max(a.get('pair_width') or 0.1, a['track']) + gap - track))
     base = ['{IN}', '--output', '{OUT}', '--component', ref,
             '--nets', *nets, '--layers', *L, '--layer-costs', *costs,
-            '--track-width', str(fanout_track(a, r)), '--grid-step', str(a['grid']),
+            '--track-width', str(track), '--grid-step', str(a['grid']),
+            '--diff-pair-gap', str(gap),
             # the ceiling too, as on the route steps: bga_fanout
             # honours and keeps the net classes without one (#1529)
             *_fanout_rules_args(a, r['clearance']), *extra]
@@ -2981,7 +2986,6 @@ def refan_served_pairs(ch, a, h, ref, pitch, L, costs, rungs):
     held = sorted({fp.reference for k, fp in pcb.footprints.items()
                    if k != ref and fp.reference and movable_passive(
                        fp, pcb, [p for p in fp.pads if any(str(l).endswith('.Cu') for l in p.layers)])})
-    gap = str(a.get('pair_gap', _num(max(0.1, a['clearance']))))
     # (the escapes taken up are the step's at this array alone: a pair with balls on two arrays it served keeps its
     # copper at the other, and there the copper an earlier array's fanout laid it)
     xs = [p.global_x for p in pcb.footprints[ref].pads]
@@ -3002,8 +3006,7 @@ def refan_served_pairs(ch, a, h, ref, pitch, L, costs, rungs):
                 f"took up the bus step's escapes of the balls of {len(nets) // 2} differential "
                 f"pair(s) on {ref} ({n_s} track(s), {n_v} via(s)), to fan them out again as pairs"),
             within=box)
-        extra = (['--diff-pairs', *globs, '--diff-pair-gap', gap]
-                 + (['--immovable-refs', ','.join(held)] if held else []))
+        extra = ['--diff-pairs', *globs] + (['--immovable-refs', ','.join(held)] if held else [])
         ladder, names = _rung_ladder(
             lambda r: _bga_variants(a, ref, pitch, L, costs, r, globs, extra, dogbone=False), rungs)
         best = fan_ladder(ch, {'ref': ref, 'tool': 'bga', 'ladder': ladder, 'input': ch.cur,

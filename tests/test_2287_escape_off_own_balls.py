@@ -10,7 +10,8 @@ the ball behind the ring ran between two balls of it, 0.05 mm from each where
 engine. On a run with one layer the rule was not asked at all.
 
 On a 6x6 array written here, pairs along its rows (each of 1. to 9. and 11.
-fails on the code before):
+fails on the code before). The pairs are the methods' own but in 1. and 11.,
+where they are laid ahead of the method as well, as every run does:
 
 1. Four layers and two, `channel` and `auto`: no copper too near a ball, every
    pair whole and on one layer, each net either escaped or failed. On four
@@ -38,6 +39,7 @@ fails on the code before):
 """
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
@@ -58,7 +60,7 @@ from fab_tiers import set_escalation_policy                        # noqa: E402
 from geometry_utils import segment_to_segment_distance             # noqa: E402
 from kicad_parser import parse_kicad_pcb                           # noqa: E402
 from run_utils import check as run_check, evidence                 # noqa: E402
-from synth import make_pad                                         # noqa: E402
+from synth import make_pad, pairs_left_to_the_method               # noqa: E402
 
 N = 6
 FOUR = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
@@ -113,19 +115,19 @@ def board(work, name, pitch=0.8, ball=0.5, odd=None, mask=0.0, wide=(), wide_cle
 
 class Fan:
     """One fan-out of the array: its copper, its failed nets, what it printed. At the sizes asked (`--escalation
-    off`) unless `escalation` says otherwise."""
+    off`) unless `escalation` says otherwise. `ahead`: the pairs laid ahead of the method, as in every run."""
 
-    def __init__(self, path, pairs=True, escalation='off', **kw):
+    def __init__(self, path, pairs=True, escalation='off', ahead=False, **kw):
         args = dict(layers=FOUR, track_width=0.2, clearance=0.15, diff_pair_gap=0.15, via_size=0.3,
                     via_drill=0.15, escape_method='channel', net_filter=['*'], plane_drop='off')
-        args.update(dict(diff_pair_patterns=['/S*'] if pairs else None), **kw)
+        args.update(dict(diff_pair_patterns=['/S*'] if pairs else []), **kw)
         self.pcb = parse_kicad_pcb(path)
         self.part = self.pcb.footprints['U1']
         self.cl, self.top = args['clearance'], args['layers'][0]
         out = io.StringIO()
         set_escalation_policy(escalation)
         try:
-            with contextlib.redirect_stdout(out):
+            with contextlib.redirect_stdout(out), contextlib.nullcontext() if ahead else pairs_left_to_the_method():
                 self.tracks, self.vias, _, self.failed = BF.generate_bga_fanout(self.part, self.pcb, **args)
         finally:
             set_escalation_policy(None)
@@ -179,18 +181,18 @@ def edge_and_behind():
 def test_layers(work):
     print("1. pairs with one ball on the outer ring")
     path = board(work, 'array')
-    for layers in (FOUR, TWO):
-        for method in ('channel', 'auto'):
-            f, what = Fan(path, layers=layers, escape_method=method), f'{len(layers)} layers, {method}'
-            ok(f'{what}: no copper too near a ball', not f.near(), f.near())
-            ok(f'{what}: every pair whole', not f.split(), f.split())
-            ok(f'{what}: escaped or failed, not both', f.counted(), (sorted(f.on), f.failed))
-            if layers is FOUR:
-                ok(f'{what}: all of them escape', not f.failed, f.failed)
-            via = {(round(v['x'], 3), round(v['y'], 3)) for v in f.vias}
-            bare = [p.net_name for p in f.part.pads if f.on.get(p.net_name, {f.top}) != {f.top}
-                    and (round(p.global_x, 3), round(p.global_y, 3)) not in via]
-            ok(f'{what}: a via in each ball whose escape left the ball layer', not bare, bare)
+    for layers, method, ahead in itertools.product((FOUR, TWO), ('channel', 'auto'), (False, True)):
+        f = Fan(path, layers=layers, escape_method=method, ahead=ahead)
+        what = f'{len(layers)} layers, {method}{", laid ahead" * ahead}'
+        ok(f'{what}: no copper too near a ball', not f.near(), f.near())
+        ok(f'{what}: every pair whole', not f.split(), f.split())
+        ok(f'{what}: escaped or failed, not both', f.counted(), (sorted(f.on), f.failed))
+        if layers is FOUR:
+            ok(f'{what}: all of them escape', not f.failed, f.failed)
+        via = {(round(v['x'], 3), round(v['y'], 3)) for v in f.vias}
+        bare = [p.net_name for p in f.part.pads if f.on.get(p.net_name, {f.top}) != {f.top}
+                and (round(p.global_x, 3), round(p.global_y, 3)) not in via]
+        ok(f'{what}: a via in each ball whose escape left the ball layer', not bare, bare)
 
 
 def test_one_layer(work):

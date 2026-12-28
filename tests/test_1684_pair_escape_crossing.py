@@ -17,8 +17,8 @@ exactly how a track meets another's bend.
    short, and a track ending on another's middle is one; a net's own bend is
    not, and neither is a gap (control).
 4. A real run: the pair on the outermost row, through the CLI. Its escapes do
-   not cross, the Validated line is true, drc_grazes has no segment row.
-   Control: the same call without the pair.
+   not cross, drc_grazes has no segment row; and in the channel engine's own
+   hands the Validated line is true. Control: the same call without the pair.
 5. A pair whose legs still touch (forced, through the builder): reported
    failed, both nets, its copper off the output and the Validated line says so.
    Legs merely closer than their spacing: the line says so and they ship, for
@@ -47,6 +47,7 @@ from bga_fanout.types import BGAGrid, DiffPairPads                 # noqa: E402
 from geometry_utils import segment_to_segment_distance             # noqa: E402
 from kicad_parser import Pad, parse_kicad_pcb                      # noqa: E402
 from run_utils import check as run_check, evidence                 # noqa: E402
+from synth import pairs_left_to_the_method                         # noqa: E402
 
 PITCH = 0.5
 TRACK, GAP = 0.1, 0.1
@@ -214,14 +215,10 @@ def test_real_run(work):
     src = board(work, 'array')
     log, s = fanout(src, os.path.join(work, 'out.kicad_pcb'),
                     ['--diff-pairs', '/DRV_*'])
-    ok("it ran as a pair, in adjacent channels",
-       'Found 1 differential pairs' in log and 'adjacent-channel' in log,
-       log[-800:])
+    ok("it ran as a pair", '1 of 1 differential pair(s) laid first, side by side' in log, log[-800:])
     ok("the escapes do not touch", s['drc_grazes']['segment_segment'] == 0
        and s['drc_grazes']['segment_crossing'] == 0, s['drc_grazes'])
     ok("both escaped", s['escaped'] == 2 and s['failed'] == 0, s)
-    ok("the Validated line says what was checked",
-       'Validated: no track-to-track collisions' in log, log[-800:])
     pcb = parse_kicad_pcb(os.path.join(work, 'out.kicad_pcb'))
     ids = {n.name: i for i, n in pcb.nets.items()}
     p = [g for g in pcb.segments if g.net_id == ids[PAIR_P]]
@@ -231,7 +228,11 @@ def test_real_run(work):
        max(g.end_y for g in p if g.end_x < 48.75) > max(g.end_y for g in n if g.end_x < 48.75),
        [(g.start_x, g.start_y, g.end_x, g.end_y) for g in p + n])
 
-    _, c = fanout(src, os.path.join(work, 'ctl.kicad_pcb'))
+    _, _, log = _forced_run(work, 'own', lambda routes: None)
+    ok("the channel engine's own: in adjacent channels, and the Validated line says what was checked",
+       'Found 1 differential pairs' in log and 'adjacent-channel' in log and 'Validated: no track-to-track collisions' in log, log[-800:])
+
+    _, c = fanout(src, os.path.join(work, 'ctl.kicad_pcb'), ['--diff-pairs', '/no/such/pair*'])
     ok("control: the same call without the pair grades no segment row either",
        c['drc_grazes']['segment_segment'] == 0 and c['drc_grazes']['segment_crossing'] == 0,
        c['drc_grazes'])
@@ -250,7 +251,7 @@ def _forced_run(work, name, bend_legs):
     BF.build_diff_pair_routes = bent
     out = io.StringIO()
     try:
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout(out), pairs_left_to_the_method():
             tracks, _, _, failed = BF.generate_bga_fanout(
                 pcb.footprints['U1'], pcb, net_filter=['*'], diff_pair_patterns=['/DRV_*'],
                 layers=['F.Cu', 'B.Cu'], track_width=0.127, clearance=0.127,

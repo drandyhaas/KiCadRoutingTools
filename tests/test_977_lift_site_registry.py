@@ -157,6 +157,9 @@ REGISTRY = {
     ('py_router/bga_fanout/__init__.py', '_generate_bga_fanout_core'): (
         NO_LIFT, 'BGA fanout escapes; built for every fanned net at once, so '
                  'the old bake never fired here either'),
+    ('py_router/bga_fanout/pair_ways.py', '__init__'): (
+        NO_LIFT, "the room an array's pairs look for their ways out in; as for "
+                 'BGA fanout'),
     # #1842: the engine body; `generate_qfn_fanout` is now the wrapper that
     # runs it on a via span
     ('py_router/qfn_fanout/__init__.py', '_generate_qfn_fanout_all'): (

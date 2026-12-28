@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from typing import List, Dict, Tuple, Optional, Set
 from collections import defaultdict, Counter
+from contextlib import contextmanager
 
 import sys
 import os
@@ -39,6 +40,7 @@ from bga_fanout.types import (
     DiffPairPads,
     FanoutRoute,
     route_uid,
+    top_layer_barred,
 )
 from bga_fanout.layer_balance import rebalance_layers
 from bga_fanout.layer_assignment import assign_layers_smart
@@ -83,7 +85,7 @@ import rules_said
 from progress_stages import a_run, loops, tick, upto
 from routing_config import GridRouteConfig
 from bga_fanout.collision import check_segment_collision
-from bga_fanout.diff_pair import find_differential_pairs
+from bga_fanout.diff_pair import find_differential_pairs, own_pairs
 
 # #472: nets deferred from fanout by the last generate_bga_fanout entry call
 _direct_route_nets: Set[str] = set()
@@ -788,6 +790,7 @@ def manage_vias(
     clearance: float,
     track_width: float = 0.0,
     hole_to_hole_clearance: Optional[float] = None,
+    ask: bool = False,
 ) -> Tuple[List[Dict], List[Dict], List['FanoutRoute']]:
     """
     Manage vias for fanout routes.
@@ -808,6 +811,7 @@ def manage_vias(
             track_width / 2. 0 (the default) means "the via's copper only" --
             the conservative reading, correct for a caller that does not know
             the width.
+        ask: Only whether the vias may stand: nothing is said or recorded.
 
     Returns:
         Tuple of (vias_to_add, vias_to_remove, via_blocked_routes)
@@ -958,7 +962,7 @@ def manage_vias(
     _cu_n = len(getattr(pcb_data.board_info, 'copper_layers', None) or []) or 4
     _h2h, _h2h_decl, _h2h_src = resolve_fanout_hole_to_hole(
         pcb_data, hole_to_hole_clearance, _cu_n,
-        said=LAST_HOLE_TO_HOLE if routes else None)
+        said=LAST_HOLE_TO_HOLE if routes and not ask else None)
     drill_capsules = []
     for _pads in pcb_data.pads_by_net.values():
         for _p in _pads:
@@ -1282,6 +1286,8 @@ def manage_vias(
             if isinstance(got, dict):
                 placed.append(got)
 
+    if ask:
+        return vias_to_add, vias_to_remove, via_blocked_routes
     if vias_to_add:
         print(f"  Adding {len(vias_to_add)} vias at pads on non-top layers")
     if clamped_count:
@@ -3169,6 +3175,55 @@ def _bus_engine_args(bus, pcb_data):
                 priority_nets={byname[n] for n in (bus.get('priority') or ()) if n in byname})
 
 
+@contextmanager
+def _on_the_board(pcb_data, tracks, vias):
+    """TRACKS and VIAS of this fan-out as copper of the board for the block"""
+    from kicad_parser import Segment, Via
+    n_seg, n_via = len(pcb_data.segments), len(pcb_data.vias)
+    pcb_data.segments += [Segment(start_x=t['start'][0], start_y=t['start'][1], end_x=t['end'][0], end_y=t['end'][1], width=t['width'],
+                                  layer=t['layer'], net_id=t['net_id']) for t in tracks]
+    pcb_data.vias += [Via(x=v['x'], y=v['y'], size=v['size'], drill=v['drill'], layers=v.get('layers') or ['F.Cu', 'B.Cu'], net_id=v['net_id'])
+                      for v in vias]
+    try:
+        yield
+    finally:
+        del pcb_data.segments[n_seg:]
+        del pcb_data.vias[n_via:]
+
+
+def _lay_pairs_first(footprint, pcb_data, patterns, net_filter, layers, layer_costs, track_width, clearance, gap, via_size, via_drill,
+                     exit_margin, net_clearances, hole_to_hole, vias_too, no_inner_top_layer, tell):
+    """(tracks, vias, [the pairs laid]): pair_ways for the pairs of FOOTPRINT that PATTERNS name, both of whose balls this call
+    fans out and none has copper yet"""
+    from bga_fanout.pair_ways import Room, pairs_first
+    from kicad_dru import install_layer_clearances, install_pair_rule_channels
+    names = own_pairs(footprint, pcb_data, net_filter, patterns)
+    pairs = {i: q for i, q in find_differential_pairs(footprint, names, board_net_names(pcb_data)).items()
+             if not (_direct_route_nets & {q.p_pad.net_name, q.n_pad.net_name})} if names else {}
+    if pairs:
+        had = _board_copper(pcb_data, {p.net_id for q in pairs.values() for p in (q.p_pad, q.n_pad)})
+        pairs = {i: q for i, q in pairs.items() if not any(ball_has_copper(p, *had, track_width) for p in (q.p_pad, q.n_pad))}
+    grid = analyze_bga_grid(footprint) if pairs else None
+    if grid is None:
+        return [], [], []
+    tell(f"ways out for {len(pairs)} pair(s)...")
+    costs = dict(zip(layers, layer_costs)) if layer_costs else {}
+    open_ = [l for l in layers if costs.get(l, 1.0) >= 0]
+    config = GridRouteConfig(layers=open_, track_width=track_width, clearance=clearance, via_size=via_size, via_drill=via_drill)
+    install_layer_clearances(config, None, None, pcb_data)
+    config.set_net_clearances({int(n): float(c) for n, c in (net_clearances or {}).items()}, ())
+    nets = {p.net_id for q in pairs.values() for p in (q.p_pad, q.n_pad)}
+    install_pair_rule_channels(config, pcb_data, nets)
+    others = {p.net_id for p in footprint.pads if p.net_id and p.net_id not in nets and len(pcb_data.pads_by_net.get(p.net_id, ())) > 1
+              and (not net_filter or matches_net_filter(p.net_name, net_filter, board_net_names(pcb_data)))}
+    tracks, vias, on = pairs_first(Room(footprint, pcb_data, grid, open_, costs, config, gap, exit_margin, nets, others), pairs, via_drill,
+                                   hole_to_hole, vias_too, lambda net: top_layer_barred(no_inner_top_layer, net))
+    if on:
+        print(f"  {len(on)} of {len(pairs)} differential pair(s) laid first, side by side: " + ', '.join(
+            f'{n} on {l}' for l, n in sorted(Counter(on.values()).items(), key=lambda t: open_.index(t[0]))))
+    return tracks, vias, [pairs[i] for i in on]
+
+
 def _generate_bga_fanout_core(footprint: Footprint,
                         pcb_data: PCBData,
                         net_filter: Optional[List[str]] = None,
@@ -3218,7 +3273,10 @@ def _generate_bga_fanout_core(footprint: Footprint,
                         _clearance_floor: float = 0.0,
                         # #1529: this call's escape is the one the class
                         # check grades (set by that check; never by a caller).
-                        _class_checked: bool = False) -> Tuple[List[Dict], List[Dict], List[Dict]]:
+                        _class_checked: bool = False,
+                        # the nets of the pairs whose own ways are laid (the call
+                        # that laid them): their balls are done
+                        _pairs_laid: frozenset = frozenset()) -> Tuple[List[Dict], List[Dict], List[Dict]]:
     """
     Generate BGA fanout tracks for a footprint.
 
@@ -3592,6 +3650,22 @@ def _generate_bga_fanout_core(footprint: Footprint,
             net_filter = list(net_filter or ['*']) + ['!' + n for n in _u_names]
             _direct_route_nets = set(_direct_route_nets) | set(_u_names)
 
+    # The pairs first, each by the cheapest way out for the two of them together (pair_ways); then this same call for all
+    # other balls, round their copper. A pair with no way of that kind is left to the methods below.
+    if diff_pair_patterns and _pad_filter is None and not _single_pass and not _pairs_laid and escape_method != 'jointescape':
+        _pt, _pv, _on = _lay_pairs_first(footprint, pcb_data, diff_pair_patterns, net_filter, layers, layer_costs, track_width, clearance,
+                                         diff_pair_gap, via_size, via_drill, exit_margin, net_clearances, hole_to_hole_clearance,
+                                         vias_too=escape_method != 'dogbone' and not same_net_pad_clearance > 0,
+                                         no_inner_top_layer=no_inner_top_layer, tell=_prog)
+        if _on:
+            _names = frozenset(p.net_name for q in _on for p in (q.p_pad, q.n_pad))
+            _args = dict(_entry_args, _class_checked=True, _pairs_laid=_names, clearance=clearance, track_width=track_width,
+                         _clearance_floor=_clearance_floor, net_clearances=net_clearances, net_filter=net_filter,
+                         diff_pair_patterns=[n for n in own_pairs(footprint, pcb_data, net_filter, diff_pair_patterns) if n not in _names])
+            with _on_the_board(pcb_data, _pt, _pv):
+                _t, _v, _gone, _failed = _generate_bga_fanout_core(**_args)
+            return _pt + _t, _pv + _v, _gone, _failed
+
     # Escape priority for multi-ball nets (issue #129). Escape channels are
     # the scarce resource on a dense array (#122), and a net only NEEDS one
     # escape -- later routing can pick up its other balls inside the BGA
@@ -3663,7 +3737,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
                 cancel_check=cancel_check,
                 progress_callback=progress_callback,
                 bus=bus, net_clearances=net_clearances,
-                _clearance_floor=_clearance_floor)
+                _clearance_floor=_clearance_floor, _pairs_laid=_pairs_laid)
             # Coverage gate (issue #367): the legacy single pass runs FIRST.
             # When it escapes every ball there is nothing for prioritization
             # to improve -- reshuffling the escape competition only butterflies
@@ -4271,7 +4345,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
             continue
         if pad.net_name.lower().startswith('unconnected-'):
             continue
-        if pad.net_id in nc_net_ids:
+        if pad.net_id in nc_net_ids or pad.net_name in _pairs_laid:
             continue
         if net_filter and not matches_net_filter(pad.net_name, net_filter, _bnames):
             continue
@@ -4498,7 +4572,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
                 continue
 
             # Skip single-pad/NC balls - nothing to route to (issue #122)
-            if pad.net_id in nc_net_ids:
+            if pad.net_id in nc_net_ids or pad.net_name in _pairs_laid:
                 continue
 
             if net_filter and not matches_net_filter(pad.net_name, net_filter, _bnames):
@@ -4977,7 +5051,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
                 cancel_check=cancel_check,
                 net_clearances=net_clearances,
                 _clearance_floor=_clearance_floor,
-                _class_checked=_class_checked)
+                _class_checked=_class_checked, _pairs_laid=_pairs_laid)
 
         label = 'Under-pad'
         print(f"\n  Channel escape dropped {len(failed_nets)} ball(s) "
@@ -5743,8 +5817,12 @@ def _generate_bga_fanout_all(footprint: Footprint,
     LAST_FILTER_MISSES.extend(net_filter_misses(footprint, pcb_data, net_filter))
     for _line in filter_miss_lines(LAST_FILTER_MISSES):
         print(_line)
-    from net_queries import literal_net_patterns, board_net_names
+    from net_queries import literal_net_patterns
     net_filter = literal_net_patterns(net_filter, board_net_names(pcb_data))
+    if diff_pair_patterns is None:
+        # A pair leaves the array side by side or the pair step finds no two ends of it to go on from: so the part's
+        # pairs are taken from the names of their nets unless the caller says which ([]: none)
+        diff_pair_patterns = own_pairs(footprint, pcb_data, net_filter)
     # #621: wrap the caller's predicate so we learn whether a cancel actually
     # FIRED, rather than re-asking afterwards -- re-asking would report a run
     # whose loops all completed as cut short if the flag flipped during the
@@ -6182,10 +6260,12 @@ def main():
     parser.add_argument('--nets', '-n', nargs='*',
                         help='Net patterns to include')
     parser.add_argument('--diff-pairs', '-d', nargs='*',
-                        help='Differential pair net patterns (e.g., "*lvds*"). '
-                             'Matching P/N pairs will be routed together on same layer.')
+                        help='Which differential pairs leave side by side on one layer, as net patterns '
+                             '(e.g., "*lvds*"). Default: every pair of the part, by the names of its '
+                             'nets; given with no pattern, none.')
     parser.add_argument('--diff-pair-gap', type=float, default=defaults.BGA_DIFF_PAIR_GAP,
-                        help=f'Gap between differential pair traces in mm (default: {defaults.BGA_DIFF_PAIR_GAP})')
+                        help=f"Gap between a pair's two traces in mm (default: {defaults.BGA_DIFF_PAIR_GAP}); "
+                             "give the pair step's")
     parser.add_argument('--exit-margin', type=float, default=defaults.BGA_EXIT_MARGIN,
                         help=f'Distance past BGA boundary (default: {defaults.BGA_EXIT_MARGIN})')
     parser.add_argument('--primary-escape', '-p', choices=['horizontal', 'vertical'],

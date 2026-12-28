@@ -23,9 +23,10 @@ everything else runs on straight.
    run was laid 0.0085 mm into a ball's clearance.
 4. Whole arrays laid by each method, of one pitch and of two, their balls off the
    search lattice, with and without pairs side by side, one behind the other and
-   deep inside: no ball fails, no piece longer than a grid step stands at any
-   other angle, the copper of two nets keeps its clearance, and every single
-   escape ends on the grid.
+   deep inside, laid ahead of the method and by it: no ball fails, no piece longer
+   than a grid step stands at any other angle, the copper of two nets keeps its
+   clearance, and every single escape ends on the grid (not one of the outer ring
+   that a pair shuts in between its two tracks: no turn of 45 degrees is clear there).
 
     python3 tests/test_bga_fanout_at_45.py
 """
@@ -48,7 +49,7 @@ from geometry_utils import (off_eight_directions,                         # noqa
                             point_to_segment_distance as point_gap,
                             segment_to_segment_distance as piece_gap)
 from kicad_parser import BoardInfo, Footprint                             # noqa: E402
-from synth import make_net, make_pad, make_pcb                            # noqa: E402
+from synth import make_net, make_pad, make_pcb, pairs_left_to_the_method  # noqa: E402
 
 FAILS = []
 LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
@@ -198,10 +199,10 @@ def arrays():
     track, clearance, gap, grid = 0.1, 0.1, 0.12, 0.1
     for method in ('channel', 'underpad', 'dogbone'):
         for pitch in ((0.8, 0.8), (0.65, 0.8), (0.8, 1.0)):
-            for pairs in ([], PAIRS):
-                tag = f"{method}, {pitch[0]:g} x {pitch[1]:g} mm{', pairs' if pairs else ''}"
+            for pairs, ahead in (([], False), (PAIRS, False), (PAIRS, True)):
+                tag = f"{method}, {pitch[0]:g} x {pitch[1]:g} mm{', pairs' if pairs else ''}{' laid ahead' * ahead}"
                 pcb = array(8, pitch, (10.0137, 10.0291), pairs)
-                with contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.nullcontext() if ahead else pairs_left_to_the_method():
                     tracks, vias, _gone, failed = generate_bga_fanout(
                         pcb.footprints['U1'], pcb, layers=LAYERS, track_width=track, clearance=clearance,
                         diff_pair_gap=gap, via_size=0.35, via_drill=0.2, grid_step=grid,
@@ -226,7 +227,8 @@ def arrays():
                     ball = net.pads[0]
                     done = [(ball.global_x, ball.global_y)] + [(v['x'], v['y']) for v in vias
                                                                if v['net_id'] == net.net_id]
-                    if net.name[0] == 'S' and any(
+                    ring = pcb.footprints['U1'].pads.index(ball) % 8 in (0, 7)
+                    if net.name[0] == 'S' and not (ahead and ring) and any(
                             ends.count(e) == 1 and not on_grid(e[1], grid) and all(math.dist(e[1], q) > 0.05 for q in done)
                             for e in ends):
                         loose.append(net.name)

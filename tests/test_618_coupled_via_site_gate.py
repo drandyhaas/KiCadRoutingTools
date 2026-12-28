@@ -70,6 +70,7 @@ from bga_fanout import generate_bga_fanout                     # noqa: E402
 # the fast set. The classifier keys on markers like `from run_utils`, and
 # without one a several-minute board test is collected as a unit test.
 from run_utils import evidence                                 # noqa: E402
+from synth import pairs_left_to_the_method                     # noqa: E402
 
 RUN_ALL_TIMEOUT = 900
 
@@ -104,11 +105,11 @@ def _board_with_floor(tmp, h2h):
 
 
 def _fanout(path):
-    """Returns (vias, transcript). Engine call, no file written."""
+    """Returns (vias, transcript). Engine call, no file written; the pairs are the under-pad engine's own, whose gate this is."""
     pcb = parse_kicad_pcb(path)
     fp = pcb.footprints[COMPONENT]
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
+    with contextlib.redirect_stdout(buf), pairs_left_to_the_method():
         _tracks, vias, _vrem, _failed = generate_bga_fanout(
             fp, pcb, layers=LAYERS, escape_method='underpad',
             diff_pair_patterns=PAIRS, **PARAMS)

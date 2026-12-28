@@ -14,6 +14,7 @@ Existing tests keep working unchanged; adopt these incrementally.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 
@@ -77,6 +78,18 @@ def make_pcb(*, nets=None, footprints=None, vias=None, segments=None,
 # grew its own `_board`/`_fp` pair for that; these are the shared version, and
 # they differ in the one way #726 needs -- a block's uuid is independent of its
 # reference, so two blocks can legitimately claim one reference (or one uuid).
+
+@contextlib.contextmanager
+def pairs_left_to_the_method():
+    """Every BGA fan-out in the block lays no pair ahead of its method (`bga_fanout.pair_ways`): the methods' own pairs are
+    what is tested then, which a pair goes to that has no straight way out side by side."""
+    import bga_fanout
+    had, bga_fanout._lay_pairs_first = bga_fanout._lay_pairs_first, lambda *a, **k: ([], [], [])
+    try:
+        yield
+    finally:
+        bga_fanout._lay_pairs_first = had
+
 
 def footprint_text(ref, x=0.0, y=0.0, *, rot=None, uuid=None, name='test:FP',
                    layer='F.Cu', pads=1, pad_net=0, locked=False,

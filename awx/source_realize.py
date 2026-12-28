@@ -395,7 +395,7 @@ def realize(board, src_choice, src_pad, byname, sref, out_path, log=print,
             track_width=FAN_TRACK, clearance=FAN_CLEAR, via_size=te.VIA_SIZE,
             via_drill=te.VIA_DRILL,
             exit_margin=exit_margin_of(pcb, sref), escape_method='underpad', plane_drop='off',
-            escape_dir_hints=hints, net_clearances={})   # class-blind, as the plan (#1529)
+            escape_dir_hints=hints, diff_pair_patterns=[], net_clearances={})   # no pairs of its own; class-blind, as the plan (#1529)
     at_fan_track(tracks)
     got = {t['net_id'] for t in tracks}
     ok = [nm for nm in names if byname[nm][0] in got]

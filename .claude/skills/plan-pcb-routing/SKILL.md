@@ -1087,9 +1087,11 @@ If differential pairs are found:
 - Note that `route_diff.py` should be used for these
 - Explain that diff pairs maintain consistent spacing and length matching
 - **If a pair's pads are on a BGA/PGA being fanned out, escape it with
-  `bga_fanout.py` too** — pass `--diff-pairs "<patterns>" --diff-pair-gap <gap>`
-  so P and N escape the array together on one layer. Don't just exclude the
-  pair from fanout and hand it to `route_diff.py`: it can't launch from the
+  `bga_fanout.py` too**: the step finds the part's pairs by the names of their
+  nets and leads P and N out side by side on one layer, the balls' own where the
+  gaps hold a track. Give it the pair step's gap (`--diff-pair-gap <gap>`), and what
+  the pair step's tracks are wider than its own on top of that, as `autoroute.py` does; `--diff-pairs "<patterns>"` takes only some of them. Don't
+  exclude the pair from fanout and hand it to `route_diff.py`: it can't launch from the
   deep balls ("no valid position at any setback"). `route_diff.py` then
   connects the escaped stubs — **but on a 4+ layer board you must pass those
   inner layers to `route_diff.py` via `--layers` too** (it defaults to F.Cu

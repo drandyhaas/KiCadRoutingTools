@@ -5,10 +5,11 @@ Functions for finding and processing differential pairs in BGA footprints.
 """
 from __future__ import annotations
 
-from typing import Dict, List
+from collections import Counter
+from typing import Dict, List, Optional, Sequence
 
 from kicad_parser import Footprint
-from net_queries import extract_diff_pair_base, matches_diff_pair_patterns
+from net_queries import board_net_names, extract_diff_pair_base, matches_diff_pair_patterns, matches_net_filter
 from bga_fanout.types import DiffPairPads
 
 
@@ -80,3 +81,16 @@ def find_differential_pairs(footprint: Footprint,
         complete_pairs[name] = pair
 
     return complete_pairs
+
+
+def own_pairs(footprint: Footprint, pcb_data, net_filter: Optional[List[str]] = None, patterns: Sequence[str] = ('*',)) -> List[str]:
+    """The differential pairs of a part as the names of their nets say them, the way `diff_pair_patterns` takes them: the
+    names of both nets of each pair (that PATTERNS name) whose two balls this call fans out and which has somewhere to go.
+    The one line of a pair has as many balls on the part as the other: a + with four and a - with one are a supply's poles."""
+    names, balls = board_net_names(pcb_data), Counter(p.net_id for p in footprint.pads)
+
+    def goes(pad):
+        return (len(pcb_data.pads_by_net.get(pad.net_id, ())) > 1
+                and (not net_filter or matches_net_filter(pad.net_name, net_filter, names)))
+    return [p.net_name for q in find_differential_pairs(footprint, list(patterns), names).values()
+            if goes(q.p_pad) and goes(q.n_pad) and balls[q.p_pad.net_id] == balls[q.n_pad.net_id] for p in (q.p_pad, q.n_pad)]

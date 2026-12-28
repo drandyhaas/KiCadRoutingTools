@@ -1012,19 +1012,19 @@ class BGAOptionsPanel(wx.ScrolledWindow):
         mode_sizer.Add(self.differential_check, 0, wx.ALL, 5)
 
         # bga_fanout's --diff-pairs / --diff-pair-gap. With the box above
-        # unticked the tab fans out the selected nets and couples the pairs
-        # these patterns name, in the same run -- what `bga_fanout --nets ...
-        # --diff-pairs '*CK*' '*DQS*'` does. Empty = no coupling.
+        # unticked the tab fans out the selected nets, the pairs among them
+        # side by side: all of them, or those these patterns name -- what
+        # `bga_fanout --nets ... --diff-pairs '*CK*' '*DQS*'` does.
         pair_grid = wx.FlexGridSizer(cols=2, hgap=10, vgap=5)
         pair_grid.AddGrowableCol(1)
         pair_grid.Add(wx.StaticText(self, label="Coupled pairs:"), 0,
                       wx.ALIGN_CENTER_VERTICAL)
         self.diff_pair_patterns_ctrl = wx.TextCtrl(self, value="")
         self.diff_pair_patterns_ctrl.SetToolTip(
-            "Net patterns of the differential pairs to fan out as coupled "
-            "pairs, space separated (e.g. *CK* *DQS*) -- bga_fanout's "
-            "--diff-pairs. Empty = no coupling. Used when 'Differential "
-            "pairs' is unticked.")
+            "Net patterns of the differential pairs that leave the array side "
+            "by side, space separated (e.g. *CK* *DQS*) -- bga_fanout's "
+            "--diff-pairs. Empty = every pair among the selected nets, by "
+            "their names. Used when 'Differential pairs' is unticked.")
         pair_grid.Add(self.diff_pair_patterns_ctrl, 0, wx.EXPAND)
         # Its OWN control, never the Differential tab's diff_pair_gap (#493:
         # that one resolves to the net-class gap). Range as the diff tab's,

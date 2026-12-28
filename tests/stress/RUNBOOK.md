@@ -419,9 +419,9 @@ harmless.
 6. Diff pairs: if `--diff-pairs` reports pairs, route them with route_diff.py
    AFTER fanout and BEFORE signal routing (gap from --design-rules; use
    --no-gnd-vias). CRITICAL: a pair whose pads are on a BGA/PGA being fanned
-   out MUST be escaped by bga_fanout itself — pass `--diff-pairs "<patterns>"
-   --diff-pair-gap <gap>` to bga_fanout so P and N escape together on one
-   layer. If you skip this (e.g. exclude the pair nets from fanout), the balls
+   out MUST be escaped by bga_fanout itself, which finds the pairs by the names
+   of their nets and leads P and N out side by side on one layer; pass it the
+   pair step's `--diff-pair-gap <gap>`. If you exclude the pair nets from fanout, the balls
    never escape and route_diff fails to launch from the deep balls ("no valid
    position at any setback"); route_diff then only connects the escaped stubs.
    Pairs NOT on an array package (e.g. between connectors) don't need fanout.
