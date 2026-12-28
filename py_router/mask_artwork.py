@@ -85,6 +85,7 @@ _WIDTH_RE = re.compile(r'\(width\s+' + _NUM + r'\s*\)')
 _FILL_RE = re.compile(r'\(fill\s+(\w+)')
 _SIZE_RE = re.compile(r'\(size\s+' + _NUM + r'\s+' + _NUM + r'\s*\)')
 _THICK_RE = re.compile(r'\(thickness\s+' + _NUM + r'\s*\)')
+_LINE_SPACING_RE = re.compile(r'\(line_spacing\s+([\d.]+)')
 _JUSTIFY_RE = re.compile(r'\(justify([^()]*)\)')
 _STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _DRAWN = ('rect', 'poly', 'circle', 'line', 'arc')
@@ -100,9 +101,10 @@ MASK_REGISTRATION = 0.05
 # Widest stroke-font glyph advance (W, M) in em, generous.
 _TEXT_EM_PER_CHAR = 1.3
 # Where KiCad sets a text's lines, in em: the first baseline under the top of
-# the text, the height of one line, and what each further line adds (whatever
-# `line_spacing` says: the stroke font does not heed it).
-_TEXT_BASELINE, _TEXT_LINE, _TEXT_PITCH = 1.05, 1.17, 1.61
+# the text, the height of one line, and what each further line adds, times the
+# text's `line_spacing`. (KiCad's DRC and TrueType text heed the spacing, the
+# plot of stroke-font text does not: the box never goes under a spacing of 1.)
+_TEXT_BASELINE, _TEXT_LINE, _TEXT_PITCH = 1.05, 1.17, 1.68
 # What a line reaches over and under its baseline, in em: capitals and digits,
 # then any other sign ('$' and brackets over it, '(' and 'g' under it), then
 # an accented capital or an overbar.
@@ -189,7 +191,8 @@ def _text_box(block: str) -> Tuple[Optional[Point], float, List[Point]]:
     th = _THICK_RE.search(eff_txt)
     pad = (float(th.group(1)) if th else 0.15 * h) / 2.0
     width = max(len(ln) for ln in lines) * w * _TEXT_EM_PER_CHAR + 0.25 * h  # + italic slant
-    more = (len(lines) - 1) * _TEXT_PITCH * h
+    sp = _LINE_SPACING_RE.search(eff_txt)
+    more = (len(lines) - 1) * _TEXT_PITCH * h * max(1.0, float(sp.group(1)) if sp else 1.0)
     height = _TEXT_LINE * h + more
     over, under = (h * max(r) for r in zip(*(_TEXT_REACH[
         0 if _TEXT_PLAIN_RE.fullmatch(ln) else 1 if ln.isascii() and '~{' not in ln else 2]
