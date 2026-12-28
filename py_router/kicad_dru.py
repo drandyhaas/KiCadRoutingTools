@@ -479,7 +479,9 @@ def read_board_unmodelled_clearance_rules(board_path: str, copper_layers: List[s
 #: Constraint kinds KiCad reports violations of and check_drc has no pass
 #: for, whatever the rule's condition (each measured on kicad-cli 10.0.7 as
 #: one unconditional rule on a routed board: KiCad error rows naming the
-#: rule, check_drc silent). The kinds that change a fill and report nothing
+#: rule, check_drc silent; `diff_pair_gap` and `track_angle` on 9.0.9 to
+#: 10.0.9, tests/test_rule_layer_clause.py). `silk_clearance`, `text_height`,
+#: `text_thickness` and `connection_width` report warnings alone. The kinds that change a fill and report nothing
 #: (`zone_connection`, `thermal_relief_gap`, `thermal_spoke_width`) are not
 #: among them. `hole_clearance` is not either: check_drc grades it
 #: (`check_drc.hole_rule_grade`, a rule-area condition by where each item
@@ -488,8 +490,8 @@ def read_board_unmodelled_clearance_rules(board_path: str, copper_layers: List[s
 #: grade against copper or holes. A `courtyard_clearance` rule of min 0 or
 #: below is read as relaxing only (`_relaxes_only`) and left out.
 UNGRADED_KINDS = frozenset({
-    'assertion', 'courtyard_clearance', 'creepage',
-    'physical_clearance', 'physical_hole_clearance', 'track_segment_length',
+    'assertion', 'courtyard_clearance', 'creepage', 'diff_pair_gap',
+    'physical_clearance', 'physical_hole_clearance', 'track_angle', 'track_segment_length',
 })
 
 
