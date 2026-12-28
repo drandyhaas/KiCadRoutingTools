@@ -1077,7 +1077,7 @@ def ship_by_supplies(ch, a, board, grade):
                   f"{its['open'] if its else '?'} net(s) open after this step, {got['open']} on the one before it: "
                   + ('it ships' if better else 'it does not ship'))
         if better:
-            out, got = o, its
+            out, got, ch.ships_from = o, its, b
             if not got['open']:
                 break
     return out, got
@@ -1807,23 +1807,36 @@ _WAY_PROBE = (
     "print('AUTOROUTE_WAYS: ' + json.dumps(out))\n")
 
 
-def of_the_shipped(board, a, given, timing=()):
+def of_the_shipped(board, a, given, timing=(), given_up=()):
     """What the board the run ships says of itself, for the last lines: {'odd_angle_tracks': how many of its tracks run at
     no multiple of 45 degrees, however short, those of the board GIVEN to the run left out;
     'thin_supplies': its supplies with no pour in tracks narrower than asked of them (rail_widths.thin_supplies);
     'memory', where it has a DDR: {'good': whether each byte runs on one layer with its strobe and every net arrives in time,
-    'said': that in words, 'groups': net by net} (memory_report)}. TIMING: memory_timing's, before and after the lengths were matched"""
+    'said': that in words, 'groups': net by net} (memory_report);
+    'given_up', where pairs were (GIVEN_UP, [(P, N)]: route_passes, unpaired): [{'pair': [P, N], 'mm', 'side_by_side_mm'}]}.
+    TIMING: memory_timing's, before and after the lengths were matched"""
     from geometry_utils import odd_angle_tracks
     from kicad_parser import parse_kicad_pcb
     from memory_report import read, verdict
+    from net_queries import diff_pair_coupling
     from rail_widths import thin_supplies
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(board)
+        ids = {n.name: i for i, n in pcb.nets.items()}
+        rows = [(p, diff_pair_coupling(pcb, ids[p[0]], ids[p[1]])) for p in given_up if p[0] in ids and p[1] in ids]
         groups = read(pcb, board, before={t['group']: t['farthest_ps'][0] for t in timing or ()})
         good, said = verdict(groups)
         return {'odd_angle_tracks': len(odd_angle_tracks(pcb, 0.0, before=parse_kicad_pcb(given))),
                 'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board),
-                **({'memory': {'good': good, 'said': said, 'groups': groups}} if groups else {})}
+                **({'memory': {'good': good, 'said': said, 'groups': groups}} if groups else {}),
+                **({'given_up': [{'pair': list(p), 'mm': round(max(c['length_p_mm'], c['length_n_mm']), 1),
+                                  'side_by_side_mm': round(c['coupled_mm'], 1)} for p, c in rows]} if rows else {})}
+
+
+def given_up_said(rows):
+    """[a line for each pair that was given up whole (of_the_shipped's 'given_up')]"""
+    return [f"the differential pair {' / '.join(r['pair'])} stood in the way of a net that would have stayed open: it was taken up and its two "
+            f"nets were laid anew as single tracks, {r['side_by_side_mm']:g} of {r['mm']:g} mm side by side" for r in rows]
 
 
 def _recorded_clearance(board):
@@ -2085,6 +2098,10 @@ class ChainEvents:
         """Chain.ways_from, likewise"""
         return {'way': [], 'without': [], 'ground': {}}
 
+    def pairs_to_give_up(self, board, pairs, since):
+        """Chain.pairs_to_give_up, likewise: every one"""
+        return list(pairs)
+
     def skip(self, tag, reason):
         """A planned step that will not run, and why (emitted by main)."""
         self.skipped.setdefault(tag, reason)
@@ -2125,6 +2142,7 @@ class Chain(ChainEvents):
         self.finish = False         # (--finish: the last steps on a board that another chain has routed)
         self.lengths = None         # ({net: what it is out of its length group's limits} on the board to ship, once match_lengths has run on it)
         self.pairs = None           # (the pairs whose two lines are to be equally long, as it left them, likewise)
+        self.ships_from, self.given_up = None, {}   # (the passes' board that the steps after them go on from; {such a board: the pairs given up whole for it})
         self.timing = None          # (how far from its strobe or clock the farthest net of each DDR group arrives there, memory_timing)
         self.rules_held = {}        # ({net: {(rule, kind): the row}} of the rules of the board a step left it open at: design_rules.held_open_rows)
         self.unjudged = {}          # ({net: its pour, and why no model of it could be made} of the last grade's open nets nobody could judge)
@@ -2245,6 +2263,18 @@ class Chain(ChainEvents):
         fails"""
         self.say('Which of the open nets have a way on the best board...')
         return self._ways('ways_from', board, [list(nets), [list(p) for p in pairs], last, since, tried], sizes) or {'way': [], 'without': [], 'ground': {}}
+
+    def pairs_to_give_up(self, board, pairs, since):
+        """[(P, N)]: of the PAIRS those that may be taken up whole on BOARD: laid by the pair step alone -- no track of theirs on the board SINCE,
+        the one the chain began with, none locked or held on this one -- and recorded as a pair and nothing more: not as matched in length, not
+        with an impedance"""
+        from kicad_parser import parse_kicad_pcb
+        from protected_nets import protection_map, read_impedance_for_pcb_data
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb, first = parse_kicad_pcb(board), parse_kicad_pcb(since)
+            why, ohms = protection_map(pcb, board), read_impedance_for_pcb_data(pcb, board)
+        drawn = {first.nets[o.net_id].name for o in [*first.segments, *first.vias] if o.net_id}
+        return [p for p in pairs if all(why.get(n, 'diff-pair') == 'diff-pair' and n not in ohms and n not in drawn for n in p)]
 
     def _ways(self, what, board, args, sizes):
         """the answer of that question of ways_on about BOARD, asked in a child (_WAY_PROBE); None where it fails, which is said"""
@@ -3964,7 +3994,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     one pad is not what lacks. With a net open after every pass, the pair that the
     route step names in the way of one that each of them left open
     (pairs_in_the_way) is taken up whole, its two nets routed as single ones, and
-    a pass goes on from the best board. It ships only with fewer nets open."""
+    a pass goes on from the best board. It ships only with fewer nets open. Never
+    a pair with a track of the given board or a locked one, nor one recorded as
+    matched in length or with an impedance (Chain.pairs_to_give_up)."""
     rungs = route_rungs(a)
     tags = route_tags(a)
 
@@ -4192,7 +4224,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     def unpaired(r, nets):
         """THE LAST OF ALL, from the best board without the pairs named in the way of the NETS, whole: their nets are routed as single ones"""
-        named = pairs_in_the_way(said, sorted(nets), (pairs or {}).get('laid') or ()) if best and best[0] else []
+        laid = (pairs or {}).get('laid') if best and best[0] and nets and said else None
+        named = pairs_in_the_way(said, sorted(nets), ch.pairs_to_give_up(best[1], laid, since)) if laid else []
         own = [n for p in named for n in p]
         board = take_up_laid(ch, pairs['before'], best[1], own, 'pairs_as_singles', 'diffpairs', said=lambda _nets, _t, _v: (
             f"{', '.join('/'.join(p) for p in named)}: in the way of a net that every pass left open; the last one goes on from the best "
@@ -4206,6 +4239,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         g = graded(out) if out else None
         if g is not None and kept(g, out, UNPAIRED, best, fewer=True):
             ch.starts.append((g, out))
+            ch.given_up = {out: named}
     stuck = None                       # (the nets open after every pass that routed them all)
     done, ch.starts = False, []        # (STARTS: the best board of every rung and its grade: ship_by_supplies)
     for k, r in enumerate(rungs):
@@ -4569,6 +4603,7 @@ def main():
             emit('AUTOROUTE_STEP', {'tag': r['tag'], 'tool': r['tool'], 'parent': None,
                                     'state': 'skipped', 't': round(time.time(), 3),
                                     'reason': ch.skipped.get(r['tag'], 'not reached')})
+    ch.ships_from = final
     if final and len(a['layers']) > 2:
         final, grade = ship_by_supplies(ch, a, final, grade)
     if final:
@@ -4640,7 +4675,7 @@ def main():
     if summary['unlocked']:
         print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step after it is left to keep off them",
               flush=True)
-    summary.update(of_the_shipped(out, a, ch.given, ch.timing))
+    summary.update(of_the_shipped(out, a, ch.given, ch.timing, ch.given_up.get(ch.ships_from, ())))
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
     summary['closing'] = ch.closing_grade(out)
@@ -4651,6 +4686,8 @@ def main():
               + (f", {summary['odd_angle_tracks']} track(s) at no multiple of 45 degrees "
                  f"(py_tools/check_orthonormal.py --grid-step 0 lists them)" if summary['odd_angle_tracks'] else ''),
               flush=True)
+    for line in given_up_said(summary.get('given_up', ())):
+        print('AUTOROUTE: ' + line, flush=True)
     from closing_grade import said as closing_said
     for line in closing_said(summary['closing'], "routed to a fab's limits, not to the board's own stricter rules "
                              "(--board-rules keeps those)"):

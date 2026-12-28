@@ -16,7 +16,8 @@ were laid again singly from end to end: of the 16 mm of a memory's clock pair on
    the best board without it; it ships with fewer nets open, not with as many. Without such a pair there is none.
 5. WHOLE, WHEN THAT DID NOT DO: with a net still open after all of them, the pair that the route step names in the way of a net that every pass left open is
    taken up whole and its nets routed as single ones, one last time. A pair takes room along its whole way: on a small module with five nets open that closed three,
-   where the stretch round their pads closed none. It ships with fewer nets open alone.
+   where the stretch round their pads closed none. It ships with fewer nets open alone. Never a pair with a track of the board the chain began with, a
+   locked one, one matched in length or with an impedance on record. The run names the pair and how much of it runs side by side afterwards.
 """
 import contextlib
 import io
@@ -242,6 +243,47 @@ for what, said, laid in (('of a net that one of the passes joined', {'route': [b
     check(f'5. no pair is named in the way {what}: no further pass, and why is said', got[1][-1][0] == 'route_p2' and 'names no pair' in got[4].skipped['route_unpaired'], (got[1], got[4].skipped))
 got = passes({**left, 'route_floor': g('S', 'V'), 'route_floor_p2': g('S', 'V')}, {}, sizes=2, blockers={'route_floor': [by('S', 'B_P')]})
 check('5. after the finer sizes, at those', got[1][-1] == ('route_unpaired', 'route_p2 without its pair') and got[2]['route_unpaired'][got[2]['route_unpaired'].index('--track-width') + 1] == '0.1', got[1])
+
+with tempfile.TemporaryDirectory() as tmp:
+    line = lambda net, x, lock=False: ((x, 3), (x, 17), 'F.Cu', net, lock)                                # noqa: E731
+    both, laid = [line('P', 2), line('N', 3)], [('P', 'N'), ('Q_P', 'Q_N')]
+
+    def may_go(copper=both, first=(), nets=None, ohms=None):
+        """whether the pair P, N may be given up on a board with that copper, the chain begun with FIRST, its nets on record so"""
+        at, was = write(os.path.join(tmp, 'h.kicad_pcb'), copper), write(os.path.join(tmp, 'i.kicad_pcb'), list(first))
+        with open(at[:-3] + 'pro', 'w', encoding='utf-8') as f:
+            json.dump({'kicad_routing_tools': {'protected_nets': nets or dict.fromkeys('PN', 'diff-pair'), **({'net_impedance': ohms} if ohms else {})}}, f)
+        return ('P', 'N') in AP.Chain(was, tmp, baseline=was).pairs_to_give_up(at, laid, was)
+    spec = {'ohms': 90.0, 'differential': True, 'pair_gap': 0.1}
+    check('5. who may be given up: a pair that is the pair step\'s own work', may_go())
+    for what, more in (('with a track of the board the chain began with', dict(first=[line('N', 3)])), ('with a locked track', dict(copper=[line('P', 2), line('N', 3, True)])),
+                       ('matched in length', dict(nets={'P': 'diff-pair', 'N': 'length-matched'})), ('with an impedance on record', dict(ohms={'P': spec, 'N': spec}))):
+        check(f'5. ...never one {what}', not may_go(**more))
+    board = write(os.path.join(tmp, 'j.kicad_pcb'), [line('P', 2), ((2.2, 3), (2.2, 10), 'F.Cu', 'N', False), ((2.2, 10), (9.2, 17), 'F.Cu', 'N', False)])
+    told = AP.of_the_shipped(board, dict(grid=0.1, power_widths={}), board, given_up=[('P', 'N')])['given_up']
+    said_ = AP.given_up_said(told)
+    check('5. ...and the run says which, and how much of it still runs side by side', told[0]['pair'] == ['P', 'N'] and 6 <= told[0]['side_by_side_mm'] <= 8 and told[0]['mm'] == 16.9 and len(said_) == 1
+          and 'the differential pair P / N stood in the way' in said_[0] and f"{told[0]['side_by_side_mm']:g} of 16.9 mm side by side" in said_[0], (told, said_))
+    check('5. ...nothing where none was', 'given_up' not in AP.of_the_shipped(board, dict(grid=0.1, power_widths={}), board) and AP.given_up_said(()) == [])
+got = passes(left, {'route_p2': walled}, blockers=names)
+check('5. ...of the board it ships with', getattr(got[4], 'given_up', None) == {'route_unpaired': [('A_P', 'A_N')]} and not hasattr(passes({**left, 'route_unpaired': g('V', 'W')}, {'route_p2': walled}, blockers=names)[4], 'given_up'))
+kept_ = Scripted.pairs_to_give_up
+Scripted.pairs_to_give_up = lambda self, board, pairs, since: [p for p in pairs if p != ('A_P', 'A_N')]
+try:
+    got = passes(left, {'route_p2': walled}, blockers=names)
+finally:
+    Scripted.pairs_to_give_up = kept_
+check('5. ...and no pass runs where the pair in the way is none of those that may go', got[1][-1][0] == 'route_last' and 'names no pair' in got[4].skipped['route_unpaired'], got[1])
+real = AP.lay_supplies
+AP.lay_supplies = lambda ch, a, board, grade, nth='', leave=(): (board + ' with its supplies', g('S') if board == 'first' else g())
+AP.supplies_reach, had = lambda *a_: {'S', 'T'}, AP.supplies_reach
+try:
+    ch = types.SimpleNamespace(starts=[(g('S'), 'first'), (g('T'), 'second')], ships_from='first', decide=lambda *a_, **k: None)
+    with contextlib.redirect_stdout(io.StringIO()):
+        AP.ship_by_supplies(ch, dict(track=0.1), 'first', g('S'))
+finally:
+    AP.lay_supplies, AP.supplies_reach = real, had
+check('5. ...where another start ships for its supplies, the run knows which it was', ch.ships_from == 'second', ch.ships_from)
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
