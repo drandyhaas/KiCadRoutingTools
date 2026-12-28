@@ -87,6 +87,24 @@ def apply_improvement_gate(merged: Optional[Dict], gate: Optional[Dict]):
             'attempt, not the shipped board')
     return merged
 
+
+#: --strict-outcome's exit codes: nets of the run ship broken (4, as repair_planes.py and check_complete.py say it), or the
+#: improvement gate gave the input board back as the output (5).
+SHIPS_BROKEN, SHIPS_THE_INPUT = 4, 5
+
+
+def outcome_code(reverted, record):
+    """The exit code --strict-outcome gives a route run, and says why; 0 where the run did what it was asked. REVERTED: the output
+    is the input board, which outranks the closing grade RECORD (route._final_regrade), for that describes the board thrown away"""
+    if reverted:
+        print(f"  --strict-outcome: the improvement gate rejected this run and the output is the input board: exit code {SHIPS_THE_INPUT}")
+        return SHIPS_THE_INPUT
+    if record and record.get('failed'):
+        print(f"  --strict-outcome: {record['failed']} net(s) ship broken: exit code {SHIPS_BROKEN}")
+        return SHIPS_BROKEN
+    return 0
+
+
 # ONE summary sink per PROCESS (#1069). It used to live in route.py, which is
 # `__main__` when run from the CLI -- and the plane finalize reaches its repair
 # sub-runs through `repair_planes`' `from route import batch_route`, which

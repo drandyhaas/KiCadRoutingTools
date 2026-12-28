@@ -220,6 +220,11 @@ def _net_clearances_unreadable(ns, cwd):
         return f"--net-clearances: {e}"
 
 
+def _strict_outcome_deferred(ns, cwd):
+    if ns.strict_outcome and ns.defer_audits:
+        return "--strict-outcome needs this step's closing grade, which --defer-audits leaves to a later step"
+
+
 def _keep_away(ns, cwd):
     from keep_away import keep_away_knob_error, parse_keep_away_rules
     if getattr(ns, 'keep_away', None):
@@ -352,7 +357,7 @@ def _lattice_files(ns, cwd):
 
 #: tool -> its argument-judged post-parse checks, in its main's order.
 POST_PARSE = {
-    'route.py': (_fab_overrides_missing, _output_twice, _route_group_empty,
+    'route.py': (_fab_overrides_missing, _output_twice, _strict_outcome_deferred, _route_group_empty,
                  _keep_away, _net_priority, _route_force_reroute_unscoped,
                  _route_group_sources,
                  _route_power_nets_count_mismatch, _net_clearances_unreadable),
@@ -384,6 +389,7 @@ REFUSAL_SITES = {
     'route.py': {
         'call:fab_tier_from_args': ('file', '_fab_overrides_missing'),
         'specify the output path once: positional': ('argv', '_output_twice'),
+        "--strict-outcome needs this step's closi": ('argv', '_strict_outcome_deferred'),
         '--via-span: ': ('board', "the board's copper layers"),
         'except GroupError from parse_sources':
             ('never a step', 'under --list-groups, which is refused'),
