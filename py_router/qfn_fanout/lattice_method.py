@@ -40,8 +40,9 @@ lanes whose copper breaks a class clearance
 are laid again at it, LOCALLY -- those lanes alone, everything else held (the lane whose own net asks the clearance,
 else every lane of the two); else, where the copper that breaks it is no lane's (the supply's), the whole part at the
 largest net class of the nets whose pad copper reaches the lattice -- the part's own and its neighbours' -- over every
-lane (or the widest value a .kicad_dru rule sets between two of those nets: PairRules.floor_among); else the stub
-fanout (``fanout_paths``' ``clearance``: step or class, ``class_lanes`` the lanes laid again).
+lane (or the widest value a .kicad_dru rule sets between two of those nets: PairRules.floor_among); else at the widest
+clearance the check still names (a rule by layer or by kind of item); else the stub
+fanout (``fanout_paths``' ``clearance``: step, class or rule, ``class_lanes`` the lanes laid again).
 
 LOCAL ESCALATION: the lanes a lattice leaves with no way -- those alone -- are laid again at each smaller rung the
 step's escalation policy allows (``fab_tiers.escalation_rungs``: none under ``off``), in turn, every other lane and the
@@ -1530,7 +1531,8 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
     # ---- THE CLEARANCE LADDER: the step's sizes first (the lanes left with no way down its rungs, LOCALLY: those lanes
     # alone, the rest held), kept where its copper clears the classes; else the lanes it names laid again LOCALLY at the
     # class clearance they break (class_relay); else the whole part at the largest class of the nets whose pads reach
-    # the lattice -- its own and its neighbours' -- over every lane (no rung below it); else the stubs
+    # the lattice -- its own and its neighbours' -- over every lane (no rung below it); else at the widest clearance the
+    # guard still names, where that is wider: a .kicad_dru rule by layer or by kind of item is no net's class; else the stubs
     ladder = [('step', step)]
 
     def reach_class(box):
@@ -1598,8 +1600,14 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
             c_ = reach_class(rep['box'])
             if c_ > step['clearance'] + 1e-9:
                 ladder.append(('class', dict(step, clearance=c_)))
+        if rung_name != 'rule' and ladder[-1][0] == rung_name:
+            c_ = max([b_['c'] for b_ in guard((rep, cop, at), named=True) if b_['c'] is not None], default=0.0)
+            if c_ > sizes['clearance'] + 1e-9:
+                ladder.append(('rule', dict(step, clearance=c_)))
         print(f"QFN lattice method: {ref} laid at the {rung_name}'s clearance {sizes['clearance']:g} does not clear "
-              f"({bad[0]})" + ('; the whole part at the class of the nets in its reach next' if rung_name == 'step' and len(ladder) > 1 else ''),
+              f"({bad[0]})" + {'class': '; the whole part at the class of the nets in its reach next',
+                               'rule': '; the whole part at the clearance it breaks next'}.get(
+                                   ladder[-1][0] if ladder[-1][0] != rung_name else '', ''),
               flush=True)
     lat_secs[0] = round(time.time() - lat_t0, 2)
     if took is None:
@@ -1608,9 +1616,10 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
         print(f"QFN lattice method: {ref}: {len(ties_dropped)} piece(s) of supply copper did not clear and are not laid, "
               f"their pins left to the route: " + '; '.join(f"{g['net']} at ({g['at'][0]:g}, {g['at'][1]:g}): {g['why']}"
                                                             for g in ties_dropped)[:400], flush=True)
-    if took == 'class' and not relaid:
-        print(f"QFN lattice method: {ref} laid at the largest class clearance of the nets in its reach "
-              f"{sizes['clearance']:g}", flush=True)
+    if took in ('class', 'rule') and not relaid:
+        print(f"QFN lattice method: {ref} laid at the " + ('largest class clearance of the nets in its reach ' if took == 'class' else
+                                                           'clearance the rules ask of its copper ')
+              + f"{sizes['clearance']:g}", flush=True)
     if at:
         # (THE PAIRS the local lattices laid again: each left not as a pair laid again as one, with its area -- kept
         # where the whole still clears the classes)

@@ -26,6 +26,10 @@ its guard holds. Before the change the lattice laid rows below each rule (9, 76,
      84 rows inside the rule; a run that keeps the board's rules then took those lanes off again. Now it spaces each via
      by the ring the rule needs, its own and those it finds on the board (a row of another net's stands before the pins).
 
+  7. BY LAYER AND BY KIND OF ITEM: `(layer outer)` with `A.Type == 'track'`, and its like for the inner layers, 0.1 mm above
+     the step's clearance. It is no net's class and set between no two nets, so the ladder knew no wider clearance to try
+     and gave the whole part to the stub fanout. Now the part is laid at the clearance the check names.
+
   5. INERT: a .kicad_dru with only a track-width rule lays the very copper of the run with no .kicad_dru, and names no
      rule held; PairRules.for_step is None for both.
 
@@ -199,6 +203,19 @@ def holes(td, raw, spec):
         ok('...and leaves few of its lanes behind', r.get('out', 0) >= r.get('lanes', 99) - (n or 2), r)
 
 
+def by_kind(td, raw, spec):
+    print('7. the lattice is laid at the clearance a rule by layer and by kind of item asks')
+    wide = round(spec['clearance'] + 0.1, 4)
+    dru = '\n'.join(f'(rule "{l_}" (layer {l_}) (constraint clearance (min {wide}mm)) (condition "A.Type == \'track\'"))'
+                    for l_ in ('outer', 'inner'))
+    out = os.path.join(td, 'kind_fan.kicad_pcb')
+    js, _log = fanout(stage(raw, os.path.join(td, 'kind.kicad_pcb'), dru), out, spec)
+    r = (js.get('fanout_paths') or {}).get(spec['ref']) or {}
+    ok('every lane of the part is out', r.get('path') == 'lattice' and r.get('clearance') == 'rule' and r['out'] == r['lanes'] > 50, r)
+    added, ruled = added_rows(out)
+    ok('check_drc finds no clearance row the rule adds', not added, f'added {added}; graded {ruled}')
+
+
 def inert(td, raw, spec):
     print('5. a .kicad_dru with no clearance rule: inert')
     from kicad_parser import parse_kicad_pcb
@@ -239,6 +256,7 @@ def main():
              rule.format(c=c2, cond=f"A.NetClass == 'HV' && B.Reference == '{spec['ref']}'"), hv_no_rung=True)
         inert(td, raw, spec)
         holes(td, raw, spec)
+        by_kind(td, raw, spec)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print()

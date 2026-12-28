@@ -221,7 +221,10 @@ clearance they break, the rest held; else at the
 largest net class of the nets whose pad copper reaches the lattice -- the
 part's own and its neighbours', which the lattice otherwise prices at its one
 clearance -- or the widest value a `.kicad_dru` rule sets between two of them,
-over every lane; else it goes to the stub fanout (`fanout_paths`' `clearance`: `step` or `class`). Where
+over every lane; else at the widest clearance the check still names, where that
+is wider (a rule by layer and by kind of item, `(layer outer)` with
+`A.Type == 'track'`, is set between no two nets); else it goes to the stub fanout
+(`fanout_paths`' `clearance`: `step`, `class` or `rule`). Where
 it leaves lanes with no way it is laid again at each smaller rung the step's
 `--escalation` policy allows (none under `off`), the clearance never below the
 part's net class; the narrowing is disclosed in `design_rules`. A kept rung
