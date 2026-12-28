@@ -5550,7 +5550,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _keep = set(filter_rippable_names(
                     [pcb_data.nets[n].name for n in existing_rippable], _prot,
                     override_patterns=_rip_overrides,
-                    context="--rip-existing-nets"))
+                    context="--rip-existing-nets", known_names=_bn_rip))
                 existing_rippable = [n for n in existing_rippable
                                      if pcb_data.nets[n].name in _keep]
         existing_rippable = _drop_widening_rip_candidates(
@@ -5731,7 +5731,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     override_patterns=(list(rip_existing_nets or [])
                                        + _pe_caller_pats
                                        + sorted(rip_override_names(pcb_data))),
-                    context="pre-existing rip candidacy"))
+                    context="pre-existing rip candidacy",
+                    known_names=_pe_names))
                 _pe_auto = [n for n in _pe_auto
                             if pcb_data.nets[n].name in _pe_keep]
         if _pe_auto and net_clearances:
