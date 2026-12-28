@@ -3554,7 +3554,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    And each track ends in the middle of its pad or via: the track itself drawn on to
    it, moved over with its corner, or led on in the pad by a piece or two. In a via
    that is its very middle, as KiCad's own check `track_not_centered_on_via` asks (a
-   project ignores it unless told otherwise); in a pad an end within 0.05 mm that no
+   project ignores it unless told otherwise), also for a track that ends just outside
+   and touches the via by its side alone; in a pad an end within 0.05 mm that no
    move reaches stays.
    None is left at an odd angle, however short: a piece at no multiple of 45 degrees
    counts as long as the way at 0, 45 and 90 it should be, so that such a way is taken

@@ -2852,7 +2852,10 @@ def pieces_to_middles(segs, vias, pads, copper_layers, within: float = MIDDLE_NE
     tracks that lead a track on to the middle of one of its PADS or VIAS inside
     that copper: MIDDLE_PIECES of them at most, and into a pad only from farther
     than MIDDLE_NEAR beside the middle; and one that runs through the middle,
-    from a track on either side. A pad's middle is what lies no farther than
+    from a track on either side. Into a via one leads from its rim, too, from
+    a corner where the track touches the via by its side alone: the removal
+    test takes that for a joint, and without the piece it would be the only
+    one. A pad's middle is what lies no farther than
     WITHIN from it: a track that ends there is left there. A bit from the
     middle to nowhere, or between two points that are both as good as the
     middle of a pad, leads nothing on. A node is _rk_node's."""
@@ -2867,9 +2870,10 @@ def pieces_to_middles(segs, vias, pads, copper_layers, within: float = MIDDLE_NE
         starts[cell(nodes[-1][0])].append(i)
     for n in ends_at:
         near_by[cell(n)].append(n)
-    spots = [(v.x, v.y, 0.0, (getattr(v, 'size', 0.6) or 0.6) / 2.0, lambda x, y, v=v: math.hypot(x - v.x, y - v.y)
-              <= (getattr(v, 'size', 0.6) or 0.6) / 2.0 + AT_BOUND) for v in vias]
-    spots += [(p.global_x, p.global_y, MIDDLE_NEAR, math.hypot(p.size_x, p.size_y) / 2.0, lambda x, y, p=p: point_depth_in_pad(x, y, p) > AT_BOUND)
+    side = max((s.width for s in segs), default=0.0) / 2.0
+    spots = [(v.x, v.y, 0.0, (getattr(v, 'size', 0.6) or 0.6) / 2.0 + side, lambda x, y, s, v=v: math.hypot(x - v.x, y - v.y)
+              <= (getattr(v, 'size', 0.6) or 0.6) / 2.0 + max(s.width / 2.0 - AT_BOUND, AT_BOUND)) for v in vias]
+    spots += [(p.global_x, p.global_y, MIDDLE_NEAR, math.hypot(p.size_x, p.size_y) / 2.0, lambda x, y, _s, p=p: point_depth_in_pad(x, y, p) > AT_BOUND)
               for p in pads if p.size_x and p.size_y]
     out = {}
     for cx, cy, near, reach, inside in spots:
@@ -2879,7 +2883,7 @@ def pieces_to_middles(segs, vias, pads, copper_layers, within: float = MIDDLE_NE
         for layer in copper_layers:
             for i in [i for g in around for i in starts.get((layer, *g), ())]:
                 a, b = nodes[i]
-                if min(off(a), off(b)) > max(near, good) and _pt_seg_dist(cx, cy, *a[1:], *b[1:]) <= good and inside(*a[1:]) and inside(*b[1:]):
+                if min(off(a), off(b)) > max(near, good) and _pt_seg_dist(cx, cy, *a[1:], *b[1:]) <= good and inside(*a[1:], segs[i]) and inside(*b[1:], segs[i]):
                     out[i] = tuple(n for n in (a, b) if len(ends_at[n]) > 1)
             middles = sorted((off(n), n) for g in around for n in near_by.get((layer, *g), ()) if off(n) <= good)
             for middle, first in [(m, i) for _d, m in middles for i in ends_at[m]]:
@@ -2888,7 +2892,7 @@ def pieces_to_middles(segs, vias, pads, copper_layers, within: float = MIDDLE_NE
                     seen.add(i)
                     a, b = nodes[i]
                     far = b if a == at else a
-                    if a == b or not inside(far[1], far[2]):
+                    if a == b or not inside(far[1], far[2], segs[i]):
                         break
                     if off(far) > good:
                         way.append((i, far))

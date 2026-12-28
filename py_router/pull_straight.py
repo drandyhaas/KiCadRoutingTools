@@ -242,9 +242,9 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
                     return found
                 found.append(s)
 
-        def in_via(s, e):
-            """[(how far off it, the middle)] of the vias in whose copper the end E of S stands"""
-            return [(round(math.dist(e, (v.x, v.y)), 6), (v.x, v.y)) for v in own_vias if math.dist(e, (v.x, v.y)) <= v.size / 2 + AT_BOUND and via_on_layer(v, s.layer)]
+        def in_via(s, e, rim=AT_BOUND):
+            """[(how far off it, the middle)] of the vias in whose copper the end E of S stands, or no farther than RIM from it"""
+            return [(round(math.dist(e, (v.x, v.y)), 6), (v.x, v.y)) for v in own_vias if math.dist(e, (v.x, v.y)) <= v.size / 2 + rim and via_on_layer(v, s.layer)]
 
         def in_pad(s, e):
             """[(how far outside of it, the middle)] of the pads whose copper the end E of S touches"""
@@ -252,10 +252,16 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
                   and math.dist(e, (q.global_x, q.global_y)) < q.size_x + q.size_y + s.width]
             return [(round(out, 6), c) for out, c, q in on if out <= s.width / 2 + AT_BOUND and point_depth_in_pad(*c, q) > 0]
 
+        def on_a_track(s, e):
+            """[the other tracks of the net in whose copper the end E of S lies]"""
+            return [o for o in its if o is not s and o.layer == s.layer and not o.graphic
+                    and point_to_segment_distance(*e, o.start_x, o.start_y, o.end_x, o.end_y) <= o.width / 2 + AT_BOUND]
+
         def middle(s, e):
             """(the middle that the end E of S is to go to, how near an end is as good as in it), None where it is there, or in none, or where the track comes from that
             middle or out of that pad or via: a tail, which leads nowhere"""
-            on = in_via(s, e)
+            # (an end that only touches a via, by the side of the track, goes to the middle as one inside it does, where nothing else is at it)
+            on = in_via(s, e) or len(at[s.layer, key(*e)]) == 1 and not in_pad(s, e) and not on_a_track(s, e) and in_via(s, e, s.width / 2 - AT_BOUND)
             if on:
                 c, near = min(on)[1], 0.0
                 if min(on)[0] <= AT_BOUND:
@@ -338,8 +344,7 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
                 here = at[s.layer, key(*e)]
                 if c is None or len(here) > 1 and (near or key(*e) != key(*c) and led_in(s, e, c)):
                     continue
-                across = [o for o in its if o is not s and o.layer == s.layer and not o.graphic
-                          and point_to_segment_distance(*e, o.start_x, o.start_y, o.end_x, o.end_y) <= o.width / 2 + AT_BOUND]
+                across = on_a_track(s, e)
                 if near and across and not {id(o) for o in across} <= {id(o) for o in before(s, e)}:
                     continue
                 # (less than a micron beside a via's middle: every track of the joint itself ends there)

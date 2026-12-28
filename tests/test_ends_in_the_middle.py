@@ -16,7 +16,9 @@ The board: 60 x 60 mm, two copper layers, 0.2 mm tracks 0.15 mm apart. A net for
    clean-up is measured by, calls nothing of it superfluous;
 4. VIA: an end anywhere in a via goes to the via's very middle, however near it was: KiCad's own check of it (ignored in a project
    unless asked for) finds each end before and none after, where there is a KiCad here. Also one a few microns off, on no line at
-   45 degrees to it, and a joint of two tracks less than a micron off; and nothing is laid twice, nor taken out and laid again;
+   45 degrees to it, and a joint of two tracks less than a micron off; and nothing is laid twice, nor taken out and laid again.
+   RIM: so does one that touches the via's copper by its side alone, its end just outside of it, though KiCad has nothing against it; and
+   where a piece leads such a corner on to the middle already, no clean-up takes the piece out;
 5. BRANCH: an end that lies on another track of its net, in the pad, stays. PASS: a track that goes on past a narrow pad in steps, touching it
    at each, is held by it once, at the corner nearest to the middle, and is straight on both sides of that, though a bit leads from there to the middle.
    TWO: so is each of two tracks that end in one pad by themselves, one of them in its middle, the other close to it. LONG: a pad holds what
@@ -162,6 +164,12 @@ def ends(td):
     for n, y in (('V4', 36.0004), ('V5', 38.0004)):
         tracks += run(n, (6, y), (3, y), layer='B.Cu')
         pads.append((f'{n}y', 3, y, n, 'th', 0.8, 0.8))
+    for k, (d, more) in enumerate(((0.22, ()), (0.25, ()), (0.22, ((24, 36),)))):
+        n, y = f'RIM{k}', 32 + 2 * k
+        vias.append((n, 24, y, 0.3))
+        tracks += run(n, *more, (24 + d, y + d), (30, y + d)) + run(n, (24, y), (20, y), layer='B.Cu')
+        pads.append((f'{n}y', 20, y, n, 'th', 0.8, 0.8))
+        far(n, 30, y + d)
     pads += [('B1', 25, 5, 'BRANCH', 'F.Cu', 1.4, 0.6), ('B2', 30, 5, 'BRANCH', 'F.Cu', 0.6, 0.6), ('B3', 25.3, 9, 'BRANCH', 'F.Cu', 0.6, 0.6)]
     tracks += run('BRANCH', (25, 5), (30, 5)) + run('BRANCH', (25.3, 5), (25.3, 9))
     pads += [('T1', 40, 12, 'TAIL', 'F.Cu', 1.4, 0.4), ('T2', 36, 12.06, 'TAIL', 'F.Cu', 0.6, 0.6)]
@@ -201,6 +209,8 @@ def ends(td):
         print('     (no kicad-cli here: KiCad is not asked)')
     else:
         check("4. KiCad's own check", (a, b) == (7, 0), f'{a} -> {b}')
+    for k in range(3):
+        check(f'4. RIM{k} ends in the middle of its via on both sides', ends_at(now[f'RIM{k}'], 24, 32 + 2 * k, 1e-6) == 2, f"{now[f'RIM{k}']}")
     for n, y in (('V4', 36.0004), ('V5', 38.0004)):
         check(f'4. {n}, some microns off: all its tracks end there, each once', ends_at(now[n], 6, y, 1e-5) == len(was[n]) and len(set(now[n])) == len(now[n]), f'{now[n]}')
     import pull_straight as PS
