@@ -373,9 +373,10 @@ RESCUE_MAX_EDGES_PER_NET = 8      # max gap-closing attempts per rescued net
 RESCUE_EXCHANGE_WINDOW = 1.5      # mm past a failed gap's box: the other nets'
                                   # routes of the run there may move for it
                                   # (net_rescue._exchange_gap)
-GIVE_WAY_REACH = 2.0              # mm: a differential pair that keeps another net's
-                                  # pad from its only way gives way with what lies
-                                  # this near it, not whole (geometry_utils.stretch)
+GIVE_WAY_REACH = 2.0              # mm: what gives way to a pad that stands shut
+                                  # in, this near it: a differential pair with no
+                                  # more than that stretch, every other track there
+                                  # at once (geometry_utils.stretch, ways_on)
 RESCUE_MAX_ITERATIONS = 1_000_000  # per-rung A* backstop. Deliberately generous:
                                    # hopeless rungs exhaust the small fenced window
                                    # in far fewer iterations no matter the budget

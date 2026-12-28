@@ -3399,9 +3399,13 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    narrower sizes. While nets stay open, each narrower size rung has its turn
    (`route_floor`, or `route_least` with `--board-rules`). It begins with one pass
    from the best board so far (`route_floor_on`), where one of the nets still open has
-   a way there at these sizes as the board stands (`ways_on.ways_from`, asked in
-   seconds): the pass joins it in the time of a second pass, and every other net keeps
-   the wider sizes. Where none has, or a net stays open all the same, the whole step
+   a way there at these sizes (`ways_on.ways_from`, asked in seconds): the pass joins it
+   in the time of a second pass, and every other net keeps the wider sizes. A net that
+   other tracks shut in is given the ground round its pads: what the chain has laid
+   within 2 mm of them is taken up (`routing_defaults.GIVE_WAY_REACH`), and the pass plans
+   it all together with that net. The router alone lifts one net at a time for another,
+   and round such a pad several have to move at once. Where no net has a way, or one
+   stays open all the same, the whole step
    is routed again from the board it started on (two passes, all layers of planes
    forbidden to the first), the
    skill's congestion escalation; a narrower rung ships only when it ranks above the
@@ -3432,8 +3436,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    and the pass joins the pair's two lines there with every other net. The pair stays
    coupled elsewhere. Where a narrower rung begins that is done only for a net that no
    order of routing joins with the pair in place; otherwise the step laid anew has its
-   turn first. When every pass is done, one more from the best board does it for any net
-   (`route_last`). Such a board ships only with fewer nets open.
+   turn first.
+
+   When every pass is done, two more go on from the best board so, where a net is still
+   open: `route_on` with the ground round its pads cleared, and `route_last`, from the
+   best board then, where a pair gives way for any net. A board for which something was
+   taken up ships only with fewer nets open.
 7. **The supplies that lie in tracks** (`autoroute.lay_supplies`), on the finished
    board of four layers and more: `supply_blocks.py` gives each supply designers
    would pour (`poured_supplies.py`: 17 pads on four layers, 10 on six, 6 on

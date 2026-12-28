@@ -15,7 +15,7 @@ none that has not: so that is asked (ways_on.ways_from), and the number of open 
    only with fewer open.
 4. Both ways a board has more than one size: the fab's, and under the board's own rules the least they allow, where the question knows it.
 5. A board that --finish is given is the start itself: nothing goes on from it but the next pass. A size that would route as the one before is not asked.
-6. The plan has a row for it before each finer size, and one for the last pass where the board has pairs.
+6. The plan has a row for it before each finer size, and one for each of the last passes, but where --finish is not told what is the user's own.
 """
 import contextlib
 import io
@@ -57,9 +57,9 @@ class Scripted(AP.ChainEvents):
     def accept(self, out):
         self.cur = out or self.cur
 
-    def ways_from(self, board, nets, pairs, sizes, last=False):
+    def ways_from(self, board, nets, pairs, sizes, last=False, since=None, tried=False):
         self.asked.append((board, sizes, last))
-        return self.ways.get(board, {'way': [], 'without': []})
+        return {'way': [], 'without': [], 'ground': {}, **self.ways.get(board, {})}
 
 
 def passes(leaves, ways, finish=False, repeats=False, **more):
@@ -88,7 +88,7 @@ its = lambda t, flag, n: args[t][args[t].index(flag) + 1:][:n]                  
 check('1. ...at the finer sizes, over every layer a second pass may use', its('route_floor_on', '--track-width', 1) == ['0.1'] and its('route_floor_on', '--clearance-ceiling', 1) == ['0.1']
       and its('route_floor_on', '--layer-costs', 2) == its('route_p2', '--layer-costs', 2) != its('route', '--layer-costs', 2), args['route_floor_on'])
 check('1. ...the question was put at those sizes', ch.asked == [('route_p2', dict(track=0.1, clearance=0.1, via=0.45, drill=0.2, grid=0.1), False)], ch.asked)
-check('1. ...and the plan\'s other rows say why they did not run', all(ch.skipped.get(t) == 'no open net left' for t in ('route_floor', 'route_floor_p2', 'route_last')), ch.skipped)
+check('1. ...and the plan\'s other rows say why they did not run', all(ch.skipped.get(t) == 'no open net left' for t in ('route_floor', 'route_floor_p2', 'route_on', 'route_last')), ch.skipped)
 best, runs, args, ch = passes({**std, 'route_floor_on': g('T'), 'route_floor': g('U', 'V'), 'route_floor_p2': g('U')}, {'route_p2': way('S')})
 check('1. it leaves one open: the step is laid anew from its start, and its second pass goes on from that, as ever',
       runs == FIRST + [('route_floor_on', 'route_p2'), ('route_floor', 'start'), ('route_floor_p2', 'route_floor')] and its('route_floor', '--layer-costs', 2) == its('route', '--layer-costs', 2), runs)
@@ -127,8 +127,8 @@ check('5. sizes that would route as those before: neither pass, nor a last one w
 # ---- 6
 with contextlib.redirect_stdout(io.StringIO()):
     read = AP.analyze(os.path.join(ROOT, 'kicad_files', 'splitflap_driver.kicad_pcb'))
-for what, pairs, finish, last in (('a board without pairs', [], False, []), ('one with', ['A_P', 'A_N'], False, ['route_last']), ('--finish, whose pairs are the user\'s own', ['A_P', 'A_N'], True, []),
-                                  ('--finish with --given, whose pairs are the chain\'s', None, True, ['route_last'])):
+for what, pairs, finish, last in (('a board without pairs', [], False, ['route_on', 'route_last']), ('one with', ['A_P', 'A_N'], False, ['route_on', 'route_last']), ('--finish, whose pairs are the user\'s own', ['A_P', 'A_N'], True, []),
+                                  ('--finish with --given, whose pairs are the chain\'s', None, True, ['route_on', 'route_last'])):
     rows = [r for r in AP.plan_steps(dict(read, pair_nets=pairs or ['A_P', 'A_N'] * (pairs is None), globs={**read['globs'], 'A_P': 'A_P', 'A_N': 'A_N'}, **({'pairs_routed': [('A_P', 'A_N')]} if pairs is None else {})),
                                      finish=finish)['steps'] if r['tool'] == 'route' and r['tag'] not in ('route_supplies', 'rails', 'kicad_links')]
     check(f'6. {what}: the plan has them in the order they run, each only if it is called for', [r['tag'] for r in rows] == ['route', 'route_p2', 'route_floor_on', 'route_floor', 'route_floor_p2', *last]

@@ -745,17 +745,28 @@ def _of_file(board, nets, track, via, drill, clearance, grid, own_rules=False):
         yield pcb, config
 
 
-def ways_from(board, nets, pairs=(), last=False, **sizes):
-    """{'way': [of those NETS of a board file the ones that have a way ON IT AS IT STANDS at those SIZES, all their pieces], 'without': [[P, N, [[x, y]]], ..]}: MAY A PASS GO ON FROM THIS
-    BOARD? One that starts there joins a net with such a way and as good as never one without. Pieces of a net that cannot meet may do so without the stretch of a pair that stands
-    round a pad of theirs: of PAIRS, [(P, N)] by name, those with copper that near it are asked for theirs, the nearest first, then all together. 'without': whose stretch, round which pad.
+def ways_from(board, nets, pairs=(), last=False, since=None, tried=False, **sizes):
+    """{'way': [of those NETS of a board file the ones that have a way ON IT at those SIZES, all their pieces], 'without': [[P, N, [[x, y]]], ..], 'ground': {net: [[x, y], ..]}}: MAY A
+    PASS GO ON FROM THIS BOARD? One that starts there joins a net that has a way on it as it stands, and as good as never one that has none.
+    'ground': a net that other tracks shut in has one with those round its pads away (geometry_utils.stretch): whose, round which pads. The router lifts one net for another, and round such
+    a pad several have to move at once: taken up together they are planned together, the shut-in net with them. None that the board SINCE has as well: those were not laid by the chain.
+    'without': pieces of a net that cannot meet may do so without the stretch of a pair that stands
+    round a pad of theirs: of PAIRS, [(P, N)] by name, those with copper that near it are asked for theirs, the nearest first, then all together: whose stretch, round which pad.
     That is asked for a net that has no way past what no pass moves either, those pairs whole; with LAST, no other pass being left, for any net: where other tracks are in its way as well
-    as the pair, the step laid anew joined one in two with the pair whole"""
-    out = {'way': [], 'without': []}
+    as the pair, the step laid anew joined one in two with the pair whole.
+    TRIED: every pass left these nets open. One that has a way on the board as it stands was not joined by it, and is given the ground round its loose pads all the same, with LAST the
+    stretch of the nearest pair there"""
+    out = {'way': [], 'without': [], 'ground': {}}
     with _of_file(board, nets, **sizes) as (pcb, config):
         marks = dict.fromkeys(pcb.pads_by_net, 0)       # ({net: a mark, another once its copper has changed}: the maps look at that net again)
         ids = {pcb.nets[n].name: n for n in pcb.pads_by_net if n}
-        ways = WaysOn(pcb, config, marks, stays=lambda: {ids[n] for pair in pairs for n in pair if n in ids}, now=True)
+        theirs = {ids[n] for pair in pairs for n in pair if n in ids}
+        ways = WaysOn(pcb, config, marks, stays=lambda: theirs, now=True)
+        mine, drawn = [n for n in ways.nets if pcb.nets[n].name in nets], set()
+        if since:
+            from kicad_parser import parse_kicad_pcb
+            first = parse_kicad_pcb(since)
+            drawn = {o.uuid for o in [*first.segments, *first.vias] if o.uuid}
         rooms, asks = lambda n: ways.apart(n, good=False, afresh=True), iter(range(ASKS))        # noqa: E731
 
         def lay(segments, vias, its):
@@ -778,18 +789,42 @@ def ways_from(board, nets, pairs=(), last=False, **sizes):
                 gone, more, kept = stretch([at], [s for q in group for s in q[2]], [v for q in group for v in q[3]])
                 away, own = {id(o) for o in [*gone, *more]}, {o.net_id for o in [*gone, *more]}
                 lay([s for s in pcb.segments if id(s) not in away] + sum(kept, []), [v for v in pcb.vias if id(v) not in away], own)
-                if len(rooms(n)) < left:
+                if len(rooms(n)) < max(left, 2):
                     out['without'] += [[*q[1], [[round(at[0], 4), round(at[1], 4)]]] for q in group]
                     return
                 lay(*was, own)
-        for n in [n for n in ways.nets if pcb.nets[n].name in nets]:
-            groups = sorted(([(q.global_x, q.global_y) for p in g for q, _on in p.pads] for g in (rooms(n) if pairs and (last or len(ways.apart(n)) > 1) else ())), key=len)
-            for at in [at for g in groups if len(g) <= FEW for at in g]:
+
+        def shut(n):
+            """where the pads are of the net's groups that cannot meet, but for a large one: that is where the others have to get to. Where all can, of its pieces"""
+            its = rooms(n)
+            groups = sorted(([(q.global_x, q.global_y) for p in g for q, _on in p.pads] for g in (its if len(its) > 1 else [[p] for p in ways.pieces(n)])), key=len)
+            return [at for g in groups if len(g) <= FEW for at in g]
+
+        def cleared(n):
+            """the ground round those pads is off the board, where the net has its way then: the tracks and vias of nets a pass may lay elsewhere (none with a locked one is among them)"""
+            at, own, was = shut(n), {}, (pcb.segments, pcb.vias)
+            for o in [*pcb.segments, *pcb.vias] if at else ():
+                if o.net_id and o.net_id not in ways.held | theirs and o.net_id not in mine and o.uuid not in drawn:
+                    own.setdefault(o.net_id, ([], []))[hasattr(o, 'drill')].append(o)
+            its = {m: stretch(at, *q) for m, q in own.items() if _off(np.array(at, float), *q).min() < defaults.GIVE_WAY_REACH}
+            away = {id(o) for q in its.values() for o in [*q[0], *q[1]]}
+            lay([s for s in pcb.segments if id(s) not in away] + [s for q in its.values() for k in q[2] for s in k], [v for v in pcb.vias if id(v) not in away], its)
+            if len(rooms(n)) > 1:
+                return lay(*was, its)
+            for m in its:
+                out['ground'].setdefault(pcb.nets[m].name, []).extend([round(x, 4), round(y, 4)] for x, y in at)
+        for n in mine:
+            must, has = len(ways.apart(n)) > 1, len(rooms(n)) < 2       # (no way past what no pass moves; one on the board as it stands)
+            if has and not tried:
+                continue
+            for at in shut(n) if pairs and (last or must) else ():
                 left = len(rooms(n))
-                if left < 2:
+                if left < 2 and not has:
                     break
                 given(n, at, left)
-        out['way'] = sorted(pcb.nets[n].name for n in ways.nets if pcb.nets[n].name in nets and len(rooms(n)) < 2)
+            if not must and (has or len(rooms(n)) > 1):
+                cleared(n)
+        out['way'] = sorted(pcb.nets[n].name for n in mine if len(rooms(n)) < 2)
     return out
 
 
