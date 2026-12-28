@@ -7874,7 +7874,21 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     stats = {'nets': 0, 'nets_skipped_large': 0, 'chains': 0, 'spans': 0,
              'segs_removed': 0, 'segs_added': 0, 'saved_mm': 0.0,
              'chains_reverted': 0, 'chains_pour_kept': 0, 'pour_kept': [],
-             'kept_nets': set()}
+             'kept_nets': set(), 'nets_rechecked': 0}
+
+    # One check of the connections for the whole net, after all its chains
+    # are straightened, and a check per chain only for a net that one check
+    # finds worse: the net is taken back and straightened again, chain by
+    # chain (#2285). A check reads the whole net, so one per chain cost 14 s
+    # against 3.6 s on a ground of 1,611 track pieces.
+    _per_chain = set()          # nets straightened again with a check per chain
+    _again = []                 # a net taken back, to be straightened again
+
+    def _nets_in_turn(order):
+        for n in order:
+            yield n
+            while _again:
+                yield _again.pop()
 
     # This pass edits copper only by SPLICING pcb_data.segments, and drops
     # the foreign-segment cache at every splice below, so between its own
@@ -7887,11 +7901,21 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     try:
         # (the last look: by name, since the ids a board without numbers gets go
         # by the order of its file)
-        for net_id in ticking(sorted(segs_by_net, key=lambda n: (pcb_data.nets[n].name if last and n in pcb_data.nets else '', n))):
+        for net_id in _nets_in_turn(ticking(sorted(segs_by_net, key=lambda n: (pcb_data.nets[n].name if last and n in pcb_data.nets else '', n)))):
             # a cache pinned to the last net serves no other (see the splice)
             pcb_data._foreign_seg_arr_pin = None
             if net_id in skip_net_ids:
                 continue
+            whole_net = not dry_run and net_id not in _per_chain
+            if whole_net:
+                # what the net's commits change, to take them back (_again)
+                _undo = {'segments': pcb_data.segments, 'results': len(results),
+                         'original': len(original_to_remove), 'added': len(added_segments),
+                         'removed_ids': [], 'res': {},
+                         'stats': {k: v for k, v in stats.items() if not isinstance(v, (set, list))},
+                         'kept': net_id in stats['kept_nets'], 'pour_kept': len(stats['pour_kept'])}
+                if _pour_split is not None:
+                    _pour_split.mark()
             net_segs = segs_by_net[net_id]
             if len(net_segs) < 2:
                 continue
@@ -8263,15 +8287,15 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         # GNDA). Endpoints are preserved by construction, so
                         # requiring the track/via/pad graph alone not to degrade
                         # costs nothing on genuinely pour-served nets.
-                        if before is None:
+                        if before is None and not whole_net:
                             before = check_net_connectivity(net_id, net_segs, net_vias,
                                                             net_pads, [],
                                                             pcb_data=pcb_data)
                         _rm = {id(s) for s in removed_chain}
                         trial = [s for s in net_segs if id(s) not in _rm] + new_chain_segs
-                        if worse(before, check_net_connectivity(net_id, trial, net_vias,
-                                                                net_pads, [],
-                                                                pcb_data=pcb_data)):
+                        if not whole_net and worse(before, check_net_connectivity(net_id, trial, net_vias,
+                                                                                  net_pads, [],
+                                                                                  pcb_data=pcb_data)):
                             stats['chains_reverted'] += 1
                             stats['kept_nets'].add(net_id)
                             continue
@@ -8296,6 +8320,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         res = None
                         for s in removed_chain:
                             if id(s) in routed_seg_result:
+                                if whole_net and id(s) not in removed_ids:
+                                    _undo['removed_ids'].append(id(s))
                                 removed_ids.add(id(s))
                                 res = res or routed_seg_result[id(s)]
                             else:
@@ -8304,6 +8330,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             res = {'new_segments': [], 'new_vias': [],
                                    'cleanup': 'smooth_octolinear'}
                             results.append(res)
+                        elif whole_net and id(res) not in _undo['res']:
+                            _undo['res'][id(res)] = (res, 'new_segments' in res, res.get('new_segments'))
                         res['new_segments'] = list(res.get('new_segments') or []) + new_chain_segs
                         added_segments.extend(new_chain_segs)
                         # Splice pcb_data NOW, per commit (#508 finding 5): later
@@ -8323,6 +8351,36 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                                new_chain_segs)
                         net_segs = trial
                         net_changed = True
+            if whole_net and net_changed and worse(
+                    check_net_connectivity(net_id, segs_by_net[net_id], net_vias, net_pads, [],
+                                           pcb_data=pcb_data),
+                    check_net_connectivity(net_id, net_segs, net_vias, net_pads, [],
+                                           pcb_data=pcb_data)):
+                # the net is worse joined than before: take its commits back
+                # and straighten it again, each chain checked as it is kept
+                pcb_data.segments = _undo['segments']
+                del results[_undo['results']:]
+                del original_to_remove[_undo['original']:]
+                del added_segments[_undo['added']:]
+                removed_ids.difference_update(_undo['removed_ids'])
+                for res, had, old in _undo['res'].values():
+                    if had:
+                        res['new_segments'] = old
+                    else:
+                        res.pop('new_segments', None)
+                stats.update(_undo['stats'])
+                if not _undo['kept']:
+                    stats['kept_nets'].discard(net_id)
+                del stats['pour_kept'][_undo['pour_kept']:]
+                stats['nets_rechecked'] += 1
+                if _pour_split is not None:
+                    _pour_split.rollback()
+                pcb_data._foreign_seg_arr_pin = None
+                if hasattr(pcb_data, '_foreign_seg_arr_cache'):
+                    pcb_data._foreign_seg_arr_cache = None
+                _per_chain.add(net_id)
+                _again.append(net_id)
+                continue
             if net_changed:
                 nets_changed += 1
     finally:
