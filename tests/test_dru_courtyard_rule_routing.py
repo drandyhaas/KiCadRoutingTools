@@ -27,8 +27,10 @@ here is synthetic.
      Front / Back predicates read the part's own-side and other-side
      courtyard; an OR of two parts, or one rule per part with the same value
      and no rule between them, is one region of both outlines, another value
-     or a rule between them two; a condition that is more than courtyard
-     predicates on A is not routed to and still reported;
+     or a rule between them two; `A.Type != 'Zone'` beside the place takes
+     nothing from it, and the same place asked of B too adds nothing; a
+     condition that is more than courtyard predicates on A is not routed to
+     and still reported;
   4. a fan-out's scalars: the escape of the part in the courtyard is floored
      at the rule's clearance and track_width minimum, another part's is not,
      and bga_fanout.py draws every escape track at the minimum;
@@ -351,6 +353,12 @@ def regions():
                                       "A.intersectsCourtyard('U2')")
         ok([r[0] for r in rows] == [['courtyard of U1', 'courtyard of U2']],
            f"an OR of two parts is both parts' courtyards: {[r[0] for r in rows]}")
+        for tag, cond in (('zone', "A.Type != 'Zone' && A.insideFrontCourtyard('U1')"),
+                          ('zones', "A.insideFrontCourtyard('U1') && A.Type != 'Zone' && B.Type != 'Zone'"),
+                          ('either', "A.insideFrontCourtyard('U1') || B.insideFrontCourtyard('U1')")):
+            rows, _rules, _t = one(tag, cond)
+            ok(rows == [(['courtyard of U1'], every, [own], 0.3)],
+               f"`{cond}`: the same region: {rows}")
         # one rule per part: alike and next to each other they are composed
         # as one region; a rule between them, or another value, keeps them apart
         a = _rule('a', "A.insideFrontCourtyard('U1')", clearance=0.3)
@@ -371,7 +379,8 @@ def regions():
            f"and so are two rules with a clearance rule between them in the file: "
            f"{[r[0] for r in rows]}")
         for tag, cond in (('and', "A.insideCourtyard('U1') && A.NetName == 'N'"),
-                          ('not', "!A.insideCourtyard('U1')")):
+                          ('not', "!A.insideCourtyard('U1')"),
+                          ('other', "A.insideCourtyard('U1') || B.insideCourtyard('U2')")):
             rows, rules, text = one(tag, cond)
             ok(not rows and [n for n, _w in rules.unsupported()] == ['part']
                and "NOT honoured" in text,

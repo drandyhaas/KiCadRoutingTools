@@ -4556,25 +4556,39 @@ def _courtyard_confines(node) -> bool:
     return false_without(node)
 
 
+def of_laid_copper(node):
+    """A condition without the terms that every pad, track and via meets:
+    `A.Type != 'Zone'`, which rule files put beside a place a rule binds in.
+    What is left binds each of these as the whole does. None: no term is left."""
+    if isinstance(node, tuple) and node and node[0] == 'and':
+        left = [n for n in map(of_laid_copper, node[1:]) if n is not None]
+        return ('and', *left) if len(left) > 1 else left[0] if left else None
+    if (isinstance(node, tuple) and len(node) == 4 and node[:2] == ('cmp', '!=')
+            and node[2] in (('prop', 'A', 'type'), ('prop', 'B', 'type'))
+            and str(node[3][1]).lower() == 'zone' and node[3][0] == 'lit'):
+        return None
+    return node
+
+
 def courtyard_scope(node) -> Optional[List[Tuple[str, Optional[str]]]]:
     """The (footprint pattern, side) of each term of a `courtyard_condition`
     that is one courtyard predicate on A or an OR of them, in order; None for
     any other condition. ``side`` is the predicate's (`_COURTYARD_FUNCS`):
     None, 'front' or 'back'. Such a rule binds an item by where it stands and
-    by nothing else, so it is a region: the courtyards it names."""
-    if not isinstance(node, tuple) or not node:
-        return None
-    if node[0] == 'courtyard':
-        return [(node[3], node[2])] if node[1] == 'A' else None
-    if node[0] == 'or':
-        out: List[Tuple[str, Optional[str]]] = []
-        for part in node[1:]:
-            got = courtyard_scope(part)
-            if got is None:
-                return None
-            out += [g for g in got if g not in out]
-        return out or None
-    return None
+    by nothing else (`of_laid_copper`), so it is a region: the courtyards it
+    names. The same predicate on B beside A's adds nothing: KiCad asks of a
+    pair both ways round."""
+    terms, todo = [], [of_laid_copper(node)]
+    while todo:
+        n = todo.pop(0)
+        if isinstance(n, tuple) and n and n[0] == 'or':
+            todo[:0] = n[1:]
+        elif isinstance(n, tuple) and n and n[0] == 'courtyard':
+            terms.append((n[1], (n[3], n[2])))
+        else:
+            return None
+    out = list(dict.fromkeys(term for item, term in terms if item == 'A'))
+    return out if out and all(term in out for _item, term in terms) else None
 
 
 def _courtyard_negated(node, odd: bool = False) -> bool:

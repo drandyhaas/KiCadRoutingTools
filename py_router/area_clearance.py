@@ -1461,7 +1461,10 @@ def _lookup(mask, gx, gy):
 
 def _area_names(ast):
     """The areas a condition names when it is one insideArea /
-    intersectsArea predicate or an OR of them, else None."""
+    intersectsArea predicate or an OR of them (beside terms every pad, track
+    and via meets, `design_rules.of_laid_copper`), else None."""
+    from design_rules import of_laid_copper
+    ast = of_laid_copper(ast)
     if not isinstance(ast, tuple) or not ast:
         return None
     if (len(ast) == 4 and ast[0] == 'area'
