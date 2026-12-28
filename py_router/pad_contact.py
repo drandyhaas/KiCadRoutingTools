@@ -217,9 +217,11 @@ def rip_pad_contacts(pcb, scope_ids: Set[int], input_file=None,
     from protected_nets import filter_rippable_names, protection_map
     prot = protection_map(pcb, input_file)
     names = sorted({r['net'] for r in rows if r['net_id'] in scope_ids})
+    known = {net.name for net in pcb.nets.values()}
     keep = set(filter_rippable_names(names, prot,
                                      override_patterns=list(overrides or ()),
-                                     context='pad contact')) if prot else set(names)
+                                     context='pad contact',
+                                     known_names=known)) if prot else set(names)
     parted = []
     removed_v, removed_s = set(), set()
     for r in rows:

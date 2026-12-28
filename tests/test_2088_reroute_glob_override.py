@@ -12,7 +12,9 @@ Checks:
   1. `exact_names` reads every `_glob` spelling back to its one name, and
      still refuses real globs ('D_*', 'D_[PN]', '[!X]Y').
   2. `filter_rippable_names` lifts a protected net named by its `_glob`.
-  3. The issue's chain: route_diff records D_P/D_N as protected, then
+  3. A net the board spells 'D[3]' is lifted by that name, and 'D3' is not
+     (#1641, #2284).
+  4. The issue's chain: route_diff records D_P/D_N as protected, then
      `route.py --nets 'D_[P/]' 'D_[N/]' --force-reroute` strips their copper,
      as `--nets D_P D_N` does.
 
@@ -23,6 +25,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
@@ -30,7 +33,8 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 from autoroute import _glob                                    # noqa: E402
 from protected_nets import (exact_names, filter_rippable_names,  # noqa: E402
-                            clear_skipped, PROTECTED_SKIPPED)
+                            clear_skipped, stash_rip_overrides,
+                            PROTECTED_SKIPPED)
 from synth import RoutingBoard                                  # noqa: E402
 
 NAMES = ['D_P', 'GND', '-BATT', '!RESET', 'X]', 'A*B', 'D[3]', 'Q',
@@ -67,6 +71,31 @@ def test_filter_lifts_glob_named_pair():
     assert kept == [], kept
     clear_skipped()
     print("  PASS: a _glob-named protected net is lifted; a real glob is not")
+
+
+def test_bracket_name_lifts_itself():
+    """A bus member named as the board spells it, 'D[3]', is that net (#1641),
+    not 'D3'."""
+    both = ['D3', 'D[3]']
+    prot = {n: 'user' for n in both}
+    assert exact_names(['D[3]'], both) == {'D[3]'}
+    assert exact_names([_glob('D[3]')], both) == {'D[3]'}
+    assert exact_names(['D[3]'], ['D3']) == {'D3'}
+    assert exact_names(['D_[PN]'], ['D_P', 'D_N']) == set()
+    clear_skipped()
+    for n in both:
+        assert filter_rippable_names(both, prot, override_patterns=[n],
+                                     context='--force-reroute') == [n], n
+    # the board has 'D[3]' though this call is not asked about it
+    assert filter_rippable_names(['D3'], {'D3': 'user'},
+                                 override_patterns=['D[3]'],
+                                 context='--force-reroute',
+                                 known_names=both) == []
+    clear_skipped()
+    pcb = SimpleNamespace(nets={i: SimpleNamespace(name=n)
+                                for i, n in enumerate(both, 1)})
+    assert stash_rip_overrides(pcb, ['D[3]']) == {'D[3]'}
+    print("  PASS: a net named 'D[3]' is lifted by its own name, and 'D3' is not")
 
 
 def _uuids(path):
@@ -112,5 +141,6 @@ def _issue_chain(td):
 if __name__ == '__main__':
     test_exact_names_reads_glob_spelling()
     test_filter_lifts_glob_named_pair()
+    test_bracket_name_lifts_itself()
     test_issue_chain()
     print("ALL PASS")
