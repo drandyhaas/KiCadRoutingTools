@@ -598,6 +598,30 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
             mark(li, *win(x - R, y - R, x + R, y + R, r_), fn, nid, only)
             gaps(li, corners, r_, fn, nid, only)
 
+    def outline(li, ring, r, nid, held=None):
+        """A PAD DRAWN AS A SHAPE OF ITS OWN: its copper and its reach round it, as the base map holds it for a net not planned
+        (obstacle_map). As the box round it, a ground pad drawn as a frame round the whole board closed the face to every net."""
+        from obstacle_map import _rasterize_polygon_box, polygon_pad_track_mask
+        from routing_config import GridCoord
+        for r_, only in reaches(li, ring, r, clearance if held is None else held):
+            if axis_steps:
+                got = polygon_pad_track_mask(ring, GridCoord(h), r_, h / 2.0)
+            else:
+                gx, gy, nx, _ny, inside, off = _rasterize_polygon_box(ring, GridCoord(h), r_)
+                got = None if inside is None else (gx, gy, nx, inside | (off <= r_ - GRID_TIE_EPS))
+            if got is None:
+                continue
+            gx, gy, nx, m = got
+            m = m.reshape(-1, nx)
+            a0, b0, a1, b1 = max(gx - I0, 0), max(gy - J0, 0), min(gx - I0 + nx, W), min(gy - J0 + len(m), H)
+            if a0 >= a1 or b0 >= b1:
+                continue
+            m = m[b0 + J0 - gy:b1 + J0 - gy, a0 + I0 - gx:a1 + I0 - gx]
+            if only is not None:
+                m = m & (rg.cls[li, b0:b1, a0:a1] == only)
+            sub = own[li, b0:b1, a0:a1]
+            sub[m] = np.where((sub == 0) | (sub == nid), nid, -1)[m]
+
     # (a layer's index in the tables; for a via, a copper layer the run does not route is the first's)
     rest = [L for L in getattr(getattr(pcb, 'board_info', None), 'copper_layers', None) or () if L not in layers] if via_mover else []
     index = {**{L: 0 for L in rest}, **{L: li for li, L in enumerate(layers)}}
@@ -616,7 +640,10 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
                         asks[li] = max(asks[li], kinds.pad(p, L, clearance, via_mover))
             far = mover.pad_copper_value(p) if mover is not None else None
             for li, (r, held) in [(li, it) for li in sorted(asks) for it in rims(asks[li], far)]:
-                if p.shape == 'circle':
+                if getattr(p, 'polygons', None):
+                    for ring in p.polygons:
+                        outline(li, ring, r, nid, held)
+                elif p.shape == 'circle':
                     disc(li, p.global_x, p.global_y, p.size_x / 2 + r, nid, held)
                 elif p.shape == 'oval':
                     # (its long axis turned by the pad's own tilt, as `rect` turns a rect's: an oval laid flat

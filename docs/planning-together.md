@@ -73,7 +73,9 @@ it.)
    may the middle of a via stand here. It holds the rules the ordinary search
    holds: clearances, also those of a rule area, a layer or a hole; the distance
    between holes; keep-outs, also those that bind only some nets; the board's
-   edge. The ground round a net tie is open to the nets it joins, and a pad of another part
+   edge. A pad drawn as a shape of its own counts by its outline, not by the box
+   round it: a ground pad drawn as a frame round the whole board leaves the board
+   inside it open. The ground round a net tie is open to the nets it joins, and a pad of another part
    that a net's own pad lies on (a net tie on a shunt's pad) to that net.
 2. **Round 1.** Each net finds its cheapest way. A track costs its length times
    the price of its layer; a via costs as much as 7.5 mm of track
