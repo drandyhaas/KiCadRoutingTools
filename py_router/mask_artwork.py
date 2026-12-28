@@ -24,7 +24,8 @@ token, not from a walk over every footprint. A footprint graphic follows its
 footprint's pose in pcb_data, so a part moved in memory carries its artwork.
 
 The artwork is not copper, so the copper keeps MASK_REGISTRATION from it,
-not a copper clearance (each entry's `clearance`).
+or the mask margin that KiCad's check gives the board's drawn shapes where
+that is more, not a copper clearance (each entry's `clearance`).
 
 Covered: gr_/fp_ rect, poly, circle, line, arc and text. A filled shape keeps
 copper out of its area, an unfilled one out of its stroke. Every emitted
@@ -360,8 +361,10 @@ def board_mask_artwork(pcb_data) -> List[dict]:
         windows = [(o.shape, o.layer[0] + '.Mask') for o in opened if o.kind == 'pad' and o.nets]
         # (a hole's opening is no artwork: copper keeps out of it as out of a pad's, by the project's distance alone)
         rings = [d for d in bare if d[2] != 'pad']
-        for those, clearance in (([*drawn, *windows], MASK_REGISTRATION),
-                                 (rings, getattr(bi, 'mask_to_copper_clearance', 0.0) or 0.0)):
+        # (KiCad's check gives a drawn shape the board's mask margin, as it does a pad, and compares to the last nanometre)
+        margin, to_copper = (max(0.0, getattr(bi, k, 0.0) or 0.0) for k in ('pad_to_mask_clearance', 'mask_to_copper_clearance'))
+        for those, clearance in ((drawn, max(MASK_REGISTRATION, margin + to_copper + 2e-3)), (windows, max(MASK_REGISTRATION, to_copper + 2e-3)),
+                                 (rings, to_copper)):
             if those:
                 art += _keepouts(
                     those, getattr(pcb_data, 'footprints', None),

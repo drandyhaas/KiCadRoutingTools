@@ -177,13 +177,21 @@ def main():
             copper = [s for r in res['results'] for s in r.get('new_segments') or []]
             there.append((bool(copper), bool(mask_openings.rows_of(given, copper, [])), res['mask_openings']))
         check('3. ...in the plugin too, and told not to keep out it goes straight on', there == [(True, True, []), (True, False, [])], there)
+        from shapely.geometry import LineString
+
+        def how_far(a):
+            opening = max(board_drawn_openings(a), key=lambda o: o.shape.area).shape
+            return min(opening.distance(LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)])) - s.width / 2 for s in a.segments
+                       if a.nets[s.net_id].name == 'A' and s.layer == 'F.Cu')
         far = put(work, 'margin', beside(), 0.25)
         a, _said = routed(far, os.path.join(work, 'margin_out.kicad_pcb'))
-        from shapely.geometry import LineString
-        opening = max(board_drawn_openings(a), key=lambda o: o.shape.area).shape
-        off = min(opening.distance(LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)])) - s.width / 2 for s in a.segments
-                  if a.nets[s.net_id].name == 'A' and s.layer == 'F.Cu')
-        check('3. ...the board\'s margin farther off', joined(a) and not foreign(a) and off >= 0.25, round(off, 3))
+        check('3. ...the board\'s margin farther off', joined(a) and not foreign(a) and how_far(a) >= 0.25, round(how_far(a), 3))
+        b = RoutingBoard(w=40, h=20)
+        b.pad('R1', 3, 10, 'A')
+        b.pad('R2', 37, 10, 'A')
+        part(b, 'G1', 20, 10, [], [rect(0, 0, 3, 3)])
+        a, _said = routed(put(work, 'logo_far', b, 0.25), os.path.join(work, 'logo_far_out.kicad_pcb'))
+        check('3. ...and as far off a logo, that no pad stands in', joined(a) and how_far(a) >= 0.25, round(how_far(a), 3))
         own = beside()
         part(own, 'R5', 20, 3, [('1', 0, 0, 'B', 1, 1, TOP)], [])
         from route import batch_route
