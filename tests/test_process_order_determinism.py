@@ -250,13 +250,37 @@ def test_two_tails_at_one_joint():
         print("  ok   the same track, cut at the same point")
 
 
+def test_pairs_joined_by_capacitors_in_one_order():
+    print("7. pairs that go on through capacitors come in one order in every process")
+    import subprocess
+    ask = ("import sys; from types import SimpleNamespace as N; sys.path[:0] = [%r, %r]\n"
+           "from diff_xnet import find_ac_coupled_xnets; from routing_config import DiffPairNet\n"
+           "fps, pairs = {}, {}\n"
+           "for k in range(6):\n"
+           "    ids = [10 * k + i for i in (1, 2, 3, 4)]\n"
+           "    for side, (p, n) in (('A', ids[:2]), ('B', ids[2:])):\n"
+           "        b = 'LANE%%d_%%s' %% (k, side); pairs[b] = DiffPairNet(base_name=b, p_net_id=p, n_net_id=n, p_net_name=b + '_P', n_net_name=b + '_N')\n"
+           "    for i in (0, 1):\n"
+           "        fps['C%%d%%d' %% (k, i)] = N(pads=[N(net_id=ids[i]), N(net_id=ids[i + 2])], dnp=False)\n"
+           "print([[q.base_name for q in x.members] for x in find_ac_coupled_xnets(N(footprints=fps), pairs)[0]])\n"
+           % (os.path.join(ROOT, 'py_router'), ROOT))
+    got = {subprocess.run([sys.executable, '-c', ask], capture_output=True, text=True, env=dict(os.environ, PYTHONHASHSEED=str(s))).stdout
+           for s in range(5)}
+    if len(got) == 1 and next(iter(got)).count('LANE') == 12:
+        print("  ok   six chains, in the same order five times")
+    else:
+        print(f"  FAIL {len(got)} orders in five processes: {sorted(got)[:2]}")
+        failures.append("the pairs joined by capacitors come in the order of a set")
+
+
 def main():
     for t in (test_no_set_derived_layer_lists,
               test_check_drc_fallback_is_sorted,
               test_merge_memo_keepalive_and_bound,
               test_selected_nets_sorted,
               test_no_ordered_use_of_string_sets,
-              test_two_tails_at_one_joint):
+              test_two_tails_at_one_joint,
+              test_pairs_joined_by_capacitors_in_one_order):
         t()
     print()
     if failures:

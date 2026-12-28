@@ -140,7 +140,7 @@ def find_ac_coupled_xnets(
 
     group_keys: Dict[str, List[str]] = {}
     group_refs: Dict[str, List[str]] = {}
-    for key in {k for e in edges for k in e[:2]}:
+    for key in sorted({k for e in edges for k in e[:2]}):       # (by name: a set of names is walked in another order every run)
         group_keys.setdefault(find(key), []).append(key)
     for kx, ky, refs in edges:
         group_refs.setdefault(find(kx), []).extend(refs)
