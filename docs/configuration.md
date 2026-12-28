@@ -250,6 +250,28 @@ open, and the step names the rule (`JSON_SUMMARY.design_rules.held_open`). The
 passes that neck a laid track or lay a short connector hold the same minimum,
 on the layer the track is on (#2288): where a track at it does not clear its
 neighbour, the clearance is what the run reports.
+
+The distance from the board's edge is the last to give way. A neck of the board
+narrower than twice `min_copper_edge_clearance` (0.5 mm in KiCad's stock project) and
+a track has room for no track at all. So a net that no order of routing joins as far
+from the edge as that, and some does nearer, is asked once more at the end of the run:
+no nearer than the tier's floor (0.20) and as far off as such a way is found. It is the
+way of that net alone, so it is written down as a rule of its own in the board's
+`.kicad_dru`, for that net's tracks and vias:
+
+```
+(rule "kicad_routing_tools edge of Net-(AE1-A)"
+	(condition "A.NetName == 'Net-(AE1-A)' && (A.Type == 'Track' || A.Type == 'Via')")
+	(constraint edge_clearance (min 0.427mm)))
+```
+
+`min_copper_edge_clearance` stays as it came, and every other net and every pour with it,
+in KiCad and in the steps after this one, which read the rule. A line of the run
+(`Edge rule: ...`) and `JSON_SUMMARY.design_rules` (kind `board_edge`) say which net, how
+near and where. A later step does not write the rule twice, and takes it out again when
+the net's copper keeps the board's distance. A net that an `edge_clearance` rule of the
+board's own binds is not asked nearer, nor is any with `--no-fix-drc-settings`.
+
 Under `board` the board's own rules are kept, all of them, and its project is
 left as it came ([below](#the-boards-own-rules---escalation-board)): a descent
 stops at the board's own `rules.min_*` (Board Setup > Constraints), and no
@@ -1327,7 +1349,7 @@ See [Power Net Analysis](power-nets.md) for automatic detection, AI-powered anal
 | `--ripup-blocker-select` | `count` | Which blocker the rip-up ladder rips first: `count`, `near-target`, `bidir`, `mincut` or `cost` (see [rip-up-reroute.md](rip-up-reroute.md#blocker-selection-algorithms)). `route.py`, `route_diff.py`, `route_planes.py`, `repair_planes.py` |
 | `--routing-clearance-margin` | 1.0 | Diff pairs only (a pair the run routes or restores): multiplier on the track-to-via distance that sets the P/N via offset and the centerline's via keep-out (1.0 = minimum DRC). Single-ended tracks and vias do not read it |
 | `--hole-to-hole-clearance` | board's `min_hole_to_hole` (else 0.20) | Minimum drill hole edge-to-edge clearance (mm). Omitted → the board's own constraint minimum (#439). Raised to the board's [`hole_to_hole` rules](#hole-to-hole-and-physical-spacings-865) either way |
-| `--board-edge-clearance` | board's `min_copper_edge_clearance` (else 0.0) | Clearance from board edge in mm. Omitted → the board's own constraint minimum (#439) |
+| `--board-edge-clearance` | board's `min_copper_edge_clearance` (else 0.0) | Clearance from board edge in mm. Omitted → the board's own constraint minimum (#439). A net with no way at all that far from it may come nearer ([fab tier and escalation](#fab-tier-options)) |
 | `--proximity-heuristic-factor` | 0.02 | Factor for proximity-aware A* heuristic (higher = faster but may find suboptimal paths, 0 = disabled) |
 | `--ripped-route-avoidance-radius` | 1.0 | Radius around ripped route corridors to apply soft penalty (mm) |
 | `--ripped-route-avoidance-cost` | 0.1 | Cost for other nets routing through a ripped net's former corridor, reserving it for that net's reroute (0 = disabled) |

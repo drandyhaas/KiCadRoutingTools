@@ -522,6 +522,11 @@ def apply_rules(board, result_path, fix_drc=True):
         changes += clamp_nondefault_netclasses_on_board(
             board, {}, class_ceiling=1e6,
             class_descents={c: (v,) for c, v in classes.items()}) or []
+    if fix_drc:
+        # (the rules file is the project's, not the board's: the rules a run
+        # keeps for single nets there go into the open board's)
+        from edge_descent import carry_rules
+        changes += [f"edge rule of {n}: " + (f"{mm:g} mm" if mm else "taken out") for n, mm in carry_rules(result_path, board.GetFileName())]
     try:
         import tool_records
         ns = tool_records.effective_namespace(result_path)

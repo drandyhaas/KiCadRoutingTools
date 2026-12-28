@@ -1827,6 +1827,12 @@ def note_narrowing(net_id, kind, requested, delivered, site, count=1, net_name=N
     })
 
 
+def annotate_narrowing(**said):
+    """Say more of the narrowing just recorded, as keys of its row."""
+    if _LEDGER['narrowed']:
+        _LEDGER['narrowed'][-1].update(said)
+
+
 def closed_nearer():
     """{net id: the least clearance a descent of this run laid copper of it at},
     the nets that no way at the clearance they were asked for would close."""

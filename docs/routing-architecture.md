@@ -50,6 +50,7 @@ KiCadRoutingTools/
 │   ├── target_swap.py             # Target assignment optimization
 │   ├── length_matching.py         # Trombone meander length matching
 │   ├── net_rescue.py              # Last-chance rescue + terminal geometry escalation
+│   ├── edge_descent.py            # Nearer to the board's edge, for a net with no other way
 │   ├── finer_grid_rung.py         # Reconciliation's half-grid lap for boxed-in nets (#1763)
 │   │
 │   ├── plane_pad_tap.py           # Plane pad taps (finalize / repair)
@@ -176,7 +177,8 @@ happens on both fronts.
    (`run_casualty_reconcile`); `net_rescue` retries each
    still-open net in a scoped window at finer parameters, then the terminal
    geometry escalation retries the whole net with width and via stepping down
-   toward the fab floor.
+   toward the fab floor. Last, a net the board is too narrow for at its own
+   edge distance is asked once nearer to the edge (`edge_descent`).
 9. **Cleanup** (`run_post_route_cleanup`, below), then the stale-input strip,
    via de-duplication and the authoritative connectivity count.
 10. **Write** the output board and the routed floors into its `.kicad_pro`.

@@ -55,23 +55,28 @@ def _project(board):
 
 def lowered(given, board):
     """[{rule, net_class (None: Board Setup's), from, to}]: what the project of BOARD holds below the project of GIVEN, the
-    net classes first. A rule GIVEN's project leaves out is none it came with"""
+    net classes first; and for a net with a rule of its own nearer to the board's edge (edge_descent) its 'net' beside. A rule
+    GIVEN's project leaves out is none it came with"""
     was, now = _project(given), _project(board)
     mine = {c.get('name'): c for c in ((now.get('net_settings') or {}).get('classes') or ())}
     pairs = [(word, c.get('name'), c.get(key), (mine.get(c.get('name')) or {}).get(key))
              for key, word in CLASS_VALUES.items() for c in (was.get('net_settings') or {}).get('classes') or ()]
     a, b = (((p.get('board') or {}).get('design_settings') or {}).get('rules') or {} for p in (was, now))
     pairs += [(word, None, a.get(key), b.get(key)) for key, word in RULES.items()]
-    return [{'rule': word, 'net_class': name, 'from': x, 'to': y} for word, name, x, y in pairs
-            if isinstance(x, (int, float)) and isinstance(y, (int, float)) and y < x - 1e-6]
+    less = lambda x, y: isinstance(x, (int, float)) and isinstance(y, (int, float)) and y < x - 1e-6        # noqa: E731
+    from edge_descent import rules_beside
+    edge, came = a.get('min_copper_edge_clearance'), rules_beside(given)
+    return ([{'rule': word, 'net_class': name, 'from': x, 'to': y} for word, name, x, y in pairs if less(x, y)]
+            + [{'rule': RULES['min_copper_edge_clearance'], 'net_class': None, 'net': n, 'from': edge, 'to': mm}
+               for n, mm in sorted(rules_beside(board).items()) if less(came.get(n, edge), mm)])
 
 
 def finer_words(rows):
     """'clearance 0.1 mm where they ask 0.15 to 0.2, copper to hole 0.2 where 0.25': what the route was held to and what the
-    board's rules ask, net classes and Board Setup together"""
+    board's rules ask, net classes and Board Setup together, and the nets that alone were held to less"""
     at = {}
     for r in rows:
-        lo, hi = at.setdefault(r['rule'].removeprefix('least '), ([], []))
+        lo, hi = at.setdefault(r['rule'].removeprefix('least ') if not r.get('net') else f"{r['net']} to edge", ([], []))
         lo.append(r['to'])
         hi.append(r['from'])
     span = lambda v: f'{min(v):g}' + f' to {max(v):g}' * (max(v) > min(v) + 1e-6)                    # noqa: E731

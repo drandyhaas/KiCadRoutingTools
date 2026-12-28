@@ -61,6 +61,7 @@ import time
 from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 
+import edge_descent
 import mask_openings
 import routing_defaults as defaults
 from geometry_utils import UnionFind
@@ -805,7 +806,7 @@ def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
     # rules at a geometry a rung before it built with them
     # (and a rung may reserve a width of its own on each layer)
     key = (net_id, scope_key, epoch, cfg.grid_step, cfg.clearance,
-           cfg.track_width, cfg.via_size, cfg.via_drill,
+           cfg.track_width, cfg.via_size, cfg.via_drill, cfg.board_edge_clearance,
            getattr(cfg, 'hole_rules', None) is not None,
            tuple(sorted(cfg.layer_widths.items())) if cfg.reserve_layer_widths else ())
     entry = cache.get(key)
@@ -1466,6 +1467,35 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
             return result, cfg
     if asked is not None and _held_against(pcb_data, net_id) == held:
         in_vain[asked[0]] = asked[1]
+    return None, None
+
+
+def _nearer_the_edge(pcb_data, net_id, gap, config, net_clearances, nearest, **kw):
+    """(result, config) of a way for the gap that stands nearer to the board's
+    edge than the run holds copper, down to `nearest`, or (None, None): in its
+    own window, else the far one, and only where the edge reaches the window. Of
+    a few distances between the two the largest that has a way
+    (edge_descent)."""
+    def ask(mm, far):
+        return _attempt_edge(pcb_data, net_id, gap, replace(config, board_edge_clearance=mm), net_clearances,
+                             fit_gap=far, **kw)
+    for far in (False, True):
+        cx, cy, half, half_y, _grid = gap_window(gap, config, far)
+        half_y = half if half_y is None else half_y
+        if not edge_descent.in_reach(pcb_data, (cx - half, cy - half_y, cx + half, cy + half_y),
+                                     config.board_edge_clearance):
+            continue
+        got, lo, hi = ask(nearest, far), nearest, config.board_edge_clearance
+        if got[0] is None:
+            continue
+        for _ in range(3):
+            mid = round((lo + hi) / 2.0, 3)
+            more = ask(mid, far)
+            if more[0] is None:
+                hi = mid
+            else:
+                got, lo = more, mid
+        return got
     return None, None
 
 
@@ -2937,9 +2967,34 @@ def rescue_candidates(pcb_data, routed_results, single_ended_nets):
     return candidates + restores
 
 
+def rescue_by_the_edge(state, single_ended_nets, **kw):
+    """The nets still open for which the board is too narrow at the distance from
+    its edge that its Board Setup asks, once more nearer to it (edge_descent).
+    Asked after every other pass of the run, and only of a net that no order of
+    routing joins as far off and some does nearer. The summary of
+    `rescue_failed_nets`, or None where there is no such net."""
+    pcb_data, config = state.pcb_data, state.config
+    nearest = edge_descent.least(config, pcb_data)
+    if nearest is None or not env_knobs.NET_RESCUE:
+        return None
+    if getattr(config, 'final_reconcile', True):    # (the run itself, not a lap of it)
+        edge_descent.FREE.clear()
+    named = {nid: name for name, nid, _kind in rescue_candidates(pcb_data, state.routed_results, single_ended_nets)
+             if name not in edge_descent.FREE and edge_descent.nameable(name)}
+    held = edge_descent.ruled(pcb_data, config, named)
+    shut = edge_descent.walled_in(pcb_data, config, set(named) - held, nearest)
+    edge_descent.FREE.update(name for nid, name in named.items() if nid not in shut)
+    if not shut:
+        return None
+    with edge_descent.bands_lifted(pcb_data):
+        return rescue_failed_nets(state, [(named[n], n) for n in shut], nearest=nearest, **kw)
+
+
 def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
-                       progress_callback=None, cancel_check=None):
+                       progress_callback=None, cancel_check=None, nearest=None):
     """Scoped fine-parameter rescue for every still-failed/partial net.
+    ``nearest``: the pass of `rescue_by_the_edge`, whose one ask may stand
+    that near to the board's edge.
 
     Returns a summary dict ({'attempted', 'recovered', 'improved',
     'unchanged', 'pads_reconnected', 'widths', 'time'}) or None when there was
@@ -2976,10 +3031,16 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
     # nets' pads: they are no copper, no net stays open for one, and their room
     # is still free, for every other net keeps off it (mask_openings). The run
     # names the nets that went through one.
-    last_ask = 3 if mask_openings.bind(pcb_data, config) else 2
+    # (The pass of rescue_by_the_edge has one ask of its own, 4.)
+    first_ask = 0 if nearest is None else 4
+    last_ask = 4 if nearest is not None else 3 if mask_openings.bind(pcb_data, config) else 2
 
-    print(f"\nPer-net fine-parameter rescue (#331/#371): "
-          f"{len(candidates)} candidate net(s)")
+    if nearest is None:
+        print(f"\nPer-net fine-parameter rescue (#331/#371): "
+              f"{len(candidates)} candidate net(s)")
+    else:
+        print(f"\nToo narrow a board for the {config.board_edge_clearance:g} mm it asks from its edge: "
+              f"{len(candidates)} net(s) asked once more, down to {nearest:g} mm from it")
     summary = {'attempted': 0, 'recovered': [], 'improved': [],
                'unchanged': [], 'pads_reconnected': 0, 'widths': {},
                'time': 0.0}
@@ -3013,7 +3074,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
         # #666: post-route it strands moved caps' joints, measured 6->13).
         tap_results = []
         num_start = num0
-        if env_knobs.BARE_PAD_ESCAPE:
+        if env_knobs.BARE_PAD_ESCAPE and nearest is None:
             from plane_pad_tap import tap_pad_with_escalation
             from kicad_parser import Segment as _Seg, Via as _Via
             try:
@@ -3415,7 +3476,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
         # of the far ways' copper.
         far_mark = None
         far_keys = []       # the gaps a far way joined
-        turn = 0
+        turn = first_ask
         failed_gaps = set()
         attempts = 0
         num = num0
@@ -3466,7 +3527,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
             # and a move.
             result = used_cfg = None
             poured, moved = {}, {}
-            ask = seen.get(key, 0)
+            ask = seen.get(key, first_ask)
             while result is None and ask <= turn:
                 if ask and cancel_check and cancel_check():
                     break
@@ -3506,14 +3567,18 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     exch = _exchange_gap(state, net_id, gap, _isl, net_clearances)
                     if exch is not None:
                         result, used_cfg, moved = exch
-                else:
+                elif ask == 3:
                     with mask_openings.lifted(pcb_data):
                         for _far in (False, True):
                             if result is None:
                                 result, used_cfg = _attempt_edge(
                                     pcb_data, net_id, gap, config, net_clearances,
                                     island_points=_isl, stats=_gst, fit_gap=_far)
-                if ask in (1, 3) and result is not None:
+                else:
+                    result, used_cfg = _nearer_the_edge(
+                        pcb_data, net_id, gap, config, net_clearances, nearest,
+                        island_points=_isl, stats=_gst)
+                if ask in (1, 3, 4) and result is not None:
                     poured = {n: _net_component_info(pcb_data, n)[0]
                               for n in _pour_nets_reached(
                                   pcb_data, net_id, result['new_segments'],
@@ -3615,6 +3680,10 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
         for _clearance in notes:
             note_clearance_used(pcb_data, _clearance, net_id=net_id,
                                 requested=config.clearance, site='net rescue')
+        if nearest is not None and edge_results:
+            edge_descent.note(pcb_data, net_id, config.board_edge_clearance,
+                              [s for r in edge_results for s in r['new_segments']],
+                              [v for r in edge_results for v in r.get('new_vias') or []])
 
         if tap_results and num <= 1:
             tap_results = _withdraw_unused_escapes(pcb_data, net_id,

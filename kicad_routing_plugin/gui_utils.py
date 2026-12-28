@@ -1388,6 +1388,7 @@ def live_micro_via_rule(pcb_data, board, results_data, clearance):
         path = board.GetFileName() or ''
         if not path:
             return None
+        live_edge_rules(pcb_data, board)
         from fix_kicad_drc_settings import live_declared_rules, write_micro_via_rule
         pcb, segs, vias = _live_step_board(pcb_data, results_data)
         if not any(getattr(v, 'via_type', None) == 'micro' for v in list(pcb.vias) + vias):
@@ -1402,6 +1403,40 @@ def live_micro_via_rule(pcb_data, board, results_data, clearance):
     except Exception as e:                                  # noqa: BLE001
         print(f"(micro via rule not written: {e})")
         return None
+
+
+def live_edge_rules(pcb_data, board):
+    """The rules of the nets that had no way as far from the board's edge as
+    it asks (`edge_descent.write_rules`, the writer both fronts call), brought
+    in step with the open board, which has this step's copper on it. (The
+    PCBData a tab holds need not have an earlier step's.) Called beside the
+    micro via rule, by every tab's writeback."""
+    try:
+        import edge_descent
+        path = board.GetFileName() or ''
+        names = {*edge_descent.laid(), *edge_descent.rules_beside(path)} if path else ()
+        if not names:
+            return
+        import pcbnew
+        from types import SimpleNamespace as NS
+        nets, segs, vias = {}, [], []
+        for t in board.GetTracks():
+            if t.GetNetname() not in names:
+                continue
+            net = t.GetNetCode()
+            nets[net] = NS(name=t.GetNetname())
+            if t.Type() == pcbnew.PCB_VIA_T:
+                at = t.GetPosition()
+                vias.append(NS(x=at.x / 1e6, y=at.y / 1e6, net_id=net,
+                               size=(t.GetFrontWidth() if hasattr(t, 'GetFrontWidth') else t.GetWidth()) / 1e6))
+                continue
+            ends = [t.GetStart(), *([t.GetMid()] if t.Type() == pcbnew.PCB_ARC_T else ()), t.GetEnd()]
+            segs += [NS(start_x=p.x / 1e6, start_y=p.y / 1e6, end_x=q.x / 1e6, end_y=q.y / 1e6, net_id=net,
+                        width=t.GetWidth() / 1e6, layer=board.GetLayerName(t.GetLayer()), graphic=False) for p, q in zip(ends, ends[1:])]
+        edge_descent.write_rules(NS(segments=segs, vias=vias, nets=nets, board_info=pcb_data.board_info),
+                                 path, board.GetDesignSettings().m_CopperEdgeClearance / 1e6)
+    except Exception as e:                                  # noqa: BLE001
+        print(f"(edge rules not written: {e})")
 
 
 def held_hole_clearance_live(pcb_data, board, results_data, clearance):

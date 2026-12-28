@@ -3255,22 +3255,46 @@ def merge_micro_via_rule(pcb_path: str, floors: dict):
             want[kind] = min(want.get(kind, v), v)
     if span and want == have:
         return None
+    put_rule(pcb_path, MICRO_VIA_RULE, f'(condition "{MICRO_VIA_CONDITION}")',
+             {k: want[k] for k in MICRO_VIA_RULE_KINDS if k in want})
+    return want
+
+
+def put_rule(pcb_path: str, name: str, condition, floors: dict):
+    """Write the rule ``name`` into the `.kicad_dru` beside ``pcb_path``, with
+    a minimum for each kind of ``floors`` ({constraint kind: mm}): in the place
+    of the one it replaces, else after all others, which KiCad reads last and
+    so lets win. The board's own rules file is kept, and created with
+    `(version 1)` when the board has none. ``condition`` None takes the rule
+    out, and the file with it when it held nothing else."""
+    dru = os.path.splitext(pcb_path)[0] + '.kicad_dru'
+    try:
+        with open(dru, encoding='utf-8', newline='') as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        text = ''
+    span = _rule_block(text, name)
     nl = '\r\n' if '\r\n' in text else '\n'
-    block = nl.join([f'(rule "{MICRO_VIA_RULE}"',
-                     f'\t(condition "{MICRO_VIA_CONDITION}")']
-                    + [f'\t(constraint {k} (min {want[k]:g}mm))'
-                       for k in MICRO_VIA_RULE_KINDS if k in want]) + ')'
-    if span:
-        text = text[:span[0]] + block + text[span[1]:]
-    elif text.strip():
-        text = text.rstrip() + nl + nl + block + nl
+    if condition is None:
+        if not span:
+            return
+        text = nl.join(t for t in (text[:span[0]].rstrip(), text[span[1]:].strip()) if t) + nl
+        if text.strip() == '(version 1)':
+            os.remove(dru)
+            return
     else:
-        text = '(version 1)' + nl + nl + block + nl
+        block = nl.join([f'(rule "{name}"', f'\t{condition}']
+                        + [f'\t(constraint {k} (min {mm:g}mm))' for k, mm in floors.items()]) + ')'
+        if span:
+            text = text[:span[0]] + block + text[span[1]:]
+        elif text.strip():
+            text = text.rstrip() + nl + nl + block + nl
+        else:
+            text = '(version 1)' + nl + nl + block + nl
     tmp = dru + '.tmp'
     with open(tmp, 'w', encoding='utf-8', newline='') as fh:
         fh.write(text)
     os.replace(tmp, dru)
-    return want
 
 
 def write_micro_via_rule(pcb, pcb_path: str, board_rules, clearance,
@@ -3307,6 +3331,19 @@ def _micro_via_rule(output_pcb, board_rules, clearance, verbose):
     except Exception as e:                                      # noqa: BLE001
         print(f"  warning: micro via rule not written ({e})")
         return None
+
+
+def _edge_rules(output_pcb, board_edge, verbose):
+    """`edge_descent.write_rules` for a board file, parsed only when this run
+    laid a net nearer to the edge than the board asks, or the file has a rule
+    of an earlier one. Best-effort, as the micro via rule."""
+    try:
+        import edge_descent
+        if board_edge and (edge_descent.laid() or edge_descent.rules_beside(output_pcb)):
+            from kicad_parser import parse_kicad_pcb
+            edge_descent.write_rules(parse_kicad_pcb(output_pcb), output_pcb, board_edge, verbose)
+    except Exception as e:                                      # noqa: BLE001
+        print(f"  warning: edge rules not written ({e})")
 
 
 def held_hole_clearance(held, clearance, step_min=None):
@@ -3564,13 +3601,19 @@ def fix_project_for_output(output_pcb: str, input_pcb=None, *, clearance=None,
     # triggers a mid-dispatch collection that segfaults (see
     # gui_utils.board_minima_from_live). CLI callers pass nothing and scan as
     # before, so file-to-file behaviour is unchanged.
-    if minima is None:
+    in_the_file = minima is None
+    if in_the_file:
         minima = scan_board_minima(output_pcb)
     clr = clearance if clearance is not None else project_copper_clearance(proj)
     # #1842: the board's micro vias are held by a rule of their own in the
     # .kicad_dru (carried over just above), not by lowering the board-wide
     # annular and copper-to-hole minimums the through vias are graded at
     _micro_via_rule(output_pcb, _rules_before, clr, verbose)
+    # ...and so is a net that had no way as far from the edge as the board asks
+    # (by the copper of the file: the plugin's open board is ahead of its own,
+    # and gui_utils.live_edge_rules has read it step by step)
+    if in_the_file:
+        _edge_rules(output_pcb, _rules_before.get('min_copper_edge_clearance') or edge_clearance, verbose)
     targets = compute_targets(clearance=clr, hole_clearance=hole_clearance,
                               hole_to_hole=hole_to_hole, edge_clearance=edge_clearance,
                               track_width=track_width, via_diameter=via_diameter,

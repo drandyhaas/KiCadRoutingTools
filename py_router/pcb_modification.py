@@ -985,7 +985,20 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
     # shortfall). Same clears() gate as the bridges above; it lands on the net's
     # OWN pad, so it cannot short or disconnect anything.
     from routing_utils import _to_pad_frame
+    from check_drc import _point_to_rings_distance, _segment_to_rings_distance, board_edge_geometry
     web_conns = []
+    # (a pad may stand at the board's edge, a track in it may not: the connector comes no nearer to it than the run holds
+    # copper, or than the end it leads on, where that stands nearer: edge_descent)
+    edge_mm, edge = getattr(config, 'board_edge_clearance', 0.0) or 0.0, []
+
+    def off_the_edge(x1, y1, x2, y2, half, end):
+        if not edge:
+            edge.append(board_edge_geometry(getattr(pcb_data, 'board_info', None), rect_ring=True)[0] if edge_mm else None)
+        rings = edge[0]
+        if not rings:
+            return True
+        need = min(edge_mm, _point_to_rings_distance(*end, rings) - half)
+        return _segment_to_rings_distance(x1, y1, x2, y2, rings) - half >= need - 1e-4
     F416 = _board_min_track_width(pcb_data, scope_net_ids, config)
     e416 = F416 / 2.0
     for s in list(pcb_data.segments):
@@ -1045,7 +1058,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 continue
             wc = _ruled(s.net_id, s.layer, w, ex, ey, bx, by)
             got = clean_way((ex, ey), (bx, by),
-                            lambda *q: clears(s.net_id, *q, s.layer, wc), step)
+                            lambda *q: off_the_edge(*q, wc / 2.0, (ex, ey)) and clears(s.net_id, *q, s.layer, wc), step)
             if got is None:
                 continue  # connector would graze foreign copper: leave for DRC
             web_conns += laid(got, wc, s.layer, s.net_id)

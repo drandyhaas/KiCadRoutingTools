@@ -6503,6 +6503,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             state, _esc_scope, net_clearances=net_clearances,
             progress_callback=progress_callback, cancel_check=cancel_check)
     _lm_mark1801('the terminal escalation')
+    # LAST OF ALL, the nets the board is too narrow for as far from its edge as
+    # Board Setup asks (edge_descent). Also inside, so the plugin has it too.
+    from net_rescue import rescue_by_the_edge
+    edge_summary = None if (_ckpt_stop or quick) else rescue_by_the_edge(
+        state, single_ended_nets, net_clearances=net_clearances,
+        progress_callback=progress_callback, cancel_check=cancel_check)
+    _lm_mark1801('the rescue nearer to the edge')
     if length_match_groups and not _ckpt_stop and _lm_phase1801:
         from routing_common import regrade_late_group_members
         _lm_late = regrade_late_group_members(
@@ -8171,6 +8178,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         # #1618: {net: 'recovered' | 'unrecovered'} for the nets retried at
         # their own clearance requirement (key absent when none was).
         summary['own_requirement_retry'] = own_requirement_summary['nets']
+    if edge_summary:
+        summary['edge_rescue'] = {k: edge_summary[k] for k in ('recovered', 'improved', 'unchanged')}
     if terminal_escalation_summary:
         # Terminal geometry escalation outcome per net: "recovered at WxS/D"
         # or "unrecovered" (key absent when nothing was attempted).
