@@ -24,7 +24,10 @@ A BYTE LANE OF 30 MM AT A PITCH OF 0.5 MM, nothing but clearance between its tra
 WHO MAY GO OUT: 12. a net that was near enough may be moved out only where its group then has fewer nets out than before and its farthest one is nearer.
 
 THE PAIRS AND THE OTHERS: 13. a strobe whose two lines came to the step unequal has them equal after the second drawing as after the first; 14. a group of nets that a datasheet asks to be
-together is no memory: none of its tracks steps aside."""
+together is no memory: none of its tracks steps aside.
+
+NO POINTS: 15. a track that went round two places comes back between them to a point: that is cut off, of two such tracks beside each other the outer one's first; one with another net's pad in
+the way stays, as does a corner that the track had before."""
 import contextlib
 import io
 import math
@@ -248,6 +251,34 @@ def who_may_go_out():
     check('12. half a picosecond is no going out', asks((9.9, 0, 0, 0), (10.4, 0, 0, 0)) == set() and asks((9.9, 0, 0, 0), (10.6, 0, 0, 0)) == {'a'})
 
 
+def no_points(td):
+    """two tracks beside each other that went round two places, one beside a pad, and a corner of old"""
+    import match_lengths as ML
+    from allot_ground import Ground
+    from pull_straight import rules_of, runs_own
+    from signal_time import SignalTime
+    r = 0.4 * math.sqrt(2) - 0.4            # (how much farther out the point of the outer one is)
+    ways = {'IN': [(5, 20), (9, 20), (10, 21), (15, 21), (15.5, 20.5), (16, 21), (21, 21), (22, 20), (30, 20)],
+            'OUT': [(5, 20.4), (8.8, 20.4), (9.8, 21.4), (15.5 - 0.5 + r, 21.4), (15.5, 20.9 + r), (15.5 + 0.5 - r, 21.4), (21.2, 21.4), (22.2, 20.4), (30, 20.4)],
+            'PAD': [(5, 30), (13, 30), (14, 31), (15, 31), (16, 30), (17, 31), (18, 31), (19, 30), (30, 30)], 'OLD': [(5, 40), (20, 40), (20, 45)]}
+    was = {'IN': [(5, 20), (30, 20)], 'OUT': [(5, 20.4), (30, 20.4)], 'PAD': [(5, 30), (30, 30)], 'OLD': ways['OLD']}
+    line = lambda its: [(n, 'F.Cu', *a, *b) for n, way in its.items() for a, b in zip(way, way[1:])]                                     # noqa: E731
+    parts = {f'U{k}{e}': (*way[e], [(n, 0, 0)]) for k, (n, way) in enumerate(ways.items()) for e in (0, -1)} | {'X': (16, 31, [('NC', 0, 0)])}
+    src, lay = (M.write(os.path.join(td, name + '.kicad_pcb'), parts, line(its)) for name, its in (('points', ways), ('before', was)))
+    pcb, old = M.read(src), M.read(lay)
+    with contextlib.redirect_stdout(io.StringIO()):
+        tuner = ML._Tuner(pcb, src, rules_of(pcb, src), {id(s): s for s in runs_own(pcb, None)}, {}, SignalTime(pcb))
+    ids, shared = {n.name: i for i, n in pcb.nets.items()}, []
+    ground = Ground.__new__(Ground)
+    ground.tuner, ground.aside, ground.near, ground.share = tuner, [SimpleNamespace(who={ids[n]: 1.0 for n in ways})], lambda its: {q[0] for q in its}, shared.append
+    ground.no_points({ids[n]: [s for s in old.segments if s.net_id == ids[n]] for n in ways})
+    now = {n: sorted({p for _layer, a, b, _w in its for p in (a, b)}) for n, its in M.copper(pcb).items()}
+    cut = {n: [p for p in way if abs(p[0] - 15.5) > 0.55] for n, way in ways.items() if n in ('IN', 'OUT')}
+    check('15. the point between two places is cut off, the outer track\'s first, and the ground shared out anew beside them', all(near(now[n], cut[n]) for n in cut)
+          and shared == [{ids['IN'], ids['OUT']}], f"{now['IN']} {now['OUT']} {shared}")
+    check('15. ...but not where a pad stands in the way, nor a corner of old', all(near(now[n], sorted(set(ways[n]))) for n in ('PAD', 'OLD')), f"{now['PAD']} {now['OLD']}")
+
+
 if __name__ == '__main__':
     the_way_round()
     who_may_go_out()
@@ -255,5 +286,6 @@ if __name__ == '__main__':
         the_room(td_)
         the_lane(td_)
         the_others(td_)
+        no_points(td_)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed' + (f'; FAILED: {BAD}' if BAD else ''))
     sys.exit(bool(BAD))

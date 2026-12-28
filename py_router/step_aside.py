@@ -17,7 +17,7 @@ SLOPE = math.sqrt(2) - 1
 BELOW = -0.05
 
 
-def _tidy(points):
+def tidy(points):
     """the line without the corners it does not turn at"""
     out = []
     for p in points:
@@ -80,7 +80,7 @@ def way_round(line, ground):
         if math.dist(way[0], one.coords[0]) > math.dist(way[-1], one.coords[0]):
             way.reverse()
         first, last = substring(old, 0, min(at)), substring(old, max(at), old.length)
-        line = _tidy([*(first.coords if first.length > 1e-6 else [line[0]]), *way, *(last.coords if last.length > 1e-6 else [line[-1]])])
+        line = tidy([*(first.coords if first.length > 1e-6 else [line[0]]), *way, *(last.coords if last.length > 1e-6 else [line[-1]])])
     return line
 
 

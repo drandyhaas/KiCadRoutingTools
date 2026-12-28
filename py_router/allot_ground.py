@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import meander_room
-from step_aside import SLOPE, step_aside
+from step_aside import SLOPE, step_aside, tidy
 
 #: how many ways to make room are judged for a net, and how often others step aside for the same one
 TRIES, ASKS = 3, 3
@@ -332,7 +332,6 @@ class Ground:
         where one of them cannot, or not by the router's rules, how far along the piece that is; None where nobody is in the way. Nothing is laid"""
         from check_drc import segment_to_segment_distance
         from geometry_utils import point_to_segment_distance
-        from kicad_parser import Segment
         long, sign, nets = math.dist(p.a, p.b), 1 if left else -1, {n for n, *_rest in p.tracks}
         ux, uy = (p.b[0] - p.a[0]) / long, (p.b[1] - p.a[1]) / long
         there = lambda x, y: ((x - p.a[0]) * ux + (y - p.a[1]) * uy, sign * ((y - p.a[1]) * ux - (x - p.a[0]) * uy))              # noqa: E731
@@ -354,12 +353,7 @@ class Ground:
         its = []
         for k, line in new.items():
             net, width, _line, ends, tracks = lines[k]
-            way, was = [ends[0], *(back(*q) for q in line[1:-1]), ends[-1]], [s for q in tracks for s in q]
-            on_it = lambda q, s: point_to_segment_distance(*q, s.start_x, s.start_y, s.end_x, s.end_y) < 1e-5            # noqa: E731
-            segments = [Segment(*a, *b, next((s.width for s in was if on_it(a, s) and on_it(b, s)), width), p.layer, net) for a, b in self.split(way, was) if math.dist(a, b) > 1e-6]
-            for s in segments:
-                s.locked = was[0].locked
-            its.append((net, p.layer, width, was, segments))
+            its.append(self.anew(net, p.layer, width, [s for q in tracks for s in q], [ends[0], *(back(*q) for q in line[1:-1]), ends[-1]]))
         # (by the room's rules, which are the router's, the others where they are going to lie: what stays on its old line has not come nearer to anybody)
         gone, new = {id(s) for *_q, was, _new in its for s in was}, []
         for net, layer, _w, was, segments in its:
@@ -382,6 +376,16 @@ class Ground:
         good = all(self.tuner.clears(s.start_x, s.start_y, s.end_x, s.end_y, layer, net, s.width) for net, layer, _w, _was, segments in its for s in segments)
         pcb.segments, pcb._foreign_seg_arr_cache = before, None
         return good
+
+    def anew(self, net, layer, width, was, way):
+        """(net, layer, width, the tracks WAS, those that lie along WAY for them), each as wide as the one it lies on, WIDTH where it lies on none"""
+        from geometry_utils import point_to_segment_distance
+        from kicad_parser import Segment
+        on_it = lambda q, s: point_to_segment_distance(*q, s.start_x, s.start_y, s.end_x, s.end_y) < 1e-5            # noqa: E731
+        segments = [Segment(*a, *b, next((s.width for s in was if on_it(a, s) and on_it(b, s)), width), layer, net) for a, b in self.split(way, was) if math.dist(a, b) > 1e-6]
+        for s in segments:
+            s.locked = was[0].locked
+        return net, layer, width, was, segments
 
     @staticmethod
     def split(way, was):
@@ -535,6 +539,7 @@ class Ground:
             if self.tried:
                 now = self.judge()[1]
                 vain = 0 if now[0] < cost[0] or now[1] < 0.95 * cost[1] else vain + 1
+        self.no_points(lay)
         self.measure(lay)
 
     def repeat(self, other):
@@ -549,7 +554,35 @@ class Ground:
             else:
                 self.tuner.back_to(mark)
         self.share()
+        self.no_points(lay)
         self.measure(lay)
+
+    def no_points(self, lay):
+        """a track that went round two places one after the other comes back between them at 45 degrees, nearer to where it LAY, only to go aside again at once: that point is cut off where the way
+        straight across is clear of all else; and again, for the next track in may follow then"""
+        from geometry_utils import point_to_segment_distance
+        nets, moved, on = sorted({n for a in self.aside for n in a.who}), [], True
+        off = lambda net, layer, x, y: min((point_to_segment_distance(x, y, s.start_x, s.start_y, s.end_x, s.end_y) for s in lay[net] if s.layer == layer), default=0.0)     # noqa: E731
+        while on:
+            on = False
+            for net in nets:
+                for layer, width, ends, tracks in self.tuner.runs(net):
+                    for k, (a, b, c) in enumerate(zip(ends, ends[1:], ends[2:])):
+                        one, two = math.dist(a, b), math.dist(b, c)
+                        if abs((b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1])) > 1e-3 * one * two or max(off(net, layer, *e) for e in (a, c)) < 1e-3:
+                            continue
+                        back = min(one, two)
+                        p, q = (tuple(round(v + (w - v) * back / far, 6) for v, w in zip(b, e)) for e, far in ((a, one), (c, two)))
+                        if off(net, layer, *b) > off(net, layer, (p[0] + q[0]) / 2, (p[1] + q[1]) / 2) - 1e-3 or not self.tuner.clears(*p, *q, layer, net, width):
+                            continue
+                        its = [self.anew(net, layer, width, [s for t in tracks for s in t], tidy([*ends[:k + 1], p, q, *ends[k + 2:]]))]
+                        if self.tuner.move(its):
+                            moved, on = moved + its, True
+                            break
+                    if on:
+                        break
+        if moved:
+            self.share(self.near(moved))
 
     def as_it_lies(self):
         return {n: [s for s in self.tuner.pcb.segments if s.net_id == n] for n in self.movable}
