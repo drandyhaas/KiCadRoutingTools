@@ -16,7 +16,8 @@ reports on it (measured on 10.0.8 and re-measured on 10.0.6, the rows below
 the first six on 10.0.6), as {(net, net): the rule named, or None for Board
 Setup's value}:
   1. each row's check_drc pairs are KiCad's -- the last matching rule sets a
-     pair's spacing, a via against a pad's drill follows the same rule, two
+     pair's spacing, whatever layer its (layer ...) clause names, a via
+     against a pad's drill follows the same rule, two
      vias whose spans share no copper layer are not graded, a rule with
      `(severity ignore)` leaves the pairs it binds ungraded, and a pair with
      a laser-drilled micro via (two adjacent layers) is held to its rule or
@@ -48,6 +49,7 @@ BOARD = os.path.join(TESTS, 'fixtures', '1848', 'hole_to_hole_rule')
 DRILL_TYPES = ('via-drill-hole', 'pad-drill-via-drill', 'pad-drill-via-drill-same-net')
 
 ONE = '(version 1)\n(rule "drill to drill"\n  (constraint hole_to_hole (min 0.4mm)))\n'
+CLAUSE = ONE.replace('"drill to drill"', '"drill to drill" (layer {})')
 TIGHT = '(version 1)\n(rule "tight"\n  (constraint hole_to_hole (min 0.1mm)))\n'
 UNREAD = ('(version 1)\n(rule "unread"\n  (constraint hole_to_hole (min 0.4mm))\n'
           '  (condition "A.hasComponentClass(\'x\') == \'y\'"))\n')
@@ -91,6 +93,11 @@ ROWS = {
     "the issue's board": ('FIXTURE', (), '', {('TA', 'TB'): 'drill to drill'}),
     'without the micro via rule': (
         ONE, (), '', {('TA', 'TB'): 'drill to drill', ('TC', 'UC'): 'drill to drill'}),
+    # KiCad asks a pair of holes at no layer and reads no (layer ...) clause
+    'a rule of the outer layers': (CLAUSE.format('outer'), (), PAD, {
+        ('TA', 'TB'): 'drill to drill', ('TC', 'UC'): 'drill to drill', ('P1', 'TD'): 'drill to drill'}),
+    'a rule of an inner layer': (CLAUSE.format('"In1.Cu"'), (), '', {
+        ('TA', 'TB'): 'drill to drill', ('TC', 'UC'): 'drill to drill'}),
     'no rules file': (None, (), '', {}),
     'two micro vias 0.16 mm apart': (None, LASER, '', {}),
     'two through vias 0.16 mm apart': (None, LASER + DRILLED, '', {('TA', 'TA'): None}),
@@ -122,6 +129,8 @@ RULES = {
 #: counts (KiCad reports none of them); a row not named has none
 LASER_UNGRADED = {
     'without the micro via rule': 1,
+    'a rule of the outer layers': 1,
+    'a rule of an inner layer': 1,
     'two micro vias 0.16 mm apart': 1,
     'two through vias 0.16 mm apart': 1,
     'two micro vias stacked': 1,

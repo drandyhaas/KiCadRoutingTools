@@ -118,6 +118,11 @@ SIZE_KINDS = frozenset({
 })
 #: The kinds a via is sized by (`relaxed_via_nets`, `CourtyardIndex`, #1805)
 VIA_SIZE_KINDS = ('annular_width', 'via_diameter', 'hole_size')
+#: The kinds KiCad asks at no layer, of a hole or of two: it reads no
+#: (layer ...) clause of theirs, so `(layer outer)`, which fab rule files give
+#: their hole_to_hole rules, binds every pair of holes. (Measured on 9.0.9,
+#: 10.0.0, 10.0.6 and 10.0.9; edge_clearance is the third, `EdgeFloors`.)
+LAYERLESS_KINDS = ('hole_to_hole', 'hole_size')
 #: The kinds check_drc grades by where each item stands when a courtyard
 #: term binds them: a via's size (#1805), a track's width and the clearance
 #: of tracks, vias and pads (#1832). The router reads none of them.
@@ -1965,7 +1970,8 @@ def _rule_matches(rule: Rule, a: RuleItem, b: Optional[RuleItem],
     `courtyard_condition`).
 
     A rule with a (layer ...) clause binds on the layers it names, so not
-    without ``layer`` -- except a via-size rule on a via (#1805), read as
+    without ``layer`` -- except one of `LAYERLESS_KINDS`, whose clause KiCad
+    does not read, and a via-size rule on a via (#1805), read as
     kicad-cli grades a via, through, blind, buried and micro alike: where the
     clause is tested (`_via_clause_tested`) it is tested against F.Cu, whatever
     layers the via spans and whichever layer is asked about. Every reader of a
@@ -1974,7 +1980,9 @@ def _rule_matches(rule: Rule, a: RuleItem, b: Optional[RuleItem],
     lay = rule.layers_for(copper_layers)
     if lay is not None:
         kind = ctx[0] if ctx else None
-        if a.type == 'via' and kind in VIA_SIZE_KINDS:
+        if kind in LAYERLESS_KINDS:
+            pass
+        elif a.type == 'via' and kind in VIA_SIZE_KINDS:
             if 'F.Cu' not in lay and _via_clause_tested(kind):
                 return False
         elif layer is None or layer not in lay:
