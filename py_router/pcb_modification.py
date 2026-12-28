@@ -7026,7 +7026,8 @@ def bare_openings(pcb_data):
     point of bare mask, an unplated hole), as track_keepouts has its areas. No
     routing step knows them, and a track may lie in one as laid; but none is
     drawn into one anew: beside the pour it shares the opening with, KiCad
-    counts it a bridge (solder_mask_bridge)."""
+    counts it a bridge (solder_mask_bridge). One that lies on the copper of a pad
+    of its part is that pad's own opening, drawn by itself, and none of these."""
     from paste_apertures import pad_has_copper, resolve_mask_margin
     from pour_guard import _pad_shape
     off, areas = getattr(pcb_data.board_info, 'mask_to_copper_clearance', 0.0) or 0.0, []
@@ -7035,7 +7036,10 @@ def bare_openings(pcb_data):
             sides = {side + '.Cu' for side in 'FB' if side + '.Mask' in pad.layers or '*.Mask' in pad.layers or 'F&B.Mask' in pad.layers}
             if sides and pad.size_x and pad.size_y and not pad_has_copper(pad):
                 ring = _pad_shape(pad)
-                areas.append(([list(ring.exterior.coords)[:-1]], ring.bounds, sides, None, max(0.0, resolve_mask_margin(pad, fp, pcb_data.board_info) + off)))
+                sides = {L for L in sides if not any(pad_has_copper(q) and (L in q.layers or '*.Cu' in q.layers)
+                                                     and _pad_shape(q).buffer(AT_BOUND).contains(ring) for q in fp.pads if q is not pad)}
+                if sides:
+                    areas.append(([list(ring.exterior.coords)[:-1]], ring.bounds, sides, None, max(0.0, resolve_mask_margin(pad, fp, pcb_data.board_info) + off)))
     return areas
 
 

@@ -27,7 +27,8 @@ The board: 60 x 60 mm, two copper layers, 0.2 mm tracks 0.15 mm apart. A net for
 7. FIELD: stairs that cross under a chip with pins 0.5 mm apart, on the other side and between its pins, are straight. Where a pin still
    waits for its copper those near it stay, and no others: there is the room for its via;
 8. HOLE: a way pulled straight comes no nearer to another net's hole than the project asks, though its copper would let it. BARE: nor
-   does one come to lie in an opening of the mask that has no copper of its own, a test point or the rim of an unplated hole;
+   does one come to lie in an opening of the mask that has no copper of its own, a test point or the rim of an unplated hole. One on the
+   copper of a pad of its part is that pad's own, drawn by itself, as key switches have it: a track may go to the middle there;
 9. PART: where the ways of a whole run would part another net's pour, those of its parts that do not are taken; the same with that pour on
    both layers, so that what it joins here is joined there as well: no pour is cut in two. NECK: nor by a track that is moved over beside
    itself to the middle of its pad: one along the only way out of a pocket of the pour is led on in the pad instead;
@@ -320,6 +321,16 @@ def hole_and_part(td):
         now = step(path, os.path.join(td, f'bare{bare}_out.kicad_pcb'))['H']
         check(f'8. a bare opening of the mask: {bare}', (len(now) > 1) == bool(bare) and (not bare or min(
             max(p[1] for p in q[1:]) for q in now if q[1][0] < 14.9 and q[2][0] > 15.1) > 10.38), f'{now}')
+    from copy import copy
+    from pcb_modification import bare_openings
+    pcb, found = read(os.path.join(td, 'baretest point.kicad_pcb')), []
+    pads_, ring = pcb.footprints['TP1'].pads, copy(pcb.footprints['TP1'].pads[0])
+    ring.layers, ring.pad_type, ring.drill = ['*.Cu', 'B.Mask'], 'thru_hole', 0.3
+    for size in (0, 0.6, 2.5):
+        ring.size_x = ring.size_y = size
+        pads_[1:] = [ring] if size else []
+        found.append(len(bare_openings(pcb)))
+    check("8. an opening on the copper of a pad of its part is that pad's own", found == [1, 1, 0], f'{found}')
     # PART: a way past the mouth of a pocket, whose via hangs on another net's pour through that mouth alone; steps of 0.05 mm before and after it
     jogs = lambda x, n: [(round(x + 0.5 * k + d, 4), 29.5 + 0.05 * ((k + (d > 0)) % 2)) for k in range(n) for d in (0, 0.45)]       # noqa: E731
     pts = [(5, 29.5), *jogs(6, 24), (25, 29.5), (26, 28.5), (34, 28.5), (35, 29.5), *jogs(38, 24), (55, 29.5)]
