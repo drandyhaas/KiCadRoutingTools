@@ -3412,12 +3412,24 @@ def rule_width(config, nid):
     return max(round(w, 6), config.track_width)
 
 
+def _as_ruled(config, nid, by):
+    """whether BY, a net's width by layer, is what the board's own rules draw it at (DesignRules.track_draw_widths: a rule's
+    optimum, its class's width held in the rule's window), as every step does that was told no width. A wish, as a class's
+    width is: the rule's window alone is held (rule_width). Not a tuning profile's, which is an impedance"""
+    rules = getattr(config, 'rules', None)
+    if rules is None or rules.profile_widths(nid, by):
+        return False
+    drawn = rules.track_draw_widths(nid, by)[1]
+    return all(abs(drawn.get(L, 0.0) - v) <= 1e-6 for L, v in by.items())
+
+
 def _held_wide(config, nid):
     """whether the net is wider than the run's track AND keeps its width along its whole route, so that no way found at the
     run's track is one for it: an impedance's, the run's own or a stored one; a supply's where the run may neck none
     (--no-power-tap-neckdown); any under --escalation off, which draws nothing narrower than asked"""
     from fab_tiers import may_narrow
-    if nid in (getattr(config, 'net_layer_widths', None) or ()):
+    by = (getattr(config, 'net_layer_widths', None) or {}).get(nid)
+    if by and not _as_ruled(config, nid, by):
         return True
     if own_width(config, nid) <= config.track_width + 1e-9:
         return False

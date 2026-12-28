@@ -134,12 +134,14 @@ poured net that needs a via. A run of one net alone is planned too where that ne
 a width of its own, a supply of `--power-nets-widths` for one: the plan finds the way
 that is narrow over as little as possible. A net that a `.kicad_dru` rule holds to a
 wider track than the run's is planned with so much more clearance as it is wider, and
-drawn at the rule's width on each layer. Any other net alone is the ordinary search's,
-as these are:
+drawn at the rule's width on each layer. So is a net for which a rule names an optimum
+(`opt`) by layer, in a run that is told no `--track-width`: the least the rule allows is
+kept free for it on every layer, and it is drawn at the optimum wherever that fits. Any
+other net alone is the ordinary search's, as these are:
 
 | Left to the search | Why |
 |---|---|
-| A net held to a width above the run's track along its whole length: an impedance, a power net under `--no-power-tap-neckdown`, any wider net under `--escalation off` | The plan finds its ways at the run's track width |
+| A net held to a width above the run's track along its whole length: an impedance or a tuning profile, a power net under `--no-power-tap-neckdown`, any wider net under `--escalation off` | The plan finds its ways at the run's track width |
 | A net a `.kicad_dru` rule gives a larger via, or keeps off a layer | The plan has the run's via and the run's layers for all |
 | A net under a [keep-away](configuration.md#proximity-penalty-options) rule | Its price depends on whose copper is near. `--keep-away "/CLK:*:0.5"` has every net on one side and leaves the plan none: name the nets that matter |
 | The smaller of two groups of nets that a `.kicad_dru` rule keeps farther apart than their net classes do | The larger group stays in the plan |
