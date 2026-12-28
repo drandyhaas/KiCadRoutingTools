@@ -1480,17 +1480,22 @@ class _Repair:
         from check_drc import HoleRuleBinder, board_design_rules
         self.via_hole_clearance, self.via_hole_source = \
             resolve_via_hole_clearance(pcb_data, pcb_file)
-        try:
-            _binder = HoleRuleBinder(board_design_rules(pcb_data))
-        except Exception:                                      # noqa: BLE001
-            _binder = None
-        self._hole_binder = _binder if _binder is not None and _binder.walk else None
+        # ... and a physical_hole_clearance rule holds a pad off the hole of a
+        # via of its OWN net too (#2303): the one channel here in which the two
+        # being of one net frees no pair (`_own_net_vias`)
+        def _bound(kind):
+            try:
+                got = HoleRuleBinder(board_design_rules(pcb_data), kind=kind)
+            except Exception:                                  # noqa: BLE001
+                return None
+            return got if got.walk else None
+        self._hole_binder, self._any_net_binder = _bound('hole_clearance'), _bound('physical_hole_clearance')
         self._hole_on = (self.via_hole_clearance > 0.0
-                         or self._hole_binder is not None)
+                         or self._hole_binder is not None or self._any_net_binder is not None)
         # the widest requirement any pair can be priced at, but a pad
         # override (the prunes add the cap's own)
-        self._hole_reach = max(self.via_hole_clearance,
-                               self._hole_binder.reach if self._hole_binder else 0.0)
+        self._hole_reach = max([self.via_hole_clearance] + [
+            b.reach for b in (self._hole_binder, self._any_net_binder) if b is not None])
         # id(via 4-tuple) -> (tuple, parser Via): which barrel a tuple grades,
         # filed by _register_via like the radius map, for the hole channel
         self._via_obj_by_id: Dict[int, Tuple[tuple, object]] = {}
@@ -1501,7 +1506,10 @@ class _Repair:
             print(f"Cap pads held off via drills at {self.via_hole_clearance:g}mm "
                   f"({self.via_hole_source})"
                   + (", or a .kicad_dru hole_clearance rule where one binds"
-                     if self._hole_binder is not None else ""))
+                     if self._hole_binder is not None else "")
+                  + (f", and at {self._any_net_binder.reach:g}mm those of any net a "
+                     f"physical_hole_clearance rule binds"
+                     if self._any_net_binder is not None else ""))
         self._via_floor: Dict[int, PadFloor] = {}
         self._seg_floor: Dict[Tuple[int, str], PadFloor] = {}
         # #617: KiCad's copper-to-hole rule is the BOARD's `min_hole_clearance`
@@ -2197,7 +2205,9 @@ class _Repair:
     def via_hole_keepout(self, pad, via) -> float:
         """How far a via's CENTRE must stay from `pad`'s copper for its DRILL
         to clear the pad at KiCad's copper-to-hole requirement: the drill
-        radius plus `check_drc.pad_via_hole_required`, or 0.0 where the
+        radius plus `check_drc.pad_via_hole_required`, or what a rule keeps
+        between any pad and any via (`pad_via_physical_required`) where that is
+        more; 0.0 where the
         checker grades no such pair (or the hole channel is off). `pad` and
         `via` are parser objects; the answer is pose-independent, so it is
         memoised on the pair.
@@ -2212,9 +2222,12 @@ class _Repair:
         got = self._via_hole_ko.get(key)
         if got is not None and got[0] is pad and got[1] is via:
             return got[2]
-        from check_drc import pad_via_hole_required
+        from check_drc import pad_via_hole_required, pad_via_physical_required
         req = pad_via_hole_required(pad, via, self.via_hole_clearance,
                                     self._all_cu_ordered, self._hole_binder)
+        if self._any_net_binder is not None:
+            req = max(req or 0.0, pad_via_physical_required(
+                pad, via, self._all_cu_ordered, self._any_net_binder) or 0.0) or None
         ko = 0.0 if req is None else _via_drill_radius(via) + req
         self._via_hole_ko[key] = (pad, via, ko)
         return ko
@@ -2254,6 +2267,13 @@ class _Repair:
             rows.append(row)
         self._cap_via_hole_eff[ref] = (vias, rows)
         return rows
+
+    def _own_net_vias(self, ref, cap, vias):
+        """[cap pad i][via j] how far a via of the pad's OWN net keeps its
+        middle from the pad: by a physical_hole_clearance rule alone (#2303),
+        0.0 where none binds the two. None on a board without one: a via of
+        its own net then stands in a pad freely."""
+        return self._via_hole_effs(ref, cap, vias) if self._any_net_binder is not None else None
 
     def track_required(self, fa, fb, net_a, net_b):
         """The required clearance between two TRACKS: `required(fa, fb)` raised
@@ -3095,7 +3115,8 @@ class _Repair:
         keep-out, `_via_hole_effs`), so the rows are built whenever either
         channel is on for this cap. A cap with no usable floor list prices
         its copper flat here, exactly as the flat path does; None (the flat
-        path) only when neither channel is."""
+        path) only when neither channel is. What a pad and a via of ONE net
+        keep is `_own_net_vias`' to say."""
         floors_ok = self._cap_floors_ok(cap)
         holes = self._via_hole_effs(ref, cap, vias)
         if not floors_ok and holes is None:
@@ -3440,13 +3461,14 @@ class _Repair:
         # #725 active path: effs[i][j] IS the pair's keep-out (via radius +
         # required clearance), precomputed -- the tuple's own keepout slot is
         # the prune over-reach and is not the requirement.
+        own = self._own_net_vias(ref, cap, vias)
         for i, (bx0, by0, bx1, by1, net) in enumerate(cap.pad_rects(x, y, rot)):
             row = effs[i]
             fr = None if frames is None else frames[i]
             for j, (vx, vy, vnet, _ko) in enumerate(vias):
-                if vnet == net:
+                if vnet == net and (own is None or own[i][j] <= 0.0):
                     continue
-                ko = row[j]
+                ko = row[j] if vnet != net else own[i][j]
                 d = _pad_point_dist(vx, vy, (bx0, by0, bx1, by1), fr)
                 if d < ko - EPS:
                     pen += (ko - d)
@@ -3520,15 +3542,18 @@ class _Repair:
                     if d < keepout - EPS:
                         by_net[vnet] = by_net.get(vnet, 0.0) + (keepout - d)
             return by_net
+        own = self._own_net_vias(ref, cap, vias)
         for i, (bx0, by0, bx1, by1, net) in enumerate(cap.pad_rects(x, y, rot)):
             row = effs[i]
             fr = None if frames is None else frames[i]
             for j, (vx, vy, vnet, _ko) in enumerate(vias):
-                if vnet == net:
+                if vnet == net and (own is None or own[i][j] <= 0.0):
                     continue
                 if at is not None:
                     vx, vy = at[j]
                 keepout = row[j]
+                if vnet == net:
+                    keepout = own[i][j]
                 d = _pad_point_dist(vx, vy, (bx0, by0, bx1, by1), fr)
                 if d < keepout - EPS:
                     by_net[vnet] = by_net.get(vnet, 0.0) + (keepout - d)
@@ -5774,9 +5799,9 @@ def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
         for (bx0, by0, bx1, by1, net, _cl, pfl, cfr, cpo) in all_cap_rects:
             # via barrel spans all layers: no layer gate here (the hole term
             # scopes itself to the via's own span)
-            if net != v.net_id and _pad_point_dist(
-                    nx, ny, (bx0, by0, bx1, by1), cfr) < max(
-                        vr + via_req(pfl, v.net_id), hole_ko(cpo, v)):
+            # (off a pad of its own net only where a rule asks it of any two, #2303)
+            need = hole_ko(cpo, v) if net == v.net_id else max(vr + via_req(pfl, v.net_id), hole_ko(cpo, v))
+            if need > 0.0 and _pad_point_dist(nx, ny, (bx0, by0, bx1, by1), cfr) < need:
                 return False
         for p, pfl, has_cu, cap_ in board_pads:
             # rotation/shape-aware pad copper distance (#370 B3, #356
@@ -5784,9 +5809,9 @@ def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
             # rotated pads). NPTH pads carry no copper -- drill-only.
             # The relocated via's DRILL is held off the pad's copper at the
             # copper-to-hole requirement too.
-            if (p.net_id != v.net_id and has_cu
-                    and point_to_pad_distance(nx, ny, p) < max(
-                        vr + req(pfl, vfl), hole_ko(p, v))):
+            need = (0.0 if not has_cu else hole_ko(p, v) if p.net_id == v.net_id else
+                    max(vr + req(pfl, vfl), hole_ko(p, v)))
+            if need > 0.0 and point_to_pad_distance(nx, ny, p) < need:
                 return False
             if cap_ is not None:
                 # slot/offset-aware drill capsule (net-INDEPENDENT floor, so

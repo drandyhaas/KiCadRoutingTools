@@ -101,6 +101,15 @@ def decap_deferred_refs(pcb_data, board_path, held=()) -> set:
         return set(movable_cap_refs(pcb_data, board_path)) - set(held or ())
 
 
+def moved_later(pcb_data) -> set:
+    """The keys of the parts place_fanout_clearance moves off this fanout's
+    vias (`movable_passive`); none where that step does not come any more."""
+    if getattr(pcb_data, '_fanout_all_foreign_immovable', False):
+        return set()
+    return {key for key, fp in pcb_data.footprints.items() if movable_passive(
+        fp, pcb_data, [p for p in fp.pads if any(str(l).endswith('.Cu') for l in p.layers)])}
+
+
 def immovable_foreign_pads(pcb_data, exclude_ref: str) -> List:
     """Copper pads of foreign footprints that NO later pipeline step will move:
     locked footprints, and any part place_fanout_clearance won't relocate

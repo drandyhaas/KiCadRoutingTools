@@ -110,9 +110,18 @@ def test_pcbnew_path_has_the_parity_twin():
     src = open(os.path.join(ROOT, 'py_router', 'kicad_parser.py'),
                encoding='utf-8').read()
     build = src[src.index('def build_pcb_data_from_board'):]
-    assert 'PAD_PROP_CASTELLATED' in build, \
+    assert 'fab_property = fab_property_from_pcbnew(pad)' in build and "castellated=fab_property == 'castellated'" in build, \
         "build_pcb_data_from_board must read the castellated property"
-    assert 'castellated=pad_castellated' in build
+    from types import SimpleNamespace
+    from kicad_parser import fab_property_from_pcbnew
+    had = sys.modules.get('pcbnew')
+    sys.modules['pcbnew'] = SimpleNamespace(PAD_PROP_NONE=0, PAD_PROP_HEATSINK=5, PAD_PROP_CASTELLATED=6)
+    try:
+        assert [fab_property_from_pcbnew(SimpleNamespace(GetProperty=lambda v=v: v)) for v in (6, 5, 0)] == ['castellated', 'heatsink', '']
+    finally:
+        sys.modules.pop('pcbnew')
+        if had is not None:
+            sys.modules['pcbnew'] = had
     print("  PASS: pcbnew parse path carries the same flag")
 
 

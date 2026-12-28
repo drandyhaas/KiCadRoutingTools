@@ -384,7 +384,7 @@ class _Vias:
         with rules_said.quietly():
             install_track_clearances(self.config, None, self.board, self.pcb, routed_net_ids=[net_id])
         sites = build_via_obstacle_map(self.pcb, self.config, net_id, verbose=False, same_net_pad_clearance=self.off_pads, keepout_track_cells=False)
-        allowed, cell = via_site_filter(self.pcb, net_id, size, grid_step=GRID_MM), GridCoord(GRID_MM).to_grid
+        allowed, cell = via_site_filter(self.pcb, net_id, size, grid_step=GRID_MM, via_drill=self.drill), GridCoord(GRID_MM).to_grid
         steps = lambda a, b: np.arange(round(a / GRID_MM), round(b / GRID_MM) + 1) * GRID_MM      # noqa: E731
         x0, y0, x1, y1 = room.bounds
         xs, ys = (v[shapely.contains_xy(room, *g)] for g in [np.meshgrid(steps(x0, x1), steps(y0, y1))] for v in g)

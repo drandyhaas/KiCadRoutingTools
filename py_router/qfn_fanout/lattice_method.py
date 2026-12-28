@@ -469,9 +469,10 @@ class PairRules:
     per-layer rules (#498), the rules scoped by net class, item type or net name (#1491), the track rules (#735) --
     each pair of items priced through the route steps' own resolver (kicad_dru.install_pair_rule_channels' verdicts,
     GridRouteConfig.pad_pair_clearance_before_override for a pad) from the value the net classes give the pair -- and
-    the rules bound to one part (#2071): the keep-outs round its pads the route steps keep out of
-    (net_keepouts.derive_part_clearance_keepouts), judged by check_drc's own gate. ``for_step`` answers None on a
-    board with none of them, and the guard prices every pair at its classes alone, as it always has."""
+    the rules bound to one part (#2071) and those that keep the hole of a via off a pad (#2303): the keep-outs round
+    the pads the route steps keep out of (net_keepouts.derive_part_clearance_keepouts, derive_hole_spacings), judged by
+    check_drc's own gate. ``for_step`` answers None on a board with none of them, and the guard prices every pair at its
+    classes alone, as it always has."""
 
     _TT = (('track',), ('track',))
 
@@ -508,10 +509,10 @@ class PairRules:
         dr = getattr(cfg, 'rules', None)
         if dr is not None:
             try:
-                from net_keepouts import derive_part_clearance_keepouts
-                kos = derive_part_clearance_keepouts(dr, pcb_data)
+                from net_keepouts import derive_hole_spacings, derive_part_clearance_keepouts
+                kos = derive_part_clearance_keepouts(dr, pcb_data) + derive_hole_spacings(dr, pcb_data)
             except Exception as e:                                  # noqa: BLE001
-                print(f"QFN lattice method: the part-scoped clearance rules not read ({e})", flush=True)
+                print(f"QFN lattice method: the rules on the pads of a part not read ({e})", flush=True)
         if not (cfg.layer_clearances or v.live or kos):
             return None
         sc = cfg.scoped_clearance
@@ -532,8 +533,10 @@ class PairRules:
             out.append('per-layer (#498) ' + ', '.join(f'{l}:{c:g}' for l, c in sorted(self.cfg.layer_clearances.items())))
         if self.v.live:
             out.append(self.v.describe().replace('.kicad_dru: ', '').replace(' held by this escape (#1565)', ''))
-        if self.part_kos:
-            out.append(f"{len({k_['rule'] for k_ in self.part_kos})} part-scoped (#2071)")
+        for what, holes in (('part-scoped (#2071)', False), ('of the hole of a via to a pad (#2303)', True)):
+            n = len({k_['rule'] for k_ in self.part_kos if ('pad_net' in k_) == holes})
+            if n:
+                out.append(f"{n} {what}")
         return '; '.join(out)
 
     def seg_seg(self, a, b, base):

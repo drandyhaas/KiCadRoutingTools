@@ -3363,7 +3363,8 @@ _HOLE_ROW_YIELDS_TO_CLEARANCE = frozenset({('pad', 'pad')})
 
 
 class HoleRuleBinder:
-    """Which `.kicad_dru` `hole_clearance` rule binds a pair of items, as
+    """Which `.kicad_dru` rule of `kind`, `hole_clearance` or
+    `physical_hole_clearance` (#2303), binds a pair of items, as
     kicad-cli 10.0.6 decides it: the LAST rule in the file whose condition and
     layer clause match the pair either way round, per layer. The one walk
     `hole_rule_grade` grades with, and that a generator pricing a pair before
@@ -3378,14 +3379,15 @@ class HoleRuleBinder:
     carries the areas its copper overlaps, per layer. Without ``board``, or
     for an item not measured, such a rule reads as unknown, as before."""
 
-    def __init__(self, dr, board=None):
+    def __init__(self, dr, board=None, kind: str = 'hole_clearance'):
         from design_rules import parse_condition_maybe, rule_may_match
         self._match = rule_may_match
+        self.kind = kind
         self.dr = dr
         self.walk = []
         rules = list(dr.rules) if dr is not None else []
         if board is not None and getattr(board, 'board_info', None) is not None and any(
-                'hole_clearance' in r.constraints and r.area_scoped_condition is not None
+                kind in r.constraints and r.area_scoped_condition is not None
                 for r in rules):
             try:
                 dr.area_index(board)
@@ -3395,7 +3397,7 @@ class HoleRuleBinder:
         #: the rules that bind by position (by a rule area)
         self.positional = set()
         for r in rules:
-            spec = r.constraints.get('hole_clearance')
+            spec = r.constraints.get(kind)
             if spec is None:
                 continue
             if measured and r.area_scoped_condition is not None:
@@ -3408,7 +3410,7 @@ class HoleRuleBinder:
         #: the widest value a reporting rule asks, 0.0 with none
         self.reach = max([mn for r, _a, mn in self.walk
                           if r.severity != 'ignore'] or [0.0])
-        self.ctx = ('hole_clearance', dr._net_name_set()) if self.walk else None
+        self.ctx = (kind, dr._net_name_set()) if self.walk else None
         #: rule name -> why its condition is not read here
         self.unread: Dict[str, str] = {}
         self._items: Dict[int, Any] = {}
@@ -3471,7 +3473,7 @@ class HoleRuleBinder:
                 if best is None:
                     best = (None, got, layer)
                 continue
-            mn = got.constraints['hole_clearance'].get('min') or 0.0
+            mn = got.constraints[self.kind].get('min') or 0.0
             if best is None or best[0] is None or mn > best[0]:
                 best = (mn, got, layer)
         return best
@@ -3483,6 +3485,15 @@ def _pad_via_hole_board_required(via_hole_clearance, pad_lc):
     copper-to-hole clearance (#1914): KiCad's override floored at the board
     minimum, as `hole_rule_grade` grades it, and `pad_via_hole_required`'s."""
     return via_hole_clearance if via_hole_clearance > pad_lc else pad_lc
+
+
+def pad_via_physical_required(pad, via, board_copper, binder):
+    """What a `physical_hole_clearance` rule keeps between ``pad`` and the hole
+    of ``via`` (mm), WHATEVER THEIR NETS (#2303), or None where none binds the
+    pair: ``binder`` the `HoleRuleBinder` of that kind."""
+    on = sorted(set(pad_copper_layers(pad, board_copper)) & set(via_copper_layers(via, board_copper)))
+    got = binder.bind(binder.item('via', via), binder.item('pad', pad), on) if on else None
+    return got[0] or None if isinstance(got, tuple) else None
 
 
 def pad_via_hole_required(pad, via, via_hole_clearance, board_copper, binder=None):
@@ -4045,7 +4056,8 @@ def hole_rule_refusal(pcb_data, dr, segments=(), vias=()):
 
 
 def _hole_rule_reach(dr) -> float:
-    """The widest hole_clearance a reporting rule of `dr` asks, 0.0 with none.
+    """The widest distance from a hole a reporting rule of `dr` asks, by its
+    hole_clearance or its physical_hole_clearance (#2303); 0.0 with none.
 
     This is the on/off switch and search window of the hole-rule gates
     (`HoleRuleGate`, `hole_rule_refusal`, `hole_rule_step_rows`, and
@@ -4059,14 +4071,15 @@ def _hole_rule_reach(dr) -> float:
     """
     if dr is None:
         return 0.0
-    return max([(r.constraints['hole_clearance'].get('min') or 0.0) for r in dr.rules
-                if 'hole_clearance' in r.constraints
-                and r.severity != 'ignore'] or [0.0])
+    return max([(r.constraints[k].get('min') or 0.0) for r in dr.rules
+                for k in ('hole_clearance', 'physical_hole_clearance')
+                if k in r.constraints and r.severity != 'ignore'] or [0.0])
 
 
-def _hole_gate_verdict(board, pcb_data, dr, segments, vias) -> str:
-    """`hole_rule_grade` over `board` (the copper near the candidates, and the
-    candidates), read for the first row a candidate is in."""
+def _hole_gate_verdict(board, pcb_data, dr, segments, vias, later=frozenset()) -> str:
+    """`hole_rule_grade` and `physical_hole_grade` over `board` (the copper near
+    the candidates, and the candidates), read for the first row a candidate is in.
+    ``later``: the keys of the parts the second does not ask (`HoleRuleGate`)."""
     copper = list(getattr(getattr(pcb_data, 'board_info', None), 'copper_layers', None)
                   or dr.copper_layers)
     nets = {getattr(i, 'net_id', 0) for i in list(segments) + list(vias)}
@@ -4088,6 +4101,12 @@ def _hole_gate_verdict(board, pcb_data, dr, segments, vias) -> str:
             return (f"{what} of {r['net2']} would stand {r['required_mm'] - r['overlap_mm']:.3f}mm "
                     f"from the hole of {r['hole_ref']} ({r['net1']}), inside "
                     f"hole_clearance {r['required_mm']:g}mm ({r['required_source']})")
+    mine = {*map(id, vias), *map(id, segments)}
+    if later:
+        board = _HoleGateBoard(board.nets, board.vias, board.segments, {k: fp for k, fp in board.footprints.items() if k not in later})
+    for r in physical_hole_grade(board, dr, copper, 0.0, nets, only=mine)[0]:
+        return (f"{r['item_ref'] or 'a ' + r['item']} ({r['net2']}) would stand {r['gap_mm']:.3f}mm from the hole of "
+                f"{r['hole_ref']} ({r['net1']}), inside physical_hole_clearance {r['required_mm']:g}mm ({r['required_source']})")
     return ''
 
 
@@ -4133,12 +4152,14 @@ class HoleRuleGate:
 
     ``dr``: the board's `design_rules.DesignRules` -- a step's
     ``config.rules``; with None, the same table read through the routing
-    chokepoint (`board_design_rules`)."""
+    chokepoint (`board_design_rules`). ``later``: the keys of parts a later
+    step moves off this one's vias (`bga_fanout.geometry.moved_later`), whose
+    pads a physical_hole_clearance rule then holds off them there."""
 
     CELL = 1.0
 
-    def __init__(self, pcb_data, dr=None):
-        self.pcb_data = pcb_data
+    def __init__(self, pcb_data, dr=None, later=()):
+        self.pcb_data, self.later = pcb_data, frozenset(later)
         if dr is None:
             dr = board_design_rules(pcb_data)
         self.dr = dr
@@ -4301,7 +4322,7 @@ class HoleRuleGate:
         segs = segs + [self.as_segment(s) for s in extra_segments]
         board = _HoleGateBoard(self.pcb_data.nets, vias + [cand], segs,
                                {k: _HoleGatePads(v) for k, v in pads.items()})
-        out = self._memo[key] = _hole_gate_verdict(board, self.pcb_data, self.dr, [], [cand])
+        out = self._memo[key] = _hole_gate_verdict(board, self.pcb_data, self.dr, [], [cand], self.later)
         return out
 
     def segment_why(self, ax, ay, bx, by, width, layer, net_id) -> str:
@@ -4322,7 +4343,7 @@ class HoleRuleGate:
                                       max(ax, bx) + r, max(ay, by) + r)
         board = _HoleGateBoard(self.pcb_data.nets, vias, segs + [cand],
                                {k: _HoleGatePads(v) for k, v in pads.items()})
-        out = self._memo[key] = _hole_gate_verdict(board, self.pcb_data, self.dr, [cand], [])
+        out = self._memo[key] = _hole_gate_verdict(board, self.pcb_data, self.dr, [cand], [], self.later)
         return out
 
 
@@ -4390,6 +4411,105 @@ def hole_rule_step_grade(pcb_data, dr, segments=(), vias=()):
         g['worst_mm'] = min(g['worst_mm'], round(r['required_mm'] - r['overlap_mm'], 4))
         g['nets'].update(n for n in (r.get('net1'), r.get('net2')) if n)
     return [dict(g, nets=sorted(g['nets'])) for _k, g in sorted(by.items())]
+
+
+def physical_hole_grade(pcb_data, dr, board_copper, clearance_margin: float = 0.05, matching_net_ids=None, only=None):
+    """KiCad's `physical_hole_clearance` (#2303): every hole, a via's, a plated
+    or an unplated pad's, against the outline of every track, via and pad on a
+    layer it passes, WHATEVER THE NETS, its own item apart. The gap runs from
+    the hole's edge, 0 where the hole overlaps the item, so a rule on vias and
+    SMD pads forbids a via in a pad of its own net. The LAST rule that binds
+    the pair counts, read either way round, one of 0 as none. Both holes of a
+    pair are asked. A pad's outline is the drawn one, without its mask or paste
+    margin; a pad that is paste or a mask opening alone is an item too, on the
+    layer it has. (All measured on kicad-cli 10.0.6; 9.0.9, 10.0.0 and 10.0.9
+    answer alike. KiCad grades no zone fill by it, and also silkscreen, text
+    and the board's edge, which are not graded here.)
+    One row per hole and item. ``only``: the ids of the items one of the two has
+    to be. Returns (rows, unread) as `hole_rule_grade`."""
+    from kicad_parser import pad_drill_capsule
+    if dr is None or not any('physical_hole_clearance' in r.constraints for r in dr.rules):
+        return [], {}
+    binder = HoleRuleBinder(dr, pcb_data, 'physical_hole_clearance')
+    if binder.reach <= 0.0:
+        return [], binder.unread
+    copper, reach, cell = list(board_copper), binder.reach, 1.0
+    grid: Dict[Tuple[int, int], list] = defaultdict(list)
+    cells = lambda x0, y0, x1, y1: ((i, j) for i in range(math.floor(x0 / cell), math.floor(x1 / cell) + 1)      # noqa: E731
+                                    for j in range(math.floor(y0 / cell), math.floor(y1 / cell) + 1))
+
+    def put(kind, obj, layers, x0, y0, x1, y1):
+        for at in cells(x0, y0, x1, y1):
+            grid[at].append((kind, obj, layers))
+    holes = []                              # (kind, item, its ends, its radius, the layers it passes)
+    for v in pcb_data.vias:
+        on, r = via_copper_layers(v, copper), v.size / 2.0
+        put('via', v, on, v.x - r, v.y - r, v.x + r, v.y + r)
+        if (v.drill or 0.0) > 0.0:
+            holes.append(('via', v, (v.x, v.y), (v.x, v.y), v.drill / 2.0, on))
+    shapes = filled_graphic_shapes(pcb_data)
+    outlines = {id(s) for shape in shapes for s in shape.members}        # (one item with the shape they bound)
+    for s in pcb_data.segments:
+        r = copper_width(s) / 2.0
+        if id(s) not in outlines:
+            put('track', s, [s.layer], min(s.start_x, s.end_x) - r, min(s.start_y, s.end_y) - r,
+                max(s.start_x, s.end_x) + r, max(s.start_y, s.end_y) + r)
+    for shape in shapes:
+        r = copper_width(shape.members[0]) / 2.0
+        x0, y0, x1, y1 = shape._bbox
+        put('shape', shape, [shape.members[0].layer], x0 - r, y0 - r, x1 + r, y1 + r)
+    for fp in pcb_data.footprints.values():
+        for p in fp.pads:
+            on = [l for l in expand_pad_layers(list(p.layers or ()), copper) if l in copper] or sorted(
+                l for l in p.layers or () if l.split('.')[-1] in ('Paste', 'Mask'))
+            r = math.hypot(p.size_x, p.size_y) / 2.0
+            put('pad', p, on, p.global_x - r, p.global_y - r, p.global_x + r, p.global_y + r)
+            if (p.drill or 0.0) > 0.0:
+                holes.append(('pad', p, *pad_drill_capsule(p), copper))
+    name = lambda nid: getattr(pcb_data.nets.get(nid), 'name', '') or (f'net_{nid}' if nid else '')               # noqa: E731
+    pad_ref = lambda p: f'{p.component_ref}.{p.pad_number}'                                                       # noqa: E731
+
+    def gap(kind, obj, a, b, r):
+        if kind == 'track':
+            return _seg_seg_dist_coords(*a, *b, obj.start_x, obj.start_y, obj.end_x, obj.end_y) - r - copper_width(obj) / 2.0
+        if kind == 'via':
+            return point_to_segment_distance(obj.x, obj.y, *a, *b) - r - obj.size / 2.0
+        if kind == 'shape':
+            return 0.0 if any(obj.contains(*q) for q in (a, b)) else min(
+                obj.boundary_distance(*q) for q in (a, b)) - r - copper_width(obj.members[0]) / 2.0
+        return segment_pad_gap(*a, *b, obj) - r
+    rows = []
+    for hkind, hole, a, b, r, passes in holes:
+        seen, outer = set(), {l.split('.')[0] + '.' for l in passes if l in ('F.Cu', 'B.Cu')}
+        for at in cells(min(a[0], b[0]) - r - reach, min(a[1], b[1]) - r - reach,
+                        max(a[0], b[0]) + r + reach, max(a[1], b[1]) + r + reach):
+            for kind, obj, layers in grid.get(at, ()):
+                if obj is hole or id(obj) in seen or only is not None and not {id(obj), id(hole)} & only:
+                    continue
+                seen.add(id(obj))
+                it = obj.members[0] if kind == 'shape' else obj
+                if matching_net_ids is not None and not {hole.net_id, it.net_id} & set(matching_net_ids):
+                    continue
+                on = [l for l in layers if l in passes or l.split('.')[-1] in ('Paste', 'Mask') and l.split('.')[0] + '.' in outer]
+                apart = max(gap(kind, obj, a, b, r), 0.0) if on else reach
+                if apart >= reach:
+                    continue
+                got = binder.bind(binder.item(hkind, hole), binder.item('track' if kind == 'shape' else kind, it), on)
+                if got is None or got == 'unknown' or not got[0]:
+                    continue
+                need, rule, layer = got
+                short = round(need - apart, 6)
+                if short <= _grade_tol(need, clearance_margin):
+                    continue
+                rows.append({
+                    'type': 'physical-hole', 'net1': name(hole.net_id), 'net2': name(it.net_id),
+                    'hole_ref': 'via' if hkind == 'via' else pad_ref(hole), 'item': 'track' if kind == 'shape' else kind,
+                    'item_ref': pad_ref(it) if kind == 'pad' else '', 'layer': layer, 'overlap_mm': float(short), 'gap_mm': round(apart, 6),
+                    'required_mm': need, 'required_source': f"rule '{rule.name}'", 'rule': rule.name,
+                    'hole_loc': ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0),
+                    'item_loc': (it.global_x, it.global_y) if kind == 'pad' else (it.x, it.y) if kind == 'via'
+                    else ((it.start_x + it.end_x) / 2.0, (it.start_y + it.end_y) / 2.0)})
+    return rows, binder.unread
 
 
 def hole_rule_grade_lines(grade):
@@ -7618,7 +7738,7 @@ KICAD_SEVERITY_KEY = {
     'pad-segment': 'clearance', 'pad-via': 'clearance', 'pad-pad': 'clearance',
     'segment-crossing': 'tracks_crossing',
     'track-hole': 'hole_clearance', 'via-hole': 'hole_clearance',
-    'pad-hole': 'hole_clearance',
+    'pad-hole': 'hole_clearance', 'physical-hole': 'hole_clearance',
     'via-drill-hole': 'hole_to_hole', 'pad-drill-via-drill': 'hole_to_hole',
     'pad-drill-via-drill-same-net': 'hole_to_hole',
     'segment-board-edge': 'copper_edge_clearance',
@@ -10215,6 +10335,21 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                   f"the copper-to-hole pairs it may decide are graded at the "
                   f"board minimum here; KiCad still enforces it")
 
+    # ... and what a `physical_hole_clearance` rule holds a hole off, the
+    # copper of its own net included (#2303)
+    _any_net = [r for r in (_cy_dr.rules if _cy_dr is not None else ())
+                if 'physical_hole_clearance' in r.constraints and r.unsupported is None]
+    if _any_net and not quiet:
+        print("Rules on what a hole keeps from anything, its own net's copper too (.kicad_dru physical_hole_clearance): "
+              + ", ".join(f"'{r.name}':{(r.constraints['physical_hole_clearance'].get('min') or 0):g}" for r in _any_net))
+    _prows, _punread = physical_hole_grade(pcb_data, _cy_dr, _board_copper, clearance_margin, matching_net_ids)
+    violations.extend(_prows)
+    for _nm, _why in _punread.items():
+        _note_not_graded('physical_hole_clearance', _nm, _why)
+        if not quiet:
+            print(f"  NOT GRADED (physical_hole_clearance): rule '{_nm}' ({_why}) -- the "
+                  f"items it may bind are not graded here; KiCad still enforces it")
+
     # Check board edge clearances. Measure to the real Edge.Cuts outline (outer
     # ring + interior cutouts) when the parser found one, so copper routed into a
     # cutout/slot/notch -- which sits inside the bounding box -- is caught (issue
@@ -11346,6 +11481,13 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         print(f"    Layer: {v['layer']}, Overlap: {v['overlap_mm']:.3f}mm")
                         print(f"    Hole: ({v['hole_loc'][0]:.2f},{v['hole_loc'][1]:.2f})")
                         print(f"    Pad: ({v['pad_loc'][0]:.2f},{v['pad_loc'][1]:.2f})")
+                    elif vtype == 'physical-hole':
+                        what = {'pad': 'Pad', 'via': 'Via', 'track': 'Track'}[v['item']]
+                        print(f"  Hole:{v['net1']} ({v['hole_ref']}) <-> {what}:{v['net2']}"
+                              + (f" ({v['item_ref']})" if v['item_ref'] else '') + f" ({v['required_source']})")
+                        print(f"    Layer: {v['layer']}, {v['gap_mm']:.3f}mm from the hole, {v['required_mm']:g}mm asked")
+                        print(f"    Hole: ({v['hole_loc'][0]:.2f},{v['hole_loc'][1]:.2f})")
+                        print(f"    {what}: ({v['item_loc'][0]:.2f},{v['item_loc'][1]:.2f})")
                     elif vtype == 'segment-board-edge':
                         where = _edge_phrase(v['edge'])
                         print(f"  {v['net1']}{_fmt_item(v, 'item1')} {where}")

@@ -975,7 +975,8 @@ def manage_vias(
     _edge_gate = BoardEdgeGate(pcb_data, laid_copper_edge_clearance(pcb_data, clearance))
     _filled_gate = FilledCopperGate(pcb_data)
     from check_drc import HoleRuleGate
-    _hole_gate = HoleRuleGate(pcb_data)        # #1853
+    from bga_fanout.geometry import moved_later
+    _hole_gate = HoleRuleGate(pcb_data, later=moved_later(pcb_data))        # #1853
     from net_keepouts import via_ban_rule
     _banned = {}                               # {net name: the rule that allows its net no via}
 
@@ -5791,6 +5792,9 @@ def _generate_bga_fanout_all(footprint: Footprint,
     if same_net_pad_clearance is None:
         from protected_nets import read_snpc_for_pcb_data as _read_snpc581
         same_net_pad_clearance = _read_snpc581(pcb_data)
+    # ... or a rule of the board against vias in or beside its pads (#2303)
+    from net_keepouts import own_pad_spacing
+    same_net_pad_clearance = max(same_net_pad_clearance, own_pad_spacing(pcb_data, footprint, via_size, via_drill))
     _ref = getattr(footprint, 'reference', '?')
     # The plane under the array (plane_lattice): a pour over it that cannot
     # pass between two of this fanout's vias one pitch apart is islands under

@@ -506,6 +506,7 @@ no via. What they hold differs from a route step, and between them:
 | `hole_clearance` | held by the vias; a track that falls short is escaped again, wider | held by the vias | not read |
 | No via for a net (`disallow via`, `via_count (max 0)`) | held | held | held |
 | `hole_to_hole` | held, one distance for the board | the same | the same |
+| `physical_hole_clearance` of a via and a pad (#2303) | held | held | held |
 | Any other `disallow`, `via_count` | not read | not read | not read |
 
 Whether the copper meets a rule is measured where it can be: the width of the tracks, the size and number of
@@ -965,13 +966,51 @@ that binds a pair decides, and KiCad reads no `(layer ...)` clause of these.
 A rule that names a net, a class, a part or an area asks it of some vias alone.
 Where that is more than the distance kept, it is named NOT honoured with that
 distance, and `check_drc.py` grades it; to hold it, pass its value as
-`--hole-to-hole-clearance`. A `physical_clearance` or `physical_hole_clearance` rule that can bind a track
+`--hole-to-hole-clearance`. A `physical_clearance` rule that can bind a track
 or a via of the board is named too: no step keeps copper off by it, and
-`check_drc.py` does not grade it.
+`check_drc.py` does not grade it. What a `physical_hole_clearance` rule asks of a
+via and a pad is held (next section).
 
 A rule of severity `ignore`, by which KiCad reports nothing, is listed as not
 read and does not count for `KICAD_RULES_STRICT=1`: a rule or a class it was
 written to waive is still held.
+
+#### No via in or beside a pad (#2303)
+
+A `physical_hole_clearance` rule keeps a hole its distance from the outline of
+anything on a layer it passes, **whatever the nets**: from its own net's copper
+too, and a hole in a pad is 0 mm from it. So this rule allows no via in an SMD
+pad, nor with its hole nearer than 0.35 mm to one, but in a thermal pad:
+
+```
+(rule "no via in an SMD pad"
+  (condition "A.Type == 'Via' && B.Type == 'Pad' && B.Pad_Type == 'SMD' && B.Fabrication_Property != 'Heatsink pad'")
+  (constraint physical_hole_clearance (min 0.35mm)))
+```
+
+The steps that lay a via hold it for each pad it binds, with no flag and no
+control: the route steps and the plan of their nets, the vias of the supply pads,
+the ground and stitching vias, the patches behind a converter's coil, and the
+fan-outs. An array whose own pads it binds is led out with its vias between the
+balls (`--escape-method dogbone`). The step that moves capacitors off the vias
+moves them off those of their own net as well. A net with no way out but a via in
+its pad stays open, and the step names the rule: a row `{rule, kind:
+"physical_hole_clearance", min, nets}` of `design_rules.held_open` in
+`JSON_SUMMARY`. The bus step does not hold such a rule and says so. What a rule
+asks of a via and a track, or of two vias, no step holds; it is named NOT honoured.
+`check_drc.py` grades all of it as KiCad does (`physical-hole`), but for
+silkscreen, text and the board's edge.
+
+`A.Fabrication_Property` reads a pad's fabrication property by KiCad's name:
+`BGA pad`, `Fiducial, global to board`, `Fiducial, local to footprint`,
+`Test point pad`, `Heatsink pad`, `Castellated pad`, `Mechanical pad`,
+`Press-fit pad`, and `None` where the pad has none. A track or a via has no such
+property: a term on it is false there, `==` and `!=` alike.
+
+KiCad asks a pad that is only solder paste as it asks any SMD pad. Where a
+thermal pad's paste is drawn as windows of their own, a via beneath a window
+breaks the rule above though the thermal pad is excepted: give the windows the
+property `Heatsink pad` as well.
 
 #### Edge clearance (#1678)
 

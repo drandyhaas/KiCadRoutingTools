@@ -2757,6 +2757,9 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     if same_net_pad_clearance is None:
         from protected_nets import read_snpc_for_pcb_data as _read_snpc581
         same_net_pad_clearance = _read_snpc581(pcb_data)
+    # ... or a rule of the board against vias in or beside its pads (#2303)
+    from net_keepouts import own_pad_spacing
+    same_net_pad_clearance = max(same_net_pad_clearance, own_pad_spacing(pcb_data, footprint, via_size, via_drill))
     if same_net_pad_clearance > 0 and allow_via_in_pad:
         print(f"  Same-net pad via clearance {same_net_pad_clearance:g}mm "
               f"(#581): via-in-pad DISABLED (overrides allow-via-in-pad)")

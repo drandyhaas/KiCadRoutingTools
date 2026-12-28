@@ -11,7 +11,8 @@ it under KICAD_RULES_STRICT=1.
      keeps, where it asks more of a via: not where it asks no more, not one
      between pads, not where the project ignores the check, not one of any two
      nets, which is held (test_865_hole_spacing_held.py); a physical one where it
-     can bind a track or a via of this board. Strict, the step is refused by them;
+     can bind a track or a via of this board, but for the hole of a via and a pad,
+     which is held (#2303). Strict, the step is refused by them;
   2. a rule of severity ignore: KiCad reports nothing by it, and strict lets it
      stand. KiCad does read one of severity exclusion;
   3. a fan-out says the same of the vias it laid, and nothing where it laid none.
@@ -92,10 +93,14 @@ def other_spacings(td):
     ok('one between two vias of a net: named', len(says(td, HOLES % ('0.5', same))[0]) == 1)
     near = ('(rule "near" (constraint physical_hole_clearance (min 0.25mm)) '
             '(condition "A.Type == \'Via\' && B.Pad_Type == \'SMD\' && B.memberOfFootprint(\'%s\')"))\n')
-    said, _r = says(td, near % 'P1')
-    ok('a physical spacing between a via and the pads of a part: named', len(said) == 1
-       and 'physical_hole_clearance min 0.25 mm: no routing step keeps copper off by it' in said[0], said)
-    ok('... of a part that is not there: not', not says(td, near % '*0402*')[0])
+    ok('the hole of a via and the pads of a part: held, not named', not says(td, near % 'P1')[0], says(td, near % 'P1')[0])
+    said, _r = says(td, '(rule "near" (constraint physical_hole_clearance (min 0.25mm)) (condition "A.Type == \'Via\' && B.Type == \'Track\'"))\n')
+    ok('...the hole of a via and tracks: named', len(said) == 1 and 'physical_hole_clearance min 0.25 mm: the holes of the vias laid are kept off pads alone' in said[0], said)
+    far = '(rule "far" (constraint physical_clearance (min 0.25mm)) (condition "A.Type == \'Via\' && B.memberOfFootprint(\'%s\')"))\n'
+    said, _r = says(td, far % 'P1')
+    ok('a physical clearance between a via and the pads of a part: named', len(said) == 1
+       and 'physical_clearance min 0.25 mm: no routing step keeps copper off by it' in said[0], said)
+    ok('... of a part that is not there: not', not says(td, far % '*0402*')[0])
 
 
 def ignored(td):

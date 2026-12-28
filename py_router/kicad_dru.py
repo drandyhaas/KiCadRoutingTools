@@ -485,13 +485,15 @@ def read_board_unmodelled_clearance_rules(board_path: str, copper_layers: List[s
 #: (`zone_connection`, `thermal_relief_gap`, `thermal_spoke_width`) are not
 #: among them. `hole_clearance` is not either: check_drc grades it
 #: (`check_drc.hole_rule_grade`, a rule-area condition by where each item
-#: stands) and names a rule whose condition it cannot read. `physical_clearance` and `physical_hole_clearance` bind silkscreen
-#: and footprint graphics too (kicad-cli 10.0.6), which check_drc does not
-#: grade against copper or holes. A `courtyard_clearance` rule of min 0 or
+#: stands) and names a rule whose condition it cannot read, and so is
+#: `physical_hole_clearance` (#2303, `check_drc.physical_hole_grade`).
+#: `physical_clearance` binds silkscreen and footprint graphics too
+#: (kicad-cli 10.0.6), which check_drc does not grade against copper. A
+#: `courtyard_clearance` rule of min 0 or
 #: below is read as relaxing only (`_relaxes_only`) and left out.
 UNGRADED_KINDS = frozenset({
     'assertion', 'courtyard_clearance', 'creepage', 'diff_pair_gap',
-    'physical_clearance', 'physical_hole_clearance', 'track_angle', 'track_segment_length',
+    'physical_clearance', 'track_angle', 'track_segment_length',
 })
 
 

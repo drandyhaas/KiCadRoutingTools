@@ -532,6 +532,11 @@ class Pad:
     # local_clearance, not in it: an opening is no clearance rule, and two pads
     # do not keep it from each other. Set by BOTH parse paths.
     mask_reach: float = 0.0
+    # KiCad's fabrication property as the file spells it, less `pad_prop_`
+    # ('heatsink', 'bga', 'castellated', ...); '' = none. A rule's condition
+    # reads it as A.Fabrication_Property (design_rules.FAB_PROPERTY_NAMES).
+    # Set by BOTH parse paths.
+    fab_property: str = ''
 
 
 def pad_on_layer(pad, layer=None, joins=False):
@@ -2492,6 +2497,29 @@ def pad_to_die_from_text(pad_text: str) -> Tuple[float, float]:
     m = _DIE_LENGTH_RE.search(pad_text)
     d = _DIE_DELAY_RE.search(pad_text)
     return (float(m.group(1)) if m else 0.0, float(d.group(1)) if d else 0.0)
+
+
+def fab_property_from_text(pad_text: str) -> str:
+    """A pad's fabrication property (`Pad.fab_property`), '' where it has none."""
+    m = re.search(r'\(property\s+pad_prop_(\w+)', pad_text)
+    return m.group(1) if m else ''
+
+
+#: The same by pcbnew's PAD_PROP_<name> (KiCad 9 has no PRESSFIT)
+_PCBNEW_PAD_PROPS = {'BGA': 'bga', 'FIDUCIAL_GLBL': 'fiducial_glob', 'FIDUCIAL_LOCAL': 'fiducial_loc',
+                     'TESTPOINT': 'testpoint', 'HEATSINK': 'heatsink', 'CASTELLATED': 'castellated',
+                     'MECHANICAL': 'mechanical', 'PRESSFIT': 'pressfit'}
+
+
+def fab_property_from_pcbnew(pad) -> str:
+    """The pcbnew twin of fab_property_from_text."""
+    try:
+        import pcbnew
+        value = pad.GetProperty()
+    except Exception:
+        return ''
+    return next((said for name, said in _PCBNEW_PAD_PROPS.items()
+                 if getattr(pcbnew, 'PAD_PROP_' + name, None) == value), '')
 
 
 def pad_to_die_from_pcbnew(pad) -> Tuple[float, float]:
@@ -6097,6 +6125,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                     global_x, global_y, _frame_size[0], _frame_size[1],
                     _trap_delta[0], _trap_delta[1], pad_rotation)]
 
+            fab_property = fab_property_from_text(pad_text)
             pad = Pad(
                 component_ref=reference,
                 pad_number=pad_num,
@@ -6123,7 +6152,8 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                 polygons=pad_polygons,
                 hole_x=pad_hole_x,
                 hole_y=pad_hole_y,
-                castellated='pad_prop_castellated' in pad_text,
+                castellated=fab_property == 'castellated',
+                fab_property=fab_property,
                 geometry_approximations=tuple(reason for token, reason in (
                     ('chamfer', 'chamfered pad'),
                     ('padstack', 'per-layer padstack'))
@@ -10924,14 +10954,6 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
             # #1248: pad-to-die length/delay, parity with the text parser.
             _pad_die = pad_to_die_from_pcbnew(pad)
 
-            # Castellated half-hole property (run-6 fix 1.7), parity with the
-            # text parser's pad_prop_castellated.
-            try:
-                pad_castellated = bool(pad.GetProperty() ==
-                                       pcbnew.PAD_PROP_CASTELLATED)
-            except Exception:
-                pad_castellated = False
-
             geometry_approximations = []
             try:
                 if pad.GetChamferPositions():
@@ -10947,6 +10969,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                 except Exception:
                     geometry_approximations.append('padstack geometry unavailable')
 
+            fab_property = fab_property_from_pcbnew(pad)
             pad_obj = Pad(
                 component_ref=reference,
                 pad_number=pad_num,
@@ -10973,7 +10996,8 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                 polygons=pad_polygons,
                 hole_x=pcb_hole_x,
                 hole_y=pcb_hole_y,
-                castellated=pad_castellated,
+                castellated=fab_property == 'castellated',
+                fab_property=fab_property,
                 geometry_approximations=tuple(geometry_approximations),
                 paste_margin=_pad_paste[0],
                 paste_margin_ratio=_pad_paste[1],
@@ -12284,6 +12308,9 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 if not close(bp.mask_reach, fp.mask_reach):
                     diffs.append(f"Pad {ref}:{bp.pad_number} mask_reach: board={bp.mask_reach:.3f} "
                                  f"file={fp.mask_reach:.3f}")
+                bfb = getattr(bp, 'fab_property', ''); ffb = getattr(fp, 'fab_property', '')
+                if bfb != ffb:
+                    diffs.append(f"Pad {ref}:{bp.pad_number} fab_property: board={bfb!r} file={ffb!r}")
                 # Zone connection override: 'none' keeps the pour off the pad,
                 # so a path that dropped it would credit pour contact KiCad
                 # never makes.

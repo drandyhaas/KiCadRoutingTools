@@ -1574,7 +1574,8 @@ def generate_underpad_escape(footprint: Footprint,
                 frozenset({_s.net_id}))
     filled_gate = FilledCopperGate(pcb_data)
     from check_drc import HoleRuleGate
-    hole_gate = HoleRuleGate(pcb_data)         # #1853
+    from bga_fanout.geometry import moved_later
+    hole_gate = HoleRuleGate(pcb_data, later=moved_later(pcb_data))         # #1853
 
     def _filled_cl(sh):
         return clearance + _cx(sh.net_id)

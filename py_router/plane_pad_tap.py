@@ -1872,7 +1872,7 @@ def try_tap_pad(
     # the via -> pad trace and the edge clamp's move.
     from net_keepouts import via_site_filter
     from pour_guard import barrier_via_site_filter
-    _site_oks = [f for f in (via_site_filter(pcb_data, net_id, via_size, grid_step=coord.grid_step),
+    _site_oks = [f for f in (via_site_filter(pcb_data, net_id, via_size, grid_step=coord.grid_step, via_drill=via_drill),
                              barrier_via_site_filter(config, pcb_data, via_size),
                              zone_filter) if f is not None]
     if len(_site_oks) == 1:
