@@ -14,6 +14,9 @@ were laid again singly from end to end: of the 16 mm of a memory's clock pair on
 3. IN THE FILE (autoroute.take_up_laid): the stretch goes, what is left of its tracks and every other copper stays, and that is said.
 4. THE LAST PASS (autoroute.route_passes): with every pass done and a net open that has a way only without such a stretch, one more goes on from
    the best board without it; it ships with fewer nets open, not with as many. Without such a pair there is none.
+5. WHOLE, WHEN THAT DID NOT DO: with a net still open after all of them, the pair that the route step names in the way of a net that every pass left open is
+   taken up whole and its nets routed as single ones, one last time. A pair takes room along its whole way: on a small module with five nets open that closed three,
+   where the stretch round their pads closed none. It ships with fewer nets open alone.
 """
 import contextlib
 import io
@@ -136,8 +139,9 @@ with tempfile.TemporaryDirectory() as tmp:
 class Scripted(AP.ChainEvents):
     """a chain whose passes end as LEAVES says, {tag: a grade}, and whose open nets have the WAYS it says, {board: ways_from's answer}"""
 
-    def __init__(self, leaves, ways):
+    def __init__(self, leaves, ways, blockers=None):
         self.cur, self.steps, self.leaves, self.ways, self.last_iterations, self.runs, self.asked = 'start', [], leaves, ways, 10, [], []
+        self.blockers = blockers or {}
 
     def grade(self, board):
         return self.leaves.get(board, g('S', 'a pass nobody expected'))
@@ -145,7 +149,7 @@ class Scripted(AP.ChainEvents):
     def run(self, kind, args, tag, **kw):
         self.steps.append(dict(tag=tag, tool=kind))
         self.runs.append((tag, self.cur, args))
-        return tag, {}, {}
+        return tag, {'blockers': self.blockers.get(tag, [])}, {}
 
     def accept(self, out):
         self.cur = out or self.cur
@@ -155,16 +159,24 @@ class Scripted(AP.ChainEvents):
         return {'way': [], 'without': [], 'ground': {}, **(self.ways.get(board) or {} if last else {})}
 
 
+PAIRS_ = [('A_P', 'A_N'), ('B_P', 'B_N')]
+
+
+def by(net, *others, wall=True):
+    """the route step's record of what stands in the way of an open net, what it met most first"""
+    return {'net': net, 'blocked_by': [{'net': o, **({} if wall else {'preexisting': True})} for o in others]}
+
+
 def g(*nets, drc=0, joins=0):
     return dict(open=len(nets), drc=drc, joins=joins, open_nets=[*nets])
 
 
-def passes(leaves, ways, sizes=1, laid=(('A_P', 'A_N'), ('B_P', 'B_N')), **more):
+def passes(leaves, ways, sizes=1, laid=(('A_P', 'A_N'), ('B_P', 'B_N')), blockers=None, **more):
     """(the board that ships, [(tag, the board it starts from)], {tag: its arguments}, what was taken up, the chain)"""
-    a = dict(clearance=0.12, track=0.12, via=0.45, drill=0.2, grid=0.1, power_nets=[], congested=False, globs={}, size_rungs=[
+    a = dict(clearance=0.12, track=0.12, via=0.45, drill=0.2, grid=0.1, power_nets=[], congested=False, globs={n: n for p in PAIRS_ for n in p}, size_rungs=[
         dict(name='standard', clearance=0.12, track=0.12), dict(name='floor', clearance=0.1, track=0.1)][:sizes], **more)
-    ch, taken, real = Scripted(leaves, ways), [], AP.take_up_laid
-    AP.take_up_laid = lambda ch, before, after, names, tag, parent, said=None, within=None, near=None: taken.append((before, after, names, near, said(names, 3, 1))) or f'{after} without a stretch'
+    ch, taken, real = Scripted(leaves, ways, blockers), [], AP.take_up_laid
+    AP.take_up_laid = lambda ch, before, after, names, tag, parent, said=None, within=None, near=None: taken.append((before, after, names, near, said(names, 3, 1))) or f"{after} without {'a stretch' if near else 'its pair'}"
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             _, best, _grade = AP.route_passes(ch, a, ['F.Cu', 'B.Cu'], ['1', '-1'], 100.0, rip=['C_P'], pairs=laid and dict(before="the pair step's", laid=list(laid)))
@@ -206,6 +218,30 @@ check('4. --finish: the pairs the chain before it laid coupled, as its steps put
       its == [('Q_P', 'Q_N')] and seen == [None, dict(before='the start', laid=its), None], (its, seen))
 got = passes({**done, 'route_p2': g()}, {'route_p2': walled})
 check('4. nothing is open: nothing is asked', got[1][-1][0] == 'route_p2' and got[4].asked == [] and got[4].skipped.get('route_last') == 'no open net left', got[4].skipped)
+
+# ---- 5
+for what, said, nets, want in (
+        ('the first pair among its walls', [by('S', 'X', 'B_N', 'A_P')], ['S'], [('B_P', 'B_N')]), ('over all passes', [by('S', 'X', 'B_N'), by('S', 'A_N', 'X')], ['S'], [('A_P', 'A_N')]),
+        ('one for each net, once', [by('S', 'A_P'), by('T', 'A_N', 'B_P'), by('U', 'B_P')], ['S', 'T', 'U'], PAIRS_), ('none for a net nobody asks for', [by('S', 'A_P')], ['T'], []),
+        ('none where no pair stands in the way', [by('S', 'X')], ['S'], []), ('a pair the board already had, among the walls', [by('S', *'KLMNO', 'A_P', wall=False)], ['S'], [('A_P', 'A_N')]),
+        ('not one that is only near its ends', [by('S', *'KLMNOQ', 'A_P', wall=False)], ['S'], [])):
+    got = AP.pairs_in_the_way(said, nets, PAIRS_)
+    check(f'5. which pair the route step names: {what}', got == want, got)
+left = {'route': g('S', 'T', 'U'), 'route_p2': g('S', 'T'), 'route_last': g('S', 'V'), 'route_unpaired': g('S')}
+names = {'route': [by('S', 'A_P'), by('U', 'B_P')]}
+best, runs, args, taken, ch = passes(left, {'route_p2': walled}, blockers=names)
+check('5. the stretch did not do: one more from the best board without the pair, whole', runs[-2:] == [('route_last', 'route_p2 without a stretch'), ('route_unpaired', 'route_p2 without its pair')] and best == 'route_unpaired', (best, runs))
+check('5. ...that which stands in the way of a net every pass left open, back to the board of the pair step, its nets free to be laid anew', taken[-1][:4] == ("the pair step's", 'route_p2', ['A_P', 'A_N'], None)
+      and 'A_P/A_N: in the way of a net that every pass left open' in taken[-1][4] and args['route_unpaired'][args['route_unpaired'].index('--rip-existing-nets') + 1:][:4] == ['C_P', 'A_P', 'A_N', '--layers'], (taken[-1], args['route_unpaired']))
+got = passes({**left, 'route_p2': g('S', 'T', drc=1), 'route_unpaired': g('V', 'W')}, {'route_p2': walled}, blockers=names)
+check('5. as many open, and a violation less: the pair stays', got[0] == 'route_p2' and got[1][-1][0] == 'route_unpaired', got[:2])
+got = passes({**left, 'route_last': g()}, {'route_p2': walled}, blockers=names)
+check('5. the stretch did: no further pass', got[1][-1][0] == 'route_last' and got[4].skipped['route_unpaired'] == 'no open net left', (got[1], got[4].skipped))
+for what, said, laid in (('of a net that one of the passes joined', {'route': [by('U', 'A_P')]}, PAIRS_), ('at all', {}, PAIRS_), ('that the pair step laid', names, None)):
+    got = passes(left, {}, laid=laid, blockers=said)
+    check(f'5. no pair is named in the way {what}: no further pass, and why is said', got[1][-1][0] == 'route_p2' and 'names no pair' in got[4].skipped['route_unpaired'], (got[1], got[4].skipped))
+got = passes({**left, 'route_floor': g('S', 'V'), 'route_floor_p2': g('S', 'V')}, {}, sizes=2, blockers={'route_floor': [by('S', 'B_P')]})
+check('5. after the finer sizes, at those', got[1][-1] == ('route_unpaired', 'route_p2 without its pair') and got[2]['route_unpaired'][got[2]['route_unpaired'].index('--track-width') + 1] == '0.1', got[1])
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

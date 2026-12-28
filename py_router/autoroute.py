@@ -2593,6 +2593,10 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         row(LAST_PASSES[1], 'route', 'the same once more, from the best board then'
             + (', a differential pair giving way with the stretch that is in the way' if (a['pairs_routed'] if finish else a['pair_nets']) else ''),
             'only while a net is open that has a way so; it ships only with fewer nets open', optional=True)
+    if a.get('pairs_routed') if finish else a['pair_nets']:
+        row(UNPAIRED, 'route', 'route the nets still open from the best board without the differential pair in their way, its two nets as single ones',
+            'only where every pass before it left a net open that the route step names a pair in the way of; it ships only with fewer nets open',
+            optional=True)
     if len(a['layers']) > 2:
         row('supplies', 'supply_blocks', 'pour the supplies that lie in tracks, each on an inner layer where the finished '
             'copper leaves it room', 'as designers do (poured_supplies); poured before the routing every step would fill '
@@ -3859,6 +3863,7 @@ def route_tags(a):
 
 
 LAST_PASSES = ('route_on', 'route_last')       # the passes from the best board once every other is done (route_passes)
+UNPAIRED = 'route_unpaired'                    # ...and the one after them, a pair given up whole
 
 
 def on_tag(tags):
@@ -3953,11 +3958,17 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     rung is routed anew that is done only for a net that no order of routing
     joins with the pair in place: of the others the step laid anew joined one in
     two with the pair whole. When every pass is done, from the best board of
-    all, for any."""
+    all, for any.
+    WHOLE ONLY WHEN THAT DID NOT DO EITHER (UNPAIRED). A pair takes the room of more
+    than one net along its whole way, and where many are open the stretch round
+    one pad is not what lacks. With a net open after every pass, the pair that the
+    route step names in the way of one that each of them left open
+    (pairs_in_the_way) is taken up whole, its two nets routed as single ones, and
+    a pass goes on from the best board. It ships only with fewer nets open."""
     rungs = route_rungs(a)
     tags = route_tags(a)
 
-    def base_for(r):
+    def base_for(r, alone=()):
         b = ['{IN}', '{OUT}', '--nets', '*', '--no-bga-zones',
              *_rules_args(a, r['clearance']),
              '--track-width', str(r['track']),
@@ -3979,9 +3990,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             b += ['--net-priority', *a['net_priority']]
         if a['congested']:
             b += ['--max-ripup', '5']
-        if rip:
-            b += ['--rip-existing-nets', *rip]
+        if rip or alone:                # (ALONE: the nets of the pairs taken up whole)
+            b += ['--rip-existing-nets', *rip, *alone]
         return b
+    said = []                          # (what stands in the way of the nets left open, as each pass named it: its 'blockers')
 
     groups = a.get('route_groups') or []
 
@@ -3997,15 +4009,18 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         ch.last_iterations summed over its calls and the current board back
         where the pass started, as for one call."""
         if not groups:
-            return ch.run('route', args, tag, hold=True)[0]
+            out, summary, _ = ch.run('route', args, tag, hold=True)
+            said.extend((summary or {}).get('blockers') or ())
+            return out
         start, out, its = ch.cur, None, None
         for j, nets in enumerate(groups):
             last = j == len(groups) - 1
-            o, _, _ = ch.run('route', args[:2] + ['--nets', *nets] + args[4:]
+            o, summary, _ = ch.run('route', args[:2] + ['--nets', *nets] + args[4:]
                                    + ([] if last else ['--defer-audits']),
                                    tag if j == 0 else f'{tag}_g{j + 1}',
                                    parent=None if j == 0 else tag,
                                    hold=j == len(groups) - 1)
+            said.extend((summary or {}).get('blockers') or ())
             if ch.last_iterations is not None:
                 its = (its or 0) + ch.last_iterations
             if o:
@@ -4018,7 +4033,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         for j in range(k, len(tags)):
             for tag in ([on_tag(tags[j])] if j > max(k, 0) else []) + tags[j][i if j == k else 0:]:
                 ch.skip(tag, why)
-        for tag in LAST_PASSES:
+        for tag in (*LAST_PASSES, UNPAIRED):
             ch.skip(tag, why)
     finest = dict(track=min(r['track'] for r in rungs), clearance=min(r['clearance'] for r in rungs),
                   via=rungs[-1].get('via', a['via']), drill=rungs[-1].get('drill', a['drill']), grid=a['grid'],
@@ -4174,6 +4189,24 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             return None
         ch.starts.append((g, out))
         return g
+
+    def unpaired(r, nets):
+        """THE LAST OF ALL, from the best board without the pairs named in the way of the NETS, whole: their nets are routed as single ones"""
+        named = pairs_in_the_way(said, sorted(nets), (pairs or {}).get('laid') or ()) if best and best[0] else []
+        own = [n for p in named for n in p]
+        board = take_up_laid(ch, pairs['before'], best[1], own, 'pairs_as_singles', 'diffpairs', said=lambda _nets, _t, _v: (
+            f"{', '.join('/'.join(p) for p in named)}: in the way of a net that every pass left open; the last one goes on from the best "
+            f"board without {'it, its' if len(named) == 1 else 'them, their'} nets routed as singles")) if named else None
+        if board in (None, best[1] if best else None):
+            ch.skip(UNPAIRED, 'the route step names no pair in the way of a net that every pass left open')
+            return
+        ch.cur = board
+        out = route_pass(_later_args(base_for(r, [a['globs'][n] for n in own if n in a['globs']]) + ['--layers', *L, '--layer-costs', *[
+            str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in rung_costs(a, r, L, costs)]], getattr(ch, 'env', None)), UNPAIRED)
+        g = graded(out) if out else None
+        if g is not None and kept(g, out, UNPAIRED, best, fewer=True):
+            ch.starts.append((g, out))
+    stuck = None                       # (the nets open after every pass that routed them all)
     done, ch.starts = False, []        # (STARTS: the best board of every rung and its grade: ship_by_supplies)
     for k, r in enumerate(rungs):
         layer_costs = rung_costs(a, r, L, costs)
@@ -4233,6 +4266,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 for tag in passes[i + 1:]:
                     ch.skip(tag, f'{passes[i]} could not be graded')
                 break
+            stuck = {*g['open_nets']} & (stuck if stuck is not None else {*g['open_nets']})
             # A narrower rung is judged on its own passes: its first pass starts
             # from the step's start again, so it is compared with the best of
             # THESE sizes, and the board ships only if it ranks above the best
@@ -4266,6 +4300,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 ch.skip(tag, 'no open net left')
             else:
                 goes_on(rungs[-1], tag)
+        if best and best[0] and not best[0]['open']:
+            ch.skip(UNPAIRED, 'no open net left')
+        else:
+            unpaired(rungs[-1], stuck or ())
     ch.end_step()
     if best:
         ch.accept(best[1])

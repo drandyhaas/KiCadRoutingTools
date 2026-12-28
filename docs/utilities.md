@@ -3440,8 +3440,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
 
    When every pass is done, two more go on from the best board so, where a net is still
    open: `route_on` with the ground round its pads cleared, and `route_last`, from the
-   best board then, where a pair gives way for any net. A board for which something was
-   taken up ships only with fewer nets open.
+   best board then, where a pair gives way for any net. With a net open even so, the pair
+   that `route.py` names in the way of one that every pass left open
+   (`autoroute.pairs_in_the_way`) is given up whole, its two nets routed as single ones,
+   for one last pass from the best board (`route_unpaired`): a pair takes room along its
+   whole way, not only round one pad. A board for which something was taken up ships only
+   with fewer nets open.
 7. **The supplies that lie in tracks** (`autoroute.lay_supplies`), on the finished
    board of four layers and more: `supply_blocks.py` gives each supply designers
    would pour (`poured_supplies.py`: 17 pads on four layers, 10 on six, 6 on
