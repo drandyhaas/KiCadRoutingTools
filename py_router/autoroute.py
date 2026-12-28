@@ -3204,11 +3204,11 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
 
     # 3. fanout, each part the bus step did not serve, with a retry ladder
     # keeping the best escape; the nets it handed on protected left out
-    excl = [f"!{a['globs'][n]}" for n in a['plane_nets'] if n in a['globs']]
+    excl = poured = [f"!{a['globs'][n]}" for n in a['plane_nets'] if n in a['globs']]
     for n in (h['nets'] if h else ()):
         g = _glob(n)
         # a net no pattern isolates is excluded with the nets it also selects
-        excl.append(f'!{g}' if _selects_exactly(g, n, h['names']) else f'!{n}')
+        excl = [*excl, f'!{g}' if _selects_exactly(g, n, h['names']) else f'!{n}']
     excl = list(dict.fromkeys(excl))
     fanned = False
     fans = []
@@ -3240,6 +3240,11 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                 ch.skip(f'fanout_{ref}', 'the bus step served every ball of it')
             continue
         excl_ = list(dict.fromkeys(excl + pair_excl)) if ref in served else excl
+        if tool == 'mezz' and a.get('board_rules'):
+            # (every pin of a mezzanine connector escapes by a via of its own, and a poured net's gets it from a later step, which has finer
+            # vias to fall back on where fast pairs have taken the room -- but not where the board's own rules are kept: there ground pins
+            # stayed open between two pairs. So they get theirs here, with the others)
+            excl_ = [x for x in excl_ if x not in poured]
 
         def variants(r):
             """The part's escape attempts at size rung R, as (args, name)."""

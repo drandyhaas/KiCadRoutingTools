@@ -319,6 +319,9 @@ step, confirm the geometry actually has that problem:
    "fine-pitch" with no number means this trigger.
    Dense 2-row mezzanine/card-edge connectors at 0.4mm (CM4/CM5, 200+ pads)
    DO benefit -- use `qfn_fanout.py --escape-method underpad --allow-via-in-pad`.
+   On the user's own rules (Step 4) leave the plane nets in its `--nets`: a ground pin
+   between two fast pairs finds no room for its via after them, and no later step has a
+   finer one.
    The same shape at a coarser pitch (a 2-row socket at 0.5 mm) has no
    measurement here: it is a candidate under the perimeter rule above, so
    compare it.

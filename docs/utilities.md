@@ -3313,7 +3313,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    finer one counts). A two-row part (DFN, a connector), a part whose pads
    form neither shape (a mezzanine aside), a through-hole part other than a PGA, and any
    connector, socket, header or magnetics by footprint name
-   (`autoroute.NOT_FANOUT_NAMES`) is not fanned out. Plane nets are excluded.
+   (`autoroute.NOT_FANOUT_NAMES`) is not fanned out. Plane nets are excluded, but at a
+   mezzanine with `--board-rules`: its ground pins get their vias with the signals', for
+   between two fast pairs laid first there is no room left for one, and no later step has
+   a finer via then.
    An array the kept bus step laid copper on is not fanned out again, and
    every fanout also excludes the nets the bus step handed on protected --
    but for the balls of its differential pairs the step does not route: the

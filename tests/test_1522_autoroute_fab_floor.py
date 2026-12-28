@@ -196,7 +196,7 @@ def test_board_rules_and_keep_placement():
              layer_costs=[1.0, -1.0, 1.0, 1.0], grid=0.05, congested=False,
              n_nets=10, pair_nets=['D_P', 'D_N'],
              globs={'GND': 'GND', 'D_P': 'D_P', 'D_N': 'D_N'},
-             parts=[('U1', 'bga', 0.8), ('U3', 'qfn', 0.5)])
+             parts=[('U1', 'bga', 0.8), ('U3', 'qfn', 0.5), ('U4', 'mezz', 0.4)])
     ch = RecordingChain()
     orig = AP.Chain, AP.route_passes
     AP.Chain = lambda *args, **kw: ch
@@ -218,6 +218,10 @@ def test_board_rules_and_keep_placement():
     expect([t for t, _ in ch3.inputs] == ['route', 'route_p2', 'route_least'] and ch3.inputs[-1][1] == 'start'
            and [_values(last, f) for f in ('--clearance', '--escalation', '--track-width', '--via-size', '--via-drill')]
            == [['0.2'], ['board'], ['0.13'], ['0.5'], ['0.25']], f"the second rung's sizes ({ch3.inputs}, {last})")
+    # (a poured net's pins get their via from a later step; a mezzanine connector's in this mode with the others', for no later step has a finer one)
+    nets = {t: x[x.index('--nets') + 1:x.index('--nets') + 3] for k, t, x in runs if 'fanout' in t}
+    expect(nets['fanout_U3'] == ['*', '!GND'] and nets['fanout_U4'][0] == '*' and '!GND' not in nets['fanout_U4'],
+           f"a mezzanine connector's ground pins escape with its signals ({nets})")
     expect(not [t for k, t, _ in runs if k == 'decap' or 'decap' in t],
            "--keep-placement: no decap pass ran")
     # (the decap step's --clearance is a ceiling: given, it wrote every net class of the project down to it, and each
