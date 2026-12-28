@@ -191,19 +191,40 @@ def test_a_dangling_vias_dead_branch_goes_whole():
     assert not dangles(b), dangles(b)
 
 
-def test_a_dangling_vias_live_branch_is_cut_at_its_last_tee():
+def test_a_dangling_vias_live_branch_is_cut_at_its_tees():
     # As above, but the via's track also carries pad B's tee at (20, 10), so
-    # it is live between the tees: only the stub past (20, 10) is cut.
+    # it is live between the tees: the stub past (20, 10) is cut, and the via
+    # goes with the stretch from it to (15, 10).
     host = seg((10, 10), (25, 10))
     b = board([host, seg((15, 10), (15, 20)), seg((20, 10), (20, 20))],
               [pad('A', 15, 20), pad('B', 20, 20)], vias=[via(10, 10)])
     stats = {}
     removed, vias = sweep_dangling_via_branches(b, {1}, stats=stats)
-    assert removed == [host] and not vias, (removed, vias)
+    assert removed == [host] and len(vias) == 1 and not b.vias, (removed, vias)
     assert [ends_of(t) for t in stats['trim_added']] == \
-        [{(10.0, 10.0), (20.0, 10.0)}], stats
+        [{(15.0, 10.0), (20.0, 10.0)}] and stats['trimmed'] == [host], stats
     assert connected(b)
     assert not dangles(b), dangles(b)
+
+
+def test_a_dead_way_beside_the_one_in_use_goes_up_to_where_they_meet():
+    # A way of three pieces from pad B to a via that joins nothing; the way in
+    # use, from pad A, comes in on the body of the middle one, at (20, 10).
+    dead = [seg((30, 10), (26, 10)), seg((26, 10), (14, 10)), seg((14, 10), (10, 14))]
+    b = board([*dead, seg((20, 10), (20, 20))], [pad('A', 20, 20), pad('B', 30, 10)], vias=[via(10, 14)])
+    stats = {}
+    removed, vias = sweep_dangling_via_branches(b, {1}, stats=stats)
+    assert {id(s) for s in removed} == {id(s) for s in dead[1:]} and len(vias) == 1 and not b.vias, (removed, vias)
+    assert [ends_of(t) for t in stats['trim_added']] == [{(20.0, 10.0), (26.0, 10.0)}] and stats['trimmed'] == [dead[1]], stats
+    assert connected(b)
+    assert not dangles(b), dangles(b)
+
+
+def test_a_via_that_a_track_only_passes_goes_alone():
+    b = board([seg((10, 10), (30, 10))], [pad('A', 10, 10), pad('B', 30, 10)], vias=[via(20, 10.1)])
+    removed, vias = sweep_dangling_via_branches(b, {1})
+    assert not removed and len(vias) == 1 and not b.vias and len(b.segments) == 1, (removed, vias)
+    assert connected(b)
 
 
 def test_a_tail_that_carries_a_pad_is_kept():
@@ -284,7 +305,9 @@ def main():
         test_a_tail_rooted_on_another_tracks_body_is_trimmed,
         test_a_track_free_at_both_ends_is_cut_at_both,
         test_a_dangling_vias_dead_branch_goes_whole,
-        test_a_dangling_vias_live_branch_is_cut_at_its_last_tee,
+        test_a_dangling_vias_live_branch_is_cut_at_its_tees,
+        test_a_dead_way_beside_the_one_in_use_goes_up_to_where_they_meet,
+        test_a_via_that_a_track_only_passes_goes_alone,
         test_a_tail_that_carries_a_pad_is_kept,
         test_a_locked_tee_tail_is_kept,
         test_a_zoned_net_keeps_its_tail,

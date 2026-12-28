@@ -160,7 +160,11 @@ the routing pipeline applies both so the model and the output file agree.
 > `via_support_parts`, together with the chain its one supported layer carries
 > away: through every plain vertex (two segment ends, no via, pad or zone
 > there) up to the first junction, tee, pad, via, zone or free end. A via with
-> several segments on its one layer goes alone. Each removal is gated on the
+> several segments on its one layer goes alone. Where the way in use meets that
+> chain half way, on the body of one of its pieces, the gate keeps the whole of
+> it: once nothing else moves, the part between the via and that meeting goes,
+> the piece cut back to it, and a via that a track only passes goes alone.
+> Each removal is gated on the
 > net: no pad less connected, no dangling end where there was none, no more
 > dangling vias, no new soft joint. A via a removal exposes is the next
 > round's candidate, so a via-to-via dead branch goes whole. A net with a pad

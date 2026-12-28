@@ -3633,6 +3633,10 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     the barrel through every plain vertex (exactly two segment ends meeting,
     no via, pad or zone there) up to the first junction, tee, pad, via, zone
     or free end. A via with several segments on its one layer goes alone.
+    Where the way in use meets the branch half way, a tee on the body of one
+    of its pieces, the whole of it cannot go: then, once nothing else moves,
+    what lies between the via and the first such meeting does, that piece cut
+    back to it; and a via that a track only passes goes alone.
     Every removal is GATED on the net, before vs after: the pads stay as
     connected as they were (check_net_connectivity), no dangling end appears
     where there was none, and no new soft joint and no more dangling or
@@ -3792,6 +3796,30 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
             if len(chain) > 4096:
                 return None
 
+    def ways_out(v, chain, segs, vias, pads, zones):
+        """(what goes with the via V, the last of it cut back or None), one
+        after the other: the whole CHAIN; once nothing else moves its pieces
+        up to the first that other copper of the net meets on its way, that
+        one cut back to the meeting; and nothing."""
+        yield chain, None
+        if not at_rest or not chain:
+            return
+        others, at = [w for w in vias if w is not v], (v.x, v.y)
+        for n, s in enumerate(chain):
+            a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
+            near = math.dist(at, a) <= math.dist(at, b)
+            before = {id(c) for c in chain[:n]}
+            cut = trim_tail_at_body_anchor(
+                s, [o for o in segs if id(o) not in before], others, pads,
+                zones_n=[z for z in zones if z.layer == s.layer], ends=(near,))
+            if cut is not None:
+                yield chain[:n + 1], cut[0]
+                break
+            at = b if near else a
+        yield [], None
+
+    # (`held`: the nets that keep a loose via; they alone are asked again)
+    at_rest, held, todo = False, set(), sorted(net_ids)
     for _round in range(max_rounds):
         progressed = False
         # Each net's copper in board order, gathered in one pass a round:
@@ -3802,7 +3830,7 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
             segs_by[s.net_id].append(s)
         for v in board.vias:
             vias_by[v.net_id].append(v)
-        for nid in sorted(net_ids):
+        for nid in todo:
             segs = list(segs_by.get(nid, ()))
             vias = list(vias_by.get(nid, ()))
             if not vias and not segs:
@@ -3839,26 +3867,33 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                     # via there may be the landing site the next chain step
                     # welds to, as the orphan sweep already respects.
                     break
-                gid = {id(x) for x in gone_s}
-                t_segs = [s for s in segs if id(s) not in gid]
-                if welded is not None:
+                t_vias = [w for w in vias if w is not v]
+                for gone, cut in ways_out(v, gone_s, segs, vias, pads, zones):
+                    gid = {id(x) for x in gone}
+                    t_segs = [s for s in segs if id(s) not in gid]
                     # Two ends that met inside the barrel: the via is the
                     # only thing joining them, so the connector takes over.
-                    t_segs.append(welded)
-                t_vias = [w for w in vias if w is not v]
-                after = grade(nid, t_segs, t_vias, pads, zones)
-                # No pad less connected, no dangling end where there was
-                # none (a branch another track tees into would free that
-                # track's end), no more dangling vias, no new soft joint.
-                if (after[0] > base[0] or (after[1] - base[1])
-                        or after[2] > base[2] or (after[3] - base[3])):
-                    continue
-                segs, vias, base = t_segs, t_vias, after
-                removed_s.extend(gone_s)
-                if welded is not None:
-                    added_s.append(welded)
-                removed_v.append(v)
-                progressed = True
+                    t_segs += [s for s in (welded, cut) if s is not None]
+                    after = grade(nid, t_segs, t_vias, pads, zones)
+                    # No pad less connected, no dangling end where there was
+                    # none (a branch another track tees into would free that
+                    # track's end), no more dangling vias, no new soft joint.
+                    if (after[0] > base[0] or (after[1] - base[1])
+                            or after[2] > base[2] or (after[3] - base[3])):
+                        continue
+                    segs, vias, base = t_segs, t_vias, after
+                    removed_s.extend(gone)
+                    if welded is not None:
+                        added_s.append(welded)
+                    if cut is not None:
+                        added_s.append(cut)
+                        _trim_ids.add(id(cut))
+                        _trim_of[id(cut)] = _trim_of.get(id(gone[-1]), gone[-1])
+                    removed_v.append(v)
+                    progressed = True
+                    break
+                else:
+                    held.add(nid)
             # Dead tails (#1372): a track end that joins nothing on a net whose
             # pads are all joined. The in-run cleanup scopes an unfinished net
             # out (#473) and the later passes never revisit it, so a net the
@@ -3951,7 +3986,9 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
                                   if id(a) not in _on and id(a) not in gs)
             board.vias = [v for v in board.vias if id(v) not in gv]
         if not progressed:
-            break
+            if at_rest or not held:
+                break
+            at_rest, todo = True, sorted(held)
     # A weld's connector that a later round removed never reached the file,
     # and a removed segment that was only ever a connector is not a strip.
     _gone = {id(x) for x in removed_s}
