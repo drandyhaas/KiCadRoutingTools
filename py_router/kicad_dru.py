@@ -1883,6 +1883,28 @@ def _obstacle_types(pad_type: Optional[str]) -> tuple:
     return ('graphic',) if pad_type == GRAPHIC_OBSTACLE else ('pad',)
 
 
+class KindClearance(float):
+    """What an obstacle track or via keeps from a routed net's copper where the
+    rules ask more of a via than of a track (#865: `A.isPlated() && B.Type ==
+    'track'`): the most of it, and in ``tt`` what two TRACKS keep, which
+    `GridRouteConfig.track_obstacle_clearance` reads for a track's cells. As
+    one number it held two tracks as far apart as a via and a track."""
+
+    __slots__ = ('tt',)
+
+    def __new__(cls, value: float, tt: float):
+        own = super().__new__(cls, value)
+        own.tt = tt
+        return own
+
+    def __getnewargs__(self):
+        return float(self), self.tt
+
+
+def _of_kinds(value: float, tt: Optional[float]) -> float:
+    return value if tt is None or tt >= value else KindClearance(value, tt)
+
+
 class ScopedClearanceInstall:
     """A call's scoped-channel stamps (#1491): for an obstacle net (and pad
     type), the requirement of every routed net group against it -- a rule's
@@ -1906,15 +1928,15 @@ class ScopedClearanceInstall:
         #: relaxing rules a routed net held up: {(rule, obstacle key)}
         self._held = set()
 
-    def _entry(self, net_id: int, pad_type: Optional[str]):
-        key = (self.sc._sig(net_id), pad_type)
+    def _entry(self, net_id: int, pad_type: Optional[str], tracks: bool = False):
+        key = (self.sc._sig(net_id), pad_type, tracks)
         if key in self._memo:
             return self._memo[key]
-        types = _obstacle_types(pad_type)
+        types = ('track',) if tracks else _obstacle_types(pad_type)
         rule_max, unmatched, relaxers = None, [], []
         for r in self.reps:
             hit_all = True
-            for rt in _ROUTED_TYPES:
+            for rt in ('track',) if tracks else _ROUTED_TYPES:
                 for t in types:
                     got = self.sc.pair_value(r, rt, net_id, t, None,
                                              pad_type if t == 'pad' else None,
@@ -1943,17 +1965,27 @@ class ScopedClearanceInstall:
         if e is None:
             return None
         rule_max, unmatched, relaxers = e
-        if not unmatched:
-            return rule_max
+        value = rule_max
+        if unmatched:
+            cp = self._class_value(net_id, unmatched, config)
+            if cp > rule_max:
+                for name, v in relaxers:
+                    if v < cp:
+                        self._held.add((name, (self.sc._sig(net_id), pad_type)))
+            value = max(rule_max, cp)
+        if pad_type is not None:
+            return value
+        # (a track or a via: what a track of it keeps from a routed track)
+        t = self._entry(net_id, None, tracks=True)
+        rule, unruled = (0.0, self.reps) if t is None else t[:2]
+        return _of_kinds(value, max(rule, self._class_value(net_id, unruled, config) if unruled else 0.0))
+
+    @staticmethod
+    def _class_value(net_id: int, routed, config) -> float:
+        """The class value the obstacle net and the nets ``routed`` keep."""
         clr = config.clearance
         nc = config.net_clearances or {}
-        cp = max([clr, nc.get(int(net_id or 0), clr)]
-                 + [nc.get(r, clr) for r in unmatched])
-        if cp > rule_max:
-            for name, v in relaxers:
-                if v < cp:
-                    self._held.add((name, (self.sc._sig(net_id), pad_type)))
-        return max(rule_max, cp)
+        return max([clr, nc.get(int(net_id or 0), clr)] + [nc.get(r, clr) for r in routed])
 
     def stamps_never_hold(self, config) -> bool:
         """Whether no `stamp` of this install can record a held-up relaxing
@@ -2017,7 +2049,7 @@ class ScopedClearanceInstall:
         if hit is not None and hit[0] is lmap:
             return hit[1]
         types = _obstacle_types(pad_type)
-        bound, vals = False, []
+        bound, vals, tracks = False, [], []
         for r in self.reps:
             cp = max(clr, nc.get(int(net_id or 0), clr), nc.get(r, clr))
             for rt in _ROUTED_TYPES:
@@ -2028,7 +2060,9 @@ class ScopedClearanceInstall:
                     if layer in getattr(lm, 'names', ()):
                         bound = True
                     vals.append(apply_layer_rules(base, lm, layer=layer))
-        out = max(vals) if bound and vals else None
+                    if rt == t == 'track':
+                        tracks.append(vals[-1])
+        out = _of_kinds(max(vals), max(tracks, default=None)) if bound and vals else None
         self._layered_memo[key] = (lmap, out)
         return out
 
@@ -2045,7 +2079,7 @@ class ScopedClearanceInstall:
             return self._layer_memo[key]
         lo = self.sc.layer_orders.get(layer, -1)
         types = _obstacle_types(pad_type)
-        later, vals = False, []
+        later, vals, tracks = False, [], []
         for r in self.reps:
             for rt in _ROUTED_TYPES:
                 for t in types:
@@ -2057,7 +2091,9 @@ class ScopedClearanceInstall:
                         vals.append(max(got[0], self.fab_floor))
                     else:
                         vals.append(layer_value)
-        out = max(vals) if later else None
+                    if rt == t == 'track':
+                        tracks.append(vals[-1])
+        out = _of_kinds(max(vals), max(tracks, default=None)) if later else None
         self._layer_memo[key] = out
         return out
 

@@ -16,7 +16,9 @@ GRADED, where KiCad found twenty violations on a small board.
      nearer without it, all joined both times; KiCad finds nothing;
   3. the joint plan of a run's nets holds such a rule: it plans them all, a via
      and a pad stand off the tracks by the rule and two tracks by the class, where
-     it used to leave every net out; a net of a rule of its own it leaves out still.
+     it used to leave every net out; a net of a rule of its own it leaves out still;
+  4. the run's maps hold two tracks at what two tracks are asked, not at what a
+     via and a track are.
 
     python3 tests/test_865_clearance_by_kind.py
 """
@@ -218,11 +220,38 @@ def the_plan(td):
     ok('a via stands 0.25 mm from the tracks by the rule, nearer without', no_rule[0] < 0.24 and a_via[0] >= 0.25 - 1e-6, near)
 
 
+def the_maps(td):
+    print("4. the run's maps")
+    import copy
+    from kicad_dru import install_layer_clearances, install_track_clearances
+    from kicad_parser import parse_kicad_pcb
+    from routing_config import GridRouteConfig
+    plated = RULE % ('', "A.isPlated() && B.Type == 'track'")
+    tracks = '(rule "%s" %s(constraint clearance (min %smm)) (condition "A.Type == \'track\' && B.Type == A.Type"))'
+    for tag, dru, want in (
+            ('a via and a track 0.2 mm', plated, {'F.Cu': (0.2, 0.1), 'B.Cu': (0.2, 0.1)}),
+            ('... and two tracks of the front 0.15', plated + tracks % ('front', '(layer "F.Cu") ', '0.15'),
+             {'F.Cu': (0.2, 0.15), 'B.Cu': (0.2, 0.1)}),
+            ('two tracks alone 0.15', tracks % ('all', '', '0.15'), {'F.Cu': (0.15, 0.15), 'B.Cu': (0.15, 0.15)})):
+        path = the_board(os.path.join(td, 'maps.kicad_pcb'), dru)
+        cfg = GridRouteConfig(clearance=0.1, layers=['F.Cu', 'B.Cu'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(path)
+            install_layer_clearances(cfg, None, path, pcb)
+            install_track_clearances(cfg, None, path, pcb, routed_net_ids=[1, 2])
+        got = {}
+        for layer in cfg.layers:
+            its = copy.deepcopy(cfg).layer_clearance(layer, cfg.obstacle_clearance(2), 2)
+            got[layer] = round(float(its), 4), round(cfg.track_obstacle_clearance(2, its), 4)
+        ok(f"{tag}: (another net's track from a via, from a track) {want}", got == want, got)
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         the_grade(td)
         the_route(td)
         the_plan(td)
+        the_maps(td)
     print()
     if FAILS:
         print(f'FAILED ({len(FAILS)}):')

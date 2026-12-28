@@ -837,9 +837,11 @@ class GridRouteConfig:
         """Track-rule seg-vs-seg clearance against obstacle net ``net_id``:
         max(resolved, the track-rule value) -- raise-only, one dict lookup per
         SEGMENT. ``resolved`` is the caller's fully-resolved value (class
-        pairwise max, #498 layer replacement already applied). A copper
-        ``graphic`` is no track to KiCad, so a track rule never binds it
-        (#1931)."""
+        pairwise max, #498 layer replacement already applied); where a rule asks
+        more of a via, what two tracks keep is in it (`kicad_dru.KindClearance`,
+        #865). A copper ``graphic`` is no track to KiCad, so a track rule never
+        binds it (#1931)."""
+        resolved = getattr(resolved, 'tt', resolved)
         if not self.track_clearances or graphic:
             return resolved
         v = self.track_clearances.get(net_id)
