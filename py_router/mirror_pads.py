@@ -161,11 +161,13 @@ def lay_mirror_pads(pcb_data, config, net_ids, net_clearances=None):
     of their nets, once the run's rules stand (its clearances, its guarded
     pours). Returns (vias, segments) laid."""
     lines = mirrored_pairs(pcb_data) if len(pcb_data.board_info.copper_layers) > 2 else []
+    if not lines:               # (a board file need not even say its layers)
+        return [], []
     costs = config.get_layer_costs()
     usable = sorted(config.routable_layers(), key=lambda l: costs[config.layers.index(l)])
     top, bottom = _faces(pcb_data)
     trunk_layers = [l for l in usable if l not in (top, bottom)]
-    if not lines or not trunk_layers or len(usable) - len(trunk_layers) < 2 or config.via_span:
+    if not trunk_layers or len(usable) - len(trunk_layers) < 2 or config.via_span:
         return [], []
     from kicad_parser import Segment, Via
     from pcb_modification import bump_copper_epoch

@@ -8,7 +8,8 @@
   own DRC finds nothing on the laid copper (skipped without kicad-cli);
 * pins swapped along a column, net-class vias, layer costs, blind vias;
 * no mirrored pair (parts on one face, a back part one pin off, an array with
-  few nets): nothing laid, nothing printed, the board object unchanged.
+  few nets), or a file without a layer table: nothing laid, nothing printed, the
+  board object unchanged.
 """
 import contextlib
 import io
@@ -159,7 +160,8 @@ def main():
             if vias or segs:
                 errs.append(f"{name}: laid copper the call does not allow")
         for name, text in (('one_face', board(faces=('F.Cu',))), ('one_pin_off', board(back_dy=PITCH)),
-                           ('array', board(bus_rows=1))):
+                           ('array', board(bus_rows=1)),
+                           ('no_layer_table', re.sub(r'\(layers \(0 .*\n', '', board()))):
             pcb, vias, segs, log, _ = lay(d, name, text)
             if vias or segs or pcb.vias or pcb.segments or log:
                 errs.append(f"{name}: laid copper or printed on a board without a mirrored pair")
