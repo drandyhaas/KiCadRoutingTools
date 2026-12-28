@@ -1226,14 +1226,22 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                 ripped_route_layer_costs=state.ripped_route_layer_costs,
                 ripped_route_via_positions=state.ripped_route_via_positions)
 
-        def lay_leg():
-            """(the leg's coupled route on a map built now, why it is none, that map)"""
+        # The next leg leaves a part in the middle of the chain on the side this one does not arrive on. Arriving on the
+        # side that faces the next part, this leg would send it round the part: so it is asked for the other side first,
+        # and where P and N come the wrong way round there, from the other side of its own pads as well
+        sides = [{}]
+        if (i + 2 < len(chain) and not leg_electrically_short(term_b, _oriented(chain[i + 2], pair), config)
+                and tgt_dir[0] * (centers[i + 2][0] - centers[i + 1][0]) + tgt_dir[1] * (centers[i + 2][1] - centers[i + 1][1]) > 0):
+            sides = [dict(flip_target=True)] + ([dict(flip_source=True, flip_target=True)] if forced_dir_next is None else []) + sides
+
+        def lay_leg(side):
+            """(the leg's coupled route on a map built now, why it is none, that map), its ends turned as SIDE says"""
             obstacles, unrouted_stubs = leg_map()
             result = route_diff_pair_with_obstacles(
                 pcb_data, pair, config, obstacles, state.base_obstacles,
                 unrouted_stubs, endpoints=endpoints,
                 forced_source_dir=forced_dir_next,
-                swap_allowed_ends=swap_ends)
+                swap_allowed_ends=swap_ends, **side)
 
             failed_reason = None
             if not result or result.get('failed') or result.get('probe_blocked'):
@@ -1255,7 +1263,10 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                 failed_reason = "missing target direction"
             return result, failed_reason, obstacles
 
-        result, failed_reason, obstacles = lay_leg()
+        for side in sides:
+            result, failed_reason, obstacles = lay_leg(side)
+            if not failed_reason:
+                break
 
         if failed_reason:
             # Before giving up, route THIS leg as a 2-terminal HYBRID: a clean
@@ -1305,7 +1316,7 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
 
         # (a leg that takes the last way on of a net still to be routed: ways_on)
         result = leave_ways_on(state, pair, config, result,
-                               lambda: next(r if why is None else None for r, why, _map in (lay_leg(),)))
+                               lambda: next(r if why is None else None for r, why, _map in (lay_leg(side),)))
 
         # Apply a polarity pad swap decided by this leg BEFORE committing the
         # route: the appendix cleanup must see the swapped pad nets

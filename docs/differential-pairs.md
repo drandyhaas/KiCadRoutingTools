@@ -207,7 +207,10 @@ routed as a **chain** of 2-point legs (`diff_pair_multipoint.py`):
 3. Legs are routed sequentially. A continuation leg leaves a shared terminal
    on the **opposite side** from the leg that arrived - the chain passes
    "through" the pads. The forced side gets a connector corridor exemption in
-   the obstacle map (own pads AND the previous leg's tracks).
+   the obstacle map (own pads AND the previous leg's tracks). So the leg that comes
+   to a terminal in the middle is asked first for the side away from the next one,
+   and where P and N would arrive the wrong way round there, from the other side of
+   its own pads as well.
 4. Polarity is resolved per leg: connector flips at the fresh terminal, and -
    when polarity fixing is enabled - pad swaps at **chain-fresh terminals
    only** (each leg's far terminal; never a shared terminal, which already
