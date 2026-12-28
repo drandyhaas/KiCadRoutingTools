@@ -15,7 +15,7 @@ on boards that open every pad 0.2 mm.
    where the opening reaches no further than the clearance;
 4. a net whose only way lies through a ring is joined, and named with how deep it lies there;
 5. the fan-outs read it: a via beside a pad is refused in the ring and taken outside it; and so does the step that widens
-   power tracks;
+   power tracks; and the passes that draw a track anew, wherever along the track they measure: 0.2 um inside is inside to KiCad;
 6. check_drc names each such track, apart from its violations and less those the given board had; the grade sets it beside
    KiCad's row.
 """
@@ -187,6 +187,17 @@ def main():
         room = rail_widths._mask_room(rail_widths._mask_openings(near), 1, line, 4.0)
         check('5. the step that widens power tracks stops at the same distance from the pad',
               abs(room + r3.mask_reach - segment_to_pad_copper_distance(17, 9.9, 23, 9.9, r3)) < 1e-9, room)
+        from math import sqrt
+        from pcb_modification import track_clears_fn
+        clears, _ = track_clears_fn(near, None, 0.15)
+
+        def past_the_corner(gap, k):
+            """a diagonal track of A past R3's upper right corner, GAP from its copper, begun K um farther along"""
+            off, on = (gap + 0.05) / sqrt(2), 0.4 + k * 1e-3
+            x, y = r3.global_x + r3.size_x / 2 + off, r3.global_y - r3.size_y / 2 - off
+            return x - on, y - on, x + 0.4, y + 0.4
+        got = [{clears(*past_the_corner(r3.mask_reach + gap, k), 'F.Cu', 1, 0.1) for k in range(20)} for gap in (-2e-4, 1.5e-3)]
+        check('5. ...and so do the passes that draw a track anew, wherever they measure', got == [{False}, {True}], got)
 
         # 6
         def rows_in(board, **kw):

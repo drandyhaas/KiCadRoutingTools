@@ -152,9 +152,15 @@ def lifted(pcb_data):
         pcb_data.__dict__.update(stores)
 
 
+#: (mm) What those who read `pad_rows` may miss: they measure a track at points 20 um apart, up to half a micron too far beside the
+#: corner of a pad, and take a tenth of one for nothing. KiCad has no such play with an opening: 0.3 um inside is an error.
+MISSED = 1e-3
+
+
 def pad_rows(pcb_data, layer):
-    """`keep` of each row of single_ended_routing._foreign_pad_arrays(pcb_data, layer), in its order; None where no pad
-    asks for anything there. Asked right after those rows, and kept in their own store, which knows when the pads change"""
+    """`keep` of each row of single_ended_routing._foreign_pad_arrays(pcb_data, layer), in its order, and what a reader of
+    them may miss; None where no pad asks for anything there. Asked right after those rows, and kept in their own store,
+    which knows when the pads change"""
     store = getattr(pcb_data, '_foreign_pad_arr_cache', None)
     if layer not in _SIDES or not store:
         return None
@@ -164,7 +170,7 @@ def pad_rows(pcb_data, layer):
         from net_queries import expand_pad_layers
         got = np.array([keep(p, layer) for ps in pcb_data.pads_by_net.values() for p in ps
                         if layer in expand_pad_layers(p.layers, [layer]) and not getattr(p, 'polygons', None)], dtype=float)
-        rows[key] = got if got.any() else None
+        rows[key] = np.where(got > 0.0, got + MISSED, 0.0) if got.any() else None
     return rows[key]
 
 
