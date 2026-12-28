@@ -457,7 +457,7 @@ class DrawnOpening:
 def _openings(drawn, pcb_data) -> List[DrawnOpening]:
     """The shapes of `_graphics` as openings: text is none, nor is a shape of a footprint that allows bridges between its
     pads (KiCad's check leaves its openings out)."""
-    from shapely import STRtree, box, union_all
+    from shapely import STRtree, box, total_bounds, union_all
     from shapely.geometry import Point as Dot, Polygon
     from net_keepouts import _pad_copper_rings
     from paste_apertures import pad_on_copper_side
@@ -470,9 +470,9 @@ def _openings(drawn, pcb_data) -> List[DrawnOpening]:
             exact[id(out[-1])] = make
     for cu in sorted({o.layer for o in out}):
         here = [o for o in out if o.layer == cu]
-        tree, x0, y0, x1, y1 = STRtree([o.shape for o in here]), *zip(*(o.shape.bounds for o in here))
+        shapes = [o.shape for o in here]
+        tree, round_all = STRtree(shapes), box(*total_bounds(shapes))
         # (those near any shape at all; a custom pad's copper may lie to one side of its middle)
-        round_all = box(min(x0), min(y0), max(x1), max(y1))
         pads = [p for fp in footprints.values() for p in fp.pads if p.net_id and pad_on_copper_side(p, cu) and round_all.distance(
             Dot(p.global_x, p.global_y)) <= p.size_x + p.size_y + 2 * OWN_MARGIN]
         if not pads:
@@ -486,6 +486,15 @@ def _openings(drawn, pcb_data) -> List[DrawnOpening]:
                 o.shape = exact[id(o)]()[0]
                 o.nets = frozenset(net for net, pad in o.near if o.shape.intersects(pad))
     return out
+
+
+def take_over(pcb_data, source) -> None:
+    """What was read of SOURCE's mask serves PCB_DATA too, the file a run on it wrote, where the two number their nets alike and
+    no part stands elsewhere: a picture in the mask is drawn in tens of thousands of shapes, seconds a reading"""
+    def told(p):
+        return {i: n.name for i, n in p.nets.items()}, {k: (f.x, f.y, f.rotation, f.layer) for k, f in p.footprints.items()}
+    if getattr(source.board_info, 'mask_drawn', None) and told(pcb_data) == told(source):
+        pcb_data.board_info.mask_artwork, pcb_data.board_info.mask_drawn = source.board_info.mask_artwork, source.board_info.mask_drawn
 
 
 def board_drawn_openings(pcb_data) -> List[DrawnOpening]:

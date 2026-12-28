@@ -11817,7 +11817,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 area=getattr(config, 'area_clearance', None))
             _forced_left = audit_forced(_shipped_pcl)
             mask_openings.set_reach(_shipped_pcl.footprints, pcb_data.board_info)
-            _in_mask_left = mask_openings.audit_shipped(_shipped_pcl, _mask_had)
+            _in_mask_left = mask_openings.audit_shipped(_shipped_pcl, _mask_had, ran_on=pcb_data)
 
     # #1896: how many plane-net pads each tap via serves, on the board this
     # run ships -- every via a pad of a net the plane finalize served reaches

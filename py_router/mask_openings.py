@@ -328,11 +328,14 @@ def entered(pcb_data, segments=None, vias=None) -> List[dict]:
     return sorted(got.values(), key=lambda r: (-r['deep_mm'], r['net'], r['pad'], r['layer']))
 
 
-def audit_shipped(pcb_data, had, segments=None, vias=None) -> List[dict]:
+def audit_shipped(pcb_data, had, segments=None, vias=None, ran_on=None) -> List[dict]:
     """The end of a route run: the nets that lie in a mask opening of other nets on the board it ships and did not
-    at its start (HAD: `entered` of the board it was given), said and returned. It only reports, so a failure is no more
-    than said"""
+    at its start (HAD: `entered` of the board it was given), said and returned. RAN_ON: the board of the run, where
+    PCB_DATA is the file it wrote, read again. It only reports, so a failure is no more than said"""
     try:
+        if ran_on is not None:
+            from mask_artwork import take_over
+            take_over(pcb_data, ran_on)
         old = {(r['net'], r['pad'], r['layer']) for r in had or ()}
         rows = [r for r in entered(pcb_data, segments, vias) if (r['net'], r['pad'], r['layer']) not in old]
     except Exception as exc:                                    # noqa: BLE001

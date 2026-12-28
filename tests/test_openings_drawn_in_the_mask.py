@@ -130,6 +130,13 @@ def main():
                                         ('', 'F.Cu', [], [3.9, 23.9, 6.1, 26.1])], got)
         check('1. ...and its name', [o.label() for o in board_drawn_openings(pcb)][2:4] == [
             'the opening SW1 draws on B.Mask', 'the opening the board draws on B.Mask'])
+        from mask_artwork import take_over
+        again, moved = parse_kicad_pcb(file), parse_kicad_pcb(file)
+        moved.footprints['SW1'].x += 1
+        for other in (again, moved):
+            take_over(other, pcb)
+        check('1. ...read once for a board and the file a run on it wrote, and again where a part was moved', again.board_info.mask_drawn
+              is pcb.board_info.mask_drawn and moved.board_info.mask_drawn is None and read(moved)[0][3] != got[0][3])
 
         # 2
         wide = put(work, 'wide', beside())
