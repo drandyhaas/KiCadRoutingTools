@@ -63,8 +63,8 @@ HISTORY_FROM = {'rust_router/README.md': '## Version History'}
 #: Options of other programs, which the documents quote in their commands.
 FOREIGN_FLAGS = {
     'git, gh, glab, curl, pip, cargo': '''--oneline --name-status --abbrev --tags --dirty --amend --no-edit --date
-        --force-with-lease --pathspec-from-file --workflow --state --search --hostname --target-branch --source-branch
-        --remove-source-branch --description --proto --tlsv1 --fail --release --break-system-packages''',
+        --force-with-lease --pathspec-from-file --failed --state --search --hostname --target-branch --source-branch
+        --remove-source-branch --description --proto --tlsv1 --fail --break-system-packages''',
     'kicad-cli': '''--format --severity-all --refill-zones --all-track-errors --exit-code-violations --no-board-body
         --subst-models''',
     'the agents\' own command lines (claude, opencode)': '--agent --variant --dangerously-skip-permissions',
