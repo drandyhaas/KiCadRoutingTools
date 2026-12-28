@@ -853,12 +853,13 @@ def _merge_ohms_runs(rows):
 
 
 def shipped_impedance(pcb, segs, partner_segs, spec: dict,
-                      sample_step: float = DEFAULT_SAMPLE_STEP, *, runs=None
+                      sample_step: float = DEFAULT_SAMPLE_STEP, *, runs=None,
+                      gap_max: Optional[float] = None
                       ) -> Tuple[float, float]:
     """Return modeled ohms and measured mm. On differential declarations
     integrate only facing, equal-width, same-layer intervals, parallel
     within FACING_TILT_DEG. No point sampling here. Retain sample_step for
-    existing callers.
+    existing callers. A project gap maximum overrides the nominal gap multiplier.
     This geometric model does not check intervening conductors or solve
     fields. Optional runs include all uncovered or unsupported spans.
     """
@@ -867,7 +868,8 @@ def shipped_impedance(pcb, segs, partner_segs, spec: dict,
     cg = float(spec.get('coplanar_gap') or 0.0)
     pg = float(spec.get('pair_gap') or 0.0)
     target = float(spec.get('ohms') or 0.)
-    limit = FACING_GAP_FACTOR * pg if pg > 0 else 0.5
+    if gap_max is None:
+        gap_max = FACING_GAP_FACTOR * pg if pg > 0 else 0.5
     cache = {}
     partners = {}
     if diff:
@@ -881,7 +883,7 @@ def shipped_impedance(pcb, segs, partner_segs, spec: dict,
         if axis is None:
             continue
         x, y, tx, ty, size = axis
-        intervals = (_facing(axis, seg.width, partners.get(seg.layer, ()), limit)
+        intervals = (_facing(axis, seg.width, partners.get(seg.layer, ()), gap_max)
                      if diff else [(0., size, 0., '')])
         for a, b, gap, status in intervals:
             z = None

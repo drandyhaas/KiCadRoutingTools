@@ -14,7 +14,9 @@ On tracked boards (a few seconds, no corpus):
   5. a teardrop zone does not make its net poured (#2023): an open net
      with a teardrop on its pad stays an open signal net, and a net with vias
      stays among the costly nets; the same zone without the teardrop flag
-     is the control.
+     is the control;
+  6. a via put on a net's own SMD pad is listed by that pad, and a coupled
+     pair whose N copper is moved 2 mm off its P reads 0% coupled (#2027).
 """
 import os
 import sys
@@ -22,7 +24,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for d in ('py_tools', 'py_router', 'py_placer'):
     sys.path.insert(0, os.path.join(ROOT, d))
-from kicad_parser import Zone, parse_kicad_pcb  # noqa: E402
+from kicad_parser import Via, Zone, parse_kicad_pcb  # noqa: E402
+from net_queries import pad_label  # noqa: E402
 import route_review  # noqa: E402
 
 ROUTED = os.path.join(ROOT, 'kicad_files', 'routed_output.kicad_pcb')
@@ -38,7 +41,8 @@ def ok(name, cond, detail=''):
 def test_runs_and_writes_its_keys():
     r = route_review.review(ROUTED)
     for k in ('open_nets', 'most_vias', 'longest_detours', 'congested_areas',
-              'turned_parts', 'counts', 'layers_with_signal', 'pitch_mm'):
+              'turned_parts', 'vias_in_pads', 'diff_pairs', 'counts',
+              'layers_with_signal', 'pitch_mm'):
         ok(f"key {k}", k in r)
     bare = [o for o in r['open_nets'] if not o['copper']]
     ok("a net with no copper names all its parts as loose",
@@ -149,11 +153,38 @@ def test_a_teardrop_is_not_a_pour():
            str([n['net'] for n in r['most_vias']]))
 
 
+def test_vias_in_pads_and_pairs_read_the_copper():
+    pcb = parse_kicad_pcb(ROUTED)
+    r0 = route_review.review(ROUTED, top=999, pcb=pcb)
+    best = r0['diff_pairs'][-1]
+    ok("a coupled pair has a differential impedance",
+       best['coupled_share'] > 0.5 and bool(best['zdiff_ohm']), str(best))
+    listed = {p for v in r0['vias_in_pads'] for p in v['pads']}
+    pad = next(p for pads in pcb.pads_by_net.values() for p in pads
+               if p.net_id and not p.drill and pad_label(p) not in listed)
+    pcb.vias.append(Via(x=pad.global_x, y=pad.global_y, size=0.3, drill=0.15,
+                        layers=['F.Cu', 'B.Cu'], net_id=pad.net_id))
+    n_id = next(i for i, n in pcb.nets.items() if n.name == best['n_net'])
+    for s in pcb.segments:
+        if s.net_id == n_id:
+            s.start_x += 2.0
+            s.end_x += 2.0
+    r = route_review.review(ROUTED, top=999, pcb=pcb)
+    label = pad_label(pad)
+    ok(f"a via put on {label} is listed by its pad",
+       any(v['net'] == pcb.nets[pad.net_id].name and label in v['pads'] for v in r['vias_in_pads'])
+       and r['counts']['vias_in_pads'] == r0['counts']['vias_in_pads'] + 1, str(r['counts']))
+    row = next(d for d in r['diff_pairs'] if d['pair'] == best['pair'])
+    ok(f"{best['pair']} with N 2 mm off its P is not coupled",
+       row['coupled_share'] == 0 and not row['zdiff_ohm'], str(row))
+
+
 def main():
     print("route_review: what to move after a route")
     for fn in (test_runs_and_writes_its_keys, test_a_cut_track_is_an_open_net,
                test_a_swapped_part_is_turned, test_a_congested_area_names_its_parts,
-               test_a_teardrop_is_not_a_pour):
+               test_a_teardrop_is_not_a_pour,
+               test_vias_in_pads_and_pairs_read_the_copper):
         print(f"--- {fn.__name__}")
         fn()
     print(f"\n{sum(results)}/{len(results)} checks passed")

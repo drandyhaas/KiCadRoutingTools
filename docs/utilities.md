@@ -1430,7 +1430,14 @@ placement pass that moves parts and routes again needs:
   area on the layers that carry signal copper. Cells at `--hot` (0.5) or more are
   joined into areas, each listed with its parts and the nets through it;
 - **turned parts**: two-pad parts whose two nets would both be shorter with
-  the part turned 180°.
+  the part turned 180°;
+- **vias in pads**: via counts and pad names by net. As in the fab notes,
+  a via counts when its barrel overlaps an SMD pad on the same net;
+- **differential pairs**: routed pairs, least coupled first. The percentage
+  is the coupled length divided by the longer track length. The review uses
+  the `diff_pair_gap` maximum or, if unset, 1.5 times the nominal gap.
+  Each row shows P/N via counts and skew (`-` if either net is open).
+  With a stackup, it also shows modeled differential impedance per layer.
 
 ```bash
 python3 -X utf8 py_tools/route_review.py routed.kicad_pcb
