@@ -308,7 +308,8 @@ Validate routed boards against the *real* spec, with the right checker — most
   JSON_SUMMARY_MIN and `--json-out`; `check_complete.py` names the shorts). The
   clearance step's own last rungs, in order: the stuck cap's search, one other
   mover moved to a clear pose to make room (`made_room`, #1681), then the via
-  nudge, whose landing below the board's `min_hole_to_hole` leaves the part
+  nudge, at the via's own size and then at the next smaller ones the board's via
+  rules allow, whose landing below the board's `min_hole_to_hole` leaves the part
   unresolved and named (`below_hole_floor`, #1686; left where it stood, that via
   was measured a short).
 - **Protected nets (#521): matched groups and routed diff pairs are recorded in
@@ -958,7 +959,9 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
   the obstacle builders (own-pad-sliver lift), and check_drc's waiver --
   which KiCad applies at a partner that is not a plain rect only when the
   track's uuid sorts before the partner pad's (#1737, measured; check_drc
-  follows it, and names a contact the footprint forces as `net-tie-order`).
+  follows it, and names a contact the footprint forces as `net-tie-order`). The
+  tracks and vias a run lays at such a pad get uuids that do
+  (`net_tie_order.put_first`; on the live board `gui_utils.order_net_ties`).
 - `footprint.owns_edge_cuts` / `footprint.owns_board_outline` - #829. The
   first is the FACT (this footprint draws Edge.Cuts of its own, so its
   `(at x y rot)` transforms part of the outline); the second is the DECISION
@@ -1041,6 +1044,12 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
   subset of the checker's `include_mutable=True` answer, so **the generator can
   never be more permissive than the checker**; do not "simplify" it onto the
   full answer.
+  **A step that LAYS copper reads `check_drc.graphic_open_nets`**, which closes
+  a shape to its own pad's net as well wherever each pad it touches is reached
+  beside it: KiCad names every track and via on such copper, that net's too. It
+  stays open where the shape covers its pad, on a declared net tie, and for a
+  gap's last question (`mask_openings.lifted`), so no net stays open for it.
+  The graders read `graphic_own_pad_nets`.
 - `footprint.ref_label` - Optional[RefLabel]: the Reference silkscreen text's
   geometry (#481): `at_x/at_y` (footprint-LOCAL mm), `rotation` (the stored
   angle, which is ABSOLUTE board angle — probed on KiCad 10, `% 360`
@@ -1081,7 +1090,8 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
 - `pad.castellated` - KiCad `(property pad_prop_castellated)`: a deliberate
   half-hole pad ON the outline (both parse paths). The routing mains' retract
   post-pass (`pcb_modification.retract_castellated_landings`) pulls track ends
-  landing in its edge-clearance zone back to the pad's inner reach.
+  landing in its edge-clearance zone back to the pad's inner reach, and those in
+  any other pad near the outline back to where they stand clear of the zone.
 - `pad.local_clearance` - RESOLVED per-pad clearance override in mm (#326): the
   pad's own `(clearance ...)`, else the footprint-level override (recorded raw
   in `footprint.clearance`), else 0 (= global/netclass clearance applies).
@@ -1115,7 +1125,11 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
   check_drc grades clearance by that field. No net stays open for it: the
   rescue's last question is asked with the openings `lifted`, and the run names
   the nets (`mask_openings` in `--json-out`); check_drc counts them apart
-  (`mask-opening`).
+  (`mask-opening`). The other openings are kept the same way, each for the nets
+  whose pads stand in it: a shape drawn on a mask layer and the ring round a
+  bare hole (`mask_artwork.DrawnOpening`, `net_keepouts.derive_mask_openings`),
+  and the opening round every via where the board's setup leaves its vias
+  uncovered.
 - `pad.zone_connection` - RESOLVED zone-connection override ('none', 'thermal',
   'solid', 'thru_hole_only'; None = the zone decides): the pad's own
   `(zone_connect N)`, else its footprint's, both parse paths. Ask
