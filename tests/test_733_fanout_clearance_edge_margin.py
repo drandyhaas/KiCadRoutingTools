@@ -607,6 +607,7 @@ class TestTheEdgeMarginResolver(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 mod.repair_fanout_clearance(pcb, BOARD, clearance=CLEAR,
                                             max_displacement=0.0, max_passes=1)
+                first = len(seen)
                 mod.repair_fanout_clearance(parse_kicad_pcb(BOARD), BOARD,
                                             clearance=CLEAR,
                                             board_edge_clearance=0.9,
@@ -614,12 +615,13 @@ class TestTheEdgeMarginResolver(unittest.TestCase):
         finally:
             mod._Repair = real
         # ON THE BRANCH: the spy must have run, or `seen` is empty and every
-        # assertion below is vacuously true.
-        self.assertEqual(len(seen), 2, 'the _Repair spy never ran')
-        self.assertEqual(seen[0], CAP_EDGE_CLEARANCE,
+        # assertion below is vacuously true. (A call may run the pass twice:
+        # with the caps held near their supply pins, and without.)
+        self.assertTrue(0 < first < len(seen), 'the _Repair spy never ran')
+        self.assertEqual(set(seen[:first]), {CAP_EDGE_CLEARANCE},
                          'the omitted margin was RESOLVED and PRINTED but '
-                         '%r reached _Repair' % (seen[0],))
-        self.assertEqual(seen[1], 0.9,
+                         '%r reached _Repair' % (seen[:first],))
+        self.assertEqual(set(seen[first:]), {0.9},
                          'an explicit margin did not reach _Repair')
     # MUTATION: pass `board_edge_clearance` (the parameter) to _Repair instead
     # of the resolved value -> seen[0] is None and this is the only test that

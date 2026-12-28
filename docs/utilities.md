@@ -2988,6 +2988,18 @@ still replay.
   the BGAs' (each part's own box the region a passive is near, nothing held
   beneath): the bus step's way of moving a QFN's decoupling cap off a pad's
   only escape.
+- **By its supply pin.** A decoupling cap ends within 2 mm of a supply pin it
+  serves, measured from pad edge to pin edge, or, where it stood farther off,
+  no farther. Which cap serves which pin is the placement tools' one rule: a
+  `C` part between ground and a net that another chip has a supply pin on; one
+  between ground and any other pin of a chip (a reference's, a crystal's) is
+  held to that pin. Where every clear pose lies too far, another part makes room
+  if one can; else the cap clears the copper all the same, at the place that is
+  the least too far, and is named with its distance on the
+  `Farther than 2 mm from the supply pin` line (result key `far`). A run that
+  left a part grazing or a cap too far is compared with the same pass without
+  this hold, and the one that leaves fewer parts grazing is kept. A decap limit
+  that an `--intent` declares is held in place of the 2 mm.
 - **Which parts, and how finely.** A part counts as near a ball field within
   `--near-margin` (1 mm). `--lock PATTERN ...` keeps named parts where they are.
   Poses are tried every `--step` (0.2 mm) and set on the `--grid-step` grid
@@ -3037,8 +3049,7 @@ still replay.
   compared with the same pass without the gate, and the better kept (fewer
   unresolved grazes, then fewer claims made worse). The intent's declared cap
   rotations (`blocks[].rotation`, `rotation_candidates`) are held too. The run
-  prints the decap grade before and after. Without `--intent` a cap can move
-  past a decap limit silently.
+  prints the decap grade before and after.
 - **The project.** Written on every exit, a run that moved nothing included
   (#769): the input's `.kicad_pro` carried over, the `--clearance` ceiling
   when given, and the size floors (track, via, drill, ring) of the copper the
@@ -3353,7 +3364,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    fanned out (`--near`), and does not run when the bus step served every
    ball array: the parts by an array the bus step served stay where its
    escapes and its walled-ball check left them (moved, a signal resistor
-   pulled toward its own net's ball sealed another net's escape). A 2-pad
+   pulled toward its own net's ball sealed another net's escape). A decoupling
+   cap ends within 2 mm of its supply pin, or no farther from it than it stood;
+   the step's result names one with no clear place there. A 2-pad
    C/R/FB part it leaves shorted to a BGA's fanout copper (a `short: true`
    pad-via or pad-segment item of `check_drc`, the copper on a net of that
    BGA's balls) is held in a re-fan of that BGA from the board it was fanned

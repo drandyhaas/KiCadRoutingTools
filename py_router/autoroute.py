@@ -74,7 +74,8 @@ congestion before the router starts:
   4. decaps        place_fanout_clearance once, after the fanouts, not under --keep-placement (after a
                    kept bus step only by the ball arrays the chain fanned out:
                    the parts by an array the bus step served stand where its
-                   escapes were judged); a part it
+                   escapes were judged), each decoupling cap kept within 2 mm
+                   of its supply pin, or no farther than it stood; a part it
                    leaves shorted to a BGA's fanout copper is held in a re-fan
                    of that BGA (bga_fanout --immovable-refs, the BGA's whole
                    ladder, every later fanout replayed at its accepted rung),
@@ -1892,7 +1893,9 @@ def _fail_steps():
 #: place_fanout_clearance's own summary line (pinned byte for byte by its
 #: tests); it prints a JSON_SUMMARY only when given an intent.
 _DECAP_MOVED = re.compile(r'^Moved (\d+) cap\(s\); resolved (\d+)/(\d+) initial '
-                          r'violations; (\d+) unresolved', re.M)
+                          r'violations(?: \(\d+ freed by via-nudge\))?; (\d+) unresolved', re.M)
+#: ...and the caps it could not keep near the supply pin they serve
+_DECAP_FAR = re.compile(r'^  Farther than .*? from the supply pin it serves.*?: (.*)$', re.M)
 
 
 def _tail(text, n=ERROR_TAIL_LINES):
@@ -2027,8 +2030,10 @@ def step_summary(kind, text, summary, summary_min):
             return {}, 'no summary line'
         d = dict(zip(('moved', 'resolved', 'initial', 'unresolved'),
                      map(int, m.groups())))
+        far = _DECAP_FAR.search(text or '')
         return d, (f"moved {d['moved']} cap(s), resolved {d['resolved']}/"
-                   f"{d['initial']}, {d['unresolved']} unresolved")
+                   f"{d['initial']}, {d['unresolved']} unresolved"
+                   + (f"; far from their supply pins: {far[1]}" if far else ''))
     if kind == 'diff':
         if not s:
             if 'nothing to route' in (text or ''):

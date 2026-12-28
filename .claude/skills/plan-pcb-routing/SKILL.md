@@ -2295,8 +2295,9 @@ accepted). In a chain spell that floor `--clearance-ceiling` (#1529): a bare
 ### Step 1c: Optimize Decoupling-Cap Placement (on a board with a BGA/PGA: run ONCE after ALL fanouts — issue #130)
 Nudges decoupling caps near the BGA off the foreign-net fanout vias (the
 `PAD-VIA` violations #130) and pulls each pad toward its nearest same-net
-ball. Run it on the fully-fanned board — after the LAST fanout, **before**
-signal routing. Use the
+ball. Each decoupling cap stays by the supply pin it serves: it ends within
+2 mm of one, or no farther from it than it stood. Run it on the fully-fanned
+board — after the LAST fanout, **before** signal routing. Use the
 **same `--clearance`** you gave the fanout / your DRC floor — that's the only
 setting that matters (it reads each via's real size from the board). Here
 `--clearance` is a CEILING (#768): every net class is priced at
@@ -2307,10 +2308,13 @@ at its own class, and pass `--no-fix-drc-settings`.
 python3 py_placer/place_fanout_clearance.py board_step1b.kicad_pcb board_step1c.kicad_pcb \
     --clearance 0.1
 
+A cap named on the `Farther than 2 mm from the supply pin it serves` line had no
+clear place nearer: say so in the report, with its distance.
+
 When placement left a floorplan intent, add `--intent <intent.json>`: the pass
 then holds the intent's decap limits (`decaps.max_distance_mm`,
-`decaps.max_pin_distance_mm`) no worse per claim (#1067) and prints the decap
-grade before and after. Clearing foreign copper still comes first: a cap
+`decaps.max_pin_distance_mm`) in place of the 2 mm, no worse per claim (#1067),
+and prints the decap grade before and after. Clearing foreign copper still comes first: a cap
 whose every clear pose breaks a limit is moved anyway, and the claim it broke
 is listed under `Decap limit broken to clear foreign copper`. When the pass
 broke a claim or left a cap grazing, it also runs without the gate and keeps

@@ -267,6 +267,11 @@ BGA_TRACK_WIDTH = 0.3  # mm
 BGA_CLEARANCE = 0.25  # mm
 BGA_VIA_SIZE = 0.5  # mm
 BGA_VIA_DRILL = 0.3  # mm
+
+# How far from the supply pin it serves a routing step may set a decoupling
+# capacitor, pad edge to pin edge (placement/fanout_clearance): one that stands
+# farther already may move, and get no farther.
+DECAP_REACH = 2.0  # mm
 BGA_EXIT_MARGIN = 0.5  # mm
 BGA_DIFF_PAIR_GAP = 0.1  # mm
 

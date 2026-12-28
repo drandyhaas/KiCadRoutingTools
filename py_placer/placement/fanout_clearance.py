@@ -3914,6 +3914,74 @@ class _Repair:
 FANOUT_TETHER_RULES = ('decap_distance', 'decap_pin_distance')
 
 
+class _OwnPins:
+    """The claim on a decoupling cap that no intent sets a limit for: it stays by a supply pin it serves
+    (`grouping.BoardView.decap_pins`, the one rule of what decouples what), within `reach` from pad edge to pin
+    edge, or where it stood farther than that, no farther. A cap from ground to a chip's pin that is no supply by
+    that rule (a reference's, a crystal's, an internal supply's) stays by that pin. Asked as the limits an intent
+    declares are (`quench.TetherGateView`), and as they are measured (`floorplan._pin_gap`), off the pad boxes the
+    pass has."""
+
+    RULE = 'own_pin'
+
+    def __init__(self, pcb_data, caps, reach):
+        from .groups import chip_refs, is_decoupling_cap
+        from .grouping import decap_view, is_ground, owns_decaps
+        view, fps = decap_view(pcb_data), pcb_data.footprints
+        self.caps, self.reach, self._pins, self.stood = caps, reach, {}, {}
+        chips = None
+        for ref, cap in caps.items():
+            net, served = view.decaps().get(ref), set(view.decap_pins(ref))
+            if net is None and ref in fps and is_decoupling_cap(fps[ref], ref):
+                other = {p.net_id for p in fps[ref].pads
+                         if p.net_id > 0 and not is_ground(view.name_of(p.net_id))}
+                if len(other) == 1:
+                    net = next(iter(other))
+                    if chips is None:
+                        chips = [ic for ic in chip_refs(pcb_data) if owns_decaps(pcb_data, ic)]
+                    served = {(ic, str(p.pad_number)) for ic in chips for p in fps[ic].pads}
+            pins = [pad_rect(p) for ic in {ic for ic, _n in served} for p in fps[ic].pads
+                    if p.net_id == net and (ic, str(p.pad_number)) in served]
+            if not pins:
+                continue
+            # (the nearest first: a pose within the reach is told by the first few)
+            at = [r[:4] for r in cap.pad_rects(cap.seed_x, cap.seed_y, cap.seed_rot) if r[4] == net]
+            pins.sort(key=lambda pin: min((_rect_gap(pin, a) for a in at), default=0.0))
+            self._pins[ref] = net, pins
+            self.stood[ref] = self.gap(ref, cap.seed_x, cap.seed_y, cap.seed_rot)
+        self._tethers_of = self._pins
+
+    def gap(self, ref, x, y, rot, enough=None):
+        """From the cap's pad on that net, at this pose, to the nearest pin it serves; the first one within `enough`"""
+        net, pins = self._pins[ref]
+        at = [r[:4] for r in self.caps[ref].pad_rects(x, y, rot) if r[4] == net]
+        best = float('inf')
+        for pin in pins:
+            for a in at:
+                best = min(best, _rect_gap(pin, a))
+            if enough is not None and best <= enough:
+                break
+        return best
+
+    def tether_failures(self, override):
+        """[(rule, cap, the gap at the pose, the most it may be)] of the caps the poses take too far"""
+        out = []
+        for ref, (x, y, rot) in override.items():
+            if ref in self._pins:
+                most = max(self.reach, self.stood[ref])
+                gap = self.gap(ref, x, y, rot, enough=most + EPS)
+                if gap > most + EPS:
+                    out.append((self.RULE, ref, round(gap, 4), round(most, 4)))
+        return out
+
+    def past(self, ref, pose):
+        """How far past what the cap is allowed the pose takes it, 0 within it"""
+        return sum(f[2] - f[3] for f in self.tether_failures({ref: pose}))
+
+    def note_move(self):
+        """(a cap is held to where it stood, not to where it stands)"""
+
+
 def _decap_violations(intent, pcb_data, pcb_file, poses=None):
     """The intent's `decap_*` violations on the board, `poses` ({ref: (x, y,
     rot)}) overriding the file poses (#1067). The same posed-copy view
@@ -4039,7 +4107,8 @@ def _off_the_vias(st, ref, cap, at, rot):
     return keep
 
 
-def _clear_by_moving_one(st, ref, cap, free, clear_of):
+def _clear_by_moving_one(st, ref, cap, free, clear_of, claims=None,
+                         less_than=float('inf')):
     """#1681: a pose clear of all foreign copper that only ONE other mover
     stands in the way of, and a clear pose for that mover -- the search a cap
     with no clear pose at the others' current poses still has. The sweep moves
@@ -4054,6 +4123,9 @@ def _clear_by_moving_one(st, ref, cap, free, clear_of):
     applies the two poses. `free(part)`: its graze-free poses, which no other
     mover's pose changes; `clear_of` keeps them in this search's order.
 
+    With `claims` (`_OwnPins`, lifted by the caller) the pair that takes the
+    two the least past them is returned, if by less than `less_than`.
+
     Each part's pose is asked of the rest of the board ONCE, the other part out
     of the way, and a pair only whether the two clear each other: priced whole
     for every pair of poses, this search was more than half of the step."""
@@ -4066,9 +4138,13 @@ def _clear_by_moving_one(st, ref, cap, free, clear_of):
             poses.append((_soft_cost(st, cap, cx, cy, rot), cx, cy, rot,
                           movers[0]))
     poses.sort(key=lambda p: p[:4])
+    past = ((lambda r, pose: claims.past(r, pose)) if claims is not None
+            else (lambda r, pose: 0.0))
+    if claims is not None:
+        poses.sort(key=lambda p: past(ref, p[1:4]))
     # (a limit an intent declares may hang on where BOTH stand: a supply pin
     # one of them serves. It is asked of the pair, at the end)
-    gate = st._tethers
+    gate = None if isinstance(st._tethers, _OwnPins) else st._tethers
     floor = st.clearance if st._floors is None else max(
         [st.clearance, cap.max_floor])
 
@@ -4097,21 +4173,27 @@ def _clear_by_moving_one(st, ref, cap, free, clear_of):
         c, p = part.rect(*pose), part.pad_bbox(*pose)
         return (min(c[0], p[0]), min(c[1], p[1]),
                 max(c[2], p[2]), max(c[3], p[3]))
-    room = {}               # {mover: its poses, boxes, and which stand (None: not asked yet)}
-    seat = (cap.x, cap.y, cap.rot)
+    room = {}               # {mover: its poses, boxes, how far past, and which stand (None: not asked yet)}
+    seat, found = (cap.x, cap.y, cap.rot), None
     try:
         for _soft, cx, cy, rot, oref in ticking(poses):
+            mine = past(ref, (cx, cy, rot))
+            if mine >= less_than:
+                break
             other = st.caps[oref]
             if oref not in clear_of:
                 clear_of[oref] = sorted(
                     (_soft_cost(st, other, *p),) + p for p in free(oref))
+                if claims is not None:
+                    clear_of[oref].sort(key=lambda p: past(oref, p[1:]))
             if not clear_of[oref] or not stands(ref, (cx, cy, rot), oref):
                 continue
             if oref not in room:
                 seats = [p[1:] for p in clear_of[oref]]
                 room[oref] = (seats, np.array([box(other, p) for p in seats]),
+                              np.array([past(oref, p) for p in seats]),
                               [None] * len(seats), np.ones(len(seats), bool))
-            seats, boxes, stood, maybe = room[oref]
+            seats, boxes, far, stood, maybe = room[oref]
             b = box(cap, (cx, cy, rot))
             screen = floor if st._floors is None else max(floor, other.max_floor)
             apart = np.maximum(
@@ -4119,7 +4201,7 @@ def _clear_by_moving_one(st, ref, cap, free, clear_of):
                 np.maximum(boxes[:, 1] - b[3], b[1] - boxes[:, 3])) >= screen
             st.apply_pose(ref, cx, cy, rot)
             oseat = (other.x, other.y, other.rot)
-            for i in np.flatnonzero(maybe).tolist():
+            for i in np.flatnonzero(maybe & (far + mine < less_than)).tolist():
                 if not apart[i] and clash(oref, seats[i], ref):
                     continue
                 if stood[i] is None:
@@ -4133,10 +4215,14 @@ def _clear_by_moving_one(st, ref, cap, free, clear_of):
                             ref, cx, cy, rot)))
                 st.apply_pose(oref, *oseat)
                 if held:
-                    return (cx, cy, rot, oref) + tuple(seats[i])
+                    found = (cx, cy, rot, oref) + tuple(seats[i])
+                    less_than = mine + far[i]
+                    break
+            if found is not None and claims is None:
+                return found
     finally:
         st.apply_pose(ref, *seat)
-    return None
+    return found
 
 
 def _remeasure_broken_claims(st, refs):
@@ -4230,6 +4316,13 @@ def repair_fanout_clearance(pcb_data: PCBData, pcb_file: str,
     grazes, then fewer decap claims made worse (new, or an error grown), the
     gated one on a tie. `decap.compared` says which, and the caller's
     `pcb_data` is left in the state of the run kept.
+
+    Where no intent declares a decap limit, a decoupling cap ends within
+    `routing_defaults.DECAP_REACH` of a supply pin it serves, or no farther
+    from one than it stood (`_OwnPins`). The same ladder: a cap with no clear
+    pose there clears the copper anyway, by as little past it as can be, and
+    is named (`far`); and the same pass without the hold is the one kept where
+    that leaves fewer parts grazing.
     """
     kw = dict(locals())
     kw.pop('pcb_data')
@@ -4240,8 +4333,8 @@ def repair_fanout_clearance(pcb_data: PCBData, pcb_file: str,
     # board that ships.
     kw['declared_rotations'] = declared_cap_rotations(intent, pcb_data,
                                                       report=True)
-    if intent is None:
-        return _repair_one_arm(pcb_data, **kw)
+    if not _declares_a_decap_limit(intent):
+        return _held_to_own_pins(pcb_data, kw)
     import contextlib
     import copy
     import io
@@ -4252,6 +4345,43 @@ def repair_fanout_clearance(pcb_data: PCBData, pcb_file: str,
     with contextlib.redirect_stdout(buf):
         gated = _repair_one_arm(pcb_data, **kw)
     return _keep_the_better_arm(gated, pristine, pcb_data, kw, buf.getvalue())
+
+
+def _declares_a_decap_limit(intent) -> bool:
+    from . import floorplan
+    return intent is not None and any(
+        k in FANOUT_TETHER_RULES for k in floorplan.tether_gate_spec(intent))
+
+
+def _held_to_own_pins(pcb_data, kw) -> Dict:
+    """The pass with each decoupling cap held to a supply pin it serves, unless the same pass without the hold leaves
+    fewer parts grazing, or as many and fewer caps too far: a hold can box a part in that the free pass clears."""
+    import contextlib
+    import io
+
+    def copper():
+        return list(pcb_data.segments), [(v, v.x, v.y) for v in pcb_data.vias]
+
+    def put(state):
+        pcb_data.segments[:] = state[0]
+        for v, x, y in state[1]:
+            v.x, v.y = x, y
+    came, said = copper(), io.StringIO()        # (what a pass says is held until it is the one kept)
+    try:
+        with contextlib.redirect_stdout(said):
+            kept = _repair_one_arm(pcb_data, **dict(kw, decap_reach=defaults.DECAP_REACH))
+        if kept.get('unresolved') or kept.get('far'):
+            ended, other = copper(), io.StringIO()
+            put(came)
+            with contextlib.redirect_stdout(other):     # (the animator's recorder watches the first pass alone)
+                free = _repair_one_arm(pcb_data, **dict(kw, on_move=None, far_of=defaults.DECAP_REACH))
+            if (len(free['unresolved']), len(free['far'])) < (len(kept['unresolved']), len(kept['far'])):
+                kept, said = free, other
+            else:
+                put(ended)
+    finally:
+        print(said.getvalue(), end='')
+    return kept
 
 
 def _decap_claims_worse(before, after) -> Dict:
@@ -4402,7 +4532,12 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                             # `declared_cap_rotations`; a declared cap turns
                             # only within its claim. Kept apart from `intent`
                             # so the ungated comparison run holds it too.
-                            declared_rotations=None) -> Dict:
+                            declared_rotations=None,
+                            # how far from a supply pin it serves a decap may
+                            # end (`_OwnPins`); None: no hold, and `far_of`
+                            # names the ones past it all the same
+                            decap_reach: Optional[float] = None,
+                            far_of: Optional[float] = None) -> Dict:
     """Nudge near-BGA decoupling caps off foreign-net fanout copper (vias
     #130, escape tracks #278, component pads #275) and toward same-net balls.
     Run AFTER bga_fanout.py.
@@ -4547,6 +4682,10 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
     decap_report = None
     if intent is not None:
         decap_report = _arm_decap_gate(st, intent, pcb_data, pcb_file)
+    own_pins = (_OwnPins(pcb_data, st.caps, decap_reach or far_of)
+                if decap_reach or far_of else None)
+    if decap_reach:
+        st._tethers = own_pins
 
     # #1122: a cap whose rotation the intent declares turns only within it.
     claims1122 = {r: c for r, c in sorted((declared_rotations or {}).items())
@@ -4773,6 +4912,66 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                         and st.graze_penalty(ref, cap, cx, cy, rot) <= EPS]
                 return _free_at[ref, rots]
 
+            def _best_clear(ref, breaks=None):
+                """(best (cost, x, y, rot) or None, whether the decap
+                gate refused a clear pose). With `breaks` (the gate,
+                switched off for this search) a clear pose is ranked
+                first by the claims it would break -- fewest, then by
+                the least excess -- and only then by cost."""
+                cap, found, gated, fkey = st.caps[ref], None, False, None
+                for cx, cy, rot in _free(ref):
+                    c = st.cost(ref, cap, cx, cy, rot)      # inf: blocked
+                    if c == float('inf'):
+                        gated = gated or bool(st._last_tether_fails)
+                        continue
+                    key = (0, 0.0, c)
+                    if breaks is not None:
+                        fl = breaks.tether_failures({ref: (cx, cy, rot)})
+                        key = (len(fl), round(sum(
+                            f[2] - f[3] for f in fl), 4), c)
+                    if fkey is None or (key[:2] < fkey[:2]) or (
+                            key[:2] == fkey[:2]
+                            and key[2] < fkey[2] - EPS):
+                        found, fkey = (c, cx, cy, rot), key
+                return found, gated
+
+            def _past_the_claim(ref):
+                """#1067, a LADDER: every clear pose breaks a decap claim. A
+                short to foreign copper is worse than a far decap (run 34:
+                held where it was, C63 stayed in contact with a DB0 via and
+                track), so clear it anyway -- gate off for this one search --
+                and SAY which claim broke, in `decap.broken` and the grade
+                delta."""
+                _tg, st._tethers = st._tethers, None
+                try:
+                    # ...breaking as LITTLE as it can: run 34's real
+                    # board measured 2 claims broken by the cheapest
+                    # clear pose where the run without --intent broke 1.
+                    best, _g = _best_clear(ref, breaks=_tg)
+                finally:
+                    st._tethers = _tg
+                return best
+
+            def _set(ref, pose, by_pair=None):
+                """`ref` at its pose, and the part that made room for it"""
+                if by_pair is not None:
+                    st.apply_pose(by_pair[0], *by_pair[1:])
+                    made_room[ref] = by_pair[0]
+                st.apply_pose(ref, *pose)
+                if verbose:
+                    print("  fallback: "
+                          + ("%s moved to (%.3f,%.3f) rot %g to make room for "
+                             % by_pair if by_pair is not None else '')
+                          + "%s relocated to clear foreign copper at disp "
+                            "%.2fmm -> (%.3f,%.3f) rot %g" % (
+                                ref, math.hypot(pose[0] - st.caps[ref].seed_x,
+                                                pose[1] - st.caps[ref].seed_y),
+                                *pose))
+
+            # (the caps held to their own pins with no clear pose there wait
+            # until another part has made what room it can within its own reach)
+            _own = own_pins is not None and st._tethers is own_pins
+            _wait = []
             for _fi, ref in enumerate(stuck):
                 if progress_callback:
                     progress_callback(
@@ -4781,49 +4980,14 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                 cap = st.caps[ref]
                 _c1122 = claims1122.get(ref)
                 rots = _cap_rotations(cap, _c1122, allow_rotations, True)
-
-                def _best_clear(breaks=None):
-                    """(best (cost, x, y, rot) or None, whether the decap
-                    gate refused a clear pose). With `breaks` (the gate,
-                    switched off for this search) a clear pose is ranked
-                    first by the claims it would break -- fewest, then by
-                    the least excess -- and only then by cost."""
-                    found, gated, fkey = None, False, None
-                    for cx, cy, rot in _free(ref):
-                        c = st.cost(ref, cap, cx, cy, rot)  # inf: blocked
-                        if c == float('inf'):
-                            gated = gated or bool(st._last_tether_fails)
-                            continue
-                        key = (0, 0.0, c)
-                        if breaks is not None:
-                            fl = breaks.tether_failures(
-                                {ref: (cx, cy, rot)})
-                            key = (len(fl), round(sum(
-                                f[2] - f[3] for f in fl), 4), c)
-                        if fkey is None or (key[:2] < fkey[:2]) or (
-                                key[:2] == fkey[:2]
-                                and key[2] < fkey[2] - EPS):
-                            found, fkey = (c, cx, cy, rot), key
-                    return found, gated
-
-                best, gate_refused = _best_clear()
+                best, gate_refused = _best_clear(ref)
+                if best is None and _own:
+                    _wait.append(ref)
+                    continue
                 if best is None and gate_refused:
-                    # #1067, a LADDER: every clear pose breaks a declared
-                    # decap claim. A short to foreign copper is worse than a
-                    # far decap (run 34: held where it was, C63 stayed in
-                    # contact with a DB0 via and track), so clear it anyway
-                    # -- gate off for this one search -- and SAY which claim
-                    # broke, in `decap.broken` and the grade delta.
-                    _tg, st._tethers = st._tethers, None
-                    try:
-                        # ...breaking as LITTLE as it can: run 34's real
-                        # board measured 2 claims broken by the cheapest
-                        # clear pose where the run without --intent broke 1.
-                        best, _g = _best_clear(breaks=_tg)
-                    finally:
-                        st._tethers = _tg
+                    best = _past_the_claim(ref)
                     if best is not None:
-                        st.tether_broken[ref] = _tg.tether_failures(
+                        st.tether_broken[ref] = st._tethers.tether_failures(
                             {ref: (best[1], best[2], best[3])})
                 if best is None and st.contact_depth(
                         ref, cap, cap.x, cap.y, cap.rot) > EPS:
@@ -4848,36 +5012,58 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                     if best is not None and broke:
                         st.tether_broken[ref] = broke
                 if best is not None:
-                    st.apply_pose(ref, best[1], best[2], best[3])
-                    disp = math.hypot(cap.x - cap.seed_x, cap.y - cap.seed_y)
-                    if verbose:
-                        print(f"  fallback: {ref} relocated to clear foreign "
-                              f"copper at disp {disp:.2f}mm -> "
-                              f"({cap.x:.3f},{cap.y:.3f}) rot {cap.rot:g}")
+                    _set(ref, best[1:])
             # #1681: no clear pose with every other part where it stands, so a
             # clear pose one other mover could vacate. After EVERY stuck cap
             # has had its own search, and the ones in contact first: run inside
             # that loop, one such move took the only pose a later cap had apart
             # from a via and left that cap shorted where it had grazed.
+            def _still(refs):
+                """Those of `refs` that still graze, the ones in contact first"""
+                at = {r: (r, st.caps[r], st.caps[r].x, st.caps[r].y,
+                          st.caps[r].rot) for r in refs}
+                return sorted((r for r in refs if st.graze_penalty(*at[r]) > EPS),
+                              key=lambda r: st.contact_depth(*at[r]) <= EPS)
+
+            def _by_pair(ref, clear_of, **how):
+                return _clear_by_moving_one(st, ref, st.caps[ref], _free,
+                                            clear_of, **how)
+
             _clear_of: Dict[str, list] = {}
-            for ref in sorted(
-                    (r for r in stuck
-                     if st.graze_penalty(r, st.caps[r], st.caps[r].x,
-                                         st.caps[r].y, st.caps[r].rot) > EPS),
-                    key=lambda r: st.contact_depth(
-                        r, st.caps[r], st.caps[r].x, st.caps[r].y,
-                        st.caps[r].rot) <= EPS):
-                _pair = _clear_by_moving_one(st, ref, st.caps[ref], _free,
-                                             _clear_of)
+            for ref in _still(stuck):
+                _pair = _by_pair(ref, _clear_of)
                 if _pair is not None:
-                    st.apply_pose(_pair[3], *_pair[4:])
-                    st.apply_pose(ref, *_pair[:3])
-                    made_room[ref] = _pair[3]
+                    _set(ref, _pair[:3], _pair[3:])
                     _remeasure_broken_claims(st, (ref, _pair[3]))
-                    if verbose:
-                        print(f"  fallback: {_pair[3]} moved to "
-                              f"({_pair[4]:.3f},{_pair[5]:.3f}) rot "
-                              f"{_pair[6]:g} to make room for {ref}")
+            # Still boxed in: the least that has to go past its claim, by its
+            # own move alone or with one other part's. A cap somewhat far from
+            # its pin before one short to foreign copper; one that nothing
+            # clears is parted from what it touches (#1563).
+            _past_of: Dict[str, list] = {}
+            for ref in _still(_wait):
+                best, _g = _best_clear(ref)     # (the others have moved since)
+                _pair = None
+                if best is None:
+                    best = _past_the_claim(ref)
+                    st._tethers = None
+                    try:
+                        _pair = _by_pair(
+                            ref, _past_of, claims=own_pins,
+                            less_than=own_pins.past(ref, best[1:])
+                            if best is not None else float('inf'))
+                    finally:
+                        st._tethers = own_pins
+                cap = st.caps[ref]
+                if _pair is not None:
+                    _set(ref, _pair[:3], _pair[3:])
+                elif best is None and st.contact_depth(
+                        ref, cap, cap.x, cap.y, cap.rot) > EPS:
+                    best, _broke = _best_apart(
+                        st, ref, cap, _cap_rotations(cap, claims1122.get(ref),
+                                                     allow_rotations, True),
+                        max_displacement_cap, _fb_step, grid_step)
+                if _pair is None and best is not None:
+                    _set(ref, best[1:])
     finally:
         if _gc_was_enabled:
             gc.enable()
@@ -5092,6 +5278,17 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
            'made_room': dict(made_room), 'below_hole_floor': below_hole_floor,
            'required': required, 'clearance_notes': list(st.clearance_notes),
            'held': sorted(st.held)}
+    if own_pins is not None:
+        # {cap: [mm from its pin now, where it stood]}, those past the reach
+        # and farther than they stood
+        out['far'] = {f[1]: [f[2], round(max(own_pins.stood[f[1]], 0.0), 4)]
+                      for f in own_pins.tether_failures(
+                          {r: (c.x, c.y, c.rot) for r, c in st.caps.items()})}
+        if out['far']:
+            print(f"  Farther than {own_pins.reach:g} mm from the supply pin "
+                  f"it serves, no clear place nearer: "
+                  + ', '.join(f"{r} {now:.2f} mm (was {was:.2f})" for r, (now, was)
+                              in sorted(out['far'].items())))
     if claims1122:
         out['declared_rotations'] = {
             r: c[0] if c[0] is not None else [float(a) for a in c[1]]
@@ -5126,7 +5323,7 @@ def _arm_decap_gate(st, intent, pcb_data, pcb_file) -> Dict:
         rep['grade'] = {'unavailable': f"{type(exc).__name__}: {exc}"}
     if not spec:
         print("Decap tethers (intent): the intent declares no decap limit at "
-              "error severity -- nothing held.")
+              "error severity -- a cap is held to its own supply pin alone.")
     else:
         lim = ', '.join(f"{k} <= {spec[k]['limit']:g} mm"
                         for k in sorted(spec))
