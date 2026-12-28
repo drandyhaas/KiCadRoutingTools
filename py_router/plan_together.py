@@ -344,7 +344,7 @@ class _Regions:
                     continue
                 offs = [dj * W + di for di, dj in _reach(r, h, steps) - _reach(base, h, steps)]
                 if offs:
-                    rows.append((b, offs))
+                    rows.append((b, np.asarray(offs, dtype=np.int64)))
             out[a] = rows
         return out
 
@@ -1361,18 +1361,19 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         for d_ in range(1, kn + 1):
             near_rg[:, d_:] |= any_[:, :-d_]
             near_rg[:, :-d_] |= any_[:, d_:]
-        NEAR_RG = near_rg.reshape(-1).tolist()
+        NEAR_RG = near_rg.reshape(-1)
         CF, VF = RG.flat, RG.vflat
 
-        def past(rows, src, flat, lo, hi):
-            """the cells past the plain reach of the cell `src` that its class's pairs take: `rows` its class's
-            (the other's class, offsets), `flat` the classes of the table the cells are on, [lo, hi) its bounds"""
+        def past(rings, at, cls, plane):
+            """the places past the plain reach of the places `at` (an array, `cls` their classes) that their pairs take, [arrays]:
+            `rings` a class's (the other's class, offsets), `plane` the classes of the places taken"""
             got = []
-            for b_, offs in rows:
-                for o in offs:
-                    t = src + o
-                    if lo <= t < hi and flat[t] == b_:
-                        got.append(t)
+            for a_, rows in rings.items():
+                src = at[cls == a_]
+                for b_, offs in rows if len(src) else ():
+                    to = (src[:, None] + offs[None, :]).reshape(-1)
+                    to = to[(to >= 0) & (to < N)]
+                    got.append(to[plane[to] == b_])
             return got
     MOVES = [(1, h, 0, 0), (-1, h, 0, 0), (W, h, 0, 0), (-W, h, 0, 0),
              (W + 1, h * SQ2, 1, W), (W - 1, h * SQ2, -1, W), (-W + 1, h * SQ2, 1, -W), (-W - 1, h * SQ2, -1, -W)]
@@ -1528,7 +1529,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 idx = cell(x, y)
                 vst.update((idx + AT[0].vv[0]).tolist())
                 if RG is not None and 0 <= idx < N and NEAR_RG[idx]:
-                    vst.update(past(AT[0].X_VV[int(VF[idx])], idx, VF, 0, N))
+                    for to in past(AT[0].X_VV, np.array([idx]), VF[[idx]], VF):
+                        vst.update(to.tolist())
             s['l_st'] = set(np.flatnonzero(p_t.reshape(-1)).tolist())
             s['l_core'] = {u for u in core if 0 <= u < nL * N}
             s['l_vst'] = {i for i in vst if 0 <= i < N}
@@ -1991,9 +1993,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         return [(cells[first][:, None] + rim[0][None, :]).reshape(-1)] + [
             (cells[1:][at][:, None] + r[None, :]).reshape(-1) for at, r in zip(on, rim[1]) if at.any()]
 
-    def _within(parts, extra, hi):
-        a_ = np.concatenate(parts + [np.asarray(extra, dtype=np.int64)]) if parts else \
-            np.asarray(extra, dtype=np.int64)
+    def _within(parts, hi):
+        a_ = np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
         return np.unique(a_[(a_ >= 0) & (a_ < hi)]).astype(np.int32)
 
     def among(cells, its):
@@ -2042,25 +2043,25 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         """THE GROUND A ROUTE TAKES FROM A NET, the two keeping t.c from one another, {the kind (BARE): the sorted cells}: `ways` its
         tracks' cells a leg, `vat` its vias' places, `tiny` those of the floor's"""
         st, vst, tn, vst_s, tn_s = [], [], [], [], []
-        st_x, vst_x, tn_x = [], [], []
-        for idx in vat if RG is not None else ():
-            if NEAR_RG[idx]:
-                # (...and what a rule region's pairs take past those: the module's text)
-                a_ = int(VF[idx])
-                for q in range(nL):
-                    st_x += past(t.X_VT[a_], q * N + idx, CF, q * N, q * N + N)
-                vst_x += past(t.X_VV[a_], idx, VF, 0, N)
+        vst_x, tn_x = [], []
+        if RG is not None and vat:
+            # (...and what a rule region's pairs take past those: the module's text)
+            V = np.fromiter(vat, dtype=np.int64, count=len(vat))
+            V = V[NEAR_RG[V]]
+            for q in range(nL):
+                st += [q * N + to for to in past(t.X_VT, V, VF[V], CF[q * N:q * N + N])]
+            vst_x = past(t.X_VV, V, VF[V], VF)
         for T, TI in ways:
             st += along(T, t.tr_r)
             tn += along(TI, t.vs_r)
             if t.vs_sr is not t.vs_r:
                 tn_s += along(TI, t.vs_sr)
             if RG is not None:
-                for u, idx in zip(T.tolist(), TI.tolist()):
-                    if NEAR_RG[idx]:
-                        a_, q0 = int(CF[u]), u - idx
-                        st_x += past(t.X_TT[a_], u, CF, q0, q0 + N)
-                        tn_x += past(t.X_TV[a_], idx, VF, 0, N)
+                U, I = (c_[NEAR_RG[TI]] for c_ in (T, TI))
+                for q in np.unique(U // N).tolist():
+                    on_ = U // N == q
+                    st += [q * N + to for to in past(t.X_TT, I[on_], CF[U[on_]], CF[q * N:q * N + N])]
+                tn_x += past(t.X_TV, I, CF[U], VF)
         vv_a, vv_ma, vv_sa = t.vv
         for at_, on_, run_, small__ in ((vat.difference(tiny), t.vs_all, vv_a, vv_ma), (vat.intersection(tiny), t.vs_all_s, vv_ma, vv_sa)) \
                 if vat else ():
@@ -2068,9 +2069,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             st.append((V[:, None] + on_[None, :]).reshape(-1))
             vst.append((V[:, None] + run_[None, :]).reshape(-1))
             vst_s.append((V[:, None] + small__[None, :]).reshape(-1))
-        among_ = _within(tn, tn_x, N)
-        return dict(stamp=_within(st, st_x, nL * N), vstamp=_within(vst, vst_x, N), tn=among_, vstamp_s=_within(vst_s, vst_x, N),
-                    tn_s=_within(tn_s, tn_x, N) if t.vs_sr is not t.vs_r else among_)
+        among_ = _within(tn + tn_x, N)
+        return dict(stamp=_within(st, nL * N), vstamp=_within(vst + vst_x, N), tn=among_, vstamp_s=_within(vst_s + vst_x, N),
+                    tn_s=_within(tn_s + tn_x, N) if t.vs_sr is not t.vs_r else among_)
 
     def stamp(s, sign):
         """the route of `s` put on the tables (+1) or taken off (-1). `on`: the ground it takes from a net of each clearance of `C` --
