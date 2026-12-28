@@ -188,9 +188,10 @@ def find_via_position(
                 bx, by = coord.to_float(gx, gy)
                 if _rotated and not point_in_pad_rect(bx, by, pad):
                     continue  # outside the (rotated) pad copper
-                if position_filter is not None and not position_filter(bx, by):
-                    continue  # e.g. outside the net's Voronoi cell (issue #287)
+                # (the map first: it answers at once)
                 if not obstacles.is_via_blocked(gx, gy):
+                    if position_filter is not None and not position_filter(bx, by):
+                        continue  # e.g. outside the net's Voronoi cell (issue #287)
                     if _pref_ok(bx, by):
                         return (bx, by)
                     if _inpad_fallback is None:
@@ -267,18 +268,19 @@ def find_via_position(
         _sel = np.nonzero(_keep)[0]
 
         if position_filter is not None:
-            # Arbitrary predicate: per-cell loop over survivors, binning after
-            # the filter exactly as before.
+            # Arbitrary predicate: per-cell loop over survivors. A bin is
+            # taken by a cell that passes it, and one in a bin that is taken is
+            # not asked about.
             seen_bins = set()
             for _i in _sel.tolist():
                 gx, gy = int(_ogx[_i]), int(_ogy[_i])
+                bin_key = (gx // via_bin, gy // via_bin) if via_bin else None
+                if bin_key in seen_bins:
+                    continue
                 fx, fy = coord.to_float(gx, gy)
                 if not position_filter(fx, fy):
                     continue
                 if via_bin:
-                    bin_key = (gx // via_bin, gy // via_bin)
-                    if bin_key in seen_bins:
-                        continue
                     seen_bins.add(bin_key)
                 dx, dy = gx - pad_gx, gy - pad_gy
                 valid_positions.append(
