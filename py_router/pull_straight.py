@@ -1012,7 +1012,7 @@ class _Exchange:
     """Tracks of a pair's members on the board PCB given for others, where nothing is the worse for it: no net falls apart, no other net's pour is cut from a pad, no more
     track lies in a band the board keeps apart (keep_away), and no more of the pair's way is apart, as the pair step's own grade counts it (a part of one may have run
     beside another part of the other). FREE {id: the track}, those that may go, is kept in step. NARROW: the tracks that come make necks as
-    narrow as the rules let them, meander by meander: a pour is asked as KiCad fills it, not as leniently as a way pulled straight is"""
+    narrow as the rules let them, meander by meander: a pour is asked for a little more still than a way pulled straight is"""
 
     def __init__(self, pcb, config, free, narrow=False):
         from pcb_modification import AT_BOUND, track_clears_fn

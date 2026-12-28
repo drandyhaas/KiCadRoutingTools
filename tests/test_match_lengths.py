@@ -41,7 +41,7 @@ chain is finished, on a board with rules and on one with a DDR; --no-match-lengt
 
 THE POURS: 15. a check that follows (pour_guard) refuses the second of two changes that each cut the ground on one of its two layers;
 16. the step asks a second time for a little more than a pour's least width (pull_straight._Exchange, narrow), for KiCad's fill drops
-a neck that is a hair under it.
+a neck that is a hair under it; for a way pulled straight the pour's check does so itself (by_layer).
 """
 import contextlib
 import io
@@ -625,16 +625,16 @@ def a_check_that_follows(td):
             if not said[-1]:
                 pours.commit(ids[net], was, new)
         check(f"15. the second of two cuts {'refused' if follow else 'not seen without following'}", said[0] is None and bool(said[1]) == follow, str(said))
-    # (one ground on one layer, least width 0.2; a track down into it leaves it a neck)
+    # (one ground on one layer, least width 0.2; a track down into it and along its edge leaves it a neck 5 mm long, which KiCad's fill has from 0.1986 mm on)
     from pull_straight import _Exchange, rules_of
     src = write(os.path.join(td, 'neck.kicad_pcb'), parts, [('X', 'F.Cu', 30, 2, 32, 2)], zones=[('G', 'F.Cu', ground)])
-    for neck, narrow, want in ((0.195, False, True), (0.195, True, False), (0.25, True, True)):
+    for neck, narrow, want in ((0.195, False, False), (0.195, True, False), (0.25, False, True), (0.25, True, True)):
         pcb = read(src)
         x = next(i for i, n in pcb.nets.items() if n.name == 'X')
         with contextlib.redirect_stdout(io.StringIO()):
             asks = _Exchange(pcb, rules_of(pcb, src), {id(s): s for s in pcb.segments}, narrow=narrow)
-        got = asks.lay([x], (), [(x, 'F.Cu', 0.2, list(pcb.segments), [Segment(31, 2, 31, 15 - neck - 0.2 - 0.1, 0.2, 'F.Cu', x)])])
-        check(f"16. a neck of {neck} mm where 0.2 is the least{', asked twice' if narrow else ''}: {'laid' if want else 'refused'}", got == want, str(got))
+        got = asks.lay([x], (), [(x, 'F.Cu', 0.2, list(pcb.segments), [Segment(*a, *b, 0.2, 'F.Cu', x) for y in (15 - neck - 0.2 - 0.1,) for a, b in (((31, 2), (31, y)), ((31, y), (36, y)))])])
+        check(f"16. a neck of {neck} mm where 0.2 is the least{' for a bump' if narrow else ''}: {'laid' if want else 'refused'}", got == want, str(got))
 
 
 if __name__ == '__main__':

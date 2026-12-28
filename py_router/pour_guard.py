@@ -1276,7 +1276,15 @@ class PourSplitCheck:
         chain on one layer) splits, and a pad it leaves apart from the rest.
         `spare`: the share of `squeezed`'s spare by which the pour's least
         width is read wider. `web`: also '<net> (a web)' for a new web of the
-        pour narrower than that."""
+        pour narrower than that. A neck is read alive to 0.01 mm below that
+        width. KiCad shrinks the pour by half of it, less 1 um, and joins again
+        what then lies nearer than it: a neck longer than 0.1 mm lives to 1.4 um
+        below any least width, a short one, at a track's round end, to 14 um
+        below 0.2 but only to 2 below 0.1 (measured, 10.0.6). `by_layer`, for a
+        change that nobody needs, asks a second time from 0.01 mm above it (a
+        round knock-out is a polygon inside the circle here, in KiCad's fill one
+        outside): a neck of 0.0915 mm that KiCad dropped at 0.1 passed here, and
+        the last look's whole work was thrown away for the ball it left open."""
         import time
         import plane_fill_model
         tick()
@@ -1319,7 +1327,8 @@ class PourSplitCheck:
                         continue
                     hit = self._split(zn, layer, k, P, net_id, removed, added,
                                       bx, reach, half, zclr,
-                                      web / 2.0 if web > least + 1e-6 else None)
+                                      web / 2.0 if web > least + 1e-6 else None,
+                                      half + 0.01 if self.by_layer else None)
                     if hit:
                         return hit
             return None
@@ -1343,7 +1352,10 @@ class PourSplitCheck:
         return False
 
     def _split(self, zn, layer, k, P, net_id, removed, added, bx, reach, half,
-               zclr, web=None):
+               zclr, web=None, sure=None):
+        """`cut`'s answer for one piece P of the pour, at half its least width
+        HALF and, where one is given, at SURE, the second reading: the windows
+        and what is knocked out of them are the same for both."""
         import shapely
         from shapely.geometry import box
         clr = reach - (max(s.width for s in removed + added) / 2.0)
@@ -1368,17 +1380,20 @@ class PourSplitCheck:
             cu = self._copper[zn] = _NetCopper(
                 self.pcb, zn, {(L, i): g for (n, L), gs in self._fill().items()
                                if n == zn for i, g in enumerate(gs)})
-        m = self.WINDOW_MM
+        windows, widest = {}, half if sure is None else max(half, sure)
         px0, py0, px1, py1 = P.bounds
-        while True:
-            e = reach + half + m
+
+        def window(m):
+            """(the piece before the change and after it, less what it takes; the window; does it hold the whole piece), None
+            where there is nothing of it, with a margin of M mm"""
+            e = reach + widest + m
             win = (bx[0] - e, bx[1] - e, bx[2] + e, bx[3] + e)
             full = (win[0] <= px0 and win[1] <= py0 and win[2] >= px1
                     and win[3] >= py1)
             if full:
                 win = (min(win[0], px0 - 0.1), min(win[1], py0 - 0.1),
                        max(win[2], px1 + 0.1), max(win[3], py1 + 0.1))
-            g = half + 0.05
+            g = widest + 0.05
             wx = (win[0] - g, win[1] - g, win[2] + g, win[3] + g)
             base = _in_box(P, *wx)
             back = self._given_back(zn, layer, wx, zclr)
@@ -1392,15 +1407,33 @@ class PourSplitCheck:
             if ko is not None:
                 before = before.difference(ko)
                 after = after.difference(ko)
+            after = after.difference(legs_a)
             if self._bites is not None:
-                self._bites.append((before, after.difference(legs_a), 2.0 * half + 0.01))
-            W = box(*win)
+                self._bites.append((before, after, 2.0 * half + 0.01))
+            return before, after, box(*win), full
+        for least in (half,) if sure is None else (half, sure):
+            hit = self._parted_at(zn, layer, k, cu, window, windows, least, web)
+            if hit:
+                return hit
+            web = None
+        return None
+
+    def _parted_at(self, zn, layer, k, cu, window, windows, half, web):
+        """`_split`'s answer at half the pour's least width HALF, in a WINDOW wide enough to settle it (kept in WINDOWS)"""
+        import shapely
+        m = self.WINDOW_MM
+        while True:
+            if m not in windows:
+                windows[m] = window(m)
+            if windows[m] is None:
+                return None
+            before, after, W, full = windows[m]
             qb = shapely.intersection(_eroded(before, half), W)
-            qa = shapely.intersection(_eroded(after.difference(legs_a), half), W)
+            qa = shapely.intersection(_eroded(after, half), W)
             cb = [c for c in shapely.get_parts(qb) if not c.is_empty]
             ca = [c for c in shapely.get_parts(qa) if not c.is_empty]
             if web is not None:
-                if self._new_web(before, after.difference(legs_a), half, web):
+                if self._new_web(before, after, half, web):
                     return f"{getattr(self.pcb.nets.get(zn), 'name', '') or zn} (a web)"
                 web = None
             if full or self._settled(cu, layer, cb, ca, W, half):

@@ -53,7 +53,15 @@ What must hold:
      change closes: split, whatever name the pad's round shape has, and not
      by a change that leaves the passage. (Read with square corners the pad
      closes the way before the change and after it, and the change splits
-     nothing: a board shipped without its last look for that.)
+     nothing: a board shipped without its last look for that.);
+ 13. a change that leaves the pour a neck of 0.0915 mm where its least width
+     is 0.1 passes the plain check, which reads to 0.01 mm below that width;
+     asked layer by layer it is refused: KiCad's fill has no such neck. One
+     of 0.12 mm passes both;
+ 14. KiCad itself (where kicad-cli is installed), least width 0.1 and 0.2, a
+     short neck at a track's round end and one 4 mm long, 8 um and 3 um below
+     the least width and 12 above it: asked layer by layer the check passes no
+     neck that KiCad's fill has not, and those 12 um above it both have.
 Check 1 fails on a check without the wider read (it answers no split).
 
     python3 tests/test_pour_split_window.py
@@ -141,6 +149,32 @@ def round_pad(shape):
     return pcb
 
 
+def kicad_keeps(td, least, path, cli):
+    """Does KiCad fill the pour of least width LEAST in one piece, from pad PM to pad PE, with net J's track along PATH?"""
+    import json
+    import subprocess
+    import uuid
+    uid = lambda: f'(uuid "{uuid.uuid4()}")'                                  # noqa: E731
+    out = ['(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0") (general (thickness 1.6)) (paper "A4")\n'
+           '(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (5 "F.SilkS" user) (25 "Edge.Cuts" user) (31 "F.CrtYd" user) (35 "F.Fab" user))\n'
+           '(setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "J") (net 2 "A")\n']
+    for ref, (x, y) in (('PM', PM), ('PE', PE)):
+        out.append(f'(footprint "{ref}" (layer "F.Cu") {uid()} (at {x} {y}) (property "Reference" "{ref}" (at 0 0) (layer "F.SilkS") (hide yes) {uid()})'
+                   f' (pad "1" smd circle (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net 2 "A") {uid()}))\n')
+    out.append(f'(gr_rect (start -5 -5) (end 45 15) (stroke (width 0.05) (type default)) (layer "Edge.Cuts") {uid()})\n')
+    out += [f'(segment (start {a[0]} {a[1]:.6f}) (end {b[0]} {b[1]:.6f}) (width {J_W}) (layer "F.Cu") (net 1) {uid()})\n' for a, b in zip(path, path[1:])]
+    out.append(f'(zone (net 2) (net_name "A") (layer "F.Cu") {uid()} (hatch edge 0.5) (connect_pads yes (clearance {CLR})) (min_thickness {least}) (fill yes (island_removal_mode 1))'
+               f' (polygon (pts {" ".join(f"(xy {x} {y})" for x, y in POUR)}))))\n')
+    f = os.path.join(td, 'neck.kicad_pcb')
+    with open(f, 'w', encoding='utf-8') as fh:
+        fh.write(''.join(out))
+    with open(f[:-3] + 'pro', 'w', encoding='utf-8') as fh:
+        json.dump({'net_settings': {'classes': [{'name': 'Default', 'clearance': CLR, 'track_width': J_W}]}, 'board': {'design_settings': {'rules': {'min_clearance': 0.05}}}}, fh)
+    subprocess.run([cli, 'pcb', 'drc', '--refill-zones', '--format', 'json', '-o', f + '.json', f], capture_output=True)
+    with open(f + '.json', encoding='utf-8') as fh:
+        return not json.load(fh)['unconnected_items']
+
+
 def main():
     hit = cut(board(), BRACKET)
     check("1. the bracket walls PX in with W's track: it splits A's pour (fill as filled)",
@@ -212,7 +246,30 @@ def main():
         got = [cut(round_pad(shape), path) for path in (PASSAGE, PASSAGE[:1] + [(19.2, 5.2)])]
         check(f"12. {shape}: the way by the pad's round corner is one: closed further on, the pour is split; left, not",
               got[0] is not None and got[1] is None, f"{got}")
-    print(f"{16 - len(fails)}/16 checks passed")
+    pcb = board(wall=False)
+    pcb.segments, pcb.zones[0].min_thickness = [], 0.1
+    for neck, want in ((0.0915, True), (0.12, False)):
+        up = [(20.0, -0.5), (20.0, POUR[2][1] - neck - CLR - J_W / 2)]
+        got = [cut(pcb, up, PourSplitCheck(pcb, lambda _n, _L: CLR, by_layer=q)) for q in (False, True)]
+        check(f"13. a neck of {neck} mm at a least width of 0.1: passed by the plain check, {'refused' if want else 'and'} by layer",
+              got[0] is None and (got[1] is not None) == want, f"{got}")
+    from kicad_oracle import find_kicad_cli
+    cli, said = find_kicad_cli(warn=False), {}
+    if cli:
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix='neck_') as td:
+            for least in (0.1, 0.2):
+                for off in (-0.008, -0.003, 0.012):
+                    y = POUR[2][1] - least - off - CLR - J_W / 2
+                    for shape, path in (('short', [(20.0, -0.5), (20.0, y)]), ('long', [(20.0, -0.5), (20.0, y), (24.0, y)])):
+                        pcb = board(wall=False)
+                        pcb.segments, pcb.zones[0].min_thickness = [], least
+                        said[shape, least, off] = (cut(pcb, path, PourSplitCheck(pcb, lambda _n, _L: CLR, by_layer=True)) is None, kicad_keeps(td, least, path, cli))
+    else:
+        print('     (no kicad-cli here: KiCad is not asked)')
+    check("14. by layer the check passes no neck that KiCad's fill has not, and both have one 12 um above the least width",
+          all(k or not we for we, k in said.values()) and all(v == (True, True) for q, v in said.items() if q[2] > 0), f"(the check, KiCad): {said}")
+    print(f"{19 - len(fails)}/19 checks passed")
     return 1 if fails else 0
 
 
