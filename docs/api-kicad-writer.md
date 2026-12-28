@@ -501,7 +501,9 @@ a no-op for `fp_*` and every footprint copper shape was relocated on every
 write — including a part's own land-pattern copper. Both fronts now ask
 `kicad_parser.footprint_copper_is_functional(pad_count)`: a footprint **with**
 copper pads keeps its copper (the parser models it, so nothing routes over it
-any more), a **pad-less** one is a logo and is relocated exactly as before.
+any more), a **pad-less** one is a logo and is relocated exactly as before --
+from the two outer layers; on an inner one its copper stays, and the parser
+models it.
 The pass reports what it kept as well as what it moved.
 
 ```python

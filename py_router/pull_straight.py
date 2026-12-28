@@ -541,9 +541,9 @@ def by_what_moved(was, now):
 
 
 def corners(segments):
-    """How many corners the tracks SEGMENTS have: two that meet end to end on a layer, no third one there, in different directions"""
+    """How many corners the tracks SEGMENTS have, those of a drawn shape aside: two that meet end to end on a layer, no third one there, in different directions"""
     at = {}
-    for s in segments:
+    for s in (s for s in segments if not s.graphic):
         for x, y, u, v in ((s.start_x, s.start_y, s.end_x, s.end_y), (s.end_x, s.end_y, s.start_x, s.start_y)):
             if math.hypot(u - x, v - y) > 1e-6:
                 at.setdefault((s.net_id, s.layer, round(x, 3), round(y, 3)), []).append(math.atan2(v - y, u - x))

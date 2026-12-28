@@ -3985,13 +3985,22 @@ def footprint_copper_is_functional(pad_count: int) -> bool:
     never relocated to silkscreen; a logo footprint keeps #146's treatment
     unchanged -- moved to silk by the writer, and for that reason not modelled
     either, since modelling copper the writer is about to move off copper
-    would cost routing area for nothing.
+    would cost routing area for nothing. (That is its copper on the two OUTER
+    layers: nobody moves what it draws on an inner one, so that is modelled --
+    logo_copper_layers.)
 
     Takes a scalar, not a footprint, precisely so the four fronts that ask it
     (text parser, pcbnew parser, CLI writer, GUI writer) cannot drift: each
     counts pads in its own idiom and there is nothing else to disagree about.
     """
     return pad_count > 0
+
+
+def logo_copper_layers(layers) -> List[str]:
+    """Of the copper layers a shape of a pad-less footprint is drawn on, those it stays on: the inner ones. The writer moves the art on
+    the outer layers to silk and leaves the rest where it is. Skipped with it, a logo on an inner layer was open ground, and a track
+    ran across its copper: a short."""
+    return [l for l in layers if l not in ('F.Cu', 'B.Cu', 'F&B.Cu')]
 
 
 _INNER_COPPER_LAYER_RE = re.compile(r'In\d+\.Cu')
@@ -7216,6 +7225,7 @@ def _paste_shape_record(tag: str, blk: str, owner: str, transform):
     return [dict(rec, layer=ln) for ln in layers]
 
 
+_INNER_CU_RE = re.compile(r'"In\d+\.Cu"')
 _UNMODELLED_LOGO_REASON = ('pad-less footprint: its copper is decoration the '
                            'writer relocates to silk (#146), so it is not modelled')
 _UNMODELLED_CURVE_REASON = 'bezier copper (fp_curve) is not modelled'
@@ -7267,16 +7277,18 @@ def extract_unmodelled_footprint_copper(content: str) -> List[dict]:
         may_have_text = len(_SINGULAR_CU_LAYER_RE.findall(fp_text)) >= 2
         if functional and 'fp_curve' not in fp_text and not may_have_text:
             continue
-        copper_tags = []
+        copper_tags, outer = [], False
         if not functional or 'fp_curve' in fp_text:
             for tag, blk in iter_footprint_shapes(fp_text, _FP_SHAPE_TAGS + ('fp_curve',)):
-                if any(ln.endswith('.Cu') or ln == 'F&B.Cu'
-                       for ln in _shape_layer_names(blk)):
+                on = [ln for ln in _shape_layer_names(blk) if ln.endswith('.Cu') or ln == 'F&B.Cu']
+                if on:
                     copper_tags.append(tag)
+                    outer = outer or len(logo_copper_layers(on)) < len(on)
         if not functional and copper_tags:
-            out.append({'owner_ref': _fkey, 'kind': 'logo',
-                        'reason': _UNMODELLED_LOGO_REASON})
-            continue
+            if outer:
+                out.append({'owner_ref': _fkey, 'kind': 'logo',
+                            'reason': _UNMODELLED_LOGO_REASON})
+                continue
         if 'fp_curve' in copper_tags:
             out.append({'owner_ref': _fkey, 'kind': 'curve',
                         'reason': _UNMODELLED_CURVE_REASON})
@@ -7880,7 +7892,9 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
             # A pad-LESS footprint is a logo the writer relocates to silk
             # (#146); modelling copper that is about to leave copper would
             # cost routing area for nothing. See footprint_copper_is_functional.
-            if not footprint_copper_is_functional(footprint_pad_count(fp_text)):
+            # (What it draws on an inner layer stays: logo_copper_layers.)
+            _logo = not footprint_copper_is_functional(footprint_pad_count(fp_text))
+            if _logo and not _INNER_CU_RE.search(fp_text):
                 continue
             _pose = footprint_pose(fp_text)
             if _pose is None:
@@ -7905,6 +7919,8 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
                     # footprint are silk, fab and user drawings.
                     continue
                 layers, w, nid, uuid = _blk_fields(blk)
+                if _logo:
+                    layers = logo_copper_layers(layers)
                 if not layers:
                     continue
                 w = _loaded_stroke_width(blk, tag[3:], w)   # see the board pass
@@ -9709,14 +9725,15 @@ def _pcbnew_unmodelled_copper(live_fps, live_keys, get_layer_name) -> List[dict]
         return False
     out: List[dict] = []
     for fp, key in zip(live_fps, live_keys):
-        kinds = []
+        kinds, outer = [], False
         try:
             for d in fp.GraphicalItems():
                 if d.GetClass() not in ('PCB_SHAPE', 'FP_SHAPE'):
                     continue
-                names = [get_layer_name(l) for l in d.GetLayerSet().Seq()]
-                if any((n or '').endswith('.Cu') for n in names):
+                on = [n for n in (get_layer_name(l) for l in d.GetLayerSet().Seq()) if (n or '').endswith('.Cu')]
+                if on:
                     kinds.append(d.GetShape())
+                    outer = outer or len(logo_copper_layers(on)) < len(on)
         except Exception:
             continue
         npads = 0
@@ -9727,7 +9744,7 @@ def _pcbnew_unmodelled_copper(live_fps, live_keys, get_layer_name) -> List[dict]
             except Exception:
                 pass
             npads += 1
-        if kinds and not footprint_copper_is_functional(npads):
+        if outer and not footprint_copper_is_functional(npads):
             out.append({'owner_ref': key, 'kind': 'logo',
                         'reason': _UNMODELLED_LOGO_REASON})
             continue
@@ -10066,6 +10083,8 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
         # the smallest board, where the fixed cost dominates. The text path
         # had a duplicate whole-file walk to reclaim with a memo; this path
         # has none, so the cost stands.
+        _logos = set()
+
         def _fp_shapes():
             if not _fp_graphics_ok:
                 return
@@ -10082,7 +10101,7 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                         pass
                     _npads += 1
                 if not footprint_copper_is_functional(_npads):
-                    continue        # pad-less logo footprint: see the text path
+                    _logos.add(_okey)       # (its shapes on inner layers alone: see the text path)
                 for _g in _ofp.GraphicalItems():
                     yield _g, _okey
         import itertools as _it
@@ -10112,6 +10131,8 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                 _n2 = get_layer_name(_d.GetLayer())
                 if (_n2 or '').endswith('.Cu'):
                     _lns = [_n2]
+            if _owner in _logos:
+                _lns = logo_copper_layers(_lns)
             if not _lns:
                 continue
             try:

@@ -365,7 +365,9 @@ the two apart; `footprint_copper_is_functional(pad_count)` does, and the
 writer's silkscreen mover reads the same predicate — a footprint with copper
 pads owns a land pattern (modelled, kept on copper), a pad-less one is a logo
 (relocated to silk by the writer, as #146 has always done, and therefore not
-modelled). The segments are the **perimeter**; a filled shape's interior is
+modelled). That is its copper on the two outer layers: what a logo draws on an
+inner layer nobody moves, so it is modelled as well (`logo_copper_layers`). The
+segments are the **perimeter**; a filled shape's interior is
 its `graphic_ring` (#1181), which the obstacle map stamps for every foreign net
 and check_drc grades containment in -- the same for board-level graphics. A
 generator that lays copper without reading that map asks
