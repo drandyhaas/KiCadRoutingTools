@@ -12,6 +12,9 @@ way had left it beside the trunk: joined still, by 0.05 mm or 0.01 of a track of
 2. ALONE: without the branch the jog goes, by both, as before;
 3. AT THE END: nor does a branch that ends just where the trunk begins hold anything;
 4. ON BOTH: one that ends on a trunk where the new way goes as well holds nothing either.
+5. PAST IT: a trunk is drawn nearer to its pad's middle and the branch that ended on it crosses it now: it is cut back to the crossing, and
+   does not run on to where the trunk was (KiCad's track_dangling), by the last look; one whose end lies on copper of its net stays as it is.
+   A track that passes over a via or a pad of its net and runs on to nothing ends in it.
 """
 import math
 import os
@@ -38,15 +41,18 @@ def check(what, good, detail=''):
     print(f"{'ok  ' if good else 'FAIL'} {what}" + (f' -- {detail}' if detail and not good else ''))
 
 
-def board(path, branch=(), trunk=TRUNK):
-    """the trunk, the two tracks that end where it begins, and the BRANCH [(from, to)], each with a pad at its far end"""
+def board(path, branch=(), trunk=TRUNK, more=(), wide=0.4):
+    """the trunk, the two tracks that end where it begins, and the BRANCH [(from, to)], each with a pad at its far end; MORE [(x, y)] pads, WIDE, the trunk's end in
+    one of them"""
     tracks = [((5, 10), (10, 10)), ((10, 6), (10, 10)), *trunk, *branch]
-    pads = [(5, 10), (10, 6), trunk[-1][1], *(b for _a, b in branch)]
+    pads = [(5, 10), (10, 6), *([] if more else [trunk[-1][1]]), *(b for _a, b in branch)]
     text = ['(kicad_pcb (version 20241229) (generator "test") (general (thickness 1.6)) (paper "A4")',
             '(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))', '(net 0 "") (net 1 "N")',
             '(gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts"))']
     text += [f'(footprint "p" (layer "F.Cu") (at {x} {y}) (property "Reference" "P{k}" (at 0 0) (layer "F.Fab")) '
              '(pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu") (net 1 "N")))' for k, (x, y) in enumerate(pads)]
+    text += [f'(footprint "p" (layer "F.Cu") (at {x} {y}) (property "Reference" "W{k}" (at 0 0) (layer "F.Fab")) '
+             f'(pad "1" smd rect (at 0 0) (size {wide} {wide}) (layers "F.Cu") (net 1 "N")))' for k, (x, y) in enumerate(more)]
     text += [f'(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width 0.2) (layer "F.Cu") (net 1))' for a, b in tracks]
     with open(path, 'w', encoding='utf-8') as f:
         f.write('\n'.join(text) + ')\n')
@@ -75,7 +81,31 @@ def beside(pcb, end):
                 if min(math.dist(end, (s.start_x, s.start_y)), math.dist(end, (s.end_x, s.end_y))) > 1e-6), default=9.0)
 
 
+def tail(pcb, x):
+    """(the lower end of the branch that comes down at X, how far that is from the middle of the nearest other track)"""
+    s = next(s for s in pcb.segments if abs(s.start_x - x) + abs(s.end_x - x) < 1e-6 and min(s.start_y, s.end_y) < 4)
+    end = (x, max(s.start_y, s.end_y))
+    return round(end[1], 4), min(_pt_seg_dist(*end, o.start_x, o.start_y, o.end_x, o.end_y) for o in pcb.segments if o is not s)
+
+
 with tempfile.TemporaryDirectory(prefix='branch_') as td:
+    # 5: the trunk ends in a pad of 2 mm beside its middle, (17, 13); the branch comes down on it at x = 13
+    past = [((10, 10), (13.6, 13.6)), ((13.6, 13.6), (16.4, 13.6))]
+    for what, at, extra in (('ends on it', 14.5, []), ('with a pad at its end, stays', 14.5, [(14.5, 13.6)])):
+        pcb, _less = last_look(board(os.path.join(td, f'past_{len(extra)}.kicad_pcb'), [((at, 13.6), (at, 3))], past, [(17, 13), *extra], 2))
+        y, off = tail(pcb, at)
+        check(f'5. a branch past its trunk {what}', off < 0.002 and (y < 13.5) == (not extra), f'its end at y = {y}, {off:.3f} from the next track')
+    for what, via, pads in (('via', (14, 5), []), ('pad', None, [(14, 5)])):
+        src = board(os.path.join(td, f'over_{what}.kicad_pcb'), [((16, 5), (10.4, 5))], [((10, 10), (14, 10)), ((14, 10), (14, 5))] if what == 'pad' else TRUNK, pads, 0.8)
+        text = open(src, encoding='utf-8').read()
+        if via:         # (the way goes on from the via on the other side)
+            text = text.rstrip()[:-1] + ''.join(f'(segment (start {a}) (end {b}) (width 0.2) (layer "B.Cu") (net 1))' for a, b in (('14 5', '14 8'), ('14 8', '10 8'))) \
+                + '(via (at 14 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1)) (via (at 10 8) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1)))\n'
+            with open(src, 'w', encoding='utf-8') as f:
+                f.write(text)
+        pcb, _less = last_look(src)
+        far = max(max(s.start_x, s.end_x) for s in pcb.segments if s.layer == 'F.Cu' and abs(s.start_y - 5) + abs(s.end_y - 5) < 1e-6)
+        check(f'5. a track that passes over its {what} ends in it', abs(far - 14) < 0.01, f'it runs to x = {far}')
     for by, ways in (('the last look', last_look), ("a route step's clean-up", clean_up)):
         stem = os.path.join(td, by.split()[1])
         for along in (0.15, 0.19):
