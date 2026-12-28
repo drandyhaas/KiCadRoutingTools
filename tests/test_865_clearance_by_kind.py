@@ -206,14 +206,15 @@ def the_plan(td):
     nets, near = [(f'N{k}', x, 6 + 0.5 * k, 0.8, 0.25) for k in range(8) for x in (17, 23)], {}
     sizes = ['--track-width', '0.15', '--clearance', '0.15', '--via-size', '0.45', '--via-drill', '0.3']
     far = '(rule "far" (constraint clearance (min 0.25mm)) (condition "%s"))'
-    for name, dru, planned in (
+    for k, (name, dru, planned) in enumerate((
             ('no rule', None, 8), ('a plated pad or a via and a track', far % "A.isPlated() && B.Type == 'track'", 8),
             ('a pad and a track', far % "A.Type == 'pad' && B.Type == 'track'", 8),
             ('one net and all others', far % "A.NetName == 'N3'", 7),
             ('two tracks', far % "A.Type == 'track' && B.Type == A.Type", 8),
             ('a wider track', '(rule "far" (constraint track_width (min 0.2mm)))', 8),
-            ('a wider track of one net', '(rule "far" (constraint track_width (min 0.2mm)) (condition "A.NetName == \'N3\'"))', 7)):
-        out, log, doc = cut.step(td, 'route', cut.board(td, f'plan_{len(name)}', dru, nets), '--nets', 'N*', *sizes)
+            ('a wider track in front', '(rule "far" (layer "F.Cu") (constraint track_width (min 0.2mm)))', 8),
+            ('a wider track of one net', '(rule "far" (constraint track_width (min 0.2mm)) (condition "A.NetName == \'N3\'"))', 7))):
+        out, log, doc = cut.step(td, 'route', cut.board(td, f'plan_{k}', dru, nets), '--nets', 'N*', *sizes)
         got = re.search(r'Plan: (\d+) of (\d+) net', log)
         ok(f'{name}: {planned} nets planned, all eight joined', got and int(got.group(2)) == planned and not doc.get('failed'),
            (got and got.group(0), doc.get('failed')))

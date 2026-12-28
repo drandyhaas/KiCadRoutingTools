@@ -3301,7 +3301,7 @@ def at_rule_width(config, nids):
     """THE SETTINGS THE NETS `nids` ARE PLANNED WITH: the run's, their track at the least width a custom rule lets the most of
     them have on some layer routed, where that is above the run's -- 0.127 mm on the outer layers of a board whose inner ones
     take 0.09, and a run at 0.1. Planned at the run's, every net was one of a width of its own (_held_wide), and none was
-    planned. The run draws each as its rules ask, layer by layer"""
+    planned: the run gives each net its track layer by layer, as a rule asks there. That is none of the net's own"""
     if not hasattr(config, 'custom_track_min'):
         return config
     least = collections.Counter(round(config.custom_track_min(nid)[0] or 0.0, 6) for nid in nids)
@@ -3309,7 +3309,9 @@ def at_rule_width(config, nids):
     if w <= config.track_width + 1e-9:
         return config
     from dataclasses import replace
-    return replace(config, track_width=w)
+    asked = lambda nid, L, v: abs(v - config.rule_width_bounds(nid, L, config.track_width)) <= 1e-6                # noqa: E731
+    return replace(config, track_width=w, net_layer_widths={
+        nid: by for nid, by in (config.net_layer_widths or {}).items() if not all(asked(nid, L, v) for L, v in by.items())})
 
 
 def _held_wide(config, nid):
@@ -3318,9 +3320,7 @@ def _held_wide(config, nid):
     a supply's where the run may neck none (--no-power-tap-neckdown); any under --escalation off, which draws nothing
     narrower than asked"""
     from fab_tiers import may_narrow
-    # (a layer's width that is the minimum a rule sets the net there is none of its own: at_rule_width)
-    own = (getattr(config, 'net_layer_widths', None) or {}).get(nid)
-    if own is not None and any(abs(w - (config.custom_track_min(nid, L)[0] or 0.0)) > 1e-6 for L, w in own.items()):
+    if nid in (getattr(config, 'net_layer_widths', None) or ()):
         return True
     if own_width(config, nid) <= config.track_width + 1e-9:
         return False
