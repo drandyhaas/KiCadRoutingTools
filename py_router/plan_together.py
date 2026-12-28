@@ -3411,9 +3411,9 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     found = {} if env_knobs.PLAN_ONLY else None
     routes, rep = plan_routes(pcb_data, of_plan, ids, base, rounds=env_knobs.PLAN_ROUNDS or ROUNDS, dbg=found,
                               log=print if config.verbose else None, taps=taps,
-                              cut=cut_judge(pcb_data, config, taps) if taps else None,
+                              cut=cut_judge(pcb_data, of_plan, taps) if taps else None,
                               tap_pads=_named_pads() if taps else (),
-                              joins=short_joins(pcb_data, config, {nid for _n, nid in net_ids} - set(ids) - poured),
+                              joins=short_joins(pcb_data, of_plan, {nid for _n, nid in net_ids} - set(ids) - poured),
                               small=small, progress=progress, net_clearances=ncl,
                               verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY))
     if env_knobs.PLAN_WHOLE and rep['boxed'] and not env_knobs.PLAN_ONLY:
@@ -3424,9 +3424,9 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
         print(f"Plan: no way for {', '.join(rep['boxed'])}, and the run counts only whole: it ends here", flush=True)
         raise SystemExit(0)
     small = (*small_, rep['small']) if small_ else None
-    joints = _idle_joints(pcb_data, config, small)
+    joints = _idle_joints(pcb_data, of_plan, small)
     route_trace.plan_told(pcb_data)
-    config._planned_taps = tap_results(config, rep.pop('tap_routes', []), small, joints)
+    config._planned_taps = tap_results(of_plan, rep.pop('tap_routes', []), small, joints)
     seen_ = set()
     for t in config._planned_taps:
         # (two taps of a net that take one way: their copper drawn once)
@@ -3452,21 +3452,21 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
         raise SystemExit(0)
     if progress:
         progress(0, 0, 'Planning the nets together: drawing the routes...')
-    config._planned_routes = route_results(config, routes, small, joints)
+    config._planned_routes = route_results(of_plan, routes, small, joints)
     if small and any(small[2].values()):
         from dataclasses import replace
         from net_rescue import _note_rungs
         _note_rungs(pcb_data, config, [(n, replace(config, via_size=small[0], via_drill=small[1], net_via_sizes={}))
                                        for n in sorted(small[2]) if small[2][n]], 'plan of the run\'s nets together')
-    draw_own_vias(pcb_data, config, config._planned_routes, config._planned_taps, ncl)
+    draw_own_vias(pcb_data, of_plan, config._planned_routes, config._planned_taps, ncl)
     if getattr(config, 'quick', 0) < 2:         # (a run made to judge a placement keeps them at the run's track)
-        draw_wide(pcb_data, config, config._planned_routes, config._planned_taps)
+        draw_wide(pcb_data, of_plan, config._planned_routes, config._planned_taps)
     if getattr(config, 'area_clearance', None) is not None:
         # (a rule region's own track width, where the map has room for no wider one: as the router draws its own routes)
         from area_clearance import narrow_tracks
         view = _with_the_plan(pcb_data, config._planned_routes, config._planned_taps)
         for nid, r in [*config._planned_routes.items(), *((t['net_id'], t) for t in config._planned_taps)]:
-            narrow_tracks(r['new_segments'], config, nid, view)
+            narrow_tracks(r['new_segments'], of_plan, nid, view)
     # (a route kept as far as it reaches is not the net's route: it is laid as the net's copper before the run
     # routes anything, and the run's search finishes the net from it -- route.py, single_ended_loop)
     _part = {nid for nid in routes if pcb_data.nets[nid].name in set(rep['part'])}

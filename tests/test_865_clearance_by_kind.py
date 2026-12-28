@@ -22,7 +22,9 @@ GRADED, where KiCad found twenty violations on a small board.
      via and a track are;
   5. where a hole_clearance rule holds a via's hole farther from a track than its
      ring stands, the plan finds its ways so for a via of the fab floor's size too:
-     it found them by the ring, and its own check of them as drawn left them out.
+     it found them by the ring, and its own check of them as drawn left them out;
+  6. a supply's pads, given their vias by the plan, are tapped at the width a
+     track_width rule asks, as the nets' routes are drawn: not at the run's track.
 
     python3 tests/test_865_clearance_by_kind.py
 """
@@ -66,16 +68,16 @@ TABLE = {
 }
 
 
-def write(path, dru, segments=(), vias=(), pads=()):
+def write(path, dru, segments=(), vias=(), pads=(), pour=''):
     """A board of 40 x 40 mm, 0.1 mm between two nets by its class. `pads`: (x, y, plated or smd or -- on the back -- under, its
-    size, net), each a part."""
+    size, net), each a part. `pour`: the net C poured on that layer."""
     def pad(k, x, y, kind, size, net):
         side = 'B' if kind == 'under' else 'F'
         copper = (f'thru_hole circle (at 0 0) (size {size} {size}) (drill 0.7) (layers "*.Cu" "*.Mask")' if kind == 'plated' else
                   f'smd rect (at 0 0) (size {size} {size}) (layers "{side}.Cu" "{side}.Mask")')
         return (f'  (footprint "t:P" (layer "F.Cu") (at {x} {y}) (property "Reference" "P{k}" (at 0 0 0) (layer "F.Fab") (hide yes)\n'
                 f'    (effects (font (size 1 1) (thickness 0.15)))) (attr {"through_hole" if kind == "plated" else "smd"})\n'
-                f'    (pad "1" {copper} (net {net} "{"ABC"[net - 1]}")))\n')
+                f'    (pad "1" {copper} (net {net} "{"ABC"[net - 1] if net else ""}")))\n')
     with open(path, 'w', encoding='utf-8') as fh:
         fh.write('(kicad_pcb (version 20240108) (generator "t") (generator_version "8.0")\n  (general (thickness 1.6))\n  (paper "A4")\n'
                  '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))\n  (setup (pad_to_mask_clearance 0))\n'
@@ -84,7 +86,10 @@ def write(path, dru, segments=(), vias=(), pads=()):
                  + ''.join(f'  (segment (start {x0} {y0}) (end {x1} {y1}) (width {w}) (layer "F.Cu") (net {n}))\n'
                            for x0, y0, x1, y1, w, n in segments)
                  + ''.join(f'  (via (at {x} {y}) (size {d}) (drill {h}) (layers "F.Cu" "B.Cu") (net {n}))\n' for x, y, d, h, n in vias)
-                 + ''.join(pad(k, *p) for k, p in enumerate(pads)) + ')\n')
+                 + ''.join(pad(k, *p) for k, p in enumerate(pads))
+                 + (f'  (zone (net 3) (net_name "C") (layer "{pour}") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2)\n'
+                    '    (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3)) (polygon (pts (xy 1 1) (xy 39 1) (xy 39 39) (xy 1 39))))\n'
+                    if pour else '') + ')\n')
     least = dict.fromkeys(('min_clearance', 'min_track_width', 'min_via_diameter', 'min_via_annular_width', 'min_through_hole_diameter',
                            'min_hole_to_hole', 'min_hole_clearance', 'min_copper_edge_clearance'), 0.0)
     with open(path[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as fh:
@@ -280,6 +285,27 @@ def the_hole(td):
         ok('... and KiCad finds nothing', not rows, rows)
 
 
+def the_tap(td):
+    print("6. a supply's pads")
+    from kicad_parser import parse_kicad_pcb
+    for name, dru, least in (('no rule', None, 0.15), ('a rule', '(rule "far" (constraint track_width (min 0.2mm)))', 0.2)):
+        # (each of the supply's pads at the end of a lane between pads that leaves no via room)
+        path = write(os.path.join(td, f'tap_{len(name)}.kicad_pcb'), dru, pour='B.Cu', pads=[
+            (x, y, 'smd', 0.6, n) for n, y in ((1, 10), (2, 14)) for x in (10, 30)] + [(x, 20, 'smd', 0.3, 3) for x in (10, 20, 30)] + [
+            (x + dx, y, 'smd', 0.3, 0) for x in (10, 20, 30) for dx in (-0.4, 0.4) for y in (19.6, 20, 20.4, 20.8, 21.2)] + [
+            (x, 19.6, 'smd', 0.3, 0) for x in (10, 20, 30)])
+        out = path[:-len('.kicad_pcb')] + '_out.kicad_pcb'
+        r = subprocess.run([sys.executable, '-X', 'utf8', run_utils.tool('route.py'), path, out, '--nets', 'A', 'B', 'C', '--layers',
+                            'F.Cu', 'B.Cu', '--power-nets', 'C', '--power-nets-widths', '0.15', '--track-width', '0.15', '--clearance', '0.1'],
+                           capture_output=True, text=True, encoding='utf-8', errors='replace')
+        got = re.search(r'Plan: (\d+) of (\d+) supply pad', r.stdout)
+        ok(f'{name}: three pads tapped by the plan', got and got.group(1, 2) == ('3', '3'), got and got.group(0) or r.stdout[-300:])
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(run_utils.evidence(out, 'the routed board'))
+        by = {n: sorted({round(s.width, 4) for s in pcb.segments if pcb.nets[s.net_id].name == n}) for n in 'ABC'}
+        ok(f'... every track {least} mm', by == dict.fromkeys('ABC', [least]), by)
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         the_grade(td)
@@ -287,6 +313,7 @@ def main():
         the_plan(td)
         the_maps(td)
         the_hole(td)
+        the_tap(td)
     print()
     if FAILS:
         print(f'FAILED ({len(FAILS)}):')
