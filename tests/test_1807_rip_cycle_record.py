@@ -26,6 +26,7 @@ import sys
 import tempfile
 
 os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (the nets the laps of a run routed net by net trade)
+os.environ['KICAD_CLI'] = sys.executable    # (no KiCad there: on its word a step joins a piece more, and trades others)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)

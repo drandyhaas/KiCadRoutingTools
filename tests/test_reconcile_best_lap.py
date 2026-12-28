@@ -101,7 +101,7 @@ def run(gui, script):
     """The real outer batch_route over scripted laps: `script` holds, per lap,
     (net it connects or None, nets it takes out); 'dies' for the net: the lap
     raises once it has changed the board. Returns what shipped."""
-    real, laps = route.batch_route, []
+    real, ask, laps = route.batch_route, route._ask_open_nets, []
 
     def lap(input_file, output_file, net_names, **kw):
         add, out = script[len(laps)]
@@ -152,6 +152,7 @@ def run(gui, script):
     clearance_ledger.reset()
     protected_nets._notes.clear()
     route.batch_route = lap
+    route._ask_open_nets = lambda *_a: None     # (what is asked of the board the laps hand on is test_open_nets_asked's)
     try:
         with tempfile.TemporaryDirectory() as td:
             src, dst, js = (os.path.join(td, n) for n in (
@@ -180,7 +181,7 @@ def run(gui, script):
             with open(js, encoding='utf-8') as f:
                 doc = json.load(f)
     finally:
-        route.batch_route = real
+        route.batch_route, route._ask_open_nets = real, ask
     return types.SimpleNamespace(
         laps=len(laps), log=buf.getvalue(), open=open_nets(pcb), doc=doc,
         failed=r[1], project=project, floor=clearance_ledger.get_min(),

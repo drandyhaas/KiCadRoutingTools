@@ -34,6 +34,9 @@ Key fields:
   covered every pad, and `stub` kept only the escape stubs — both ship broken
   and are worth reporting as failures with a distinct cause (the reroute failed
   and the pre-rip copper could not be fully put back).
+- `open_nets_asked`: the nets every pass left open, asked for once more together
+  with the routes in their way (the `Open nets:` lines); those in `whole` were
+  joined. A pin it could not join is named on a `Cut-piece repair:` line.
 - `stacked_copper`: same-net duplicate copper KiCad's DRC will never flag. Not a
   routing failure, but if present, say so — it is invisible to every other check.
   It is censused before the plane finalize; route.py's end-of-run dedup (#162)

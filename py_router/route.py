@@ -1295,6 +1295,37 @@ def _stage_lap_board(src, dst):
     copy_siblings(src, dst)
 
 
+def _ask_open_nets(names, given, pcb_data, output_file, results_data, config, input_file, stage, drop, merge):
+    """THE NETS EVERY PASS OF THE STEP LEFT OPEN, `names`, each asked once more together with the routes in its way
+    (pour_cut_exchange.repair_cut_pieces, kept on KiCad's word alone). `given()`: the board the step was handed, and which
+    of the nets it routes were open on it (their stubs may move too). Both fronts, as _verified_pour_reaudit -> the
+    repair's record, None where nothing was asked"""
+    from kicad_oracle import oracle_net_ids_by_name
+    from pour_cut_exchange import OPEN_NETS, by_name, laid_since, repair_cut_pieces
+    if not 0 < len(names) <= OPEN_NETS:
+        return None
+    gui = results_data is not None
+    board, tmps = stage() if gui else (output_file, [])
+    try:
+        if not board:
+            print(f"\nOpen nets: no staged board -- {', '.join(names)} not asked again")
+            return None
+        print(f"\nOpen nets: asking for {', '.join(names)} together with the routes in the way")
+        cfg, maps = by_name(config, pcb_data.nets)
+        rec = repair_cut_pieces(
+            board, [(n,) for n in names], laid_since(parse_kicad_pcb(board), *given()), cfg, project_from=input_file,
+            net_clearances_by_name=config.net_clearances_by_name(pcb_data.nets), net_widths_by_name=maps,
+            net_ids_by_name=oracle_net_ids_by_name(pcb_data.nets))
+        if gui and rec['repaired']:
+            merge(rec, results_data)
+    finally:
+        drop(tmps)
+    part = len([n for n in rec['repaired'] if n not in rec['whole']])
+    part = f", {part} piece(s) of the others" if part else ''
+    print(f"  Open nets: {len(rec['whole'])} of {len(names)} joined{part}, {rec['time']:.1f}s, {rec['asked']} questions")
+    return rec
+
+
 def _verified_pour_reaudit(first, lap, scope, custody, pcb_data, output_file,
                            results_data, reaudit, config, input_file,
                            cancel_check, stage, drop, merge, oracle_nets):
@@ -10921,6 +10952,44 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 pass  # results_data only exists on the GUI path
         except (Exception, SystemExit) as _e10:
             print(f"  post-reconciliation re-audit failed: {_e10}")
+
+    # The nets no pass could join, on the board the laps hand on: after the
+    # last pass that rips a route, before the ones that clean the board.
+    _scope_names9 = {pcb_data.nets[_n].name for _n in sweep_scope_ids
+                     if _n in pcb_data.nets}
+    _open9 = sorted(_scope_names9.intersection(_lap.open_nets)) if _laps else []
+    if _open9:
+        upto(progress_callback, 0.99)
+
+        def _given9():
+            _b, _m = _gate_before()
+            return _b, {_b.nets[_i].name for _i, _g in _m.items()
+                        if not _g[0]} & _scope_names9
+
+        try:
+            _asked9 = _ask_open_nets(
+                _open9, _given9, pcb_data, output_file,
+                results_data if return_results else None, config, input_file,
+                lambda: _stage_change_set666('Open nets (GUI)'),
+                _drop_staged666,
+                lambda _o, _rd: _merge_staged_oracle_copper(
+                    _o, _rd, pcb_data, all_swap_segments, all_swap_vias,
+                    '(open nets)', 'Open nets (GUI)'))
+        except Exception as _oe9:                               # noqa: BLE001
+            _asked9 = None
+            print(f"  (open nets not asked again: "
+                  f"{type(_oe9).__name__}: {_oe9})")
+        if _asked9:
+            summary['open_nets_asked'] = {
+                _k: _asked9[_k] for _k in ('repaired', 'whole', 'asked', 'time')}
+            if return_results:
+                results_data['open_nets_asked'] = summary['open_nets_asked']
+            # whole by KiCad: no link of theirs is pending any more
+            _whole9 = set(_asked9['whole'])
+            _landed_nets1339 = sorted({*_landed_nets1339, *_whole9})
+            _pending_links1339 = [_l for _l in (_pending_links1339 or ())
+                                  if _l[0] not in _whole9]
+            _cut_links = [_l for _l in _cut_links if _l[0] not in _whole9]
 
     # #984: the oracle legs lay copper after the run's only whole-scope
     # cleanup (and on the finalize's complete-zones path, after its cleanup

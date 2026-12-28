@@ -25,7 +25,8 @@ THE POCKET. A pad E of the seven-pad signal S stands in a pocket of wall pads op
 stand in a row below. The two-pad signal A has a pad either side of the pocket's mouth, so its way runs across it.
 
 2. KICAD_PLAN_MAX_PADS=6 (the cap of a step that runs the plan for its own ends): S is left out, the plan of A and B
-   alone, E apart behind A's route -- the control, which holds on a tree without the rule too.
+   alone, E apart behind A's route when the passes of the step are done -- the control, which holds on a tree without
+   the rule too.
 
 THE SEALED PAD. The four-pad signal T has three pads in a row and a fourth, X, ringed by wall pads: no way to it on
 this layer. B is the plan's second net; R, a net with a width of its own, its third.
@@ -237,9 +238,12 @@ with tempfile.TemporaryDirectory() as td:
     out, log = route('capped', {'KICAD_PLAN_TOGETHER': '1', 'KICAD_PLAN_MAX_PADS': '6'})
     line = next((ln for ln in log.splitlines() if ln.startswith('Plan:')), '(no plan line)')
     pieces = joined_pads(out, 'S') if os.path.isfile(out) else []
+    # (what the step asks once more at its end is what its passes left open: pour_cut_exchange, which joins E with A
+    # laid again round it, where there is a KiCad to ask)
+    left = next((ln for ln in log.splitlines() if ln.startswith('Open nets: asking for')), '(no net asked for at the end)')
     check('2. the control, KICAD_PLAN_MAX_PADS=6: the seven-pad signal is left out, the plan made of the two others, '
-          'and E ends apart behind the route across its mouth',
-          'Plan: 2 of 2 net(s)' in line and ['E'] in pieces and len(pieces) == 2, f'{line}; S in {pieces}')
+          'and E is apart behind the route across its mouth when the passes of the step are done',
+          'Plan: 2 of 2 net(s)' in line and left.startswith('Open nets: asking for S together'), f'{line}; {left}; S in {pieces}')
 
     # ---- the sealed pad: 3, 4
     b_in = os.path.join(td, 'sealed.kicad_pcb')

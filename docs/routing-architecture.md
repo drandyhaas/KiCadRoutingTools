@@ -52,6 +52,8 @@ KiCadRoutingTools/
 │   ├── net_rescue.py              # Last-chance rescue + terminal geometry escalation
 │   ├── edge_descent.py            # Nearer to the board's edge, for a net with no other way
 │   ├── finer_grid_rung.py         # Reconciliation's half-grid lap for boxed-in nets (#1763)
+│   ├── pour_cut_exchange.py       # An open net asked together with the routes in its way
+│   ├── box_plan.py                # A few nets planned again together in a box
 │   │
 │   ├── plane_pad_tap.py           # Plane pad taps (finalize / repair)
 │   ├── plane_region_connector.py  # Joins between disconnected plane regions
@@ -118,6 +120,8 @@ The other `py_router/` modules are documented in the README's [Module Overview](
 | `history_congestion.py` | PathFinder-style history cost: cells repeatedly contested get dearer (#590) |
 | `net_rescue.py` | Scoped retry of still-failed nets at a finer grid / narrower floor, then a whole-net retry with width and via stepping down to the fab floor |
 | `finer_grid_rung.py` | The final reconciliation's last lap: nets still boxed in at the run's grid re-routed at half of it, with rip authority over their blockers, under a whole-board cell budget (#1763) |
+| `pour_cut_exchange.py` | A piece of a net cut off by this run's routes, joined by laying them again together: a pour's piece in the plane finalize, any net still open at the end of the step |
+| `box_plan.py` | A few nets planned again together inside a box, at half the run's grid |
 | `reconcile_laps.py` | The board the final reconciliation hands on: the best of the one before its laps and those after each, with the run's records as they stood then |
 
 #### Planes, Post-Route and Output
@@ -198,6 +202,8 @@ happens on both fronts.
     blockers the last lap named for them (guard-filtered as #103's are),
     unless that whole-board map would exceed
     `FINER_GRID_RUNG_MAX_CELLS` (`finer_grid_rung.py`, #1763).
+    A net still open then is asked once more together with the routes in its
+    way ([the recovery tail](rip-up-reroute.md#after-the-ladder-the-recovery-tail)).
 13. **Late passes on the board it ships:** the audit of every ball a fanout
     promised to serve by fill contact (#678), soft-joint bridges, the strict
     redundant-copper collapse (#1063), the dead-end sweep of the nets step

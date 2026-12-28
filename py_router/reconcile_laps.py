@@ -47,7 +47,9 @@ class LapBoard:
     output's project.
 
     `grades` is {net name: (connected, disconnected pads, joins needed)} of
-    every net with two pads or more on the board, on the fill model."""
+    every net with two pads or more on the board, on the fill model;
+    `open_nets` the names of the open ones, by KiCad's word where hand_on_best
+    has had it."""
 
     def __init__(self, pcb_data, output_file, results_data, write_model,
                  before=None, **about):
@@ -95,6 +97,7 @@ class LapBoard:
         if before is not None:
             before._graded = (None, None, None)       # (its board is done with)
         self.grades = {name[i]: g for i, g in grades.items()}
+        self.open_nets = [n for n, g in self.grades.items() if not g[0]]
         self.pours = {name.get(z.net_id) for z in pour_zones(board.zones)}
         self.vias = len(board.vias)
         self.track = round(sum(math.hypot(s.end_x - s.start_x,
@@ -189,6 +192,7 @@ def hand_on_best(boards, verified, asked, audit, exact, takes,
 
     def key(b, kicad, refused=False):
         g = b.graded(kicad)
+        b.open_nets = [n for n, e in g.items() if not e[0]]
         return (2 * refused + (not takes(g)),) + b.key(g)
     keys = [key(b, whole) for b in boards]
 

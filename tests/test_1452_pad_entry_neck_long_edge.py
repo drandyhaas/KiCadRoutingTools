@@ -23,7 +23,7 @@ Checks:
      at the routed 0.2 mm, copper at 0.5 mm, nothing below the 0.25 mm
      request, and every piece under 0.5 mm within the allowance of a pad of
      the net, at most the allowance of it at any one pad.
-  4. End to end, ``off``, net at 1.2 mm (no 1.2 mm track can land within the
+  4. End to end, ``off``, net at 1.6 mm (no 1.6 mm track can land within the
      allowance of the pin): the pin stays open, the log says why (span and
      allowance), and no hint advises a smaller track.
 
@@ -167,8 +167,8 @@ try:
     check("the fine-pitch pin's entry is the narrow part",
           per_pad[f"U1.{fine.pad_number}"] > 0, str(per_pad))
 
-    print("4. off, net at 1.2 mm: refused, and said so")
-    out, log = route(tmp, 1.2)
+    print("4. off, net at 1.6 mm: refused, and said so")
+    out, log = route(tmp, 1.6)
     r = run_check([sys.executable, '-X', 'utf8', tool('check_connected.py'), out,
                    '--nets', 'VCC'])
     check("the pin stays open", 'Disconnected' in r.stdout, r.stdout[-300:])

@@ -207,12 +207,12 @@ def main():
         # (the pad fills the pocket. GND's pad above is at the edge: B can only pass below the pocket, where A runs from edge
         # to edge)
         build(board, own=2.9, edge='GA', without='G3')
-        was, necks, more = parsed(board), X.NECKS, X.MORE
-        X.NECKS = 1             # (asked for further necks, it finds a long one round B's end)
+        was, necks, more = parsed(board), X.WAYS, X.MORE
+        X.WAYS = 1             # (asked for further necks, it finds a long one round B's end)
         try:
             out, log = run(board, ('A', 'B'))
         finally:
-            X.NECKS = necks
+            X.WAYS = necks
         now, left = parsed(board), links(board)
         moved = [n for n in 'AB' if copper(now, n) != copper(was, n)]
         check('8. the route in the way of the one laid again is laid again with it', out['whole'] == ['GND'] and not left
@@ -221,11 +221,11 @@ def main():
         # (GND's pad above is not at the edge: B goes round it, and the two pads of GND are ringed together. One neck asked
         # of each place, and in the small box alone: B has no way far round)
         build(board, own=2.9)
-        X.NECKS, X.MORE = 1, -1
+        X.WAYS, X.MORE = 1, -1
         try:
             out, log = run(board, ('A', 'B'))
         finally:
-            X.NECKS, X.MORE = necks, more
+            X.WAYS, X.MORE = necks, more
         left = links(board)
         check('9. a place cut off by a route laid again is joined in turn', out['repaired'] == ['GND'] and not left,
               f"open after: {left}; {log[-1:]}")

@@ -132,6 +132,11 @@ Engine parameters and defaults:
   resolves, the floors and the copper-to-hole distance are the live board's, and a
   plan of one route step lays the command's copper and leaves the project as it came
   (#2244).
+- `test_open_nets_gui.py` — a net every pass of a route step leaves open, asked
+  together with the route in its way at the step's end (`pour_cut_exchange.py`):
+  by `route.py` and by a plan in the real dialog, on a small board built for it.
+  The plugin asks, joins the net, and the open board holds the command's copper to
+  the piece: the route it took up is gone, both nets are laid anew. Seconds.
 - `test_edge_descent_gui.py` — a net the board is too narrow for at its own edge
   distance comes nearer to the edge by a plan as by `route.py`: the same copper after
   two steps and the same rules file, and a finished result's rule taken over by the
