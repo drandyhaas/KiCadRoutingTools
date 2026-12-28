@@ -6727,6 +6727,8 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
             # (candidate, why it did not make it) for each one that ran or
             # could not, in ladder order: the verdict line below (#1576)
             not_made = []
+            # the nets a candidate was refused for coming too near
+            refused = set()
 
             # No-swap candidate: the natural geometry, valid when its P/N
             # (incl. bare-pad target stubs) do not actually cross. It lays
@@ -6739,6 +6741,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                 forced_source_dir=forced_source_dir,
                 forced_target_dir=forced_target_dir,
                 swap_allowed_ends=swap_allowed_ends, force_no_swap=True)
+            refused.add((no_swap or {}).get('graze_net_id'))
             if not no_swap or no_swap.get('failed') or no_swap.get('probe_blocked'):
                 not_made.append(('no swap', _ladder_failure_text(no_swap, pcb_data)))
             elif _pn_tracks_cross_full(no_swap.get('new_segments', []),
@@ -6756,6 +6759,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                     forced_source_dir=forced_source_dir,
                     forced_target_dir=forced_target_dir,
                     swap_allowed_ends=swap_allowed_ends, force_swap=True)
+                refused.add((swap_result or {}).get('graze_net_id'))
                 if swap_result and not swap_result.get('failed') and not swap_result.get('probe_blocked'):
                     spent_iterations += swap_result.get('iterations', 0)
                     candidates.append(('pad swap', swap_result))
@@ -6782,6 +6786,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                     forced_source_dir=forced_source_dir,
                     forced_target_dir=forced_target_dir,
                     swap_allowed_ends=(), **flip_kwargs)
+                refused.add((retry or {}).get('graze_net_id'))
                 if not retry:
                     not_made.append((flip_name, _ladder_failure_text(retry, pcb_data)))
                     continue
@@ -6820,6 +6825,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                 # a false positive: no swap was wanted, so none was denied.
                 if policy_denied and best_name != 'no swap':
                     best['polarity_swap_denied'] = True
+                best['refused_at'] = sorted(refused - {None})
                 return best
 
             # The last rung: cross the legs at a layer change, the way a
@@ -6833,6 +6839,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                                    unrouted_stubs, xo_nat, route_diff_pair_with_obstacles)
                 if xo is not None:
                     xo['iterations'] = spent_iterations + xo.get('iterations', 0)
+                    xo['refused_at'] = sorted(refused - {None})
                     return xo
                 not_made.append(('crossover', 'no site along the path routed'))
             else:
@@ -6872,6 +6879,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
             for name, why in not_made:
                 print(f"    {name}: {why}")
             return {
+                'refused_at': sorted(refused - {None}),
                 'failed': True,
                 'polarity_skip': True,
                 'polarity_swap_denied': policy_denied,

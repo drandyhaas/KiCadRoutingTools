@@ -337,6 +337,18 @@ def pair_length_mm(rec: Dict) -> float:
     return max(rec.get('length_p_mm') or 0.0, rec.get('length_n_mm') or 0.0)
 
 
+def way_asked_mm(state, pair_name, pair, results) -> float:
+    """What the way of a laid pair asks for, in mm: a mm where its two lines do not
+    run side by side counts twice, as the way of two single lines does.
+    `results` {net id: its route result}, for the pair's two."""
+    from pair_geometry import PairGeometry, pair_frame
+    config = pair_frame(state, pair).config
+    geom = (state.pair_diff_geom or {}).get(pair.p_net_id) or PairGeometry(config.track_width, config.diff_pair_gap)
+    rec = measure_pair_copper(state.pcb_data, [(pair_name, pair)], results, lambda _pair: geom.widest())[pair_name]
+    mm = pair_length_mm(rec)
+    return 2 * mm - min(mm, rec.get('coupled_mm') or 0.0)
+
+
 def coupled_share(coupled_mm: float, length_mm: float) -> float:
     """#1429: coupled_mm / length_mm, capped at 1 (KiCad's measure counts a
     span once per facing partner segment, so the sum can exceed the length);
