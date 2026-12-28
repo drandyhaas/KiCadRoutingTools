@@ -2437,6 +2437,9 @@ def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
     Returns (tracks, vias, failed_nets)."""
     from net_keepouts import no_vias_held
     speaks = rules_said.speaks()
+    if speaks:                              # (a step of its own; a route run holds the drawn openings as regions)
+        from mask_artwork import reach_as_drawn
+        reach_as_drawn(pcb_data)
     with no_vias_held(pcb_data, via_span, via_span_type):
         with rules_said.spoken_for():       # (the methods' own reads leave the report to the end)
             result = _qfn_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type, method)

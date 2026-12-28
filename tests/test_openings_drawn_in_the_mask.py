@@ -26,7 +26,11 @@ kept out of that.
    goes round a hole's, and through where there is no other way; a pad of mask alone is closed to the others where a net's
    pad stands in it (a solder jumper), and is no wall where none does (a probe's spot on a track), but for a via;
 8. KiCad itself finds nothing on the boards of 3 and 7 where the net went round, and something on those of 6 and 7 where it went
-   on (where kicad-cli is installed).
+   on (where kicad-cli is installed);
+9. what a library draws round a pad by strokes on the mask layer is that pad's own opening: its reach is as wide as the farthest corner
+   drawn, with the board's margin; not a field half a millimetre off or more, nor strokes as far as the next pad of another net, nor what
+   two nets' pads stand in. A fan-out keeps out of it: a part with 64 pins and such strokes is led out as well as without, with nothing
+   of another net in them.
 """
 import contextlib
 import io
@@ -378,6 +382,59 @@ def main():
                 ['NPTH', 'NPTH', 'Track', 'Track'], [('A', 'the opening round a hole of H1 on F.Mask', 'track')] * 2), got)
         else:
             print('SKIP 8. no kicad-cli here')
+
+        # 9
+        from math import cos, hypot, radians, sin
+        from mask_artwork import reach_as_drawn
+
+        def strokes(x, y, w, h, over, wide=0.16):
+            """four lines round a pad of W x H at (X, Y), their outer edge OVER past it"""
+            hx, hy = w / 2 + over - wide / 2, h / 2 + over - wide / 2
+            c = [(x + i * hx, y + j * hy) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            return [f'(fp_line (start {p[0]:.4f} {p[1]:.4f}) (end {q[0]:.4f} {q[1]:.4f}) (stroke (width {wide}) (type solid)) (layer "F.Mask"))'
+                    for p, q in zip(c, c[1:] + c[:1])]
+        b = RoutingBoard(w=40, h=20)
+        part(b, 'U1', 10, 10, [('1', 0, 0, 'A', 1, 0.3, TOP), ('2', 0, 1, 'B', 1, 0.3, TOP), ('3', 0, 1.5, 'C', 1, 0.3, TOP)],
+             strokes(0, 0, 1, 0.3, 0.12) + strokes(0, 1, 1, 0.3, 0.19))
+        part(b, 'SW1', 25, 10, [('1', 0, 0, 'A', 1, 1, TOP), ('2', 6, 0, 'B', 1, 1, TOP)], [rect(0, 0, 2.2, 2.2)])
+        part(b, 'JP1', 35, 10, [('1', -0.7, 0, 'A', 1, 1, TOP), ('2', 0.7, 0, 'B', 1, 1, TOP)], [rect(0, 0, 2.6, 1.2)])
+        got = []
+        for margin in (0.0, 0.05):
+            pcb = parse_kicad_pcb(put(work, f'strokes{margin}', b, margin))
+            n = reach_as_drawn(pcb)
+            got.append((n, {f'{r}.{p.pad_number}': round(p.mask_reach, 2) for r in ('U1', 'SW1', 'JP1') for p in pcb.footprints[r].pads if p.mask_reach > 0}))
+        far = hypot(0.04, 0.04) + 0.08              # (the strokes' ends are round)
+        check('9. strokes round a pad are its own opening, to their corner', got == [(1, {'U1.1': round(far + m, 2)}) for m in (0, 0.05)], got)
+
+        import subprocess
+        fixture, ref, led = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'kicad_files', 'tigard'), 'U3', {}
+        given = parse_kicad_pcb(fixture + '.kicad_pcb').footprints[ref]
+        with open(fixture + '.kicad_pcb', encoding='utf-8') as f:
+            text = f.read()
+        i = text.rfind('(footprint', 0, text.index(f'"{ref}"'))
+        end, depth = i, 0
+        while depth or end == i:
+            depth += {'(': 1, ')': -1}.get(text[end], 0)
+            end += 1
+        c, s, drawn = cos(radians(given.rotation)), sin(radians(given.rotation)), []
+        for p in given.pads:
+            if p.net_id and min(p.size_x, p.size_y) < 1:
+                dx, dy, turned = p.global_x - given.x, p.global_y - given.y, round(given.rotation) % 180 == 90
+                drawn += strokes(dx * c - dy * s, dx * s + dy * c, *((p.size_y, p.size_x) if turned else (p.size_x, p.size_y)), 0.12)
+        for name, more in (('plain', []), ('drawn', drawn)):
+            file = os.path.join(work, f'fan_{name}.kicad_pcb')
+            with open(file, 'w', encoding='utf-8') as f:
+                f.write(text[:end - 1] + '\n'.join(more) + text[end - 1:])
+            r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py_router', 'qfn_fanout.py'),
+                                file, '--output', file[:-10] + '_out.kicad_pcb', '--component', ref, '--width', '0.1', '--clearance', '0.1'],
+                               capture_output=True, text=True, encoding='utf-8')
+            said = [json.loads(line[14:]) for line in r.stdout.split('\n') if line.startswith('JSON_SUMMARY: ')]
+            if not said:
+                raise SystemExit(f'BROKEN TEST: qfn_fanout.py said nothing (exit {r.returncode}): {(r.stdout + r.stderr)[-600:]}')
+            out = parse_kicad_pcb(file[:-10] + '_out.kicad_pcb')
+            new = len(out.segments) + len(out.vias) - len(parse_kicad_pcb(file).segments) - len(parse_kicad_pcb(file).vias)
+            led[name] = said[-1]['escaped'], new > 50, len([1 for r in mask_openings.rows_of(out, out.segments, out.vias) if (r.get('opening') and r['opening'].owner == ref)])
+        check('9. a fan-out leaves nothing in the strokes round other nets\' pads', led['drawn'][0] == led['plain'][0] > 30 and led['drawn'][1:] == (True, 0), led)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print('\n' + ('ALL PASS' if not FAILS else f'{len(FAILS)} FAILED: ' + '; '.join(FAILS)))

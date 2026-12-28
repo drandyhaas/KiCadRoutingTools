@@ -1643,7 +1643,8 @@ Notes:
   pad, a track or another pour, and of the bare ring round an unplated hole.
 - Copper already on the board is left where it is; only the copper a run lays is kept out.
 - It reaches every engine that builds its map with the shared keep-out stamper: single-ended and
-  differential-pair routing and the plane steps. The BGA/QFN fanouts and the bus step do not read it.
+  differential-pair routing and the plane steps. The bus step does not read it, nor do the BGA/QFN fanouts, but
+  for the opening that a library draws round each pad by strokes: that is the pad's own to them.
   `--no-mask-keepouts` is on route.py only; use it on a board whose mask art is MEANT to show
   the copper routed under it.
 - **A pad's opening, to the other nets.** Where a pad's mask expansion (its own, its footprint's

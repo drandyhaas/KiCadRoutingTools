@@ -57,7 +57,8 @@ shape where a net's pad stands in it, and a probe's spot on a track where none d
 
 Scope: the keep-outs reach the consumers that read `routing_keepouts` (the
 obstacle stamper, hence every engine that builds a map with it, and the
-octolinear smoother). The bridges and welds laid after the search
+octolinear smoother). The fan-outs, which ask each pad how far to keep off it,
+get what a library draws round its pads that way (`reach_as_drawn`). The bridges and welds laid after the search
 (copper_keepout_gate) read the rule areas only, and the GUI reads the artwork
 from the saved board file.
 """
@@ -513,6 +514,38 @@ def board_drawn_openings(pcb_data) -> List[DrawnOpening]:
     """The openings drawn in the board's solder mask, read with its artwork (`board_mask_artwork`)."""
     board_mask_artwork(pcb_data)
     return getattr(pcb_data.board_info, 'mask_drawn', None) or []
+
+
+def reach_as_drawn(pcb_data) -> int:
+    """THE OPENING THAT A LIBRARY DRAWS ROUND EACH PAD, by strokes on the mask layer, is that pad's own: its `Pad.mask_reach` becomes as
+    wide as the farthest point of what is drawn round it, with the board's mask margin, which KiCad gives a drawn shape. For the fan-outs,
+    which ask each pad how far to keep off it and know no regions. Not where that is more than OWN_MARGIN, nor where it is as far as the
+    part's next pad of another net: nothing could leave that one any more. How many pads it changed"""
+    from shapely import get_coordinates, points, union_all
+    from shapely.geometry import Polygon
+    from net_keepouts import _pad_copper_rings
+    from paste_apertures import pad_on_copper_side
+    bi, by = pcb_data.board_info, {}
+    if getattr(bi, 'mask_keepouts', None) is False:
+        return 0
+    for o in board_drawn_openings(pcb_data):
+        if len(o.nets) == 1 and o.kind not in ('hole', 'land') and o.owner in pcb_data.footprints:
+            by.setdefault((o.owner, o.layer), []).append(o)
+    more, changed = max(0.0, getattr(bi, 'mask_to_copper_clearance', 0.0) or 0.0), set()
+    for (ref, cu), its in sorted(by.items(), key=lambda t: t[0]):
+        pads = [(p, union_all([Polygon(ring) for ring in _pad_copper_rings(p)])) for p in pcb_data.footprints[ref].pads if pad_on_copper_side(p, cu)]
+        for o in its:
+            corners = points(get_coordinates(o.shape))
+            far, k = min(((float(copper.distance(corners).max()), k) for k, (p, copper) in enumerate(pads)
+                          if p.net_id in o.nets and o.shape.intersects(copper)), default=(0.0, None))
+            reach = far + o.grown + more
+            if k is None or not pads[k][0].mask_reach + 1e-6 < reach <= OWN_MARGIN:
+                continue
+            pad, copper = pads[k]
+            if reach < min((copper.distance(c) for q, c in pads if q.net_id != pad.net_id), default=math.inf):
+                pad.mask_reach = reach
+                changed.add(id(pad))
+    return len(changed)
 
 
 def closed_to_others(pcb_data, least: float) -> List[Tuple[DrawnOpening, FrozenSet[int], List[tuple]]]:
