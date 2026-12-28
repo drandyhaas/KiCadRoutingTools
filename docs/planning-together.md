@@ -73,7 +73,8 @@ it.)
    may the middle of a via stand here. It holds the rules the ordinary search
    holds: clearances, also those of a rule area, a layer or a hole; the distance
    between holes; keep-outs, also those that bind only some nets; the board's
-   edge. The ground round a net tie is open to the nets it joins.
+   edge. The ground round a net tie is open to the nets it joins, and a pad of another part
+   that a net's own pad lies on (a net tie on a shunt's pad) to that net.
 2. **Round 1.** Each net finds its cheapest way. A track costs its length times
    the price of its layer; a via costs as much as 7.5 mm of track
    (`--via-cost`). A net with more than two pads grows as a tree, one leg after
@@ -94,7 +95,8 @@ it.)
    That via is a small route of the same plan, from the pad to the pour: within
    1 mm where there is room, up to 5 mm where not. So it is not laid later on
    ground a signal has already taken. Neighbouring pads of one net may share a
-   way and a via.
+   way and a via. A pin beside the thermal pad of its own part gets no via if both are
+   of one net: a short track joins the two, and the ground beside the next pin stays free.
 6. **Power nets and nets with many pads.** For a power net that has a width of its
    own, no pour and three pieces or more to join, the plan first finds the way it
    would take alone, and keeps the room for its width: other nets pay more to run
@@ -133,12 +135,14 @@ poured net that needs a via. A run of one net alone is planned too where that ne
 a width of its own, a supply of `--power-nets-widths` for one: the plan finds the way
 that is narrow over as little as possible. A net that a `.kicad_dru` rule holds to a
 wider track than the run's is planned with so much more clearance as it is wider, and
-drawn at the rule's width on each layer. Any other net alone is the ordinary search's,
-as these are:
+drawn at the rule's width on each layer. So is a net for which a rule names an optimum
+(`opt`) by layer, in a run that is told no `--track-width`: the least the rule allows is
+kept free for it on every layer, and it is drawn at the optimum wherever that fits. Any
+other net alone is the ordinary search's, as these are:
 
 | Left to the search | Why |
 |---|---|
-| A net held to a width above the run's track along its whole length: an impedance, a power net under `--no-power-tap-neckdown`, any wider net under `--escalation off` | The plan finds its ways at the run's track width |
+| A net held to a width above the run's track along its whole length: an impedance or a tuning profile, a power net under `--no-power-tap-neckdown`, any wider net under `--escalation off` | The plan finds its ways at the run's track width |
 | A net a `.kicad_dru` rule gives a larger via, or keeps off a layer | The plan has the run's via and the run's layers for all |
 | A net under a [keep-away](configuration.md#proximity-penalty-options) rule | Its price depends on whose copper is near. `--keep-away "/CLK:*:0.5"` has every net on one side and leaves the plan none: name the nets that matter |
 | The smaller of two groups of nets that a `.kicad_dru` rule keeps farther apart than their net classes do | The larger group stays in the plan |
@@ -206,6 +210,7 @@ Further lines:
 
 | Line | Meaning |
 |---|---|
+| `..., N of them a track to the large pad of its part` | Pins joined to the thermal pad beside them, with no via of their own |
 | `... left to the plane step: GND at C3.2` | The plan found no place for this pad's via. The plane finalize at the end of the run looks for one |
 | `Plan: pass 1 over the pads not joined with the plan's routes laid: ...` | Step 7: which pads the routes would have cut off their pour |
 | `Plan: N of M piece(s) of a pour off its main body joined to it by the same plan` | A pour lies in pieces, and the plan joined them |

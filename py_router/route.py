@@ -1112,6 +1112,8 @@ def _ship_via_protection962(pcb_data, output_file, return_results, results_data,
                 results_data['via_in_pad'] = record
         elif output_file and os.path.exists(output_file):
             record = fab_notes.ship_via_protection_file(output_file, input_snapshot, 'route')
+            from net_tie_order import put_first
+            put_first(output_file)
     except Exception as e:                                       # noqa: BLE001
         print(f"  (via protection stamp skipped: {type(e).__name__}: {e})")
         record = None
@@ -5243,10 +5245,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # (But for the ways held free to a converter's coil: what is still open when
     # this run's own routing is done may take one, a thin switch node being the
     # lesser harm.)
-    from net_keepouts import attach as _nk_attach, graded as _nk_graded
+    from net_keepouts import attach as _nk_attach, graded as _nk_graded, handed_on as _nk_handed_on
     _nk_attach(pcb_data, net_keepouts if net_keepouts is not None
                else getattr(getattr(config, 'rules', None), 'net_keepouts', None))
-    _reconcile_kwargs['net_keepouts'] = _nk_graded(pcb_data)
+    _reconcile_kwargs['net_keepouts'] = _nk_handed_on(pcb_data)
     # #1678 / #1676: a nested run reads the output, whose .kicad_dru sibling
     # does not exist yet, so it carries what this run resolved.
     if edge_floors is not None:
@@ -8122,7 +8124,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         # #1491: the class/type-scoped rules this call honoured, and each
         # relaxing one another routed net held at its class value
         _sc = getattr(config, 'scoped_clearance', None)
-        if _sc is not None:
+        if _sc is not None and _sc.sc.rules:
             from kicad_dru import scoped_clearance_report
             _dr['scoped_clearance'] = {'rules': _sc.sc.names,
                                        'held_up': scoped_clearance_report(config)}
@@ -9774,8 +9776,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     net_ids_by_name=oracle_net_ids_by_name(pcb_data.nets))
                 print(f"  [finalize timing] oracle leg: "
                       f"{_time9.time() - _t9:.1f}s")
-                # A pour piece the oracle could not weld back because a
-                # route of this run cut it off: that route moves round it
+                # A pour piece the oracle could not weld back because
+                # routes of this run ring it off: a neck through the ring,
+                # and the routes it crosses laid again round it
                 # (pour_cut_exchange, a transaction kept only on KiCad's
                 # verdict). It edits the oracle's board and returns its
                 # copper in the oracle's keys: the GUI merges it below the
@@ -9794,6 +9797,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                             net_ids_by_name=oracle_net_ids_by_name(
                                 pcb_data.nets))
                         if _cut9['tried']:
+                            print(f"  [finalize timing] cut-piece repair: "
+                                  f"{_cut9['time']:.1f}s, {_cut9['tried']} "
+                                  f"tries")
                             summary['pour_cut_exchange'] = {
                                 k: _cut9[k] for k in ('repaired', 'tried',
                                                       'time')}
@@ -11817,7 +11823,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 area=getattr(config, 'area_clearance', None))
             _forced_left = audit_forced(_shipped_pcl)
             mask_openings.set_reach(_shipped_pcl.footprints, pcb_data.board_info)
-            _in_mask_left = mask_openings.audit_shipped(_shipped_pcl, _mask_had)
+            _in_mask_left = mask_openings.audit_shipped(_shipped_pcl, _mask_had, ran_on=pcb_data)
 
     # #1896: how many plane-net pads each tap via serves, on the board this
     # run ships -- every via a pad of a net the plane finalize served reaches
@@ -13629,8 +13635,9 @@ For differential pair routing, use route_diff.py:
               "output is the input board, project and rules included)")
 
     # Castellated landings (run-6 fix 1.7): pull track ends that landed inside
-    # a castellated pad's edge-clearance zone back to the pad's inner reach.
-    # No-op on boards without pad_prop_castellated pads or an edge rule.
+    # a castellated pad's edge-clearance zone back to the pad's inner reach,
+    # and those in any other pad that reaches out of the zone. No-op without an
+    # edge rule.
     # (nor in the finishing step, which moves no track: --rails-only)
     if not args.skip_routing and not args.rails_only and args.output_file \
             and not _gate_reverted \

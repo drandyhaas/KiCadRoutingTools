@@ -736,13 +736,16 @@ def apply_castellated_landing_retract(board, board_edge_clearance):
             return 0
         # Match live tracks by rounded endpoints + net, the same key style as
         # the planes tab's cleanup applier.
-        moves = {}
-        for s, end, nx, ny in delta.moves:
+        moves, gone = {}, set()
+        for s, end, nx, ny in [*delta.moves, *((s, None, 0, 0) for s in delta.removed)]:
             k = (round(s.start_x, 3), round(s.start_y, 3),
                  round(s.end_x, 3), round(s.end_y, 3), s.net_id)
-            moves[k] = (end, nx, ny)
+            if end is None:
+                gone.add((*k, s.layer))
+            else:
+                moves[k] = (end, nx, ny)
         moved = 0
-        for item in board.GetTracks():
+        for item in list(board.GetTracks()):
             if item.Type() != pcbnew.PCB_TRACE_T:
                 continue
             k = (round(pcbnew.ToMM(item.GetStart().x), 3),
@@ -750,6 +753,9 @@ def apply_castellated_landing_retract(board, board_edge_clearance):
                  round(pcbnew.ToMM(item.GetEnd().x), 3),
                  round(pcbnew.ToMM(item.GetEnd().y), 3),
                  item.GetNetCode())
+            if (*k, board.GetLayerName(item.GetLayer())) in gone:
+                board.Delete(item)
+                continue
             mv = moves.get(k)
             if mv is None:
                 continue
@@ -767,8 +773,8 @@ def apply_castellated_landing_retract(board, board_edge_clearance):
             moved += 1
         if moved:
             board.SetModified()
-            print(f"  Castellated landings: {moved} track end(s) retracted "
-                  f"inside the edge-clearance zone (pad_prop_castellated)")
+            print(f"  Landings at the board's edge: {moved} track end(s) taken back in their pads out of the "
+                  f"edge-clearance zone")
         return moved
     except Exception as e:
         print(f"  (skipped castellated-landing retract: {e})")
@@ -827,6 +833,32 @@ def bar_the_pour(zone):
     zone.SetDoNotAllowFootprints(False)
 
 
+def order_net_ties(board):
+    """The command line's `net_tie_order.put_first` on the live board: the
+    tracks and vias at the pads of a net tie stand before those pads in the
+    order of uuids, the only one KiCad's DRC asks for the tie in. A uuid can be
+    set from Python from KiCad 10.0.6 on; before that the copper stays as it is
+    and the count of what KiCad may report is printed. Their number."""
+    try:
+        import pcbnew
+        if not any(fp.IsNetTie() for fp in board.GetFootprints()):
+            return 0
+        from kicad_parser import build_pcb_data_from_board
+        from net_tie_order import behind_on, uuid_before
+        first = {item.uuid: u for item, u in behind_on(build_pcb_data_from_board(board), board.GetFileName())}
+        its = [t for t in board.GetTracks() if t.m_Uuid.AsString() in first]
+        if its and not hasattr(its[0], 'SetUuid'):
+            print(f"{len(its)} track(s) and via(s) at net ties stand after the pad in KiCad's order: its DRC may report a short of "
+                  f"two nets there, which the part allows. (KiCad 10.0.6 and later let a plugin change that.)")
+            return 0
+        for t in its:
+            t.SetUuid(pcbnew.KIID(uuid_before(first[t.m_Uuid.AsString()])))
+        return len(its)
+    except Exception as e:                                       # noqa: BLE001
+        print(f"(net-tie order skipped: {e})")
+        return 0
+
+
 def refill_all_zones(board):
     """Re-fill EVERY copper zone, then rebuild connectivity -- the ONLY safe
     way to register freshly added copper while filled zones exist (#362).
@@ -856,6 +888,7 @@ def refill_all_zones(board):
         if zones:
             pcbnew.ZONE_FILLER(board).Fill(zones)
         board.BuildConnectivity()
+        order_net_ties(board)
         return len(zones)
     except Exception as e:
         print(f"(zone refill skipped: {e})")
@@ -899,16 +932,17 @@ def live_footprints_by_key(board):
 
 
 def move_copper_text_off_copper_board(board):
-    """Move board-level text (PCB_TEXT, PCB_TEXTBOX) off copper layers on the
-    live pcbnew board -- the GUI twin of
+    """Move text off copper layers on the live pcbnew board, the board's own
+    (PCB_TEXT, PCB_TEXTBOX) and its parts' (their texts, and their fields drawn
+    on the board) -- the GUI twin of
     kicad_writer.move_copper_text_to_silkscreen (#2104).
 
     Both fronts ask `kicad_parser.copper_text_destination` with the layer's
     file token: F.Cu -> F.SilkS, B.Cu -> B.SilkS, any inner copper layer
     -> Cmts.User. A knockout text keeps its knockout flag (SetLayer does not
     touch it). Matched by GetClass, never isinstance: a PCB_TEXTBOX is a
-    PCB_SHAPE and a dimension is a PCB_TEXT in pcbnew's class tree. Footprint
-    text is not touched. Returns the number of texts moved.
+    PCB_SHAPE and a dimension is a PCB_TEXT in pcbnew's class tree. A hidden
+    text of a part is not drawn and stays. Returns the number of texts moved.
     """
     from kicad_parser import copper_text_destination, pcbnew_layer_maps
 
@@ -919,9 +953,10 @@ def move_copper_text_off_copper_board(board):
     by_name = {name: lid for lid, name in id_to_name.items()}
 
     moved = 0
-    for drawing in board.GetDrawings():
-        if drawing.GetClass() not in ('PCB_TEXT', 'PCB_TEXTBOX'):
-            continue
+    texts = [d for d in board.GetDrawings() if d.GetClass() in ('PCB_TEXT', 'PCB_TEXTBOX')]
+    for fp in board.GetFootprints():
+        texts += [t for t in (*fp.GetFields(), *(g for g in fp.GraphicalItems() if g.GetClass() == 'PCB_TEXT')) if t.IsVisible()]
+    for drawing in texts:
         dest = copper_text_destination(get_layer_name(drawing.GetLayer()))
         if dest and dest in by_name:
             drawing.SetLayer(by_name[dest])

@@ -469,9 +469,10 @@ class PairRules:
     per-layer rules (#498), the rules scoped by net class, item type or net name (#1491), the track rules (#735) --
     each pair of items priced through the route steps' own resolver (kicad_dru.install_pair_rule_channels' verdicts,
     GridRouteConfig.pad_pair_clearance_before_override for a pad) from the value the net classes give the pair -- and
-    the rules bound to one part (#2071): the keep-outs round its pads the route steps keep out of
-    (net_keepouts.derive_part_clearance_keepouts), judged by check_drc's own gate. ``for_step`` answers None on a
-    board with none of them, and the guard prices every pair at its classes alone, as it always has."""
+    the rules bound to one part (#2071) and those that keep the hole of a via off a pad (#2303): the keep-outs round
+    the pads the route steps keep out of (net_keepouts.derive_part_clearance_keepouts, derive_hole_spacings), judged by
+    check_drc's own gate. ``for_step`` answers None on a board with none of them, and the guard prices every pair at its
+    classes alone, as it always has."""
 
     _TT = (('track',), ('track',))
 
@@ -493,9 +494,12 @@ class PairRules:
     @classmethod
     def for_step(cls, pcb_data, step, nc):
         """The rules of the board's sibling .kicad_dru at the step's sizes and net classes, or None where it has none
-        that could move a pair off its classes' value (no file; only size, width or hole rules)"""
+        that could move a pair off its classes' value (no file; only size, width or hole rules). And what the openings of
+        vias ask on a board that leaves them open (mask_openings.OpenVias), a rules file or none"""
+        from mask_openings import open_vias
         path = getattr(pcb_data, 'source_path', '') or ''
-        if not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
+        opened = open_vias(pcb_data) is not None
+        if not opened and (not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru')):
             return None
         from kicad_dru import install_layer_clearances, install_pair_rule_channels
         from routing_config import GridRouteConfig
@@ -508,10 +512,13 @@ class PairRules:
         dr = getattr(cfg, 'rules', None)
         if dr is not None:
             try:
-                from net_keepouts import derive_part_clearance_keepouts
-                kos = derive_part_clearance_keepouts(dr, pcb_data)
+                from net_keepouts import derive_hole_spacings, derive_part_clearance_keepouts
+                kos = derive_part_clearance_keepouts(dr, pcb_data) + derive_hole_spacings(dr, pcb_data)
             except Exception as e:                                  # noqa: BLE001
-                print(f"QFN lattice method: the part-scoped clearance rules not read ({e})", flush=True)
+                print(f"QFN lattice method: the rules on the pads of a part not read ({e})", flush=True)
+        if opened:
+            from net_keepouts import derive_mask_openings
+            kos += [k_ for k_ in derive_mask_openings(pcb_data) if k_.get('part_clearance')]
         if not (cfg.layer_clearances or v.live or kos):
             return None
         sc = cfg.scoped_clearance
@@ -532,9 +539,13 @@ class PairRules:
             out.append('per-layer (#498) ' + ', '.join(f'{l}:{c:g}' for l, c in sorted(self.cfg.layer_clearances.items())))
         if self.v.live:
             out.append(self.v.describe().replace('.kicad_dru: ', '').replace(' held by this escape (#1565)', ''))
-        if self.part_kos:
-            out.append(f"{len({k_['rule'] for k_ in self.part_kos})} part-scoped (#2071)")
-        return '; '.join(out)
+        for what, holes in (('part-scoped (#2071)', False), ('of the hole of a via to a pad (#2303)', True)):
+            n = len({k_['rule'] for k_ in self.part_kos if ('pad_net' in k_) == holes and not k_.get('mask_opening')})
+            if n:
+                out.append(f"{n} {what}")
+        if any(k_.get('mask_opening') for k_ in self.part_kos):
+            out.append('the mask openings of vias the board leaves open')
+        return '; '.join(filter(None, out))
 
     def seg_seg(self, a, b, base):
         """a track `a` against a track (or a drawn stroke) `b` on its layer, from the classes' `base`"""
@@ -660,7 +671,7 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
     b_vias = [w for w in pcb_data.vias if near(_via_box(w))]
     b_pads = [p for fp in pcb_data.footprints.values() for p in fp.pads if near(_pad_box(p))]
     # (a footprint's drawn stroke is lifted, against a crossing, for the nets of that footprint's own pads it touches)
-    own_lift = CD.graphic_own_pad_nets(pcb_data) if any(getattr(t, 'graphic', False) for t in b_segs) else {}
+    own_lift = CD.graphic_open_nets(pcb_data) if any(getattr(t, 'graphic', False) for t in b_segs) else {}
     # (the board's items and the new ones, one table: kind, object, box, new?)
     table = [('s', t, _seg_box(t), False) for t in b_segs] + [('v', w, _via_box(w), False) for w in b_vias] \
         + [('p', p, _pad_box(p), False) for p in b_pads] \

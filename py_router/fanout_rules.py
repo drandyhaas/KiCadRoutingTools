@@ -231,6 +231,7 @@ def account(pcb_data, parts, tracks, vias, *, clearance: float, track_width: flo
         edge = laid_copper_edge_clearance(pcb_data, laid.lowest)
     _edges(book, rules, pcb_data, laid, edge, refs)
     _holes(book, rules, pcb_data, laid, hole_rows)
+    _own_holes(book, rules, pcb_data, laid)
     _via_rules(book, rules, pcb_data, laid, copper, hole_to_hole)
     from design_rules import unread_spacings
     lays = [t for t, its in (('track', laid.segs), ('via', laid.vias)) if its]
@@ -244,6 +245,28 @@ def account(pcb_data, parts, tracks, vias, *, clearance: float, track_width: flo
     _clearances(book, rules, pcb_data, laid, place, copper, layers, pairwise, clearance)
     book.write(rules)
     return rules
+
+
+def _own_holes(book, rules, pcb_data, laid):
+    """`physical_hole_clearance` rules (#2303): what the hole of each via laid
+    keeps from the pads, its own net's too."""
+    from net_keepouts import audit_items, derive_hole_spacings
+    if not laid.vias:
+        return
+    regions = derive_hole_spacings(rules, pcb_data)
+    names, near = {pcb_data.nets[v.net_id].name for v in laid.vias if v.net_id in pcb_data.nets}, {}
+    for ko, _kind, via in audit_items(pcb_data, (), laid.vias, regions):
+        near.setdefault(ko['rule'], {}).setdefault(id(via), set()).add(ko['name'].rsplit(' (', 1)[-1].split('.')[0])
+    for r in rules.rules:
+        least, r.honoured = (r.constraints.get('physical_hole_clearance') or {}).get('min'), None
+        if least and any(ko['rule'] == r.name and ko['nets'] & names for ko in regions):
+            got = near.get(r.name, {})
+            parts = sorted({ref for refs in got.values() for ref in refs})
+            what = f"physical_hole_clearance min {least:g} mm: "
+            book.note(r, 'physical_hole_clearance', **({'unheld': (
+                f"{what}{len(got)} via(s) of this fan-out {'stands' if len(got) == 1 else 'stand'} nearer a pad of "
+                f"{', '.join(parts[:6])}{' ...' if len(parts) > 6 else ''}: parts the clearance step moves off them")}
+                if got else {'held': f"{what}the hole of no via of this fan-out stands nearer a pad, its own net's included"}))
 
 
 def _count(items) -> str:

@@ -3,6 +3,7 @@ KiCad PCB Writer - Writes routing results to .kicad_pcb files.
 """
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from typing import List, Dict, Tuple, Optional
@@ -63,14 +64,39 @@ def _text_layer_token(block: str):
     return None
 
 
+#: A part's text (`fp_text`, or a field drawn on the board) up to its own layer, a copper one. KiCad writes the place and
+#: the layer right after the words, so nothing but these stands between.
+_WORD = r'(?:"(?:[^"\\]|\\.)*"|[^\s()"]+)'
+_FP_COPPER_TEXT_RE = re.compile(
+    r'(?P<head>\((?:fp_text\s+\w+|property)\s+' + _WORD + r'(?:\s+' + _WORD + r')?(?:\s*\((?:at|unlocked)\b[^()]*\))*\s*)'
+    r'\(layer\s+(?P<q>"?)(?P<layer>(?:F|B|In\d+)\.Cu)(?P=q)(?P<ko>\s+knockout)?\s*\)')
+_HIDDEN_RE = re.compile(r'\(hide\s+yes\s*\)|\shide(?=[\s)])')
+
+
+def _part_text_off_copper(content: str):
+    """(CONTENT with each part's own text on copper moved as board text is, how many). A hidden one is not drawn and stays."""
+    from kicad_parser import copper_text_destination
+    moved = 0
+
+    def on(m):
+        nonlocal moved
+        tail = content[m.end():_sexpr_block_end(content, m.start())]
+        if _HIDDEN_RE.search(re.sub(r'"(?:[^"\\]|\\.)*"', '""', tail)):
+            return m.group(0)
+        moved += 1
+        return f"{m['head']}(layer {m['q']}{copper_text_destination(m['layer'])}{m['q']}{' knockout' if m['ko'] else ''})"
+    return _FP_COPPER_TEXT_RE.sub(on, content), moved
+
+
 def move_copper_text_to_silkscreen(content: str) -> str:
     """
-    Move board-level text (`gr_text`, `gr_text_box`) off copper layers.
+    Move text off copper layers: the board's (`gr_text`, `gr_text_box`) and
+    that of its parts (`fp_text`, and a field drawn on the board).
 
     Text on F.Cu is moved to F.SilkS, text on B.Cu to B.SilkS, and text on
     an inner copper layer to Cmts.User (#2104; the mapping is
     `kicad_parser.copper_text_destination`, which the GUI mover shares).
-    Board text is not modelled as copper, so text left on copper is a short
+    Text is not modelled as copper, so text left on copper is a short
     the router never saw; moving it keeps it visible while taking it out of
     copper. A knockout text keeps its `knockout` token on the new layer.
 
@@ -127,14 +153,17 @@ def move_copper_text_to_silkscreen(content: str) -> str:
 
     # Add remaining content
     result_parts.append(content[last_end:])
+    content, of_parts = _part_text_off_copper(''.join(result_parts))
 
     if count > 0:
         print(f"  Moved {count} text element(s) from copper layers to silkscreen")
     if inner > 0:
         print(f"  Moved {inner} text element(s) from inner copper layers "
               f"to Cmts.User")
+    if of_parts > 0:
+        print(f"  Moved {of_parts} text element(s) of parts off copper layers")
 
-    return ''.join(result_parts)
+    return content
 
 
 # Graphic primitives that make up copper logos/artwork (no net). Functional copper
@@ -1033,6 +1062,27 @@ ZONE_THERMAL_GAP = 0.2
 ZONE_THERMAL_BRIDGE_WIDTH = 0.2
 
 
+def clearance_the_fill_holds(clearance: float) -> float:
+    """CLEARANCE, or the next larger (by 0.1 um) at which KiCad's fill keeps
+    one pour as far from another as its own check asks.
+
+    The fill cuts a pour back from one of a higher priority by that one's
+    outline grown by the clearance, by 5 um that a polygon may stand off an
+    arc and by 0.5 um. A corner is drawn with as many sides as those 5 um ask
+    for, ROUNDED to a whole number, 8 at least: rounded down from just under a
+    half, the middle of a side comes up to 5.6 um in. The check compares two
+    pours to the nanometre and then names KiCad's own fill: 0.107 mm asked,
+    0.106994 there (10.0.6 and 10.0.9)."""
+    error, more = 0.005, 0.0055
+    while clearance > 0:
+        r = clearance + more
+        sides = max(8, round(math.pi / math.acos(1.0 - error / r)))
+        if r * (1.0 - math.cos(math.pi / sides)) <= more:
+            break
+        clearance = round(clearance + 1e-4, 4)
+    return clearance
+
+
 def generate_zone_sexpr(
     net_id: int,
     net_name: str,
@@ -1074,6 +1124,7 @@ def generate_zone_sexpr(
     Returns:
         S-expression string for the zone
     """
+    clearance = clearance_the_fill_holds(clearance)
     # Format polygon points
     pts_lines = []
     for x, y in polygon_points:

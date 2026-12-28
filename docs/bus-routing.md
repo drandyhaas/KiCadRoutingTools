@@ -2,7 +2,7 @@
 
 Some boards have **buses**: dozens of nets that run side by side from one large chip to another -- a DDR memory and its processor, an FPGA and a converter -- or to a row of fine-pitch pins. Routed one net at a time, the first nets take the room the last ones need. The **bus step** (`awx/route_bus.py`) plans such a bus whole before it lays any copper: where each net leaves each chip, in which order and on which layers they run, where each changes layer. Every other ball of those chips gets its way out in the same plan. It runs on the board with its planes poured, before the fanouts; the other steps route the rest.
 
-It is **experimental**, and off unless you ask for it.
+It is **experimental**. `autoroute.py` turns to it by itself where the first sizes of its own chain leave a net open on a board with a bus, and ships the better of the two boards.
 
 ## Buses between two arrays: the topo bus step (experimental)
 
@@ -26,8 +26,8 @@ It prints a `bus` line for each bus it would route and a `not taken` line for ea
 
 | You use | Do this |
 |---|---|
-| [`autoroute.py`](utilities.md#deterministic-plan-router-autoroutepy) | add `--bus-step`. It pours the planes, routes the buses, keeps them only where the board is no worse for it, and does the rest |
-| the plugin's **Auto > Autorouter** tab | tick *Bus step, experimental* |
+| [`autoroute.py`](utilities.md#deterministic-plan-router-autoroutepy) | nothing: where the first sizes of its chain leave a net open that can be routed, it runs once more with the bus step before finer sizes are tried, and the better board ships. With `--bus-step` it runs with the step from the start: it pours the planes, routes the buses, keeps them only where the board is no worse for it, and does the rest. `--no-bus-step`: never |
+| the plugin's **Auto > Autorouter** tab | the same; *Bus step (experimental)* is the choice between the three |
 | the plugin's **Bus** tab | *Run Bus Step*, then *Apply Result to Board* ([below](#in-the-gui-the-bus-tab)) |
 | the [plan-pcb-routing](claude-skills.md#plan-pcb-routing) skill | nothing: it asks `--find` and plans the step itself (its Step 1a) |
 | the command line | the two commands below, on a board whose planes `route_planes.py` has poured |

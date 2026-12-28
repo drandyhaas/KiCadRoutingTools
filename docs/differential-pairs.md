@@ -212,7 +212,11 @@ routed as a **chain** of 2-point legs (`diff_pair_multipoint.py`):
    the obstacle map (own pads AND the previous leg's tracks). So the leg that comes
    to a terminal in the middle is asked first for the side away from the next one,
    and where P and N would arrive the wrong way round there, from the other side of
-   its own pads as well.
+   its own pads as well. A leg's map holds the pads and stubs of the nets still to
+   come as for one track, and the check after the search sees exactly what is too
+   near for the pair, at KiCad's own tolerance. Where that refuses a way of the leg,
+   the leg is asked for once more on a map that holds those nets as the pair needs,
+   and the shorter way is laid.
 4. Polarity is resolved per leg: connector flips at the fresh terminal, and -
    when polarity fixing is enabled - pad swaps at **chain-fresh terminals
    only** (each leg's far terminal; never a shared terminal, which already
@@ -221,7 +225,11 @@ routed as a **chain** of 2-point legs (`diff_pair_multipoint.py`):
 5. If a leg fails (unroutable, or its P/N tracks cross), the attempt's legs
    are ripped out and the next-best chain ordering is tried - the side
    constraints depend on routing order, so a reversed chain can succeed
-   where the forward one wraps itself into a corner.
+   where the forward one wraps itself into a corner. If none is laid and a way was
+   refused as in 3, all are tried once more on the maps that hold the nets still to
+   come as the pair needs; such a chain is laid only where it asks for no more than
+   two single lines would (their straight way twice; of the pair's way a mm counts
+   twice where its lines do not run side by side).
 
 ### Blocked-Terminal Stub Switch (Last Resort)
 

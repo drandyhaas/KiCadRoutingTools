@@ -303,7 +303,7 @@ def carry_mask_artwork(src_pcb, dst_pcb, fn, layer_fn=None):
     from mask_artwork import board_mask_artwork
     art = copy.deepcopy(board_mask_artwork(src_pcb))
     transform_keepouts(art, fn, layer_fn)
-    bi.mask_artwork = art
+    bi.mask_artwork, bi.mask_drawn = art, []            # (the shapes one by one stand in the source's frame)
 
 
 def transform_pad_copper(pad, before, fn, turn=0.0, swapped=False, layer_fn=None):

@@ -14,11 +14,12 @@ pads' nets, saw nothing.
 The rule: the nets a shape touches are the union over its pieces (one shape: the pieces that share its uuid). A shape
 touching pads of two or more nets that no declared tie groups is lifted for none of them, and a track or a via of
 either net beside it is graded as KiCad grades it. A pad's own contact with the shape stays the part's (the footprint
-draws it), and a shape touching one net's pads keeps its lift and its accepted row, as before.
+draws it), and a shape touching one net's pads keeps its accepted row; the router keeps that net off it too where its
+pad has a landing beside it (check_drc.graphic_open_nets), a gap's last question apart.
 
 1. the lift: no piece of the two-net polygon is lifted; the same polygon touching one pad keeps the lift;
 2. the router's map, prepared for the first pad's net: a via beside the two-net polygon has no place; beside the
-   one-pad polygon it has;
+   one-pad polygon neither, but for the last question it has;
 3. check_drc: the via beside the two-net polygon is a violation against the polygon, the pads' own contact with it is
    not; beside the one-pad polygon the via is the part's own copper (no violation), as before.
 4. a shape that COVERS a pad of one net and touches a pad of another (a printed antenna: its feed pad under the
@@ -141,10 +142,14 @@ with tempfile.TemporaryDirectory() as td:
                           via_size=VIA, via_drill=DRILL, grid_step=0.1)
     coord = GridCoord(cfg.grid_step)
 
-    def via_free(tag):
+    def via_free(tag, last=False):
+        from mask_openings import lifted
         _f, pcb = pcbs[tag]
         vx = [v for v in pcb.vias if v.net_id == 1]
         pcb.vias = [v for v in pcb.vias if v.net_id != 1]       # (the place asked, the via not on it)
+        if last:
+            with lifted(pcb):
+                return via_free(tag)
         try:
             obs = quiet(build_base_obstacle_map, pcb, cfg, [1, 2])
             quiet(prepare_obstacles_inplace, obs, pcb, cfg, 1, [1, 2], [], {}, build_layer_map(cfg.layers), {})
@@ -153,7 +158,8 @@ with tempfile.TemporaryDirectory() as td:
         finally:
             pcb.vias += vx
     check('2. the map prepared for net A: no via beside the two-net polygon', not via_free('two'))
-    check('   ...a via beside the one-pad polygon, as before', via_free('one'))
+    check('   ...nor beside the one-pad polygon', not via_free('one'))
+    check('   ...where the last question opens it to the pad\'s net, and not the two-net one', via_free('one', last=True) and not via_free('two', last=True))
 
     # ---- 3: check_drc
     def drc(tag):

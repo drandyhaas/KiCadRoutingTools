@@ -63,7 +63,7 @@ def test_kind_split_and_blame_stash():
 
 
 def test_own_pad_footprint_copper_not_named_for_its_own_net():
-    # #908: a footprint's net-0 copper touching its own pad is lifted from the
+    # #908: a net tie's net-0 copper touching its own pad is lifted from the
     # obstacle map for that pad's net, so the diagnostic must not name it as
     # that net's blocker (moteus_c1 NT5: "net_0(4 track)" on a start cell the
     # bridge did not block). For any other net it still blocks and is named.
@@ -72,7 +72,8 @@ def test_own_pad_footprint_copper_not_named_for_its_own_net():
     bridge = make_seg(5.0, 5.0, 5.0, 5.4, net_id=0, graphic=True,
                       owner_ref='NT9')
     fp = Footprint(reference='NT9', footprint_name='t:t', x=5.0, y=5.0,
-                   rotation=0.0, layer='F.Cu', pads=[pad])
+                   rotation=0.0, layer='F.Cu', pads=[pad],
+                   net_tie_groups=[['1', '2']])
     cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], grid_step=0.1,
                           track_width=0.2, clearance=0.2)
     gx, gy = GridCoord(cfg.grid_step).to_grid(5.1, 5.2)

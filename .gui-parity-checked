@@ -1,3 +1,23 @@
+cc73545f6edbdcee672df855124f0b4b76f70756 2026-12-28 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through cc73545f6: 34fbdcba8..HEAD is, for every board: the autorouter turns to the bus step by itself where a net stays open, before the finer sizes, and keeps the best board so far at its
+  output; a pin beside its part's thermal pad tied to that; copper kept out of every opening of the solder mask (drawn, round a bare hole, round an open via) and off the copper a part draws without a
+  net; text of parts off copper; holes, net ties, pours and track ends at KiCad's own tolerance; capacitors by their pins; an open path on Edge.Cuts an edge where it is drawn; the ground's neck.
+(A) Flags: `--bus-step` of autoroute.py has three answers now (said, said no, not said: by itself), the tab a choice of the same three (BUS_STEP_CHOICES; a box saved ticked reads "from the start").
+  No routing command has a new flag and no other default changed.
+(B) Engine parameters: none new; one config field, pair_laid_again, which only the bus step sets (awx/connect.py): it lays a pair a second time where it bends. Everything else sits where both fronts pass: large_pads, the pad on a foreign pad and the width a rule draws by layer in plan_together.plan_run; the mask's openings and
+  the copper a part draws in install_design_rules (net_keepouts.derive_mask_openings), mask_artwork and check_drc.graphic_open_nets; the last question at half the grid in net_rescue; the neck in
+  batch_route's finalize; a pair's gate and its leg asked again in batch_route_diff_pairs; the capacitors' reach and the smaller via in repair_fanout_clearance, which the Fanout tab calls: its line
+  counts the vias drawn smaller and the capacitors that stand far, and the smaller size reaches the live board with the moved via.
+(C) After the engine: the order of uuids at net ties is put right in the file (net_tie_order.put_first, five mains) and on the live board (gui_utils.order_net_ties; a uuid can be set from Python from
+  KiCad 10.0.6 on, before that the count is printed); the text of parts leaves copper in the writer and in move_copper_text_off_copper_board; a pour is written 0.0001 further off and cut out round a
+  pad listed twice in both (kicad_writer, planes_gui / gui_utils); the ends in a pad at the board's edge by the same delta.
+(D) Parsers: Pad.ring_in_pad, the open path of Edge.Cuts and a board's open vias are read alike by the text parser and build_pcb_data_from_board (tests pin both).
+(E) The Autorouter tab: a second chain stands under the row `with_bus`, Apply works after Stop with the best board so far (AUTOROUTE_OUTPUT), the last lines say which chain's board ships and why. The
+  plan-pcb-routing skill does the same at the same place (test_skill_and_autoroute_same).
+GATES: all 121 window gates on ab1f13e17 (this code but for one test's expectation and a row of the docs) in KiCad 10.0.6 on macOS and on Linux, and in 10.0.0 and 10.0.9 on macOS; what failed there: the
+  two that ask git, run and passed in this checkout; test_714_mirror_pcbnew_parity in 10.0.0 and test_bus_tab_gui in 10.0.9, known and each version's own. Suite on Macs with KiCad: 2117 pass, the 18 that
+  ask git in a checkout, and test_run_doc_examples_encoding, brought up since. The autorouter on 592 corpus boards against 34fbdcba8..051b77d8d: 397 the same copper, vias 94305 > 93755, track 1550.6 >
+  1553.1 m; nets left open that can be joined 16 on 5 boards > 2 on one; KiCad's findings on copper of ours 535 > 283 on the 555 boards asked both times. Three boards were not done in the hour.
 34fbdcba8f109ffa60f11d912de50af6ee423d1f 2026-12-28 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through 34fbdcba8: e5d6b3a34..HEAD is a round of mends and shorter ways: a straightened track keeps the branches that end on it (#2300); an unplated hole
   whose land is no wider than its drill is held by its hole clearance alone (#2304); rules for a part's courtyard and for a layer of a class (#1843, #1897, #865), and nets

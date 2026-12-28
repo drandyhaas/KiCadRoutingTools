@@ -1903,12 +1903,14 @@ class CastellationRetractDelta(NamedTuple):
 
     moves: List[(segment, end, new_x, new_y)] -- `end` is 'start' or 'end';
            the named endpoint of `segment` moves to (new_x, new_y).
+    removed: [segment] -- the pieces between a moved end and where it stood.
     """
     moves: list
+    removed: list = []
 
     @property
     def is_empty(self):
-        return not self.moves
+        return not self.moves and not self.removed
 
 
 def compute_castellated_landing_retract(pcb, board_edge_clearance: float,
@@ -1936,15 +1938,18 @@ def compute_castellated_landing_retract(pcb, board_edge_clearance: float,
     refusing the branch. Measured against the real Edge.Cuts rings
     (check_drc's geometry), falling back to the bbox when the board has no
     usable outline.
+
+    The ends in every other pad near the outline are `_ends_off_the_edge`'s.
     """
     from check_drc import board_edge_geometry, _point_to_rings_distance
     pads = [p for fp in pcb.footprints.values() for p in fp.pads
             if getattr(p, 'castellated', False) and abs(getattr(p, 'rect_rotation', 0.0)) < 1e-6]
-    if not pads:
-        return CastellationRetractDelta([])
     rings, _outer, _cutouts = board_edge_geometry(pcb.board_info, rect_ring=True)
     if not rings:
         return CastellationRetractDelta([])
+    others, gone = _ends_off_the_edge(pcb, rings, board_edge_clearance, margin)
+    if not pads:
+        return CastellationRetractDelta(others, gone)
 
     by_net: Dict[int, list] = {}
     for p in pads:
@@ -2013,7 +2018,70 @@ def compute_castellated_landing_retract(pcb, board_edge_clearance: float,
                     best = (nx, ny)
             if best is not None:
                 moves.append((s, end, round(best[0], 4), round(best[1], 4)))
-    return CastellationRetractDelta(moves)
+    return CastellationRetractDelta(moves + others, gone)
+
+
+def _ends_off_the_edge(pcb, rings, board_edge_clearance, margin):
+    """(moves, removed) as CastellationRetractDelta's, for the track ends that stand in a pad of their net, no half-hole one,
+    nearer to the outline than the edge rule lets copper: each is taken back along its track to the first place far enough
+    from it, over whole pieces that lie in the pad, and never out of the pad. A route ends on its pad's middle though that
+    is closed to it, and the pad of a connector or of a part at the edge often reaches further in than its middle. An end
+    with no such place, one where other tracks or a via of the net join, and a locked or held one stay."""
+    import numpy as np
+    import shapely
+    from shapely.geometry import LineString, MultiLineString
+    from check_drc import point_depth_in_pad
+    edge = MultiLineString([LineString([*r, r[0]]) for r in rings if len(r) > 1])
+    shapely.prepare(edge)
+    pads = [(net_id, p) for net_id, ps in pcb.pads_by_net.items() for p in ps if net_id and p.size_x and p.size_y
+            and not getattr(p, 'castellated', False) and p.pad_type != 'np_thru_hole']
+    widest = max((s.width for s in pcb.segments if s.net_id), default=0.0)
+    if not pads or not widest:
+        return [], []
+    off = shapely.distance(edge, shapely.points([(p.global_x, p.global_y) for _n, p in pads]))
+    near = {}
+    for (net_id, p), d in zip(pads, off):
+        if d < board_edge_clearance + widest / 2 + math.hypot(p.size_x, p.size_y) / 2:
+            near.setdefault(net_id, []).append(p)
+    if not near:
+        return [], []
+    at, vias = {}, {(v.net_id, *_rk3(v.x, v.y)) for v in pcb.vias if v.net_id in near}
+    for s in pcb.segments:
+        if s.net_id in near:
+            for q in {_rk3(s.start_x, s.start_y), _rk3(s.end_x, s.end_y)}:
+                at.setdefault((s.net_id, s.layer, *q), []).append(s)
+    moves, removed = [], []
+    for (net_id, layer, x, y), its in list(at.items()):
+        s = its[0]
+        need = board_edge_clearance + s.width / 2
+        if len(its) > 1 or (net_id, x, y) in vias or shapely.distance(edge, shapely.points(x, y)) >= need - 5e-4:
+            continue
+        pad = next((p for p in near[net_id] if (layer in p.layers or '*.Cu' in p.layers) and point_depth_in_pad(x, y, p) >= 1e-3), None)
+        over, here = [], (x, y)
+        while pad is not None and not _locked(s) and not getattr(s, 'arc', 0) and not getattr(s, 'graphic', False):
+            a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
+            end = 'start' if _rk3(*a) == here else 'end'
+            (ax, ay), (bx, by) = (a, b) if end == 'start' else (b, a)
+            n = max(int(math.hypot(bx - ax, by - ay) / 0.005), 1)
+            t = np.linspace(0.0, 1.0, n + 1)
+            way = np.column_stack([ax + (bx - ax) * t, ay + (by - ay) * t])
+            within = next((k for k, q in enumerate(way) if point_depth_in_pad(*q, pad) < 1e-3), n + 1)
+            clear = np.flatnonzero(shapely.distance(edge, shapely.points(way[:within])) >= board_edge_clearance + s.width / 2 + margin)
+            if len(clear):
+                q = way[clear[0]]
+                if clear[0] == n:           # (at its other end: the piece goes, the next begins there)
+                    over.append(s)
+                else:
+                    moves.append((s, end, round(float(q[0]), 4), round(float(q[1]), 4)))
+                removed += over
+                break
+            here = _rk3(bx, by)
+            on = at[(net_id, layer, *here)]
+            if within <= n or len(on) != 2 or (net_id, *here) in vias:
+                break
+            over.append(s)
+            s = next(o for o in on if o is not s)
+    return moves, removed
 
 
 def retract_castellated_landings(output_file: str,
@@ -2036,7 +2104,7 @@ def retract_castellated_landings(output_file: str,
     n2n = getattr(pcb, 'net_id_to_name', {}) or {}
     v10 = board_uses_name_nets(content)
     content, _ = remove_segments_from_content(
-        content, [m[0] for m in delta.moves], n2n if v10 else None)
+        content, [m[0] for m in delta.moves] + delta.removed, n2n if v10 else None)
     sexprs = []
     for s, end, nx, ny in delta.moves:
         sx, sy = (nx, ny) if end == 'start' else (s.start_x, s.start_y)
@@ -2048,8 +2116,8 @@ def retract_castellated_landings(output_file: str,
     content = content[:lp] + '\n'.join(sexprs) + '\n' + content[lp:]
     with open(output_file, 'w', encoding='utf-8') as f:
         f.write(content)
-    print(f"  Castellated landings: {len(delta.moves)} track end(s) retracted "
-          f"inside the edge-clearance zone (pad_prop_castellated)")
+    print(f"  Landings at the board's edge: {len(delta.moves)} track end(s) taken back in their pads out of the "
+          f"edge-clearance zone" + (f", {len(delta.removed)} piece(s) gone" if delta.removed else ''))
     return len(delta.moves)
 
 
@@ -9385,6 +9453,9 @@ def nudge_grazing_vias(results, pcb_data: PCBData, scope_net_ids=None,
                                                  None, pad_type, _l)
                 if g2 is not None and (got is None or g2[2] > got[2]):
                     v = max(v, g2[0], _scoped.fab_floor)
+            asked = _scoped.sc.open_vias if ftype in ('track', 'via') else None
+            if asked is not None and (layers is None or any(_l in asked.layers for _l in layers)):
+                v = max(v, asked.via if ftype == 'via' else asked.track)
         return v
 
     def _pad_layers1897(p):
@@ -10556,6 +10627,15 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     # as routed), turning it by at most asin(bridge / its length). Where that
     # would take it off the one of the eight directions it runs in, by more
     # than rounding leaves, the bridge stays and nothing moves.
+    # AND A SHORT ONE IS TURNED VISIBLY by less than that: 4.8 um on a piece of
+    # 0.38 mm are 0.7 degrees. So where the weld would turn a neighbour at all
+    # and the two run in different directions, they meet where their lines do,
+    # and neither turns (`crossing`): a 6.8 um bridge in line with the longer
+    # one is that one's last bit, and the other keeps its end. But a bridge in
+    # one of the eight directions that their lines meet OFF is a corner's flat,
+    # and stays: led on to the crossing the two stood 3.4 um further out than
+    # laid, too near the pair's other line, and the pass that mends a graze
+    # moved both, the stretch beside that line 5 um off its gap.
     def seg_len(s):
         return math.sqrt((s.end_x - s.start_x)**2 + (s.end_y - s.start_y)**2)
 
@@ -10572,6 +10652,19 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
         if seg_len(a) > seg_len(b):
             return end_at(a, seg.start_x, seg.start_y)
         return end_at(b, seg.end_x, seg.end_y)
+
+    def crossing(seg, a, b):
+        """Where the lines of the neighbours `a` and `b` meet, both ends led
+        there along their own; None where they run in one direction, or that
+        is further than the bridge is long and half as much."""
+        ux, uy, vx, vy = a.end_x - a.start_x, a.end_y - a.start_y, b.end_x - b.start_x, b.end_y - b.start_y
+        turn = ux * vy - uy * vx
+        if abs(turn) < 0.1 * seg_len(a) * seg_len(b):
+            return None
+        t = ((b.start_x - a.start_x) * vy - (b.start_y - a.start_y) * vx) / turn
+        x, y = a.start_x + t * ux, a.start_y + t * uy
+        far = max(math.dist((x, y), end_at(a, seg.start_x, seg.start_y)), math.dist((x, y), end_at(b, seg.end_x, seg.end_y)))
+        return (x, y) if far <= 1.5 * seg_len(seg) + 0.001 else None
 
     def aside(other, ax=None, ay=None, x=None, y=None):
         """How far other's end stands beside the nearest of the eight
@@ -10623,9 +10716,14 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
                 kept_segments.append(seg)
             continue
         weld_x, weld_y = weld_point(seg, start_touch[0], end_touch[0])
-        if any(aside(other, ax, ay, weld_x, weld_y) > max(0.005, aside(other)) + 1e-9
-               for ax, ay, other in ((seg.start_x, seg.start_y, start_touch[0]),
-                                     (seg.end_x, seg.end_y, end_touch[0]))):
+        ends = ((seg.start_x, seg.start_y, start_touch[0]), (seg.end_x, seg.end_y, end_touch[0]))
+        turned = max(aside(other, ax, ay, weld_x, weld_y) - aside(other) for ax, ay, other in ends)
+        met_at = crossing(seg, start_touch[0], end_touch[0]) if turned > 0.001 else None
+        flat = met_at is not None and aside(seg) <= 0.0005 and point_to_segment_distance(
+            *met_at, seg.start_x, seg.start_y, seg.end_x, seg.end_y) > 0.0005
+        if met_at is not None:
+            weld_x, weld_y = met_at
+        if flat or any(aside(other, ax, ay, weld_x, weld_y) > max(0.005, aside(other)) + 1e-9 for ax, ay, other in ends):
             kept_segments.append(seg)
             continue
         for ax, ay, others in ((seg.start_x, seg.start_y, start_touch),

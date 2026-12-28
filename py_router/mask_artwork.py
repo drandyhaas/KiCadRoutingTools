@@ -44,6 +44,16 @@ other nets' copper into the opening. A FILLED copper graphic (a footprint's tab,
 is cut out the same way: the opening exposes copper already there, and that
 copper keeps out every net it does not grant.
 
+AN OPENING A PAD STANDS IN (`DrawnOpening`, `board_drawn_openings`) is that pad's net's alone: the room cut out for its pads
+is closed to the tracks and vias of every other net, which would lie bare beside them -- under a push button, on the bare
+field beneath a module -- and KiCad reports as solder_mask_bridge. `closed_to_others` tells those regions,
+`net_keepouts.derive_mask_openings` hands them to the engines, `mask_openings` lifts them for the last question a gap is
+asked and names who went in. Text is no opening to KiCad's check and makes none.
+
+PADS WITHOUT COPPER OPEN THE MASK TOO (`_pads_without_copper`): the ring round an unplated hole, where it is wider than what
+the hole's clearance keeps free, stands among the artwork's keep-outs, closed to every net; a pad of mask alone is as a drawn
+shape where a net's pad stands in it, and a probe's spot on a track where none does, closed to nobody.
+
 Scope: the keep-outs reach the consumers that read `routing_keepouts` (the
 obstacle stamper, hence every engine that builds a map with it, and the
 octolinear smoother). The bridges and welds laid after the search
@@ -53,7 +63,9 @@ from the saved board file.
 import math
 import os
 import re
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from functools import partial
+from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 Point = Tuple[float, float]
 
@@ -72,6 +84,7 @@ _SIZE_RE = re.compile(r'\(size\s+' + _NUM + r'\s+' + _NUM + r'\s*\)')
 _THICK_RE = re.compile(r'\(thickness\s+' + _NUM + r'\s*\)')
 _JUSTIFY_RE = re.compile(r'\(justify([^()]*)\)')
 _STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_DRAWN = ('rect', 'poly', 'circle', 'line', 'arc')
 _CIRCLE_SEGS = 32
 _ARC_SEGS = 16
 # A graphic within this distance of a netted pad's copper belongs to that pad's
@@ -174,14 +187,15 @@ def _text_box(block: str) -> Tuple[Optional[Point], float, List[Point]]:
             float(at.group(3) or 0.0), box)
 
 
-def _geoms(kind: str, block: str, xform) -> list:
+def _geoms(kind: str, block: str, xform, exact: bool = False) -> list:
     """The shapely geometries (board coordinates) a mask graphic covers, text
     excepted: ONE per graphic, each containing the true shape. A stroke is the
     centre line buffered by half its width with mitred joins and square caps
     (both contain KiCad's round ones); a filled shape is its outline grown by
     the same half width; an arc is its chord path, widened by the chord's
-    sagitta. `xform` maps the block's own coordinates to the board's."""
-    from shapely.geometry import LineString, Polygon
+    sagitta. `xform` maps the block's own coordinates to the board's.
+    `exact`: the shape as KiCad draws it, its caps and joins round."""
+    from shapely.geometry import LineString, Point as Dot, Polygon
     from kicad_parser import find_matching_paren, kicad_poly_shape_points
     half = _stroke(block) / 2.0
     filled = _filled(block)
@@ -190,13 +204,13 @@ def _geoms(kind: str, block: str, xform) -> list:
         if half <= 0 or len(pts) < 2:
             return None
         line = LineString(list(pts) + ([pts[0]] if closed else []))
-        return line.buffer(half, cap_style='square', join_style='mitre')
+        return line.buffer(half) if exact else line.buffer(half, cap_style='square', join_style='mitre')
 
     def area(pts):
         g = Polygon(pts)
         if not g.is_valid:
             g = g.buffer(0)
-        return g.buffer(half, join_style='mitre') if half > 0 else g
+        return g if half <= 0 else g.buffer(half) if exact else g.buffer(half, join_style='mitre')
 
     if kind == 'rect':
         a, b = _xy(block, 'start'), _xy(block, 'end')
@@ -211,6 +225,8 @@ def _geoms(kind: str, block: str, xform) -> list:
             return []
         r = math.hypot(e[0] - c[0], e[1] - c[1])
         cc = xform([c])[0]
+        if exact and (filled or half > 0):
+            return [Dot(cc).buffer(r + half, 32).difference(Dot(cc).buffer(r - half, 32) if r > half and not filled else Dot())]
         if filled or r <= half:
             return [Polygon(_circle(cc, r + half))]
         if half <= 0:
@@ -234,7 +250,8 @@ def _geoms(kind: str, block: str, xform) -> list:
         if not (a and m and b) or half <= 0:
             return []
         pts, sag = _arc_points(*xform([a, m, b]))
-        return [LineString(pts).buffer(half + sag, cap_style='square', join_style='mitre')]
+        return [LineString(pts).buffer(half) if exact else
+                LineString(pts).buffer(half + sag, cap_style='square', join_style='mitre')]
     return []
 
 
@@ -331,19 +348,183 @@ def board_mask_artwork(pcb_data) -> List[dict]:
     routes pays nothing. Footprint artwork takes the footprint's pose from
     pcb_data, so a part moved in memory carries its artwork along."""
     bi = pcb_data.board_info
-    art = getattr(bi, 'mask_artwork', None)
-    if art is None:
-        art = []
-        path = getattr(pcb_data, 'source_path', '') or ''
+    if getattr(bi, 'mask_artwork', None) is None:
+        path, drawn, art = getattr(pcb_data, 'source_path', '') or '', [], []
         if path and os.path.isfile(path):
             with open(path, 'r', encoding='utf-8') as f:
-                art = extract_mask_artwork(
-                    f.read(), getattr(pcb_data, 'footprints', None),
+                drawn = list(_graphics(f.read(), getattr(pcb_data, 'footprints', None)))
+        bare = list(_pads_without_copper(pcb_data))
+        opened = _openings([*drawn, *bare], pcb_data)
+        # (a pad of mask alone is closed to others where a net's pad stands in it, a jumper's bridge, a thermal pad's window.
+        # Alone it is a probe's spot on the one track that passes there)
+        windows = [(o.shape, o.layer[0] + '.Mask') for o in opened if o.kind == 'pad' and o.nets]
+        # (a hole's opening is no artwork: copper keeps out of it as out of a pad's, by the project's distance alone)
+        rings = [d for d in bare if d[2] != 'pad']
+        for those, clearance in (([*drawn, *windows], MASK_REGISTRATION),
+                                 (rings, getattr(bi, 'mask_to_copper_clearance', 0.0) or 0.0)):
+            if those:
+                art += _keepouts(
+                    those, getattr(pcb_data, 'footprints', None),
                     [s for s in getattr(pcb_data, 'segments', ()) or ()
                      if getattr(s, 'graphic', False) and getattr(s, 'graphic_ring', None)],
-                    {getattr(z, 'net_id', 0) for z in getattr(pcb_data, 'zones', ()) or ()})
-        bi.mask_artwork = art
-    return art
+                    {getattr(z, 'net_id', 0) for z in getattr(pcb_data, 'zones', ()) or ()}, clearance)
+        bi.mask_artwork, bi.mask_drawn = art, opened
+    return bi.mask_artwork
+
+
+def _pads_without_copper(pcb_data):
+    """The openings of the pads that have no copper, as `_graphics` gives a shape: a pad of mask alone ('pad'), and the ring
+    an unplated hole's pad opens round it ('hole': its land, and its mask margin where it names a copper layer), where that
+    reaches past what the hole's own clearance keeps free -- a connector's peg in a land of mask alone, a screw's hole.
+    'land': one whose pad names a copper layer and is wider than the drill, which KiCad takes for copper of its own."""
+    import routing_defaults
+    from shapely import union_all
+    from shapely.geometry import LineString, Point as Dot, Polygon
+    from kicad_parser import pad_drill_capsule, pad_is_bare_hole
+    from net_keepouts import _pad_copper_rings
+    from paste_apertures import pad_has_copper, resolve_mask_margin
+    from plane_pad_tap import fab_floor_clearance_track
+    info, least = pcb_data.board_info, None
+    for key, fp in (getattr(pcb_data, 'footprints', None) or {}).items():
+        for pad in fp.pads if 'allow_soldermask_bridges' not in (getattr(fp, 'attrs', None) or ()) else ():
+            layers = pad.layers or ()
+            sides = [m for m in _MASK_TO_CU if m in layers or '*.Mask' in layers or 'F&B.Mask' in layers]
+            if not sides or pad_has_copper(pad):
+                continue
+            shape, kind, margin = union_all([Polygon(r) for r in _pad_copper_rings(pad)]), 'pad', 0.0
+            if pad.drill:
+                names_copper, own = any(l.endswith('.Cu') for l in layers), getattr(pad, 'local_clearance', 0.0) or 0.0
+                kind = 'land' if names_copper and not pad_is_bare_hole(pad) else 'hole'
+                least = fab_floor_clearance_track(pcb_data)[0] if least is None else least
+                a, b, r = pad_drill_capsule(pad)
+                held = (Dot(a) if a == b else LineString([a, b])).buffer(r + max(routing_defaults.NPTH_TO_TRACK_CLEARANCE, own))
+                if kind == 'land':                       # (copper to every step)
+                    held = held.union(shape.buffer(max(least, own)))
+                if names_copper:
+                    margin = resolve_mask_margin(pad, fp, info)
+                    shape = shape.buffer(margin)
+                # (0.01: both are circles made of straight pieces)
+                if shape.buffer(getattr(info, 'mask_to_copper_clearance', 0.0) or 0.0).difference(held.buffer(0.01)).area < 1e-3:
+                    continue
+            # (the polygon stands round a circle, up to 5 um off it: what asks whether copper lies inside takes the circle)
+            exact = shape if pad.shape != 'circle' else Dot(pad.global_x, pad.global_y).buffer(pad.size_x / 2 + margin, 32)
+            for mask in sides if not shape.is_empty else ():
+                yield shape, mask, kind, key, lambda exact=exact: [exact]
+
+
+@dataclass
+class DrawnOpening:
+    """One shape drawn on a mask layer, text apart: an opening of its own, as KiCad asks each by itself, those that touch
+    included. Or what a pad without copper opens (`_pads_without_copper`)."""
+    kind: str                     # 'hole', 'land' or 'pad' (a pad's without copper), else how it is drawn, 'rect' ..
+    owner: str                    # the footprint's key, '' where the board itself draws it
+    layer: str                    # the copper layer it lays bare, 'F.Cu' | 'B.Cu'
+    shape: object                 # (shapely, in board coordinates; of one no pad is near, it may stand a stroke's corner out)
+    nets: FrozenSet[int]          # of the pads that stand in it
+    near: List[tuple]             # [(net id, its copper's shape)] of the pads in it and within 2 * OWN_MARGIN
+    margin: float = 0.0           # mm copper keeps from it: what a reader asks for (as of a pad's, paste_apertures.MaskOpening)
+
+    @property
+    def centre(self) -> Point:
+        """the middle of its box"""
+        x0, y0, x1, y1 = self.shape.bounds
+        return (x0 + x1) / 2.0, (y0 + y1) / 2.0
+
+    @property
+    def reach(self) -> float:
+        """No point of it is farther than this from `centre`."""
+        x0, y0, x1, y1 = self.shape.bounds
+        return math.hypot(x1 - x0, y1 - y0) / 2.0 + self.margin
+
+    def track_distance(self, x1: float, y1: float, x2: float, y2: float) -> float:
+        """From the line (x1, y1)-(x2, y2) to its edge, negative inside."""
+        from shapely.geometry import LineString, Point as Dot
+        line = Dot(x1, y1) if (x1, y1) == (x2, y2) else LineString([(x1, y1), (x2, y2)])
+        off = self.shape.distance(line)
+        if off == 0.0:              # (as deep as the line comes)
+            within = self.shape.intersection(line)
+            off = -max(self.shape.boundary.distance(g.interpolate(t / 8, normalized=True) if g.length else g)
+                       for g in getattr(within, 'geoms', [within]) for t in range(9))
+        return off - self.margin
+
+    def label(self) -> str:
+        """'the opening U3 draws on F.Mask'"""
+        who = self.owner or 'the board'
+        what = f'round a hole of {who}' if self.kind in ('hole', 'land') else f'{who} has' if self.kind == 'pad' else f'{who} draws'
+        return f'the opening {what} on {self.layer[0]}.Mask'
+
+
+def _openings(drawn, pcb_data) -> List[DrawnOpening]:
+    """The shapes of `_graphics` as openings: text is none, nor is a shape of a footprint that allows bridges between its
+    pads (KiCad's check leaves its openings out)."""
+    from shapely import STRtree, box, total_bounds, union_all
+    from shapely.geometry import Point as Dot, Polygon
+    from net_keepouts import _pad_copper_rings
+    from paste_apertures import pad_on_copper_side
+    footprints = getattr(pcb_data, 'footprints', None) or {}
+    out: List[DrawnOpening] = []
+    exact: Dict[int, object] = {}
+    for g, mask, kind, owner, make in drawn:
+        if make is not None and 'allow_soldermask_bridges' not in (getattr(footprints.get(owner), 'attrs', None) or ()):
+            out.append(DrawnOpening(kind, owner, _MASK_TO_CU[mask], g if kind in _DRAWN else make()[0], frozenset(), []))
+            exact[id(out[-1])] = make
+    for cu in sorted({o.layer for o in out}):
+        here = [o for o in out if o.layer == cu]
+        shapes = [o.shape for o in here]
+        tree, round_all = STRtree(shapes), box(*total_bounds(shapes))
+        # (those near any shape at all; a custom pad's copper may lie to one side of its middle)
+        pads = [p for fp in footprints.values() for p in fp.pads if p.net_id and pad_on_copper_side(p, cu) and round_all.distance(
+            Dot(p.global_x, p.global_y)) <= p.size_x + p.size_y + 2 * OWN_MARGIN]
+        if not pads:
+            continue
+        copper = [union_all([Polygon(ring) for ring in _pad_copper_rings(p)]) for p in pads]
+        for i, k in zip(*tree.query(copper, predicate='dwithin', distance=2 * OWN_MARGIN)):
+            here[k].near.append((pads[i].net_id, copper[i]))
+        for o in here:
+            if o.near:
+                # (the exact shape is made of those alone: a picture is drawn in tens of thousands of them)
+                o.shape = exact[id(o)]()[0]
+                o.nets = frozenset(net for net, pad in o.near if o.shape.intersects(pad))
+    return out
+
+
+def take_over(pcb_data, source) -> None:
+    """What was read of SOURCE's mask serves PCB_DATA too, the file a run on it wrote, where the two number their nets alike and
+    no part stands elsewhere: a picture in the mask is drawn in tens of thousands of shapes, seconds a reading"""
+    def told(p):
+        return {i: n.name for i, n in p.nets.items()}, {k: (f.x, f.y, f.rotation, f.layer) for k, f in p.footprints.items()}
+    if getattr(source.board_info, 'mask_drawn', None) and told(pcb_data) == told(source):
+        pcb_data.board_info.mask_artwork, pcb_data.board_info.mask_drawn = source.board_info.mask_artwork, source.board_info.mask_drawn
+
+
+def board_drawn_openings(pcb_data) -> List[DrawnOpening]:
+    """The openings drawn in the board's solder mask, read with its artwork (`board_mask_artwork`)."""
+    board_mask_artwork(pcb_data)
+    return getattr(pcb_data.board_info, 'mask_drawn', None) or []
+
+
+def closed_to_others(pcb_data, least: float) -> List[Tuple[DrawnOpening, FrozenSet[int], List[tuple]]]:
+    """[(an opening, one of those that say the same, the nets that may enter, [(outline, holes)])]: the room the
+    artwork's keep-outs leave free round the pads (`_unowned`), which is closed to every other net. An opening is the nets'
+    whose pads stand in it; one no pad stands in, those of the pads the room was left for. Left out is what the pads keep
+    free by themselves, `least` round each (mm)."""
+    drawn = board_drawn_openings(pcb_data)
+    if not drawn:
+        return []
+    from shapely import covers, prepare, union_all
+    from shapely.geometry import Polygon
+    by: Dict[tuple, tuple] = {}
+    for cu in ('F.Cu', 'B.Cu'):
+        its = [(o, may) for o in drawn if o.layer == cu and o.near
+               for may in [o.nets or frozenset(net for net, _copper in o.near if o.kind != 'pad')] if may]
+        shut = union_all([Polygon(a['polygon'], a['holes']) for a in pcb_data.board_info.mask_artwork if cu in a['layers']])
+        prepare(shut)
+        for (o, may), closed in zip(its, covers(shut, [o.shape for o, _may in its]) if its else ()):
+            room = None if closed else o.shape.difference(shut)
+            if room is not None and room.difference(
+                    union_all([copper.buffer(least) for net, copper in o.near if net in may])).area > 1e-4:
+                by.setdefault((cu, may), (o, []))[1].append(room)
+    return [(o, may, _rings(union_all(rooms))) for (_cu, may), (o, rooms) in by.items()]
 
 
 def routing_keepouts(pcb_data) -> List[dict]:
@@ -361,21 +542,23 @@ def routing_keepouts(pcb_data) -> List[dict]:
     return keepouts
 
 
-def _entry(poly, holes, cu, mask):
+def _entry(poly, holes, cu, mask, clearance):
     return {'polygon': poly, 'holes': holes, 'layers': {cu},
             'tracks_allowed': False, 'vias_allowed': False,
             'copper_pour_allowed': True, 'pads_allowed': True,
             'footprints_allowed': True, 'in_footprint': False,
             'owner': '', 'name': mask + ' artwork', 'mask_artwork': True,
-            # not copper: the copper stays MASK_REGISTRATION clear of it, not
-            # a copper clearance (the stamper and the smoother read this)
-            'clearance': MASK_REGISTRATION}
+            # not copper: the copper stays this clear of it (MASK_REGISTRATION),
+            # not a copper clearance (the stamper and the smoother read this)
+            'clearance': clearance}
 
 
 def _graphics(content: str, footprints):
-    """(shapely geometry, mask layer) per mask graphic, found from its mask
-    `(layer ...)` token (a whole-file walk per footprint cost more than the
-    artwork itself). A footprint graphic is placed by its footprint's pose."""
+    """(shapely geometry, mask layer, its kind, the key of the footprint that
+    draws it or '', a call that makes the [exact shape], None for text) per
+    mask graphic, found from its mask `(layer ...)` token (a whole-file walk
+    per footprint cost more than the artwork itself). A footprint graphic is
+    placed by its footprint's pose."""
     from bisect import bisect_right
     from kicad_parser import (find_matching_paren, footprint_at_match,
                               _footprint_blocks_by_key, local_to_global)
@@ -410,6 +593,7 @@ def _graphics(content: str, footprints):
             continue          # the layer token is not this graphic's
         seen.add(start)
         block = content[start:end]
+        key = ''
         if m.group(1) == 'gr':
             xform = list
         else:
@@ -439,12 +623,12 @@ def _graphics(content: str, footprints):
             # The text's own angle is absolute in the file (KiCad 6+), so only
             # its anchor follows the footprint pose.
             ax, ay = xform([anchor])[0]
-            geoms = [Polygon([(ax + x, ay + y) for x, y in (_rot(p, ang) for p in box)])]
+            geoms, exact = [Polygon([(ax + x, ay + y) for x, y in (_rot(p, ang) for p in box)])], None
         else:
-            geoms = _geoms(m.group(2), block, xform)
+            geoms, exact = _geoms(m.group(2), block, xform), partial(_geoms, m.group(2), block, xform, exact=True)
         for g in geoms:
             if not g.is_empty:
-                yield g, lm.group(1)
+                yield g, lm.group(1), m.group(2), key, exact
 
 
 def extract_mask_artwork(content: str, footprints=None, copper_graphics=None,
@@ -458,9 +642,14 @@ def extract_mask_artwork(content: str, footprints=None, copper_graphics=None,
     way: an opening over a footprint's copper tab is that tab's opening.
     `routed_nets` are nets routed even with a single pad (a zone's net): their
     lone pad keeps its opening exempt too."""
+    return _keepouts(_graphics(content, footprints), footprints, copper_graphics, routed_nets)
+
+
+def _keepouts(drawn, footprints, copper_graphics, routed_nets, clearance=MASK_REGISTRATION) -> List[dict]:
+    """`extract_mask_artwork` of the graphics `drawn` (`_graphics`)."""
     from shapely import union_all
     found = {'F.Mask': [], 'B.Mask': []}
-    for g, mask in _graphics(content, footprints):
+    for g, mask, *_more in drawn:
         found[mask].append(g)
     if not any(found.values()):
         return []
@@ -472,5 +661,5 @@ def extract_mask_artwork(content: str, footprints=None, copper_graphics=None,
         cu = _MASK_TO_CU[mask]
         rest = _unowned(union_all(geoms), pads.get(cu))
         for keep, keep_holes in _rings(rest):
-            out.append(_entry(keep, keep_holes, cu, mask))
+            out.append(_entry(keep, keep_holes, cu, mask, clearance))
     return out

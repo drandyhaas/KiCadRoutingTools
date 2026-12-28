@@ -176,6 +176,8 @@ from placement.fanout_clearance import (nudge_vias_for_unresolved,
                                         resolve_drill_floors)
 from synth import make_pcb, make_via
 
+FC._smaller_vias = lambda *_a: ()       # (no via is drawn smaller here: test_a_smaller_via_frees_a_part)
+
 # --- the rig ---------------------------------------------------------------
 CLEAR = 0.1
 VIA = (1.0, 1.4)

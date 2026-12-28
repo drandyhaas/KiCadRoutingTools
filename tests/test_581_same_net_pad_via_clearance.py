@@ -279,6 +279,18 @@ def main():
     check(f"the probe stamps nothing into a per-net rung map "
           f"({_len_before} -> {_len_after})", _len_before == _len_after)
 
+    print("== 8. An array's fan-out keeps its vias out of the balls, whichever its method ==")
+    # (the channel method, and with it `auto`, laid each via in its ball all the same: 48 of 48)
+    import math
+    from test_pairs_leave_side_by_side import Fan
+    for method in ('auto', 'channel', 'underpad', 'dogbone'):
+        fan = Fan({}, escape_method=method, same_net_pad_clearance=0.05)
+        ball = {p.net_id: p for p in fan.pcb.footprints['U1'].pads}
+        off = [math.dist((v['x'], v['y']), (ball[v['net_id']].global_x, ball[v['net_id']].global_y))
+               - 0.175 - v['size'] / 2 for v in fan.vias]
+        check(f"{method}: {len(off)} vias, none nearer its own ball than 0.05 mm, every net out",
+              len(off) > 8 and min(off) > 0.05 - 1e-6 and not fan.failed)
+
     print()
     if fails:
         print(f"FAILED: {len(fails)} check(s): {fails}")

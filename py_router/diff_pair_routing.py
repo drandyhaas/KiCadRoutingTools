@@ -23,7 +23,7 @@ from connectivity import (
 from obstacle_map import check_line_clearance, shipped_hole_rule
 import eight_ways
 from geometry_utils import simplify_path, segments_intersect_tuple
-from net_queries import resolve_gnd_net_id, resolve_return_net_id
+from net_queries import KICAD_DRC_EPSILON_MM, resolve_gnd_net_id, resolve_return_net_id
 from net_keepouts import stamping as _nk_stamping
 from via_span import via_layer_pair as _via_layer_pair, via_kind as _via_kind
 # Note: Layer switching is now done upfront in route.py, not during routing
@@ -3484,12 +3484,6 @@ def _pn_crossing_points(new_segments, pcb_data, p_net_id, n_net_id):
     return out
 
 
-# Tolerance fraction matching check_drc's default --clearance-margin, so a graze
-# reject here is consistent with the DRC checker (won't false-reject a route that
-# DRC passes, won't pass one DRC would flag). See issue #165.
-_DRC_CLEARANCE_MARGIN = 0.05
-
-
 def _pending_swap(pcb_data, swap_info):
     """A pending polarity pad swap (`apply_polarity_swap`, run later by the
     caller), read before it is applied: (P positions, N positions, view).
@@ -3578,9 +3572,11 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
     or grazing the partner's underpad escape via).
 
     Re-validate the final P/N geometry against every foreign pad, via AND track (any
-    not on this pair's own nets, which includes the partner net's copper) using the
-    SAME geometry and tolerance as check_drc, so a graze reported here is one
-    check_drc would also flag - not tight-but-legal packing sitting at clearance.
+    not on this pair's own nets, which includes the partner net's copper) using
+    check_drc's geometry at KiCad's own tolerance (0.5 um), so a graze reported here
+    is one KiCad would also flag - not tight-but-legal packing sitting at clearance.
+    (5 % of the clearance was forgiven, and 0.05 MM at a track: over eleven
+    boards six routes passed that KiCad would have reported.)
 
     The TRACK check (issue #246) matters because the pose router only validates the
     diff-pair CENTERLINE cell during routing -- the P/N OFFSET tracks are generated
@@ -3615,6 +3611,7 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
     if not pair_segs:
         return None
 
+    again = getattr(config, 'pair_laid_again', False)
     routing_layers = _routing_copper_layers(pcb_data, config)
     clearance = config.clearance
     # Cross-class aware (#439): the required spacing to a foreign via/track is
@@ -3694,7 +3691,7 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
                   else config.pad_pair_clearance(pad, seg.net_id, seg.layer,
                                                  other_type='track'))
             hit, overlap, _ = check_pad_segment_overlap(
-                pad, seg, pc, routing_layers, _DRC_CLEARANCE_MARGIN)
+                pad, seg, pc, routing_layers, 0.05 if again else KICAD_DRC_EPSILON_MM / max(pc, 1e-9))
             if hit:
                 return ('pad', pad, seg, overlap)
         # vs foreign vias (includes the partner net's escape/underpad vias)
@@ -3713,13 +3710,13 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
                     via.y < symin - vm or via.y > symax + vm):
                 continue
             hit, overlap = check_via_segment_overlap(
-                via, seg, vclr, _DRC_CLEARANCE_MARGIN)
+                via, seg, vclr, 0.05 if again else KICAD_DRC_EPSILON_MM / max(vclr, 1e-9))
             if hit:
                 return ('via', via, seg, overlap)
         # vs foreign tracks on the same layer (issue #246)
         for o in near_tracks[seg.layer].of(seg):
             ow = o.width if getattr(o, 'width', 0) else seg.width
-            need = _obs_clr(o.net_id, seg.layer) + seg.width / 2 + ow / 2 - _DRC_CLEARANCE_MARGIN
+            need = _obs_clr(o.net_id, seg.layer) + seg.width / 2 + ow / 2 - (0.05 if again else KICAD_DRC_EPSILON_MM)
             if need <= 0:
                 continue
             if (max(o.start_x, o.end_x) < sxmin - need or
@@ -6731,6 +6728,8 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
             # (candidate, why it did not make it) for each one that ran or
             # could not, in ladder order: the verdict line below (#1576)
             not_made = []
+            # the nets a candidate was refused for coming too near
+            refused = set()
 
             # No-swap candidate: the natural geometry, valid when its P/N
             # (incl. bare-pad target stubs) do not actually cross. It lays
@@ -6743,6 +6742,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                 forced_source_dir=forced_source_dir,
                 forced_target_dir=forced_target_dir,
                 swap_allowed_ends=swap_allowed_ends, force_no_swap=True)
+            refused.add((no_swap or {}).get('graze_net_id'))
             if not no_swap or no_swap.get('failed') or no_swap.get('probe_blocked'):
                 not_made.append(('no swap', _ladder_failure_text(no_swap, pcb_data)))
             elif _pn_tracks_cross_full(no_swap.get('new_segments', []),
@@ -6760,6 +6760,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                     forced_source_dir=forced_source_dir,
                     forced_target_dir=forced_target_dir,
                     swap_allowed_ends=swap_allowed_ends, force_swap=True)
+                refused.add((swap_result or {}).get('graze_net_id'))
                 if swap_result and not swap_result.get('failed') and not swap_result.get('probe_blocked'):
                     spent_iterations += swap_result.get('iterations', 0)
                     candidates.append(('pad swap', swap_result))
@@ -6786,6 +6787,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                     forced_source_dir=forced_source_dir,
                     forced_target_dir=forced_target_dir,
                     swap_allowed_ends=(), **flip_kwargs)
+                refused.add((retry or {}).get('graze_net_id'))
                 if not retry:
                     not_made.append((flip_name, _ladder_failure_text(retry, pcb_data)))
                     continue
@@ -6824,6 +6826,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                 # a false positive: no swap was wanted, so none was denied.
                 if policy_denied and best_name != 'no swap':
                     best['polarity_swap_denied'] = True
+                best['refused_at'] = sorted(refused - {None})
                 return best
 
             # The last rung: cross the legs at a layer change, the way a
@@ -6837,6 +6840,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                                    unrouted_stubs, xo_nat, route_diff_pair_with_obstacles)
                 if xo is not None:
                     xo['iterations'] = spent_iterations + xo.get('iterations', 0)
+                    xo['refused_at'] = sorted(refused - {None})
                     return xo
                 not_made.append(('crossover', 'no site along the path routed'))
             else:
@@ -6876,6 +6880,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
             for name, why in not_made:
                 print(f"    {name}: {why}")
             return {
+                'refused_at': sorted(refused - {None}),
                 'failed': True,
                 'polarity_skip': True,
                 'polarity_swap_denied': policy_denied,

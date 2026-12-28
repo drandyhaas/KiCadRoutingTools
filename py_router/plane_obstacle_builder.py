@@ -437,13 +437,13 @@ def _foreign_filled_graphic_interiors(pcb_data: PCBData, coord: GridCoord,
     (`check_drc.filled_graphic_lift_nets`).
     """
     from check_drc import (filled_graphic_shapes, filled_graphic_lift_nets,
-                           graphic_own_pad_nets)
+                           graphic_open_nets)
     from obstacle_map import filled_graphic_interior_runs
     shapes = filled_graphic_shapes(pcb_data)
     if not shapes:
         return []
     fps = getattr(pcb_data, 'footprints', None) or {}
-    own = (graphic_own_pad_nets(pcb_data)
+    own = (graphic_open_nets(pcb_data)
            if any(sh.owner_ref for sh in shapes) else {})
     clip = getattr(pcb_data.board_info, 'board_bounds', None)
     out = []

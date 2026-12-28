@@ -196,6 +196,8 @@ from placement import fanout_clearance as FC
 from placement.fanout_clearance import (_UNREADABLE_VIA_DRILL, _via_drill_radius,
                                         _via_radius, nudge_vias_for_unresolved)
 
+FC._smaller_vias = lambda *_a: ()       # (no via is drawn smaller here: test_a_smaller_via_frees_a_part)
+
 # --- the rig ---------------------------------------------------------------
 CLEAR = 0.1
 MAX_SHIFT = 0.15               # two rings: r = 0.05 and 0.10 (and 0.15)

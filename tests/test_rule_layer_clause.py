@@ -56,7 +56,7 @@ TABLE = {
     'skew': ('skew (max 0.1mm)', 'layer', 'skew_out_of_range', None),
     'via_count': ('via_count (max 0)', 'layer', 'too_many_vias', None),
     'physical_clearance': ('physical_clearance (min 0.45mm)', 'layer', 'clearance', None),
-    'physical_hole_clearance': ('physical_hole_clearance (min 0.55mm)', 'layer', 'hole_clearance', None),
+    'physical_hole_clearance': ('physical_hole_clearance (min 0.55mm)', 'layer', 'hole_clearance', ('physical-hole',)),
     'track_angle': ('track_angle (min 170)', 'layer', 'track_angle', None),
 }
 
@@ -135,8 +135,9 @@ def graded(path):
                        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
     with open(run_utils.evidence(out, "check_drc's report"), encoding='utf-8') as fh:
         doc = json.load(fh)
-    rows = {k: sum(1 for i in doc.get('items') or () if i['type'] in t[3] and f'of {k}' in str(i.get('rule', f'of {k}')))
-            for k, t in TABLE.items() if t[3]}
+    # (of a hole's distances those to a track: the vias stand on In1.Cu too)
+    rows = {k: sum(1 for i in doc.get('items') or () if i['type'] in t[3] and f'of {k}' in str(i.get('rule', f'of {k}'))
+                   and (i['type'] != 'physical-hole' or i['item'] == 'track')) for k, t in TABLE.items() if t[3]}
     named = {k for k in TABLE if any(f"rule 'of {k}'" in ln and 'NOT GRADED' in ln for ln in r.stdout.splitlines())}
     return rows, named, doc
 

@@ -74,6 +74,16 @@ TEXTS = {
     '06': ('(gr_text "KOB" (at 16 34 0) (layer "B.Cu" knockout) (uuid "{u}") ' + TAIL + ')',
            'B.SilkS', True),
 }
+# ...and of a part: its text on either face and on an inner layer, a field drawn on the board
+PART = {
+    '07': ('(fp_text user "+" (at 1 4.5 0) (unlocked yes) (layer "F.Cu") (uuid "{u}") ' + TAIL + ')', 'F.SilkS', False),
+    '08': ('(fp_text user "4" (at 3 0 0) (layer "B.Cu" knockout) (uuid "{u}") ' + TAIL + ')', 'B.SilkS', True),
+    '09': ('(fp_text user "in" (at 3 0 0) (layer "In1.Cu") (uuid "{u}") ' + TAIL + ')', 'Cmts.User', False),
+    '10': ('(property "Reference" "TX1" (at 0 2 0) (layer "F.Cu") (uuid "{u}") ' + TAIL + ')', 'F.SilkS', False),
+}
+HIDDEN = '(property "Value" "none" (at 0 3 0) (layer "F.Cu") (hide yes) (uuid "{u}") ' + TAIL + ')'
+BOARD_TEXTS = dict(TEXTS)
+TEXTS.update(PART)
 
 
 def _uuid(k):
@@ -98,7 +108,8 @@ def check(name, cond, detail=''):
 
 
 def _texts(board):
-    """{uuid: (layer FILE token, knockout)} of the board-level texts."""
+    """{uuid: (layer FILE token, knockout)} of the board-level texts and of
+    those of the part the test adds."""
     from kicad_parser import pcbnew_layer_maps
     get_layer_name = pcbnew_layer_maps(board)[2]
     out = {}
@@ -106,6 +117,11 @@ def _texts(board):
         if d.GetClass() in ('PCB_TEXT', 'PCB_TEXTBOX'):
             out[d.m_Uuid.AsString()] = (get_layer_name(d.GetLayer()),
                                         bool(d.IsKnockout()))
+    ours = {_uuid(k) for k in (*PART, '11')}
+    for fp in board.GetFootprints():
+        for d in (*fp.GetFields(), *fp.GraphicalItems()):
+            if d.m_Uuid.AsString() in ours:
+                out[d.m_Uuid.AsString()] = (get_layer_name(d.GetLayer()), bool(d.IsKnockout()))
     return out
 
 
@@ -168,7 +184,10 @@ def main():
     check('fixture: In1.Cu renamed', renamed != src)
     k = renamed.rindex('\t(embedded_fonts')
     blocks = ''.join('\t' + b.format(u=_uuid(key)) + '\n'
-                     for key, (b, _l, _k) in TEXTS.items())
+                     for key, (b, _l, _k) in BOARD_TEXTS.items())
+    blocks += ('\t(footprint "t:text" (layer "F.Cu") (uuid "' + _uuid('12') + '") (at 20 20) (attr smd)\n'
+               + ''.join('\t\t' + b.format(u=_uuid(key)) + '\n' for key, (b, _l, _k) in PART.items())
+               + '\t\t' + HIDDEN.format(u=_uuid('11')) + ')\n')
     text_in = renamed[:k] + blocks + renamed[k:]
 
     with tempfile.TemporaryDirectory() as td:
@@ -181,7 +200,7 @@ def main():
             fh.write(move_copper_text_to_silkscreen(text_in))
 
         before = _texts(pcbnew.LoadBoard(p_in))
-        check('input: every text loaded', len(before) == len(TEXTS), repr(before))
+        check('input: every text loaded', len(before) == len(TEXTS) + 1, repr(before))
         for key, (_b, _l, ko) in TEXTS.items():
             got = before.get(_uuid(key))
             check(f'input {key}: on copper, knockout={ko}',
@@ -222,7 +241,7 @@ def main():
               got == want, f'got={got} want={want}')
     for name, got in (('CLI', cli), ('GUI', gui)):
         on_cu = sorted(u for u, (lay, _k) in got.items() if lay.endswith('.Cu'))
-        check(f'{name}: no board text left on copper', not on_cu, repr(on_cu))
+        check(f'{name}: no text left on copper but the hidden one', on_cu == [_uuid('11')], repr(on_cu))
 
     if FAILS:
         print(f"\nFAIL ({len(FAILS)}): " + "; ".join(FAILS))

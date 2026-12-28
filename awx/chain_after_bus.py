@@ -244,7 +244,8 @@ def main(argv=None):
         return h
 
     ar.analyze, ar.bus_step = analyze, bus_step
-    sys.argv = ['autoroute.py', bus, out] + (['--dry-run'] if args.dry_run else []) + rest
+    # (its bus step has run: with a net open at the end the chain does not turn to another)
+    sys.argv = ['autoroute.py', bus, out, '--no-bus-step'] + (['--dry-run'] if args.dry_run else []) + rest
     rc = ar.main()
     if args.grade and not args.dry_run and os.path.isfile(out):
         grade(out, os.path.abspath(args.grade), baseline=pre)

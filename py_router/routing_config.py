@@ -255,6 +255,9 @@ class GridRouteConfig:
     diff_pair_setback_no_ladder: bool = False  # when True, _setback_ladder yields ONLY
     # the configured setback (no 0.75/0.5/floor/1.5/2x expansion) -- used by the pinch
     # retry in _maybe_swap_to_hybrid so each attempt routes at the EXACT setback asked.
+    pair_laid_again: bool = False  # the caller lays a pair again that stands too near where it bends, and
+    # grades it (awx/connect.py): the gate a pair passes before it is laid forgives it what it always did,
+    # 5 % of a pad's or a via's clearance and 0.05 mm at a track, not KiCad's half micrometre alone.
     diff_pair_setback_floor: float = None  # mm - the least setback from a terminal (None =
     # track_width/2 + clearance, clear of the pad edge it launched from). A caller whose
     # terminals are already coupled copper in open space -- a whole-route plan's end
@@ -897,11 +900,14 @@ class GridRouteConfig:
         plus the clearance. The copper is a track unless ``pad`` (that pad)
         or ``other_via`` (an existing via, whose own hole the new via's copper
         is held off the same way) is given, each read as the item it is.
-        0.0 with no such rule."""
+        0.0 with no such rule. And what two vias keep more than a via and a
+        track where the board leaves its vias open (mask_openings.OpenVias)."""
+        asked = self.scoped_clearance.sc.open_vias if self.scoped_clearance is not None and other_via is not None else None
+        extra = max(0.0, asked.via - clearance) if asked is not None else 0.0
         if self.hole_rules is None:
-            return 0.0
+            return extra
         from hole_rule_routing import via_hole_extra
-        return via_hole_extra(self, clearance, other_via, pad)
+        return max(extra, via_hole_extra(self, clearance, other_via, pad))
 
     def stack_clearance(self, fallback: float, net_id: Optional[int] = None,
                         pad=None, graphic: bool = False) -> float:
@@ -1100,13 +1106,16 @@ class GridRouteConfig:
             # #1491: a class/type-scoped rule REPLACES the class value for each
             # item combination it binds, and the layer rule replaces it in turn
             # only where it comes later in the file (kicad_dru.resolve_pair)
-            types = (types if types is not None else
-                     (('via',), ('via',)) if kind == 'stack' else
-                     (('track',), ('track',)) if kind == 'track' else
-                     (('track', 'via'), ('track', 'via')))
-            clr = self.scoped_clearance.pair(
-                net_a, net_b, types[0], types[1], clr, self.layer_clearances,
+            # (two that meet on one layer: a track and a track or a via; two
+            # vias ask as 'stack')
+            asked = ((types,) if types is not None else
+                     ((('via',), ('via',)),) if kind == 'stack' else
+                     ((('track',), ('track',)),) if kind == 'track' else
+                     ((('track',), ('track', 'via')), (('via',), ('track',))))
+            clr = max(self.scoped_clearance.pair(
+                net_a, net_b, a, b, clr, self.layer_clearances,
                 layer=layer if kind != 'stack' else None, stack=kind == 'stack')
+                for a, b in asked)
             if kind == 'stack':
                 return clr
         elif kind == 'stack':

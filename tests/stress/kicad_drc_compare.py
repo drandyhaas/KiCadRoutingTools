@@ -33,8 +33,8 @@ one (`left_out_line` prints it):
     nothing here; check_drc and board_score grade them. `checkdrc_left_out`.
   * lengths: a length, skew or uncoupled-length rule. No step of a plain chain
     tunes to one; check_drc grades them. `checkdrc_left_out`.
-  * a track or via in the mask opening of another net's pad: check_drc's
-    `mask-opening` beside KiCad's rows of that sort, `mask_openings`.
+  * a track or via in a mask opening of other nets, a pad's or a drawn one:
+    check_drc's `mask-opening` beside KiCad's rows of that sort, `mask_openings`.
   * every other KiCad error kind (all its solder mask bridges, ...), new since
     the --baseline: `kicad_unclassified_new`.
   * the narrowest copper web, thermal spokes, loose track ends, overlapping
@@ -176,7 +176,7 @@ CD_VIA_PASTE_TYPES = {"via-in-paste"}
 # a part's no-tracks area read as 0 violations in every arm.
 CD_KEEPOUT_TYPES = {"keepout", "items-not-allowed"}
 KICAD_KEEPOUT_TYPES = {"items_not_allowed"}
-# A track or via in the mask opening of another net's pad: check_drc's own kind
+# A track or via in a mask opening of other nets: check_drc's own kind
 # (accepted, never a violation), beside KiCad's rows of that sort. Counted apart
 # on both sides, `mask_openings`.
 CD_MASK_TYPES = {"mask-opening"}
@@ -245,6 +245,7 @@ KICAD_ROW_LIMIT_LONG = {"clearance": 499, "unconnected_items": 499}
 
 _PAD_ITEM = re.compile(r"(?:PTH |SMD )?[Pp]ad\b")
 _TRACK_OR_VIA = re.compile(r"(?:Track|Arc|Via|Blind|Buried|Micro)\b")
+_OPENING_OF = re.compile(r"^(?!Track|Arc|Via|Blind|Buried|Micro).* of (\S+?)(?: on |$)")
 
 
 def _ungraded_rows(data):
@@ -266,8 +267,19 @@ def _ungraded_rows(data):
                "nets": frozenset(d[d.index("[") + 1:d.index("]")]
                                  for d in ds if "[" in d and "]" in d),
                "pos": (float(p.get("x", 0.0)), float(p.get("y", 0.0)))}
-        if t == KICAD_MASK_TYPE and len(pads) == 1 and len(ds) == 2 and any(_TRACK_OR_VIA.match(d) for d in ds):
-            row["in_pad_opening"] = True
+        copper = [i for i, d in zip(v.get("items", []), ds) if _TRACK_OR_VIA.match(d)]
+        if t == KICAD_MASK_TYPE and len(ds) == 2 and len(copper) == 1 and not any(d.startswith("Zone") for d in ds):
+            row["in_opening"] = True
+            if not pads or any(d.endswith("Mask") for d in ds):
+                # (one that is drawn, a hole's or a pad's of mask alone: told by the track or via and by its part, as
+                # check_drc's row is)
+                p = copper[0].get("pos") or {}
+                row.update(pos=(float(p.get("x", 0.0)), float(p.get("y", 0.0))),
+                           graphic_owners={m.group(1) for m in map(_OPENING_OF.search, ds) if m})
+        elif t == KICAD_MASK_TYPE and len(copper) == 2:
+            # (the opening of a via that the board leaves open: told by the via)
+            p = next((i for i, d in zip(v["items"], ds) if not d.startswith(("Track", "Arc"))), copper[0]).get("pos") or {}
+            row.update(in_opening=True, pos=(float(p.get("x", 0.0)), float(p.get("y", 0.0))))
         out.append(row)
     return out
 
@@ -569,8 +581,10 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
                                          for k in ("pad_ref", "pad_ref2"))
             if v.get("unverified_rule"):
                 item["unverified_rule"] = v["unverified_rule"]     # #1706
-        if v["type"] in CD_MASK_TYPES:
+        if v["type"] in CD_MASK_TYPES and v.get("pad_loc"):
             item["pos"] = (float(v["pad_loc"][0]), float(v["pad_loc"][1]))
+        elif v["type"] in CD_MASK_TYPES and v.get("opening_of"):
+            item["graphic_owner"] = v["opening_of"].split("~")[0]
         if v.get("contact_finger") or v.get("finger_band"):
             item["finger"] = True          # #1116 / #2022: KiCad has no such check
         if v.get("accepted") == "forced-contact":
@@ -602,8 +616,9 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
 GRAPHIC_OWNER_MATCH_RADIUS_MM = 15.0
 
 
-def match(kicad_items, cd_items):
-    """Greedy match by shared net + proximity; returns (matched, kicad_only, cd_only)."""
+def match(kicad_items, cd_items, owner_radius=GRAPHIC_OWNER_MATCH_RADIUS_MM):
+    """Greedy match by shared net + proximity; returns (matched, kicad_only, cd_only).
+    ``owner_radius``: how far apart two rows on one part's graphic may be anchored."""
     used = set()
     matched = []
     kicad_only = []
@@ -627,7 +642,7 @@ def match(kicad_items, cd_items):
             # several mm from the contact check_drc reports (#1181).
             if (radius == 3.0 and cv.get("graphic_owner")
                     and cv["graphic_owner"] in (kv.get("graphic_owners") or ())):
-                radius = GRAPHIC_OWNER_MATCH_RADIUS_MM
+                radius = owner_radius
             if d <= radius and (best is None or d < best[0]):
                 best = (d, i)
         if best is not None:
@@ -1416,12 +1431,13 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     # fingers are check_drc's alone and stay a channel.
     ko_kicad = [v for v in kicad if v["type"] in KICAD_KEEPOUT_TYPES]
     kicad = [v for v in kicad if v["type"] not in KICAD_KEEPOUT_TYPES]
-    # Copper in the mask opening of another net's pad, on both sides what the
-    # baseline did not have, paired by net and pad.
+    # Copper in a mask opening of other nets, on both sides what the baseline
+    # did not have, paired by net and pad (a drawn one: by net and place).
     mask_cd = [c for c in cd if c["type"] in CD_MASK_TYPES and c.get("accepted") == "mask-opening"]
     cd = [c for c in cd if c["type"] not in CD_MASK_TYPES]
-    mask_kicad = [v for v in ungraded if v.get("in_pad_opening")]
-    mask_both, mask_k_only, mask_c_only = match(mask_kicad, mask_cd)
+    mask_kicad = [v for v in ungraded if v.get("in_opening")]
+    # (KiCad names one track of a net's in a drawn opening, and it may start anywhere)
+    mask_both, mask_k_only, mask_c_only = match(mask_kicad, mask_cd, owner_radius=math.inf)
     mask_openings = {"kicad": len(mask_kicad), "check_drc": len(mask_cd), "both": len(mask_both),
                      "kicad_only": len(mask_k_only), "check_drc_only": len(mask_c_only),
                      "kicad_capped": KICAD_MASK_TYPE in capped}

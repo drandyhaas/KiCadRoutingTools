@@ -17,8 +17,12 @@ end and the shorter neighbour's end moves onto it.
   3. what keeps the old result: two equally long legs meet at the jog's
      midpoint, a 0.02 mm segment is kept untouched, a micro segment at a
      route's end is dropped with its neighbour left alone;
-  3a. where the weld would turn a neighbour more than 5 um off the one of the
-     eight directions it runs in, the jog stays and nothing moves;
+  3a. where the weld would turn a neighbour and the two run in different
+     directions, they meet where their lines do and neither turns (a 6.8 um jog
+     in line with the longer one turned a 0.38 mm piece at 45 degrees by 0.7),
+     but a corner's flat in one of the eight directions stays;
+     where they run in one direction, 5 um or more apart, the jog stays and
+     nothing moves;
   3b. two micro segments in a row: in line, the second takes the first's
      move and is kept as a 0.012 mm piece (the midpoint weld left 9 um
      between the legs); bent, the second takes the first's end and stays, for
@@ -157,14 +161,27 @@ def today_kept():
 
 def turned_off_its_direction():
     print("3a. a neighbour the weld would turn")
-    for what, y, stays in (('8.6 um', 0.0086, True), ('6.8 um', 0.0068, False)):
+    near = lambda s, *want: all(math.dist(p, q) < 1e-9 for p, q in zip(ends(s), want))                       # noqa: E731
+    # Mutation: the longer one's end kept -- the 45-degree piece 4.8 um aside (6.8 um), the jog kept (8.6 um).
+    for y in (0.0086, 0.0068):
         a, jog, b = seg((-2, 0), (0, 0)), seg((0, 0), (y, 0)), seg((y, 0), (y - 0.2, 0.2))
-        before = [ends(s) for s in (a, jog, b)]
         kept = commit([a, jog, b])
-        aside = abs(abs(b.end_x - b.start_x) - abs(b.end_y - b.start_y)) / math.sqrt(2)
-        ok(any(s is jog for s in kept) == stays and ([ends(s) for s in (a, jog, b)] == before) == stays and aside <= 0.005 + 1e-9,
-           f"a {what} jog at a 0.28 mm piece at 45 degrees {'stays, and nothing moves' if stays else 'is welded'}: "
-           f"the piece's end is {aside * 1000:.1f} um aside")
+        ok(kept == [a, b] and near(a, (-2, 0), (y, 0)) and near(b, (y, 0), (y - 0.2, 0.2)),
+           f"a {y * 1000:.1f} um jog in line with the longer one is its last bit, the 0.28 mm piece at 45 degrees stays: "
+           f"{[ends(s) for s in kept]}")
+    a, jog, b = seg((-2, 0), (0, 0)), seg((0, 0), (0.006, 0.003)), seg((0.006, 0.003), (0.006, 0.3))
+    kept = commit([a, jog, b])
+    ok(kept == [a, b] and near(a, (-2, 0), (0.006, 0)) and near(b, (0.006, 0), (0.006, 0.3)),
+       f"a jog across a corner: both are led on to where they meet: {[ends(s) for s in kept]}")
+    # Mutation: led on to where they meet, 4 um further out than laid.
+    a, jog, b = seg((-2, 0), (0, 0)), seg((0, 0), (0.006, 0.006)), seg((0.006, 0.006), (0.006, 0.3))
+    before = [ends(s) for s in (a, jog, b)]
+    kept = commit([a, jog, b])
+    ok(kept == [a, jog, b] and [ends(s) for s in kept] == before, "a corner's flat at 45 degrees: it stays, and nothing moves")
+    a, jog, b = seg((-2, 0), (0, 0)), seg((0, 0), (0, 0.0086)), seg((0, 0.0086), (0.3, 0.0086))
+    before = [ends(s) for s in (a, jog, b)]
+    kept = commit([a, jog, b])
+    ok(kept == [a, jog, b] and [ends(s) for s in kept] == before, "two in one direction, 8.6 um apart: the jog stays, and nothing moves")
 
 
 def two_in_a_row():

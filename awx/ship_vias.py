@@ -21,6 +21,8 @@ def stamp(path, context='awx', log=None):
     try:
         import fab_notes
         rec = fab_notes.ship_via_protection_file(path, [], context, quiet=True)
+        from net_tie_order import put_first
+        put_first(path)
     except Exception as e:                                       # noqa: BLE001
         if log:
             log(f'  (via protection stamp skipped: {type(e).__name__}: {e})')

@@ -272,8 +272,9 @@ buses in the plan's report, and plan Step 1a as that line says:
   checker refuses a plan that leaves one to the fanouts (R21, with `--board`).
 - **OFF**: for a bus between two ball arrays, or a ball array and a QFN/QFP;
   leave the other buses it lists to the fanouts and the router. R21 does not ask.
-  (The one step an agent's chain takes and `autoroute.py` does not while the switch
-  is off; there it is `--bus-step`.)
+  (`autoroute.py` takes the step from the start only with `--bus-step`. While the
+  switch is off its chain runs without it and, where a net stays open, once more
+  with it: so does yours, "A net still open, and a bus left to the router".)
 
 ### Does this part actually BENEFIT from fanout? (check before planning it)
 
@@ -2295,8 +2296,9 @@ accepted). In a chain spell that floor `--clearance-ceiling` (#1529): a bare
 ### Step 1c: Optimize Decoupling-Cap Placement (on a board with a BGA/PGA: run ONCE after ALL fanouts — issue #130)
 Nudges decoupling caps near the BGA off the foreign-net fanout vias (the
 `PAD-VIA` violations #130) and pulls each pad toward its nearest same-net
-ball. Run it on the fully-fanned board — after the LAST fanout, **before**
-signal routing. Use the
+ball. Each decoupling cap stays by the supply pin it serves: it ends within
+2 mm of one, or no farther from it than it stood. Run it on the fully-fanned
+board — after the LAST fanout, **before** signal routing. Use the
 **same `--clearance`** you gave the fanout / your DRC floor — that's the only
 setting that matters (it reads each via's real size from the board). Here
 `--clearance` is a CEILING (#768): every net class is priced at
@@ -2307,10 +2309,13 @@ at its own class, and pass `--no-fix-drc-settings`.
 python3 py_placer/place_fanout_clearance.py board_step1b.kicad_pcb board_step1c.kicad_pcb \
     --clearance 0.1
 
+A cap named on the `Farther than 2 mm from the supply pin it serves` line had no
+clear place nearer: say so in the report, with its distance.
+
 When placement left a floorplan intent, add `--intent <intent.json>`: the pass
 then holds the intent's decap limits (`decaps.max_distance_mm`,
-`decaps.max_pin_distance_mm`) no worse per claim (#1067) and prints the decap
-grade before and after. Clearing foreign copper still comes first: a cap
+`decaps.max_pin_distance_mm`) in place of the 2 mm, no worse per claim (#1067),
+and prints the decap grade before and after. Clearing foreign copper still comes first: a cap
 whose every clear pose breaks a limit is moved anyway, and the claim it broke
 is listed under `Decap limit broken to clear foreign copper`. When the pass
 broke a claim or left a cap grazing, it also runs without the gate and keeps
@@ -2517,6 +2522,11 @@ you on, and nothing in this file ranks 3.0 against 6.0 by measurement.
 
 **A split layer has one price, 2.5, on both tiers.** That note is about solid
 planes. 2.5 is what Step 5a-tuned's STANDARD map and Step 2c's bundle carry.
+(`autoroute.py` asks at its finer sizes: it has the plan of that pass made with the
+layer shut and with it open, and takes the one whose `Plan:` line leaves fewer nets
+out; with as many it stays shut there. Yours may do the same where a net is open: both
+plans stand in their logs within seconds, and the pass whose plan is the worse one can
+be stopped.)
 
 (When Step 2b ran, exclude its impedance nets, e.g. `--nets "*" "!RF"`, and
 route from `board_step2b.kicad_pcb`.)
@@ -4036,7 +4046,8 @@ board.kicad_pcb --grid-step 0`: every track the chain laid runs at 0, 45 or 90 d
 however short, and each it lists is a defect to report. Report its last lines as they stand, whatever the rules: which
 rules of the board it was routed finer than and how far (`routed to a fab's limits ...`),
 what KiCad finds by the rules the board came with, and each net left open with the rules
-that held it. Never report a "0 DRC" alone where rules were relaxed. The finishing command writes
+that held it. Never report a "0 DRC" alone where rules were relaxed. Where the command was stopped before it
+ended, what stands at its output is the best board so far without the last steps: run it again. The finishing command writes
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
 its `AUTOROUTE_SUMMARY` names the supplies left in tracks thinner than asked of
 them (`thin_supplies`) and where (`places`: how long, how narrow, at which pad): one
@@ -4062,6 +4073,45 @@ beside the board (`off_board`), a net between two boards in one file (`boards`),
 the schematic leaves unconnected (`no_connect`). They are not in the count of open nets:
 name them beside it. In the GUI plan it is the `finish` action, which the converter
 makes of this line; by hand it is the Autorouter tab with *Finish only*.
+
+### A net still open, and a bus left to the router: the chain once more
+
+`autoroute.py` turns to the bus step by itself, and a chain of yours does the same: where
+the all-nets step and its laps at the chain's own sizes (Step 2d) leave a net open, the
+chain runs once more, now with the buses routed whole first, BEFORE you try finer sizes
+("Congestion escalation", below) and before the finishing command. On the boards with a
+bus that were tried, finer sizes closed none that was open then, and took up to half an
+hour. Only where both hold:
+
+- a net is open that another chain may join: not one whose pads lie on another net's or
+  beside the board, nor one that pads, keep-outs, the board's edge or copper you were given
+  shut in (the finishing command names those under `as_drawn` and `no_way`). One that copper
+  of your own chain shuts in counts, and so does a net with a ball of an array: the bus
+  step lays its way out anew;
+- `--find` (Step 3) lists a bus that no Step 1a of yours laid: the switch is OFF and it
+  was left to the fanouts, or you ran no Step 1a.
+
+The second chain is a chain of its own, not more steps of the first (R22 and R23 hold of
+each by itself), and plan it only when the first one stands so. Tell the user before you
+begin it how long the first took and that this one takes about as long, and a minute to an
+hour more for the step.
+
+1. From the poured board (Step 1's output) run Step 1a on every bus of the list. Where it
+   lays no bus, or the board it hands on is worse than the poured one (a net more open that
+   was joined, a violation more), stop here: the rest would be your first chain over again.
+2. Then the rest of your chain round what the step hands on (Step 1a, "So:"): the fanouts
+   of the arrays it did not serve, the decap pass, the pairs, the route steps, and the
+   finishing command above as the last one.
+3. Where every net is joined then, with no violation, that board ships, and the first
+   chain ends. Else go on with the first chain, at the finer sizes and through its own
+   finishing command, and ship the better finished board: fewer nets open, then fewer
+   violations, then fewer joins lacking; where all three are the same, less copper, a via
+   counted as 7.5 mm of track.
+
+Tell the user that two chains were run, what each came to, which one ships and why. The
+step needs OR-Tools (`python3 -m pip install -r requirements.txt`): where it is not
+installed, say that the buses could not be tried for the nets still open, and how to
+install it.
 
 ### Retrying a failed net
 

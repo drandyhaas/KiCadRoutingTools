@@ -610,6 +610,9 @@ def make_local_window(pcb_data: PCBData, cx: float, cy: float,
     # result is identical to the old O(board) scan.
     seg_b, via_b, pad_b = _tap_spatial_index(pcb_data)
     pcb_data.overlaid_pads(0)       # (read once, off the board: every window has it from there)
+    if getattr(pcb_data, '_own_copper_shut', None) is None:
+        from check_drc import own_copper_shut
+        own_copper_shut(pcb_data)   # (likewise)
     local = copy.copy(pcb_data)
     local.vias = [v for v in _query_bucket(via_b, wmin_x, wmin_y, wmax_x, wmax_y)
                   if in_window(v.x, v.y, v.size)]
@@ -1872,7 +1875,7 @@ def try_tap_pad(
     # the via -> pad trace and the edge clamp's move.
     from net_keepouts import via_site_filter
     from pour_guard import barrier_via_site_filter
-    _site_oks = [f for f in (via_site_filter(pcb_data, net_id, via_size, grid_step=coord.grid_step),
+    _site_oks = [f for f in (via_site_filter(pcb_data, net_id, via_size, grid_step=coord.grid_step, via_drill=via_drill),
                              barrier_via_site_filter(config, pcb_data, via_size),
                              zone_filter) if f is not None]
     if len(_site_oks) == 1:

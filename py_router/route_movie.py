@@ -477,6 +477,13 @@ def autoroute_plan(run_dir):
     return plan if isinstance(plan, dict) and isinstance(plan.get('steps'), list) and 'final' in plan else None
 
 
+def autoroute_folder(run_dir):
+    """Where the steps of the board an Autorouter run shipped stand: its work
+    folder, or in it that of the run's second chain, where that one's board
+    ships (`ships` in the plan.json; autoroute.WithTheBuses)."""
+    return os.path.join(run_dir, (autoroute_plan(run_dir) or {}).get('ships') or '')
+
+
 def autoroute_boards(run_dir, plan, final=None):
     """The boards of an Autorouter run that led to the one it shipped, in
     order: from `final` (else the plan's own) back through the board each step
@@ -541,8 +548,9 @@ def chain_steps(boards):
         folder, file = os.path.split(os.path.abspath(b))
         if folder not in words:
             words[folder] = run_words(folder)
-        name, plan = os.path.splitext(file)[0], autoroute_plan(b + '.autoroute')
-        its = chain_steps(autoroute_boards(b + '.autoroute', plan)) if plan else []
+        name, work = os.path.splitext(file)[0], autoroute_folder(b + '.autoroute')
+        plan = autoroute_plan(work)
+        its = chain_steps(autoroute_boards(work, plan)) if plan else []
         out += [(f'{name} {s[0]}', *s[1:]) for s in its] or [(name, b, *words[folder].get(file, ('', '')))]
     return out
 
@@ -551,7 +559,7 @@ def shipped_words(boards):
     """The last frame's words: the last of `boards`, and how the board an
     Autorouter ships graded."""
     last = os.path.abspath(boards[-1])
-    grade = next((p.get('grade') for p in map(autoroute_plan, (last + '.autoroute', os.path.dirname(last))) if p), None)
+    grade = next((p.get('grade') for p in map(autoroute_plan, (autoroute_folder(last + '.autoroute'), os.path.dirname(last))) if p), None)
     return f"{os.path.splitext(os.path.basename(last))[0]}: the " + (
         f"board that ships, {_n(grade['open'], 'net')} open, {_n(grade['drc'], 'rule violation')}" if grade else 'final board')
 
@@ -565,9 +573,10 @@ def run_boards(run_dir, manifest=None, final=None):
     (`autoroute_boards`). Without either, step-numbered boards by step,
     then `final*` boards by write time; with no step numbers, write-time
     order."""
-    plan = autoroute_plan(run_dir) if manifest is None else None
+    work = autoroute_folder(run_dir)
+    plan = autoroute_plan(work) if manifest is None else None
     if plan:
-        got = autoroute_boards(run_dir, plan, final)
+        got = autoroute_boards(work, plan, final)
         if got:
             return got
     manifest = manifest or os.path.join(run_dir, 'redo_commands.sh')
@@ -589,7 +598,7 @@ def chain_input(run_dir):
     dir (the chain's unrouted input), or an Autorouter run's own copy of its
     input, or None."""
     if autoroute_plan(run_dir) or os.path.abspath(run_dir).endswith('.autoroute'):
-        path = os.path.join(run_dir, 'input.kicad_pcb')
+        path = os.path.join(autoroute_folder(run_dir), 'input.kicad_pcb')
         return path if os.path.isfile(path) else None
     path = os.path.join(run_dir, 'redo_commands.sh')
     if not os.path.isfile(path):

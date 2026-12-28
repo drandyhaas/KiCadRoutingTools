@@ -331,7 +331,7 @@ _SET_ASIDE_MEMOS = (
     '_foreign_via_arr_cache', '_gopn_cache', '_net_graph_cache',
     '_pourable_anchor_cache', '_tap_spatial_index_cache', '_attach_pts_memo',
     '_blockid_geom_memo', '_via_place_fail_memo', '_rescue_base_cache',
-    '_foreign_art_cols_cache', '_forced_pad_windows',
+    '_foreign_art_cols_cache', '_forced_pad_windows', '_own_copper_shut',
     '_foreign_pad_arr_cache', '_foreign_pad_type_cache', '_foreign_hole_cap_cache',
     '_neck_exact_pad_cache', '_neck_exact_standoff_cache', '_npth_holes_cache_390',
     '_pour_launch_memo', '_net_cost_cache', '_ground_domains', '_rescue_map_cache')

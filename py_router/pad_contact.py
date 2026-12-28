@@ -365,7 +365,10 @@ def forced_contacts(pcb, segments=None, vias=None) -> List[dict]:
     [{'pad', 'net'}], one per pad. `segments`/`vias`: the copper to read, else the board's.
 
     And those of a track with another part's pad that one of its own net lies on as the board is given
-    (PCBData.overlaid_pads): [{'pad', 'net', 'own_pad'}], accepted and counted the same way."""
+    (PCBData.overlaid_pads): [{'pad', 'net', 'own_pad'}], accepted and counted the same way.
+
+    And those with a pad in whose middle a hole of its part asks more room round itself than the pad is wide
+    (Pad.ring_in_pad): [{'pad', 'net', 'ring'}], mm."""
     from check_drc import check_pad_segment_overlap, forced_pad_windows
     segs = pcb.segments if segments is None else segments
     out, layers = [], pcb.board_info.copper_layers
@@ -375,6 +378,21 @@ def forced_contacts(pcb, segments=None, vias=None) -> List[dict]:
                    and check_pad_segment_overlap(theirs, t, 0.0, layers, 0.0)[0] for t in segs):
                 out.append({'pad': f'{theirs.component_ref}.{theirs.pad_number}', 'net': net.name,
                             'own_pad': f'{ours[0].component_ref}.{ours[0].pad_number}'})
+    from geometry_utils import point_to_segment_distance
+    from check_drc import point_to_pad_distance
+    for fp in pcb.footprints.values():
+        for h in (p for p in fp.pads if getattr(p, 'ring_in_pad', 0.0)):
+            at, far = (h.global_x, h.global_y), h.drill / 2 + h.ring_in_pad
+            for q in fp.pads:
+                if q is h or not q.net_id or point_to_pad_distance(*at, q) > 0.0:
+                    continue
+                if any(t.net_id == q.net_id and not getattr(t, 'graphic', False)
+                       and point_to_segment_distance(*at, t.start_x, t.start_y, t.end_x, t.end_y) - t.width / 2 < far - 1e-6
+                       for t in segs) or any(v.net_id == q.net_id and math.dist(at, (v.x, v.y)) - v.size / 2 < far - 1e-6
+                                             for v in (pcb.vias if vias is None else vias)):
+                    n = pcb.nets.get(q.net_id)
+                    out.append({'pad': f'{q.component_ref}.{q.pad_number}', 'net': n.name if n else f'net_{q.net_id}',
+                                'ring': h.ring_in_pad})
     wins = [w for ws in forced_pad_windows(pcb).values() for w in ws]
     if not wins:
         return out
@@ -407,7 +425,14 @@ def audit_forced(pcb, segments=None, vias=None) -> List[dict]:
               + ', '.join(f"{r['pad']} under {r['own_pad']} [{r['net']}]" for r in laid)
               + ". KiCad reports each (shorting_items, or clearance at actual 0), check_drc accepts and counts it "
                 "(forced-contact)")
-    drawn = [r for r in rows if 'own_pad' not in r]
+    rings = [r for r in rows if 'ring' in r]
+    if rings:
+        print(f"\n  A HOLE IN THE PAD on the board this run ships: {len(rings)} pad(s) in whose middle a hole of the part "
+              f"asks more room round itself than the pad is wide -- "
+              + ', '.join(f"{r['pad']} [{r['net']}], {r['ring']:g} mm" for r in rings)
+              + ". No copper reaches such a pad without coming nearer to the hole; KiCad reports each (hole_clearance), "
+                "check_drc accepts and counts it (forced-contact)")
+    drawn = [r for r in rows if 'own_pad' not in r and 'ring' not in r]
     if drawn:
         print(f"\n  FORCED BY THE FOOTPRINT on the board this run ships: {len(drawn)} pad(s) reached through part "
               f"copper that covers them and touches another of the part's nets -- "

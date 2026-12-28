@@ -175,6 +175,9 @@ def cap_optimization_summary(result):
     summary = f"Decoupling caps optimized: {moved} moved"
     if nudged:
         summary += f"; {nudged} via(s) nudged with reconnect (#313)"
+        smaller = sum('size_was' in m[2] for m in result['via_moves'])
+        if smaller:
+            summary += f", {smaller} of them drawn smaller"
     if via_resolved:
         summary += f"; {len(via_resolved)} cap(s) freed by that nudge"
     # #1686: unresolved because a via landed below the board's hole-to-hole
@@ -202,6 +205,10 @@ def cap_optimization_summary(result):
     if shorted:
         summary += (f"; {len(shorted)} SHORTED to foreign copper (no pose "
                     f"apart from it): {', '.join(sorted(shorted))}")
+    far = result.get('far') or {}
+    if far:
+        summary += (f"; {len(far)} far from the supply pin they serve (no clear place nearer): "
+                    + ', '.join(f"{r} {now:.2f} mm" for r, (now, _was) in sorted(far.items())))
     # #1681: a mover moved so a stuck part could take a clear pose.
     room = result.get('made_room') or {}
     if room:
@@ -1265,8 +1272,9 @@ class BGAOptionsPanel(wx.ScrolledWindow):
             "rotation_candidates turns only within them (#1122); a held "
             "cap can leave a graze the free pass would clear, and the "
             "summary names it. A relative path is read from "
-            "the board's folder. Empty = no intent, and a cap can be moved "
-            "past a decap limit, or turned, silently.")
+            "the board's folder. Without a decap limit of its own each "
+            "decoupling cap is held within 2 mm of a supply pin it serves, "
+            "or no farther from it than it stood.")
         intent_sizer.Add(self.cap_intent_path, 1, wx.EXPAND | wx.RIGHT, 4)
         self.cap_intent_browse = wx.Button(self, label="…",
                                            style=wx.BU_EXACTFIT)

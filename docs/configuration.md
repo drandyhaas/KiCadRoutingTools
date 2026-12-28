@@ -506,6 +506,7 @@ no via. What they hold differs from a route step, and between them:
 | `hole_clearance` | held by the vias; a track that falls short is escaped again, wider | held by the vias | not read |
 | No via for a net (`disallow via`, `via_count (max 0)`) | held | held | held |
 | `hole_to_hole` | held, one distance for the board | the same | the same |
+| `physical_hole_clearance` of a via and a pad (#2303) | held | held | held |
 | Any other `disallow`, `via_count` | not read | not read | not read |
 
 Whether the copper meets a rule is measured where it can be: the width of the tracks, the size and number of
@@ -965,13 +966,51 @@ that binds a pair decides, and KiCad reads no `(layer ...)` clause of these.
 A rule that names a net, a class, a part or an area asks it of some vias alone.
 Where that is more than the distance kept, it is named NOT honoured with that
 distance, and `check_drc.py` grades it; to hold it, pass its value as
-`--hole-to-hole-clearance`. A `physical_clearance` or `physical_hole_clearance` rule that can bind a track
+`--hole-to-hole-clearance`. A `physical_clearance` rule that can bind a track
 or a via of the board is named too: no step keeps copper off by it, and
-`check_drc.py` does not grade it.
+`check_drc.py` does not grade it. What a `physical_hole_clearance` rule asks of a
+via and a pad is held (next section).
 
 A rule of severity `ignore`, by which KiCad reports nothing, is listed as not
 read and does not count for `KICAD_RULES_STRICT=1`: a rule or a class it was
 written to waive is still held.
+
+#### No via in or beside a pad (#2303)
+
+A `physical_hole_clearance` rule keeps a hole its distance from the outline of
+anything on a layer it passes, **whatever the nets**: from its own net's copper
+too, and a hole in a pad is 0 mm from it. So this rule allows no via in an SMD
+pad, nor with its hole nearer than 0.35 mm to one, but in a thermal pad:
+
+```
+(rule "no via in an SMD pad"
+  (condition "A.Type == 'Via' && B.Type == 'Pad' && B.Pad_Type == 'SMD' && B.Fabrication_Property != 'Heatsink pad'")
+  (constraint physical_hole_clearance (min 0.35mm)))
+```
+
+The steps that lay a via hold it for each pad it binds, with no flag and no
+control: the route steps and the plan of their nets, the vias of the supply pads,
+the ground and stitching vias, the patches behind a converter's coil, and the
+fan-outs. An array whose own pads it binds is led out with its vias between the
+balls (`--escape-method dogbone`). The step that moves capacitors off the vias
+moves them off those of their own net as well. A net with no way out but a via in
+its pad stays open, and the step names the rule: a row `{rule, kind:
+"physical_hole_clearance", min, nets}` of `design_rules.held_open` in
+`JSON_SUMMARY`. The bus step does not hold such a rule and says so. What a rule
+asks of a via and a track, or of two vias, no step holds; it is named NOT honoured.
+`check_drc.py` grades all of it as KiCad does (`physical-hole`), but for
+silkscreen, text and the board's edge.
+
+`A.Fabrication_Property` reads a pad's fabrication property by KiCad's name:
+`BGA pad`, `Fiducial, global to board`, `Fiducial, local to footprint`,
+`Test point pad`, `Heatsink pad`, `Castellated pad`, `Mechanical pad`,
+`Press-fit pad`, and `None` where the pad has none. A track or a via has no such
+property: a term on it is false there, `==` and `!=` alike.
+
+KiCad asks a pad that is only solder paste as it asks any SMD pad. Where a
+thermal pad's paste is drawn as windows of their own, a via beneath a window
+breaks the rule above though the thermal pad is excepted: give the windows the
+property `Heatsink pad` as well.
 
 #### Edge clearance (#1678)
 
@@ -1579,26 +1618,45 @@ footprint's mask shapes are read from the board file and stamped as keep-outs on
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--mask-keepouts` / `--no-mask-keepouts` | on | Keep new copper out from under mask artwork, and out of the mask openings of other nets' pads (route.py; GUI: "Keep out of mask artwork") |
+| `--mask-keepouts` / `--no-mask-keepouts` | on | Keep new copper out from under mask artwork, and out of the mask openings of other nets' pads, drawn ones too (route.py; GUI: "Keep out of mask artwork") |
 
 Notes:
-- A pad's own opening is exempt: every netted pad whose copper meets the artwork is cut out of
-  it, grown by 0.5 mm, so a mask-defined pad, a test point or an edge-connector finger stays
-  reachable.
+- An opening a pad stands in is its net's: every netted pad whose copper meets the artwork is
+  cut out of it, grown by 0.5 mm, so a mask-defined pad, a test point or an edge-connector finger
+  stays reachable. That room is **closed to every other net**: under a push button's contact
+  field, or on the bare field beneath a module, a track or via of another net would lie bare
+  beside the pads, KiCad's `solder_mask_bridge`. KiCad asks each drawn shape by itself, so each has
+  the nets of the pads in it; text is no opening to it, nor are the shapes of a part that allows
+  such bridges.
+- **A pad without copper opens the mask too.** Round an unplated hole every net keeps out of the
+  bare ring where that is wider than the hole's clearance: a connector's peg in a land of mask
+  alone, a screw's hole with a mask margin, where the screw's head comes to stand. A pad of mask
+  alone is as a drawn shape where pads stand in it (a solder jumper, the windows over a thermal
+  pad). One with no pad in it, a probe's spot on a track, keeps nobody out.
 - The artwork is not copper, so copper keeps only 0.05 mm (mask registration) from it, not the
   copper clearance.
 - Copper already on the board is left where it is; only the copper a run lays is kept out.
 - It reaches every engine that builds its map with the shared keep-out stamper: single-ended and
-  differential-pair routing and the plane steps. The BGA/QFN fanouts do not read it.
+  differential-pair routing and the plane steps. The BGA/QFN fanouts and the bus step do not read it.
   `--no-mask-keepouts` is on route.py only; use it on a board whose mask art is MEANT to show
   the copper routed under it.
 - **A pad's opening, to the other nets.** Where a pad's mask expansion (its own, its footprint's
   or the board's, plus the project's `solder_mask_to_copper_clearance`) reaches further than the
   clearance, a track or via of another net keeps that far from the pad on the opening's side:
   closer, it lies bare beside the pad, KiCad's `solder_mask_bridge`. Every step that lays copper
-  holds it, the fanouts too (`mask_openings.py`). A net with no other way goes through an opening;
-  the run names it, with how deep (`mask_openings` in `--json-out` and JSON_SUMMARY_MIN), and
-  `check_drc` counts such copper apart (`mask-opening`).
+  holds it, the fanouts too (`mask_openings.py`).
+- **A via the board leaves open.** A setup may leave its vias uncovered (`(tenting (front no)
+  (back no))`), and the mask then opens round each as round a pad, by the board's mask margin. On
+  such a board, and there alone, a track or a pour of another net keeps that margin and the
+  project's `solder_mask_to_copper_clearance` from a via, a via keeps its margin and the pad's from
+  another net's pad or an unplated hole, and two vias keep both of theirs; between two open items
+  the board's `solder_mask_min_width`, the least web of mask, comes on top. These are KiCad's
+  own distances (10.0.6), held on the outer layers the vias lie open on by the route steps, the
+  taps, the pours, the passes after them and the QFN/QFP fanout; the array fanout does not read
+  them.
+- **No net stays open for an opening**, a pad's, a via's, a drawn one or a logo's: a net with no other way
+  goes through it. The run names it, with how deep it lies there (`mask_openings` in `--json-out`
+  and JSON_SUMMARY_MIN), and `check_drc` counts such copper apart (`mask-opening`).
 - It's a non-copper User layer, so the polygon never affects manufacturing — it only steers the
   router.
 - **Don't draw a zone over a pad you need to route.** Cells inside the polygon are blocked

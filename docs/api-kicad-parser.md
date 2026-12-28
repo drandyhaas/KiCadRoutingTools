@@ -172,7 +172,7 @@ two circuits: theirs has no net, or one of a single pin (a pin not connected),
 or a net that `net_tie_groups` join to ours. A module's footprint without nets over the header
 it plugs into, a net tie of a Kelvin line on the shunt's pad. A **track** of
 `net_id` may leave across that one pad: the obstacle map opens it where our pad
-has no free cell of its own, `check_drc` accepts and names the contact
+has no free cell of its own, and so does the plan of all nets; `check_drc` accepts and names the contact
 (`forced-contact`), the route step's end lists it (`forced_contacts`) and does
 not rip it. No via, no other pad of that part and no other copper of that net.
 Where the two are circuits the board keeps apart (two capacitors placed on each
@@ -206,7 +206,9 @@ other), the pad stays shut and `check_pads.pads_shorted_as_drawn` names it.
 | `rect_rotation` | float | Residual rectangle tilt in the global frame, in (-90, 90]. `0` for axis-aligned pads (the common case); non-zero only for pads on non-orthogonal angles. |
 | `local_clearance` | float | The pad's **resolved** clearance override in mm (issue #326): its own `(clearance …)` token, else the footprint-level override, else `0` (= use the global/netclass clearance). KiCad enforces `max(the two items' clearances)` per pair; the router's obstacle stamps and `check_drc` honor this the same way. Negative (shrinking) overrides clamp to `0`. |
 | `mask_reach` | float | How far, in mm, other nets' copper keeps from this pad on the outer layers its solder-mask opening lies on: the pad's **resolved** mask margin (its own, else its footprint's, else the board's) plus the project's `solder_mask_to_copper_clearance`; `0` where nothing opens (no copper, no mask layer, a footprint with `allow_soldermask_bridges`). Beside `local_clearance`, not in it: an opening is no clearance rule, and two pads do not keep it from each other. Set by both parse paths; read it through `mask_openings.keep(pad, layer)`, or `mask_openings.pad_asks(pad, layer)` for the larger of the two. |
+| `ring_in_pad` | float | On a bare hole (an unplated one) that stands in the middle of a pad of its own part and whose clearance override reaches past that whole pad, as at the feed of a patch antenna: what the hole asked, in mm; `0.0` on every other pad. KiCad holds such a ring against the pad's own net as well, so that no copper could come to the pad. Both parse paths hand the ring to the pad (`rings_go_to_their_pads`): its `local_clearance` is raised so that every other net keeps the ring, the hole's becomes `0`, and the pad's own net may come in. `check_drc` accepts that contact and counts it (`forced-contact`), and a route step names it (`forced_contacts`); KiCad reports it as `hole_clearance`. |
 | `castellated` | bool | KiCad's `(property pad_prop_castellated)`: a deliberate half-hole pad **on** the board outline. Set by both parse paths. The routing mains run a castellated-landing retract post-pass that pulls track ends landing inside such a pad's edge-clearance zone back to the pad's inner reach (`pcb_modification.retract_castellated_landings`). |
+| `fab_property` | str | KiCad's fabrication property of the pad as the file spells it, less `pad_prop_`: `'heatsink'`, `'bga'`, `'castellated'`, `'testpoint'`, `'mechanical'`, `'pressfit'`, `'fiducial_glob'`, `'fiducial_loc'`; `''` = none. Set by both parse paths. A rule's condition reads it as `A.Fabrication_Property` ([names](configuration.md#no-via-in-or-beside-a-pad-2303)). |
 | `unconnected_layer_mode` | str | KiCad's unconnected-layer mode, from `(remove_unused_layers …)` + `(keep_end_layers …)`: `'keep_all'`, `'remove_all'` or `'remove_except_start_end'`. On a layer the mode removes, KiCad flashes a through-hole pad only when copper reaches its **hole**, so a track ending in the annulus short of the drill is not connected there. Set by both parse paths; `connectivity.pad_unflashed_layers(pad, layers)` names those layers. |
 | `die_length` | float | KiCad's **pad-to-die** length in mm, `(die_length …)` / `PAD.GetPadToDieLength()`: the bond wire or package trace inside the part. KiCad adds it to the net's length in its tuners (start and end pads) and its length/skew DRC (every pad). `0.0` = none declared. Set by both parse paths (#1248); `net_queries.net_match_length` and every length-matching pass add it. |
 | `die_delay` | float | The time twin in **ps**, `(die_delay …)` / `PAD.GetPadToDieDelay()` (KiCad 10; `0.0` on KiCad 9). Time matching adds it; a `die_length` is never converted into a delay, as in KiCad 10. Set by both parse paths (#1248). |
@@ -214,7 +216,7 @@ other), the pad stays shut and `check_pads.pads_shorted_as_drawn` names it.
 | `zone_connection` | str or None | The pad's zone-connection **override**, spelled like `Zone.pad_connection` (`'none'`, `'thermal'`, `'solid'`, `'thru_hole_only'`): its own `(zone_connect N)`, else its footprint's, **resolved** at parse time like `local_clearance` (pcbnew: `PAD.GetZoneConnectionOverrides()`). `None` = no override, so each zone's `connect_pads` decides. Never read it raw to ask whether a pour reaches the pad: `pad_zone_connection(pad, zone)` applies the zone and the thermal-for-PTH rule, and `pad_joins_zone(pad, zone)` is `False` exactly when KiCad keeps that zone's fill off the pad (`'none'`). Then the fill model knocks the pad out at the zone's clearance and `check_net_connectivity` gives it no pour credit, so the pad needs a track, a via or another pad (a GND solder-jumper half with `(zone_connect 0)` shipped open while every grade credited the B.Cu pour). A `.kicad_dru` `zone_connection` rule, which KiCad ranks between the pad's and the footprint's override, is not read. Set by both parse paths; `compare_pcb_data` diffs it |
 | `thermal_gap`, `thermal_bridge_width` | float or None | The pad's own thermal relief (mm): the gap of the ring a pour keeps round it and the width of the spokes across it. `None` = the zone's. Set by both parse paths |
 | `thermal_bridge_angle` | float or None | The angle (degrees) of the first spoke from the pad's own axis: what the pad says, else KiCad's 45 for a round pad and 90 for any other. `plane_fill_model.thermal_relief(pad, zone)` gives gap, width and angle as KiCad joins the two by |
-| `uuid` | str | The pad's own KiCad uuid (`''` when the file gives none). `check_drc.kicad_tests_tie_waiver` reads it: KiCad 10 waives a net-tie contact at a partner pad that is not a plain rect only when the track's uuid sorts before the pad's (#1737). Set by both parse paths; `compare_pcb_data` diffs it |
+| `uuid` | str | The pad's own KiCad uuid (`''` when the file gives none). `check_drc.kicad_tests_tie_waiver` reads it: KiCad 10 waives a net-tie contact at a partner pad that is not a plain rect only when the track's uuid sorts before the pad's (#1737), and `net_tie_order` puts the tracks laid there so. Set by both parse paths; `compare_pcb_data` diffs it |
 
 Pad dimensions are resolved into board space using the pad's **absolute** angle
 (the KiCad `(at … angle)` already includes the footprint rotation; applying the
@@ -376,6 +378,13 @@ measured the same way -- strokes, then the interior -- for check_drc, the
 placement gate and check_assembly. A footprint's OWN pads against each other
 are `check_drc.footprint_own_pad_census` (#1306), keyed by the index into
 `footprint.pads`, so a pair can be found again on a `--baseline` board.
+The **net of the pad** such copper touches keeps off it like every other net
+(`check_drc.graphic_open_nets`), because KiCad gives the copper no net and names
+each track and via on it: a connector's stub from its round ground pin to the
+middle of its flat ground pad leaves most of that pad to land on. It is open to
+that net where a pad has no landing clear of it (the tab of a SOT89 that covers
+its pad, the foot of an antenna), on a declared net tie, and for the last
+question a gap is asked (`mask_openings.lifted`), so no net stays open for it.
 
 ### `Zone`
 
@@ -428,7 +437,9 @@ layers only.
 | `pad_to_paste_clearance`, `pad_to_paste_clearance_ratio` | float | The board-level paste margin and ratio from `(setup ...)`, the last term of a pad's paste-margin resolution (#962) |
 | `pad_to_mask_clearance` | float | The board-level solder-mask margin from `(setup ...)`, the last term of a pad's mask-margin resolution |
 | `mask_to_copper_clearance` | float | The project's `solder_mask_to_copper_clearance` (mm), what KiCad's `solder_mask_bridge` check asks for past a mask opening; `0` when the project declares none |
+| `mask_min_web` | float | The board's `(setup (solder_mask_min_width ...))` (mm), the least web of mask that check asks for between two openings; `0` = none asked |
 | `mask_artwork`, `mask_keepouts` | Optional[List[dict]], Optional[bool] | Openings drawn on `F.Mask` / `B.Mask` (artwork that is to stay bare), as keep-out dicts of the shape of `keepouts`, read on first use by `mask_artwork.board_mask_artwork`; and whether routing keeps new copper out of them (`None` = the default, yes; `route.py --no-mask-keepouts` turns it off) |
+| `mask_drawn` | Optional[list] | The same shapes one by one, text apart, and what pads without copper open, each a `mask_artwork.DrawnOpening`: `kind` (`'rect'`, `'poly'`, ...; `'hole'` or `'land'` round an unplated hole, `'pad'` a pad of mask alone), `owner` (the footprint's key, `''` the board's own), `layer` (the copper layer it lays bare), `shape` (shapely), `nets` (the ids of the nets whose pads stand in it). Read with the artwork; ask `mask_artwork.board_drawn_openings(pcb_data)` |
 | `via_protection_setup` | Dict[str, str] | The board's via protection policy, `{token: inner}` for all five tokens (`tenting`, `covering`, `plugging`, `capping`, `filling`), canonicalised from KiCad 10's per-token form and the legacy `(tenting front back)` form; a token the board does not declare takes KiCad's factory value (#962) |
 
 **Paste overrides** (#962). `Pad.paste_margin` / `paste_margin_ratio` and
@@ -440,7 +451,7 @@ which is what KiCad sizes a paste RATIO from. `Pad.mask_margin` and
 `Footprint.mask_margin` hold the raw `(solder_mask_margin ...)` the same way;
 `paste_apertures.resolve_mask_margin(pad, footprint, board_info)` is the margin
 KiCad opens the solder mask by, and `paste_apertures.mask_openings(pcb_data)`
-the openings over the pads (those drawn on a mask layer are not among them).
+the openings over the pads (those drawn on a mask layer: `board_info.mask_drawn`).
 `Footprint.parsed_pose` is the
 `(x, y, rotation, layer)` the footprint had at parse, so a consumer that moves
 parts in memory can re-pose their graphic copper.
