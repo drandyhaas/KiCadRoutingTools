@@ -4195,10 +4195,15 @@ def near_miss_diff_pairs(pcb_data: PCBData) -> List[Dict]:
     pins of one part that are the two of a pair (`fast_nets.is_pair_pin`).
     A pair too short to be laid as one (`diff_pair_is_short`) is not named.
     """
-    from diff_pair_multipoint import diff_pair_is_short
     from fast_nets import is_pair_pin
     names = {i: net.name for i, net in pcb_data.nets.items()}
     taken, out = set(names.values()), {}
+
+    def is_short(i, j):
+        # (asked of a pair that all else says is one, a few boards in a hundred: it is the pair step's own module, and brings the router
+        # and scipy into the process that asks, the autorouter's plan among them, which holds them through all its steps)
+        from diff_pair_multipoint import diff_pair_is_short
+        return diff_pair_is_short(pcb_data, i, j, 0, 0)
     bare = lambda name: re.sub(r'^Net-\((.*?)(-Pad\w+)?\)$', r'\1', name)                     # noqa: E731
     for ref in sorted(pcb_data.footprints):
         pins = defaultdict(set)         # {what pins are called, in capitals: their nets}
@@ -4216,7 +4221,7 @@ def near_miss_diff_pairs(pcb_data: PCBData) -> List[Dict]:
                         p, n = bare(names[i]), bare(names[j])
                         span = _other_lines(p).get(n.upper())
                         if (not span or (i, j) in out or _route_diff_pairs(names[i], names[j])
-                                or diff_pair_is_short(pcb_data, i, j, 0, 0)):
+                                or is_short(i, j)):
                             continue
                         new = _pair_rename(p, n, *span, taken)
                         out[i, j] = {'p': names[i], 'n': names[j], 'at': at,
