@@ -1460,6 +1460,8 @@ def _board_window(pcb_data, centres, reach):
     vias = [v for v in pcb_data.vias if x0 <= v.x <= x1 and y0 <= v.y <= y1]
     return SimpleNamespace(segments=segs, vias=vias, nets=pcb_data.nets,
                            pads_by_net=getattr(pcb_data, 'pads_by_net', {}),
+                           # the pads the hole_clearance rule gate measures to
+                           footprints=getattr(pcb_data, 'footprints', {}),
                            # the keep-out rule areas the via checks honour
                            board_info=getattr(pcb_data, 'board_info', None))
 
