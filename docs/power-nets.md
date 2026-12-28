@@ -95,15 +95,16 @@ the layer's default track width and applies neck-down widths to the result:
 
 - Segments within `--neckdown-length` (default 2.5mm) of a pad endpoint are laid at the
   pad-entry width -- the power width capped at that pad's short side -- wherever it fits, and
-  at the default width only where it does not (#1318). Whether it fits is measured exactly
-  against the neighbouring pads, tracks and vias where the routing grid would refuse it (the
-  grid rounds, so it refuses some pin entries that clear); near the board edge, a bare drill
-  hole, a keep-out or a filled copper graphic the grid's answer stands. An end on a via or a
+  at the default width only where it does not (#1318). An end on a via or a
   track takes the power width there. They used to stay at the default width whole, fit or not, so a short edge
   (a 1 mm pin-to-pin run, a 1.2 mm drop to a via at a 0.5 mm-pitch LQFP) shipped narrow end to
   end.
 - Farther segments return to the power width wherever the wide clearance actually fits;
   a mid-route pinch stays narrow while open stretches go wide.
+- Whether a piece fits is measured exactly against the neighbouring pads, tracks, vias and
+  keep-outs where the routing grid would refuse it. The grid rounds, so it refuses some that
+  clear: a track of 0.1 mm with a neck of 0.0889 changed its width at every via it passed.
+  Near the board edge, a bare drill hole or a filled copper graphic the grid's answer stands.
 - Each narrow/wide transition gets a stepped width taper (`--neckdown-taper-length`,
   default 0.5mm, 4 steps; set 0 for an abrupt width change). It is for the eye, so a change by
   up to a fifth, which is what a fab may miss a track's width by, is drawn in one step, and a

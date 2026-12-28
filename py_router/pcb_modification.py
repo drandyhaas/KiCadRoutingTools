@@ -7044,6 +7044,44 @@ def keepout_on_layer(layers, layer) -> bool:
             or (layer in ('F.Cu', 'B.Cu') and bool({'F&B.Cu', 'F&B'} & layers)))
 
 
+def keepout_clears_fn(pcb_data, config=None, clearance: float = 0.1, hair: float = 0.0):
+    """``clears(x1, y1, x2, y2, layer, w, net_id)``: does a track keep off every
+    area that keeps it out (`track_keepouts`), by the run's clearance or the
+    area's own? ``hair``: as `track_clears_fn` has it."""
+    areas = track_keepouts(pcb_data, config) + (bare_openings(pcb_data) if hair else [])
+
+    def keepout_clears(x1, y1, x2, y2, layer, w, net_id=None):
+        if not areas:
+            return True
+        from obstacle_map import point_in_polygon, point_to_polygon_edge_distance
+        from net_keepouts import binds as _nk_binds
+        _nname = getattr(pcb_data.nets.get(net_id), 'name', '') if net_id is not None else ''
+        for rings, (kx0, ky0, kx1, ky1), kls, nko, kclr in areas:
+            if not keepout_on_layer(kls, layer):
+                continue
+            margin = (clearance if kclr is None else kclr) + w / 2.0 - hair
+            if nko is not None and not (_nname and _nk_binds(nko, _nname)):
+                continue
+            if (max(x1, x2) < kx0 - margin or min(x1, x2) > kx1 + margin or
+                    max(y1, y2) < ky0 - margin or min(y1, y2) > ky1 + margin):
+                continue
+            n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.1) + 1)
+            for q in range(n + 1):
+                t = q / n
+                px, py = x1 + t * (x2 - x1), y1 + t * (y2 - y1)
+                inside = False
+                for ring in rings:          # even-odd: holes un-block
+                    if point_in_polygon(px, py, ring):
+                        inside = not inside
+                if inside:
+                    return False
+                if any(point_to_polygon_edge_distance(px, py, ring) < margin
+                       for ring in rings):
+                    return False
+        return True
+    return keepout_clears
+
+
 def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
                     net_clearances=None, board_edge_clearance: float = 0.0, hair: float = 0.0):
     """(clears, pair_base): may a track lie here? -- the ONE answer for the
@@ -7204,37 +7242,7 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
                        for x, y in ((x1, y1), (x2, y2)))
         return True
 
-    _keepout_areas = track_keepouts(pcb_data, config) + (bare_openings(pcb_data) if hair else [])
-
-    def keepout_clears(x1, y1, x2, y2, layer, w, net_id=None):
-        if not _keepout_areas:
-            return True
-        from obstacle_map import point_in_polygon, point_to_polygon_edge_distance
-        from net_keepouts import binds as _nk_binds
-        _nname = getattr(pcb_data.nets.get(net_id), 'name', '') if net_id is not None else ''
-        for rings, (kx0, ky0, kx1, ky1), kls, nko, kclr in _keepout_areas:
-            if not keepout_on_layer(kls, layer):
-                continue
-            margin = (clearance if kclr is None else kclr) + w / 2.0 - hair
-            if nko is not None and not (_nname and _nk_binds(nko, _nname)):
-                continue
-            if (max(x1, x2) < kx0 - margin or min(x1, x2) > kx1 + margin or
-                    max(y1, y2) < ky0 - margin or min(y1, y2) > ky1 + margin):
-                continue
-            n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.1) + 1)
-            for q in range(n + 1):
-                t = q / n
-                px, py = x1 + t * (x2 - x1), y1 + t * (y2 - y1)
-                inside = False
-                for ring in rings:          # even-odd: holes un-block
-                    if point_in_polygon(px, py, ring):
-                        inside = not inside
-                if inside:
-                    return False
-                if any(point_to_polygon_edge_distance(px, py, ring) < margin
-                       for ring in rings):
-                    return False
-        return True
+    keepout_clears = keepout_clears_fn(pcb_data, config, clearance, hair)
 
     # #1260: a pour barrier island the router detoured round is a track
     # keep-out for a shortcut too.

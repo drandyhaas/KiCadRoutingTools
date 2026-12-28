@@ -9189,9 +9189,8 @@ def _neck_exact_standoffs(pcb_data):
     ``(layer or None, x0, y0, x1, y1[, 'bare'])`` (None = every layer; 'bare' =
     no copper, so no net pair's clearance applies): drill holes no
     copper ring covers (NPTH, slots, plated_drill_exposed / flush_drill_peg pads --
-    the hole keep-outs of add_drill_hole_obstacles), keep-out rule areas,
-    drawn keep-outs, and filled copper graphics (#1181 interiors). Fixed for
-    a board, so cached on it."""
+    the hole keep-outs of add_drill_hole_obstacles) and filled copper graphics
+    (#1181 interiors). Fixed for a board, so cached on it."""
     sig = (id(pcb_data.pads_by_net), id(pcb_data.board_info))
     hit = getattr(pcb_data, '_neck_exact_standoff_cache', None)
     if hit is not None and hit[0] == sig:
@@ -9199,12 +9198,6 @@ def _neck_exact_standoffs(pcb_data):
     from kicad_parser import pad_drill_capsule
     from obstacle_map import _pad_has_copper
     boxes = []
-
-    def _poly_box(layer, pts):
-        pts = list(pts or ())
-        if pts:
-            boxes.append((layer, min(p[0] for p in pts), min(p[1] for p in pts),
-                          max(p[0] for p in pts), max(p[1] for p in pts), 'bare'))
     for plist in pcb_data.pads_by_net.values():
         for p in plist:
             if (p.drill or 0) <= 0:
@@ -9215,10 +9208,6 @@ def _neck_exact_standoffs(pcb_data):
             (ax, ay), (bx, by), r = pad_drill_capsule(p)
             boxes.append((None, min(ax, bx) - r, min(ay, by) - r,
                           max(ax, bx) + r, max(ay, by) + r, 'bare'))
-    for z in getattr(pcb_data, 'keepout_zones', None) or ():
-        _poly_box(None, getattr(z, 'points', None))
-    for k in getattr(pcb_data.board_info, 'keepouts', None) or ():
-        _poly_box(None, k.get('polygon') if isinstance(k, dict) else None)
     try:
         from check_drc import filled_graphic_shapes
         for sh in filled_graphic_shapes(pcb_data):
@@ -9230,8 +9219,22 @@ def _neck_exact_standoffs(pcb_data):
     return boxes
 
 
+def _neck_keepouts(pcb_data, config):
+    """`pcb_modification.keepout_clears_fn` at the run's clearance, as the map
+    holds a track off a keep-out; made once for a board and its keep-outs."""
+    bi = pcb_data.board_info
+    of = (getattr(bi, 'keepouts', None), getattr(bi, 'mask_artwork', None),
+          getattr(pcb_data, '_net_keepouts', None), getattr(pcb_data, 'keepout_zones', None))
+    at = (config.clearance, config.keepout_enabled, getattr(bi, 'mask_keepouts', None))
+    kept = getattr(pcb_data, '_neck_keepouts_kept', None)
+    if kept is None or kept[1] != at or any(a is not b for a, b in zip(kept[0], of)):
+        from pcb_modification import keepout_clears_fn
+        kept = pcb_data._neck_keepouts_kept = of, at, keepout_clears_fn(pcb_data, config, config.clearance)
+    return kept[2]
+
+
 def _neck_zone_exact_fits(seg, pcb_data, net_id: int, config) -> bool:
-    """Does pad-entry piece `seg`, at its own width, clear every foreign
+    """Does piece `seg` of a run, at its own width, clear every foreign
     copper item by the clearance check_drc grades that pair at -- measured
     exactly rather than on the routing grid (#1318)?
 
@@ -9246,11 +9249,14 @@ def _neck_zone_exact_fits(seg, pcb_data, net_id: int, config) -> bool:
     * foreign tracks, vias and footprint copper by the exact segment
       distance of _seg_foreign_seg_dist at _pair_floor's pair value (vias
       on every layer, track rules folded in -- both conservative);
+    * the holes of foreign pads and vias at what a rule of the board asks of
+      them (#1853);
+    * every keep-out that keeps this net's tracks out, on its layers;
     * the net's own protected sense copper (#1279), as the terminal gate.
 
     It returns False -- the grid's verdict stands -- wherever the routing map
     holds something these measures do not model within reach: the board
-    edge, a drill hole with no copper ring around it, a keep-out, a pour
+    edge, a drill hole with no copper ring around it, a pour
     barrier, a BGA zone, a filled copper graphic; on a net with a pair-exact
     rule (#1293/#1295); and with no board to measure against."""
     if (pcb_data is None or getattr(pcb_data, 'board_info', None) is None
@@ -9263,6 +9269,8 @@ def _neck_zone_exact_fits(seg, pcb_data, net_id: int, config) -> bool:
             return False
     from check_drc import (segment_pad_gap, board_edge_geometry,
                            _segment_to_rings_distance, _point_on_board)
+    from geometry_utils import segment_to_segment_distance
+    from kicad_parser import pad_drill_capsule
     from obstacle_map import resolve_hole_clearance
     from routing_defaults import NPTH_TO_TRACK_CLEARANCE
     x1, y1, x2, y2 = seg.start_x, seg.start_y, seg.end_x, seg.end_y
@@ -9279,9 +9287,9 @@ def _neck_zone_exact_fits(seg, pcb_data, net_id: int, config) -> bool:
     def _near(lyr, bx0, by0, bx1, by1):
         return ((lyr is None or lyr == layer) and bx1 >= lo_x and bx0 <= hi_x
                 and by1 >= lo_y and by0 <= hi_y)
-    # A bare hole or a keep-out has no net, so no net pair's clearance reaches
-    # it: within `reach` (the widest pair on the board, 3 mm of high voltage)
-    # a connector's peg 1.1 mm off had every USB pin beside it necked. Its own
+    # A bare hole has no net, so no net pair's clearance reaches it: within
+    # `reach` (the widest pair on the board, 3 mm of high voltage) a
+    # connector's peg 1.1 mm off had every USB pin beside it necked. Its own
     # reach is what the map stamps it at. Copper graphics keep the pair reach,
     # and so does a board whose rules say how far copper stands off a hole.
     bare = reach if getattr(config, 'hole_rules', None) is not None else (
@@ -9331,9 +9339,14 @@ def _neck_zone_exact_fits(seg, pcb_data, net_id: int, config) -> bool:
                 or hi_x > bounds[2] or hi_y > bounds[3]:
             return False
 
+    if not _neck_keepouts(pcb_data, config)(x1, y1, x2, y2, layer, seg.width, net_id):
+        return False
+
+    holes = getattr(config, 'hole_rules', None)
     pads, px0, py0, px1, py1, max_lc = _neck_exact_pads(pcb_data, layer)
     if pads:
-        pr = hw + max(config.max_pair_clearance(), max_lc) + 1e-3
+        pr = hw + max(config.max_pair_clearance(), max_lc,
+                      *(mn for _r, _ast, mn in (holes.walk if holes else ()))) + 1e-3
         near = ((px1 >= min(x1, x2) - pr) & (px0 <= max(x1, x2) + pr)
                 & (py1 >= min(y1, y2) - pr) & (py0 <= max(y1, y2) + pr))
         for i in np.nonzero(near)[0]:
@@ -9343,8 +9356,17 @@ def _neck_zone_exact_fits(seg, pcb_data, net_id: int, config) -> bool:
             need = config.pad_pair_clearance(p, net_id, layer)
             if segment_pad_gap(x1, y1, x2, y2, p) - hw < need - NECK_GRAZE_TOL:
                 return False
+            if holes and p.drill:
+                a, b, r = pad_drill_capsule(p)
+                if (segment_to_segment_distance(x1, y1, x2, y2, *a, *b) - r - hw
+                        < (holes.pad_value(p, layer) or 0.0) - NECK_GRAZE_TOL):
+                    return False
 
     base, nc = _pair_floor(config, net_id, layer)
+    if holes and _seg_foreign_via_dist(
+            pcb_data, net_id, x1, y1, x2, y2, layer, net_clearances=nc, base_clearance=base,
+            config=config) - hw < base - NECK_GRAZE_TOL:
+        return False
     d = _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                               net_clearances=nc, base_clearance=base,
                               track_clearances=getattr(config, 'track_clearances', None) or None,
@@ -9544,39 +9566,31 @@ def _neck_pass(segments, config: GridRouteConfig, obstacles, coord: GridCoord,
     min(its width, `zone_cap`) (`zone_cap` is the short side of the pad the
     run lands on at this end, None for a via or track end), and necked only
     where that width does not fit, by the same swept-capsule test as the
-    widen-back beyond it. A zone piece that test refuses is kept wide when it
-    clears exactly (_neck_zone_exact_fits, given `pcb_data`): the grid test
-    rounds, and refused pad entries that clear in exact geometry."""
-    def fits(s, guard=0.0):
-        li = layer_map.get(s.layer, 0)
-        return _segment_fits_wide(s, obstacles, coord, li,
-                                  _margin_at(track_margin, li) + guard)
+    widen-back beyond it. A piece that test refuses, in the zone or beyond it,
+    is kept wide when it clears exactly (_neck_zone_exact_fits, given
+    `pcb_data`): the grid test rounds, so it refused pad entries that clear,
+    and a track 0.01 mm wider than its neck had its own width and the neck's
+    by turns along its whole way."""
+    def _asks(margin):
+        def f(s, guard=0.0):
+            li = layer_map.get(s.layer, 0)
+            return (_segment_fits_wide(s, obstacles, coord, li, _margin_at(margin, li) + guard)
+                    or (pcb_data is not None
+                        and _neck_zone_exact_fits(s, pcb_data, net_id, config)))
+        return f
 
-    _zone_fits = {}
+    fits, _zone_fits = _asks(track_margin), {}
 
     def _zone(seg, narrow_w):
         zw = seg.width if zone_cap is None else min(seg.width, zone_cap)
         if zw <= narrow_w + 1e-9:
             seg.width = narrow_w
             return [seg]
-        f = _zone_fits.get(zw)
-        if f is None:
-            if abs(zw - seg.width) <= 1e-9:
-                f = fits
-            else:
-                _m = config.track_margins_for_width(zw)
-
-                def f(s, guard=0.0, _m=_m):
-                    li = layer_map.get(s.layer, 0)
-                    return _segment_fits_wide(s, obstacles, coord, li,
-                                              _margin_at(_m, li) + guard)
-            if pcb_data is not None:
-                def f(s, guard=0.0, _g=f):
-                    return _g(s, guard) or _neck_zone_exact_fits(
-                        s, pcb_data, net_id, config)
-            _zone_fits[zw] = f
+        if zw not in _zone_fits:
+            _zone_fits[zw] = (fits if abs(zw - seg.width) <= 1e-9
+                              else _asks(config.track_margins_for_width(zw)))
         seg.width = zw
-        return _widen_fitting_pieces(seg, f, narrow_w, coord)
+        return _widen_fitting_pieces(seg, _zone_fits[zw], narrow_w, coord)
 
     zone_len = _pad_entry_zone_mm(config)
     out = []  # built in reverse (pad-first)
