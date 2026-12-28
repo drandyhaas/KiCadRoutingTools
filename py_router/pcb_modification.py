@@ -10627,6 +10627,11 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     # as routed), turning it by at most asin(bridge / its length). Where that
     # would take it off the one of the eight directions it runs in, by more
     # than rounding leaves, the bridge stays and nothing moves.
+    # AND A SHORT ONE IS TURNED VISIBLY by less than that: 4.8 um on a piece of
+    # 0.38 mm are 0.7 degrees. So where the weld would turn a neighbour at all
+    # and the two run in different directions, they meet where their lines do,
+    # and neither turns (`crossing`): a 6.8 um bridge in line with the longer
+    # one is that one's last bit, and the other keeps its end.
     def seg_len(s):
         return math.sqrt((s.end_x - s.start_x)**2 + (s.end_y - s.start_y)**2)
 
@@ -10643,6 +10648,19 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
         if seg_len(a) > seg_len(b):
             return end_at(a, seg.start_x, seg.start_y)
         return end_at(b, seg.end_x, seg.end_y)
+
+    def crossing(seg, a, b):
+        """Where the lines of the neighbours `a` and `b` meet, both ends led
+        there along their own; None where they run in one direction, or that
+        is further than the bridge is long and half as much."""
+        ux, uy, vx, vy = a.end_x - a.start_x, a.end_y - a.start_y, b.end_x - b.start_x, b.end_y - b.start_y
+        turn = ux * vy - uy * vx
+        if abs(turn) < 0.1 * seg_len(a) * seg_len(b):
+            return None
+        t = ((b.start_x - a.start_x) * vy - (b.start_y - a.start_y) * vx) / turn
+        x, y = a.start_x + t * ux, a.start_y + t * uy
+        far = max(math.dist((x, y), end_at(a, seg.start_x, seg.start_y)), math.dist((x, y), end_at(b, seg.end_x, seg.end_y)))
+        return (x, y) if far <= 1.5 * seg_len(seg) + 0.001 else None
 
     def aside(other, ax=None, ay=None, x=None, y=None):
         """How far other's end stands beside the nearest of the eight
@@ -10694,9 +10712,12 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
                 kept_segments.append(seg)
             continue
         weld_x, weld_y = weld_point(seg, start_touch[0], end_touch[0])
-        if any(aside(other, ax, ay, weld_x, weld_y) > max(0.005, aside(other)) + 1e-9
-               for ax, ay, other in ((seg.start_x, seg.start_y, start_touch[0]),
-                                     (seg.end_x, seg.end_y, end_touch[0]))):
+        ends = ((seg.start_x, seg.start_y, start_touch[0]), (seg.end_x, seg.end_y, end_touch[0]))
+        turned = max(aside(other, ax, ay, weld_x, weld_y) - aside(other) for ax, ay, other in ends)
+        met_at = crossing(seg, start_touch[0], end_touch[0]) if turned > 0.001 else None
+        if met_at is not None:
+            weld_x, weld_y = met_at
+        if any(aside(other, ax, ay, weld_x, weld_y) > max(0.005, aside(other)) + 1e-9 for ax, ay, other in ends):
             kept_segments.append(seg)
             continue
         for ax, ay, others in ((seg.start_x, seg.start_y, start_touch),
