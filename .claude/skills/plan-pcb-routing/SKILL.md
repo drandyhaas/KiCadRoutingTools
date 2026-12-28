@@ -272,8 +272,9 @@ buses in the plan's report, and plan Step 1a as that line says:
   checker refuses a plan that leaves one to the fanouts (R21, with `--board`).
 - **OFF**: for a bus between two ball arrays, or a ball array and a QFN/QFP;
   leave the other buses it lists to the fanouts and the router. R21 does not ask.
-  (The one step an agent's chain takes and `autoroute.py` does not while the switch
-  is off; there it is `--bus-step`.)
+  (`autoroute.py` takes the step from the start only with `--bus-step`. While the
+  switch is off its chain runs without it and, where a net stays open, once more
+  with it: so does yours, "A net still open, and a bus left to the router".)
 
 ### Does this part actually BENEFIT from fanout? (check before planning it)
 
@@ -4066,6 +4067,37 @@ beside the board (`off_board`), a net between two boards in one file (`boards`),
 the schematic leaves unconnected (`no_connect`). They are not in the count of open nets:
 name them beside it. In the GUI plan it is the `finish` action, which the converter
 makes of this line; by hand it is the Autorouter tab with *Finish only*.
+
+### A net still open, and a bus left to the router: the chain once more
+
+`autoroute.py` turns to the bus step by itself, and a chain of yours does the same: it
+runs once more, now with the buses routed whole first, and the better of the two boards
+ships. Only where both hold:
+
+- the finished board has a net open that another chain may join: not one the last command
+  names under `as_drawn`, nor one under `no_way` that pads, keep-outs, the board's edge or
+  copper you were given shut in. One that copper of your own chain shuts in (a net named as
+  protected, locked or with a pour) counts, and so does a net with a ball of an array: the
+  bus step lays its way out anew;
+- `--find` (Step 3) lists a bus that no Step 1a of yours laid: the switch is OFF and it
+  was left to the fanouts, or you ran no Step 1a.
+
+The second chain is a chain of its own, not more steps of the first (R22 and R23 hold of
+each by itself), and plan it only when the first one has ended so:
+
+1. From the poured board (Step 1's output) run Step 1a on every bus of the list. Where it
+   lays no bus, or the board it hands on is worse than the poured one (a net more open that
+   was joined, a violation more), stop here: the rest would be your first chain over again.
+2. Then the rest of your chain round what the step hands on (Step 1a, "So:"): the fanouts
+   of the arrays it did not serve, the decap pass, the pairs, the route steps, and the
+   finishing command above as the last one.
+3. Ship the better finished board: fewer nets open, then fewer violations, then fewer joins
+   lacking; where all three are the same, less copper, a via counted as 7.5 mm of track.
+
+It takes as long as the first chain, and a minute to an hour more for the step. Tell the
+user that two chains were run, what each came to, which one ships and why. The step needs
+OR-Tools (`python3 -m pip install -r requirements.txt`): where it is not installed, say
+that the buses could not be tried for the nets still open, and how to install it.
 
 ### Retrying a failed net
 

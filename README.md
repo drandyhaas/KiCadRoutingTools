@@ -227,9 +227,10 @@ All of these are also available inside KiCad without leaving the plugin - see [A
 **Option C: Command Line -- route a whole board with `autoroute.py`**
 
 ```bash
-# Route the whole board: planes, buses (experimental, with --bus-step), fanouts, decap
-# clearance, diff pairs and the rest of the nets, planned together before one is laid;
-# all chosen from the board's own rules, footprints and nets
+# Route the whole board: planes, fanouts, decap clearance, diff pairs and the rest of the
+# nets, planned together before one is laid; all chosen from the board's own rules,
+# footprints and nets. Where a net stays open on a board with a bus, once more with the
+# buses routed whole first (experimental), and the better board ships
 python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb
 
 # See its plan first, without running anything
@@ -388,14 +389,17 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   [`autoroute.py`](docs/utilities.md#deterministic-plan-router-autoroutepy) as a
   subprocess on a snapshot of the open board (with its `.kicad_pro` / `.kicad_dru`),
   in a temp work folder. Its **Plan** pane shows what it read off the board -- the
-  design rules and where they came from, the planes, the buses its bus step will
-  route whole (and the ones it leaves, with why, or why the step cannot run here),
+  design rules and where they came from, the planes, with the bus step from the start the
+  buses it will route whole (and the ones it leaves, with why, or why it cannot run here),
   the parts it fans out and the ones it does not, with why, the diff pairs and
   power nets -- and its **Steps**
   checklist one row per step, pending / running (time ticking) / done / FAILED /
   skipped, with each step's result (escapes and grazes, caps moved, pairs routed,
   each route pass's open nets and DRC, which pass shipped, why a pass did not run);
-  the rows the run adds (a fanout's next rung, a re-fan) appear as they start.
+  the rows the run adds (a fanout's next rung, a re-fan) appear as they start. Where
+  a net stays open and the run turns to the bus step by itself, the steps of its second
+  chain stand under the row `with_bus`, and at the end the status says which of the two
+  boards ships and why.
   The bus step's row follows that step's own progress events while it runs: its
   result shows the latest event and how many of its group's stages and buses have
   finished, and selecting it lists the step's groups, buses and stages.
@@ -403,8 +407,8 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   one its exit code and error). Options: *Finish only* (`--finish`: the closing
   passes and the last steps, on a board routed already), *Effort factor*
   (`--effort-factor`), *Plane layer cost* (`--plane-layer-cost`), *Board's own rules*
-  (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step, experimental*
-  (`--bus-step`), *Match lengths* (on; off is `--no-match-lengths`), *Write filled zones*
+  (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step (experimental)*
+  (where a net stays open; from the start, `--bus-step`; never, `--no-bus-step`), *Match lengths* (on; off is `--no-match-lengths`), *Write filled zones*
   (`--write-fill`). **Stop** kills the run and its steps. **Apply Result to Board** makes the open board match the shipped
   result -- footprint poses (the decap step moves caps), tracks and vias (live copper
   the result does not have is removed), the zones with their fills (not refilled), and
@@ -501,8 +505,9 @@ All `--nets` options support fnmatch-style wildcards and exclusion patterns:
 
 `autoroute.py` routes a whole board with no agent (the other way is the
 `/plan-pcb-routing` skill): it reads the board's rules, footprints and nets, plans the
-chain (planes, buses with `--bus-step`, fanouts, decap clearance, diff pairs, route passes) and runs it, each
-step as its own process. The commands below are the tools it runs, for a hand-built
+chain (planes, fanouts, decap clearance, diff pairs, route passes) and runs it, each
+step as its own process; where a net stays open on a board with a bus, once more with the
+buses routed whole first (`--bus-step`: from the start). The commands below are the tools it runs, for a hand-built
 chain.
 
 ```bash

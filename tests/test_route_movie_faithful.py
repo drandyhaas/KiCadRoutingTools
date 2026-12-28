@@ -15,7 +15,8 @@ names, the tries it did not keep among them. This pins:
    what was taken off red;
 3. autoroute_boards: the boards behind the one plan.json ships, from any folder, without the tries, with a board made
    between two steps in its place; an unknown --final refused by name; chain_input the run's own input; chain_steps: each
-   step's words are the run's own (the planned row's, its parent's, a decision's; its result);
+   step's words are the run's own (the planned row's, its parent's, a decision's; its result); of a run of two chains the
+   one whose board shipped;
 3b. a chain an agent planned: it ends on the board its finishing command made (autoroute.py --finish --given B, and the
    shift out of the frame), never on B; that command is played by the steps of its own folder; the stress harness's
    final board is the same;
@@ -148,6 +149,17 @@ with tempfile.TemporaryDirectory() as td:
     json.dump(plan, open(os.path.join(td, 'plan.json'), 'w'))
     check(rm.shipped_words(rm.run_boards(td)) == 'step08_rails: the board that ships, 1 net open, 0 rule violations', '3. ...and the board it ships its grade',
           rm.shipped_words(rm.run_boards(td)))
+    second = os.path.join(td, 'with_bus')
+    os.makedirs(second)
+    json.dump({'steps': [{'tag': 'route', 'argv': ['route.py', f'{old}/with_bus/input.kicad_pcb', f'{old}/with_bus/step01_route.kicad_pcb']}],
+               'final': f'{old}/with_bus/step01_route.kicad_pcb', 'grade': {'open': 0, 'drc': 0}}, open(os.path.join(second, 'plan.json'), 'w'))
+    for n in ('input', 'step01_route'):
+        open(os.path.join(second, n + '.kicad_pcb'), 'w').close()
+    check(len(rm.run_boards(td)) == 6 and rm.chain_input(td) == os.path.join(td, 'input.kicad_pcb'), '3. a second chain whose board did not ship is not played')
+    json.dump(dict(plan, ships='with_bus'), open(os.path.join(td, 'plan.json'), 'w'))
+    got = rm.run_boards(td), rm.chain_input(td), rm.shipped_words(rm.run_boards(td))
+    check(got == ([os.path.join(second, 'step01_route.kicad_pcb')], os.path.join(second, 'input.kicad_pcb'), 'step01_route: the board that ships, 0 nets open, 0 rule violations'),
+          '3. ...one whose board did is, alone', got)
     json.dump({'steps': [{'tag': 'frame_back', 'tool': 'frame', 'argv': ['x.py', 'a.kicad_pcb', 'b.kicad_pcb', '--shift', '0.05', '-0.02'],
                           'result': 'b.kicad_pcb = a.kicad_pcb shifted by (0.05, -0.02) mm, every pad checked'}], 'final': 'b.kicad_pcb'},
               open(os.path.join(td, 'plan.json'), 'w'))

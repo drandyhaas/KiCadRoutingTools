@@ -547,11 +547,14 @@ def _replay_one(task: dict) -> dict:
                 kept.append("redo_commands.sh")
             # An autoroute arm's own record of its chain: every step with its
             # seconds, the reason for each decision and which board shipped.
-            # The row has the chain as one step.
-            rec = final.parent / (final.name + ".autoroute") / "plan.json"
-            if rec.exists():
-                shutil.copy2(rec, adir / "autoroute_plan.json")
-                kept.append("autoroute_plan.json")
+            # The row has the chain as one step. (A run that turned to the
+            # bus step by itself has a second chain, with a record of its own.)
+            for its, name in (("plan.json", "autoroute_plan.json"),
+                              ("with_bus/plan.json", "autoroute_plan_with_bus.json")):
+                rec = final.parent / (final.name + ".autoroute") / its
+                if rec.exists():
+                    shutil.copy2(rec, adir / name)
+                    kept.append(name)
             row["artifacts"] = kept
             if ".kicad_pro" not in {Path(k).suffix for k in kept}:
                 # Loud, because the failure mode is silent and only shows up much

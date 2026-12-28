@@ -23,12 +23,14 @@ VIA_DRILL = 0.3  # mm
 FAB_TIER = 'auto'        # 'standard' | 'advanced' | 'auto'
 ESCALATION = 'fab'       # 'off' | 'board' | 'fab'
 
-# Whether the full-route ways run the bus step, EXPERIMENTAL, on every board
-# where it finds a bus: autoroute's step 2a (its --bus-step / --no-bus-step
-# default, and the Autorouter tab's box), and the plan checker's R21, which then
+# Whether the full-route ways run the bus step, EXPERIMENTAL, FROM THE START on
+# every board where it finds a bus: autoroute's step 2a (what --bus-step says of
+# one run, and the Autorouter tab's choice), and the plan checker's R21, which then
 # refuses a plan that leaves such a bus to the fanouts (its --bus-step /
-# --no-bus-step default). Off, autoroute fans every array out as before and R21
-# holds every plan; the skill's own Step 1a and the Bus tab run the step either way.
+# --no-bus-step default). Off, autoroute's chain fans every array out and turns to
+# the step by itself where that leaves a net open (autoroute.chain_with_the_buses),
+# and R21 holds every plan; the skill's own Step 1a and the Bus tab run the step
+# either way.
 BUS_STEP = False
 
 # Grid parameters

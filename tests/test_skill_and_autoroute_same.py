@@ -9,7 +9,9 @@
    step the autorouter itself ends a board with: the two plans' last rows are the same;
 3. nothing a chain runs with is an environment variable of the autorouter alone: a step of its run has the environment it was
    started with, and one mark, KICAD_CHAIN_STEP: a later step does what is done once at the end. A route step of a chain run by
-   hand is told the same by --defer-audits, and the skill says so there (test_last_look_once: the two do the same).
+   hand is told the same by --defer-audits, and the skill says so there (test_last_look_once: the two do the same);
+4. a chain that leaves a net open on a board with a bus runs once more with the bus step, in both ways, and the better of the
+   two boards ships by the same order.
 """
 import os
 import sys
@@ -47,5 +49,13 @@ env = dict(AP.Chain('/nowhere', 'in.kicad_pcb').child_env())
 expect(env.pop('KICAD_CHAIN_STEP', None) == '1' and env.items() <= os.environ.items(), '3. a step of the chain runs in the environment as it is, marked as a step')
 told = ' '.join(SKILL[SKILL.index('does the improvement gate, but for one thing: the flag says'):][:600].split())
 expect('`autoroute.py` says the same to its own route steps by a mark in their environment' in told, '3. ...and the skill says so beside --defer-audits')
+
+more = AP.plan_steps(dict(a, parts=[('U1', 'bga', 0.8)]), by_itself=True)['steps'][-1]
+told = ' '.join(SKILL[SKILL.index('### A net still open, and a bus left to the router: the chain once more'):][:2200].split())
+expect(more['tag'] == AP.WITH_BUS and 'the whole chain once more from the board as it came, its buses routed whole first' in more['what'], "4. the autorouter's plan ends with it")
+expect("run Step 1a on every bus of the list" in told and 'has a net open that another chain may join: not one the last command names under `as_drawn`, nor one under `no_way`' in told,
+       '4. ...and the skill tells an agent to do it, on the same boards')
+expect('fewer nets open, then fewer violations, then fewer joins lacking; where all three are the same, less copper, a via counted as '
+       f'{AP.routing_defaults.VIA_COST * AP.routing_defaults.GRID_STEP:g} mm of track' in told, '4. ...and which of the two boards ships')
 print(f'FAILED: {len(FAILS)}' if FAILS else 'PASS: the two ways do the same')
 sys.exit(1 if FAILS else 0)

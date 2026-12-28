@@ -264,6 +264,13 @@ line, the bus row's live line (the latest event and the gauges) in its Result
 cell while it runs and the step's own rows in its details, later lines read
 on the next poll, nothing left running once the step ends, and NOT RUN with
 the install line where OR-Tools is missing. Seconds; needs no OR-Tools.
+A run that turns to the bus step by itself: `test_autoroute_tab_second_chain.py`
+-- the REAL tab fed the lines of a run of two chains: the bus step's choice of
+three, kept and told to the CLI; the second chain's planned rows under its own;
+the status, which says that it is the second one and how long the first took;
+the bar, which goes back; the step that ships marked, and only that one; and
+the box, which says what both came to, which ships and why. Seconds; needs no
+OR-Tools.
 
 Progress and Cancel: `test_progress_and_cancel_gui.py` -- splitflap_driver
 with its ground poured through the REAL Route tab, whole and cancelled at three
