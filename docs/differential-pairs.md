@@ -105,7 +105,8 @@ Nets with _P/_N, -P/-N, P/N, or +/- suffixes will be paired automatically.
 A `--nets` (or positional) pattern token may list several patterns separated by
 commas, e.g. `--nets "/DVI_CK_P,/DVI_CK_N"`; the token is split so each pattern
 is matched on its own rather than as a single glob containing a comma (which
-would match nothing). `route_diff.py` also warns loudly about any pattern that
+would match nothing). A token that is a net's name as it stands, commas in its
+sheet's name included, is left whole. `route_diff.py` also warns loudly about any pattern that
 matches no real net on the board, instead of silently dropping it (issue #143).
 
 **Escape layers (4+ layer boards):** `--layers` defaults to `F.Cu B.Cu` only.
