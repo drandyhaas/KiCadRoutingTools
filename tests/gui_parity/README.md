@@ -267,10 +267,10 @@ the install line where OR-Tools is missing. Seconds; needs no OR-Tools.
 A run that turns to the bus step by itself: `test_autoroute_tab_second_chain.py`
 -- the REAL tab fed the lines of a run of two chains: the bus step's choice of
 three, kept and told to the CLI; the second chain's planned rows under its own;
-the status, which says that it is the second one and how long the first took;
-the bar, which goes back; the step that ships marked, and only that one; and
-the box, which says what both came to, which ships and why. Seconds; needs no
-OR-Tools.
+the status, which says that it is the second one and how long the first has taken,
+and is the first one's again where that goes on; the bar, which goes back; the step
+that ships marked, and only that one; and the box, which says what both came to,
+which ships and why. Seconds; needs no OR-Tools.
 
 Progress and Cancel: `test_progress_and_cancel_gui.py` -- splitflap_driver
 with its ground poured through the REAL Route tab, whole and cancelled at three

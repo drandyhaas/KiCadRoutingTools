@@ -3118,10 +3118,11 @@ the last steps (7. to 13. below), or some of them.
 - **It pours copper**: ground and the largest supply on inner layers before it routes
   (ground on the back of a 2-layer board), further supplies and ground on every other
   layer after.
-- **It may route the board twice**: where a net that can be routed stays open and the
-  board has a [bus](bus-routing.md), everything runs once more with the bus step
-  (experimental), and the better of the two boards ships (14. below). That takes as long
-  again, or up to an hour more on a large board. `--no-bus-step` leaves it out.
+- **It may route the board twice**: where its first sizes leave a net open that can be
+  routed, and the board has a [bus](bus-routing.md), everything runs once more with the
+  bus step (experimental) before finer sizes are tried, and the better of the two boards
+  ships (14. below). That takes as long again, or up to an hour more on a large board.
+  `--no-bus-step` leaves it out.
 
 **What it does not do:** draw tracks at an impedance, place
 ground vias beside the vias of single signals, stitch pours together, or keep copper out
@@ -3199,9 +3200,9 @@ Options:
                      the planes and before every fanout (2a.), the steps
                      after a kept bus step running with the bus chain's
                      settings (awx_settings.CHAIN_ENV). With neither, the
-                     chain runs without it, and where a net stays open once
-                     more with it (14.); --bus-step runs one chain, with it
-                     from the start, --no-bus-step one without it.
+                     chain runs without it, and where its first sizes leave
+                     a net open once more with it (14.); --bus-step runs one
+                     chain, with it from the start, --no-bus-step one without.
   --no-match-lengths
                      Leave out the step that matches the nets of a length rule
                      and of a DDR memory, and the two lines of a fast pair, on
@@ -3430,7 +3431,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    the bus step's lanes cross the planes, and it hands on balls whose only way
    out does. The route passes then have the ground planes at 6.0
    (`autoroute.GROUND_AFTER_BUS_COST`), but for those of the
-   narrower sizes. While nets stay open, each narrower size rung has its turn
+   narrower sizes. While nets stay open, and a board with a bus has been through 14.,
+   each narrower size rung has its turn
    (`route_floor`, or `route_least` with `--board-rules`). It begins with a pass
    from the best board so far (`route_floor_on`), where one of the nets still open has
    a way there at these sizes (`ways_on.ways_from`, asked in seconds): the pass joins it
@@ -3648,31 +3650,36 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    can mend the board where it is a mistake (`as_drawn` in the summary, `{nets: {net:
    {why, at}}, said}`).
 
-14. **Once more with the buses** (`autoroute.chain_with_the_buses`, the `with_bus` row;
-   experimental), where a net is still open after all this that another chain may join:
-   not one no track can join as the board is drawn, nor one that has no way on the board
-   as it came. (`no_way` in the summary may name copper that the first chain laid for
-   good, a pair it protects or the vias of a pour, so that is asked again; a net with a
-   ball of an array counts in any case, for its way out is a fanout's.) If the bus
-   step finds a bus on the board and has what it needs (OR-Tools), the whole chain runs
-   once more from the board as it came, now with 2a. None of the first chain's steps is
-   used again: what a kept bus step hands on changes the grid's frame, the sizes and the
-   fanouts after it. Where that chain's bus step is not kept (2a.) it ends there, for the
-   rest would be the first chain over again.
-   The board with fewer nets open ships; with as many, the one with fewer violations,
-   then with fewer joins lacking, then with less copper, a via counted as the router
-   prices it (7.5 mm of track). The run's last lines say what each came to, how long it
-   took, which one ships and why (`chains` in the summary), or why there is no board of
-   a second chain:
+14. **Once more with the buses** (`autoroute.WithTheBuses`, the `with_bus` row;
+   experimental), where the passes at the first sizes (6.) leave a net open that another
+   chain may join: not one no track can join as the board is drawn, nor one that has no
+   way on the board as it came. (`no_way` in the summary may name copper that the first
+   chain laid for good, a pair it protects or the vias of a pour, so that is asked again;
+   a net with a ball of an array counts in any case, for its way out is a fanout's.) If
+   the bus step finds a bus on the board and has what it needs (OR-Tools), the whole chain
+   runs once more from the board as it came, now with 2a., before a finer size is tried.
+   None of the first chain's steps is used again: what a kept bus step hands on changes
+   the grid's frame, the sizes and the fanouts after it. Where that chain's bus step is not
+   kept (2a.) it ends there, for the rest would be the first chain over again.
+   Where the second chain joins every net, with no violation, its board ships and the
+   first one ends there: on the boards with a bus that were tried the finer sizes closed
+   none that was open then, and took up to half an hour. Else the first chain goes on with
+   the finer sizes and its last steps, and of the two boards ships the one with fewer nets
+   open; with as many, the one with fewer violations, then with fewer joins lacking, then
+   with less copper, a via counted as the router prices it (7.5 mm of track). A net that
+   only KiCad's own check (13.) finds open turns the run to the buses then.
+   Before the second chain begins the run says so, how long the first one has taken and how
+   long this one may. The last lines say what each came to, which one ships and why
+   (`chains` in the summary), or why there is no board of a second chain:
 
    ```
-   AUTOROUTE: two chains were run, for the first left 4 net(s) open that another may join (+3V3, A7, DQ9, GND). Without the bus step: 4 open, 0 DRC, 491 vias, 6032 mm in 982 s. With it: 0 open, 0 DRC, 395 vias, 6225 mm in 1419 s more
+   AUTOROUTE: two chains were run, for the first had 5 net(s) open that another may join (+3V3, A7, A11, DQ9, GND). Without the bus step, before any finer size: 5 open, 0 DRC, 491 vias, 6032 mm in 590 s. With it: 0 open, 0 DRC, 395 vias, 6225 mm in 1239 s
    AUTOROUTE: the board of the chain with the bus step ships: fewer nets open
    ```
 
    Its boards and logs stand in `<output>.autoroute/with_bus/`; where its board ships,
-   `ships` in the run's `plan.json` says so. With `--bus-step`, `--no-bus-step`, `--finish` or `--keep-placement` a run has one
-   chain.
+   `ships` in the run's `plan.json` says so. With `--bus-step`, `--no-bus-step`,
+   `--finish` or `--keep-placement` a run has one chain.
 
 Steps 7 to 13 are the last steps of an agent's chain too: `--finish` runs them, after
 the passes of 6. that a net still open calls for, on a board another chain has

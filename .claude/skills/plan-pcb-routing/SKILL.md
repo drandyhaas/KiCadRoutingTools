@@ -4071,20 +4071,25 @@ makes of this line; by hand it is the Autorouter tab with *Finish only*.
 
 ### A net still open, and a bus left to the router: the chain once more
 
-`autoroute.py` turns to the bus step by itself, and a chain of yours does the same: it
-runs once more, now with the buses routed whole first, and the better of the two boards
-ships. Only where both hold:
+`autoroute.py` turns to the bus step by itself, and a chain of yours does the same: where
+the all-nets step and its laps at the chain's own sizes (Step 2d) leave a net open, the
+chain runs once more, now with the buses routed whole first, BEFORE you try finer sizes
+("Congestion escalation", below) and before the finishing command. On the boards with a
+bus that were tried, finer sizes closed none that was open then, and took up to half an
+hour. Only where both hold:
 
-- the finished board has a net open that another chain may join: not one the last command
-  names under `as_drawn`, nor one under `no_way` that pads, keep-outs, the board's edge or
-  copper you were given shut in. One that copper of your own chain shuts in (a net named as
-  protected, locked or with a pour) counts, and so does a net with a ball of an array: the
-  bus step lays its way out anew;
+- a net is open that another chain may join: not one whose pads lie on another net's or
+  beside the board, nor one that pads, keep-outs, the board's edge or copper you were given
+  shut in (the finishing command names those under `as_drawn` and `no_way`). One that copper
+  of your own chain shuts in counts, and so does a net with a ball of an array: the bus
+  step lays its way out anew;
 - `--find` (Step 3) lists a bus that no Step 1a of yours laid: the switch is OFF and it
   was left to the fanouts, or you ran no Step 1a.
 
 The second chain is a chain of its own, not more steps of the first (R22 and R23 hold of
-each by itself), and plan it only when the first one has ended so:
+each by itself), and plan it only when the first one stands so. Tell the user before you
+begin it how long the first took and that this one takes about as long, and a minute to an
+hour more for the step.
 
 1. From the poured board (Step 1's output) run Step 1a on every bus of the list. Where it
    lays no bus, or the board it hands on is worse than the poured one (a net more open that
@@ -4092,13 +4097,16 @@ each by itself), and plan it only when the first one has ended so:
 2. Then the rest of your chain round what the step hands on (Step 1a, "So:"): the fanouts
    of the arrays it did not serve, the decap pass, the pairs, the route steps, and the
    finishing command above as the last one.
-3. Ship the better finished board: fewer nets open, then fewer violations, then fewer joins
-   lacking; where all three are the same, less copper, a via counted as 7.5 mm of track.
+3. Where every net is joined then, with no violation, that board ships, and the first
+   chain ends. Else go on with the first chain, at the finer sizes and through its own
+   finishing command, and ship the better finished board: fewer nets open, then fewer
+   violations, then fewer joins lacking; where all three are the same, less copper, a via
+   counted as 7.5 mm of track.
 
-It takes as long as the first chain, and a minute to an hour more for the step. Tell the
-user that two chains were run, what each came to, which one ships and why. The step needs
-OR-Tools (`python3 -m pip install -r requirements.txt`): where it is not installed, say
-that the buses could not be tried for the nets still open, and how to install it.
+Tell the user that two chains were run, what each came to, which one ships and why. The
+step needs OR-Tools (`python3 -m pip install -r requirements.txt`): where it is not
+installed, say that the buses could not be tried for the nets still open, and how to
+install it.
 
 ### Retrying a failed net
 

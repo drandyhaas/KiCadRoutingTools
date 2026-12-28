@@ -480,7 +480,7 @@ def autoroute_plan(run_dir):
 def autoroute_folder(run_dir):
     """Where the steps of the board an Autorouter run shipped stand: its work
     folder, or in it that of the run's second chain, where that one's board
-    ships (`ships` in the plan.json; autoroute.chain_with_the_buses)."""
+    ships (`ships` in the plan.json; autoroute.WithTheBuses)."""
     return os.path.join(run_dir, (autoroute_plan(run_dir) or {}).get('ships') or '')
 
 

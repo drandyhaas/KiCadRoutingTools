@@ -13,7 +13,7 @@ is doing from the machine-readable lines it prints:
                          ticking / done / failed / skipped), its result, and
                          the rows the run adds (a fanout's next rung, a re-fan,
                          under the row with_bus the steps of a second chain,
-                         autoroute.chain_with_the_buses)
+                         autoroute.WithTheBuses)
   AUTOROUTE_DECISION  -> what the chain chose about a step and why (the rung
                          kept, a route pass kept or not)
   AUTOROUTE_OUTPUT    -> the best board so far, which stands at the output:
@@ -248,9 +248,9 @@ class AutorouteOptionsPanel(wx.Panel):
             "fanouts then run only if it hands no bus on. It takes a minute to an "
             "hour and needs OR-Tools in KiCad's Python (Bus tab, Check Python); without it "
             "the run goes on without the step.\n"
-            "Where a net stays open: the chain runs without it, and where that leaves a net open "
+            "Where a net stays open: the chain runs without it, and where its first sizes leave a net open "
             "that can be routed, and the board has a bus, the whole chain runs once more with it; "
-            "the better of the two boards ships.\n"
+            "where that leaves one open too the finer sizes are tried, and the better of the two boards ships.\n"
             "From the start: one chain, with it. Never: one chain, every array fanned out.")
         grid.Add(self.bus_step, 0)
         self.match_lengths = wx.CheckBox(self, label="Match lengths (off: --no-match-lengths)")
@@ -886,7 +886,7 @@ class AutorouteTab(wx.Panel):
         else:
             what = self.between or "between two steps"
         if again:
-            what = f"once more, with the bus step (the first chain took {_fmt_secs(again.get('first_seconds'))}): {what}"
+            what = f"the second chain, with the bus step (the first has taken {_fmt_secs(again.get('first_seconds'))}): {what}"
         self.set_status(f"{el} -- {what}; {c['done']} done, {c['failed']} failed, "
                         f"{c['skipped']} skipped, {c['pending']} to go")
 
@@ -1055,7 +1055,7 @@ class AutorouteTab(wx.Panel):
                                      ('vias', 'via'), ('zones', 'zone'))}
         except OSError:
             pass
-        # (of the chain that ships: a run may have made two, autoroute.chain_with_the_buses)
+        # (of the chain that ships: a run may have made two, autoroute.WithTheBuses)
         second = lambda tag: (tag or '').startswith('with_bus:')                             # noqa: E731
         moved = sum(int((r.get('summary') or {}).get('moved') or 0)
                     for r in self.rows

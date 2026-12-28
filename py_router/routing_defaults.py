@@ -28,7 +28,7 @@ ESCALATION = 'fab'       # 'off' | 'board' | 'fab'
 # one run, and the Autorouter tab's choice), and the plan checker's R21, which then
 # refuses a plan that leaves such a bus to the fanouts (its --bus-step /
 # --no-bus-step default). Off, autoroute's chain fans every array out and turns to
-# the step by itself where that leaves a net open (autoroute.chain_with_the_buses),
+# the step by itself where that leaves a net open (autoroute.WithTheBuses),
 # and R21 holds every plan; the skill's own Step 1a and the Bus tab run the step
 # either way.
 BUS_STEP = False

@@ -229,8 +229,8 @@ All of these are also available inside KiCad without leaving the plugin - see [A
 ```bash
 # Route the whole board: planes, fanouts, decap clearance, diff pairs and the rest of the
 # nets, planned together before one is laid; all chosen from the board's own rules,
-# footprints and nets. Where a net stays open on a board with a bus, once more with the
-# buses routed whole first (experimental), and the better board ships
+# footprints and nets. Where its first sizes leave a net open on a board with a bus, once
+# more with the buses routed whole first (experimental), and the better board ships
 python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb
 
 # See its plan first, without running anything
@@ -506,8 +506,8 @@ All `--nets` options support fnmatch-style wildcards and exclusion patterns:
 `autoroute.py` routes a whole board with no agent (the other way is the
 `/plan-pcb-routing` skill): it reads the board's rules, footprints and nets, plans the
 chain (planes, fanouts, decap clearance, diff pairs, route passes) and runs it, each
-step as its own process; where a net stays open on a board with a bus, once more with the
-buses routed whole first (`--bus-step`: from the start). The commands below are the tools it runs, for a hand-built
+step as its own process; where its first sizes leave a net open on a board with a bus, once more
+with the buses routed whole first (`--bus-step`: from the start). The commands below are the tools it runs, for a hand-built
 chain.
 
 ```bash
