@@ -3773,13 +3773,18 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
                 holes.append(('pad', pad, p1, p2, hr, pad.net_id, _pad_ref(pad), all_copper,
                               bare))
 
-    # copper items on a 1 mm grid, by bounding box
+    # copper items on a 1 mm grid, by bounding box, in the cells that a hole
+    # looks into: a gate asks of the few holes at one via site, and each long
+    # track beside it filled some thousand cells, thirty thousand times a step
     cell = 1.0
     grid: Dict[Tuple[int, int], list] = defaultdict(list)
+    lo_x, lo_y, hi_x, hi_y = [
+        end(end(h[2][i], h[3][i]) + sign * (h[4] + reach) for h in holes)
+        for end, sign in ((min, -1), (max, 1)) for i in (0, 1)] if holes else [0.0] * 4
 
     def _put(entry, x0, y0, x1, y1):
-        for gx in range(int(math.floor(x0 / cell)), int(math.floor(x1 / cell)) + 1):
-            for gy in range(int(math.floor(y0 / cell)), int(math.floor(y1 / cell)) + 1):
+        for gx in range(int(math.floor(max(x0, lo_x) / cell)), int(math.floor(min(x1, hi_x) / cell)) + 1):
+            for gy in range(int(math.floor(max(y0, lo_y) / cell)), int(math.floor(min(y1, hi_y) / cell)) + 1):
                 grid[(gx, gy)].append(entry)
 
     for seg in pcb_data.segments:
