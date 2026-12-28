@@ -28,6 +28,7 @@ from blocking_analysis import analyze_frontier_blocking, print_blocking_analysis
 from protected_nets import rip_refusal
 from rip_up_reroute import rip_up_net, restore_net
 from leg_rip import LEG_RIP_ENABLED, select_blocking_branch  # #510
+from mirror_pads import into_the_route, lay_again
 from polarity_swap import get_canonical_net_id
 from pcb_modification import add_route_to_pcb_data
 from plane_fragility import fragility_on_copper_change
@@ -1665,6 +1666,7 @@ def _reroute_phase3_ripped_nets(
         # leave it worse off than this, or ripping it was a net loss.
         saved_failed_count = len(saved_result.get('failed_pads_info', [])) if saved_result else 0
 
+        lay_again(state, ripped_net_id)
         # Build obstacles
         if state.working_obstacles is not None and state.net_obstacles_cache:
             obstacles, _ = build_incremental_obstacles(
@@ -1736,6 +1738,7 @@ def _reroute_phase3_ripped_nets(
             add_route_to_pcb_data(pcb_data, result, debug_lines=config.debug_lines)
             fragility_on_copper_change(config, pcb_data,      # #466
                                        result.get('new_segments'), main_vias)
+            into_the_route(state, ripped_net_id, result)
             _commit_net_result(results, routed_results, ripped_net_id, result,
                                pcb_data, config)
             routed_net_ids.append(ripped_net_id)
@@ -1905,6 +1908,7 @@ def _reroute_phase3_ripped_nets(
         # overall connectivity. Entries are
         # ((net_id, saved_result, ripped_ids, was_in_results), pads_lost).
         if routed_results.get(ripped_net_id) is None:
+            into_the_route(state, ripped_net_id, None)
             # #1156 (#468, #655): a victim whose reroute failed must not ship
             # with LESS copper than it started with. Phase 3 never asked: the
             # #468 restore lived only in the reroute queue, so glasgow's

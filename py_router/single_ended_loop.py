@@ -35,6 +35,7 @@ from single_ended_routing import (route_net_with_obstacles,
                                   deferred_diagnostics, flush_diagnostics,
                                   uncommit_dropped_result)
 from blocking_analysis import analyze_frontier_blocking, print_blocking_analysis, filter_rippable_blockers, invalidate_obstacle_cache, record_frontier_blocking
+from mirror_pads import into_the_route
 from protected_nets import rip_refusal
 from rip_up_reroute import rip_up_net, restore_net
 from leg_rip import LEG_RIP_ENABLED, select_blocking_branch  # #510
@@ -718,6 +719,7 @@ def route_single_ended_nets(
             fragility_on_copper_change(config, pcb_data,
                                        result.get('new_segments'),
                                        result.get('new_vias'))
+            into_the_route(state, net_id, result)
             if net_id in remaining_net_ids:
                 remaining_net_ids.remove(net_id)
             routed_net_ids.append(net_id)
@@ -1222,6 +1224,7 @@ def route_single_ended_nets(
                             fragility_on_copper_change(config, pcb_data,
                                                        retry_result.get('new_segments'),
                                                        retry_result.get('new_vias'))
+                            into_the_route(state, net_id, retry_result)
                             if net_id in remaining_net_ids:
                                 remaining_net_ids.remove(net_id)
                             routed_net_ids.append(net_id)

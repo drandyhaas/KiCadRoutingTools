@@ -15,6 +15,7 @@ run is about.
 - [An example](#an-example)
 - [Step by step](#step-by-step)
 - [What takes part, and what does not](#what-takes-part-and-what-does-not)
+- [Chips on both faces](#chips-on-both-faces)
 - [What the run prints](#what-the-run-prints)
 - [What you can influence](#what-you-can-influence)
 - [Limits](#limits)
@@ -148,6 +149,39 @@ Two pads of a net left to the search that stand within 2 mm of one another keep 
 straight way between them: the planned routes pay to cross it. A run whose nets all
 have a pour is planned for the vias of their pads alone.
 
+## Chips on both faces
+
+A memory module often has the same chip twice at one place, on the front and on the
+back. The lines of its bus go to both. But the chip on the back stands there in the
+mirror, so the two pins of a line are on opposite sides of the package. Routed pin by
+pin, each looks for a via of its own in the narrow ground between them.
+
+`route.py` finds such chips by itself and lays the lines they share before it plans the
+rest: for each line one via in the middle under the two chips, a short track to it from
+the pin on either face, and, where several such pairs stand side by side, a straight
+track inside the board from via to via. The plan starts from these tracks, and they
+are part of its routes.
+
+![Three times the same row of chips: a tangle of tracks and vias, then ordered rows of vias with straight tracks between them, then the same rows on the designer's board](shared_vias.png)
+
+*Eight memory chips, four on the front and four behind them. Above: each pin routed for
+itself; the board has 552 vias, and one net stays open. Middle: with shared vias, 372
+vias and no net open. Below: as its designer drew it, 247 vias. The winding tracks there
+make the lines equally long. (The board is open hardware, under the Apache License 2.0.)*
+
+It is done where two chips with two rows of pins stand back to back and at least eight
+lines change sides between them, on a board with an inner layer open to signals. There is
+nothing to switch on, and no other board is touched. The run says what it laid:
+
+```
+Mirrored parts: 100 shared via(s) and 585 track(s) laid for 28 net(s)
+```
+
+A pin whose via or track has no room there is routed like any other, and so is a net that
+a rule of the board allows no via. Where such a net later has to make room for another,
+it is taken up as any net is, and starts again from those of its shared vias that still
+have room.
+
 ## What the run prints
 
 ```
@@ -242,4 +276,5 @@ chain several.
 - `rust_router/src/plan_search.rs`: the search for one leg, compiled. The module has
   the same search in Python.
 - `py_router/net_rescue.py`: `route_boxed_first` (step 9), `plan_gives_way` (step 10).
+- `py_router/mirror_pads.py`: the shared vias of chips on both faces.
 - `tests/test_plan_*.py`: the tests of these rules.

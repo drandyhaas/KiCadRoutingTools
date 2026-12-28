@@ -26,6 +26,7 @@ from blocking_analysis import analyze_frontier_blocking, print_blocking_analysis
 from protected_nets import rip_refusal
 from rip_up_reroute import rip_up_net, restore_net
 from leg_rip import LEG_RIP_ENABLED, select_blocking_branch  # #510
+from mirror_pads import into_the_route, lay_again
 from rip_defer import queue_reroute, release_deferred  # #510 churn
 from polarity_swap import apply_polarity_swap, get_canonical_net_id, rip_combo_already_tried
 from layer_swap_fallback import try_fallback_layer_swap, add_own_stubs_as_obstacles_for_diff_pair
@@ -328,6 +329,7 @@ def run_reroute_loop(
                     msg += f" ({total_failed} failed)"
                 progress_callback(route_index, current_total, msg)
 
+            lay_again(state, ripped_net_id)
             # Calculate stub length before routing
             stub_length = calculate_stub_length(pcb_data, ripped_net_id)
 
@@ -406,6 +408,7 @@ def run_reroute_loop(
                     remaining_net_ids, routed_net_ids, routed_net_paths,
                     routed_results, track_proximity_cache, layer_map
                 )
+                into_the_route(state, ripped_net_id, result)
                 record_net_event(state, ripped_net_id, "reroute_succeeded", {
                     "context": "reroute_loop",
                     "segments": len(result['new_segments']),
@@ -672,6 +675,7 @@ def run_reroute_loop(
                                 fragility_on_copper_change(config, pcb_data,
                                                            retry_result.get('new_segments'),
                                                            retry_result.get('new_vias'))
+                                into_the_route(state, ripped_net_id, retry_result)
                                 if ripped_net_id in remaining_net_ids:
                                     remaining_net_ids.remove(ripped_net_id)
                                 routed_net_ids.append(ripped_net_id)
@@ -756,6 +760,7 @@ def run_reroute_loop(
                                     successful += 1
 
                 if not reroute_succeeded:
+                    into_the_route(state, ripped_net_id, None)
                     if not ripped_items:
                         print(f"  {RED}ROUTE FAILED - no rippable blockers found{RESET}")
                         from routing_diagnostics import static_boxin_hint, condense_hint

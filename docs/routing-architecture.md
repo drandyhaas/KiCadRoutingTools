@@ -106,6 +106,7 @@ The other `py_router/` modules are documented in the README's [Module Overview](
 | Module | Purpose |
 |--------|---------|
 | `plan_together.py` | Whole routes for all nets of a run found together, before one is laid ([how](planning-together.md)) |
+| `mirror_pads.py` | One via for each bus line that two chips back to back share, laid for the plan to start from ([how](planning-together.md#chips-on-both-faces)) |
 | `net_ordering.py` | Net order: MPS (default, crossing-aware), inside-out, or original |
 | `layer_swap_optimization.py` | Analyzes and performs layer swaps before routing starts |
 | `layer_swap_fallback.py` | Attempts layer swap when a route fails |
@@ -150,7 +151,9 @@ happens on both fronts.
    that share ground are found again, at a rising price for it, until none does.
    What the plan leaves -- a net under a rule it does not hold, one with no way
    beside the others -- is step 5's. See
-   [All nets planned together](planning-together.md).
+   [All nets planned together](planning-together.md). Where two chips stand back to
+   back on both faces, the vias their bus lines share are laid first
+   (`mirror_pads.lay_mirror_pads`), and become part of these nets' routes.
 4. **Build the obstacle maps.** The base map holds everything that does not
    move during the run (`build_base_obstacle_map`); the per-net cache holds
    each routed net's own copper (`precompute_all_net_obstacles`); the

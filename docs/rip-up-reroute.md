@@ -6,6 +6,8 @@ Implementation: `rip_up_reroute.py` (rip/restore), `blocking_analysis.py` (who i
 
 A net routed by the run's [plan of all nets](planning-together.md) is not ripped: the plan is one consistent set. Where such a route is all that stands in an open net's way, the plan gives way to it as a whole (`net_rescue.plan_gives_way`, described there).
 
+A net with vias that [chips on both faces](planning-together.md#chips-on-both-faces) share is ripped whole like any other. When its turn comes to be routed again, it starts from those of them that still have room (`mirror_pads.lay_again`).
+
 ## Command-Line Options
 
 | Option | Default | Description |

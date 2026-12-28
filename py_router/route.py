@@ -5412,16 +5412,6 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
     # All nets are single-ended in this tool
     single_ended_nets = net_ids
-    # A chip mirrored by one on the other face: one shared via per bus net,
-    # laid as the nets' own copper before the base map.
-    if single_ended_nets and not skip_routing:
-        from mirror_pads import lay_mirror_pads
-        _mv, _ms = lay_mirror_pads(pcb_data, config, [nid for _, nid in single_ended_nets])
-        all_swap_vias.extend(_mv)
-        all_swap_segments.extend(_ms)
-        if _mv:                           # a net it completed is done
-            single_ended_nets = net_ids = filter_already_routed(
-                pcb_data, net_ids, config, assume_open=_assume_open572, fragment_gate=True)[0]
     total_routes = len(single_ended_nets)
 
     # Generate stub position labels for single-ended nets (when debug_lines enabled)
@@ -5789,8 +5779,14 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # run's own. Top-level runs only: a lap routes what the run left, on the board the plan's routes already stand on.
     if final_reconcile and env_knobs.PLAN_TOGETHER:
         from plan_together import plan_run
+        # (a chip mirrored by one on the other face: one shared via for each net of its bus, laid as the net's own copper for the plan to
+        # start from, and then part of its route)
+        from mirror_pads import into_the_plan, lay_mirror_pads
+        _shared = lay_mirror_pads(pcb_data, config, [nid for _, nid in single_ended_nets], net_clearances)
         plan_run(pcb_data, config, single_ended_nets, net_clearances=net_clearances,
                  tap_ids=list(all_net_ids_to_route), progress=progress_callback, cancel_check=cancel_check)
+        if _shared[0]:
+            into_the_plan(pcb_data, config, *_shared, all_swap_vias, all_swap_segments)
         # The supply pads' vias the plan found with the routes are this run's copper outside any
         # net's result, as a stub's layer-swap via is: laid on the board now -- before the run's maps and its record
         # of the input's copper, so every map holds them and no sync takes them off -- and shipped through the same

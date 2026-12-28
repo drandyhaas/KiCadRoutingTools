@@ -63,6 +63,7 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 
 **Core routing**
 - [All nets of a run planned together](docs/planning-together.md) before one is laid: each finds its way with the others' in view, and where two want the same ground they settle which goes under
+- Memory chips mounted [back to back on both faces](docs/planning-together.md#chips-on-both-faces) share one via for each line of their bus, found by themselves
 - Rust-accelerated A\* pathfinding, multi-layer with automatic via insertion
 - [Rip-up and reroute](docs/rip-up-reroute.md) for the nets the plan leaves — progressive N+1 blocker analysis, ripped-corridor avoidance
 - [Net ordering strategies](docs/net-ordering.md) — MPS (crossing-aware), inside-out or original, with MPS layer swaps
@@ -827,6 +828,7 @@ KiCadRoutingTools/
 │   ├── pour_last.py              # Last steps: ground on every copper layer that has none
 │   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid
 │   ├── plan_together.py          # Whole routes for all nets of a run, before one is laid
+│   ├── mirror_pads.py            # Shared vias for chips back to back on both faces
 │   ├── add_rule_area.py          # Write a copper keep-out rule area onto a board
 │   ├── plane_io.py               # Plane I/O utilities (zone extraction, output writing)
 │   ├── plane_obstacle_builder.py # Obstacle map building for plane via placement
