@@ -4012,8 +4012,34 @@ def _best_apart(st, ref, cap, rots, max_disp, step, grid_step):
     return found, broke
 
 
-def _clear_by_moving_one(st, ref, cap, rots_of, max_disp, step, grid_step,
-                         clear_of):
+def _off_the_vias(st, ref, cap, at, rot):
+    """For each position in `at`, whether the part set there at `rot` keeps its pads outside every foreign via's
+    keep-out: `via_penalty`'s reading, of all of them at once and generous by a hair, so that a position it drops is
+    one that grazes and the few it leaves are priced whole."""
+    import numpy as np
+    at, vias = np.array(at, float).reshape(-1, 2), st.cap_vias[ref]
+    keep, effs = np.ones(len(at), bool), st._via_effs(ref, cap, vias)
+    key, pads = cap._pad_cache_for(rot)
+    frames = cap._frame_cache.get(key)
+    for i, (ox, oy, hx, hy, net) in enumerate(pads):
+        near = [(v[0], v[1], effs[i][j] if effs is not None else
+                 v[3] if st._via_radius_by_id.get(id(v)) is None else
+                 st._via_radius_by_id[id(v)][1] + st.clearance)
+                for j, v in enumerate(vias) if v[2] != net]
+        if not near:
+            continue
+        vx, vy, reach = np.array(near, float).T
+        c, s, r = 1.0, 0.0, 0.0
+        if frames is not None and frames[i] is not None:
+            hx, hy, c, s, r = frames[i]
+        dx, dy = vx - (at[:, :1] + ox), vy - (at[:, 1:] + oy)
+        gap = np.hypot(np.maximum(np.abs(dx * c + dy * s) - hx + r, 0.0),
+                       np.maximum(np.abs(dy * c - dx * s) - hy + r, 0.0)) - r
+        keep &= (np.maximum(gap, 0.0) >= reach - EPS - 1e-9).all(axis=1)
+    return keep
+
+
+def _clear_by_moving_one(st, ref, cap, free, clear_of):
     """#1681: a pose clear of all foreign copper that only ONE other mover
     stands in the way of, and a clear pose for that mover -- the search a cap
     with no clear pose at the others' current poses still has. The sweep moves
@@ -4025,42 +4051,89 @@ def _clear_by_moving_one(st, ref, cap, rots_of, max_disp, step, grid_step,
     then the other's, or None. Both poses pass the whole of cost() as they
     will stand (the per-net gates, the decap gate); the other is never moved
     onto a graze of its own. On return the board is as it was: the caller
-    applies the two poses. `clear_of` memoises each mover's graze-free poses,
-    which no other mover's pose changes."""
+    applies the two poses. `free(part)`: its graze-free poses, which no other
+    mover's pose changes; `clear_of` keeps them in this search's order.
+
+    Each part's pose is asked of the rest of the board ONCE, the other part out
+    of the way, and a pair only whether the two clear each other: priced whole
+    for every pair of poses, this search was more than half of the step."""
+    import numpy as np
     poses = []
-    for cx, cy in ticking(_candidate_positions(cap, max_disp, step, grid_step)):
-        for rot in rots_of(ref):
-            if not cap.stays_beneath(cx, cy, rot) or \
-                    st.graze_penalty(ref, cap, cx, cy, rot) > EPS:
-                continue
-            movers = []
-            if not st._blocked_geom(ref, cap, cx, cy, rot, movers) \
-                    and len(movers) == 1:
-                poses.append((_soft_cost(st, cap, cx, cy, rot), cx, cy, rot,
-                              movers[0]))
+    for cx, cy, rot in ticking(free(ref)):
+        movers = []
+        if not st._blocked_geom(ref, cap, cx, cy, rot, movers) \
+                and len(movers) == 1:
+            poses.append((_soft_cost(st, cap, cx, cy, rot), cx, cy, rot,
+                          movers[0]))
     poses.sort(key=lambda p: p[:4])
+    # (a limit an intent declares may hang on where BOTH stand: a supply pin
+    # one of them serves. It is asked of the pair, at the end)
+    gate = st._tethers
+    floor = st.clearance if st._floors is None else max(
+        [st.clearance, cap.max_floor])
+
+    def stands(r, pose, other):
+        """Does nothing but `other` keep part `r` off the pose?"""
+        near, held = st.cap_caps[r], st._tethers
+        st.cap_caps[r] = [o for o in near if o != other]
+        if gate is not None:
+            st._tethers = None
+        try:
+            return st.cost(r, st.caps[r], *pose) != float('inf')
+        finally:
+            st.cap_caps[r], st._tethers = near, held
+
+    def clash(r, pose, other):
+        """Does `other`, where it stands, keep part `r` off the pose?"""
+        near = st.cap_static[r], st.cap_caps[r]
+        st.cap_static[r], st.cap_caps[r] = (), (other,)
+        try:
+            return st._blocked_geom(r, st.caps[r], *pose)
+        finally:
+            st.cap_static[r], st.cap_caps[r] = near
+
+    def box(part, pose):
+        """The part's courtyard and pads in one box"""
+        c, p = part.rect(*pose), part.pad_bbox(*pose)
+        return (min(c[0], p[0]), min(c[1], p[1]),
+                max(c[2], p[2]), max(c[3], p[3]))
+    room = {}               # {mover: its poses, boxes, and which stand (None: not asked yet)}
     seat = (cap.x, cap.y, cap.rot)
     try:
         for _soft, cx, cy, rot, oref in ticking(poses):
             other = st.caps[oref]
             if oref not in clear_of:
                 clear_of[oref] = sorted(
-                    (_soft_cost(st, other, ox, oy, orot), ox, oy, orot)
-                    for ox, oy in _candidate_positions(
-                        other, st._max_disp_cap, step, grid_step)
-                    for orot in rots_of(oref)
-                    if other.stays_beneath(ox, oy, orot)
-                    and st.graze_penalty(oref, other, ox, oy, orot) <= EPS)
+                    (_soft_cost(st, other, *p),) + p for p in free(oref))
+            if not clear_of[oref] or not stands(ref, (cx, cy, rot), oref):
+                continue
+            if oref not in room:
+                seats = [p[1:] for p in clear_of[oref]]
+                room[oref] = (seats, np.array([box(other, p) for p in seats]),
+                              [None] * len(seats), np.ones(len(seats), bool))
+            seats, boxes, stood, maybe = room[oref]
+            b = box(cap, (cx, cy, rot))
+            screen = floor if st._floors is None else max(floor, other.max_floor)
+            apart = np.maximum(
+                np.maximum(boxes[:, 0] - b[2], b[0] - boxes[:, 2]),
+                np.maximum(boxes[:, 1] - b[3], b[1] - boxes[:, 3])) >= screen
             st.apply_pose(ref, cx, cy, rot)
             oseat = (other.x, other.y, other.rot)
-            for _osoft, ox, oy, orot in clear_of[oref]:
-                if st.cost(oref, other, ox, oy, orot) == float('inf'):
+            for i in np.flatnonzero(maybe).tolist():
+                if not apart[i] and clash(oref, seats[i], ref):
                     continue
-                st.apply_pose(oref, ox, oy, orot)
-                held = st.cost(ref, cap, cx, cy, rot) != float('inf')
+                if stood[i] is None:
+                    stood[i] = maybe[i] = stands(oref, seats[i], ref)
+                if not stood[i] or (gate is not None and st._tether_refuses(
+                        oref, *seats[i])):
+                    continue
+                st.apply_pose(oref, *seats[i])
+                held = ((apart[i] or not clash(ref, (cx, cy, rot), oref))
+                        and not (gate is not None and st._tether_refuses(
+                            ref, cx, cy, rot)))
                 st.apply_pose(oref, *oseat)
                 if held:
-                    return cx, cy, rot, oref, ox, oy, orot
+                    return (cx, cy, rot, oref) + tuple(seats[i])
     finally:
         st.apply_pose(ref, *seat)
     return None
@@ -4680,6 +4753,26 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                                          st.caps[r].y,
                                          st.caps[r].rot) > EPS]
             _fb_step = min(step, FALLBACK_STEP)
+            _free_at: Dict[tuple, list] = {}
+
+            def _free(ref):
+                """Every pose of the part within the displacement cap that is
+                clear of all foreign copper, in the order they are searched.
+                What the other parts do changes none of them: asked once."""
+                cap = st.caps[ref]
+                rots = tuple(_cap_rotations(cap, claims1122.get(ref),
+                                            allow_rotations, True))
+                if (ref, rots) not in _free_at:
+                    at = _candidate_positions(cap, max_displacement_cap,
+                                              _fb_step, grid_step)
+                    off = [_off_the_vias(st, ref, cap, at, r) for r in rots]
+                    _free_at[ref, rots] = [
+                        (cx, cy, rot) for i, (cx, cy) in enumerate(at)
+                        for k, rot in enumerate(rots)
+                        if off[k][i] and cap.stays_beneath(cx, cy, rot)
+                        and st.graze_penalty(ref, cap, cx, cy, rot) <= EPS]
+                return _free_at[ref, rots]
+
             for _fi, ref in enumerate(stuck):
                 if progress_callback:
                     progress_callback(
@@ -4696,26 +4789,21 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                     first by the claims it would break -- fewest, then by
                     the least excess -- and only then by cost."""
                     found, gated, fkey = None, False, None
-                    for cx, cy in _candidate_positions(
-                            cap, max_displacement_cap, _fb_step, grid_step):
-                        for rot in rots:
-                            if not cap.stays_beneath(cx, cy, rot) or \
-                                    st.graze_penalty(ref, cap, cx, cy, rot) > EPS:
-                                continue
-                            c = st.cost(ref, cap, cx, cy, rot)  # inf: blocked
-                            if c == float('inf'):
-                                gated = gated or bool(st._last_tether_fails)
-                                continue
-                            key = (0, 0.0, c)
-                            if breaks is not None:
-                                fl = breaks.tether_failures(
-                                    {ref: (cx, cy, rot)})
-                                key = (len(fl), round(sum(
-                                    f[2] - f[3] for f in fl), 4), c)
-                            if fkey is None or (key[:2] < fkey[:2]) or (
-                                    key[:2] == fkey[:2]
-                                    and key[2] < fkey[2] - EPS):
-                                found, fkey = (c, cx, cy, rot), key
+                    for cx, cy, rot in _free(ref):
+                        c = st.cost(ref, cap, cx, cy, rot)  # inf: blocked
+                        if c == float('inf'):
+                            gated = gated or bool(st._last_tether_fails)
+                            continue
+                        key = (0, 0.0, c)
+                        if breaks is not None:
+                            fl = breaks.tether_failures(
+                                {ref: (cx, cy, rot)})
+                            key = (len(fl), round(sum(
+                                f[2] - f[3] for f in fl), 4), c)
+                        if fkey is None or (key[:2] < fkey[:2]) or (
+                                key[:2] == fkey[:2]
+                                and key[2] < fkey[2] - EPS):
+                            found, fkey = (c, cx, cy, rot), key
                     return found, gated
 
                 best, gate_refused = _best_clear()
@@ -4779,11 +4867,8 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                     key=lambda r: st.contact_depth(
                         r, st.caps[r], st.caps[r].x, st.caps[r].y,
                         st.caps[r].rot) <= EPS):
-                _pair = _clear_by_moving_one(
-                    st, ref, st.caps[ref],
-                    lambda r: _cap_rotations(st.caps[r], claims1122.get(r),
-                                             allow_rotations, True),
-                    max_displacement_cap, _fb_step, grid_step, _clear_of)
+                _pair = _clear_by_moving_one(st, ref, st.caps[ref], _free,
+                                             _clear_of)
                 if _pair is not None:
                     st.apply_pose(_pair[3], *_pair[4:])
                     st.apply_pose(ref, *_pair[:3])
