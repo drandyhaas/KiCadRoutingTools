@@ -1628,13 +1628,19 @@ Notes:
   beside the pads, KiCad's `solder_mask_bridge`. KiCad asks each drawn shape by itself, so each has
   the nets of the pads in it; text is no opening to it, nor are the shapes of a part that allows
   such bridges.
+- **An opening that pads of several nets share**, a solder jumper's or the bare field under a
+  module, bares each net's copper beside the others'. Their tracks have to leave through it;
+  their vias stay out of it, but for those that lie in a pad of their own.
 - **A pad without copper opens the mask too.** Round an unplated hole every net keeps out of the
   bare ring where that is wider than the hole's clearance: a connector's peg in a land of mask
   alone, a screw's hole with a mask margin, where the screw's head comes to stand. A pad of mask
   alone is as a drawn shape where pads stand in it (a solder jumper, the windows over a thermal
-  pad). One with no pad in it, a probe's spot on a track, keeps nobody out.
+  pad). One with no pad in it, a probe's spot on a track, keeps no track out, but every via.
 - The artwork is not copper, so copper keeps only 0.05 mm (mask registration) from it, not the
-  copper clearance.
+  copper clearance. From an opening with pads in it other nets keep the board's mask margin as
+  well, which KiCad's check gives a shape drawn on the mask as it gives a pad's opening.
+- **A pour** on an outer layer is cut out of an opening that another net's copper stands in, a
+  pad, a track or another pour, and of the bare ring round an unplated hole.
 - Copper already on the board is left where it is; only the copper a run lays is kept out.
 - It reaches every engine that builds its map with the shared keep-out stamper: single-ended and
   differential-pair routing and the plane steps. The BGA/QFN fanouts and the bus step do not read it.

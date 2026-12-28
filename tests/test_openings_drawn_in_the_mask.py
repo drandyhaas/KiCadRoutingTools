@@ -17,13 +17,14 @@ kept out of that.
    drawn shape too, the pad's own net goes in; told not to keep out the other goes straight on;
 4. a net whose only way lies through an opening is joined and named, and so is one whose only way lies through a logo;
 5. a via beside the pad is refused to another net by the gates the later passes ask, and allowed to a way found with the
-   openings lifted; the step that widens power tracks stops at the opening;
+   openings lifted; the step that widens power tracks stops at the opening; in an opening that pads of two nets share, a
+   solder jumper's, no via of either stands but in its own pad, while their tracks leave through it;
 6. check_drc names a net's tracks in one opening once and each via, apart from its violations; the grade pairs them with
    KiCad's rows; what no pad stands in is no finding while one net alone lies there;
 7. what a pad without copper opens: the land of mask alone round a connector's peg, the margin of a screw's hole, a land
    wider than its drill, a pad of mask alone; not a ring that the hole's clearance, its own or the land's keeps free; a net
    goes round a hole's, and through where there is no other way; a pad of mask alone is closed to the others where a net's
-   pad stands in it (a solder jumper), and is no wall where none does (a probe's spot on a track);
+   pad stands in it (a solder jumper), and is no wall where none does (a probe's spot on a track), but for a via;
 8. KiCad itself finds nothing on the boards of 3 and 7 where the net went round, and something on those of 6 and 7 where it went
    on (where kicad-cli is installed).
 """
@@ -228,6 +229,14 @@ def main():
             check('5. ...and lifted there is none', copper_keepout_gate(pcb) is None and pcb.board_info.mask_keepouts is False)
         check('5. ...for that question alone', bool(copper_keepout_gate(pcb)(vias=[spot['A']])) and pcb.board_info.mask_keepouts is None)
 
+        b = RoutingBoard(w=40, h=20)
+        part(b, 'JP1', 20, 10, [('1', -0.7, 0, 'A', 1, 1, TOP), ('2', 0.7, 0, 'B', 1, 1, TOP)], [rect(0, 0, 4, 2.4)])
+        shared = parse_kicad_pcb(put(work, 'shared', b))
+        attach(shared, derive_mask_openings(shared))
+        a, gate = next(i for i, n in shared.nets.items() if n.name == 'A'), copper_keepout_gate(shared) or (lambda **_kw: '')
+        got = [bool(gate(vias=[Via(x, 10, 0.5, 0.3, ['F.Cu', 'B.Cu'], a)])) for x in (18.4, 19.3, 17.7)] + [
+            bool(gate(segments=[Segment(16, 10, 19.3, 10, 0.2, 'F.Cu', a)]))]
+        check('5. a shared opening: no via beside the pad, one in it or off the opening, and a track', got == [True, False, False, False], got)
         import rail_widths
         line, at = Segment(17, 9.7, 23, 9.7, 0.2, 'F.Cu', ids['A']), rail_widths._mask_openings(pcb)
         room = [round(rail_widths._mask_room(at, ids[n], line, 4.0), 4) for n in 'AB']
@@ -330,6 +339,11 @@ def main():
             a, said = routed(f, f[:-10] + '_out.kicad_pcb')
             n = sum(s.net_id == next(i for i, net in a.nets.items() if net.name == 'A') for s in a.segments)
             check(what, joined(a) and not foreign(a) and (n == 1) == (pieces == 1) and 'mask opening' not in said, (n, len(foreign(a))))
+        a = parse_kicad_pcb(f)
+        attach(a, derive_mask_openings(a))
+        gate = copper_keepout_gate(a) or (lambda **_kw: '')
+        got = [bool(gate(vias=[Via(x, 10, 0.5, 0.3, ['F.Cu', 'B.Cu'], 1)])) for x in (20.5, 21.7, 21.8)]
+        check('7. ...and no via stands in a probe\'s spot, its hole under the probe', got == [True, True, False], got)
 
         # 8
         from kicad_oracle import find_kicad_cli

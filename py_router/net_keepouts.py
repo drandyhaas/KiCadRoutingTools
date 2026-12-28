@@ -1347,7 +1347,9 @@ def derive_mask_openings(pcb_data) -> List[dict]:
     contact field, the bare field under a module: mask_artwork.DrawnOpening),
     each closed on the outer layer it lays bare to the tracks and vias of every
     net without a pad in it: they would lie bare beside the pads, KiCad's
-    solder_mask_bridge. No rule names them, and no net stays open for one
+    solder_mask_bridge. One that pads of several nets share is closed to the
+    vias of those nets too, and a probe's spot to every via
+    (_openings_without_vias). No rule names them, and no net stays open for one
     (mask_openings.lifted). [] in a run told not to keep out of the mask."""
     from mask_artwork import MASK_REGISTRATION, closed_to_others
     from plane_pad_tap import fab_floor_clearance_track
@@ -1363,7 +1365,32 @@ def derive_mask_openings(pcb_data) -> List[dict]:
              'vias_allowed': False, 'clearance': off, 'mask_opening': True, 'nets': others}
             for o, may, rings in closed_to_others(pcb_data, least)
             for others in [frozenset(name for nid, name in names.items() if nid not in may)] for ring, holes in rings
-            ] + _round_pads_for_open_vias(pcb_data, names, least)
+            ] + _openings_without_vias(pcb_data, names) + _round_pads_for_open_vias(pcb_data, names, least)
+
+
+def _openings_without_vias(pcb_data, names) -> List[dict]:
+    """The openings of the mask that a track may lie in and a via may not. One
+    that pads of several nets stand in (a solder jumper's, the bare field under
+    a module) bares every piece of copper in it beside the other nets': KiCad
+    names each. A track has to leave its pad through it; a via has not to stand
+    in it, and designers' vias as good as never do. So it is closed to the vias
+    of its own nets, but for the copper of each net's own pads. And a pad of
+    mask alone with no pad in it, a probe's spot on a track: a via there puts
+    its hole under the probe, and may be the second net in the spot."""
+    from shapely import union_all
+    from mask_artwork import _rings, board_drawn_openings
+    rooms: Dict[tuple, tuple] = {}
+    for o in board_drawn_openings(pcb_data):
+        if o.kind == 'pad' and not o.nets:
+            rooms.setdefault((o.layer, -1), (o, []))[1].append(o.shape)
+        for net_id in o.nets if len(o.nets) > 1 else ():
+            own = union_all([copper for nid, copper in o.near if nid == net_id])
+            rooms.setdefault((o.layer, net_id), (o, []))[1].append(o.shape.difference(own))
+    kept_out = lambda net_id: frozenset(names.values() if net_id < 0 else [names[net_id]] if net_id in names else ())  # noqa: E731
+    return [{'name': o.label(), 'rule': None, 'polygon': ring, 'holes': holes, 'layers': {layer}, 'tracks_allowed': True,
+             'vias_allowed': False, 'clearance': 0.0, 'mask_opening': True, 'nets': kept_out(net_id)}
+            for (layer, net_id), (o, its) in sorted(rooms.items(), key=lambda r: r[0]) if kept_out(net_id)
+            for ring, holes in _rings(union_all(its))]
 
 
 def _round_pads_for_open_vias(pcb_data, names, least) -> List[dict]:
