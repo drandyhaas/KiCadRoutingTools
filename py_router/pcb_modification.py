@@ -9385,6 +9385,9 @@ def nudge_grazing_vias(results, pcb_data: PCBData, scope_net_ids=None,
                                                  None, pad_type, _l)
                 if g2 is not None and (got is None or g2[2] > got[2]):
                     v = max(v, g2[0], _scoped.fab_floor)
+            asked = _scoped.sc.open_vias if ftype in ('track', 'via') else None
+            if asked is not None and (layers is None or any(_l in asked.layers for _l in layers)):
+                v = max(v, asked.via if ftype == 'via' else asked.track)
         return v
 
     def _pad_layers1897(p):

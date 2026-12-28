@@ -96,10 +96,14 @@ def raise_pours(content, by):
 
 def mask_needs(pcb, layer, net_id, clearance, to_mask=0.0):
     """(the clearance a pour of NET_ID on the outer LAYER keeps, [(pad, mm its opening reaches past its copper)] of the
-    pads it needs a cut-out round), CLEARANCE its own; TO_MASK: the project's solder_mask_to_copper_clearance. (A pad's
+    pads it needs a cut-out round), CLEARANCE its own; TO_MASK: the project's solder_mask_to_copper_clearance. Where the
+    board leaves its vias open the pour keeps that opening's reach. (A pad's
     clearance of its own replaces the pour's in KiCad's fill, whichever is the larger.)"""
+    from mask_openings import open_vias
     from paste_apertures import mask_openings
-    kept, cut = clearance, []
+    asked = open_vias(pcb)
+    # (vias that lie open on this side: they stand all over the board, and later ones come)
+    kept, cut = max(clearance, asked.track) if asked is not None and layer in asked.layers else clearance, []
     for o in mask_openings(pcb):
         need, own = o.margin + to_mask, getattr(o.pad, 'local_clearance', 0.0) or 0.0
         if o.layer[0] + '.Cu' != layer or o.net_id == net_id or need <= (own or clearance) + 1e-6:

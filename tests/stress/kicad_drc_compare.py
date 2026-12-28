@@ -276,6 +276,10 @@ def _ungraded_rows(data):
                 p = copper[0].get("pos") or {}
                 row.update(pos=(float(p.get("x", 0.0)), float(p.get("y", 0.0))),
                            graphic_owners={m.group(1) for m in map(_OPENING_OF.search, ds) if m})
+        elif t == KICAD_MASK_TYPE and len(copper) == 2:
+            # (the opening of a via that the board leaves open: told by the via)
+            p = next((i for i, d in zip(v["items"], ds) if not d.startswith(("Track", "Arc"))), copper[0]).get("pos") or {}
+            row.update(in_opening=True, pos=(float(p.get("x", 0.0)), float(p.get("y", 0.0))))
         out.append(row)
     return out
 

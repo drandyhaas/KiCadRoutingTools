@@ -1358,10 +1358,40 @@ def derive_mask_openings(pcb_data) -> List[dict]:
         return []
     names = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
     off = max(MASK_REGISTRATION, float(getattr(info, 'mask_to_copper_clearance', 0.0) or 0.0))
+    least = fab_floor_clearance_track(pcb_data)[0]
     return [{'name': o.label(), 'rule': None, 'polygon': ring, 'holes': holes, 'layers': {o.layer}, 'tracks_allowed': False,
              'vias_allowed': False, 'clearance': off, 'mask_opening': True, 'nets': others}
-            for o, may, rings in closed_to_others(pcb_data, fab_floor_clearance_track(pcb_data)[0])
-            for others in [frozenset(name for nid, name in names.items() if nid not in may)] for ring, holes in rings]
+            for o, may, rings in closed_to_others(pcb_data, least)
+            for others in [frozenset(name for nid, name in names.items() if nid not in may)] for ring, holes in rings
+            ] + _round_pads_for_open_vias(pcb_data, names, least)
+
+
+def _round_pads_for_open_vias(pcb_data, names, least) -> List[dict]:
+    """On a board whose setup leaves its vias OPEN (mask_openings.OpenVias): a
+    region round each pad that names copper, an unplated hole's too, for the
+    vias of the other nets, as far as the two openings and the web between them
+    reach. [] on every other board."""
+    from mask_openings import open_vias
+    from paste_apertures import resolve_mask_margin
+    asked, out, others = open_vias(pcb_data), [], {}
+    if asked is None:
+        return out
+    for key, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()):
+        for pad in fp.pads if 'allow_soldermask_bridges' not in (fp.attrs or ()) else ():
+            both = pad.drill or '*.Cu' in pad.layers or 'F&B.Cu' in pad.layers
+            for layer in asked.layers if any(l.endswith('.Cu') for l in pad.layers) else ():
+                if not (both or layer in pad.layers):
+                    continue
+                is_open = any(m in pad.layers for m in (layer[0] + '.Mask', '*.Mask', 'F&B.Mask'))
+                mm = asked.pad(resolve_mask_margin(pad, fp, pcb_data.board_info), is_open)
+                if mm <= least + 1e-9:
+                    continue
+                if pad.net_id not in others:
+                    others[pad.net_id] = frozenset(name for nid, name in names.items() if nid != pad.net_id)
+                out += [{'name': f"the opening round {key}.{pad.pad_number or 'a hole'} on {layer[0]}.Mask", 'rule': None, 'polygon': ring,
+                         'holes': [], 'layers': {layer}, 'tracks_allowed': True, 'vias_allowed': False, 'clearance': mm,
+                         'part_clearance': True, 'mask_opening': True, 'nets': others[pad.net_id]} for ring in _pad_copper_rings(pad)]
+    return out
 
 
 def _way_round(one, other, stands, room: float, field):

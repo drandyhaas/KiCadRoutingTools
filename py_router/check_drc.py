@@ -7280,7 +7280,7 @@ def _mask_opening_pass(pcb_data, matching_net_ids, baseline_pd, accepted, quiet)
         at = ((it.start_x, it.start_y, it.end_x, it.end_y) if r['kind'] == 'track' else (it.x, it.y))
         n = pcb.nets.get(r['net_id'])
         return n.name if n else r['net_id'], where(r), r['layer'], *(round(v, 3) for v in at)
-    nets_of = lambda r: {r['pad'].net_id} if 'pad' in r else r['opening'].nets                   # noqa: E731
+    nets_of = lambda r: {r['pad'].net_id} if 'pad' in r else {r['beside'].net_id} if 'beside' in r else r['opening'].nets       # noqa: E731
     rows, drawn = [], {}
     for r in rows_of(pcb_data, pcb_data.segments, pcb_data.vias):
         if r.get('alone') or matching_net_ids is not None and not ({r['net_id']} | nets_of(r)) & set(matching_net_ids):
@@ -7304,6 +7304,7 @@ def _mask_opening_pass(pcb_data, matching_net_ids, baseline_pd, accepted, quiet)
             'type': 'mask-opening', 'accepted': cls,
             'net1': key(pcb_data, r)[0],
             **({'net2': its[pad.net_id], 'pad_loc': (pad.global_x, pad.global_y)} if pad else
+               {'net2': its[r['beside'].net_id], 'loc1': (r['beside'].x, r['beside'].y)} if 'beside' in r else
                {'opening_nets': sorted(its.values()), 'opening_of': r['opening'].owner}),
             'item': r['kind'], 'layer': r['layer'], 'pad_ref': where(r),
             **({'seg_loc': (it.start_x, it.start_y, it.end_x, it.end_y)} if r['kind'] == 'track'

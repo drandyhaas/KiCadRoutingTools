@@ -1645,7 +1645,16 @@ Notes:
   clearance, a track or via of another net keeps that far from the pad on the opening's side:
   closer, it lies bare beside the pad, KiCad's `solder_mask_bridge`. Every step that lays copper
   holds it, the fanouts too (`mask_openings.py`).
-- **No net stays open for an opening**, a pad's, a drawn one or a logo's: a net with no other way
+- **A via the board leaves open.** A setup may leave its vias uncovered (`(tenting (front no)
+  (back no))`), and the mask then opens round each as round a pad, by the board's mask margin. On
+  such a board, and there alone, a track or a pour of another net keeps that margin and the
+  project's `solder_mask_to_copper_clearance` from a via, a via keeps its margin and the pad's from
+  another net's pad or an unplated hole, and two vias keep both of theirs; between two open items
+  the board's `solder_mask_min_width`, the least web of mask, comes on top. These are KiCad's
+  own distances (10.0.6), held on the outer layers the vias lie open on by the route steps, the
+  taps, the pours, the passes after them and the QFN/QFP fanout; the array fanout does not read
+  them.
+- **No net stays open for an opening**, a pad's, a via's, a drawn one or a logo's: a net with no other way
   goes through it. The run names it, with how deep it lies there (`mask_openings` in `--json-out`
   and JSON_SUMMARY_MIN), and `check_drc` counts such copper apart (`mask-opening`).
 - It's a non-copper User layer, so the polygon never affects manufacturing — it only steers the

@@ -68,6 +68,7 @@ are GitHub #549 (adc17a39, 0095aee9, dfdfe7c8, 7bef8b90, 4af27f51, all in
 PR #555). Retagging them would have removed the one accurate pointer.
 """
 
+import copy
 import os
 import re
 from typing import Dict, List, NamedTuple, Optional, Tuple
@@ -1606,6 +1607,43 @@ class ScopedClearanceRules:
         # the condition each rule is read by, without `A.Net != B.Net`
         self._cond = {id(r): strip_distinct_nets(r.condition) for r in self.rules}
         self._partner_memo: Dict[tuple, bool] = {}
+        self._open_vias, self._raised = None, {}
+
+    def hold_open_vias(self, asked, board_info) -> None:
+        """No rule of the file: what the openings of vias ask where the board
+        leaves them open (`mask_openings.OpenVias`, ``asked``): a via and any
+        track or graphic of another net keep it on those layers, whatever the
+        classes and the rules let them. Not while the openings are lifted for
+        a gap's last question (``board_info``.mask_keepouts)."""
+        self._open_vias = (asked, board_info)
+        self.layered_layers = self.layered_layers | frozenset(asked.layers)
+
+    @property
+    def open_vias(self):
+        """What open vias ask now, or None."""
+        if self._open_vias is None or getattr(self._open_vias[1], 'mask_keepouts', None) is False:
+            return None
+        return self._open_vias[0]
+
+    def _raise_for_open_vias(self, value, layer_map, type_a, type_b, stamp):
+        """The layer map with what an open via of the pair asks (a pad has a
+        region of its own, net_keepouts.derive_mask_openings). A ``stamp``
+        stands for a track or a via alike: two vias keep in it what a via and
+        a track do, and the rest is `GridRouteConfig.via_hole_extra`'s."""
+        asked = self.open_vias
+        if asked is None or 'via' not in (type_a, type_b) or 'pad' in (type_a, type_b):
+            return layer_map
+        mm = asked.via if type_a == type_b and not stamp else asked.track
+        hit = self._raised.get((id(layer_map), value, mm))
+        if hit is None or hit[0] is not layer_map:
+            out = RuledLayers(layer_map)
+            for layer in asked.layers:
+                if mm > out.get(layer, value):
+                    out[layer] = mm
+                    out.names[layer] = 'open vias'
+            # (the entry holds the map it was built from, so its id cannot be reused)
+            hit = self._raised[id(layer_map), value, mm] = (layer_map, out)
+        return hit[1]
 
     @classmethod
     def for_board(cls, pcb_data, board_path: Optional[str] = None,
@@ -1830,7 +1868,7 @@ class ScopedClearanceRules:
                 ruled.names[layer] = lv[1]
             # the entry holds the map it was built from, so its id cannot be reused
             hit = self._ruled_memo[key] = (lm, lm if ruled is None else ruled)
-        return value, hit[1], name
+        return value, self._raise_for_open_vias(value, hit[1], type_a, type_b, stamp), name
 
 
 class RuledLayers(dict):
@@ -2022,15 +2060,15 @@ class ScopedClearanceInstall:
         compared by identity."""
         keep.append(self.sc)
         nc = config.net_clearances or {}
-        return ('scoped', id(self.sc), self.fab_floor,
+        return ('scoped', id(self.sc), self.fab_floor, self.sc.open_vias,
                 tuple(sorted({(repr(self.sc._sig(r)), nc.get(r)) for r in self.reps},
                              key=repr)))
 
     @property
     def max_value(self) -> float:
         """The widest value any scoped rule can price a pair at."""
-        return max([max(r.constraints['clearance']['min'], self.fab_floor)
-                    for r in self.sc.rules] or [0.0])
+        return max([max(r.constraints['clearance']['min'], self.fab_floor) for r in self.sc.rules]
+                   + ([self.sc.open_vias.via] if self.sc.open_vias else []) or [0.0])
 
     @property
     def held_up(self) -> Dict[str, int]:
@@ -2059,7 +2097,7 @@ class ScopedClearanceInstall:
         nc = config.net_clearances or {}
         lmap = config.layer_clearances or _NO_LAYER_RULES
         key = (self.sc._sig(net_id), pad_type, layer, id(lmap), clr,
-               nc.get(int(net_id or 0)))
+               nc.get(int(net_id or 0)), self.sc.open_vias is None)
         hit = self._layered_memo.get(key)
         if hit is not None and hit[0] is lmap:
             return hit[1]
@@ -2160,6 +2198,16 @@ def install_scoped_clearances(config, input_file, pcb_data, routed_net_ids=None,
     except Exception as e:                                       # noqa: BLE001
         print(f"  .kicad_dru: class/type-scoped clearance rules not read ({e})")
         return
+    from mask_openings import open_vias
+    asked = open_vias(pcb_data) if getattr(pcb_data, 'board_info', None) is not None else None
+    if asked is not None:
+        if sc is None:
+            from design_rules import DesignRules
+            sc = ScopedClearanceRules(DesignRules.from_project(
+                pcb_data, input_file or getattr(pcb_data, 'source_path', '') or None, copper_layers=copper), [])
+        # (a parent's own stays the parent's: it is lifted by the board it is bound to)
+        sc = copy.copy(sc)
+        sc.hold_open_vias(asked, pcb_data.board_info)
     if sc is None:
         return
     try:
@@ -2380,10 +2428,10 @@ class PairRuleVerdicts:
         if not self.live:
             return ''
         sc = self.cfg.scoped_clearance
-        parts = ([f"{len(sc.sc.rules)} class/type-scoped (#1491)"] if sc is not None else []) \
+        parts = ([f"{len(sc.sc.rules)} class/type-scoped (#1491)"] if sc is not None and sc.sc.rules else []) \
             + ([f"{len(self.track_rules)} track-scoped (#735)"] if self.track_rules else [])
         return (f".kicad_dru: {' and '.join(parts)} clearance rule(s) held by "
-                f"this escape (#1565)")
+                f"this escape (#1565)") if parts else ''
 
     def group_key(self, net_id: int):
         """Nets with one key are alike to every rule of either channel: the

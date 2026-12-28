@@ -535,6 +535,19 @@ def _hole_rule_via_reach(pcb_data, hr, layer):
     return got
 
 
+def _open_via_excess(config, base_clearance, layer, two_vias=False):
+    """What the openings of vias ask over `base_clearance` of a via and a
+    track on `layer`, or of TWO_VIAS, where the board leaves its vias open
+    (mask_openings.OpenVias); None on every other board, and where they ask
+    no more."""
+    sc = getattr(config, 'scoped_clearance', None) if config is not None else None
+    asked = sc.sc.open_vias if sc is not None and base_clearance is not None else None
+    if asked is None or layer is not None and layer not in asked.layers:
+        return None
+    more = (asked.via if two_vias else asked.track) - base_clearance
+    return more if more > 0 else None
+
+
 def _hole_via_excess(config, pcb_data, near, base_clearance, layer, own_type='track'):
     """#1853: per `near` row of the foreign via arrays, what the board's
     hole_clearance rules ask between the moving copper and the via's body
@@ -542,12 +555,17 @@ def _hole_via_excess(config, pcb_data, near, base_clearance, layer, own_type='tr
     track off another net's via hole at the rule (`hole_rule_routing`), so a
     pass that measures the pair at the copper clearance alone moves the track
     back inside it. A moving VIA (`own_type` 'via') brings a hole of its own:
-    the foreign via's copper stands off it at the rule too. None without such
-    a rule, so callers stay on their own path."""
+    the foreign via's copper stands off it at the rule too. And what the
+    openings of vias ask on a board that leaves them open
+    (`_open_via_excess`). None where neither does, so callers stay on their
+    own path."""
     hr = getattr(config, 'hole_rules', None) if config is not None else None
+    opened = _open_via_excess(config, base_clearance, layer, own_type == 'via')
     if hr is None or base_clearance is None:
-        return None
+        return None if opened is None else np.full(int(np.count_nonzero(near)), opened)
     out = _hole_rule_via_reach(pcb_data, hr, layer)[near] - base_clearance
+    if opened is not None:
+        out = np.fmax(out, opened)
     own = _own_via_hole_excess(config, hr, base_clearance) if own_type == 'via' else None
     if own is not None:
         out = np.fmax(out, own)
@@ -1439,12 +1457,14 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
         # #1630: the pair's own partner at the rule binding the pair
         excess = _fold_scoped_excess(excess, _coupled_excess(
             config, net_id, nid[near], 'track', base_clearance, layer))
-    if (own_type == 'via' and config is not None
-            and getattr(config, 'hole_rules', None) is not None):
-        # #1853: the moving via's hole against the foreign tracks
-        _own = _own_via_hole_excess(config, config.hole_rules, base_clearance)
-        if _own is not None:
-            excess = _raise_excess(excess, np.full(int(near.size), _own))
+    if own_type == 'via' and config is not None:
+        # #1853: the moving via's hole against the foreign tracks, and the
+        # opening of the mask round it
+        for _own in (_own_via_hole_excess(config, config.hole_rules, base_clearance)
+                     if getattr(config, 'hole_rules', None) is not None else None,
+                     _open_via_excess(config, base_clearance, layer)):
+            if _own is not None:
+                excess = _raise_excess(excess, np.full(int(near.size), _own))
     if need is not None and not exact:
         return _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2, hw, excess, need)
     if exact:

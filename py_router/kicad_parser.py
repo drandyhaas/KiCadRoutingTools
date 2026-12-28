@@ -1280,6 +1280,9 @@ class BoardInfo:
     # The project's solder_mask_to_copper_clearance (mm): what KiCad's
     # solder_mask_bridge check asks for past a mask opening. 0 = none declared.
     mask_to_copper_clearance: float = 0.0
+    # The board's `(setup (solder_mask_min_width X))`: the least web of mask
+    # that check asks for between two openings. 0 = none asked.
+    mask_min_web: float = 0.0
 
 
 @dataclass
@@ -9213,10 +9216,10 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
     # the shared builder, fed this path's graphics.
     (board_info.pad_to_paste_clearance, board_info.pad_to_paste_clearance_ratio,
      board_info.via_protection_setup) = extract_board_setup_paste_and_protection(content)
-    _mask_setup = re.search(r'\(pad_to_mask_clearance\s+(-?[\d.]+)\)',
-                            _balanced_token_text(content, 'setup') or '')
-    board_info.pad_to_mask_clearance = (
-        float(_mask_setup.group(1)) if _mask_setup else 0.0)
+    board_info.pad_to_mask_clearance, board_info.mask_min_web = (
+        float(m.group(1)) if m else 0.0 for m in (
+            re.search(r'\(' + token + r'\s+(-?[\d.]+)\)', _balanced_token_text(content, 'setup') or '')
+            for token in ('pad_to_mask_clearance', 'solder_mask_min_width')))
     paste_apertures = build_paste_apertures(
         footprints, board_info, extract_paste_graphics(content))
     graphic_copper_unmeasured = extract_unmodelled_footprint_copper(content)
@@ -11425,6 +11428,7 @@ def _pcbnew_paste_setup(board, board_info, to_mm) -> None:
         _ds962 = board.GetDesignSettings()
         board_info.pad_to_mask_clearance = to_mm(_ds962.m_SolderMaskExpansion)
         board_info.mask_to_copper_clearance = to_mm(_ds962.m_SolderMaskToCopperClearance)
+        board_info.mask_min_web = to_mm(_ds962.m_SolderMaskMinWidth)
         board_info.pad_to_paste_clearance = to_mm(_ds962.m_SolderPasteMargin)
         board_info.pad_to_paste_clearance_ratio = float(_ds962.m_SolderPasteMarginRatio)
         board_info.via_protection_setup = via_protection_setup_from_design_settings(_ds962)
@@ -12615,6 +12619,8 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
     if not close(bi_b.mask_to_copper_clearance, bi_f.mask_to_copper_clearance):
         diffs.append(f"Board mask-to-copper distance: board={bi_b.mask_to_copper_clearance} "
                      f"file={bi_f.mask_to_copper_clearance}")
+    if not close(bi_b.mask_min_web, bi_f.mask_min_web):
+        diffs.append(f"Board mask web: board={bi_b.mask_min_web} file={bi_f.mask_min_web}")
     if bi_b.via_protection_setup != bi_f.via_protection_setup:
         diffs.append(f"Via protection setup: board={bi_b.via_protection_setup} "
                      f"file={bi_f.via_protection_setup}")

@@ -8122,7 +8122,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         # #1491: the class/type-scoped rules this call honoured, and each
         # relaxing one another routed net held at its class value
         _sc = getattr(config, 'scoped_clearance', None)
-        if _sc is not None:
+        if _sc is not None and _sc.sc.rules:
             from kicad_dru import scoped_clearance_report
             _dr['scoped_clearance'] = {'rules': _sc.sc.names,
                                        'held_up': scoped_clearance_report(config)}

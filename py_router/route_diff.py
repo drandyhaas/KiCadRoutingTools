@@ -3740,7 +3740,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             print(f"  (design rule grade skipped: {_age})")
     # #1491: the class/type-scoped rules this call honoured, and each relaxing
     # one another routed pair held at its class value
-    if getattr(config, 'scoped_clearance', None) is not None:
+    if getattr(config, 'scoped_clearance', None) is not None and config.scoped_clearance.sc.rules:
         from kicad_dru import scoped_clearance_report
         summary.setdefault('design_rules', {})['scoped_clearance'] = {
             'rules': config.scoped_clearance.sc.names,
