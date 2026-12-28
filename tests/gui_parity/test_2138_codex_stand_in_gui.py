@@ -124,10 +124,17 @@ def main():
         why = place.status_text.GetLabel()
         ok(why.startswith('Placement needs Claude Code, not Codex: ') and "KiCad's own check" in why and '\n' not in why and place.get_backend_value() == 'claude' and place.place_btn.IsEnabled(),
            'Codex picked: why not, and Claude Code stays', why)
-        del claude.find_cli
+        # (this machine may have the others, and not on the PATH)
+        for i in BACKEND_IDS:
+            if i != 'codex':
+                BACKENDS[i].find_cli = lambda: None
         os.environ['PATH'] = bin_
         place = PlacementTab(wx.Frame(None), parse_kicad_pcb(board), board)
         ok(place.status_text.GetLabel() == why and not place.place_btn.IsEnabled() and not place.place_route_btn.IsEnabled(), 'only Codex there: the buttons are off and the line says why', place.status_text.GetLabel())
+
+        for i in BACKEND_IDS:
+            if i != 'codex':
+                del BACKENDS[i].find_cli
 
         print('3. no such program')
         os.environ['PATH'] = os.path.join(td, 'nothing')
