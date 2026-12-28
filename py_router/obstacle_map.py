@@ -639,11 +639,11 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         # (a pad by its pad type, copper graphic as KiCad's Graphic, #1931);
         # without one the value is unchanged.
         v = max(effective_clearance, net_clearances.get(net_id, config.clearance))
+        if pad is not None:
+            return config.pad_obstacle_clearance(pad, v)
         if config.scoped_clearance is None:
             return v
-        return config.scoped_stamp(
-            net_id, (getattr(pad, 'pad_type', None) or 'smd') if pad is not None
-            else config._graphic_key(graphic), v)
+        return config.scoped_stamp(net_id, config._graphic_key(graphic), v)
 
     # #1843: a board with a clearance rule scoped by a rule area is stamped
     # twice -- this build at the class values, kept outside the areas, and

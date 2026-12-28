@@ -727,6 +727,7 @@ are.
 
 ```python
 pad_is_plated_through(pad) -> bool      # drill > 0 and not NPTH: the barrel joins every copper layer
+pad_is_bare_hole(pad) -> bool           # NPTH, its land no wider than the drill: no net class, no clearance rule reaches it
 pad_drill_capsule(pad) -> ((x1, y1), (x2, y2), radius)   # the hole; a slot is a capsule
 pad_drill_circles(pad, step=0.0) -> [(x, y, diameter)]  # the hole as circles along the slot
 pad_is_aperture_only(pad) -> bool       # a paste/mask window: no copper, no drill, not NPTH

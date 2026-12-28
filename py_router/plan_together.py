@@ -206,6 +206,7 @@ import types
 import numpy as np
 
 import env_knobs
+from kicad_dru import pad_kind
 from progress_stages import loops, tick, ticking, upto
 
 SQ2 = math.sqrt(2.0)
@@ -438,7 +439,7 @@ class _Kinds:
 
     def pad(self, p, layer, clearance, via_mover):
         """the clearance another planned net's track, or its via, keeps from the pad `p` on `layer`: `clearance` at least"""
-        kind = ('pad', getattr(p, 'pad_type', None) or 'smd')
+        kind = ('pad', pad_kind(p))
         key = (self.asks.group_key(p.net_id), kind, layer, clearance, via_mover)
         if key not in self.memo:
             self.memo[key] = max([clearance] + [self.ask(p.net_id, n, (kind, 'via' if via_mover else 'track'), clearance, (layer,))

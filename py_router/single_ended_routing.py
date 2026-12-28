@@ -408,6 +408,7 @@ def _pt_foreign_pad_dist(pcb_data, net_id, x, y, layer, base_clearance=None,
                                          plc, excess, base_clearance, own_type)
         excess = _fold_area_pad_excess(config, pcb_data, net_id, x, y, x, y, layer,
                                        near, plc, excess, base_clearance, own_type)
+        excess = _fold_bare_holes(config, pcb_data, layer, near, plc, excess, base_clearance, net_clearances)
         excess = _fold_mask_excess(pcb_data, layer, near, excess, base_clearance)
         d = d - excess
     return min(float(np.min(d)), best_custom)
@@ -425,8 +426,9 @@ def _foreign_pad_types(pcb_data, layer):
         pcb_data._foreign_pad_type_cache = cache
     got = cache[1].get(layer)
     if got is None:
+        from kicad_dru import pad_kind
         from net_queries import expand_pad_layers
-        got = [getattr(pad, 'pad_type', None) or 'smd'
+        got = [pad_kind(pad)
                for _nid, pads in pcb_data.pads_by_net.items() for pad in pads
                if layer in expand_pad_layers(pad.layers, [layer])
                and not getattr(pad, 'polygons', None)]
@@ -697,6 +699,19 @@ def _fold_mask_excess(pcb_data, layer, near, excess, base_clearance):
     return excess if rows is None else np.maximum(excess, rows[near] - base_clearance)
 
 
+def _fold_bare_holes(config, pcb_data, layer, near, plc, excess, base_clearance, net_clearances):
+    """#2304: the unplated holes with no copper round them ask the run's own
+    clearance of the moving net, whatever its class or theirs asks of copper
+    (`base_clearance` holds the moving net's class): KiCad grades them by the
+    hole clearance alone, which the passes ask of the holes themselves. A
+    clearance the pad itself carries stands."""
+    if config is None or not (net_clearances or base_clearance > config.clearance + 1e-9):
+        return excess
+    from kicad_dru import BARE_HOLE
+    bare = np.asarray(_foreign_pad_types(pcb_data, layer), dtype=object)[near] == BARE_HOLE
+    return np.where(bare & (plc[near] <= 0), config.clearance - base_clearance, excess) if bare.any() else excess
+
+
 def _custom_area_ctx(config, x1, y1, x2, y2, layer):
     """#1843: what `_custom_pad_min_dist` needs to hold a custom pad to a
     rule area's value: (the area, the moving copper's region, layer)."""
@@ -754,6 +769,7 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                                          plc, excess, base_clearance, own_type)
         excess = _fold_area_pad_excess(config, pcb_data, net_id, x1, y1, x2, y2, layer,
                                        near, plc, excess, base_clearance, own_type)
+        excess = _fold_bare_holes(config, pcb_data, layer, near, plc, excess, base_clearance, net_clearances)
         # #1630: the partner's pad at the rule binding the pair; a pad's own
         # override still outranks it
         cx_ = _coupled_excess(config, net_id, nids[near], 'pad', base_clearance, layer)

@@ -1090,6 +1090,11 @@ breaks is named per rule on the console and in `JSON_SUMMARY.design_rules.hole_r
 (the fanout tab lists it too) -- the key `design_rules.disclose_step_rules` gives a
 route step's own copper.
 
+An unplated hole with no copper round it (a connector's locating peg, a screw's hole: its
+land no wider than its drill) is held by the hole clearance alone, as KiCad grades it. The
+clearance of a net class, and a `clearance` rule such as `B.NetClass != 'HV'`, do not reach
+it (#2304). A land wider than the drill is copper, and they do.
+
 #### A rule file KiCad refuses
 
 One thing KiCad cannot load in a `.kicad_dru` makes
