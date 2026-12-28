@@ -1,4 +1,23 @@
-859cae06e54943614592a921df020e7d23fddc8a 2026-12-28 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+34fbdcba8f109ffa60f11d912de50af6ee423d1f 2026-12-28 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 34fbdcba8: e5d6b3a34..HEAD is a round of mends and shorter ways: a straightened track keeps the branches that end on it (#2300); an unplated hole
+  whose land is no wider than its drill is held by its hole clearance alone (#2304); rules for a part's courtyard and for a layer of a class (#1843, #1897, #865), and nets
+  a rule holds to a wider track led out and planned with the others (#2084); no via in the fingers of a card's edge, no track under it; the pairs of an array out of one
+  another's way, ending on the router's grid, crossing where it costs least, with more steps for a last try; passes of the autorouter that end by their own plan.
+(A) Flags: `--strict-outcome` on route.py (#2064), an exit code for a script; it changes no copper, and the tab shows what it tells (IGNORE_FLAGS, ROUTE_CLI_ONLY). No default
+  changed. New tool release_build.py, for whoever makes a release.
+(B) Engine parameters: `hole_to_hole_clearance` goes into the repair's own config inside batch_route, on both fronts. The bare hole is read off the pad where both parse paths
+  have it (kicad_parser.pad_is_bare_hole) and asked in routing_config and the obstacle maps; the ruled widths inside generate_bga_fanout, generate_qfn_fanout and
+  plan_together, where the Fanout and Route tabs run them; what a step's copper needs from a hole in fix_kicad_drc_settings.step_copper_to_hole, which both writers ask.
+(C) Which parts are a card's edge is a record on the board (tool_records): the skill find-high-speed-nets writes it with card_edges.py, the Planes tab's AI button and a plan's
+  first step (`card_edges`) through gui_utils.record_card_edges; every step reads it (test_card_edges_gui). A plan's cards are read off the same table as a chain's.
+(D) In the plugin: the Autorouter tab names each step that ended with an error, in the words of autoroute.py's last line (said_of_failed). The chain's shorter passes
+  (KICAD_PLAN_FEWER, route.py's exit code 4 for a pass that its plan ended) are autoroute.py's own, which the tab runs as its child: such a row reads done and says why.
+GATES: all 119 window gates on d2883d987 (this code but for one test's expectation) in KiCad 10.0.6 on macOS and on Linux, and in 10.0.0 and 10.0.9 on macOS; what failed there: the two that
+  ask git, run and passed in this checkout; test_714_mirror_pcbnew_parity in 10.0.0 and test_bus_tab_gui in 10.0.9, known and each version's own. Suite on Macs with KiCad: 2097 pass, the 18 that ask git
+  in a checkout, and test_865_clearance_by_kind brought up to a plan that takes a net of a ruled width as well. The autorouter on 391 corpus boards against v0.25.3: 103 the same copper, vias 60410 > 60377,
+  track -0.09 %, open nets 4 > 5 (GND on allwinner_h3_ddr3; over seven runs with via prices 72 to 78 it leaves 3 nets open where v0.25.3 left 6), KiCad's findings on copper of the run on 36 boards for 37.
+  tests/release/check_docs.py: 0 findings.
+859cae06e54943614592a921df020e7d23fddc8a 2026-12-28
 Follow-up through 859cae06e: b39d46841..HEAD is, for ordinary boards: the last look at a board's tracks (no stairs, each end in the middle of its pad or via,
   #1234, #1235), the pairs of a ball array led out side by side and six faults of a pair's start mended, pairs told by their pins named (#2027), one via for a bus
   net of two chips mirrored on both faces (#2143), and the rescue's questions asked in less time; "Board's own rules" keeps the rules the board came with (#2244).
