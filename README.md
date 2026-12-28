@@ -396,10 +396,10 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   checklist one row per step, pending / running (time ticking) / done / FAILED /
   skipped, with each step's result (escapes and grazes, caps moved, pairs routed,
   each route pass's open nets and DRC, which pass shipped, why a pass did not run);
-  the rows the run adds (a fanout's next rung, a re-fan) appear as they start. Where
-  a net stays open and the run turns to the bus step by itself, the steps of its second
-  chain stand under the row `with_bus`, and at the end the status says which of the two
-  boards ships and why.
+  the rows the run adds (a fanout's next rung, a re-fan) appear as they start. On
+  a board with a bus the run routes the board once more with the bus step: the steps of
+  that second chain stand under the row `with_bus`, and at the end the status says which
+  of the two boards ships and why.
   The bus step's row follows that step's own progress events while it runs: its
   result shows the latest event and how many of its group's stages and buses have
   finished, and selecting it lists the step's groups, buses and stages.
@@ -408,7 +408,7 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   passes and the last steps, on a board routed already), *Effort factor*
   (`--effort-factor`), *Plane layer cost* (`--plane-layer-cost`), *Board's own rules*
   (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step (experimental)*
-  (where a net stays open; from the start, `--bus-step`; never, `--no-bus-step`), *Match lengths* (on; off is `--no-match-lengths`), *Write filled zones*
+  (a second time with it, the better board ships; from the start, `--bus-step`; never, `--no-bus-step`), *Match lengths* (on; off is `--no-match-lengths`), *Write filled zones*
   (`--write-fill`). **Stop** kills the run and its steps; from its first route pass on, the best board so far can then be applied. **Apply Result to Board** makes the open board match the shipped
   result -- footprint poses (the decap step moves caps), tracks and vias (live copper
   the result does not have is removed), the zones with their fills (not refilled), and
@@ -506,8 +506,8 @@ All `--nets` options support fnmatch-style wildcards and exclusion patterns:
 `autoroute.py` routes a whole board with no agent (the other way is the
 `/plan-pcb-routing` skill): it reads the board's rules, footprints and nets, plans the
 chain (planes, fanouts, decap clearance, diff pairs, route passes) and runs it, each
-step as its own process; where its first sizes leave a net open on a board with a bus, once more
-with the buses routed whole first (`--bus-step`: from the start). The commands below are the tools it runs, for a hand-built
+step as its own process; a board with a bus once more with the buses routed whole first, and the
+better board ships (`--bus-step`: so from the start). The commands below are the tools it runs, for a hand-built
 chain.
 
 ```bash

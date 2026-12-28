@@ -10,8 +10,8 @@
 3. nothing a chain runs with is an environment variable of the autorouter alone: a step of its run has the environment it was
    started with, and one mark, KICAD_CHAIN_STEP: a later step does what is done once at the end. A route step of a chain run by
    hand is told the same by --defer-audits, and the skill says so there (test_last_look_once: the two do the same);
-4. a chain that leaves a net open at its first sizes on a board with a bus runs once more with the bus step before finer ones are
-   tried, in both ways, and the better of the two boards ships by the same order.
+4. a board with a bus is routed once more with the bus step, in both ways, and the better of the two boards ships by the same
+   order: before finer sizes are tried where the first ones leave a net open, else when the first chain is done.
 """
 import os
 import sys
@@ -53,12 +53,13 @@ expect('`autoroute.py` says the same to its own route steps by a mark in their e
 more = AP.plan_steps(dict(a, parts=[('U1', 'bga', 0.8)], size_rungs=[dict(name='standard', clearance=0.127, track=0.127), dict(name='floor', clearance=0.09, track=0.1)]),
                      by_itself=True)['steps']
 k = next(i for i, r in enumerate(more) if r['tag'] == AP.WITH_BUS)
-told = ' '.join(SKILL[SKILL.index('### A net still open, and a bus left to the router: the chain once more'):][:3200].split())
+told = ' '.join(SKILL[SKILL.index('### A bus left to the router: the chain once more'):][:3400].split())
 expect([r['tag'] for r in more[k - 1:k + 2]] == ['route_p2', AP.WITH_BUS, 'route_floor_on'] and 'the whole chain once more from the board as it came, its buses routed whole first' in more[k]['what'],
        "4. the autorouter's plan has it between the first sizes and the finer ones")
-expect('run Step 1a on every bus of the list' in told and 'BEFORE you try finer sizes' in told and 'a net is open that another chain may join' in told,
+expect('run Step 1a on every bus of the list' in told and 'BEFORE you try finer sizes' in told and '**a net is open that another chain may join**' in told and
+       '**every net is joined**: after the finishing command' in told and 'else after the last step' in more[k]['why'],
        '4. ...and the skill tells an agent to do it there, on the same boards')
-expect('Where every net is joined then, with no violation, that board ships, and the first chain ends. Else go on with the first chain, at the finer sizes' in told, '4. ...and what follows')
+expect('and now every net is joined, with no violation, that board ships, and the first chain ends. Else go on with the first chain, if it is not finished, at the finer sizes' in told, '4. ...and what follows')
 expect('fewer nets open, then fewer violations, then fewer joins lacking; where all three are the same, less copper, a via counted as '
        f'{AP.routing_defaults.VIA_COST * AP.routing_defaults.GRID_STEP:g} mm of track' in told, '4. ...and which of the two boards ships')
 print(f'FAILED: {len(FAILS)}' if FAILS else 'PASS: the two ways do the same')

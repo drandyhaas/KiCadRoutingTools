@@ -3118,11 +3118,11 @@ the last steps (7. to 13. below), or some of them.
 - **It pours copper**: ground and the largest supply on inner layers before it routes
   (ground on the back of a 2-layer board), further supplies and ground on every other
   layer after.
-- **It may route the board twice**: where its first sizes leave a net open that can be
-  routed, and the board has a [bus](bus-routing.md), everything runs once more with the
-  bus step (experimental) before finer sizes are tried, and the better of the two boards
-  ships (14. below). That takes as long again, or up to an hour more on a large board.
-  `--no-bus-step` leaves it out.
+- **It routes a board with a [bus](bus-routing.md) twice**: once without the bus step
+  (experimental) and once with it, and the better of the two boards ships (14. below).
+  The second time takes about twice as long as the first, on a large board an hour or
+  more. The first board stands at the output meanwhile, so you can stop the run and keep
+  it. `--no-bus-step` leaves the second one out.
 
 **What it does not do:** draw tracks at an impedance, place
 ground vias beside the vias of single signals, stitch pours together, or keep copper out
@@ -3200,9 +3200,10 @@ Options:
                      the planes and before every fanout (2a.), the steps
                      after a kept bus step running with the bus chain's
                      settings (awx_settings.CHAIN_ENV). With neither, the
-                     chain runs without it, and where its first sizes leave
-                     a net open once more with it (14.); --bus-step runs one
-                     chain, with it from the start, --no-bus-step one without.
+                     chain runs without it, and on a board with a bus once
+                     more with it, the better board shipping (14.);
+                     --bus-step runs one chain, with it from the start,
+                     --no-bus-step one without.
   --no-match-lengths
                      Leave out the step that matches the nets of a length rule
                      and of a DDR memory, and the two lines of a fast pair, on
@@ -3274,7 +3275,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    that only its parts tell gets its pour on the finished board (7.).
 
 2a. **Buses** (experimental; with `--bus-step`, the Autorouter tab's *Bus step*: *From
-   the start*, and else only in the second chain of 14.). On a board with a ball array,
+   the start*, and else in the second chain of 14.). On a board with a ball array,
    the buses that `awx/route_bus.py --find` prints at the chain's sizes are routed
    whole, in one call on the poured board, before any fanout. What a bus is, what
    the step needs and how long it takes: [Bus Routing](bus-routing.md).
@@ -3659,23 +3660,28 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    {why, at}}, said}`).
 
 14. **Once more with the buses** (`autoroute.WithTheBuses`, the `with_bus` row;
-   experimental), where the passes at the first sizes (6.) leave a net open that another
-   chain may join: not one no track can join as the board is drawn, nor one that has no
-   way on the board as it came. (`no_way` in the summary may name copper that the first
-   chain laid for good, a pair it protects or the vias of a pour, so that is asked again;
-   a net with a ball of an array counts in any case, for its way out is a fanout's.) If
-   the bus step finds a bus on the board and has what it needs (OR-Tools), the whole chain
-   runs once more from the board as it came, now with 2a., before a finer size is tried.
+   experimental). If the bus step finds a bus on the board and has what it needs
+   (OR-Tools), the whole chain runs once more from the board as it came, now with 2a., and
+   the better of the two boards ships: the one with fewer nets open; with as many, the one
+   with fewer violations, then with fewer joins lacking, then with less copper, a via
+   counted as the router prices it (7.5 mm of track). On 25 boards with a bus that both
+   chains joined, the one with the bus step took 9 % fewer vias and 5 % less track, and its
+   board was the better on all but two, which were level; it took about twice the time.
    None of the first chain's steps is used again: what a kept bus step hands on changes
    the grid's frame, the sizes and the fanouts after it. Where that chain's bus step is not
    kept (2a.) it ends there, for the rest would be the first chain over again.
-   Where the second chain joins every net, with no violation, its board ships and the
-   first one ends there: on the boards with a bus that were tried the finer sizes closed
-   none that was open then, and took up to half an hour. Else the first chain goes on with
-   the finer sizes and its last steps, and of the two boards ships the one with fewer nets
-   open; with as many, the one with fewer violations, then with fewer joins lacking, then
-   with less copper, a via counted as the router prices it (7.5 mm of track). A net that
-   only KiCad's own check (13.) finds open turns the run to the buses then.
+
+   Where the first chain joins every net the second begins when the first is done: its
+   finished board stands at the output meanwhile, and a run that is stopped leaves it. Where
+   the passes at the first sizes (6.) leave a net open that another chain may join, the
+   second begins there, before a finer size is tried. (Not for one no track can join as the
+   board is drawn, nor for one that has no way on the board as it came. `no_way` in the
+   summary may name copper that the first chain laid for good, a pair it protects or the
+   vias of a pour, so that is asked again; a net with a ball of an array counts in any
+   case, for its way out is a fanout's.) Where the second chain joins every net then, with
+   no violation, its board ships and the first one ends there: on the boards with a bus that
+   were tried the finer sizes closed none that was open then, and took up to half an hour.
+   Else the first chain goes on with the finer sizes and its last steps.
    Before the second chain begins the run says so, how long the first one has taken and how
    long this one may. The last lines say what each came to, which one ships and why
    (`chains` in the summary), or why there is no board of a second chain:

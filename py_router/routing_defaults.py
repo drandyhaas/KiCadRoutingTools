@@ -27,10 +27,10 @@ ESCALATION = 'fab'       # 'off' | 'board' | 'fab'
 # every board where it finds a bus: autoroute's step 2a (what --bus-step says of
 # one run, and the Autorouter tab's choice), and the plan checker's R21, which then
 # refuses a plan that leaves such a bus to the fanouts (its --bus-step /
-# --no-bus-step default). Off, autoroute's chain fans every array out and turns to
-# the step by itself where that leaves a net open (autoroute.WithTheBuses),
-# and R21 holds every plan; the skill's own Step 1a and the Bus tab run the step
-# either way.
+# --no-bus-step default). Off, autoroute's chain fans every array out, and on a
+# board with a bus runs once more with the step by itself, the better board of the
+# two shipping (autoroute.WithTheBuses), and R21 holds every plan; the skill's own
+# Step 1a and the Bus tab run the step either way.
 BUS_STEP = False
 
 # Grid parameters

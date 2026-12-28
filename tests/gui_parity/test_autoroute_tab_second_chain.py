@@ -4,7 +4,7 @@ autoroute writes. Nothing routes, so it needs no OR-Tools.
 
   python3 tests/gui_parity/test_autoroute_tab_second_chain.py
 
-1. the choice of three: where a net stays open (the default, neither flag), from the start (--bus-step), never (--no-bus-step); kept by a saved setting, and a
+1. the choice of three: a second time with it (the default, neither flag), from the start (--bus-step), never (--no-bus-step); kept by a saved setting, and a
    setting saved when it was a box: ticked is from the start, empty the default;
 2. the second chain's row is there from the plan on, before the finer sizes; once it starts, what it means to run stands under it, none taken for the first
    chain's step of the same name, the bar goes back to where the run now is, and the status says that it is the second chain, how long the first has taken and
@@ -72,7 +72,7 @@ def main():
     for key in ('on', 'off', 'by_itself', True, False, None):
         options.set_config({'bus_step': key})
         got[key] = options.get_config()['bus_step'], flags()
-    check('as it opens: where a net stays open, and the CLI is told nothing', first == ('by_itself', []), first)
+    check('as it opens: a second time with it, and the CLI is told nothing', first == ('by_itself', []), first)
     check('each of the three kept and told', (got['on'], got['off'], got['by_itself']) == (('on', ['--bus-step']), ('off', ['--no-bus-step']), ('by_itself', [])), got)
     check('a setting saved when it was a box: ticked is from the start, empty the default', (got[True][0], got[False][0], got[None][0]) == ('on', 'by_itself', 'by_itself'), got)
     options.reset_to_defaults()
@@ -81,7 +81,7 @@ def main():
     say = lambda tok, p: tab._handle_line(f"{tok}: {json.dumps(p)}")                  # noqa: E731
     step = lambda tag, state, parent=None, tool='route', **kw: say('AUTOROUTE_STEP', dict(tag=tag, state=state, parent=parent, tool=tool, t=time.time(), **kw))   # noqa: E731
     rows = [{'tag': 'decap', 'tool': 'decap', 'what': '', 'why': '', 'optional': True}, {'tag': 'route', 'tool': 'route', 'what': '', 'why': '', 'optional': False},
-            {'tag': 'with_bus', 'tool': 'chain', 'what': 'the whole chain once more', 'why': 'only where a net stays open', 'optional': True},
+            {'tag': 'with_bus', 'tool': 'chain', 'what': 'the whole chain once more', 'why': 'where the bus step finds a bus', 'optional': True},
             {'tag': 'route_floor', 'tool': 'route', 'what': '', 'why': '', 'optional': True}]
     say('AUTOROUTE_PLAN', {'mode': 'full', 'n_nets': 9, 'layers': ['F.Cu', 'B.Cu'], 'rules': {}, 'planes': [], 'parts': [], 'steps': rows})
     tab._refresh_list()

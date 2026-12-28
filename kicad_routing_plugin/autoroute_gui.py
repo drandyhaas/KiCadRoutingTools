@@ -65,7 +65,7 @@ except Exception:                                               # noqa: BLE001
 import routing_defaults as _RD                                  # noqa: E402
 DEFAULT_BUS_STEP = 'on' if _RD.BUS_STEP else 'by_itself'
 #: When the bus step runs: what is saved, what the tab says, what the CLI is told
-BUS_STEP_CHOICES = (('by_itself', "Where a net stays open", None),
+BUS_STEP_CHOICES = (('by_itself', "A second time with it, the better board ships", None),
                     ('on', "From the start (--bus-step)", '--bus-step'),
                     ('off', "Never (--no-bus-step)", '--no-bus-step'))
 
@@ -248,9 +248,9 @@ class AutorouteOptionsPanel(wx.Panel):
             "fanouts then run only if it hands no bus on. It takes a minute to an "
             "hour and needs OR-Tools in KiCad's Python (Bus tab, Check Python); without it "
             "the run goes on without the step.\n"
-            "Where a net stays open: the chain runs without it, and where its first sizes leave a net open "
-            "that can be routed, and the board has a bus, the whole chain runs once more with it; "
-            "where that leaves one open too the finer sizes are tried, and the better of the two boards ships.\n"
+            "A second time with it: the chain runs without the step, and on a board with a bus the whole "
+            "chain runs once more with it; the better of the two boards ships. The first one can be applied "
+            "meanwhile, after Stop.\n"
             "From the start: one chain, with it. Never: one chain, every array fanned out.")
         grid.Add(self.bus_step, 0)
         self.match_lengths = wx.CheckBox(self, label="Match lengths (off: --no-match-lengths)")
