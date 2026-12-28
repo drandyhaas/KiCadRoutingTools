@@ -11,8 +11,8 @@ was run by nobody.
 2. py_tools/check_orthonormal.py says it with its exit code, and --baseline
    leaves the author's own tracks out.
 3. autoroute.py on in-repo boards with pin-row parts, pairs, pours and taps:
-   none on the board it ships, by its own count and by this one; the step that
-   laid one is named.
+   none on the board it ships, however short, by its own count and by this one;
+   the step that laid one is named.
 
 `run_all` runs it as RUN_ALL_PARTS units: `--part I/N` routes every N-th of
 BOARDS from the I-th, the first with 1 and 2 besides.
@@ -94,7 +94,7 @@ def runs(tmp, boards):
             say(f'3. {name}: a run to look at', False, (r.returncode, r.stdout[-400:], r.stderr[-400:]))
             continue
         given = parse_kicad_pcb(src)
-        count = lambda f: odd_angle_tracks(parse_kicad_pcb(f), GRID, before=given)         # noqa: E731
+        count = lambda f: odd_angle_tracks(parse_kicad_pcb(f), 0.0, before=given)          # noqa: E731
         found, by = count(out), []
         if found:
             seen = 0

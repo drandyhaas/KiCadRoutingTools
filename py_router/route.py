@@ -2842,11 +2842,12 @@ def _late_last_look(pcb_data, output_file, return_results, results_data,
         _ship_pieces(pcb_data, output_file, rd,
                      [(back[id(h)], [replace(p, net_id=back[id(h)].net_id) for p in ps])
                       for h, ps in pairs], name_of, 'last_look', 'Last look')
-        rec = {'corners': said['corners'], 'ends': said['ends'], 'saved_mm': said['saved_mm'],
+        rec = {'corners': said['corners'], 'ends': said['ends'], 'saved_mm': said['saved_mm'], 'odd_left': said['odd_left'],
                'nets': len({s.net_id for s in [*gone, *new]})}
         print(f"  Last look (end of run): {rec['nets']} net(s), corners {rec['corners'][0]} -> {rec['corners'][1]}, "
               f"{rec['ends']} end(s) taken to the middle of their pad or via, {abs(rec['saved_mm']):g} mm "
-              f"{'less' if rec['saved_mm'] >= 0 else 'more'} track")
+              f"{'less' if rec['saved_mm'] >= 0 else 'more'} track"
+              + (f"; {rec['odd_left']} track(s) left at an odd angle, no clear way at 0, 45 and 90" if rec['odd_left'] else ''))
         return rec
     except Exception as _e:                                     # noqa: BLE001
         print(f"  (end-of-run last look skipped: {type(_e).__name__}: {_e})")

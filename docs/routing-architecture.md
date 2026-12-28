@@ -640,8 +640,9 @@ the copper the writer produces are identical.
 
 Last of all it looks once more at the tracks it laid, as the autorouter's last
 steps do for the whole board (`route._late_last_look`, `pull_straight.pull`): the
-stairs the smoothing left round a fine-pitch part go, and each track ends in the
-middle of its pad or via, now that nothing is laid after them. Not in a step whose
+stairs the smoothing left round a fine-pitch part go, each track ends in the
+middle of its pad or via, and none is left at an odd angle, however short, now that
+nothing is laid after them. Not in a step whose
 chain has a later one ([deferred-audits.md](deferred-audits.md)).
 
 `_late_stacked_dedup162` removes exact same-net copies and, since a reroute

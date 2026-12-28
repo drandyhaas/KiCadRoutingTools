@@ -3461,6 +3461,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    that is its very middle, as KiCad's own check `track_not_centered_on_via` asks (a
    project ignores it unless told otherwise); in a pad an end within 0.1 mm that no
    move reaches stays.
+   None is left at an odd angle, however short: a piece at no multiple of 45 degrees
+   counts as long as the way at 0, 45 and 90 it should be, so that such a way is taken
+   for it; the last bits to a middle off the grid that no pull reaches go where they join
+   nothing and are drawn at such angles otherwise. What has no clear way is said
+   (`odd_left`).
    The two tracks of a pair are
    pulled together where they run side by side, both or neither, at the gap they
    have (laid on a grid they stand a little farther apart on a diagonal, or at the
@@ -4048,8 +4053,9 @@ grid and the middle of a pad that stands off it, which is shorter than a step.
 A longer one was joined and not routed: it can cut across the ways of other
 nets (issues #157/#159), and no DRC names it, because KiCad allows any angle.
 
-`autoroute.py` counts them on the board it ships (`odd_angle_tracks` in
-`AUTOROUTE_SUMMARY`, and in its last line when there is one), and
+`autoroute.py` counts them on the board it ships, however short, for its last look at
+the tracks leaves none (`odd_angle_tracks` in `AUTOROUTE_SUMMARY`, and in its last line
+when there is one; `--grid-step 0` lists them), and
 `check_complete.py --authored-from` does not call a board with one done. The bus
 step counts them on the board it hands on, each named with its net, its layer and
 its length (`odd_angle_tracks` in its summary).

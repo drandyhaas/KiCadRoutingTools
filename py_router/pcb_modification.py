@@ -6524,6 +6524,8 @@ _SMOOTH_TIE_TOL = 1e-9
 # that stand off the round coordinates a grid gives (a board moved into a frame
 # of its own): octolinear_ways(to_the_nm=True).
 _SMOOTH_TIE_TOL_NM = 1e-4
+#: (mm) ...and what a piece's end may stand beside one of the eight directions there and count as in it.
+ODD = 1e-3
 _SMOOTH_DEGENERATE_LEG = 1e-5
 #: A pad field is a CORRIDOR when the space between adjacent pads admits fewer
 #: than this many routing channels -- one channel being `track_width + 2 *
@@ -7371,7 +7373,8 @@ def octolinear_ways(vpts, may_lie, holds=None, may_tie=None, min_gain: float = 0
         ways are as long to a tenth of a micron. Rounded to that tenth, a bend
         made a way as long that much longer, and it was never taken. And of two
         bends as long the one with fewer corners of more than 45 degrees comes
-        first, the pieces before and after it counted.
+        first, the pieces before and after it counted. A piece at no multiple of
+        45 degrees counts as the way it should be, and goes for one.
     beyond: the corner before the run and the one after it, where the track goes
         on there."""
     # Greedy farthest-reachable-vertex shortcutting, in TWO phases (#536,
@@ -7396,19 +7399,30 @@ def octolinear_ways(vpts, may_lie, holds=None, may_tie=None, min_gain: float = 0
     if to_the_nm:
         min_gain -= AT_BOUND
 
+    def counts(a, b):
+        """(how long, how many pieces) the piece from a to b counts: one at no multiple of 45 degrees as long as
+        the way at such angles between its ends, and as more pieces than that has. The line is the shortest of all,
+        and never went."""
+        if not to_the_nm or eight_ways.straight(a, b, ODD):
+            return math.hypot(b[0] - a[0], b[1] - a[1]), 1
+        return float(eight_ways.length(a, b)), 3
+
     def collapse(poly, leg_pos, allow_tie):
         """One greedy pass over polyline poly -> {i: (j, pts)}."""
         m = len(poly) - 1
-        pcum = [0.0]
+        pcum, legs = [0.0], [0]
         for p in range(m):
-            pcum.append(pcum[-1] + math.hypot(poly[p + 1][0] - poly[p][0],
-                                              poly[p + 1][1] - poly[p][1]))
+            long, pieces = counts(poly[p], poly[p + 1])
+            pcum.append(pcum[-1] + long)
+            legs.append(legs[-1] + pieces)
         span_free = holds(poly, leg_pos) if holds else None
         out = {}
         i = 0
         while i < m:
             found = None
-            for j in range(m, i + 1, -1):
+            for j in range(m, i, -1):
+                if legs[j] - legs[i] < 2:
+                    break             # (one piece, in one of the eight directions)
                 sub_len = pcum[j] - pcum[i]
                 if not allow_tie and sub_len <= min_gain:
                     break             # closer spans only shrink
@@ -7430,7 +7444,7 @@ def octolinear_ways(vpts, may_lie, holds=None, may_tie=None, min_gain: float = 0
                                and new_len - sub_len <= tie_tol
                                and (to_the_nm or sub_len - new_len <= tie_tol)
                                and sum(d > _SMOOTH_DEGENERATE_LEG
-                                       for d in lengths) < j - i)
+                                       for d in lengths) < legs[j] - legs[i])
                     if new_len > sub_len - min_gain and not _is_tie:
                         continue
                     if _is_tie and may_tie and not may_tie(pts):

@@ -11,7 +11,8 @@ is closed by the line from a via to the middle of a pad. Such a line was clear w
   turn_odd_tracks  the tracks a run laid at any other angle, each given such a way
   contacts         what of another net a track lies on
 
-A line no longer than a grid step is let be: it is the last bit from the grid to a point off it. A way is one of the two elbows, or
+A line no longer than a grid step is let be: it is the last bit from the grid to a point off it, and the last look at the finished
+board leaves none of those either (pull_straight.odd_bits). A way is one of the two elbows, or
 a step aside anywhere along the line. The pass is for what is left at the end of a run and says what it was given: a source that
 feeds it long lines is to be mended itself. A line that lies on another net's copper is a short whatever its angle: it is not
 turned, which would hide where it came from, but left and named."""

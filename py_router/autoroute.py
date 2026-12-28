@@ -1763,8 +1763,8 @@ _WAY_PROBE = (
 
 
 def of_the_shipped(board, a, given, timing=()):
-    """What the board the run ships says of itself, for the last lines: {'odd_angle_tracks': how many of its tracks longer
-    than a step of the grid run at no multiple of 45 degrees, those of the board GIVEN to the run left out;
+    """What the board the run ships says of itself, for the last lines: {'odd_angle_tracks': how many of its tracks run at
+    no multiple of 45 degrees, however short, those of the board GIVEN to the run left out;
     'thin_supplies': its supplies with no pour in tracks narrower than asked of them (rail_widths.thin_supplies);
     'memory', where it has a DDR: {'good': whether each byte runs on one layer with its strobe and every net arrives in time,
     'said': that in words, 'groups': net by net} (memory_report)}. TIMING: memory_timing's, before and after the lengths were matched"""
@@ -1776,7 +1776,7 @@ def of_the_shipped(board, a, given, timing=()):
         pcb = parse_kicad_pcb(board)
         groups = read(pcb, board, before={t['group']: t['farthest_ps'][0] for t in timing or ()})
         good, said = verdict(groups)
-        return {'odd_angle_tracks': len(odd_angle_tracks(pcb, a['grid'], before=parse_kicad_pcb(given))),
+        return {'odd_angle_tracks': len(odd_angle_tracks(pcb, 0.0, before=parse_kicad_pcb(given))),
                 'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board),
                 **({'memory': {'good': good, 'said': said, 'groups': groups}} if groups else {})}
 
@@ -4420,7 +4420,7 @@ def main():
         print(f"AUTOROUTE: shipped {summary['final_step']}: {grade['open']} open, "
               f"{drc_phrase(dict(grade, lowered=summary['closing']['lowered']))}"
               + (f", {summary['odd_angle_tracks']} track(s) at no multiple of 45 degrees "
-                 f"(py_tools/check_orthonormal.py lists them)" if summary['odd_angle_tracks'] else ''),
+                 f"(py_tools/check_orthonormal.py --grid-step 0 lists them)" if summary['odd_angle_tracks'] else ''),
               flush=True)
     from closing_grade import said as closing_said
     for line in closing_said(summary['closing'], "routed to a fab's limits, not to the board's own stricter rules "

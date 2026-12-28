@@ -2686,7 +2686,8 @@ way). The lesson worth carrying: a two-board result is not a default change.
 
 A route step that is the last of its chain, or run by hand, also ends with the last
 look at the tracks it laid: the stairs the smoothing left round a fine-pitch part go,
-and each track ends in the middle of its pad or via (`last_look` in `--json-out`).
+each track ends in the middle of its pad or via, and none is left at an odd angle
+(`last_look` in `--json-out`; `odd_left` there are those with no clear way at 0, 45 and 90).
 
 ### Step 3 of the example chain: Finalize Planes — GND Return Vias + Stitching (high speed tier or above)
 Step 10 rule 10 says when this step runs; below that tier the chain goes from
@@ -4009,8 +4010,8 @@ step, every retry and every hand join (`route_plan_check` R22, R23): a step afte
 it finds less room than it would have had. To route on, go back to the board
 before it. Then run `check_connected` and `check_drc` on its output, and
 `python3 -X utf8 py_tools/check_orthonormal.py board_finished.kicad_pcb --baseline
-board.kicad_pcb`: every track the chain laid runs at 0, 45 or 90 degrees, and each it
-lists is a defect to report. Report its last lines as they stand, whatever the rules: which
+board.kicad_pcb --grid-step 0`: every track the chain laid runs at 0, 45 or 90 degrees,
+however short, and each it lists is a defect to report. Report its last lines as they stand, whatever the rules: which
 rules of the board it was routed finer than and how far (`routed to a fab's limits ...`),
 what KiCad finds by the rules the board came with, and each net left open with the rules
 that held it. Never report a "0 DRC" alone where rules were relaxed. The finishing command writes

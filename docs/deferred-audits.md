@@ -27,7 +27,7 @@ look at its tracks.
 | Pass | Kind | With `--defer-audits` |
 |---|---|---|
 | Soft-joint bridge, KiCad-dangling split, strict collapse, dead-end / dangling-via / stacked-copper / orphan sweeps, clean angles, rule-area edge split | changes copper | runs |
-| The last look at the tracks the step laid: no stairs, each end in the middle of its pad or via ([`pull_straight.py`](utilities.md#deterministic-plan-router-autoroutepy)) | changes copper | **left to a later step** |
+| The last look at the tracks the step laid: no stairs, no odd angle, each end in the middle of its pad or via ([`pull_straight.py`](utilities.md#deterministic-plan-router-autoroutepy)) | changes copper | **left to a later step** |
 | Via-in-pad protection stamp (#962) | changes the board file | runs |
 | Castellated-landing retract, DRC-floor writeback, protected-net, impedance, power-width and trade records (`route.py`'s `main`) | changes the board or its project | runs |
 | Improvement gate (#600) | decision: can revert the step | runs |
