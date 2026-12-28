@@ -252,33 +252,59 @@ class _PadForm:
             d = np.where(corner, np.maximum(0.0, np.sqrt(cx * cx + cy * cy) - r), d)
         return d
 
+    AT_ONCE = 2 ** 20       # (poly_dist: so many points times sides in one array)
+
     @staticmethod
     def poly_dist(p, x, y):
         """point_to_pad_distance of a drawn pad p at (x, y) (arrays): _point_in_poly's crossing test step for step (the
-        same answers) and point_to_segment_distance's formula, whose powers may round apart in the last place"""
-        x, y = np.asarray(x, float), np.asarray(y, float)
-        inside = np.zeros(x.shape, dtype=bool)
-        best = np.full(x.shape, np.inf)
-        X_, Y_ = x[..., None], y[..., None]
+        same answers) and point_to_segment_distance's formula, whose powers may round apart in the last place.
+        A PART OF THE POINTS AT A TIME, a box of them that is halved while it asks for more than AT_ONCE, against the sides
+        that count there: those across its heights and not left of it (inside or not), and those no farther from its
+        middle than the nearest is and the box is wide, one of which is the nearest of every point in it. A ground pad
+        drawn round a whole board has thousands of sides: a small part's lattice, all points against all sides, was 2 GB an
+        array, and its steps' samples 40"""
+        x, y = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float))
+        xs, ys = x.ravel(), y.ravel()
+        inside, best = np.zeros(len(xs), dtype=bool), np.full(len(xs), np.inf)
+        rings = []
+        for P in (np.asarray(poly, float) for poly in p.polygons if len(poly)):
+            xi, yi = P[:, 0], P[:, 1]
+            rings.append((xi, yi, np.roll(xi, 1), np.roll(yi, 1), np.roll(xi, -1), np.roll(yi, -1)))
+        n_sides = sum(len(r[0]) for r in rings)
+
+        def off(X_, Y_, xi, yi, x2, y2):
+            dx, dy = x2 - xi, y2 - yi
+            l2 = dx * dx + dy * dy
+            t = ((X_ - xi) * dx + (Y_ - yi) * dy) / l2
+            t = np.where(t < 1, t, 1.0)
+            t = np.where(t > 0, t, 0.0)
+            d = np.sqrt((X_ - (xi + t * dx)) ** 2 + (Y_ - (yi + t * dy)) ** 2)
+            return np.where(l2 < 1e-10, np.sqrt((X_ - xi) ** 2 + (Y_ - yi) ** 2), d)
+        todo = [np.arange(len(xs))] if len(xs) and rings else []
         with np.errstate(divide='ignore', invalid='ignore'):
-            for poly in p.polygons:
-                if not len(poly):
-                    continue
-                P = np.asarray(poly, float)
-                xi, yi = P[:, 0], P[:, 1]
-                xj, yj = np.roll(xi, 1), np.roll(yi, 1)
-                cross = ((yi > Y_) != (yj > Y_)) & (X_ < (xj - xi) * (Y_ - yi) / (yj - yi) + xi)
-                inside |= (cross.sum(axis=-1) % 2) == 1
-                x2, y2 = np.roll(xi, -1), np.roll(yi, -1)
-                dx, dy = x2 - xi, y2 - yi
-                l2 = dx * dx + dy * dy
-                t = ((X_ - xi) * dx + (Y_ - yi) * dy) / l2
-                t = np.where(t < 1, t, 1.0)
-                t = np.where(t > 0, t, 0.0)
-                d = np.sqrt((X_ - (xi + t * dx)) ** 2 + (Y_ - (yi + t * dy)) ** 2)
-                d = np.where(l2 < 1e-10, np.sqrt((X_ - xi) ** 2 + (Y_ - yi) ** 2), d)
-                best = np.minimum(best, d.min(axis=-1))
-        return np.where(inside, 0.0, best)
+            while todo:
+                w = todo.pop()
+                x_, y_ = xs[w], ys[w]
+                its = [(slice(None), slice(None))] * len(rings)       # ((a ring's sides asked for inside, for the nearest))
+                if len(w) * n_sides > _PadForm.AT_ONCE:
+                    x0, x1, y0, y1 = x_.min(), x_.max(), y_.min(), y_.max()
+                    mid = [off((x0 + x1) / 2, (y0 + y1) / 2, xi, yi, x2, y2) for xi, yi, _xj, _yj, x2, y2 in rings]
+                    lim = min(d.min() for d in mid) + math.hypot(x1 - x0, y1 - y0) + 1e-6
+                    its = [(np.nonzero((np.maximum(yi, yj) > y0) & (np.minimum(yi, yj) <= y1) & (np.maximum(xi, xj) >= x0 - 1e-6))[0], np.nonzero(d <= lim)[0])
+                           for (xi, yi, xj, yj, _x2, _y2), d in zip(rings, mid)]
+                    if len(w) > 1 and len(w) * max(max(len(a), len(b)) for a, b in its) > _PadForm.AT_ONCE:
+                        low = x_ <= (x0 + x1) / 2 if x1 - x0 >= y1 - y0 else y_ <= (y0 + y1) / 2
+                        if low.all():                                   # (all in one place)
+                            low = np.arange(len(w)) < len(w) // 2
+                        todo += [w[low], w[~low]]
+                        continue
+                X_, Y_ = x_[:, None], y_[:, None]
+                for (xi, yi, xj, yj, x2, y2), (a, b) in zip(rings, its):
+                    cross = ((yi[a] > Y_) != (yj[a] > Y_)) & (X_ < (xj[a] - xi[a]) * (Y_ - yi[a]) / (yj[a] - yi[a]) + xi[a])
+                    inside[w] |= (cross.sum(axis=-1) % 2) == 1
+                    if len(xi[b]):
+                        best[w] = np.minimum(best[w], off(X_, Y_, xi[b], yi[b], x2[b], y2[b]).min(axis=-1))
+        return np.where(inside, 0.0, best).reshape(x.shape)
 
 
 def _pads_on(near, on, layers):
@@ -729,8 +755,10 @@ class Array:
                 if pw.any():
                     v = w[pw]
                     hit[v] = (F_.dist(Kc[v][:, None], sx[pw], sy[pw]) < th[v][:, None]).any(axis=1)
-                for k in np.unique(Kc[w[~pw]]).tolist():
-                    sel = (~pw) & (Kc[w] == k)
+                # (a drawn pad: where the two ends stand so far off that no place between them comes to the bar, none is asked)
+                far_off = (da_[w] + db_[w] - ln[w]) / 2 > th[w] + band + 1e-6
+                for k in np.unique(Kc[w[~pw & ~far_off]]).tolist():
+                    sel = (~pw) & ~far_off & (Kc[w] == k)
                     v = w[sel]
                     ds = _PadForm.poly_dist(P[k], sx[sel], sy[sel])
                     sure = (ds < th[v][:, None] - band).any(axis=1)
