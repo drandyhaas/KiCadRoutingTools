@@ -2190,6 +2190,23 @@ class Chain(ChainEvents):
         finally:
             os.remove(jpath)
 
+    def closing_grade(self, board):
+        """BOARD, the one that ships, by the rules the run's board came with, KiCad's word where there is one
+        (closing_grade.py, in a child: it asks for the same reasons as the other checks)"""
+        self.say('What KiCad says by the rules the board came with...')
+        fd, jpath = tempfile.mkstemp(suffix='.json', dir=self.work)
+        os.close(fd)
+        try:
+            subprocess.run([sys.executable, '-X', 'utf8', os.path.join(HERE, 'closing_grade.py'), board, '--given', self.given,
+                            '--json-out', jpath], capture_output=True, text=True, env=_child_env())
+            with open(jpath, encoding='utf-8') as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            from closing_grade import lowered
+            return {'by': None, 'errors': {}, 'worst': {}, 'lowered': lowered(self.given, board)}
+        finally:
+            os.remove(jpath)
+
     def drc_nets(self, board):
         """The nets named in BOARD's DRC violations that involve a track or
         via -- copper a routing step lays -- or None when ungraded. An item
@@ -3508,8 +3525,10 @@ def drc_phrase(g):
     relaxed rules (...)` when the board ships a class an automatic descent
     lowered (the count is at the lowered class), and the `.kicad_dru` rules
     check_drc did not grade. Shared by the run's console lines and the
-    plugin's Autorouter tab, which reads the same AUTOROUTE_SUMMARY keys."""
-    s = f"{g.get('drc')} DRC"
+    plugin's Autorouter tab, which reads the same AUTOROUTE_SUMMARY keys. With
+    `lowered` (closing_grade.lowered) the board ships a project written down to
+    what was routed, and the count is by that one."""
+    s = f"{g.get('drc')} DRC" + ' by the project it ships with' * bool(g.get('lowered'))
     rel = g.get('relaxed_rules') or []
     if rel:
         s += ' at relaxed rules (' + ', '.join(
@@ -4346,13 +4365,18 @@ def main():
     summary.update(of_the_shipped(out, a, ch.given, ch.timing))
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
+    summary['closing'] = ch.closing_grade(out)
     if grade:
         summary['no_way'] = {n: w for n, w in sorted(ch.asked_ways.items()) if w and n in grade['open_nets']}
         print(f"AUTOROUTE: shipped {summary['final_step']}: {grade['open']} open, "
-              f"{drc_phrase(grade)}"
+              f"{drc_phrase(dict(grade, lowered=summary['closing']['lowered']))}"
               + (f", {summary['odd_angle_tracks']} track(s) at no multiple of 45 degrees "
                  f"(py_tools/check_orthonormal.py lists them)" if summary['odd_angle_tracks'] else ''),
               flush=True)
+    from closing_grade import said as closing_said
+    for line in closing_said(summary['closing']):
+        print('AUTOROUTE: ' + line, flush=True)
+    if grade:
         unseen = {n: k for n, k in (links or {}).items() if n not in grade['open_nets']}
         if unseen:
             print("AUTOROUTE: KiCad finds unconnected what our check calls whole: "

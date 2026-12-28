@@ -3085,7 +3085,8 @@ exits 0 when a board ships, open nets or not, so read the line; 1 when none did.
   `--keep-placement` holds every part where it is.
 - **It routes at a fab's standard limits**, not at your net classes: every class above
   them is capped, in the output project too, and a net that cannot complete goes on down
-  to the fab's floor. `--board-rules` keeps to the board's own rules.
+  to the fab's floor. The last lines say which rules were relaxed and how far, and what
+  KiCad finds by the rules your board came with. `--board-rules` keeps to the board's own rules.
 - **It pours copper**: ground and the largest supply on inner layers before it routes
   (ground on the back of a 2-layer board), further supplies and ground on every other
   layer after.
@@ -3585,6 +3586,23 @@ it: the grade carries `ungraded_rules` (how many) and `ungraded_rule_names`,
 and the lines add `; 2 .kicad_dru rule(s) NOT GRADED (...)`. The run's verdict
 line, `AUTOROUTE: shipped <step>: N open, ...`, says both.
 
+So the last word is KiCad's, by the rules the board came with
+(`py_router/closing_grade.py`, in every mode): the board that ships is checked
+beside the project and the rules file it came with, and what KiCad finds there and
+not on the board you gave it is the route's.
+
+```
+AUTOROUTE: shipped step12_ground.kicad_pcb: 0 open, 0 DRC by the project it ships with
+AUTOROUTE: routed to a fab's limits, not to the board's own stricter rules (--board-rules keeps those): clearance 0.1 mm where they ask 0.2, copper to hole 0.225 where 0.25
+AUTOROUTE: by the rules the board came with KiCad 10.0.6 counts 146 errors for that: clearance 134, hole clearance 12
+```
+
+With no KiCad to ask our own check answers, under the same project, and the line says
+that it was ours. (Where `(and 8 the board came with)` stands behind the errors, those are
+on the board you gave it, most often between a part's own pads and holes. KiCad counts 199
+or 499 errors of a kind and no more; the line says where it stopped.) In the summary:
+`closing` (`{by, errors, or_more, worst, came_with, lowered}`).
+
 ### What a net is: a ground, a supply, a reference
 
 One function says it, `list_nets.net_roles` (`{net: (role, why)}`), and every
@@ -3648,7 +3666,7 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 | `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it (a later route pass, or the fanout of an array the bus step serves). With `--bus-step`, on a board with a ball array, `bus`: `buses` and `not_taken` (`{src, dest, nets, why}` each), the `arrays` the step serves, its `via`/`drill`, and `missing` (what it lacks, with the install line) or `error` when it cannot run |
 | `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
-| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
+| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
 
 `KRT_AUTOROUTE_FAIL_STEPS` (step tags, comma separated) makes those steps run
 a stand-in that exits 3, so a test can drive the failure path on a real board.
@@ -3677,6 +3695,7 @@ number above.
 | 10. patches at converters | `py_router/switch_patches.py IN OUT [--at-least MM] [--via-size MM --via-drill MM]` | `--at-least` (default 0.3): lay a patch only where it is this wide at its neck. `--via-size` with `--via-drill`: vias from the patch behind a coil into its net's pours on other layers (needs KiCad; without them, none) |
 | 11. power tracks as wide as they fit | `py_router/route.py IN OUT --rails-only` | [The Finishing Step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
 | 12. ground on the other layers | `py_router/pour_last.py IN OUT --net GND` | `--net` (required): the ground net |
+| the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad finds on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |
 
 `supply_blocks.py` takes the tracks of the supplies it pours off the board, so it needs a
 route step after it, for those nets and the ones poured before. Its last line names both

@@ -1022,6 +1022,11 @@ class AutorouteTab(wx.Panel):
                  + (f" ({', '.join(open_nets[:8])}{' ...' if len(open_nets) > 8 else ''})"
                     if open_nets else "")
                  + f", {_drc_text(s)}" + (f"; {s['note']}" if s.get('note') else "")]
+        try:
+            from closing_grade import said
+            lines += [line[0].upper() + line[1:] + '.' for line in said(s['closing'])]
+        except (ImportError, KeyError, TypeError):      # (the summary of an older run)
+            pass
         unseen = [n for n in s.get('kicad_links') or () if n not in open_nets]
         if unseen:
             lines.append(f"KiCad's own check finds unconnected what ours calls whole: {', '.join(unseen[:8])}.")
