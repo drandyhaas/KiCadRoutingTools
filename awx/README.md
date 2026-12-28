@@ -3385,6 +3385,13 @@ them: `--clearance`, `--clearance-ceiling`, `--track-width`, `--via-size`,
 for the escapes. One omitted is resolved as `route.py` resolves its own: the
 board's Default net class, else the fallback; the clearance capped at a
 ceiling; the floors the board's own; every size pinned up to the fab floor.
+With `--escalation board` and no `--clearance-ceiling` the step keeps the board's
+own rules as `route.py` does (`keeps_board_rules`, docs/configuration.md): every
+size is raised to them; the rings of its vias, on every rung, are as wide as Board
+Setup's copper-to-hole distance asks beyond the one clearance the step spaces by
+(`hole_ring`: KiCad measures from the hole); and the board ships with the project it
+came with (`own_project`) where the step otherwise lowers it to its copper
+(`shipped_rules`).
 The rules go to every stage as one setting (`rules.SETTING`), and `rules.install()`
 rewrites a module already imported, bit for bit as the import would
 (`tests/test_622_rules_supplied.py`).

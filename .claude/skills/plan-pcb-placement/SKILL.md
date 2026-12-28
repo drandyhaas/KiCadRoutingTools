@@ -153,7 +153,7 @@ given; its defaults (6, 6, 0, 6) apply when they are not. Anchored seeds
   (`.claude/skills/plan-pcb-routing/SKILL.md`, Step 4, "Whose rules does the
   project hold?"). Aspirational stock rules route at the fab floor with the
   floor writeback on; the user's own product rules route at the board's own
-  minimums with `--escalation board` (or `off`) and `--no-fix-drc-settings`,
+  minimums with `--escalation board`, which leaves the project as it is,
   and every descent below them is reported as a decision. Record the answer
   in REPORT.md.
 - **Nothing is sacred except a KiCad lock.** `place_simple` re-places every

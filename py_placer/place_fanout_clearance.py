@@ -225,8 +225,13 @@ Examples:
     # into the project every later step reads. The floor is the physical one for
     # the board's layer count, or the overrides file's; no tier moves it.
     from fab_tiers import (count_copper_layers_in_file, enforce_fab_floors,
-                           fab_tier_from_args, set_default_fab_tier)
+                           fab_tier_from_args, set_default_fab_tier, set_policy_from_args)
     set_default_fab_tier(*fab_tier_from_args(args))
+    if args.no_fix_drc_settings and args.clearance is None:
+        # No class capped and the project left as it came: the board's own
+        # rules are kept, as by a route step's --escalation board.
+        from types import SimpleNamespace
+        set_policy_from_args(SimpleNamespace(escalation='board'), args.input_file)
     args.clearance = enforce_fab_floors(
         count_copper_layers_in_file(args.input_file),
         clearance=args.clearance).get('clearance', args.clearance)

@@ -113,7 +113,7 @@ def test_finish_rails(tmp, widths):
         expect('--clearance' not in args, "at the clearance of the project")
         AP.finish_rails(ch, dict(a, board_rules=True, clearance=0.2), board, None)
         k = asked[1].index('--clearance') if '--clearance' in asked[1] else 0
-        expect(asked[1][k:k + 2] == ['--clearance', '0.2'], f"under --board-rules at the board's own: {asked[1]}")
+        expect(asked[1][k:k + 4] == ['--clearance', '0.2', '--escalation', 'board'], f"under --board-rules at the board's own rules: {asked[1]}")
 
 
 def main():

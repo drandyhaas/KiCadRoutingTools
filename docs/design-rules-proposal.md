@@ -435,14 +435,15 @@ changes.
                     in kicad_routing_tools.fab_floor_origin (exists) and logs each key.
 ```
 
-As shipped, `board`'s clearance floor is `rules.min_clearance` (the Default class
-when it is unset, #1160), and a descent below the Default class is still written
-back as the output's Default class -- so "no project writeback is needed" holds
-only when the run's `.kicad_pro` writeback is OFF (`--no-fix-drc-settings`, the
-GUI's "Fix DRC settings after routing" unticked). Then the clearance floor is the
-Default class floored at `min_clearance`, what KiCad grades the unchanged project
-at (#1262), and a rule the project leaves out of its `.kicad_pro` floors at KiCad's
-factory value, the value KiCad loads for it (#1287).
+As shipped, `board` keeps the board's own rules and writes nothing back
+([configuration.md](configuration.md#the-boards-own-rules---escalation-board)):
+the clearance floor is a net's class, floored at `min_clearance`, what KiCad
+grades the unchanged project at (#1262); a rule the project leaves out of its
+`.kicad_pro` floors at KiCad's factory value, the value KiCad loads for it (#1287);
+and a request below any of them is raised to it. Under a `--clearance-ceiling`
+the net classes do not count: there `board` is the bound on descents described here,
+its clearance floor `rules.min_clearance` (the Default class when it is unset,
+#1160), and the writeback runs.
 
 Where a board leaves a minimum unset (KiCad writes 0; 96 of 445 corpus boards for
 `min_track_width`), `board` falls back to the fab profile's floor **for that key**, and
@@ -451,7 +452,8 @@ not unset: KiCad grades it at its factory value, so it floors there, #1287.) Thi
 never crossing a floor a user did declare.
 
 **A board minimum bounds descents only when the run's own request respects it**
-(decided during implementation, 2026-09-03). A request already below the declared
+(decided during implementation, 2026-09-03; under a clearance ceiling only, since the
+board's own rules are kept without one). A request already below the declared
 minimum, e.g. `--via-size 0.3` on a project still carrying KiCad's stock
 `min_via_diameter` 0.5, marks that minimum as stale for the run: it is announced on the
 console, descents for that key bound at the fab floor instead, and the request is never

@@ -29,9 +29,10 @@ FAIL = []
 
 # (module, the line's start): os.environ uses the whole route never runs
 NOT_THE_ROUTE = {
-    # (route_bus's CLI main: the escalation policy its flag gives, for the step's own child processes, which it starts --
-    # the in-process route takes it from its caller's settings)
+    # (route_bus's CLI main: the escalation policy and the clearance ceiling its flags give, for the step's own child
+    # processes, which it starts -- the in-process route takes them from its caller's settings)
     ('route_bus', "        os.environ[ESCALATION_SETTING] = a.escalation"),
+    ('route_bus', "        os.environ[CEILING_SETTING] = f'{a.clearance_ceiling:g}'"),
     ('replay_stage', "    env = dict(os.environ)"),                      # a harness: a stage's child's environment
 }
 

@@ -943,7 +943,7 @@ def finish_rails(ch, a, board, grade):
         from protected_nets import pro_path_for_board, read_power_widths
         told = {*read_power_widths(pro_path_for_board(board)), *nodes}
         nodes += [n for n in a.get('power_nets') or () if n not in told and n in a['globs']]
-    out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--rails-only', *_finish_clearance(a), *(
+    out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--rails-only', *(_rules_args(a) if a.get('board_rules') else []), *(
         ['--power-nets', *[a['globs'][n] for n in nodes], '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in nodes]] if nodes else [])],
         'rails', hold=True)
     if not out:
@@ -1058,8 +1058,8 @@ def patch_switch_nodes(ch, a, board):
     output has elsewhere. The board with them, not graded (the finishing step's grade is on both), or BOARD where there is
     none"""
     ch.cur = board
-    out, said, _ = ch.run('switch_patches', ['{IN}', '{OUT}', '--at-least', f'{RAIL_WIDTH:g}', '--via-size', str(a['via']), '--via-drill', str(a['drill'])],
-                          'switch_nodes', hold=True)
+    out, said, _ = ch.run('switch_patches', ['{IN}', '{OUT}', '--at-least', f'{RAIL_WIDTH:g}', '--via-size', str(a['via']), '--via-drill', str(a['drill']),
+                                             *_finish_clearance(a)], 'switch_nodes', hold=True)
     laid, near, far, left = ((said or {}).get(k) or () for k in ('patches', 'inputs', 'outputs', 'left'))
     ch.end_step(result=f'{len(laid)} patch(es) on the switch nodes, {len(near)} at the inputs, {len(far)} behind the coils, '
                        f'{len(left)} left to their tracks' if out else None)
@@ -1096,9 +1096,9 @@ def _given_args(ch):
 
 
 def _finish_clearance(a):
-    """The clearance a step is told that changes the tracks of the finished board: under --board-rules the chain's own. The project
-    says no more than one narrowed net has left of it, for every net of the Default class (#1160), and the step would draw them all at
-    that. Else none: the project's."""
+    """The clearance a step is told that changes the tracks of the finished board: under --board-rules the chain's own, and with it that
+    the board keeps its own rules (pull_straight.CLEARANCE_HELP). Else none: the project's, which may say no more than one narrowed net
+    has left of it."""
     return ['--clearance', str(a['clearance'])] if a.get('board_rules') else []
 
 
@@ -1273,29 +1273,31 @@ def _board_area(board_info):
     return (b[2] - b[0]) * (b[3] - b[1]) if b else 0.0
 
 
-def _board_rule_sizes(rules, floor):
+def _board_rule_sizes(rules, floor, n_layers=4):
     """The sizes a --board-rules run routes at: the board's Default net class
-    (clearance, track width, via, diff-pair gap and width), each held at the
-    board's own Board Setup minimums (rules.min_*), the via grown to the
-    minimum annular ring. A value the board does not declare falls back to the
-    fab-floor one in `floor`. -> dict(clearance, track, via, drill, pair_gap,
+    (clearance, track width, via, diff-pair gap and width), each held at what
+    KiCad grades the board at, as --escalation board holds its steps
+    (fab_tiers.own_rule_floors: Board Setup's minimums, KiCad's factory value
+    where the project leaves one out), the via grown to the minimum annular
+    ring. A size the class does not declare falls back to the fab-floor one in
+    `floor`, held the same way. -> dict(clearance, track, via, drill, pair_gap,
     pair_width)."""
+    from fab_tiers import (graded_board_floors, graded_default_clearance, own_rule_floor,
+                           own_rule_floors, resolve_via_pair)
     d = (rules.get('classes') or {}).get('Default') or {}
     c = rules.get('constraints') or {}
+    floors = own_rule_floors(graded_board_floors(c), graded_default_clearance(
+        c.get('min_clearance'), d.get('clearance')), d.get('diff_pair_gap'))
 
-    def pos(*vals):
-        vs = [float(v) for v in vals if v]
-        return max(vs) if vs else None
-    clearance = pos(d.get('clearance'), c.get('min_clearance')) or floor['clearance']
-    track = pos(d.get('track_width'), c.get('min_track_width')) or floor['track']
-    via = pos(d.get('via_diameter'), c.get('min_via_diameter')) or floor['via']
-    drill = pos(d.get('via_drill'), c.get('min_through_hole_diameter')) or floor['drill']
-    ring = c.get('min_via_annular_width')
-    if ring and (via - drill) / 2.0 < float(ring) - 1e-9:
-        via = drill + 2.0 * float(ring)
-    return dict(clearance=_num(clearance), track=_num(track), via=_num(via), drill=_num(drill),
-                pair_gap=_num(d.get('diff_pair_gap') or floor['pair_gap']),
-                pair_width=_num(d.get('diff_pair_width') or floor['pair_width']))
+    def held(name, declared, fallback):
+        return max(float(declared or fallback), own_rule_floor(name, floors) or 0.0)
+    pair = resolve_via_pair(float(d.get('via_diameter') or floor['via']), float(d.get('via_drill') or floor['drill']),
+                            n_layers, own=floors)
+    return {k: _num(v) for k, v in dict(
+        clearance=held('clearance', d.get('clearance'), floor['clearance']),
+        track=held('track_width', d.get('track_width'), floor['track']), via=pair.size, drill=pair.drill,
+        pair_gap=held('diff_pair_gap', d.get('diff_pair_gap'), floor['pair_gap']),
+        pair_width=held('track_width', d.get('diff_pair_width'), floor['pair_width'])).items()}
 
 
 def custom_rule_floors(board, pcb, layers):
@@ -1391,7 +1393,7 @@ def pair_step_sizes(board, board_rules=False):
     if board_rules:
         br = _board_rule_sizes(rules, dict(clearance=_num(eff['drc_clearance']),
                                            track=_num(max(eff['fab_track_width'], 0.1)),
-                                           via=0.0, drill=0.0, pair_gap=gap, pair_width=width))
+                                           via=0.0, drill=0.0, pair_gap=gap, pair_width=width), n_layers)
         gap, width = br['pair_gap'], br['pair_width']
     up = _raise_to_rules(dict(pair_gap=gap, pair_width=width),
                          custom_rule_floors(board, pcb, list(pcb.board_info.copper_layers)))
@@ -1448,7 +1450,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         # step, which routes the part from its pads).
         br = _board_rule_sizes(rules, dict(clearance=clearance, track=track,
                                            via=via, drill=drill, pair_gap=pair_gap,
-                                           pair_width=pair_width))
+                                           pair_width=pair_width), n_layers)
         clearance, track, via, drill = br['clearance'], br['track'], br['via'], br['drill']
         fine_via, fine_drill = via, drill
         pair_gap, pair_width = br['pair_gap'], br['pair_width']
@@ -2056,6 +2058,7 @@ class Chain(ChainEvents):
         self.lengths = None         # ({net: what it is out of its length group's limits} on the board to ship, once match_lengths has run on it)
         self.pairs = None           # (the pairs whose two lines are to be equally long, as it left them, likewise)
         self.timing = None          # (how far from its strobe or clock the farthest net of each DDR group arrives there, memory_timing)
+        self.rules_held = {}        # ({net: {(rule, kind): the row}} of the rules of the board a step left it open at: design_rules.held_open_rows)
         self.unjudged = {}          # ({net: its pour, and why no model of it could be made} of the last grade's open nets nobody could judge)
         # the chain input's declared minimum clearance, which a relaxed
         # class is measured against (#2060)
@@ -2151,7 +2154,8 @@ class Chain(ChainEvents):
     def no_way(self, board, nets, sizes):
         """{net: why, in words}: of NETS, left open by a pass of the step that started from BOARD, those no order of routing
         closes: a piece of the net stands in a pocket whose walls no pass moves (ways_on.no_way). Asked at SIZES, the finest any
-        pass of the step runs at: {track, via, drill, clearance, grid}. Each net is asked once; {} where the question fails,
+        pass of the step runs at: {track, via, drill, clearance, grid}, and own_rules where they keep the board's own rules, which
+        the words then name. Each net is asked once; {} where the question fails,
         and the passes go on as without it."""
         new = [n for n in nets if n not in self.asked_ways]
         if new:
@@ -2162,7 +2166,10 @@ class Chain(ChainEvents):
             if not m:
                 print(f"  whether the open nets have a way at all could not be asked: {(r.stderr.strip() or 'no answer').splitlines()[-1][:200]}",
                       flush=True)
-            self.asked_ways.update({**dict.fromkeys(new), **(json.loads(m.group(1)) if m else {})})
+            why = json.loads(m.group(1)) if m else {}
+            if sizes.get('own_rules'):
+                why = {n: f"{w}, at the least the board's own rules allow ({rung_text(sizes)})" for n, w in why.items()}
+            self.asked_ways.update({**dict.fromkeys(new), **why})
         return {n: self.asked_ways[n] for n in nets if self.asked_ways.get(n)}
 
     def check_drc(self, board):
@@ -2272,6 +2279,9 @@ class Chain(ChainEvents):
                 continue
             self.last_iterations = ((self.last_iterations or 0)
                                     + int(summary.get('total_iterations') or 0))
+            for row in (summary.get('design_rules') or {}).get('held_open') or ():
+                for n in row.get('nets') or ():
+                    self.rules_held.setdefault(n, {})[row['rule'], row['kind']] = {k: v for k, v in row.items() if k != 'nets'}
         m = re.search(r'^JSON_SUMMARY_MIN: (\{.*\})$', text, re.M)
         if m:
             try:
@@ -2322,8 +2332,9 @@ def _rules_args(a, clearance=None):
     and the tool's own escalation (route.py's --fab-tier auto --escalation fab)
     narrowing a net that cannot complete there (#2021); --floor-first starts
     at the fab floor (#1522). With --board-rules the board's own Default class
-    as --clearance, every other class at its own, and a net narrowed only down
-    to the board's own Board Setup minimums (--escalation board)."""
+    as --clearance, every other class at its own, a net narrowed only down to
+    the board's own Board Setup minimums, and the project left as it came
+    (--escalation board with no ceiling, fab_tiers.keeps_board_rules)."""
     c = a['clearance'] if clearance is None else clearance
     if a.get('board_rules'):
         return ['--clearance', str(c), '--escalation', 'board']
@@ -2363,16 +2374,12 @@ def _fanout_rules_args(a, clearance=None):
     return ['--clearance', str(c)] + _rules_args(a, clearance)
 
 
-def _decap_rules_args(a, board):
+def _decap_rules_args(a):
     """The decap step's clearance. Its --clearance is a ceiling (#768): every
     net class of the project is written down to it. So --board-rules gives none,
-    and each pair keeps its own classes' -- as the skill has it for the user's
-    own rules -- but where BOARD's Default class names none, which the step
-    would take for the built-in 0.25."""
-    from list_nets import board_default_netclass_clearance
-    if a.get('board_rules') and board_default_netclass_clearance(board):
-        return []
-    return ['--clearance', str(a['clearance'])]
+    each pair keeps its own classes', and the project is left as it is -- as the
+    skill has it for the user's own rules."""
+    return ['--no-fix-drc-settings'] if a.get('board_rules') else ['--clearance', str(a['clearance'])]
 
 
 def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
@@ -2483,8 +2490,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
     for k, (r, tags) in enumerate(zip(route_rungs(a), route_tags(a))):
         if k:
             row(tags[0], 'route',
-                f"route every net again at the {r['name']} sizes "
-                f"({r['clearance']:g} mm clearance, {r['track']:g} mm track)",
+                f"route every net again at the {r['name']} sizes ({rung_text(r)})",
                 'only while nets stay open after the wider sizes; from the board '
                 'the route step started on, and kept only if it ranks above the '
                 'best board so far (#2021)', optional=True)
@@ -2545,8 +2551,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'floor_first': bool(a.get('floor_first')),
             'rules_why': (('the board\'s own rules (--board-rules): its Default net '
                            'class, held at its Board Setup minimums, every other class '
-                           'at its own, and a net narrowed only down to those minimums '
-                           '(--escalation board); read from ' + src)
+                           'at its own, a net narrowed only down to those minimums or '
+                           'left open, and the project as it came (--escalation '
+                           'board); read from ' + src)
                           if a.get('board_rules') else
                           ('the fab floor for every step (--floor-first): a net class '
                            'above it is aspirational, so the route steps cap every '
@@ -3317,7 +3324,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                          + (', only the pairs\' balls of one it served, every part held'
                             if refanned else ''))
     elif fanned:
-        decap = ['{IN}', '{OUT}', *_decap_rules_args(a, ch.cur)] + (['--near', *near] if near else [])
+        decap = ['{IN}', '{OUT}', *_decap_rules_args(a)] + (['--near', *near] if near else [])
         out, _, _ = ch.run('decap', decap, 'decap')
         ch.accept(out)
         if out:
@@ -3695,6 +3702,11 @@ def rung_costs(a, rung, layers, costs):
             f'{GROUND_AFTER_BUS_COST:g}' if a.get('after_bus') and float(c) == PLANE_FALLBACK_COST else c for l, c in zip(layers, costs)]
 
 
+def rung_text(r):
+    """A rung's sizes as the plan and the log say them"""
+    return f"{r['clearance']:g} mm clearance, {r['track']:g} mm track" + (f", via {r['via']:g}/{r['drill']:g}" if r.get('via') else '')
+
+
 def route_tags(a):
     """The route passes' step tags, one list per rung (route_rungs): 'route',
     'route_p2', ... for the first, 'route_<rung>', 'route_<rung>_p2', ... for
@@ -3843,7 +3855,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             for tag in tags[j][i if j == k else 0:]:
                 ch.skip(tag, why)
     finest = dict(track=min(r['track'] for r in rungs), clearance=min(r['clearance'] for r in rungs),
-                  via=a['via'], drill=a['drill'], grid=a['grid'])
+                  via=a['via'], drill=a['drill'], grid=a['grid'],
+                  **({'own_rules': True} if a.get('board_rules') else {}))
     told = set()
 
     def nothing_to_close(board, g):
@@ -3930,9 +3943,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         if k:
             # the narrower rung routes the whole step again, from its start
             print(f"  {len(best[0]['open_nets']) if best and best[0] else '?'} net(s) "
-                  f"open: routing every net again "
-                  + f"at the {r['name']} sizes ({r['clearance']:g} mm clearance, {r['track']:g} mm track)",
-                  flush=True)
+                  f"open: routing every net again at the {r['name']} sizes ({rung_text(r)})", flush=True)
             ch.cur = start
         base = base_for(r)
         passes = tags[k]
@@ -4174,13 +4185,13 @@ def main():
                          f'step that follows, and {GROUND_AFTER_BUS_COST:g} on the ground planes in the '
                          'route passes')
     ap.add_argument('--board-rules', action='store_true',
-                    help='route to the board\'s own declared rules: its Default net '
+                    help='keep the board\'s own declared rules: its Default net '
                          'class\'s clearance, track width, via and diff-pair gap/width, '
                          'held at its Board Setup minimums, every other class at its '
                          'own clearance and track width, and a net that cannot complete there narrowed only down '
-                         'to those minimums (--escalation board); such a net lowers '
-                         'its class in the output project, and the grade says it is '
-                         'at relaxed rules')
+                         'to those minimums (--escalation board); one that needs less '
+                         'stays open and is named with the rule, and the output keeps '
+                         'the project as it came')
     ap.add_argument('--net-priority', nargs='+', default=None, metavar='GLOB:N',
                     help="every route step's route.py --net-priority: NET_GLOB:N "
                          "specs, a higher N routed earlier and ripped later "
@@ -4374,9 +4385,15 @@ def main():
                  f"(py_tools/check_orthonormal.py lists them)" if summary['odd_angle_tracks'] else ''),
               flush=True)
     from closing_grade import said as closing_said
-    for line in closing_said(summary['closing']):
+    for line in closing_said(summary['closing'], "routed to a fab's limits, not to the board's own stricter rules "
+                             "(--board-rules keeps those)"):
         print('AUTOROUTE: ' + line, flush=True)
     if grade:
+        from design_rules import held_words
+        summary['held_open'] = {n: list(ch.rules_held[n].values()) for n in grade['open_nets'] if ch.rules_held.get(n)}
+        for words in sorted({held_words(rows) for rows in summary['held_open'].values()}):
+            print(f"AUTOROUTE: left open, no way found within the board's rules ({words}): "
+                  + ', '.join(n for n, rows in summary['held_open'].items() if held_words(rows) == words), flush=True)
         unseen = {n: k for n, k in (links or {}).items() if n not in grade['open_nets']}
         if unseen:
             print("AUTOROUTE: KiCad finds unconnected what our check calls whole: "

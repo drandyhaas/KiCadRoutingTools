@@ -31,9 +31,10 @@ no later step moves: what else stands in a tap's way is taken up for it.
             pocket that no order of routing opens, or two in rooms that never meet, and what the walls are. A net with a pour is asked
             too, with its pour"""
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from copy import copy
 from dataclasses import replace
+from io import StringIO
 from types import SimpleNamespace
 
 import numpy as np
@@ -710,10 +711,11 @@ def stamp_held_ways(obstacles, pcb_data, config, extra_clearance=0.0):
         add_net_obstacles_from_cache(obstacles, its)
 
 
-def no_way(board, nets, track, via, drill, clearance, grid):
+def no_way(board, nets, track, via, drill, clearance, grid, own_rules=False):
     """{net: why, in words}: OF THOSE NETS OF A BOARD FILE, THE ONES NO ORDER OF ROUTING CLOSES. Asked of the board a route step starts from, before another pass of the step: a piece of the net stands in a pocket past
     what no pass moves -- pads, keep-outs, the board's edge, locked copper, that of protected nets and of poured ones -- at the finest sizes a pass at
-    these draws. The copper a pass lays itself is not on that board, and its other tracks count for nothing: the next pass may lay them elsewhere"""
+    these draws. The copper a pass lays itself is not on that board, and its other tracks count for nothing: the next pass may lay them elsewhere.
+    OWN_RULES: the passes keep the board's own rules (fab_tiers.keeps_board_rules, installed for this process), its distance of copper from holes too"""
     from fix_kicad_drc_settings import effective_board_edge_clearance
     from kicad_dru import install_layer_clearances
     from kicad_parser import parse_kicad_pcb
@@ -722,6 +724,10 @@ def no_way(board, nets, track, via, drill, clearance, grid):
     pcb, nets, out = parse_kicad_pcb(board), set(nets), {}
     config = GridRouteConfig(track_width=track, via_size=via, via_drill=drill, clearance=clearance, grid_step=grid, layers=list(pcb.board_info.copper_layers),
                              board_edge_clearance=effective_board_edge_clearance(board, 0.0))
+    if own_rules:
+        from fab_tiers import set_policy_from_args
+        with redirect_stdout(StringIO()):
+            set_policy_from_args(SimpleNamespace(escalation='board', clearance=clearance), board)
     with rules_said.quietly():
         install_layer_clearances(config, None, board, pcb, net_keepouts=True)
     # (what a rule of the board keeps a net from. A region that no rule makes is let be: a later step may give it up)

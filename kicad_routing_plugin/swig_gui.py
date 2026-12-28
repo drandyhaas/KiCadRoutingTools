@@ -581,14 +581,15 @@ class RoutingDialog(wx.Dialog):
             "-- sizes and clearances are exact, a net that cannot complete at them "
             "fails and is reported (a wide power/impedance net may still neck for at "
             f"most {defaults.PAD_ENTRY_NECK_MM:g} mm of path at a pad entry). board: "
-            "down to the board's own declared floors "
-            "(Board Setup > Constraints; an unset key falls back to the fab tier "
-            "floor, an unset minimum clearance to the Default class). That is what "
-            "KiCad's DRC accepts once 'Fix DRC settings after routing' lowers the "
-            "Default class to the clearance used; with that box unticked the "
-            "board's settings stay as they are, so clearance descents stop at the "
-            "Default class (floored at the minimum clearance), what KiCad grades "
-            "it at. fab (default): down to the fab tier floor, below the board's "
+            "the board's own rules are kept. Every size is raised to what KiCad "
+            "grades the board at (the net class's clearance, Board Setup > "
+            "Constraints for the rest), copper keeps Board Setup's distance from "
+            "holes, a failing net may be narrowed down to those minimums and no "
+            "further, and one that cannot complete stays open and is named with the "
+            "rule. The board's rules are not lowered to what was routed, whatever "
+            "'Fix DRC settings after routing' says. With a Clearance ceiling the net "
+            "classes do not count: board then only bounds how far a net may be "
+            "narrowed. fab (default): down to the fab tier floor, below the board's "
             "own minimums -- completion first. Every descent is counted in the run "
             "summary. Same as the CLI --escalation.")
         self.escalation.Bind(wx.EVT_CHOICE, self._on_escalation_changed)
@@ -721,6 +722,31 @@ class RoutingDialog(wx.Dialog):
             return defaults.ESCALATION
         return ctrl.GetString(ctrl.GetSelection()) or defaults.ESCALATION
 
+    def _keeps_board_rules(self):
+        """True where the Escalation choice keeps the board's own rules:
+        `board` with no class ceiling (fab_tiers.own_rules_asked, the CLI's
+        reading of --escalation and --clearance-ceiling)."""
+        from fab_tiers import own_rules_asked
+        # (whether there is a ceiling, not its value: that one is pinned by these rules)
+        return own_rules_asked(self._escalation_policy(), True if self._ceiling_on() else None)
+
+    def _writes_drc_settings(self):
+        """The "Fix DRC settings after routing" box, for a step's config --
+        off where the board's own rules are kept: nothing is written down to
+        what was routed then, as on the CLIs."""
+        return bool(self.fix_drc_check.GetValue()) and not self._keeps_board_rules()
+
+    def _own_rule_floors(self):
+        """What a run that keeps the board's own rules holds each size to
+        (fab_tiers.own_rule_floors on the live board), None for any other."""
+        if not self._keeps_board_rules():
+            return None
+        from fab_tiers import graded_default_clearance, own_rule_floors
+        least = self._board_floor_dict()
+        return own_rule_floors(least, graded_default_clearance(
+            least.get('clearance'), self._default_class_clearance()),
+            self._default_class_pair_gap())
+
     def _board_thickness(self):
         """The live board's thickness in mm (BoardInfo.board_thickness), for
         the drill aspect-ratio floor (#502); None when unknown."""
@@ -769,8 +795,8 @@ class RoutingDialog(wx.Dialog):
             _b = pcbnew.GetBoard()
             if _b is not None:
                 _ring = _b.GetDesignSettings().m_ViasMinAnnularWidth / 1e6
-                _fix = getattr(self, 'fix_drc_check', None)
-                _writeback = bool(_fix.GetValue()) if _fix is not None else True
+                _writeback = (getattr(self, 'fix_drc_check', None) is None
+                              or self._writes_drc_settings())
                 if _ring > 1e-9 and (not _writeback or 'min_via_annular_width' in (
                         live_declared_rules(_b, ('min_via_annular_width',)) or {})):
                     out['annular'] = round(float(_ring), 6)
@@ -807,6 +833,12 @@ class RoutingDialog(wx.Dialog):
         v = (_get_netclass_parameters('Default') or {}).get('clearance')
         return float(v) if isinstance(v, (int, float)) and v > 1e-9 else None
 
+    def _default_class_pair_gap(self):
+        """The live board's Default net class diff-pair gap (mm), or None: what
+        KiCad grades a pair's two sides at where it is below the clearance."""
+        v = (_get_netclass_parameters('Default') or {}).get('diff_pair_gap')
+        return float(v) if isinstance(v, (int, float)) and v > 1e-9 else None
+
     def _on_escalation_changed(self, event):
         """Escalation choice changed: under off/board the typed sizes are
         clamped to the board's minimums (they would be floored there anyway)."""
@@ -818,12 +850,22 @@ class RoutingDialog(wx.Dialog):
     def _fab_floored(self, ctrl_name, val, laser=False):
         """Pin ``val`` UP to the physical fab floor for ``ctrl_name`` (the fab
         can't make sub-floor geometry) -- parity with the CLI's enforce_fab_floors:
-        the advanced rung, or the fab-overrides file. Idempotent for a control
+        the advanced rung, or the fab-overrides file, and in a run that keeps
+        the board's own rules those too. Idempotent for a control
         value that was already fab-floored interactively. ``laser``: the value
         is a laser-drilled micro via's (#1842), which that floor does not bind."""
         floor = self._fab_floor_for_ctrl(ctrl_name, laser=laser)
         if floor is not None and val is not None and val < floor:
-            return floor
+            val = floor
+        own = None if laser else self._own_rule_floors()
+        if own and val is not None:
+            from fab_tiers import own_rule_floor, own_rule_raise_line
+            least = own_rule_floor(ctrl_name, own)
+            if least and val < least - 1e-9:
+                if (ctrl_name, val, least) not in self.__dict__.setdefault('_own_pins_said', set()):
+                    self._own_pins_said.add((ctrl_name, val, least))
+                    note_for_the_log(own_rule_raise_line(ctrl_name, val, least))
+                return least
         return val
 
     def _effective_board_edge_clearance(self):
@@ -962,17 +1004,18 @@ class RoutingDialog(wx.Dialog):
         asked_size = self._requested_geometry('via_size')
         asked_drill = self._requested_geometry('via_drill')
         board_ring = self._board_via_ring()
+        own = self._own_rule_floors()
         pair = resolve_via_pair(
             asked_size, asked_drill, ncu, tier, ovr,
             board_ring=board_ring,
             thickness=self._board_thickness(),
             # the CLI's explicit pair: both --via-size and --via-drill
             explicit=(self.via_size_check.GetValue()
-                      and self.via_drill_check.GetValue()))
+                      and self.via_drill_check.GetValue()), own=own)
         # Say a grown via in the run's log, as the CLIs' enforce_fab_floors
         # does, once per pair drawn.
         line = (via_ring_pin_warning(self._fab_floored('via_size', asked_size),
-                                     pair.drill, pair, board_ring)
+                                     pair.drill, pair, board_ring, own=bool(own))
                 if asked_size is not None and asked_drill is not None else None)
         if line and (asked_size, asked_drill, pair.size) != getattr(self, '_via_pin_said', None):
             self._via_pin_said = (asked_size, asked_drill, pair.size)
@@ -1484,11 +1527,8 @@ class RoutingDialog(wx.Dialog):
             "so a manual DRC flags only genuine problems instead of stock-default "
             "noise. Never lowers net-class track/via draw sizes and never touches "
             "severities (#842/#856; see 'Relax DRC severities'). The board's next "
-            "save persists it. Unticked, Escalation 'board' stops every descent "
-            "at what KiCad grades the unchanged board at, since nothing will "
-            "lower it: clearance at the Default class (#1262), every other size "
-            "at its Board Setup minimum, or at the size asked for when that is "
-            "already below it (#1287). "
+            "save persists it. No effect where Escalation 'board' keeps the board's "
+            "own rules: they stay as they are. "
             "Mirrors the CLI's auto-fix (route.py, off via --no-fix-drc-settings)")
         options_inner.Add(self.fix_drc_check, 0, wx.ALL, 3)
 
@@ -2078,6 +2118,7 @@ class RoutingDialog(wx.Dialog):
                 # #1262: what KiCad grades a Default net at when the DRC
                 # settings writeback is off (fix_drc_settings False).
                 'default_class_clearance': self._default_class_clearance(),
+                'default_class_pair_gap': self._default_class_pair_gap(),
                 # #2106: the drill hole-to-hole floor of every via the
                 # escape places, resolved exactly as the Route tab's
                 # (bga_fanout.py / qfn_fanout.py --hole-to-hole-clearance);
@@ -2107,7 +2148,7 @@ class RoutingDialog(wx.Dialog):
                 # did not carry this, so its live-floor writeback had nothing
                 # to gate on. Unchecked must mean "change no DRC setting" on
                 # every tab, not just the ones that happened to pass it.
-                'fix_drc_settings': self.fix_drc_check.GetValue(),
+                'fix_drc_settings': self._writes_drc_settings(),
                 # #768: and the same tab was the ONE that never carried the
                 # Min-Clearance override either. That control is the GUI's
                 # counterpart of "--clearance was GIVEN" -- ai_plan.py
@@ -2208,7 +2249,7 @@ class RoutingDialog(wx.Dialog):
             on_complete=self._on_tab_operation_complete,
             append_log=self._append_log,
             sync_pcb_data_callback=self._sync_pcb_data_from_board,
-            get_fix_drc=lambda: self.fix_drc_check.GetValue(),
+            get_fix_drc=self._writes_drc_settings,
             get_escalation=lambda: self.escalation.GetStringSelection(),
         )
 
@@ -2258,7 +2299,7 @@ class RoutingDialog(wx.Dialog):
                 'power_nets_widths': power_widths,
                 # Shared across all tabs: the single "Fix DRC settings after
                 # routing" toggle lives on the Basic tab (issue #160).
-                'fix_drc_settings': self.fix_drc_check.GetValue(),
+                'fix_drc_settings': self._writes_drc_settings(),
                 # #581: one via-in-pad policy for every step (Basic tab).
                 'same_net_pad_clearance': self._same_net_pad_clearance_value(),
                 'relax_drc_severities': self.relax_drc_severities_check.GetValue(),
@@ -2280,6 +2321,7 @@ class RoutingDialog(wx.Dialog):
                 # #1262: what KiCad grades a Default net at when the DRC
                 # settings writeback is off (fix_drc_settings False).
                 'default_class_clearance': self._default_class_clearance(),
+                'default_class_pair_gap': self._default_class_pair_gap(),
                 # #489 section 9: planes_gui already READ config['add_teardrops']
                 # for the create path, but nothing ever supplied it, so the
                 # checkbox was dead here. Both plane modes get it now.
@@ -2340,7 +2382,7 @@ class RoutingDialog(wx.Dialog):
             on_complete=self._on_tab_operation_complete,
             append_log=self._append_log,
             sync_pcb_data_callback=self._sync_pcb_data_from_board,
-            get_fix_drc=lambda: self.fix_drc_check.GetValue(),
+            get_fix_drc=self._writes_drc_settings,
         )
         self.ai_notebook.AddPage(self.autoroute_tab, AUTO_SUBTABS[0])
         self.ai_tab = AITab(
@@ -2357,7 +2399,7 @@ class RoutingDialog(wx.Dialog):
             on_complete=self._on_tab_operation_complete,
             append_log=self._append_log,
             sync_pcb_data_callback=self._sync_pcb_data_from_board,
-            get_fix_drc=lambda: self.fix_drc_check.GetValue(),
+            get_fix_drc=self._writes_drc_settings,
         )
         self.ai_notebook.AddPage(self.placement_tab, AUTO_SUBTABS[2])
         self.labels_tab = LabelsTab(
@@ -2396,7 +2438,7 @@ class RoutingDialog(wx.Dialog):
                 'via_drill': self._effective_via_drill(),
                 # Shared across all tabs: the single "Fix DRC settings after
                 # routing" toggle lives on the Basic tab (issue #160).
-                'fix_drc_settings': self.fix_drc_check.GetValue(),
+                'fix_drc_settings': self._writes_drc_settings(),
                 # #581: one via-in-pad policy for every step (Basic tab).
                 'same_net_pad_clearance': self._same_net_pad_clearance_value(),
             }
@@ -3621,6 +3663,7 @@ class RoutingDialog(wx.Dialog):
             # #1262: what KiCad grades a Default net at when the DRC
             # settings writeback is off (fix_drc_settings False).
             'default_class_clearance': self._default_class_clearance(),
+            'default_class_pair_gap': self._default_class_pair_gap(),
             'stub_proximity_radius': self.stub_proximity_radius.GetValue(),
             'stub_proximity_cost': self.stub_proximity_cost.GetValue(),
             'power_tap_neckdown': self.power_tap_neckdown_check.GetValue(),
@@ -3648,7 +3691,7 @@ class RoutingDialog(wx.Dialog):
             'direction': ['forward', 'backward'][self.direction_choice.GetSelection() - 1] if self.direction_choice.GetSelection() > 0 else None,
             # Options
             'add_teardrops': self.add_teardrops_check.GetValue(),
-            'fix_drc_settings': self.fix_drc_check.GetValue(),
+            'fix_drc_settings': self._writes_drc_settings(),
             'relax_drc_severities': self.relax_drc_severities_check.GetValue(),
             'clamp_netclasses': self._ceiling_on(),
             # #1492: the ceiling (#768), which the writeback clamps each

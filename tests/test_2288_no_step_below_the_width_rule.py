@@ -74,9 +74,10 @@ def quiet(fn, *a, **k):
         return fn(*a, **k)
 
 
-def board(td, name, kind=None, side=F, low=LOW, high=0.28):
+def board(td, name, kind=None, side=F, low=LOW, high=0.28, clearance=None):
     """The field as a file with its rules: two rows 10 mm apart on `side`,
-    their pads `high` mm high, and a pad of another net at (10, 5)."""
+    their pads `high` mm high, and a pad of another net at (10, 5).
+    `clearance`: what the board's Default class asks, where it has one."""
     at = os.path.join(td, name)
     os.makedirs(at)
     path = os.path.join(at, 'b.kicad_pcb')
@@ -104,9 +105,10 @@ def board(td, name, kind=None, side=F, low=LOW, high=0.28):
     if kind in RULE:
         with open(path[:-10] + '.kicad_dru', 'w', encoding='utf-8') as fh:
             fh.write('(version 1)\n' + RULE[kind].replace(f'{LOW}mm', f'{low}mm') + '\n')
-    if kind == SETUP:
+    if kind == SETUP or clearance:
         with open(path[:-10] + '.kicad_pro', 'w', encoding='utf-8') as fh:
-            json.dump({'board': {'design_settings': {'rules': {'min_track_width': low}}}}, fh)
+            json.dump({'board': {'design_settings': {'rules': {'min_track_width': low} if kind == SETUP else {}}},
+                       **({'net_settings': {'classes': [{'name': 'Default', 'clearance': clearance}]}} if clearance else {})}, fh)
     return path
 
 
@@ -413,7 +415,8 @@ def steps(td):
             ('the rescue on the back', BACK, B, ('--track-width', '0.4')),
             ('a rule area', AREA, F, ('--track-width', '0.2', '--power-nets', 'SIG', '--power-nets-widths', '0.4')),
             ('Board Setup, a promise under --escalation board', SETUP, F, ('--track-width', '0.4', '--escalation', 'board'))):
-        path = board(td, re.sub('[^a-z]', '', what.lower()), kind, side, low, high=0.3)
+        # (0.35 mm of copper there leaves 0.175 mm: the run's 0.2 is to be narrowed, which the board's own class allows)
+        path = board(td, re.sub('[^a-z]', '', what.lower()), kind, side, low, high=0.3, clearance=0.1 if 'board' in args else None)
         laid, pcb, log = step(path, '--nets', 'SIG', '--clearance', '0.2', *args)
         at = [s for s in laid if s.net_id == 1 and (kind not in (LAYER, BACK) or s.layer == (F if kind == LAYER else B))]
         ok(at and least(at) >= low - 1e-6 and connected(pcb), f"{what}: {widths(at)}")

@@ -93,7 +93,8 @@ def record(pcb):
 
 
 def board_floor(pcb, clearance=0.4):
-    args = NS(escalation='board', no_fix_drc_settings=False, clearance=clearance,
+    # (under a ceiling: without one the class is the floor, whatever the minimum says)
+    args = NS(escalation='board', no_fix_drc_settings=False, clearance=clearance, clearance_ceiling=clearance,
               track_width=None, via_size=None, via_drill=None,
               hole_to_hole_clearance=None, board_edge_clearance=None)
     with contextlib.redirect_stdout(io.StringIO()):

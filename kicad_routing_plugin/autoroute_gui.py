@@ -201,10 +201,12 @@ class AutorouteOptionsPanel(wx.Panel):
         grid.Add(self.plane_layer_cost, 0)
         self.board_rules = wx.CheckBox(self, label="Board's own rules (--board-rules)")
         self.board_rules.SetToolTip(
-            "Route to the board's declared rules: its Default net class's clearance, "
-            "track width, via and diff-pair gap/width, held at its Board Setup "
-            "minimums, every other class at its own, and a net that cannot complete "
-            "there narrowed only down to those minimums (--escalation board).")
+            "Route to the board's declared rules, and leave them as they are: its "
+            "Default net class's clearance, track width, via and diff-pair gap/width, "
+            "held at its Board Setup minimums, every other class at its own, and a net "
+            "that cannot complete there narrowed only down to those minimums "
+            "(--escalation board). One that needs less stays open and is named with "
+            "the rule.")
         grid.Add(self.board_rules, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
         self.floor_first = wx.CheckBox(self, label="Start at the fab floor (--floor-first)")
@@ -1024,7 +1026,11 @@ class AutorouteTab(wx.Panel):
                  + f", {_drc_text(s)}" + (f"; {s['note']}" if s.get('note') else "")]
         try:
             from closing_grade import said
-            lines += [line[0].upper() + line[1:] + '.' for line in said(s['closing'])]
+            from design_rules import held_words
+            lines += [line[0].upper() + line[1:] + '.' for line in said(
+                s['closing'], "routed to a fab's limits, not to the board's own stricter rules (\"Board's own rules\" keeps those)")]
+            lines += [f"{net} is left open: no way was found within the board's rules ({held_words(rows)})."
+                      for net, rows in (s.get('held_open') or {}).items()]
         except (ImportError, KeyError, TypeError):      # (the summary of an older run)
             pass
         unseen = [n for n in s.get('kicad_links') or () if n not in open_nets]

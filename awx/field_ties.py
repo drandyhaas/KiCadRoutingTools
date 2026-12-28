@@ -380,6 +380,7 @@ def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False
     outer layers, 'exit': the pass's}"""
     import rules as _rules
     import awx_settings
+    import route_bus as rb
     import ship_vias
     from kicad_writer import add_tracks_and_vias_to_pcb
     from protected_nets import persist_protected_nets, pro_path_for_board
@@ -408,12 +409,13 @@ def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False
         persist_protected_nets(pro_path_for_board(src), {names[i]: 'bus' for i in cu if names.get(i) and
                                                          names[i] not in want}, verbose=False)
         # (sizes held to the board's own minimums: left to narrow to the fab's floor, a tie came out thinner than the
-        # board allows and the field's measure threw every tie out)
+        # board allows and the field's measure threw every tie out; and no net class capped where the step keeps the
+        # board's own rules)
         argv = [sys.executable, '-X', 'utf8', os.path.join(PYR, 'route.py'), src, '--output', out,
                 '--nets', *sorted(want), '--no-bga-zone', '--no-stub-layer-swap', '--escalation', 'board',
                 '--grid-step', str(2 * R.grid), '--track-width', str(R.fan_track),
-                '--clearance-ceiling', str(R.clearance), '--via-size', str(R.via_size),
-                '--via-drill', str(R.via_drill), '--layers', *layers]
+                '--clearance' if rb.keeps_board_rules() else '--clearance-ceiling', str(R.clearance),
+                '--via-size', str(R.via_size), '--via-drill', str(R.via_drill), '--layers', *layers]
         # (`together`: the pass's nets of few pads planned together before any is routed, and a rail of the packs with
         # them -- lay_after: a pack's stubs and its rail side share a third of a millimetre)
         env_ = dict(awx_settings.environ(), KICAD_PLAN_TOGETHER='1' if together else '0', KICAD_PLAN_TAPS='0',

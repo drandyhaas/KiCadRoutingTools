@@ -28,6 +28,7 @@ lowest per-layer floor, so it still necks through the wall on B.Cu while
 F.Cu holds 0.18; a ladder floored at the first layer's minimum had no rung
 below 0.18 at all, and the edge failed.
 """
+import json
 import os
 import re
 import subprocess
@@ -47,6 +48,9 @@ DRU = """(version 1)
 (rule "split_front" (layer "F.Cu") (condition "A.NetName == 'SPLIT*'")
     (constraint track_width (min 0.18mm)))
 """
+# what the board itself allows, which --escalation board does not go below either
+PRO = {'board': {'design_settings': {'rules': {'min_track_width': 0.1016}}},
+       'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.1}]}}
 PITCH = 1.94   # 1.6 mm holes: 0.34 mm gaps; 0.1016 + 2 x 0.1 fits, 0.18 + 2 x 0.1 does not
 
 
@@ -61,6 +65,8 @@ def build(td, net):
         f.write(b.text())
     with open(path[:-len('.kicad_pcb')] + '.kicad_dru', 'w', encoding='utf-8') as f:
         f.write(DRU)
+    with open(path[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as f:
+        json.dump(PRO, f)
     return path
 
 
@@ -77,6 +83,8 @@ def build_short(td, net):
         f.write(b.text())
     with open(path[:-len('.kicad_pcb')] + '.kicad_dru', 'w', encoding='utf-8') as f:
         f.write(DRU)
+    with open(path[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as f:
+        json.dump(PRO, f)
     return path
 
 

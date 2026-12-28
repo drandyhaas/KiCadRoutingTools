@@ -113,8 +113,16 @@ STEP_SETTINGS = {'TAUT_MEMO': '0', 'STAGE_CACHE': '0'}
 SIZE_ARGS = ('clearance', 'clearance_ceiling', 'track_width', 'fanout_track_width', 'via_size', 'via_drill',
              'hole_to_hole_clearance', 'board_edge_clearance')
 
-# the step's --escalation, a setting every bus's process reads (route_buses runs a group's buses each in its own)
-ESCALATION_SETTING = 'BUS_ESCALATION'
+# the step's --escalation and its --clearance-ceiling, settings every bus's process reads (route_buses runs a group's
+# buses each in its own)
+ESCALATION_SETTING, CEILING_SETTING = 'BUS_ESCALATION', 'BUS_CLEARANCE_CEILING'
+
+
+def keeps_board_rules(policy=None):
+    """Does the step keep the board's own rules (fab_tiers.own_rules_asked, route.py's reading of the two flags)?"""
+    import awx_settings
+    import fab_tiers as ft
+    return ft.own_rules_asked(policy or awx_settings.get(ESCALATION_SETTING), awx_settings.get(CEILING_SETTING))
 
 
 def install_escalation(board, run_rules, policy=None):
@@ -127,9 +135,9 @@ def install_escalation(board, run_rules, policy=None):
     policy = policy or awx_settings.get(ESCALATION_SETTING) or ft.DEFAULT_ESCALATION
     with contextlib.redirect_stdout(io.StringIO()):
         ft.set_policy_from_args(types.SimpleNamespace(
-            escalation=policy, clearance=run_rules.clearance, track_width=run_rules.track,
-            via_size=run_rules.via_size, via_drill=run_rules.via_drill, hole_to_hole_clearance=run_rules.hole_to_hole,
-            board_edge_clearance=run_rules.edge_clearance), board)
+            escalation=policy, clearance=run_rules.clearance, clearance_ceiling=awx_settings.get(CEILING_SETTING),
+            track_width=run_rules.track, via_size=run_rules.via_size, via_drill=run_rules.via_drill,
+            hole_to_hole_clearance=run_rules.hole_to_hole, board_edge_clearance=run_rules.edge_clearance), board)
     return policy
 
 
@@ -197,10 +205,29 @@ def rung_line(r):
             f'{r.lane_pitch:g} (clearance {r.clearance:g})' + ''.join(f' -- {n}' for n in r.notes))
 
 
+def own_project(out, board):
+    """OUT's project made BOARD's as it came, its rules and its net classes, with the records the step's tools keep in
+    it (tool_records: the nets protected)"""
+    import tool_records
+    from fix_kicad_drc_settings import find_project
+    src, dst = find_project(board), find_project(out)
+    if not os.path.isfile(src):
+        return
+    with open(src, encoding='utf-8') as f:
+        proj = json.load(f)
+    records = tool_records.effective_namespace(out)
+    if records:
+        proj[tool_records.NAMESPACE] = records
+    with open(dst, 'w', encoding='utf-8') as f:
+        json.dump(proj, f, indent=2)
+
+
 def shipped_rules(out, board, names, run_rules, log=print):
     """THE FLOOR THE BUS SHIPS, as route.py ships its own: OUT's project stamped at the run's sizes and lowered to the
     copper OUT carries (fix_project_for_output, which reads the board's own minima) -- so KiCad grades an escalated
-    lane at the width it was laid -- and the design rules' ledger (fab_tiers.note_narrowing) of what the step LAID: of
+    lane at the width it was laid --, or, where the step keeps the board's own rules, BOARD's project as it came
+    (own_project: the stages between stamped theirs); and the design rules' ledger (fab_tiers.note_narrowing) of what
+    the step LAID: of
     every track and via of OUT that BOARD, the board it came in with, does not have, ON WHATEVER NET -- a bus's
     (`names`, full or the whole route's), a ball's or a pad's of another net the field fanned out beside them, a supply
     load's tie, a pad joined where it stood --, each net whose smallest stands below what the run asked: a track below
@@ -211,8 +238,11 @@ def shipped_rules(out, board, names, run_rules, log=print):
     from fix_kicad_drc_settings import fix_project_for_output
     from improvement_gate import copper_item_key
     with contextlib.redirect_stdout(io.StringIO()):
-        fix_project_for_output(out, board, clearance=run_rules.clearance, track_width=run_rules.fan_track,
-                               via_diameter=run_rules.via_size, via_drill=run_rules.via_drill, verbose=False)
+        if ft.keeps_board_rules():
+            own_project(out, board)
+        else:
+            fix_project_for_output(out, board, clearance=run_rules.clearance, track_width=run_rules.fan_track,
+                                   via_diameter=run_rules.via_size, via_drill=run_rules.via_drill, verbose=False)
     from coherent_nets import namer
     pcb, was = parse_kicad_pcb_quiet(out), parse_kicad_pcb_quiet(board)
     sn = namer(pcb)
@@ -277,6 +307,15 @@ def step_policy(run_rules=None, settings=None):
     return awx_settings.given(env)
 
 
+def hole_ring(board, clearance):
+    """THE RING A VIA NEEDS where the step keeps the board's own rules: every lane, via and pad keeps the one `clearance`
+    from a via's copper, and KiCad measures Board Setup's copper-to-hole distance from its hole, so the ring makes up what
+    the clearance lacks of it. 0 where the project ignores that check"""
+    import fab_tiers as ft
+    from check_drc import rule_severity
+    return 0.0 if rule_severity(board, 'hole_clearance') == 'ignore' else max(0.0, ft.board_hole_clearance(pcb_file=board) - clearance)
+
+
 def resolve_rules(board, clearance=None, clearance_ceiling=None, track_width=None, fanout_track_width=None,
                   via_size=None, via_drill=None, hole_to_hole_clearance=None, board_edge_clearance=None, log=print):
     """The run's rules: the chain's sizes, resolved as route.py resolves its own, through Rules.from_router_config
@@ -285,15 +324,16 @@ def resolve_rules(board, clearance=None, clearance_ceiling=None, track_width=Non
     A size given is taken. One omitted is the board's Default net class's, else routing_defaults'. The clearance is
     capped at `clearance_ceiling` (min of the two, route.py's reading). The hole-to-hole and edge floors are the
     board's own when not given (list_nets.resolve_cli_floor). Every size is pinned up to the fab floor for the
-    board's copper layer count (fab_tiers.enforce_fab_floors). The escapes' track is `fanout_track_width`, else the
-    lanes' -- the chain lays its fanout narrower than its routes, and a router config has one track."""
+    board's copper layer count, and in a step that keeps the board's own rules to them (fab_tiers.enforce_fab_floors).
+    The escapes' track is `fanout_track_width`, else the lanes' -- the chain lays its fanout narrower than its routes,
+    and a router config has one track."""
     import dataclasses
     import types
     import awx_settings
     import routing_defaults as defaults
     import rules as _rules
     from list_nets import board_default_netclass_param, resolve_cli_floor
-    from fab_tiers import enforce_fab_floors, count_copper_layers_in_file
+    from fab_tiers import enforce_fab_floors, count_copper_layers_in_file, own_rule_floor, policy_floors_from_args
     got = {}
     for name, key, given, fallback in (('track_width', 'track_width', track_width, defaults.TRACK_WIDTH),
                                        ('via_size', 'via_diameter', via_size, defaults.VIA_SIZE),
@@ -313,10 +353,22 @@ def resolve_rules(board, clearance=None, clearance_ceiling=None, track_width=Non
     got['board_edge_clearance'] = resolve_cli_floor(board, 'board_edge_clearance', board_edge_clearance,
                                                     defaults.BOARD_EDGE_CLEARANCE, '--board-edge-clearance')
     n_cu = count_copper_layers_in_file(board)
-    got.update(enforce_fab_floors(n_cu, **got))
+    own = policy_floors_from_args(types.SimpleNamespace(escalation='board'), board, announce=False) \
+        if clearance_ceiling is None and keeps_board_rules() else None
+    got.update(enforce_fab_floors(n_cu, own=own, **got))
     fan = float(fanout_track_width) if fanout_track_width is not None else got['track_width']
-    fan = enforce_fab_floors(n_cu, track_width=fan).get('track_width', fan)
+    fan = enforce_fab_floors(n_cu, own=own, track_width=fan).get('track_width', fan)
     r = _rules.Rules.from_router_config(types.SimpleNamespace(**got), fan_track=fan)
+    if own:
+        # (the board's minimums as those of a rules file: no rung, no via in a pad and no neck of a lane goes below them, held_rules)
+        ring = hole_ring(board, r.clearance)
+        wide = round(max(r.via_size, r.via_drill + 2 * ring), 4)
+        if wide > r.via_size + 1e-9:
+            log(f'route_bus: vias of {wide:g} instead of {r.via_size:g} mm, so that a lane {r.clearance:g} mm from their copper keeps the '
+                f'{r.clearance + ring:g} mm Board Setup asks between copper and a hole')
+        least = {k: own_rule_floor(k, own) or 0.0 for k in ('track_width', 'via_size', 'via_drill', 'annular')}
+        r = dataclasses.replace(r, via_size=wide, track_floor=least['track_width'], via_floor=least['via_size'], drill_floor=least['via_drill'],
+                                ring_floor=max(ring, least['annular']))
     return dataclasses.replace(r, openings=float(awx_settings.get(MASK_OPENINGS, '1') != '0'),
                                source='the chain\'s sizes, resolved as route.py resolves its own')
 
@@ -373,6 +425,7 @@ def region_sizes(board, pcb, refs, sizes, log=print):
     if not os.path.isfile(os.path.splitext(board)[0] + '.kicad_dru'):
         return sizes
     from area_clearance import part_region_floors, part_rule_width_minimum
+    from design_rules import rule_label
     if pcb is None:
         pcb = parse_kicad_pcb_quiet(board)
     run_rules, _pol, rungs = _ladder(board, sizes)
@@ -433,7 +486,7 @@ def region_sizes(board, pcb, refs, sizes, log=print):
             said.append(f'.kicad_dru: two kinds of nets spaced pair by pair -- {ln}')
         nr['not_obeyed'] += pair_rules.field_unheld(board, pcb, refs, pt, run_rules)
     for ln in nr['not_obeyed']:
-        said.append(f".kicad_dru rule '{ln['rule']}': NOT obeyed by the bus step -- {ln['why']}")
+        said.append(f"{rule_label(ln['rule'])}: NOT obeyed by the bus step -- {ln['why']}")
     # (a track raised stands at the rule's minimum, the fab floor's where that is the higher)
     if w > narrow + 1e-9:
         floor = max(floor or 0.0, w)
@@ -502,8 +555,8 @@ def refuse_unheld(sizes):
     """The strict check of the board's rules (KICAD_RULES_STRICT=1, design_rules.refuse_strictly), by the step's own account
     of what the group's `sizes` cannot hold (region_sizes): the step's reads of the rules for a question of their own refuse
     nothing (rules_said.quietly)"""
-    from design_rules import refuse_strictly
-    refuse_strictly([f".kicad_dru rule '{x_['rule']}': {x_['why']}" for x_ in (sizes.get(REGION) or {}).get('not_obeyed') or ()])
+    from design_rules import refuse_strictly, rule_label
+    refuse_strictly([f"{rule_label(x_['rule'])}: {x_['why']}" for x_ in (sizes.get(REGION) or {}).get('not_obeyed') or ()])
 
 
 #: the kinds of a `.kicad_dru` rule the bus step holds through a group's sizes (region_sizes): a track's width, the
@@ -696,7 +749,7 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0, pairs=None):
             out['not_obeyed'].append(dict(rule=r_.name, kind=kind, why=why))
     for r_ in dr.rules:
         kinds = set(r_.constraints) - NOT_COPPER_KINDS
-        if not kinds:
+        if not kinds or r_.board_setup and keeps_board_rules():     # (Board Setup's hole distance: the vias' rings hold it, hole_ring)
             continue
         dis = sorted(set((r_.constraints.get('disallow') or {}).get('disallow') or ()) & LAID)
         unheld = sorted(kinds - HELD_KINDS - {'disallow'})
@@ -1882,10 +1935,10 @@ def held_rules(run_rules, sizes):
     reg = sizes.get(REGION) or {}
     held = {}
     if reg.get('track_width'):
-        held['track_floor'] = float(reg['track_width'])
+        held['track_floor'] = max(float(reg['track_width']), run_rules.track_floor)
     for k_, f_ in (('via_diameter', 'via_floor'), ('via_drill', 'drill_floor'), ('annular', 'ring_floor')):
         if (reg.get('via') or {}).get(k_):
-            held[f_] = float(reg['via'][k_])
+            held[f_] = max(float(reg['via'][k_]), getattr(run_rules, f_))
     if reg.get('pairs'):
         # (the kinds of nets the board's rules space apart, pair by pair: pair_rules, rules.pair_view)
         held['pairs'] = reg['pairs']
@@ -9149,7 +9202,8 @@ def main():
                    help='how far below the sizes a group of buses that leaves nets open (or violations, or a ball '
                         'walled in) is routed again, as route.py\'s --escalation (default '
                         f'{_ft.DEFAULT_ESCALATION}): \'fab\' down the fab ladder to its floor, \'board\' to the '
-                        'board\'s own declared floors, \'off\' never. The buses that left nets open are routed again '
+                        'board\'s own declared floors (and with no --clearance-ceiling every size is held at the board\'s '
+                        'own rules and its project left as it came), \'off\' never. The buses that left nets open are routed again '
                         'by themselves where the others are clean, else the whole group -- the lanes\' and the escapes\' '
                         'tracks and the vias a rung down together, the clearance never')
     a = ap.parse_args()
@@ -9157,6 +9211,8 @@ def main():
     # own runs under its parent's)
     if a.escalation:
         os.environ[ESCALATION_SETTING] = a.escalation
+    if a.clearance_ceiling is not None:
+        os.environ[CEILING_SETTING] = f'{a.clearance_ceiling:g}'
     if not os.path.isfile(a.board):
         print(f'route_bus: no board {a.board}', file=sys.stderr)
         sys.exit(2)

@@ -3086,7 +3086,8 @@ exits 0 when a board ships, open nets or not, so read the line; 1 when none did.
 - **It routes at a fab's standard limits**, not at your net classes: every class above
   them is capped, in the output project too, and a net that cannot complete goes on down
   to the fab's floor. The last lines say which rules were relaxed and how far, and what
-  KiCad finds by the rules your board came with. `--board-rules` keeps to the board's own rules.
+  KiCad finds by the rules your board came with. `--board-rules` keeps your board's own
+  rules and its project as they are.
 - **It pours copper**: ground and the largest supply on inner layers before it routes
   (ground on the back of a 2-layer board), further supplies and ground on every other
   layer after.
@@ -3136,16 +3137,16 @@ Options:
                      integrity for routability. After a kept bus step, whose lanes cross
                      the planes, a negative price is 3.0 in every step that
                      follows, and 6.0 on the ground planes in the route passes.
-  --board-rules      Route to the board's own declared rules: its Default
+  --board-rules      Keep the board's own declared rules: its Default
                      net class's clearance, track width, via and diff-pair
                      gap/width, each held at its Board Setup minimums (the via
                      grown to the minimum annular ring), every other class at
                      its own clearance and track width (route.py
                      --class-track-widths), and a net that cannot complete there
                      narrowed only down to those minimums (--escalation
-                     board), as the skill routes the user's own rules. Such
-                     a net lowers its class in the output project, and the
-                     grade says it is at relaxed rules.
+                     board), as the skill routes the user's own rules. One
+                     that needs less stays open and is named with the rule;
+                     the board ships with the project it came with.
   --net-priority GLOB:N [GLOB:N ...]
                      Every route step's route.py --net-priority: the nets
                      a glob names (priority N, default 0) are routed earlier
@@ -3187,7 +3188,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    than the one before -- the standard fab tier, then the fab floor (the
    deepest tier: 0.09 mm clearance on 4+ layers, 0.10 on 2). A net class above
    them is taken as aspirational, as the skill takes a stock class;
-   `--board-rules` routes at the board's own rules instead --
+   `--board-rules` [keeps the board's own rules](configuration.md#the-boards-own-rules---escalation-board)
+   instead --
    with the working via and the fine via for fine-pitch escapes
    (`list_nets.read_design_rules`). A board's own `.kicad_dru` holds every
    rung -- the first then named `rules` -- the pair width and gap, the via and
@@ -3330,7 +3332,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    BGA escapes take the same layer costs as the route step.
 4. **Decaps**: `place_fanout_clearance.py` once, after the fanouts, with the
    chain's clearance as its ceiling, or with none under `--board-rules`, so that
-   every net class keeps its own. After a
+   every net class keeps its own (and `--no-fix-drc-settings`, so that the project
+   does). After a
    kept bus step it moves only the parts by the ball arrays the chain itself
    fanned out (`--near`), and does not run when the bus step served every
    ball array: the parts by an array the bus step served stay where its
@@ -3575,9 +3578,8 @@ each is off unless set, and with neither set the chain is as described above:
 
 The board's recorded floors are the ones its project ships with, so a DRC
 count is only as strict as those (#2060). A net a step narrowed below its
-class (route.py's escalation, down to the Board Setup minimums under
-`--board-rules`) lowers that class in the output project, and the count is
-then at the lowered class: the grade lists each such class in
+class (route.py's escalation) lowers that class in the output project, and the
+count is then at the lowered class: the grade lists each such class in
 `relaxed_rules` (`{class, from, to, nets}`, with `below_board_min` when it
 sits below the input's own minimum clearance), and every line that prints the
 count says `N DRC at relaxed rules (Default 0.2 -> 0.15)`. A `.kicad_dru` rule
@@ -3598,10 +3600,14 @@ AUTOROUTE: by the rules the board came with KiCad 10.0.6 counts 146 errors for t
 ```
 
 With no KiCad to ask our own check answers, under the same project, and the line says
-that it was ours. (Where `(and 8 the board came with)` stands behind the errors, those are
-on the board you gave it, most often between a part's own pads and holes. KiCad counts 199
-or 499 errors of a kind and no more; the line says where it stopped.) In the summary:
-`closing` (`{by, errors, or_more, worst, came_with, lowered}`).
+that it was ours. Under `--board-rules` no rule is relaxed, and the last line is to read
+`finds no error of the route's making`. (Where `(and 8 the board came with)` stands behind
+it, those are on the board you gave it, most often between a part's own pads and holes. KiCad
+counts 199 or 499 errors of a kind and no more; the line says where it stopped.)
+The nets left open are named with the rules that held them: `AUTOROUTE: left open, no way
+found within the board's rules (clearance 0.2 mm of net class Default, via 0.5 mm): /CLK_N`.
+In the summary: `closing` (`{by, errors, or_more, worst, came_with, lowered}`) and `held_open`
+(`{net: [{rule, kind, min}]}`).
 
 ### What a net is: a ground, a supply, a reference
 
@@ -3666,7 +3672,7 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 | `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it (a later route pass, or the fanout of an array the bus step serves). With `--bus-step`, on a board with a ball array, `bus`: `buses` and `not_taken` (`{src, dest, nets, why}` each), the `arrays` the step serves, its `via`/`drill`, and `missing` (what it lacks, with the install line) or `error` when it cannot run |
 | `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
-| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
+| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`) and the nets left open for one of them (`held_open`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
 
 `KRT_AUTOROUTE_FAIL_STEPS` (step tags, comma separated) makes those steps run
 a stand-in that exits 3, so a test can drive the failure path on a real board.
@@ -3690,9 +3696,9 @@ number above.
 |------|---------|---------|
 | 2b. shift the board | `py_router/board_frame.py IN OUT --shift DX DY` | `--shift` (required): mm, at most six decimals. Everything on the board moves together; the opposite shift gives the board back to the digit |
 | 7. areas for supplies in tracks | `py_router/supply_blocks.py IN OUT [--track MM] [--leave NET ...]` | `--track` (default 0.3): the width of the tracks that could join a small supply on its own face, which then gets no area. `--leave`: supplies that stay in their tracks |
-| 8. the last look at the tracks | `py_router/pull_straight.py IN OUT [--given BOARD] [--clearance MM]` | `--given`: a track this board has too stays as it is drawn, and a lock it has not is taken for the run's own. Without it every track may be straightened and led to the middle of its pad or via, but a locked one. `--clearance`: the Default net class's, on a board that keeps its own rules; without it the project's, which a step before that narrowed one net has written down |
+| 8. the last look at the tracks | `py_router/pull_straight.py IN OUT [--given BOARD] [--clearance MM]` | `--given`: a track this board has too stays as it is drawn, and a lock it has not is taken for the run's own. Without it every track may be straightened and led to the middle of its pad or via, but a locked one. `--clearance`: the Default net class's, on a board that keeps [its own rules](configuration.md#the-boards-own-rules---escalation-board), whose distance from holes the tracks then keep too; without it the project's, which a step before that narrowed one net has written down |
 | 9. the lengths matched | `py_router/match_lengths.py IN OUT [--given BOARD] [--tolerance PS] [--clearance MM]` | [Matched Lengths](matched-lengths.md#ways-to-run-it) |
-| 10. patches at converters | `py_router/switch_patches.py IN OUT [--at-least MM] [--via-size MM --via-drill MM]` | `--at-least` (default 0.3): lay a patch only where it is this wide at its neck. `--via-size` with `--via-drill`: vias from the patch behind a coil into its net's pours on other layers (needs KiCad; without them, none) |
+| 10. patches at converters | `py_router/switch_patches.py IN OUT [--at-least MM] [--via-size MM --via-drill MM] [--clearance MM]` | `--at-least` (default 0.3): lay a patch only where it is this wide at its neck. `--via-size` with `--via-drill`: vias from the patch behind a coil into its net's pours on other layers (needs KiCad; without them, none). `--clearance`: as in 8. |
 | 11. power tracks as wide as they fit | `py_router/route.py IN OUT --rails-only` | [The Finishing Step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
 | 12. ground on the other layers | `py_router/pour_last.py IN OUT --net GND` | `--net` (required): the ground net |
 | the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad finds on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |

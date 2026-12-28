@@ -23,8 +23,9 @@ routing) on the same board file, for:
      case 2 holds the declared one (0.35);
   5. a project declaring no ring, the writeback off under the default
      escalation: the CLI's floors hold no board ring, so neither may the
-     GUI -- and under `board` they hold KiCad's factory ring, which KiCad
-     grades the unchanged project at, so the GUI holds it too.
+     GUI -- and under `board` the board's own rules are kept (#2244), its
+     least hole of 0.25 and KiCad's factory ring, which KiCad grades the
+     unchanged project at, so the GUI holds them too.
 
 The route, diff-pair, planes and fanout tabs' configs are all compared.
 
@@ -61,7 +62,7 @@ CASES = (
      {'fix_drc_check': False}, (0.25, 0.15)),
     ('no declared ring, writeback off, board', None,
      ['--no-fix-drc-settings', '--escalation', 'board'],
-     {'escalation': 'board'}, {'fix_drc_check': False}, (0.35, 0.15)),
+     {'escalation': 'board'}, {'fix_drc_check': False}, (0.45, 0.25)),
 )
 
 FAILS = []

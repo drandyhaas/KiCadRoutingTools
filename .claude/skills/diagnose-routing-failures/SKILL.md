@@ -335,10 +335,11 @@ python3 -X utf8 py_router/route.py board_routed.kicad_pcb board_retry.kicad_pcb 
 holds where the project's rules are aspirational stock. When they are the
 user's own product rules (`/plan-pcb-routing` Step 4, "Whose rules does the
 project hold?"), the floor is the board's own Board Setup minimums: the retry
-carries the failing step's `--escalation board` (or `off`) and
-`--no-fix-drc-settings`, shrinks no size below those minimums, and names any
+carries the failing step's `--escalation board` (or `off` with
+`--no-fix-drc-settings`), shrinks no size below those minimums, and names any
 shrink below them as a decision for the user rather than proposing it as the
-fix.
+fix. Such a step names the rules that held a net it left open (`The board's own rules
+held (...)`): say which.
 
 `route.py` skips nets that are already connected, so a wildcard attempts exactly the nets still broken and preserves the successful routes (already in the input file). **Naming the failed nets instead attempts the same nets with less rip authority.** The run's end-of-run reconciliation grants itself the blockers the failed nets' searches named (#103): one inside `--nets` at any size, one outside only if it has no pour and at most 30 segments and 6 vias. So a named retry cannot clear a long net that walls the failure in, and a wildcard has nothing outside. Measured on a four-layer board with one net failed, at the same geometry: the named retry stayed open, the wildcard closed it. Name nets only when naming is the point: a pair retry (below, for #1399's reason), or a failed-first split that changes the order (`/plan-pcb-routing`), and say what it gives up. A wildcard also covers the rule for a board with pours (#1032): the retry's copper can cut a pour, and its in-run plane finalize repairs only the poured nets inside its scope, so **a retry that names nets adds the poured nets too**. A broken poured net is retried the same way, with `route.py`, never a standalone `repair_planes.py` (#1112).
 

@@ -441,6 +441,9 @@ class Rule:
     # the condition ANDs in !AB.isCoupledDiffPair() (#1295): KiCad's "keep
     # pairs apart" rule, which binds everything EXCEPT a pair's own partner
     keep_apart: bool = False
+    # a value of Board Setup entered as the lowest rule, no rule of the
+    # .kicad_dru (DesignRules._keep_board_holes)
+    board_setup: bool = False
 
     def layers_for(self, copper_layers: Sequence[str]) -> Optional[List[str]]:
         """Concrete copper layers this rule's (layer ...) clause names, or None
@@ -457,6 +460,10 @@ class Rule:
         if lc in ('*.Cu', '*'):
             return list(copper_layers)
         return [lc] if lc in copper_layers else []
+
+
+#: The name of Board Setup's copper-to-hole distance among the rules.
+BOARD_HOLE_RULE = "Board Setup copper to hole"
 
 
 #: The non-copper layers KiCad's own spelling names (a board's layer table).
@@ -2317,7 +2324,34 @@ class DesignRules:
                     dr.dru_text = text
                     dr.model_refused = dru_refusals(text, dr.rules)
         dr._finish()
+        dr._keep_board_holes(pcb_data, path)
         return dr
+
+    def _keep_board_holes(self, pcb_data, path: str) -> None:
+        """Board Setup's copper-to-hole distance as the LOWEST of the board's
+        hole_clearance rules, where the run promised the board's rules
+        (`fab_tiers.rules_are_promised`): KiCad keeps copper off the hole of
+        another net's via or plated pad at it wherever no custom rule binds
+        the pair, and the router kept only its copper clearance there. The
+        steps, the fan-outs and the grades walk these rules one by one
+        (`hole_rule_routing.RoutedHoleRules`, `check_drc.HoleRuleBinder`), so
+        the one entry reaches them all. The value is what KiCad grades the
+        board's vias at (`fab_tiers.board_hole_clearance`, the live board's
+        for the GUI); none where that is 0 or the project ignores the check."""
+        import fab_tiers
+        if not fab_tiers.rules_are_promised() or self.severity_of('hole_clearance') == 'ignore':
+            return
+        least = fab_tiers.board_hole_clearance(pcb_data, path or None)
+        if least > 0:
+            self.rules.insert(0, Rule(BOARD_HOLE_RULE, -1, {'hole_clearance': {'min': least}},
+                                      board_setup=True))
+
+    @property
+    def kept_board_holes(self) -> float:
+        """The copper-to-hole distance `_keep_board_holes` entered (mm), 0.0
+        in a run that does not keep it: for a step that spaces by one via size
+        and no pair (qfn_fanout.lattice_method)."""
+        return next((r.constraints['hole_clearance']['min'] for r in self.rules if r.board_setup), 0.0)
 
     @property
     def kicad_refused(self) -> List[dict]:
@@ -3518,7 +3552,7 @@ class DesignRules:
         project-file key the resolver does not read. Empty = the router
         models every rule KiCad will grade."""
         relax = {r.name for r in self.rules if self._relaxes_only(r)}
-        out = [f".kicad_dru rule '{n}': {why}"
+        out = [f"{rule_label(n)}: {why}"
                + (' [relaxes only: the router stays stricter, no DRC risk]'
                   if n in relax else '')
                for n, why in self.unsupported()]
@@ -3532,10 +3566,10 @@ class DesignRules:
     def report_lines(self) -> List[str]:
         out = kicad_refusal_lines(self.kicad_refused)
         for name, what in self.honoured_rules():
-            out.append(f".kicad_dru rule '{name}': {what}")
+            out.append(f"{rule_label(name)}: {what}")
         ignored = {r.name for r in self.rules if r.severity == 'ignore'}
         for name, why in self.unsupported():
-            out.append(f".kicad_dru rule '{name}': NOT honoured ({why})"
+            out.append(f"{rule_label(name)}: NOT honoured ({why})"
                        + ('' if _KICAD_REFUSES in why else '; KiCad reports nothing by it' if name in ignored
                           else '; KiCad will still enforce it'))
         for name, kinds in self.unconsumed():
@@ -3717,7 +3751,10 @@ def relaxed_via_nets(dr: 'DesignRules', pcb_data, rows) -> Dict[str, Dict[str, o
 
 def rule_label(name: str) -> str:
     """How a line names the rule ``name`` (`Constraint.min_rule`): one of the
-    board's .kicad_dru, or a tuning profile KiCad grades (#1936)."""
+    board's .kicad_dru, a tuning profile KiCad grades (#1936), or Board
+    Setup's copper-to-hole distance (`DesignRules._keep_board_holes`)."""
+    if name == BOARD_HOLE_RULE:
+        return "Board Setup's copper-to-hole distance"
     return name if name.startswith("tuning profile '") else f".kicad_dru rule '{name}'"
 
 
@@ -4095,6 +4132,60 @@ def hold_fanout_nets(pcb_data, footprint, net_filter, width, tool='fanout'):
     return list(net_filter or ['*']) + ['!' + esc(n) for n in sorted(held)], held
 
 
+#: The words for the rules a net was held open at (`board_rules_held`).
+HELD_WORDS = {'clearance': 'clearance', 'track_width': 'track', 'via_diameter': 'via', 'hole_size': 'hole',
+              'annular_width': 'ring', 'hole_clearance': 'copper to hole'}
+
+
+def held_words(rows: Iterable[dict]) -> str:
+    """'clearance 0.2 mm of net class Default, track 0.1 mm, via 0.6 mm of rule
+    "supply"' for rows of `held_open_rows`."""
+    def source(name):
+        return ('' if name == 'Board Setup' else f' of {name}' if name.startswith('net class ')
+                else f' of rule "{name}"')
+    return ', '.join((f"{HELD_WORDS.get(r['kind'], r['kind'])} {r['min']:g} mm" if 'min' in r else r['kind'])
+                     + source(r['rule']) for r in rows)
+
+
+def board_rules_held(config, pcb_data, net_ids) -> List[dict]:
+    """The board's own rules that are no rule of its .kicad_dru and that a run
+    which promised them (`fab_tiers.rules_are_promised`) left ``net_ids`` open
+    at: one row ``{rule, kind, min, nets}`` for each that asks more than the
+    fab does -- the clearance of a net's class (``net class HS``) or Board
+    Setup's where that is larger, Board Setup's least track, via, hole and
+    ring, and the distance of copper to a hole. Under ``--escalation off``,
+    which draws the sizes asked for and no others, that distance alone. []
+    for any other run."""
+    import fab_tiers
+    rules = getattr(config, 'rules', None)
+    if rules is None or not net_ids or not fab_tiers.rules_are_promised():
+        return []
+    n_cu = len(rules.copper_layers) or 2
+    deep = dict(fab_tiers.physical_fab_floor(n_cu), annular=fab_tiers.min_via_annular_ring(n_cu) or 0.0)
+    own = fab_tiers.keeps_board_rules()
+    names = {i: n.name for i, n in pcb_data.nets.items()}
+    rows: Dict[tuple, list] = {}
+    ring = (config.via_size - config.via_drill) / 2.0
+    for nid in sorted(set(net_ids)):
+        least = fab_tiers.own_rule_floor('least_clearance') or 0.0
+        cls = rules.class_value(nid, 'clearance') or fab_tiers.KICAD_FACTORY_CLASS_CLEARANCE
+        # (a hole asks nothing that the clearance round its via does not)
+        far = rules.kept_board_holes
+        held = [('Board Setup', 'hole_clearance', far)] if far > max(cls, least) + ring + 1e-9 else []
+        if own:
+            asked = [(f'net class {rules.effective_class(nid)}' if cls >= least else 'Board Setup',
+                      'clearance', max(cls, least), 'clearance')]
+            asked += [('Board Setup', kind, fab_tiers.own_rule_floor(name) or 0.0, key) for kind, name, key in (
+                ('track_width', 'track_width', 'track_width'), ('via_diameter', 'via_size', 'via_diameter'),
+                ('hole_size', 'via_drill', 'via_drill'), ('annular_width', 'annular', 'annular'))]
+            held += [(rule, kind, v) for rule, kind, v, key in asked if v > deep[key] + 1e-9]
+        for rule, kind, v in held:
+            rows.setdefault((rule, kind, round(v, 4)), []).append(names.get(nid, str(nid)))
+    order = list(HELD_WORDS)
+    return [{'rule': r, 'kind': k, 'min': v, 'nets': sorted(n)}
+            for (r, k, v), n in sorted(rows.items(), key=lambda kv: (order.index(kv[0][1]), kv[0]))]
+
+
 def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
                    what: str = 'open net(s)') -> List[dict]:
     """The custom rules (the board's .kicad_dru, or a tuning profile KiCad
@@ -4106,8 +4197,23 @@ def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
     vias, or its tracks on some layers, is a row of the kind ``disallow via``
     or ``disallow track`` (with ``layers``) and no ``min``; a clearance rule
     that names parts, where their pads shut in a pad of the net's own, one of
-    the kind ``clearance`` with those ``pads``. A Board Setup minimum or a net
-    class is not a custom rule and is not named. [] without one."""
+    the kind ``clearance`` with those ``pads``.
+    A Board Setup minimum or a net class is not a custom rule: a run that
+    promised the board's rules names those too (`board_rules_held`). [] without
+    one."""
+    own = board_rules_held(config, pcb_data, net_ids)
+    by_set: Dict[tuple, list] = {}
+    for row in own:
+        by_set.setdefault(tuple(row['nets']), []).append(row)
+    for nets, rows in (by_set.items() if echo else ()):
+        print(f"  The board's own rules held ({held_words(rows)}): no way found within them "
+              f"for {len(nets)} {what}: "
+              + ', '.join(nets[:8]) + (' ...' if len(nets) > 8 else ''))
+    return own + _custom_rules_held(config, pcb_data, net_ids, echo, what)
+
+
+def _custom_rules_held(config, pcb_data, net_ids, echo: bool, what: str) -> List[dict]:
+    """`held_open_rows` of the board's .kicad_dru."""
     rules = getattr(config, 'rules', None)
     if rules is None or not rules.binds_over_classes or not net_ids:
         return []
@@ -4130,8 +4236,9 @@ def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
                 rows.setdefault((c.min_rule, kind, round(v, 4)), []).append(names.get(nid, str(nid)))
         # #1853: the hole_clearance rules every via and track of the step held
         for r, _ast, mn in (getattr(getattr(config, 'hole_rules', None), 'walk', None) or ()):
-            rows.setdefault((r.name, 'hole_clearance', round(mn, 4)), []).append(
-                names.get(nid, str(nid)))
+            if not r.board_setup:
+                rows.setdefault((r.name, 'hole_clearance', round(mn, 4)), []).append(
+                    names.get(nid, str(nid)))
     bans = {}
     for ko in getattr(pcb_data, '_net_keepouts', None) or ():
         if ko.get('via_ban') or ko.get('layer_ban'):

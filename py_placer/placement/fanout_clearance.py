@@ -243,6 +243,11 @@ def resolve_pair_clearance(pcb_file, clearance=None):
     """
     from list_nets import board_default_netclass_clearance
     import routing_defaults as _defaults
+    from fab_tiers import own_rule_floor
+    if clearance is None and own_rule_floor('clearance'):
+        # the run keeps the board's own rules: what KiCad grades a Default
+        # net at, Board Setup's minimum where that is above the class
+        return float(own_rule_floor('clearance')), 'board netclass'
     try:
         declared = board_default_netclass_clearance(pcb_file)
     except Exception:                                          # noqa: BLE001

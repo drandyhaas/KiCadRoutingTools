@@ -208,8 +208,8 @@ def main():
                   rule < 0.11 - 1e-9, f'{rule}')
             with contextlib.redirect_stdout(io.StringIO()):
                 fab_tiers.set_policy_from_args(
-                    NS(escalation='board', no_fix_drc_settings=False), board)
-            check('E: with the writeback, both read the same',
+                    NS(escalation='board', clearance=0.15, clearance_ceiling=0.15, no_fix_drc_settings=False), board)
+            check('E: with the writeback (under a clearance ceiling), both read the same',
                   fab_tiers.rule_fab_floors(4) == fab_tiers.fab_floors(4))
         finally:
             fab_tiers.set_escalation_policy(*prev)

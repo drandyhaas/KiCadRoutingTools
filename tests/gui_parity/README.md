@@ -120,6 +120,11 @@ Engine parameters and defaults:
 - `test_1698_typed_ceiling_gui.py` — a clearance ceiling typed into the dialog
   reads as a plan's and `--clearance-ceiling` do, and a value pinned to the fab
   floor is named in the log of the run it concerns (#1698).
+- `test_2244_own_rules_gui.py` — Escalation `board` keeps the board's own rules as
+  `route.py --escalation board` does: every tab's step is told the sizes the command
+  resolves, the floors and the copper-to-hole distance are the live board's, and a
+  plan of one route step lays the command's copper and leaves the project as it came
+  (#2244).
 - `test_zero_diff_pair_width_gui.py` — a 0 class diff-pair width/gap resolves
   the way `route_diff.py` resolves it.
 - `test_1842_via_span_gui.py`, `test_1842_via_span_diff_pairs_gui.py`,

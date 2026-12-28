@@ -431,14 +431,16 @@ python3 -X utf8 check_complete.py board.kicad_pcb --authored-from <the board the
 
 Then ask KiCad, by the project the board came with, and report both of its lines on either
 kind of board: which rules were relaxed and how far, and what the copper comes to without
-that (on the user's own rules it must find no error of the route's making):
+that (on the user's own rules it must find no error of the route's making, but for the
+three kinds that docs/configuration.md, "The board's own rules", names):
 
 ```bash
 python3 -X utf8 py_router/closing_grade.py board.kicad_pcb --given <the board the chain started from>
 ```
 
 Take the answer from the run's plan report, which states it at the top, or from
-`REPORT.md` on a placement run; `--no-fix-drc-settings` on a recorded chain's
+`REPORT.md` on a placement run; `--escalation board` with no `--clearance-ceiling`, or
+`--no-fix-drc-settings`, on a recorded chain's
 routing steps also means the user's own rules. With none of those, decide it as
 `/plan-pcb-routing` Step 4, "Whose rules does the project hold?" says: never from
 the numbers, and if nobody can be asked the answer is aspirational.

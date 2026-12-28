@@ -1048,9 +1048,12 @@ def _step_context(pcb_data, a, QL, RE, QF, track_floor=0.0):
             print(f"QFN lattice method: .kicad_dru clearance rules held by the lattice's guard: {rules.describe()}",
                   flush=True)
     LAST_STEP.update(clearance=step['clearance'], track_width=step['track_width'], edge=edge)
+    from check_drc import board_design_rules
+    own = board_design_rules(pcb_data)
     return types.SimpleNamespace(pcb_data=pcb_data, a=a, QL=QL, RE=RE, QF=QF, n_cu=n_cu, step=step, nc=nc, h2h=h2h, edge=edge,
                                  rules=rules, track_floor=float(track_floor or 0.0),
-                                 board_rules={'min_hole_to_hole': h2h, 'min_copper_edge_clearance': edge},
+                                 board_rules={'min_hole_to_hole': h2h, 'min_copper_edge_clearance': edge,
+                                              'kept_holes': own.kept_board_holes if own is not None else 0.0},
                                  names={n.name: nid for nid, n in pcb_data.nets.items()},
                                  # (the step's --extension: a floor on how far past the pads the lattice's boundary
                                  # stands -- QfnArray's 'extension' rule)

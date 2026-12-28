@@ -63,7 +63,7 @@ LANES = ('bus', 'router bus')
 
 #: What `--clearance` is to a step on the finished board (match_lengths.py too)
 CLEARANCE_HELP = ("the Default net class's clearance (default: the project's, which a step before that narrowed one net has written down to "
-                  "that net's): for a board that keeps its own rules, theirs")
+                  "that net's): for a board that keeps its own rules, theirs, Board Setup's copper-to-hole distance with it")
 #: (mm between the middles) Two members of a pair farther apart than this do not go together
 BESIDE = 1.0
 #: (mm) By how much a pour's neck has to stay wider than its least width where NARROW asks (_Exchange)
@@ -79,17 +79,21 @@ KICAD_HAIR = 2.5e-3
 
 def rules_of(pcb, board, clearance=None):
     """The config that holds a track of PCB, read from the file BOARD, to all that the route step holds it to. CLEARANCE: the Default
-    class's, where the project may say less: a step before that narrowed one net has written it down for all (#1160)"""
+    class's, where the project may say less: a step before that narrowed one net has written it down for all (#1160). Given, the board
+    keeps its own rules, all of them (fab_tiers.keeps_board_rules)"""
     import routing_defaults as RD
+    from fab_tiers import keep_board_rules, own_rule_floor
     from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
     from kicad_dru import install_layer_clearances
     from keep_away import normalize_keep_away_specs, resolve_keep_away
     from list_nets import board_default_netclass_clearance, net_clearance_map_by_id, read_design_rules
     from net_keepouts import attach
     from routing_config import GridRouteConfig
+    if clearance:
+        clearance = keep_board_rules(board, clearance)
     config = GridRouteConfig(
         clearance=clearance or board_default_netclass_clearance(board) or RD.CLEARANCE, layers=list(pcb.board_info.copper_layers),
-        board_edge_clearance=max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board)))
+        board_edge_clearance=max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board), own_rule_floor('board_edge') or 0.0))
     config.net_clearances = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name}) or {}
     rules = read_design_rules(board) or {}
     config.plated_hole_clearance = (rules.get('constraints') or {}).get('min_hole_clearance') or 0.0

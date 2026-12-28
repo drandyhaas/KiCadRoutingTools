@@ -79,9 +79,11 @@ def net(r, c):
     return f"/S{(r * N + c) // 2}_{'PN'[c % 2]}"
 
 
-def board(work, name, pitch=0.8, ball=0.5, odd=None, mask=0.0, wide=(), wide_clearance=0.0, more=''):
+def board(work, name, pitch=0.8, ball=0.5, odd=None, mask=0.0, wide=(), wide_clearance=0.0, more='', holes=0.0):
     """The array, each net also on a pad away from it. `odd`: {(row, col): more
-    of that ball}. `wide`: nets of a second net class. `more`: copper."""
+    of that ball}. `wide`: nets of a second net class. `more`: copper. `holes`:
+    its project's copper-to-hole distance, 0 for no check: these are about the
+    balls, and a run at the sizes asked holds that distance too."""
     nets = [net(r, c) for r in range(N) for c in range(N)]
     at = lambda i: round((i - (N - 1) / 2) * pitch, 4)
     balls = ''.join(
@@ -103,13 +105,14 @@ def board(work, name, pitch=0.8, ball=0.5, odd=None, mask=0.0, wide=(), wide_cle
                  '    (property "Reference" "J1" (at 0 0) (layer "F.Fab"))\n' + conn + '  )\n'
                  + more + ' (gr_rect (start 25 40) (end 75 70) (stroke (width 0.05) (type default)) (fill none) '
                  '(layer "Edge.Cuts")))\n')
+    project = {'board': {'design_settings': {'rules': {'min_hole_clearance': holes}}}}
     if wide:
-        with open(p[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as fh:
-            json.dump({'board': {'design_settings': {'rules': {}}},
-                       'net_settings': {
-                           'classes': [{'name': 'Default', 'clearance': 0.1, 'track_width': 0.1},
-                                       {'name': 'Wide', 'clearance': wide_clearance, 'track_width': 0.1}],
-                           'netclass_patterns': [{'netclass': 'Wide', 'pattern': n} for n in wide]}}, fh)
+        project['net_settings'] = {
+            'classes': [{'name': 'Default', 'clearance': 0.1, 'track_width': 0.1},
+                        {'name': 'Wide', 'clearance': wide_clearance, 'track_width': 0.1}],
+            'netclass_patterns': [{'netclass': 'Wide', 'pattern': n} for n in wide]}
+    with open(p[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as fh:
+        json.dump(project, fh)
     return p
 
 

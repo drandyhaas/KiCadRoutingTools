@@ -2460,11 +2460,14 @@ def oracle_via_rungs(config, pcb_data, net_id):
 def oracle_custom_rules(config, pcb, rules_src) -> bool:
     """Install on ``config`` the custom rules of the .kicad_dru beside
     ``rules_src`` (the board the caller routed) for the board ``pcb`` just
-    parsed, and its hole_clearance rules (hole_rule_routing.install): the
-    floors every descent of the oracle's copper is held at. Without a rules
-    file nothing is installed and ``config`` is unchanged. True when
-    installed. Never raises into the recheck."""
-    if not rules_src or not os.path.isfile(os.path.splitext(rules_src)[0] + '.kicad_dru'):
+    parsed, and its hole_clearance rules (hole_rule_routing.install), Board
+    Setup's among them in a run that promised the board's rules
+    (DesignRules._keep_board_holes): the floors every descent of the oracle's
+    copper is held at. Without a rules file and without that promise nothing
+    is installed and ``config`` is unchanged. True when installed. Never
+    raises into the recheck."""
+    from fab_tiers import rules_are_promised
+    if not rules_src or not (rules_are_promised() or os.path.isfile(os.path.splitext(rules_src)[0] + '.kicad_dru')):
         return False
     try:
         from design_rules import DesignRules

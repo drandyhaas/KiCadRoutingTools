@@ -251,13 +251,14 @@ class _Patches:
     def __init__(self, pcb, board):
         from shapely.geometry import Polygon, box
         from shapely.ops import unary_union
+        from fab_tiers import own_rule_floor
         from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
         from list_nets import net_clearance_map_by_id
         from pour_last import KeepOff, like_the_largest
         info = pcb.board_info
         self.pcb, self.laid = pcb, []                       # [[net, layer, the patch, the clearance it keeps]]
         self.clearance, self.width, _like = like_the_largest(pcb)
-        edge = max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board))
+        edge = max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board), own_rule_floor('board_edge') or 0.0)
         outlines = [Polygon(r).buffer(0) for r in info.board_outlines or () if len(r) > 2]
         inside = unary_union(outlines) if outlines else box(*info.board_bounds)
         self.inside = inside.difference(unary_union([Polygon(c).buffer(0) for c in info.board_cutouts or () if len(c) > 2])).buffer(-edge)
@@ -294,6 +295,7 @@ class _Vias:
     board once, for the first patch with a site for one"""
 
     def __init__(self, pcb, board, size, drill, done):
+        from fab_tiers import own_rule_floor
         from kicad_dru import install_layer_clearances
         from list_nets import board_default_netclass_clearance, resolve_cli_floor
         from net_keepouts import attach
@@ -302,7 +304,7 @@ class _Vias:
         import routing_defaults as RD
         self.pcb, self.size, self.drill, self.done, self.laid, self.pours = pcb, size, drill, done, [], None
         self.config = GridRouteConfig(
-            clearance=board_default_netclass_clearance(board) or RD.CLEARANCE, via_size=size, via_drill=drill, grid_step=GRID_MM,
+            clearance=own_rule_floor('clearance') or board_default_netclass_clearance(board) or RD.CLEARANCE, via_size=size, via_drill=drill, grid_step=GRID_MM,
             layers=list(pcb.board_info.copper_layers), board_edge_clearance=done.edge,
             hole_to_hole_clearance=resolve_cli_floor(board, 'hole_to_hole', None, RD.HOLE_TO_HOLE_CLEARANCE, '--hole-to-hole-clearance'))
         install_layer_clearances(self.config, None, board, pcb, net_keepouts=True)
@@ -564,17 +566,22 @@ def main():
         pass
     import argparse
     from copy_board import copy_siblings
+    from fab_tiers import keep_board_rules
     from kicad_parser import detect_kicad_version, parse_kicad_pcb, pcb_uses_name_nets
     from kicad_writer import generate_via_sexpr, generate_zone_sexpr, via_net_name
+    from pull_straight import CLEARANCE_HELP
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('input')
     p.add_argument('output')
     p.add_argument('--at-least', type=float, default=0.3, help='lay a patch only where it is this wide at its neck, in mm (default: 0.3, a power track\'s width)')
     p.add_argument('--via-size', type=float, help="lay vias of this size, in mm, from a patch behind a coil into the pours its net has on other layers (default: none)")
     p.add_argument('--via-drill', type=float, help='their drill, in mm')
+    p.add_argument('--clearance', type=float, metavar='MM', help=CLEARANCE_HELP)
     args = p.parse_args()
     if (args.via_size is None) != (args.via_drill is None):
         p.error('--via-size and --via-drill go together')
+    if args.clearance:
+        keep_board_rules(args.input, args.clearance)
     pcb = parse_kicad_pcb(args.input)
     zones, vias, said = patches(pcb, args.input, args.at_least, args.via_size and (args.via_size, args.via_drill), progress_callback=line_callback())
     with open(args.input, encoding='utf-8') as f:

@@ -92,12 +92,18 @@ def default_sizes(pro):
 
 def lattice_rules(sz, grid, board_rules, handoff=None):
     """the lattice's rules for sizes `sz` (SIZE_KEYS), the grid and the board's Board Setup rules; `handoff`: the pitch
-    the route beyond the lattice lays two tracks at, where the lattice runs finer (an escalated rung)"""
+    the route beyond the lattice lays two tracks at, where the lattice runs finer (an escalated rung). A VIA'S HOLE that
+    has to stand farther off other copper than its ring and the clearance hold it (`board_rules`' 'kept_holes', in a run
+    that keeps the board's own rules): the lattice spaces a via by one size, so by the one whose ring does, and lays it
+    at `via_drawn`"""
     rules = dict(clearance=sz['clearance'], track=sz['track_width'], fan_track=sz['track_width'], via_size=sz['via_diameter'],
                  via_drill=sz['via_drill'], grid=grid, hole_to_hole=float(board_rules.get('min_hole_to_hole', 0.25)),
                  edge=float(board_rules.get('min_copper_edge_clearance', 0.3)))
     if handoff is not None:
         rules['handoff_pitch'] = handoff
+    rules['via_drawn'] = rules['via_size']
+    if board_rules.get('kept_holes'):
+        rules['via_size'] = max(rules['via_size'], round(rules['via_drill'] + 2 * (board_rules['kept_holes'] - rules['clearance']), 4))
     return rules
 
 
@@ -138,14 +144,15 @@ def draw(Q, rules, cu):
             tracks += eight_ways.tracks(eight_ways.corners([xy for _L, xy in run]), w_, L, net)
         if r['via'] is not None:
             q = R.xy(r['via'])
-            vias.append({'x': q[0], 'y': q[1], 'size': rules['via_size'], 'drill': rules['via_drill'], 'layers': [cu[0], cu[-1]], 'net_id': net})
+            vias.append({'x': q[0], 'y': q[1], 'size': rules.get('via_drawn', rules['via_size']), 'drill': rules['via_drill'],
+                         'layers': [cu[0], cu[-1]], 'net_id': net})
     # (a pin served on the pads' layer -- lattice_qfn.FRONT_FLAT: its straight start alone, out of its pad, as far as
     # the pin's start runs (QfnArray's keep_seg) and the board leaves a track room on the pads' layer)
     for k in getattr(Q, 'flat', ()):
         segs = Q.flat_stub(k)
         if segs:
             tracks += eight_ways.tracks([segs[0][0]] + [seg[1] for seg in segs], rules['fan_track'], R.pad_layer, Q.nid[k])
-    st_, sv_, _left = FL.supply_copper(R, rules)
+    st_, sv_, _left = FL.supply_copper(R, dict(rules, via_size=rules.get('via_drawn', rules['via_size'])))
     return {'tracks': tracks + st_, 'vias': vias + sv_}
 
 

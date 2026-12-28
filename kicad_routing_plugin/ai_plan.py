@@ -1686,6 +1686,7 @@ class PlanExecutor:
         try:
             import os
             import clearance_ledger
+            from fab_tiers import own_rules_asked
             board_file = getattr(self.dialog, 'board_filename', None)
             # Gather every floor the CLI records (route.py passes clearance,
             # hole_to_hole, edge_clearance, track_width, via size/drill;
@@ -1720,6 +1721,11 @@ class PlanExecutor:
                     # its sizes: its output's project is its input's, but for
                     # the net class an escalation declares, which the tab's
                     # apply carries onto the board itself.
+                    continue
+                if p.get('fix_drc_check') is False or own_rules_asked(
+                        p.get('escalation'), p.get('clearance_ceiling')):
+                    # --no-fix-drc-settings, or the board's own rules kept:
+                    # the CLI step writes nothing down either
                     continue
                 _keys = _FLOOR_KEYS
                 if step.get('action') == 'optimize_caps':
@@ -1762,9 +1768,11 @@ class PlanExecutor:
                 _take('clearance', _base)
             clearance = floors.get('clearance')
             track_width = floors.get('track_width')
-            if clearance is None:
+            if not self._completed:
                 return      # no step ran, so none wrote anything
-            eff = clearance_ledger.effective(clearance)
+            # (None: no step that ran writes the project down; the records
+            # below are kept all the same)
+            eff = clearance_ledger.effective(clearance) if clearance is not None else None
             # #693: the shared "Fix DRC settings after routing" box gates EVERY
             # floor this writes -- the live Board Setup floors, the Default
             # class's diff-pair floors and the project file -- as the CLI
@@ -1779,7 +1787,12 @@ class PlanExecutor:
                 _fixdrc693 = bool(self.dialog.fix_drc_check.GetValue())
             except Exception:
                 pass
-            if not _fixdrc693:
+            if clearance is None:
+                _fixdrc693 = False
+                self.log("AI plan: every step left the board's rules as they "
+                         "came -- the board's DRC floors and the project "
+                         "file's are left as they were")
+            elif not _fixdrc693:
                 self.log("AI plan: 'Fix DRC settings after routing' is "
                          "unticked -- the board's DRC floors and the project "
                          "file's are left as they were")

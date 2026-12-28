@@ -35,7 +35,7 @@ python3 -X utf8 py_router/match_lengths.py routed.kicad_pcb matched.kicad_pcb --
 
 - `--given BOARD`: the board you started from. A track that it has too stays as you drew it. Without it every track may be drawn anew, but a locked one.
 - `--tolerance PS` (default 10): how far from its strobe a bit may arrive, and an address from its clock. Half of it is what they are brought to where there is ground.
-- `--clearance MM`: the Default net class's clearance, on a board that keeps its own rules. Without it the project's is taken, which a routing step that narrowed one net has written down for all of the class.
+- `--clearance MM`: the Default net class's clearance, on a board that keeps [its own rules](configuration.md#the-boards-own-rules---escalation-board), whose distance from holes the bends then keep too. Without it the project's is taken, which a routing step that narrowed one net has written down for all of the class.
 
 By itself it grades nothing, so run [`check_connected.py`](utilities.md#connectivity-checker-check_connectedpy) and [`check_drc.py`](utilities.md#drc-checker-check_drcpy) on what it wrote. The autorouter does, and keeps the board as it was where a net more is open or there is one violation more of any kind.
 

@@ -16,7 +16,7 @@ whatever is routed first, and the route step ran up to eight passes over the who
 3. WHAT IS NO WALL TO THE NET: what its own part draws round its pad;
 4. A POUR: the pads it joins are one piece, one it does not reach is asked;
 5. THE WORDS: the area a pad stands in, by its part or its name; else the walls, those that close the most first, a few of them;
-6. A BOARD FILE: the nets asked for alone, each with why;
+6. A BOARD FILE: the nets asked for alone, each with why; by the board's own rules where the run keeps them (#2244), its holes too;
 6b. ...WITH RULES OF ITS OWN (#865), which bind a net while it is asked, as they do while it routes: one that may have no via, with pads on
    two layers and nothing of its own between them, has no way; with a drilled pad it has; one kept off a layer, or an area, none out of it;
    nor one whose pad stands nearer to a part than that part's rule lets it come;
@@ -25,6 +25,7 @@ whatever is routed first, and the route step ran up to eight passes over the who
 """
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -32,6 +33,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router')]
 import autoroute as AP  # noqa: E402
+import fab_tiers  # noqa: E402
 import ways_on as WO  # noqa: E402
 from kicad_parser import BoardInfo, Footprint, Net, Pad, PCBData, Segment, Via, Zone, parse_kicad_pcb  # noqa: E402
 from routing_config import GridRouteConfig  # noqa: E402
@@ -223,6 +225,21 @@ with tempfile.TemporaryDirectory() as tmp:
     check('6. a pad shut in by the mask openings round it has a way: the last a gap is asked goes through them',
           routed == [['R1.1']] and asked_so == {}, (routed, asked_so))
 
+    # (...eight with a hole in each, 0.7 mm apart: a track passes between two of them, but not 0.25 mm from their holes, as this board asks)
+    holed = os.path.join(tmp, 'holes.kicad_pcb')
+    with open(opened) as fh, open(holed, 'w') as to:
+        to.write(fh.read().replace(wall, wall.replace('0.6', '0.7').replace(' smd rect ', ' thru_hole circle ').replace(
+            '(layers "F.Cu" "F.Mask")', '(drill 0.2) (layers "*.Cu")')))
+    with open(holed[:-3] + 'pro', 'w') as fh:
+        json.dump({'board': {'design_settings': {'rules': {'min_clearance': 0.1, 'min_track_width': 0.1, 'min_hole_clearance': 0.25, 'min_via_diameter': 0.4,
+                                                           'min_through_hole_diameter': 0.2, 'min_via_annular_width': 0.05, 'min_copper_edge_clearance': 0.1}}},
+                   'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.1, 'track_width': 0.1, 'via_diameter': 0.45, 'via_drill': 0.2}]}}, fh)
+    kept = fab_tiers.get_escalation_policy(), fab_tiers.project_writeback()
+    with contextlib.redirect_stdout(io.StringIO()):
+        may, may_not = WO.no_way(holed, ['SHUT'], **SIZES), WO.no_way(holed, ['SHUT'], own_rules=True, **SIZES)
+    fab_tiers.set_escalation_policy(*kept[0], writeback=kept[1])
+    check('6. a run that keeps the board\'s own rules counts its distance of copper from holes', may == {} and 'the pads R1.' in may_not.get('SHUT', ''), (may, may_not))
+
     # (each net a pad of R1 on F.Cu; FLIP's other end is on B.Cu, LINK's too, with a drilled pad of its own between; FLAT's is on F.Cu)
     part = lambda ref, layer, x, y, *pads: (f'(footprint "made:up" (layer "{layer}") (at {x} {y}) (property "Reference" "{ref}" (at 0 0)'    # noqa: E731
                                             f' (layer "F.SilkS"))' + ''.join(pads) + ')\n')
@@ -270,6 +287,9 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         AP.subprocess.run = ran
     check('7. the chain asks a child, each net once', first == again == SAID, (first, again))
+    own = AP.Chain(at, tmp).no_way(at, ['SHUT'], dict(SIZES, own_rules=True))
+    check('7. ...and where it keeps the board\'s own rules the words name what they allow', own == {
+        'SHUT': SAID['SHUT'] + ", at the least the board's own rules allow (0.1 mm clearance, 0.1 mm track, via 0.45/0.2)"}, own)
     with contextlib.redirect_stdout(io.StringIO()) as said:
         none = AP.Chain(at, tmp).no_way(os.path.join(tmp, 'no such board'), ['SHUT'], SIZES)
     check('7. a question that fails answers nothing and says so', none == {} and 'could not be asked' in said.getvalue(), said.getvalue())

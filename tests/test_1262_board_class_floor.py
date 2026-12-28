@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""--escalation board with the DRC-settings writeback OFF floors clearance
-descents at the clearance KiCad grades the unchanged project at (#1262).
+"""--escalation board stops clearance descents at the clearance KiCad grades the
+unchanged project at wherever that project is what ships (#1262).
 
-With the writeback, a descent below the Default class lowers the OUTPUT
-project's Default class to the clearance used (#1160's ratchet) and the board
-grades clean against the project it ships with. With --no-fix-drc-settings
-(or the GUI's "Fix DRC settings after routing" unticked) the input project
-ships unchanged, so the same descent is a KiCad violation. Measured on the
+Under --escalation board the board's own rules are kept and nothing is written
+down (#2244); under a --clearance-ceiling beside it the writeback runs, and a
+descent below the Default class lowers the OUTPUT project's Default class to the
+clearance used (#1160's ratchet), so the board grades clean against the project
+it ships with. With --no-fix-drc-settings (or the GUI's "Fix DRC settings after
+routing" unticked) as well, the input project ships unchanged. There the same
+descent is a KiCad violation. Measured on the
 board below (min_clearance 0.2, Default class 0.25): the per-net rescue laid
 FB along U2's pad tips at its 0.2125 rung; against the input project check_drc
 found 42 violations and kicad-cli flagged the same copper at 0.215-0.240 mm.
@@ -22,12 +24,15 @@ Checks:
      writeback on is unchanged; off raises the clearance floor to the
      graded class, capped at the run's own clearance, never dropped to the
      fab floor; other policies pass through
-  B. both fronts set it: set_policy_from_args reads --no-fix-drc-settings,
-     set_fab_tier_from_config reads fix_drc_settings + default_class_clearance
-  C. END TO END, writeback off: check_drc at the input project's Default
-     class finds nothing, and the run records no clearance descent
-  D. END TO END, writeback on (control): the 0.2125 rescue still happens, is
-     a design_rules row, and the output project's Default class is lowered
+  B. both fronts set it: set_policy_from_args reads --clearance-ceiling and
+     --no-fix-drc-settings, set_fab_tier_from_config clearance_ceiling,
+     fix_drc_settings and default_class_clearance
+  C. END TO END, the board's own rules kept: check_drc at the input project's
+     Default class finds nothing, the run records no clearance descent, and
+     the project ships as it came
+  D. END TO END, a clearance ceiling (control): the 0.2125 rescue still
+     happens, is a design_rules row, and the output project's Default class is
+     lowered
 
     python3 tests/test_1262_board_class_floor.py
 """
@@ -233,39 +238,41 @@ def t_fronts(tmp):
     bi = NS(board_info=NS(copper_layers=['F.Cu', 'B.Cu']))
     prev = fab_tiers.get_escalation_policy()
     try:
-        quiet(fab_tiers.set_policy_from_args,
-              NS(escalation='board', clearance=0.25, no_fix_drc_settings=True), pcb)
-        check('CLI, --no-fix-drc-settings: the descent ladder stops at the class',
-              abs(fab_floor_clearance_track(bi)[0] - CLASS_CLR) < 1e-9,
-              str(fab_tiers.get_escalation_policy()[1]))
-        quiet(fab_tiers.set_policy_from_args,
-              NS(escalation='board', clearance=0.25, no_fix_drc_settings=False), pcb)
-        check('CLI, writeback on: the ladder still reaches min_clearance',
-              abs(fab_floor_clearance_track(bi)[0] - MIN_CLR) < 1e-9)
-        quiet(fab_tiers.set_policy_from_args, NS(escalation='board', clearance=0.25), pcb)
-        check('CLI, a caller without the flag keeps the writeback-on floors',
-              abs(fab_floor_clearance_track(bi)[0] - MIN_CLR) < 1e-9)
+        cap = {'clearance_ceiling': CLASS_CLR}
+        for what, extra, floor in (
+                ('no ceiling: the class', {}, CLASS_CLR),
+                ('a ceiling, --no-fix-drc-settings: the class', dict(cap, no_fix_drc_settings=True), CLASS_CLR),
+                ('a ceiling, the writeback on: min_clearance', dict(cap, no_fix_drc_settings=False), MIN_CLR),
+                ('a ceiling, a caller without the flag: min_clearance', cap, MIN_CLR)):
+            args = NS(escalation='board', clearance=0.25, **extra)
+            quiet(fab_tiers.set_policy_from_args, args, pcb)
+            check(f'CLI, {what} is where the descent ladder stops',
+                  abs(fab_floor_clearance_track(bi)[0] - floor) < 1e-9,
+                  str(fab_tiers.get_escalation_policy()[1]))
+            check('...and only a run with no ceiling keeps the rules whatever the flag says',
+                  fab_tiers.keeps_board_rules() == (not extra)
+                  and (extra or args.no_fix_drc_settings is True))
         gui = {'escalation': 'board', 'clearance': 0.25, 'track_width': 0.25,
                'board_floors': {'clearance': MIN_CLR, 'track_width': 0.2},
                'default_class_clearance': CLASS_CLR}
-        quiet(fab_tiers.set_fab_tier_from_config, dict(gui, fix_drc_settings=False))
-        check('GUI, "Fix DRC settings" unticked: the same floor',
-              abs(fab_floor_clearance_track(bi)[0] - CLASS_CLR) < 1e-9,
-              str(fab_tiers.get_escalation_policy()[1]))
-        quiet(fab_tiers.set_fab_tier_from_config, dict(gui, fix_drc_settings=True))
-        check('GUI, ticked: unchanged',
-              abs(fab_floor_clearance_track(bi)[0] - MIN_CLR) < 1e-9)
+        for what, extra, floor in (
+                ('no ceiling: the class', dict(fix_drc_settings=True), CLASS_CLR),
+                ('a ceiling, "Fix DRC settings" unticked: the class', dict(cap, fix_drc_settings=False), CLASS_CLR),
+                ('a ceiling, ticked: min_clearance', dict(cap, fix_drc_settings=True), MIN_CLR)):
+            quiet(fab_tiers.set_fab_tier_from_config, dict(gui, **extra))
+            check(f'GUI, {what}', abs(fab_floor_clearance_track(bi)[0] - floor) < 1e-9,
+                  str(fab_tiers.get_escalation_policy()[1]))
     finally:
         fab_tiers.set_escalation_policy(*prev)
 
 
 # ------------------------------------------------------------- C/D. routing
 def t_route(tmp):
-    print('C. writeback off, end to end')
+    print("C. the board's own rules kept, end to end")
     inp = stage(tmp, 'in')
     out = os.path.join(tmp, 'off.kicad_pcb')
-    log, summ = route(inp, out, ['--no-fix-drc-settings'])
-    evidence(out, 'routed board (writeback off)')
+    log, summ = route(inp, out, [])
+    evidence(out, 'routed board (own rules)')
     # Grade the shipped copper against the INPUT project, as KiCad would with
     # the project the user kept.
     gdir = os.path.join(tmp, 'grade_off')
@@ -279,11 +286,15 @@ def t_route(tmp):
           f'{n} violation(s)\n' + dlog[dlog.find('FOUND'):][:900] if n else '')
     rows = clearance_rows(summ)
     check('no clearance descent recorded', not rows, str(rows))
-    check('the run says why', '#1262' in log)
+    check('the run says so', "the board's own rules are kept (clearance 0.25" in log)
+    with open(os.path.splitext(out)[0] + '.kicad_pro', encoding='utf-8') as f:
+        shipped = json.load(f)
+    shipped.pop('kicad_routing_tools', None)
+    check('the project ships as it came', shipped == project())
 
-    print('D. writeback on (control)')
+    print('D. a clearance ceiling (control)')
     out2 = os.path.join(tmp, 'on.kicad_pcb')
-    log2, summ2 = route(inp, out2, [])
+    log2, summ2 = route(inp, out2, ['--clearance-ceiling', str(CLASS_CLR)])
     evidence(out2, 'routed board (writeback on)')
     rows2 = clearance_rows(summ2)
     check('the rescue still descends to 0.2125, recorded',

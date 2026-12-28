@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""--escalation board with the DRC-settings writeback OFF floors a rule the
-project leaves out at KiCad's factory value (#1287).
+"""--escalation board stops descents at KiCad's factory value for a rule the
+project leaves out, wherever the project ships as it came (#1287).
 
 ``board_floors_from_rules`` reads an absent or 0 ``rules.min_*`` as unset, and
 under ``board`` an unset key falls through to the fab tier. That is right when
-the writeback runs: it sets the rule to the routed floor. Without it
-(--no-fix-drc-settings, the GUI's "Fix DRC settings after routing" unticked)
+the writeback runs (a --clearance-ceiling beside --escalation board): it sets the
+rule to the routed floor. Where the board's own rules are kept, or with
+--no-fix-drc-settings (the GUI's "Fix DRC settings after routing" unticked),
 the input project ships unchanged, and KiCad grades an absent rule at the
 factory value it loads for it -- min_track_width 0.2 on KiCad 10. Reported:
 a 4-layer board rescued a net at the 0.0889 fab floor and kicad-cli flagged 14
@@ -27,10 +28,10 @@ Checks:
      project at all) and set_fab_tier_from_config (live floors) agree
   D. KICAD_FACTORY_RULES against pcbnew's own DEFAULT_* constants, under
      every KiCad python found (skipped, and said, when there is none)
-  E. END TO END, writeback off: no track descent, FB's copper is never under
-     0.2 mm, and the run says why
-  F. END TO END, writeback on (control): the 0.127 rescue still happens and
-     the output project's min_track_width is lowered to it
+  E. END TO END, the board's own rules kept: no track descent, FB's copper is
+     never under 0.2 mm, and the run says why
+  F. END TO END, a clearance ceiling (control): the 0.127 rescue still happens
+     and the output project's min_track_width is lowered to it
 
     python3 tests/test_1287_board_factory_floor.py
 """
@@ -178,12 +179,13 @@ def t_fronts(tmp):
               and fab_tiers.get_escalation_policy()[1].get('track_width')
               == FACTORY_TRACK, str(f))
         check('...the run says so', '#1287' in said, said.strip())
-        f, _ = quiet(fab_tiers.set_policy_from_args,
-                     NS(no_fix_drc_settings=False, **args), pcb)
-        check('CLI, writeback on: no track floor', 'track_width' not in f, str(f))
-        f, _ = quiet(fab_tiers.set_policy_from_args, NS(**args), pcb)
-        check('CLI, a caller without the flag keeps the writeback-on floors',
-              'track_width' not in f, str(f))
+        for flag in ({}, {'no_fix_drc_settings': False}):
+            f, _ = quiet(fab_tiers.set_policy_from_args, NS(**flag, **args), pcb)
+            check('CLI, no ceiling: the same track floor whatever the flag says',
+                  f.get('track_width') == FACTORY_TRACK, str(f))
+            f, _ = quiet(fab_tiers.set_policy_from_args,
+                         NS(clearance_ceiling=CLR, **flag, **args), pcb)
+            check('CLI, a ceiling, the writeback on: no track floor', 'track_width' not in f, str(f))
         f, _ = quiet(fab_tiers.set_policy_from_args,
                      NS(no_fix_drc_settings=True, **args), bare)
         check('CLI, no project at all: every rule at its factory value',
@@ -196,12 +198,14 @@ def t_fronts(tmp):
         gui = {'escalation': 'board', 'clearance': CLR, 'track_width': 0.15,
                'via_size': 0.6, 'via_drill': 0.3, 'board_floors': live,
                'default_class_clearance': CLR}
-        quiet(fab_tiers.set_fab_tier_from_config, dict(gui, fix_drc_settings=False))
-        g = fab_tiers.get_escalation_policy()[1]
-        f, _ = quiet(fab_tiers.set_policy_from_args,
-                     NS(no_fix_drc_settings=True, **dict(args, track_width=0.15)), pcb)
-        check('GUI, "Fix DRC settings" unticked: the same track floor as the CLI',
-              g.get('track_width') == f.get('track_width') == 0.15, f'{g} vs {f}')
+        for cap, floor in ((None, FACTORY_TRACK), (CLR, 0.15)):
+            quiet(fab_tiers.set_fab_tier_from_config,
+                  dict(gui, fix_drc_settings=False, clearance_ceiling=cap))
+            g = fab_tiers.get_escalation_policy()[1]
+            f, _ = quiet(fab_tiers.set_policy_from_args, NS(
+                no_fix_drc_settings=True, clearance_ceiling=cap, **dict(args, track_width=0.15)), pcb)
+            check(f'GUI, "Fix DRC settings" unticked, ceiling {cap}: the same track floor as the CLI',
+                  g.get('track_width') == f.get('track_width') == floor, f'{g} vs {f}')
     finally:
         fab_tiers.set_escalation_policy(*prev)
 
@@ -275,11 +279,10 @@ def track_rows(summ):
 
 
 def t_route(tmp):
-    print('E. writeback off, end to end')
+    print("E. the board's own rules kept, end to end")
     inp = stage(tmp, 'in')
     out = os.path.join(tmp, 'off.kicad_pcb')
-    log, summ = board1262.route(inp, out, ['--no-fix-drc-settings',
-                                           '--track-width', str(FACTORY_TRACK)])
+    log, summ = board1262.route(inp, out, ['--track-width', str(FACTORY_TRACK)])
     if not summ:
         raise AssertionError('BROKEN TEST: route.py printed no JSON_SUMMARY\n'
                              + log[-1500:])
@@ -294,9 +297,10 @@ def t_route(tmp):
           str((summ.get('design_rules') or {}).get('board_floors')))
     check('the run says why', '#1287' in log)
 
-    print('F. writeback on (control)')
+    print('F. a clearance ceiling (control)')
     out2 = os.path.join(tmp, 'on.kicad_pcb')
-    log2, summ2 = board1262.route(inp, out2, ['--track-width', str(FACTORY_TRACK)])
+    log2, summ2 = board1262.route(inp, out2, ['--track-width', str(FACTORY_TRACK),
+                                              '--clearance-ceiling', str(CLR)])
     if not summ2:
         raise AssertionError('BROKEN TEST: route.py printed no JSON_SUMMARY\n'
                              + log2[-1500:])

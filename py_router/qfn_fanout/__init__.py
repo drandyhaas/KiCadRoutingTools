@@ -3892,6 +3892,7 @@ def main():
     # (#513 item 1: discarding this dict shipped sub-floor vias after the warning).
     for _pname, _pfloor in _pinned_floors.items():
         setattr(args, _pname, _pfloor)
+    args.width = args.track_width       # (one request, two names)
 
     print(f"Parsing {args.pcb}...")
     pcb_data = parse_kicad_pcb(args.pcb)

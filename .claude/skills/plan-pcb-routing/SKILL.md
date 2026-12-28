@@ -697,25 +697,26 @@ manifest routes.
 - **The user's own product rules** (the floors are what their fab or their
   spec allows). The board's minimums ARE the floor, and nothing goes below
   them by default:
-  - `--escalation board` on every step that takes it (`route.py`,
-    `route_diff.py`, `route_planes.py`, `bga_fanout.py`, `qfn_fanout.py`,
-    `awx/route_bus.py`, and `repair_planes.py` if it runs). A descent then stops at the board's own
-    `rules.min_*` (an unset key falls back to the fab tier floor, an unset
-    `min_clearance` to the Default class), a descended via never rings below
-    `min_via_annular_width` (#1579), a via the step sizes itself (no
-    `--via-size` / `--via-drill`) starts at `min_via_diameter`,
-    `min_through_hole_diameter` and that ring (#1775), and a non-Default net
-    never descends below its own class. Under the default `fab` that
-    self-sized via keeps its built-in size, and with `--no-fix-drc-settings`
-    the step names each one below a Board Setup minimum (a WARNING line and
-    `board_setup_vias` in JSON_SUMMARY). `--escalation off` instead when no size may move at all: a
-    net that cannot complete at the requested geometry fails and is reported
-    (only a wide power/impedance net may neck, for at most 2 mm at a pad entry).
-  - `--no-fix-drc-settings` on every one of those steps AND on
-    `place_fanout_clearance.py` (which takes no `--escalation`). The output
-    then ships the input's project as authored, and under `board` a descent
-    stops at what KiCad grades that unchanged project at. (GUI: the Route
-    tab's Escalation choice, and "Fix DRC settings after routing" unticked.)
+  - `--escalation board`, and no `--clearance-ceiling`, on every step that takes it
+    (`route.py`, `route_diff.py`, `route_planes.py`, `bga_fanout.py`,
+    `qfn_fanout.py`, `awx/route_bus.py`, and `repair_planes.py` if it runs). The
+    step then keeps the board's own rules, all of them
+    (docs/configuration.md, "The board's own rules"): every size is raised to what
+    KiCad grades the board at (clearance to the larger of net class and
+    `min_clearance`, the rest to `rules.min_*`, KiCad's factory value for one the
+    project leaves out) and the step says so; a net may be narrowed down to those
+    minimums and no further, and at no smaller clearance; copper keeps
+    `min_hole_clearance` from every other net's hole; and the output ships the
+    input's project as authored. A net that cannot complete so stays open and is named
+    with the rule (`The board's own rules held (...)`, `held_open` in
+    `JSON_SUMMARY.design_rules`). `--escalation off` instead when no size may move at
+    all: a net that cannot complete at the requested geometry fails and is reported
+    (only a wide power/impedance net may neck, for at most 2 mm at a pad entry); it
+    keeps the hole distance too, but draws a size asked for below a minimum as asked.
+  - `--no-fix-drc-settings` on `place_fanout_clearance.py`, which takes no
+    `--escalation`: with `--clearance` omitted it keeps the board's own rules the same
+    way. The routing steps need the flag only with `--escalation off`. (GUI: the Route
+    tab's Escalation choice `board`, which leaves the board's settings alone by itself.)
   - Request no size below the minimum that binds the net. `--track-width`,
     `--via-size` / `--via-drill` come from the Board Setup constraints that
     `list_nets.py --design-rules` prints, not from the fab floor. The
@@ -741,8 +742,7 @@ manifest routes.
     `--clearance` / `--clearance-ceiling` (and the cap pass's `--clearance`)
     OMITTED so each class routes at its own clearance, as the project grades
     it; leave `--hole-to-hole-clearance` / `--board-edge-clearance` omitted
-    too (they then read the board's own). Neither flag above stops an explicit
-    request: it is drawn as asked, floored only at the physical fab floor.
+    too (they then read the board's own).
   - A rule with an `annular_width` constraint prints `.kicad_dru rule '<name>':
     NOT honoured (annular_width ...)` at the start of a routing step, whatever
     the vias are: a step that was given no via size holds it, an explicit
@@ -798,6 +798,12 @@ manifest routes.
     names every size floor broken, with a count of the tracks, vias or holes
     below it (verdict UNSOUND). On these rules this form gates DONE ("Stop
     conditions"); with the flags above it should read nothing relaxed.
+  - KiCad has the last word, by the project the board came with:
+    `python3 -X utf8 py_router/closing_grade.py <routed> --given <input board>` (the
+    finishing command prints the same). On these rules it must read `finds no error of
+    the route's making`, or name only the three kinds that docs/configuration.md, "The
+    board's own rules", lists. Then tell the user what the rules cost: the nets left
+    open, each with the rule that held it, and ask whether that rule may give.
 
 ### Read the board's design rules and pass them to the CLI
 
@@ -838,7 +844,7 @@ for fine-pitch boards (#111/#115):**
 The list below is written for **aspirational rules** (the decision above).
 On the **user's own rules**, read every "fab floor" in it as the board's own
 Board Setup minimum, leave the clearance flags omitted, and carry
-`--escalation board` (or `off`) and `--no-fix-drc-settings` on every step:
+`--escalation board` (or `off` with `--no-fix-drc-settings`) on every step:
 nothing here licenses going below the board's minimums on such a board.
 
 Use the printed flags as-is:
@@ -960,8 +966,8 @@ Use the printed flags as-is:
   not lower the class a dropped ball sits in (#1529) (never below it — the floor is the rule the human
   board passes DRC against, so tightening board-wide is manufacturable and needs
   no rule-area settings). That retry is for aspirational rules: on the user's
-  own rules, under `--no-fix-drc-settings`, a ceiling below a net class routes
-  copper the unchanged project grades as clearance violations, so it is a
+  own rules a ceiling says that the net classes do not count, and the board's
+  own project grades its copper as clearance violations, so it is a
   descent to put to the user (Whose rules, above). If still short, also try the smaller **fine-pitch escape
   via** (below) and/or a narrower `--track-width` toward the floor. Do not proceed
   to signal routing with `failed > 0` unexpected — those balls are dropped from the
@@ -2519,8 +2525,8 @@ spells it that way.
    What the writeback lowered is disclosed by route.py's `Design rules [...]`
    line and counted by `check_complete.py` (per floor, against the recorded
    `fab_floor_origin`, or `--authored-from <input>`). On the user's own
-   rules, skip item 1: route at the board's minimums with
-   `--no-fix-drc-settings`.
+   rules, skip item 1: route at the board's own rules with
+   `--escalation board`.
    **EXCEPTION — `--hole-to-hole-clearance` does NOT clamp**: route.py
    board-derives h2h only when the flag is OMITTED and honors an explicit
    value verbatim, while `check_drc` pins its grade UP to the board's
@@ -3967,7 +3973,8 @@ python3 -X utf8 py_router/autoroute.py board_final.kicad_pcb board_finished.kica
 
 `--given` is the board the chain STARTED from, as the user has it: its own tracks
 stay as they are drawn, every other may be straightened. Add `--board-rules` on
-the user's own rules (Step 4, "Whose rules"). What it does, in this order, each
+the user's own rules (Step 4, "Whose rules"): every step of it then keeps them, and
+the project. What it does, in this order, each
 step graded and kept only where no net more is open and no violation more stands:
 
 | Step | What it does | Why now |
@@ -3989,7 +3996,8 @@ before it. Then run `check_connected` and `check_drc` on its output, and
 board.kicad_pcb`: every track the chain laid runs at 0, 45 or 90 degrees, and each it
 lists is a defect to report. Report its last lines as they stand, whatever the rules: which
 rules of the board it was routed finer than and how far (`routed to a fab's limits ...`),
-and what KiCad finds by the rules the board came with. Never report a "0 DRC" alone where rules were relaxed. The finishing command writes
+what KiCad finds by the rules the board came with, and each net left open with the rules
+that held it. Never report a "0 DRC" alone where rules were relaxed. The finishing command writes
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
 its `AUTOROUTE_SUMMARY` names the supplies left in tracks thinner than asked of
 them (`thin_supplies`) and where (`places`: how long, how narrow, at which pad): one
@@ -4180,8 +4188,8 @@ boards stay 100% connected at every setting — the win is via count and balance
 
 **Scope: aspirational rules only** (Step 4, "Whose rules does the project
 hold?"). On the user's own product rules the board's `min_track_width` IS the
-floor: route at it with `--escalation board` (or `off`) and
-`--no-fix-drc-settings`, and put any thinner track to the user as a decision.
+floor: route at it with `--escalation board`, and put any thinner track to the
+user as a decision.
 
 **`track_width` and `via_diameter` are NOT DRC floors** (Step 4), and — this is
 the subtlety — **the fab floor is NOT the board's `min_track_width` constraint

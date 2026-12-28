@@ -37,37 +37,36 @@ orthogonal to the tier and bounds every descent site in the engine:
                failure names the allowance and the edge's span. A power net's under-width copper is in the ledger
                (route.py's ``power copper shipped under width`` row), so
                ``--strict-sizes`` still sees it.
-  - ``board``  a failing net may be retried narrower / with a smaller
-               via / tighter clearance, down to the BOARD'S OWN declared floors
-               (Board Setup ``rules.min_*``). A key the board leaves unset
-               falls back to the fab tier floor for that key, except clearance,
-               which falls back to the Default class (#1160). Non-Default nets
-               never descend below their own class (``GridRouteConfig.
-               rule_floors``). What KiCad then accepts depends on the project
-               writeback:
-                 * WITH it (the default), a clearance descent below the
-                   Default class lowers the OUTPUT project's Default class to
-                   the clearance used, so the descended copper is DRC-clean
-                   against the project it ships with -- not against the input
-                   project when ``rules.min_clearance`` sits below the Default
-                   class.
-                 * WITHOUT it (``--no-fix-drc-settings``, or the GUI's "Fix DRC
-                   settings after routing" unticked) the project is left as it
-                   was, so every floor is what KiCad grades the INPUT project
-                   at. A rule the project leaves out is graded at KiCad's
-                   factory value (``KICAD_FACTORY_RULES``: track 0.2, via
-                   0.5 / drill 0.3, hole-to-hole 0.25, copper-to-edge 0.5;
-                   #1287, :func:`graded_board_floors`), and the clearance
-                   floor is the Default class, floored at
-                   ``rules.min_clearance`` (#1262,
-                   :func:`floor_board_clearance_at_class`). A run whose own
-                   request is already below one of these (an explicit
-                   ``--clearance`` / ``--clearance-ceiling``, a
-                   ``--track-width`` under the floor) keeps the request as
-                   that key's floor, and nothing of that key descends.
-                   ``.kicad_dru`` layer rules and pad clearance overrides keep
-                   their usual precedence: they replace the base clearance
-                   where they apply.
+  - ``board``  THE BOARD'S OWN RULES ARE KEPT (:func:`keeps_board_rules`): of
+               two values the stricter one holds, and what KiCad grades the
+               INPUT project at is never gone below.
+                 * Every size the run is given is raised to it
+                   (:func:`enforce_fab_floors`): clearance to the Default class
+                   floored at ``rules.min_clearance``, the other sizes to Board
+                   Setup's ``rules.min_*``. A rule the project leaves out counts
+                   at KiCad's factory value (``KICAD_FACTORY_RULES``: track 0.2,
+                   via 0.5 / drill 0.3, hole-to-hole 0.25, copper-to-edge 0.5;
+                   :func:`graded_board_floors`).
+                 * A failing net may be retried narrower / with a smaller via
+                   down to those values and no further, and at no smaller
+                   clearance. One that cannot complete stays open and is named
+                   with the rule (``design_rules.held_open_rows``).
+                 * Copper keeps Board Setup's distance from another net's holes
+                   (``DesignRules._keep_board_holes``; under ``off`` too).
+                 * The project is not written down to what was routed, as with
+                   ``--no-fix-drc-settings``: the output keeps the input's.
+               With a ``--clearance-ceiling`` the classes do not count, by the
+               operator's word, and the policy only bounds the descents: down to
+               the declared ``rules.min_*`` (a key the board leaves unset falls
+               back to the fab tier floor, clearance to the Default class,
+               #1160; a minimum the run's own request is below is stale), and
+               the writeback lowers the project to what was routed. With
+               ``--no-fix-drc-settings`` beside the ceiling every floor is what
+               KiCad grades the input project at (#1262, #1287), and a request
+               already below one keeps the request as that key's floor.
+               ``.kicad_dru`` layer rules and pad clearance overrides keep their
+               usual precedence either way: they replace the base clearance
+               where they apply.
   - ``fab``    (default) additionally may go below the board's floors down to
                the fab tier floor (the pre-#857 reach), disclosed.
 
@@ -240,6 +239,13 @@ _INSTALLED = object()
 #: the floors dict it returns; :func:`set_escalation_policy` reads it off.
 RULE_CLEARANCE_KEY = 'rule_clearance'
 
+#: None, or for a run that keeps the board's own rules
+#: (:func:`keeps_board_rules`) its floors that are no FLOOR_KEYS key
+#: (:func:`own_rule_floors`), and the key the floors dict carries them under,
+#: read off the same way.
+_OWN_RULES = None
+OWN_RULES_KEY = 'own_rules'
+
 # The per-run LEDGER: what went below a requested size, where, and by how much.
 _LEDGER = {'narrowed': [], 'fab_tier': [], 'ceiling_lowered': {}}
 
@@ -264,11 +270,14 @@ def set_escalation_policy(policy, board_floors=None, writeback=True):
     (a FLOOR_KEYS dict, e.g. from ``design_rules.board_floor_dict``). Resets
     the per-run ledger: this marks the start of a run. A
     :data:`RULE_CLEARANCE_KEY` entry is the floor of rule- and class-set
-    clearances (:func:`rule_fab_floors`, #1630). ``writeback`` is whether the
-    run's DRC-floor writeback will run (:func:`project_writeback`, #1775)."""
+    clearances (:func:`rule_fab_floors`, #1630), an :data:`OWN_RULES_KEY`
+    entry says the run keeps the board's own rules. ``writeback`` is whether
+    the run's DRC-floor writeback will run (:func:`project_writeback`,
+    #1775)."""
     global _ESCALATION, _BOARD_FLOORS, _BOARD_RULE_CLEARANCE, _WRITEBACK
-    global _VIA_HOLE_CLEARANCE, _BOARD_FLOORS_READ
-    _WRITEBACK = bool(writeback)
+    global _VIA_HOLE_CLEARANCE, _BOARD_FLOORS_READ, _OWN_RULES
+    _OWN_RULES = (board_floors or {}).get(OWN_RULES_KEY) or None
+    _WRITEBACK = bool(writeback) and not _OWN_RULES
     # #1914: a run installs its own copper-to-hole pair after this call (the
     # two fronts' setters do); one run's pair never carries into the next.
     _VIA_HOLE_CLEARANCE = None
@@ -318,6 +327,8 @@ def get_escalation_policy():
     floors = dict(_BOARD_FLOORS)
     if _BOARD_RULE_CLEARANCE is not None:
         floors[RULE_CLEARANCE_KEY] = _BOARD_RULE_CLEARANCE
+    if _OWN_RULES:
+        floors[OWN_RULES_KEY] = dict(_OWN_RULES)
     return (_ESCALATION, floors)
 
 
@@ -335,26 +346,44 @@ def board_minimum_held(key, declared):
     return declared
 
 
+def own_rules_asked(policy, clearance_ceiling=None):
+    """Does a run at this policy keep the board's own rules: ``board``, unless
+    a ``--clearance-ceiling`` says that the net classes do not count. The one
+    reading of it, for both fronts."""
+    return policy == 'board' and clearance_ceiling is None
+
+
+def keeps_board_rules():
+    """True when this run keeps the board's own rules
+    (:func:`own_rules_asked`): of two values the stricter one holds, the
+    project ships as it came, and what KiCad grades it at is gone below by
+    nothing the run lays."""
+    return bool(_OWN_RULES)
+
+
 def rules_are_promised():
-    """True under ``--escalation off``: the run promised the input board's
-    declared rules. The DRC writeback still records what the RUN asked for
-    (an explicit ``--clearance``, ``--clearance-ceiling``, ``--track-width``,
-    via size) and the copper it added, but never lowers a floor to an object
-    the input already held below it (``fix_kicad_drc_settings.RunMinima``)."""
-    return _ESCALATION == 'off'
+    """True when the run promised the input board's declared rules: under
+    ``--escalation off``, and where it keeps the board's own rules
+    (:func:`keeps_board_rules`). Under ``off`` the DRC writeback still records
+    what the RUN asked for (an explicit ``--clearance``,
+    ``--clearance-ceiling``, ``--track-width``, via size) and the copper it
+    added, but never lowers a floor to an object the input already held below
+    it (``fix_kicad_drc_settings.RunMinima``)."""
+    return _ESCALATION == 'off' or keeps_board_rules()
 
 
 def routes_to_graded_rules():
     """True when the router must route to the rules KiCad grades the INPUT
     board at -- the declared rule, else KiCad's factory value -- because no
     writeback will lower them to what was routed (``--no-fix-drc-settings``)
-    or the run promised them (``--escalation off``)."""
+    or the run promised them (:func:`rules_are_promised`)."""
     return (not project_writeback()) or rules_are_promised()
 
 
 def project_writeback():
     """True when this run's DRC-floor writeback will run (the default), False
-    under ``--no-fix-drc-settings`` or the GUI's box unticked (#1775)."""
+    under ``--no-fix-drc-settings`` or the GUI's box unticked (#1775), and
+    where the run keeps the board's own rules."""
     return _WRITEBACK
 
 
@@ -449,17 +478,22 @@ def graded_board_floors(rules, announce=False):
     if announce and factory:
         print(f"  --escalation board, project writeback off: the project leaves "
               f"{len(factory)} rule(s) unset, which KiCad grades at its factory "
-              f"value ({', '.join(factory)}); descents stop there (#1287)")
+              f"value ({', '.join(factory)}); nothing goes below it (#1287)")
     return out
+
+
+def _default_class_value(proj, key):
+    """``key`` of the Default net class in a .kicad_pro dict, or None."""
+    for cls in ((proj or {}).get('net_settings') or {}).get('classes') or ():
+        if cls.get('name') == 'Default':
+            v = cls.get(key)
+            return float(v) if isinstance(v, (int, float)) and v > 0 else None
+    return None
 
 
 def project_default_class_clearance(proj):
     """The Default net class's clearance in a .kicad_pro dict, or None."""
-    for cls in ((proj or {}).get('net_settings') or {}).get('classes') or ():
-        if cls.get('name') == 'Default':
-            v = cls.get('clearance')
-            return float(v) if isinstance(v, (int, float)) and v > 0 else None
-    return None
+    return _default_class_value(proj, 'clearance')
 
 
 def graded_default_clearance(min_clearance, default_class_clearance):
@@ -532,6 +566,66 @@ def floor_board_clearance_at_class(floors, graded_clearance,
                   f"the unchanged project's Default nets at (was "
                   f"{'unset' if prev is None else f'{prev:g} mm'}; #1262)")
     return out
+
+
+#: KiCad's factory clearance of the Default net class (mm): what it grades a
+#: Default net at where the project declares none (a board with no project).
+KICAD_FACTORY_CLASS_CLEARANCE = 0.2
+
+
+def own_rule_floors(graded_floors, graded_clearance, pair_gap=None):
+    """The floors of a run that keeps the board's own rules
+    (:func:`keeps_board_rules`): what KiCad grades the input project at,
+    whatever the run is asked for. ``graded_floors`` are the Board Setup
+    minimums (:func:`graded_board_floors`; the GUI's live ones),
+    ``graded_clearance`` the clearance of a Default net
+    (:func:`graded_default_clearance`), ``pair_gap`` the Default class's
+    diff-pair gap: a pair's own gap below its clearance is the clearance KiCad
+    grades its two sides at. Under :data:`OWN_RULES_KEY` the dict carries the
+    floors that are no FLOOR_KEYS key."""
+    clearance = graded_clearance or max(KICAD_FACTORY_CLASS_CLEARANCE,
+                                        (graded_floors or {}).get('clearance') or 0.0)
+    out = floor_board_clearance_at_class(graded_floors, clearance, announce=False)
+    least = out.get(RULE_CLEARANCE_KEY, out['clearance'])
+    out[OWN_RULES_KEY] = {'least_clearance': least, 'annular': out.get('annular', 0.0),
+                          'diff_pair_gap': max(least, min(float(pair_gap or clearance),
+                                                          clearance))}
+    return out
+
+
+def own_rule_floor(name, floors=None):
+    """The least a run that keeps the board's own rules may be given for the
+    routing parameter ``name`` (``_PARAM_FLOOR_KEY``'s names), or None: the
+    run keeps none, or the board states none. ``floors`` is an
+    :func:`own_rule_floors` dict, else this run's installed one."""
+    own = floors.get(OWN_RULES_KEY) if floors is not None else _OWN_RULES
+    if not own:
+        return None
+    if name in own:
+        return own[name]
+    return (_BOARD_FLOORS if floors is None else floors).get(_PARAM_FLOOR_KEY.get(name))
+
+
+def own_rule_raise_line(name, val, floor):
+    """The line saying ``name`` was raised to the board's own rule, on both
+    fronts."""
+    return (f"  --escalation board: --{name.replace('_', '-')} {val:g} is below the "
+            f"{floor:g} mm the board's own rules ask; routing at {floor:g}")
+
+
+def own_rules_line(floors, hole_clearance=None):
+    """The one line that says what a run that keeps the board's own rules
+    holds everything to (:func:`own_rule_floors`), beside the copper-to-hole
+    distance ``hole_clearance``."""
+    said = [f"{word} {floors[key]:g}" for key, word in (
+        ('clearance', 'clearance'), ('track_width', 'track'), ('via_diameter', 'via'),
+        ('via_drill', 'hole'), ('annular', 'ring'), ('hole_to_hole', 'hole to hole'),
+        ('board_edge', 'copper to edge')) if floors.get(key)]
+    if hole_clearance:
+        said.append(f"copper to hole {hole_clearance:g}")
+    return ("  --escalation board: the board's own rules are kept ("
+            + ', '.join(said) + " mm at the least): nothing is laid below them, and the "
+            "project is not written down to what was routed")
 
 
 def floor_board_rules_at_graded(floors, requested, announce=True):
@@ -1360,7 +1454,8 @@ def fab_floor_pin_warning(name, val, floor):
 
 def enforce_fab_floors(copper_layer_count, tier=None, overrides=None,
                        board_ring=_INSTALLED, thickness=_INSTALLED,
-                       announce=True, via_explicit=False, **params):
+                       announce=True, via_explicit=False, own=_INSTALLED,
+                       **params):
     """CLI guard: pin any routing parameter that is below the PHYSICAL fab
     floor (``fab_floor_for_param`` -> ``physical_fab_floor``: the advanced rung,
     or the ``--fab-overrides`` file) UP to that floor, warn, and keep running
@@ -1375,18 +1470,24 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None,
     (``via_explicit``: both --via-size and --via-drill given), at the ring
     the pair itself asked for.
 
+    A run that keeps the board's own rules (:func:`keeps_board_rules`) is the
+    other one: each size is raised to them as well, and said.
+
     Each CLI passes the params it accepts (track_width, clearance,
     clearance_ceiling, via_size, via_drill, hole_to_hole_clearance); None values
     skip. Returns a
     ``{param_name: pinned_floor}`` dict of the clamps applied (empty if all in
     range) so the caller can write the pinned values back onto its parsed args.
 
-    ``board_ring`` and ``thickness`` default to this run's installed board
-    floors and thickness; a planner predicting a step passes its own (the
+    ``board_ring``, ``thickness`` and ``own`` (the floors dict of a run that
+    keeps the board's own rules, None for one that does not) default to this
+    run's installed ones; a planner predicting a step passes its own (the
     floors from :func:`policy_floors_from_args`) with ``announce`` False, so
     the prediction runs this same code and changes no process state."""
     if board_ring is _INSTALLED:
         board_ring = _BOARD_FLOORS.get('annular')
+    if own is _INSTALLED:
+        own = get_escalation_policy()[1] if keeps_board_rules() else None
     say = print if announce else (lambda *a, **k: None)
     pinned = {}
     for name, val in params.items():
@@ -1397,6 +1498,10 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None,
         if floor is not None and val < floor - 1e-9:
             say(fab_floor_pin_warning(name, val, floor))
             pinned[name] = floor
+        least = own_rule_floor(name, own) if own else None
+        if least and pinned.get(name, val) < least - 1e-9:
+            say(own_rule_raise_line(name, val, least))
+            pinned[name] = least
     # #1433 + #2113: the via pair as both fronts draw it, through the one
     # rule (resolve_via_pair): each value floored, the size grown to keep a
     # ring round the drill, and the board's ring held once a value is pinned.
@@ -1406,22 +1511,27 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None,
         pair = resolve_via_pair(params.get('via_size'), params.get('via_drill'),
                                 copper_layer_count, tier, overrides,
                                 board_ring=board_ring, thickness=thickness,
-                                explicit=via_explicit)
-        line = via_ring_pin_warning(vs, vd, pair, board_ring)
+                                explicit=via_explicit, own=own)
+        line = via_ring_pin_warning(vs, vd, pair, board_ring, own=bool(own))
         if line:
             say(line)
             pinned['via_size'] = pair.size
     return pinned
 
 
-def via_ring_pin_warning(vs, vd, pair, board_ring):
+def via_ring_pin_warning(vs, vd, pair, board_ring, own=False):
     """The line saying a via pair's SIZE grew to hold an annular ring (#1433,
     #2113), or None when it did not: ``vs``/``vd`` the pair after each value's
     own floor, ``pair`` what :func:`resolve_via_pair` drew, ``board_ring`` the
-    board ring the run holds. Both fronts say it in these words
-    (enforce_fab_floors, the GUI's ``_effective_via_size``)."""
+    board ring the run holds, ``own`` whether it keeps the board's own rules.
+    Both fronts say it in these words (enforce_fab_floors, the GUI's
+    ``_effective_via_size``)."""
     if pair.size is None or vs is None or not pair.size > vs + 1e-12:
         return None
+    if own:
+        return (f"  --escalation board: --via-size {vs:g} round a {vd:g} hole leaves a ring "
+                f"of {(vs - vd) / 2.0:.4g} mm, below the {pair.ring:.4g} mm the board's own "
+                f"rules ask; routing at {pair.size:g}")
     if pair.board_ring is not None and pair.board_ring > (pair.fab_ring or 0.0):
         why = (f"{pair.ring:.4g} mm the board's min_via_annular_width "
                f"declares" if pair.board_ring >= (board_ring or 0.0) - 1e-9 else
@@ -1449,7 +1559,7 @@ ViaPair = collections.namedtuple(
 
 def resolve_via_pair(via_size, via_drill, copper_layer_count, tier=None,
                      overrides=None, board_ring=None, thickness=_INSTALLED,
-                     explicit=False):
+                     explicit=False, own=None):
     """The via a run draws for an ASKED pair -- the one rule both fronts call
     (``enforce_fab_floors`` on the CLIs, ``_effective_via_size`` in the GUI),
     whether the pair was given explicitly or read off the board's Default
@@ -1471,6 +1581,9 @@ def resolve_via_pair(via_size, via_drill, copper_layer_count, tier=None,
        other sizes. So the ring held is max(fab ring, min(board ring, asked
        ring)). A class or self-sized pair holds the board ring as declared
        (#1775 raises such a via to it under ``board``).
+    5. A run that keeps the board's own rules (``own``, its
+       :func:`own_rule_floors`) raises each value to the board's minimum too,
+       and every pair holds the board ring, asked for or not.
 
     ``board_ring`` is the ring as the run's floors hold it (the CLIs'
     installed board floors; the GUI reads the same off the live board).
@@ -1478,9 +1591,10 @@ def resolve_via_pair(via_size, via_drill, copper_layer_count, tier=None,
     def _floored(name, val):
         if val is None:
             return None
-        floor = fab_floor_for_param(name, copper_layer_count, tier, overrides,
-                                    thickness=thickness)
-        return floor if floor is not None and val < floor - 1e-9 else val
+        floor = max(fab_floor_for_param(name, copper_layer_count, tier, overrides,
+                                        thickness=thickness) or 0.0,
+                    (own_rule_floor(name, own) or 0.0) if own else 0.0)
+        return floor if val < floor - 1e-9 else val
 
     size = _floored('via_size', via_size)
     drill = _floored('via_drill', via_drill)
@@ -1489,8 +1603,10 @@ def resolve_via_pair(via_size, via_drill, copper_layer_count, tier=None,
               if v != asked}
     fab_ring = min_via_annular_ring(copper_layer_count, tier, overrides,
                                     thickness=thickness)
-    held = float(board_ring) if pinned and board_ring else None
-    if held is not None and explicit:
+    if own:
+        board_ring = own.get('annular')
+    held = float(board_ring) if (pinned or own) and board_ring else None
+    if held is not None and explicit and not own:
         held = min(held, (float(via_size) - float(via_drill)) / 2.0)
         if held <= 0:
             held = None   # the pair asked for no ring: the fab's alone
@@ -2182,16 +2298,16 @@ def add_fab_tier_args(parser, *, include_escalation=True):
                  "power/impedance net may still neck for at most "
                  f"{defaults.PAD_ENTRY_NECK_MM:g} mm of path at a pad entry), and the "
                  "DRC writeback never lowers a declared rule to an object the "
-                 "input already held below it. 'board': "
-                 "down to the board's own declared floors (Board Setup rules.min_*; "
-                 "an unset key falls back to the fab tier floor, an unset "
-                 "min_clearance to the Default class). That is what KiCad's DRC "
-                 "accepts once the output project's Default class is lowered to "
-                 "the clearance used, which the DRC-settings writeback does; with "
-                 "--no-fix-drc-settings the project is left as it was, so "
-                 "descents stop at what KiCad grades it at: a rule it leaves "
-                 "out at KiCad's factory value (#1287), clearance at the "
-                 "Default class floored at min_clearance (#1262). 'fab': down to "
+                 "input already held below it. 'board': the board's own rules are "
+                 "kept: every size is raised to what KiCad grades the input at (the "
+                 "net class's clearance, Board Setup's rules.min_* for the rest, "
+                 "KiCad's factory value for one the project leaves out), copper "
+                 "keeps Board Setup's distance from holes, a net may be narrowed "
+                 "down to those minimums and no further, one that cannot complete "
+                 "stays open and is named with the rule, and the output keeps the "
+                 "input's project as it is. With --clearance-ceiling the net classes "
+                 "do not count, and 'board' only bounds how far a net may be "
+                 "narrowed: at the board's own minimums. 'fab': down to "
                  "the fab tier floor, below the board's own minimums. Every "
                  "descent is counted in JSON_SUMMARY design_rules.")
         parser.add_argument(
@@ -2240,6 +2356,7 @@ def set_fab_tier_from_config(config):
     requested = {k: config.get(k) for k in ('track_width', 'clearance', 'via_size',
                                             'via_drill', 'hole_to_hole_clearance',
                                             'board_edge_clearance')}
+    own = own_rules_asked(policy, config.get('clearance_ceiling'))
     if policy == 'board':
         floors = board_policy_floors(
             policy, declared, requested,
@@ -2247,7 +2364,10 @@ def set_fab_tier_from_config(config):
             # Default class already (swig_gui._board_floor_dict, #1160).
             graded_default_clearance(declared.get('clearance'),
                                      config.get('default_class_clearance')),
-            writeback=bool(config.get('fix_drc_settings', True)))
+            writeback=bool(config.get('fix_drc_settings', True)),
+            own_rules=own, pair_gap=config.get('default_class_pair_gap'))
+        if own:
+            print(own_rules_line(floors, config.get('hole_clearance')))
     else:
         floors = drop_stale_board_floors(declared, requested)
     set_escalation_policy(policy, floors,
@@ -2323,9 +2443,16 @@ def set_policy_from_args(args, pcb_path=None):
     ``pcb_path`` (stdlib JSON read; no parser). ``--no-fix-drc-settings``
     (``args.no_fix_drc_settings``) means the project writeback will not run:
     see :func:`board_policy_floors`. Call it after ``args.clearance`` is
-    resolved (the run's clearance is the request the floor is capped at)."""
+    resolved (the run's clearance is the request the floor is capped at).
+    A run that keeps the board's own rules (:func:`own_rules_asked`) writes
+    none either: ``args.no_fix_drc_settings`` is set for the main's own
+    writeback to read, and :func:`enforce_fab_floors`, which every main calls
+    next, raises its sizes."""
     floors = policy_floors_from_args(args, pcb_path)
     policy = getattr(args, 'escalation', None) or DEFAULT_ESCALATION
+    if floors.get(OWN_RULES_KEY):
+        args.no_fix_drc_settings = True
+        print(own_rules_line(floors, board_hole_clearance(pcb_file=pcb_path)))
     writeback = not getattr(args, 'no_fix_drc_settings', False)
     set_escalation_policy(policy, floors, writeback=writeback)
     set_board_thickness(board_thickness_of_file(pcb_path))      # #502
@@ -2337,6 +2464,17 @@ def set_policy_from_args(args, pcb_path=None):
     return floors
 
 
+def keep_board_rules(pcb_path, clearance):
+    """For a step on the finished board that is told the ``clearance`` of a
+    board that keeps its own rules (the --clearance of pull_straight.py,
+    match_lengths.py, switch_patches.py): installs that policy
+    (:func:`keeps_board_rules`), as a routing step's --escalation board does,
+    and returns the clearance held at the board's own."""
+    from types import SimpleNamespace
+    set_policy_from_args(SimpleNamespace(escalation='board', clearance=clearance), pcb_path)
+    return max(float(clearance), own_rule_floor('clearance'))
+
+
 def policy_floors_from_args(args, pcb_path=None, announce=True):
     """The board floors :func:`set_policy_from_args` installs, computed
     without installing them: ``args`` is anything carrying the CLI's
@@ -2345,7 +2483,7 @@ def policy_floors_from_args(args, pcb_path=None, announce=True):
     at through the same code. ``announce`` False says nothing."""
     import json
     floors = {}
-    graded = None
+    graded = gap = None
     rules = {}
     if pcb_path:
         pro = os.path.splitext(pcb_path)[0] + '.kicad_pro'
@@ -2373,6 +2511,7 @@ def policy_floors_from_args(args, pcb_path=None, announce=True):
                           f"board minimum; the board's own is {_mc:g} mm (#1369)")
             floors = board_floors_from_rules(_declared, dflt)
             graded = graded_default_clearance(rules.get('min_clearance'), dflt)
+            gap = _default_class_value(proj, 'diff_pair_gap')
         except (OSError, ValueError, AttributeError):
             # No readable project: KiCad grades such a board at its factory
             # values, which is what graded_board_floors({}) answers.
@@ -2380,14 +2519,15 @@ def policy_floors_from_args(args, pcb_path=None, announce=True):
             graded = None
             rules = {}
     policy = getattr(args, 'escalation', None) or DEFAULT_ESCALATION
-    writeback = not getattr(args, 'no_fix_drc_settings', False)
+    own = own_rules_asked(policy, getattr(args, 'clearance_ceiling', None))
+    writeback = not getattr(args, 'no_fix_drc_settings', False) and not own
     return board_policy_floors(
         policy, floors, {k: getattr(args, k, None) for k in _REQUEST_FLOOR_KEY},
         graded, writeback=writeback,
         graded_floors=(graded_board_floors(rules, announce=announce)
                        if pcb_path and policy == 'board' and not writeback
                        else None),
-        announce=announce)
+        announce=announce, own_rules=own, pair_gap=gap)
 
 
 def board_thickness_of_file(pcb_path):
@@ -2406,12 +2546,17 @@ def board_thickness_of_file(pcb_path):
 
 
 def board_policy_floors(policy, floors, requested, graded_clearance,
-                        writeback=True, graded_floors=None, announce=True):
+                        writeback=True, graded_floors=None, announce=True,
+                        own_rules=False, pair_gap=None):
     """The floors ``--escalation board`` bounds descents at, for ONE run --
     shared by the CLI (:func:`set_policy_from_args`) and the GUI
     (:func:`set_fab_tier_from_config`) so the two fronts cannot disagree.
 
-    Under any other policy the floors pass through. Under ``board`` with the
+    Under any other policy the floors pass through. A run that keeps the
+    board's own rules (``own_rules``, :func:`own_rules_asked`) has what KiCad
+    grades the input project at for its floors, whatever it is asked for
+    (:func:`own_rule_floors`, with the Default class's ``pair_gap``). The rest
+    is ``board`` under a clearance ceiling. With the
     project ``writeback``, a declared minimum the run's own request is
     already below is stale (:func:`drop_stale_board_floors`). When the
     writeback will not run, every floor is what KiCad grades the unchanged
@@ -2424,6 +2569,9 @@ def board_policy_floors(policy, floors, requested, graded_clearance,
     ``graded_clearance`` (:func:`floor_board_clearance_at_class`, #1262)."""
     if policy != 'board':
         return dict(floors or {})
+    if own_rules:
+        return own_rule_floors(floors if graded_floors is None else graded_floors,
+                               graded_clearance, pair_gap)
     if writeback:
         return drop_stale_board_floors(floors, requested, announce=announce)
     out = floor_board_rules_at_graded(

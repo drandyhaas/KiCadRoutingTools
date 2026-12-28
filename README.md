@@ -247,9 +247,10 @@ plugin's **Auto › Autorouter** tab runs the same script on the open board.
 
 When a board needs steps `autoroute.py` does not take -- impedance control, matching by
 the time a signal takes, ground vias beside the signals' vias, a particular plane map -- run
-the tools yourself, the kind of chain `/plan-pcb-routing` plans. (Net classes that are real
-requirements it keeps with `--board-rules`, and keep-away rules it reads from the
-board's design brief.)
+the tools yourself, the kind of chain `/plan-pcb-routing` plans. (Net classes and Board
+Setup rules that are real requirements it keeps with `--board-rules`, at the price of
+[nets left open](docs/configuration.md#the-boards-own-rules---escalation-board) where they
+leave no room, and keep-away rules it reads from the board's design brief.)
 
 If the parts need placement, place them first by their functional groups (see the
 [placement guide](py_placer/placement/README.md)) and use the placed board as

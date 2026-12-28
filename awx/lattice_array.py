@@ -2039,7 +2039,7 @@ def plan_twin_joins(pcb, ref, twin, rules):
         for L_, ps in legs:
             for p0, p1 in zip(ps, ps[1:]):
                 tracks.append({'start': p0, 'end': p1, 'width': w, 'layer': L_, 'net_id': n})
-        vias.append({'x': via[0], 'y': via[1], 'size': vs, 'drill': vd, 'layers': cu_pair, 'net_id': n})
+        vias.append({'x': via[0], 'y': via[1], 'size': rules.get('via_drawn', vs), 'drill': vd, 'layers': cu_pair, 'net_id': n})
     return tracks, vias
 
 
