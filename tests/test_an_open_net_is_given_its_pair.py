@@ -17,7 +17,7 @@ were laid again singly from end to end: of the 16 mm of a memory's clock pair on
 5. WHOLE, WHEN THAT DID NOT DO: with a net still open after all of them, a pair is taken up whole and its nets routed as single ones, one last time: the one
    without which the plan of that pass leaves the fewest nets open, and fewer than are (autoroute.Chain.plan_leaves, asked in seconds). A pair takes room
    along its whole way: on a small module with five nets open that closed three, where the stretch round their pads closed none. It ships with fewer nets
-   open alone. Never a pair with a track of the board the chain began with, a locked one, one
+   open alone, and where it does, the passes from the best board go on. Never a pair with a track of the board the chain began with, a locked one, one
    matched in length or with an impedance on record. The run names the pair and how much of it runs side by side afterwards.
 """
 import contextlib
@@ -270,6 +270,12 @@ got = passes({**left, 'route_floor': g('V', 'W'), 'route_floor_p2': g('V', 'W')}
 check('5. none helps on the best board, one does on the best of another size with as many nets open: from there', got[1][-1] == ('route_unpaired', 'route_floor without B_N B_P') and got[0] == 'route_unpaired', (got[1], got[4].planned))
 got = passes({**left, 'route_floor': g('V', 'W', 'X'), 'route_floor_p2': g('V', 'W', 'X')}, {}, sizes=2, plans={'route_floor without B_N B_P': []})
 check('5. ...one with more open is not asked', got[1][-1][0] == 'route_floor_p2' and not [b for b, _a in got[4].planned if 'floor' in b], (got[1], got[4].planned))
+got = passes({**left, 'route_unpaired': [g('S'), g()]}, {}, plans={**plans, 'route_unpaired without B_N B_P': [], 'route_unpaired without A_N A_P': []})
+check('5. it joined a net: the passes from the best board go on, and the next pair is asked for the nets still open; one that is given up already is not', got[1][-2:] == [('route_unpaired', 'route_p2 without A_N A_P'), ('route_unpaired', 'route_unpaired without B_N B_P')]
+      and got[0] == 'route_unpaired 2' and got[4].given_up == {'route_unpaired': [('A_P', 'A_N')], 'route_unpaired 2': [('A_P', 'A_N'), ('B_P', 'B_N')]}, (got[1], got[4].given_up))
+got = passes({**left, 'route_last': g()}, {'route_unpaired': {'way': ['S'], 'without': [['B_P', 'B_N', [[5, 10]]]]}}, plans=plans)
+check('5. ...what a pass from there lays has that pair given up too, and is not asked for its stretch', got[1][-1] == ('route_last', 'route_unpaired without a stretch') and got[4].given_up.get('route_last') == [('A_P', 'A_N')]
+      and [q[2] for q in got[4].asked if q[0] == 'route_unpaired'] == [(('B_P', 'B_N'),)] * 2, (got[1], got[4].given_up, got[4].asked))
 
 with tempfile.TemporaryDirectory() as tmp:
     line = lambda net, x, lock=False: ((x, 3), (x, 17), 'F.Cu', net, lock)                                # noqa: E731

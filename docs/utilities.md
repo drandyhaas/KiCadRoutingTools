@@ -3397,11 +3397,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    out does. The route passes then have the ground planes at 6.0
    (`autoroute.GROUND_AFTER_BUS_COST`), but for those of the
    narrower sizes. While nets stay open, each narrower size rung has its turn
-   (`route_floor`, or `route_least` with `--board-rules`). It begins with one pass
+   (`route_floor`, or `route_least` with `--board-rules`). It begins with a pass
    from the best board so far (`route_floor_on`), where one of the nets still open has
    a way there at these sizes (`ways_on.ways_from`, asked in seconds): the pass joins it
-   in the time of a second pass, and every other net keeps the wider sizes. Where no net
-   has a way, or one stays open all the same, the whole step
+   in the time of a second pass, and every other net keeps the wider sizes. After one
+   that joined half of the open nets or more, another goes on from what it laid (its row
+   stands under the first's); after one that joined none though a net had its way, one
+   with the ground round that net's pads cleared (below). Where no net has a way, or one
+   stays open all the same, the whole step
    is routed again from the board it started on (two passes, all layers of planes
    forbidden to the first), the
    skill's congestion escalation; a narrower rung ships only when it ranks above the
@@ -3469,7 +3472,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    with a track of the given board or a locked one, nor one recorded as matched in
    length or with an impedance. The run's last lines name the pair and how much of it
    still runs side by side. A board for which a pair gave way, whole or in part, ships
-   only with fewer nets open.
+   only with fewer nets open. Where these passes together joined half of the open nets
+   or more, all three have another turn.
 7. **The supplies that lie in tracks** (`autoroute.lay_supplies`), on the finished
    board of four layers and more: `supply_blocks.py` gives each supply designers
    would pour (`poured_supplies.py`: 17 pads on four layers, 10 on six, 6 on

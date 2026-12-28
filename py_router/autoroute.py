@@ -3971,7 +3971,7 @@ def route_tags(a):
     return out
 
 
-LAST_PASSES = ('route_on', 'route_last')       # the passes from the best board once every other is done (route_passes)
+LAST_PASSES = ('route_on', 'route_last')       # the passes from the best board once every other is done (route_passes; a second of a kind: '.._n2')
 UNPAIRED = 'route_unpaired'                    # ...and the one after them, a pair given up whole
 
 
@@ -4025,13 +4025,20 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     ripped and routed again on their own. Returns (chain, best board or None,
     its grade or None).
 
-    FIRST FROM THE BEST BOARD. A narrower rung begins with a pass that goes on
-    from the best board so far, where one of the nets open on it has a way there
-    at the rung's sizes, as it stands (Chain.ways_from): such a pass joins it in
-    the time of a second pass, and leaves every other net at the wider sizes.
-    Where none has, no pass from there joined any, and the step is routed anew
-    at once. The number of open nets tells nothing: one of nine was as soon
-    joined as one alone, and seven could be none.
+    FROM THE BEST BOARD, AS LONG AS THAT JOINS HALF. A narrower rung begins with
+    a pass that goes on from the best board so far, where one of the nets open on
+    it has a way there at the rung's sizes, as it stands (Chain.ways_from): such
+    a pass joins it in the time of a second pass, and leaves every other net at
+    the wider sizes. After one that joined half of the open nets or more the next
+    goes on from what it laid; after one that joined fewer the step is routed
+    anew: that came to fewer on four of ten such boards, and on one of seven
+    after the others. Where one joined none though a net had its way, the ground
+    round that net's pads is cleared as well (below) before the step is routed
+    anew: laid anew first, it took 210 s for nothing on one board, 246 on
+    another, and a pass of 20 s from the best board then closed each. Where no
+    net has a way no pass from there joined any, and the step is routed anew at
+    once. The number of open nets tells nothing: one of nine was as soon joined
+    as one alone, and seven could be none.
 
     SEVERAL HAVE TO MOVE AT ONCE. A net that other tracks shut in has no way on
     that board, and the router, which lifts one net at a time for another, finds
@@ -4044,7 +4051,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     without), the one a narrower rung begins with, the first of --finish. Where
     there is nothing to take up the second pass goes on from the board as it
     stands. With every pass done two more go on from the best board so
-    (LAST_PASSES).
+    (LAST_PASSES), and UNPAIRED after them; and all three once more where they
+    have joined half of the open nets or more.
 
     A PASS THAT CANNOT COME TO FEWER OPEN NETS ENDS BY ITS OWN PLAN. Every pass
     but the first counts only with fewer than the best board has, and begins
@@ -4341,22 +4349,21 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         n_ = sum(q == row or q.startswith(row + '_n') for q in ch.started)
         return (f'{row}_n{n_ + 1}', row) if n_ else (row, None)
 
-    def goes_on(r, row):
+    def goes_on(r, row, left=False, last=False, alone=False):
         """ONE PASS FROM THE BEST BOARD OF ALL at R's sizes, under the planned ROW, where that gives a net open on it a way: as it stands,
-        with the ground round its pads cleared, or without the stretches of pairs that keep it from one. When every other pass is done
-        (LAST_PASSES), only where something is taken up for it, and in the very last a pair for any net. The grade of what it laid where
-        that is the best board now, else None"""
+        with the ground round its pads cleared, or without the stretches of pairs that keep it from one. LEFT: a pass has left the nets
+        open that have a way as it stands, so only where something is taken up for them; LAST: a pair for any net; ALONE: grounds'. The
+        grade of what it laid where that is the best board now, else None"""
         if best is None or best[0] is None:
             ch.skip(row, 'there is no graded board to go on from')
             return None
         g0, board = best
-        left = row in LAST_PASSES
-        got = ways(r, g0, board, whole(board), row == LAST_PASSES[-1], left)
+        got = ways(r, g0, board, whole(board), last, left)
         gives, key, before = bool(got['without'] or got['ground']), key_of(r, board, got['without']), 'a pass at these sizes went on from there before'
         had = tried.get(key(got['ground']))
         why = ('no net left open has a way on the best board' if not got['way'] else
                'nothing to take up on the best board gives a net left open a way' if left and not gives else
-               before if had is False or had and not (left and got.get('of')) else
+               before if had is False or had and not (alone and got.get('of')) else
                'the next pass starts from that board' if board == start and not gives else '')
         if why:
             ch.skip(row, why)
@@ -4373,13 +4380,15 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             on = take_up_laid(ch, pairs['before'], board, list(near), 'pair_stretches', 'diffpairs', near=near, said=lambda _nets, n_s, n_v: (
                 f"{words}: the stretch round a pad of a net left open taken up ({n_s} track(s), {n_v} via(s)), which has a way only without "
                 f"it; the pass from the best board joins the two lines there again"))
-        out, tag = laid_from(g0, on, got, later(r), row, g0['open'], left, key)
+        out, tag = laid_from(g0, on, got, later(r), row, g0['open'], alone, key)
         if not tag:
             ch.skip(row, before)
         g = graded(out) if out else None
         if g is None or not kept(g, out, tag, (g0, board), fewer=bool(got['without'])):
             return None
         ch.starts.append((g, out))
+        if board in given_up:
+            given_up[out] = given_up[board]
         return g
 
     def unpaired(r):
@@ -4442,8 +4451,13 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 ch.skip(tag, why)
             continue
         if k:
-            g = goes_on(r, on_tag(tags[k]))
-            if g and g['open'] == 0:
+            # first from the best board: one that joins half of the open nets or more is followed by another
+            row = on_tag(tags[k])
+            while True:
+                was = best[0]['open'] if best and best[0] else 0
+                if not (goes_on(r, row) or goes_on(r, row, left=True)) or 2 * best[0]['open'] > was or not best[0]['open']:
+                    break
+            if best and best[0] and not best[0]['open']:
                 skip_from(k, 0, 'no open net left')
                 done = True
                 break
@@ -4524,15 +4538,18 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             skip_from(k + 1, 0, 'no route pass at these sizes produced a graded board')
             break
     else:
-        for tag in LAST_PASSES:
-            if best and best[0] and not best[0]['open']:
-                ch.skip(tag, 'no open net left')
-            else:
-                goes_on(rungs[-1], tag)
-        if best and best[0] and not best[0]['open']:
-            ch.skip(UNPAIRED, 'no open net left')
-        else:
-            unpaired(rungs[-1])
+        # every pass is done: these from the best board then, and all of them again where together they joined half of the open nets or more
+        while best and best[0] and best[0]['open']:
+            was = best[0]['open']
+            goes_on(rungs[-1], LAST_PASSES[0], left=True, alone=True)
+            if best[0]['open']:
+                goes_on(rungs[-1], LAST_PASSES[1], left=True, last=True, alone=True)
+            if best[0]['open']:
+                unpaired(rungs[-1])
+            if 2 * best[0]['open'] > was:
+                break
+        for tag in (*LAST_PASSES, UNPAIRED):
+            ch.skip(tag, 'no open net left' if best and best[0] else 'there is no graded board to go on from')
     ch.end_step()
     if best:
         ch.accept(best[1])
