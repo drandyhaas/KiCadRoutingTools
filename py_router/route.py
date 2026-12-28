@@ -13629,8 +13629,9 @@ For differential pair routing, use route_diff.py:
               "output is the input board, project and rules included)")
 
     # Castellated landings (run-6 fix 1.7): pull track ends that landed inside
-    # a castellated pad's edge-clearance zone back to the pad's inner reach.
-    # No-op on boards without pad_prop_castellated pads or an edge rule.
+    # a castellated pad's edge-clearance zone back to the pad's inner reach,
+    # and those in any other pad that reaches out of the zone. No-op without an
+    # edge rule.
     # (nor in the finishing step, which moves no track: --rails-only)
     if not args.skip_routing and not args.rails_only and args.output_file \
             and not _gate_reverted \

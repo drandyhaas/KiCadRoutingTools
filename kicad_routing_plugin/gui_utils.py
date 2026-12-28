@@ -736,13 +736,16 @@ def apply_castellated_landing_retract(board, board_edge_clearance):
             return 0
         # Match live tracks by rounded endpoints + net, the same key style as
         # the planes tab's cleanup applier.
-        moves = {}
-        for s, end, nx, ny in delta.moves:
+        moves, gone = {}, set()
+        for s, end, nx, ny in [*delta.moves, *((s, None, 0, 0) for s in delta.removed)]:
             k = (round(s.start_x, 3), round(s.start_y, 3),
                  round(s.end_x, 3), round(s.end_y, 3), s.net_id)
-            moves[k] = (end, nx, ny)
+            if end is None:
+                gone.add((*k, s.layer))
+            else:
+                moves[k] = (end, nx, ny)
         moved = 0
-        for item in board.GetTracks():
+        for item in list(board.GetTracks()):
             if item.Type() != pcbnew.PCB_TRACE_T:
                 continue
             k = (round(pcbnew.ToMM(item.GetStart().x), 3),
@@ -750,6 +753,9 @@ def apply_castellated_landing_retract(board, board_edge_clearance):
                  round(pcbnew.ToMM(item.GetEnd().x), 3),
                  round(pcbnew.ToMM(item.GetEnd().y), 3),
                  item.GetNetCode())
+            if (*k, board.GetLayerName(item.GetLayer())) in gone:
+                board.Delete(item)
+                continue
             mv = moves.get(k)
             if mv is None:
                 continue
@@ -767,8 +773,8 @@ def apply_castellated_landing_retract(board, board_edge_clearance):
             moved += 1
         if moved:
             board.SetModified()
-            print(f"  Castellated landings: {moved} track end(s) retracted "
-                  f"inside the edge-clearance zone (pad_prop_castellated)")
+            print(f"  Landings at the board's edge: {moved} track end(s) taken back in their pads out of the "
+                  f"edge-clearance zone")
         return moved
     except Exception as e:
         print(f"  (skipped castellated-landing retract: {e})")
