@@ -211,6 +211,7 @@ Further lines:
 | `Routed by the plan (8 segment(s), 2 via(s))` | Under a net's name: it was laid as planned |
 | `Plan not taken: ... -- searching` | The board has changed since the plan was made, and the net is searched after all |
 | `Plan gives way to NET: ...` | Step 10, for this net, and what became of it |
+| `Plan: ... with a way only over ground another route keeps ...: 5 were open before and the run counts only with fewer, so it ends here` | A later pass of `autoroute.py`. Its board is kept only with fewer nets open than the best one has, and there is no room for so many: nothing is routed, no board is written, and the exit code is 4 ([the route step](utilities.md#deterministic-plan-router-autoroutepy)) |
 | `Plan gives way: N open net(s) not asked -- ...` | Which open nets step 10 passed over, and why. `... so it is asked after it` is no fault: the net's turn comes later in the same run |
 
 `--verbose` adds a line for each round (`plan round 3: 11 route(s) found, 299 shared

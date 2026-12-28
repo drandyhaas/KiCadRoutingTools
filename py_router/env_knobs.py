@@ -534,6 +534,11 @@ def refresh() -> None:
     # open): where the plan finds a net with no way, at the smallest via too, the run ends before it routes anything, no
     # board written, and this file names such nets.
     g['PLAN_WHOLE'] = _s('KICAD_PLAN_WHOLE')
+    # A RUN THAT COUNTS ONLY WITH FEWER NETS OPEN THAN THIS NUMBER (a later pass of autoroute.py, which sets it for each):
+    # where its plan leaves more nets than that with a way only over ground another route keeps, the run ends before it
+    # routes anything, no board written (exit code routing_defaults.PLAN_ENDED). 0: no such number. Below 0: the run is
+    # only asked what its plan leaves out (a line JSON_PLAN) and ends there in any case.
+    g['PLAN_FEWER'] = _i('KICAD_PLAN_FEWER', 0)
     # ...and =0, THE NETS ALONE, without the supply pads' vias that are planned with them (plan_together.plan_run,
     # `taps`).
     g['PLAN_TAPS'] = _s('KICAD_PLAN_TAPS', '1') != '0'

@@ -4018,7 +4018,7 @@ step graded and kept only where no net more is open and no violation more stands
 
 | Step | What it does | Why now |
 |---|---|---|
-| `route.py`, a few passes | only while a net is open: every net once more at the standard sizes, then at the fab floor, there first from the best board; the tracks your chain laid within 2 mm of a pad they shut in are taken up and planned together with its net, those of a pair only where nothing else helps; with a net open even then, the pair that `route.py` names in its way is given up whole as the very last pass, its two nets laid as single tracks (never one of the user's own tracks, a locked or length-matched one, or one with an impedance): its last lines name that pair and how much of it still runs side by side, tell the user; ships only where it beats your board | the closing repair: several nets have to move at once round such a pad, and a pass of yours lifts one at a time |
+| `route.py`, a few passes | only while a net is open: every net once more at the standard sizes, then at the fab floor, there first from the best board; the tracks your chain laid within 2 mm of a pad they shut in are taken up and planned together with its net, those of a pair only where nothing else helps; with a net open even then, one pair is given up whole as the very last pass, the one without which the plan of `route.py` leaves the fewest nets open, its two nets laid as single tracks (never one of the user's own tracks, a locked or length-matched one, or one with an impedance): its last lines name that pair and how much of it still runs side by side, tell the user; ships only where it beats your board | the closing repair: several nets have to move at once round such a pad, and a pass of yours lifts one at a time |
 | `supply_blocks.py`, then `route.py` on those nets | 4+ layers: each supply that still lies in tracks gets an area on an inner layer where the signals leave room, as designers draw it, and its pads their vias; one that is open still is routed once more, alone, with the signal in its way moved | poured earlier it would be filled again by every step and take the arrays' room |
 | `pull_straight.py` | the last look at the tracks: the stairs taken out, of both tracks of a pair too, and each track ended in the middle of its pad or via | each lane was laid in the room there was, stepped where its neighbour stepped; round a fine-pitch part the stairs were left until every pin had its copper |
 | `match_lengths.py`, only on a board with a length or skew rule of its own, a DDR, a fast pair or a record of what a datasheet asks for | the nets of each such rule drawn equally long, each DDR byte to arrive with its strobe (within 10 ps), the addresses with the clock (within 25), and the two lines of each fast pair to within 0.1 mm of each other, by meanders in the ground left beside them, single tracks of a memory stepping aside where one of its nets lacks it | how late the last is, and what room is left, is known only now |
@@ -4308,6 +4308,11 @@ hunt for.
    (`autoroute.py` does so in every chain of its own, at the standard sizes first:
    `route_p2`, `route_floor_on`, `route_floor`, `route_on`, `route_last`,
    `route_unpaired`.)
+
+   **Of any pass but the first, read the `Plan:` line first**: it stands in the log
+   within seconds. Where it leaves more nets "on ground another route keeps" than are
+   open on your best board, stop the pass: 25 of 27 such did not come to fewer, most
+   after minutes. `autoroute.py` ends its own passes there.
 3. **Keep only the nets that NEED width wide — by rule, not by sweep.**
    Power/high-current nets stay wide via `--power-nets`/`--power-nets-widths`, and
    impedance-controlled nets keep their calculated width (`--impedance`, or

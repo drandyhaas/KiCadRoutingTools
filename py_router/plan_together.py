@@ -208,6 +208,7 @@ import numpy as np
 import env_knobs
 from kicad_dru import pad_kind
 from progress_stages import loops, tick, ticking, upto
+from routing_defaults import PLAN_ENDED
 
 SQ2 = math.sqrt(2.0)
 INF = float('inf')
@@ -3401,6 +3402,17 @@ def plannable_ids(pcb_data, config, nids, net_clearances):
     return ids
 
 
+def _only_asked(pcb_data, ids, rep=None):
+    """A RUN ASKED ONLY WHAT ITS PLAN LEAVES OUT ends here (KICAD_PLAN_FEWER below 0): the line JSON_PLAN names the nets IDS the plan was
+    made for and those it leaves without a whole route, a poured net with a pad that gets no via among them"""
+    import json
+    rep = rep or {}
+    left = {n for k in ('boxed', 'shared', 'close', 'keepout', 'part') for n in rep.get(k) or ()}
+    left |= {n.rsplit(' at ', 1)[0] for n in (rep.get('taps') or {}).get('left') or ()}
+    print('JSON_PLAN: ' + json.dumps(dict(nets=sorted(pcb_data.nets[n].name for n in ids), left=sorted(left))), flush=True)
+    raise SystemExit(PLAN_ENDED)
+
+
 def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progress=None, cancel_check=None):
     """A ROUTE RUN'S PLAN: whole routes for its nets `net_ids` [(name, id)], left on
     `config._planned_routes` for the run's loop to take (the module's text). Made on a base obstacle map of its own,
@@ -3435,6 +3447,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     # little of it narrow as there is, and draws it as wide as it fits. 12 V for a row of plugs at 3 mm: 49 mm of it at 0.25
     # and 12 vias by the search, none under 0.9 and no via by the plan)
     if len(ids) < 2 and not (ids if env_knobs.PLAN_ONLY else taps or any(own_width(of_plan, n) > of_plan.track_width + 1e-9 for n in ids)):
+        if env_knobs.PLAN_FEWER < 0:
+            _only_asked(pcb_data, [])
         if env_knobs.PLAN_ONLY:
             # (asked for the verdict alone, with no net to plan: none is without a way -- said, where saying nothing
             # read as "the check did not run")
@@ -3462,6 +3476,17 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
             json.dump(dict(boxed=rep['boxed']), f)
         print(f"Plan: no way for {', '.join(rep['boxed'])}, and the run counts only whole: it ends here", flush=True)
         raise SystemExit(0)
+    if env_knobs.PLAN_FEWER < 0:
+        _only_asked(pcb_data, ids + sorted(taps), rep)
+    if env_knobs.PLAN_FEWER and len(rep['shared']) > env_knobs.PLAN_FEWER and not env_knobs.PLAN_ONLY:
+        # (a run that counts only with fewer nets open than there were. A net with no way in the plan, one laid as far as its
+        # route reaches and a supply pad with no via are often joined after it, by the search's finer grid or the plane step;
+        # where the ground is too little for so many, nothing after the plan makes it more)
+        print(f"Plan: {rep['planned']} of {rep['nets']} net(s) with a route, and {len(rep['shared'])} with a way only over ground "
+              f"another route keeps ({', '.join(n.split('/')[-1] for n in rep['shared'][:6])}{', ...' if len(rep['shared']) > 6 else ''}): "
+              f"{env_knobs.PLAN_FEWER} were open before and the run counts only with fewer, so it ends here "
+              f"({time.time() - t0:.1f} s)", flush=True)
+        raise SystemExit(PLAN_ENDED)
     small = (*small_, rep['small']) if small_ else None
     joints = _idle_joints(pcb_data, of_plan, small)
     route_trace.plan_told(pcb_data)

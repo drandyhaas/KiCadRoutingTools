@@ -87,6 +87,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check('1. ...one like it that is neither goes with the others', sorted(ask(BOTH + ring(5, 10, 0.35, 'PAIR', 'F.Cu'))['ground']) == ['IN', 'OUT', 'PAIR'])
     check('1. ...with one of the two gone the other still shuts it in', all(ask(BACK + BOTH[k:k + 4], since=BACK + BOTH[k:k + 4]) == NONE for k in (12, 16)))
     check('1. what the board the chain began with has stays: the net has no way', ask(BOTH, since=BOTH[:16]) == NONE and ask(BOTH, since=BACK)['way'] == ['S'], ask(BOTH, since=BOTH[:16]))
+    two = ask(BOTH + [t for r in (0.35, 0.6, 0.85) for t in ring(10, 4, r, 'WALL', 'B.Cu', True)] + ring(10, 4, 0.6, 'PAIR', 'F.Cu'), ('S', 'OPEN'))
+    check('1. two nets shut in: the ground of both together, and that of each by itself', sorted(two['ground']) == ['IN', 'OUT', 'PAIR'] and {n: sorted(its) for n, its in two.get('of', {}).items()} == {'S': ['IN', 'OUT'], 'OPEN': ['PAIR']}, two)
+    check('1. ...one net alone: no more is said', 'of' not in got, got)
     check('1. a net that has its way as the board stands: nothing is taken up for it', ask(BACK) == {'way': ['S'], 'without': [], 'ground': {}})
     near = BACK + ring(5, 10, 0.6, 'IN', 'F.Cu')[:3] + ring(5, 10, 0.85, 'PAIR', 'F.Cu')[:3]
     gone = [{k: v for k, v in ask(near, pairs=[('PAIR', 'FAR')], tried=t, last=e).items() if k != 'way'} for t, e in ((False, False), (True, False), (True, True))]
@@ -149,7 +152,7 @@ check('2. ...of what the chain has laid, round each net\'s own pads, and it is s
 leaves = {**std, 'route': g('S', 'T', 'U'), 'route_floor_on': g('T', 'V'), 'route_floor': g('S'), 'route_floor_p2': g('S'), 'route_on': g('S'), 'route_last': g()}
 best, runs, taken, ch = passes(leaves, {('route_p2', False): ground, ('route_floor', False, True): ground, ('route_floor', True): {**ground, 'without': [['A_P', 'A_N', [[5, 10]]]]}})
 check('2. as many open: that board does not ship, the step is laid anew; when all is done one more goes on from the best board then, and the very last with a pair giving way as well',
-      runs == FIRST + [('route_floor_on', 'route_p2, ground_cleared')] + ANEW + [('route_on', 'route_floor, ground_cleared'), ('route_last', 'route_floor, ground_cleared, pair_stretches')] and best == 'route_last', runs)
+      runs == FIRST + [('route_floor_on', 'route_p2, ground_cleared')] + ANEW + [('route_on', 'route_floor, ground_cleared'), ('route_last', 'route_floor, pair_stretches, ground_cleared')] and best == 'route_last', runs)
 check('2. ...those two are told that every pass left the nets open', ch.tried == [False, False, False, True, True], ch.tried)
 best, runs, taken, ch = passes({**std, 'route': g('S', 'T', 'U'), 'route_floor_on': g('S', 'T'), 'route_floor': g('S', 'T', 'V'), 'route_floor_p2': g('S', 'T', 'V')}, {('route_p2', k): ground for k in (False, True)})
 check('2. nothing better came of the step laid anew: the same pass from the same board does not run again', [r[0] for r in runs] == ['route', 'route_p2', 'route_floor_on', 'route_floor', 'route_floor_p2'] and best == 'route_p2'

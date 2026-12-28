@@ -446,7 +446,7 @@ class GroupChain(AP.ChainEvents):
     def grade(self, board):
         return self.grades[board]
 
-    def run(self, kind, args, tag, parent=None, hold=False):
+    def run(self, kind, args, tag, parent=None, hold=False, fewer=None):
         self.calls.append((tag, parent, self.cur, args[args.index('--nets') + 1:args.index('--no-bga-zones')]))
         self.deferred = getattr(self, 'deferred', []) + ['--defer-audits' in args]
         self.last_iterations = self.iters[len(self.calls) - 1]
@@ -625,6 +625,8 @@ def test_a_failed_step_is_named():
     want = {'fanout_U2': 'why fanout_U2_refan', 'fanout_U3': 'why fanout_U3', 'diffpairs': 'why diffpairs'}
     expect(AP.failed_steps(steps) == want, f"named: what nothing after it made good, once a part; not a move that was refused ({AP.failed_steps(steps)})")
     expect(AP.failed_steps([row('route', 0)]) == {} and AP.said_of_failed({}) == '', "none failed: nothing is said")
+    ended = dict(row('route_p2', 4, parent='route'), ok=True)
+    expect(AP.failed_steps([row('route', 1), ended]) == {'route': 'why route'}, "a pass that ended by its own plan is no failed step, and makes none good")
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, 'routed.kicad_pcb')
         r = subprocess.run([sys.executable, '-X', 'utf8', SCRIPT, BOARD, out], capture_output=True, text=True, timeout=600,
