@@ -1286,6 +1286,23 @@ def pads_reach(pcb_data, net_ids, points, direction, config) -> float:
     return max(_pad_edge_launch(pcb_data, n, x, y, x + 10.0 * dx, y + 10.0 * dy, config)[2] for n, (x, y) in zip(net_ids, points))
 
 
+def _own_hole_floor(config, net_a, net_b):
+    """The ring-to-copper distance the board's copper-to-hole rules ask between
+    a new via of one of these nets and the other's track or new via (0.0
+    without one). The maps hold a route off other nets' holes, but the copper
+    one route lays (P, N and their GND vias) is in no map while it is placed,
+    so its own spacing has to keep it."""
+    hole = config.hole_rules.new_via_pair_value(net_a, net_b) if config.hole_rules is not None else None
+    return 0.0 if hole is None else max(0.0, hole - (config.via_size - config.via_drill) / 2)
+
+
+def _own_via_clearance(config, net_a, net_b, layer=None):
+    """`pair_clearance` of a route's own via on LAYER (None: the stack), or
+    `_own_hole_floor` where that is more."""
+    return max(config.pair_clearance(net_a, net_b, layer, kind='layer' if layer else 'stack'),
+               _own_hole_floor(config, net_a, net_b))
+
+
 def _min_via_center_distance(config, net_a=None, net_b=None):
     """Minimum centre-to-centre distance between two via drills (#491).
 
@@ -1310,7 +1327,7 @@ def _min_via_center_distance(config, net_a=None, net_b=None):
     0.70. With no nets given it is the run's base clearance.
     """
     from fab_tiers import min_via_center_distance
-    clr = (config.pair_clearance(net_a, net_b, kind='stack')
+    clr = (_own_via_clearance(config, net_a, net_b)
            if net_a is not None and net_b is not None else config.clearance)
     return min_via_center_distance(
         config.via_size, clr, config.via_drill,
@@ -1331,7 +1348,7 @@ def _pair_via_offset(config, spacing_mm, p_net=None, n_net=None):
     runs. With no nets given they are the run's base clearance.
     """
     max_track_width = config.get_max_track_width()
-    pn_clr = (config.pair_clearance(p_net, n_net, kind='stack')
+    pn_clr = (_own_via_clearance(config, p_net, n_net)
               if p_net is not None and n_net is not None else config.clearance)
     track_via_clearance = (pn_clr + max_track_width / 2
                            + config.via_size / 2) * config.routing_clearance_margin
@@ -1376,7 +1393,7 @@ def _gnd_via_offsets(config, spacing_mm, gnd_net_id, pair_net_ids):
     via meets the pair on every layer, hence 'stack'. Shared by the placer and
     the router's reservation so the two cannot drift.
     """
-    gnd_pair_clr = max(config.pair_clearance(gnd_net_id, n, kind='stack')
+    gnd_pair_clr = max(_own_via_clearance(config, gnd_net_id, n)
                        for n in pair_net_ids)
     max_track_width = config.get_max_track_width()
     return (spacing_mm + max_track_width / 2 + gnd_pair_clr + config.via_size / 2,
@@ -1417,17 +1434,17 @@ def _gnd_via_pair_shortfall(x, y, config, gnd_net_id, pair_segs, pair_vias=(),
             worst, what = need - have, item
 
     for seg in pair_segs:
-        _note(r + seg.width / 2 + config.pair_clearance(gnd_net_id, seg.net_id, seg.layer),
+        _note(r + seg.width / 2 + _own_via_clearance(config, gnd_net_id, seg.net_id, seg.layer),
               point_to_segment_distance_seg(x, y, seg), seg)
     for v in pair_vias:
-        _note(r + v.size / 2 + config.pair_clearance(gnd_net_id, v.net_id, kind='stack'),
+        _note(r + v.size / 2 + _own_via_clearance(config, gnd_net_id, v.net_id),
               math.hypot(v.x - x, v.y - y), v)
     if board_copper:
         from check_drc import point_to_pad_distance
         for kind, item in board_copper:
             if kind == 'seg':
                 _note(r + item.width / 2
-                      + config.pair_clearance(gnd_net_id, item.net_id, item.layer),
+                      + _own_via_clearance(config, gnd_net_id, item.net_id, item.layer),
                       point_to_segment_distance_seg(x, y, item), item)
             elif kind == 'via':
                 _note(r + item.size / 2
@@ -2860,7 +2877,7 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
     # Use max track width for clearance since via connects layers with potentially different widths
     max_track_width = config.get_max_track_width()
     # P against N, as check_drc grades the pair's own vias and tracks (#1218)
-    pn_clr = config.pair_clearance(p_net_id, n_net_id, kind='stack')
+    pn_clr = _own_via_clearance(config, p_net_id, n_net_id)
     track_via_clearance = (pn_clr + max_track_width / 2 + config.via_size / 2) * config.routing_clearance_margin
     min_via_spacing = config.via_size + pn_clr  # Minimum via center-to-center distance
     # ...and every layer's tracks at their own pitch (_layer_track_via_offset),
@@ -4180,8 +4197,8 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
         pose_kwargs['layer_direction_preferences'] = _dirs2
         pose_kwargs['direction_preference_cost'] =             config.direction_preference_cost
     pr = PoseRouter(**pose_kwargs)
-    via_spacing_grid = max(1, int(max(spacing_mm, (config.via_size + config.pair_clearance(
-        p_net_id, n_net_id, kind='stack')) / 2) / config.grid_step + 0.5))
+    via_spacing_grid = max(1, int(max(spacing_mm, (config.via_size + _own_via_clearance(
+        config, p_net_id, n_net_id)) / 2) / config.grid_step + 0.5))
     max_iters = config.max_iterations * 8
 
     s_gx, s_gy = coord.to_grid(csx, csy)
@@ -7326,7 +7343,7 @@ def _process_via_positions(simplified_path, p_float_path, n_float_path, coord, c
     # Use max track width for clearance since via connects layers with potentially different widths
     max_track_width = config.get_max_track_width()
     # P against N, as check_drc grades them (#1218); the run's base without nets
-    pn_clr = (config.pair_clearance(p_net_id, n_net_id, kind='stack')
+    pn_clr = (_own_via_clearance(config, p_net_id, n_net_id)
               if p_net_id is not None and n_net_id is not None else config.clearance)
     track_via_clearance = (pn_clr + max_track_width / 2 + config.via_size / 2) * config.routing_clearance_margin
 
