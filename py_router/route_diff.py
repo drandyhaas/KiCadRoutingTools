@@ -3134,6 +3134,14 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         getattr(_dp_cleanup, 'input_strip_vias', None) or []) + force_stale_vias \
         + _hand_strip_vias
 
+    # A memory's strobe or clock that is shorter than its group can be is drawn
+    # out now, before all that is timed to it takes the ground beside it. (Groups
+    # that the run was told are matched above, as it was told.)
+    if config.timed_pairs and not length_match_groups:
+        from match_lengths import leads_first
+        leads_first(pcb_data, input_file or getattr(pcb_data, 'source_path', '') or '', config,
+                    [*results, *(x for r in routed_results.values() for x in (r, *(r.get('leg_results') or ())))])
+
     # #1622: the cleanup changes lengths with no regard to the match (a
     # graze re-bend took 1.378 mm out of a member matched to 0.089 mm), so a
     # pair it left over its tolerance is matched again on the shipped copper,

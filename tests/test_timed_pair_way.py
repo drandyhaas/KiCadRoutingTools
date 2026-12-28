@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A pair that other nets are timed to, a memory's strobe or clock, is not led a long way round to save its vias: each of the
-others is drawn out to it afterwards (diff_pair_routing.route_diff_pair_with_obstacles, match_lengths.timed_pairs).
+others is drawn out to it afterwards (diff_pair_routing.route_diff_pair_with_obstacles, match_lengths.timed_pairs). And one that
+is shorter than its group can be is drawn out at once, while the ground beside it is free (match_lengths.leads_first).
 
   python3 tests/test_timed_pair_way.py
 
@@ -13,7 +14,10 @@ them, and a wall of copper across the front with the only way round it 24 mm lon
 4. of two ways the one is taken that comes to less with the others: a second no shorter, or one of too many vias, is not
 5. a way no longer than the longest straight one is not asked for again, nor is a pair without others: it is routed under the
    very settings of the run
-6. a second ask that finds none leaves the first"""
+6. a second ask that finds none leaves the first
+7. without the wall, and one net of the byte ending at the other end of the memory: the strobe is drawn out to the straight way
+   of that net, by meanders of both its lines, and nothing comes too near to anything
+8. not so the pair by a name that times nothing to it, nor where the run is told which nets to match, nor one that is longer already"""
 import contextlib
 import io
 import json
@@ -49,18 +53,19 @@ REST = ['A0', 'A1', 'A2', 'CAS', 'RAS', 'WE']
 WALL = (1.0, 26.0)                  # from here to there across the front, 20 x 40 mm
 
 
-def board(path, prefix='DDR_', name=lambda n: n):
+def board(path, prefix='DDR_', name=lambda n: n, wall=True, parts=(('U1', 8.0, BYTE + REST), ('U2', 24.0, BYTE + REST))):
     nets = ['', 'WALL', *(prefix + name(n) for n in BYTE + REST)]
     out = ['(kicad_pcb (version 20241229) (generator "synth") (generator_version "9.0")', ' (general (thickness 1.6)) (paper "A4")',
            ' (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (25 "Edge.Cuts" user)\n )', ' (setup (pad_to_mask_clearance 0))']
     out += [f' (net {i} "{n}")' for i, n in enumerate(nets)]
-    for ref, x in (('U1', 8.0), ('U2', 24.0)):
+    for ref, x, order in parts:
         pads = [f'  (pad "{i}" smd rect (at 0 {(i - 1) * 0.8:.1f}) (size 0.5 0.4) (layers "F.Cu" "F.Mask") (net {nets.index(prefix + name(n))} "{prefix + name(n)}"))'
-                for i, n in enumerate(BYTE + REST, 1)]
+                for i, n in enumerate(order, 1)]
         out.append(f' (footprint "synth:{ref}" (layer "F.Cu") (uuid "{ref}") (at {x} 6)\n  (property "Reference" "{ref}" (at 0 -1) (layer "F.Mask"))\n' + '\n'.join(pads) + ')')
     y0, y1 = WALL
-    out.append(f' (footprint "synth:W" (layer "F.Cu") (uuid "W1") (at 16 {(y0 + y1) / 2})\n  (property "Reference" "W1" (at 0 0) (layer "F.Mask"))\n'
-               f'  (pad "1" smd rect (at 0 0) (size 0.6 {y1 - y0}) (layers "F.Cu" "F.Mask") (net 1 "WALL")))')
+    if wall:
+        out.append(f' (footprint "synth:W" (layer "F.Cu") (uuid "W1") (at 16 {(y0 + y1) / 2})\n  (property "Reference" "W1" (at 0 0) (layer "F.Mask"))\n'
+                   f'  (pad "1" smd rect (at 0 0) (size 0.6 {y1 - y0}) (layers "F.Cu" "F.Mask") (net 1 "WALL")))')
     out.append(' (gr_rect (start 0 0) (end 32 40) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "e")))')
     open(path, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
     return path
@@ -71,11 +76,11 @@ def read(path):
         return parse_kicad_pcb(path)
 
 
-def laid(td, file, pair, **kw):
+def laid(td, file, pair, args=(), **kw):
     """(mm of the longer line, the vias of both, what the step said, its word on the pair)"""
     src, dst = board(os.path.join(td, file + '.kicad_pcb'), **kw), os.path.join(td, file + '_out.kicad_pcb')
     r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route_diff.py'), src, dst, '--nets', *pair, '--track-width', '0.2',
-                        '--diff-pair-gap', '0.2', '--clearance', '0.2', '--via-size', '0.5', '--via-drill', '0.3', '--no-gnd-vias'],
+                        '--diff-pair-gap', '0.2', '--clearance', '0.2', '--via-size', '0.5', '--via-drill', '0.3', '--no-gnd-vias', *args],
                        capture_output=True, text=True, encoding='utf-8', errors='replace')
     if not os.path.exists(dst):
         return 0.0, -1, r.stdout + r.stderr, None
@@ -150,6 +155,26 @@ ok('it found no way at all: that is for the step\'s next resort', got == 1 and l
 
 print('6. the second ask finds none')
 ok('the first way stands', asked(way(40), {'failed': True})[0] == 1 and asked(way(40), None)[0] == 1)
+
+print('7. a strobe shorter than its byte can be')
+FAR = (('U1', 8.0, BYTE + REST), ('U2', 24.0, ['DM', *BYTE[1:-1], 'DQ0'] + REST))
+STRAIGHT = 16 + (math.sqrt(2) - 1) * 8
+with tempfile.TemporaryDirectory() as td:
+    mm, vias, said, word = laid(td, 'short', ['DDR_DQS_P', 'DDR_DQS_N'], wall=False, parts=FAR)
+    ok(f'it is drawn out to {STRAIGHT:.1f} mm, on its layer', STRAIGHT - 0.2 < mm < STRAIGHT + 1 and vias == 0, (mm, vias))
+    ok('as a pair', word['outcome'] == 'coupled' and word['copper']['coupled_share'] > 0.8, word)
+    ok('and the step says so', re.search(r'the longest straight way of the 9 net\(s\) timed to them is 19\.3 mm, theirs was 15\.8: drawn out to (?:19|20)\.\d, while the ground', said) is not None, said[-900:])
+    r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'check_drc.py'), os.path.join(td, 'short_out.kicad_pcb')], capture_output=True, text=True,
+                       encoding='utf-8', errors='replace')
+    ok('nothing is too near to anything', 'NO DRC VIOLATIONS FOUND' in r.stdout, r.stdout[-300:])
+
+    print('8. when it is not')
+    mm, _v, said, _w = laid(td, 'plain', ['X_LINK_P', 'X_LINK_N'], prefix='X_', name=lambda n: n.replace('DQS', 'LINK').replace('DQ', 'S'), wall=False, parts=FAR)
+    ok('nothing is timed to it', mm < 16.5 and 'timed to them' not in said, mm)
+    mm, _v, said, _w = laid(td, 'told', ['DDR_DQS_P', 'DDR_DQS_N'], args=('--length-match-group', 'DDR_DQS*'), wall=False, parts=FAR)
+    ok('the run is told which nets to match', mm < 16.5 and 'timed to them' not in said, mm)
+    mm, _v, said, _w = laid(td, 'as_far', ['DDR_DQS_P', 'DDR_DQS_N'], wall=False)
+    ok('it is as long as its byte can be', mm < 16.5 and 'timed to them' not in said, mm)
 
 print('PASS' if not FAIL else f'{len(FAIL)} FAILED: {FAIL}')
 sys.exit(bool(FAIL))

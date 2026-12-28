@@ -664,6 +664,21 @@ step says what it took:
 
 A pair that nothing is timed to is asked for once, at the price of the run.
 
+Nor may such a pair be too short. No net of a group can be made shorter than the straight
+way between its own pads, so the strobe or clock has to be as long as the longest of these
+ways at least, and the ground beside it is free only now, before everything that is timed to
+it is laid. At the end of the step a strobe or clock that is shorter than that by more than
+half of what its group may be apart is therefore drawn out to it, by meanders of both its
+lines, as far as the ground lets it:
+
+```
+  DDR-CK_P / DDR-CK_N: the longest straight way of the 19 net(s) timed to them is 20.7 mm, theirs was 11.7: drawn out to 17.4, while the ground beside them is free
+```
+
+The [lengths step](matched-lengths.md) does the rest once all of the group are laid. A run
+that is given length groups of its own (`--length-match-group`) matches those, and draws out
+nothing else.
+
 ### Via Exclusion Zones
 
 The router tracks via positions along the centerline path and enforces exclusion zones to prevent P/N offset tracks from conflicting with P/N vias. When a via is placed:

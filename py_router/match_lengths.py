@@ -364,6 +364,57 @@ def timed_pairs(pcb, board):
     return {n: (len(its), longest) for n, (its, longest) in out.items()}
 
 
+def leads_first(pcb, board, config, results):
+    """`draw_out_leads` for the pair step at its end: PCB the board as it stands, RESULTS the dicts of what this run has laid, whose `new_segments` are kept in
+    step. Says what it did"""
+    from kicad_parser import is_immutable_copper
+    from pcb_modification import bump_copper_epoch
+    there, name = {id(s) for s in pcb.segments}, lambda n: pcb.nets[n].name
+    own = {id(s): s for r in results for s in r.get('new_segments') or () if s.net_id in config.timed_pairs and id(s) in there and not is_immutable_copper(s)}
+    gone, new, said = draw_out_leads(pcb, board, config, own.values())
+    put, first = {id(s): [] for s in gone}, {s.net_id: id(s) for s in reversed(gone)}
+    for s in new:
+        put[first[s.net_id]].append(s)
+    for r in results if put else ():
+        if r.get('new_segments'):
+            r['new_segments'] = [p for s in r['new_segments'] for p in put.get(id(s), (s,))]
+    if put:
+        bump_copper_epoch(pcb)
+    for two, others, longest, was, now in said:
+        print(f"  {' / '.join(map(name, two))}: the longest straight way of the {others} net(s) timed to them is {longest:.1f} mm, theirs was {was:.1f}: "
+              + (f"drawn out to {now:.1f}, while the ground beside them is free" if now > was + WORTH['mm'] else 'no ground beside them to draw them out'))
+    return said
+
+
+def draw_out_leads(pcb, board, config, own):
+    """THE GROUND BESIDE A STROBE OR A CLOCK IS FREE WHEN IT IS LAID, before all that is timed to it, and never again. No net of its group will be shorter than the
+    straight way between its own pads, and none can be drawn in: a pair that a group is read by, laid shorter than the longest of these ways by more than half of
+    what the group may be apart, is drawn out to that here, as far as the ground lets it, for `match` to bring the others to it, and it to them, once they are laid. PCB, read from the file BOARD, whose tracks OWN
+    are this run's, under the rules CONFIG. (the tracks that go, those that come for them, [(its two nets, how many others, mm of that longest way, its mm
+    before, its mm now)])"""
+    from net_queries import find_differential_pairs
+    from signal_time import SignalTime
+    was, times, said = list(pcb.segments), SignalTime(pcb), []
+    pairs = {a: b for q in find_differential_pairs(pcb, ['*']).values() for a, b in ((q.p_net_id, q.n_net_id), (q.n_net_id, q.p_net_id))}
+    tuner = _Tuner(pcb, board, config, {id(s): s for s in own}, pairs, times)
+    for wave in groups_on(pcb, board):
+        for g in wave:
+            g.read(pcb, times)
+        wave = _Wave(tuner, wave, lambda *_a: None)
+        held, mm = wave.held(), lambda two: max(tuner.ways[n].mm for n in two)                              # noqa: E731
+        for g in wave.ddr:
+            longest, others = max(_straight(*ends) for ends in g.ends.values()), sum(n not in g.leads for n in g.nets)
+            for two in sorted((n, g.mates[n]) for n in g.leads if n < g.mates.get(n, 0) and g.ways[n] and g.ways[g.mates[n]]):
+                before, near = mm(two), g.high / 2
+                lacks = (longest - before) * sum(g.ways[n].per_mm for n in two) / 2
+                if lacks > near:
+                    at = sum(tuner.has(n, 'ps') for n in two) / 2 + lacks
+                    _draw(tuner, {n: _Goal('ps', at, at + near, held.get(n, (0.0, math.inf))[1], near) for n in two}, {}, lambda _what: None)
+                    said.append((two, others, longest, before, mm(two)))
+    now, old = {id(s) for s in pcb.segments}, {id(s) for s in was}
+    return [s for s in was if id(s) not in now], [s for s in pcb.segments if id(s) not in old], said
+
+
 def _straight(a, b):
     """mm between two pads at 0, 45 and 90 degrees"""
     dx, dy = abs(a.global_x - b.global_x), abs(a.global_y - b.global_y)
