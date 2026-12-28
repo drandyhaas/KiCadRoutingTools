@@ -9,7 +9,8 @@ The board: 60 x 60 mm, two copper layers, 0.2 mm tracks 0.15 mm apart. A net for
 1. LINE: a track that runs at the middle of its pad and stops 0.4 mm short of it, or goes 0.2 mm past, is drawn on to it (cut back): the
    same track, no piece more;
 2. SIDE: one that comes in 0.05 mm beside the middle has its corner outside the pad moved instead: as many tracks as before, none in the
-   pad; where it has no corner but a via at its other end it stays, 0.05 mm being as good as the middle. BOUND: so does one that ends
+   pad; where it has no corner but a via at its other end it stays, 0.05 mm being as good as the middle. BIT: from 0.07 mm it is led on
+   by one bit, which lies in the pad or in the via at the other end. BOUND: it stays as well where it ends
    0.005 mm beside it, as far as is in it, wherever the last digit of the number falls;
 3. KINK: one that comes in 0.5 mm beside the middle of a large pad is led on in the pad, at 45 degrees; check_weird, which the route step's
    clean-up is measured by, calls nothing of it superfluous;
@@ -138,6 +139,9 @@ def ends(td):
     vias += [('FLAT', 9, 16.05, 0.3), ('FLAT', 9, 18, 0.3)]
     pads.append(('S3', 11, 18, 'FLAT', 'F.Cu', 0.6, 0.6))
     tracks += run('FLAT', (9, 18), (11, 18))
+    pads += [('N1', 20, 12, 'BIT', 'F.Cu', 1.4, 0.6), ('N2', 26, 14, 'BIT', 'F.Cu', 0.6, 0.6)]
+    vias += [('BIT', 24, 12.07, 0.3), ('BIT', 24, 14, 0.3)]
+    tracks += run('BIT', (20, 12.07), (24, 12.07)) + run('BIT', (24, 12.07), (24, 14), layer='B.Cu') + run('BIT', (24, 14), (26, 14))
     pads.append(('K1', 5, 22, 'KINK', 'F.Cu', 2.4, 2.4))
     tracks += run('KINK', (4.4, 21.5), (9, 21.5))
     vias.append(('KINK', 9, 21.5, 0.3))
@@ -178,6 +182,8 @@ def ends(td):
     check('2. a track beside the middle: its corner moves, no piece more', len(now['SIDE']) == 2 and ends_at(now['SIDE'], 5, 12) == 1
           and all(max(abs(p[0] - 5), abs(p[1] - 12)) > 0.6 for _l, *ps in now['SIDE'] for p in ps if math.dist(p, (5, 12)) > 1e-3), f"{now['SIDE']}")
     check('2. as near as 0.05 mm, and no corner to move: it stays', now['FLAT'] == was['FLAT'], f"{now['FLAT']}")
+    check('2. from 0.07 mm it is led on, by one bit in the pad or in the via', ends_at(now['BIT'], 20, 12) == 1 and len(now['BIT']) == len(was['BIT']) + 1
+          and all(abs(p[0] - 20) < 0.6 or math.dist(p, (24, 12.07)) <= 0.15 for l, *ps in now['BIT'] for p in ps if l == 'F.Cu' and p[1] < 13), f"{now['BIT']}")
     check('2. 0.005 mm beside the middle is in it', math.dist((40, 39.3), (40, 39.305)) > 0.005 and now['BOUND'] == was['BOUND'], f"{now['BOUND']}")
     check('2. a tail beyond the middle is not led back to it', ends_at(now['TAIL'], 40.75, 12) <= 1, f"{now['TAIL']}")
     check('3. an end far off is led on in the pad', ends_at(now['KINK'], 5, 22) == 1 and len(now['KINK']) == len(was['KINK']) + 1, f"{now['KINK']}")

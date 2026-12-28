@@ -252,7 +252,7 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
                     if abs(den) > 1e-6 and eight_ways.straight(back, far, SAME):
                         t = (dx * (c[1] - back[1]) - dy * (c[0] - back[0])) / den        # (how far along the track before the corner comes to stand)
                         way = [back, (round(back[0] + t * ux, 6), round(back[1] + t * uy, 6)), c]
-                        if t >= min(MIDDLE_NEAR, math.dist(back, far)) - 2 * AT_BOUND and (c[0] - way[1][0]) * dx + (c[1] - way[1][1]) * dy > in_it and lies(way, (back, far, e)) \
+                        if t >= min(2 * MIDDLE_NEAR, math.dist(back, far)) - 4 * AT_BOUND and (c[0] - way[1][0]) * dx + (c[1] - way[1][1]) * dy > in_it and lies(way, (back, far, e)) \
                                 and still_touched([s, o], way) and not pours.cut(net_id, s.layer, s.width, [s, o], tracks(way, s)):
                             return [s, o], way
             if near and math.dist(e, c) <= MIDDLE_NEAR:

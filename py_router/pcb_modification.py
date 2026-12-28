@@ -2747,7 +2747,7 @@ def _rk_node(layer, x, y):
 #: bound to the last digit of a float, which is not the same in the file as in the plugin.
 AT_BOUND = 1e-6
 #: (mm) A track that ends in a pad no farther than this from its middle ends as good as in it: the piece that would lead it on is a crumb.
-MIDDLE_NEAR = 0.1 + AT_BOUND
+MIDDLE_NEAR = 0.05 + AT_BOUND
 #: ...and one that ends farther off is led on in the pad by this many pieces at most, an elbow; more are a wiggle.
 MIDDLE_PIECES = 2
 
