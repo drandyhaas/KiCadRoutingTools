@@ -36,6 +36,9 @@ On 8 x 8 arrays built here, 0.8 mm pitch, 0.35 mm balls (but for 6), tracks and 
    third: these two move over, all three are laid.
 13. The command line: with nothing said the pairs are laid, with a bare `--diff-pairs`
    none is.
+14. The middle between the ends of a pair stands on the router's grid, on every side and
+   at every pitch, where the pair step sets out without a jog of 45 degrees; also where
+   both lines have to shift one way to get there they stay at their gap.
 
     python3 tests/test_pairs_leave_side_by_side.py
 """
@@ -47,6 +50,7 @@ import os
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
@@ -54,6 +58,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 from bga_fanout import generate_bga_fanout                               # noqa: E402
 from bga_fanout.diff_pair import own_pairs                               # noqa: E402
+from bga_fanout.pair_ways import SIDES, Room                             # noqa: E402
 from geometry_utils import segment_to_segment_distance as piece_gap      # noqa: E402
 from kicad_parser import BoardInfo, Footprint                            # noqa: E402
 from run_utils import check as run_check                                 # noqa: E402
@@ -310,11 +315,46 @@ def test_command_line(work):
            ('1 of 1 differential pair(s) laid first' in r.stdout) == laid, r.stdout[-600:])
 
 
+def test_on_the_grid():
+    print("14. the router's grid")
+    off, near, bent, laid = [], [], [], 0
+    for pitch in (0.8, 1.0, 1.27):
+        for step in (0.1, 0.15):
+            for side in range(4):
+                there = lambda across, k: [(RIGHT + 5, AT[1] + across), (AT[0] + across, AT[1] - 20), (AT[0] - 20, AT[1] + across),           # noqa: E731
+                                           (AT[0] + across, AT[1] + 30)][k]
+                a = 3 * pitch
+                balls = [((5, 3), (4, 3)), ((3, 2), (3, 3)), ((2, 3), (3, 3)), ((3, 5), (3, 4))][side]
+                f = Fan({'D': (*balls, there(a - 0.25, side), there(a + 0.25, side), 'F.Cu')}, pitch=pitch, grid_step=step)
+                p, n = f.end('D_P'), f.end('D_N')
+                if '1 of 1 differential pair(s) laid first' not in f.log or f.apart('D') != BESIDE:
+                    off.append((pitch, step, side, 'not laid'))
+                    continue
+                laid += 1
+                its = {who: [t for t in f.tracks if f.name[t['net_id']] == who] for who in ('D_P', 'D_N')}
+                if any(abs(q / step - round(q / step)) > 1e-6 for q in ((p[0] + n[0]) / 2, (p[1] + n[1]) / 2)):
+                    off.append((pitch, step, side, p, n))
+                gap = min(piece_gap(*t['start'], *t['end'], *u['start'], *u['end']) for t in its['D_P'] for u in its['D_N'])
+                if gap < BESIDE - 1e-6:
+                    near.append((pitch, step, side, round(gap, 4)))
+                bent += [t for one in its.values() for t in one for x, y in [(abs(t['end'][0] - t['start'][0]), abs(t['end'][1] - t['start'][1]))]
+                         if min(x, y, abs(x - y)) > 1e-6]
+    ok('the middle between the two ends stands on it, in all 24', not off and laid == 24, (laid, off[:3]))
+    ok('...no piece of the one nearer to the other than their gap', not near, near[:4])
+    ok('...every track at 0, 45 or 90 degrees', not bent, bent[:3])
+    # (two tracks at their gap in one gap between balls, whose middle is 0.05 mm off the grid to either side)
+    room = SimpleNamespace(grid=SimpleNamespace(min_x=20.0, min_y=20.0, max_x=27.0, max_y=27.0), margin=0.5, step=0.15)
+    nearest = [min(piece_gap(*a, *b, *c, *d) for a, b in zip(p, p[1:]) for c, d in zip(n, n[1:]))
+               for side in SIDES for mid in (23.5, 23.6) for lanes in ((mid - BESIDE / 2, mid + BESIDE / 2), (mid + BESIDE / 2, mid - BESIDE / 2))
+               for p, n in [Room.drawn(room, side, lanes, [(24.0, 23.0), (24.0, 24.0)] if lanes[0] < lanes[1] else [(24.0, 24.0), (24.0, 23.0)], 25.0, BESIDE)]]
+    ok('two lines that both shift one way to get there keep their gap', nearest and min(nearest) > BESIDE - 1e-6, nearest)
+
+
 def main():
     work = tempfile.mkdtemp(prefix='krt_pair_ways_')
     try:
         for t in (test_names, test_own_layer, test_back, test_crossing, test_shut_in, test_vias_to_come, test_kept_off, test_many,
-                  test_no_filter, test_dog_bone, test_give_way):
+                  test_no_filter, test_dog_bone, test_give_way, test_on_the_grid):
             t()
         test_rules(work)
         test_command_line(work)

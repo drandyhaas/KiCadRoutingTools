@@ -69,14 +69,14 @@ class Room:
     leads out besides"""
 
     def __init__(self, footprint, pcb_data, grid: BGAGrid, layers: Sequence[str], costs: Dict[str, float], config, gap: float,
-                 exit_margin: float, nets, others):
+                 exit_margin: float, nets, others, step: float = 0.0):
         from bga_fanout.geometry import clamp_via_to_pad
         from bga_fanout.grid import is_edge_pad
         from bga_fanout.reroute import OwnBalls, PadFreeMap
         from fab_tiers import escalation_rungs
         from obstacle_map import build_base_obstacle_map
         self.part, self.pcb, self.grid, self.layers, self.costs, self.config = footprint, pcb_data, grid, list(layers), costs, config
-        self.width, self.gap, self.margin = config.track_width, gap, exit_margin
+        self.width, self.gap, self.margin, self.step = config.track_width, gap, exit_margin, step
         self.top = self.layers[0]
         stack = pcb_data.board_info.copper_layers or self.layers
         self.outer = {stack[0], stack[-1]}
@@ -152,17 +152,29 @@ class Room:
         return [(lanes, balls) for lanes in both]
 
     def drawn(self, side, lanes, balls, turn, spacing):
-        """[way] of P and of N: each at 45 degrees into its lane, along it to TURN and there together, side by side past the array"""
-        g, (to, back) = self.grid, SIDES[side]
+        """[way] of P and of N: each at 45 degrees into its lane, along it to TURN and there together, side by side past the array. The
+        middle between their ends stands on the router's grid (`step`), where the pair step sets out: off it, it had to shift both
+        lines at one height, and there they stand nearer than their gap. Where both have to shift one way here, the one on that side
+        goes first and the other follows by as much as keeps the two pieces at 45 degrees at the gap"""
+        g, (to, back), step = self.grid, SIDES[side], self.step
         edge = max(to(g.min_x, g.min_y)[0], to(g.max_x, g.max_y)[0])
         mid, sign = sum(lanes) / 2, 1 if lanes[0] > lanes[1] else -1
+        if step:
+            mid = round(mid / step) * step
         last = [mid + s * spacing / 2 for s in (sign, -sign)]
-        joined = [turn + abs(b - a) for a, b in zip(lanes, last)]
+        aside = [b - a for a, b in zip(lanes, last)]
+        turns = [turn, turn]
+        if aside[0] * aside[1] > 0:
+            first = 0 if (lanes[0] > lanes[1]) == (aside[0] > 0) else 1
+            turns[1 - first] += spacing * math.tan(math.pi / 8)
+        joined = [t + abs(d) for t, d in zip(turns, aside)]
         far = max(edge + self.margin, max(joined) + spacing)
+        if step:
+            far = math.ceil(far / step - 1e-6) * step
         out = []
-        for (u, v), lane, at, end in zip(balls, lanes, last, joined):
+        for (u, v), lane, at, turn_, end in zip(balls, lanes, last, turns, joined):
             way = [(u, v)]
-            for q in ((u + abs(lane - v), lane), (turn, lane), (end, at), (far, at)):
+            for q in ((u + abs(lane - v), lane), (turn_, lane), (end, at), (far, at)):
                 if math.dist(q, way[-1]) > 1e-6:
                     way.append(q)
             out.append([back(*q) for q in way])

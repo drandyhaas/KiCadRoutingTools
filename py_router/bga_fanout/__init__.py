@@ -3193,7 +3193,7 @@ def _on_the_board(pcb_data, tracks, vias):
 
 
 def _lay_pairs_first(footprint, pcb_data, patterns, net_filter, layers, layer_costs, track_width, clearance, gap, via_size, via_drill,
-                     exit_margin, net_clearances, hole_to_hole, vias_too, no_inner_top_layer, tell):
+                     exit_margin, net_clearances, hole_to_hole, vias_too, no_inner_top_layer, tell, grid_step=0.0):
     """(tracks, vias, [the pairs laid]): pair_ways for the pairs of FOOTPRINT that PATTERNS name, both of whose balls this call
     fans out and none has copper yet"""
     from bga_fanout.pair_ways import Room, pairs_first
@@ -3217,7 +3217,7 @@ def _lay_pairs_first(footprint, pcb_data, patterns, net_filter, layers, layer_co
     install_pair_rule_channels(config, pcb_data, nets)
     others = {p.net_id for p in footprint.pads if p.net_id and p.net_id not in nets and len(pcb_data.pads_by_net.get(p.net_id, ())) > 1
               and (not net_filter or matches_net_filter(p.net_name, net_filter, board_net_names(pcb_data)))}
-    tracks, vias, on = pairs_first(Room(footprint, pcb_data, grid, open_, costs, config, gap, exit_margin, nets, others), pairs, via_drill,
+    tracks, vias, on = pairs_first(Room(footprint, pcb_data, grid, open_, costs, config, gap, exit_margin, nets, others, grid_step), pairs, via_drill,
                                    hole_to_hole, vias_too, lambda net: top_layer_barred(no_inner_top_layer, net))
     if on:
         print(f"  {len(on)} of {len(pairs)} differential pair(s) laid first, side by side: " + ', '.join(
@@ -3657,7 +3657,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
         _pt, _pv, _on = _lay_pairs_first(footprint, pcb_data, diff_pair_patterns, net_filter, layers, layer_costs, track_width, clearance,
                                          diff_pair_gap, via_size, via_drill, exit_margin, net_clearances, hole_to_hole_clearance,
                                          vias_too=escape_method != 'dogbone' and not same_net_pad_clearance > 0,
-                                         no_inner_top_layer=no_inner_top_layer, tell=_prog)
+                                         no_inner_top_layer=no_inner_top_layer, tell=_prog, grid_step=grid_step)
         if _on:
             _names = frozenset(p.net_name for q in _on for p in (q.p_pad, q.n_pad))
             _args = dict(_entry_args, _class_checked=True, _pairs_laid=_names, clearance=clearance, track_width=track_width,

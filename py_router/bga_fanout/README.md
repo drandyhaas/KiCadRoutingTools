@@ -424,8 +424,11 @@ track of a pair takes the gap on its own side of the row, the outer balls ahead 
 and the two meet past the last one: no via, and apart for a few millimetres only. On the other
 layers vias stand in place of the balls and the same holds with their size. Together the two run
 at `--diff-pair-gap`, raised to the clearance they are graded at and held inside the board's
-`diff_pair_gap` rules on that layer, as the pair step builds them. Where the pair step's tracks are
-wider than the fan-out's, give it that much more gap: its tracks go on from these ends.
+`diff_pair_gap` rules on that layer, as the pair step builds them. The middle between their ends
+stands on the routing grid (`--grid-step`), where the pair step sets out: from off the grid it
+had to begin with a jog of both lines at one height, and there they stand nearer than their gap.
+Where the pair step's tracks are wider than the fan-out's, give it that much more gap: its tracks
+go on from these ends.
 
 Every such way is priced for what it costs in the end, at the router's own price of a via
 (7.5 mm):
