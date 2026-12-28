@@ -604,7 +604,8 @@ def parse_dru(text: str) -> Tuple[List[Rule], List[str]]:
                 continue
             head = item[0]
             if head == 'severity' and len(item) >= 2:
-                rule.severity = str(item[1])
+                # (KiCad enforces a rule of severity exclusion as an error: measured, 9.0.9 to 10.0.9)
+                rule.severity = 'error' if item[1] == 'exclusion' else str(item[1])
             elif head == 'layer' and len(item) >= 2:
                 rule.layer_clause = str(item[1])
             elif head == 'condition' and len(item) >= 2:
@@ -632,8 +633,8 @@ def parse_dru(text: str) -> Tuple[List[Rule], List[str]]:
                     elif not isinstance(sub, list):
                         # bare token value (zone_connection solid, etc.)
                         spec.setdefault('tokens', []).append(str(sub))
-        if rule.severity in ('ignore', 'exclusion'):
-            rule.unsupported = f"severity {rule.severity}"
+        if rule.severity == 'ignore':
+            rule.unsupported = "severity ignore"
         rule.kicad_refused = _rule_refusal(node, rule)
         if rule.condition_src is not None and rule.unsupported is None:
             try:

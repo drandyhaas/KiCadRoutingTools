@@ -509,8 +509,8 @@ def read_board_ungraded_kind_rules(board_path: str, kinds=UNGRADED_KINDS
                                    ) -> List[Tuple[str, str]]:
     """The sibling .kicad_dru's rules of a kind check_drc has no pass for
     (`kinds`, `UNGRADED_KINDS` by default): `[(name, kind)]` in file order,
-    [] without a rules file. A rule whose own severity is warning, ignore or
-    exclusion is left out: KiCad reports no error for it, and check_drc
+    [] without a rules file. A rule whose own severity is warning or ignore
+    is left out: KiCad reports no error for it, and check_drc
     counts none (#1626). So is a `courtyard_clearance` rule of min 0 or
     below (`_relaxes_only`): it can only relax KiCad's courtyard check,
     which nothing here grades with or without the rule."""
@@ -524,7 +524,7 @@ def read_board_ungraded_kind_rules(board_path: str, kinds=UNGRADED_KINDS
     except Exception:                                           # noqa: BLE001
         return []
     return [(r.name, kind) for r in rules
-            if r.severity not in ('warning', 'ignore', 'exclusion')
+            if r.severity not in ('warning', 'ignore')
             for kind in sorted(r.constraints)
             if kind in kinds and not _relaxes_only(kind, r.constraints[kind])]
 
@@ -802,7 +802,7 @@ def parse_dru_length_rules(text: str, kinds=('length',), time_domain: bool = Fal
             if not isinstance(item, list) or not item:
                 continue
             if item[0] == "severity" and len(item) >= 2:
-                severity = str(item[1])
+                severity = 'error' if item[1] == 'exclusion' else str(item[1])     # (as KiCad has it)
             elif item[0] == "condition" and len(item) >= 2:
                 condition = item[1]
             elif item[0] == "layer":
@@ -1477,7 +1477,7 @@ def _coupled_graded_orders(text: str) -> frozenset:
     """The file positions of the rules check_drc's coupled-pair channel
     grades (#1293): parsed as `design_rules.parse_dru` parses them, and kept
     by check_drc's own test, `r.coupled and not r.unsupported` -- so a rule
-    with a (severity exclusion) or a non-copper (layer ...) clause is not
+    with a (severity ignore) or a non-copper (layer ...) clause is not
     one, whatever its condition says."""
     try:
         from design_rules import parse_dru

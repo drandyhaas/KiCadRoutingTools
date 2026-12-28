@@ -182,7 +182,7 @@ class RoutedHoleRules:
                 if m is None:
                     # it may bind where the copper stands: tighten-safe, the
                     # larger of its value and what the rules before it give
-                    if r.severity not in ('ignore', 'exclusion'):
+                    if r.severity != 'ignore':
                         vals.append(mn)
                     continue
             else:
@@ -194,7 +194,7 @@ class RoutedHoleRules:
                                        or 'its condition is not read here')
                 continue
             if m:
-                if r.severity not in ('ignore', 'exclusion'):
+                if r.severity != 'ignore':
                     vals.append(mn)
                 break
         out = max(vals) if vals else None
@@ -446,7 +446,7 @@ def mark_honoured(rules, pcb_data) -> None:
               f"({type(e).__name__}: {e}); this run routes WITHOUT them")
         return
     for r, ast, mn in got.walk:
-        if (ast == ('unknown',) or r.severity in ('ignore', 'exclusion')
+        if (ast == ('unknown',) or r.severity == 'ignore'
                 or r.honoured or 'unknown' in str(ast)):
             continue
         r.honoured = (f"hole_clearance min {mn:g} mm: routed tracks and vias are kept "

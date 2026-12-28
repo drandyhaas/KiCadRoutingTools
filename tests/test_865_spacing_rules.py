@@ -103,9 +103,13 @@ def ignored(td):
     ok('said to be one KiCad reports nothing by, and strict lets it stand',
        len(said) == 1 and 'KiCad reports nothing by it' in said[0] and 'still enforce' not in said[0] and not refused,
        (said, refused))
-    said, refused = says(td, rule % 'exclusion', strict=True)
+    near = ('(rule "waived" (severity %s) (constraint physical_clearance (min 0.3mm)) '
+            '(condition "A.NetName == \'FREE\'"))\n')
+    said, refused = says(td, near % 'exclusion', strict=True)
     ok('one of severity exclusion is enforced, and said to be', len(said) == 1 and 'KiCad will still enforce it' in said[0]
        and refused, (said, refused))
+    said, refused = says(td, rule % 'exclusion', strict=True)
+    ok('... and held where the steps can hold it, as any other', not said and not refused, (said, refused))
 
 
 def a_fan_out(td):

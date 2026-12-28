@@ -3407,7 +3407,7 @@ class HoleRuleBinder:
             self.walk.append((r, ast, spec.get('min') or 0.0))
         #: the widest value a reporting rule asks, 0.0 with none
         self.reach = max([mn for r, _a, mn in self.walk
-                          if r.severity not in ('ignore', 'exclusion')] or [0.0])
+                          if r.severity != 'ignore'] or [0.0])
         self.ctx = ('hole_clearance', dr._net_name_set()) if self.walk else None
         #: rule name -> why its condition is not read here
         self.unread: Dict[str, str] = {}
@@ -3467,7 +3467,7 @@ class HoleRuleBinder:
                 return 'unknown'
             if got is None:
                 continue
-            if got.severity in ('ignore', 'exclusion'):
+            if got.severity == 'ignore':
                 if best is None:
                     best = (None, got, layer)
                 continue
@@ -4061,7 +4061,7 @@ def _hole_rule_reach(dr) -> float:
         return 0.0
     return max([(r.constraints['hole_clearance'].get('min') or 0.0) for r in dr.rules
                 if 'hole_clearance' in r.constraints
-                and r.severity not in ('ignore', 'exclusion')] or [0.0])
+                and r.severity != 'ignore'] or [0.0])
 
 
 def _hole_gate_verdict(board, pcb_data, dr, segments, vias) -> str:
@@ -5490,8 +5490,7 @@ def _via_count_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet
                     'type': 'via-count-out-of-range',
                     'net1': name or 'net_0',
                     'rule': r.name,
-                    # measured: an exclusion rule reports an error
-                    'severity': 'error' if r.severity == 'exclusion' else r.severity,
+                    'severity': r.severity,
                     'vias': n,
                     'bound': bound,
                     'limit': limit,
@@ -8801,7 +8800,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
         for r in _hole_dr.rules:
             if ('hole_clearance' not in r.constraints or r.unsupported is None
                     or r.name in _hole_by_area
-                    or r.severity in ('warning', 'ignore', 'exclusion')):
+                    or r.severity in ('warning', 'ignore')):
                 continue
             _hole_named.add(r.name)
             _note_not_graded('hole_clearance', r.name, r.unsupported)

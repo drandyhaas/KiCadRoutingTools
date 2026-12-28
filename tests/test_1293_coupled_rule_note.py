@@ -10,12 +10,13 @@ uses for a rule nothing reads: "has a non-layer scope ... skipped, KiCad will
 still enforce it". A user read their pair-gap rules as ignored.
 
 Rows:
-  1. the coupled shape, with `AB.`, `A.` and a `(layer outer)` clause: the
-     note names the coupled-pair channel, and never says skipped;
+  1. the coupled shape, with `AB.`, `A.`, a `(layer outer)` clause and a
+     `(severity exclusion)`, which KiCad enforces as an error: the note names
+     the coupled-pair channel, and never says skipped;
   2. a rule whose scope nothing here reads still says skipped, and so does
-     the coupled shape check_drc does not grade -- a (severity exclusion)
-     rule and one on a non-copper (layer "F.SilkS") -- decided on the parsed
-     rule by check_drc's own test (`r.coupled and not r.unsupported`);
+     the coupled shape check_drc does not grade -- one on a non-copper
+     (layer "F.SilkS") -- decided on the parsed rule by check_drc's own test
+     (`r.coupled and not r.unsupported`);
   3. the rule stays in the reader's unmodelled list (check_drc filters the
      ones its coupled channel grades by name, as before).
 """
@@ -51,7 +52,8 @@ def main():
             ('A.', "A.hasNetclass('HS') && A.isCoupledDiffPair()", ''),
             ('with (layer outer) and item types',
              "A.hasNetclass('HS') && A.isCoupledDiffPair() && A.Type == 'Track' "
-             "&& B.Type == 'Track'", '(layer outer)')):
+             "&& B.Type == 'Track'", '(layer outer)'),
+            ('of severity exclusion', "A.hasNetclass('HS') && AB.isCoupledDiffPair()", '(severity exclusion)')):
         text, skipped = notes(cond, layer)
         ok('coupled-pair channel (#1293)' in text and 'skipped' not in text,
            f"{tag}: {text[:110]}")
@@ -62,8 +64,7 @@ def main():
        f"still says skipped: {text[:110]}")
     from design_rules import parse_dru
     pn = "A.hasNetclass('HS') && AB.isCoupledDiffPair()"
-    for tag, extra in (('(severity exclusion)', '(severity exclusion)'),
-                       ('(layer "F.SilkS")', '(layer "F.SilkS")')):
+    for tag, extra in (('(layer "F.SilkS")', '(layer "F.SilkS")'),):
         text, skipped = notes(pn, extra)
         rule = parse_dru(f'(version 1)\n(rule "r" {extra}\n  (condition "{pn}")\n'
                          f'  (constraint clearance (min 0.12mm)))\n')[0][0]
