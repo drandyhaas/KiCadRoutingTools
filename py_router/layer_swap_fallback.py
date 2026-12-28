@@ -110,17 +110,19 @@ def add_own_pads_as_obstacles_for_diff_pair(obstacles, pcb_data, p_net_id: int, 
     # Corridor must fit the arriving pair (centerline +/- spacing + track edges)
     capsule_radius = 2 * spacing_mm
     capsules = []
-    for center, direction, setback, synthesized in (
-            (info['src_center'], info['src_dir'], info['src_setback'], info['src_dir_synthesized']),
-            (info['tgt_center'], info['tgt_dir'], info['tgt_setback'], info['tgt_dir_synthesized'])):
+    for center, direction, setback, reach, synthesized in (
+            (info['src_center'], info['src_dir'], info['src_setback'], info['src_reach'], info['src_dir_synthesized']),
+            (info['tgt_center'], info['tgt_dir'], info['tgt_setback'], info['tgt_reach'], info['tgt_dir_synthesized'])):
         dir_x, dir_y = direction
         if abs(dir_x) < 1e-6 and abs(dir_y) < 1e-6:
             # No usable direction - leave this end's pads unblocked (old behavior)
             return
-        # Extend past the setback so the arrival cells and probe-ahead stay open
-        extent = setback + capsule_radius + 3 * config.grid_step
+        # Extend past the setback so the arrival cells and probe-ahead stay open. The pair sets out from the end of its
+        # pads (`pads_reach`): measured from their middle, the corridor ended inside pads longer than a mm or so, and no
+        # pair started at a connector's
         signs = (1, -1) if synthesized else (1,)
-        for sign in signs:
+        for sign, to_end in zip(signs, reach):
+            extent = to_end + setback + capsule_radius + 3 * config.grid_step
             capsules.append((center[0], center[1],
                              center[0] + dir_x * sign * extent,
                              center[1] + dir_y * sign * extent,

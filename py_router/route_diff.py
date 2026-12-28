@@ -2549,10 +2549,12 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                         # Synthesized (bare-pad) directions may be flipped by the
                         # router, so block the connector region on both sides
                         signs = (1, -1) if connector_info[f'{end}_dir_synthesized'] else (1,)
-                        for sign in signs:
+                        # (from the end of the pads, where the pair sets out)
+                        for sign, to_end in zip(signs, connector_info[f'{end}_reach']):
                             add_connector_region_via_blocking(
                                 _dp_map,
-                                connector_info[f'{end}_center'][0], connector_info[f'{end}_center'][1],
+                                connector_info[f'{end}_center'][0] + dir_x * sign * to_end,
+                                connector_info[f'{end}_center'][1] + dir_y * sign * to_end,
                                 dir_x * sign, dir_y * sign,
                                 connector_info[f'{end}_setback'], connector_info['spacing_mm'], _pcfg,
                                 cells_out=_cells

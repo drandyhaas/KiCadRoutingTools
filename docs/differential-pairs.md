@@ -158,14 +158,20 @@ setback from. In that case the router synthesizes an escape direction:
    escape away from the chip body)
 3. For symmetric parts (e.g. a 2-pad resistor), pointing toward the other end
    of the route
-4. If the chosen side is blocked, the opposite side is tried
+4. If the pair cannot leave straight on the chosen side, the opposite side is
+   tried, from the end of the pads there, and only then a launch sideways
+
+The pair sets out from the end of its pads on that side, however long they are. On
+a layer where the pads have no copper, reached through a via in them, it sets out
+from the via.
 
 Additionally, the pair's **own pads** are added as obstacles for the
 centerline (`add_diff_pair_own_pads_as_obstacles`), since the pair's nets are
 otherwise excluded from the obstacle map and the offset P/N tracks could cross
 the partner polarity's pad mid-route. Capsule-shaped corridors from each
-pad-pair center out past the setback position stay open so the route can still
-reach its endpoints and fan out to the pads.
+pad-pair center out past the setback position, which is counted from the end of
+the pads, stay open so the route can still reach its endpoints and fan out to the
+pads.
 
 ### Bare-Pad Target on a Different Layer (Connector Fanout)
 

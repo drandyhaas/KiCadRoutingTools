@@ -32,7 +32,7 @@ from routing_config import GridRouteConfig, GridCoord, DiffPairNet
 from diff_pair_routing import (
     route_diff_pair_with_obstacles, get_pair_end_direction, _pn_tracks_cross,
     _DRC_CLEARANCE_MARGIN, _routing_copper_layers, _seg_to_seglist_min_edge,
-    _route_direct_coupled_middle
+    _route_direct_coupled_middle, pads_reach
 )
 from layer_swap_fallback import add_own_stubs_as_obstacles_for_diff_pair, rank_fallback_layers
 from stub_layer_switching import apply_bare_pad_target_via, bare_pad_stubs_refusal
@@ -828,9 +828,11 @@ def _terminal_base_dir(pcb_data: PCBData, pair: DiffPairNet, terminal: Tuple[Pad
 def _leg_capsules(leg_ends, config: GridRouteConfig) -> List[Tuple[float, float, float, float, float]]:
     """Build connector-corridor exemption capsules for a leg.
 
-    leg_ends: list of (center, base_dir, both_sides) - both_sides is True for
+    leg_ends: list of (center, base_dir, both_sides, reach) - both_sides is True for
     fresh terminals (either side may be used), False for chain continuations
-    (the direction is forced, only that side needs a corridor).
+    (the direction is forced, only that side needs a corridor); reach is how
+    far the end of the terminal's pads is towards base_dir and the other way,
+    from where the pair sets out (`pads_reach`).
     """
     spacing_mm = (config.track_width + config.diff_pair_gap) / 2
     if config.diff_pair_centerline_setback is not None:
@@ -841,12 +843,12 @@ def _leg_capsules(leg_ends, config: GridRouteConfig) -> List[Tuple[float, float,
     extent = setback + radius + 3 * config.grid_step
 
     capsules = []
-    for (cx, cy), (dx, dy), both_sides in leg_ends:
+    for (cx, cy), (dx, dy), both_sides, reach in leg_ends:
         if abs(dx) < 1e-6 and abs(dy) < 1e-6:
             continue
         signs = (1, -1) if both_sides else (1,)
-        for sign in signs:
-            capsules.append((cx, cy, cx + dx * sign * extent, cy + dy * sign * extent, radius))
+        for sign, to_end in zip(signs, reach):
+            capsules.append((cx, cy, cx + dx * sign * (to_end + extent), cy + dy * sign * (to_end + extent), radius))
     return capsules
 
 
@@ -1190,8 +1192,12 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
             src_dir, src_both = _terminal_base_dir(
                 pcb_data, pair, term_a, config, other_center=centers[i + 1]), True
         tgt_dir = _terminal_base_dir(pcb_data, pair, term_b, config, other_center=centers[i])
+
+        def reach(term, d):
+            return tuple(pads_reach(pcb_data, [p.net_id for p in term], [(p.global_x, p.global_y) for p in term],
+                                    (s * d[0], s * d[1]), config) for s in (1, -1))
         capsules = _leg_capsules(
-            [(centers[i], src_dir, src_both), (centers[i + 1], tgt_dir, True)], config)
+            [(centers[i], src_dir, src_both, reach(term_a, src_dir)), (centers[i + 1], tgt_dir, True, reach(term_b, tgt_dir))], config)
         corridor_cells = _capsule_cells(capsules, config)
 
         # Only this leg's own terminal pads may be opened by its corridors; a
