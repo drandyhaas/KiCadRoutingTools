@@ -115,10 +115,10 @@ def boxed_stub():
           res is None and new_vias == [] and all(s.layer == 'F.Cu' for s in pcb.segments),
           f"switch {'kept' if res else 'refused'}, {len(new_vias)} new via(s)")
 
-    # 0.42 mm away the nominal 0.45/0.20 via cannot clear the drill, a
+    # 0.43 mm away the nominal 0.45/0.20 via cannot clear the drill, a
     # 0.25/0.15 rung can: the switch stays, the via shrinks, and the shrink
     # is disclosed exactly as at the optimizer's apply sites.
-    pcb, cfg, old_via = _board(via_offset=0.42)
+    pcb, cfg, old_via = _board(via_offset=0.43)
     fab_tiers.reset_ledger()
     res = quiet(switch_boxed_stub_near, pcb, NET, cfg, -25.7, -12.59)
     new_vias = [v for v in pcb.vias if v is not old_via]

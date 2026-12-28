@@ -54,6 +54,8 @@ reports every mutation row it guards as SURVIVED.
 """
 from __future__ import annotations
 
+import io
+import contextlib
 import argparse
 import glob
 import os
@@ -387,6 +389,7 @@ def main(argv=None):
 
     import pcbnew
     from kicad_parser import parse_kicad_pcb
+    from kicad_writer import move_copper_text_to_silkscreen
     from placement.writer import SideFlipUnsupported, write_placed_output
 
     tb = getattr(pcbnew, 'FLIP_DIRECTION_TOP_BOTTOM', False)
@@ -418,6 +421,17 @@ def main(argv=None):
                     continue
                 src = injected[key]
                 board = board + '+inj'
+
+            # (the writer takes a part's text off copper before it turns the part, as every writer of ours does
+            # (#2104), and pcbnew has no such step: both start from the board without such text)
+            with open(src, encoding='utf-8') as fh:
+                given = fh.read()
+            with contextlib.redirect_stdout(io.StringIO()):
+                clear = move_copper_text_to_silkscreen(given)
+            if clear != given:
+                src = os.path.join(tmp, f"{os.path.basename(board)}_{ref}_clear.kicad_pcb")
+                with open(src, 'w', encoding='utf-8') as fh:
+                    fh.write(clear)
 
             # ---- path B: pcbnew's own flip
             b = pcbnew.LoadBoard(src)
