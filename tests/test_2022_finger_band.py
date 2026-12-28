@@ -30,12 +30,22 @@ a shorter presence finger in line with the others.
      with the board itself as `--baseline`;
   5. the two nets of a pair whose fingers stand side by side: neither column of
      theirs is closed to the two together, every other net's is, and the via
-     strip and both tails bind them as they bind each alone.
+     strip and both tails bind them as they bind each alone;
+  6. a pair is looked for with both its lines out of another net's column. The
+     map held off the pair's middle alone, half the pair's pitch too little:
+     the search came by the shorter way, beside the strip, with one line in the
+     first finger's column, the check behind it refused the pair, and the longer
+     way that was free was never asked for;
+  7. a pair laid as one keeps off the first 1.6 mm in front of another net's
+     finger, but at a finger between its own two; no track runs under the strip
+     on a layer without a finger, but a net's to its pad there; check_drc
+     reports neither.
 
     python3 tests/test_2022_finger_band.py
 """
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -44,6 +54,7 @@ import tempfile
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+sys.path.insert(0, os.path.join(ROOT, 'rust_router'))
 sys.path.insert(0, TESTS_DIR)
 
 import run_utils                                                 # noqa: E402
@@ -280,6 +291,53 @@ def pair(tmp):
        ('column', '3') in bound('N2') and ('column', '2') in bound('N3'), str((sorted(bound('N2')), sorted(bound('N3')))))
 
 
+def both_lines(tmp):
+    print('6. a pair beside the strip')
+    # (the columns begin at x = 5.0; a pair 0.2 mm wide with a 0.2 mm gap reaches 0.3 mm to either side of its middle.
+    # A wall across its way ends 0.1 mm too near the strip for it, and leaves it room at the other end, farther off)
+    path = write_board(os.path.join(tmp, 'both.kicad_pcb'), extra=''.join(
+        [_pad(ref, x, y, net) for ref, x, y, net in (('U3', 2.6, 5, 'A_P'), ('U4', 4.0, 5, 'A_N'),
+                                                     ('U5', 2.6, 18.5, 'A_P'), ('U6', 4.0, 18.5, 'A_N'))]
+        + [_segment(1.75, 15, 4.175, 15, 'F.Cu', 'N4')]))
+    out, said = os.path.join(tmp, 'both_out.kicad_pcb'), os.path.join(tmp, 'both.json')
+    r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route_diff.py'), path, out,
+                        '--nets', 'A_P', 'A_N', '--layers', 'F.Cu', '--track-width', '0.2', '--clearance', '0.2',
+                        '--diff-pair-gap', '0.2', '--grid-step', '0.05', '--via-size', '0.5', '--via-drill', '0.3'],
+                       capture_output=True, text=True, timeout=300)
+    laid = [json.loads(l[len('JSON_SUMMARY:'):]).get('routed_diff_pairs') for l in r.stdout.splitlines() if l.startswith('JSON_SUMMARY:')]
+    ok('the pair is laid as a pair, by the way that is free', laid[-1:] == [['A']], f'exit {r.returncode}, {laid}')
+    if os.path.isfile(out):
+        rows = [x for x in band_rows(out)[0] if x['net1'] in ('A_P', 'A_N')]
+        ok("... with neither line in a finger's column", not rows, str(rows))
+def wishes(tmp):
+    print('7. a pair beside the fingers, and a track under them')
+    import check_drc
+    from grid_router import GridObstacleMap
+    from net_keepouts import block, centerline_config, derive_finger_bands
+    from routing_config import GridCoord, GridRouteConfig
+    pcb = parse(write_board(os.path.join(tmp, 'wishes.kicad_pcb'), extra=''.join(
+        _pad(ref, x, 5, net) for ref, x, net in (('U3', 3, 'A_P'), ('U4', 5, 'A_N'), ('U5', 20, 'N3')))))
+    pcb._net_keepouts = derive_finger_bands(pcb)
+    ids = {n.name: i for i, n in pcb.nets.items()}
+    cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], track_width=0.2, clearance=0.2, diff_pair_gap=0.2, via_size=0.5,
+                          via_drill=0.3, grid_step=0.05)
+
+    def shut(names, x, y, layer=0):
+        held = GridObstacleMap(2)
+        block(held, pcb, [ids[n] for n in names], centerline_config(cfg) if len(names) > 1 else cfg)
+        return held.is_blocked(*GridCoord(cfg.grid_step).to_grid(x, y), layer)
+    a = ('A_P', 'A_N')                           # (its lines 0.2 mm either side of the middle, each 0.2 mm wide)
+    ok("a pair keeps both its lines out of the strip's first column", (shut(a, 4.75, 14), shut(a, 4.65, 14)) == (True, False))
+    ok("... and off the first 1.6 mm of a finger's way out", (shut(a, 6.25, 11.3), shut(a, 6.25, 10.6)) == (True, False))
+    ok('... on the layer of the finger alone', not shut(a, 6.25, 12.0, 1))
+    ok('one net alone may cross there', not shut(('A_P',), 6.25, 12.0))
+    ok('a pair at its own two fingers is free there', not shut(('SIG', 'N2'), 7.5, 12.0))
+    ok('... and past a finger that stands between them', not shut(('SIG', 'N3'), 8.75, 12.0))
+    ok('no track runs under the strip', shut(('A_P',), 12.5, 15, 1) and shut(a, 12.5, 15, 1))
+    ok("... but a net's to its pad there", not shut(('N2',), 12.5, 15, 1))
+    ok('check_drc reports neither', {k['finger_band'] for k in check_drc.finger_band_areas(pcb)} == {'via', 'column', 'tail'})
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         derive(tmp)
@@ -287,6 +345,8 @@ def main():
         route(tmp)
         grade(tmp)
         pair(tmp)
+        both_lines(tmp)
+        wishes(tmp)
     if failures:
         print(f"FAIL: {len(failures)} check(s)")
         sys.exit(1)

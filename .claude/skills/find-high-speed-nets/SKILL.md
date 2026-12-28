@@ -1,6 +1,6 @@
 ---
 name: find-high-speed-nets
-description: Analyzes a KiCad PCB to identify high-speed and impedance-controlled nets by looking up component datasheets via AI. Classifies nets by speed tier (ultra-high/high/medium/low), detects RF/antenna feeds and other controlled-impedance nets, estimates max frequencies and rise times per interface, and recommends GND return via distances AND impedance-controlled routing: target ohms, the route.py/route_diff.py --impedance commands, and near-fab-floor width/spacing (~0.1 mm gap & clearance, impedance-derived width clamped to the floor) that override the board's Default net class for the run.
+description: Analyzes a KiCad PCB to identify high-speed and impedance-controlled nets by looking up component datasheets via AI. Classifies nets by speed tier (ultra-high/high/medium/low), detects RF/antenna feeds and other controlled-impedance nets, estimates max frequencies and rise times per interface, and recommends GND return via distances AND impedance-controlled routing: target ohms, the route.py/route_diff.py --impedance commands, and near-fab-floor width/spacing (~0.1 mm gap & clearance, impedance-derived width clamped to the floor) that override the board's Default net class for the run. Records on the board how equally long the lines of a fast link have to be, and which parts are a card's edge with contact fingers (M.2, SODIMM, PCIe, cartridge).
 ---
 
 # Find High-Speed Nets
@@ -580,6 +580,59 @@ list the groups in the report: the names are then all that the last step goes by
 `docs/matched-lengths.md`, "What a datasheet asks for".
 
 Report what you recorded, a line a group: its nets, the number, the source.
+
+## Step 8: Record which parts are a card's edge
+
+A module or card that plugs into a socket (M.2, SODIMM, PCI Express, a game cartridge) makes
+its contacts of its own copper: rows of fingers at the board's edge, over which the socket's
+springs wipe. A via in a finger or between two spoils the card, and so does another net's track
+there. Every step keeps that strip clear on the parts it knows to be such an edge
+(`docs/configuration.md`, "Edge Connector Fingers"). KiCad's own footprints say it by the type of
+their pads (`connect`) and need nothing from you. Of an edge drawn with plain pads (`smd`)
+nothing on the board says it, and no program can tell: a connector SOLDERED at the edge has the
+same rows of pads. You tell the two apart, by what the part is. This lists the parts with eight
+pads and more that have no hole, fewer than any such edge has:
+
+```python
+import re
+from kicad_parser import iter_footprint_blocks
+text = open('path/to/file.kicad_pcb', encoding='utf-8').read()
+said = {key: ' '.join(re.findall(r'\((?:descr|tags|property "[^"]*") "([^"]{4,})"', block))
+        for _start, _end, block, _ref, key in iter_footprint_blocks(text)}
+for ref, fp in sorted(pcb.footprints.items()):
+    pads = [p for p in fp.pads if not p.drill]
+    if len(pads) >= 8:
+        print(ref, '|', fp.value, '|', fp.footprint_name, '|', len(pads), 'pads', {p.pad_type for p in pads},
+              '| 3D model' if fp.has_model else '|', said.get(ref, '')[:200])
+```
+
+- **A card's edge:** its value, library name, description or symbol says that it is the card's
+  side of the connection ("PCB edge", "card edge", "gold fingers", a module's key), or the board
+  itself is such a card (a module, an adapter card, a cartridge) and this is the row it plugs in
+  with. Nobody buys this part or solders it on: it has no part number and rarely a 3D model.
+- **None:** a socket or a receptacle, however near the edge it stands, one "edge mount" or
+  "straddle mount" too: it has a maker and a part number, and its pins are soldered to those pads.
+  The word "edge" in its name alone says no more than where it is mounted.
+- **Where the name leaves it open**, look it up: the part number, or for a part without one the name
+  of its library.
+- **Where you cannot tell**, record nothing and say in the report what you could not settle.
+- **Where the board has none**, there is no call to make.
+
+```python
+from card_edges import save_card_edges
+save_card_edges('path/to/file.kicad_pcb', {
+    'J1': 'mini PCI Express card edge, 52 fingers: so its library name says, and the board is such a radio card',
+})
+```
+
+One line a part: what it is, and what told you. It goes into the project beside the board
+(`card_edges` in the `.kicad_pro`'s `kicad_routing_tools`, with the length groups), which every
+later step's output carries, and replaces what was recorded before: give all parts in one call
+(`{}` takes a wrong record back). It refuses a part that is not on the board. Record it on the
+board that the chain STARTS from. In a session that may not write files, skip the call and name
+the parts in the report.
+
+Report the parts recorded and what told you, and say so where the board has none.
 
 ## Important Notes
 

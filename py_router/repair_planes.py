@@ -578,7 +578,7 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
                     if _restored_piece_collides(sd, None, new_vias, new_segs,
                                                 via_size, clr, config=tap_config,
                                                 piece_net=blocker,
-                                                plane_net=net_id):
+                                                plane_net=net_id, pcb_data=pcb_data):
                         dropped += 1
                     else:
                         keep_segs.append(s)
@@ -588,7 +588,7 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
                     if _restored_piece_collides(None, vd, new_vias, new_segs,
                                                 via_size, clr, config=tap_config,
                                                 piece_net=blocker,
-                                                plane_net=net_id):
+                                                plane_net=net_id, pcb_data=pcb_data):
                         dropped += 1
                     else:
                         keep_vias.append(v)

@@ -387,7 +387,7 @@ def solve(cap_dir, board, out, below=False, own=(), copies=False, after=None):
             seen = starts_left(after)
             chosen = best_of(seen)
             laid = kept_state(after, chosen)
-            print(f'  START {chosen} ({START_NAMES[chosen]}), the best of those that the lay before this one searched and did not lay: (what must not be, vias + 2 x dips, crossings) '
+            print(f'  START {chosen} ({START_NAMES[chosen]}), the best of those that the lay before this one searched and did not lay: {WORTH_SAYS} '
                   f'{tuple(seen[chosen][:3])}', flush=True)
         search = full and seen is None and STARTS > 1 and STARTS_AT_ONCE > 1
         forks = Forks(out) if copies and search else None
@@ -398,7 +398,7 @@ def solve(cap_dir, board, out, below=False, own=(), copies=False, after=None):
             t_ = time.time()
             seen, kept = _measure_starts(cap_dir, board, out, ban, far)
             for s_ in sorted(seen):
-                print(f'  START {s_} ({START_NAMES[s_]}): (what must not be, vias + 2 x dips, crossings) {tuple(seen[s_][:3])}', flush=True)
+                print(f'  START {s_} ({START_NAMES[s_]}): {WORTH_SAYS} {tuple(seen[s_][:3])}', flush=True)
             chosen = best_of(seen)
             laid = kept.get(chosen)
             print(f'  the best of {len(seen)} starts, searched {min(STARTS_AT_ONCE, len(seen))} at once: {chosen} '
@@ -548,6 +548,10 @@ def may_fork(one_thread):
     return hasattr(os, 'fork') and (sys.platform != 'darwin' or one_thread)
 
 
+#: What the first three figures of a start's worth are (one_sides.worth), on the console
+WORTH_SAYS = '(what must not be, what it will cost in vias, pairs out of order on one layer)'
+
+
 def best_of(seen):
     """the start worth the most of those searched, `seen` {start: its worth}"""
     return min(seen, key=lambda s_: (tuple(seen[s_]), s_))
@@ -667,7 +671,7 @@ class Forks:
         if not self.seen:
             raise SystemExit(f'lattice_group: every start ended by an error -- {self.wd}')
         for s_ in sorted(self.seen):
-            print(f'  START {s_} ({START_NAMES[s_]}): (what must not be, vias + 2 x dips, crossings) {tuple(self.seen[s_][:3])}', flush=True)
+            print(f'  START {s_} ({START_NAMES[s_]}): {WORTH_SAYS} {tuple(self.seen[s_][:3])}', flush=True)
         gc.unfreeze()
         self.chosen = best_of(self.seen)
         self.best = kept[self.chosen]
@@ -896,7 +900,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
                 return None
             start_ = start_ if forks is None else forks.chosen if forks.mine is None else forks.mine
             seen_[start_] = list(w_)
-            print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}'
+            print(f'  START {start_} ({START_NAMES[start_]}): {WORTH_SAYS} {w_[:3]}'
                   + ('  -- its state as its own process found it, put on the arrays here' if laid is not None or forks is not None and forks.mine is None else ''), flush=True)
             if forks is not None and forks.mine is not None:
                 forks.done(w_, tuple(FL.state(R_) for R_ in Rs_), Rs_[0].no_room)

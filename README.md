@@ -358,7 +358,7 @@ Short version:
 
 1. Go through the checks before a release (steps 1–4 there): the plugin against the command line, the obstacle map, the documentation, the movies.
 2. Bump `VERSION` and the `versions[]` entry in `metadata.json` (and `rust_router/Cargo.toml` only when the Rust crate changed); `python3 check_release_version.py --tag vX.Y.Z` checks they agree.
-3. `git tag v0.15.6 && git push --tags` — CI builds all 4 platform binaries, packages a single `KiCadRoutingTools-<ver>.zip` (the PCM validator rejects duplicate version strings, so we ship one cross-platform zip), patches `metadata.json` with real sha256/size values, and attaches everything to the GitHub Release.
+3. `python3 release_build.py --release -m "<summary>" --go` — this machine builds the routers for its own platform, GitHub the others; the script tags and pushes, packs all four into a single `KiCadRoutingTools-<ver>.zip` (the PCM validator rejects duplicate version strings, so we ship one cross-platform zip), writes the real sha256/size values into `metadata.json`, and publishes the GitHub Release.
 4. Append the new version to the metadata file in your fork of `gitlab.com/kicad/addons/metadata` and open an MR. See the docs page for the exact commands.
 
 To build a zip locally for testing:
@@ -973,6 +973,7 @@ KiCadRoutingTools/
 ├── check_complete.py         # Is this board DONE? One fail-closed verdict
 ├── krt_registry.py           # Every runnable tool in the clone, its purpose and kind
 ├── krt_capabilities.py       # What this clone can do, as JSON (also route.py --capabilities)
+├── release_build.py          # Make a release: this machine's routers, GitHub's, the package (maintainers)
 ├── package_pcm.py            # Build the KiCad PCM zip (maintainers)
 ├── update_metadata.py        # Write the zip's size and checksum into metadata.json (maintainers)
 ├── requirements.txt          # Python dependencies

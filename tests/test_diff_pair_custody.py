@@ -314,6 +314,61 @@ def test_reconcile_refused_then_partial():
     check("net NOT claimed routed", nid not in st.routed_results)
 
 
+def test_reconcile_pair_gets_more_steps():
+    """Phase C: the last try of a pair whose old copper no longer fits, with
+    nobody ripped up for it and none after it, has the steps for a long way."""
+    from contextlib import ExitStack
+    from unittest import mock
+    from kicad_parser import PCBData, Segment, Net, Pad
+    from routing_config import GridRouteConfig, DiffPairNet
+    from diff_pair_custody import run_casualty_reconcile
+    import diff_pair_routing
+    import pair_geometry
+    import polarity_swap
+    import routing_context
+
+    def track(net_id, y, layer='F.Cu'):
+        return Segment(start_x=0, start_y=y, end_x=5, end_y=y, width=0.2,
+                       layer=layer, net_id=net_id)
+
+    cfg, (p, n, other) = GridRouteConfig(), (1, 2, 9)
+    cfg.layers = ['F.Cu', 'B.Cu']
+    pads = {i: [Pad(component_ref=r, pad_number=str(i), global_x=x,
+                    global_y=(i - 1) * 0.5, local_x=0, local_y=0, size_x=0.4,
+                    size_y=0.4, shape='circle', layers=['F.Cu'], net_id=i,
+                    net_name=f'/X_{i}') for r, x in (('U1', 0), ('U2', 5))]
+            for i in (p, n)}
+    # (another net's track lies between the two by now)
+    pcb = PCBData(board_info=None, footprints={}, vias=[],
+                  nets={i: Net(i, f'/X_{i}') for i in (p, n, other)},
+                  segments=[track(other, 0.25)], pads_by_net=pads)
+    pair = DiffPairNet(base_name='X', p_net_name='/X_1', n_net_name='/X_2',
+                       p_net_id=p, n_net_id=n)
+    saved = {'new_segments': [track(p, 0), track(n, 0.5)], 'new_vias': [],
+             'iterations': 10, 'is_diff_pair': True}
+    way = {'new_segments': [track(p, 0, 'B.Cu'), track(n, 0.5, 'B.Cu')],
+           'new_vias': [], 'iterations': 1}
+    st, steps = _mk_state(pcb, cfg), []
+    st.diff_pair_by_net_id = {i: ('X', pair) for i in (p, n)}
+    st.remaining_net_ids = [p, n]
+    st.casualty_custody = {i: (p, saved, [p, n], True) for i in (p, n)}
+
+    def search(_pcb, _pair, config, *_a, **_k):
+        steps.append(config.max_iterations / cfg.max_iterations)
+        return way
+    with ExitStack() as on:
+        for module, name, new in (
+                (pair_geometry, 'pair_frame', lambda *a, **k: (cfg, None, 0.0, None)),
+                (routing_context, 'build_diff_pair_obstacles', lambda *a, **k: (None, [])),
+                (routing_context, 'record_diff_pair_success', lambda *a, **k: None),
+                (polarity_swap, 'apply_polarity_swap', lambda *a, **k: None),
+                (diff_pair_routing, 'route_diff_pair_with_obstacles', search)):
+            on.enter_context(mock.patch.object(module, name, new))
+        summary = run_casualty_reconcile(st)
+    check("the pair is asked for once, with three times the steps", steps == [3])
+    check("and is back", summary['rerouted'] == ['X'] and way in st.results)
+
+
 def main():
     print("=" * 60)
     print("diff_pair_custody unit tests")
@@ -326,6 +381,7 @@ def main():
     print("-" * 60)
     test_reconcile_restore_first()
     test_reconcile_refused_then_partial()
+    test_reconcile_pair_gets_more_steps()
     failed = [n for n, ok in CHECKS if not ok]
     print("-" * 60)
     print(f"{len(CHECKS) - len(failed)}/{len(CHECKS)} checks passed")

@@ -499,6 +499,7 @@ no via. What they hold differs from a route step, and between them:
 |------|-----------------|------------------------|--------------------------|
 | Clearance on a layer | held on the layers it escapes on | held on its layer | held |
 | Clearance between nets, by class, type or name | held | held | held |
+| A `track_width` minimum for some nets, above the call's width | held: the part is spaced for it, each track drawn at its own net's, or those nets left to the route step where fewer get out so | the same | the same |
 | Clearance off one part | not read | not read | held |
 | Clearance or track width in a rule area or a courtyard | held in one the part stands in, not in one its escapes only cross | the same | the same, for the parts laid together |
 | `edge_clearance` | one distance, the board's own minimum: a rule that asks more is named | held | one distance, as the BGA escapes |
@@ -1090,6 +1091,11 @@ breaks is named per rule on the console and in `JSON_SUMMARY.design_rules.hole_r
 (the fanout tab lists it too) -- the key `design_rules.disclose_step_rules` gives a
 route step's own copper.
 
+An unplated hole with no copper round it (a connector's locating peg, a screw's hole: its
+land no wider than its drill) is held by the hole clearance alone, as KiCad grades it. The
+clearance of a net class, and a `clearance` rule such as `B.NetClass != 'HV'`, do not reach
+it (#2304). A land wider than the drill is copper, and they do.
+
 #### A rule file KiCad refuses
 
 One thing KiCad cannot load in a `.kicad_dru` makes
@@ -1382,7 +1388,7 @@ The options above are on both `route.py` and `route_diff.py` unless marked.
 
 The contact fingers on the two faces of a card edge stand back to back, so a via at the tip of
 one closes the only way out of the finger on the other face. Every routing step therefore keeps
-ground free in front of each finger of a mating edge connector, without being told:
+ground free in front of each finger of a mating edge connector:
 
 - its **exit**: the finger's column carried on 1 mm past its inner end, on every layer, where no
   other net may place a via;
@@ -1393,9 +1399,35 @@ ground free in front of each finger of a mating edge connector, without being to
   faces another net, where the column is at least 0.85 mm wide.
 
 The two nets of a differential pair, routed as one, count as one at their two fingers: neither
-finger's column is closed to them. A finger whose net goes nowhere else keeps none of these.
+finger's column is closed to them. Pairs are laid before the nets beside them, so a pair keeps both
+its lines off the exit and the via place of every other finger on its layer; one that turned to its
+own fingers right in front of three others left those with no way out. A finger whose net goes
+nowhere else keeps none of these.
+No track runs under the strip either, on a layer none of the part's fingers stands on: nothing is to
+be reached there but a net's own pad.
 They are preferences of the router, not rules of the board: `check_drc` does not grade them.
 `KICAD_FINGER_EXITS=0` turns them off.
+
+The strip of the fingers itself, from their inner ends to the board's edge, is closed whatever the
+settings: no via of any net in a finger or between two, no track of another net across one. The
+socket's springs wipe there, and the edge is ground off at a slant. `check_drc` reports what lies in
+it as `keepout`.
+
+**Which parts are such an edge.** KiCad says it of its own footprints by the type of their pads
+(`connect`), and every step knows those. M.2, SODIMM and cartridge edges are mostly drawn with
+plain pads, and then nothing on the board says it: a connector soldered at the edge has the same
+rows. The skill [`/find-high-speed-nets`](claude-skills.md#find-high-speed-nets), which looks up
+what each part is, records them on the board, and every later step of the chain and the plugin
+read the record. By hand, once, before the first step:
+
+```python
+from card_edges import save_card_edges
+save_card_edges('board.kicad_pcb', {'J1': 'mini PCI Express card edge, 52 fingers'})
+```
+
+It is kept in the project beside the board (`card_edges` in `kicad_routing_tools`); `{}` takes it
+back. `autoroute.py` started by itself has nobody to look a part up: it holds the edges that KiCad
+marks and those on record.
 (`net_keepouts.derive_finger_bands`. Over the nine boards of the test corpus that have a card
 edge, the autorouter left two nets fewer open with them, and none more.)
 
@@ -1788,6 +1820,7 @@ See [Length Matching](length-matching.md#time-matching) for how propagation dela
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--json-out FILE` | - | Also write the run's `JSON_SUMMARY` to FILE. This is the merged tally: when the end-of-run reconciliation fires, stdout carries a second, subset-scoped summary, and scraping either one alone is wrong. Prefer this over parsing stdout. `route_diff.py` takes it too, with the same meaning (#1421). A run with nothing to route still writes the file, with a `status` saying why. Its `design_rules` is the ledger the run ships (the narrowed rows, re-measured on the shipped board), each summary's own `unsupported_rules` / `scoped_clearance` / `kicad_refuses_file`, and the grades of the step's own copper against the board's rules -- `annular_rules`, `via_rules`, `edge_rules`, `hole_rules`, `board_setup_vias` -- which route.py measures once on the copper it ships (what the input did not carry), since each printed `JSON_SUMMARY` grades only the copper its own pass laid; a `JSON_SHIPPED_RULES` line carries the same to a reader of the log |
+| `--strict-outcome` | off | Exit 4 when nets of the run ship broken (its closing line `Ships broken: N net(s)`) and 5 when the improvement gate rejected the run and the output is the input board, so that a script under `set -e` stops at that step. The board is written all the same, and a line says which it was. Without the flag both exit 0, so that a chain goes on to the steps that close what one left open. Both win over the 3 of `--strict-sizes`. Not with `--defer-audits`, which leaves the closing grade to a later step |
 | `--write-fill` | off | After writing the board, fill its zones with KiCad's own zone filler so the file carries `(filled_polygon ...)` blocks (#910); without it the board ships zone outlines only. Needs KiCad's bundled python |
 | `--capabilities` | off | Print this clone's module and flag inventory as JSON and exit (see `krt_capabilities.py --require`) |
 

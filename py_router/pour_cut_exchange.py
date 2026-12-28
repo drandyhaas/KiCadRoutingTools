@@ -126,8 +126,9 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
     'removed_segments', 'removed_vias'}. `movable` is movable_copper's map, `config` the oracle's (never mutated)."""
     from shapely.geometry import LineString, Point, Polygon, box
     from shapely.ops import unary_union
+    from design_rules import install_hole_spacing
     from kicad_exact_fill import refill_islands_ex
-    from kicad_oracle import rekey_by_name
+    from kicad_oracle import oracle_custom_rules, rekey_by_name
     from kicad_parser import board_uses_name_nets, is_immutable_copper, parse_kicad_pcb, pour_zones
     from kicad_writer import (generate_segment_sexpr, generate_via_sexpr, remove_segments_from_content,
                               remove_vias_from_content)
@@ -148,11 +149,16 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
         track_live = False
 
     def _install(pcb, cfg, moved_id):
-        """the by-name maps on the board just parsed, by ITS ids (as kicad_oracle's _install_net_maps does)"""
+        """the by-name maps on the board just parsed, by ITS ids, and the board's own rules, its hole_clearance rules among
+        them, bound to it (as kicad_oracle's _install_net_maps does): the config handed in was set up with no board, and
+        carries none"""
         if net_clearances_by_name:
             cfg.net_clearances = rekey_by_name(net_clearances_by_name, pcb.nets)
         for field, by_name in (net_widths_by_name or {}).items():
             setattr(cfg, field, rekey_by_name(by_name, pcb.nets))
+        oracle_custom_rules(cfg, pcb, src)
+        if getattr(cfg, 'rules', None) is not None:
+            install_hole_spacing(cfg, cfg.rules, pcb)
         try:
             from design_rules import DesignRules
             from net_keepouts import attach, derive_mating_keepouts, rule_regions

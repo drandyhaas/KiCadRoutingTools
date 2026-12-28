@@ -475,107 +475,40 @@ def _restored_piece_collides(seg: Optional[Dict], via: Optional[Dict],
                              plane_vias: List[Dict], plane_segments: List[Dict],
                              via_size: float, clearance: float,
                              config=None, piece_net: Optional[int] = None,
-                             plane_net: Optional[int] = None) -> bool:
+                             plane_net: Optional[int] = None, pcb_data=None) -> bool:
     """Issue #88.1: return True if a to-be-restored segment or via would
-    overlap newly-placed plane copper (plane vias/segments placed this run).
+    collide with newly-placed plane copper (plane vias/segments placed this
+    run, not on the board yet). Collision-free pieces are restored verbatim;
+    colliding pieces are left ripped (so the net falls into the ripped-nets set
+    to be re-routed rather than shorted onto plane copper).
 
-    Plane stitching vias span all layers, so a restored via or any restored
-    segment (on any layer) that comes within (via_size/2 + own_radius +
-    clearance) of a plane via center is a short. Restored segments are also
-    tested against plane segments on the same layer. Collision-free pieces are
-    restored verbatim; colliding pieces are left ripped (so the net falls into
-    the ripped-nets set to be re-routed rather than shorted onto plane copper).
-
-    #1136: given `config` and both nets -- the restored piece's (`piece_net`)
-    and the plane copper's (`plane_net`) -- each pair is priced at
-    `config.pair_clearance` from the base `clearance`: the two classes, then
-    the .kicad_dru rule (the stack for via-via, the layer they meet on
-    otherwise, the #735 track rule for track-track). Without them, or on a
-    board that declares no class and no rule, at the flat `clearance`.
+    THE QUESTION IS THE COMMON ONE of every put-back
+    (`rip_up_reroute._saved_route_collides`), asked beside that copper alone:
+    copper to copper at the two nets' price (#1136: the classes, the .kicad_dru
+    rules, a rule area's value), hole to hole, and hole to copper. It had a
+    geometry of its own here, which lacked first the holes' distance from each
+    other and then theirs from copper. Without `config` and both nets, or on a
+    board that declares no class and no rule, a pair is priced at the flat
+    `clearance`. `pcb_data`: the board, whose nets the conditions of its rules
+    name.
     """
-    via_r = via_size / 2.0
-    if (config is None or piece_net is None or plane_net is None
-            or config.pair_clearance_inert()):
-        def _clr(layer, kind):
-            return clearance
-    else:
-        _memo = {}
+    from kicad_parser import Segment, Via
+    from rip_up_reroute import _saved_route_collides, copper_alone
+    priced = config is not None and piece_net is not None and plane_net is not None
+    mine, theirs = (piece_net, plane_net) if priced else (1, 2)
 
-        def _clr(layer, kind):
-            v = _memo.get((layer, kind))
-            if v is None:
-                v = _memo[(layer, kind)] = config.pair_clearance(
-                    piece_net, plane_net, layer, kind=kind, base=clearance)
-            return v
+    def track(d, net):
+        return Segment(start_x=d['start'][0], start_y=d['start'][1], end_x=d['end'][0], end_y=d['end'][1],
+                       width=d.get('width', 0.2), layer=d.get('layer'), net_id=net)
 
-    if via is not None:
-        # Restored via vs plane vias (via-via, all layers).
-        vr = via.get('size', via_size) / 2.0
-        thresh = via_r + vr + _clr(None, 'stack')
-        thresh_sq = thresh * thresh
-        # The two HOLES keep the board's hole-to-hole floor as well, which can
-        # ask more than the copper of two small vias (rip_up_reroute's restore
-        # asks it too).
-        h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
-        for pv in plane_vias:
-            d_sq = (via['x'] - pv['x']) ** 2 + (via['y'] - pv['y']) ** 2
-            if d_sq < thresh_sq:
-                return True
-            if h2h > 0 and via.get('drill') and pv.get('drill'):
-                holes = (via['drill'] + pv['drill']) / 2.0 + h2h - 1e-6
-                if d_sq < holes * holes:
-                    return True
-        # Restored via vs plane SEGMENTS (the barrel spans all layers, so a
-        # segment on any layer counts). The original #88.1 call sites only
-        # restored against stitching VIAS so this was never needed; the #329
-        # tap restore also checks against the tap's new TRACE copper --
-        # without this, a restored via sat on 13 fresh +3V3 trace segments
-        # (glasgow /IO_Banks/DA2, 0707b wave set1).
-        for ps in plane_segments:
-            ps_half_w = ps.get('width', 0.2) / 2.0
-            v_thresh = vr + ps_half_w + _clr(ps.get('layer'), 'layer')
-            if _point_to_segment_dist_sq(via['x'], via['y'],
-                                         ps['start'][0], ps['start'][1],
-                                         ps['end'][0], ps['end'][1]) < v_thresh * v_thresh:
-                return True
-        return False
+    def barrel(d, net):
+        return Via(x=d['x'], y=d['y'], size=d.get('size', via_size), drill=d.get('drill') or 0.0,
+                   layers=list(d.get('layers') or ('F.Cu', 'B.Cu')), net_id=net)
 
-    if seg is not None:
-        sx0, sy0 = seg['start'][0], seg['start'][1]
-        sx1, sy1 = seg['end'][0], seg['end'][1]
-        half_w = seg.get('width', 0.2) / 2.0
-        # Restored segment vs plane vias (via copper, all layers).
-        thresh = via_r + half_w + _clr(seg.get('layer'), 'layer')
-        thresh_sq = thresh * thresh
-        for pv in plane_vias:
-            if _point_to_segment_dist_sq(pv['x'], pv['y'], sx0, sy0, sx1, sy1) < thresh_sq:
-                return True
-        # Restored segment vs plane segments on the same layer (seg-seg).
-        seg_layer = seg.get('layer')
-        for ps in plane_segments:
-            if ps.get('layer') != seg_layer:
-                continue
-            ps_half_w = ps.get('width', 0.2) / 2.0
-            s_thresh = half_w + ps_half_w + _clr(seg_layer, 'track')
-            s_thresh_sq = s_thresh * s_thresh
-            # Endpoint sampling covers the short axis-overlap case; an X
-            # CROSSING has all four endpoints far apart, so also test true
-            # intersection (#329 restore checks restored signal traces
-            # against the tap's new trace copper, where crossings happen).
-            px0, py0 = ps['start'][0], ps['start'][1]
-            px1, py1 = ps['end'][0], ps['end'][1]
-            if (_point_to_segment_dist_sq(px0, py0, sx0, sy0, sx1, sy1) < s_thresh_sq or
-                    _point_to_segment_dist_sq(px1, py1, sx0, sy0, sx1, sy1) < s_thresh_sq or
-                    _point_to_segment_dist_sq(sx0, sy0, px0, py0, px1, py1) < s_thresh_sq or
-                    _point_to_segment_dist_sq(sx1, sy1, px0, py0, px1, py1) < s_thresh_sq):
-                return True
-            from geometry_utils import segments_intersect_2d
-            if segments_intersect_2d((sx0, sy0), (sx1, sy1), (px0, py0), (px1, py1)):
-                return True
-        return False
-
-    return False
-
+    laid = copper_alone(pcb_data, [track(d, theirs) for d in plane_segments], [barrel(d, theirs) for d in plane_vias])
+    return _saved_route_collides({'new_segments': [track(seg, mine)] if seg is not None else [],
+                                  'new_vias': [barrel(via, mine)] if via is not None else []},
+                                 laid, [mine], clearance, config=config if priced else None)
 
 
 # (try_place_via_with_ripup / _settle_ripped_nets /

@@ -236,6 +236,43 @@ def _where(names, courtyard: bool) -> str:
     return ', '.join(f"the {n}" for n in names)
 
 
+def pair_asks(config, mine, other, value, layer=None) -> float:
+    """The clearance `value` of two tracks or vias of two nets, or what a rule area asks of them where they stand
+    (`AreaClearance.pair_value`), as check_drc grades it by position. `mine`: the one that is laid or goes back; `layer`: where they
+    meet, None for two vias, which meet on every layer."""
+    area = getattr(config, 'area_clearance', None)
+    if area is None:
+        return value
+
+    def at(o):
+        return ((o.x, o.y, o.x, o.y), o.size / 2.0) if hasattr(o, 'drill') else (
+            (o.start_x, o.start_y, o.end_x, o.end_y), o.width / 2.0)
+    (a, _half), (b, half) = at(mine), at(other)
+    return max(area.pair_value(area.own_index(*a, on), area.item_index(*b, half, on), value, on)
+               for on in ([layer] if layer is not None else config.board_copper_layers or config.layers))
+
+
+def most_asked(config) -> float:
+    """The most that a rule area of the board asks of any pair, 0 without one"""
+    area = getattr(config, 'area_clearance', None)
+    return max([r.value for r in area.regions if r.value is not None], default=0.0) if area is not None else 0.0
+
+
+def as_they_ship(config, pcb_data, segments, hosts=None) -> list:
+    """`segments` with each of the run's tracks that leaves a tight area in the pieces it ships in (`split_run_copper`): a pair is
+    asked piece by piece, as KiCad grades it, or a track that only crosses the area would be held to its value along its whole length.
+    Copper the run was handed, locked copper and a part's own stay whole. `hosts` (a dict, when given) gets {id(piece): its track}."""
+    from kicad_parser import is_immutable_copper
+    area = getattr(config, 'area_clearance', None)
+    if area is None or not area.split_zones():
+        return segments
+    handed = (getattr(pcb_data, '_input_copper', None) or (frozenset(),))[0]
+    pieces = {id(s): ps for s, ps in split_run_copper(area, segments, skip=lambda s: id(s) in handed or is_immutable_copper(s))}
+    if hosts is not None:
+        hosts.update((id(p), s) for s in segments for p in pieces.get(id(s), ()))
+    return [p for s in segments for p in pieces.get(id(s), [s])]
+
+
 class AreaClearance:
     """The board's area-scoped clearance rules, as the obstacle map reads
     them. ``regions`` are in the file order of their clearance rule (a
@@ -664,8 +701,10 @@ class AreaClearance:
         found = -1
         lo_x, hi_x = min(x1, x2), max(x1, x2)
         lo_y, hi_y = min(y1, y2), max(y1, y2)
-        # a zero-length probe is a via: it touches within its own reach
-        reach = self.via_reach if (x1, y1) == (x2, y2) else self.split_reach
+        # a zero-length probe is a via: it touches within its own reach. (Less
+        # a hair: the outer piece of a track that is split at the area's zone
+        # ends exactly on it, and rounding read every other one as inside.)
+        reach = (self.via_reach if (x1, y1) == (x2, y2) else self.split_reach) - 1e-6
         geom = None
         for i, r in enumerate(self.regions):
             if layer not in r.layers or r.value is None:
@@ -1461,7 +1500,10 @@ def _lookup(mask, gx, gy):
 
 def _area_names(ast):
     """The areas a condition names when it is one insideArea /
-    intersectsArea predicate or an OR of them, else None."""
+    intersectsArea predicate or an OR of them (beside terms every pad, track
+    and via meets, `design_rules.of_laid_copper`), else None."""
+    from design_rules import of_laid_copper
+    ast = of_laid_copper(ast)
     if not isinstance(ast, tuple) or not ast:
         return None
     if (len(ast) == 4 and ast[0] == 'area'

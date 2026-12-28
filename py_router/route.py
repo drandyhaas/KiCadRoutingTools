@@ -9715,7 +9715,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     board_edge_clearance=_oedge,
                     # #581/#1290: its welds keep vias off same-net pads like
                     # every other copper of this run.
-                    same_net_pad_clearance=config.same_net_pad_clearance)
+                    same_net_pad_clearance=config.same_net_pad_clearance,
+                    # (the oracle is told it apart; the repair of cut pieces
+                    # below reads it here)
+                    hole_to_hole_clearance=config.hole_to_hole_clearance)
                 # #1033: power-net membership and the per-net widths ride
                 # along, so the weld's width ladder (and its
                 # narrowing record) reads the net's own width -- a netclass or
@@ -12830,6 +12833,15 @@ For differential pair routing, use route_diff.py:
                              "The widths are the ones the route steps were "
                              "given, as the board's records hold them; "
                              "--power-nets/--power-nets-widths add to them")
+    parser.add_argument("--strict-outcome", action="store_true",
+                        help="Exit 4 when nets of this run ship broken (its "
+                             "closing line 'Ships broken: N net(s)'), and 5 "
+                             "when the improvement gate rejected the run and "
+                             "the output is the input board, so that a script "
+                             "under `set -e` stops there. The board is "
+                             "written all the same. Without it both exit 0. "
+                             "Not with --defer-audits, which leaves the "
+                             "closing grade to a later step")
     parser.add_argument("--defer-audits", action="store_true",
                         help="For an INTERMEDIATE route step of a chain: "
                              "leave the end-of-run passes that only disclose "
@@ -13112,6 +13124,8 @@ For differential pair routing, use route_diff.py:
         if args.output_file is not None and args.output_file != args.output:
             parser.error("specify the output path once: positional output_file OR --output, not both")
         args.output_file = args.output
+    if args.strict_outcome and args.defer_audits:
+        parser.error("--strict-outcome needs this step's closing grade, which --defer-audits leaves to a later step")
 
     # Handle output file: use --overwrite, explicit output, or auto-generate with _routed suffix
     if args.output_file is None:
@@ -13754,8 +13768,12 @@ For differential pair routing, use route_diff.py:
     # fab-tier escalation, into a non-zero exit so a harness needs no grep.
     # The shared helper every routing CLI ends with; batch_route already
     # printed the Design rules line, so only the exit is decided here.
+    # #2064: --strict-outcome says so of nets that ship broken and of a
+    # board given back as it came; it wins over 3.
     from fab_tiers import finish_design_rules
-    _rc857 = finish_design_rules(args, 0, print_line=False)
+    from route_summary import outcome_code
+    _rc857 = finish_design_rules(args, outcome_code(_gate_reverted, _FINAL_REGRADE[0]) if args.strict_outcome else 0,
+                                 print_line=False)
     if _rc857:
         sys.exit(_rc857)
 

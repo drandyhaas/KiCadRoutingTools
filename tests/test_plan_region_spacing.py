@@ -20,7 +20,10 @@ A board of one layer pair, a rule area across its middle, 0.1 mm tracks at 0.1 m
 2. a planned net's own pad in the area, another net's straight way exactly the run's clearance off it: under the
    clearance rule the way keeps the area's clearance from the pad;
 3. the classes on the plan's grid: a cell in the area and in its ring reads the area's values, a cell away from it
-   the run's, and the run's own pitch and reaches come back to the bit for two cells outside every region.
+   the run's, and the run's own pitch and reaches come back to the bit for two cells outside every region;
+4. routes that cross the edge of the area near one another are all kept. The plan's last check carried the area's
+   values half a cell past the last cell that has them, and left a route out for a hundredth of a millimetre that
+   no rule asks there: 28 of 300 such boards lost one, and one real board 10 of its 56 nets.
 """
 import contextlib
 import io
@@ -199,6 +202,15 @@ with tempfile.TemporaryDirectory() as td:
         _w, _r, cfg0 = plan(nodru, ['A', 'B'])
         check('   a board with no such rule has no classes: the plan as it was',
               mk(cfg0, ['F.Cu', 'B.Cu'], TRACK, CLR, VIA, H_, I0, J0, Wn, Hn) is None)
+
+    # ---- 4: three routes across the area's edge near one another
+    edge = [('A1', 122.0, 126.5, 'A', 0.2), ('A2', 128.5, 125.5, 'A', 0.2), ('B1', 123.8, 127.0, 'B', 0.2),
+            ('B2', 129.4, 122.5, 'B', 0.2), ('C1', 123.0, 121.0, 'C', 0.2), ('C2', 126.0, 126.5, 'C', 0.2)]
+    pe = os.path.join(td, 'edge.kicad_pcb')
+    board(pe, edge, '(constraint clearance (min 0.18mm)) (constraint track_width (min 0.16mm))')
+    ways, rep, _cfg = plan(pe, ['A', 'B', 'C'])
+    check('4. three routes across the edge of the area are all kept', rep['planned'] == 3 and not rep['close'],
+          f'the plan {dict((k, rep[k]) for k in ("planned", "shared", "close", "boxed"))}')
 
 print()
 print('PASS' if not BAD else f'FAILED ({len(BAD)}):\n' + '\n'.join(f'  - {b}' for b in BAD))

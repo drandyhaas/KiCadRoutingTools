@@ -13,7 +13,7 @@ need an agent: the [autorouter](utilities.md#deterministic-plan-router-autoroute
 | [`/plan-pcb-placement`](#plan-pcb-placement) | Place a board by function over 12 seeds (6 started scattered, 6 with each group gathered) and keep the one of the 6 cheapest that fast-routes best; in `full` mode route it with `/plan-pcb-routing` (modes `place` / `full`) | The best board it reached, its groups file, intent and REPORT.md, checked by one independent verifier |
 | [`/plan-pcb-routing`](#plan-pcb-routing) | Placement gate, full board analysis and step-by-step routing plan | Ordered routing commands, saved as `<board>_plan.sh` / `<board>_plan.json` and checked before they run, executed on approval |
 | [`/analyze-power-nets`](#analyze-power-nets) | Identify power nets and track widths via datasheets | `--power-nets` / `--power-nets-widths` arguments |
-| [`/find-high-speed-nets`](#find-high-speed-nets) | Classify nets by speed tier, find impedance-controlled nets and how equally long the lines of a fast link have to be, via datasheets | `--gnd-via-distance` and `--impedance` recommendations; the lengths recorded on the board |
+| [`/find-high-speed-nets`](#find-high-speed-nets) | Classify nets by speed tier, find impedance-controlled nets and how equally long the lines of a fast link have to be, via datasheets | `--gnd-via-distance` and `--impedance` recommendations; the lengths and the parts that are a card's edge recorded on the board |
 | [`/identify-diff-pairs`](#identify-diff-pairs) | Find diff pairs by pin function, not just naming | Per-interface `route_diff.py` commands |
 | [`/recommend-stackup`](#recommend-stackup) | Review/recommend the board stackup | Stackup table + `--impedance`/plane-layer arguments |
 | [`/recommend-plane-mappings`](#recommend-plane-mappings) | Recommend net → plane-layer assignments with SI rationale | Assignment list for the Planes tab / `route_planes.py` arguments |
@@ -94,7 +94,7 @@ window, in the plugin's folder (Codex in one made for the run), shows a live tra
 | Route tab (Options) | **Ask AI** (Power Nets) | `/analyze-power-nets` | Fills the Power Nets / Power Widths fields |
 | Differential tab | **Ask AI** | `/identify-diff-pairs` | Checks confirmed pairs, unchecks name-matching false positives; unconventional pairs reported in the log |
 | Planes tab | **Ask AI** (assignments) | `/recommend-plane-mappings` | Fills the net → layer assignment list (replace/merge prompt) |
-| Planes tab | **Ask AI** (GND vias) | `/find-high-speed-nets` | Fills the GND via Max Distance field |
+| Planes tab | **Ask AI** (GND vias) | `/find-high-speed-nets` | Fills the GND via Max Distance field; records the card edges it names on the open board |
 
 The AI Routing sub-tab's **Backend**, **Model**, and **Effort** selectors apply to every button
 above except the two placement buttons, which have their own on the Placement
@@ -206,7 +206,7 @@ Identifies power nets and recommends track widths. Auto-classifies obvious compo
 
 ### /find-high-speed-nets
 
-Classifies nets into speed tiers (ultra-high / high / medium / low) by looking up component datasheets for max interface frequencies and rise times, tracing signals through series passives. Recommends `--gnd-via-distance` values for GND return via placement (see the [planes documentation](route-plane.md)). It also finds the impedance-controlled nets — RF/antenna feeds and other controlled-impedance interfaces — and recommends their target ohms, the `route.py` / `route_diff.py --impedance` commands, and near-fab-floor width and spacing. How far apart the two lines of a pair, or the bits of a bus and their clock, may be it records on the board, and the last step of the route [draws them so](matched-lengths.md#what-a-datasheet-asks-for). `/plan-pcb-routing` includes a lightweight name-pattern-only version of this analysis; run this skill first for datasheet-accurate numbers.
+Classifies nets into speed tiers (ultra-high / high / medium / low) by looking up component datasheets for max interface frequencies and rise times, tracing signals through series passives. Recommends `--gnd-via-distance` values for GND return via placement (see the [planes documentation](route-plane.md)). It also finds the impedance-controlled nets — RF/antenna feeds and other controlled-impedance interfaces — and recommends their target ohms, the `route.py` / `route_diff.py --impedance` commands, and near-fab-floor width and spacing. How far apart the two lines of a pair, or the bits of a bus and their clock, may be it records on the board, and the last step of the route [draws them so](matched-lengths.md#what-a-datasheet-asks-for). It records as well which parts are a card's edge with contact fingers (an M.2 or SODIMM module, a cartridge), which only what the part is can tell, and every step then [keeps vias and other tracks out of the fingers](configuration.md#edge-connector-fingers). `/plan-pcb-routing` includes a lightweight name-pattern-only version of this analysis; run this skill first for datasheet-accurate numbers.
 
 ### /identify-diff-pairs
 

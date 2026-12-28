@@ -1717,6 +1717,8 @@ class ScopedClearanceRules:
         rule then exempts no partner (the stamp serves the nets that are
         not). ``groups_a`` / ``groups_b``: the KiCad groups of a track or a
         via (`PCBData.copper_groups`), which a rule's memberOfGroup() reads."""
+        if BARE_HOLE in (pad_type_a, pad_type_b):
+            return None
         exempt = not stamp and self.partners(net_a, net_b)
         key = (self._sig(net_a), type_a, pad_type_a, self._sig(net_b), type_b,
                pad_type_b, exempt, groups_a, groups_b)
@@ -1737,7 +1739,7 @@ class ScopedClearanceRules:
                          groups_b=frozenset()) -> Optional[Tuple[float, str, int]]:
         """`pair_value` among the rules with a `(layer ...)` clause that
         names `layer` (#1897): the last one binding the pair there, or None."""
-        if layer not in self.layered_layers:
+        if layer not in self.layered_layers or BARE_HOLE in (pad_type_a, pad_type_b):
             return None
         exempt = not stamp and self.partners(net_a, net_b)
         key = (self._sig(net_a), type_a, pad_type_a, self._sig(net_b), type_b,
@@ -1873,6 +1875,17 @@ _ROUTED_TYPES = ('track', 'via')
 #: binds a net tie's filled bridge and a stroked fp_line alike, and one on
 #: `B.Type == 'Track'` binds neither. No pad type is spelled so.
 GRAPHIC_OBSTACLE = 'graphic'
+
+#: #2304: the kind of an unplated hole with no copper round it, passed where a
+#: clearance rule asks a pad's type. KiCad grades such a hole by the hole
+#: clearance alone, so no clearance rule binds it.
+BARE_HOLE = 'bare hole'
+
+
+def pad_kind(pad) -> str:
+    """What ``pad`` is to a clearance rule: its KiCad pad type, or BARE_HOLE"""
+    from kicad_parser import pad_is_bare_hole
+    return BARE_HOLE if pad_is_bare_hole(pad) else getattr(pad, 'pad_type', None) or 'smd'
 
 
 def _obstacle_types(pad_type: Optional[str]) -> tuple:

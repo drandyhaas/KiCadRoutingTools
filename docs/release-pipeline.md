@@ -2,12 +2,12 @@
 
 This document describes how a new version of KiCad Routing Tools is built, published on GitHub, and submitted to the official KiCad Plugin and Content Manager (PCM) repository.
 
-The release pipeline is mostly automated by `.github/workflows/release.yml`. A maintainer's job is:
+The release is made by one command, `release_build.py`, on the maintainer's machine, together with `.github/workflows/release.yml` at GitHub: **the machine that makes the release builds the routers for its own platform, GitHub builds the others.** GitHub can be short of machines of one kind for hours, and ends a build that got none for a quarter of an hour (v0.25.3: no Mac to be had), where a Mac builds both of the Macs' routers in a minute. A maintainer's job is:
 
 1. Go through the four checks before a release: the plugin does what the command line does, the obstacle map keeps its counts, the documentation and the movies say and show what the programs do.
 2. Bump the version.
-3. Tag and push.
-4. Wait for CI to publish the GitHub Release.
+3. Commit it.
+4. Run `release_build.py --release --go`: it builds, tags, pushes, waits for GitHub's routers, packs and publishes.
 5. Submit / update the PCM metadata via a merge request to `gitlab.com/kicad/addons/metadata`.
 
 ---
@@ -19,9 +19,10 @@ The release pipeline is mostly automated by `.github/workflows/release.yml`. A m
 | `VERSION` | Source of truth for the project version (e.g. `0.15.5`). |
 | `metadata.json` | KiCad PCM package manifest at repo root, one `versions[]` entry per release. CI patches the new entry's `download_*` fields after building. |
 | `check_release_version.py` | Fails fast when `VERSION`, `metadata.json` and the tag disagree; with `--tag`, also the CLI/GUI parity gate. Run before tagging, and as CI's first job. |
+| `release_build.py` | Makes the release: builds the routers for the platform it runs on, names them in the tag, takes the others from GitHub, packs all four and publishes. |
 | `package_pcm.py` | Builds one PCM-compatible zip per version, bundling all 4 prebuilt Rust binaries. |
 | `update_metadata.py` | Patches `metadata.json` with sha256 / sizes from `package_pcm.py`'s sidecar. |
-| `.github/workflows/release.yml` | CI: builds Rust binaries, runs `package_pcm.py`, publishes GitHub Release. |
+| `.github/workflows/release.yml` | CI: builds the Rust binaries that the tag's maker does not. For a tag that names none it builds all four, runs `package_pcm.py` and publishes the GitHub Release. |
 | `__init__.py` (root) | `_resolve_rust_binary()` picks the right platform binary at plugin startup. |
 | `kicad_routing_plugin/deps_check.py` | First-launch wx dialog that pip-installs missing or too-old Python deps (read from `requirements.txt`) into KiCad's Python. |
 
@@ -263,32 +264,49 @@ python3 check_release_version.py --tag v0.15.5
 It must print `OK:`. (A `VERSION`-only bump that forgets `metadata.json` is the
 exact mistake that failed the v0.17.0 release.)
 
-### 6. Commit and tag
+### 6. Commit, then make the release
 
 ```bash
 git add -u
 git commit -m "v0.15.5: <short summary>"
-git tag -a v0.15.5 -m "v0.15.5 - <short summary>"
-git push origin main
-git push origin v0.15.5
+python3 release_build.py --release -m "<short summary>"        # builds, and says what it would push
+python3 release_build.py --release -m "<short summary>" --go   # does it
 ```
 
-The tag push triggers `.github/workflows/release.yml`.
+What it does, in this order, and where it stopped it goes on when you run it again:
 
-### 7. Watch the CI
+1. It asks `check_release_version.py --tag`, and that nothing is left uncommitted.
+2. **It builds this machine's routers** from a clean copy of the commit, into `dist/routers`: on a Mac both of the
+   Macs' (Apple and Intel processor), on Windows its own, on Linux its own where docker is there, for it has to be built in
+   the manylinux container to load on older systems. Each is checked: it loads here and says its version, it asks for no
+   newer macOS or glibc than we promise, and it names no folder of this machine.
+3. It tags the commit, with a line in the tag's message that names those routers, and pushes main and the tag together.
+4. The tag starts `.github/workflows/release.yml`. Its first job reads that line and leaves those routers out, and with
+   them the packing and publishing. The script waits for the others and fetches them.
+5. It packs all four with `package_pcm.py`, patches the sha256 and the sizes into `metadata.json` with
+   `update_metadata.py`, both in a clean copy of the tag, and publishes the release with the four routers, the zip and
+   the `metadata.json`.
+6. It downloads the package as a user would and compares it with its metadata.
+
+On a machine that builds none of them (a Linux without docker) the tag names none, and GitHub builds all four, packs and
+publishes by itself; the script waits for that.
+
+**When a build at GitHub fails**, or gets no machine, the script ends and names the run. Look at it, start again what
+failed, and run the script once more:
 
 ```bash
-gh run watch $(gh run list --workflow=release.yml --limit 1 --json databaseId -q '.[0].databaseId')
+gh run view <number>
+gh run rerun <number> --failed
 ```
 
-The workflow has four jobs:
+The routers alone, to try them: `python3 release_build.py --binaries`. The files go into `dist`, or where `--dist DIR`
+says. (`--matrix`, with `--tag`, is what the workflow asks: the routers that are left to build.)
 
-1. **`validate`**: runs `check_release_version.py --tag` to gate the release on VERSION/metadata/tag consistency before anything is built (the parity half only warns here; see step 1).
-2. **`build`** (matrix, ~2–3 min each): builds the Rust binary for `linux-x86_64`, `macos-arm64`, `macos-x86_64`, and `windows-x86_64`. The macOS x86_64 build is cross-compiled from the macOS arm64 runner (cheaper / available capacity than `macos-13`).
-3. **`package`** (~1 min): runs `package_pcm.py` to produce one `KiCadRoutingTools-<ver>.zip` bundling all 4 binaries under platform-suffix filenames, then runs `update_metadata.py` to patch the real sha256 / size into `metadata.json`.
-4. **`release`**: creates / updates the GitHub Release at `v<VERSION>` with all 4 raw binaries, the PCM zip, and the patched `metadata.json` attached.
+The workflow's jobs: **`validate`** (the version check, and what is left to build), **`build`** (one for each router left,
+about two minutes each; the four of them are `TARGETS` in `release_build.py`), and, for a tag that names no router,
+**`package`** and **`release`**.
 
-When `release` completes successfully, the public Release URL is:
+When it is done, the public Release URL is:
 
 ```
 https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v<VERSION>

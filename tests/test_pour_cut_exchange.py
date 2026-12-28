@@ -13,7 +13,9 @@ What each check pins:
      on the caller's net ids;
   2. when every way S has left cuts the pour again (one layer only), nothing is kept: the board file's bytes are
      unchanged;
-  3. a route the caller did not list as movable is never taken: the board file's bytes are unchanged.
+  3. a route the caller did not list as movable is never taken: the board file's bytes are unchanged;
+  4. the route laid anew is held to the board's hole_clearance and hole_to_hole rules: the config handed in was made with no board
+     and carries neither.
 
 Needs KiCad's python for the refills; exits 77 (a skip, not a pass) without it. Fails on a tree with no
 pour_cut_exchange.
@@ -145,6 +147,24 @@ def main():
               f"repaired {out['repaired']}, whole {out.get('whole')}, GND {n0} -> {n1} piece(s), SIG {sparts} part(s), "
               f"{len(crossing)} crossing seg(s), -{len(out['removed_segments'])} +{len(out['new_segments'])} "
               f"seg(s); {[ln for ln in log if 'joined' in ln][:1]}")
+
+        # 4. the moved route is laid under the board's own rules, read for the board the repair has parsed
+        build(board)
+        with open(board[:-3] + 'dru', 'w', encoding='utf-8') as f:
+            f.write('(version 1)\n(rule "hole to copper"\n  (constraint hole_clearance (min 0.35mm))\n  (condition "A.NetName != B.NetName"))\n'
+                    '(rule "hole to hole"\n  (constraint hole_to_hole (min 0.6mm)))\n')
+        import net_rescue
+        seen, join = [], net_rescue._rejoin_parts
+
+        def spied(pcb, net_id, cfg, *a, **k):
+            seen.append((cfg.hole_rules is not None, cfg.hole_to_hole_clearance))
+            return join(pcb, net_id, cfg, *a, **k)
+        net_rescue._rejoin_parts = spied
+        try:
+            run(board, ['F.Cu', 'B.Cu'], movable)
+        finally:
+            net_rescue._rejoin_parts = join
+        check("4. the board's hole_clearance and hole_to_hole rules hold the route laid anew", seen and all(r and h >= 0.6 for r, h in seen), str(seen))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')

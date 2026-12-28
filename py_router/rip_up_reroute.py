@@ -448,8 +448,9 @@ def _restore_reach(segs, vias, clearance: float,
         xs.append(v.x)
         ys.append(v.y)
         own_half = max(own_half, v.size / 2.0)
-    margin = own_half + (config.max_pair_clearance(base=clearance)
-                         if pairwise else clearance)
+    from area_clearance import most_asked
+    margin = own_half + max(most_asked(config), config.max_pair_clearance(base=clearance)
+                            if pairwise else clearance)
     # A restored via is also held off a foreign via's DRILL at the
     # hole-to-hole floor, which is net-blind and, between two fab-tier vias,
     # wider than their copper clearance; the box reaches that too (a foreign
@@ -558,14 +559,18 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
     _inp = getattr(pcb_data, '_input_copper', None) if pairwise else None
     inp_ids = _inp[0] if _inp else frozenset()
 
-    def _clr(own_net, o, layer, kind):
-        if not pairwise:
-            return clearance
-        c = config.pair_clearance(own_net, o.net_id, layer, kind=kind,
-                                  base=clearance)
-        if id(o) in inp_ids and c > clearance:
-            return clearance
-        return c
+    # (#1843: the clearance of a rule area replaces it where the two stand in one)
+    from area_clearance import as_they_ship, pair_asks
+    area = getattr(config, 'area_clearance', None)
+
+    def _clr(mine, o, layer, kind):
+        c = clearance
+        if pairwise:
+            c = config.pair_clearance(mine.net_id, o.net_id, layer, kind=kind,
+                                      base=clearance)
+            if id(o) in inp_ids and c > clearance:
+                c = clearance
+        return c if area is None else pair_asks(config, mine, o, c, layer)
 
     box, margin, h2h = _restore_reach(segs, vias, clearance, config, pairwise)
     _inp_all = getattr(pcb_data, '_input_copper', None)
@@ -573,6 +578,9 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
     o_segs, o_vias = _foreign_in_box(
         *(near if near is not None else (pcb_data.segments, pcb_data.vias)),
         own, box)
+    hosts = {}
+    if area is not None:
+        segs, o_segs = as_they_ship(config, pcb_data, segs), as_they_ship(config, pcb_data, o_segs, hosts)
 
     hits = []
     seen = set()
@@ -582,6 +590,7 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
         # True when the pair counts (#1609: one that stood so never does).
         if held(mine, obj):
             return False
+        obj = hosts.get(id(obj), obj)
         if id(obj) not in seen:
             seen.add(id(obj))
             hits.append((kind, obj))
@@ -612,14 +621,14 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
             o = o_segs[i]
             if o.layer != s.layer:
                 continue
-            thr = hw + o.width / 2.0 + _clr(s.net_id, o, s.layer, 'track') - RESTORE_TOL
+            thr = hw + o.width / 2.0 + _clr(s, o, s.layer, 'track') - RESTORE_TOL
             if _seg_seg_dist_sq(s.start_x, s.start_y, s.end_x, s.end_y,
                                 o.start_x, o.start_y, o.end_x, o.end_y) < thr * thr:
                 if _hit('segment', o, s) and first_only:
                     return hits
         for i in via_idx.near(sx0, sy0, sx1, sy1):
             v = o_vias[i]
-            thr = hw + v.size / 2.0 + _clr(s.net_id, v, s.layer, 'layer') - RESTORE_TOL
+            thr = hw + v.size / 2.0 + _clr(s, v, s.layer, 'layer') - RESTORE_TOL
             if _pt_seg_dist_sq(v.x, v.y, s.start_x, s.start_y,
                                s.end_x, s.end_y) < thr * thr:
                 if _hit('via', v, s) and first_only:
@@ -630,7 +639,7 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
         vr = vv.size / 2.0
         for i in via_idx.near(vv.x, vv.y, vv.x, vv.y):
             v = o_vias[i]
-            thr = vr + v.size / 2.0 + _clr(vv.net_id, v, None, 'stack')
+            thr = vr + v.size / 2.0 + _clr(vv, v, None, 'stack')
             if h2h > 0 and vv.drill > 0 and v.drill > 0 \
                     and not (id(vv) in inp_all and id(v) in inp_all):
                 thr = max(thr, vv.drill / 2.0 + v.drill / 2.0 + h2h)
@@ -640,7 +649,7 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
                     return hits
         for i in seg_idx.near(vv.x, vv.y, vv.x, vv.y):
             o = o_segs[i]
-            thr = vr + o.width / 2.0 + _clr(vv.net_id, o, o.layer, 'layer') - RESTORE_TOL
+            thr = vr + o.width / 2.0 + _clr(vv, o, o.layer, 'layer') - RESTORE_TOL
             if _pt_seg_dist_sq(vv.x, vv.y, o.start_x, o.start_y,
                                o.end_x, o.end_y) < thr * thr:
                 if _hit('segment', o, vv) and first_only:
@@ -680,12 +689,8 @@ def _hole_rule_colliders(segs, vias, pcb_data, config, held, o_segs, o_vias) -> 
     refused = bool((new_s or new_v)
                    and hole_rule_refusal(pcb_data, dr, new_s, new_v))
     if not refused and (old_s or old_v):
-        from types import SimpleNamespace
-        since = SimpleNamespace(
-            nets=pcb_data.nets, footprints={},
-            board_info=getattr(pcb_data, 'board_info', None),
-            segments=[s for s in pcb_data.segments if not _handed(s)],
-            vias=[v for v in pcb_data.vias if not _handed(v)])
+        since = copper_alone(pcb_data, [s for s in pcb_data.segments if not _handed(s)],
+                             [v for v in pcb_data.vias if not _handed(v)])
         refused = bool(hole_rule_refusal(since, dr, old_s, old_v))
     if not refused:
         return []
@@ -706,6 +711,30 @@ def _hole_rule_colliders(segs, vias, pcb_data, config, held, o_segs, o_vias) -> 
         p = (list(vias) + list(segs))[0]
         return [('via' if hasattr(p, 'x') else 'segment', p)]
     return [min(near, key=lambda ko: _gap_sq(ko[1]))]
+
+
+def copper_alone(pcb_data, segments, vias):
+    """The board with these tracks and vias alone on it and no part, for a
+    question asked beside them: with its nets and its layers, by which the
+    rules of the board tell a pair."""
+    from types import SimpleNamespace
+    return SimpleNamespace(nets=getattr(pcb_data, 'nets', None) or {}, footprints={},
+                           board_info=getattr(pcb_data, 'board_info', None),
+                           segments=list(segments), vias=list(vias))
+
+
+def inside_a_hole_rule(segs, vias, beside_segs, beside_vias, pcb_data, config) -> bool:
+    """Would these tracks and vias stand, BESIDE THOSE ALONE, nearer a hole or
+    with their own nearer to copper than a hole_clearance rule of the board
+    asks (`check_drc.hole_rule_refusal`, the gate that all new copper of the
+    step answers to)? For copper that goes back where it stood, asked beside
+    what was laid since: clear of a via's ring it can be too near to its hole,
+    wherever ring and clearance together are less than the rule."""
+    if config is None or getattr(config, 'hole_rules', None) is None:
+        return False
+    from check_drc import hole_rule_refusal
+    return bool(hole_rule_refusal(copper_alone(pcb_data, beside_segs, beside_vias),
+                                  getattr(config, 'rules', None), list(segs), list(vias)))
 
 
 def restore_write_entry(pruned: dict, input_ids) -> Optional[dict]:

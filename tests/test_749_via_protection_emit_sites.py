@@ -14,9 +14,7 @@ board's convention for a new one.
      inheritance when it had none).
   B. Three `kicad_oracle` sites passed no spec, so every via the oracle welded
      got the hardcoded front+back tenting whatever the board said.
-  C. `plane_io.restore_failed_reroute_nets` carried the spec but not the
-     DECISION: it is a restore, so a via that carried no spec was inheriting the
-     board's `(setup ...)` and must keep inheriting rather than gain a token.
+  (C was a restore that nothing called any more; it is gone.)
   D. All of them resolved `net_name` from a lookup that misses on net 0, which
      emitted a numeric ref next to a spec -- a via `extract_vias` could not read
      back at all (#748).
@@ -210,34 +208,6 @@ def run():
     check(via_net_name(0, None) is None,
           "with no map at all the board is numeric-dialect; net 0 included")
 
-    # --- C: the restore inherits ---
-    tmp = tempfile.mkdtemp(prefix='t749c_')
-    try:
-        from plane_io import restore_failed_reroute_nets
-        src = os.path.join(tmp, 'in.kicad_pcb')
-        dst = os.path.join(tmp, 'out.kicad_pcb')
-        # A via with NO spec of its own, on the net we will "fail to reroute".
-        plain = BOARD.replace(
-            '\t\t(covering (front no) (back no))\n\t\t(plugging (front no) (back no))\n', '')
-        with open(src, 'w', encoding='utf-8') as f:
-            f.write(plain)
-        # The output is the board with that net's copper gone (it was ripped).
-        with open(dst, 'w', encoding='utf-8') as f:
-            f.write(plain.replace(plain[plain.index('\t(via'):plain.index('\t)\n)', plain.index('\t(via')) + 3], ')'))
-        restore_failed_reroute_nets(src, dst, [1], [], N2N, 0.6, 0.2)
-        with open(dst, encoding='utf-8') as f:
-            out = f.read()
-        got = extract_vias(out, {'': 0, '/SIG': 1})
-        check(len(got) == 1,
-              f"C: after restore the board has {len(got)} vias, expected 1")
-        if got:
-            check(got[0].tenting_attrs == {},
-                  f"C: a RESTORED via that carried no spec came back with "
-                  f"{got[0].tenting_attrs}; it was inheriting the board's "
-                  f"`(setup ...)` and must keep inheriting")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
     # --- B + a change detector for every future site -------------------------
     # Structural, not textual: every generate_via_sexpr CALL under py_router
     # must decide the protection question rather than fall through to the
@@ -387,8 +357,8 @@ def run():
             print(f"  FAIL  {f}")
         print(f"\n{len(fails)} check(s) FAILED")
         return False
-    print("PASS  #749 via-protection emit sites (writer contract, restore "
-          "inheritance, net-0 dialect, per-call coverage)")
+    print("PASS  #749 via-protection emit sites (writer contract, net-0 "
+          "dialect, per-call coverage)")
     return True
 
 

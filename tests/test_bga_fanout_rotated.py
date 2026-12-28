@@ -4,11 +4,18 @@
 Builds a small synthetic ball grid placed at 45° and checks that:
   - analyze_bga_grid FAILS on it in the global frame (the original bug), and
   - the rotate-into-local-frame transform recovers a correct axis-aligned grid,
-  - the forward/back transforms round-trip.
+  - the forward/back transforms round-trip;
+  - bga_fanout.py takes such an array: its guard against staggered packages
+    (#500) asked for their rows on the board, where a turned array's stand in
+    one another's gaps, and refused every one of them.
 """
+import json
 import math
 import os
+import re
+import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py_router'))  # #522
@@ -45,6 +52,36 @@ def _make_bga(ref, cx, cy, rotation, n=5, pitch=0.8):
     pcb = PCBData(board_info=bi, nets={}, footprints={ref: fp}, vias=[],
                   segments=[], pads_by_net=pbn)
     return pcb
+
+
+def _turned_board(path, angle, n=6, pitch=0.8):
+    """A board of an n x n ball array turned by ANGLE and one pad a net along the board's edge"""
+    half = (n - 1) / 2.0
+    ball = ''.join(f'(pad "{k}" smd circle (at {(k % n - half) * pitch:g} {(k // n - half) * pitch:g} {angle}) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (net {k + 1} "n{k}"))'
+                   for k in range(n * n))
+    row = ''.join(f'(pad "{k}" smd rect (at {k * 1.0:g} 0) (size 0.5 0.5) (layers "F.Cu" "F.Mask") (net {k + 1} "n{k}"))' for k in range(n * n))
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('(kicad_pcb (version 20241229) (generator "t") (general (thickness 1.6)) (paper "A4")\n'
+                '(layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))\n'
+                '(setup (pad_to_mask_clearance 0)) (net 0 "")' + ''.join(f'(net {k + 1} "n{k}")' for k in range(n * n)) + '\n'
+                f'(footprint "t:BGA" (layer "F.Cu") (at 120 120 {angle}) (property "Reference" "U1" (at 0 0) (layer "F.SilkS")) {ball})\n'
+                f'(footprint "t:ROW" (layer "F.Cu") (at 102 102) (property "Reference" "J1" (at 0 0) (layer "F.SilkS")) {row})\n'
+                '(gr_rect (start 100 100) (end 140 140) (layer "Edge.Cuts") (stroke (width 0.05) (type default))))\n')
+
+
+def _fan_out(angle):
+    """(exit code, what bga_fanout.py says of itself, its log) on such a board"""
+    tool = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py_router', 'bga_fanout.py')
+    with tempfile.TemporaryDirectory(prefix='turned_') as td:
+        src, dst = os.path.join(td, 'b.kicad_pcb'), os.path.join(td, 'o.kicad_pcb')
+        _turned_board(src, angle)
+        r = subprocess.run([sys.executable, '-X', 'utf8', tool, src, '--output', dst, '--component', 'U1', '--nets', '*', '--track-width', '0.1',
+                            '--clearance', '0.1', '--via-size', '0.45', '--via-drill', '0.2'],
+                           capture_output=True, text=True, encoding='utf-8', errors='replace')
+        if 'Traceback' in r.stderr:
+            raise AssertionError('BROKEN TEST: bga_fanout.py\n' + r.stderr[-1500:])
+        said = re.search(r'^JSON_SUMMARY: (\{.*\})$', r.stdout, re.M)
+        return r.returncode, json.loads(said.group(1)) if said and os.path.exists(dst) else {}, r.stdout
 
 
 def _ok(name, cond):
@@ -111,6 +148,16 @@ def main():
             and abs(g_noise.pitch_y - 0.8) < 0.01)
     results.append(_ok("FP-noise -90° BGA resolves true 5x5 / pitch 0.8 (issue #283)",
                        good))
+
+    # The command line, end to end: as many balls out of an array at 135 and
+    # at 45 degrees as out of the same one at 0.
+    straight = _fan_out(0)
+    results.append(_ok(f"bga_fanout.py: every ball asked for gets out at 0 degrees ({straight[1].get('escaped')})",
+                       straight[0] == 0 and straight[1].get('escaped', 0) == straight[1].get('requested', -1) > 0))
+    for angle in (45, 135):
+        code, said, log = _fan_out(angle)
+        results.append(_ok(f"bga_fanout.py: and as many at {angle} degrees (exit {code}, {said.get('escaped')})",
+                           code == 0 and said.get('escaped') == straight[1].get('escaped') and 'is not a grid array' not in log))
 
     passed = sum(results)
     print(f"\n{passed}/{len(results)} bga rotation tests passed")

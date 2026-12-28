@@ -1045,6 +1045,9 @@ class AutorouteTab(wx.Panel):
             lines.append(f"Whether {net} is joined could not be judged: no fill model of its pour on {why}, and no KiCad to ask.")
         # (of a DDR memory: whether each byte runs on one layer with its strobe, and every net arrives in time)
         lines += (s.get('memory') or {}).get('said') or []
+        if s.get('failed'):
+            from autoroute import said_of_failed
+            lines.append(said_of_failed(s['failed']) + '.')
         if counts:
             lines.append(
                 f"Apply makes the open board match it: {counts['tracks'] + counts['arcs']} "

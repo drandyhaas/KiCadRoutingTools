@@ -46,13 +46,15 @@ def _seg_points(s, step_mm: float = 0.2):
 
 def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
                     own_ids: set, segments, vias, collect: bool = False,
-                    tol: Optional[float] = None):
+                    tol: Optional[float] = None, holes: bool = True):
     """Owners (net_ids) of board copper violating clearance against the
     candidate segments/vias. collect=False returns at the FIRST hit (the
     boolean-speed path `_copper_conflicts` wraps); collect=True sweeps the
     whole board and returns every conflicting owner. Pads are not
     re-checked: the saved copper was DRC-clean against them before the rip
     and pads do not move; only copper routed SINCE the rip can conflict.
+    `holes`: copper to hole is asked too, where the board has a rule of it
+    (rip_up_reroute.inside_a_hole_rule), as of all new copper.
     `tol`: a spacing short of what is needed by no more than this passes;
     None takes KiCad's own DRC epsilon, under which KiCad reports nothing.
     (Copper laid at the clearance itself measures a rounding error under it:
@@ -140,6 +142,10 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
             v = memo[k] = fn(a, b, layer)
         return v
 
+    # #1843: a pair in a rule area keeps the area's clearance, each track asked in the pieces it ships in
+    from area_clearance import as_they_ship, most_asked, pair_asks
+    board_segs, segments = as_they_ship(config, pcb_data, board_segs), as_they_ship(config, pcb_data, segments)
+    asked = most_asked(config)
     slack = max(0.0, -tol) + 1e-6
     ns, nv = len(board_segs), len(board_vias)
     sx1 = np.fromiter((s.start_x for s in board_segs), float, ns)
@@ -183,7 +189,7 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
         near_s = ()
         if cand.layer in lay_of and s_nets_on.get(cand.layer):
             most = max(clr(_track_pair_clr, cand.net_id, n, cand.layer) for n in s_nets_on[cand.layer])
-            reach = c_clr_half + s_hw + most + slack
+            reach = c_clr_half + s_hw + max(most, asked) + slack
             near_s = np.flatnonzero((s_lay == lay_of[cand.layer]) & ~s_own
                                     & (box_gap2(c_lox, c_loy, c_hix, c_hiy, s_lox, s_loy, s_hix, s_hiy)
                                        < reach * reach)).tolist()
@@ -191,7 +197,7 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
             s = board_segs[k]
             if s.layer != cand.layer or s.net_id in owners:
                 continue
-            need = c_clr_half + s.width / 2 + clr(_track_pair_clr, cand.net_id, s.net_id, cand.layer)
+            need = c_clr_half + s.width / 2 + pair_asks(config, cand, s, clr(_track_pair_clr, cand.net_id, s.net_id, cand.layer), cand.layer)
             if any(point_to_segment_distance(px, py, s.start_x, s.start_y,
                                              s.end_x, s.end_y) < need - tol
                    for px, py in _seg_points(cand)) and not held(cand, s):
@@ -201,14 +207,14 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
         near_v = ()
         if v_nets:
             most = max(clr(_pair_clr, cand.net_id, n, cand.layer) for n in v_nets)
-            reach = c_clr_half + v_r + most + slack
+            reach = c_clr_half + v_r + max(most, asked) + slack
             near_v = np.flatnonzero(~v_own & (box_gap2(c_lox, c_loy, c_hix, c_hiy, vx, vy, vx, vy)
                                               < reach * reach)).tolist()
         for k in near_v:
             v = board_vias[k]
             if v.net_id in own_ids or v.net_id in owners:
                 continue
-            need = c_clr_half + v.size / 2 + clr(_pair_clr, cand.net_id, v.net_id, cand.layer)
+            need = c_clr_half + v.size / 2 + pair_asks(config, cand, v, clr(_pair_clr, cand.net_id, v.net_id, cand.layer), cand.layer)
             if any(math.hypot(px - v.x, py - v.y) < need - tol
                    for px, py in _seg_points(cand)) and not held(cand, v):
                 owners.add(v.net_id)
@@ -228,14 +234,14 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
         near_v = ()
         if v_nets:
             most = max(clr(_pair_clr, cv.net_id, n) for n in v_nets)
-            reach = np.maximum(cv.size / 2 + v_r + most, (cv.drill or 0.0) / 2 + v_d + h2h) + slack
+            reach = np.maximum(cv.size / 2 + v_r + max(most, asked), (cv.drill or 0.0) / 2 + v_d + h2h) + slack
             near_v = np.flatnonzero(~v_own & (box_gap2(cv.x, cv.y, cv.x, cv.y, vx, vy, vx, vy)
                                               < reach * reach)).tolist()
         for k in near_v:
             v = board_vias[k]
             if v.net_id in own_ids or v.net_id in owners:
                 continue
-            need = cv.size / 2 + v.size / 2 + clr(_pair_clr, cv.net_id, v.net_id)
+            need = cv.size / 2 + v.size / 2 + pair_asks(config, cv, v, clr(_pair_clr, cv.net_id, v.net_id))
             if h2h > 0 and cv.drill > 0 and v.drill > 0 \
                     and not (id(cv) in inp_ids and id(v) in inp_ids):
                 need = max(need, cv.drill / 2 + v.drill / 2 + h2h)
@@ -246,29 +252,50 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
         near_s = ()
         if s_pairs:
             most = max(clr(_pair_clr, cv.net_id, n, layer) for n, layer in s_pairs)
-            reach = cv.size / 2 + s_hw + most + slack
+            reach = cv.size / 2 + s_hw + max(most, asked) + slack
             near_s = np.flatnonzero(~s_own & (box_gap2(cv.x, cv.y, cv.x, cv.y, s_lox, s_loy, s_hix, s_hiy)
                                               < reach * reach)).tolist()
         for k in near_s:
             s = board_segs[k]
             if s.net_id in owners:
                 continue
-            need = cv.size / 2 + s.width / 2 + clr(_pair_clr, cv.net_id, s.net_id, s.layer)
+            need = cv.size / 2 + s.width / 2 + pair_asks(config, cv, s, clr(_pair_clr, cv.net_id, s.net_id, s.layer), s.layer)
             if point_to_segment_distance(cv.x, cv.y, s.start_x, s.start_y,
                                          s.end_x, s.end_y) < need - tol and not held(cv, s):
                 owners.add(s.net_id)
                 if not collect:
                     return owners
+    if holes and getattr(config, 'hole_rules', None) is not None:
+        # (each piece beside each other net's that the rule can reach: a track beside a via, a via beside either)
+        from check_drc import _hole_rule_reach
+        from rip_up_reroute import inside_a_hole_rule
+        far = _hole_rule_reach(getattr(config, 'rules', None)) + slack
+        for cand in list(segments) + list(vias):
+            via = hasattr(cand, 'drill')
+            box, half = (((cand.x, cand.y, cand.x, cand.y), cand.size / 2) if via else
+                         ((min(cand.start_x, cand.end_x), min(cand.start_y, cand.end_y),
+                           max(cand.start_x, cand.end_x), max(cand.start_y, cand.end_y)), cand.width / 2))
+            near = [board_vias[k] for k in np.flatnonzero(~v_own & (box_gap2(*box, vx, vy, vx, vy) < (half + v_r + far) ** 2))]
+            if via:
+                near += [board_segs[k] for k in np.flatnonzero(~s_own & (box_gap2(*box, s_lox, s_loy, s_hix, s_hiy) < (half + s_hw + far) ** 2))]
+            for o in near:
+                if o.net_id in owners or held(cand, o):
+                    continue
+                if inside_a_hole_rule([] if via else [cand], [cand] if via else [], [] if hasattr(o, 'drill') else [o],
+                                      [o] if hasattr(o, 'drill') else [], pcb_data, config):
+                    owners.add(o.net_id)
+                    if not collect:
+                        return owners
     return owners
 
 
 def _copper_conflicts(pcb_data: PCBData, config: GridRouteConfig,
                       own_ids: set, segments, vias,
-                      tol: Optional[float] = None) -> bool:
+                      tol: Optional[float] = None, holes: bool = True) -> bool:
     """True if any candidate segment/via violates clearance against any
     foreign segment/via currently on the board."""
     return bool(_conflict_sweep(pcb_data, config, own_ids, segments, vias,
-                                collect=False, tol=tol))
+                                collect=False, tol=tol, holes=holes))
 
 
 def conflict_owner_ids(pcb_data: PCBData, config: GridRouteConfig,

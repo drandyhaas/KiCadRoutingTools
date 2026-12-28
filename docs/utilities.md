@@ -2811,8 +2811,10 @@ class between the two is graded there, and a ball that cannot meet its class
 is reported unescaped rather than shipped below it (#1567). A plane drop's
 fab-floor retry likewise stops at its net's class (or `.kicad_dru` rule), and
 a drop that cannot meet it is left for the plane tap. A `.kicad_dru`
-`track_width` rule holds the widths the same way: a net held above
-`--track-width` is left to the route step (#2084), a plane drop is drawn at the
+`track_width` rule holds the widths the same way: where it holds nets of the part
+above `--track-width`, the whole part is spaced for the widest of them and each
+track drawn at its own net's width, unless that leaves more nets without an escape
+than leaving those to the route step does (#2084); a plane drop is drawn at the
 width the rule asks on the part's layer, and no retry at the fab floor goes
 below a rule (#2288). The
 output project keeps the classes, or caps each at `min(class, ceiling)` under
@@ -3397,14 +3399,13 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    out does. The route passes then have the ground planes at 6.0
    (`autoroute.GROUND_AFTER_BUS_COST`), but for those of the
    narrower sizes. While nets stay open, each narrower size rung has its turn
-   (`route_floor`, or `route_least` with `--board-rules`). It begins with one pass
+   (`route_floor`, or `route_least` with `--board-rules`). It begins with a pass
    from the best board so far (`route_floor_on`), where one of the nets still open has
    a way there at these sizes (`ways_on.ways_from`, asked in seconds): the pass joins it
-   in the time of a second pass, and every other net keeps the wider sizes. A net that
-   other tracks shut in is given the ground round its pads: what the chain has laid
-   within 2 mm of them is taken up (`routing_defaults.GIVE_WAY_REACH`), and the pass plans
-   it all together with that net. The router alone lifts one net at a time for another,
-   and round such a pad several have to move at once. Where no net has a way, or one
+   in the time of a second pass, and every other net keeps the wider sizes. After one
+   that joined half of the open nets or more, another goes on from what it laid (its row
+   stands under the first's); after one that joined none though a net had its way, one
+   with the ground round that net's pads cleared (below). Where no net has a way, or one
    stays open all the same, the whole step
    is routed again from the board it started on (two passes, all layers of planes
    forbidden to the first), the
@@ -3430,6 +3431,26 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    ... under the pass's row), its router iterations summed for the effort
    budget and the pass graded and kept as one.
 
+   A pass that goes on from a board with nets open gives a net that other tracks shut in
+   the ground round its pads: what the chain has laid within 2 mm of them is taken up
+   (`routing_defaults.GIVE_WAY_REACH`), where the net has its way then, and the pass
+   plans it all together with that net. The router alone lifts one net at a time for
+   another, and round such a pad several have to move at once. So begin the second pass
+   of every rung, the standard sizes' too, the one a narrower rung begins with, and the
+   first of `--finish`. Where there is nothing to take up, the second pass goes on from
+   the board as it stands.
+
+   Every pass but the first counts only with fewer open nets than the best board has, and
+   begins with a plan of all its nets together, made in seconds. Where that leaves more
+   nets than were open with a way only over ground another route keeps, the pass ends
+   there: nothing after the plan adds ground. Its row says so (`ended by its own plan`).
+   Where that was a pass with the ground of several shut-in nets cleared, at the first
+   sizes or among the last passes (below), they are taken one after the other, the one
+   with the least to take up first, eight at most (`routing_defaults.PLAN_ASKED`): the plan
+   is asked, in seconds, with the ground of that one alone cleared, and the first with
+   which it leaves fewer nets open than are has the pass. Where none does, the second pass
+   goes on from the board as it stands.
+
    No pass moves a routed differential pair. But a pair is not worth a net: where one
    has a way from the best board only without the stretch of a pair round a pad of its
    own, what lies within 2 mm of that pad is taken up (`routing_defaults.GIVE_WAY_REACH`),
@@ -3440,14 +3461,21 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
 
    When every pass is done, two more go on from the best board so, where a net is still
    open: `route_on` with the ground round its pads cleared, and `route_last`, from the
-   best board then, where a pair gives way for any net. With a net open even so, the pair
-   that `route.py` names in the way of one that every pass left open
-   (`autoroute.pairs_in_the_way`) is given up whole, its two nets routed as single ones,
-   for one last pass from the best board (`route_unpaired`): a pair takes room along its
-   whole way, not only round one pad. Never a pair with a track of the given board or a
-   locked one, nor one recorded as matched in length or with an impedance. The run's last
-   lines name the pair and how much of it still runs side by side. A board for which
-   something was taken up ships only with fewer nets open.
+   best board then, where a pair gives way for any net. With a net open even so, a pair
+   is given up whole, its two nets routed as single ones, for one last pass from the
+   best board (`route_unpaired`): a pair takes room along its whole way, not only round
+   one pad. Which pair, the plan of that pass says, asked of each in seconds
+   (`autoroute.Chain.plan_leaves`): the one without which it leaves the fewest nets
+   open, and fewer than are; without such a pair there is no such pass. Of more than two
+   it is first asked without the lot of them: where every net stays open then, no one of
+   them helps. Of more than eight it is asked by halves, until so few are left. Where no
+   pair helps on the best board, that of another size with as many nets open is asked:
+   other nets are open there, and a pair may stand in the way of those. Never a pair
+   with a track of the given board or a locked one, nor one recorded as matched in
+   length or with an impedance. The run's last lines name the pair and how much of it
+   still runs side by side. A board for which a pair gave way, whole or in part, ships
+   only with fewer nets open. Where these passes together joined half of the open nets
+   or more, all three have another turn.
 7. **The supplies that lie in tracks** (`autoroute.lay_supplies`), on the finished
    board of four layers and more: `supply_blocks.py` gives each supply designers
    would pour (`poured_supplies.py`: 17 pads on four layers, 10 on six, 6 on
@@ -3716,9 +3744,9 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 |------|------|-----------------|
 | `AUTOROUTE_ANALYSIS` | first | everything `analyze()` read off the board, including where the rules came from (`rules_source`), why each part is fanned out (`fanout_why`) and why the larger ones are not (`not_fanned`), and the grounds and rails it found |
 | `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it (a later route pass, or the fanout of an array the bus step serves). With `--bus-step`, on a board with a ball array, `bus`: `buses` and `not_taken` (`{src, dest, nets, why}` each), the `arrays` the step serves, its `via`/`drill`, and `missing` (what it lacks, with the install line) or `error` when it cannot run |
-| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
+| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A route pass that ended by its own plan is `done` with no `board`, and its `result` says why. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
-| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), the nets that do not count as open because no track can join them as the board is drawn (`as_drawn`), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`) and the nets left open for one of them (`held_open`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), a pair given up whole for a net that would have stayed open (`given_up`: `[{pair, mm, side_by_side_mm}]`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
+| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), the nets that do not count as open because no track can join them as the board is drawn (`as_drawn`), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`) and the nets left open for one of them (`held_open`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), a pair given up whole for a net that would have stayed open (`given_up`: `[{pair, mm, side_by_side_mm}]`), the steps that ended with an error, so that the board has nothing of them (`failed`: `{tag: the last word of its log}`, also said in the run's last line: such a board can be whole and clean all the same, its pairs routed as single tracks), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
 
 `KRT_AUTOROUTE_FAIL_STEPS` (step tags, comma separated) makes those steps run
 a stand-in that exits 3, so a test can drive the failure path on a real board.

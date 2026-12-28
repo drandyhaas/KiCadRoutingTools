@@ -61,7 +61,9 @@ Here every net's whole route is found with all the others' before any is laid:
   and two tracks keep their nets' clearance. A plan that painted the pads at the clearance alone laid tracks 0.14 mm from pads
   whose rule asks 0.2; and one that asked only whether any two items have to stand farther apart left every net out.
   AND A RULE'S WIDTH (at_rule_width): where a track_width minimum above the run's track binds the most of the nets on some layer
-  routed, the plan is made at it, and the run draws each track as its layer asks. A net of a wider minimum is left out.
+  routed, the plan is made at it, and the run draws each track as its layer asks. A net of a wider minimum is found at the
+  plan's track with so much more clearance as it is wider (rule_width). Left out, a memory's hundred lines, whose class has a
+  width of its own, were the search's, and the board was still open after an hour.
 - A ROUTE runs from the largest piece of its net's copper to the net's other pieces, one leg after another: a leg
   from any point of the copper and of the legs before it to any point of the nearest piece left. A via of a leg before
   it is the net's copper on every layer, and no via of a later leg stands within the drill hole-to-hole floor of it:
@@ -92,8 +94,8 @@ A route kept is routed by its plan: the run takes it at the net's turn in place 
 it is committed, tidied, checked and written as any route the run found itself. The planned nets go first and are not
 ripped for a net searched after them. A net with a plane (kicad_parser.plane_net_ids: a pour on an inner layer) is
 planned pad by pad (THE SUPPLY PADS, below); one poured on the outer layers alone is a net of tracks. A net of a
-width an impedance asks or a rule of the board holds is not planned (the router lays it at
-its own size); nor is a net a rule of the board keeps off a layer (net_keepouts.banned_layers)
+width an impedance asks is not planned (the router lays it at its own size); nor is a net a
+rule of the board keeps off a layer (net_keepouts.banned_layers)
 or a keep-away rule prices (keep_away): the router's search holds the first by the net's own layer costs and prices
 the second on its own cost map, and the plan has neither. Whatever is kept is asked the keep-outs once more AS DRAWN, the
 board's and those that bind its net alone (check_drc.copper_keepout_gate, what the router's own ends are asked): a route with
@@ -149,7 +151,8 @@ TAPS OF ONE NET ARE NO FOES (siblings): each is found with its net's other taps 
 costing KIN of a step and a via at theirs next to nothing, so two pins side by side share one way out and one via. Each on
 ground of its own, two such pins ran two tracks a pitch apart round the corner of a part, across the one way out of the
 signal pin between them. AND A PAD WITH NO PLACE FOR A VIA WITHIN TAP_REACH has a way further off (farther): to its net's pour
-within WIN_MM, or to any copper of its net a via joins to it.
+within WIN_MM, or to any copper of its net a via joins to it. A FINGER OF A CARD'S EDGE has its via straight ahead, in its own
+column past its inner end (net_keepouts.derive_finger_bands: no via stands among the fingers).
 
 THE PADS THE PLAN'S OWN ROUTES STRAND. A pad on a layer
 its net pours on is left to that pour -- and the routes the plan lays across the pour part the pad's ground from the
@@ -205,7 +208,9 @@ import types
 import numpy as np
 
 import env_knobs
+from kicad_dru import pad_kind
 from progress_stages import loops, tick, ticking, upto
+from routing_defaults import PLAN_ENDED
 
 SQ2 = math.sqrt(2.0)
 INF = float('inf')
@@ -343,7 +348,7 @@ class _Regions:
                     continue
                 offs = [dj * W + di for di, dj in _reach(r, h, steps) - _reach(base, h, steps)]
                 if offs:
-                    rows.append((b, offs))
+                    rows.append((b, np.asarray(offs, dtype=np.int64)))
             out[a] = rows
         return out
 
@@ -437,7 +442,7 @@ class _Kinds:
 
     def pad(self, p, layer, clearance, via_mover):
         """the clearance another planned net's track, or its via, keeps from the pad `p` on `layer`: `clearance` at least"""
-        kind = ('pad', getattr(p, 'pad_type', None) or 'smd')
+        kind = ('pad', pad_kind(p))
         key = (self.asks.group_key(p.net_id), kind, layer, clearance, via_mover)
         if key not in self.memo:
             self.memo[key] = max([clearance] + [self.ask(p.net_id, n, (kind, 'via' if via_mover else 'track'), clearance, (layer,))
@@ -828,11 +833,22 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     shut = sorted({lidx[L] for v in taps.values() for L, _w in v if L in lidx and LC[lidx[L]] <= 0})
     LC_TAP = [SHUT * cmin if li in shut else c for li, c in enumerate(LC)]
 
+    # (where each finger of a card's edge has room for a via: its column from its inner end to the end of its via place)
+    columns = collections.defaultdict(list)
+    for ko in getattr(pcb, '_net_keepouts', None) or ():
+        if ko.get('finger_band') in ('exit', 'place') and not ko['vias_allowed']:
+            columns[ko['ref'], ko['pad']] += ko['polygon']
+
     def tap_start(nid, pads_, seen, zl, more=()):
         """a supply pad's via as a route to find: from the piece `pads_` (its copper's points `seen`) to a layer of
-        `zl` [(layer index, where its pour is the net's own)], or to a point of `more` [((x, y), layer index)]"""
+        `zl` [(layer index, where its pour is the net's own)], or to a point of `more` [((x, y), layer index)].
+        `finger`: of a FINGER OF A CARD'S EDGE the box (x0, y0, x1, y1) its via stands in. The fingers are longer than
+        TAP_REACH and no via stands among them: looked for round the finger's middle, its via had no place, and the pad took
+        whatever via of its net stood in reach, up to four fingers at one"""
         at_pad = {K(q.global_x, q.global_y) for q in pads_} | {K(v.x, v.y) for v in vias[nid]}
+        way = columns.get((pads_[0].component_ref, pads_[0].pad_number)) if len(pads_) == 1 and not more else None
         return dict(
+            finger=way and tuple(f(c) for f in (min, max) for c in zip(*way)),
             nid=nid, name=f'{pcb.nets[nid].name} at {pads_[0].component_ref}.{pads_[0].pad_number}', parts=[],
             own=([(sg.start_x, sg.start_y, sg.end_x, sg.end_y, lidx[sg.layer]) for sg in segs[nid]
                   if sg.layer in lidx and (K(sg.start_x, sg.start_y), lidx[sg.layer]) in seen],
@@ -1001,7 +1017,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     k_vt, k_vv = (KD.vt, KD.vv) if KD is not None else (0.0, 0.0)
     paint = functools.partial(paint, kinds=KD)
     # THE CLEARANCES THE NETS KEEP (the module's text): `C`, the least first, and which of them each net does, `LV`
-    keeps = {nid: max(own_clearance(config, nid, net_clearances), KD.tt if KD is not None else 0.0) for nid in want | tapn}
+    # (...a net that a rule holds to a wider track so much more: rule_width. Its pads and the copper it has stand as they are,
+    # and ask the clearance alone, `asks`)
+    asks = {nid: max(own_clearance(config, nid, net_clearances), KD.tt if KD is not None else 0.0) for nid in want | tapn}
+    keeps = {**asks, **{nid: round(asks[nid] + rule_width(config, nid) - track, 6) for nid in want if rule_width(config, nid) > track + 1e-9}}
     C = sorted({keeps[nid] for nid in tapn.union(s['nid'] for s in starts)})
     if soft:
         C = C[-1:]                                # (beside lanes one for all, the largest)
@@ -1018,7 +1037,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         except ImportError:
             fast = None
     wide = {nid: round(w_, 6) for nid in sorted(want | tapn) for w_ in (own_width(config, nid),)
-            if w_ > track + 1e-9 and nid in pcb.nets}
+            if w_ > max(track, rule_width(config, nid)) + 1e-9 and nid in pcb.nets}
     pad_vias = collections.defaultdict(list)      # (a net -> the places in its own SMD pads, opened to it when boxed)
 
     # (no via on a pad of the planned nets, the net's own included: a pad's reach for a via's rim, and a cell more --
@@ -1038,7 +1057,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         at the larger of that and its own"""
         by = collections.defaultdict(set, {c: set()})
         for nid in nets:
-            by[max(keeps.get(nid, c), c)].add(nid)
+            by[max(asks.get(nid, c), c)].add(nid)
         return functools.reduce(_both, [paint(of, by[c_], layers, size, c_, h, I0, J0, W, H, rg=RG and RG.at(c_), **kw) for c_ in sorted(by)])
 
     def ground(c):
@@ -1349,18 +1368,19 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         for d_ in range(1, kn + 1):
             near_rg[:, d_:] |= any_[:, :-d_]
             near_rg[:, :-d_] |= any_[:, d_:]
-        NEAR_RG = near_rg.reshape(-1).tolist()
+        NEAR_RG = near_rg.reshape(-1)
         CF, VF = RG.flat, RG.vflat
 
-        def past(rows, src, flat, lo, hi):
-            """the cells past the plain reach of the cell `src` that its class's pairs take: `rows` its class's
-            (the other's class, offsets), `flat` the classes of the table the cells are on, [lo, hi) its bounds"""
+        def past(rings, at, cls, plane):
+            """the places past the plain reach of the places `at` (an array, `cls` their classes) that their pairs take, [arrays]:
+            `rings` a class's (the other's class, offsets), `plane` the classes of the places taken"""
             got = []
-            for b_, offs in rows:
-                for o in offs:
-                    t = src + o
-                    if lo <= t < hi and flat[t] == b_:
-                        got.append(t)
+            for a_, rows in rings.items():
+                src = at[cls == a_]
+                for b_, offs in rows if len(src) else ():
+                    to = (src[:, None] + offs[None, :]).reshape(-1)
+                    to = to[(to >= 0) & (to < N)]
+                    got.append(to[plane[to] == b_])
             return got
     MOVES = [(1, h, 0, 0), (-1, h, 0, 0), (W, h, 0, 0), (-W, h, 0, 0),
              (W + 1, h * SQ2, 1, W), (W - 1, h * SQ2, -1, W), (-W + 1, h * SQ2, 1, -W), (-W - 1, h * SQ2, -1, -W)]
@@ -1443,10 +1463,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             reach_ = s.get('reach', TAP_REACH)    # (a piece's join: its gap to the main body more -- piece_joins)
             kr = max(1, int(round(reach_ / h)))
             tgt = {li * N + cell(*pt) for pt, li in more if here(pt)}
-            for x, y in pts:
-                i_, j_ = G(x) - I0, G(y) - J0
-                jj, ii = np.meshgrid(np.arange(max(j_ - kr, 0), min(j_ + kr, H - 1) + 1),
-                                     np.arange(max(i_ - kr, 0), min(i_ + kr, W - 1) + 1), indexing='ij')
+            # (the cells asked, a box for each of `pts`: the reach round a pad, or a finger's own)
+            boxes = [(G(x) - I0 - kr, G(y) - J0 - kr, G(x) - I0 + kr, G(y) - J0 + kr) for x, y in pts]
+            if s.get('finger'):
+                x0, y0, x1, y1 = s['finger']
+                up, down = (lambda v: int(math.ceil(v / h - 1e-6))), (lambda v: int(math.floor(v / h + 1e-6)))
+                pts, boxes, own_v = [((x0 + x1) / 2.0, (y0 + y1) / 2.0)], [(up(x0) - I0, up(y0) - J0, down(x1) - I0, down(y1) - J0)], ()
+            for (x, y), (i0, j0, i1, j1) in zip(pts, boxes):
+                jj, ii = np.meshgrid(np.arange(max(j0, 0), min(j1, H - 1) + 1), np.arange(max(i0, 0), min(i1, W - 1) + 1), indexing='ij')
                 jj, ii = jj.reshape(-1), ii.reshape(-1)
                 for li, where in zl:
                     ok = np.ones(len(jj), dtype=bool) if where is None else \
@@ -1512,7 +1536,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 idx = cell(x, y)
                 vst.update((idx + AT[0].vv[0]).tolist())
                 if RG is not None and 0 <= idx < N and NEAR_RG[idx]:
-                    vst.update(past(AT[0].X_VV[int(VF[idx])], idx, VF, 0, N))
+                    for to in past(AT[0].X_VV, np.array([idx]), VF[[idx]], VF):
+                        vst.update(to.tolist())
             s['l_st'] = set(np.flatnonzero(p_t.reshape(-1)).tolist())
             s['l_core'] = {u for u in core if 0 <= u < nL * N}
             s['l_vst'] = {i for i in vst if 0 <= i < N}
@@ -1975,9 +2000,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         return [(cells[first][:, None] + rim[0][None, :]).reshape(-1)] + [
             (cells[1:][at][:, None] + r[None, :]).reshape(-1) for at, r in zip(on, rim[1]) if at.any()]
 
-    def _within(parts, extra, hi):
-        a_ = np.concatenate(parts + [np.asarray(extra, dtype=np.int64)]) if parts else \
-            np.asarray(extra, dtype=np.int64)
+    def _within(parts, hi):
+        a_ = np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
         return np.unique(a_[(a_ >= 0) & (a_ < hi)]).astype(np.int32)
 
     def among(cells, its):
@@ -2026,25 +2050,25 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         """THE GROUND A ROUTE TAKES FROM A NET, the two keeping t.c from one another, {the kind (BARE): the sorted cells}: `ways` its
         tracks' cells a leg, `vat` its vias' places, `tiny` those of the floor's"""
         st, vst, tn, vst_s, tn_s = [], [], [], [], []
-        st_x, vst_x, tn_x = [], [], []
-        for idx in vat if RG is not None else ():
-            if NEAR_RG[idx]:
-                # (...and what a rule region's pairs take past those: the module's text)
-                a_ = int(VF[idx])
-                for q in range(nL):
-                    st_x += past(t.X_VT[a_], q * N + idx, CF, q * N, q * N + N)
-                vst_x += past(t.X_VV[a_], idx, VF, 0, N)
+        vst_x, tn_x = [], []
+        if RG is not None and vat:
+            # (...and what a rule region's pairs take past those: the module's text)
+            V = np.fromiter(vat, dtype=np.int64, count=len(vat))
+            V = V[NEAR_RG[V]]
+            for q in range(nL):
+                st += [q * N + to for to in past(t.X_VT, V, VF[V], CF[q * N:q * N + N])]
+            vst_x = past(t.X_VV, V, VF[V], VF)
         for T, TI in ways:
             st += along(T, t.tr_r)
             tn += along(TI, t.vs_r)
             if t.vs_sr is not t.vs_r:
                 tn_s += along(TI, t.vs_sr)
             if RG is not None:
-                for u, idx in zip(T.tolist(), TI.tolist()):
-                    if NEAR_RG[idx]:
-                        a_, q0 = int(CF[u]), u - idx
-                        st_x += past(t.X_TT[a_], u, CF, q0, q0 + N)
-                        tn_x += past(t.X_TV[a_], idx, VF, 0, N)
+                U, I = (c_[NEAR_RG[TI]] for c_ in (T, TI))
+                for q in np.unique(U // N).tolist():
+                    on_ = U // N == q
+                    st += [q * N + to for to in past(t.X_TT, I[on_], CF[U[on_]], CF[q * N:q * N + N])]
+                tn_x += past(t.X_TV, I, CF[U], VF)
         vv_a, vv_ma, vv_sa = t.vv
         for at_, on_, run_, small__ in ((vat.difference(tiny), t.vs_all, vv_a, vv_ma), (vat.intersection(tiny), t.vs_all_s, vv_ma, vv_sa)) \
                 if vat else ():
@@ -2052,9 +2076,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             st.append((V[:, None] + on_[None, :]).reshape(-1))
             vst.append((V[:, None] + run_[None, :]).reshape(-1))
             vst_s.append((V[:, None] + small__[None, :]).reshape(-1))
-        among_ = _within(tn, tn_x, N)
-        return dict(stamp=_within(st, st_x, nL * N), vstamp=_within(vst, vst_x, N), tn=among_, vstamp_s=_within(vst_s, vst_x, N),
-                    tn_s=_within(tn_s, tn_x, N) if t.vs_sr is not t.vs_r else among_)
+        among_ = _within(tn + tn_x, N)
+        return dict(stamp=_within(st, nL * N), vstamp=_within(vst + vst_x, N), tn=among_, vstamp_s=_within(vst_s + vst_x, N),
+                    tn_s=_within(tn_s + tn_x, N) if t.vs_sr is not t.vs_r else among_)
 
     def stamp(s, sign):
         """the route of `s` put on the tables (+1) or taken off (-1). `on`: the ground it takes from a net of each clearance of `C` --
@@ -2130,10 +2154,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     price = [CROSSING * 2.0 * via_mm / (SQUEEZE * (2 * int((track + C[0] - 1e-9) / h) + 1) * h)]     # (over the cells across a track)
 
     def farther(s):
-        """A SUPPLY PAD WITH NO PLACE FOR A VIA within TAP_REACH, `s`, asked once more: to its net's pours within WIN_MM, or
-        to any copper of the net that a via or a plated hole joins to them, wherever it is. False where that was asked"""
+        """A SUPPLY PAD WITH NO PLACE FOR A VIA within TAP_REACH (a finger: in its column), `s`, asked once more: to its net's
+        pours within WIN_MM, or to any copper of the net that a via or a plated hole joins to them, wherever it is. False where
+        that was asked"""
         if not s.get('tap') or s.get('join') or s.get('reach'):
             return False
+        s['finger'] = None
         zl, pts, own_v, more = s['tap']
         joined = {(pt, li) for pads_, seen in tap_pieces[s['nid']][1]
                   if any(q.drill for q in pads_) or any(pt in tap_pieces[s['nid']][2] for pt, _l in seen)
@@ -2497,15 +2523,18 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 return runs, None
             cut, rc = [], []
             for a_, b_, l_ in runs:
-                # (read half a cell at a time, each half step at its middle: the copper nearest a cell is that
-                # cell's, so the judge cuts a run where the cells' own classes change)
-                n_ = max(1, int(math.ceil(math.dist(a_, b_) / h * 2 - 1e-9)))
-                pts = [(a_[0] + (b_[0] - a_[0]) * t / n_, a_[1] + (b_[1] - a_[1]) * t / n_) for t in range(n_ + 1)]
-                ks = [RG.of_points(l_, [((pts[t][0] + pts[t + 1][0]) / 2.0, (pts[t][1] + pts[t + 1][1]) / 2.0)],
-                                   h, I0, J0) for t in range(n_)]
-                t0 = 0
-                for t in range(1, n_ + 1):
-                    if t == n_ or ks[t] != ks[t0]:
+                # (cut at the cells it passes. Between two of different classes it is of the LESSER one: the tables hold
+                # each cell to its own class and nothing between two, and a region's cells reach a whole one past where
+                # its rule asks it, so what the greater class asks ends at its last cell)
+                ax = 0 if abs(b_[0] - a_[0]) >= abs(b_[1] - a_[1]) else 1
+                u_, v_ = a_[ax] / h, b_[ax] / h
+                on = range(int(math.floor(min(u_, v_) + 1e-6)) + 1, int(math.ceil(max(u_, v_) - 1e-6)))
+                ts = [0.0, *sorted((c_ - u_) / (v_ - u_) for c_ in on), 1.0]
+                pts = [(a_[0] + (b_[0] - a_[0]) * t, a_[1] + (b_[1] - a_[1]) * t) for t in ts]
+                at = [RG.of_points(l_, [p_], h, I0, J0) for p_ in pts]
+                ks, t0 = [min(p_, q_) for p_, q_ in zip(at, at[1:])], 0
+                for t in range(1, len(pts)):
+                    if t == len(ks) or ks[t] != ks[t0]:
                         cut.append((pts[t0], pts[t], l_))
                         rc.append(ks[t0])
                         t0 = t
@@ -2925,7 +2954,8 @@ def route_results(config, routes, small=None, joints=lambda nid: None):
             vs += v_
         segs = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1],
                         # (never wider than it was found: draw_wide widens where there is room)
-                        width=min(config.track_width, config.get_net_track_width(nid, config.layers[li])), layer=config.layers[li], net_id=nid)
+                        width=config.rule_width_bounds(nid, config.layers[li], min(config.track_width, config.get_net_track_width(
+                            nid, config.layers[li]))), layer=config.layers[li], net_id=nid)
                 for a, b, li in runs if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9]
         vias = [Via(x=x, y=y, size=v_, drill=d_, layers=via_layer_pair(config), via_type=via_kind(config), net_id=nid)
                 for x, y in vs for v_, d_ in (_via_at(config, small, nid, x, y),)]
@@ -3320,35 +3350,45 @@ def at_rule_width(config, nids):
     planned: the run gives each net its track layer by layer, as a rule asks there. That is none of the net's own"""
     if not hasattr(config, 'custom_track_min'):
         return config
-    least = collections.Counter(round(config.custom_track_min(nid)[0] or 0.0, 6) for nid in nids)
-    w = max(least, key=lambda v: (least[v], -v), default=0.0)
-    if w <= config.track_width + 1e-9:
-        return config
+    ruled = {nid: round(config.custom_track_min(nid)[0] or 0.0, 6) for nid in {*nids, *(config.net_layer_widths or ())}}
+    least = collections.Counter(ruled[nid] for nid in nids)
+    w = max(max(least, key=lambda v: (least[v], -v), default=0.0), config.track_width)
     from dataclasses import replace
     asked = lambda nid, L, v: abs(v - config.rule_width_bounds(nid, L, config.track_width)) <= 1e-6                # noqa: E731
-    return replace(config, track_width=w, net_layer_widths={
-        nid: by for nid, by in (config.net_layer_widths or {}).items() if not all(asked(nid, L, v) for L, v in by.items())})
+    own = {nid: by for nid, by in (config.net_layer_widths or {}).items() if not (ruled[nid] and all(asked(nid, L, v) for L, v in by.items()))}
+    if w <= config.track_width + 1e-9 and own == (config.net_layer_widths or {}):
+        return config
+    return replace(config, track_width=w, net_layer_widths=own)
+
+
+def rule_width(config, nid):
+    """the width a custom rule of the board holds the net's track to along its whole route, on the layer it asks the most on, where
+    that is above the run's track; else the run's track. Such a net is planned at the run's track with so much more
+    clearance (plan_routes' `keeps`), which holds two of them apart as wide as they are, and drawn at what the rule
+    asks on each layer (route_results)"""
+    w = (config.custom_track_min(nid)[0] or 0.0) if hasattr(config, 'custom_track_min') else 0.0
+    return max(round(w, 6), config.track_width)
 
 
 def _held_wide(config, nid):
     """whether the net is wider than the run's track AND keeps its width along its whole route, so that no way found at the
-    run's track is one for it: an impedance's, the run's own or a stored one; one a custom rule holds above the run's track;
-    a supply's where the run may neck none (--no-power-tap-neckdown); any under --escalation off, which draws nothing
-    narrower than asked"""
+    run's track is one for it: an impedance's, the run's own or a stored one; a supply's where the run may neck none
+    (--no-power-tap-neckdown); any under --escalation off, which draws nothing narrower than asked"""
     from fab_tiers import may_narrow
     if nid in (getattr(config, 'net_layer_widths', None) or ()):
         return True
     if own_width(config, nid) <= config.track_width + 1e-9:
         return False
+    if own_width(config, nid) <= rule_width(config, nid) + 1e-9:
+        return False
     return (not may_narrow()
-            or (not getattr(config, 'power_tap_neckdown', True) if nid in config.power_net_widths else nid not in (config.net_track_widths or ()))
-            or hasattr(config, 'custom_track_min') and (config.custom_track_min(nid)[0] or 0.0) > config.track_width + 1e-9)
+            or (not getattr(config, 'power_tap_neckdown', True) if nid in config.power_net_widths else nid not in (config.net_track_widths or ())))
 
 
 def plannable_ids(pcb_data, config, nids, net_clearances):
     """THE NETS OF `nids` THE PLAN CAN ROUTE, in their order. A net with a plane is planned pad by pad (`taps`); a net with
-    a width held along its whole route -- an impedance's, a rule's of the board
-    above the run's track, a power net's where the run may neck none -- is the router's, as is a net with a rule of its own
+    a width held along its whole route -- an impedance's, a power net's where
+    the run may neck none -- is the router's, as is a net with a rule of its own
     the plan's search does not hold: a layer the board's rules close to its tracks (the router forbids the layer in the
     net's own layer costs), a keep-away rule that prices ground near another net's copper for it (on the router's own cost
     map), a distance from some of the others alone (_kept_apart), a via above the run's. A run that follows a line drawn
@@ -3376,6 +3416,17 @@ def plannable_ids(pcb_data, config, nids, net_clearances):
         from keep_away import keep_away_rows
         ids = [nid for nid in ids if keep_away_rows(config, pcb_data, nid) is None]
     return ids
+
+
+def _only_asked(pcb_data, ids, rep=None):
+    """A RUN ASKED ONLY WHAT ITS PLAN LEAVES OUT ends here (KICAD_PLAN_FEWER below 0): the line JSON_PLAN names the nets IDS the plan was
+    made for and those it leaves without a whole route, a poured net with a pad that gets no via among them"""
+    import json
+    rep = rep or {}
+    left = {n for k in ('boxed', 'shared', 'close', 'keepout', 'part') for n in rep.get(k) or ()}
+    left |= {n.rsplit(' at ', 1)[0] for n in (rep.get('taps') or {}).get('left') or ()}
+    print('JSON_PLAN: ' + json.dumps(dict(nets=sorted(pcb_data.nets[n].name for n in ids), left=sorted(left))), flush=True)
+    raise SystemExit(PLAN_ENDED)
 
 
 def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progress=None, cancel_check=None):
@@ -3412,6 +3463,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     # little of it narrow as there is, and draws it as wide as it fits. 12 V for a row of plugs at 3 mm: 49 mm of it at 0.25
     # and 12 vias by the search, none under 0.9 and no via by the plan)
     if len(ids) < 2 and not (ids if env_knobs.PLAN_ONLY else taps or any(own_width(of_plan, n) > of_plan.track_width + 1e-9 for n in ids)):
+        if env_knobs.PLAN_FEWER < 0:
+            _only_asked(pcb_data, [])
         if env_knobs.PLAN_ONLY:
             # (asked for the verdict alone, with no net to plan: none is without a way -- said, where saying nothing
             # read as "the check did not run")
@@ -3439,6 +3492,17 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
             json.dump(dict(boxed=rep['boxed']), f)
         print(f"Plan: no way for {', '.join(rep['boxed'])}, and the run counts only whole: it ends here", flush=True)
         raise SystemExit(0)
+    if env_knobs.PLAN_FEWER < 0:
+        _only_asked(pcb_data, ids + sorted(taps), rep)
+    if env_knobs.PLAN_FEWER and len(rep['shared']) > env_knobs.PLAN_FEWER and not env_knobs.PLAN_ONLY:
+        # (a run that counts only with fewer nets open than there were. A net with no way in the plan, one laid as far as its
+        # route reaches and a supply pad with no via are often joined after it, by the search's finer grid or the plane step;
+        # where the ground is too little for so many, nothing after the plan makes it more)
+        print(f"Plan: {rep['planned']} of {rep['nets']} net(s) with a route, and {len(rep['shared'])} with a way only over ground "
+              f"another route keeps ({', '.join(n.split('/')[-1] for n in rep['shared'][:6])}{', ...' if len(rep['shared']) > 6 else ''}): "
+              f"{env_knobs.PLAN_FEWER} were open before and the run counts only with fewer, so it ends here "
+              f"({time.time() - t0:.1f} s)", flush=True)
+        raise SystemExit(PLAN_ENDED)
     small = (*small_, rep['small']) if small_ else None
     joints = _idle_joints(pcb_data, of_plan, small)
     route_trace.plan_told(pcb_data)

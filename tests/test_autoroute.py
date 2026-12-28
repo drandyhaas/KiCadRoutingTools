@@ -208,6 +208,8 @@ def test_fanout_parts():
                       for sx in (-1, 1) for sy in (-1, 1)]
                    + [_pad(sx * 8.0, sy * 8.5, 0.508, 0.127, net_id=0)
                       for sx in (-1, 1) for sy in (-1, 1)]),
+        # (a shape the fan-out tool itself refuses: a card edge, whose fingers on the two sides of the board lie on one another)
+        'J4': _fp('lib:PCB-Edge_2x130', [_pad(i * 0.25, 0, 0.15, 2.0, layers=[side]) for i in range(130) for side in ('F.Cu', 'B.Cu')]),
     }
     got = {r: (t, p) for r, t, p in AP.fanout_parts(SimpleNamespace(footprints=parts))}
     expect(got.get('U1') == ('qfn', 0.5), f"QFN with an exposed pad: perimeter at 0.5 ({got.get('U1')})")
@@ -233,7 +235,8 @@ def test_fanout_parts():
                    ('U11', 'two rows with an offset centre pad are not four columns'),
                    ('U12', 'two rows and a centre pad are not a 3 x 3 grid'),
                    ('U19', "an exposed pad's fingers at the package edge are not sides"),
-                   ('U20', 'a two-row part whose pins are each drawn as two lands')):
+                   ('U20', 'a two-row part whose pins are each drawn as two lands'),
+                   ('J4', 'one line of pads, which qfn_fanout refuses')):
         expect(r not in got, f"{r} not fanned out: {why}")
 
 
@@ -443,7 +446,7 @@ class GroupChain(AP.ChainEvents):
     def grade(self, board):
         return self.grades[board]
 
-    def run(self, kind, args, tag, parent=None, hold=False):
+    def run(self, kind, args, tag, parent=None, hold=False, fewer=None):
         self.calls.append((tag, parent, self.cur, args[args.index('--nets') + 1:args.index('--no-bga-zones')]))
         self.deferred = getattr(self, 'deferred', []) + ['--defer-audits' in args]
         self.last_iterations = self.iters[len(self.calls) - 1]
@@ -601,6 +604,38 @@ def test_no_route_pass_finished():
     steps = lambda *ok: SimpleNamespace(work=os.curdir, steps=[{'tool': 'route', 'tag': f'p{k}', 'ok': o, 'log': os.devnull} for k, o in enumerate(ok)])  # noqa: E731
     expect(AP.route_deaths(steps(False, True)) == {} == AP.route_deaths(steps()), "one pass that finished, or none asked for: nothing died")
     expect(AP.route_deaths(steps(False, False)) == dict.fromkeys(('p0', 'p1'), 'nothing in its log'), "a pass that said nothing is named all the same")
+
+
+def test_a_failed_step_is_named():
+    """a step that ends with an error and a board that ships whole without it: the run says so by its name and its last word, and the summary
+    carries it (a pair step died of a missing name, the pairs were routed as single tracks, and nothing but a word in the middle said so)"""
+    print("a step that failed on a board that ships")
+    said = 'Traceback (most recent call last):\n  File "x.py", line 3\nAttributeError: no such thing\n'
+    for text, want in ((f'CMD: x\n{said}\nWall time: 1.0s (whole run)\nEXIT=1\n', 'AttributeError: no such thing'),
+                       ('ERROR: U2 is not a grid array\n  Use the other tool\nEXIT=1\n', 'ERROR: U2 is not a grid array'),
+                       ('nothing matched, so nothing was routed.\nJSON_SUMMARY: {}\nEXIT=2\n', 'nothing matched, so nothing was routed.'),
+                       ('CMD: x\nEXIT=3\n', 'nothing in its log')):
+        expect(AP.last_word(text) == want, f"the last word of a log: {want!r} ({AP.last_word(text)!r})")
+
+    def row(tag, rc, tool='route', parent=None):
+        return dict(tag=tag, rc=rc, ok=rc == 0, tool=tool, parent=parent, why='why ' + tag)
+    steps = [row('align', 4, 'pose'), row('fanout_U1', 1, 'bga'), row('fanout_U1_r1', 0, 'bga', 'fanout_U1'), row('fanout_U2', 0, 'bga'),
+             row('fanout_U2_refan', 1, 'bga', 'fanout_U2'), row('fanout_U3', 1, 'qfn'), row('fanout_U3_r1', 1, 'qfn', 'fanout_U3'),
+             row('diffpairs', 1, 'diff'), row('route', 0)]
+    want = {'fanout_U2': 'why fanout_U2_refan', 'fanout_U3': 'why fanout_U3', 'diffpairs': 'why diffpairs'}
+    expect(AP.failed_steps(steps) == want, f"named: what nothing after it made good, once a part; not a move that was refused ({AP.failed_steps(steps)})")
+    expect(AP.failed_steps([row('route', 0)]) == {} and AP.said_of_failed({}) == '', "none failed: nothing is said")
+    ended = dict(row('route_p2', 4, parent='route'), ok=True)
+    expect(AP.failed_steps([row('route', 1), ended]) == {'route': 'why route'}, "a pass that ended by its own plan is no failed step, and makes none good")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, 'routed.kicad_pcb')
+        r = subprocess.run([sys.executable, '-X', 'utf8', SCRIPT, BOARD, out], capture_output=True, text=True, timeout=600,
+                           env=dict(os.environ, KRT_AUTOROUTE_FAIL_STEPS='planes'))
+        expect(r.returncode == 0 and os.path.isfile(evidence(out, 'the routed board')), f"the board ships (rc={r.returncode})")
+        summ = [p for tok, p in _events(r.stdout) if tok == 'AUTOROUTE_SUMMARY'][-1]
+        expect(summ.get('failed') == {'planes': AP.FAIL_STEP_MESSAGE}, f"the summary names the step ({summ.get('failed')})")
+        last = [ln for ln in r.stdout.splitlines() if ln.startswith('AUTOROUTE: ')][-1:]
+        expect(last == ['AUTOROUTE: ' + AP.said_of_failed(summ['failed'])] and 'planes' in last[0], f"and so does the last line ({last})")
 
 
 def test_plane_layers():
@@ -786,6 +821,7 @@ def main():
     test_step_events()
     test_failed_run()
     test_no_route_pass_finished()
+    test_a_failed_step_is_named()
     test_run()
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")

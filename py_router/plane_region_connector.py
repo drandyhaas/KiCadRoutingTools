@@ -3900,13 +3900,8 @@ def build_base_obstacles(
             # #498: one value stamps every layer the pad is on -> max over the
             # pad's per-layer resolution (conservative on relaxed layers).
             _pc = config.pad_obstacle_clearance(pad)              # #1491
-            if getattr(config, 'layer_clearances', None):
-                _pls = [l for l in (pad.layers or [])
-                        if l.endswith('.Cu') and l != '*.Cu']
-                _pc = (config.stack_clearance(_pc, pad=pad)
-                       if ('*.Cu' in (pad.layers or []) or not _pls)
-                       else max(config.layer_clearance(l, _pc, pad=pad) for l in _pls))
-            pad_clr = config.pad_override_clearance(_pc, pad)
+            pad_clr = config.pad_override_clearance(
+                config.pad_layers_clearance(pad, _pc), pad)
             pad_expansion_mm = track_width / 2 + pad_clr + cushion
             half_w, half_h = pad_rect_halfspan(pad, pad_expansion_mm)
             min_gx, _ = coord.to_grid(pad.global_x - half_w, 0)

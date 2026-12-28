@@ -4533,7 +4533,12 @@ Examples:
     # Accept comma-separated patterns inside one token, e.g.
     # --nets "/DVI_CK_P,/DVI_CK_N" (issue #143): split so each is matched on its
     # own instead of as a single glob containing a comma (which matches nothing).
-    all_patterns = [p.strip() for token in all_patterns for p in token.split(',') if p.strip()]
+    # But a token that matches a net as it stands is left whole: a sheet may have
+    # commas in its name, and with it each of its nets.
+    real_names = {n.name for n in pcb_data.nets.values() if n.name}
+    all_patterns = [p.strip() for token in all_patterns
+                    for p in ([token] if any(nm in real_names for nm in expand_net_patterns(pcb_data, [token])) else token.split(','))
+                    if p.strip()]
 
     # --force-reroute rips every selected pair; without an explicit scope that
     # would be every pair on the board (route.py refuses the same way).
@@ -4550,7 +4555,6 @@ Examples:
     # routing fewer pairs than asked for (issue #143). expand_net_patterns passes
     # an exact name through even when the board has no such net, so check the
     # expansion against the actual net names.
-    real_names = {n.name for n in pcb_data.nets.values() if n.name}
     for pat in all_patterns:
         if pat == "*":
             continue

@@ -130,6 +130,12 @@ def test_step_copper_to_hole():
     m = step_copper_to_hole(_board(), [n], [v], 0.3, clearance=0.15)
     check('a pair already under the copper clearance is not a hole pair',
           m is None, m)
+    # ...but one 0.02 um under it is: KiCad's play is 0.5 um, so it reports the hole alone (via 0.25 / 0.15, a track 0.3 wide)
+    small, wide = _via(0.0, 0.0, 1), _seg(-1.0, 0.37498, 1.0, 0.37498, 2)
+    small.size, small.drill, wide.width = 0.25, 0.15, 0.3
+    for segs, vias, on in (([wide], [small], ()), ([wide], [], [small]), ([], [small], ())):
+        m = step_copper_to_hole(_board(segs=() if segs else [wide], vias=on), segs, vias, 0.153724, clearance=0.1)
+        check('a pair under the copper clearance by less than KiCad sees is a hole pair (0.14998)', near(m, 0.14998), m)
     same = _seg(-1.0, 0.52, 1.0, 0.52, 1)
     m = step_copper_to_hole(_board(), [same], [v], 0.3, clearance=0.1)
     check('a same-net pair is not graded', m is None, m)

@@ -14,10 +14,11 @@ were laid again singly from end to end: of the 16 mm of a memory's clock pair on
 3. IN THE FILE (autoroute.take_up_laid): the stretch goes, what is left of its tracks and every other copper stays, and that is said.
 4. THE LAST PASS (autoroute.route_passes): with every pass done and a net open that has a way only without such a stretch, one more goes on from
    the best board without it; it ships with fewer nets open, not with as many. Without such a pair there is none.
-5. WHOLE, WHEN THAT DID NOT DO: with a net still open after all of them, the pair that the route step names in the way of a net that every pass left open is
-   taken up whole and its nets routed as single ones, one last time. A pair takes room along its whole way: on a small module with five nets open that closed three,
-   where the stretch round their pads closed none. It ships with fewer nets open alone. Never a pair with a track of the board the chain began with, a
-   locked one, one matched in length or with an impedance on record. The run names the pair and how much of it runs side by side afterwards.
+5. WHOLE, WHEN THAT DID NOT DO: with a net still open after all of them, a pair is taken up whole and its nets routed as single ones, one last time: the one
+   without which the plan of that pass leaves the fewest nets open, and fewer than are (autoroute.Chain.plan_leaves, asked in seconds). A pair takes room
+   along its whole way: on a small module with five nets open that closed three, where the stretch round their pads closed none. It ships with fewer nets
+   open alone, and where it does, the passes from the best board go on. Never a pair with a track of the board the chain began with, a locked one, one
+   matched in length or with an impedance on record. The run names the pair and how much of it runs side by side afterwards.
 """
 import contextlib
 import io
@@ -138,19 +139,32 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # ---- 4
 class Scripted(AP.ChainEvents):
-    """a chain whose passes end as LEAVES says, {tag: a grade}, and whose open nets have the WAYS it says, {board: ways_from's answer}"""
+    """a chain whose passes end as LEAVES says, {tag: a grade, or one for each time it runs: the boards of the later ones are 'TAG 2', ..}, whose open nets have the
+    WAYS it says, {board: ways_from's answer}, and whose plans leave what PLANS says, {board: the nets left open}"""
 
-    def __init__(self, leaves, ways, blockers=None):
+    def __init__(self, leaves, ways, plans=None):
         self.cur, self.steps, self.leaves, self.ways, self.last_iterations, self.runs, self.asked = 'start', [], leaves, ways, 10, [], []
-        self.blockers = blockers or {}
+        self.plans, self.planned, self.now = plans or {}, [], {}
 
     def grade(self, board):
-        return self.leaves.get(board, g('S', 'a pass nobody expected'))
+        return self.now.get(board) or self.leaves.get(board, g('S', 'a pass nobody expected'))
 
     def run(self, kind, args, tag, **kw):
         self.steps.append(dict(tag=tag, tool=kind))
         self.runs.append((tag, self.cur, args))
-        return tag, {'blockers': self.blockers.get(tag, [])}, {}
+        out, its = tag, self.leaves.get(tag)
+        if isinstance(its, list):
+            n = sum(r[0] == tag for r in self.runs)
+            out = tag if n == 1 else f'{tag} {n}'
+            self.now[out] = its[n - 1]
+        return out, {}, {}
+
+    def pairs_to_give_up(self, board, pairs, since):
+        return list(pairs)
+
+    def plan_leaves(self, board, args):
+        self.planned.append((board, args))
+        return {'nets': [*'STVW'], 'left': self.plans[board]} if board in self.plans else None
 
     def accept(self, out):
         self.cur = out or self.cur
@@ -163,21 +177,16 @@ class Scripted(AP.ChainEvents):
 PAIRS_ = [('A_P', 'A_N'), ('B_P', 'B_N')]
 
 
-def by(net, *others, wall=True):
-    """the route step's record of what stands in the way of an open net, what it met most first"""
-    return {'net': net, 'blocked_by': [{'net': o, **({} if wall else {'preexisting': True})} for o in others]}
-
-
 def g(*nets, drc=0, joins=0):
     return dict(open=len(nets), drc=drc, joins=joins, open_nets=[*nets])
 
 
-def passes(leaves, ways, sizes=1, laid=(('A_P', 'A_N'), ('B_P', 'B_N')), blockers=None, **more):
+def passes(leaves, ways, sizes=1, laid=(('A_P', 'A_N'), ('B_P', 'B_N')), plans=None, **more):
     """(the board that ships, [(tag, the board it starts from)], {tag: its arguments}, what was taken up, the chain)"""
     a = dict(clearance=0.12, track=0.12, via=0.45, drill=0.2, grid=0.1, power_nets=[], congested=False, globs={n: n for p in PAIRS_ for n in p}, size_rungs=[
         dict(name='standard', clearance=0.12, track=0.12), dict(name='floor', clearance=0.1, track=0.1)][:sizes], **more)
-    ch, taken, real = Scripted(leaves, ways, blockers), [], AP.take_up_laid
-    AP.take_up_laid = lambda ch, before, after, names, tag, parent, said=None, within=None, near=None: taken.append((before, after, names, near, said(names, 3, 1))) or f"{after} without {'a stretch' if near else 'its pair'}"
+    ch, taken, real = Scripted(leaves, ways, plans), [], AP.take_up_laid
+    AP.take_up_laid = lambda ch, before, after, names, tag, parent, said=None, within=None, near=None: (tag == 'asked' or taken.append((before, after, names, near, said(names, 3, 1)))) and False or (after if 'X_P' in names else f"{after} without {'a stretch' if near else ' '.join(sorted(names))}")
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             _, best, _grade = AP.route_passes(ch, a, ['F.Cu', 'B.Cu'], ['1', '-1'], 100.0, rip=['C_P'], pairs=laid and dict(before="the pair step's", laid=list(laid)))
@@ -194,7 +203,7 @@ check('4. every pass is done and a pair stands in the way: one more goes on from
 check('4. ...of what the pair step laid, round each of the pads, and that is said', [t[:4] for t in taken] == [("the pair step's", 'route_p2', ['A_P', 'A_N'], {'A_P': [(5, 10), (7, 10)], 'A_N': [(5, 10), (7, 10)]})]
       and 'A_P/A_N' in taken[0][4], taken)
 check('4. ...asked for the nets that are open there, with the pairs the pair step laid coupled, at the sizes of the pass',
-      ch.asked == [('route_p2', ('S',), (('A_P', 'A_N'), ('B_P', 'B_N')), dict(track=0.12, clearance=0.12, via=0.45, drill=0.2, grid=0.1), last) for last in (False, True)], ch.asked)
+      ch.asked[1:] == [('route_p2', ('S',), (('A_P', 'A_N'), ('B_P', 'B_N')), dict(track=0.12, clearance=0.12, via=0.45, drill=0.2, grid=0.1), last) for last in (False, True)], ch.asked)
 its = lambda t, flag, n: args[t][args[t].index(flag) + 1:][:n]                                           # noqa: E731
 check('4. ...at the arguments of a second pass, with leave to rip no pair', args['route_last'][2:] == args['route_p2'][2:] and its('route_last', '--rip-existing-nets', 2) == ['C_P', '--layers'], args['route_last'])
 for what, grade, ships in (('fewer nets open: it ships', g(), 'route_last'), ('as many: the pair stays whole', g('T'), 'route_p2'), ('as many, one violation less: the pair stays whole', g('T', drc=0), 'route_p2')):
@@ -218,31 +227,55 @@ with tempfile.TemporaryDirectory() as tmp:
 check('4. --finish: the pairs the chain before it laid coupled, as its steps put them down, give way too, back to the board it started from; without that board none',
       its == [('Q_P', 'Q_N')] and seen == [None, dict(before='the start', laid=its), None], (its, seen))
 got = passes({**done, 'route_p2': g()}, {'route_p2': walled})
-check('4. nothing is open: nothing is asked', got[1][-1][0] == 'route_p2' and got[4].asked == [] and got[4].skipped.get('route_last') == 'no open net left', got[4].skipped)
+check('4. nothing is open: nothing is asked', got[1][-1][0] == 'route_p2' and [q[0] for q in got[4].asked] == ['route'] and got[4].skipped.get('route_last') == 'no open net left', got[4].skipped)
 
 # ---- 5
-for what, said, nets, want in (
-        ('the first pair among its walls', [by('S', 'X', 'B_N', 'A_P')], ['S'], [('B_P', 'B_N')]), ('over all passes', [by('S', 'X', 'B_N'), by('S', 'A_N', 'X')], ['S'], [('A_P', 'A_N')]),
-        ('one for each net, once', [by('S', 'A_P'), by('T', 'A_N', 'B_P'), by('U', 'B_P')], ['S', 'T', 'U'], PAIRS_), ('none for a net nobody asks for', [by('S', 'A_P')], ['T'], []),
-        ('none where no pair stands in the way', [by('S', 'X')], ['S'], []), ('a pair the board already had, among the walls', [by('S', *'KLMNO', 'A_P', wall=False)], ['S'], [('A_P', 'A_N')]),
-        ('not one that is only near its ends', [by('S', *'KLMNOQ', 'A_P', wall=False)], ['S'], [])):
-    got = AP.pairs_in_the_way(said, nets, PAIRS_)
-    check(f'5. which pair the route step names: {what}', got == want, got)
 left = {'route': g('S', 'T', 'U'), 'route_p2': g('S', 'T'), 'route_last': g('S', 'V'), 'route_unpaired': g('S')}
-names = {'route': [by('S', 'A_P'), by('U', 'B_P')]}
-best, runs, args, taken, ch = passes(left, {'route_p2': walled}, blockers=names)
-check('5. the stretch did not do: one more from the best board without the pair, whole', runs[-2:] == [('route_last', 'route_p2 without a stretch'), ('route_unpaired', 'route_p2 without its pair')] and best == 'route_unpaired', (best, runs))
-check('5. ...that which stands in the way of a net every pass left open, back to the board of the pair step, its nets free to be laid anew', taken[-1][:4] == ("the pair step's", 'route_p2', ['A_P', 'A_N'], None)
-      and 'A_P/A_N: in the way of a net that every pass left open' in taken[-1][4] and args['route_unpaired'][args['route_unpaired'].index('--rip-existing-nets') + 1:][:4] == ['C_P', 'A_P', 'A_N', '--layers'], (taken[-1], args['route_unpaired']))
-got = passes({**left, 'route_p2': g('S', 'T', drc=1), 'route_unpaired': g('V', 'W')}, {'route_p2': walled}, blockers=names)
-check('5. as many open, and a violation less: the pair stays', got[0] == 'route_p2' and got[1][-1][0] == 'route_unpaired', got[:2])
-got = passes({**left, 'route_last': g()}, {'route_p2': walled}, blockers=names)
+plans = {'route_p2 without A_N A_P': ['S'], 'route_p2 without B_N B_P': ['S', 'T']}
+best, runs, args, taken, ch = passes(left, {'route_p2': walled}, plans=plans)
+check('5. the stretch did not do: one more from the best board without a pair, whole: the one without which the plan leaves the fewest nets open',
+      runs[-2:] == [('route_last', 'route_p2 without a stretch'), ('route_unpaired', 'route_p2 without A_N A_P')] and best == 'route_unpaired', (best, runs))
+check('5. ...back to the board of the pair step, its nets free to be laid anew, and that is said', taken[-1][:4] == ("the pair step's", 'route_p2', ['A_P', 'A_N'], None)
+      and 'A_P/A_N: a net is open after every pass, and without this pair the plan leaves 1 open for 2' in taken[-1][4]
+      and args['route_unpaired'][args['route_unpaired'].index('--rip-existing-nets') + 1:][:4] == ['C_P', 'A_P', 'A_N', '--layers'], (taken[-1], args['route_unpaired']))
+check('5. ...the plan is asked with the arguments of that pass, each pair by itself', ('route_p2 without A_N A_P', args['route_unpaired']) in ch.planned and [b for b, _a in ch.planned if 'route_p2' in b] == list(plans), ch.planned)
+got = passes({**left, 'route_p2': g('S', 'T', drc=1), 'route_unpaired': g('V', 'W')}, {'route_p2': walled}, plans=plans)
+check('5. as many open, and a violation less: the pair stays', got[0] == 'route_p2' and got[1][-1][0] == 'route_unpaired' and got[4].given_up == {}, got[:2])
+got = passes({**left, 'route_last': g()}, {'route_p2': walled}, plans=plans)
 check('5. the stretch did: no further pass', got[1][-1][0] == 'route_last' and got[4].skipped['route_unpaired'] == 'no open net left', (got[1], got[4].skipped))
-for what, said, laid in (('of a net that one of the passes joined', {'route': [by('U', 'A_P')]}, PAIRS_), ('at all', {}, PAIRS_), ('that the pair step laid', names, None)):
-    got = passes(left, {}, laid=laid, blockers=said)
-    check(f'5. no pair is named in the way {what}: no further pass, and why is said', got[1][-1][0] == 'route_p2' and 'names no pair' in got[4].skipped['route_unpaired'], (got[1], got[4].skipped))
-got = passes({**left, 'route_floor': g('S', 'V'), 'route_floor_p2': g('S', 'V')}, {}, sizes=2, blockers={'route_floor': [by('S', 'B_P')]})
-check('5. after the finer sizes, at those', got[1][-1] == ('route_unpaired', 'route_p2 without its pair') and got[2]['route_unpaired'][got[2]['route_unpaired'].index('--track-width') + 1] == '0.1', got[1])
+for what, plans_, laid in (('leaves as many without any pair', {b: ['S', 'T'] for b in plans}, PAIRS_), ('is made for none of them', {b: [] for b in ()}, PAIRS_), ('has no pair to do without', plans, None)):
+    got = passes(left, {}, laid=laid, plans=plans_)
+    check(f'5. the plan {what}: no further pass, and why is said', got[1][-1][0] == 'route_p2' and 'leaves no fewer nets open' in got[4].skipped['route_unpaired'], (got[1], got[4].skipped))
+got = passes({**left, 'route_floor': g('S', 'V'), 'route_floor_p2': g('S', 'V')}, {}, sizes=2, plans=plans)
+check('5. after the finer sizes, at those', got[1][-1] == ('route_unpaired', 'route_p2 without A_N A_P') and got[2]['route_unpaired'][got[2]['route_unpaired'].index('--track-width') + 1] == '0.1', got[1])
+of = lambda its: [(f'{x}_P', f'{x}_N') for x in its]                                                         # noqa: E731
+gone = lambda its: 'route_p2 without ' + ' '.join(sorted(n for p in of(its) for n in p))                    # noqa: E731
+asked_of = lambda got: [b for b, _a in got[4].planned if 'route_p2' in b]                                   # noqa: E731
+got = passes(left, {}, laid=of('ABC'), plans={gone('ABC'): ['S', 'T', 'C_N'], gone('A'): []})
+check('5. more than two pairs: first the lot of them, and with no open net joined then no more is asked', got[1][-1][0] == 'route_p2' and asked_of(got) == [gone('ABC')], (got[1], asked_of(got)))
+got = passes(left, {}, laid=of('ABC'), plans={gone('ABC'): ['T', 'B_N'], gone('A'): ['S', 'T'], gone('B'): ['S'], gone('C'): ['T']})
+check('5. ...with one joined each of them is', asked_of(got) == [gone(x) for x in ('ABC', 'A', 'B', 'C')] and got[1][-1] == ('route_unpaired', gone('B')), (got[1], asked_of(got)))
+ten = 'ABDEFGHIJK'
+got = passes(left, {}, laid=of(ten), plans={gone(ten): [], gone(ten[::2]): ['S', 'T'], gone(ten[1::2]): ['K_P'], gone('B'): ['S', 'T'], gone('E'): ['S'], gone('G'): ['S', 'G_P', 'G_N'], gone('I'): ['S', 'T'], gone('K'): ['T']})
+check('5. more than are asked of one by one: by halves, the one that joins more, until so few are left; each of these then',
+      asked_of(got) == [gone(x) for x in (ten, ten[::2], ten[1::2], *ten[1::2])] and got[1][-1] == ('route_unpaired', gone('E')), (got[1], asked_of(got)))
+got = passes(left, {}, laid=of(ten), plans={gone(ten): [], gone(ten[::2]): ['S', 'T'], gone(ten[1::2]): ['S', 'T', 'B_P']})
+check('5. ...neither half joins one: no pair by itself does', got[1][-1][0] == 'route_p2' and asked_of(got) == [gone(x) for x in (ten, ten[::2], ten[1::2])], (got[1], asked_of(got)))
+got = passes(left, {}, laid=[('X_P', 'X_N'), *PAIRS_[1:]], plans={**plans, 'route_p2': []})
+check('5. ...one of which there is nothing to take up is not asked', [b for b, _a in got[4].planned] == ['route_p2 without B_N B_P'], got[4].planned)
+got = passes({**left, 'route_unpaired': [g('S', 'V'), g()]}, {}, plans={'route_p2 without A_N A_P': [], 'route_p2 without B_N B_P': ['S']})
+check('5. a pass that does not keep the plan\'s word: the next that promises fewer follows', got[1][-2:] == [('route_unpaired', 'route_p2 without A_N A_P'), ('route_unpaired', 'route_p2 without B_N B_P')] and got[0] == 'route_unpaired 2'
+      and got[4].given_up == {'route_unpaired 2': [('B_P', 'B_N')]}, (got[1], got[4].given_up))
+got = passes({**left, 'route_floor': g('V', 'W'), 'route_floor_p2': g('V', 'W')}, {}, sizes=2, plans={'route_p2 without A_N A_P': ['S', 'T'], 'route_p2 without B_N B_P': ['S', 'T'], 'route_floor without A_N A_P': ['V', 'W'], 'route_floor without B_N B_P': ['V']})
+check('5. none helps on the best board, one does on the best of another size with as many nets open: from there', got[1][-1] == ('route_unpaired', 'route_floor without B_N B_P') and got[0] == 'route_unpaired', (got[1], got[4].planned))
+got = passes({**left, 'route_floor': g('V', 'W', 'X'), 'route_floor_p2': g('V', 'W', 'X')}, {}, sizes=2, plans={'route_floor without B_N B_P': []})
+check('5. ...one with more open is not asked', got[1][-1][0] == 'route_floor_p2' and not [b for b, _a in got[4].planned if 'floor' in b], (got[1], got[4].planned))
+got = passes({**left, 'route_unpaired': [g('S'), g()]}, {}, plans={**plans, 'route_unpaired without B_N B_P': [], 'route_unpaired without A_N A_P': []})
+check('5. it joined a net: the passes from the best board go on, and the next pair is asked for the nets still open; one that is given up already is not', got[1][-2:] == [('route_unpaired', 'route_p2 without A_N A_P'), ('route_unpaired', 'route_unpaired without B_N B_P')]
+      and got[0] == 'route_unpaired 2' and got[4].given_up == {'route_unpaired': [('A_P', 'A_N')], 'route_unpaired 2': [('A_P', 'A_N'), ('B_P', 'B_N')]}, (got[1], got[4].given_up))
+got = passes({**left, 'route_last': g()}, {'route_unpaired': {'way': ['S'], 'without': [['B_P', 'B_N', [[5, 10]]]]}}, plans=plans)
+check('5. ...what a pass from there lays has that pair given up too, and is not asked for its stretch', got[1][-1] == ('route_last', 'route_unpaired without a stretch') and got[4].given_up.get('route_last') == [('A_P', 'A_N')]
+      and [q[2] for q in got[4].asked if q[0] == 'route_unpaired'] == [(('B_P', 'B_N'),)] * 2, (got[1], got[4].given_up, got[4].asked))
 
 with tempfile.TemporaryDirectory() as tmp:
     line = lambda net, x, lock=False: ((x, 3), (x, 17), 'F.Cu', net, lock)                                # noqa: E731
@@ -254,6 +287,8 @@ with tempfile.TemporaryDirectory() as tmp:
         with open(at[:-3] + 'pro', 'w', encoding='utf-8') as f:
             json.dump({'kicad_routing_tools': {'protected_nets': nets or dict.fromkeys('PN', 'diff-pair'), **({'net_impedance': ohms} if ohms else {})}}, f)
         return ('P', 'N') in AP.Chain(was, tmp, baseline=was).pairs_to_give_up(at, laid, was)
+    at = write(os.path.join(tmp, 'k.kicad_pcb'), [*both, ((8, 3), (8, 9), 'F.Cu', 'Q_P', False), ((9, 3), (9, 9), 'F.Cu', 'Q_N', False)])
+    check('5. ...the shorter first', AP.Chain(at, tmp, baseline=at).pairs_to_give_up(at, laid, write(os.path.join(tmp, 'l.kicad_pcb'), [])) == [('Q_P', 'Q_N'), ('P', 'N')])
     spec = {'ohms': 90.0, 'differential': True, 'pair_gap': 0.1}
     check('5. who may be given up: a pair that is the pair step\'s own work', may_go())
     for what, more in (('with a track of the board the chain began with', dict(first=[line('N', 3)])), ('with a locked track', dict(copper=[line('P', 2), line('N', 3, True)])),
@@ -265,15 +300,13 @@ with tempfile.TemporaryDirectory() as tmp:
     check('5. ...and the run says which, and how much of it still runs side by side', told[0]['pair'] == ['P', 'N'] and 6 <= told[0]['side_by_side_mm'] <= 8 and told[0]['mm'] == 16.9 and len(said_) == 1
           and 'the differential pair P / N stood in the way' in said_[0] and f"{told[0]['side_by_side_mm']:g} of 16.9 mm side by side" in said_[0], (told, said_))
     check('5. ...nothing where none was', 'given_up' not in AP.of_the_shipped(board, dict(grid=0.1, power_widths={}), board) and AP.given_up_said(()) == [])
-got = passes(left, {'route_p2': walled}, blockers=names)
-check('5. ...of the board it ships with', getattr(got[4], 'given_up', None) == {'route_unpaired': [('A_P', 'A_N')]} and not hasattr(passes({**left, 'route_unpaired': g('V', 'W')}, {'route_p2': walled}, blockers=names)[4], 'given_up'))
 kept_ = Scripted.pairs_to_give_up
 Scripted.pairs_to_give_up = lambda self, board, pairs, since: [p for p in pairs if p != ('A_P', 'A_N')]
 try:
-    got = passes(left, {'route_p2': walled}, blockers=names)
+    got = passes(left, {'route_p2': walled}, plans={**plans, 'route_p2 without B_N B_P': ['S', 'T']})
 finally:
     Scripted.pairs_to_give_up = kept_
-check('5. ...and no pass runs where the pair in the way is none of those that may go', got[1][-1][0] == 'route_last' and 'names no pair' in got[4].skipped['route_unpaired'], got[1])
+check('5. ...and no pass runs where the pair in the way is none of those that may go', got[1][-1][0] == 'route_last' and 'leaves no fewer nets open' in got[4].skipped['route_unpaired'] and [b for b, _a in got[4].planned] == ['route_p2 without B_N B_P'], (got[1], got[4].planned))
 real = AP.lay_supplies
 AP.lay_supplies = lambda ch, a, board, grade, nth='', leave=(): (board + ' with its supplies', g('S') if board == 'first' else g())
 AP.supplies_reach, had = lambda *a_: {'S', 'T'}, AP.supplies_reach

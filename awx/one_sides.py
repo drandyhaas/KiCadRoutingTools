@@ -2083,7 +2083,8 @@ def worth_of(xs):
         own.append(worth(x_, x.nid, [R for R in x_.Rs if R not in had], got))
         had += x_.Rs
         lines.append(got)
-    bad, vias, out, es = sum(w[0] for w in own), sum(w[1] for w in own), sum(w[2] for w in own), []
+    bad, vias, own_out, es = sum(w[0] for w in own), sum(w[1] for w in own), sum(w[2] for w in own), []
+    out = own_out
     at = collections.Counter((R.ref, r['line'], r['via']) for R in x.Rs for r in R.routes.values() if r.get('line') is not None and r['via'] is not None)
     vias -= sum(n - 1 for n in at.values())
     for n, A in enumerate(lines):
@@ -2096,7 +2097,7 @@ def worth_of(xs):
                             bad += 1
                         else:
                             es.append(((l, x_[2]), (m, y_[2])))
-    return (bad, vias + dives(es), out, round(sum(w[3] for w in own), 3)), own
+    return (bad, vias + (FL.VIA * (out - own_out) if len(x.layers) == 2 else dives(es)), out, round(sum(w[3] for w in own), 3)), own
 
 
 def dives(es):
@@ -2115,10 +2116,14 @@ def worth(x, nid=None, count=None, lines=None):
     """the field's worth as it stands on the arrays, least first, by the prices and the order the search chose it by: (what must not be --
     a lane without an end or without a way between them, a pad on its net that hangs on nothing, a party without copper that had some on the bare array, two lanes that cannot leave one layer out of order, an end
     with a blocked front, a lane with no room round a part --, vias at the ends and between them + what a lane pays that must dive (DIVE), runs
-    beside a small part on its layer or on a plane's (ways_on), the pairs out of order on one layer, mm of its ways). One of several buses:
+    beside a small part on its layer or on a plane's (ways_on), the pairs out of order on one layer, mm of its ways).
+    ON TWO LAYERS THE VIAS ARE COUNTED: those at the ends and one for each lane that has to change its layer on the way -- for each pair out of order on one layer, for a lane that the way round a part or straight
+    under one has no room for. The search's prices for a dive (DIVE: a lane with two vias at its ends twelve) and for a small part passed lead it to a field; what comes of it they do not say: the lanes' route
+    has no price for small parts there, and a lane that must dive comes in on the other layer, one via. Over 128 pairs of boards of one bench whose lanes were laid with different vias the prices had 81 in the
+    right order, the count 112. Over more layers the lanes' route does charge both, and the prices order boards no worse than the count. One of several buses:
     `nid` the nets of all their lanes, `count` the parts whose parties it counts, `lines` filled with (lane, {layer: its way's turns, a step inside its part before and after them}, as
     Gap.stand)"""
-    bad, paid, mm, L, U, rides, cost_of, WR, ways = 0, [], 0.0, [], [], {}, {}, way_round(x), between(x, nid)
+    bad, paid, mm, L, U, rides, cost_of, WR, ways, two = 0, [], 0.0, [], [], {}, {}, way_round(x), between(x, nid), len(x.layers) == 2
     together, long = one_matched.groups_of(x), {}
     drawn, pace = {l for g in together for l in g}, one_matched.pace_of(x, planned(x.rules)[0]) if together else None
     for l in x.legs:
@@ -2137,7 +2142,8 @@ def worth(x, nid=None, count=None, lines=None):
         run, cost, W, (at_a, at_c) = ways_on(x, C)
         i, j = at_a[tuple(pa)], at_c[tuple(qc)]
         bad += all(run[L_][i, j] >= OS.NONE for L_ in on)
-        paid.append((a['via'] is not None) + (b['via'] is not None) + (La != Lb) + min(cost[L_][i, j] for L_ in on))
+        paid.append((a['via'] is not None) + (b['via'] is not None) + (La != Lb)
+                    + min(x.plane[L_][0] + x.plane[L_][1] * min(float(W.length(L_)[i, j]), 1000.0) if two else cost[L_][i, j] for L_ in on))
         here = part_place(x.RW, B, pb, Lb)
         if b.get('under') is not None:
             here = (b['under']['at'], 0) + tuple(here[2:])
@@ -2186,7 +2192,7 @@ def worth(x, nid=None, count=None, lines=None):
     bad += sum(clash)
     none, dive = WR.short_of(rides)
     bad += none
-    dive = float(sum(cost_of[l] for l in dive)) + dives([((p[0], p[4]), (q[0], q[4])) for (p, q), c in zip(out, clash) if not c])
+    dive = FL.VIA * (len(dive) + len(out)) if two else float(sum(cost_of[l] for l in dive)) + dives([((p[0], p[4]), (q[0], q[4])) for (p, q), c in zip(out, clash) if not c])
     # (...and a change of layer each for those that cross by the straight way under a part in front, `behind`)
     es = [(p[0], q[0]) for i, p in enumerate(U) for q in U[i + 1:] if p[4] != q[4] and p[3] & q[3] and (p[1] - q[1]) * (p[2] - q[2]) < 0]
     while es:

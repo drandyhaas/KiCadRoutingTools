@@ -5,6 +5,12 @@ name: Build and Release Rust Router
 # them into KiCad PCM (Plugin and Content Manager) zips, and attaches
 # everything to a GitHub Release.
 #
+# BUT NOT WHAT THE MAKER OF THE RELEASE BUILDS: release_build.py builds the
+# routers of the machine it runs on and names them in the tag. Those are left
+# out here, and with them the packing and publishing, which that script does
+# once it has the others from here. A tag that names none is built, packed and
+# published here as a whole.
+#
 # The Rust crate uses pyo3 abi3-py39, so one binary per platform works for
 # every Python 3.9+ interpreter.
 
@@ -21,6 +27,10 @@ jobs:
   validate:
     name: Validate version consistency
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      left: ${{ steps.plan.outputs.left }}
+      here: ${{ steps.plan.outputs.here }}
     # Fail in seconds — before the ~10-min build matrix — if VERSION,
     # metadata.json, and the pushed tag disagree (the half-bumped state that
     # broke v0.17.0). Otherwise the mismatch only surfaces in the package job
@@ -39,51 +49,27 @@ jobs:
           else
             python3 check_release_version.py
           fi
+      - name: What the maker of the release builds, and what is left
+        id: plan
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            # (the checkout makes the tag a plain name of its commit; the message is in the tag itself)
+            git fetch --force origin "${GITHUB_REF}:${GITHUB_REF}"
+            python3 release_build.py --matrix --tag "${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            python3 release_build.py --matrix >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.target_name }}
     needs: validate
+    if: needs.validate.outputs.left == 'yes'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          # Built inside manylinux_2_28 (glibc 2.28), not on the runner: a
-          # binary built on ubuntu-latest needs that Ubuntu's glibc (2.38 on
-          # 24.04) and will not load on an older distribution. Newer glibc
-          # keeps every older symbol version, so this one file loads on any
-          # x86_64 Linux with glibc >= 2.28 (Ubuntu 20.04+, Debian 10+, RHEL 8+).
-          - os: ubuntu-latest
-            target_name: linux-x86_64
-            artifact_src: rust_router/target/release/libgrid_router.so
-            artifact_dst: grid_router-linux-x86_64.so
-            cargo_target: ''
-            extra_rustflags: ''
-            manylinux_image: quay.io/pypa/manylinux_2_28_x86_64
-            max_glibc: '2.28'
-          - os: macos-15
-            target_name: macos-arm64
-            artifact_src: rust_router/target/release/libgrid_router.dylib
-            artifact_dst: grid_router-macos-arm64.so
-            cargo_target: ''
-            # pyo3's extension-module needs these on macOS so Python symbols
-            # resolve at load time inside the interpreter instead of at link
-            # time. Locally pyo3-build-config sets this for you; in CI it
-            # doesn't always, so set it explicitly.
-            extra_rustflags: '-C link-arg=-undefined -C link-arg=dynamic_lookup'
-          # Cross-compile x86_64 macOS from the arm64 runner — macos-13
-          # runners are scarce and queue for 30+ min in the free tier.
-          - os: macos-15
-            target_name: macos-x86_64
-            artifact_src: rust_router/target/x86_64-apple-darwin/release/libgrid_router.dylib
-            artifact_dst: grid_router-macos-x86_64.so
-            cargo_target: 'x86_64-apple-darwin'
-            extra_rustflags: '-C link-arg=-undefined -C link-arg=dynamic_lookup'
-          - os: windows-latest
-            target_name: windows-x86_64
-            artifact_src: rust_router/target/release/grid_router.dll
-            artifact_dst: grid_router-windows-x86_64.pyd
-            cargo_target: ''
-            extra_rustflags: ''
+      # (the four routers: TARGETS in release_build.py)
+      matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -162,7 +148,9 @@ jobs:
 
   package:
     name: Build PCM zips
-    needs: build
+    needs: [validate, build]
+    # (with one router built elsewhere, that machine has all four in the end and packs them)
+    if: needs.validate.outputs.here == ''
     runs-on: ubuntu-latest
     # We always package (even on manual workflow_dispatch) so PRs/branches
     # can produce a downloadable zip for inspection; the release job below

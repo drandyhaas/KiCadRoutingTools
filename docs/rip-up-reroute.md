@@ -123,7 +123,8 @@ The run is **rejected** when it ends worse on **any** axis — more nets broken
 than it connected, *or* more disconnected pads than it started with, *or* more
 joins needed than it started with. All three must be non-worse to ship. A rejected run's output file is replaced by the input
 board, because in every recorded case the pre-rip board was the better
-artifact, and the chain keeps a board to continue from.
+artifact, and the chain keeps a board to continue from. The run exits 0 all the
+same; with `--strict-outcome` it exits 5, for a script that must not go on from there.
 
 **Neither axis may outvote the other**, and `spartan6_4layer` is why. Re-running
 its wave command gives `lost 36, gained 43` — a net count that looks *better* by

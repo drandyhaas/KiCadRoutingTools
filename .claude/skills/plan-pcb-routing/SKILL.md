@@ -1272,6 +1272,15 @@ Step 3 of the example chain (what a return via needs):
 It ALSO records how equally long the lines of each link have to be (its Step 7), on the
 board this chain starts from: no command of the plan names it, the finishing command reads it.
 
+And it records which parts are a CARD'S EDGE (its Step 8): the rows of contact fingers by which
+an M.2 or SODIMM module, a PCIe card or a cartridge plugs in. **Do this one on every board that
+is such a card, even where the scan above needs no datasheet**, before the first command of the
+chain: `connect` pads are known to every step, plain ones are not, and a via drilled in a contact
+finger makes the card useless. No command names it either: every step, from the fan-outs on, reads the
+record and keeps vias and other nets' tracks out of the fingers, and `check_drc.py` reports any
+there as `keepout`. (`autoroute.py` run by itself has no one to tell it: it knows the edges that
+KiCad's pad type marks and those on record.) Say in the report which parts were recorded.
+
 `/find-high-speed-nets` ALSO reports **controlled-impedance nets** (its Step 4.5):
 RF/antenna feeds (radio/PA/LNA -> SMA/U.FL/chip-antenna = **50 ohm single-ended**,
 or 100 ohm if balanced), DDR SSTL, and the impedance-controlled diff interfaces.
@@ -2357,9 +2366,11 @@ re-fanning that BGA with the part held** -- the loop `autoroute.py` runs itself
 `pad-segment` item on a 2-pad C/R/FB part, against a via or track of a net of
 that BGA's balls. A `short: true` item always qualifies; a graze below the
 clearance does too. Re-fan that BGA from the board it was fanned on, holding
-those parts: add `--immovable-refs <REF ...>` to its fanout command (and walk its
-retry ladder again: holding parts can drop balls a rung escaped before, and
-`--escape-method dogbone` may escape them), replay every later fanout unchanged,
+those parts: add `--immovable-refs <REF ...>` to the fanout command you kept. If it
+now drops balls, go on to the rungs of its retry ladder you had not tried (holding
+parts can drop balls a rung escaped before, and `--escape-method dogbone` may escape
+them), but do not lay a rung again that you had laid and that was beaten: it has won
+no second round, and on a large array each takes minutes. Replay every later fanout unchanged,
 and run this step again. The fanout then keeps its vias and escapes off the held
 parts and drops a ball it cannot escape instead (the route step routes it from
 the bare ball). Grade both boards with `check_drc` and keep the one with fewer
@@ -4007,7 +4018,7 @@ step graded and kept only where no net more is open and no violation more stands
 
 | Step | What it does | Why now |
 |---|---|---|
-| `route.py`, a few passes | only while a net is open: every net once more at the standard sizes, then at the fab floor, there first from the best board; the tracks your chain laid within 2 mm of a pad they shut in are taken up and planned together with its net, those of a pair only where nothing else helps; with a net open even then, the pair that `route.py` names in its way is given up whole as the very last pass, its two nets laid as single tracks (never one of the user's own tracks, a locked or length-matched one, or one with an impedance): its last lines name that pair and how much of it still runs side by side, tell the user; ships only where it beats your board | the closing repair: several nets have to move at once round such a pad, and a pass of yours lifts one at a time |
+| `route.py`, a few passes | only while a net is open: every net once more at the standard sizes, then at the fab floor, there first from the best board; the tracks your chain laid within 2 mm of a pad they shut in are taken up and planned together with its net, those of a pair only where nothing else helps; with a net open even then, one pair is given up whole as the very last pass, the one without which the plan of `route.py` leaves the fewest nets open, its two nets laid as single tracks (never one of the user's own tracks, a locked or length-matched one, or one with an impedance): its last lines name that pair and how much of it still runs side by side, tell the user; ships only where it beats your board | the closing repair: several nets have to move at once round such a pad, and a pass of yours lifts one at a time |
 | `supply_blocks.py`, then `route.py` on those nets | 4+ layers: each supply that still lies in tracks gets an area on an inner layer where the signals leave room, as designers draw it, and its pads their vias; one that is open still is routed once more, alone, with the signal in its way moved | poured earlier it would be filled again by every step and take the arrays' room |
 | `pull_straight.py` | the last look at the tracks: the stairs taken out, of both tracks of a pair too, and each track ended in the middle of its pad or via | each lane was laid in the room there was, stepped where its neighbour stepped; round a fine-pitch part the stairs were left until every pin had its copper |
 | `match_lengths.py`, only on a board with a length or skew rule of its own, a DDR, a fast pair or a record of what a datasheet asks for | the nets of each such rule drawn equally long, each DDR byte to arrive with its strobe (within 10 ps), the addresses with the clock (within 25), and the two lines of each fast pair to within 0.1 mm of each other, by meanders in the ground left beside them, single tracks of a memory stepping aside where one of its nets lacks it | how late the last is, and what room is left, is known only now |
@@ -4294,8 +4305,14 @@ hunt for.
    ("Finish the board: the chain's last command", with `--given`): that takes up what
    your chain laid within 2 mm of the pads that are shut in, plans it together with
    their nets, and routes the whole step again only where that does not close the board.
-   (`autoroute.py` does so in every chain of its own: `route_floor_on`, `route_floor`,
-   `route_on`, `route_last`, `route_unpaired`.)
+   (`autoroute.py` does so in every chain of its own, at the standard sizes first:
+   `route_p2`, `route_floor_on`, `route_floor`, `route_on`, `route_last`,
+   `route_unpaired`.)
+
+   **Of any pass but the first, read the `Plan:` line first**: it stands in the log
+   within seconds. Where it leaves more nets "on ground another route keeps" than are
+   open on your best board, stop the pass: 25 of 27 such did not come to fewer, most
+   after minutes. `autoroute.py` ends its own passes there.
 3. **Keep only the nets that NEED width wide — by rule, not by sweep.**
    Power/high-current nets stay wide via `--power-nets`/`--power-nets-widths`, and
    impedance-controlled nets keep their calculated width (`--impedance`, or

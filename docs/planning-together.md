@@ -131,12 +131,14 @@ Every net of the run takes part, signals and supplies alike, each at the clearan
 its net class (two nets keep the larger of their two, as in KiCad), and every pad of a
 poured net that needs a via. A run of one net alone is planned too where that net has
 a width of its own, a supply of `--power-nets-widths` for one: the plan finds the way
-that is narrow over as little as possible. Any other net alone is the ordinary
-search's, as these are:
+that is narrow over as little as possible. A net that a `.kicad_dru` rule holds to a
+wider track than the run's is planned with so much more clearance as it is wider, and
+drawn at the rule's width on each layer. Any other net alone is the ordinary search's,
+as these are:
 
 | Left to the search | Why |
 |---|---|
-| A net held to a width above the run's track along its whole length: an impedance, a `.kicad_dru` minimum, a power net under `--no-power-tap-neckdown`, any wider net under `--escalation off` | The plan finds its ways at the run's track width |
+| A net held to a width above the run's track along its whole length: an impedance, a power net under `--no-power-tap-neckdown`, any wider net under `--escalation off` | The plan finds its ways at the run's track width |
 | A net a `.kicad_dru` rule gives a larger via, or keeps off a layer | The plan has the run's via and the run's layers for all |
 | A net under a [keep-away](configuration.md#proximity-penalty-options) rule | Its price depends on whose copper is near. `--keep-away "/CLK:*:0.5"` has every net on one side and leaves the plan none: name the nets that matter |
 | The smaller of two groups of nets that a `.kicad_dru` rule keeps farther apart than their net classes do | The larger group stays in the plan |
@@ -211,6 +213,7 @@ Further lines:
 | `Routed by the plan (8 segment(s), 2 via(s))` | Under a net's name: it was laid as planned |
 | `Plan not taken: ... -- searching` | The board has changed since the plan was made, and the net is searched after all |
 | `Plan gives way to NET: ...` | Step 10, for this net, and what became of it |
+| `Plan: ... with a way only over ground another route keeps ...: 5 were open before and the run counts only with fewer, so it ends here` | A later pass of `autoroute.py`. Its board is kept only with fewer nets open than the best one has, and there is no room for so many: nothing is routed, no board is written, and the exit code is 4 ([the route step](utilities.md#deterministic-plan-router-autoroutepy)) |
 | `Plan gives way: N open net(s) not asked -- ...` | Which open nets step 10 passed over, and why. `... so it is asked after it` is no fault: the net's turn comes later in the same run |
 
 `--verbose` adds a line for each round (`plan round 3: 11 route(s) found, 299 shared
