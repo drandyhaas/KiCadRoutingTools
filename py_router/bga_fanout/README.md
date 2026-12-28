@@ -353,6 +353,9 @@ degrees has its escapes along its own rows.)
   deeper balls can run underneath. Balls are routed deepest-first (inside-out).
   Round a ball the search climbs in stairs of one lattice cell; they are laid as
   one straight piece and one diagonal, as long and as clear.
+  A search that goes on for long is asked whether the ball has a way out at all,
+  read off the pieces of free ground that hang together: one that is shut in is
+  left at once, where the search would have gone everywhere first.
 
 - **`dogbone`** - the under-pad engine with the escape via in the **diagonal
   inter-ball gap** instead of in the pad (issue #128): ball → short 45° stub

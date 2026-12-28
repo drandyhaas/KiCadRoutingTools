@@ -101,6 +101,9 @@ def _pad_extent(pad):
     return pad.global_x, pad.global_y, max(pad.size_x, pad.size_y) / 2.0
 
 
+#: After so many cells an escape search is asked whether it has a way at all (_Occ.way_out): they take as long as the answer does on a large array
+WAY_ASKED_AT = 2000
+
 # Cardinal + diagonal steps; straight moves are cheaper so routes stay straight.
 _STEPS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
 
@@ -639,6 +642,79 @@ class _Occ:
 
     def blocked(self, li, ix, iy):
         return self.grid[li][ix * self.ny + iy]
+
+    def way_out(self, start, on, lifted, net_id, box, side=None, via_at=None):
+        """WHETHER THE ESCAPE SEARCH (generate_underpad_escape's astar) HAS A WAY AT ALL from `start` (ix, iy, layer) to a cell outside
+        `box` (x0, y0, x1, y1), on its left / right / up / down where `side` names one. A search without one asks every cell it can come
+        to before it says so, in Python: 175 of the 179 s of a dense array's searches, and some milliseconds here.
+
+        A straight step needs its cell free, a diagonal one the two cells beside it as well, so the search comes to those cells that
+        hang together side by side with the start, whatever the steps cost: a labelled map, a layer at a time (`on`: the layers a track
+        may run on). Free is what the search steps on: no stamp, or one in the ball's own ground (`lifted`: {layer: cells}), and no owned
+        stamp of other nets. `via_at(ix, iy)`, None where no via may be set: whether one may stand there, asked of cells of the
+        ball's own ground (lifted[None]) alone; but at the start the layer it goes down to has to be open there."""
+        import numpy as np
+        from scipy import ndimage
+        x0, y0, x1, y1 = box
+        a0, b0, a1, b1 = max(x0 - 1, 0), max(y0 - 1, 0), min(x1 + 1, self.nx - 1), min(y1 + 1, self.ny - 1)
+        sx, sy, top = start
+        # (the row or column of cells beyond each edge of the box, where the map has one)
+        rims = [(what, at) for what, at, there in (('left', np.s_[0, :], a0 < x0), ('right', np.s_[-1, :], a1 > x1),
+                                                   ('up', np.s_[:, 0], b0 < y0), ('down', np.s_[:, -1], b1 > y1)) if there]
+        maps = {}
+
+        def of(li):
+            """(the pieces of layer li, those that reach the outside)"""
+            if li not in maps:
+                cut = lambda g, kind: np.frombuffer(g, dtype=kind).reshape(self.nx, self.ny)[a0:a1 + 1, b0:b1 + 1]        # noqa: E731
+                free = cut(self.grid[li], np.uint8) == 0
+                for ix, iy in lifted.get(li, ()):
+                    if a0 <= ix <= a1 and b0 <= iy <= b1:
+                        free[ix - a0, iy - b0] = True
+                if self.owned is not None:
+                    free &= np.array([not n or net_id in its for n, its in enumerate(self.owned_nets)])[cut(self.owned[li], np.uint16)]
+                if li == top:
+                    free[sx - a0, sy - b0] = True
+                for what, at in rims:
+                    if side and what != side:
+                        free[at] = False
+                its = ndimage.label(free)[0]
+                maps[li] = its, {n for what, at in rims if not side or what == side for n in its[at].tolist()} - {0}
+            return maps[li]
+
+        def comes_out(via):
+            """...a via standing where `via` says"""
+            come, new = {li: set() for li in on}, []
+            if top in come:
+                come[top].add(int(of(top)[0][sx - a0, sy - b0]))
+                new.append(top)
+            at = [(sx, sy)] if (sx, sy) in lifted[None] else []         # (cells to change the layer at, as they are come to)
+            while True:
+                if any(come[li] & of(li)[1] for li in new):
+                    return True
+                if via_at is None:
+                    return False
+                for li in new:
+                    its = of(li)[0]
+                    at += [c for c in lifted[None] if a0 <= c[0] <= a1 and b0 <= c[1] <= b1 and int(its[c[0] - a0, c[1] - b0]) in come[li]]
+                new = []
+                for c in dict.fromkeys(at):
+                    a, b = c[0] - a0, c[1] - b0
+                    for li in on:
+                        if c != (sx, sy) and self.blocked(li, *c):
+                            continue
+                        its = of(li)[0]
+                        # (its foot may stand on a stamped cell: the track goes on to those beside it)
+                        got = {int(its[a, b])} - {0} or {int(its[q]) for q in ((a - 1, b), (a + 1, b), (a, b - 1), (a, b + 1))
+                                                          if 0 <= q[0] < its.shape[0] and 0 <= q[1] < its.shape[1]} - {0}
+                        if got - come[li] and via(*c):
+                            come[li] |= got
+                            new.append(li)
+                at, new = [], list(dict.fromkeys(new))
+                if not new:
+                    return False
+        # (first as if a via might stand anywhere: most have no way even so, and no place is judged for them)
+        return comes_out(lambda ix, iy: True) and (via_at is None or comes_out(via_at))
 
     def _owned_tag(self, owners):
         tag = self._owned_at.get(owners)
@@ -2132,7 +2208,20 @@ def generate_underpad_escape(footprint: Footprint,
         _cv_lay = cv_lay if cv_lay else None
         _owned = occ.owned
         _onets = occ.owned_nets
+        pops = 0
         while pq:
+            pops += 1
+            if pops == WAY_ASKED_AT and goal is None:
+                # (a short search is done by now; one that goes on is asked whether it has a way at all)
+                def via_at(ix, iy):
+                    k = (ix, iy, (ix, iy) == (sx, sy))
+                    if k not in _vcache:
+                        _vcache[k] = bool(via_ok(*occ.xy(ix, iy), k[2]))
+                    return _vcache[k]
+                its = {li: home - cv_all - ((cv_lay or {}).get(li) or _EMPTY) for li in route_layers}
+                if not occ.way_out(start, route_layers, {None: home, **its}, net_id, (bx0, by0, bx1, by1), side,
+                                   None if not allow_via else via_at if via_ok is not None else lambda ix, iy: True):
+                    return None
             _, cur = _heappop(pq)
             cx, cy, L = cur
             if goal is not None:
