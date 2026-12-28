@@ -35,7 +35,11 @@ a shorter presence finger in line with the others.
      map held off the pair's middle alone, half the pair's pitch too little:
      the search came by the shorter way, beside the strip, with one line in the
      first finger's column, the check behind it refused the pair, and the longer
-     way that was free was never asked for.
+     way that was free was never asked for;
+  7. a pair laid as one keeps off the first 1.6 mm in front of another net's
+     finger, but at a finger between its own two; no track runs under the strip
+     on a layer without a finger, but a net's to its pad there; check_drc
+     reports neither.
 
     python3 tests/test_2022_finger_band.py
 """
@@ -50,6 +54,7 @@ import tempfile
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+sys.path.insert(0, os.path.join(ROOT, 'rust_router'))
 sys.path.insert(0, TESTS_DIR)
 
 import run_utils                                                 # noqa: E402
@@ -304,6 +309,33 @@ def both_lines(tmp):
     if os.path.isfile(out):
         rows = [x for x in band_rows(out)[0] if x['net1'] in ('A_P', 'A_N')]
         ok("... with neither line in a finger's column", not rows, str(rows))
+def wishes(tmp):
+    print('7. a pair beside the fingers, and a track under them')
+    import check_drc
+    from grid_router import GridObstacleMap
+    from net_keepouts import block, centerline_config, derive_finger_bands
+    from routing_config import GridCoord, GridRouteConfig
+    pcb = parse(write_board(os.path.join(tmp, 'wishes.kicad_pcb'), extra=''.join(
+        _pad(ref, x, 5, net) for ref, x, net in (('U3', 3, 'A_P'), ('U4', 5, 'A_N'), ('U5', 20, 'N3')))))
+    pcb._net_keepouts = derive_finger_bands(pcb)
+    ids = {n.name: i for i, n in pcb.nets.items()}
+    cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], track_width=0.2, clearance=0.2, diff_pair_gap=0.2, via_size=0.5,
+                          via_drill=0.3, grid_step=0.05)
+
+    def shut(names, x, y, layer=0):
+        held = GridObstacleMap(2)
+        block(held, pcb, [ids[n] for n in names], centerline_config(cfg) if len(names) > 1 else cfg)
+        return held.is_blocked(*GridCoord(cfg.grid_step).to_grid(x, y), layer)
+    a = ('A_P', 'A_N')                           # (its lines 0.2 mm either side of the middle, each 0.2 mm wide)
+    ok("a pair keeps both its lines out of the strip's first column", (shut(a, 4.75, 14), shut(a, 4.65, 14)) == (True, False))
+    ok("... and off the first 1.6 mm of a finger's way out", (shut(a, 6.25, 11.3), shut(a, 6.25, 10.6)) == (True, False))
+    ok('... on the layer of the finger alone', not shut(a, 6.25, 12.0, 1))
+    ok('one net alone may cross there', not shut(('A_P',), 6.25, 12.0))
+    ok('a pair at its own two fingers is free there', not shut(('SIG', 'N2'), 7.5, 12.0))
+    ok('... and past a finger that stands between them', not shut(('SIG', 'N3'), 8.75, 12.0))
+    ok('no track runs under the strip', shut(('A_P',), 12.5, 15, 1) and shut(a, 12.5, 15, 1))
+    ok("... but a net's to its pad there", not shut(('N2',), 12.5, 15, 1))
+    ok('check_drc reports neither', {k['finger_band'] for k in check_drc.finger_band_areas(pcb)} == {'via', 'column', 'tail'})
 
 
 def main():
@@ -314,6 +346,7 @@ def main():
         grade(tmp)
         pair(tmp)
         both_lines(tmp)
+        wishes(tmp)
     if failures:
         print(f"FAIL: {len(failures)} check(s)")
         sys.exit(1)

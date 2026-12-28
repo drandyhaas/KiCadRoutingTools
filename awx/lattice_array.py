@@ -3247,12 +3247,12 @@ class RowArray(QfnArray):
         settle: whoever faces a finger is laid with it)"""
         super()._keep_out(pcb, rules)
         import shapely
-        from net_keepouts import derive_mating_keepouts
+        from net_keepouts import FINGER_WISHES, derive_mating_keepouts
         X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
         sites, corridor = set(), getattr(self, 'corridor', None) or {}
         for ko in derive_mating_keepouts(pcb):
             band = ko.get('finger_band')
-            if band in ('exit', 'place'):
+            if band in FINGER_WISHES:
                 continue
             area, no_v = shapely.Polygon(ko['polygon']), not ko['vias_allowed']
             r = (rules['via_size'] if no_v else rules['fan_track']) / 2 + (ko.get('clearance') or 0.0) - 1e-6

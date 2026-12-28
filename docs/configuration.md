@@ -1393,7 +1393,12 @@ ground free in front of each finger of a mating edge connector:
   faces another net, where the column is at least 0.85 mm wide.
 
 The two nets of a differential pair, routed as one, count as one at their two fingers: neither
-finger's column is closed to them. A finger whose net goes nowhere else keeps none of these.
+finger's column is closed to them. Pairs are laid before the nets beside them, so a pair keeps both
+its lines off the exit and the via place of every other finger on its layer; one that turned to its
+own fingers right in front of three others left those with no way out. A finger whose net goes
+nowhere else keeps none of these.
+No track runs under the strip either, on a layer none of the part's fingers stands on: nothing is to
+be reached there but a net's own pad.
 They are preferences of the router, not rules of the board: `check_drc` does not grade them.
 `KICAD_FINGER_EXITS=0` turns them off.
 
