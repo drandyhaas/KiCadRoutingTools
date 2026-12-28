@@ -3611,6 +3611,7 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
     if not pair_segs:
         return None
 
+    again = getattr(config, 'pair_laid_again', False)
     routing_layers = _routing_copper_layers(pcb_data, config)
     clearance = config.clearance
     # Cross-class aware (#439): the required spacing to a foreign via/track is
@@ -3690,7 +3691,7 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
                   else config.pad_pair_clearance(pad, seg.net_id, seg.layer,
                                                  other_type='track'))
             hit, overlap, _ = check_pad_segment_overlap(
-                pad, seg, pc, routing_layers, KICAD_DRC_EPSILON_MM / max(pc, 1e-9))
+                pad, seg, pc, routing_layers, 0.05 if again else KICAD_DRC_EPSILON_MM / max(pc, 1e-9))
             if hit:
                 return ('pad', pad, seg, overlap)
         # vs foreign vias (includes the partner net's escape/underpad vias)
@@ -3709,13 +3710,13 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
                     via.y < symin - vm or via.y > symax + vm):
                 continue
             hit, overlap = check_via_segment_overlap(
-                via, seg, vclr, KICAD_DRC_EPSILON_MM / max(vclr, 1e-9))
+                via, seg, vclr, 0.05 if again else KICAD_DRC_EPSILON_MM / max(vclr, 1e-9))
             if hit:
                 return ('via', via, seg, overlap)
         # vs foreign tracks on the same layer (issue #246)
         for o in near_tracks[seg.layer].of(seg):
             ow = o.width if getattr(o, 'width', 0) else seg.width
-            need = _obs_clr(o.net_id, seg.layer) + seg.width / 2 + ow / 2 - KICAD_DRC_EPSILON_MM
+            need = _obs_clr(o.net_id, seg.layer) + seg.width / 2 + ow / 2 - (0.05 if again else KICAD_DRC_EPSILON_MM)
             if need <= 0:
                 continue
             if (max(o.start_x, o.end_x) < sxmin - need or

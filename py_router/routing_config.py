@@ -255,6 +255,9 @@ class GridRouteConfig:
     diff_pair_setback_no_ladder: bool = False  # when True, _setback_ladder yields ONLY
     # the configured setback (no 0.75/0.5/floor/1.5/2x expansion) -- used by the pinch
     # retry in _maybe_swap_to_hybrid so each attempt routes at the EXACT setback asked.
+    pair_laid_again: bool = False  # the caller lays a pair again that stands too near where it bends, and
+    # grades it (awx/connect.py): the gate a pair passes before it is laid forgives it what it always did,
+    # 5 % of a pad's or a via's clearance and 0.05 mm at a track, not KiCad's half micrometre alone.
     diff_pair_setback_floor: float = None  # mm - the least setback from a terminal (None =
     # track_width/2 + clearance, clear of the pad edge it launched from). A caller whose
     # terminals are already coupled copper in open space -- a whole-route plan's end
