@@ -966,8 +966,8 @@ def lay_supplies(ch, a, board, grade, nth='', leave=()):
     of its own; no other net's copper is touched (--max-ripup 0). The nets poured before go with them: a new via can part
     a pad of theirs from its pour, and only a net in the step's scope is joined again. (the board to go on with, its grade): that one, or
     BOARD where no supply finds a place, a step failed, or it grades worse. A supply that ends open with its pour, and was
-    whole in its tracks, stays in them (LEAVE), and the step is done again for the others. NTH: what the steps' tags end in on
-    a board tried after the first (ship_by_supplies)"""
+    whole in its tracks, stays in them (LEAVE), and the step is done again for the others. One that is open on the board kept is asked for
+    once more (_join_supplies). NTH: what the steps' tags end in on a board tried after the first (ship_by_supplies)"""
     ch.cur = board
     planned = (lambda tag: tag) if nth or leave else (lambda tag: None)
     nth, first = nth + '_again' * bool(leave), not nth and not leave
@@ -983,15 +983,8 @@ def lay_supplies(ch, a, board, grade, nth='', leave=()):
             emit('AUTOROUTE_STEP', {'tag': 'route_supplies', 'tool': 'route', 'parent': None, 'state': 'skipped',
                                     't': round(time.time(), 3), 'reason': 'no supply was poured'})
         return board, grade
-    nets = [_glob(n) for n in rails + poured]
     ch.cur = out
-    out, _, _ = ch.run('route', [
-        '{IN}', '{OUT}', '--nets', *nets, '--no-bga-zones', *_rules_args(a), '--track-width', str(a['track']),
-        '--via-size', str(a['via']), '--via-drill', str(a['drill']), '--grid-step', str(a['grid']),
-        *(['--class-track-widths'] if a.get('board_rules') else []),
-        '--power-nets', *nets, '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in rails + poured], '--max-ripup', '0',
-        '--layers', *a['layers'], '--layer-costs', *[str(PLANE_FALLBACK_COST if float(c) < 0 else c) for c in a['layer_costs']]],
-        f'route_supplies{nth}', parent=planned('route_supplies'), hold=True)
+    out = _route_supplies(ch, a, rails + poured, 0, f'route_supplies{nth}', planned('route_supplies'))
     got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
@@ -1003,6 +996,40 @@ def lay_supplies(ch, a, board, grade, nth='', leave=()):
                                else ': not kept, the supplies stay in tracks'), grade=got, kept=kept)
     if lost and len(lost) < len(rails):
         return lay_supplies(ch, a, board, grade, nth, [*leave, *lost])
+    return _join_supplies(ch, a, out, got, rails + poured, nth) if kept else (board, grade)
+
+
+def _route_supplies(ch, a, names, ripup, tag, parent):
+    """route.py on the poured nets NAMES of the board alone, each at its rail's width, a signal in the way of a pad taken up for it and laid
+    again only with a RIPUP above 0: its board, or None"""
+    nets = [_glob(n) for n in names]
+    return ch.run('route', [
+        '{IN}', '{OUT}', '--nets', *nets, '--no-bga-zones', *_rules_args(a), '--track-width', str(a['track']),
+        '--via-size', str(a['via']), '--via-drill', str(a['drill']), '--grid-step', str(a['grid']),
+        *(['--class-track-widths'] if a.get('board_rules') else []),
+        '--power-nets', *nets, '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in names], '--max-ripup', str(ripup),
+        '--layers', *a['layers'], '--layer-costs', *[str(PLANE_FALLBACK_COST if float(c) < 0 else c) for c in a['layer_costs']]],
+        tag, parent=parent, hold=True)[0]
+
+
+def _join_supplies(ch, a, board, grade, names, nth):
+    """A SUPPLY THAT IS OPEN STILL, on BOARD with the supplies laid (lay_supplies): a pad in a ball array has a single place left for a via as a
+    rule, and a signal lies across it. Those of NAMES that GRADE names open are asked for once more, alone, and now such a signal may be taken
+    up: the plane finalize gives the pad its via and lays the signal again round it, or leaves both as they were. Of 36 pads of a core supply
+    one was left so by four route passes, with a signal straight between it and the next ball of its net. (the board to go on with, its grade):
+    that one where fewer nets are open and there is no violation more, else BOARD"""
+    left = [n for n in names if n in grade['open_nets']]
+    if not left:
+        return board, grade
+    ch.cur = board
+    out = _route_supplies(ch, a, left, 5, f'route_supplies{nth}_open', 'route_supplies')
+    got = ch.grade(out, before=grade) if out else None
+    if not out:
+        ch.end_step()
+        return board, grade
+    kept = bool(got) and got['open'] < grade['open'] and got['drc'] <= grade['drc']
+    ch.end_step(result=(f"{', '.join(left)} with what lies in the way: {got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it')
+                + (': kept' if kept else ': not kept'), grade=got, kept=kept)
     return (out, got) if kept else (board, grade)
 
 
@@ -2540,7 +2567,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'copper leaves it room', 'as designers do (poured_supplies); poured before the routing every step would fill '
             'them again and the arrays would lose the room')
         row('route_supplies', 'route', 'route those supplies alone again, into their pours',
-            'nothing else is touched, and the board ships only where it grades no worse; with a net still open the best board '
+            'nothing else is touched, and the board ships only where it grades no worse; one of them that is open still is asked for '
+            'once more, with the signal in its way moved; with a net still open then the best board '
             'of another start goes through both steps too, where fewer of its open nets are none of theirs', optional=True)
     row('straight', 'pull_straight', 'take the stairs out of the tracks, and end each in the middle of its pad or via',
         'each lane was laid in the room there was and stepped where its neighbour stepped; now that every net is laid, a '

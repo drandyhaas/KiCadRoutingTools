@@ -19,7 +19,9 @@ signal on the front.
 6. a locked track of R: R is left as it is;
 7. autoroute.lay_supplies: the board with the supplies laid again ships where neither open nets nor violations grow; else,
    where no supply finds a place, or a step fails, the board as it was; the route names R and V alone and rips nothing; a
-   supply that ends open with its pour stays in its tracks, and the step is done again for the others;
+   supply that ends open with its pour stays in its tracks, and the step is done again for the others; one that is open on the
+   board kept is asked for once more, alone, and with leave to move what lies in its way: that ships with fewer nets open and
+   no violation more;
 8. autoroute.ship_by_supplies: where the best board still has a net open after that, the best boards of the other starts go
    through the step too, those with the fewest open nets that are neither a supply it may pour nor a poured net first, as
    long as these are fewer than what is open; the fewest open ships, of as many the first; nothing is asked where nothing
@@ -249,6 +251,26 @@ def main():
     got = laps(G('S', 'T'), G('S', 'R'), G('S'), rails=('R', 'T', 'U'))[:2], laps(G('S', 'R', 'T'))[:2], laps(G('S', 'V'))[:2]
     check('7. ...and so on; not where none would be left, nor where a net it did not pour is the open one',
           got == (('lap3', [[], ['T'], ['T', 'R']]), ('old', [[]]), ('old', [[]])), got)
+
+    def once_more(*grades, was=G('R', 'S')):
+        """(what ships, what it grades, [(its nets, --max-ripup, tag, the planned step it belongs to)] of each route step) of a board graded WAS, its steps GRADES"""
+        ran = []
+
+        def step(kind, args, tag, hold=False, parent=None):
+            if kind == 'supply_blocks':
+                return 'blocks', {'rails': ['R'], 'poured': ['V']}, None
+            ran.append((args[args.index('--nets') + 1:args.index('--no-bga-zones')], args[args.index('--max-ripup') + 1], tag, parent))
+            return f'route{len(ran)}', None, None
+        after = iter(grades)
+        ch = SimpleNamespace(cur=None, run=step, grade=lambda b, before=None: next(after), end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
+        with contextlib.redirect_stdout(io.StringIO()):
+            return *AP.lay_supplies(ch, a, 'old', was), ran
+    got = once_more(G('R', 'S'), G('S'))
+    check('7. a supply open still is asked for once more, alone, what lies in its way moved', got == ('route2', G('S'), [
+        (['[R/]', '[V/]'], '0', 'route_supplies', None), (['[R/]'], '5', 'route_supplies_open', 'route_supplies')]), got)
+    got = [once_more(G('R', 'S'), g)[0] for g in (G('R', 'S'), G('S', drc=1), G('S', 'Q'), None)] + [once_more(G('S'))[0], len(once_more(G('S'))[2])]
+    check('7. ...and stays where that joins none, costs a violation or another net, or cannot be graded; a signal open is not asked for',
+          got == ['route1'] * 5 + [1], got)
 
     def ships(first, others, after):
         """(what ships, its open nets, the boards the step was run on in turn): FIRST and OTHERS (name, grade); AFTER {name: grade}; R and V in reach"""

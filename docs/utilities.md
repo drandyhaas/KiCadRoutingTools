@@ -3439,7 +3439,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    poured before with them, nothing else touched (`--max-ripup 0`). The board is
    kept where neither its open nets nor its violations grow; a supply that was whole
    in its tracks and ends open with its pour keeps its tracks. It takes more vias
-   than tracks did, as a designer's supplies do. Where a net is still open then, the
+   than tracks did, as a designer's supplies do. A supply that is open still, a pad
+   in a ball array as a rule whose one place for a via a signal crosses, is asked for
+   once more, alone, and that signal may be taken up for it and laid again round the
+   via; kept only with fewer nets open and no violation more. Where a net is still open then, the
    best board of the other sizes goes through this step too, when fewer of its open
    nets are ones the step cannot join, and the board with fewer nets open ships
    (`autoroute.ship_by_supplies`).
