@@ -24,7 +24,8 @@ corners half the pair's distance off the line between them (pull_straight.legs_b
 6. NO SHARP CORNER comes in, and one that is there may go;
 7. own_runs: a via, a pad, a third track, another width end a run, and a track that other copper of its net stands on is in none;
    stretches: found where one member is drawn the other way round, and across jogs of a few micrometres, not where the two are
-   at two distances; pull_pairs: a straight piece that stays keeps its tracks;
+   at two distances; pull_pairs: a straight piece that stays keeps its tracks; the judge of a member: it may not lie across a branch
+   of the other one, however far the ends of both are;
 8. NOTHING LOOSE IS LEFT, as check_weird grades the board: the bits of a pair pulled straight that lie in its pads from end
    to end, its corners well inside them (E), and a joint on the middle of a wide track that KiCad would call dangling (J): that track is cut there, its
    copper as it was.
@@ -326,6 +327,11 @@ def main():
         tail = [s for s in b.segments if s.net_id in ids and max(s.start_x, s.end_x) > 30.9 and abs(s.start_y - s.end_y) < 1e-6]
         half = {id(s): s for s in b.segments if min(s.start_x, s.end_x) > 11.8 or s in tail}
         PS.pull_pairs(b, PS.rules_of(b, done), {ids: 0.1}, half)
+        across = Segment(45, 10, 45, 20, W, 'F.Cu', ids[1])
+        b.segments = [*b.segments, across]
+        ask = PS._BesidePartner(b, PS.rules_of(b, done)).of(ids[0], ids[1], 'F.Cu', W, [], [])
+        check("7. no way across the other member's branch", not ask((43, 15), (47, 15)) and ask((43, 22), (47, 22)))
+        b.segments = [s for s in b.segments if s is not across]
         check('7. what need not move is the track it was', len(flat) == 2 and all(any(s is t for t in b.segments) for s in flat.values()) and len([s for s in b.segments if s.net_id in ids]) < 38)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0

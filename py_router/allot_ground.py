@@ -330,8 +330,7 @@ class Ground:
     def push(self, p, s0, s1, deep, left):
         """[(net, layer, width, the tracks that go, those that come)] for the tracks beside the piece P to go round a rectangle from S0 to S1, DEEP to its LEFT or right, with their lots;
         where one of them cannot, or not by the router's rules, how far along the piece that is; None where nobody is in the way. Nothing is laid"""
-        from check_drc import segment_to_segment_distance
-        from geometry_utils import point_to_segment_distance
+        from geometry_utils import point_to_segment_distance, segment_to_segment_distance_seg as segment_to_segment_distance
         long, sign, nets = math.dist(p.a, p.b), 1 if left else -1, {n for n, *_rest in p.tracks}
         ux, uy = (p.b[0] - p.a[0]) / long, (p.b[1] - p.a[1]) / long
         there = lambda x, y: ((x - p.a[0]) * ux + (y - p.a[1]) * uy, sign * ((y - p.a[1]) * ux - (x - p.a[0]) * uy))              # noqa: E731

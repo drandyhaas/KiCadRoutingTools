@@ -140,9 +140,9 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
     that comes, and a net less joined than it was keeps its tracks."""
     import eight_ways
     from check_connected import check_net_connectivity
-    from check_drc import point_depth_in_pad, point_to_pad_distance, segment_to_pad_copper_distance, segment_to_segment_distance
+    from check_drc import point_depth_in_pad, point_to_pad_distance, segment_to_pad_copper_distance
     from clean_angles import ASIDE, clean_ways
-    from geometry_utils import point_to_segment_distance, via_on_layer
+    from geometry_utils import point_to_segment_distance, segment_to_segment_distance_seg as segment_to_segment_distance, via_on_layer
     from kicad_parser import Segment, pad_has_copper, pad_is_plated_through
     from pcb_modification import AT_BOUND, MIDDLE_NEAR, clears_in_place, track_clears_fn
     from pour_guard import PourSplitCheck
@@ -476,7 +476,8 @@ def own_runs(pcb, net_id, free, into_pads=False):
     """The tracks of one net that may move ({id: the track} in FREE) as runs: (layer, width, [its corners], [the tracks of each straight
     piece between two of them]). A run ends where other copper of the net stands: a via, a pad, a third track, another width, a
     track that stays; a piece that such copper stands on anywhere else is in none. INTO_PADS: one that leads to the middle of a pad goes on to it"""
-    from check_drc import point_to_pad_distance, segment_to_segment_distance
+    from check_drc import point_to_pad_distance
+    from geometry_utils import segment_to_segment_distance_seg as segment_to_segment_distance
     from geometry_utils import point_to_segment_distance
     from kicad_parser import Segment
     from pcb_modification import AT_BOUND, corners_on_the_way_in
@@ -637,8 +638,8 @@ class _BesidePartner:
 
     def of(self, net_id, partner, layer, width, was, partner_was):
         """the question may_lie(a, b) for a piece of a track of NET_ID, in place of its tracks WAS beside the partner's PARTNER_WAS"""
-        from check_drc import check_pad_segment_overlap, check_via_segment_overlap, segment_to_segment_distance
-        from geometry_utils import via_on_layer
+        from check_drc import check_pad_segment_overlap, check_via_segment_overlap
+        from geometry_utils import segment_to_segment_distance_seg as segment_to_segment_distance, via_on_layer    # (check_drc's own is measured from the four ends: too large where two cross)
         from kicad_parser import Segment
         pcb, board, config = self.pcb, self.board, self.config
         for name in [n for n in vars(board) if n.startswith('_foreign_')]:
