@@ -885,6 +885,17 @@ def gap_window(gap, config, fit_gap=False):
     return cx, cy, half, half_y, _choose_grid(config, half, half_y)
 
 
+def _by_an_opening(pcb_data, gap, config, *fit_gaps) -> bool:
+    """Is there a mask opening to ask the gap without: a pad's (mask_openings.bind), or a drawn one that reaches into a window
+    the gap is retried in (`gap_window`, one for each of `fit_gaps`)?"""
+    boxes = []
+    for far in fit_gaps:
+        cx, cy, half, half_y, _grid = gap_window(gap, config, far)
+        half_y = half if half_y is None else half_y
+        boxes.append((cx - half, cy - half_y, cx + half, cy + half_y))
+    return mask_openings.bind(pcb_data, config, boxes)
+
+
 def _via_step_down(config, net_id, **kw):
     """A rung config whose via is a step DOWN for ``net_id``.
 
@@ -1507,10 +1518,10 @@ _VIA_TIMES = 1000          # (the multiplier of a via's own price below: a track
 
 def attempt_edge_at_last(pcb_data, net_id, gap, config, net_clearances, **kw):
     """`_attempt_edge` for a caller with no later question to ask: where no way
-    keeps off the mask openings of the other nets' pads, once more without them
+    keeps out of the mask openings that are other nets', once more without them
     (mask_openings). Returns (result, cfg_used, whether it took the second)"""
     got = _attempt_edge(pcb_data, net_id, gap, config, net_clearances, **kw)
-    if got[0] is not None or not mask_openings.bind(pcb_data, config):
+    if got[0] is not None or not _by_an_opening(pcb_data, gap, config, kw.get('fit_gap', False)):
         return (*got, False)
     with mask_openings.lifted(pcb_data):
         got = _attempt_edge(pcb_data, net_id, gap, config, net_clearances, **kw)
@@ -3027,8 +3038,8 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                                    single_ended_nets)
     if not candidates:
         return None
-    # LAST OF ALL (ask 3) a gap is asked without the mask openings of the other
-    # nets' pads: they are no copper, no net stays open for one, and their room
+    # LAST OF ALL (ask 3) a gap is asked without the mask openings that are
+    # other nets': they are no copper, no net stays open for one, and their room
     # is still free, for every other net keeps off it (mask_openings). The run
     # names the nets that went through one.
     # (The pass of rescue_by_the_edge has one ask of its own, 4.)
@@ -3568,8 +3579,9 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     if exch is not None:
                         result, used_cfg, moved = exch
                 elif ask == 3:
+                    _fars = (False, True) if _by_an_opening(pcb_data, gap, config, False, True) else ()
                     with mask_openings.lifted(pcb_data):
-                        for _far in (False, True):
+                        for _far in _fars:
                             if result is None:
                                 result, used_cfg = _attempt_edge(
                                     pcb_data, net_id, gap, config, net_clearances,

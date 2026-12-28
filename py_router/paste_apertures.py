@@ -214,8 +214,8 @@ class MaskOpening:
 
 def mask_openings(pcb_data) -> List[MaskOpening]:
     """The openings of the board's solder mask over its pads, each grown by its
-    resolved margin. Openings DRAWN on a mask layer (a footprint's or the
-    board's own graphics) are not among them yet."""
+    resolved margin. Those DRAWN on a mask layer (a footprint's or the board's
+    own graphics) are `mask_artwork.board_drawn_openings`."""
     out = []
     for ref, fp in pcb_data.footprints.items():
         for pad in fp.pads:

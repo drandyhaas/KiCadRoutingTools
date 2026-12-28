@@ -1,4 +1,4 @@
-"""A pad's solder-mask opening, and how far other nets' copper keeps off the pad because of it.
+"""The openings of the solder mask, a pad's own and those a part or the board draws, and how other nets' copper keeps out.
 
 The mask leaves a pad bare and a ring round it: the pad's mask expansion (its own, else its footprint's, else the board's).
 Another net's track or via in that ring lies bare beside the pad, with nothing between the two that would stop solder: KiCad
@@ -12,7 +12,11 @@ two pads among them, and replaces the class's; an opening is no such rule, and w
 the two. Every step that lays copper reads it where it reads the pad's own clearance -- most of them through the config
 (GridRouteConfig.pad_override_clearance and pad_pair_clearance_before_override).
 
-NO NET STAYS OPEN FOR IT. The ring's room is kept free of every other net, so it is still there at the end: a gap no way was
+A SHAPE DRAWN ON A MASK LAYER is an opening too (a push button's contact field, the bare field under a module, a logo). A net
+with a pad in it may enter it, the others keep out: regions the engines hold (net_keepouts.derive_mask_openings), and for
+what no pad stands in the artwork's keep-outs (mask_artwork.py).
+
+NO NET STAYS OPEN FOR AN OPENING. Its room is kept free of every other net, so it is still there at the end: a gap no way was
 found for is asked once more with the openings `lifted`, and the run names the nets that lie in one (`rows_of`, the count
 check_drc's `mask-opening` makes of a board too).
 
@@ -56,28 +60,44 @@ def pad_asks(pad, layer=None) -> float:
     return max(getattr(pad, 'local_clearance', 0.0) or 0.0, keep(pad, layer))
 
 
-def bind(pcb_data, config) -> bool:
-    """Has the board a pad whose opening asks for more than the least clearance a gap is asked at?"""
+def bind(pcb_data, config, windows=None) -> bool:
+    """Has the board an opening that keeps a way free of other nets' copper: a pad's that asks for more than the least
+    clearance a gap is asked at, or a drawn one? `windows` [(x0, y0, x1, y1)]: of the drawn ones those that reach into one"""
     from plane_pad_tap import fab_floor_clearance_track
     least = min(config.clearance, fab_floor_clearance_track(pcb_data)[0]) + 1e-6
-    return any((getattr(p, 'mask_reach', 0.0) or 0.0) > least for ps in pcb_data.pads_by_net.values() for p in ps)
+    if any((getattr(p, 'mask_reach', 0.0) or 0.0) > least for ps in pcb_data.pads_by_net.values() for p in ps):
+        return True
+    from mask_artwork import routing_keepouts
+    drawn = [ko['polygon'] for ko in [*(getattr(pcb_data, '_net_keepouts', None) or ()), *routing_keepouts(pcb_data)]
+             if ko.get('mask_opening') or ko.get('mask_artwork')]
+    return bool(drawn) if windows is None else any(
+        min(xs) <= x1 and max(xs) >= x0 and min(ys) <= y1 and max(ys) >= y0
+        for xs, ys in (zip(*ring) for ring in drawn) for x0, y0, x1, y1 in windows)
 
 
 @contextlib.contextmanager
 def lifted(pcb_data):
-    """The board's pads without their openings for the block: for the last question a gap is asked. What was read off the
-    pads is read anew; a window cut inside the block shares the pads and keeps stores of its own
-    (plane_pad_tap.make_local_window)"""
+    """The board without its mask openings for the block, those of its pads and those that are drawn: for the last question
+    a gap is asked. What was read off them is read anew; a window cut inside the block shares the pads and keeps stores of
+    its own (plane_pad_tap.make_local_window)"""
+    from net_keepouts import attach
     had = [(p, p.mask_reach) for ps in pcb_data.pads_by_net.values() for p in ps if getattr(p, 'mask_reach', 0.0)]
     kept = pcb_data.__dict__.pop('_foreign_pad_arr_cache', None)
     for p, _r in had:
         p.mask_reach = 0.0
+    info, regions = pcb_data.board_info, getattr(pcb_data, '_net_keepouts', None) or []
+    on, info.mask_keepouts = getattr(info, 'mask_keepouts', None), False
+    stores = {k: v for k, v in pcb_data.__dict__.items() if k.startswith('_net_keepout')}
+    if any(ko.get('mask_opening') for ko in regions):
+        attach(pcb_data, [ko for ko in regions if not ko.get('mask_opening')])
     try:
         yield
     finally:
         for p, r in had:
             p.mask_reach = r
         pcb_data._foreign_pad_arr_cache = kept
+        info.mask_keepouts = on
+        pcb_data.__dict__.update(stores)
 
 
 def pad_rows(pcb_data, layer):
@@ -100,8 +120,10 @@ _CELL = 2.0
 
 
 def rows_of(pcb_data, segments, vias) -> List[dict]:
-    """The tracks and vias of `segments` / `vias` that lie in the mask opening of another net's pad: {'pad', 'net_id' (the
-    copper's), 'kind' 'track' | 'via', 'item', 'layer', 'gap' (mm of room between the two coppers), 'need'}"""
+    """The tracks and vias of `segments` / `vias` that lie in a mask opening of other nets: {'pad' (whose opening it is) or
+    'opening' (a drawn one, mask_artwork.DrawnOpening), 'net_id' (the copper's), 'kind' 'track' | 'via', 'item', 'layer',
+    'gap' (mm of room between the pad's copper, or the drawn edge, and this copper), 'need'}. What no pad stands in is the
+    ground of the one net that lies there, a pour's or this: such a row is 'alone', and no finding to KiCad"""
     from check_drc import point_to_pad_distance, segment_to_pad_copper_distance
     from geometry_utils import via_on_layer
     grid: Dict[Tuple, list] = {}
@@ -115,6 +137,16 @@ def rows_of(pcb_data, segments, vias) -> List[dict]:
         for l in _SIDES:
             if via_on_layer(v, l):
                 grid.setdefault((l, int(v.x // _CELL), int(v.y // _CELL)), []).append(('via', v))
+
+    def beside(layer, x0, y0, x1, y1):
+        """the pieces on `layer` whose cells the box meets, each once"""
+        seen = set()
+        for i in range(int(x0 // _CELL), int(x1 // _CELL) + 1):
+            for j in range(int(y0 // _CELL), int(y1 // _CELL) + 1):
+                for kind, it in grid.get((layer, i, j), ()):
+                    if id(it) not in seen:
+                        seen.add(id(it))
+                        yield kind, it
     out: List[dict] = []
     ties: Dict[int, set] = {}
     for nid, pads in pcb_data.pads_by_net.items() if grid else ():
@@ -123,39 +155,81 @@ def rows_of(pcb_data, segments, vias) -> List[dict]:
                 need = keep(p, l)
                 if need <= 0.0:
                     continue
-                r, seen = math.hypot(p.size_x, p.size_y) / 2 + need + 1.0, set()
-                for i in range(int((p.global_x - r) // _CELL), int((p.global_x + r) // _CELL) + 1):
-                    for j in range(int((p.global_y - r) // _CELL), int((p.global_y + r) // _CELL) + 1):
-                        for kind, it in grid.get((l, i, j), ()):
-                            if it.net_id == nid or id(it) in seen:
-                                continue
-                            seen.add(id(it))
-                            gap = (segment_to_pad_copper_distance(it.start_x, it.start_y, it.end_x, it.end_y, p) - it.width / 2
-                                   if kind == 'track' else point_to_pad_distance(it.x, it.y, p) - it.size / 2)
-                            if gap >= need - EPS:
-                                continue
-                            if it.net_id not in ties:
-                                ties[it.net_id] = set(pcb_data.net_tie_exempt_pad_ids(it.net_id) or ())
-                            if id(p) not in ties[it.net_id]:
-                                out.append(dict(pad=p, net_id=it.net_id, kind=kind, item=it, layer=l, gap=gap, need=need))
+                r = math.hypot(p.size_x, p.size_y) / 2 + need + 1.0
+                for kind, it in beside(l, p.global_x - r, p.global_y - r, p.global_x + r, p.global_y + r):
+                    if it.net_id == nid:
+                        continue
+                    gap = (segment_to_pad_copper_distance(it.start_x, it.start_y, it.end_x, it.end_y, p) - it.width / 2
+                           if kind == 'track' else point_to_pad_distance(it.x, it.y, p) - it.size / 2)
+                    if gap >= need - EPS:
+                        continue
+                    if it.net_id not in ties:
+                        ties[it.net_id] = set(pcb_data.net_tie_exempt_pad_ids(it.net_id) or ())
+                    if id(p) not in ties[it.net_id]:
+                        out.append(dict(pad=p, net_id=it.net_id, kind=kind, item=it, layer=l, gap=gap, need=need))
+    if getattr(pcb_data.board_info, 'mask_keepouts', None) is not False:
+        for layer in {at[0] for at in grid}:
+            out += _drawn_rows(pcb_data, layer, list({id(it): (kind, it) for at, its in grid.items() if at[0] == layer
+                                                      for kind, it in its if it.net_id}.values()))
     return out
 
 
+def _drawn_rows(pcb_data, layer, items) -> List[dict]:
+    """`rows_of` for the openings on `layer` that are no pad's own (mask_artwork.DrawnOpening) and ITEMS [(kind, track or via)]"""
+    import numpy as np
+    from shapely import STRtree
+    from shapely.geometry import LineString, Point, Polygon
+    from kicad_parser import pour_zones
+    from mask_artwork import board_drawn_openings
+    opened = [o for o in board_drawn_openings(pcb_data) if o.layer == layer]
+    if not opened or not items:
+        return []
+    need = float(getattr(pcb_data.board_info, 'mask_to_copper_clearance', 0.0) or 0.0)
+    ends = [(it.start_x, it.start_y, it.end_x, it.end_y) if kind == 'track' else (it.x, it.y, it.x, it.y) for kind, it in items]
+    half = np.array([(it.width if kind == 'track' else it.size) / 2 for kind, it in items])
+    met: Dict[int, list] = {}
+    lines = [Point(e[:2]) if e[:2] == e[2:] else LineString([e[:2], e[2:]]) for e in ends]
+    for i, k in zip(*STRtree([o.shape for o in opened]).query(lines, predicate='dwithin', distance=half + need)):
+        kind, it = items[i]
+        if it.net_id not in opened[k].nets:
+            gap = opened[k].track_distance(*ends[i]) - half[i]
+            if gap < need - EPS:
+                met.setdefault(k, []).append(dict(opening=opened[k], net_id=it.net_id, kind=kind, item=it, layer=layer,
+                                                  gap=float(gap), need=need))
+    poured = [(z.net_id, Polygon(z.polygon, [h for h in z.holes or () if len(h) > 2]).buffer(0))
+              for z in pour_zones(getattr(pcb_data, 'zones', None) or ())
+              if z.net_id and z.layer == layer and len(z.polygon) > 2] if met else []
+    out: List[dict] = []
+    for k, got in sorted(met.items()):
+        o = opened[k]
+        # (an unplated land is copper of its own to KiCad: one net there is one too many)
+        alone = not o.nets and o.kind != 'land' and len({r['net_id'] for r in got} | {
+            net for net, pour in poured if pour.intersects(o.shape)}) < 2
+        # (alone at a probe's spot it is where it should be)
+        out += [] if alone and o.kind == 'pad' else [dict(r, alone=True) for r in got] if alone else got
+    return out
+
+
+def where(row) -> str:
+    """A row of `rows_of`'s opening: 'U3.7' (a pad's), 'the opening U3 draws on F.Mask'"""
+    return f"{row['pad'].component_ref}.{row['pad'].pad_number}" if 'pad' in row else row['opening'].label()
+
+
 def entered(pcb_data, segments=None, vias=None) -> List[dict]:
-    """`rows_of` told by net: {'net', 'pad' 'REF.NUMBER', 'layer', 'deep_mm' (how much of the ring the copper takes),
-    'pieces'}, a row a net, pad and side, the deepest first. The copper given, else the board's"""
+    """`rows_of` told by net: {'net', 'pad' (whose opening it is, 'REF.NUMBER', or 'the opening REF draws on F.Mask'),
+    'layer', 'deep_mm' (how much of the ring, or of the drawn opening, the copper takes), 'pieces'}, a row a net, opening and
+    side, the deepest first. The copper given, else the board's"""
     got: Dict[Tuple, dict] = {}
     for r in rows_of(pcb_data, pcb_data.segments if segments is None else segments, pcb_data.vias if vias is None else vias):
         net = getattr(pcb_data.nets.get(r['net_id']), 'name', '') or f"net_{r['net_id']}"
-        pad = f"{r['pad'].component_ref}.{r['pad'].pad_number}"
-        row = got.setdefault((net, pad, r['layer']), dict(net=net, pad=pad, layer=r['layer'], deep_mm=0.0, pieces=0))
+        row = got.setdefault((net, where(r), r['layer']), dict(net=net, pad=where(r), layer=r['layer'], deep_mm=0.0, pieces=0))
         row['deep_mm'] = max(row['deep_mm'], round(r['need'] - r['gap'], 3))
         row['pieces'] += 1
     return sorted(got.values(), key=lambda r: (-r['deep_mm'], r['net'], r['pad'], r['layer']))
 
 
 def audit_shipped(pcb_data, had, segments=None, vias=None) -> List[dict]:
-    """The end of a route run: the nets that lie in the mask opening of another net's pad on the board it ships and did not
+    """The end of a route run: the nets that lie in a mask opening of other nets on the board it ships and did not
     at its start (HAD: `entered` of the board it was given), said and returned. It only reports, so a failure is no more
     than said"""
     try:
@@ -168,7 +242,8 @@ def audit_shipped(pcb_data, had, segments=None, vias=None) -> List[dict]:
         by = {}
         for r in rows:
             by.setdefault(r['net'], []).append(r)
-        print(f"\n  In the mask opening of another net's pad (KiCad: solder_mask_bridge): {len(by)} net(s) -- " + '; '.join(
+        which = "a mask opening of other nets" if any(' on ' in r['pad'] for r in rows) else "the mask opening of another net's pad"
+        print(f"\n  In {which} (KiCad: solder_mask_bridge): {len(by)} net(s) -- " + '; '.join(
             f"{net} {rs[0]['deep_mm']:.3f} mm deep at {', '.join(r['pad'] for r in rs[:3])}{' ...' if len(rs) > 3 else ''}"
             for net, rs in list(by.items())[:12]) + (f'; {len(by) - 12} more' if len(by) > 12 else ''))
     return rows

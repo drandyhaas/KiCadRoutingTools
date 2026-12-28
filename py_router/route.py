@@ -5243,10 +5243,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # (But for the ways held free to a converter's coil: what is still open when
     # this run's own routing is done may take one, a thin switch node being the
     # lesser harm.)
-    from net_keepouts import attach as _nk_attach, graded as _nk_graded
+    from net_keepouts import attach as _nk_attach, graded as _nk_graded, handed_on as _nk_handed_on
     _nk_attach(pcb_data, net_keepouts if net_keepouts is not None
                else getattr(getattr(config, 'rules', None), 'net_keepouts', None))
-    _reconcile_kwargs['net_keepouts'] = _nk_graded(pcb_data)
+    _reconcile_kwargs['net_keepouts'] = _nk_handed_on(pcb_data)
     # #1678 / #1676: a nested run reads the output, whose .kicad_dru sibling
     # does not exist yet, so it carries what this run resolved.
     if edge_floors is not None:

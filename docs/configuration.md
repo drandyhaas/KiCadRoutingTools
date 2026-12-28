@@ -1618,26 +1618,36 @@ footprint's mask shapes are read from the board file and stamped as keep-outs on
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--mask-keepouts` / `--no-mask-keepouts` | on | Keep new copper out from under mask artwork, and out of the mask openings of other nets' pads (route.py; GUI: "Keep out of mask artwork") |
+| `--mask-keepouts` / `--no-mask-keepouts` | on | Keep new copper out from under mask artwork, and out of the mask openings of other nets' pads, drawn ones too (route.py; GUI: "Keep out of mask artwork") |
 
 Notes:
-- A pad's own opening is exempt: every netted pad whose copper meets the artwork is cut out of
-  it, grown by 0.5 mm, so a mask-defined pad, a test point or an edge-connector finger stays
-  reachable.
+- An opening a pad stands in is its net's: every netted pad whose copper meets the artwork is
+  cut out of it, grown by 0.5 mm, so a mask-defined pad, a test point or an edge-connector finger
+  stays reachable. That room is **closed to every other net**: under a push button's contact
+  field, or on the bare field beneath a module, a track or via of another net would lie bare
+  beside the pads, KiCad's `solder_mask_bridge`. KiCad asks each drawn shape by itself, so each has
+  the nets of the pads in it; text is no opening to it, nor are the shapes of a part that allows
+  such bridges.
+- **A pad without copper opens the mask too.** Round an unplated hole every net keeps out of the
+  bare ring where that is wider than the hole's clearance: a connector's peg in a land of mask
+  alone, a screw's hole with a mask margin, where the screw's head comes to stand. A pad of mask
+  alone is as a drawn shape where pads stand in it (a solder jumper, the windows over a thermal
+  pad). One with no pad in it, a probe's spot on a track, keeps nobody out.
 - The artwork is not copper, so copper keeps only 0.05 mm (mask registration) from it, not the
   copper clearance.
 - Copper already on the board is left where it is; only the copper a run lays is kept out.
 - It reaches every engine that builds its map with the shared keep-out stamper: single-ended and
-  differential-pair routing and the plane steps. The BGA/QFN fanouts do not read it.
+  differential-pair routing and the plane steps. The BGA/QFN fanouts and the bus step do not read it.
   `--no-mask-keepouts` is on route.py only; use it on a board whose mask art is MEANT to show
   the copper routed under it.
 - **A pad's opening, to the other nets.** Where a pad's mask expansion (its own, its footprint's
   or the board's, plus the project's `solder_mask_to_copper_clearance`) reaches further than the
   clearance, a track or via of another net keeps that far from the pad on the opening's side:
   closer, it lies bare beside the pad, KiCad's `solder_mask_bridge`. Every step that lays copper
-  holds it, the fanouts too (`mask_openings.py`). A net with no other way goes through an opening;
-  the run names it, with how deep (`mask_openings` in `--json-out` and JSON_SUMMARY_MIN), and
-  `check_drc` counts such copper apart (`mask-opening`).
+  holds it, the fanouts too (`mask_openings.py`).
+- **No net stays open for an opening**, a pad's, a drawn one or a logo's: a net with no other way
+  goes through it. The run names it, with how deep it lies there (`mask_openings` in `--json-out`
+  and JSON_SUMMARY_MIN), and `check_drc` counts such copper apart (`mask-opening`).
 - It's a non-copper User layer, so the polygon never affects manufacturing — it only steers the
   router.
 - **Don't draw a zone over a pad you need to route.** Cells inside the polygon are blocked

@@ -7256,50 +7256,62 @@ def _finger_band_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
               'already had there' if n_viol and baseline_pd is None else ''))
 
 
-#: A track or via in the mask opening of another net's pad: named and counted, never a violation of ours -- or the
-#: --baseline board already had it.
+#: A track or via in a mask opening of other nets, a pad's or a drawn one: named and counted, never a violation of ours --
+#: or the --baseline board already had it.
 MASK_OPENING_ACCEPTED = ('mask-opening', 'inherited-mask-opening')
 
 
 def _mask_opening_pass(pcb_data, matching_net_ids, baseline_pd, accepted, quiet):
-    """A track or via in the solder-mask opening of another net's pad, where
-    it lies bare beside the pad: KiCad's `solder_mask_bridge`, measured by the
-    count the route step keeps its own copper out of them by
-    (mask_openings.rows_of). A `mask-opening` row each, published accepted: the
+    """A track or via in the solder-mask opening of another net's pad, or in
+    one a part or the board draws on a mask layer round pads of other nets,
+    where it lies bare beside them: KiCad's `solder_mask_bridge`, measured by
+    the count the route step keeps its own copper out of them by
+    (mask_openings.rows_of). A `mask-opening` row each (one a net's tracks in a
+    drawn opening, as KiCad has it), published accepted: the
     copper keeps its clearance, and a net with no other way goes through one.
     One the `--baseline` board had at the same place is
-    `inherited-mask-opening`. KiCad's other bridges (a pour, a drawn opening,
-    two pads) are not among them."""
-    from mask_openings import rows_of
+    `inherited-mask-opening`. An opening round an unplated hole and a pad of
+    mask alone are such openings too. KiCad's other bridges (a pour, two pads)
+    are not among them."""
+    from mask_openings import rows_of, where
 
     def key(pcb, r):
         it = r['item']
         at = ((it.start_x, it.start_y, it.end_x, it.end_y) if r['kind'] == 'track' else (it.x, it.y))
         n = pcb.nets.get(r['net_id'])
-        return (n.name if n else r['net_id'], f"{r['pad'].component_ref}.{r['pad'].pad_number}", r['layer'],
-                *(round(v, 3) for v in at))
-    rows = rows_of(pcb_data, pcb_data.segments, pcb_data.vias)
-    if matching_net_ids is not None:
-        rows = [r for r in rows if r['net_id'] in matching_net_ids or r['pad'].net_id in matching_net_ids]
+        return n.name if n else r['net_id'], where(r), r['layer'], *(round(v, 3) for v in at)
+    nets_of = lambda r: {r['pad'].net_id} if 'pad' in r else r['opening'].nets                   # noqa: E731
+    rows, drawn = [], {}
+    for r in rows_of(pcb_data, pcb_data.segments, pcb_data.vias):
+        if r.get('alone') or matching_net_ids is not None and not ({r['net_id']} | nets_of(r)) & set(matching_net_ids):
+            continue
+        if 'opening' in r and r['kind'] == 'track' and r['opening'].kind != 'land':
+            had = drawn.setdefault((id(r['opening']), r['net_id']), r)
+            if had is not r:
+                if r['gap'] < had['gap']:
+                    had.update(r)
+                continue
+        rows.append(r)
     old = ({key(baseline_pd, r) for r in rows_of(baseline_pd, baseline_pd.segments, baseline_pd.vias)}
            if rows and baseline_pd is not None else set())
     counts = {k: 0 for k in MASK_OPENING_ACCEPTED}
     for r in rows:
-        it, pad = r['item'], r['pad']
+        it, pad = r['item'], r.get('pad')
         cls = 'inherited-mask-opening' if key(pcb_data, r) in old else 'mask-opening'
         counts[cls] += 1
+        its = {n: getattr(pcb_data.nets.get(n), 'name', '') or f'net_{n}' for n in nets_of(r)}
         accepted.append({
             'type': 'mask-opening', 'accepted': cls,
             'net1': key(pcb_data, r)[0],
-            'net2': getattr(pcb_data.nets.get(pad.net_id), 'name', '') or f'net_{pad.net_id}',
-            'item': r['kind'], 'layer': r['layer'],
-            'pad_ref': f'{pad.component_ref}.{pad.pad_number}', 'pad_loc': (pad.global_x, pad.global_y),
+            **({'net2': its[pad.net_id], 'pad_loc': (pad.global_x, pad.global_y)} if pad else
+               {'opening_nets': sorted(its.values()), 'opening_of': r['opening'].owner}),
+            'item': r['kind'], 'layer': r['layer'], 'pad_ref': where(r),
             **({'seg_loc': (it.start_x, it.start_y, it.end_x, it.end_y)} if r['kind'] == 'track'
                else {'via_loc': (it.x, it.y)}),
             'gap_mm': round(r['gap'], 4), 'required_mm': round(r['need'], 4),
             'depth_mm': round(r['need'] - r['gap'], 4)})
     if rows and not quiet:
-        print("Tracks and vias in the mask opening of another net's pad (KiCad: solder_mask_bridge): %d, "
+        print("Tracks and vias in a mask opening of other nets (KiCad: solder_mask_bridge): %d, "
               "%d inherited from --baseline (accepted, counted apart)"
               % (counts['mask-opening'], counts['inherited-mask-opening']))
 

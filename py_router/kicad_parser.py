@@ -1247,6 +1247,9 @@ class BoardInfo:
     # shape, kept apart from the rule areas: read on first use by a router
     # (mask_artwork.board_mask_artwork); None = not read yet.
     mask_artwork: Optional[List[dict]] = None
+    # ... and with it the shapes drawn there one by one, each with the nets
+    # whose pads stand in it (mask_artwork.DrawnOpening).
+    mask_drawn: Optional[list] = None
     # Whether routing keeps new copper out of mask_artwork (route.py
     # --no-mask-keepouts opts out); None = routing_defaults.MASK_KEEPOUTS.
     mask_keepouts: Optional[bool] = None

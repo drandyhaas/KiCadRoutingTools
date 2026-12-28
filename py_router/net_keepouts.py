@@ -38,11 +38,12 @@ An `edge_clearance` rule that binds some nets harder than others (#1678,
 `derive_edge_bands`) takes the same stamp: the board's static edge band is the
 lowest floor over the nets, and a net above it gets the rest while it routes.
 
-Two kinds come from the board itself, with no rule to name them: a card edge's
-finger strip (#1116, #2022, `derive_mating_keepouts`), and the straight ways
-between a converter and its coil (`derive_converter_ways`), which are a wish and no
-rule: the runs that finish what a route run left open do not hold them, and no
-report blames copper found in one (`graded`).
+Three kinds come from the board itself, with no rule to name them: a card edge's
+finger strip (#1116, #2022, `derive_mating_keepouts`), the openings drawn in the
+solder mask, each for its own pads' nets (`derive_mask_openings`), and the
+straight ways between a converter and its coil (`derive_converter_ways`), which are
+a wish and no rule: the runs that finish what a route run left open do not hold
+them (`handed_on`), and no report blames copper found in one (`graded`).
 
 A region is stamped into the obstacle map only while a net it binds routes:
 `stamp()` wraps the single-ended and diff-pair route entries, adds the cells
@@ -1341,6 +1342,28 @@ def derive_mating_keepouts(pcb_data) -> List[dict]:
     return derive_contact_fingers(pcb_data) + derive_finger_bands(pcb_data)
 
 
+def derive_mask_openings(pcb_data) -> List[dict]:
+    """The openings DRAWN in the solder mask that pads stand in (a push button's
+    contact field, the bare field under a module: mask_artwork.DrawnOpening),
+    each closed on the outer layer it lays bare to the tracks and vias of every
+    net without a pad in it: they would lie bare beside the pads, KiCad's
+    solder_mask_bridge. No rule names them, and no net stays open for one
+    (mask_openings.lifted). [] in a run told not to keep out of the mask."""
+    from mask_artwork import MASK_REGISTRATION, closed_to_others
+    from plane_pad_tap import fab_floor_clearance_track
+    import routing_defaults
+    info = pcb_data.board_info
+    on = getattr(info, 'mask_keepouts', None)
+    if not (routing_defaults.MASK_KEEPOUTS if on is None else on):
+        return []
+    names = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
+    off = max(MASK_REGISTRATION, float(getattr(info, 'mask_to_copper_clearance', 0.0) or 0.0))
+    return [{'name': o.label(), 'rule': None, 'polygon': ring, 'holes': holes, 'layers': {o.layer}, 'tracks_allowed': False,
+             'vias_allowed': False, 'clearance': off, 'mask_opening': True, 'nets': others}
+            for o, may, rings in closed_to_others(pcb_data, fab_floor_clearance_track(pcb_data)[0])
+            for others in [frozenset(name for nid, name in names.items() if nid not in may)] for ring, holes in rings]
+
+
 def _way_round(one, other, stands, room: float, field):
     """The shortest line in the shape FIELD from the pad shape ONE to the pad
     shape OTHER that keeps ROOM from each of the shapes STANDS; None where there
@@ -1590,7 +1613,8 @@ def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False) -> Tuple[int,
 
     What a contact finger keeps free it keeps for its own net's way in, and the
     two nets of a pair come to their two fingers side by side: so such a region
-    binds nets that go together only if it is none of theirs. Closed to a pair
+    binds nets that go together only if it is none of theirs, and an opening of
+    the solder mask (`derive_mask_openings`) likewise. Closed to a pair
     for its other line's sake, the two columns of a pair's fingers left it no
     place to start from within reach of a card edge. `pair`: they are a pair's two
     lines routed as one, which keep off the ways out of the fingers beside theirs too."""
@@ -1601,7 +1625,7 @@ def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False) -> Tuple[int,
         band = ko.get('finger_band')
         if band == 'pair':
             return pair and ko['nets'].issuperset(names) and not ko['beside'].issuperset(names)
-        return (all if band in ('column', 'exit', 'place') else any)(binds(ko, n) for n in names)
+        return (all if band in ('column', 'exit', 'place') or ko.get('mask_opening') else any)(binds(ko, n) for n in names)
     return tuple(i for i, ko in enumerate(kos) if names and not ko.get('layer_ban') and bound(ko))
 
 
@@ -2142,10 +2166,17 @@ def _site_rasters(pcb_data, kos, via_size: float, via_drill: Optional[float], vl
     return held
 
 
+def handed_on(pcb_data) -> List[dict]:
+    """The regions a run hands to the runs that finish what it left open: all
+    but the ways held free to a converter's coil."""
+    return [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if not ko.get('converter_way')]
+
+
 def graded(pcb_data) -> List[dict]:
     """The regions of the run that a rule of the board makes, for the report on
-    a routed board: all but the ways held free to a converter's coil."""
-    return [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if not ko.get('converter_way')]
+    a routed board: those `handed_on` less the openings drawn in the solder
+    mask, whose nets mask_openings names."""
+    return [ko for ko in handed_on(pcb_data) if not ko.get('mask_opening')]
 
 
 def audit(pcb_data, segments, vias,

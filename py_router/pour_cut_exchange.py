@@ -161,8 +161,9 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
             install_hole_spacing(cfg, cfg.rules, pcb)
         try:
             from design_rules import DesignRules
-            from net_keepouts import attach, derive_mating_keepouts, rule_regions
-            attach(pcb, rule_regions(DesignRules.from_project(pcb, src), pcb, cfg) + derive_mating_keepouts(pcb))
+            from net_keepouts import attach, derive_mask_openings, derive_mating_keepouts, rule_regions
+            attach(pcb, rule_regions(DesignRules.from_project(pcb, src), pcb, cfg) + derive_mating_keepouts(pcb)
+                   + derive_mask_openings(pcb))
         except Exception as e:                                  # noqa: BLE001
             log(f"  Cut-piece repair: net-filtered keep-outs not derived ({e})")
         if track_live:
