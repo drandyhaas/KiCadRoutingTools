@@ -22,7 +22,8 @@ still waits for its copper may need the room for a via (#958). Here every net is
   pour in two, though another layer may join the parts;
 - the two tracks of a PAIR are pulled together, where both run the same way at one distance, but for what the grid they were laid
   on makes of it (pull_pairs, ON_GRID): the line half way between them is pulled as a single track is, and both are drawn from it, or
-  neither. A piece that stays keeps its distance, a new one has the distance the two go at most of their way, and they come out no
+  neither. A piece that stays keeps its distance, a new one has the distance the two go at most of their way, or have along the line of one
+  that stays, but none is laid on which they run nearer to each other than they may (least_apart); and they come out no
   more different in length. Where they do not -- one turns into its pad, the two were laid as singles --, either goes by
   itself like a single track, where no more of the pair's way comes out apart, or nearer than its class or a rule asks, and the two no more
   different in length;
@@ -671,11 +672,12 @@ class _BesidePartner:
         return may_lie
 
 
-def pulled(stretch, side, asks):
+def pulled(stretch, side, asks, least=0.0):
     """(P's corners, N's corners) of a stretch when the line half way between its two members is pulled straight, or None. ASKS: the
     question may_lie(a, b) for a piece of P's track, and of N's. Both keep the ends they have and the direction they have there, and the
     distance they have along a piece that stays; along a new one they go SIDE apart. No corner of more than 45 degrees comes in: the two
-    are farther apart round it."""
+    are farther apart round it. Nor do they run nearer to each other than LEAST (between their middles) for longer than they did: a new
+    piece on the line of one that stays has the distance they have along that, and that one may be three microns long."""
     from pcb_modification import _SMOOTH_DEGENERATE_LEG, octolinear_ways
     _layer, _width, p, i, n, j, m, offs = stretch
     pp, pn = p[2][i:i + m + 1], n[2][j:j + m + 1]
@@ -704,9 +706,15 @@ def pulled(stretch, side, asks):
             out.append(ends[0] if ends else min(on, key=lambda off: (round(abs(off - side), 6), off)) if on else side)
         return out
 
+    def near(corners, sides):
+        """mm of the line with those CORNERS along which the two go nearer to each other than LEAST"""
+        return sum(math.dist(a, b) for a, b, off in zip(corners, corners[1:], sides or ()) if abs(off) < least - 1e-4)
+
     def may_lie(corners, before):
         """the two legs of the line with those CORNERS, in place of the one with the corners BEFORE, if they may lie"""
         sides = apart(corners) if _sharp(corners) <= _sharp(before) else None
+        if sides and near(corners, sides) > near(before, apart(before)) + SAME:
+            return None
         legs = legs_beside(corners, sides) if sides else None
         return legs if legs and all(ask(a, b) for leg, ask in zip(legs, asks) for a, b in zip(leg, leg[1:])) else None
 
@@ -813,11 +821,25 @@ class _Exchange:
         return True
 
 
-def pull_pairs(pcb, config, pairs, free):
+def least_apart(config, ids, layer, width, side, gap, ruled=False, floor=0.0):
+    """(mm between the middles) How near the two members IDS of a pair, WIDTH wide on LAYER, may come where they are drawn anew, that go SIDE apart along most of their way:
+    as KiCad grades them. By the clearance that the board asks of the two; by GAP, their class's, where that is less, but by no less than the board's own minimum
+    (FLOOR), and not where a rule of the board sets the clearance of the pair; and where a rule gives the gap (RULED) by the larger of the two. Never held farther
+    apart than they go now"""
+    asked = config.pair_clearance(*ids, layer, kind='track')
+    if ruled:
+        asked = max(asked, gap)
+    elif config.coupled_pair_value(*ids, 'track', layer) is None:
+        asked = min(asked, max(gap, floor))
+    return min(abs(side), width + asked)
+
+
+def pull_pairs(pcb, config, pairs, free, ruled=(), floor=0.0):
     """The PAIRS {(P's net id, N's): the gap their class gives them} pulled straight on the board PCB, of the tracks in FREE {id: the track}, which is kept in step: (how
     many stretches of both members moved, how many ways of one alone). Where the two go together, both or neither (`pulled`); the rest of either by itself, as a single track
     is, where the two come out no more different in length, and no less of their way at the least gap a pair may be drawn at, be their class's a wider one. Neither where
-    something is the worse for it (_Exchange)."""
+    something is the worse for it (_Exchange), nor nearer to each other than they may be (`least_apart`; RULED: the pairs whose gap a rule of the board gives, FLOOR: its
+    minimum clearance)."""
     from kicad_parser import Segment
     asks, board = [_BesidePartner(pcb, config) for _ in range(2)], _Exchange(pcb, config, free)
     together = alone = 0
@@ -833,7 +855,8 @@ def pull_pairs(pcb, config, pairs, free):
             for off, *q in zip(offs, p[2][i:], p[2][i + 1:]):
                 along[round(off, 4)] = along.get(round(off, 4), 0.0) + math.dist(*q)
             side = min(offs, key=lambda off: (-round(along[round(off, 4)], 3), round(off, 4)))
-            got = pulled(stretch, side, [q.of(a, b, layer, width, x, y) for q, a, b, x, y in zip(asks, ids, ids[::-1], was, was[::-1])])
+            least = least_apart(config, ids, layer, width, side, pairs[ids], ids in ruled, floor)
+            got = pulled(stretch, side, [q.of(a, b, layer, width, x, y) for q, a, b, x, y in zip(asks, ids, ids[::-1], was, was[::-1])], least)
             if not got:
                 continue
             # (a straight piece that stays keeps its tracks)
@@ -903,7 +926,7 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     CONFIG: the rules it holds them to"""
     from collections import Counter
     from kicad_parser import pour_zones
-    from list_nets import class_diff_pair_geometry, read_design_rules, resolve_net_class
+    from list_nets import board_constraint, class_diff_pair_geometry, read_design_rules, resolve_net_class
     from net_queries import find_differential_pairs
     from clean_angles import ASIDE
     from pcb_modification import MIDDLE_NEAR, collapse_strict_redundant, merge_collinear_segments, smooth_octolinear_chains, split_kicad_dangling_hosts, waiting_pad_rooms
@@ -921,11 +944,14 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     classes = rules.get('classes') or {}
     own_rules = getattr(config, 'rules', None)
 
+    ruled = set()                                   # (the pairs whose gap a rule of the board or a tuning profile gives)
+
     def gap(name, q):
         """the gap that the class of the pair Q, NAME, gives it; the widest that a rule of the board or its tuning profile asks on a layer, where one does"""
         its = class_diff_pair_geometry(classes.get(resolve_net_class(q.p_net_name, rules)), classes.get('Default'))[1] or config.clearance
         if own_rules is None or not (any('diff_pair_gap' in r.constraints for r in own_rules.rules) or own_rules.tuning_profile(q.p_net_id)):
             return its
+        ruled.add((q.p_net_id, q.n_net_id))
         return max(own_rules.draw_size('diff_pair_gap', q.p_net_id, layer, default=its, diff_pair=name) for layer in pcb.board_info.copper_layers)
     pairs = {(q.p_net_id, q.n_net_id): gap(name, q) for name, q in sorted(find_differential_pairs(pcb, ['*']).items(), key=lambda q: q[1].p_net_name)
              if alone.get(q.p_net_id) == alone.get(q.n_net_id) == 'a pair'}
@@ -964,7 +990,7 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
             rounds += 1
             spans += said['spans']
             say(0, 0, f'Pairs pulled straight, round {rounds}...')
-            together, single = pull_pairs(pcb, config, {q: g for q, g in pairs.items() if set(q) & asked}, beside)
+            together, single = pull_pairs(pcb, config, {q: g for q, g in pairs.items() if set(q) & asked}, beside, ruled, board_constraint(board, 'min_clearance', rules) or 0.0)
             moved, legs = moved + together, legs + single
             in_parts |= said['kept_nets']
             asked, near = by_what_moved(now, pcb.segments)

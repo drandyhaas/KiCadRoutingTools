@@ -21,7 +21,11 @@ corners half the pair's distance off the line between them (pull_straight.legs_b
    same): one bows towards the other round a pad and stays; the other, bowed away there, is pulled straight in U, where that is 0.2 mm off it, not in S;
 5. BOTH OR NEITHER: where either may not lie, where the new way of either cuts a pour from a pad, or would part a net, or the
    pair would come out more apart than it was, both stay;
-6. NO SHARP CORNER comes in, and one that is there may go;
+6. NO SHARP CORNER comes in, and one that is there may go; NOR DO THE TWO COME NEARER to each other than the rule lets them: a new piece
+   on the line of one that stays has the distance they have along that, and where that was three microns long, at 45 degrees, the two
+   tracks of a clock came to run 0.07 mm apart for 9 mm where 0.1 is asked. A pair that runs nearer already keeps its distance. Whose
+   class gives it less than the clearance may have that, down to the board's minimum; a rule's gap that is less changes nothing: as
+   kicad-cli 10.0.6 answered for two tracks 0.08 mm apart;
 7. own_runs: a via, a pad, a third track, another width end a run, and a track that other copper of its net stands on is in none;
    stretches: found where one member is drawn the other way round, and across jogs of a few micrometres, not where the two are
    at two distances; pull_pairs: a straight piece that stays keeps its tracks; the judge of a member: it may not lie across a branch
@@ -293,6 +297,25 @@ def main():
         only = lambda a, b: min(a[1], b[1]) > -0.5 and not (min(a[1], b[1]) < 0.5 and abs(a[0] - b[0]) > 3)          # noqa: E731
         got = PS.pulled(PS.stretches([run(p)], [run(n)])[0], SIDE, (only, only))
         check('6. ...none comes in', got is None or max(map(sharp, got)) == 0, f'{got}')
+        # (a clock laid on the lattice, its pieces from the board: the second is 3.5 microns long, at 45 degrees, where the two are 0.17 apart)
+        p = [(0.013661, 8.697678), (0.48, 8.697678), (0.4825, 8.695178), (0.949779, 8.695178), (3.724779, 5.920178), (3.999779, 5.920178), (6.745178, 3.174779), (6.745178, 0.200221)]
+        n = [(0.155, 8.457322), (0.48, 8.457322), (0.4825, 8.454822), (0.850221, 8.454822), (3.625221, 5.679822), (3.900221, 5.679822), (6.504823, 3.075221), (6.504823, 0.299779)]
+        from shapely.geometry import LineString
+        off = lambda two: round(LineString(two[0]).distance(LineString(two[1])) - W, 3)                 # noqa: E731
+        stretch = PS.stretches([run(p)], [run(n)])[0]
+        side = max(stretch[7], key=abs)
+        old, got = PS.pulled(stretch, side, (yes, yes)), PS.pulled(stretch, side, (yes, yes), W + 0.1)
+        check('6. two members come no nearer to each other than they may, for a piece of three microns where they were', old and off(old) == 0.07 and got and off(got) >= 0.135
+              and len(got[0]) < len(p), f'{off((p, n))}, unasked {old and off(old)}, asked {got and off(got)}: {got}')
+        close = legs(line(0, 0, 3), 0.15)
+        got = PS.pulled(PS.stretches([run(close[0])], [run(close[1])])[0], 0.15, (yes, yes), 0.15)
+        check('6. ...a pair that runs nearer than that already is pulled at the distance it has', got and [len(q) for q in got] == [4, 4] and off(got) == off(close) == 0.05, f'{got and off(got)}')
+        rule = lambda own=None: NS(pair_clearance=lambda a, b, layer, kind: own or 0.1, coupled_pair_value=lambda a, b, kind, layer: own)       # noqa: E731
+        far = lambda *a, own=None, **k: round(PS.least_apart(rule(own), (1, 2), 'F.Cu', W, *a, **k) - W, 3)                                     # noqa: E731
+        asks = {'the clearance': (far(-0.24, 0.25), 0.1), 'the class, where less': (far(0.24, 0.08, floor=0.05), 0.08), '...but the board\'s minimum': (far(0.24, 0.08, floor=0.09), 0.09),
+                'a rule for the pair\'s clearance': (far(0.24, 0.08, own=0.12), 0.12), 'a rule for its gap, where more': (far(0.5, 0.3, ruled=True), 0.3),
+                '...where less': (far(0.5, 0.08, ruled=True), 0.1), 'as they go': (far(0.15, 0.25), 0.05)}
+        check('6. how near two members may come, as KiCad 10 grades them', all(a == b for a, b in asks.values()), f'{asks}')
         check('6. a line that turns back has no legs, nor one with a piece too short for a corner',
               legs([(0, 0), (2, 0), (1, 1)], SIDE) is None and legs([(0, 0), (2, 0), (2.05, 0.05), (2.05, 3)], 0.4) is None)
         # ---- 7
