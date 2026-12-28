@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py_tools'))  # #522
 
 from kicad_parser import Segment, Via
+from plane_blocker_detection import _restored_piece_collides
 from rip_up_reroute import _saved_route_collides
 
 
@@ -91,6 +92,19 @@ def run():
     check("6c two vias exactly at the clearance are no collision",
           not _saved_route_collides(vsaved, _pcb([], [_via(154.925, 112.9, net=45, size=0.25)]), [93],
                                     clearance=0.1))
+    # (...nor by the plane repair's test of the same, beside the tap a net was taken up for)
+    at_d, tap = {'x': 155.275, 'y': 112.9, 'size': 0.25}, [{'x': 154.925, 'y': 112.9, 'size': 0.25}]
+    check("6d ...nor beside a new tap's via",
+          not _restored_piece_collides(None, at_d, tap, [], via_size=0.25, clearance=0.1))
+    check("6e ...where 1 um short of it does collide",
+          _restored_piece_collides(None, dict(at_d, x=155.274), tap, [], via_size=0.25, clearance=0.1))
+    # (0.40 mm between the centres, beside a tap's via that is not of the run's size: 0.475 is asked of 0.5 and 0.25,
+    #  0.35 of 0.25 and 0.25)
+    by = dict(at_d, x=155.325)
+    check("6f a tap's via larger than the run's is measured at its own size",
+          _restored_piece_collides(None, by, [dict(tap[0], size=0.5)], [], via_size=0.25, clearance=0.1))
+    check("6g ...and so is one that is smaller",
+          not _restored_piece_collides(None, by, [dict(tap[0], size=0.25)], [], via_size=0.5, clearance=0.1))
 
     print("=" * 60)
     if fails:
@@ -101,7 +115,7 @@ def run():
     print("  PASS  refuses restores that short other-net copper (collinear seg,")
     print("        via-on-trace, within-clearance parallel); allows same-net and")
     print("        clear restores, and copper laid at the clearance itself")
-    print("\n9/9 checks passed")
+    print("\n13/13 checks passed")
     return 0
 
 

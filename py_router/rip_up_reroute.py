@@ -680,12 +680,8 @@ def _hole_rule_colliders(segs, vias, pcb_data, config, held, o_segs, o_vias) -> 
     refused = bool((new_s or new_v)
                    and hole_rule_refusal(pcb_data, dr, new_s, new_v))
     if not refused and (old_s or old_v):
-        from types import SimpleNamespace
-        since = SimpleNamespace(
-            nets=pcb_data.nets, footprints={},
-            board_info=getattr(pcb_data, 'board_info', None),
-            segments=[s for s in pcb_data.segments if not _handed(s)],
-            vias=[v for v in pcb_data.vias if not _handed(v)])
+        since = copper_alone(pcb_data, [s for s in pcb_data.segments if not _handed(s)],
+                             [v for v in pcb_data.vias if not _handed(v)])
         refused = bool(hole_rule_refusal(since, dr, old_s, old_v))
     if not refused:
         return []
@@ -706,6 +702,30 @@ def _hole_rule_colliders(segs, vias, pcb_data, config, held, o_segs, o_vias) -> 
         p = (list(vias) + list(segs))[0]
         return [('via' if hasattr(p, 'x') else 'segment', p)]
     return [min(near, key=lambda ko: _gap_sq(ko[1]))]
+
+
+def copper_alone(pcb_data, segments, vias):
+    """The board with these tracks and vias alone on it and no part, for a
+    question asked beside them: with its nets and its layers, by which the
+    rules of the board tell a pair."""
+    from types import SimpleNamespace
+    return SimpleNamespace(nets=getattr(pcb_data, 'nets', None) or {}, footprints={},
+                           board_info=getattr(pcb_data, 'board_info', None),
+                           segments=list(segments), vias=list(vias))
+
+
+def inside_a_hole_rule(segs, vias, beside_segs, beside_vias, pcb_data, config) -> bool:
+    """Would these tracks and vias stand, BESIDE THOSE ALONE, nearer a hole or
+    with their own nearer to copper than a hole_clearance rule of the board
+    asks (`check_drc.hole_rule_refusal`, the gate that all new copper of the
+    step answers to)? For copper that goes back where it stood, asked beside
+    what was laid since: clear of a via's ring it can be too near to its hole,
+    wherever ring and clearance together are less than the rule."""
+    if config is None or getattr(config, 'hole_rules', None) is None:
+        return False
+    from check_drc import hole_rule_refusal
+    return bool(hole_rule_refusal(copper_alone(pcb_data, beside_segs, beside_vias),
+                                  getattr(config, 'rules', None), list(segs), list(vias)))
 
 
 def restore_write_entry(pruned: dict, input_ids) -> Optional[dict]:

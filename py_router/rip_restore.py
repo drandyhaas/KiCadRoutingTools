@@ -46,13 +46,15 @@ def _seg_points(s, step_mm: float = 0.2):
 
 def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
                     own_ids: set, segments, vias, collect: bool = False,
-                    tol: Optional[float] = None):
+                    tol: Optional[float] = None, holes: bool = True):
     """Owners (net_ids) of board copper violating clearance against the
     candidate segments/vias. collect=False returns at the FIRST hit (the
     boolean-speed path `_copper_conflicts` wraps); collect=True sweeps the
     whole board and returns every conflicting owner. Pads are not
     re-checked: the saved copper was DRC-clean against them before the rip
     and pads do not move; only copper routed SINCE the rip can conflict.
+    `holes`: copper to hole is asked too, where the board has a rule of it
+    (rip_up_reroute.inside_a_hole_rule), as of all new copper.
     `tol`: a spacing short of what is needed by no more than this passes;
     None takes KiCad's own DRC epsilon, under which KiCad reports nothing.
     (Copper laid at the clearance itself measures a rounding error under it:
@@ -259,16 +261,37 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
                 owners.add(s.net_id)
                 if not collect:
                     return owners
+    if holes and getattr(config, 'hole_rules', None) is not None:
+        # (each piece beside each other net's that the rule can reach: a track beside a via, a via beside either)
+        from check_drc import _hole_rule_reach
+        from rip_up_reroute import inside_a_hole_rule
+        far = _hole_rule_reach(getattr(config, 'rules', None)) + slack
+        for cand in list(segments) + list(vias):
+            via = hasattr(cand, 'drill')
+            box, half = (((cand.x, cand.y, cand.x, cand.y), cand.size / 2) if via else
+                         ((min(cand.start_x, cand.end_x), min(cand.start_y, cand.end_y),
+                           max(cand.start_x, cand.end_x), max(cand.start_y, cand.end_y)), cand.width / 2))
+            near = [board_vias[k] for k in np.flatnonzero(~v_own & (box_gap2(*box, vx, vy, vx, vy) < (half + v_r + far) ** 2))]
+            if via:
+                near += [board_segs[k] for k in np.flatnonzero(~s_own & (box_gap2(*box, s_lox, s_loy, s_hix, s_hiy) < (half + s_hw + far) ** 2))]
+            for o in near:
+                if o.net_id in owners or held(cand, o):
+                    continue
+                if inside_a_hole_rule([] if via else [cand], [cand] if via else [], [] if hasattr(o, 'drill') else [o],
+                                      [o] if hasattr(o, 'drill') else [], pcb_data, config):
+                    owners.add(o.net_id)
+                    if not collect:
+                        return owners
     return owners
 
 
 def _copper_conflicts(pcb_data: PCBData, config: GridRouteConfig,
                       own_ids: set, segments, vias,
-                      tol: Optional[float] = None) -> bool:
+                      tol: Optional[float] = None, holes: bool = True) -> bool:
     """True if any candidate segment/via violates clearance against any
     foreign segment/via currently on the board."""
     return bool(_conflict_sweep(pcb_data, config, own_ids, segments, vias,
-                                collect=False, tol=tol))
+                                collect=False, tol=tol, holes=holes))
 
 
 def conflict_owner_ids(pcb_data: PCBData, config: GridRouteConfig,

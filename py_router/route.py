@@ -9715,7 +9715,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     board_edge_clearance=_oedge,
                     # #581/#1290: its welds keep vias off same-net pads like
                     # every other copper of this run.
-                    same_net_pad_clearance=config.same_net_pad_clearance)
+                    same_net_pad_clearance=config.same_net_pad_clearance,
+                    # (the oracle is told it apart; the repair of cut pieces
+                    # below reads it here)
+                    hole_to_hole_clearance=config.hole_to_hole_clearance)
                 # #1033: power-net membership and the per-net widths ride
                 # along, so the weld's width ladder (and its
                 # narrowing record) reads the net's own width -- a netclass or
