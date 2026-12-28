@@ -1033,7 +1033,10 @@ class AutorouteTab(wx.Panel):
                       for net, rows in (s.get('held_open') or {}).items()]
         except (ImportError, KeyError, TypeError):      # (the summary of an older run)
             pass
-        unseen = [n for n in s.get('kicad_links') or () if n not in open_nets]
+        # (nets that count as joined though KiCad links them, for no route can join them as the board is drawn)
+        drawn = s.get('as_drawn') or {}
+        lines += [line + '.' for line in drawn.get('said') or ()]
+        unseen = [n for n in s.get('kicad_links') or () if n not in open_nets and n not in (drawn.get('nets') or ())]
         if unseen:
             lines.append(f"KiCad's own check finds unconnected what ours calls whole: {', '.join(unseen[:8])}.")
         for net, why in (s.get('no_way') or {}).items():

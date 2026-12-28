@@ -154,6 +154,9 @@ grep "Plan: \|Plan gives way\|Plan not taken\|no order of routing closes" /tmp/r
 - `no order of routing closes NET: <why>` (the autorouter and `autoroute.py --finish`,
   between their passes; `no_way` in `AUTOROUTE_SUMMARY`): the net stands in a pocket
   of pads, keep-outs, locked or poured copper that no pass moves. Stop retrying it.
+- `No track can join all of NET (PAD x PART): as the board is drawn ...` (the autorouter's
+  closing lines; `as_drawn` in `AUTOROUTE_SUMMARY`): KiCad counts the net as unconnected and
+  the run does not, because a pad of it lies on another net's. The parts have to move.
 
 ### route_diff runs: the pair keys
 

@@ -4032,7 +4032,12 @@ two lines are still apart, `round_ways` each line that took a long way round, an
 faults of the route that no meander mends, so report them, and where the link matters go back
 and route that pair again (`route_diff.py` on its nets alone, first). Under `no_way` it names each net still open that no order of
 routing closes, with the pads, keep-outs, locked copper or rule that shut it in: spend no
-further route step on it, report it as a finding about the placement or the board. In the GUI plan it is the `finish` action, which the converter
+further route step on it, report it as a finding about the placement or the board. Under
+`as_drawn` stand the nets that no track can join as the board is drawn, each with why
+and the pads: a pad on another net's (`overlap`: a mistake in the board, report it first),
+beside the board (`off_board`), a net between two boards in one file (`boards`), pins that
+the schematic leaves unconnected (`no_connect`). They are not in the count of open nets:
+name them beside it. In the GUI plan it is the `finish` action, which the converter
 makes of this line; by hand it is the Autorouter tab with *Finish only*.
 
 ### Retrying a failed net

@@ -7,7 +7,8 @@ pour in two). So the finished board goes to KiCad's own check, and the nets it
 finds unconnected that the grade calls whole are routed once more, alone
 (autoroute.join_by_kicad).
 
-  1. on a scripted chain: no such net, no step, and the row says why; one, and
+  1. on a scripted chain: no such net, or only such as no track can join as the
+     board is drawn: no step, and the row says why; one, and
      route.py is run for it with nothing ripped; the board ships where KiCad
      then finds fewer and the grade is no worse, and else the one before it
   2. kicad_oracle.links_on_the_board counts the links by net and leaves out
@@ -73,10 +74,13 @@ def scripted():
     whole = dict(open=0, open_nets=[], drc=2, joins=0)
     worse = dict(whole, drc=3)
     sig = dict(open=1, open_nets=['SIG'], drc=2, joins=1)
+    drawn = dict(whole, as_drawn={'nets': {'TIE': {'why': 'overlap', 'at': ['NT1.1 x NT2']}}, 'said': []})
     for what, chain, grade, want, ran, says in (
             ('no KiCad: no step', Scripted(None), whole, ('b', None), 0, 'KiCad gave no answer'),
             ('nothing unconnected: no step', Scripted({}), whole, ('b', {}), 0, 'KiCad finds nothing unconnected'),
             ('only what the grade names: no step', Scripted({'SIG': 1}), sig, ('b', {'SIG': 1}), 0, 'what the grade names'),
+            ('only what no track can join as the board is drawn: no step', Scripted({'TIE': 1}), drawn, ('b', {'TIE': 1}), 0, 'what the grade names'),
+            ('and one more beside it: a step for that one', Scripted({'TIE': 1, 'GND': 2}, {'TIE': 1}, drawn), drawn, ('o', {'TIE': 1}), 1, None),
             ('one more, and joined: it ships', Scripted({'GND': 2}, {}, whole), whole, ('o', {}), 1, None),
             ('no fewer after the step: the board before it', Scripted({'GND': 2}, {'GND': 2}, whole), whole, ('b', {'GND': 2}), 1, None),
             ('a violation more: the board before it', Scripted({'GND': 2}, {}, worse), whole, ('b', {'GND': 2}), 1, None),

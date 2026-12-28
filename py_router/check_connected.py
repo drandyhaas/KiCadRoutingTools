@@ -2372,10 +2372,33 @@ def pads_joined_inside_parts(pads, declarations: Dict[str, object]) -> bool:
     return len({find(i) for i in range(len(pads))}) == 1
 
 
+def as_drawn_said(as_drawn: Dict) -> List[str]:
+    """run_connectivity_check's AS_DRAWN in words, one line for each reason: the
+    nets no route can join, for whoever reads KiCad's count of unconnected ones."""
+    def listed(nets, places=True, most=8):
+        one = lambda n: n + (f" ({', '.join(as_drawn[n]['at'][:2])}{', ...' if len(as_drawn[n]['at']) > 2 else ''})"   # noqa: E731
+                             if places and as_drawn[n]['at'] else '')
+        return ', '.join(map(one, nets[:most])) + (f" and {len(nets) - most} more" if len(nets) > most else '')
+    by = {}
+    for n in sorted(as_drawn):
+        by.setdefault(as_drawn[n]['why'], []).append(n)
+    out = []
+    if 'overlap' in by:
+        out.append(f"No track can join all of {listed(by['overlap'])}: as the board is drawn, a pad of theirs lies on another net's, and each track to it would be a short")
+    if 'off_board' in by:
+        out.append(f"No track can join all of {listed(by['off_board'])}: the pads named lie beside the board")
+    if 'boards' in by:
+        out.append(f"Whole on each board of this file, and no track runs from one board to another: {listed(by['boards'], places=False)}")
+    if 'no_connect' in by:
+        out.append(f"KiCad links {len(by['no_connect'])} net(s) of pins that the schematic leaves unconnected, for several parts share their names: nothing is to be joined there")
+    return out
+
+
 def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = None,
                            tolerance: float = 0.02, quiet: bool = False,
                            verbose: bool = False, component: Optional[str] = None,
-                           routed_only: bool = False, pcb_data=None) -> List[Dict]:
+                           routed_only: bool = False, pcb_data=None,
+                           as_drawn: Optional[Dict] = None) -> List[Dict]:
     """Run connectivity checks on the PCB file.
 
     Args:
@@ -2386,6 +2409,13 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
         verbose: If True, show detailed info about where breaks are
         component: Optional component reference to filter nets (e.g., "U1")
         routed_only: If True, only check routed nets (skip unrouted net detection)
+        as_drawn: a dict, filled with the nets that count as joined here though
+            KiCad links them, because the board as it is drawn lets nothing
+            join them: {net: {'why': 'overlap' (a pad lies on another net's),
+            'off_board' (its missing pads lie beside the board), 'boards' (it
+            runs between separate boards of the file) or 'no_connect' (one
+            auto-name on several parts' unconnected pins), 'at': [the places]}}.
+            `as_drawn_said` has them in words
 
     Returns:
         List of connectivity issues found
@@ -3022,6 +3052,19 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
         except Exception as _re:
             _recon['state'] = 'error'
             _recon['detail'] = str(_re)
+
+    if as_drawn is not None:
+        _pads_of = {n.name: pads_by_net.get(i, []) for i, n in pcb_data.nets.items()}
+        for _n, _k in skipped_noconnect_shared:
+            as_drawn[_n] = {'why': 'no_connect', 'at': []}
+        for _n in skipped_cross_board:
+            as_drawn[_n] = {'why': 'boards', 'at': []}
+        for _n in skipped_off_board:
+            as_drawn[_n] = {'why': 'off_board', 'at': sorted({
+                f"{p.component_ref}.{p.pad_number}" for p in _pads_of.get(_n, [])
+                if _off_board(p.global_x, p.global_y)})}
+        for _n, _ps in skipped_overlap:
+            as_drawn[_n] = {'why': 'overlap', 'at': _ps}
 
     # #654: the single always-printed status line. Emitted for EVERY state,
     # including the two that used to be silent (ran-and-agreed, and skipped),

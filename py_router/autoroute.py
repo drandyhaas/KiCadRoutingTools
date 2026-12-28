@@ -1171,16 +1171,22 @@ def pour_ground(ch, a, board, grade):
     return (out, got) if kept else (board, grade)
 
 
+def _as_drawn(grade):
+    """{'nets': {net: why, where}, 'said': [in words]} of the nets no route can join as the board of GRADE is drawn (check_connected's as_drawn)"""
+    return (grade or {}).get('as_drawn') or {}
+
+
 def join_by_kicad(ch, a, board, grade):
     """KICAD HAS THE LAST WORD on what is joined on BOARD, the board to ship. Our grade reads a pour off a model of its fill,
     and a net can be whole there and open in KiCad: a thermal pad's ring cuts the pour in two, two pours of one rank lie over
     one another, a neck is a hair too thin. The nets KiCad's own check finds unconnected that the grade calls whole go through
-    route.py once more, alone and with nothing ripped; it asks KiCad for their links and lays them. (the board to ship, its
+    route.py once more, alone and with nothing ripped; it asks KiCad for their links and lays them. Not those that no track can
+    join as the board is drawn (`_as_drawn`): a pad on another net's, beside the board, on another board. (the board to ship, its
     grade, what KiCad finds unconnected on it {net: links}, None where there is no KiCad): with them joined, or BOARD as it
     was where the step failed, KiCad finds no fewer or the board grades worse"""
     ch.end_step()
     links = ch.kicad_links(board)
-    nets = sorted(set(links or ()) - set(grade['open_nets'] if grade else ()))
+    nets = sorted(set(links or ()) - set(grade['open_nets'] if grade else ()) - set(_as_drawn(grade).get('nets', ())))
     if not nets:
         ch.started.add('kicad_links')
         emit('AUTOROUTE_STEP', {'tag': 'kicad_links', 'tool': 'route', 'parent': None, 'state': 'skipped', 't': round(time.time(), 3),
@@ -1721,15 +1727,17 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
 _CONN_PROBE = (
     "import contextlib, io, json, sys\n"
     "sys.path.insert(0, sys.argv[1])\n"
-    "from check_connected import run_connectivity_check\n"
+    "from check_connected import as_drawn_said, run_connectivity_check\n"
+    "drawn = {}\n"
     "with contextlib.redirect_stdout(io.StringIO()):\n"
-    "    issues = run_connectivity_check(sys.argv[2], quiet=True)\n"
+    "    issues = run_connectivity_check(sys.argv[2], quiet=True, as_drawn=drawn)\n"
     "print('AUTOROUTE_OPEN: ' + json.dumps(sorted({i['net_name'] for i in issues"
     " if i.get('net_name')})))\n"
     "print('AUTOROUTE_JOINS: %d' % sum(max(1, (i.get('num_components') or 2) - 1) for i in issues"
     " if i.get('net_name')))\n"
     "print('AUTOROUTE_UNJUDGED: ' + json.dumps({i['net_name']: ', '.join(sorted({'%s (%s)' % tuple(p) for p in i['unread_pours']}))"
-    " for i in issues if i.get('unjudged_pads')}))\n")
+    " for i in issues if i.get('unjudged_pads')}))\n"
+    "print('AUTOROUTE_AS_DRAWN: ' + json.dumps({'nets': drawn, 'said': as_drawn_said(drawn)}))\n")
 
 
 #: Prints what KiCad's own check finds unconnected on a board (kicad_oracle.links_on_the_board), {net: links} as one JSON
@@ -2071,6 +2079,7 @@ class Chain(ChainEvents):
         self.timing = None          # (how far from its strobe or clock the farthest net of each DDR group arrives there, memory_timing)
         self.rules_held = {}        # ({net: {(rule, kind): the row}} of the rules of the board a step left it open at: design_rules.held_open_rows)
         self.unjudged = {}          # ({net: its pour, and why no model of it could be made} of the last grade's open nets nobody could judge)
+        self.as_drawn = {}          # ('nets': {net: why and where} that no route can join as the board is drawn, 'said': in words, of the last grade)
         # the chain input's declared minimum clearance, which a relaxed
         # class is measured against (#2060)
         self.board_min = declared_min_clearance(baseline) if baseline else None
@@ -2109,6 +2118,8 @@ class Chain(ChainEvents):
             if asked is not None:
                 return asked
         self.unjudged = blind
+        w = re.search(r'^AUTOROUTE_AS_DRAWN: (\{.*\})$', r.stdout, re.M)
+        self.as_drawn = json.loads(w.group(1)) if w else {}
         return nets, int(j.group(1)) if j else len(nets)
 
     def kicad_links(self, board):
@@ -2155,6 +2166,7 @@ class Chain(ChainEvents):
         ungraded = ungraded_rule_names(d)
         return {'open': len(open_nets), 'open_nets': open_nets, 'joins': joins, 'drc': int(d['violations']),
                 'unjudged': dict(self.unjudged),
+                'as_drawn': dict(self.as_drawn),
                 'drc_by_type': dict(d.get('by_type') or {}),
                 'drc_items': _named_items(d),
                 # #2060: what the count is not -- the .kicad_dru rules it
@@ -4364,6 +4376,8 @@ def main():
                'kicad_links': links,
                # the open nets nobody could judge, {net: its pour, and why no model of it could be made}
                'unjudged': grade.get('unjudged', {}) if grade else None,
+               # the nets that count as joined though KiCad links them, for no route can join them as the board is drawn
+               'as_drawn': _as_drawn(grade) if grade else None,
                'drc': grade['drc'] if grade else None,
                'drc_items': grade['drc_items'] if grade else None,
                # #2060: `drc` is check_drc's count at the classes the board
@@ -4418,7 +4432,9 @@ def main():
         for words in sorted({held_words(rows) for rows in summary['held_open'].values()}):
             print(f"AUTOROUTE: left open, no way found within the board's rules ({words}): "
                   + ', '.join(n for n, rows in summary['held_open'].items() if held_words(rows) == words), flush=True)
-        unseen = {n: k for n, k in (links or {}).items() if n not in grade['open_nets']}
+        for line in _as_drawn(grade).get('said', ()):
+            print('AUTOROUTE: ' + line, flush=True)
+        unseen = {n: k for n, k in (links or {}).items() if n not in grade['open_nets'] and n not in _as_drawn(grade).get('nets', ())}
         if unseen:
             print("AUTOROUTE: KiCad finds unconnected what our check calls whole: "
                   + ', '.join(f"{n} ({k} link(s))" for n, k in sorted(unseen.items())), flush=True)

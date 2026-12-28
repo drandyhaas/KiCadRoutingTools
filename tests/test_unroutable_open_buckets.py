@@ -20,6 +20,11 @@ as an open net; it is named in a line of its own instead:
      between two LIVE ends counts too, unlabelled (control). The KiCad oracle
      is stubbed here, as the suite image has none.
 
+  3. HANDED ON -- a caller that gives `as_drawn` gets each such net (and those
+     with a pad beside the board, between two boards of the file, or of one
+     auto-name on several parts) with the reason and the pads, and
+     `as_drawn_said` has them in words, as the autorouter ends with them.
+
 `ab_replay_grade` records `nets_overlap` outside `nets_incomplete`, and
 `nets_art` inside it.
 
@@ -170,6 +175,37 @@ def check_overlap(td):
        f'incomplete={incomplete}')
 
 
+def check_as_drawn(td):
+    print('the nets no route can join as the board is drawn, handed on with the reason:')
+    from check_connected import as_drawn_said, run_connectivity_check
+    drawn, opens = {}, []
+    for name, parts in (('one', [
+            _pad('R1', 5, 4, 'OVL'), _pad('R2', 20, 4, 'OVL'), _pad('P1', 5.3, 4, 'OTHER'),
+            _pad('P3', 5.3, 7, 'OTHER'), _track(5.3, 4, 5.3, 7, 'OTHER'),
+            # BESIDE: whole on the board, its third pad beside it
+            _pad('R3', 5, 12, 'BESIDE'), _pad('R4', 20, 12, 'BESIDE'), _track(5, 12, 20, 12, 'BESIDE'), _pad('R5', 35, 12, 'BESIDE'),
+            _pad('R6', 5, 16, 'WHOLE'), _pad('R7', 20, 16, 'WHOLE'), _track(5, 16, 20, 16, 'WHOLE'),
+            _pad('R8', 25, 4, 'OPEN'), _pad('R9', 25, 14, 'OPEN'),
+            # one auto-name on two parts' unconnected pins
+            _pad('X1', 12, 8, 'unconnected-(X-Pad1)'), _pad('X2', 20, 8, 'unconnected-(X-Pad1)')]), ('two', [
+            # LINK: a pad on each of the file's two boards
+            _edge(40, 0, 60, 0), _edge(60, 0, 60, 20), _edge(60, 20, 40, 20), _edge(40, 20, 40, 0),
+            _pad('J1', 25, 16, 'LINK'), _pad('J2', 45, 16, 'LINK')])):
+        board = write_board(os.path.join(td, name + '.kicad_pcb'), parts)
+        with contextlib.redirect_stdout(io.StringIO()):
+            opens += [i['net_name'] for i in run_connectivity_check(board, quiet=True, as_drawn=drawn)]
+    ok('OPEN alone counts as open', opens == ['OPEN'], str(opens))
+    ok('each other one with its reason and its pads', drawn == {
+        'OVL': {'why': 'overlap', 'at': ['R1.1 x P1.1']}, 'BESIDE': {'why': 'off_board', 'at': ['R5.1']},
+        'LINK': {'why': 'boards', 'at': []}, 'unconnected-(X-Pad1)': {'why': 'no_connect', 'at': []}}, str(drawn))
+    said = as_drawn_said(drawn)
+    ok('in words: a line for each reason, the net and the pad in it', len(said) == 4 and 'OVL (R1.1 x P1.1)' in said[0]
+       and 'short' in said[0] and 'BESIDE (R5.1)' in said[1] and said[2].endswith('LINK') and '1 net(s)' in said[3], str(said))
+    many = as_drawn_said({f'N{k:02d}': {'why': 'off_board', 'at': [f'R{k}.1', f'R{k}.2', f'R{k}.3']} for k in range(11)})
+    ok('of many nets the first eight, and how many more', len(many) == 1 and 'N07 (R7.1, R7.2, ...) and 3 more' in many[0], str(many))
+    ok('nothing to say: no line', as_drawn_said({}) == [])
+
+
 def check_art(td):
     print('art island (#659), KiCad oracle stubbed:')
     board = write_board(os.path.join(td, 'art.kicad_pcb'), [
@@ -213,6 +249,7 @@ def check_art(td):
 def main():
     with tempfile.TemporaryDirectory() as td:
         check_overlap(td)
+        check_as_drawn(td)
         check_art(td)
     print('PASS' if not failures else f'FAIL ({len(failures)}): {failures}')
     return 1 if failures else 0
