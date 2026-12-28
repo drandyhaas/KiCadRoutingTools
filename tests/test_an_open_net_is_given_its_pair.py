@@ -9,6 +9,7 @@ were laid again singly from end to end: of the 16 mm of a memory's clock pair on
 1. THE STRETCH (geometry_utils.stretch): what lies within 2 mm of a pad; a track is cut there, and what is left of it runs at its angle.
 2. WHO GIVES WAY (ways_on.ways_from), asked of a board file: a net that is free has its way; one that a pair runs round has it without that pair's
    stretch, and it is said whose, round which pad; one that other copper walls in has none; the pairs that are not in the way are not touched.
+   One that a pair walls in together with a track that another pass may lay elsewhere is given the pair only when no other pass is left.
    The board's own distance between holes counts: a via that it forbids is no way.
 3. IN THE FILE (autoroute.take_up_laid): the stretch goes, what is left of its tracks and every other copper stays, and that is said.
 4. THE LAST PASS (autoroute.route_passes): with every pass done and a net open that has a way only without such a stretch, one more goes on from
@@ -100,7 +101,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check('2. on the board as it stands the net that is free has a way, and the one that can dive; no other', alone == {'way': ['DIVE', 'FREE'], 'without': []}, alone)
     check('2. the one a pair runs round has one without that stretch, and it is said whose and where', got == {'way': ['DIVE', 'FREE', 'S'], 'without': [['P', 'N', [[5.0, 10.0]]]]}, got)
     check('2. ...asked for that net alone too, and for a net that has its way no pair is touched', ask(at, ['S'], PAIRS)['way'] == ['S'] and ask(at, ['FREE'], PAIRS) == {'way': ['FREE'], 'without': []})
-    check('2. ...and so for one with another net\'s track in its way as well', ask(at, ['BOTH'], PAIRS) == {'way': ['BOTH'], 'without': [['P', 'N', [[6.5, 15.0]]]]}, ask(at, ['BOTH'], PAIRS))
+    both = [ask(at, ['BOTH'], PAIRS, last=last) for last in (False, True)]
+    check('2. one with another net\'s track in its way as well: the pair stays while a pass is left that may lay that elsewhere, and gives way when none is',
+          both == [{'way': [], 'without': []}, {'way': ['BOTH'], 'without': [['P', 'N', [[6.5, 15.0]]]]}] and ask(at, ['S'], PAIRS, last=True) == ask(at, ['S'], PAIRS), both)
     check('2. ...nor for one that other copper walls in as well', ask(write(os.path.join(tmp, 'c.kicad_pcb'), COPPER + ring(5, 10, 0.6, 'WALL', ['F.Cu', 'B.Cu'], True)), ['S'], PAIRS) == {'way': [], 'without': []})
     check('2. a gap that a track fits through at a finer clearance alone is a way for a pass at that one, not at this: its own retries go no finer', [ask(at, ['GAP'], clearance=c)['way'] for c in (0.09, 0.15)] == [['GAP'], []])
     wide = write(os.path.join(tmp, 'd.kicad_pcb'), hole=0.5)
@@ -109,9 +112,9 @@ with tempfile.TemporaryDirectory() as tmp:
         shut = [WO.no_way(p, ['DIVE'], **SIZES) for p in (at, wide)]
     check('2. ...and the same question of what no order of routing closes knows it too', shut[0] == {} and list(shut[1]) == ['DIVE'], shut)
     with contextlib.redirect_stdout(io.StringIO()):
-        chain = AP.Chain(at, tmp).ways_from(at, asked, PAIRS, SIZES)
+        chain = AP.Chain(at, tmp).ways_from(at, asked, PAIRS, SIZES), AP.Chain(at, tmp).ways_from(at, ['BOTH'], PAIRS, SIZES, True)
         none = AP.Chain(at, tmp).ways_from(os.path.join(tmp, 'no such board'), asked, PAIRS, SIZES)
-    check('2. the chain has it from a child process, and no way where that fails', chain == got and none == {'way': [], 'without': []}, (chain, none))
+    check('2. the chain has it from a child process, and no way where that fails', chain == (got, both[1]) and none == {'way': [], 'without': []}, (chain, none))
 
     # ---- 3
     long_ = [((2, 3), (2, 9.8), 'F.Cu', 'P', False), ((2, 9.8), (15, 9.8), 'F.Cu', 'P', False)]
@@ -147,8 +150,8 @@ class Scripted(AP.ChainEvents):
     def accept(self, out):
         self.cur = out or self.cur
 
-    def ways_from(self, board, nets, pairs, sizes):
-        self.asked.append((board, tuple(nets), tuple(pairs), sizes))
+    def ways_from(self, board, nets, pairs, sizes, last=False):
+        self.asked.append((board, tuple(nets), tuple(pairs), sizes, last))
         return self.ways.get(board, {'way': [], 'without': []})
 
 
@@ -178,7 +181,7 @@ check('4. every pass is done and a pair stands in the way: one more goes on from
 check('4. ...of what the pair step laid, round each of the pads, and that is said', [t[:4] for t in taken] == [("the pair step's", 'route_p2', ['A_P', 'A_N'], {'A_P': [(5, 10), (7, 10)], 'A_N': [(5, 10), (7, 10)]})]
       and 'A_P/A_N' in taken[0][4], taken)
 check('4. ...asked for the nets that are open there, with the pairs the pair step laid coupled, at the sizes of the pass',
-      ch.asked == [('route_p2', ('S',), (('A_P', 'A_N'), ('B_P', 'B_N')), dict(track=0.12, clearance=0.12, via=0.45, drill=0.2, grid=0.1))], ch.asked)
+      ch.asked == [('route_p2', ('S',), (('A_P', 'A_N'), ('B_P', 'B_N')), dict(track=0.12, clearance=0.12, via=0.45, drill=0.2, grid=0.1), True)], ch.asked)
 its = lambda t, flag, n: args[t][args[t].index(flag) + 1:][:n]                                           # noqa: E731
 check('4. ...at the arguments of a second pass, with leave to rip no pair', args['route_last'][2:] == args['route_p2'][2:] and its('route_last', '--rip-existing-nets', 2) == ['C_P', '--layers'], args['route_last'])
 for what, grade, ships in (('fewer nets open: it ships', g(), 'route_last'), ('as many: the pair stays whole', g('T'), 'route_p2'), ('as many, one violation less: the pair stays whole', g('T', drc=0), 'route_p2')):

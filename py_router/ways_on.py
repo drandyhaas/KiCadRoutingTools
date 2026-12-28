@@ -745,10 +745,12 @@ def _of_file(board, nets, track, via, drill, clearance, grid, own_rules=False):
         yield pcb, config
 
 
-def ways_from(board, nets, pairs=(), **sizes):
+def ways_from(board, nets, pairs=(), last=False, **sizes):
     """{'way': [of those NETS of a board file the ones that have a way ON IT AS IT STANDS at those SIZES, all their pieces], 'without': [[P, N, [[x, y]]], ..]}: MAY A PASS GO ON FROM THIS
     BOARD? One that starts there joins a net with such a way and as good as never one without. Pieces of a net that cannot meet may do so without the stretch of a pair that stands
-    round a pad of theirs: of PAIRS, [(P, N)] by name, those with copper that near it are asked for theirs, the nearest first, then all together. 'without': whose stretch, round which pad"""
+    round a pad of theirs: of PAIRS, [(P, N)] by name, those with copper that near it are asked for theirs, the nearest first, then all together. 'without': whose stretch, round which pad.
+    That is asked for a net that has no way past what no pass moves either, those pairs whole; with LAST, no other pass being left, for any net: where other tracks are in its way as well
+    as the pair, the step laid anew joined one in two with the pair whole"""
     out = {'way': [], 'without': []}
     with _of_file(board, nets, **sizes) as (pcb, config):
         marks = dict.fromkeys(pcb.pads_by_net, 0)       # ({net: a mark, another once its copper has changed}: the maps look at that net again)
@@ -781,7 +783,7 @@ def ways_from(board, nets, pairs=(), **sizes):
                     return
                 lay(*was, own)
         for n in [n for n in ways.nets if pcb.nets[n].name in nets]:
-            groups = sorted(([(q.global_x, q.global_y) for p in g for q, _on in p.pads] for g in (rooms(n) if pairs else ())), key=len)
+            groups = sorted(([(q.global_x, q.global_y) for p in g for q, _on in p.pads] for g in (rooms(n) if pairs and (last or len(ways.apart(n)) > 1) else ())), key=len)
             for at in [at for g in groups if len(g) <= FEW for at in g]:
                 left = len(rooms(n))
                 if left < 2:

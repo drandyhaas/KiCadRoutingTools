@@ -105,12 +105,13 @@ congestion before the router starts:
                    PLANE_FALLBACK_COST (after a kept bus step every step
                    prices them so, the first pass too, and these passes the
                    ground's at GROUND_AFTER_BUS_COST: the bus step's lanes
-                   cross the planes); then, while nets stay open, the same
-                   two passes from the step's start at each narrower size
-                   rung, shipping the best pass; with a net open after all of
-                   them that a pair keeps from its only way, one more from the
-                   best board without the stretch of the pair round that pad
-                   (route_passes); where the board to ship has a net open after
+                   cross the planes); then, while nets stay open, at each
+                   narrower size rung one pass from the best board so far, where
+                   a net still open has a way there as it stands, and the same
+                   two passes from the step's start, shipping the best pass;
+                   a pair that keeps a net from its only way gives way with the
+                   stretch round that pad (route_passes); where the board to
+                   ship has a net open after
                    the supplies are poured as well, the best of another start,
                    whose open nets that step may join (ship_by_supplies)
 
@@ -2079,7 +2080,7 @@ class ChainEvents:
         """Chain.no_way; a scripted chain has no board to ask."""
         return {}
 
-    def ways_from(self, board, nets, pairs, sizes):
+    def ways_from(self, board, nets, pairs, sizes, last=False):
         """Chain.ways_from, likewise"""
         return {'way': [], 'without': []}
 
@@ -2236,11 +2237,12 @@ class Chain(ChainEvents):
             self.asked_ways.update({**dict.fromkeys(new), **why})
         return {n: self.asked_ways[n] for n in nets if self.asked_ways.get(n)}
 
-    def ways_from(self, board, nets, pairs, sizes):
+    def ways_from(self, board, nets, pairs, sizes, last=False):
         """{'way': [those of NETS, open on BOARD, that have a way on it as it stands at SIZES], 'without': [[P, N, [[x, y]]], ..]: the
-        PAIRS whose stretch round that pad is taken up for it} (ways_on.ways_from). No way where the question fails"""
+        PAIRS whose stretch round that pad is taken up for it} (ways_on.ways_from; LAST: no other pass is left). No way where the question
+        fails"""
         self.say('Which of the open nets have a way on the best board...')
-        return self._ways('ways_from', board, [list(nets), [list(p) for p in pairs]], sizes) or {'way': [], 'without': []}
+        return self._ways('ways_from', board, [list(nets), [list(p) for p in pairs], last], sizes) or {'way': [], 'without': []}
 
     def _ways(self, what, board, args, sizes):
         """the answer of that question of ways_on about BOARD, asked in a child (_WAY_PROBE); None where it fails, which is said"""
@@ -2568,6 +2570,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
     rungs = size_rungs(a)
     for k, (r, tags) in enumerate(zip(route_rungs(a), route_tags(a))):
         if k:
+            row(on_tag(tags), 'route', f"route the nets still open at the {r['name']} sizes ({rung_text(r)}), from the best board so far",
+                'only where one of them has a way there as it stands, or without the stretch of a differential pair that walls it in '
+                '(ways_on.ways_from); every other net keeps the wider sizes', optional=True)
             row(tags[0], 'route',
                 f"route every net again at the {r['name']} sizes ({rung_text(r)})",
                 'only while nets stay open after the wider sizes; from the board '
@@ -3849,6 +3854,11 @@ def route_tags(a):
 LAST_PASS = 'route_last'        # the pass from the best board once every other is done (route_passes)
 
 
+def on_tag(tags):
+    """The tag of the pass a narrower rung begins with, from the best board so far (TAGS: the rung's, route_tags)"""
+    return f'{tags[0]}_on'
+
+
 def _later_args(args, given=None):
     """A route pass after a rung's first, as the environment has it, else as
     the chain's own settings (GIVEN: Chain.env, read only for a name the
@@ -3908,17 +3918,27 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     ripped and routed again on their own. Returns (chain, best board or None,
     its grade or None).
 
+    FIRST FROM THE BEST BOARD. A narrower rung begins with a pass that goes on
+    from the best board so far, where one of the nets open on it has a way there
+    at the rung's sizes, as it stands (Chain.ways_from): such a pass joins it in
+    the time of a second pass, and leaves every other net at the wider sizes.
+    Where none has, no pass from there joined any, and the step is routed anew
+    at once. The number of open nets tells nothing: one of nine was as soon
+    joined as one alone, and seven could be none.
+
     A PAIR IS NOT WORTH A NET, BUT ONLY THE STRETCH OF IT THAT IS IN THE WAY.
     PAIRS: {'laid': the nets (P, N) of each pair the pair step laid coupled,
     'before': the board that step was given}; with --finish the pairs of the
     chain before this one, and the board it started from, where --given names
     it. No pass moves a routed pair.
-    When every pass is done and a net has a way from the best board only without
-    the stretch of a pair round one of its pads (Chain.ways_from,
-    geometry_utils.stretch), that stretch is taken up, and one last pass at the
-    finest sizes goes on from there: it joins the pair's two lines with every
-    other net. Its board ships only with fewer open nets; as many, and the pair
-    stays whole."""
+    Where a net has a way from the best board only without the stretch of a pair
+    round one of its pads (geometry_utils.stretch), that stretch is taken up, and the
+    pass joins the pair's two lines there with every other net. Such a board
+    ships only with fewer open nets; as many, and the pair stays whole. Before a
+    rung is routed anew that is done only for a net that no order of routing
+    joins with the pair in place: of the others the step laid anew joined one in
+    two with the pair whole. When every pass is done, from the best board of
+    all, for any."""
     rungs = route_rungs(a)
     tags = route_tags(a)
 
@@ -3981,7 +4001,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     def skip_from(k, i, why):
         """Skip rung K's passes from I on, and every later one."""
         for j in range(k, len(tags)):
-            for tag in tags[j][i if j == k else 0:]:
+            for tag in ([on_tag(tags[j])] if j > max(k, 0) else []) + tags[j][i if j == k else 0:]:
                 ch.skip(tag, why)
         ch.skip(LAST_PASS, why)
     finest = dict(track=min(r['track'] for r in rungs), clearance=min(r['clearance'] for r in rungs),
@@ -4086,35 +4106,48 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                f"sizes, not above {os.path.basename(best[1])}",
                         grade=g, kept=False)
         return True
+    tried = set()                      # (the boards a pass went on from, as goes_on made them, and the sizes)
 
-    def goes_on(r, tag):
-        """ONE PASS FROM THE BEST BOARD OF ALL at R's sizes, without the stretches of the pairs that keep a net open on it from its
-        way; none where there is no such pair"""
+    def goes_on(r, tag, last=False):
+        """ONE PASS FROM THE BEST BOARD OF ALL at R's sizes, where that gives a net open on it a way; without the stretches of
+        pairs that keep one from it. LAST: every other pass being done, only for such a stretch, and that of any net. The grade of what
+        it laid where that is the best board now, else None"""
         if best is None or best[0] is None:
             ch.skip(tag, 'there is no graded board to go on from')
-            return
+            return None
         g0, board = best
         ways = ch.ways_from(board, g0['open_nets'], (pairs or {}).get('laid') or (), dict(
             track=r['track'], clearance=r['clearance'], via=r.get('via', a['via']), drill=r.get('drill', a['drill']), grid=a['grid'],
-            **({'own_rules': True} if a.get('board_rules') else {})))
-        if not ways['without']:
-            ch.skip(tag, 'no pair stands in the way of a net left open')
-            return
+            **({'own_rules': True} if a.get('board_rules') else {})), last)
+        it = (board, r['track'], r['clearance'], r.get('via'), json.dumps(ways['without']))
+        why = ('no net left open has a way on the best board as it stands' if not ways['way'] else
+               'no pair stands in the way of a net left open' if last and not ways['without'] else
+               'a pass at these sizes went on from there before' if it in tried else
+               'the next pass starts from that board' if board == start and not ways['without'] else '')
+        if why:
+            ch.skip(tag, why)
+            return None
+        tried.add(it)
         print(f"  {', '.join(ways['way'][:6])}{', ..' * (len(ways['way']) > 6)}: a way on {os.path.basename(board)} at these sizes "
               f"({rung_text(r)}): a pass goes on from there", flush=True)
-        near = {}
-        for p, n, at in ways['without']:
-            for x in (p, n):
-                near.setdefault(x, []).extend(map(tuple, at))
-        words = ', '.join(dict.fromkeys(f"{p}/{n}" for p, n, _at in ways['without']))
-        ch.cur = take_up_laid(ch, pairs['before'], board, list(near), 'pair_stretches', 'diffpairs', near=near, said=lambda _nets, n_s, n_v: (
-            f"{words}: the stretch round a pad of a net left open taken up ({n_s} track(s), {n_v} via(s)), which has a way only without "
-            f"it; the pass from the best board joins the two lines there again"))
+        if ways['without']:
+            near = {}
+            for p, n, at in ways['without']:
+                for x in (p, n):
+                    near.setdefault(x, []).extend(map(tuple, at))
+            words = ', '.join(dict.fromkeys(f"{p}/{n}" for p, n, _at in ways['without']))
+            ch.cur = take_up_laid(ch, pairs['before'], board, list(near), 'pair_stretches', 'diffpairs', near=near, said=lambda _nets, n_s, n_v: (
+                f"{words}: the stretch round a pad of a net left open taken up ({n_s} track(s), {n_v} via(s)), which has a way only without "
+                f"it; the pass from the best board joins the two lines there again"))
+        else:
+            ch.cur = board
         out = route_pass(_later_args(base_for(r) + ['--layers', *L, '--layer-costs', *[
             str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in rung_costs(a, r, L, costs)]], getattr(ch, 'env', None)), tag)
         g = graded(out) if out else None
-        if g is not None and kept(g, out, tag, (g0, board), fewer=True):
-            ch.starts.append((g, out))
+        if g is None or not kept(g, out, tag, (g0, board), fewer=bool(ways['without'])):
+            return None
+        ch.starts.append((g, out))
+        return g
     done, ch.starts = False, []        # (STARTS: the best board of every rung and its grade: ship_by_supplies)
     for k, r in enumerate(rungs):
         layer_costs = rung_costs(a, r, L, costs)
@@ -4123,10 +4156,15 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             why = (f"it routes as the {rungs[k - 1]['name']} sizes did: every net "
                    f"class is at or under {r['clearance']:g} mm already")
             print(f"  {r['name']} sizes not routed: {why}", flush=True)
-            for tag in tags[k]:
+            for tag in [on_tag(tags[k]), *tags[k]]:
                 ch.skip(tag, why)
             continue
         if k:
+            g = goes_on(r, on_tag(tags[k]))
+            if g and g['open'] == 0:
+                skip_from(k, 0, 'no open net left')
+                done = True
+                break
             # the narrower rung routes the whole step again, from its start
             print(f"  {len(best[0]['open_nets']) if best and best[0] else '?'} net(s) "
                   f"open: routing every net again at the {r['name']} sizes ({rung_text(r)})", flush=True)
@@ -4197,7 +4235,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             skip_from(k + 1, 0, 'no route pass at these sizes produced a graded board')
             break
     else:
-        goes_on(rungs[-1], LAST_PASS)
+        goes_on(rungs[-1], LAST_PASS, last=True)
     ch.end_step()
     if best:
         ch.accept(best[1])
