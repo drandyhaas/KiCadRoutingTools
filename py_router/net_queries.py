@@ -4112,6 +4112,48 @@ def diff_pairs_selected(pcb_data: PCBData, patterns: List[str]) -> Dict[str, Dif
     return find_differential_pairs(pcb_data, [literal_net_pattern(n) for n in names])
 
 
+# Match whole words, allowing a channel number after a USB marker.
+_POLARITY_WORD = re.compile(
+    r'(?<![A-Za-z0-9])(?:D(?:PLUS|MINUS|[PMN])(?=[0-9]*(?![A-Za-z0-9]))|[PN](?![A-Za-z0-9]))',
+    re.IGNORECASE)
+
+
+def near_miss_diff_pairs(pcb_data: PCBData, patterns=None) -> List[Tuple[str, str, Optional[Tuple[str, str]]]]:
+    """Return (P net, N net, suggested names) for unmatched polarity words.
+
+    A bank pin can carry a polarity without being routed as a pair. Warn only,
+    and omit the suggestion if another net already uses either name.
+    """
+    names = board_net_names(pcb_data)
+    paired = {n for pair in find_differential_pairs(pcb_data, ['*']).values()
+              for n in (pair.p_net_name, pair.n_net_name)}
+    halves = defaultdict(lambda: {'P': [], 'N': []})
+    for name in names - paired:
+        if name.startswith(('Net-(', 'unconnected-(')):
+            continue
+        for m in _POLARITY_WORD.finditer(name, name.rfind('/') + 1):
+            word = m.group().upper()
+            polarity = 'P' if word in ('P', 'DP', 'DPLUS') else 'N'
+            halves[name[:m.start()], word.startswith('D'), name[m.end():]][polarity].append(name)
+    out = []
+    for (head, usb, tail), half in sorted(halves.items()):
+        if len(half['P']) != 1 or len(half['N']) != 1:
+            continue
+        p, n = half['P'][0], half['N'][0]
+        if patterns and not any(matches_net_filter(net, patterns, names) for net in (p, n)):
+            continue
+        sep = head[-1] if head[-1:] in ('_', '-', '.') else '_'
+        stem = head.rstrip('_-.')
+        stem += tail if stem and not stem.endswith('/') else tail.lstrip('_-.')
+        if not stem or stem.endswith('/'):
+            continue
+        prefix = stem + sep + ('D' if usb else '')
+        new = (prefix + 'P', prefix + 'N')
+        taken = any(net in names and net not in (p, n) for net in new)
+        out.append((p, n, None if taken else new))
+    return out
+
+
 def find_single_ended_nets(
     pcb_data: PCBData,
     patterns: List[str],

@@ -363,6 +363,10 @@ from net_queries import diff_pair_copper
 rec = diff_pair_copper(pcb, p_id, n_id)   # coupled_mm, uncoupled_mm, skew_mm, layers_p/_n
 ```
 
+Run `python3 -X utf8 py_tools/route_review.py board.kicad_pcb` to see the
+least coupled pairs, their skew and via counts, and modeled impedance per
+layer when the board has a stackup. It also lists vias in SMD pads by net.
+
 - **Coupling**: a pair the plan routed coupled must show coupled copper. In a
   route_diff log, `JSON_SUMMARY.uncoupled_diff_pairs` (outcome `uncoupled`)
   lists pairs routed whose shipped copper is not coupled (a coupled run under

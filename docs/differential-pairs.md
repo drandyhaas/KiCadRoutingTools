@@ -46,6 +46,12 @@ convention. For example `/CLK+` pairs with `/CLK-` but never with an unrelated
 boards that mix conventions (e.g. an LVDS input pair `CLK+`/`CLK-` alongside a
 single-ended inverted output `CLK_N`) from producing corrupted pairs.
 
+`route_diff.py` warns when a selected net looks like half of an unrecognized
+pair. For example, `/USB_DP_MCU` and `/USB_DM_MCU` put the polarity in the
+middle. If these nets form a pair, rename them to `/USB_MCU_DP` and
+`/USB_MCU_DN` in the schematic and update the board. Both KiCad and the
+router recognize these suffixes. The warning omits names already in use.
+
 ## Usage
 
 Use `route_diff.py` for differential pair routing. All nets specified are treated as differential pairs:

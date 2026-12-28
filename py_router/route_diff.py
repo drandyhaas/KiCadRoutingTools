@@ -64,7 +64,7 @@ from net_queries import (
     compute_mps_net_ordering, find_pad_nearest_to_position,
     expand_net_patterns, matches_diff_pair_patterns,
     resolve_gnd_net_id, gnd_candidate_names, filter_routable_nets,
-    literal_net_patterns, board_net_names
+    literal_net_patterns, board_net_names, near_miss_diff_pairs
 )
 from impedance import calculate_layer_widths_for_impedance, print_impedance_routing_plan
 from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
@@ -658,6 +658,18 @@ def _pair_patterns(pcb_data, net_names):
     caller passes ('DPA_*') stays a glob. The CLI expands its globs before
     the call, so every name it passes is a literal already."""
     return literal_net_patterns(list(net_names), board_net_names(pcb_data))
+
+
+def _warn_near_misses(pcb_data, patterns):
+    misses = near_miss_diff_pairs(pcb_data, patterns)
+    limit = 10
+    for p, n, rename in misses[:limit]:
+        fix = (f"rename {p} to {rename[0]} and {n} to {rename[1]}" if rename else
+               "rename them to one base name with _P and _N at the end")
+        print(f"WARNING: {p} and {n} look like a differential pair, but route_diff does not pair them. "
+              f"If they are one, {fix}.")
+    if len(misses) > limit:
+        print(f"WARNING: {len(misses) - limit} more possible differential pairs not shown.")
 
 
 def _retry_members(pcb_data, net_names):
@@ -1786,7 +1798,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     config.coupled_pair_clearances = _coupled_map
 
     # Find differential pairs from all provided nets
-    diff_pairs: Dict[str, DiffPairNet] = find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names))
+    pair_patterns = _pair_patterns(pcb_data, net_names)
+    diff_pairs: Dict[str, DiffPairNet] = find_differential_pairs(pcb_data, pair_patterns)
+    _warn_near_misses(pcb_data, pair_patterns)
     diff_pair_net_ids = set()  # Net IDs that are part of differential pairs
 
     # Detect AC-coupled XNets (#196): differential pairs split into two base-named

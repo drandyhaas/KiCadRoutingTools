@@ -29,6 +29,10 @@ placement pass that moves parts and routes again:
                    about the footprint origin, which is pad 1 on a
                    through-hole axial, so it swings the body by the pitch
                    instead (#1322).
+  VIAS IN PADS     vias whose barrels overlap same-net SMD pads, grouped by net.
+  PAIRS            routed differential pairs, least coupled first. Shows P/N
+                   skew, via counts and, with a stackup, modeled differential
+                   impedance per layer.
 
     python3 -X utf8 py_tools/route_review.py routed.kicad_pcb
     python3 -X utf8 py_tools/route_review.py routed.kicad_pcb --top 12 --json review.json
@@ -39,7 +43,7 @@ What to do about each finding is in
 """
 #: #937 registry: which door(s) show this tool, and whether it changes
 #: the board. Read by krt_registry.py -- by AST, never imported.
-KRT_TOOL = {'scope': ['placement', 'combined'], 'kind': 'instrument'}
+KRT_TOOL = {'scope': ['placement', 'routing', 'combined'], 'kind': 'instrument'}
 
 import _path  # noqa: F401  (py_tools -> py_router/py_placer on sys.path)
 
@@ -53,6 +57,7 @@ import sys
 from collections import defaultdict
 
 from kicad_parser import parse_kicad_pcb, pour_zones  # noqa: E402
+from net_queries import pad_label  # noqa: E402
 from placement.grouping import BoardView  # noqa: E402
 
 
@@ -83,9 +88,49 @@ def _seg_len(s):
     return math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
 
 
+def _pairs(pcb, pcb_file, tracks, vias):
+    """The board's routed differential pairs, the least coupled first."""
+    from check_impedance import shipped_impedance
+    from design_rules import DesignRules
+    from diff_pair_custody import COUPLED_GAP_FACTOR, coupled_share, pair_length_mm
+    from net_queries import CopperIndex, diff_pair_copper, find_differential_pairs
+    from routing_defaults import DIFF_PAIR_GAP
+    by_net = defaultdict(list)
+    for s in tracks:
+        by_net[s.net_id].append(s)
+    rows = []
+    index = rules = None
+    for base, pair in find_differential_pairs(pcb, ['*']).items():
+        p, n = pair.p_net_id, pair.n_net_id
+        if p not in by_net or n not in by_net:
+            continue
+        if index is None:
+            index, rules = CopperIndex(pcb), DesignRules.from_project(pcb, pcb_file)
+        gap = rules.resolve('diff_pair_gap', rules.item_for_net(p, 'track'))
+        gap_min = gap.kicad_min if gap.kicad_min is not None else gap.min
+        gap_max = gap.max
+        if gap_max is None:
+            gap_max = round(COUPLED_GAP_FACTOR * (gap.opt or max(gap_min or 0.0, DIFF_PAIR_GAP)), 4)
+        rec = diff_pair_copper(pcb, p, n, gap_min, gap_max, index=index)
+        zdiff = {}
+        for layer in rec['coupled_by_layer']:
+            p_tracks = [s for s in by_net[p] if s.layer == layer]
+            ohms, _ = shipped_impedance(pcb, p_tracks, by_net[n], {'differential': True}, gap_max=gap_max)
+            if ohms:
+                zdiff[layer] = round(ohms, 1)
+        length = pair_length_mm(rec)
+        rows.append({'pair': base, 'p_net': pair.p_net_name, 'n_net': pair.n_net_name,
+                     'coupled_mm': round(rec['coupled_mm'], 1), 'length_mm': round(length, 1),
+                     'coupled_share': round(coupled_share(rec['coupled_mm'], length), 4),
+                     'gap_window_mm': [gap_min, gap_max], 'skew_mm': rec['skew_mm'],
+                     'vias': [vias[p], vias[n]], 'zdiff_ohm': zdiff})
+    return sorted(rows, key=lambda r: (r['coupled_share'], r['pair']))
+
+
 def review(pcb_file, cell=2.0, hot=0.5, top=8, pcb=None):
     """The review as a dict (the `--json` document)."""
     from check_connected import run_connectivity_check
+    from fab_notes import via_in_pad_sites
     from list_nets import board_default_netclass_clearance
     pcb = pcb if pcb is not None else parse_kicad_pcb(pcb_file)
     view = BoardView(pcb)
@@ -220,18 +265,31 @@ def review(pcb_file, cell=2.0, hot=0.5, top=8, pcb=None):
                                          ((fp.rotation or 0) + 180) % 360]})
     turned.sort(key=lambda t: (-t['saves_mm'], t['ref']))
 
+    # ---- vias in SMD pads, on any net
+    in_pads = defaultdict(list)
+    for v, pad in via_in_pad_sites(pcb.vias, pcb.pads_by_net):
+        in_pads[v.net_id].append(pad_label(pad))
+    vias_in_pads = sorted(({'net': name(nid), 'vias': len(pads), 'pads': sorted(set(pads))}
+                           for nid, pads in in_pads.items()), key=lambda r: (-r['vias'], r['net']))
+
+    pairs = _pairs(pcb, pcb_file, tracks, vias)
+
     return {'board': pcb_file, 'layers_with_signal': layers, 'pitch_mm': round(pitch, 3),
             'cell_mm': cell, 'hot': hot,
             'open_nets': opens, 'most_vias': by_vias, 'longest_detours': by_detour,
             'congested_areas': areas[:top], 'turned_parts': turned[:top],
+            'vias_in_pads': vias_in_pads[:top], 'diff_pairs': pairs[:top],
             'counts': {'open': len(opens), 'open_signal': sum(1 for o in opens if not o['poured']),
-                       'congested_areas': len(areas), 'turned_parts': len(turned)}}
+                       'congested_areas': len(areas), 'turned_parts': len(turned),
+                       'vias_in_pads': sum(r['vias'] for r in vias_in_pads),
+                       'diff_pairs': len(pairs)}}
 
 
 def _print(r):
     c = r['counts']
     print(f"route_review: {c['open']} open net(s), {c['open'] - c['open_signal']} of them poured; "
           f"{c['congested_areas']} congested area(s), {c['turned_parts']} turned part(s); "
+          f"{c['vias_in_pads']} via(s) in SMD pads, {c['diff_pairs']} routed pair(s); "
           f"signal layers {', '.join(r['layers_with_signal'])}, pitch {r['pitch_mm']} mm")
     if r['open_nets']:
         print("== open nets")
@@ -261,6 +319,19 @@ def _print(r):
             sx, sy, sr = t['swap_pose']
             print(f"   {t['ref']:6s} at ({t['x']}, {t['y']}) rot {t['rot']:g}: saves {t['saves_mm']} mm"
                   f"  -> place_pose BOARD OUT set {t['ref']} {sx} {sy} --rot {sr:g}")
+    if r['vias_in_pads']:
+        print("== vias in SMD pads (any net)")
+        for v in r['vias_in_pads']:
+            more = f", +{len(v['pads']) - 8} more" if len(v['pads']) > 8 else ''
+            print(f"   {v['net'][:36]:36s} vias {v['vias']:2d}  {', '.join(v['pads'][:8])}{more}")
+    if r['diff_pairs']:
+        print("== differential pairs (least coupled first)")
+        for d in r['diff_pairs']:
+            skew = '-' if d['skew_mm'] is None else f"{d['skew_mm']:.2f} mm"
+            ohms = ', '.join(f"{layer} {z:g}" for layer, z in d['zdiff_ohm'].items())
+            print(f"   {d['pair'][:36]:36s} coupled {d['coupled_mm']:.1f} of {d['length_mm']:.1f} mm"
+                  f" ({d['coupled_share']:.0%})  skew {skew}  vias {d['vias'][0]}/{d['vias'][1]}"
+                  + (f"  Zdiff {ohms} ohm" if ohms else ''))
 
 
 def main(argv=None):
