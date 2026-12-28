@@ -696,6 +696,24 @@ def _valid_polygon(ring):
     return None if g.is_empty else g
 
 
+def _area(ring, holes=None):
+    """A ring without its HOLES as shapely geometry, or None."""
+    g = _valid_polygon(ring)
+    for h in (holes or ()) if g is not None else ():
+        hole = _valid_polygon(h)
+        if hole is not None:
+            g = g.difference(hole)
+    return g
+
+
+def _shuts_pours(ko, layer) -> bool:
+    """Does the rule area KO (BoardInfo.keepouts) let no pour in on LAYER?"""
+    on = ko.get('layers') or ()
+    return not ko.get('copper_pour_allowed', True) and (
+        not on or layer in on or '*.Cu' in on
+        or layer in ('F.Cu', 'B.Cu') and ('F&B.Cu' in on or 'F&B' in on))
+
+
 def _pad_shape(pad, grow: float = 0.0):
     """The pad's copper outline in board space, grown by `grow`, as check_drc
     measures it: a round corner is round, a custom pad its polygons. A pad read
@@ -834,7 +852,13 @@ class PourSplitCheck:
     makes one edge-reaching part two) is read again in a window four times
     as wide, until it divides none or the window holds the whole piece. The
     change splits the pour when the net's pads fall into more groups after
-    it than before."""
+    it than before.
+
+    Where copper stood when that fill was made and stands no longer, the pour
+    fills again: a track pulled out of its stairs a moment ago gives the ground
+    beside it to the next one. Read as bare for good, the strip along one old
+    staircase was all the pour a check knew of beside a pair, and it refused the
+    pair the straight way for cutting that off."""
 
     WINDOW_MM = 1.0
     WINDOW_GROWTH = 4.0
@@ -871,6 +895,9 @@ class PourSplitCheck:
         self.source = None
         self.why = ''
         self._index = None
+        # {layer: ([track or via], [its box])}: what the fill was knocked out
+        # for and stands no longer, and those boxes as one array
+        self._gone, self._gone_box = None, {}
         self._copper: Dict[int, _NetCopper] = {}
         self._around = None         # (the tracks asked about, {..: [(window, copper)]})
         self._asking = False
@@ -940,6 +967,83 @@ class PourSplitCheck:
                                     for p in row['pads']], dtype=np.float64)
                           .reshape(-1, 3))
         self._index = idx
+        now = {id(it) for its in (self.pcb.segments, self.pcb.vias) for it in its}
+        self._gone = {L: ([], []) for L in layers}
+        for it in getattr(self.pcb, 'copper_read', None) or ():
+            if id(it) not in now:
+                self._gives_back(it)
+
+    def _gives_back(self, it):
+        """A track or a via that the fill may have been knocked out for is gone."""
+        from geometry_utils import via_copper_layers
+        if hasattr(it, 'layer'):
+            on, r = [it.layer], it.width / 2.0
+            xs, ys = (it.start_x, it.end_x), (it.start_y, it.end_y)
+        else:
+            on, r = via_copper_layers(it, list(self._gone)), it.size / 2.0
+            xs, ys = (it.x,), (it.y,)
+        for L in on:
+            if L in self._gone:
+                its, boxes = self._gone[L]
+                its.append(it)
+                boxes.append((min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r))
+
+    def _given_back(self, zone_net, layer, win, zone_clr):
+        """The ground in `win` where copper stood when the fill was made and
+        stands no longer, a hair wider than it was knocked out: a round end is
+        a polygon inside the circle here, in KiCad's fill one outside, and two
+        areas a few micrometres apart are not one. None where there is none."""
+        import shapely
+        if self._index is None:
+            self._build_index()
+        its, boxes = self._gone.get(layer) or ((), ())
+        if not its:
+            return None
+        b = self._gone_box.get(layer)
+        if b is None or len(b) != len(boxes):
+            b = self._gone_box[layer] = np.asarray(boxes, dtype=np.float64)
+        x0, y0, x1, y1 = win
+        zc = max(zone_clr, self._clearance(zone_net, layer))
+        pad = 2.0
+        out = []
+        for i in np.flatnonzero((b[:, 0] <= x1 + pad) & (b[:, 2] >= x0 - pad)
+                                & (b[:, 1] <= y1 + pad) & (b[:, 3] >= y0 - pad)).tolist():
+            it = its[i]
+            if it.net_id == zone_net:
+                continue
+            c = max(zc, self._clearance(it.net_id, layer)) + _TOUCH
+            u0, v0, u1, v1 = boxes[i]
+            if u0 - c <= x1 and u1 + c >= x0 and v0 - c <= y1 and v1 + c >= y0:
+                out.append(self._seg_shape(it, c) if hasattr(it, 'layer')
+                           else self._via_shape(it, it.size / 2.0 + c))
+        if not out:
+            return None
+        return shapely.intersection(shapely.union_all(out), self._may_fill(zone_net, layer))
+
+    def _may_fill(self, zn, layer):
+        """Where the net's pours on the layer fill once other copper leaves:
+        their outlines without their cut-outs, the areas that let no pour in
+        and the pours of other nets that come first."""
+        import shapely
+        got = self._outline.get((zn, layer))
+        if got is not None:
+            return got
+        on = [z for z, _bb in self.zones if z.layer == layer]
+        shut = [_area(ko.get('polygon') or (), ko.get('holes'))
+                for ko in getattr(self.pcb.board_info, 'keepouts', None) or ()
+                if _shuts_pours(ko, layer)]
+        parts = []
+        for z in on:
+            if z.net_id != zn:
+                continue
+            above = [_area(o.polygon, getattr(o, 'holes', None)) for o in on
+                     if o.net_id != zn and (o.priority or 0) > (z.priority or 0)]
+            g = _area(z.polygon, getattr(z, 'holes', None))
+            away = [x for x in shut + above if x is not None]
+            if g is not None:
+                parts.append(g.difference(shapely.union_all(away)) if away else g)
+        got = self._outline[zn, layer] = shapely.union_all(parts)
+        return got
 
     def commit(self, net_id, removed, added):
         """The chain was straightened: `removed` left the board, `added` is on
@@ -949,6 +1053,7 @@ class PourSplitCheck:
             self._build_index()
         if self._index is not None:
             for s in removed:
+                self._gives_back(s)
                 row = self._index.get(s.layer)
                 if row is not None and id(s) in row['pos']:
                     row['alive'][row['pos'][id(s)]] = False
@@ -970,8 +1075,11 @@ class PourSplitCheck:
         from routing_defaults import PLANE_MIN_THICKNESS
         pieces, zs = self._fill()[(zn, layer)], [z for z, _bb in self.zones if z.net_id == zn and z.layer == layer]
         half = max(z.min_thickness if z.min_thickness is not None else PLANE_MIN_THICKNESS for z in zs) / 2.0 - 0.005
-        ko = self._knockouts(zn, layer, pieces[k].bounds, max(float(z.clearance or 0.0) for z in zs), ())
-        left = pieces[k] if ko is None else pieces[k].difference(ko)
+        zclr = max(float(z.clearance or 0.0) for z in zs)
+        ko = self._knockouts(zn, layer, pieces[k].bounds, zclr, ())
+        back = self._given_back(zn, layer, pieces[k].bounds, zclr)
+        left = pieces[k] if back is None else shapely.union(pieces[k], back)
+        left = left if ko is None else left.difference(ko)
         parts = [shapely.intersection(shapely.buffer(p, half, quad_segs=4), left) for p in _eroded(left, half)]
         parts = [p for p in parts if not p.is_empty]
         if not parts:
@@ -1242,25 +1350,18 @@ class PourSplitCheck:
         legs_b = shapely.union_all([_seg_shape(s, clr) for s in removed])
         legs_a = shapely.union_all([_seg_shape(s, clr) for s in added])
         # Only copper the chain did not stand on can take fill away: with none
-        # of it on this piece, the piece after holds the piece before.
+        # of it on this piece, or on ground given back beside it, the piece
+        # after holds the piece before.
         shapely.prepare(P)
-        if not P.intersects(legs_a.difference(legs_b)):
+        new = legs_a.difference(legs_b)
+        back = self._given_back(zn, layer, legs_a.bounds, zclr)
+        if not P.intersects(new) and (back is None or not back.intersects(new)):
             return None
         # where the chain stood, the pour fills again inside its outline (the
         # fill the run started from may have been knocked out round it)
-        key = (zn, layer)
-        outline = self._outline.get(key)
-        if outline is None:
-            mine = [z for z, _bb in self.zones if z.net_id == zn and z.layer == layer]
-            outline = shapely.union_all([g for g in (_valid_polygon(z.polygon)
-                                                     for z in mine) if g is not None])
-            for z in mine:
-                for h in getattr(z, 'holes', None) or ():
-                    hole = _valid_polygon(h)
-                    if hole is not None:
-                        outline = outline.difference(hole)
-            self._outline[key] = outline
-        regrow = shapely.intersection(legs_b, outline)
+        regrow = shapely.intersection(
+            shapely.union_all([_seg_shape(s, clr + _TOUCH) for s in removed]),
+            self._may_fill(zn, layer))
         skip = {id(s) for s in removed}
         cu = self._copper.get(zn)
         if cu is None:
@@ -1280,6 +1381,9 @@ class PourSplitCheck:
             g = half + 0.05
             wx = (win[0] - g, win[1] - g, win[2] + g, win[3] + g)
             base = _in_box(P, *wx)
+            back = self._given_back(zn, layer, wx, zclr)
+            if back is not None:
+                base = _in_box(shapely.union(base, back), *wx)
             if base.is_empty:
                 return None
             ko = self._knockouts_kept(zn, layer, wx, zclr, skip)

@@ -1313,6 +1313,10 @@ class PCBData:
     # per-layer clearance rules. parse_kicad_pcb sets it from its argument;
     # build_pcb_data_from_board from board.GetFileName().
     source_path: str = ""
+    # The tracks and vias the board was read with, whatever became of them since:
+    # what stood in the pours when KiCad's fill of the source was made
+    # (pour_guard.PourSplitCheck). [] = unknown.
+    copper_read: List[object] = field(default_factory=list)
     # #424: callable returning {(net_name, layer): [island_polygon, ...]}
     # (the refill_islands result shape) for exact-fill consumers
     # (plane_fragility, anything wanting KiCad fill truth). None = refill
@@ -9259,6 +9263,7 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
         copper_groups=copper_groups,
         duplicate_references=_dups,
         source_path=os.path.abspath(filepath) if filepath else "",
+        copper_read=[*segments, *vias],
         paste_apertures=paste_apertures,
         graphic_copper_unmeasured=graphic_copper_unmeasured,
     )
@@ -11371,6 +11376,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
         net_id_to_name={net_id: net.name for net_id, net in nets.items()},
         # #498 parity with parse_kicad_pcb: sibling-file discovery (.kicad_dru)
         source_path=os.path.abspath(board.GetFileName()) if board.GetFileName() else "",
+        copper_read=[*segments, *vias],
         # #424: exact-fill consumers read the LIVE board, never a stale file
         exact_fill_provider=_live_fill,
         live_copy_provider=_live_copy,
