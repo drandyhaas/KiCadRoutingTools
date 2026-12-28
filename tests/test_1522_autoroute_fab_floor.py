@@ -132,12 +132,19 @@ def test_run_plan():
 
     want = str(a['clearance'])
     for kind, tag, args in runs:
-        got = (_values(args, '--clearance') + _values(args, '--clearance-ceiling')
-               + _values(args, '--diff-pair-gap'))
+        got = _values(args, '--clearance') + _values(args, '--clearance-ceiling')
+        gap, wide = _values(args, '--diff-pair-gap'), _values(args, '--track-width')
         if kind == 'diff':
+            got += gap
             want_here = {want, str(max(0.1, a['clearance']))}
         else:
             want_here = {want}
+            # (a fan-out's gap is no clearance: its pairs' tracks lie as far apart, middle to middle, as the pair step
+            # lays them, which goes on from their ends, however thin the fan-out draws them)
+            pitch = max(0.1, a['track']) + max(0.1, a['clearance'])
+            if gap:
+                expect(abs(float(gap[0]) + float(wide[0]) - pitch) < 1e-9,
+                       f"{tag}: its pairs' tracks {gap[0]} + {wide[0]} apart, middle to middle, as the pair step's {pitch:g}")
         expect(got and set(got) <= want_here,
                f"{tag}: clearance {got} is the floor {sorted(want_here)}")
         expect(kind != 'route' or '--class-track-widths' not in args,
