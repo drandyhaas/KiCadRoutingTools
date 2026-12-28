@@ -66,10 +66,11 @@ def bind(pcb_data, config) -> bool:
 @contextlib.contextmanager
 def lifted(pcb_data):
     """The board's pads without their openings for the block: for the last question a gap is asked. What was read off the
-    pads is read anew; a window cut inside the block shares the pads and keeps stores of its own
-    (plane_pad_tap.make_local_window)"""
+    pads is read anew, and so are the rescue's maps (net_rescue._pristine_rescue_map: none of them knows of the openings in it,
+    and one made with them would answer for a map without); a window cut inside the block shares the pads and keeps stores of
+    its own (plane_pad_tap.make_local_window)"""
     had = [(p, p.mask_reach) for ps in pcb_data.pads_by_net.values() for p in ps if getattr(p, 'mask_reach', 0.0)]
-    kept = pcb_data.__dict__.pop('_foreign_pad_arr_cache', None)
+    kept = {k: pcb_data.__dict__.pop(k, None) for k in ('_foreign_pad_arr_cache', '_rescue_map_cache')}
     for p, _r in had:
         p.mask_reach = 0.0
     try:
@@ -77,7 +78,7 @@ def lifted(pcb_data):
     finally:
         for p, r in had:
             p.mask_reach = r
-        pcb_data._foreign_pad_arr_cache = kept
+        pcb_data.__dict__.update(kept)
 
 
 def pad_rows(pcb_data, layer):
