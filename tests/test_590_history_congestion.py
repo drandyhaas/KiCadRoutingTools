@@ -308,9 +308,8 @@ def main():
     import inspect
     import rip_up_reroute
     src = inspect.getsource(rip_up_reroute.rip_up_net)
-    if src.count('record_rip') < 2:
-        failures.append('rip_up_net must record BOTH the whole-net and the '
-                        '#510 partial-leg rip')
+    if 'record_rip' not in src:
+        failures.append('rip_up_net must record the rip')
     import routing_context
     ctx_src = inspect.getsource(routing_context)
     if ctx_src.count('add_history_source') < 8:   # import + call per builder

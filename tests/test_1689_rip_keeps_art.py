@@ -7,10 +7,9 @@ copper GRAPHICS, so after the rip the art was gone for the rest of the run: no
 obstacle stamped it, no clearance gate measured it. Nothing lays art again and
 the writer leaves it in the file, so a later route crossed copper that ships.
 
-  1. end to end: a net whose only way across is through a pre-existing net rips
-     it (asserted from the run's own line), and its track does not cross the
-     art that net carried;
-  2. the partial rip: the branch chosen to rip never contains art.
+End to end: a net whose only way across is through a pre-existing net rips it
+(asserted from the run's own line), and its track does not cross the art that
+net carried.
 
     python3 tests/test_1689_rip_keeps_art.py
 """
@@ -25,8 +24,6 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 from kicad_parser import parse_kicad_pcb      # noqa: E402
 from check_drc import run_drc                 # noqa: E402
-from leg_rip import select_blocking_branch    # noqa: E402
-from routing_config import GridRouteConfig    # noqa: E402
 from run_utils import evidence                # noqa: E402
 
 FAILS = []
@@ -70,7 +67,7 @@ def main():
         out = os.path.join(tmp, 'out.kicad_pcb')
         board(src)
 
-        print("1. the wall is ripped; the art it carried stays an obstacle")
+        print("the wall is ripped; the art it carried stays an obstacle")
         r = subprocess.run(
             [sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route.py'),
              src, out, '--nets', 'B', '--rip-existing-nets', 'WALL', '--layers', 'F.Cu',
@@ -90,19 +87,6 @@ def main():
         wall = next(n for n, x in pcb.nets.items() if x.name == 'WALL')
         art = [s for s in pcb.segments if s.net_id == wall and getattr(s, 'graphic', False)]
         check("the art is still in the file", len(art) == 1, f"{len(art)} stroke(s)")
-
-        print("2. a partial rip's branch is never art")
-        pcb = parse_kicad_pcb(src)
-        wall = next(n for n, x in pcb.nets.items() if x.name == 'WALL')
-        cfg = GridRouteConfig(clearance=0.2, track_width=0.2, via_size=0.45,
-                              via_drill=0.3, layers=['F.Cu'], grid_step=0.1)
-        # Cells over the art alone: with art counted it is a branch of its own,
-        # and it would be handed to the rip.
-        cells = [(int(19.0 / 0.1), int(30.0 / 0.1), 0)]
-        branch = select_blocking_branch(pcb, wall, cells, cfg)
-        check("no art in the branch",
-              not any(getattr(s, 'graphic', False) for s in (branch or [])),
-              f"{[(s.start_x, s.start_y) for s in (branch or [])]}")
 
     if FAILS:
         print(f"FAILED: {len(FAILS)}")

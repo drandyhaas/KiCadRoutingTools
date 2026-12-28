@@ -38,7 +38,6 @@ from blocking_analysis import analyze_frontier_blocking, print_blocking_analysis
 from mirror_pads import into_the_route
 from protected_nets import rip_refusal
 from rip_up_reroute import rip_up_net, restore_net
-from leg_rip import LEG_RIP_ENABLED, select_blocking_branch  # #510
 from rip_defer import queue_reroute  # #510 churn
 from diff_pair_custody import record_casualty
 from polarity_swap import get_canonical_net_id, rip_combo_already_tried
@@ -1103,22 +1102,13 @@ def route_single_ended_nets(
                             blocker = rippable_blockers[i]
                             if blocker.net_id not in routed_results:
                                 continue
-                            # #510: rip only the branch that actually blocks THIS
-                            # route, using the frontier cells the blocker analysis
-                            # already consumed. None => not localizable, or it is
-                            # the whole net anyway: fall back to the whole-net rip.
-                            _only = None
-                            if LEG_RIP_ENABLED and blocker.net_id not in diff_pair_by_net_id:
-                                _only = select_blocking_branch(
-                                    pcb_data, blocker.net_id, blocked_cells, config,
-                                    verbose=True)
                             saved_result, ripped_ids, was_in_results = rip_up_net(
                                 blocker.net_id, pcb_data, routed_net_ids, routed_net_paths,
                                 routed_results, diff_pair_by_net_id, remaining_net_ids,
                                 results, config, track_proximity_cache,
                                 state.working_obstacles, state.net_obstacles_cache,
                                 state.ripped_route_layer_costs, state.ripped_route_via_positions,
-                                layer_map, only_segments=_only
+                                layer_map
                             )
                             if saved_result is None:
                                 rip_successful = False

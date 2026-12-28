@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """#806: a rip, a restore and a recorded reroute refresh the working map for
-EVERY net the moved copper is on -- the pair's GND return vias included -- and
-a partial (leg-level) restore refreshes its own net at all.
+EVERY net the moved copper is on -- the pair's GND return vias included.
 
 WHAT WAS WRONG. The commit sites in the diff-pair loop were fixed to refresh
 `obstacle_cache.committed_net_ids(result, own)` (the pair, then every other
@@ -19,28 +18,19 @@ the pair's own ids only:
     casualty reconcile's pair commit) refreshed P and N only -- the same
     defect as the loop's own commits before e318cb19f, which a rerouted pair's
     new return vias went straight through;
-  * try_fallback_layer_swap's inline rip / reroute / restore did the same;
-  * restore_net's partial-leg branch (#510, KICAD_LEG_RIP=1) put a ripped
-    branch back on the board WITHOUT refreshing the net at all: the partial rip
-    had recomputed the entry without the branch, so the restored branch was
-    unblocked until something else refreshed that net. Measured on the
-    flat_hierarchy churn recipe with KICAD_LEG_RIP=1: ten partial restores,
-    595 to 58744 cells and 554 to 62129 via cells of the restored branch absent
-    from the net's entry each time.
+  * try_fallback_layer_swap's inline rip / reroute / restore did the same.
 
 The end-of-run [OBSTACLE CONTENT] audit could see none of this: it reads only
 UNDER-blocks, and only at the end, by which time a later refresh of the same
 net had healed each entry.
 
-FOUR CHECKS, on the real primitives over the in-repo esp_prog board (no
+THREE CHECKS, on the real primitives over the in-repo esp_prog board (no
 routing, about a second):
   1. rip_up_net of a pair whose result carries a GND via: GND's entry equals a
      fresh recompute and the via's site is free again.
   2. restore_net of that pair after GND's entry was refreshed meanwhile: the
      via is via-blocked again and GND's entry equals a fresh recompute.
   3. record_diff_pair_success with a GND via: blocked, entry fresh.
-  4. a partial-leg rip and restore of a single-ended net: the branch's cells
-     are blocked again and the net's entry equals a fresh recompute.
 Every check also asserts the ref-counted maps balance (working - caches ==
 base), so a fix that double-adds cannot pass.
 
@@ -48,8 +38,7 @@ NEGATIVE CONTROL (measured, the three engine files at the parent commit):
 1 fails on "GND entry == fresh after the rip" (874 cells / 553 via cells of
 the ripped via still in GND's entry) and "the ripped return via's site is free
 again"; 2 on "the restored GND via is via-blocked"; 3 on
-"record_diff_pair_success blocks the GND via"; 4 on "the restored branch is
-blocked in the working map" (2024 of 2057 branch cells unblocked). The balance
+"record_diff_pair_success blocks the GND via". The balance
 rows PASS on the broken code too -- a stale entry is removed and re-added in
 balance -- which is why every check here grades CONTENT.
 
@@ -229,57 +218,15 @@ def t_record_diff_pair_success_refreshes_return_net():
     check("ref-counts balanced", ok, why)
 
 
-def t_partial_leg_restore_refreshes_its_net():
-    print("\n[4] a partial-leg rip and restore of a single-ended net")
-    from pcb_modification import add_route_to_pcb_data
-    from obstacle_cache import refresh_net_obstacles, precompute_net_obstacles
-    from rip_up_reroute import rip_up_net, restore_net
-    ctx = _setup()
-    pcb, config, cache, working = ctx['pcb'], ctx['config'], ctx['cache'], ctx['working']
-    p_id = ctx['p']   # routed single-ended here: the partial path is per net
-    trunk, branch = _legs(ctx, p_id, 0.9)
-    res = {'new_segments': [trunk, branch], 'new_vias': []}
-    add_route_to_pcb_data(pcb, res)
-    refresh_net_obstacles(working, cache, pcb, config, [p_id])
-    routed_net_ids, routed_paths, routed_results = [p_id], {}, {p_id: res}
-    remaining, results = [], [res]
-
-    partial, ids, was_in = rip_up_net(
-        p_id, pcb, routed_net_ids, routed_paths, routed_results, {}, remaining,
-        results, config, None, working, cache, None, None, None,
-        only_segments=[branch])
-    check("rip_up_net took the partial (leg) path",
-          bool(partial and partial.get('partial_leg_rip'))
-          and branch not in pcb.segments and trunk in pcb.segments)
-    ripped_entry = _cells(cache[p_id])[0]
-    restore_net(p_id, partial, ids, was_in, pcb, routed_net_ids, routed_paths,
-                routed_results, {}, remaining, results, config, None, None,
-                working, cache, None, None)
-    check("restore_net put the branch back", branch in pcb.segments)
-    # The branch's footprint: what the board now says the net owns beyond
-    # what its entry held while the branch was out.
-    restored = _cells(precompute_net_obstacles(pcb, p_id, config))[0] - ripped_entry
-    clone = working.clone_fresh()   # no source/target exemptions
-    unblocked = [c for c in restored if not clone.is_blocked(*map(int, c))]
-    check("the restored branch is blocked in the working map",
-          bool(restored) and not unblocked,
-          f"{len(unblocked)} of {len(restored)} branch cells unblocked")
-    fresh, why = _entry_is_fresh(pcb, config, cache, p_id)
-    check("the net's entry == fresh after the partial restore", fresh, why)
-    ok, why = _balanced(ctx['base'], working, cache)
-    check("ref-counts balanced", ok, why)
-
-
 def main():
     t_rip_and_restore_pair_with_return_via()
     t_record_diff_pair_success_refreshes_return_net()
-    t_partial_leg_restore_refreshes_its_net()
     print()
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s): " + "; ".join(FAILS))
         return 1
-    print("PASS: rip / restore / recorded pair commit / partial restore keep "
-          "every touched net's map entry fresh")
+    print("PASS: rip / restore / recorded pair commit keep every touched "
+          "net's map entry fresh")
     return 0
 
 
