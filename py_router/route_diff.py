@@ -2847,13 +2847,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         successful += _recovered
         failed = max(0, failed - _recovered)
 
-    # ----- A pair that keeps another net from its only way ------------------
-    # ...is taken up again, and its two nets go to the fallback below: a net it
-    # shuts in ships open.
-    from diff_pair_loop import give_way
+    # ----- The pairs that stood shut in at their turn, once more ------------
+    from diff_pair_loop import give_way, make_room
     upto(progress_callback, 0.93)
     if progress_callback:
         progress_callback(0, 0, "Pairs without a coupled way, and the nets they shut in...")
+    successful += make_room(state)
+    # ----- A pair that keeps another net from its only way ------------------
+    # ...is taken up again, and its two nets go to the fallback below: a net it
+    # shuts in ships open.
     successful -= give_way(state, diff_pair_ids_to_route)
 
     # ----- Single-ended member fallback (Class 2: BOTH members) -------------

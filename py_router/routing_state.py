@@ -145,6 +145,13 @@ class RoutingState:
     # whether a leg of the chain being tried was refused for coming too near a net
     # still to come (diff_pair_multipoint._route_chain_attempt)
     leg_refused: bool = False
+    # a pair of several terminals that has no coupled way: (the cells that shut in the
+    # first leg that failed, that leg's two ends), () where that leg is not shut in but
+    # its search ran out of steps (route_multipoint_diff_pair)
+    chain_blocked: Optional[Tuple] = None
+    # the pairs that had none for that reason at their turn, [(name, pair)]: asked once
+    # more when every pair has had its own (diff_pair_loop.make_room)
+    shut_in_pairs: List[Tuple] = field(default_factory=list)
 
     # Environment
     all_unrouted_net_ids: Set[int] = field(default_factory=set)

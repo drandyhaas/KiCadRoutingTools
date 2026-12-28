@@ -23,10 +23,10 @@ from blocking_analysis import analyze_frontier_blocking, print_blocking_analysis
 from protected_nets import rip_refusal
 from rip_up_reroute import rip_up_net, restore_net
 from obstacle_cache import refresh_net_obstacles, committed_net_ids  # #806
-from polarity_swap import apply_polarity_swap, get_canonical_net_id
+from polarity_swap import apply_polarity_swap, get_canonical_net_id, undo_polarity_swap
 from layer_swap_fallback import try_fallback_layer_swap, add_own_stubs_as_obstacles_for_diff_pair
 from diff_pair_multipoint import (
-    get_diff_pair_terminals, route_multipoint_diff_pair,
+    _route_terminal_set, get_diff_pair_terminals, route_multipoint_diff_pair, two_single_lines_mm,
     leg_electrically_short, pair_leg_electrically_short,
     diff_pair_min_coupled_length,
 )
@@ -34,7 +34,7 @@ from pair_geometry import PairGeometry, pair_frame
 from routing_context import (build_diff_pair_obstacles, hybrid_leg_maps,
                              record_pair_paths)
 from diff_pair_custody import (classify_diff_pair_failure, record_casualty,
-                               record_pair_diag,
+                               record_pair_diag, way_asked_mm,
                                blocker_names as custody_blocker_names)
 # NOTE: imported under an alias -- route_diff_pairs below has a pre-existing
 # LOCAL variable also called ``blocker_names`` (the retry-print list), which
@@ -875,6 +875,150 @@ def _couple_by_other_hand(state, pair_name, pair, hyb, frame, measured,
     return True
 
 
+def _route_chain(state, pair, pair_name, terminals, route=route_multipoint_diff_pair):
+    """What ROUTE finds for a pair of several terminals, and what the run keeps of a pair it lays."""
+    # #530: the multipoint router reads state.config / state.diff_pair_extra_clearance /
+    # state.diff_pair_base_obstacles / state.base_obstacles, not the per-pair values, so a pair
+    # whose gap was raised to its class clearance (or set by its class, #435) was chained at the
+    # GLOBAL gap: ghoul's D+/D- (class 0.2, --diff-pair-gap 0.13) announced 0.2 and shipped
+    # 0.13 -> 222 KiCad clearance items. Hand it the pair's geometry for the duration of the call.
+    saved = state.config, state.diff_pair_base_obstacles, state.diff_pair_extra_clearance, state.base_obstacles
+    config, *_maps = frame = pair_frame(state, pair)
+    state.config, state.diff_pair_base_obstacles, state.diff_pair_extra_clearance, state.base_obstacles = frame
+    try:
+        leg_results, merged, peeled = route(state, pair, pair_name, terminals)
+    finally:
+        state.config, state.diff_pair_base_obstacles, state.diff_pair_extra_clearance, state.base_obstacles = saved
+    if leg_results is None:
+        return leg_results, merged, peeled
+    state.results.extend(leg_results)
+    if peeled:
+        # Terminals dropped from the coupled chain - far-apart (issue
+        # #121) and/or electrically-short legs - connect single-ended.
+        state.diff_pair_single_ended_nets[pair.p_net_id] = pair.p_net_name
+        state.diff_pair_single_ended_nets[pair.n_net_id] = pair.n_net_name
+    if merged is not None:
+        for nid in (pair.p_net_id, pair.n_net_id):
+            if nid in state.remaining_net_ids:
+                state.remaining_net_ids.remove(nid)
+            state.routed_net_ids.append(nid)
+            state.track_proximity_cache[nid] = compute_track_proximity_for_net(state.pcb_data, nid, config, state.layer_map)
+            state.routed_results[nid] = merged
+            state.diff_pair_by_net_id[nid] = (pair_name, pair)
+        record_pair_paths(state.routed_net_paths, pair, merged)
+        # #806: the legs are on the board (committed per leg inside the
+        # multipoint router); the working map must see them too.
+        refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache, state.pcb_data, config,
+                              committed_net_ids(merged, (pair.p_net_id, pair.n_net_id)))
+    return leg_results, merged, peeled
+
+
+def make_room(state) -> int:
+    """THE PAIRS THAT STOOD SHUT IN AT THEIR TURN (`shut_in_pairs`), each asked once
+    more now that every pair has had its own and what was taken up is laid again
+    (`_room_for_chain`) -> how many are laid. Done at its turn, the room one made
+    was the ground of the pairs after it: on a crowded board one was won so and two
+    lost, itself among those taken up later. Now nothing comes after it, and each
+    exchange leaves the board better or as it was."""
+    return sum(_room_for_chain(state, pair, name, get_diff_pair_terminals(state.pcb_data, pair.p_net_id, pair.n_net_id)) is not None
+               for name, pair in dict(state.shut_in_pairs).items()
+               if pair.p_net_id not in state.routed_results and not (state.cancel_check and state.cancel_check()))
+
+
+def _room_for_chain(state, pair, pair_name, terminals):
+    """A pair of several terminals (a connector, an ESD part, a chip) that has no
+    coupled way takes up the laid pair that shuts its leg in, is laid, and the
+    other is laid again: as a pair of two terminals does (`route_diff_pairs`). An
+    HDMI pair, laid second, stood shut in behind its neighbour, which had come to
+    its own pads round the other's; laid first, both had a way, and a shorter one.
+    Shut in is a leg whose search ended for want of room next to one of its ends.
+    One that ran out of steps has no single neighbour to blame: two such on a full
+    board took up five pairs, for minutes, and won nothing.
+
+    Both or neither: all is put back where one of them has no way, or where the
+    ways of all together ask for more than before (`way_asked_mm`; two single lines
+    are what the pair comes to where it is left). One given a way of 21 mm sent
+    its neighbour round one of 82 mm instead of 22. Up to --max-ripup are
+    taken up for one pair, and none takes up another in turn. Laid again, they pay
+    nothing for ground that nets have contested (`uncontested`): no other is to
+    come, and with that price one went 56 mm round its own row of 41, still free.
+    -> the pair's result, or None."""
+    from history_congestion import uncontested
+    pcb_data, config = state.pcb_data, pair_frame(state, pair).config
+    own = (pair.p_net_id, pair.n_net_id)
+    kept = [(state.pair_diagnostics, {name: dict(diag) for name, diag in state.pair_diagnostics.items()}),
+            (state.diff_pair_single_ended_nets, dict(state.diff_pair_single_ended_nets)),
+            (state.polarity_swapped_pairs, set(state.polarity_swapped_pairs))]
+    swaps, before, taken, merged = len(state.pad_swaps), two_single_lines_mm(terminals), [], None
+    asked = lambda *of: way_asked_mm(state, *of, state.routed_results)                                          # noqa: E731
+
+    def take_up(net_id, contest):
+        return rip_up_net(
+            net_id, pcb_data, state.routed_net_ids, state.routed_net_paths, state.routed_results, state.diff_pair_by_net_id,
+            state.remaining_net_ids, state.results, config, state.track_proximity_cache, state.working_obstacles,
+            state.net_obstacles_cache, state.ripped_route_layer_costs, state.ripped_route_via_positions, state.layer_map,
+            history_conflict=contest)
+
+    def lay():
+        """(the first order of the chain alone: it is that one's leg the other stood in the way of)"""
+        for net_id in own:                      # (what the try before said of them)
+            state.diff_pair_single_ended_nets.pop(net_id, None)
+        state.chain_blocked = None
+        return _route_chain(state, pair, pair_name, terminals, lambda *given: _route_terminal_set(*given, orders=1))[1]
+
+    print(f"\n{pair_name}, shut in at its turn, is asked for once more")
+    merged = lay()
+    while merged is None and state.chain_blocked and len(taken) < config.max_rip_up_count:
+        cells, source_xy, target_xy = state.chain_blocked
+        blocker = next((b for b in analyze_frontier_blocking(
+            cells, pcb_data, config, state.routed_net_paths, exclude_net_ids=set(own),
+            extra_clearance=config.diff_pair_gap / 2, target_xy=target_xy, source_xy=source_xy)
+            if b.net_id in state.routed_results and b.net_id in state.diff_pair_by_net_id
+            and not rip_refusal(pcb_data, b.net_id, "diff-pair chain rip", state.diff_pair_by_net_id)), None)
+        if blocker is None:
+            break
+        name, other = state.diff_pair_by_net_id[blocker.net_id]
+        print(f"  {pair_name} is shut in: {name} taken up ({blocker.blocked_count} blocked cells) for another try")
+        before += asked(name, other)
+        taken.append((name, other, blocker.net_id, take_up(blocker.net_id, True)))
+        merged = lay()
+    names = ', '.join(name for name, *_was in taken)
+    if merged is not None:
+        rips, state.config.max_rip_up_count = state.config.max_rip_up_count, 0
+        try:
+            if taken:
+                with uncontested(state.config):
+                    route_diff_pairs(state, [(name, other) for name, other, *_was in taken])
+        finally:
+            state.config.max_rip_up_count = rips
+        laid = [(name, other) for name, other, *_was in taken if other.p_net_id in state.routed_results]
+        after = asked(pair_name, pair) + sum(asked(*q) for q in laid)
+        if len(laid) == len(taken) and after < before:
+            for key in ('outcome', 'reason', 'stage'):
+                state.pair_diagnostics.get(pair_name, {}).pop(key, None)
+            if taken:
+                state.ripup_success_pairs.add(pair_name)
+            print(f"  {pair_name} laid{f' first, then {names}' if taken else ''}: {after:.1f} mm asked for, {before:.1f} before")
+            return merged
+        print(f"  {pair_name} laid{' first' if taken else ''}: {after:.1f} mm asked for, {before:.1f} before" if len(laid) == len(taken) else
+              f"  {pair_name} laid first: no way for all of {names}")
+        for _name, q in (*reversed(laid), (pair_name, pair)):
+            take_up(q.p_net_id, False)
+    for swap in reversed(state.pad_swaps[swaps:]):
+        undo_polarity_swap(pcb_data, swap)
+    del state.pad_swaps[swaps:]
+    for _name, _other, net_id, (saved, ids, was_in_results) in reversed(taken):
+        restore_net(net_id, saved, ids, was_in_results, pcb_data, state.routed_net_ids, state.routed_net_paths,
+                    state.routed_results, state.diff_pair_by_net_id, state.remaining_net_ids, state.results, config,
+                    state.track_proximity_cache, state.layer_map, state.working_obstacles, state.net_obstacles_cache,
+                    state.ripped_route_layer_costs, state.ripped_route_via_positions, refused_sink=state.collision_refused_net_ids)
+    for now, was in kept:
+        now.clear()
+        now.update(was)
+    print(f"  {names} put back" if taken else f"  {pair_name} stays as it was")
+    return None
+
+
 def route_diff_pairs(
     state: RoutingState,
     diff_pair_ids_to_route: List[Tuple[str, DiffPairNet]],
@@ -1009,21 +1153,6 @@ def route_diff_pairs(
             continue
 
         if len(terminals) > 2:
-            # #530: the multipoint router reads state.config /
-            # state.diff_pair_extra_clearance / state.diff_pair_base_obstacles /
-            # state.base_obstacles, not the per-pair values resolved above, so a pair whose gap was
-            # raised to its class clearance (or set by its class, #435) was
-            # chained at the GLOBAL gap: ghoul's D+/D- (class 0.2, --diff-pair-gap
-            # 0.13) announced 0.2 and shipped 0.13 -> 222 KiCad clearance items.
-            # Hand it the pair's geometry for the duration of the call.
-            _swap = config is not state.config
-            if _swap:
-                _saved = (state.config, state.diff_pair_extra_clearance,
-                          state.diff_pair_base_obstacles, state.base_obstacles)
-                state.config = config
-                state.diff_pair_extra_clearance = diff_pair_extra_clearance
-                state.diff_pair_base_obstacles = diff_pair_base_obstacles
-                state.base_obstacles = base_obstacles
             # The deferred branch below reads this reason back, so one left by
             # an earlier attempt must not outlive it. A guard: no caller routes
             # a deferred pair twice on one state today (the bare-pad retry
@@ -1032,12 +1161,9 @@ def route_diff_pairs(
             _diag = state.pair_diagnostics.get(pair_name, {})
             if _diag.get('reason') == 'coupled-route-failed':
                 del _diag['reason']
-            try:
-                leg_results, merged, peeled = route_multipoint_diff_pair(state, pair, pair_name, terminals)
-            finally:
-                if _swap:
-                    (state.config, state.diff_pair_extra_clearance,
-                     state.diff_pair_base_obstacles, state.base_obstacles) = _saved
+            leg_results, merged, peeled = _route_chain(state, pair, pair_name, terminals)
+            if merged is None and state.chain_blocked:
+                state.shut_in_pairs.append((pair_name, pair))
             elapsed = time.time() - start_time
             total_time += elapsed
             if leg_results is None:
@@ -1047,12 +1173,6 @@ def route_diff_pairs(
                                  reason='multipoint-leg-failure', stage='multipoint')
                 failed += 1
                 continue
-            results.extend(leg_results)
-            if peeled:
-                # Terminals dropped from the coupled chain - far-apart (issue
-                # #121) and/or electrically-short legs - connect single-ended.
-                state.diff_pair_single_ended_nets[pair.p_net_id] = pair.p_net_name
-                state.diff_pair_single_ended_nets[pair.n_net_id] = pair.n_net_name
             if merged is not None:
                 total_segs = len(merged['new_segments'])
                 total_legs = len(leg_results)
@@ -1060,26 +1180,8 @@ def route_diff_pairs(
                       f"{merged['iterations']} iterations ({elapsed:.2f}s)")
                 successful += 1
                 total_iterations += merged['iterations']
-                if pair.p_net_id in remaining_net_ids:
-                    remaining_net_ids.remove(pair.p_net_id)
-                if pair.n_net_id in remaining_net_ids:
-                    remaining_net_ids.remove(pair.n_net_id)
-                routed_net_ids.append(pair.p_net_id)
-                routed_net_ids.append(pair.n_net_id)
-                track_proximity_cache[pair.p_net_id] = compute_track_proximity_for_net(pcb_data, pair.p_net_id, config, layer_map)
-                track_proximity_cache[pair.n_net_id] = compute_track_proximity_for_net(pcb_data, pair.n_net_id, config, layer_map)
-                record_pair_paths(routed_net_paths, pair, merged)
-                routed_results[pair.p_net_id] = merged
-                routed_results[pair.n_net_id] = merged
-                diff_pair_by_net_id[pair.p_net_id] = (pair_name, pair)
-                diff_pair_by_net_id[pair.n_net_id] = (pair_name, pair)
                 invalidate_obstacle_cache(obstacle_cache, pair.p_net_id)
                 invalidate_obstacle_cache(obstacle_cache, pair.n_net_id)
-                # #806: the legs are on the board (committed per leg inside the
-                # multipoint router); the working map must see them too.
-                refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
-                                      pcb_data, config,
-                                      committed_net_ids(merged, (pair.p_net_id, pair.n_net_id)))
             else:
                 # No leg was coupled - every leg was electrically short, or no
                 # coupled chain routed (#165, reason recorded by the router) -

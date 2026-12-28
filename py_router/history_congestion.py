@@ -104,6 +104,7 @@ Knobs via environment:
 """
 from __future__ import annotations
 
+import contextlib
 from time import perf_counter as _perf
 from typing import Dict, Optional
 
@@ -293,7 +294,19 @@ def _field(config) -> Optional[HistoryField]:
     if field is None:
         field = HistoryField()
         config._history_cong = field
-    return field
+    return field or None
+
+
+@contextlib.contextmanager
+def uncontested(config: GridRouteConfig):
+    """What is laid inside pays nothing for contested ground and marks none;
+    afterwards the field is what it was. For the last net to be laid: the price
+    keeps it off ground that others may want still, and none is to come."""
+    kept, config._history_cong = getattr(config, '_history_cong', None), False
+    try:
+        yield
+    finally:
+        config._history_cong = kept
 
 
 def _route_cell_keys(saved_result: dict, config: GridRouteConfig,
@@ -482,7 +495,7 @@ def history_rows(config) -> Optional[np.ndarray]:
     so sum mode counts history exactly once like every other source.
     """
     field = getattr(config, '_history_cong', None)
-    if field is None or not history_enabled():
+    if not field or not history_enabled():
         return None
     return field.rows()
 

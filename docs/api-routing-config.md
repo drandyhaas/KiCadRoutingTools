@@ -534,6 +534,10 @@ are per-NET and are **deleted** when the victim reroutes (C1); this is
 per-CELL and survives for the whole call. Scope is one routing call (fresh at
 batch start, like congestion v2's bins); cross-step persistence is a v2
 question. No decay — decay is an FPGA-ism for hundred-iteration convergence.
+One search does not pay it (`history_congestion.uncontested`): the pair laid
+again last in an exchange at the end of the pair step
+([Multi-point pairs](differential-pairs.md#multi-point-differential-pairs), item 6).
+The price keeps a net off ground that others may want still, and none is to come.
 There is no CLI flag or GUI control: both fronts read the env knobs through the
 shared engine, so the default reaches them identically. The win is
 concentrated on congested boards (a pre-registered sets 21-27 confirmation

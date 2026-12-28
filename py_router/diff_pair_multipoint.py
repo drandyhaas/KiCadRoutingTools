@@ -892,6 +892,7 @@ def route_multipoint_diff_pair(state, pair: DiffPairNet, pair_name: str,
     obstacles = state.diff_pair_base_obstacles
 
     print(f"  Multi-point pair: {len(terminals)} terminals, {len(terminals) - 1} legs")
+    state.chain_blocked = None
     # Try the full coupled chain first - a pair that routes fine through a
     # widely-spaced terminal (e.g. a test point reached as a chain end) must not
     # be broken up needlessly (issue #121). Electrically short legs inside the
@@ -1060,9 +1061,9 @@ def two_single_lines_mm(terminals: List[Tuple[Pad, Pad]]) -> float:
 
 
 def _route_terminal_set(state, pair: DiffPairNet, pair_name: str,
-                        terminals: List[Tuple[Pad, Pad]]):
+                        terminals: List[Tuple[Pad, Pad]], orders: Optional[int] = None):
     """Route a fixed set of terminals as a coupled chain, trying alternative
-    chain orderings.
+    chain orderings, the first ORDERS of them where given.
 
     Returns (leg_results, merged, se_terminals). On success leg_results is the
     (possibly empty) list of coupled legs, merged is their combined result (None
@@ -1071,7 +1072,7 @@ def _route_terminal_set(state, pair: DiffPairNet, pair_name: str,
     []); leg_results is None ONLY on failure (empty list = all-deferred success)."""
     if len(terminals) < 2:
         return None, None, []
-    chains = candidate_terminal_chains(terminals)
+    chains = candidate_terminal_chains(terminals)[:orders]
 
     def tries():
         """the orders of the chain one by one, and where none is laid and a leg of one came too near a net still to come,
@@ -1131,6 +1132,18 @@ def _route_terminal_set(state, pair: DiffPairNet, pair_name: str,
                 for lr in leg_results)
             return leg_results, merged, se_terminals
     return None, None, []
+
+
+def _shut_in_at(result, config) -> list:
+    """The blocked cells round a leg that found no way, where its search from
+    one end or the other ended for want of room; [] where both ran out of steps
+    (8 * --max-iterations each, `_try_route_direction`)."""
+    if not result:
+        return []
+    if result.get('probe_blocked'):
+        return list(result.get('blocked_cells') or ())
+    return [c for way in ('forward', 'backward') if (result.get(f'iterations_{way}') or 0) < 8 * config.max_iterations
+            for c in result.get(f'blocked_cells_{way}') or ()]
 
 
 def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
@@ -1355,6 +1368,9 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
             print(f"  Leg {i + 1} FAILED ({failed_reason}) - "
                   f"ripping {len(leg_results)} committed leg(s)")
             rip_attempt()
+            if state.chain_blocked is None:
+                cells = _shut_in_at(result, config)
+                state.chain_blocked = (cells, centers[i], centers[i + 1]) if cells else ()
             return None, []
 
         # (a leg that takes the last way on of a net still to be routed: ways_on)

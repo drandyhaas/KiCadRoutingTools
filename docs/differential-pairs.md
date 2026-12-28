@@ -230,6 +230,25 @@ routed as a **chain** of 2-point legs (`diff_pair_multipoint.py`):
    come as the pair needs; such a chain is laid only where it asks for no more than
    two single lines would (their straight way twice; of the pair's way a mm counts
    twice where its lines do not run side by side).
+6. If no chain finds a way, not even after the stub switch below, and the
+   failing leg is shut in (its search ended for want of room next to one of its
+   ends, not of steps), the pair is asked for once more when every pair of the run
+   has had its turn (`make_room`): as the board stands then, and if it is still
+   shut in, the laid pair that shuts it in is taken up, this pair is
+   laid, and the other right after it, with no taking up of its own
+   (`_room_for_chain`; a pair of two terminals takes up what is in its way at its
+   turn). Laid again, it pays no price for ground that nets have contested: no
+   other net of the exchange is to come. Both or
+   neither: all is put back where one of them has no way, or where their ways
+   together ask for more than before, measured as in 5; the pair that would be
+   left counts as two single lines. Up to `--max-ripup` pairs are taken up
+   for one:
+
+   ```
+   /DB, shut in at its turn, is asked for once more
+   /DB is shut in: /DA taken up (17 blocked cells) for another try
+   /DB laid first, then /DA: 51.6 mm asked for, 61.2 before
+   ```
 
 ### Blocked-Terminal Stub Switch (Last Resort)
 
