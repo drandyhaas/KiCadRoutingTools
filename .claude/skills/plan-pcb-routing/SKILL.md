@@ -2522,6 +2522,11 @@ you on, and nothing in this file ranks 3.0 against 6.0 by measurement.
 
 **A split layer has one price, 2.5, on both tiers.** That note is about solid
 planes. 2.5 is what Step 5a-tuned's STANDARD map and Step 2c's bundle carry.
+(`autoroute.py` asks at its finer sizes: it has the plan of that pass made with the
+layer shut and with it open, and takes the one whose `Plan:` line leaves fewer nets
+out; with as many it stays shut there. Yours may do the same where a net is open: both
+plans stand in their logs within seconds, and the pass whose plan is the worse one can
+be stopped.)
 
 (When Step 2b ran, exclude its impedance nets, e.g. `--nets "*" "!RF"`, and
 route from `board_step2b.kicad_pcb`.)

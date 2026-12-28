@@ -3996,7 +3996,8 @@ def route_rungs(a):
     track cuts such a pour, and the pads it parts from it are joined again by
     the pass that laid it. The signals then fill the layer, and a net left
     open may need it empty: at the narrower sizes it is a plane as the
-    ground's is. Not for the fanouts, nor for the pairs: a pair
+    ground's is, unless the plan says otherwise (route_passes.by_the_plan).
+    Not for the fanouts, nor for the pairs: a pair
     keeps to layers with whole planes beside them.
 
     After a kept bus step ('after_bus') the first rung is `priced` too, and has the ground
@@ -4303,6 +4304,22 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         return k and rungs[k - 1].get('priced') == rungs[k].get('priced') and runs_as(k) == runs_as(k - 1) and rung_repeats(
             start, rungs[k - 1], rungs[k], a)
 
+    def by_the_plan(k, r):
+        """R, the narrower rung K: `priced` as the first is where its plan leaves fewer nets out with the supplies' own layer open to signals. Shut,
+        that ground is free for a net the first sizes left open; but where the signals have no room without it, they shut in more than it
+        lets out. The plan of the first pass is asked both ways, seconds each; of two alike the layer stays shut"""
+        its = [l for l, c in zip(L, costs) if float(c) < 0 and l in a.get('supply_layers', ())]
+        if not its or runs_as(k) == runs_as(k - 1):
+            return r
+        said = [ch.plan_leaves(start, base_for(q) + ['--layers', *L, '--layer-costs', *rung_costs(a, q, L, costs)]) for q in (r, dict(r, priced=True))]
+        if None in said:
+            return r
+        shut, free = (len(q['left']) for q in said)
+        ch.decide(tags[k][0], True, f"{', '.join(its)}, the supplies' own, {f'open to signals at {SUPPLY_LAYER_COST:g}' if free < shut else 'kept for them'} at the "
+                                    f"{r['name']} sizes: the plan leaves {free} net(s) out with it open and {shut} without", nets_out={'open': free, 'shut': shut})
+        print(f"  {ch.decisions[-1]['why']}", flush=True)
+        return dict(r, priced=True) if free < shut else r
+
     def graded(out):
         """The grade of the board a pass laid; None where a checker could not grade it, which ships only where there is no other"""
         nonlocal best
@@ -4544,6 +4561,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             print(f"  {len(best[0]['open_nets']) if best and best[0] else '?'} net(s) "
                   f"open: routing every net again at the {r['name']} sizes ({rung_text(r)})", flush=True)
             ch.cur = start
+            r = by_the_plan(k, r)
         passes = tags[k]
         first = spent = rung_best = None
         for i in range(ROUTE_PASSES):

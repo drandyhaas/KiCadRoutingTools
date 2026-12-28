@@ -3444,7 +3444,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    is routed again from the board it started on (two passes, all layers of planes
    forbidden to the first), the
    skill's congestion escalation; a narrower rung ships only when it ranks above the
-   best board so far. A rung that would route exactly as the one before it
+   best board so far. The supplies' own layer is a plane there too, because a net left
+   open may need that ground empty -- unless the plan says otherwise: it is asked both
+   ways, seconds each, and where it leaves fewer nets out with that layer open, both
+   passes have it at 2.5 as the first sizes do. The log names the choice and both
+   numbers. A rung that would route exactly as the one before it
    is not run (`autoroute.rung_repeats`): with the same track, the rungs
    differ only in their ceiling, which route.py reads as min(class, ceiling),
    so when every net class of the step's starting project, the Default class
