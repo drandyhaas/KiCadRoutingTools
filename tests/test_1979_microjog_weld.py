@@ -19,7 +19,8 @@ end and the shorter neighbour's end moves onto it.
      route's end is dropped with its neighbour left alone;
   3a. where the weld would turn a neighbour and the two run in different
      directions, they meet where their lines do and neither turns (a 6.8 um jog
-     in line with the longer one turned a 0.38 mm piece at 45 degrees by 0.7);
+     in line with the longer one turned a 0.38 mm piece at 45 degrees by 0.7),
+     but a corner's flat in one of the eight directions stays;
      where they run in one direction, 5 um or more apart, the jog stays and
      nothing moves;
   3b. two micro segments in a row: in line, the second takes the first's
@@ -168,10 +169,15 @@ def turned_off_its_direction():
         ok(kept == [a, b] and near(a, (-2, 0), (y, 0)) and near(b, (y, 0), (y - 0.2, 0.2)),
            f"a {y * 1000:.1f} um jog in line with the longer one is its last bit, the 0.28 mm piece at 45 degrees stays: "
            f"{[ends(s) for s in kept]}")
-    a, jog, b = seg((-2, 0), (0, 0)), seg((0, 0), (0.006, 0.006)), seg((0.006, 0.006), (0.006, 0.3))
+    a, jog, b = seg((-2, 0), (0, 0)), seg((0, 0), (0.006, 0.003)), seg((0.006, 0.003), (0.006, 0.3))
     kept = commit([a, jog, b])
     ok(kept == [a, b] and near(a, (-2, 0), (0.006, 0)) and near(b, (0.006, 0), (0.006, 0.3)),
        f"a jog across a corner: both are led on to where they meet: {[ends(s) for s in kept]}")
+    # Mutation: led on to where they meet, 4 um further out than laid.
+    a, jog, b = seg((-2, 0), (0, 0)), seg((0, 0), (0.006, 0.006)), seg((0.006, 0.006), (0.006, 0.3))
+    before = [ends(s) for s in (a, jog, b)]
+    kept = commit([a, jog, b])
+    ok(kept == [a, jog, b] and [ends(s) for s in kept] == before, "a corner's flat at 45 degrees: it stays, and nothing moves")
     a, jog, b = seg((-2, 0), (0, 0)), seg((0, 0), (0, 0.0086)), seg((0, 0.0086), (0.3, 0.0086))
     before = [ends(s) for s in (a, jog, b)]
     kept = commit([a, jog, b])

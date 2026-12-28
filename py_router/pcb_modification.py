@@ -10631,7 +10631,11 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     # 0.38 mm are 0.7 degrees. So where the weld would turn a neighbour at all
     # and the two run in different directions, they meet where their lines do,
     # and neither turns (`crossing`): a 6.8 um bridge in line with the longer
-    # one is that one's last bit, and the other keeps its end.
+    # one is that one's last bit, and the other keeps its end. But a bridge in
+    # one of the eight directions that their lines meet OFF is a corner's flat,
+    # and stays: led on to the crossing the two stood 3.4 um further out than
+    # laid, too near the pair's other line, and the pass that mends a graze
+    # moved both, the stretch beside that line 5 um off its gap.
     def seg_len(s):
         return math.sqrt((s.end_x - s.start_x)**2 + (s.end_y - s.start_y)**2)
 
@@ -10715,9 +10719,11 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
         ends = ((seg.start_x, seg.start_y, start_touch[0]), (seg.end_x, seg.end_y, end_touch[0]))
         turned = max(aside(other, ax, ay, weld_x, weld_y) - aside(other) for ax, ay, other in ends)
         met_at = crossing(seg, start_touch[0], end_touch[0]) if turned > 0.001 else None
+        flat = met_at is not None and aside(seg) <= 0.0005 and point_to_segment_distance(
+            *met_at, seg.start_x, seg.start_y, seg.end_x, seg.end_y) > 0.0005
         if met_at is not None:
             weld_x, weld_y = met_at
-        if any(aside(other, ax, ay, weld_x, weld_y) > max(0.005, aside(other)) + 1e-9 for ax, ay, other in ends):
+        if flat or any(aside(other, ax, ay, weld_x, weld_y) > max(0.005, aside(other)) + 1e-9 for ax, ay, other in ends):
             kept_segments.append(seg)
             continue
         for ax, ay, others in ((seg.start_x, seg.start_y, start_touch),
