@@ -746,6 +746,13 @@ def net_pieces(pcb, nid, layers, tracks, vias):
         if piece:
             on = via_copper_layers(v, layers)
             piece[1].update(at(v.x, v.y, lambda name: name in on))
+    # (a part of a board, crop_board: what the net's copper outside of it joins is one piece here)
+    for tied in (getattr(pcb, '_joined_beyond', None) or {}).get(nid, ()):
+        met = [k for k, (_pads, seen) in out.items() if not tied.isdisjoint(seen)]
+        for k in met[1:]:
+            pads_, seen = out.pop(k)
+            out[met[0]][0].extend(pads_)
+            out[met[0]][1].update(seen)
     return list(out.values())
 
 

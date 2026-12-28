@@ -1,27 +1,36 @@
 #!/usr/bin/env python3
-"""A pour piece cut off by another net's route of this run is joined by MOVING that route (pour_cut_exchange).
+"""A pour piece ringed by routes of this run is joined by a NECK, and the routes it crosses are laid again round it
+(pour_cut_exchange, box_plan).
 
   python3 tests/test_pour_cut_exchange.py
 
-The board: a B.Cu pour of net P over a square board, with a pad of P on each half, and a two-pad net S whose route of
-this run runs straight across the pour on B.Cu from one of its pads to the other, cutting the pour in two. KiCad's
-refill gives P two pieces holding pads -- the net is open, and no strap of P can cross S's route.
+The board: one routing layer (B.Cu) with a pour of GND on it. Two nets A and B run side by side from left to right, too
+near each other for the pour, and part in the middle round a small pad of GND, A below it and B above: the pad stands
+in a pocket of ground of its own, and KiCad counts GND open. The way to GND's pad above lies across B's route, the one
+to the pad below across A's.
 
 What each check pins:
-  1. the transaction joins P (one piece by an independent refill of the board it leaves), S still in one part,
-     S's route off the pour's layer where it crossed, and the copper taken and laid returned in the oracle's keys
-     on the caller's net ids;
-  2. when every way S has left cuts the pour again (one layer only), nothing is kept: the board file's bytes are
-     unchanged;
-  3. a route the caller did not list as movable is never taken: the board file's bytes are unchanged;
-  4. the route laid anew is held to the board's hole_clearance and hole_to_hole rules: the config handed in was made with no board
-     and carries neither.
+  1. the pocket is joined: GND, A and B each in one piece by KiCad's own check, nothing else open. (Held as a whole, as
+     it was before, the ground joined with B's route off fills the pocket, and B has no way through it: undone.)
+  2. the neck runs from copper to copper: the pad and another pad of GND are one piece by their tracks alone. (Ended
+     in the pour, the route laid again goes round its end, and cuts it off again.)
+  3. a route the step was handed (not listed as movable) is not moved: with neither movable nothing is changed, with A
+     alone movable B's copper is as it was.
+  4. every track laid is at 0, 45 or 90 degrees, and at its net's width; the neck at the run's.
+  5. where a route has no way back round any neck (GND's pad fills its pocket, the next pad of GND and A's own stand at
+     the board's edges, and A may not move), nothing is kept: the board file's bytes are unchanged.
+  6. the neck and the routes laid again are held to the board's own hole_clearance and hole_to_hole rules: the config
+     handed in was made with no board and carries neither.
+  7. with a second layer that route goes over the neck there: its vias are among what is returned.
+  8. a route left with no way takes the one in ITS way with it: B has to go below the pad, where A runs, and both are laid
+     again together.
+  9. where a route laid again cuts off another place, that is given a neck in turn, and the two are kept as one.
 
-Needs KiCad's python for the refills; exits 77 (a skip, not a pass) without it. Fails on a tree with no
-pour_cut_exchange.
+Needs KiCad for the refills; exits 77 (a skip, not a pass) without it.
 """
 import contextlib
 import io
+import math
 import os
 import shutil
 import sys
@@ -31,9 +40,8 @@ import uuid
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
-FIX = os.path.join(ROOT, 'tests', 'fixtures', 'island_semantics', 'two_islands_smd_stub_via.kicad_pcb')
-BAD = []
-N = [0]
+BAD, N = [], [0]
+WIDTH = 0.25
 
 
 def check(what, ok, detail=''):
@@ -47,128 +55,192 @@ def _u():
     return str(uuid.uuid4())
 
 
-def build(path):
-    """the fixture's split pour, its splitting track made a route between two pads of its own net"""
-    t = open(FIX, encoding='utf-8').read()
-    old = '(start 10 0.5)\n\t\t(end 10 19.5)'
-    assert old in t, 'fixture changed: the splitting track is not where this test expects it'
-    t = t.replace(old, '(start 10 1.2)\n\t\t(end 10 18.8)')
-    pads = ''.join(
-        f'\n\t\t(pad "{n}" thru_hole circle\n\t\t\t(at 0 {y})\n\t\t\t(size 1 1)\n\t\t\t(drill 0.5)\n'
-        f'\t\t\t(layers "*.Cu" "*.Mask")\n\t\t\t(net "SIG")\n\t\t\t(uuid "{_u()}")\n\t\t)'
-        for n, y in (('1', -8.8), ('2', 8.8)))
-    fp = (f'\n(footprint ""\n\t\t(layer "F.Cu")\n\t\t(uuid "{_u()}")\n\t\t(at 10 10)\n'
-          f'\t\t(property "Reference" "J1"\n\t\t\t(at 0 0 0)\n\t\t\t(layer "F.SilkS")\n\t\t\t(uuid "{_u()}")\n'
-          f'\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1.27 1.27)\n\t\t\t\t)\n\t\t\t)\n\t\t)'
-          f'{pads}\n\t\t(embedded_fonts no)\n\t)\n')
-    i = t.rfind(')')
+#: the pads, each of the net its part's name begins with (G: GND)
+PADS = {'G1': (10, 10), 'G2': (10, 4), 'G3': (10, 17), 'A1': (2, 10.3), 'A2': (18, 10.3), 'B1': (2, 9.7), 'B2': (18, 9.7)}
+#: the routes: net -> its corners between its two pads
+ROUTES = {'A': [(8, 10.3), (9.5, 11.8), (10.5, 11.8), (12, 10.3)], 'B': [(8, 9.7), (9.5, 8.2), (10.5, 8.2), (12, 9.7)]}
+
+
+#: ...and where they stand at the board's edge, so that no track passes them
+EDGE = {'G2': (10, 0.35), 'G3': (10, 19.65), 'A1': (0.35, 10.3), 'A2': (19.65, 10.3)}
+
+
+def build(path, own=0.6, edge='', without=''):
+    """`own`: the size of the pad in the pocket; `edge`: whose pads stand at the board's edge, 'G' and 'A'; `without`: a
+    pad left out"""
+    at = {**PADS, **{r: xy for r, xy in EDGE.items() if r[0] in edge}}
+    at.pop(without, None)
+    size = {'G1': own, 'G2': 0.6, 'G3': 0.6}
+    routes = {n: [at[n + '1'], *corners, at[n + '2']] for n, corners in ROUTES.items()}
+    pad = lambda r, x, y, s, n: (                                                                  # noqa: E731
+        f'\t(footprint "t:P" (layer "B.Cu") (uuid "{_u()}") (at {x} {y})\n'
+        f'\t\t(property "Reference" "{r}" (at 0 -1 0) (layer "B.SilkS") (hide yes) (uuid "{_u()}")'
+        f' (effects (font (size 1 1) (thickness 0.15)) (justify mirror)))\n'
+        f'\t\t(pad "1" smd circle (at 0 0) (size {s} {s}) (layers "B.Cu" "B.Mask") (net "{n}") (uuid "{_u()}")))\n')
+    seg = lambda n, a, b: (f'\t(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width {WIDTH}) (layer "B.Cu")'  # noqa: E731
+                           f' (net "{n}") (uuid "{_u()}"))\n')
+    layers = ('(0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (7 "B.SilkS" user) (1 "F.Mask" user) '
+              '(3 "B.Mask" user) (25 "Edge.Cuts" user) (35 "F.Fab" user) (33 "B.Fab" user)')
     with open(path, 'w', encoding='utf-8') as f:
-        f.write(t[:i] + fp + t[i:])
+        f.write('(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")\n'
+                f'\t(general (thickness 1.6))\n\t(paper "A4")\n\t(layers {layers})\n\t(setup (pad_to_mask_clearance 0))\n'
+                f'\t(gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts") (uuid "{_u()}"))\n'
+                + ''.join(pad(r, x, y, size.get(r, 0.3), 'GND' if r[0] == 'G' else r[0]) for r, (x, y) in at.items())
+                + ''.join(seg(n, a, b) for n, pts in routes.items() for a, b in zip(pts, pts[1:]))
+                + f'\t(zone (net "GND") (layer "B.Cu") (uuid "{_u()}") (hatch edge 0.5) (connect_pads yes (clearance 0.2))\n'
+                  '\t\t(min_thickness 0.2) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))\n'
+                  '\t\t(polygon (pts (xy 0.5 0.5) (xy 19.5 0.5) (xy 19.5 19.5) (xy 0.5 19.5))))\n)\n')
 
 
-def pieces(board, name):
-    from kicad_exact_fill import exact_clusters, refill_islands_ex
+def links(board):
+    """{net: links KiCad's own check finds missing}"""
+    from collections import Counter
+    from kicad_oracle import find_kicad_cli, kicad_unconnected
+    with contextlib.redirect_stdout(io.StringIO()):
+        got = kicad_unconnected(board, find_kicad_cli())
+    assert got is not None, 'KiCad gave no answer on the board'
+    return dict(Counter(lk[0] for lk in got))
+
+
+def parsed(board):
     from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(io.StringIO()):
-        pcb = parse_kicad_pcb(board)
-        isl, st = refill_islands_ex(board)
-        nid = next(i for i, n in pcb.nets.items() if n.name == name)
-        islands = [(layer, p) for (n, layer), ps in (isl or {}).items() if n == name for p in ps]
-        return len([c for c in exact_clusters(pcb, nid, islands) if c.get('has_pads')]), pcb, nid
+        return parse_kicad_pcb(board)
 
 
-def config(layers):
-    from routing_config import GridRouteConfig
-    return GridRouteConfig(layers=list(layers), grid_step=0.1, clearance=0.2, track_width=0.25,
-                           via_size=0.6, via_drill=0.3)
+def copper(pcb, name):
+    return sorted((s.layer, *sorted([(round(s.start_x, 3), round(s.start_y, 3)), (round(s.end_x, 3), round(s.end_y, 3))]), s.width)
+                  for s in pcb.segments if pcb.nets[s.net_id].name == name)
 
 
-def run(board, layers, movable):
+def run(board, nets, layers=('B.Cu',)):
+    """the repair on `board` with the routes of `nets` movable -> (its answer, what it said)"""
     from kicad_oracle import oracle_net_ids_by_name
-    from kicad_parser import parse_kicad_pcb
-    from pour_cut_exchange import repair_cut_pieces
-    with contextlib.redirect_stdout(io.StringIO()):
-        caller = parse_kicad_pcb(board)
-    ids = oracle_net_ids_by_name(caller.nets)
-    log = []
-    out = repair_cut_pieces(board, [('GND', (5.0, 10.0, 'B.Cu'), (15.0, 10.0, 'B.Cu'))], movable,
-                            config(layers), project_from=board, net_ids_by_name=ids, log=log.append)
-    return out, ids, log
+    from pour_cut_exchange import _seg_key, repair_cut_pieces
+    from routing_config import GridRouteConfig
+    pcb, log = parsed(board), []
+    movable = {n: ({_seg_key(s) for s in pcb.segments if pcb.nets[s.net_id].name == n}, set()) for n in nets}
+    movable.setdefault('nobody', ({('B.Cu', (0, 0), (1, 1))}, set()))
+    out = repair_cut_pieces(board, [('GND', (10.0, 10.0, 'B.Cu'), (10.0, 4.0, 'B.Cu'))], movable,
+                            GridRouteConfig(layers=list(layers), grid_step=0.1, clearance=0.2, track_width=WIDTH, via_size=0.6, via_drill=0.3),
+                            project_from=board, net_ids_by_name=oracle_net_ids_by_name(pcb.nets), log=log.append)
+    return out, log
 
 
 def main():
-    from kicad_exact_fill import find_kicad_python
-    if find_kicad_python() is None:
-        print('SKIP: pcbnew python unavailable')
+    from kicad_oracle import find_kicad_cli
+    if find_kicad_cli(warn=False) is None:
+        print('SKIP: no KiCad')
         return 77
+    from check_connected import check_net_connectivity
+    tmp = tempfile.mkdtemp(prefix='neck_test_')
     try:
-        import pour_cut_exchange                                    # noqa: F401
-    except ImportError as e:
-        check('pour_cut_exchange exists', False, str(e))
-        return 1
-    from pour_cut_exchange import _seg_key
-    from net_rescue import _net_component_info
-    tmp = tempfile.mkdtemp(prefix='cutpiece_test_')
-    try:
-        board = os.path.join(tmp, 'cut.kicad_pcb')
+        board = os.path.join(tmp, 'pocket.kicad_pcb')
         build(board)
-        n0, pcb0, _ = pieces(board, 'GND')
-        sig = next(s for s in pcb0.segments if pcb0.nets[s.net_id].name == 'SIG')
-        assert n0 == 2, f'the fixture does not split the pour ({n0} piece(s))'
-        movable = {'SIG': ({_seg_key(sig)}, set())}
+        assert links(board) == {'GND': 1}, f'the pocket is not cut off: {links(board)}'
+        was = parsed(board)
 
-        # 2. one layer only: every way S has between its pads crosses the pour -- the transaction undoes itself
+        out, log = run(board, ())
+        check('3a. with no route movable nothing is changed',
+              out['repaired'] == [] and links(board) == {'GND': 1} and copper(parsed(board), 'B') == copper(was, 'B'), str(out['tried']))
+
+        out, log = run(board, ('A', 'B'))
+        now, left = parsed(board), links(board)
+        check('1. the pocket is joined by a neck and both routes are whole again', out['repaired'] == ['GND'] and
+              out['whole'] == ['GND'] and not left, f"open after: {left}; {log[-1:]}")
+        gid = next(i for i, n in now.nets.items() if n.name == 'GND')
+        own = [s for s in now.segments if s.net_id == gid]
+        got = check_net_connectivity(gid, own, [], [p for p in now.nets[gid].pads], [], pcb_data=now)
+        check('2. the neck runs from copper to copper: two pads of GND are one piece by their tracks alone',
+              bool(own) and len(got['disconnected_pads']) <= 1, f"{len(own)} track(s), loose {got['disconnected_pads']}")
+        turns = [s for s in now.segments
+                 if min(math.degrees(math.atan2(s.end_y - s.start_y, s.end_x - s.start_x)) % 45,
+                        45 - math.degrees(math.atan2(s.end_y - s.start_y, s.end_x - s.start_x)) % 45) > 0.01]
+        check('4. every track at 0, 45 or 90 degrees and at the width of the run', not turns and
+              {s.width for s in now.segments} == {WIDTH}, f"{len(turns)} odd; widths {sorted({s.width for s in now.segments})}")
+        ids = {o.net_id for o in out['new_segments'] + out['removed_segments']}
+        check("1b. the copper taken and laid is returned for the caller's board: applied to the board as it was, it is the board",
+              ids <= set(was.nets) and all(
+                  sorted(set(copper(was, n)) - {k for s in out['removed_segments'] if was.nets[s.net_id].name == n for k in copper(_only(was, s), n)}
+                         | {k for s in out['new_segments'] if was.nets[s.net_id].name == n for k in copper(_only(was, s), n)})
+                  == sorted(set(copper(now, n))) for n in ('GND', 'A', 'B')))
+
+        build(board)
+        was = parsed(board)
+        out, log = run(board, ('A',))
+        now, left = parsed(board), links(board)
+        check('3b. with A alone movable, A makes room and B stands as it was', out['repaired'] == ['GND'] and not left
+              and copper(now, 'B') == copper(was, 'B') and copper(now, 'A') != copper(was, 'A'), f"open after: {left}; {log[-1:]}")
+
+        build(board, own=2.9, edge='GA')
+        assert links(board) == {'GND': 2}, links(board)
         before = open(board, 'rb').read()
-        out, ids, log = run(board, ['B.Cu'], movable)
-        check('2. when every way the route has left cuts the pour again, nothing is kept and the board is unchanged',
-              out['repaired'] == [] and open(board, 'rb').read() == before and out['tried'] >= 1,
-              f"repaired {out['repaired']}, tried {out['tried']}; {log[-1:] }")
+        out, log = run(board, ('B',))
+        check('5. where a route has no way back round any neck, nothing is kept and the board is unchanged',
+              out['repaired'] == [] and out['tried'] >= 1 and open(board, 'rb').read() == before
+              and not out['new_segments'] and not out['removed_segments'], f"tried {out['tried']}; {log[-1:]}")
 
-        # 3. the route not listed as movable is never taken
-        out, ids, log = run(board, ['F.Cu', 'B.Cu'], {'OTHER': ({('B.Cu', (0, 0), (1, 1))}, set())})
-        check('3. a route not listed as movable is never taken: the board is unchanged',
-              out['repaired'] == [] and out['tried'] == 0 and open(board, 'rb').read() == before,
-              f"repaired {out['repaired']}, tried {out['tried']}")
-
-        # 1. the transaction
-        out, ids, log = run(board, ['F.Cu', 'B.Cu'], movable)
-        n1, pcb1, sid = pieces(board, 'GND')
-        with contextlib.redirect_stdout(io.StringIO()):
-            sparts = _net_component_info(pcb1, sid)[0]
-        crossing = [s for s in pcb1.segments if s.net_id == sid and s.layer == 'B.Cu'
-                    and min(s.start_y, s.end_y) < 17.0 and max(s.start_y, s.end_y) > 3.0]
-        keyed = (all(o.net_id == ids['SIG'] for o in out['new_segments'] + out['removed_segments'])
-                 and len(out['removed_segments']) == 1 and out['removed_segments'][0].layer == 'B.Cu'
-                 and bool(out['new_segments']))
-        check("1. the pour is joined by moving the route (and listed whole, so its links leave the reconcile): P in one piece by KiCad's refill, S in one part, S off "
-              "the pour's layer where it crossed, its copper returned in the oracle's keys",
-              out['repaired'] == ['GND'] and out.get('whole') == ['GND'] and n1 == 1 and sparts == 1 and not crossing
-              and keyed,
-              f"repaired {out['repaired']}, whole {out.get('whole')}, GND {n0} -> {n1} piece(s), SIG {sparts} part(s), "
-              f"{len(crossing)} crossing seg(s), -{len(out['removed_segments'])} +{len(out['new_segments'])} "
-              f"seg(s); {[ln for ln in log if 'joined' in ln][:1]}")
-
-        # 4. the moved route is laid under the board's own rules, read for the board the repair has parsed
         build(board)
         with open(board[:-3] + 'dru', 'w', encoding='utf-8') as f:
             f.write('(version 1)\n(rule "hole to copper"\n  (constraint hole_clearance (min 0.35mm))\n  (condition "A.NetName != B.NetName"))\n'
                     '(rule "hole to hole"\n  (constraint hole_to_hole (min 0.6mm)))\n')
-        import net_rescue
-        seen, join = [], net_rescue._rejoin_parts
-
-        def spied(pcb, net_id, cfg, *a, **k):
-            seen.append((cfg.hole_rules is not None, cfg.hole_to_hole_clearance))
-            return join(pcb, net_id, cfg, *a, **k)
-        net_rescue._rejoin_parts = spied
+        import pour_cut_exchange as X
+        seen, ways, again = [], X._way_over, X._whole_again
+        note = lambda what, cfg: seen.append((what, cfg.hole_rules is not None, cfg.hole_to_hole_clearance))   # noqa: E731
+        X._way_over = lambda pcb, n, gap, cfg, *a, **k: (note('neck', cfg), ways(pcb, n, gap, cfg, *a, **k))[1]
+        X._whole_again = lambda pcb, cfg, *a: (note('routes', cfg), again(pcb, cfg, *a))[1]
         try:
-            run(board, ['F.Cu', 'B.Cu'], movable)
+            run(board, ('A', 'B'))
         finally:
-            net_rescue._rejoin_parts = join
-        check("4. the board's hole_clearance and hole_to_hole rules hold the route laid anew", seen and all(r and h >= 0.6 for r, h in seen), str(seen))
+            X._way_over, X._whole_again = ways, again
+        os.remove(board[:-3] + 'dru')
+        check("6. the board's hole_clearance and hole_to_hole rules hold the neck and the routes laid again",
+              {w for w, *_r in seen} == {'neck', 'routes'} and all(r and h >= 0.6 for _w, r, h in seen), str(seen[:4]))
+
+        build(board, own=2.9, edge='GA')
+        out, log = run(board, ('B',), ('F.Cu', 'B.Cu'))
+        now, left = parsed(board), links(board)
+        check('7. on two layers the route goes over the neck: joined, and its vias returned', out['repaired'][:1] == ['GND']
+              and left.keys() <= {'GND'} and left.get('GND', 0) < 2 and len(out['new_vias']) == len(now.vias) >= 2
+              and not out['removed_vias'], f"open after: {left}; {len(now.vias)} via(s); {log[-1:]}")
+
+        # (the pad fills the pocket. GND's pad above is at the edge: B can only pass below the pocket, where A runs from edge
+        # to edge)
+        build(board, own=2.9, edge='GA', without='G3')
+        was, necks, more = parsed(board), X.NECKS, X.MORE
+        X.NECKS = 1             # (asked for further necks, it finds a long one round B's end)
+        try:
+            out, log = run(board, ('A', 'B'))
+        finally:
+            X.NECKS = necks
+        now, left = parsed(board), links(board)
+        moved = [n for n in 'AB' if copper(now, n) != copper(was, n)]
+        check('8. the route in the way of the one laid again is laid again with it', out['whole'] == ['GND'] and not left
+              and moved == ['A', 'B'], f"open after: {left}; moved {moved}; {log[:1]}")
+
+        # (GND's pad above is not at the edge: B goes round it, and the two pads of GND are ringed together. One neck asked
+        # of each place, and in the small box alone: B has no way far round)
+        build(board, own=2.9)
+        X.NECKS, X.MORE = 1, -1
+        try:
+            out, log = run(board, ('A', 'B'))
+        finally:
+            X.NECKS, X.MORE = necks, more
+        left = links(board)
+        check('9. a place cut off by a route laid again is joined in turn', out['repaired'] == ['GND'] and not left,
+              f"open after: {left}; {log[-1:]}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
+
+
+def _only(pcb, item):
+    """the board with one track alone"""
+    import copy
+    one = copy.copy(pcb)
+    one.segments = [item]
+    return one
 
 
 if __name__ == '__main__':

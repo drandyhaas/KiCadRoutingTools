@@ -1591,7 +1591,8 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window):
         boxes.append((i0, i1, j0, j1))
         return np.s_[i0:i1, j0:j1], mask if m <= 0 else ndimage.distance_transform_edt(~mask) <= m
 
-    for nid, copper in lifted:
+    for nid, copper, *dearer in lifted:
+        times = dearer[0] if dearer else 1
         items = _NetItems()
         for o in copper:
             (items.vias if hasattr(o, 'drill') else items.segments).append(o)
@@ -1605,11 +1606,11 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window):
             if got is not None:
                 at, near = got
                 inside = ndimage.binary_erosion(near, np.ones((3, 3), dtype=bool), border_value=1)
-                track[li][at] += (near & ~inside) * int(round(unit / 2))
+                track[li][at] += (near & ~inside) * int(round(unit * times / 2))
         v, sp = data.blocked_vias, data.blocked_via_spans
         got = _patch(np.r_[v[:, 0], sp[:, 0]], np.r_[v[:, 1], sp[:, 1]], np.r_[v[:, 1], sp[:, 2]])
         if got is not None:
-            via[got[0]] += got[1] * int(round(unit / _VIA_TIMES))
+            via[got[0]] += got[1] * int(round(unit * times / _VIA_TIMES))
     if boxes:
         i0, i1, j0, j1 = (f(b[k] for b in boxes) for k, f in enumerate((min, max, min, max)))
         track, via = track[:, i0:i1, j0:j1], via[i0:i1, j0:j1]
@@ -2352,11 +2353,12 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
     return out
 
 
-def _rejoin_parts(pcb_data, net_id, config, net_clearances, parts_goal, used_out=None):
+def _rejoin_parts(pcb_data, net_id, config, net_clearances, parts_goal, used_out=None, run_sizes=False):
     """The net's parts joined again by this module's search, each way laid as it is found, until it stands in no more
     than `parts_goal` parts -> its part count after (the ways it laid stay on the board; the caller undoes them). A way
     that leaves the net in no fewer parts is taken back at once. `used_out`: a list each kept way's (net id, rung
-    config, way) is appended to, for the caller to disclose once it keeps them (_note_rungs)."""
+    config, way) is appended to, for the caller to disclose once it keeps them (_note_rungs). `run_sizes`: at the run's
+    own sizes alone (_attempt_edge)."""
     from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
     num, comp_points, comp_pads = _net_component_info(pcb_data, net_id)
     failed, tries = set(), _gap_tries(num)
@@ -2377,7 +2379,7 @@ def _rejoin_parts(pcb_data, net_id, config, net_clearances, parts_goal, used_out
             break
         _d, key, gap, cid = min(gaps)
         result, used = _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
-                                     island_points=comp_points.island(cid), fit_gap=True)
+                                     island_points=comp_points.island(cid), fit_gap=True, run_sizes=run_sizes)
         if result is None:
             failed.add(key)
             continue
@@ -2554,29 +2556,31 @@ def _plan_copper(state, net_id):
             [v for v in r.get('new_vias') or () if id(v) not in handed and not is_immutable_copper(v)])
 
 
-def _replan(pcb_data, config, nets, net_clearances, taps=()):
+def _replan(pcb_data, config, nets, net_clearances, taps=(), view=None, wide=True):
     """the nets `nets` planned again together, on the board as it stands (their own routes taken up), as the run's
     plan made them (plan_together: its base map built as the run's, its rounds), and with them the supply pads of
     `taps` (entries of the plan's own, tap_results), each given a via as the run's plan gave it one: each route the
     plan keeps, whole or as far as it reaches, and each via it finds one of those pads, is laid on the board -> the
-    plan's report"""
+    plan's report. `view`: the board the plan is made on where it is a part of this one (box_plan). `wide` False: a net of a
+    width of its own is left at the run's track, for a caller that draws it wide once it keeps the plan"""
     import plan_together as PT
-    poured, kw = sorted({t['net_id'] for t in taps}), {}
+    on, poured, kw = view or pcb_data, sorted({t['net_id'] for t in taps}), {}
     if taps:
         # (a pad on a layer its net pours on is left to that pour unless it is named)
         pads = {t['tap'].rpartition(' at ')[2].split(' ')[0].rpartition('.') for t in taps}
-        kw = dict(taps=PT.tap_nets(pcb_data, poured, pieces=True),
+        kw = dict(taps=PT.tap_nets(on, poured, pieces=True),
                   tap_pads={(ref, num) for ref, _dot, num in pads})
     of_plan = PT.at_rule_width(config, list(nets))
-    base = PT.plan_base(pcb_data, of_plan, list(nets) + poured, net_clearances)
-    small, small_ = PT.plan_small(pcb_data, of_plan, list(nets) + poured, net_clearances)
-    routes, rep = PT.plan_routes(pcb_data, of_plan, list(nets), base, rounds=PT.ROUNDS, small=small, net_clearances=net_clearances, **kw)
+    base = PT.plan_base(on, of_plan, list(nets) + poured, net_clearances)
+    small, small_ = PT.plan_small(on, of_plan, list(nets) + poured, net_clearances)
+    routes, rep = PT.plan_routes(on, of_plan, list(nets), base, rounds=PT.ROUNDS, small=small, net_clearances=net_clearances, **kw)
     small = (*small_, rep['small']) if small_ else None
     asked = {t['tap'] for t in taps}
     joints = PT._idle_joints(pcb_data, of_plan, small)
     again = PT.tap_results(of_plan, [t for t in rep.pop('tap_routes', []) if t[1] in asked], small, joints)
     found = PT.route_results(of_plan, routes, small, joints)
-    PT.draw_wide(pcb_data, of_plan, found, again)
+    if wide:
+        PT.draw_wide(pcb_data, of_plan, found, again)
     for r in list(found.values()) + again:
         pcb_data.segments.extend(r['new_segments'])
         pcb_data.vias.extend(r['new_vias'])

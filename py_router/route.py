@@ -9776,8 +9776,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     net_ids_by_name=oracle_net_ids_by_name(pcb_data.nets))
                 print(f"  [finalize timing] oracle leg: "
                       f"{_time9.time() - _t9:.1f}s")
-                # A pour piece the oracle could not weld back because a
-                # route of this run cut it off: that route moves round it
+                # A pour piece the oracle could not weld back because
+                # routes of this run ring it off: a neck through the ring,
+                # and the routes it crosses laid again round it
                 # (pour_cut_exchange, a transaction kept only on KiCad's
                 # verdict). It edits the oracle's board and returns its
                 # copper in the oracle's keys: the GUI merges it below the
@@ -9796,6 +9797,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                             net_ids_by_name=oracle_net_ids_by_name(
                                 pcb_data.nets))
                         if _cut9['tried']:
+                            print(f"  [finalize timing] cut-piece repair: "
+                                  f"{_cut9['time']:.1f}s, {_cut9['tried']} "
+                                  f"tries")
                             summary['pour_cut_exchange'] = {
                                 k: _cut9[k] for k in ('repaired', 'tried',
                                                       'time')}
