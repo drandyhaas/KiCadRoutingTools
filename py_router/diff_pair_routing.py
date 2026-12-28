@@ -386,8 +386,9 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
                 return True
         return False
 
-    def check(lx, ly, dx, dy, layer=None):
-        # (the pair sets out at the multiple of 45 degrees nearest to that)
+    def legs_from(lx, ly, dx, dy):
+        """((P's point, where its leg ends), (N's, ..)) for the start (lx, ly) towards (dx, dy), and the way the pair sets
+        out from there: at the multiple of 45 degrees nearest to that"""
         turn = round(math.atan2(dy, dx) / (math.pi / 4)) * (math.pi / 4)
         dx, dy = math.cos(turn), math.sin(turn)
         px, py = -dy, dx  # perpendicular
@@ -400,9 +401,15 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
         def d2(a, b):
             return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
         if d2(p_term, off_a) + d2(n_term, off_b) <= d2(p_term, off_b) + d2(n_term, off_a):
-            legs = ((p_term, off_a), (n_term, off_b))
-        else:
-            legs = ((p_term, off_b), (n_term, off_a))
+            return ((p_term, off_a), (n_term, off_b)), (dx, dy)
+        return ((p_term, off_b), (n_term, off_a)), (dx, dy)
+
+    def legs_clear(lx, ly, dx, dy, clear):
+        """Has each leg a way there whose pieces are all CLEAR(from, to)?"""
+        return all(any(all(clear(a, b) for a, b in zip(w, w[1:])) for w in eight_ways.ways(*leg)) for leg in legs_from(lx, ly, dx, dy)[0])
+
+    def check(lx, ly, dx, dy, layer=None):
+        legs, (dx, dy) = legs_from(lx, ly, dx, dy)
         if _leg_grazes(*legs[0], p_net_id, layer) or _leg_grazes(*legs[1], n_net_id, layer):
             return False
         if not _nets:
@@ -419,7 +426,7 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
             check.turned_away = True
             return False
         return True
-    check.turned_away = False
+    check.turned_away, check.legs_clear = False, legs_clear
     return check
 
 
@@ -730,7 +737,12 @@ def _find_open_positions(center_x, center_y, dir_x, dir_y, layer_idx, setback,
 
         if obstacles.is_blocked(gx, gy, layer_idx):
             return None
-        if not check_line_clearance(connector_obstacles, center_x, center_y, x, y, layer_idx, config):
+        # The line from the terminal's middle to the start -- or, where that is
+        # another pad (a connector whose P and N have one between them), the
+        # two legs, which go round it
+        if not check_line_clearance(connector_obstacles, center_x, center_y, x, y, layer_idx, config) and not (
+                offset_check is not None and offset_check.legs_clear(
+                    *coord.to_float(gx, gy), dx, dy, lambda a, b: check_line_clearance(connector_obstacles, *a, *b, layer_idx, config))):
             return None
         # Probe ahead
         probe_dist = config.grid_step * 3

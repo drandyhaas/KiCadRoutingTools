@@ -24,6 +24,9 @@ On a board written here, two connectors of two rows, their pads 0.3 x 2.4 mm at
 4. Pads shut in on their own layer, a via in each: the pair sets out on the other
    layer from the vias, not from the pads' end, where that layer has no copper, and
    is joined.
+5. Another net's pad between the pair's two, as on an HDMI connector: what has to be
+   clear are the pair's two legs, not the straight line from the middle of the two
+   pads, which is that pad. No such pair set out by the ordinary route.
 
     python3 tests/test_pair_out_of_long_pads.py
 """
@@ -53,16 +56,16 @@ def ok(name, cond, detail=''):
         failures.append(name)
 
 
-def board(work, name, rows, room, walled=False):
+def board(work, name, rows, room, walled=False, apart=1):
     """J1 above J2, each two rows of long pads; the pair on two neighbouring pads of ROWS[k] (-1 the upper row, 1 the lower),
     the board's edge ROOM mm beyond each part's outer pads. WALLED: a track of another net all round the four pads on their
-    layer, 0.2 mm off, and a via in the middle of each"""
+    layer, 0.2 mm off, and a via in the middle of each. APART: how many pads on N's stands from P's"""
     half = ROW + LONG / 2
     parts, at = [], (30 + room + half, 30 + room + half + 24)
     for ref, y, mine in zip(('J1', 'J2'), at, rows):
         pads = ''.join(
             f'    (pad "{2 * i + (s > 0) + 1}" smd rect (at {round((i - (PINS - 1) / 2) * PITCH, 3)} {s * ROW}) (size 0.3 {LONG}) (layers "F.Cu")'
-            + (f' (net {i - 4} "/D_{"PN"[i - 5]}")' if s == mine and i in (5, 6) else '') + ')\n'
+            + ({5: ' (net 1 "/D_P")', 5 + apart: ' (net 2 "/D_N")'}.get(i, ' (net 3 "/WALL")' if 5 < i < 5 + apart else '') if s == mine else '') + ')\n'
             for s in (-1, 1) for i in range(PINS))
         parts.append(f' (footprint "t:TWO_ROWS" (layer "F.Cu") (at 50 {y})\n    (property "Reference" "{ref}" (at 0 0) (layer "F.Fab"))\n{pads}  )\n')
     if walled:
@@ -129,9 +132,10 @@ def pair_step(src, dst):
 
 
 def test_routes(work):
-    print("2., 3. the pair step")
-    for what, rows, room in (('pads that face each other', (1, -1), 3.0), ("pads shut in by the board's edge", (-1, 1), 0.4)):
-        src = board(work, f'r{rows[0]}', rows, room)
+    print("2., 3., 5. the pair step")
+    for what, rows, room, apart in (('pads that face each other', (1, -1), 3.0, 1), ("pads shut in by the board's edge", (-1, 1), 0.4, 1),
+                                    ('pads with another between them', (1, -1), 3.0, 2)):
+        src = board(work, f'r{rows[0]}{apart}', rows, room, apart=apart)
         outcome, escape, share, log = pair_step(src, src.replace('.kicad_pcb', '_out.kicad_pcb'))
         ok(f'{what}: coupled by the ordinary route', outcome == 'coupled' and escape != 'hybrid', (outcome, escape, log[-900:]))
         ok(f'{what}: side by side for 85 % of the way and more', share > 0.85, share)

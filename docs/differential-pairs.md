@@ -370,7 +370,8 @@ angles_deg = [0, 11.25, -11.25, 22.5, -22.5, 33.75, -33.75, 45, -45]
 
 For each angle:
 1. Check if the position is blocked in the obstacle map
-2. Check if the connector path from stub center is clear
+2. Check if the connector path from stub center is clear, or, where that is another
+   net's pad (P and N of an HDMI connector have one between them), if the two legs are
 
 A long bare pad launches from its edge rather than its centre, and the setback is then pulled in by the same distance so the setback point stands where a centre launch would put it.
 
