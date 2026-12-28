@@ -490,6 +490,8 @@ escape on. A rule that is not read and that no piece happens to break is not nam
 and `hole_to_hole`, which are named where they ask more than the distance kept, and the
 [spacings no step reads](#hole-to-hole-and-physical-spacings-865). A ball or a pin that gets out
 only at the fab floor is laid below a clearance or a width that a rule asks, and the line says how many are.
+A run that keeps the board's own rules (`--escalation board` with no clearance ceiling, and `off`) lays none
+inside a hole distance: such a ball or pin is left to the route step, which takes it from the pad.
 
 #### Tuning profiles (#1936)
 

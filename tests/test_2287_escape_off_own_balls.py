@@ -33,7 +33,9 @@ where they are laid ahead of the method as well, as every run does:
 9. Evening out the layers does not bring a pair back to the ball layer.
 10. Controls: where the gap holds the track exactly, such pairs stay on the ball
    layer with no via; a wider net class moves the pairs that run by its balls.
-11. The command line: the written board, graded by check_drc.
+11. The distance from a hole: where it takes one leg of a pair off, the other
+   goes with it, off and back on.
+12. The command line: the written board, graded by check_drc.
 
     python3 tests/test_2287_escape_off_own_balls.py
 """
@@ -57,7 +59,7 @@ import bga_fanout.layer_balance as LB                              # noqa: E402
 from bga_fanout.types import FanoutRoute                           # noqa: E402
 from check_drc import point_to_pad_distance, segment_pad_gap       # noqa: E402
 from fab_tiers import set_escalation_policy                        # noqa: E402
-from geometry_utils import segment_to_segment_distance             # noqa: E402
+from geometry_utils import point_to_segment_distance, segment_to_segment_distance  # noqa: E402
 from kicad_parser import parse_kicad_pcb                           # noqa: E402
 from run_utils import check as run_check, evidence                 # noqa: E402
 from synth import make_pad, pairs_left_to_the_method               # noqa: E402
@@ -338,8 +340,31 @@ def test_controls(work):
        not {'F.Cu'} & (f.on.get('/S3_P', {'F.Cu'}) | f.on.get('/S6_P', {'F.Cu'})), f.on)
 
 
+def test_holes(work):
+    print("11. the distance from a hole: a pair goes whole under it too")
+
+    def inside(f, least=0.25):
+        """tracks nearer than that to the hole of another net's via"""
+        return sorted({f.name[t['net_id']] for t in f.tracks for v in f.vias if t['net_id'] != v['net_id'] and
+                       point_to_segment_distance(v['x'], v['y'], *t['start'], *t['end']) - t['width'] / 2 - v['drill'] / 2 < least - 0.0005})
+    path, first = board(work, 'holes', holes=0.25), board(work, 'first')
+    ruled = board(work, 'ruled')
+    with open(ruled[:-len('.kicad_pcb')] + '.kicad_dru', 'w', encoding='utf-8') as fh:
+        fh.write('(version 1)\n(rule "holes"\n  (constraint hole_clearance (min 0.25mm)))\n')
+    for layers in (FOUR, TWO):
+        n = f'{len(layers)} layers'
+        ok(f'{n}: without it tracks run nearer', inside(Fan(first, layers=layers)))
+        f = Fan(path, layers=layers)
+        ok(f'{n}: a run at the sizes asked lays none inside it', f.on and not inside(f), inside(f))
+        ok(f'{n}: every pair whole', not f.split(), f.split())
+        ok(f'{n}: escaped or failed, not both', f.counted(), (sorted(f.on), f.failed))
+        f = Fan(ruled, layers=layers, escalation='fab')
+        ok(f'{n}: a run that puts completion first takes the first escapes back, pairs whole too', inside(f) and not f.split() and f.counted(),
+           (inside(f), f.split(), f.failed))
+
+
 def test_command_line(work):
-    print("11. the command line and the written board")
+    print("12. the command line and the written board")
     src, dst = board(work, 'cli'), os.path.join(work, 'fan.kicad_pcb')
     tool = lambda n: [sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', n)]
     r = run_check(tool('bga_fanout.py') + [
@@ -367,6 +392,7 @@ def main():
             t(work)
         test_rebalance()
         test_controls(work)
+        test_holes(work)
         test_command_line(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)

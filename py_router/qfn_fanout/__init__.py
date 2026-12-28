@@ -2573,10 +2573,12 @@ def _hole_rule_pass(footprint, pcb_data, result, asked_via=None):
     """#1853: the fan-out's own tracks and vias graded against the board's
     .kicad_dru hole_clearance rules, against the board and each other; what
     they break is named per rule and kept in LAST_HOLE_RULES, the escape
-    kept (fanout_hole_rule.hole_disclose). Free without such a rule.
+    kept (fanout_hole_rule.hole_disclose), but in a run that promised the
+    board's rules (hole_take_off). Free without such a rule.
     #1914: and the vias under ``asked_via`` that ring less than the board's
     hole clearance needs, named (fab_tiers.disclose_hole_ring_vias)."""
-    from fanout_hole_rule import hole_disclose
+    from fanout_hole_rule import hole_disclose, hole_take_off
+    result = hole_take_off(pcb_data, footprint.pads, *result)
     LAST_HOLE_RULES[:] = hole_disclose(pcb_data, result[0], result[1])
     from fab_tiers import disclose_hole_ring_vias
     disclose_hole_ring_vias(pcb_data, result[1], asked_via,

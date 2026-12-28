@@ -28,6 +28,11 @@ against itself, once the engines are done (`check_drc.hole_rule_step_rows`):
 2. `hole_disclose` (the QFN fan-out, whose escapes are one stub or one drop
    each and whose via sites the gate already holds) keeps the escapes.
 
+A run that promised the board's rules (`fab_tiers.rules_are_promised`) lays no
+copper inside one: there the first rung of 1. is the last, and in 2. the escapes
+that fall short come off (`hole_take_off`). The route step takes those pads from
+where they stand, and leaves open what has no way within the rules.
+
 Either way what the call's copper still breaks is named per rule
 (`check_drc.hole_rule_step_grade`, the key `hole_rules` that
 `design_rules.disclose_step_rules` gives a route step) and returned for
@@ -106,6 +111,21 @@ def _clashes(chain_items, kept, base, h2h):
     return False
 
 
+def _with_mates(chains, net_of, mate):
+    """`chains` and those of the other leg of each pair among them: a pair goes
+    whole, off and back on. `net_of` {chain: net id} of the chains that may
+    go, `mate` {net id: the other leg's}."""
+    nets = {mate.get(net_of.get(c)) for c in chains} - {None}
+    return set(chains) | {c for c, n in net_of.items() if n in nets}
+
+
+def _net_of(of, tracks, vias, keep_from=(0, 0)):
+    """{chain: its net id} of the copper laid after the first `keep_from`
+    (tracks, vias)"""
+    return {of[(k, i)]: o['net_id'] for k, its, k0 in (('t', tracks, keep_from[0]), ('v', vias, keep_from[1]))
+            for i, o in enumerate(its) if i >= k0}
+
+
 def hole_reescape(core, args, result, dr):
     """Grade `result` (tracks, vias, vias_to_remove, failed) against the
     board's hole_clearance rules, re-escape the balls that fall short and
@@ -130,11 +150,19 @@ def hole_reescape(core, args, result, dr):
     # priced a via's re-escape at 0.30 mm where the via rules asked 0.20).
     reach = max(req for _ref, req in rows)
     tw = float(args.get('track_width') or 0.0)
+    mate = {}
+    if args.get('diff_pair_patterns'):
+        from bga_fanout.diff_pair import find_differential_pairs
+        from net_queries import board_net_names
+        for q in find_differential_pairs(fp, args['diff_pair_patterns'], board_net_names(pcb)).values():
+            if q.p_pad and q.n_pad:
+                mate.update({q.p_pad.net_id: q.n_pad.net_id, q.n_pad.net_id: q.p_pad.net_id})
 
     def take_off(tr, vi, refs, keep_from=(0, 0)):
-        """Kept lists, and {chain: ([(kind, item)], [balls])} taken off."""
+        """Kept lists, and {chain: ([(kind, item)], [balls])} taken off, a
+        pair whole."""
         of, touched = _chains(tr, vi, fp.pads)
-        gone = {of[r] for r in refs if of.get(r) is not None}
+        gone = _with_mates({of[r] for r in refs if of.get(r) is not None}, _net_of(of, tr, vi, keep_from), mate)
         off = {c: ([], list(touched.get(c, ()))) for c in gone}
         kt, kv = [], []
         for i, t in enumerate(tr):
@@ -198,30 +226,37 @@ def hole_reescape(core, args, result, dr):
     for i, v in enumerate(rung_v):
         rung.setdefault(r_of[('v', i)], []).append(('v', v))
     rung_balls = {c: list(r_touched.get(c, ())) for c in rung}
+    # (...one leg of a pair the rung escaped without the other is no escape)
+    rung_net, first_net = _net_of(r_of, rung_t, rung_v), {c: its[0][1]['net_id'] for c, (its, _bs) in first.items() if its}
+    served = {id(p) for bs in rung_balls.values() for p in bs}
+    half = {mate.get(p.net_id) for p in balls if id(p) not in served}
+    for c in [c for c, n in rung_net.items() if n in half]:
+        del rung[c], rung_balls[c], rung_net[c]
     first_of = {}                     # id(ball) -> first chains that touch it
     for c, (_items, bs) in first.items():
         for p in bs:
             first_of.setdefault(id(p), []).append(c)
     served = {id(p) for bs in rung_balls.values() for p in bs}
-    back = {c for c, (_items, bs) in first.items()
-            if bs and not all(id(p) in served for p in bs)}
+    from fab_tiers import rules_are_promised
+    back = set() if rules_are_promised() else {
+        c for c, (_items, bs) in first.items()
+        if bs and not all(id(p) in served for p in bs)}
     # one step only: a rung chain that clashes with a first escape put back
     # gives way, and its ball takes its own first escape back -- where that
     # clashes with no rung copper left; else the bare ball stays bare
     restored = [it for c in back for it in first[c][0]]
-    clash = {rc for rc, items in rung.items() if _clashes(items, restored, base, h2h)}
+    clash = _with_mates({rc for rc, items in rung.items() if _clashes(items, restored, base, h2h)}, rung_net, mate)
     keep_rung = [it for rc, items in rung.items() if rc not in clash for it in items]
     dropped = set()
     for rc in sorted(clash):
-        mine = set()
-        for p in rung_balls[rc]:
-            mine.update(first_of.get(id(p), ()))
+        whole = _with_mates({rc}, rung_net, mate)
+        mine = {c for r in whole for p in rung_balls[r] for c in first_of.get(id(p), ())}
         if all(not _clashes(first[c][0], keep_rung, base, h2h) for c in mine):
-            dropped.add(rc)
-            back.update(mine)
+            dropped |= whole
+            back |= mine
     # a first escape put back that still clashes with rung copper kept stays off
     keep_rung = [it for rc, items in rung.items() if rc not in dropped for it in items]
-    back = {c for c in back if not _clashes(first[c][0], keep_rung, base, h2h)}
+    back -= _with_mates({c for c in back if _clashes(first[c][0], keep_rung, base, h2h)}, first_net, mate)
     for rc, items in rung.items():
         if rc not in dropped:
             tracks += [it for k, it in items if k == 't']
@@ -244,6 +279,35 @@ def hole_reescape(core, args, result, dr):
              if left else ''))
     grade = _disclose(pcb, dr, tracks, vias, 'BGA fanout')
     return tracks, vias, vias_rm, failed, grade
+
+
+def hole_take_off(pcb_data, pads, tracks, vias, failed):
+    """(tracks, vias, failed) of a fan-out of ``pads`` without the escapes that
+    stand inside a hole_clearance rule of the board, each chain of touching
+    copper and each pair whole, their nets among the failed, in a run that promised the
+    board's rules (`fab_tiers.rules_are_promised`); any other run's, and one
+    on a board without such a rule, as they are."""
+    from fab_tiers import rules_are_promised
+    from check_drc import board_design_rules, _hole_rule_reach
+    if not rules_are_promised():
+        return tracks, vias, failed
+    dr = board_design_rules(pcb_data)
+    refs = hole_violations(pcb_data, dr, tracks, vias) if _hole_rule_reach(dr) > 0.0 else ()
+    if not refs:
+        return tracks, vias, failed
+    from bga_fanout.class_clearance import _chains
+    from net_queries import find_differential_pairs
+    of, _touched = _chains(tracks, vias, pads)
+    mate = {a: b for q in find_differential_pairs(pcb_data, ['*']).values()
+            for a, b in ((q.p_net_id, q.n_net_id), (q.n_net_id, q.p_net_id))}
+    gone = _with_mates({of[r] for r in refs}, _net_of(of, tracks, vias), mate)
+    off = [o for k, its in (('t', tracks), ('v', vias)) for i, o in enumerate(its) if of[(k, i)] in gone]
+    nets = sorted({pcb_data.nets[o['net_id']].name for o in off if o['net_id'] in pcb_data.nets})
+    print(f"  hole_clearance (#1853): {len(refs)} row(s) of this escape stood inside a rule "
+          f"of the board; left to the route step: {', '.join(nets)}")
+    return ([o for i, o in enumerate(tracks) if of[('t', i)] not in gone],
+            [o for i, o in enumerate(vias) if of[('v', i)] not in gone],
+            list(failed) + [n for n in nets if n not in failed])
 
 
 def hole_disclose(pcb_data, tracks, vias, dr=None, what='QFN fanout'):
