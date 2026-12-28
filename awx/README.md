@@ -1517,6 +1517,14 @@ cuts), which the lay after it reads. A group has one round.
   `ends` stage's `progress` events). One that ends by an error is named on the
   step's console, and the best of the others is taken; only where every one
   fails does the group end.
+- **How long a search goes on**: ten placings a party, counted from where fewer
+  last waited, forty in all, and past the ten no more than 20000 placings: on a
+  board of 1530 parties each takes ten times as long. An array of 204 balls on
+  two layers, where each ball without a pour has a way on to find, still had 48
+  of its 453 parties waiting after ten, fewer and fewer; after 36 every one was
+  served, and by fewer vias. The balls left waiting had been walled in by the
+  field, and the group was laid at the next tier's sizes for it
+  (`tests/test_622_one_search.py` 22).
 
 **The field, and what it teaches**
 
