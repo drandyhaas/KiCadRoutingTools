@@ -8,7 +8,8 @@ is routed at, a track that kept its clearance lay bare in the ring beside the pa
 on boards that open every pad 0.2 mm.
 
 1. how far a pad's opening reaches: its own margin, else its footprint's, else the board's, and the project's mask-to-copper
-   distance on top; nothing for an unplated hole, a pad no opening lies on, or a footprint that allows such bridges;
+   distance on top; nothing for an unplated hole, a pad no opening lies on, or a footprint that allows such bridges; and beside
+   one whose opening is smaller than its copper as far as KiCad names what lies there, by KiCad's own answer;
 2. what it asks for: on the outer layer it is on and of a via, not on an inner layer, not of another pad, never instead of a
    clearance; the pad's own clearance is left alone;
 3. a net with room goes round the ring on both fronts; told not to keep out of the mask it goes straight on, and so it does
@@ -134,6 +135,23 @@ def main():
               (got['R1'], got['R2'], got['R5']) == (0.055, 0.305, 0.205), got)
         check('1. ...nothing for a pad without an opening, a footprint that allows bridges, an unplated hole',
               (got['R3'], got['R4'], got['H1']) == (0, 0, 0), got)
+        def small(margin, largest):
+            """R3's opening smaller than its pad, the board's largest margin on R4; a track of A 0.15 mm and one 0.25 mm off R3, on either side"""
+            b = beside()
+            for x, gap in ((18, 0.15), (22, 0.25)):
+                b.seg(20 + (x - 20) / 2 * (0.4 + gap + 0.05), 10.6, 20 + (x - 20) / 2 * (0.4 + gap + 0.05), 10.9, 'A', w=0.1)
+            return put(work, f'small{margin}{largest}', b, edit=lambda t: t.replace('(property "Reference" "R3"', f'(solder_mask_margin {margin})\n    (property "Reference" "R3"')
+                       .replace('(property "Reference" "R4"', f'(solder_mask_margin {largest})\n    (property "Reference" "R4"'))
+        got = [round(parse_kicad_pcb(small(*m)).footprints['R3'].pads[0].mask_reach, 4) for m in ((-1.0, 0.1), (-1.0, 0.0), (-0.1, 0.1))]
+        check('1. beside an opening smaller than its pad twice the largest margin of the board, no more than its own', got == [0.2, 0.0, 0.03], got)
+        cli = __import__('kicad_oracle').find_kicad_cli(warn=False)
+        if cli:
+            import subprocess
+            board, out = small(-1.0, 0.1), os.path.join(work, 'small.json')
+            subprocess.run([cli, 'pcb', 'drc', '--severity-error', '--format', 'json', '-o', out, board], capture_output=True)
+            with open(out, encoding='utf-8') as f:
+                got = [i['pos']['x'] for v in json.load(f)['violations'] if v['type'] == 'solder_mask_bridge' for i in v['items'] if 'Track' in i['description']]
+            check('1. ...KiCad names the track 0.15 mm off it, not the one at 0.25', len(got) == 1 and got[0] < 20, got)
         check('1. ...and the pad\'s own clearance is left alone', all(f.pads[0].local_clearance == 0 for f in pcb.footprints.values()))
 
         # 2

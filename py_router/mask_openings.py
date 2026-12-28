@@ -34,21 +34,31 @@ from typing import Dict, List, Optional, Tuple
 
 #: KiCad's own play when it compares a distance with a rule (mm)
 EPS = 5e-4
+#: (mm) A track as narrow as any fab draws it
+_NARROW = 0.07
 _SIDES = {'F.Cu': ('F.Mask', '*.Mask', 'F&B.Mask'), 'B.Cu': ('B.Mask', '*.Mask', 'F&B.Mask')}
 
 
 def set_reach(footprints, board_info) -> None:
     """`Pad.mask_reach` of every pad: its resolved mask expansion and the project's mask-to-copper distance. 0 for a pad
     without copper, one no opening lies on, those of a footprint that allows such bridges (KiCad's check leaves its openings
-    out), and for all of them in a run told not to keep out of the mask"""
+    out), and for all of them in a run told not to keep out of the mask.
+
+    An opening SMALLER than its pad (a margin below 0: the window in the ground pad under a package) lays nothing bare beside
+    it. KiCad's check names the copper there all the same: it compares squares, so a margin of -2 mm is as one of 2 to it, less
+    the track's width, for whatever it finds near the pad: up to twice the board's largest margin and its web away (probed,
+    10.0.6)"""
     from paste_apertures import pad_has_copper, resolve_mask_margin
     to_copper = float(getattr(board_info, 'mask_to_copper_clearance', 0.0) or 0.0)
     off = getattr(board_info, 'mask_keepouts', None) is False
+    margins = {id(p): resolve_mask_margin(p, fp, board_info) for fp in footprints.values() for p in fp.pads if pad_has_copper(p)}
+    looks = 2.0 * max(0.0, max(margins.values(), default=0.0)) + float(getattr(board_info, 'mask_min_web', 0.0) or 0.0)
     for fp in footprints.values():
         allows = off or 'allow_soldermask_bridges' in (getattr(fp, 'attrs', None) or ())
         for pad in fp.pads:
-            opens = not allows and pad_has_copper(pad) and any(n.endswith('.Mask') for n in pad.layers or ())
-            pad.mask_reach = max(0.0, resolve_mask_margin(pad, fp, board_info) + to_copper) if opens else 0.0
+            opens = not allows and id(pad) in margins and any(n.endswith('.Mask') for n in pad.layers or ())
+            reach = margins[id(pad)] + to_copper if opens else 0.0
+            pad.mask_reach = reach if reach >= 0.0 else min(max(0.0, -reach - _NARROW), looks)
 
 
 def keep(pad, layer=None) -> float:
