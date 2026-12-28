@@ -32,7 +32,8 @@ polygon CONTAINS its true shape: a stroke is buffered with mitred joins and
 square caps, circles are circumscribed polygons (their holes inscribed), arc
 strokes are chord paths widened by the chord's sagitta, and text is a
 generous bounding box (KiCad's stroke font: at most _TEXT_EM_PER_CHAR em per
-character, 1.6 em line pitch, plus stroke and an italic slant allowance).
+character, the lines where KiCad sets them, with the tails under a line and
+the accents over it, plus stroke and an italic slant allowance).
 
 Pad openings: every netted pad on the side whose copper (its real, possibly
 rotated rectangle) meets the artwork is cut out of it grown by OWN_MARGIN, so
@@ -83,6 +84,15 @@ OWN_MARGIN = 0.5
 MASK_REGISTRATION = 0.05
 # Widest stroke-font glyph advance (W, M) in em, generous.
 _TEXT_EM_PER_CHAR = 1.3
+# Where KiCad sets a text's lines, in em: the first baseline under the top of
+# the text, the height of one line, and what each further line adds (whatever
+# `line_spacing` says: the stroke font does not heed it).
+_TEXT_BASELINE, _TEXT_LINE, _TEXT_PITCH = 1.05, 1.17, 1.61
+# What a line reaches over and under its baseline, in em: capitals and digits,
+# then any other sign ('$' and brackets over it, '(' and 'g' under it), then
+# an accented capital or an overbar.
+_TEXT_PLAIN_RE = re.compile(r'[A-Z0-9 .+=:-]*')
+_TEXT_REACH = ((1.05, 0.12), (1.17, 0.4), (1.4, 0.4))
 
 
 def _filled(block: str) -> bool:
@@ -155,6 +165,8 @@ def _text_box(block: str) -> Tuple[Optional[Point], float, List[Point]]:
     if not at or not s:
         return None, 0.0, []
     lines = s.group(1).split('\\n')
+    if len(lines) > 1 and not lines[-1]:
+        lines.pop()                 # (KiCad sets no line after the last break)
     eff = block.find('(effects')
     eff_txt = block[eff:find_matching_paren(block, eff)] if eff >= 0 else ''
     sz = _SIZE_RE.search(eff_txt)
@@ -162,14 +174,19 @@ def _text_box(block: str) -> Tuple[Optional[Point], float, List[Point]]:
     th = _THICK_RE.search(eff_txt)
     pad = (float(th.group(1)) if th else 0.15 * h) / 2.0
     width = max(len(ln) for ln in lines) * w * _TEXT_EM_PER_CHAR + 0.25 * h  # + italic slant
-    height = h + (len(lines) - 1) * 1.6 * h
+    more = (len(lines) - 1) * _TEXT_PITCH * h
+    height = _TEXT_LINE * h + more
+    over, under = (h * max(r) for r in zip(*(_TEXT_REACH[
+        0 if _TEXT_PLAIN_RE.fullmatch(ln) else 1 if ln.isascii() and '~{' not in ln else 2]
+        for ln in lines)))
     j = _JUSTIFY_RE.search(eff_txt)
     just = j.group(1).split() if j else []
     if 'mirror' in just:
         just = ['right' if t == 'left' else 'left' if t == 'right' else t for t in just]
     x0 = 0.0 if 'left' in just else -width if 'right' in just else -width / 2
     y0 = 0.0 if 'top' in just else -height if 'bottom' in just else -height / 2
-    box = _rect(x0 - pad, y0 - pad, x0 + width + pad, y0 + height + pad)
+    first = y0 + _TEXT_BASELINE * h
+    box = _rect(x0 - pad, first - over - pad, x0 + width + pad, first + more + under + pad)
     return ((float(at.group(1)), float(at.group(2))),
             float(at.group(3) or 0.0), box)
 
