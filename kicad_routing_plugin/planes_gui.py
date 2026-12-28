@@ -1850,7 +1850,8 @@ class PlanesTab(wx.Panel):
                         _setter(_zprio)
 
                 # Set zone properties
-                zone.SetLocalClearance(mm_to_iu(zone_data.get('clearance', 0.2)))
+                from kicad_writer import clearance_the_fill_holds
+                zone.SetLocalClearance(mm_to_iu(clearance_the_fill_holds(zone_data.get('clearance', 0.2))))
                 zone.SetMinThickness(mm_to_iu(zone_data.get('min_thickness', 0.1)))
                 zone.SetPadConnection(
                     pcbnew.ZONE_CONNECTION_THERMAL

@@ -3,6 +3,7 @@ KiCad PCB Writer - Writes routing results to .kicad_pcb files.
 """
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from typing import List, Dict, Tuple, Optional
@@ -1061,6 +1062,27 @@ ZONE_THERMAL_GAP = 0.2
 ZONE_THERMAL_BRIDGE_WIDTH = 0.2
 
 
+def clearance_the_fill_holds(clearance: float) -> float:
+    """CLEARANCE, or the next larger (by 0.1 um) at which KiCad's fill keeps
+    one pour as far from another as its own check asks.
+
+    The fill cuts a pour back from one of a higher priority by that one's
+    outline grown by the clearance, by 5 um that a polygon may stand off an
+    arc and by 0.5 um. A corner is drawn with as many sides as those 5 um ask
+    for, ROUNDED to a whole number, 8 at least: rounded down from just under a
+    half, the middle of a side comes up to 5.6 um in. The check compares two
+    pours to the nanometre and then names KiCad's own fill: 0.107 mm asked,
+    0.106994 there (10.0.6 and 10.0.9)."""
+    error, more = 0.005, 0.0055
+    while clearance > 0:
+        r = clearance + more
+        sides = max(8, round(math.pi / math.acos(1.0 - error / r)))
+        if r * (1.0 - math.cos(math.pi / sides)) <= more:
+            break
+        clearance = round(clearance + 1e-4, 4)
+    return clearance
+
+
 def generate_zone_sexpr(
     net_id: int,
     net_name: str,
@@ -1102,6 +1124,7 @@ def generate_zone_sexpr(
     Returns:
         S-expression string for the zone
     """
+    clearance = clearance_the_fill_holds(clearance)
     # Format polygon points
     pts_lines = []
     for x, y in polygon_points:
