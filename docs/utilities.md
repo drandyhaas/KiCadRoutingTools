@@ -3557,6 +3557,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    project ignores it unless told otherwise), also for a track that ends just outside
    and touches the via by its side alone; in a pad an end within 0.05 mm that no
    move reaches stays.
+   Before that every track that runs on past what it joins is cut back to it (KiCad's
+   `track_dangling`), and a way that leads nowhere goes whole, but on a net with a pad
+   still open.
    None is left at an odd angle, however short: a piece at no multiple of 45 degrees
    counts as long as the way at 0, 45 and 90 it should be, so that such a way is taken
    for it; the last bits to a middle off the grid that no pull reaches go where they join

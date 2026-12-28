@@ -15,6 +15,8 @@ way had left it beside the trunk: joined still, by 0.05 mm or 0.01 of a track of
 5. PAST IT: a trunk is drawn nearer to its pad's middle and the branch that ended on it crosses it now: it is cut back to the crossing, and
    does not run on to where the trunk was (KiCad's track_dangling), by the last look; one whose end lies on copper of its net stays as it is.
    A track that passes over a via or a pad of its net and runs on to nothing ends in it.
+6. ON TO NOTHING: so does one that touches the pad by its side alone and runs on in line, piece after piece, in its middle; and a dead way of
+   several pieces off a trunk goes whole. On a net with a pad that is still open both stay: they may lead there.
 """
 import math
 import os
@@ -57,6 +59,14 @@ def board(path, branch=(), trunk=TRUNK, more=(), wide=0.4):
     with open(path, 'w', encoding='utf-8') as f:
         f.write('\n'.join(text) + ')\n')
     return path
+
+
+def with_an_open_pad(src):
+    text = open(src, encoding='utf-8').read().rstrip()[:-1]
+    with open(src, 'w', encoding='utf-8') as f:
+        f.write(text + '(footprint "p" (layer "F.Cu") (at 18 18) (property "Reference" "O" (at 0 0) (layer "F.Fab")) '
+                       '(pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu") (net 1 "N"))))\n')
+    return src
 
 
 def last_look(src):
@@ -106,6 +116,19 @@ with tempfile.TemporaryDirectory(prefix='branch_') as td:
         pcb, _less = last_look(src)
         far = max(max(s.start_x, s.end_x) for s in pcb.segments if s.layer == 'F.Cu' and abs(s.start_y - 5) + abs(s.end_y - 5) < 1e-6)
         check(f'5. a track that passes over its {what} ends in it', abs(far - 14) < 0.01, f'it runs to x = {far}')
+    line = [((10, 10), (13, 10)), ((13, 10), (14.6, 10)), ((14.6, 10), (16.5, 10))]
+    dead = [((7, 10), (7, 13)), ((7, 13), (8.5, 14.5)), ((8.5, 14.5), (8.5, 17))]
+    for what, src in (('goes', board(os.path.join(td, 'line.kicad_pcb'), dead, line, [(14, 10.25)])),
+                      ('stays where a pad is open', with_an_open_pad(board(os.path.join(td, 'line_open.kicad_pcb'), dead, line, [(14, 10.25)])))):
+        text = open(src, encoding='utf-8').read()
+        with open(src, 'w', encoding='utf-8') as f:                 # (no pad at the dead way's end, nor at the line's)
+            f.write(re.sub(r'\(footprint "p" \(layer "F.Cu"\) \(at (?:7 13|8.5 14.5|8.5 17|16.5 10)\).*?\)\)\)\n', '', text))
+        pcb, _less = last_look(src)
+        far = max(max(s.start_x, s.end_x) for s in pcb.segments)
+        ways = [s for s in pcb.segments if max(s.start_y, s.end_y) > 12 and min(s.start_x, s.end_x) < 9]
+        middle = min(math.dist(e, (14, 10.25)) for s in pcb.segments for e in ((s.start_x, s.start_y), (s.end_x, s.end_y)))
+        check(f'6. a track that runs on past its pad, and a dead way, {what}', (far < 14.3 and not ways and middle < 0.051) if what == 'goes' else (far > 16.4 and ways),
+              f'to x = {far}, {len(ways)} pieces, {middle:.3f} from the pad')
     for by, ways in (('the last look', last_look), ("a route step's clean-up", clean_up)):
         stem = os.path.join(td, by.split()[1])
         for along in (0.15, 0.19):
