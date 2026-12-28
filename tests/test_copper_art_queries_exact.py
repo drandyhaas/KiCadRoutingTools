@@ -469,12 +469,10 @@ def test_tie_memo(pcb):
     a = om._compute_net_tie_corridors(work, cfg, coord)
     b = om._compute_net_tie_corridors(work, cfg, coord)
     def norm(c):
-        return {k: (sorted(om._pack_tie_cells(v['cells']).tolist()
-                           if not hasattr(v['cells'], 'dtype') else v['cells'].tolist()),
-                    sorted(v['partner_pad_ids']), sorted(v['partner_net_ids']))
-                for k, v in c.items()}
+        return {(k, pad): sorted((cells if hasattr(cells, 'dtype') else om._pack_tie_cells(cells)).tolist())
+                for k, v in c.items() for pad, cells in v.items()}
     check("tie memo: the corridors the build computes", norm(a) == norm(ref) and bool(ref),
-          f"{sum(len(v['cells']) for v in ref.values())} cells")
+          f"{sum(len(cells) for v in ref.values() for cells in v.values())} cells")
     check("tie memo: a second build is served the same result", b is a)
     cfg2 = GridRouteConfig(layers=['F.Cu', 'B.Cu'], grid_step=0.05, clearance=0.2)
     c = om._compute_net_tie_corridors(work, cfg2, coord)

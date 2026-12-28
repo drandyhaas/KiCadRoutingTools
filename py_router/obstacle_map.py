@@ -738,8 +738,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
     # class (like #408's edge-band items).
     _tie_corridors = (_compute_net_tie_corridors(pcb_data, config, coord)
                       if _only_copper is None else {})
-    _tie_partner_pad_ids = {pid for c in _tie_corridors.values()
-                            for pid in c['partner_pad_ids']}
+    _tie_partner_pad_ids = {pid for c in _tie_corridors.values() for pid in c}
     # ... and the pads of other parts that a net's own pads lie on as the board
     # is given (PCBData.overlaid_pads): recorded whole, and stamped where a
     # lift can reach them (`_lift_target`).
@@ -5735,7 +5734,7 @@ def _compute_net_tie_corridors(pcb_data, config, coord):
     (`_tie_corridor_key`): a rescue run rebuilds its maps hundreds of times
     with the same tie pads and rules, and each rebuild re-measured every
     corridor (160 s of a 600 s route step on a board with custom-pad net
-    ties). The result is read, never edited, by the base build. Each net's
+    ties). The result is read, never edited, by the base build. Each corridor's
     cells are held as the sorted packed keys `_assemble_net_tie_lifts` reads
     them as ((gx << 32) + gy): a set of tuples per entry was most of the
     memo's memory."""
@@ -5747,7 +5746,7 @@ def _compute_net_tie_corridors(pcb_data, config, coord):
     if hit is not None:
         _TIE_CORRIDOR_MEMO.move_to_end(key)
         return hit
-    out = {n: dict(e, cells=_pack_tie_cells(e['cells']))
+    out = {n: {pid: _pack_tie_cells(cells) for pid, cells in e.items()}
            for n, e in _compute_net_tie_corridors_impl(pcb_data, config, coord).items()}
     _TIE_CORRIDOR_MEMO[key] = out
     while len(_TIE_CORRIDOR_MEMO) > 64:
@@ -5762,9 +5761,9 @@ def _pack_tie_cells(cells):
 
 
 def _compute_net_tie_corridors_impl(pcb_data, config, coord):
-    """Per tied net: the (gx, gy) cells where KiCad's net-tie exemption lets
-    that net's copper pass its PARTNER copper, plus the partner pad/net ids
-    whose stamps the corridor may lift.
+    """Per tied net and PARTNER pad: the (gx, gy) cells where KiCad's net-tie
+    exemption lets that net's copper pass that pad, whose stamp the corridor
+    lifts there.
 
     KiCad (DRC_ENGINE::IsNetTieExclusion) waives a (track, partner) pair when
     the pair's deepest contact lies on the track's OWN pad of the group --
@@ -5785,8 +5784,12 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
     along the partner's side away from the own pad is not waived by KiCad,
     so the corridor does not open it.
 
-    Returns {tied_net_id: {'cells': set[(gx,gy)], 'partner_pad_ids': set,
-    'partner_net_ids': set}}.
+    A tie of three pads (one side of it drawn as a circle and a rectangle) has
+    two partners for the third, and a cell that is right by the far one may lie
+    against the near one: one set of cells for both took the near one's
+    keep-out off as well, and a track was laid along it, a short.
+
+    Returns {tied_net_id: {id(partner pad): set[(gx,gy)]}}.
     """
     corridors: Dict[int, dict] = {}
     fine = 0.01
@@ -5812,10 +5815,7 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                 half_w = (config.get_net_track_width(own.net_id, config.layers[0]) / 2
                           if hasattr(config, 'get_net_track_width')
                           else config.track_width / 2)
-                entry = corridors.setdefault(
-                    own.net_id, {'cells': set(),
-                                 'partner_pad_ids': set(),
-                                 'partner_net_ids': set()})
+                entry = corridors.setdefault(own.net_id, {})
                 for partner in partners:
                     pex = partner.size_x / 2 + partner.size_y / 2
                     x0, x1 = partner.global_x - pex, partner.global_x + pex
@@ -5919,34 +5919,28 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                             _cp[:, 0], _cp[:, 1], own, NET_TIE_CONTACT_EPS)]] = False
                     if not ok.any():
                         continue
-                    entry['cells'].update(
+                    entry.setdefault(id(partner), set()).update(
                         zip(GX.ravel()[ok].tolist(), GY.ravel()[ok].tolist()))
-                    entry['partner_pad_ids'].add(id(partner))
-                    entry['partner_net_ids'].add(partner.net_id)
-    return {n: e for n, e in corridors.items() if e['cells']}
+    return {n: e for n, e in corridors.items() if e}
 
 
 def _assemble_net_tie_lifts(corridors, recorded, layer_map):
-    """{tied_net_id: [cell arrays]} -- for each tied net, the rows of the
-    RECORDED tie-copper stamps (partner pads + partner nets' trunk copper)
-    that fall inside that net's corridor. Exact subsets of what the base
-    build added, so remove/re-add stays refcount-balanced."""
+    """{tied_net_id: [cell arrays]} -- for each tied net, the rows of each
+    partner pad's RECORDED stamp that fall inside the net's corridor past that
+    pad. Exact subsets of what the base build added, so remove/re-add stays
+    refcount-balanced."""
     lifts: Dict[int, List["np.ndarray"]] = {}
     if not corridors or not recorded:
         return lifts
     for net_id, entry in corridors.items():
-        cells = entry['cells']
-        # Item 13: packed-int membership instead of a tuple-set probe per row
-        # (the memo hands the cells over packed already).
-        packed_cells = (cells if isinstance(cells, np.ndarray)
-                        else _pack_tie_cells(cells))
-        for kind, key, arr in recorded:
-            if kind == 'pad' and key not in entry['partner_pad_ids']:
+        for _kind, key, arr in recorded:
+            cells = entry.get(key)
+            if cells is None or not len(arr):
                 continue
-            if kind == 'net' and key not in entry['partner_net_ids']:
-                continue
-            if not len(arr):
-                continue
+            # Item 13: packed-int membership instead of a tuple-set probe per row
+            # (the memo hands the cells over packed already).
+            packed_cells = (cells if isinstance(cells, np.ndarray)
+                            else _pack_tie_cells(cells))
             a = np.asarray(arr, dtype=np.int64)
             mask = np.isin((a[:, 0] << 32) + a[:, 1], packed_cells)
             if mask.any():
