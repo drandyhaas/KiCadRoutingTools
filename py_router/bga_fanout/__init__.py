@@ -48,6 +48,7 @@ from bga_fanout.grid import (
     analyze_bga_grid,
     ball_row_gap,
     dominant_ball,
+    in_own_frame,
     staggered_lattice_diagnosis,
     calculate_channels,
     is_edge_pad,
@@ -6458,8 +6459,10 @@ def main():
     # (impossible for any via), and the run took 2967s of dropping balls and
     # retrying under-pad before finishing. qfn_fanout does the same chip in
     # 2.4s, 39/39, DRC-clean. Fail in a second with that command instead.
-    _grid_for_guard = analyze_bga_grid(footprint)
-    _stagger_why = staggered_lattice_diagnosis(footprint, _grid_for_guard)
+    # Asked in the part's own frame, where the engine routes it (rotate_frame):
+    # an ordinary ball array placed at 45 degrees is none.
+    _own = in_own_frame(footprint)
+    _stagger_why = staggered_lattice_diagnosis(_own, analyze_bga_grid(_own))
     if _stagger_why and not env_knobs.ALLOW_STAGGERED_BGA:
         print(f"\nERROR: {footprint.reference} ({footprint.footprint_name}) is "
               f"not a grid array: {_stagger_why}.")
