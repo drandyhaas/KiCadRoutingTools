@@ -40,16 +40,17 @@ def check(ok, what):
         BAD.append(what)
 
 
-def text(s, x, y, size=1.0, pen=0.15, just='', angle=0, spacing=None):
+def text(s, x, y, size=1.0, pen=0.15, just='', angle=0, spacing=None, face=None):
     s = s.replace('\n', '\\n')
     sp = f' (line_spacing {spacing})' if spacing else ''
     j = f' (justify {just})' if just else ''
+    face = f'(face "{face}") ' if face else ''
     return (f'  (gr_text "{s}" (at {x} {y} {angle}) (layer "F.Mask") (uuid "t{x}-{y}")\n'
-            f'    (effects (font (size {size} {size}) {sp} (thickness {pen})){j}))')
+            f'    (effects (font {face}(size {size} {size}) {sp} (thickness {pen})){j}))')
 
 
 def plotted(path, td):
-    """The strokes kicad-cli plots on F.Mask: (x1, y1, x2, y2, pen), y down as on the board"""
+    """The strokes kicad-cli plots on F.Mask: (x1, y1, x2, y2, pen), y down as on the board (of a filled shape, its outline)"""
     out = os.path.join(td, 'plot')
     os.makedirs(out)
     subprocess.run([CLI, 'pcb', 'export', 'gerbers', '-l', 'F.Mask', '--no-x2', '-o', out + os.sep, path],
@@ -59,14 +60,16 @@ def plotted(path, td):
         g = f.read()
     scale = 10.0 ** -int(re.search(r'%FSLAX\d(\d)Y', g).group(1))
     pens = {n: float(w) for n, w in re.findall(r'%ADD(\d+)C,([\d.]+)', g)}
-    pen, at, out = 0.0, None, []
+    pen, at, out, fill = 0.0, None, [], False
     for line in g.splitlines():
-        if m := re.fullmatch(r'D(\d+)\*', line):
+        if line in ('G36*', 'G37*'):
+            fill = line == 'G36*'
+        elif m := re.fullmatch(r'D(\d+)\*', line):
             pen = pens.get(m.group(1), 0.0)
         elif m := re.fullmatch(r'X(-?\d+)Y(-?\d+)D0([123])\*', line):
             to = int(m.group(1)) * scale, -int(m.group(2)) * scale
             if m.group(3) == '1':
-                out.append((*at, *to, pen))
+                out.append((*at, *to, 1e-4 if fill else pen))
             at = to
     return out
 
@@ -77,7 +80,8 @@ def boxes(td):
     cases = [dict(s=s, just=j) for s in ('AB/gQ', 'D2_P/\n(j$)', 'Mask {x}\nTWO\nyp|') for j in ('', 'top', 'bottom', 'left top')]
     cases += [dict(s='AB12'), dict(s='\u00c5\u00c9g'), dict(s='~{RST}'), dict(s='Ag\n'), dict(s='X\n\nAg'),
               dict(s='Ag\ngA', spacing=1.5), dict(s='gA\nAg', just='bottom', spacing=1.5), dict(s='AB/g', just='left mirror'),
-              dict(s='AB/g', just='right bottom', angle=90), dict(s='D/g\nD/g', just='left', size=0.7, pen=0.175)]
+              dict(s='AB/g', just='right bottom', angle=90), dict(s='D/g\nD/g', just='left', size=0.7, pen=0.175),
+              dict(s='A\nB', spacing=2, face='Arial'), dict(s='A\nB\n', just='bottom', spacing=2, face='Arial')]
     b = RoutingBoard(w=150, h=150)
     b.pad('R1', 2, 2, 'A')
     at = [(20 + 28 * (i % 5), 20 + 28 * (i // 5)) for i in range(len(cases))]
@@ -97,6 +101,8 @@ def boxes(td):
         out = max(g.difference(box[0]).area for g in mine)
         lo, hi = min(g.bounds[1] for g in mine), max(g.bounds[3] for g in mine)
         air = max(lo - box[0].bounds[1], box[0].bounds[3] - hi) if not c.get('angle') else 0
+        if not c.get('face'):       # (KiCad's DRC heeds the spacing of stroke-font text, its plot does not)
+            air -= (c.get('spacing', 1) - 1) * 1.68 * c['s'].count('\n')
         check(out < 1e-6 and air < 0.45, f'1. {c}: outside {out:.4f} mm2, over or under it at most {air:.2f} mm')
 
 
