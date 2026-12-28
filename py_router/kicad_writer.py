@@ -523,7 +523,7 @@ def via_protection_sexpr(tenting_attrs: dict = None,
 
     A KEYWORD rather than a sentinel value, deliberately. A sentinel object has
     to survive being copied, and the copy idiom this repo actually uses for a
-    spec is `dict(via.tenting_attrs or {})` (fanout_clearance.py, plane_io.py)
+    spec is `dict(via.tenting_attrs or {})` (fanout_clearance.py, repair_planes.py)
     -- which turns any dict-shaped sentinel back into a plain `{}` and silently
     restores the bug. Carrying the DECISION separately from the VALUE cannot be
     undone by copying the value.

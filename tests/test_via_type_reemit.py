@@ -4,9 +4,9 @@
 
 KiCad loads a via block with no `blind` / `buried` / `micro` word as a THROUGH
 via whatever its `(layers ...)` says, and `generate_via_sexpr` wrote no word.
-So every site that takes an existing via off the board and puts it back -- the
-plane_io restore of a broken net, repair_planes' kept and restored copper, the
-writer's re-placed vias, route.py's #666 re-emit -- shipped a microvia as a
+So every site that takes an existing via off the board and puts it back --
+repair_planes' kept and restored copper, the writer's re-placed vias,
+route.py's #666 re-emit -- shipped a microvia as a
 through via: a fab change (a laser microvia becomes a drilled hole through the
 whole stack) and copper on layers the via never had. repair_planes' writer
 also forced every via to `(layers "F.Cu" "B.Cu")`.
@@ -120,31 +120,6 @@ def test_add_tracks_and_vias(tmp):
           and n.layers == ['F.Cu', 'B.Cu'], n and (n.via_type, n.layers))
 
 
-def test_plane_io_restore(tmp):
-    """The restore of a net a plane repair broke puts the INPUT's copper back."""
-    from plane_io import restore_failed_reroute_nets
-    src = os.path.join(tmp, 'r_in.kicad_pcb')
-    dst = os.path.join(tmp, 'r_out.kicad_pcb')
-    with open(src, 'w', encoding='utf-8') as f:
-        f.write(BOARD)
-    # The output: the net's copper ripped (no segments, no vias).
-    body = BOARD[:BOARD.index('\t(segment')] + ')\n'
-    with open(dst, 'w', encoding='utf-8') as f:
-        f.write(body)
-    restore_failed_reroute_nets(src, dst, [1], [], N2N, 0.6, 0.2)
-    with open(dst, encoding='utf-8') as f:
-        got = _by_pos(extract_vias(f.read(), NAMES))
-    check("plane_io restore: three vias come back", len(got) == 3, len(got))
-    m, b, t = got.get((10.0, 5.0)), got.get((15.0, 5.0)), got.get((20.0, 5.0))
-    check("plane_io restore: the microvia is restored as a microvia",
-          m is not None and m.via_type == 'micro' and m.layers == ['F.Cu', 'In1.Cu'],
-          m and (m.via_type, m.layers))
-    check("plane_io restore: the buried via is restored as a buried via",
-          b is not None and b.via_type == 'buried', b and b.via_type)
-    check("plane_io restore: the through via is restored as a through via (control)",
-          t is not None and t.via_type == 'through', t and t.via_type)
-
-
 def test_repair_planes_write(tmp):
     """repair_planes' writer forced every via to F.Cu/B.Cu, untyped."""
     from repair_planes import _write_output
@@ -195,7 +170,6 @@ def main():
     tmp = tempfile.mkdtemp(prefix='tviatype_')
     try:
         test_add_tracks_and_vias(tmp)
-        test_plane_io_restore(tmp)
         test_repair_planes_write(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
