@@ -39,7 +39,8 @@ The board: 60 x 60 mm, two copper layers, 0.2 mm tracks 0.15 mm apart. A net for
    a track on either side leads both to it, as two pieces that meet there do, and nothing calls it superfluous;
 12. CLOSED: a net that a descent of the run closed nearer than the run's clearance (fab_tiers.closed_nearer) is pulled straight where its
     track stands so already, at the clearance it was closed at; where it stands as far off as the run asks, it stays there. Without the
-    record neither moves.
+    record neither moves;
+13. ODD: a last bit at an odd angle that ends in a via beside its middle, where no other track of its layer ends, goes there at 45 degrees.
 """
 import json
 import math
@@ -436,6 +437,17 @@ def closed_nearer(td):
     check('12. what stands nearer already is straight, what does not stays', got[1] == {'NEAR': 1, 'BOW': 5}, f'{got[1]}')
 
 
+def odd_bit_in_a_via(td):
+    import pull_straight as PS
+    path = write(os.path.join(td, 'odd.kicad_pcb'), [('O1', 20.9, 24, 'ODD', 'F.Cu', 0.6, 0.6), ('O2', 25, 20.7, 'ODD', 'th', 0.8, 0.8)],
+                 [('ODD', 'F.Cu', 20.9, 24, 20.9, 21, W), ('ODD', 'F.Cu', 20.9, 21, 20.92, 20.96, W), ('ODD', 'B.Cu', 21, 20.7, 25, 20.7, W)], [('ODD', 21, 20.7, 0.3)])
+    pcb = read(path)
+    mended, left = PS.odd_bits(pcb, PS.rules_of(pcb, path), list(pcb.segments))
+    now = tracks_of(pcb)['ODD']
+    check('13. a bit at an odd angle in a via goes to its middle at 45 degrees', not left and len(mended) == 1 and ends_at(now, 21, 20.7) == 2
+          and all(abs(abs(b[0] - a[0]) - abs(b[1] - a[1])) < 1e-3 or min(abs(b[0] - a[0]), abs(b[1] - a[1])) < 1e-3 for _l, a, b in now), f'{now} {left}')
+
+
 def in_any_order(td):
     pads, tracks = [], []
     for k in range(5):
@@ -458,6 +470,7 @@ def main():
         in_any_order(td)
         last_digit(td)
         closed_nearer(td)
+        odd_bit_in_a_via(td)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
