@@ -6082,8 +6082,8 @@ def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
             # via barrel spans all layers: no layer gate here (the hole term
             # scopes itself to the via's own span)
             # (off a pad of its own net only where a rule asks it of any two, #2303)
-            need = hole_ko(cpo, v) if net == v.net_id else max(vr + via_req(pfl, v.net_id), hole_ko(cpo, v))
-            if need > 0.0 and _pad_point_dist(nx, ny, (bx0, by0, bx1, by1), cfr) < need:
+            off = hole_ko(cpo, v) if net == v.net_id else max(vr + via_req(pfl, v.net_id), hole_ko(cpo, v))
+            if off > 0.0 and _pad_point_dist(nx, ny, (bx0, by0, bx1, by1), cfr) < off:
                 return False
         for p, pfl, has_cu, cap_ in board_pads:
             # rotation/shape-aware pad copper distance (#370 B3, #356
@@ -6091,9 +6091,9 @@ def nudge_vias_for_unresolved(st, pcb_data, clearance: float,
             # rotated pads). NPTH pads carry no copper -- drill-only.
             # The relocated via's DRILL is held off the pad's copper at the
             # copper-to-hole requirement too.
-            need = (0.0 if not has_cu else hole_ko(p, v) if p.net_id == v.net_id else
-                    max(vr + req(pfl, vfl), hole_ko(p, v)))
-            if need > 0.0 and point_to_pad_distance(nx, ny, p) < need:
+            off = (0.0 if not has_cu else hole_ko(p, v) if p.net_id == v.net_id else
+                   max(vr + req(pfl, vfl), hole_ko(p, v)))
+            if off > 0.0 and point_to_pad_distance(nx, ny, p) < off:
                 return False
             if cap_ is not None:
                 # slot/offset-aware drill capsule (net-INDEPENDENT floor, so
