@@ -3118,9 +3118,11 @@ Options:
                      and reroute existing copper and runs its plane finalize
   --given BOARD      With --finish: the board that chain started from. Its own
                      tracks stay as they are drawn and what is locked on it stays
-                     locked; every other track may be straightened, and the bus
-                     step's locks come off. Without it every track of the input
-                     is taken for the user's own, and none is straightened
+                     locked; every other track may be straightened, the bus
+                     step's locks come off, and a differential pair that chain
+                     laid gives way where it keeps an open net from its only way.
+                     Without it every track of the input is taken for the user's
+                     own, and none is straightened or taken up
   --effort-factor F  A route pass after the first starts only while the router
                      iterations spent, plus the last pass's again, stay within
                      F times the first pass's (default 2; a finite number >= 0).
@@ -3420,10 +3422,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    ... under the pass's row), its router iterations summed for the effort
    budget and the pass graded and kept as one.
 
-   No pass moves a routed differential pair. Where a net was open after every pass so
-   far and the route step names a pair in its way, the last pass goes on from the best
-   board without that pair, its two nets routed as single ones; the board ships only
-   with fewer nets open (`autoroute.pairs_in_the_way`).
+   No pass moves a routed differential pair. But a pair is not worth a net: where, with
+   every pass done, one has a way from the best board only without the stretch of a pair
+   round a pad of its own (`ways_on.ways_from`), what lies within 2 mm of that pad is
+   taken up (`routing_defaults.GIVE_WAY_REACH`), and one last pass (`route_last`) joins the
+   pair's two lines there with every other net. The pair stays coupled elsewhere; the
+   board ships only with fewer nets open.
 7. **The supplies that lie in tracks** (`autoroute.lay_supplies`), on the finished
    board of four layers and more: `supply_blocks.py` gives each supply designers
    would pour (`poured_supplies.py`: 17 pads on four layers, 10 on six, 6 on

@@ -4005,7 +4005,7 @@ step graded and kept only where no net more is open and no violation more stands
 
 | Step | What it does | Why now |
 |---|---|---|
-| `route.py`, up to four passes | only while a net is open: every net once more at the standard sizes, then at the fab floor; ships only where it beats your board | the closing repair |
+| `route.py`, up to five passes | only while a net is open: every net once more at the standard sizes, then at the fab floor; a pair your chain laid that keeps the net from its only way gives way with the 2 mm of it round that pad; ships only where it beats your board | the closing repair |
 | `supply_blocks.py`, then `route.py` on those nets | 4+ layers: each supply that still lies in tracks gets an area on an inner layer where the signals leave room, as designers draw it, and its pads their vias; one that is open still is routed once more, alone, with the signal in its way moved | poured earlier it would be filled again by every step and take the arrays' room |
 | `pull_straight.py` | the last look at the tracks: the stairs taken out, of both tracks of a pair too, and each track ended in the middle of its pad or via | each lane was laid in the room there was, stepped where its neighbour stepped; round a fine-pitch part the stairs were left until every pin had its copper |
 | `match_lengths.py`, only on a board with a length or skew rule of its own, a DDR, a fast pair or a record of what a datasheet asks for | the nets of each such rule drawn equally long, each DDR byte to arrive with its strobe, the addresses with the clock (within 10 ps), and the two lines of each fast pair to within 0.1 mm of each other, by meanders in the ground left beside them, single tracks of a memory stepping aside where one of its nets lacks it | how late the last is, and what room is left, is known only now |
@@ -4282,6 +4282,7 @@ hunt for.
    found; pair it with the thin width at fine-pitch escapes ("boxed in by static
    obstacles"). If still congested, step the width down further toward the fab
    physical minimum and re-route.
+
 3. **Keep only the nets that NEED width wide — by rule, not by sweep.**
    Power/high-current nets stay wide via `--power-nets`/`--power-nets-widths`, and
    impedance-controlled nets keep their calculated width (`--impedance`, or

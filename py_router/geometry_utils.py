@@ -385,6 +385,46 @@ def odd_angle_tracks(pcb_data, longer_than: float, aside: float = 0.005, before=
     return out
 
 
+def outside_reach(seg, at, reach: float, step: float = 0.1) -> list:
+    """[(x0, y0, x1, y1)]: what is left of the track SEG farther than REACH from
+    every one of the points AT, its two ends where it comes no nearer. Cut by
+    whole steps (mm on the longer axis) from its start, so that what is left
+    runs at the track's own angle; a bit no longer than a step is not kept."""
+    dx, dy = seg.end_x - seg.start_x, seg.end_y - seg.start_y
+    long_ = max(abs(dx), abs(dy))
+    n = int(long_ / step + 1e-6)
+    pts = [(seg.start_x + dx * step * k / long_, seg.start_y + dy * step * k / long_) for k in range(n + 1)] if n else [
+        (seg.start_x, seg.start_y)]
+    if n * step < long_ - 1e-6 or not n:
+        pts.append((seg.end_x, seg.end_y))
+    else:
+        pts[-1] = (seg.end_x, seg.end_y)
+    out, run = [], []
+    for p in [*pts, None]:
+        if p is not None and all(math.dist(p, q) >= reach for q in at):
+            run.append(p)
+            continue
+        if len(run) > 2 or len(run) == len(pts):
+            out.append(tuple(round(v, 6) for v in (*run[0], *run[-1])))
+        run = []
+    return out
+
+
+def stretch(at, segments, vias, reach: float = None):
+    """([a track], [a via], [[what is left of that track]]): THE STRETCH OF THAT
+    COPPER WITHIN REACH of the points AT (None: what a differential pair gives
+    way with, routing_defaults.GIVE_WAY_REACH), its tracks cut where they come
+    out of it. What is left of one are tracks of their own, without its uuid."""
+    from dataclasses import replace
+    from routing_defaults import GIVE_WAY_REACH
+    reach = GIVE_WAY_REACH if reach is None else reach
+    left = [(s, outside_reach(s, at, reach)) for s in segments]
+    cut = [(s, its) for s, its in left if its != [(s.start_x, s.start_y, s.end_x, s.end_y)]]
+    return ([s for s, _its in cut], [v for v in vias if any(math.dist((v.x, v.y), q) < reach for q in at)],
+            [[replace(s, start_x=x0, start_y=y0, end_x=x1, end_y=y1, uuid='', start_x_str='', start_y_str='',
+                      end_x_str='', end_y_str='') for x0, y0, x1, y1 in its] for s, its in cut])
+
+
 def simplify_path(path):
     """
     Simplify a path by removing intermediate points on straight lines.

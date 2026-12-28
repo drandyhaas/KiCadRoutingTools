@@ -960,10 +960,14 @@ router's own search, at the finest sizes a later step draws (`ways_on.py`).
 - **A pair that found room only by taking others up** is not laid where it then cuts
   one of those off for good: they are put back.
 - **At the end of the step each laid pair is asked about again.** One that keeps
-  another net from the only way it has is taken up, and its two nets are routed as
-  single nets, which a later step can move. The run says `<pair> taken up again: it kept
-  <nets> from the only way there is`, and the pair's report has the reason
-  `shuts-others-in`.
+  another net from the only way it has gives way to it, with no more than it takes:
+  the stretch of the pair within 2 mm of the pads that stand shut in is taken up again.
+  The rest stays as it was laid, and the next `route.py` joins the pair's two lines
+  there with every other net. Only where that does not free the net is the pair taken up
+  whole, and its two nets are routed as single nets, which a later step can move. The
+  run says `<pair>: the stretch of it round 1 pad(s) taken up again: it kept <nets> from
+  the only way there is`, or `<pair> taken up again: ...`, and the pair's report has the
+  reason `shuts-others-in`.
 
 A net that is still cut off at the end is named, with the pair and why, on the console
 (`Cut apart: ...`) and in `JSON_SUMMARY.nets_cut_apart`.

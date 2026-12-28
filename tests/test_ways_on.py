@@ -23,7 +23,8 @@ small made-up board, a walled lane with a stub's end in it:
 8. held, a way closes the coupled run's map, from the pair's own half width farther off; on a hybrid's legs' it has a price, more in all than
    the vias a track of the pair may take to go round, and no via stands on it; not held, the maps are as before;
 9. every place that lays a coupled or hybrid pair asks;
-10. AT THE END OF THE RUN a pair that still keeps a net from its only way for good is taken up again, its own two nets left to the
+10. AT THE END OF THE RUN a pair that still keeps a net from its only way for good gives way: with the stretch of it round the pads that
+   stand shut in where that is enough, the rest of it staying, else it is taken up again, its own two nets left to the
    single-ended follow-up; one that leaves the net a way, or beside copper that a later step lays again, or whose own copper does not
    give the way back, stays as it was laid;
 11. A PIN OF A NET WITH A POUR that no via hangs on yet has to come out of its pocket, or neither the pour nor a tap gets to it: a pair laid
@@ -333,6 +334,7 @@ check('9. every place that lays a coupled or hybrid pair asks', count == {'diff_
 # ---- 10
 import contextlib  # noqa: E402
 import io  # noqa: E402
+import diff_pair_custody as DC  # noqa: E402
 import diff_pair_loop as DL  # noqa: E402
 from routing_state import RoutingState  # noqa: E402
 
@@ -406,6 +408,18 @@ def at_the_pin(segments):
 n, there, st, said, _same = at_the_pin(tight)
 check('11. at the end of the run a pair that keeps a pin shut in is taken up for it, and that is said', n == 1 and not there and st.pair_diagnostics['X']['blocking_nets'] == ['POURED at R4.1'] and 'R4.1' in said, (n, there, said))
 check('11. ...one that leaves it room for a via stays', at_the_pin(roomy)[:2] == (0, True))
+far = [seg(5.2, 14, 16, 14, 3), seg(5.2, 14.4, 16, 14.4, 4)]             # (its two lines go on side by side, away from the pin)
+n, there, st, said, _same = at_the_pin(tight + far)
+own = [s for s in st.pcb_data.segments if s.net_id in (3, 4)]
+left = sorted((s.net_id, round(s.start_x, 2), s.start_y, s.end_x, s.end_y) for s in own)
+check('11. a pair that goes on elsewhere gives way with its stretch round the pin alone: the rest of it stays', n == 0 and left == [(3, 6.0, 14, 16, 14), (4, 6.0, 14.4, 16, 14.4)], (n, left))
+check('11. ...as the copper of its route, on the board and in the list of what is written, once', st.routed_results[3] is st.routed_results[4] is st.results[0] and len(st.results) == 1
+      and sorted(map(id, st.results[0]['new_segments'])) == sorted(map(id, own)))
+check('11. ...its two nets go to the next route step as those of a pair with pads beyond its trunk do, and that is said', st.diff_pair_single_ended_nets == {3: 'P', 4: 'N'}
+      and set(DC.single_ended_followup_reasons(st, [('X', PAIR)]).values()) == {DC.PEELED_TERMINALS} and st.pair_diagnostics['X'].get('outcome') is None
+      and 'the stretch of it round 1 pad(s)' in said and 'POURED at R4.1' in said, (st.diff_pair_single_ended_nets, st.pair_diagnostics, said))
+Wn = WO.WaysOn(st.pcb_data, st.config, st.net_obstacles_cache)
+check('11. ...and the pin has its way back, on the run\'s own maps too', Wn.cut_by([], []) == [] and all(len(Wn.apart(n_)) < 2 for n_ in Wn.pins if 'R4.1' in Wn.called(n_)))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

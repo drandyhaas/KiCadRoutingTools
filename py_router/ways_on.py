@@ -21,7 +21,7 @@ WHAT IS A WALL is asked twice:
             many (MOST_VIAS) that it had not: a net left open is worse than vias. Its length is no matter. Else the first stands, and
             the run says what it cuts off -- but where it was laid by taking up others (`ripped`) and cuts one of those apart for good,
             it is no route: one that was laid would be lost for it
-  shut_in_by      the nets a laid pair keeps for good from their only way at the end of its run: the pair is taken up again for them (diff_pair_loop.give_way)
+  shut_in_by      the nets a laid pair keeps for good from their only way at the end of its run: the pair gives way to them (diff_pair_loop.give_way)
 
 A net with a pour of its own is asked pin by pin: one that no via and no plated hole of its net hangs on has to come out of the pocket
 it stands in, to such a via or REACH from it on any layer, or neither the pour nor a tap ever gets to it (WaysOn.pins). Only past what
@@ -29,7 +29,11 @@ no later step moves: what else stands in a tap's way is taken up for it.
 
   no_way    the same question put to a whole board before a route step's next pass (autoroute): the nets of which some piece stands in a
             pocket that no order of routing opens, or two in rooms that never meet, and what the walls are. A net with a pour is asked
-            too, with its pour"""
+            too, with its pour
+  ways_from     ...and to the best board the passes have so far: which of the nets open on it have a way as it stands, so that a pass may go on from there
+
+A PAIR GIVES WAY WITH THE STRETCH OF IT THAT STANDS IN THE WAY, not whole: what lies within GIVE_WAY_REACH of the pads it walls in (`stretch`). Taken up whole for one pin, its two lines were
+laid again singly from end to end; of a clock pair of 16 mm one ran coupled, with the stretch alone 12. Its two lines are joined there by the next route step, with every other net"""
 from collections import defaultdict
 from contextlib import contextmanager, redirect_stdout
 from copy import copy
@@ -41,6 +45,7 @@ import numpy as np
 
 import routing_defaults as defaults
 import rules_said
+from geometry_utils import stretch
 from grid_router import GridObstacleMap, GridRouter
 from kicad_parser import Segment, Via, is_immutable_copper, pad_is_plated_through
 from mask_openings import lifted
@@ -53,7 +58,9 @@ LOOK = 5000         # (cells: a search that ends before it has seen this many ha
 FAR = 400000        # (...and one that has seen this many stands in no pocket: its net is let be)
 MOST_VIAS = 3       # (on one track of a pair that goes another way to leave a net its own)
 ROOM = 4000000      # (...asked for the last word a room is searched to its end, up to this many: more would take the memory of a route pass)
-TRIES = 3           # (as many choices of the ways it is to leave a pair is asked with)
+TRIES = 3           # (as many choices of the ways it is to leave a pair is asked with, and as many pairs near a pad one by one for their stretch)
+ASKS = 60           # (...and as many times in all a board is asked again without a stretch)
+FEW = 4             # (pads: pieces with more of them together are not walled in at one)
 LAUNCH = 1.0        # (mm: where a route comes out of its own pads and stubs it cannot give way; farther on it can move aside)
 LONG = 400.0        # (mm2: a window larger than this is not looked at on the finer grid: a piece that long stands in no pocket)
 SAMPLE = 400        # (closed cells looked at for what closes them, spread over the pocket's rim)
@@ -433,12 +440,13 @@ def _nearest(cells, others):
 
 class WaysOn:
     """...of the nets of `cache` (a run's obstacle cache: a net routed or ripped since has another entry) or, without one, of every net of the board. `stays`(): the nets
-    whose copper no later step moves, besides the protected and the poured ones"""
+    whose copper no later step moves, besides the protected and the poured ones. `now`: asked for the step at hand, whose clearance no retry of its own goes below"""
 
-    def __init__(self, pcb_data, config, cache=None, stays=lambda: ()):
+    def __init__(self, pcb_data, config, cache=None, stays=lambda: (), now=False):
         from protected_nets import cached_protection_map
         self.pcb, self.cache, self.stays = pcb_data, cache, stays
         track, via, drill, clearance = later_sizes(pcb_data, config.track_width, config.via_size, config.via_drill, config.clearance)
+        clearance = config.clearance if now else clearance
         self.config = replace(config, track_width=track, via_size=via, via_drill=drill, clearance=clearance, net_clearances={}, layer_widths={}, net_layer_widths={}, net_track_widths={},
                               power_net_widths={}, coplanar_net_ids=set(), coplanar_layer_widths={}, reserve_layer_widths=False, net_via_sizes={}, bga_exclusion_zones=[], pour_barriers=[],
                               layer_costs=[], via_span=None, via_span_type=None)
@@ -711,19 +719,19 @@ def stamp_held_ways(obstacles, pcb_data, config, extra_clearance=0.0):
         add_net_obstacles_from_cache(obstacles, its)
 
 
-def no_way(board, nets, track, via, drill, clearance, grid, own_rules=False):
-    """{net: why, in words}: OF THOSE NETS OF A BOARD FILE, THE ONES NO ORDER OF ROUTING CLOSES. Asked of the board a route step starts from, before another pass of the step: a piece of the net stands in a pocket past
-    what no pass moves -- pads, keep-outs, the board's edge, locked copper, that of protected nets and of poured ones -- at the finest sizes a pass at
-    these draws. The copper a pass lays itself is not on that board, and its other tracks count for nothing: the next pass may lay them elsewhere.
-    OWN_RULES: the passes keep the board's own rules (fab_tiers.keeps_board_rules, installed for this process), its distance of copper from holes too"""
+@contextmanager
+def _of_file(board, nets, track, via, drill, clearance, grid, own_rules=False):
+    """(a board file, the config of a route pass at those sizes), to be asked about those NETS. OWN_RULES: the passes keep the board's own rules
+    (fab_tiers.keeps_board_rules, installed for this process), its distance of copper from holes too"""
     from fix_kicad_drc_settings import effective_board_edge_clearance
     from kicad_dru import install_layer_clearances, install_track_clearances
     from kicad_parser import parse_kicad_pcb
-    from net_keepouts import attach, via_ban_rule
+    from list_nets import board_floor
+    from net_keepouts import attach
     from routing_config import GridRouteConfig
-    pcb, nets, out = parse_kicad_pcb(board), set(nets), {}
+    pcb = parse_kicad_pcb(board)
     config = GridRouteConfig(track_width=track, via_size=via, via_drill=drill, clearance=clearance, grid_step=grid, layers=list(pcb.board_info.copper_layers),
-                             board_edge_clearance=effective_board_edge_clearance(board, 0.0))
+                             board_edge_clearance=effective_board_edge_clearance(board, 0.0), hole_to_hole_clearance=board_floor(board, 'hole_to_hole', fallback=defaults.HOLE_TO_HOLE_CLEARANCE)[0])
     if own_rules:
         from fab_tiers import set_policy_from_args
         with redirect_stdout(StringIO()):
@@ -734,6 +742,62 @@ def no_way(board, nets, track, via, drill, clearance, grid, own_rules=False):
     # (what a rule of the board keeps a net from. A region that no rule makes is let be: a later step may give it up)
     attach(pcb, [k for k in getattr(config.rules, 'net_keepouts', None) or () if k.get('rule') or k.get('edge_band')])
     with lifted(pcb):                   # (another pad's mask opening is no wall: a gap with no other way is closed through one)
+        yield pcb, config
+
+
+def ways_from(board, nets, pairs=(), **sizes):
+    """{'way': [of those NETS of a board file the ones that have a way ON IT AS IT STANDS at those SIZES, all their pieces], 'without': [[P, N, [[x, y]]], ..]}: MAY A PASS GO ON FROM THIS
+    BOARD? One that starts there joins a net with such a way and as good as never one without. Pieces of a net that cannot meet may do so without the stretch of a pair that stands
+    round a pad of theirs: of PAIRS, [(P, N)] by name, those with copper that near it are asked for theirs, the nearest first, then all together. 'without': whose stretch, round which pad"""
+    out = {'way': [], 'without': []}
+    with _of_file(board, nets, **sizes) as (pcb, config):
+        marks = dict.fromkeys(pcb.pads_by_net, 0)       # ({net: a mark, another once its copper has changed}: the maps look at that net again)
+        ids = {pcb.nets[n].name: n for n in pcb.pads_by_net if n}
+        ways = WaysOn(pcb, config, marks, stays=lambda: {ids[n] for pair in pairs for n in pair if n in ids}, now=True)
+        rooms, asks = lambda n: ways.apart(n, good=False, afresh=True), iter(range(ASKS))        # noqa: E731
+
+        def lay(segments, vias, its):
+            pcb.segments, pcb.vias = segments, vias
+            for n in its:
+                marks[n] += 1
+
+        def given(n, at, left):
+            """a stretch of a pair round that pad is off the board, where fewer than LEFT groups of the net's pieces are apart without it"""
+            near = []
+            for pair in pairs:
+                segs, vias = ([o for o in lst if o.net_id in (ids.get(pair[0]), ids.get(pair[1]))] for lst in (pcb.segments, pcb.vias))
+                far = _off(np.array([at], float), segs, vias)[0] if segs or vias else np.inf
+                near += [(far, pair, segs, vias)] if far < defaults.GIVE_WAY_REACH else []
+            near.sort(key=lambda q: q[:2])
+            for group in [[q] for q in near[:TRIES]] + ([near] if len(near) > 1 else []):
+                if next(asks, None) is None:
+                    return
+                was = pcb.segments, pcb.vias
+                gone, more, kept = stretch([at], [s for q in group for s in q[2]], [v for q in group for v in q[3]])
+                away, own = {id(o) for o in [*gone, *more]}, {o.net_id for o in [*gone, *more]}
+                lay([s for s in pcb.segments if id(s) not in away] + sum(kept, []), [v for v in pcb.vias if id(v) not in away], own)
+                if len(rooms(n)) < left:
+                    out['without'] += [[*q[1], [[round(at[0], 4), round(at[1], 4)]]] for q in group]
+                    return
+                lay(*was, own)
+        for n in [n for n in ways.nets if pcb.nets[n].name in nets]:
+            groups = sorted(([(q.global_x, q.global_y) for p in g for q, _on in p.pads] for g in (rooms(n) if pairs else ())), key=len)
+            for at in [at for g in groups if len(g) <= FEW for at in g]:
+                left = len(rooms(n))
+                if left < 2:
+                    break
+                given(n, at, left)
+        out['way'] = sorted(pcb.nets[n].name for n in ways.nets if pcb.nets[n].name in nets and len(rooms(n)) < 2)
+    return out
+
+
+def no_way(board, nets, **sizes):
+    """{net: why, in words}: OF THOSE NETS OF A BOARD FILE, THE ONES NO ORDER OF ROUTING CLOSES. Asked of the board a route step starts from, before another pass of the step: a piece of the net stands in a pocket past
+    what no pass moves -- pads, keep-outs, the board's edge, locked copper, that of protected nets and of poured ones -- at the finest sizes a pass at
+    these SIZES (_of_file) draws. The copper a pass lays itself is not on that board, and its other tracks count for nothing: the next pass may lay them elsewhere"""
+    from net_keepouts import via_ban_rule
+    nets, out = set(nets), {}
+    with _of_file(board, nets, **sizes) as (pcb, config):
         ways = WaysOn(pcb, config)
         for n in [n for n in ways.nets if pcb.nets[n].name in nets]:
             shut, rooms = ways.good.last_word(n)
@@ -904,8 +968,9 @@ def nets_cut_apart(state):
 
 
 def shut_in_by(state, pair, result, away):
-    """[the nets, in words, that no later step joins, as the board stands, and one would without the route `result` that a pair of the run has], of those near it: a piece of theirs
-    stands in a pocket past what none moves, on the rescue's finer grid too. `away`(): the context in which that route is off the board. None of them is a net that other
+    """[(a net, in words, the pads of its that stand shut in)]: THE NETS THAT NO LATER STEP JOINS, as the board stands, and one would without the route `result` that a pair of the run has, or the
+    stretch of it in question, of those near it: a piece of theirs
+    stands in a pocket past what none moves, on the rescue's finer grid too. `away`(): the context in which that copper is off the board. None of them is a net that other
     copper keeps from its way as well, an escape of a net still to be routed: later steps lay such copper again, and joined nets that stood so. Nor one with two pieces in
     two rooms that do not meet: a step that lays a track off every grid has joined two such"""
     if not state.net_obstacles_cache:
@@ -913,14 +978,15 @@ def shut_in_by(state, pair, result, away):
     ways, (segments, vias) = asker(state), _copper(result)
 
     def shut(n):
-        return len(ways.apart(n, afresh=True)) > 1 and bool(ways.good.pockets(n))
+        return [q for p, _closed in ways.good.pockets(n) for q in ([(x.global_x, x.global_y) for x, _on in p.pads] or p.at)] if len(ways.apart(n, afresh=True)) > 1 else []
     # (no pair is still to come: the stubs of one that was given up are a single's now, like any escape)
     stays, ways.stays = ways.stays, lambda: {n for n, r in state.routed_results.items() if not (r or {}).get('se_member_fallback')}
     try:
-        near = [n for n in ways.near(segments, vias, {pair.p_net_id, pair.n_net_id, *(o.net_id for o in (*segments, *vias))}) if shut(n)]
+        near = [(n, shut(n)) for n in ways.near(segments, vias, {pair.p_net_id, pair.n_net_id, *(o.net_id for o in (*segments, *vias))})]
+        near = [(n, at) for n, at in near if at]
         if near:
             with away():
-                near = [n for n in near if not shut(n)]
+                near = [(n, at) for n, at in near if not shut(n)]
     finally:
         ways.stays = stays
-    return sorted(map(ways.called, near))
+    return sorted((ways.called(n), at) for n, at in near)
