@@ -40,6 +40,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import weakref
 
 from typing import Optional, Tuple
@@ -456,24 +457,36 @@ def _copper_rows(geos):
 
 def _foreign_knocks(rows, nets, guard_base, nc, hc, cm=0.0):
     """The knock-outs of the foreign vias and tracks `rows` (_copper_rows): the
-    copper at max(the zone's side `guard_base`, its net's class), a via's drill at
-    the hole clearance `hc`; `cm` is a conservative model's margin."""
+    copper at max(the zone's side `guard_base`, its net's class), or at what a
+    clearance rule sets (_Asked), a via's drill at
+    the hole clearance `hc`, or a rule's; `cm` is a conservative model's margin."""
     guard = np.full(len(rows), guard_base)
-    if nc and len(rows):
-        its = np.array(sorted(nc), dtype=np.int64)
+
+    def of(asked):
+        """(which rows are of a net in ASKED, the mm each of those is asked)"""
+        its = np.array(sorted(asked), dtype=np.int64)
         k = np.minimum(np.searchsorted(its, nets), its.size - 1)
         on = its[k] == nets
-        guard[on] = np.maximum(guard_base, np.array([nc[i] for i in its.tolist()], dtype=np.float64)[k[on]])
+        return on, np.array([asked[i] for i in its.tolist()], dtype=np.float64)[k]
+    if nc and len(rows):
+        on, mm = of(nc)
+        guard[on] = np.maximum(guard_base, mm[on])
+    hole = np.full(len(rows), hc)
+    for kind, asked in _ruled(nc).items():
+        if asked and len(rows):
+            on, mm = of(asked)
+            on &= (rows[:, 5] > 0) == (kind != 'track')
+            (hole if kind == 'hole' else guard)[on] = mm[on]
     ones = np.ones(len(rows))
     copper = np.column_stack((rows[:, :4], rows[:, 4] + guard + cm, ones))
-    drilled = rows[:, 5] > 0 if hc > 0 else np.zeros(len(rows), dtype=bool)
-    return _Knocks(np.concatenate((copper, np.column_stack((rows[drilled, :4], rows[drilled, 5] + hc + cm, ones[drilled])))))
+    drilled = (rows[:, 5] > 0) & (hole > 0)
+    return _Knocks(np.concatenate((copper, np.column_stack((rows[drilled, :4], rows[drilled, 5] + hole[drilled] + cm, ones[drilled])))))
 
 
 def _knock_reach(guard_base, nc, hc):
     """How far from a foreign via's or track's copper (or a via's drill) its knock-outs say anything to a pour's core, the
     deflate and a conservative model's margin aside: the widest clearance, and as far as a pinch is looked for."""
-    return max(guard_base, hc, *nc.values()) + _PINCH_REACH if nc else max(guard_base, hc) + _PINCH_REACH
+    return max(guard_base, hc, *nc.values(), *(mm for asked in _ruled(nc).values() for mm in asked.values())) + _PINCH_REACH
 
 
 def _higher_pours(pcb_data, zone):
@@ -646,12 +659,16 @@ def _box_rows(outlines):
 def _classes_over(nc, guard_base):
     """The class clearances of `nc` that say anything to a pour kept
     `guard_base` from everything: each is only ever read as the larger of
-    the two."""
-    return {k: v for k, v in nc.items() if v > guard_base}
+    the two. What a rule sets (_Asked) is read as it is."""
+    over = {k: v for k, v in nc.items() if v > guard_base}
+    return _Asked(over, nc.rules, nc.at) if isinstance(nc, _Asked) else over
 
 
 def _above_gap(o, guard_base, nc):
     oc = getattr(o, 'clearance', None)
+    ruled = nc.of(o.net_id, 'zone') if isinstance(nc, _Asked) else None
+    if ruled is not None:
+        return ruled
     return max(guard_base, oc if oc is not None else 0.0,
                nc.get(o.net_id, 0.0))
 
@@ -745,7 +762,7 @@ class ZoneFillModel:
         # i.e. inert -- net_clearance_map_by_id records only NON-Default
         # classes, and the Default class is already inside `zc`.
         _nc = net_clearances if net_clearances is not None \
-            else board_net_clearances(pcb_data)
+            else zone_net_clearances(pcb_data, zone)
         zc = zone.clearance if zone.clearance is not None \
             else defaults.PLANE_ZONE_CLEARANCE
         mth = zone.min_thickness if zone.min_thickness is not None \
@@ -811,6 +828,7 @@ class ZoneFillModel:
         box = self._extent()
         moving = _foreign_knocks(*self._copper.near(net_id, layer, box, _reach),
                                  guard_base, _nc, _hc, _cm)
+        hole_rule = _hc
         from kicad_parser import pad_zone_connection
         stamps, _spoked = _Stamps(), []
         for p in self._copper.pads_near(pcb_data, box, _reach):
@@ -824,6 +842,7 @@ class ZoneFillModel:
             on_layer = (layer in p.layers or '*.Cu' in p.layers)
             if not is_th and not on_layer:
                 continue
+            _hc = hole_rule if not is_th or not isinstance(_nc, _Asked) else _nc.hole_of_pad(p, hole_rule)
             if own is not None:
                 # Own pad with zone connection NONE (a solder jumper's
                 # GND half): KiCad's filler knocks it out like foreign
@@ -834,9 +853,13 @@ class ZoneFillModel:
                 # Per-pad clearance override (#326): KiCad's filler (and
                 # its hole_clearance rule) honors it, so stamp this pad at
                 # max(zc, class pair, override).
-                guard = max(guard_base,
-                            _nc.get(p.net_id, 0.0),
-                            getattr(p, 'local_clearance', 0.0) or 0.0)
+                # A clearance rule that binds the two is all there is to
+                # KiCad, but for the pad's own.
+                guard = _nc.of_pad(p) if isinstance(_nc, _Asked) else None
+                if guard is None:
+                    guard = max(guard_base,
+                                _nc.get(p.net_id, 0.0),
+                                getattr(p, 'local_clearance', 0.0) or 0.0)
             if p.pad_type == 'np_thru_hole':
                 # KiCad (probed on 10.0.3): an NPTH's hole is kept the
                 # HOLE clearance away, not the zone clearance -- declared
@@ -854,6 +877,8 @@ class ZoneFillModel:
             if is_th and p.net_id != net_id and _hc > 0:
                 stamps.hole(p, _hc + _cm)
             stamps.pad(p, guard + _cm)
+
+        _hc = hole_rule
 
         # HIGHER-PRIORITY POURS of other nets on this layer. KiCad fills them
         # first, removes their isolated islands, and this zone then gives way
@@ -1152,7 +1177,7 @@ class ZoneFillModel:
         made = self._made
         if made is None or made.sig is None:
             return False
-        nc = board_net_clearances(pcb_data)
+        nc = zone_net_clearances(pcb_data, zone)
         guard = max(zone.clearance if zone.clearance is not None
                     else defaults.PLANE_ZONE_CLEARANCE,
                     nc.get(zone.net_id, 0.0))
@@ -1826,6 +1851,87 @@ def board_net_clearances(pcb_data):
     return getattr(pcb_data, _NC_ATTR, None) or {}
 
 
+class _Asked(dict):
+    """The class clearances of a board that has clearance rules in its
+    `.kicad_dru` ({net_id: mm}, `board_net_clearances`), and what such a rule
+    sets between one zone and the copper of another net, kind by kind (a rule
+    may bind the tracks and not the pads). KiCad's filler takes a rule that
+    binds the pair for all there is: the zone's own clearance and both classes
+    count no more, whether it asks more than they do or less. A pad's own
+    clearance goes before it. A `hole_clearance` rule takes the place of the
+    board's minimum round the holes it binds, in the same way. (Measured on
+    kicad-cli 10.0.6.)"""
+
+    def __init__(self, classes, rules, at, more=0.0):
+        super().__init__(classes)
+        self.rules, self.at, self.more = rules, at, more        # the resolver; the zone as it reads one; a margin over each
+        self._held = {}
+
+    def __copy__(self):
+        return _Asked(self, self.rules, self.at, self.more)
+
+    def __eq__(self, other):
+        return (dict.__eq__(self, other) and isinstance(other, _Asked) and self.rules is other.rules
+                and self.at == other.at and self.more == other.more)
+
+    __hash__ = None
+
+    def _asked(self, item, what='clearance'):
+        layer = next(iter(self.at.layers), None)
+        c = self.rules.resolve(what, self.at, item, layer)
+        return float(c.min) + self.more if c.min_rule is not None and c.min is not None else None
+
+    def of(self, net_id, kind):
+        """The mm a rule sets between the zone and a net's copper of ``kind``
+        ('track', 'via' or 'zone'), or the 'hole' of its vias; None where none
+        binds the two."""
+        key = (net_id, kind)
+        if key not in self._held:
+            item = self.rules.item_for_net(net_id, type='via' if kind == 'hole' else kind, layer=next(iter(self.at.layers), None))
+            self._held[key] = self._asked(item, 'hole_clearance' if kind == 'hole' else 'clearance')
+        return self._held[key]
+
+    def of_pad(self, pad):
+        return None if getattr(pad, 'local_clearance', 0.0) else self._asked(self.rules.item_for_pad(pad))
+
+    def hole_of_pad(self, pad, board):
+        """The same for the hole of a pad; ``board``: what the board asks round every hole"""
+        asked = self._asked(self.rules.item_for_pad(pad), 'hole_clearance')
+        return board if asked is None else asked
+
+    def ruled(self):
+        """{'track': {net_id: mm}, 'via': .., 'hole': ..}: every net a rule binds"""
+        return {kind: {n: mm for n in self.rules.net_names if n and n != self.at.net_id and (mm := self.of(n, kind)) is not None}
+                for kind in ('track', 'via', 'hole')}
+
+
+def _ruled(nc):
+    """`_Asked.ruled`, kept with the map; {} of a plain one."""
+    if not isinstance(nc, _Asked):
+        return {}
+    if 'ruled' not in nc._held:
+        nc._held['ruled'] = nc.ruled()
+    return nc._held['ruled']
+
+
+def zone_net_clearances(pcb_data, zone):
+    """What a fill model of ``zone`` keeps from the copper of other nets:
+    `board_net_clearances`, {net_id: mm}, and on a board with a `clearance` or a
+    `hole_clearance` rule in its `.kicad_dru`, `_Asked`."""
+    nc, path = board_net_clearances(pcb_data), getattr(pcb_data, 'source_path', '') or ''
+    if not path or not os.path.isfile(os.path.splitext(path)[0] + '.kicad_dru'):
+        return nc
+    from check_drc import board_design_rules
+    rules = board_design_rules(pcb_data)
+    if rules is None or not any('clearance' in r.constraints or 'hole_clearance' in r.constraints for r in rules.rules):
+        return nc
+    held = vars(pcb_data).setdefault('_zone_rule_clearances', {}) if hasattr(pcb_data, '__dict__') else {}
+    key = (id(rules), zone.net_id, zone.layer)
+    if key not in held or dict(held[key]) != nc:
+        held[key] = _Asked(nc, rules, rules.item_for_net(zone.net_id, type='zone', layer=zone.layer))
+    return held[key]
+
+
 def set_board_net_clearances(pcb_data, net_clearances):
     """Publish the per-net class clearance map every fill model for this board
     should stamp at (#483 item 5).
@@ -2283,7 +2389,7 @@ def trusted_zone_model(pcb_data, zone, cache, net_clearances=None):
     else:
         if net_clearances:
             _given = net_clearances
-            net_clearances = dict(board_net_clearances(pcb_data))
+            net_clearances = copy.copy(zone_net_clearances(pcb_data, zone))
             net_clearances.update({int(k): float(v)
                                    for k, v in _given.items() if v})
         else:
@@ -2305,7 +2411,7 @@ def channel_fill_model(pcb_data, zone, margin):
     can be built (the caller then has no such reading)."""
     if not margin or margin <= 0:
         return None
-    base = dict(board_net_clearances(pcb_data))
+    base = zone_net_clearances(pcb_data, zone)
     zc = zone.clearance if zone.clearance is not None \
         else defaults.PLANE_ZONE_CLEARANCE
     own = zone.net_id
@@ -2314,5 +2420,7 @@ def channel_fill_model(pcb_data, zone, margin):
           if nid != own}
     if own in base:
         nc[own] = base[own]
+    if isinstance(base, _Asked):
+        nc = _Asked(nc, base.rules, base.at, more=margin)
     m = ZoneFillModel(pcb_data, zone, net_clearances=nc)
     return m if m.ok else None
