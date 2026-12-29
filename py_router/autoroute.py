@@ -2445,13 +2445,17 @@ class Chain(ChainEvents):
 
     def pairs_to_give_up(self, board, pairs, since):
         """[(P, N)]: of the PAIRS those that may be taken up whole on BOARD: laid by the pair step alone -- no track of theirs on the board SINCE,
-        the one the chain began with, none locked or held on this one -- and recorded as a pair and nothing more: not as matched in length, not
-        with an impedance. The shortest first"""
+        the one the chain began with, none locked or held on this one -- recorded as a pair and nothing more: not as matched in length, not
+        with an impedance -- and none that is fast (fast_nets.fast_pairs; those are in `held_pairs`): a memory's clock laid as two single tracks,
+        one of them with twelve vias, is worse than the one net that was open. The shortest first"""
+        from fast_nets import fast_pairs
         from kicad_parser import parse_kicad_pcb
         from protected_nets import protection_map, read_impedance_for_pcb_data
         with contextlib.redirect_stdout(io.StringIO()):
             pcb, first = parse_kicad_pcb(board), parse_kicad_pcb(since)
             why, ohms = protection_map(pcb, board), read_impedance_for_pcb_data(pcb, board)
+            self.held_pairs = fast_pairs(pcb, board, pairs)
+        pairs = [p for p in pairs if tuple(p) not in self.held_pairs]
         drawn = {first.nets[o.net_id].name for o in [*first.segments, *first.vias] if o.net_id}
         mm = collections.Counter()
         for s in pcb.segments:
@@ -4293,7 +4297,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     than are (plan_leaves). On the three boards where one was named so the pass
     came to what the plan had said or to less. It ships only with fewer nets
     open. Never a pair with a track of the given board or a locked one, nor one
-    recorded as matched in length or with an impedance (Chain.pairs_to_give_up)."""
+    recorded as matched in length or with an impedance, nor a fast one: a
+    memory's strobe or clock, PCIe, USB, MIPI, Ethernet and the like do no work
+    as two single tracks (Chain.pairs_to_give_up). A net may stay open for that."""
     rungs = route_rungs(a)
     tags = route_tags(a)
 
@@ -4653,7 +4659,13 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             if g is not None and kept(g, out, tag, on, fewer=True):
                 ch.starts.append((g, out))
                 given_up[out] = [*given_up.get(board, []), p]
-        ch.skip(UNPAIRED, 'the plan leaves no fewer nets open without any one of the pairs that may be given up')
+        why, held = 'the plan leaves no fewer nets open without any one of the pairs that may be given up', getattr(ch, 'held_pairs', None) or {}
+        if held and best is first and first and first[0]:
+            its = [f"{'/'.join(p)}, {what}" for p, what in sorted(held.items())]
+            why += (f"; {', '.join(first[0]['open_nets'][:3])}{', ..' * (len(first[0]['open_nets']) > 3)} stay(s) open rather than one of the fast ones: "
+                    f"{'; '.join(its[:3])}" + (f'; and {len(its) - 3} more' if len(its) > 3 else ''))
+            print(f'  no pair given up: {why}', flush=True)
+        ch.skip(UNPAIRED, why)
 
     def turned():
         """THE PASSES AT THE FIRST SIZES ARE DONE. With a net open the run turns to the bus step here, before a finer size is tried, where it is one that does and

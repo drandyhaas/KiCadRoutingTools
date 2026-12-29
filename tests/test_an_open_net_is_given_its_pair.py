@@ -18,7 +18,9 @@ were laid again singly from end to end: of the 16 mm of a memory's clock pair on
    without which the plan of that pass leaves the fewest nets open, and fewer than are (autoroute.Chain.plan_leaves, asked in seconds). A pair takes room
    along its whole way: on a small module with five nets open that closed three, where the stretch round their pads closed none. It ships with fewer nets
    open alone, and where it does, the passes from the best board go on. Never a pair with a track of the board the chain began with, a locked one, one
-   matched in length or with an impedance on record. The run names the pair and how much of it runs side by side afterwards.
+   matched in length or with an impedance on record, nor a fast one: a net stays open rather, and the run says for which pairs. (A GPIO was joined so by
+   the clock pair of a memory, 23 and 21 mm without a via before, 24 mm with 2 and 70 mm with 12 vias after.) The run names the pair it gave up and how much
+   of it runs side by side afterwards.
 """
 import contextlib
 import io
@@ -281,12 +283,21 @@ with tempfile.TemporaryDirectory() as tmp:
     line = lambda net, x, lock=False: ((x, 3), (x, 17), 'F.Cu', net, lock)                                # noqa: E731
     both, laid = [line('P', 2), line('N', 3)], [('P', 'N'), ('Q_P', 'Q_N')]
 
-    def may_go(copper=both, first=(), nets=None, ohms=None):
-        """whether the pair P, N may be given up on a board with that copper, the chain begun with FIRST, its nets on record so"""
-        at, was = write(os.path.join(tmp, 'h.kicad_pcb'), copper), write(os.path.join(tmp, 'i.kicad_pcb'), list(first))
+    def may_go(copper=both, first=(), nets=None, ohms=None, link=None, called='P N'):
+        """whether the pair P, N may be given up on a board with that copper, the chain begun with FIRST, its nets on record so, as a LINK that a datasheet holds
+        together, or CALLED otherwise; and what the chain says it is where it is a fast one"""
+        at, was, two = write(os.path.join(tmp, 'h.kicad_pcb'), copper), write(os.path.join(tmp, 'i.kicad_pcb'), list(first)), tuple(called.split())
+        for f in (at, was):
+            with open(f, encoding='utf-8') as fh:
+                t = fh.read()
+            with open(f, 'w', encoding='utf-8') as fh:
+                fh.write(t.replace('"P"', f'"{two[0]}"').replace('"N"', f'"{two[1]}"'))
         with open(at[:-3] + 'pro', 'w', encoding='utf-8') as f:
-            json.dump({'kicad_routing_tools': {'protected_nets': nets or dict.fromkeys('PN', 'diff-pair'), **({'net_impedance': ohms} if ohms else {})}}, f)
-        return ('P', 'N') in AP.Chain(was, tmp, baseline=was).pairs_to_give_up(at, laid, was)
+            json.dump({'kicad_routing_tools': {'protected_nets': nets or dict.fromkeys(two, 'diff-pair'), **({'net_impedance': ohms} if ohms else {}),
+                                               **({'length_groups': {link: {'nets': [*two], 'tolerance_mm': 0.1}}} if link else {})}}, f)
+        ch = AP.Chain(was, tmp, baseline=was)
+        its = ch.pairs_to_give_up(at, [two, *laid[1:]], was)
+        return getattr(ch, 'held_pairs', {}).get(two, two in its)
     at = write(os.path.join(tmp, 'k.kicad_pcb'), [*both, ((8, 3), (8, 9), 'F.Cu', 'Q_P', False), ((9, 3), (9, 9), 'F.Cu', 'Q_N', False)])
     check('5. ...the shorter first', AP.Chain(at, tmp, baseline=at).pairs_to_give_up(at, laid, write(os.path.join(tmp, 'l.kicad_pcb'), [])) == [('Q_P', 'Q_N'), ('P', 'N')])
     spec = {'ohms': 90.0, 'differential': True, 'pair_gap': 0.1}
@@ -294,6 +305,11 @@ with tempfile.TemporaryDirectory() as tmp:
     for what, more in (('with a track of the board the chain began with', dict(first=[line('N', 3)])), ('with a locked track', dict(copper=[line('P', 2), line('N', 3, True)])),
                        ('matched in length', dict(nets={'P': 'diff-pair', 'N': 'length-matched'})), ('with an impedance on record', dict(ohms={'P': spec, 'N': spec}))):
         check(f'5. ...never one {what}', not may_go(**more))
+    for what, more in (("a memory's strobe or clock", dict(called='/RAM/DDR-CK_P /RAM/DDR-CK_N')), ('PCIe', dict(called='/M.2/PERp0 /M.2/PERn0')), ('a clock', dict(called='SPICLK_P SPICLK_N')),
+                       ('of the link radio on record', dict(link='radio')), ('USB 2, which nothing calls a full-speed one', dict(called='USB_D+ USB_D-')),
+                       (True, dict(called='USB_FS_P USB_FS_N')), (True, dict(called='CAN0_P CAN0_N'))):
+        got = may_go(**more)
+        check(f"5. ...{'nor a fast one: ' + what if what is not True else 'but one that is not'}, {more}", got == what, got)
     board = write(os.path.join(tmp, 'j.kicad_pcb'), [line('P', 2), ((2.2, 3), (2.2, 10), 'F.Cu', 'N', False), ((2.2, 10), (9.2, 17), 'F.Cu', 'N', False)])
     told = AP.of_the_shipped(board, dict(grid=0.1, power_widths={}), board, given_up=[('P', 'N')])['given_up']
     said_ = AP.given_up_said(told)
@@ -301,12 +317,20 @@ with tempfile.TemporaryDirectory() as tmp:
           and 'the differential pair P / N stood in the way' in said_[0] and f"{told[0]['side_by_side_mm']:g} of 16.9 mm side by side" in said_[0], (told, said_))
     check('5. ...nothing where none was', 'given_up' not in AP.of_the_shipped(board, dict(grid=0.1, power_widths={}), board) and AP.given_up_said(()) == [])
 kept_ = Scripted.pairs_to_give_up
-Scripted.pairs_to_give_up = lambda self, board, pairs, since: [p for p in pairs if p != ('A_P', 'A_N')]
+
+
+def not_the_fast_one(self, board, pairs, since):
+    self.held_pairs = {('A_P', 'A_N'): 'PCIe'}
+    return [p for p in pairs if p not in self.held_pairs]
+
+
+Scripted.pairs_to_give_up = not_the_fast_one
 try:
     got = passes(left, {'route_p2': walled}, plans={**plans, 'route_p2 without B_N B_P': ['S', 'T']})
 finally:
     Scripted.pairs_to_give_up = kept_
 check('5. ...and no pass runs where the pair in the way is none of those that may go', got[1][-1][0] == 'route_last' and 'leaves no fewer nets open' in got[4].skipped['route_unpaired'] and [b for b, _a in got[4].planned] == ['route_p2 without B_N B_P'], (got[1], got[4].planned))
+check('5. ...it is said which net stays open, and for which pair', 'stay(s) open rather than one of the fast ones: A_P/A_N, PCIe' in got[4].skipped['route_unpaired'] and 'S' in got[4].skipped['route_unpaired'], got[4].skipped['route_unpaired'])
 real = AP.lay_supplies
 AP.lay_supplies = lambda ch, a, board, grade, nth='', leave=(): (board + ' with its supplies', g('S') if board == 'first' else g())
 AP.supplies_reach, had = lambda *a_: {'S', 'T'}, AP.supplies_reach

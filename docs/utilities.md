@@ -3541,7 +3541,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    pair helps on the best board, that of another size with as many nets open is asked:
    other nets are open there, and a pair may stand in the way of those. Never a pair
    with a track of the given board or a locked one, nor one recorded as matched in
-   length or with an impedance. The run's last lines name the pair and how much of it
+   length or with an impedance, nor a fast one: the strobe or the clock of a memory,
+   PCIe, USB 3, MIPI, Ethernet and the like, by the record or by what its nets, its
+   pins and its connectors are called (`fast_nets.fast_pairs`), and USB 2 where none
+   of them says that it runs at full speed only (`FS`). Laid as two single
+   tracks such a pair does no work, so a net stays open rather, and the run says for
+   which pairs. The run's last lines name the pair and how much of it
    still runs side by side. A board for which a pair gave way, whole or in part, ships
    only with fewer nets open. Where these passes together joined half of the open nets
    or more, all three have another turn.
