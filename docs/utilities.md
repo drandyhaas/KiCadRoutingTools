@@ -3242,6 +3242,19 @@ Options:
                      Leave out the step that matches the nets of a length rule
                      and of a DDR memory, and the two lines of a fast pair, on
                      the finished board (9.)
+  --same-net-pad-clearance MM
+                     The steps keep their vias this far (edge to edge) from
+                     same-net SMD pads and paste openings: > 0 is no
+                     via-in-pad, -1 allows it even where the board has a
+                     clearance recorded (#581). Without it the recorded value
+                     holds, and with none via-in-pad is allowed. Exempt: the
+                     thermal array under an exposed pad (#2063). A QFN or BGA
+                     fan-out can set a via under a nearby part's paste and does
+                     not guarantee the gap. Check the final copper and paste as
+                     well as the FAB NOTEs. Only eligible new vias in a KiCad 10
+                     file are marked filled and capped. The value is recorded
+                     with the output. Give a fresh output: an input inside the
+                     output's own .autoroute folder is deleted.
   --write-fill       Write the shipped board with its zones filled by KiCad's
                      own ZONE_FILLER (needs KiCad's python), so it reads no
                      phantom plane opens when opened or graded before a

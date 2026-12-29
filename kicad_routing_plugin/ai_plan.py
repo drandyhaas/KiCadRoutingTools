@@ -562,6 +562,8 @@ def apply_step_params(step, dialog):
         # The escapes' track is a value AND its override box (unticked: the
         # lanes' track, the CLI's omitted flag): the bus block sets both.
         "bus": {"fanout_track_width"},
+        # The autorouter's own flag (#581), not the Basic tab's control.
+        "finish": {"same_net_pad_clearance"},
     }
 
     def _owners():
@@ -1048,6 +1050,10 @@ def apply_step_params(step, dialog):
             except (TypeError, ValueError):
                 notes.append("ignored non-numeric fanout_track_width="
                              f"{params['fanout_track_width']!r}")
+    elif action == "finish":
+        if params.get("same_net_pad_clearance") is not None:
+            notes.append("same_net_pad_clearance="
+                         f"{params['same_net_pad_clearance']} -> the autorouter")
     elif action == "optimize_caps":
         # Every cap_* param resolves through the generic loop now that
         # bga_options is one of this action's owners (#772). Only the
@@ -1494,6 +1500,7 @@ class PlanExecutor:
         self._stop_requested = False
         self._step_started = None
         self._current_action = None  # action of the step running right now
+        self._current_params = {}    # ...and its params
         # The user's "Fix DRC settings after routing" value, read at start()
         # (see user_fix_drc_preference). None until the plan starts.
         self._fix_drc_pref = None
@@ -1591,7 +1598,8 @@ class PlanExecutor:
             "bus": (lambda: d.bus_tab.run_for_plan(),
                     lambda: d.bus_tab.is_busy()),
             # The chain's last steps, a child process too (the Autorouter tab).
-            "finish": (lambda: d.autoroute_tab.run_for_plan(self._given),
+            "finish": (lambda: d.autoroute_tab.run_for_plan(
+                           self._given, self._current_params.get('same_net_pad_clearance')),
                        lambda: d.autoroute_tab.is_busy()),
             # Written at once, on the open board, where every later step
             # reads it (synchronous like optimize_caps).
@@ -2022,6 +2030,7 @@ class PlanExecutor:
         index = self._queue.pop(0)
         step = self.steps[index]
         self._current_action = step['action']
+        self._current_params = step.get('params') or {}
         self.on_status(index, "running")
         self.log(f"AI plan: step {index + 1} ({step['action']}) starting")
         try:

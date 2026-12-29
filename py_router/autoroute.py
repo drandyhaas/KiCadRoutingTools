@@ -5222,6 +5222,20 @@ class Routed:
         return {**self.rank(), 'open_nets': self.left_open(), 'vias': vias, 'mm': round(mm), 'seconds': round(self.seconds, 1)}
 
 
+def record_same_net_pad_clearance(board, value):
+    """--same-net-pad-clearance VALUE recorded with the working copy BOARD, where every step reads it (#581): in its project, or in the board
+    file where the project takes none (there is no .kicad_pro, or VALUE is -1, which a project cannot say). True where the steps will read VALUE"""
+    import tool_records
+    from protected_nets import SNPC_KEY, persist_same_net_pad_clearance, pro_path_for_board, read_same_net_pad_clearance
+    pro = pro_path_for_board(board)
+    persist_same_net_pad_clearance(pro, value)
+    if read_same_net_pad_clearance(pro) != value:
+        ns = tool_records.effective_namespace(board)
+        ns.update({SNPC_KEY: value, tool_records.REV_KEY: tool_records.revision(ns) + 1})
+        tool_records.write_board_namespace(board, ns)
+    return read_same_net_pad_clearance(pro) == value
+
+
 def read_board(args, board, bus_step):
     """BOARD read for the chain (analyze) as the run is asked for, with the bus step or without"""
     a = analyze(board, finish=args.finish, plane_cost=args.plane_layer_cost, board_rules=args.board_rules, floor_first=args.floor_first,
@@ -5517,6 +5531,14 @@ def main():
                          'lanes and addresses of its DDR memories, which are matched by '
                          'the time a signal takes, and the two lines of each fast '
                          'differential pair. A board with none of them has no such step')
+    ap.add_argument('--same-net-pad-clearance', type=float, default=None, metavar='MM',
+                    help='edge-to-edge clearance (mm) the steps keep between their '
+                         'vias and same-net SMD pads and paste openings (#581): > 0 '
+                         'is no via-in-pad, -1 allows it whatever the board has '
+                         'recorded. Thermal arrays under an exposed pad are exempt '
+                         '(#2063). A QFN or BGA fan-out can set a via under a nearby '
+                         'part\'s paste and does not guarantee the gap. Recorded in '
+                         'the output (default: the recorded value, else -1)')
     ap.add_argument('--write-fill', action='store_true',
                     help='write the shipped board with its zones FILLED (KiCad\'s own '
                          'ZONE_FILLER, needs KiCad\'s python), so it reads no phantom '
@@ -5541,6 +5563,9 @@ def main():
     if args.board_rules and args.floor_first:
         ap.error('--board-rules and --floor-first pick different starting sizes; '
                  'pass one')
+    snpc = args.same_net_pad_clearance
+    if snpc is not None and snpc != -1 and not 0 < snpc < float('inf'):
+        ap.error('--same-net-pad-clearance: a clearance above 0 mm, or -1 to allow via-in-pad')
     if args.net_priority:
         from net_ordering import parse_net_priorities
         try:
@@ -5578,6 +5603,9 @@ def main():
             high_voltage.declare(src, a['high_voltage'])
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+    if snpc is not None and not record_same_net_pad_clearance(src, snpc):
+        print(f'AUTOROUTE: --same-net-pad-clearance {snpc:g} could not be recorded with {src}: nothing was routed', flush=True)
+        return 1
     stands = Output(out)
     buses = WithTheBuses(args, a, plan, src, stands, work, t_start) if args.bus_step_too else None
     try:

@@ -244,6 +244,8 @@ of a net no order of routing can close what walls it in. See
 plugin's **Auto › Autorouter** tab runs the same script on the open board. **Before you order a
 board it routed**, read [what to look at](docs/utilities.md#deterministic-plan-router-autoroutepy): how
 much current a line carries, and how high a voltage is, the board file seldom says.
+Vias in pads are allowed by default. `--same-net-pad-clearance 0.1` (mm) keeps them off same-net SMD pads,
+with [some exceptions](docs/utilities.md#deterministic-plan-router-autoroutepy).
 
 **Option D: A hand-built chain (the manual / expert path)**
 
