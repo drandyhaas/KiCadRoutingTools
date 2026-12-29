@@ -839,6 +839,7 @@ KiCadRoutingTools/
 │   ├── pour_last.py              # Last steps: ground on every copper layer that has none
 │   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid
 │   ├── plan_together.py          # Whole routes for all nets of a run, before one is laid
+│   ├── held_first.py             # The short pieces of nets the plan holds first: a capacitor and its pin
 │   ├── mirror_pads.py            # Shared vias for chips back to back on both faces
 │   ├── circuit_record.py         # What an agent found out of the parts and nets, on record
 │   ├── crystals_and_antennas.py  # The crystals and antennas, and the ground other nets keep out of
