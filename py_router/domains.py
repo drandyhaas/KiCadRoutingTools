@@ -142,7 +142,7 @@ class Domains(list):
         super().__init__(rows)
         self.pcb, self.parted, self.recorded, self.by = pcb, parted or {}, recorded, by
         self.at = {n: k for k, d in enumerate(self) for n in d['nets']}
-        self._cells, self._shut = None, {}
+        self._cells, self._shut, self._own = None, {}, {}
 
     def apart(self, a, b):
         """mm a pour of domain A keeps from the copper of domain B: the least distance of the parts between the two; where none stands between them, as between two
@@ -169,10 +169,10 @@ class Domains(list):
         for k, (theirs, _on, _cell) in self._drawn().items():
             if k == mine:
                 continue
-            its = {None: [(g, 0.0) for g in theirs] + [(shapely.Point(v.x, v.y), v.size / 2) for v in pcb.vias if self.at.get(v.net_id) == k]}
-            for s in pcb.segments:
-                if self.at.get(s.net_id) == k and not s.graphic:
-                    its.setdefault(s.layer, []).append((shapely.LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)]), s.width / 2))
+            vias, lines = [v for v in pcb.vias if self.at.get(v.net_id) == k], [s for s in pcb.segments if self.at.get(s.net_id) == k and not s.graphic]
+            its = {None: [(g, 0.0) for g in theirs] + [(g, v.size / 2) for g, v in zip(shapely.points([(v.x, v.y) for v in vias] or np.empty((0, 2))), vias)]}
+            for g, s in zip(shapely.linestrings([((s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)) for s in lines] or np.empty((0, 2, 2))), lines):
+                its.setdefault(s.layer, []).append((g, s.width / 2))
             for z in getattr(pcb, 'zones', None) or ():
                 if self.at.get(z.net_id) == k and len(z.polygon) > 2:
                     its.setdefault(z.layer, []).append((shapely.make_valid(shapely.Polygon(z.polygon, [h for h in z.holes or () if len(h) > 2])), 0.0))
@@ -180,9 +180,12 @@ class Domains(list):
                 shapes, half = np.array([g for g, _h in drawn], dtype=object), np.array([h for _g, h in drawn])
                 room = shapely.distance(shapes, np.array(ours, dtype=object)[tree.nearest(shapes)]) - half
                 far = half + np.minimum(self.apart(mine, k) * share, room)
-                off[layer] += [g for g in _octagons(shapes[room > 0], far[room > 0]) if g.intersects(around)]
-        own, out = _united(ours), {}
-        shapely.prepare(own)
+                near = _octagons(shapes[room > 0], far[room > 0])
+                off[layer] += near[shapely.intersects(near, around)].tolist()
+        if mine not in self._own:                      # (one shape for every share)
+            self._own[mine] = _united(ours)
+            shapely.prepare(self._own[mine])
+        own, out = self._own[mine], {}
         for layer, gs in off.items():
             # (the corners of an octagon reach a little farther than its flats; and a gap with no pad of MINE in it leads nowhere)
             shape = shapely.intersection(shapely.difference(_united(gs), own, grid_size=GRID_MM), around, grid_size=GRID_MM)
