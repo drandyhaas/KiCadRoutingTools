@@ -193,8 +193,8 @@ input) corpora are created from open-hardware GitHub repos. All tooling lives in
    margin, rule areas, copper graphics, the openings drawn in mask and paste, what
    stands on User.1 and User.2 (the guide lines and keep-out areas our tools read) and
    the copper layers' types. What is drawn as routing and is none stays too, locked:
-   vias of 1 mm drill and more, which are screw holes, and a net that is a winding, a
-   coil. Silk, fabrication, notes and dimensions on the board itself go. Boards of the
+   vias of 1 mm drill and more, which are a screw's or a wire's place, unless they lead
+   their net from one layer to another, and a net that is a winding, a coil. Silk, fabrication, notes and dimensions on the board itself go. Boards of the
    corpus prepared before the end of 2026 were not left so (README, "Boards prepared
    before the end of 2026").
 5. **`assemble_corpus.py`** wires steps 2–4 together from

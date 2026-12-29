@@ -15,7 +15,8 @@ One small board, written here, goes through it in KiCad's python:
      and one in paste, an opening that is a zone, the keep-out on User.2, the
      rule area, the inner layer's type 'power'; what a person reads goes;
   C. what is drawn as routing and is none stays, locked: a screw's hole drawn as a
-     via, a coil of twenty turns -- but no net of many pads, a ground hatched with
+     via, a wire's at the end of one track -- but no wide way of a current from one
+     layer to another --, a coil of twenty turns -- but no net of many pads, a ground hatched with
      tracks as long;
   D. every set's prep script calls it, none with an option; it takes none;
   E. strip_routing.py, for a reference that is in place, makes the same board.
@@ -90,6 +91,11 @@ BOARD = '\n'.join([
     '(footprint "many" (layer "F.Cu") (at 20 36) (property "Reference" "J1" (at 0 -2 0) (layer "F.SilkS")',
     ' (effects (font (size 1 1) (thickness 0.15)))) ' + ''.join(PAD.format(k, 2 * k - 12).replace('(net 1 "A")', '(net 4 "HATCH")') for k in range(1, 13)) + ')',
     '(via (at 35 30) (size 3.5) (drill 3.2) (layers "F.Cu" "B.Cu") (net 1))',
+    # a wire's place at the end of one track, and a current's way from one layer to the other, by tracks and by a track and the pour
+    '(via (at 48 34) (size 1.7) (drill 1.2) (layers "F.Cu" "B.Cu") (net 3))', '(segment (start 48 34) (end 48 37) (width 0.5) (layer "F.Cu") (net 3))',
+    '(via (at 34 34) (size 1.8) (drill 1.3) (layers "F.Cu" "B.Cu") (net 3))', '(segment (start 34 34) (end 34 37) (width 0.5) (layer "F.Cu") (net 3))',
+    '(segment (start 34 34.5) (end 38 34.5) (width 0.5) (layer "B.Cu") (net 3))',
+    '(via (at 27 12) (size 1.9) (drill 1.4) (layers "F.Cu" "B.Cu") (net 1))', '(segment (start 27 12) (end 27 10) (width 0.5) (layer "F.Cu") (net 1))',
     ZONE.format(1, 'A', 'B.Cu', '(connect_pads (clearance 0.2))', BOX.format(8, 8, 30, 30)),
     ZONE.format(0, '', 'F.Mask', '(connect_pads (clearance 0))', BOX.format(8, 25, 14, 30)),
     ZONE.format(0, '', 'F.Cu', '(connect_pads (clearance 0)) (keepout (tracks not_allowed) (vias not_allowed) '
@@ -116,7 +122,7 @@ def prepared(kpy, *cmd):
     taken = re.search(r'OK removed (\d+) tracks', r.stdout)
     if r.returncode or not taken:
         raise SystemExit(f'BROKEN TEST: {cmd[0]} said {r.returncode}: {r.stdout}{r.stderr[-800:]}')
-    want('A. tracks and vias taken', int(taken.group(1)), len(LONG) + len(COIL))
+    want('A. tracks and vias taken', int(taken.group(1)), len(LONG) + len(COIL) + 6)
     return Path(evidence(str(cmd[-1])))
 
 
@@ -150,8 +156,8 @@ def test_board(kpy, tmp):
     want('B. the rule area', text.count('(keepout'), 1)
     want('B. types of the copper layers', re.findall(r'\(\d+ "\w+\.Cu" (\w+)', text), ['signal', 'power', 'signal', 'signal'])
     left = re.findall(r'\n\t\((segment|via|arc)\b(.*?)\n\t\)', text, re.S)
-    want('C. copper left', sorted({(k, '(drill 3.2)' in s, '(net "COIL")' in s, '(locked yes)' in s) for k, s in left}),
-         [('segment', False, True, True), ('via', True, False, True)])
+    want('C. copper left', sorted({(k, (re.findall(r'\(drill ([\d.]+)\)', s) or [''])[0], '(net "COIL")' in s, '(locked yes)' in s) for k, s in left}),
+         [('segment', '', True, True), ('via', '1.2', False, True), ('via', '3.2', False, True)])
     want('C. the whole coil', sum(k == 'segment' for k, _s in left), len(COIL) - 1)
     r = subprocess.run([kpy, str(PREP), 'src', 'routed', 'stripped', '--other'], capture_output=True, text=True, timeout=200)
     want('D. an option', (r.returncode, r.stderr.strip()), (1, 'usage: prep_set2.py <src.kicad_pcb> <routed_dst.kicad_pcb> <stripped_dst.kicad_pcb>'))

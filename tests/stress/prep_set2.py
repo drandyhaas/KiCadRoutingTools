@@ -14,8 +14,9 @@ the edge), rule areas, copper graphics, the openings drawn in mask and paste, as
 shapes or as zones, what stands on User.1 and User.2 (the guide lines and keep-out
 areas our tools read), and the copper layers' types.
 
-AND WHAT IS DRAWN AS ROUTING AND IS NONE, locked: a via of 1 mm drill and more, a
-screw's or a wire's place (`is_screw_hole`), and a net that is a winding
+AND WHAT IS DRAWN AS ROUTING AND IS NONE, locked: a via of 1 mm drill and more that is
+a screw's or a wire's place and no way of its net from layer to layer (`is_screw_hole`),
+and a net that is a winding
 (`wound_nets`), the coil that steers a satellite.
 
 Only what a person reads goes: silk, fabrication, notes, dimensions, pictures on the
@@ -106,8 +107,9 @@ def strip_zero_length_edge_cuts(path):
     return len(spans)
 
 
-#: From this drill on a via is a hole of the board (nm): no fab's via of a route is so wide.
-SCREW_DRILL = 1_000_000
+#: From this drill on a via may be a hole of the board (nm), a screw's or a wire's place, and from the second on it is one. Between the two a designer also
+#: leads a current from layer to layer through it: of 176 such vias on 25 boards 44 had tracks of their net ending at them on two layers, all but two of these under 2 mm
+SCREW_DRILL, SURELY = 1_000_000, 2_000_000
 
 #: A net whose tracks are this many times as long as half the way round the box they fill, and that has no more pads
 #: than a winding has ends, is wound, not led. Of 659 boards one has such a net, at 80 times and with 4 pads; a ground
@@ -115,10 +117,21 @@ SCREW_DRILL = 1_000_000
 WOUND, ENDS = 20, 8
 
 
-def is_screw_hole(track):
+def is_screw_hole(track, tracks, zones):
+    """whether the via TRACK is a hole of the board and no part of its routing: wide enough, and, under SURELY, no place where the copper of its net, of TRACKS or a pour of
+    ZONES, comes to it on two layers. Left behind without its tracks such a way through the board was an open end of the net, which nobody but its designer had led there"""
     if track.Type() != pcbnew.PCB_VIA_T:
         return False
-    return (track.Cast() if hasattr(track, 'Cast') else track).GetDrillValue() >= SCREW_DRILL
+    via = track.Cast() if hasattr(track, 'Cast') else track
+    if via.GetDrillValue() < SCREW_DRILL:
+        return False
+    if via.GetDrillValue() >= SURELY or not via.GetNetCode():
+        return True
+    at, reach = via.GetPosition(), via.GetWidth(pcbnew.F_Cu) / 2
+    on = {t.GetLayer() for t in tracks if t.Type() != pcbnew.PCB_VIA_T and t.GetNetCode() == via.GetNetCode()
+          and min((t.GetStart() - at).EuclideanNorm(), (t.GetEnd() - at).EuclideanNorm()) <= reach}
+    on |= {lid for z in zones if not z.GetIsRuleArea() and z.GetNetCode() == via.GetNetCode() and z.Outline().Contains(at) for lid in z.GetLayerSet().CuStack()}
+    return len(on) < 2
 
 
 def wound_nets(board, tracks):
@@ -187,8 +200,8 @@ def strip(board, dst):
     # PROCESS-WIDE: whatever is asked of the board after that fails
     # ("'swig_runtime_data5.SwigPyObject' object has no attribute 'GetTracks'").
     wound, holes, winding = wound_nets(board, tracks), 0, 0
-    for t in tracks:
-        hole = is_screw_hole(t)
+    screws = [is_screw_hole(t, tracks, zones) for t in tracks]      # (before any of them goes)
+    for t, hole in zip(tracks, screws):
         if hole or t.GetNetCode() in wound:
             t.SetLocked(True)
             holes += hole
