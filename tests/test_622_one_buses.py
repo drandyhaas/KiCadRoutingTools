@@ -373,7 +373,7 @@ FL.restore(R, kept)
 check('7. ...the source array takes them along in its state', R.kept_apart == {'a'}, R.kept_apart)
 
 # ---- 8
-def least(self, L, met, off=()):
+def least(self, L, met, off=(), rows=slice(None)):
     """Passing.least on straight ways"""
     out = np.zeros((len(self.p), len(self.q)))
     for w, things in off:
@@ -383,7 +383,7 @@ def least(self, L, met, off=()):
         for a, p in enumerate(self.p):
             hit = OB.across(np.repeat([p], len(self.q), 0).astype(float), np.array(self.q, float), line).any(1)
             out[a] += np.where(hit, np.broadcast_to(w, out.shape)[a], 0.0)
-    return out
+    return out[rows]
 
 
 got, high = [], []
@@ -482,8 +482,8 @@ for b_y in (8.0, -8.0):
         Q = two(b_y, free=free, inside=True)
         g = Q.gap_of['a']
         for v in Q.gap_of.values():
-            v.passing.least = lambda L, met, off=(), p=v.passing: sum((np.where([[lane_ways.change_sides(np.concatenate([i_, [a_, b_], o_]), np.concatenate([line[:1, :2], line[:, 2:]]), True) for q, b_ in enumerate(p.q)
-                                                               for i_, o_ in (p.inside(n, q),)] for n, a_ in enumerate(p.p)], w_, 0.0) for _j, line, w_ in met), np.zeros((len(p.p), len(p.q))))
+            v.passing.least = lambda L, met, off=(), rows=slice(None), p=v.passing: sum((np.where([[lane_ways.change_sides(np.concatenate([i_, [a_, b_], o_]), np.concatenate([line[:1, :2], line[:, 2:]]), True) for q, b_ in enumerate(p.q)
+                                                               for i_, o_ in (p.inside(n, q),)] for n, a_ in enumerate(p.p)], w_, 0.0) for _j, line, w_ in met), np.zeros((len(p.p), len(p.q))))[rows]
         Q.pen, Q.cu, Q.off_grid = True, {}, {}
         Q.set_('b', Q.ask('b'))
         for L in g.run:

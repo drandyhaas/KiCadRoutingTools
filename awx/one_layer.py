@@ -137,9 +137,10 @@ class Layered:
         return sum(self.off_layer(k) for k in self.byte_of if self.way.get(k) is not None) - self.off_now() * sum(tracks_off(self.byte(b), self.planes) for b in dict.fromkeys(self.byte_of.values()))
 
     def told_there(self, k, c, tables):
-        """what lane k would pay at the least on each layer, as its question `c` (Choice) has worked it out: `tables` [kind, places]; kept where that is asked for (ask_layers)"""
+        """what lane k would pay at the least on each layer, as its question `c` (Choice) has worked it out: `tables` [Prices]; kept where that is asked for (ask_layers)"""
         if self.there is not None:
-            got = self.there[k] = {}
+            got, tables = {}, [c.whole(h) for h in tables]
+            self.there[k] = got
             for n, (_a, _b, _tip, on) in enumerate(c.kinds):
                 if len(set(on)) == 1:
                     got[on[0]] = min(got.get(on[0], float('inf')), *(float(m[n].min()) for m in tables))

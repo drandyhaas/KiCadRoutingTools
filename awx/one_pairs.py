@@ -422,7 +422,7 @@ class Pairs:
         C = g.choice(P, st, under, passes, None if bare else self.at_least(k), None if bare else self.by_length(k, None), None if bare else self.owes_layer(k))
         hands = {hs: C.put(F[0][hs[0]], F[1][hs[1]], cross=hs[0] != hs[1], mate=[W.rim[h][1] for W, h in zip(P.walk, hs)]) for hs in ((1, 1), (-1, -1), (1, -1), (-1, 1))}
         if not bare:
-            self.told_there(k, C, [h[0] for h in hands.values()])
+            self.told_there(k, C, hands.values())
         got_, seen, kept = {}, set(), (Kept(), Kept())
         while True:             # (every question makes one place at one end dearer or answers: there are so many and no more)
             best = None

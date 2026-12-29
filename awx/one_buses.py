@@ -326,9 +326,14 @@ class Buses:
         return out
 
     def at_least(self, k):
-        """`least` of a Choice for lane k: what the lanes of the other buses across it cost and those it puts off (in_the_way), of all its ways at once"""
-        g = self.gap_of[k].passing
-        return (lambda L, free, dive: g.least(L, self.in_between(k, L, free, dive) if self.several else (), self.in_the_way(k, L))) if getattr(g, 'least', None) is not None else None
+        """`least` of a Choice for lane k: what the lanes of the other buses across it cost and those it puts off (in_the_way), of all its ways from the edge points `rows` at once"""
+        g, its = self.gap_of[k].passing, {}
+
+        def least(L, free, dive, rows=slice(None)):
+            if (L, id(free), dive) not in its:          # (the same as long as the question lasts)
+                its[L, id(free), dive] = self.in_between(k, L, free, dive) if self.several else (), self.in_the_way(k, L)
+            return g.least(L, *its[L, id(free), dive], rows)
+        return least if getattr(g, 'least', None) is not None else None
 
     def in_the_way(self, k, L):
         """Passing.least's `off`: THOSE THAT A WAY OF LANE k ON LAYER L PUTS OFF, whichever it is: the pads of other nets whose track lies across it (tracks_over) or one of whose vias
