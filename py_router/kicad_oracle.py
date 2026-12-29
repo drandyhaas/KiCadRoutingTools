@@ -333,31 +333,38 @@ def _spelled_names(board_text: bytes) -> Dict[str, str]:
 _CHECKS_AS_FILLED: set = set()
 
 
-def _refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool = False):
+def refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool = False,
+                 severity: str = 'all', save: bool = False, project_from: Optional[str] = None):
     """`kicad-cli pcb drc` of BOARD into the report OUT, its pours filled by
-    KiCad first; the finished process. EVERY_TRACK: all the errors of each
+    KiCad first; the finished process. Whoever asks KiCad's check about a board
+    with pours asks here. EVERY_TRACK: all the errors of each
     track, not the first one KiCad comes to, which differs from one run to the
-    next (84 and 102 on one board). The check fills the pours itself
+    next (84 and 102 on one board). SEVERITY: 'all' or 'error'. SAVE: the file
+    BOARD keeps the fill. The check fills the pours itself
     (--refill-zones) from KiCad 10 on. KiCad 9's refuses the option, and every
     question put to KiCad came back unanswered there: it is given a copy
-    that pcbnew has filled."""
+    that pcbnew has filled (by the rules of PROJECT_FROM, where BOARD has none
+    beside it)."""
     argv = [cli, 'pcb', 'drc', board, '--format', 'json',
-            '-o', out, '--severity-all'] + ['--all-track-errors'] * every_track
+            '-o', out, f'--severity-{severity}'] + ['--all-track-errors'] * every_track
     if cli not in _CHECKS_AS_FILLED:
-        r = run_child(argv + ['--refill-zones'], timeout=timeout)
+        r = run_child(argv + ['--refill-zones'] + ['--save-board'] * save, timeout=timeout)
         if 'Unknown argument: --refill-zones' not in \
                 (r.stdout or '') + (r.stderr or ''):
             return r
         _CHECKS_AS_FILLED.add(cli)
     from kicad_exact_fill import _filled_copy
     with tempfile.TemporaryDirectory(prefix='oracle_fill_') as d:
-        filled, r = _filled_copy(board, d, timeout)
+        filled, r = _filled_copy(board, d, timeout, project_from)
         if filled is None:
             return subprocess.CompletedProcess(argv, 1, '', r.stderr if r else '')
         # (beside the project and the rules it was filled with)
         argv[3] = os.path.join(d, os.path.basename(board))
         os.replace(filled, argv[3])
-        return run_child(argv, timeout=timeout)
+        r = run_child(argv, timeout=timeout)
+        if save:
+            shutil.copyfile(argv[3], board)
+        return r
 
 
 # Content-keyed memo for kicad_unconnected (audit finding): one full
@@ -437,7 +444,7 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     doing('KiCad checks what is joined')
     t0 = time.monotonic()
     try:
-        r = _refilled_drc(kicad_cli, staged, out, timeout)
+        r = refilled_drc(kicad_cli, staged, out, timeout)
         if r.returncode not in (0, 5):  # 5 = violations exist, still wrote json
             return None
         with open(out) as f:

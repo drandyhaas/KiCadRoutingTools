@@ -131,9 +131,8 @@ class Said:
         self.open = None
 
     def _ask(self, text, board, nets):
-        from kicad_exact_fill import _effective_sibling, _filled_copy
-        from kicad_oracle import find_kicad_cli, quiet_checks
-        from progress_stages import run_child
+        from kicad_exact_fill import _effective_sibling
+        from kicad_oracle import find_kicad_cli, quiet_checks, refilled_drc
         from shapely import Polygon
         cli = find_kicad_cli()
         if cli is None:
@@ -156,15 +155,7 @@ class Said:
             rules['min_resolved_spokes'] = max(LEAST, int(rules.get('min_resolved_spokes') or 0))
             with open(project, 'w', encoding='utf-8') as f:
                 json.dump(said, f)
-            argv = [cli, 'pcb', 'drc', path, '--format', 'json', '-o', report, '--severity-all']
-            r = run_child(argv + ['--refill-zones', '--save-board'], timeout=1800)
-            if 'Unknown argument' in (r.stdout or '') + (r.stderr or ''):       # (KiCad 9's check fills nothing: it is given a copy that pcbnew has filled)
-                with tempfile.TemporaryDirectory(prefix='ground_') as d:
-                    filled, _r = _filled_copy(path, d, 1800, project_from=board)
-                    if filled is None:
-                        return
-                    os.replace(filled, path)
-                run_child(argv, timeout=1800)
+            refilled_drc(cli, path, report, 1800, save=True, project_from=board)
             try:
                 with open(report, encoding='utf-8') as f:
                     found = json.load(f)

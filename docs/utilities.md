@@ -1250,8 +1250,9 @@ FOUND 3 ISSUES:
 
 ## KiCad Unconnected Count (`kicad_unconnected.py`)
 
-KiCad's own unconnected-item count, from `kicad-cli pcb drc --refill-zones` (KiCad 10):
-the oracle cross-check for `check_connected.py`, whose fill model can credit
+KiCad's own unconnected-item count, from `kicad-cli pcb drc` with the pours filled first
+(`--refill-zones`; KiCad 9 does not know that option and gets a copy that its Python has
+filled): the oracle cross-check for `check_connected.py`, whose fill model can credit
 a plane connection through a pour island KiCad's fill never actually joins.
 Report both numbers; a gap between them is a grader-parity bug or a real
 plane gap, never noise.

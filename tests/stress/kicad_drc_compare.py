@@ -109,7 +109,6 @@ import math
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -124,7 +123,7 @@ sys.path.insert(0, os.path.join(REPO, 'py_tools'))  # #522
 # installs do NOT put kicad-cli on PATH, so the PATH-then-macOS lookup this
 # replaced found nothing there. The macOS path stays as the last resort so
 # the "not found" message below names a concrete location.
-from kicad_oracle import find_kicad_cli as _find_kicad_cli  # noqa: E402
+from kicad_oracle import find_kicad_cli as _find_kicad_cli, refilled_drc  # noqa: E402
 # Resolved SILENTLY here: at import the not-found warning came out BEFORE the
 # CMD banner __main__ installs, so on a machine without KiCad this tool's
 # output no longer started with `CMD:` (test_run4_instruments, red on the
@@ -333,10 +332,7 @@ def run_kicad_drc(board: str):
                 f"/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli "
                 f"(macOS) -- or put it on PATH. The KiCad oracle is skipped "
                 f"without it, so check_drc's result is UNCORROBORATED.")
-        r = subprocess.run(
-            [KICAD_CLI, "pcb", "drc", "--format", "json", "--severity-all",
-             "--refill-zones", "--output", out_json, board],
-            capture_output=True, text=True, timeout=1800)
+        r = refilled_drc(KICAD_CLI, board, out_json, 1800)
         if not os.path.exists(out_json) or os.path.getsize(out_json) == 0:
             return None, f"kicad-cli produced no report (rc={r.returncode}: {r.stderr.strip()[:200]})"
         data = json.load(open(out_json))

@@ -16,10 +16,18 @@ KiCad 9.0.0's report calls a pad "PTH pad 2", without its net (9.0.1 on says
 "PTH pad 2 [SIG] of J1"). Such a report is no answer; read as "nothing is open"
 it would pass every open net.
 
+One function runs that check (kicad_oracle.refilled_drc), and everything that puts
+a board with pours to it asks there: the way round the option had been built into
+the router's own question alone, and py_tools/kicad_unconnected.py, the bus chain's
+grade and the stress grader went on without an answer under KiCad 9. So each is
+asked with the script too, and no other line of the tools may name the option.
+
 Needs kicad-cli and KiCad's python; without either it skips (77).
 
     python3 tests/test_check_without_refill_option.py
 """
+import ast
+import glob
 import os
 import subprocess
 import sys
@@ -75,7 +83,53 @@ def check(name, cond, detail=''):
     print(('  PASS ' if cond else '  FAIL ') + name + (f'  {detail}' if detail else ''))
 
 
+#: The functions that hand KiCad's command line the option: the check, and the fill of a board where no python has pcbnew (KiCad 10 and later alone)
+MAY_NAME_IT = {('py_router/kicad_oracle.py', 'refilled_drc'), ('py_router/kicad_exact_fill.py', '_refill_by_cli')}
+
+
+def who_names_the_option():
+    """[(file, function)] of the tools' code that names --refill-zones, in a program's arguments and not in a sentence"""
+    out = []
+    for path in sorted(p for d in ('py_router', 'py_placer', 'py_tools', 'awx', 'kicad_routing_plugin', 'tests/stress') for p in glob.glob(os.path.join(ROOT, d, '**', '*.py'), recursive=True)) + [
+            os.path.join(ROOT, 'check_complete.py')]:
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+        if '--refill-zones' not in text:
+            continue
+        tree = ast.parse(text)
+        inside = {}
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for n in ast.walk(fn):
+                    inside[id(n)] = fn.name
+        out += [(os.path.relpath(path, ROOT).replace(os.sep, '/'), inside.get(id(n), '')) for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value == '--refill-zones']
+    return out
+
+
+def the_others(board, cli, folder):
+    """how many links each other tool that asks KiCad's check says are open on BOARD, with the kicad-cli CLI: {tool: its answer}"""
+    code = '''import sys
+sys.path[:0] = [%r + '/' + d for d in ('py_router', 'tests/stress', 'awx')]
+board, out = sys.argv[1:]
+import kicad_drc_compare, chain_after_bus, ground_finish
+rows, error = kicad_drc_compare.run_kicad_drc(board)
+print('the stress grader:', 'answered' if error is None else error)
+print('the grade of the bus chain:', chain_after_bus.grade(board, out).get('kc_unconnected_items'))
+with open(board, encoding='utf-8') as f:
+    print("the ground's last step:", ground_finish.Said(f.read(), board, ['GND']).open)
+''' % ROOT
+    env = dict(os.environ, KICAD_CLI=cli)
+    r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_tools', 'kicad_unconnected.py'), board], capture_output=True, text=True, env=env)
+    said = {'kicad_unconnected.py': next((l.split(':', 1)[1].strip() for l in r.stdout.splitlines() if l.startswith('KICAD_UNCONNECTED:')), r.stdout[-200:] + r.stderr[-200:])}
+    r = subprocess.run([sys.executable, '-X', 'utf8', '-c', code, board, os.path.join(folder, 'g.json')], capture_output=True, text=True, env=env)
+    for who in ('the stress grader', 'the grade of the bus chain', "the ground's last step"):
+        said[who] = next((l.split(':', 1)[1].strip() for l in r.stdout.splitlines() if l.startswith(who + ':')), 'broke off: ' + r.stderr[-300:])
+    return said
+
+
 def main():
+    named = who_names_the_option()
+    check('every tool that asks KiCad about a board with pours asks by kicad_oracle.refilled_drc', set(named) == MAY_NAME_IT, str(sorted(set(named) - MAY_NAME_IT) or named))
     import kicad_oracle
     from kicad_exact_fill import find_kicad_python
     cli = kicad_oracle.find_kicad_cli(warn=False)
@@ -104,6 +158,10 @@ def main():
             links = kicad_oracle.kicad_unconnected(board, c)
             if version != '9.0.0':
                 check(f'{who}: SIG alone is open, the pour joins GND', links is not None and [l[0] for l in links] == ['SIG'], str(links))
+            if version != '9.0.0':
+                # (a folder of its own each time: a grade that got no report must not find the last one's)
+                for tool, said in the_others(board, c, tempfile.mkdtemp(dir=d)).items():
+                    check(f'{who}: {tool} has an answer', said in ('1', 'answered'), said)
             with open(board, encoding='utf-8') as f:
                 check(f'{who}: the board asked about is untouched', f.read() == before)
         links = kicad_oracle.kicad_unconnected(board, first)
