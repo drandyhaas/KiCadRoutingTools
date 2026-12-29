@@ -27,6 +27,7 @@ In a chain of your own each of these is a command:
 | | The power tracks are drawn as wide as they fit | [`route.py --rails-only`](#the-finishing-step-power-tracks-as-wide-as-they-fit) |
 | Last | Ground is poured on every copper layer that has none; a regulator's or a transistor's tab on another net gets copper round it, up to 2 cm²; a supply's track that stayed narrower than it can be of use gets [a pour of its own beside it](#a-pour-beside-the-tracks); and the pads that lead heat or a strong supply into a pour get more vias | `pour_last.py --net GND --via-size MM --via-drill MM` |
 | | The ground of the layers is tied with vias, [each where it gains something](route-plane.md#the-ground-of-the-layers-tied) | `ground_ties.py` |
+| | The ground is set as far off the other nets as leaves it whole, and [its soldered pins are joined by spokes](route-plane.md#the-ground-on-the-board-to-ship) | `ground_finish.py` |
 
 How each of the last steps works, and how to run it by itself:
 [Its last steps by themselves](utilities.md#its-last-steps-by-themselves).

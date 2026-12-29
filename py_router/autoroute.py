@@ -134,8 +134,9 @@ each fast differential pair to one length (match_lengths, not with
 (finish_rails), ground on the other layers (pour_ground), the ground of the
 layers tied (tie_grounds); the nets KiCad's own
 check then finds unconnected and ours does not, routed once more
-(join_by_kicad); and the locks the bus step set on its lanes come off
-(unlock_lanes).
+(join_by_kicad); the ground, with all copper laid, set as far off the other nets
+as leaves it whole, its soldered pins joined by spokes (finish_ground); and the
+locks the bus step set on its lanes come off (unlock_lanes).
 
 THE RUN TURNS TO THE BUS STEP BY ITSELF (WithTheBuses): where the passes at the
 first sizes leave a net open that has a way on the board as it came, and the bus
@@ -261,6 +262,7 @@ TOOLS = {
     'switch_patches': os.path.join(HERE, 'switch_patches.py'),
     'pour_last': os.path.join(HERE, 'pour_last.py'),
     'ground_ties': os.path.join(HERE, 'ground_ties.py'),
+    'ground_finish': os.path.join(HERE, 'ground_finish.py'),
     'pull_straight': os.path.join(HERE, 'pull_straight.py'),
     'match_lengths': os.path.join(HERE, 'match_lengths.py'),
 }
@@ -1225,7 +1227,7 @@ def match_lengths(ch, a, board, grade):
 
 
 def _on_top(ch, tool, args, tag, board, grade, nothing=lambda did: None):
-    """A last step that only adds copper to BOARD, the board to ship: TOOL with ARGS, as the step TAG. (whether it was kept, what it said, the board to ship, its
+    """A last step that moves no track or via of BOARD, the board to ship: TOOL with ARGS, as the step TAG. (whether it was kept, what it said, the board to ship, its
     grade): BOARD as it was where the step failed, laid NOTHING (why, of what it said) or its board grades worse"""
     ch.cur = board
     out, did, _ = ch.run(tool, ['{IN}', '{OUT}', *args], tag, hold=True)
@@ -1258,6 +1260,16 @@ def tie_grounds(ch, a, board, grade):
                                       nothing=lambda did: None if did['ties'] else did['left'] or 'no via is worth its place')
     if did.get('said'):
         ch.decide('ties', kept, did['said'])
+    return board, grade
+
+
+def finish_ground(ch, a, board, grade):
+    """THE GROUND AS IT SHIPS (ground_finish.py): the run's pours of it as far off the other nets as leaves it whole, and its soldered pins joined by spokes; a pour of the
+    board the run was given stays as it is. After every step that lays copper, for each of them may lie in the ground's way: the patches of tabs, the last vias, the ties, what
+    KiCad found unconnected. (the board to ship, its grade), as _on_top has them"""
+    kept, did, board, grade = _on_top(ch, 'ground_finish', _given_args(ch), 'ground_finish', board, grade, nothing=lambda did: did['left'])
+    if did.get('said'):
+        ch.decide('ground_finish', kept, did['said'])
     return board, grade
 
 
@@ -2888,6 +2900,10 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, by_itse
             'has a long way round, and where a stretch of ground hangs loose')
     row('kicad_links', 'route', 'route the nets KiCad itself finds unconnected on the finished board, alone, nothing ripped',
         'only where it finds one that our own check calls whole: that check reads a pour off a model of its fill', optional=True)
+    if a.get('grounds'):
+        row('ground_finish', 'ground_finish', 'set the ground as far off the other nets as leaves it whole, and join its soldered pins by spokes',
+            'beside a pour as near as the tracks lie to one another every millimetre is a place for a short when the board is etched, and a pin that sits '
+            'solid in the ground of every layer cannot be soldered by hand; last, for only now all copper is laid')
     rules = {k: a[k] for k in ('clearance', 'track', 'via', 'drill', 'fine_via',
                                'fine_drill', 'grid', 'pair_gap', 'pair_width')}
     rules['size_rungs'] = rungs
@@ -5018,7 +5034,7 @@ def whole_chain(args, a, plan, src, out, work, row=None, stands=None, buses=None
     for p in plan['steps']:
         # (the last steps come below, on the board to ship; what became of the second chain, WithTheBuses says)
         if p['tag'] not in ch.started and p['tag'] != WITH_BUS and not (p['tag'] in ('supplies', 'route_supplies', 'straight', 'lengths', 'switch_nodes',
-                                                                                    'rails', 'ground', 'ties', 'kicad_links')
+                                                                                    'rails', 'ground', 'ties', 'kicad_links', 'ground_finish')
                                                                        and final and not ch.over):
             emit('AUTOROUTE_STEP', under(ch, {'tag': p['tag'], 'tool': p['tool'], 'parent': None,
                                               'state': 'skipped', 't': round(time.time(), 3),
@@ -5038,6 +5054,10 @@ def whole_chain(args, a, plan, src, out, work, row=None, stands=None, buses=None
                 stands.takes(ch, grade, final, finished=True)
     if final:
         final, grade, r.links = join_by_kicad(ch, a, final, grade)
+    if final and a.get('grounds'):
+        final, grade = finish_ground(ch, a, final, grade)
+        if stands:
+            stands.takes(ch, grade, final, finished=True)
     r.final, r.grade = final, grade
     r.record()
     return r

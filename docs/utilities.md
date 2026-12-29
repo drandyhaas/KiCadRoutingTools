@@ -3145,7 +3145,7 @@ Work on all of them is under way (#2310 to #2320).
   (ground on the back of a 2-layer board), further supplies and ground on every other
   layer after.
 - **It routes a board with a [bus](bus-routing.md) twice**: once without the bus step
-  (experimental) and once with it, and the better of the two boards ships (14. below).
+  (experimental) and once with it, and the better of the two boards ships (16. below).
   The second time takes about twice as long as the first, on a large board an hour or
   more. The first board stands at the output meanwhile, so you can stop the run and keep
   it. `--no-bus-step` leaves the second one out.
@@ -3166,7 +3166,7 @@ python3 py_router/autoroute.py input.kicad_pcb output.kicad_pcb [OPTIONS]
 Options:
   --dry-run          Print what it read off the board (AUTOROUTE_ANALYSIS) and the
                      steps it would run (AUTOROUTE_PLAN), and exit
-  --finish           Run step 6 and the last steps (7 to 13) on a board another
+  --finish           Run step 6 and the last steps (7 to 15) on a board another
                      chain has already prepared and routed: the planes are read
                      from the board's pours (not its teardrops), and the input
                      board is graded first; a route pass runs only while it has
@@ -3748,7 +3748,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    can mend the board where it is a mistake (`as_drawn` in the summary, `{nets: {net:
    {why, at}}, said}`).
 
-14. **Once more with the buses** (`autoroute.WithTheBuses`, the `with_bus` row;
+15. **The ground as it ships** (`autoroute.finish_ground`, `ground_finish.py`),
+   where a KiCad is installed: with all copper laid, the pours the run made of the
+   ground are set as far off the other nets as leaves it whole, 0.25 mm at most, and its
+   soldered pins are joined by spokes. No track, via or other pour changes, and a pour
+   the board came with stays as it is:
+   [The Ground on the Board to Ship](route-plane.md#the-ground-on-the-board-to-ship).
+
+16. **Once more with the buses** (`autoroute.WithTheBuses`, the `with_bus` row;
    experimental). If the bus step finds a bus on the board and has what it needs
    (OR-Tools), the whole chain runs once more from the board as it came, now with 2a., and
    the better of the two boards ships: the one with fewer nets open; with as many, the one
@@ -3784,7 +3791,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    `ships` in the run's `plan.json` says so. With `--bus-step`, `--no-bus-step`,
    `--finish` or `--keep-placement` a run has one chain.
 
-Steps 7 to 13 are the last steps of an agent's chain too: `--finish` runs them, after
+Steps 7 to 15 are the last steps of an agent's chain too: `--finish` runs them, after
 the passes of 6. that a net still open calls for, on a board another chain has
 routed (the plan-pcb-routing skill ends every plan so).
 
@@ -3802,7 +3809,7 @@ first: fewer open nets, then fewer violations at the same open count, then fewer
 joins lacking at the same of both (a net in three pieces lacks two), so a
 pass that closes nets at the cost of new violations is kept and its grade says
 so. The first pass that is not kept ends the passes at its sizes, and a tie keeps
-the earlier board. After one of the last steps (7 to 13) a net that reads open and
+the earlier board. After one of the last steps (7 to 15) a net that reads open and
 did not before is asked of KiCad's own fill as well, where there is a KiCad. So is,
 at any pass, a net on a pour that `check_connected` could make no model of; with no
 KiCad to ask it counts as open, and the summary (`unjudged`, `{net: the pour, and
@@ -3960,7 +3967,7 @@ isolates is left out of the power, exclusion and pair lists, and named.
 
 ### Its last steps by themselves
 
-`autoroute.py ROUTED OUT --finish --given START` runs 7 to 13, each graded and kept only
+`autoroute.py ROUTED OUT --finish --given START` runs 7 to 15, each graded and kept only
 where it opens no net and adds no violation. To run one alone, on a routed board: each
 reads a board and writes another with its project beside it, and grades nothing, so run
 `check_connected.py` and `check_drc.py` on what it wrote. What each does is under its
@@ -3976,6 +3983,7 @@ number above.
 | 11. power tracks as wide as they fit | `py_router/route.py IN OUT --rails-only` | [The Finishing Step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
 | 12. ground on the other layers, patches round hot tabs, pours beside a supply's thin tracks, and the last vias | `py_router/pour_last.py IN OUT --net GND [--via-size MM --via-drill MM]` | `--net` (required): the ground net; `--via-size` and `--via-drill`: lay the last vias, of this size (default: none) |
 | 13. the ground of the layers tied | `py_router/ground_ties.py IN OUT --via-size MM --via-drill MM [--pitch MM]` | `--via-size`, `--via-drill` (required). `--pitch` (default 20): no stretch of the ground farther than this from a tie; 0: no ties at loose ends |
+| 15. the ground as it ships | `py_router/ground_finish.py IN OUT [--given BOARD] [--net NAME ...]` | `--given`: a pour this board has too stays as it is; without it every pour of the ground is taken for the run's. `--net`: the pours of these nets (default: every ground of the board) |
 | the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad finds on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |
 
 `supply_blocks.py` takes the tracks of the supplies it pours off the board, so it needs a

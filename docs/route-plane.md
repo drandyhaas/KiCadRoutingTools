@@ -262,6 +262,35 @@ Ground: 69 via(s) tie the ground of the layers: 44 keep 3489 mm2 that the fill w
 
 Its last line, `JSON_SUMMARY`, names each via with the place, the signal it is for and its way round before and after.
 
+### The Ground on the Board to Ship
+
+While a board is routed its pours stand as near to the tracks as the tracks may stand to one another, and join every pad
+solid: so they reach between the tracks, and no pad loses its ground. On the finished board neither is wanted. Beside a pour
+at the board's least distance runs twenty to a hundred times as much copper edge as between the tracks, and each millimetre of
+it is a place for a short when the board is etched. And a pin that sits solid in the ground of four layers draws the heat of
+the soldering iron away before its far end melts.
+
+So the last step of a full route (`autoroute.py`, and its `--finish` on a chain of your own), after all that lays copper,
+is `ground_finish.py`. Of the ground's pours it changes two things and nothing else:
+
+- **The distance.** Each layer's ground stands 0.25 mm off the other nets, or 0.2, or 0.15, the farthest at which it stays
+  whole: KiCad fills the board, and a distance at which a pad would lose its ground, or a piece of it would go (more than
+  1 % of the layer), is not taken there. A net class, a rule of the `.kicad_dru` or a pad's own clearance that asks for more holds
+  as ever, and beside a line whose impedance was worked out with ground beside it the ground comes no farther than that gap.
+- **The spokes.** Each plated hole of the ground is joined by spokes 0.2 mm wide over a gap of 0.5 mm (0.4 or 0.3 where
+  that leaves more holes their spokes), at least two on each layer, or as many as the project asks for. Surface pads stay solid.
+  So do holes that nobody solders, the vias drawn as holes in a chip's cooling pad and those round a screw; a hole on which a
+  piece of the ground hangs, or which would keep one spoke only; and the pins of a part that the board's
+  [record](circuit-record.md) names as the way in of a supply or the output of a power stage.
+
+**A pour the board came with stays as it is**, and so does a hole that says itself how it is joined (KiCad's *Pad
+connection*): to have one pin solid, or the whole ground, set it so on the board you route. It needs KiCad, five fills of it on
+most boards; without one the ground stays as it was, and the run says so.
+
+```
+Ground: In1.Cu/B.Cu 0.25 mm, F.Cu 0.15 mm off the other nets, 95 % of its area kept; 38 soldered pin(s) by spokes, 9 hole(s) solid
+```
+
 ### GND Return Via Placement
 
 When a signal transitions between layers via a via, the return current on the GND plane must also

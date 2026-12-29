@@ -2009,15 +2009,16 @@ Based on the analysis, generate a step-by-step plan. The general order is:
    pitch). Do not hand-pick a pitch from corpus statistics.
    **Do not recommend `--add-teardrops`** (7% of human boards use teardrops)
    and **do not set `--thermal-relief`** — leave the tool's default connection
-   style alone. The one exception is re-pouring a designer's thermal-relief
+   style alone: the finishing command (step 5, `ground_finish.py`) gives the ground's
+   soldered pins their spokes once all copper is laid. The one exception is re-pouring a designer's thermal-relief
    pour that should keep its relief (Step 3, "A pour the board already
    has"); `route_plan_check` R07 allows the flag only then, with `--board`.
 5. **Finish the board** - `autoroute.py <the last routed board> <the finished one>
    --finish --given <the board the chain started from>`, once, after every route step,
    retry and hand join: the last passes while a net is open, areas for the supplies
    that lie in tracks, the stairs taken out of the tracks, patches at the converters,
-   the power tracks as wide as they fit, ground on every layer ("Finish the board: the
-   chain's last command").
+   the power tracks as wide as they fit, ground on every layer, as far off the other nets as
+   leaves it whole and its soldered pins by spokes ("Finish the board: the chain's last command").
 6. **Verification** - DRC and connectivity checks, on the finished board (plane repair
    is inside step 3's finalize — there is no separate repair step, #562)
 
@@ -4132,6 +4133,7 @@ step graded and kept only where no net more is open and no violation more stands
 | `pour_last.py` | ground on every copper layer that has none, clear of impedance tracks, antennas and connector fingers; above it up to 2 cm² of copper round each tab that leads heat out and lies on another net (a regulator's, a transistor's), and a pour of its own beside each track of a supply that stayed narrower than it can be of use; then more vias in the pads that lead heat or a strong supply into a pour (a chip's exposed pad, a transistor's tab, a supply's pad of 3 mm and more), as many as their size asks for and places are left | what the tracks leave is known now, and a chip on the ground's own side has its pour only now |
 | `ground_ties.py` | vias that tie the ground of the layers: one in each field of it that holds no pad, which the fill would drop; where a signal changes its layer or crosses a cut in the ground and the current that comes back under it has a long way round; where a stretch of ground hangs loose | where the ground lies is known now, and a via is in nobody's way any more |
 | `route.py`, only where KiCad's own check finds a net unconnected that ours calls whole | those nets once more, alone, nothing ripped; it lays the links KiCad names | our check reads a pour off a model of its fill; KiCad has the last word |
+| `ground_finish.py` | the ground the chain poured set as far off the other nets as leaves it whole (0.25 mm at most, KiCad's own fill says so), and its soldered pins joined by spokes; holes that nobody solders, under a chip's cooling pad or round a screw, stay solid, and so do the pins of a part on record as the way in of a supply. A pour the board came with stays as it is, and so does a hole that says itself how it is joined | beside a pour at the least distance every millimetre is a place for a short when the board is etched, and a pin solid in the ground of every layer cannot be soldered by hand; a pour that is routed beside has to stand near, so it is the last step of all |
 
 **Run it once, as the last command that writes the board** -- after every route
 step, every retry and every hand join (`route_plan_check` R22, R23): a step after
