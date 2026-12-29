@@ -383,11 +383,13 @@ pour. Where nothing is recorded, the circuit tells (`domains.py`). Two nets are 
 joins them. A capacitor joins only a supply to a ground, and what stands on two grounds and on nothing else
 (a link, a leak resistor) joins nothing. A part of four nets and more joins only the pads that stand nearer
 than 2 mm to one another, unless it is a choke, a resistor network or a switch, or a powered chip whose far
-row carries its own signals. An earth stands on both sides by its nature, on the mains switch and beside the
-ground of a connector: a net that has a screw hole, a tab or a shield to itself and feeds no chip joins nothing
-where it alone would make one of the two sides. On 610 boards that found a barrier on 35 and a second board in
-the file on 10. To have none of it on a board, record
-that there is no barrier: `save_circuit('board.kicad_pcb', {'barrier': {'none': 'why'}}, by='me')`.
+row carries its own signals. Where a supply and its ground feed a part, a pin that stands by itself goes with
+the pin next to it, like the two mains pins of a converter; a relay with its coil's ground on one side and the
+other side's supply on a contact is not fed by the two. An earth stands on both sides by its nature, on the
+mains switch and beside the ground of a connector: a net that has a screw hole, a tab or a shield to itself and
+feeds no chip joins nothing where it alone would make one of the two sides. On 610 boards that found a barrier
+on 35 and a second board in the file on 10. To have none of it on a board, record that there is no barrier:
+`save_circuit('board.kicad_pcb', {'barrier': {'none': 'why'}}, by='me')`.
 
 Some designers pour right over the other side on purpose, where its voltage is low: 24 V inputs, a loop of
 an alarm panel. There this leaves out ground that they have. That harms nothing: the other side's lines

@@ -16,7 +16,10 @@ FROM THE CIRCUIT, where nobody did (`_sides`). Two nets are of one domain where 
   the two rows of pins, GAP_MM and more. Not one that conducts across by what it is: a coil of four nets (a choke), a network of resistors, a switch. (A
   rectifier conducts too, but the whole voltage stands between its rows: it parts them);
 - a chip or a module has rows as far apart, and both are its own: on a part with a supply and a ground on one row the other row is a side of its
-  own only with a ground in it, or as a loop of two nets (the diode of an optocoupler);
+  own only with a ground in it, or as a loop of two nets (the diode of an optocoupler). And on a part that a supply and its ground feed, a pin that
+  stands by itself has its way back on the pin next to it: the two mains pins of a converter are one side, and so are its two outputs. The two are of
+  one circuit where they stand on one row, or where the rest of the board joins them; a relay with its coil's ground on one side and a supply of the
+  other on its contact is fed by neither;
 - a connector joins nothing by itself, yet two of its pins nearer than that cannot be kept apart either;
 - an EARTH, the net of a chassis or the mains' own, stands on both sides by its nature, on the mains switch and beside the ground of a connector: a net with a
   screw hole, a tab or a shield to itself that feeds no chip. Where it alone would hold the two rows of a part together it joins nothing and is on neither side.
@@ -90,8 +93,9 @@ def _nets(pads):
     return {p.net_id for p in pads}
 
 
-def _sides(ref, fp, pads, role, connector):
-    """[[pad]]: the PADS of the part FP in the groups that it joins, all in one where it parts nothing. ROLE {net id: ground, supply or none of them}"""
+def _sides(ref, fp, pads, role, connector, one=None):
+    """[[pad]]: the PADS of the part FP in the groups that it joins, all in one where it parts nothing. ROLE {net id: ground, supply or none of them}. ONE(a ground, a
+    supply): whether the rest of the board has the two in one circuit; without it None where that decides"""
     from placement.part_class import unqualified_ref
     few, name = len(_nets(pads)), unqualified_ref(ref)
     if not (connector and few > 2) and (few < 4 or few == 4 and re.match(r'(L|FL)\d', name) or re.match(r'(R|RN|RA|RP|SW|S)\d', name)):
@@ -102,7 +106,13 @@ def _sides(ref, fp, pads, role, connector):
         return rows
     of = lambda row: {role.get(n) for n in _nets(row)}                              # noqa: E731
     # (on a part that is fed here, a net that stands alone has its way back on another row)
-    while {'ground', 'supply'} <= of(pads) and len(rows) > 1:
+    fed = {'ground', 'supply'} <= of(pads)
+    if fed and len(rows) > 1 and not any({'ground', 'supply'} <= of(r) for r in rows):
+        if one is None:
+            return None
+        grounds, supplies = ([n for n in sorted(_nets(pads)) if role.get(n) == what] for what in ('ground', 'supply'))
+        fed = any(one(g, s) for g in grounds for s in supplies)
+    while fed and len(rows) > 1:
         alone = next((r for r in rows if len(_nets(r)) < 2), None)
         if alone is None:
             break
@@ -305,7 +315,7 @@ def domains(pcb, input_file=None):
             if p.net_id and not (p.net_name or '').startswith('unconnected-') and p.pad_type != 'np_thru_hole':
                 count[p.net_id] += 1
                 stand[p.net_id].add(ref)
-    joins, split, connectors, alone, works = [], {}, set(), set(), set()
+    joins, split, connectors, alone, works, later = [], {}, set(), set(), set(), []
     for ref, f in pcb.footprints.items():
         pads = [p for p in non_aperture_pads(f) if count.get(p.net_id, 0) > 1 and p.pad_type != 'np_thru_hole']
         nets = sorted(_nets(pads))
@@ -332,10 +342,23 @@ def domains(pcb, input_file=None):
             sides = [pads]
         else:
             sides = _sides(ref, f, pads, role, connector)
+            if sides is None:
+                later.append((ref, f, pads))
+                continue
         if len(sides) > 1:
             split[ref] = sides
         joins += [[p.net_id for p in s] for s in sides]
-    up, both = _joined(joins, [[s[0].net_id for s in sides] for ref, sides in split.items() if ref not in connectors], alone - works)
+    joined = lambda: _joined(joins, [[s[0].net_id for s in sides] for ref, sides in split.items() if ref not in connectors], alone - works)      # noqa: E731
+    up, both = joined()
+    if later:
+        # (a net that no other part joins to anything says nothing against it)
+        many = collections.Counter(map(up.root, list(up)))
+        for ref, f, pads in later:
+            sides = _sides(ref, f, pads, role, False, lambda g, s: up.root(g) == up.root(s) or min(many[up.root(g)], many[up.root(s)]) < 2)
+            if len(sides) > 1:
+                split[ref] = sides
+            joins += [[p.net_id for p in s] for s in sides]
+        up, both = joined()
     split = {ref: [[p for p in s if p.net_id not in both] for s in sides] for ref, sides in split.items()}
     pieces = collections.defaultdict(set)
     for n in list(up):

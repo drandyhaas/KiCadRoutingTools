@@ -17,7 +17,9 @@ resistor of 0 ohm bridge the two grounds.
   7. on a board of one side nothing is asked twice and the pours are those of before;
   8. however the parts stand the shape is had: long pads with their corners on one circle (a quad flat chip), round pins whose surroundings only touch the border,
      a shield whose frame, one pad of GND, goes round the other side's parts, a module on long pins with parts of its own side under it;
-  9. an earth, which stands on the mains switch and beside the ground on a connector, is on neither side and does not make one of the two.
+  9. an earth, which stands on the mains switch and beside the ground on a connector, is on neither side and does not make one of the two;
+ 10. a relay with its coil's ground on one side and a supply of the other on its contact is not fed by the two: it parts them. A converter and a rectifier whose pins
+     stand each by itself are fed: by a supply and a ground on one row, or of one circuit by the rest of the board, or where the rest of the board says nothing.
 
     python3 tests/test_pours_stay_on_their_side.py
 """
@@ -279,6 +281,28 @@ def main():
         save_circuit(told, {'barrier': [{'part': 'T1', 'sides': [['1', '2'], ['3', '4']], 'mm': 6, 'why': 'mains'}]}, by='somebody')
         _p, x = sides(told)
         ok('with the barrier on record: the same, at the distance on record', grounds(x) == ['GND', 'none'] and x.apart(0, 1) == 6, (grounds(x), x.parted))
+        print('10. what feeds a part')
+        far = [chip('U5', 48, 6, ['+400V', 'M1', 'M2']), chip('J3', 56, 6, ['+400V', 'HVOUT', 'M2'])]
+        relay = part('K1', 30, 4, [pad(1, 0, 0, '+400V'), pad(2, -3, 10, 'COIL'), pad(3, -3, 22, 'GND'), pad(4, 0, 32, 'HVOUT')])
+        p, x = sides(board(td, 'relay', LEFT + [two('D1', 20, 20, 'COIL', 'GND'), chip('U6', 14, 24, ['+5V', 'GND', 'COIL'])] + far + [relay]))
+        of = [sorted(p.nets[n].name for n in d['nets']) for d in x]
+        ok('a relay between its coil\'s ground and a supply that it switches parts them, pin by pin', grounds(x) == ['GND', 'none'] and 'COIL' in of[0] and {'+400V', 'HVOUT'} <= set(of[1]) and set(x.parted[0, 1]) == {'K1'}, (grounds(x), of))
+        # (a converter with each of its pins by itself: what comes in is fed here, with a capacitor; the two pins that go out are one side)
+        module = part('PS1', 26, 4, [pad(1, 0, 0, '+5V'), pad(2, 0, 5, 'GND'), pad(3, 14, 0, 'VP'), pad(4, 14, 5, 'VN')])
+        p, x = sides(board(td, 'module', LEFT + [module, chip('J3', 54, 6, ['VP', 'VN']), chip('J4', 54, 14, ['VP']), chip('J5', 54, 20, ['VN'])]))
+        of = [sorted(p.nets[n].name for n in d['nets']) for d in x]
+        ok('a converter whose supply and ground the board joins is fed there: its two outputs are one side', grounds(x) == ['GND', 'none'] and of[1] == ['VN', 'VP'], (grounds(x), of))
+        # (its supply and ground side by side on a row, with nothing else of the board between them: the two mains pins, 5 mm apart, are one side)
+        module = part('PS2', 26, 6, [pad(1, 0, 0, 'L'), pad(2, 0, 5, 'N'), pad(3, 20, 0, '+12V'), pad(4, 20, 2.5, 'GND')])
+        lamp = [chip('J1', 4, 4, ['L', 'N']), chip('J2', 4, 14, ['L']), two('D1', 52, 6, '+12V', 'LED'), two('R1', 52, 10, 'LED', 'GND'), chip('J3', 56, 14, ['GND'])]
+        p, x = sides(board(td, 'mains_module', [module] + lamp))
+        of = [sorted(p.nets[n].name for n in d['nets']) for d in x]
+        ok('a converter with its supply and ground side by side: the two mains pins are one side', grounds(x) == ['GND', 'none'] and of[1] == ['L', 'N'], (grounds(x), of))
+        # (a rectifier with a pin in each corner, its minus on a bead to the ground)
+        bridge = part('D9', 22, 26, [pad(1, 0, 0, 'GND_RAW'), pad(2, 0, 3, '+48V'), pad(3, 4, 0, 'P1'), pad(4, 4, 3, 'P2')])
+        p, x = sides(board(td, 'rectifier', LEFT + [bridge, two('FB1', 16, 26, 'GND', 'GND_RAW'), two('R7', 16, 30, '+48V', '+5V'), chip('J3', 34, 26, ['P1', 'P2'])]))
+        of = [sorted(p.nets[n].name for n in d['nets']) for d in x]
+        ok('a rectifier whose minus nothing else joins to anything: it is of one side with its plus', any({'GND_RAW', '+48V'} <= set(its) for its in of), (grounds(x), of))
     print(f"\n{len(FAILS)} failed" if FAILS else '\nall ok')
     return 1 if FAILS else 0
 
