@@ -268,10 +268,14 @@ def antennas(pcb):
 
 
 def told(pcb):
-    """[what the board's crystals and antennas are and who says so, a line a kind], for a run's log: autoroute.py, by itself, goes by the board's own words where nothing is recorded, and
-    says so"""
+    """[what the board's crystals, antennas and card edges are and who says so, a line a kind], for a run's log: autoroute.py, by itself, goes by the board's own words where nothing is
+    recorded, and says so"""
+    from card_edges import known, recorded
+    cards = known(pcb)
     return [f'{what}: ' + found.said(lambda r: r.get('part') or (r.get('nets') or ['an area'])[0])
-            for what, found in (('crystals', crystals(pcb)), ('antennas and radio lines', antennas(pcb))) if found or found.recorded]
+            for what, found in (('crystals', crystals(pcb)), ('antennas and radio lines', antennas(pcb))) if found or found.recorded] + (
+        ['card edges: ' + '; '.join(f"{ref}: {x['why']}" for ref, x in sorted(cards.items()))
+         + (' (on record)' if recorded(pcb) else ' (by the board alone: nothing is recorded)')] if cards else [])
 
 
 #: (ohms) What a radio line is made for, where the board's record says nothing else: the sockets, the cables, the chips' and the antennas' own

@@ -1485,8 +1485,10 @@ save_card_edges('board.kicad_pcb', {'J1': 'mini PCI Express card edge, 52 finger
 ```
 
 It is kept in the project beside the board (`card_edges` in `kicad_routing_tools`); `{}` takes it
-back. `autoroute.py` started by itself has nobody to look a part up: it holds the edges that KiCad
-marks and those on record.
+back. **With nothing on record the library's name tells it** (`card_edges.by_name`), for `autoroute.py`
+started by itself has nobody to look a part up: a part called an edge, a cartridge, M.2, SODIMM, DC-SCM or
+PCIe, whose pads are strips at the board's edge with neither a hole nor paste, eight or more. The run says
+which it took and why. A socket called after the same card has paste on its pads, or holes in them.
 (`net_keepouts.derive_finger_bands`. Over the nine boards of the test corpus that have a card
 edge, the autorouter left two nets fewer open with them, and none more.)
 

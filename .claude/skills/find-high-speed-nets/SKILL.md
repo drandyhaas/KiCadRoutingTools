@@ -623,7 +623,8 @@ save_card_edges('path/to/file.kicad_pcb', {
 One line a part: what it is, and what told you. It goes into the project beside the board
 (`card_edges` in the `.kicad_pro`'s `kicad_routing_tools`, with the length groups), which every
 later step's output carries, and replaces what was recorded before: give all parts in one call
-(`{}` takes a wrong record back). It refuses a part that is not on the board. Record it on the
+(`{}` takes a wrong record back). A record goes before every name: only where there is none do the
+steps take a part for a card's edge because its library calls it one, so leave none out. It refuses a part that is not on the board. Record it on the
 board that the chain STARTS from. In a session that may not write files, skip the call and name
 the parts in the report.
 

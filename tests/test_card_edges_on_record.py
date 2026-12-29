@@ -19,7 +19,11 @@ find-high-speed-nets, which looks up what a part is, records them
      its output carries the record; without it there is some (what is measured);
   4. check_drc says so of a via there, by the same record;
   5. the plugin: the end of the skill's RESULT line, a plan's step that records
-     them, and the open board.
+     them, and the open board;
+  6. with nothing on record, as when autoroute.py runs by itself, the library's
+     name tells one, and only of a row to which nothing is soldered: not with
+     paste on a pad, with seven, away from the edge or called a header. What is
+     on record goes before every name.
 
     python3 tests/test_card_edges_on_record.py
 """
@@ -182,6 +186,36 @@ def the_plugin(td):
     ok('recorded on the open board, and read from it by an engine', set(recorded(pcb)) == {'J1'} and 'card_edges' in str(live.props), (recorded(pcb), live.props))
 
 
+def by_its_name(td):
+    print('6. told by its name')
+    from card_edges import known
+    from crystals_and_antennas import told
+    from net_keepouts import derive_mating_keepouts
+
+    def row(ref, name, y=17.0, n=8, paste=()):
+        pads = ''.join(f'\t\t(pad "{i + 1}" smd rect\n\t\t\t(at {i * 1.5 - 5.25:g} 0)\n\t\t\t(size 1 4)\n\t\t\t(layers "F.Cu" "F.Mask"'
+                       f'{" " + chr(34) + "F.Paste" + chr(34) if i in paste else ""})\n\t\t\t(net "R{i}")\n\t\t)\n' for i in range(n))
+        return f'\t(footprint "{name}"\n\t\t(layer "F.Cu")\n\t\t(at 21 {y:g})\n' + edge._ref(ref) + '\t\t(attr smd)\n' + pads + '\t)\n'
+    names = ('lib:PCB-Edge_SODIMM_144', 'cartridge_edge_72', 'GB-CardEdge', 'x:M.2-M+B-Keys', 'Socket_DC-SCM-2.1_2x84', 'MAKER_EDGE_60P', 'x:pcie_x1', 'SO-DIMM', 'Gold_NGFF')
+    for i, (what, part, want) in enumerate([(n, row('J7', n), {'J7'}) for n in names] + [
+            ('a header', row('J7', 'x:Header_SMT_40'), set()), ('called a knowledge base', row('J7', 'x:Knowledge_PCIB'), set()),
+            ('paste on one pad', row('J7', names[0], paste=(3,)), set()), ('seven pads', row('J7', names[0], n=7), set()),
+            ('5 mm from the edge', row('J7', names[0], y=12.0), set())]):
+        path = board(td, f'n{i}', extra=part)
+        pcb = edge.parse(path)
+        got = known(pcb)
+        ok(f'{what}: {"a card edge" if want else "none"}', set(got) == want, got)
+    path = board(td, 'named', extra=row('J7', names[0]))
+    pcb = edge.parse(path)
+    held = {k['ref'] for k in derive_mating_keepouts(pcb)}
+    ok('its fingers are held as those of one on record', held == {'J7'}, held)
+    ok("the run's log says which part, why, and that nobody recorded it", any(
+        'J7: its library calls it PCB-Edge_SODIMM_144' in line and 'nothing is recorded' in line for line in told(pcb)), told(pcb))
+    with contextlib.redirect_stdout(io.StringIO()):
+        save_card_edges(path, {'J1': WHY})
+    ok('with a record it alone counts', set(known(edge.parse(path))) == {'J1'}, known(edge.parse(path)))
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         the_record(td)
@@ -189,6 +223,7 @@ def main():
         the_route(td)
         the_check(td)
         the_plugin(td)
+        by_its_name(td)
     print()
     if FAILS:
         print(f'FAILED ({len(FAILS)}):')
