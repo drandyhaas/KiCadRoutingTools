@@ -3200,7 +3200,7 @@ def _lay_pairs_first(footprint, pcb_data, patterns, net_filter, layers, layer_co
     from bga_fanout.pair_ways import Room, pairs_first
     from kicad_dru import install_layer_clearances, install_pair_rule_channels
     names = own_pairs(footprint, pcb_data, net_filter, patterns)
-    pairs = {i: q for i, q in find_differential_pairs(footprint, names, board_net_names(pcb_data)).items()
+    pairs = {i: q for i, q in find_differential_pairs(footprint, names, pcb_data).items()
              if not (_direct_route_nets & {q.p_pad.net_name, q.n_pad.net_name})} if names else {}
     if pairs:
         had = _board_copper(pcb_data, {p.net_id for q in pairs.values() for p in (q.p_pad, q.n_pad)})
@@ -3617,7 +3617,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
     if (_pad_filter is None and not _single_pass
             and env_knobs.FANOUT_DIRECT):
         from bga_fanout.escape import direct_route_candidates
-        _dp_probe = (find_differential_pairs(footprint, diff_pair_patterns, _bnames)
+        _dp_probe = (find_differential_pairs(footprint, diff_pair_patterns, pcb_data)
                      if diff_pair_patterns else None)
         _names, _notes = direct_route_candidates(
             pcb_data, footprint, net_filter=net_filter,
@@ -3687,7 +3687,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
         _nc_ids = single_pad_net_ids(footprint, pcb_data)
         _pair_nets: Set[str] = set()
         if diff_pair_patterns:
-            for _pr in find_differential_pairs(footprint, diff_pair_patterns, _bnames).values():
+            for _pr in find_differential_pairs(footprint, diff_pair_patterns, pcb_data).values():
                 if _pr.p_pad and _pr.p_pad.net_name:
                     _pair_nets.add(_pr.p_pad.net_name)
                 if _pr.n_pad and _pr.n_pad.net_name:
@@ -4118,7 +4118,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
             net_filter_fn = lambda name: matches_net_filter(name, net_filter, _bnames)
         # Differential pairs (issue #182): escape each pair coupled so route_diff
         # can pick the two halves up (without this they go single-ended).
-        up_diff_pairs = (find_differential_pairs(footprint, diff_pair_patterns, _bnames)
+        up_diff_pairs = (find_differential_pairs(footprint, diff_pair_patterns, pcb_data)
                          if diff_pair_patterns else {})
         if _direct_route_nets:
             up_diff_pairs = {k: v for k, v in up_diff_pairs.items()
@@ -4239,7 +4239,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
     pair_escape_assignments: Dict[str, Tuple[Optional[Channel], str]] = {}
     _pair_toward: Dict[str, str] = {}  # #469 pair target-side preference
     if diff_pair_patterns:
-        diff_pairs = find_differential_pairs(footprint, diff_pair_patterns, _bnames)
+        diff_pairs = find_differential_pairs(footprint, diff_pair_patterns, pcb_data)
         if _direct_route_nets:
             diff_pairs = {k: v for k, v in diff_pairs.items()
                           if not ((v.p_pad and v.p_pad.net_name in _direct_route_nets)

@@ -569,17 +569,10 @@ class LayerCopper:
 # =============================================================================
 
 def _pair_partners(pcb) -> Dict[int, int]:
-    """net_id -> its diff-pair partner's net_id, by `extract_diff_pair_base`
-    (same base, same suffix style, opposite polarity)."""
-    from net_queries import extract_diff_pair_base
-    halves: Dict[Tuple[str, str, bool], int] = {}
-    for nid, net in pcb.nets.items():
-        got = extract_diff_pair_base(getattr(net, 'name', '') or '')
-        if got:
-            base, pos, style = got
-            halves[(base, style, pos)] = nid
-    return {nid: halves[(b, st, not pos)]
-            for (b, st, pos), nid in halves.items() if (b, st, not pos) in halves}
+    """net_id -> its diff-pair partner's net_id (list_nets.find_differential_pairs)."""
+    from list_nets import find_differential_pairs
+    ids = {net.name: nid for nid, net in pcb.nets.items() if nid and net.name}
+    return {ids[a]: ids[b] for p, n in find_differential_pairs(pcb) for a, b in ((p, n), (n, p))}
 
 
 def _via_spans(via, layer: str, order: List[str]) -> bool:

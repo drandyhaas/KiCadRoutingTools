@@ -605,7 +605,7 @@ def dive_barrels(site: Pt, centreline, off: float) -> List[Pt]:
 
 def pair_names(names: Sequence[str], admit_all: bool = False) -> Dict[str, Tuple[str, str]]:
     """{base: (P name, N name)} over the given net names: every pair the suffix rule finds, whatever `admit_all` (kept for its callers)
-    says, and THOSE THE BOARD'S PROJECT DECLARES BY A NET CLASS OF PAIRS, whose names carry the P or the N inside (declared)."""
+    says, less those that are none for all their names, and those that something else than the ends of their names tells (declared, not_pairs)."""
     by: Dict[str, Dict[str, str]] = {}
     for nm in names:
         m = _SUFFIX.match(nm)
@@ -615,6 +615,9 @@ def pair_names(names: Sequence[str], admit_all: bool = False) -> Dict[str, Tuple
         pol = 'P' if suf in ('_P', 'P', '+', '_p') else 'N'
         by.setdefault(base, {})[pol] = nm
     out = {b: (d['P'], d['N']) for b, d in by.items() if 'P' in d and 'N' in d}
+    none = not_pairs()
+    if none:
+        out = {b: pr for b, pr in out.items() if frozenset(pr) not in none}
     more = declared()
     if more:
         have, legs = set(names), {leg for pr in out.values() for leg in pr}
@@ -622,41 +625,48 @@ def pair_names(names: Sequence[str], admit_all: bool = False) -> Dict[str, Tuple
     return out
 
 
-def marked(pcb) -> List[Tuple[str, str]]:
-    """[(P net, N net)]: two nets one of which is spelled as the other's COMPLEMENT, the same name under a bar or with a hash (CK and ~{CK}, CK0 and CK#0),
-    and which run between THE SAME TWO PARTS. The marks alone say nothing, every signal that is active low has them: so the plain name must be a net too,
-    and the two go the same way (an input and its complement that each go on to a capacitor of their own are no pair here)"""
-    nets = {n.name: n for n in pcb.nets.values() if n.name and n.pads}
-    at = lambda nm: {p.component_ref for p in nets[nm].pads}          # noqa: E731
-    got = {}
-    for nm in sorted(nets):
-        plain = re.sub(r'~\{([^{}]*)\}', r'\1', nm).replace('#', '')
-        if plain != nm and plain in nets and plain not in got and len(at(plain) & at(nm)) > 1:
-            got[plain] = nm
-    return list(got.items())
-
-
 DECLARED = 'CLASS_PAIRS'
-"""The setting that names the pairs the board's project declares by net class (net_queries.board_class_pairs) and those spelled as a name and its complement
-(marked): [[the pair's name, its P net, its N
-net, centre to centre in mm or null, a leg's width in mm or null]] as JSON, each net by the whole route's name and by its full one. The bus step reads the project once and supplies
+"""The setting that names the pairs of the board (py_router board_pairs) that the ends of their names do not tell, or whose net class gives them a size
+(net_queries.board_class_pairs): [[the pair's name, its P net, its N
+net, centre to centre in mm or null, a leg's width in mm or null]] as JSON, each net by the whole route's name and by its full one; and with null for its name each couple of nets
+that is no pair for all their names. The bus step reads the project once and supplies
 it to every process (route_bus.class_pairs_setting): a stage's own board is a copy with no project, or the run's."""
 
 
 def declared():
     """[(name, P net, N net, centre to centre or None, a leg's width or None)] of DECLARED"""
+    return _setting()['pairs']
+
+
+def not_pairs():
+    """{the two nets} of each couple that DECLARED says is no pair"""
+    return _setting()['none']
+
+
+def _setting():
     import json
 
     import awx_settings
     raw = awx_settings.get(DECLARED)
     if not raw:
-        return []
+        return _NOTHING
     if _DECLARED.get('raw') != raw:
-        _DECLARED.update(raw=raw, got=[tuple(v) for v in json.loads(raw)])
-    return _DECLARED['got']
+        rows = [tuple(v) for v in json.loads(raw)]
+        _DECLARED.update(raw=raw, pairs=[v for v in rows if v[0] is not None], none={frozenset(v[1:3]) for v in rows if v[0] is None})
+    return _DECLARED
 
 
-_DECLARED = {}
+_DECLARED, _NOTHING = {}, {'pairs': [], 'none': frozenset()}
+
+
+def on_board(pcb):
+    """[(P net, N net)], sorted: the differential pairs of a board of the bus step's, as every step reads them (list_nets.find_differential_pairs), with what
+    the project of the run's board alone says of them (DECLARED): a stage's own board is a copy with no project"""
+    from list_nets import find_differential_pairs
+    names, got, none = {n.name for n in pcb.nets.values() if n.name}, find_differential_pairs(pcb), not_pairs()
+    lines = {x for pr in got for x in pr}
+    more = {(p, n) for _b, p, n, *_s in declared() if p in names and n in names and not {p, n} & lines}
+    return sorted([pr for pr in got if frozenset(pr) not in none] + list(more))
 
 
 def space_of(names) -> Optional[float]:

@@ -605,6 +605,7 @@ class NetSelectionPanel(wx.Panel):
     def _populate_single_list(self, filtered_nets, hide_checked, hide_diff):
         """Populate the single CheckListBox."""
         self.net_list.Clear()
+        pair_lines = self._pair_lines() if hide_diff else ()
         for name, net_id in filtered_nets:
             # Check if should be hidden (connected)
             if hide_checked and self._check_fn and not self._suspend_check:
@@ -612,7 +613,7 @@ class NetSelectionPanel(wx.Panel):
                     continue
             # Check if should be hidden (differential) - but keep short pairs,
             # which are routed single-ended
-            if hide_diff and self._is_differential_net(name):
+            if name in pair_lines:
                 if net_id not in self._short_nets:
                     continue
             idx = self.net_list.Append(name)
@@ -628,6 +629,7 @@ class NetSelectionPanel(wx.Panel):
         """Populate the tabbed CheckListBoxes by net class."""
         # Group nets by class
         nets_by_class = {c: [] for c in self._netclass_names}
+        pair_lines = self._pair_lines() if hide_diff else ()
 
         for name, net_id in filtered_nets:
             # Check if should be hidden (connected)
@@ -636,7 +638,7 @@ class NetSelectionPanel(wx.Panel):
                     continue
             # Check if should be hidden (differential) - but keep short pairs,
             # which are routed single-ended
-            if hide_diff and self._is_differential_net(name):
+            if name in pair_lines:
                 if net_id not in self._short_nets:
                     continue
             class_name = self._net_to_class.get(name, 'Default')
@@ -745,10 +747,10 @@ class NetSelectionPanel(wx.Panel):
         """
         self._update_net_list(sync_from_visible=sync_from_visible)
 
-    def _is_differential_net(self, name):
-        """Check if a net name looks like a differential pair net."""
-        from net_queries import extract_diff_pair_base
-        return extract_diff_pair_base(name) is not None
+    def _pair_lines(self):
+        """The names of the nets that are a line of a differential pair."""
+        from board_pairs import board_pairs
+        return {name for q in board_pairs(self.pcb_data).pairs for name in (q.p, q.n)}
 
     def _on_separate_netclass_changed(self, event):
         """Handle the separate by net class checkbox toggle."""

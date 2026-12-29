@@ -163,8 +163,9 @@ Engine parameters and defaults:
 - `test_1936_profile_pair_gui.py` — a pair step through the Differential tab
   takes a differential tuning profile's per-layer width and gap as
   `route_diff.py` does, and the tab's width override sizes the other pairs (#1936).
-- `test_2027_not_paired_by_name_gui.py` — the line under the Differential tab's
-  list names the pairs that their pins tell and their names do not (#2027).
+- `test_2027_not_paired_by_name_gui.py` — the Differential tab's list has the pairs
+  that every step takes for one, the line below it names those that are none for
+  all their names, and the Ask AI button puts its findings on record (#2027).
 - `test_1936_profile_width_constraint.py` — KiCad's own answer to "at what width
   would you draw this net on this layer" (`PCB_TRACK.GetWidthConstraint`), for
   tuning profiles, net classes and custom rules together, against

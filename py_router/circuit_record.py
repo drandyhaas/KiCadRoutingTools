@@ -30,6 +30,7 @@ KINDS = {
     'barrier': ('a part that isolates: an optocoupler, a digital isolator, a transformer, a relay, a mains entry', ('part', 'sides'), (), ('mm',)),
     'domain': ('what stands on one side of the barriers, with the ground it is poured with', ('ground',), ('nets', 'parts'), ()),
     'high_voltage': ('a net whose voltage asks for more distance than the clearance', ('nets', 'volts'), (), ('mm',)),
+    'pair': ('the two lines of a differential pair, `nets` in this order: the positive one, the other', ('nets',), (), ('chip', 'pins', 'ohms')),
 }
 #: What the fields hold. A part is named by its reference, a net by its name, a pad by its number on the row's `chip` (or `part`), one of any part as 'U3.7'.
 #: `area`: the corners, in mm, of the ground the thing takes, where its part does not show it (one end of a module, a drawing without a part)
@@ -71,6 +72,8 @@ def _wrong(pcb, kind, row):
         out.append('it needs one of ' + ', '.join(one_of))
     if not isinstance(row.get('why'), str) or not row['why'].strip():
         out.append('say why: what tells it, and where that is written')
+    if kind == 'pair' and isinstance(row.get('nets'), (list, tuple)) and (len(row['nets']) != 2 or row['nets'][0] == row['nets'][1]):
+        out.append('nets: a pair has two, the positive line first')
     nets = {n.name for n in pcb.nets.values() if n.name}
     at = pcb.footprints.get(row.get('chip') or row.get('part'))
     has = {str(p.pad_number) for p in at.pads} if at is not None else ()

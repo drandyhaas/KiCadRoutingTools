@@ -1657,26 +1657,32 @@ def tidy(work):
 
 
 def class_pairs_setting(board, log=None):
-    """THE PAIRS BOARD'S PROJECT DECLARES BY NET CLASS (net_queries.board_class_pairs), and those of two nets spelled as a name and its complement between the
-    same two parts (pairs.marked), as the setting pairs.DECLARED: each named by its P net without the
+    """WHICH NETS OF BOARD ARE PAIRS, where the ends of their names do not say it (board_pairs), and the sizes that a net class gives its pairs
+    (net_queries.board_class_pairs), as the setting pairs.DECLARED: each named by its P net without the
     polarity, no other net's name, its nets by the whole route's name and by their full ones, and how far apart the class puts the two legs, centre
-    to centre, and how wide it draws them. '' where it declares none"""
+    to centre, and how wide it draws them; and the couples that are no pair for all their names. '' where there is nothing to say"""
+    from board_pairs import board_pairs
     from kicad_parser import parse_kicad_pcb
     from net_queries import board_class_pairs
     from coherent_nets import net_keys
-    from pairs import marked
+    from pairs import pair_names
     with contextlib.redirect_stdout(sys.stderr):
         pcb = parse_kicad_pcb(board)
     names = [n.name for n in pcb.nets.values() if n.name and n.pads]
-    got = board_class_pairs(board, names)
+    its = board_pairs(pcb)
+    none = {frozenset((q.p, q.n)) for q in its.none}
+    got = [g for g in board_class_pairs(board, names) if frozenset((g['p'], g['n'])) not in none]
     legs = {n for g in got for n in (g['p'], g['n'])}
-    more = [(p, n) for p, n in marked(pcb) if p not in legs and n not in legs]
-    if more and log is not None:
-        log('route_bus: pairs spelled as a name and its complement between the same two parts: ' + ', '.join(f'{p} / {n}' for p, n in more))
-    got += [{'p': p, 'n': n, 'class': None, 'width': None, 'gap': None} for p, n in more]
-    if not got:
+    ends = {frozenset(pr) for pr in pair_names(names).values()}
+    said = [q for q in its.pairs if q.p not in legs and q.n not in legs and frozenset((q.p, q.n)) not in ends]
+    if said and log is not None:
+        log('route_bus: pairs that the ends of their names do not tell: ' + '; '.join(f'{q.p} / {q.n} ({q.why})' for q in said))
+    got += [{'p': q.p, 'n': q.n, 'class': None, 'width': None, 'gap': None} for q in said]
+    if not got and not none:
         return ''
     keys, out, by = net_keys(pcb), [], collections.Counter()
+    for q in its.none:
+        out += [[None, p, n, None, None] for p, n in dict.fromkeys(((keys.get(q.p, q.p), keys.get(q.n, q.n)), (q.p, q.n)))]
     taken = set(names) | set(keys.values())
     for g in got:
         if g['class'] is not None:

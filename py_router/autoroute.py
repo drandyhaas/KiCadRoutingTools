@@ -1577,9 +1577,9 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         p, n = (pr[0], pr[1]) if isinstance(pr, (tuple, list)) else (pr.p, pr.n)
         pairs += [getattr(p, 'name', p), getattr(n, 'name', n)]
     # (the pair step is given the pairs above, so it never sees these)
-    from net_queries import near_miss_diff_pairs, near_miss_text
-    for miss in near_miss_diff_pairs(pcb) if not finish else ():
-        print(f"AUTOROUTE: {near_miss_text(miss)}", flush=True)
+    from board_pairs import board_pairs
+    for q in board_pairs(pcb).none if not finish else ():
+        print(f"AUTOROUTE: {q.p} and {q.n} are no pair, for all their names: {q.why}. Each is routed as a single line", flush=True)
 
     # What each net is, by the one rule every step asks (list_nets.net_roles).
     # No reference is a power net: it carries no current, and designers draw
@@ -3466,15 +3466,16 @@ def pair_step_followups(ch, a, pair_in, out, s, before, pairs=None):
 
 def pairs_routed(board):
     """[(P, N)]: the differential pairs that the steps before this one laid coupled on BOARD, as they put them down in its project
-    (protected_nets), the names paired as the pair step pairs them"""
-    from net_queries import extract_diff_pair_base
+    (protected_nets), each with its mate"""
+    from kicad_parser import parse_kicad_pcb
+    from list_nets import find_differential_pairs
     from protected_nets import pro_path_for_board, read_protected_nets
-    of = {}
-    for n in sorted(n for n, why in read_protected_nets(pro_path_for_board(board)).items() if why == 'diff-pair'):
-        base = extract_diff_pair_base(n)
-        if base:
-            of.setdefault((base[0], *base[2:]), {})[base[1]] = n
-    return [(its[True], its[False]) for its in of.values() if len(its) == 2]
+    held = {n for n, why in read_protected_nets(pro_path_for_board(board)).items() if why == 'diff-pair'}
+    if not held:
+        return []
+    with contextlib.redirect_stdout(sys.stderr):
+        pcb = parse_kicad_pcb(board)
+    return [pr for pr in find_differential_pairs(pcb) if held >= set(pr)]
 
 
 def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_placement=False, given=None, row=None, stands=None, buses=None):

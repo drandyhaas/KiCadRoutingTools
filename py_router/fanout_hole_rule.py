@@ -153,8 +153,7 @@ def hole_reescape(core, args, result, dr):
     mate = {}
     if args.get('diff_pair_patterns'):
         from bga_fanout.diff_pair import find_differential_pairs
-        from net_queries import board_net_names
-        for q in find_differential_pairs(fp, args['diff_pair_patterns'], board_net_names(pcb)).values():
+        for q in find_differential_pairs(fp, args['diff_pair_patterns'], pcb).values():
             if q.p_pad and q.n_pad:
                 mate.update({q.p_pad.net_id: q.n_pad.net_id, q.n_pad.net_id: q.p_pad.net_id})
 

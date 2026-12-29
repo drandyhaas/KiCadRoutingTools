@@ -1123,21 +1123,22 @@ Only fall back to tool defaults when neither net classes nor Constraints are fou
 (`--design-rules` then prints the JLCPCB fab floor for the board's layer count).
 
 This will output:
-- Differential pairs detected (P/N naming conventions)
+- Differential pairs detected (the board's record, names, names and pins)
 - Ground nets with pad counts
 - Power nets with pad counts
 
-If it lists **pairs by their pins, but not by their names**, tell the user which, with the
-labels it gives: until the schematic has them, `route_diff.py` leaves such a pair out and
-`route.py` lays two single lines (the autorouter does the same, and says so).
+If it lists nets that are **named as a pair, but none**, tell the user which and why: every
+step routes them as single lines (the autorouter does the same, and says so). To have two of
+them laid as a pair after all, name both in `route_diff.py --nets`, or put the board's pairs
+on record (`/identify-diff-pairs`).
 
 If differential pairs are found:
 - List each P/N pair
 - Note that `route_diff.py` should be used for these
 - Explain that diff pairs maintain consistent spacing and length matching
 - **If a pair's pads are on a BGA/PGA being fanned out, escape it with
-  `bga_fanout.py` too**: the step finds the part's pairs by the names of their
-  nets and leads P and N out side by side on one layer, the balls' own where the
+  `bga_fanout.py` too**: the step finds the part's pairs, as every step tells them,
+  and leads P and N out side by side on one layer, the balls' own where the
   gaps hold a track. Give it the pair step's gap (`--diff-pair-gap <gap>`), and what
   the pair step's tracks are wider than its own on top of that, as `autoroute.py` does; `--diff-pairs "<patterns>"` takes only some of them. Don't
   exclude the pair from fanout and hand it to `route_diff.py`: it can't launch from the
@@ -1147,10 +1148,12 @@ If differential pairs are found:
   B.Cu, so an inner-layer escaped stub is otherwise unreachable and the pair is
   silently dropped — issue #116). Pairs not on an array package don't need fanout.
 
-> **Tip:** Name-based detection misses pairs with unconventional names. For boards with
-> high-speed ICs (PHYs, SerDes, USB, FPGA transceivers), or when detection finds suspiciously
-> few pairs, run `/identify-diff-pairs` for datasheet-based detection by pin function and
-> per-interface gap/impedance recommendations.
+> **Which nets are pairs is yours to settle, not the names'.** Names miss pairs (the four of a
+> network plug called `SIG1` to `SIG8`) and take others for one (`OUT+` / `OUT-` of a motor's
+> driver, which then runs at a tenth of a millimetre). Go through the list against the circuit;
+> where it is wrong or short, and on every board with high-speed ICs (PHYs, SerDes, USB, FPGA
+> transceivers), run `/identify-diff-pairs`: it looks in the datasheets and puts the board's
+> pairs on record, and every step takes exactly those. The autorouter by itself has the names.
 
 **Polarity-swap policy (#279).** `route_diff.py` can resolve a P/N polarity mismatch by
 swapping the target pads' net assignments — but a swap physically cross-connects one

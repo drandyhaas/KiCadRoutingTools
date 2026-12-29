@@ -2,7 +2,7 @@
 
 A designer knows that the short net between `L1` and `C7` feeds the antenna, that `X2` is the crystal and that the pad under `Q3` gets hot. The board file seldom says so. Names give hints, and hints fail both ways: an antenna can hang on `Net-(C7-Pad1)`, and `D_SMA` is a diode.
 
-So an agent finds it out, from the circuit and the datasheets, and records it on the board. The skills [`/plan-pcb-routing`](claude-skills.md#plan-pcb-routing), [`/find-high-speed-nets`](claude-skills.md#find-high-speed-nets) and [`/analyze-power-nets`](claude-skills.md#analyze-power-nets) do that. Every step then asks the record first, and asks no name of a kind that is on record. Where nothing is recorded, as when `autoroute.py` runs by itself, a step goes by what the board file says: a net class, a pin's type, a reference, a library's name, the circuit.
+So an agent finds it out, from the circuit and the datasheets, and records it on the board. The skills [`/plan-pcb-routing`](claude-skills.md#plan-pcb-routing), [`/find-high-speed-nets`](claude-skills.md#find-high-speed-nets), [`/analyze-power-nets`](claude-skills.md#analyze-power-nets) and, for the kind `pair`, [`/identify-diff-pairs`](claude-skills.md#identify-diff-pairs) do that. Every step then asks the record first, and asks no name of a kind that is on record. Where nothing is recorded, as when `autoroute.py` runs by itself, a step goes by what the board file says: a net class, a pin's type, a reference, a library's name, the circuit.
 
 ## The kinds
 
@@ -21,12 +21,14 @@ So an agent finds it out, from the circuit and the datasheets, and records it on
 | `barrier` | a part that isolates: an optocoupler, a digital isolator, a transformer, a relay, a mains entry | `part`, `sides`: a list of its pads for each side | `mm`: the distance to keep between the sides |
 | `domain` | what stands on one side of the barriers | `ground`: the net it is poured with, or `none` (mains, a relay's contacts), and one of `nets`, `parts`: as many as it takes to tell it | |
 | `high_voltage` | a net whose voltage asks for more distance than the clearance | `nets`, `volts`: the highest they have against the nets beside them | `mm`: the distance they ask for |
+| `pair` | the two lines of a differential pair | `nets`: two, in this order: the positive line, the other | `chip`, `pins`, `ohms` |
 
 Every row says `why`: what tells it, and where that is written.
 
 - A part is named by its reference, a net by its full name.
 - `pins`, `ground_pins`, `pad` and `sides` are pad numbers of the row's `chip` or `part`. `senses` names pads of any part, as `U3.7`.
 - `nets` of an antenna are the whole line from the chip's pin to the antenna, in that order, and `series` the parts between them. A module with an antenna of its own has no such line: name the module as the `part`.
+- With rows of the kind `pair` on record, exactly those are the board's differential pairs, whatever the nets are called ([what tells a pair](differential-pairs.md#identifying-differential-pairs)).
 - `area` is a list of corners `[x, y]` in mm: the ground the thing takes, where its part does not show it (one end of a module, a drawing without a part).
 
 ## Record it

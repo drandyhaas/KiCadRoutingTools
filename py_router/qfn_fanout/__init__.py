@@ -29,8 +29,8 @@ from qfn_fanout.types import QFNLayout, PadInfo, FanoutStub
 from bga_fanout.constants import POSITION_TOLERANCE
 from bga_fanout import (single_pad_net_ids, net_filter_misses,
                         filter_miss_lines)
-from net_queries import (matches_net_filter, literal_net_patterns, board_net_names,
-                         extract_diff_pair_base)
+from board_pairs import board_pairs
+from net_queries import matches_net_filter, literal_net_patterns, board_net_names
 import rules_said
 from progress_stages import a_run, loops
 from qfn_fanout.layout import analyze_qfn_layout, analyze_pad, single_line_reason
@@ -677,14 +677,15 @@ def _record_escalations(footprint, pcb_data, escalated, clearance):
           f"(smallest {lo:g} mm): {names[:300]}")
 
 
-def pair_mates(pis, pitch):
+def pair_mates(pis, pitch, pcb_data):
     """{index: index of the pad next to it on this side that carries the other
     net of its differential pair}, for the pads PIS of one side."""
+    line = {name: (pair, side) for pair in board_pairs(pcb_data).pairs for side, name in enumerate((pair.p, pair.n))}
     halves = defaultdict(lambda: ([], []))
     for i, pi in enumerate(pis):
-        base = extract_diff_pair_base(pi.pad.net_name)
-        if base is not None:
-            halves[base[0], base[2]][0 if base[1] else 1].append(i)
+        if pi.pad.net_name in line:
+            pair, side = line[pi.pad.net_name]
+            halves[pair][side].append(i)
     mates = {}
     for ps, ns in halves.values():
         for i in ps:
@@ -2101,7 +2102,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         best, best_n, best_ci = None, -1, 0
         # Pairs kept to one side of the row first; the same configurations
         # without that wish after them, so it never costs a pad its escape.
-        mates = pair_mates(pis, pitch)
+        mates = pair_mates(pis, pitch, pcb_data)
         plans = [(order_name, mode_fn, mates) for order_name, mode_fn in configs]
         if mates:
             plans += [(order_name, mode_fn, {}) for order_name, mode_fn in configs]

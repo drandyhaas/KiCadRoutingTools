@@ -1289,37 +1289,11 @@ def island_gap(comp_a, comp_b):
 
 
 def find_differential_pairs(pcb_data):
-    """Find differential pairs based on common naming conventions.
-
-    Delegates to net_queries.extract_diff_pair_base so this report and the
-    route_diff/fanout engines recognize the exact same conventions (issue #91:
-    DDR _t/_c case + no-separator channels, USB DP/DM and DPLUS/DMINUS).
-    """
-    from net_queries import extract_diff_pair_base
-
-    net_names = [n.name for n in pcb_data.nets.values() if n.name]
-    name2net = {n.name: n for n in pcb_data.nets.values() if n.name}
-
-    # Key by (base, style) so a net only pairs within its own convention.
-    halves = {}  # (base, style) -> {True: pos_name, False: neg_name}
-    for name in net_names:
-        result = extract_diff_pair_base(name)
-        if result is None:
-            continue
-        base, is_pos, style = result
-        halves.setdefault((base, style), {})[is_pos] = name
-
-    found_pairs = []
-    for (base, style), sides in halves.items():
-        if True in sides and False in sides:
-            # Issue #145: a P/N name on a 2-terminal crystal/oscillator (e.g.
-            # watchy /32K_P+/32K_N on Y1) is not a differential signal - skip it.
-            if _is_two_terminal_resonator_pair(pcb_data, name2net, sides[True], sides[False]):
-                continue
-            found_pairs.append((sides[True], sides[False]))
-
-    found_pairs.sort()
-    return found_pairs
+    """[(positive net, negative net)], sorted: the differential pairs of the
+    board, as every step reads them (board_pairs.board_pairs says what tells
+    a pair, and which couples of nets are none for all their names)."""
+    from board_pairs import board_pairs
+    return sorted((q.p, q.n) for q in board_pairs(pcb_data).pairs)
 
 
 def _is_two_terminal_resonator_pair(pcb_data, name2net, pos_name, neg_name):
@@ -1892,12 +1866,19 @@ def main():
                       "first,\n  recorded by the skill find-high-speed-nets)")
         else:
             print("  None detected")
+        from board_pairs import board_pairs
         from net_queries import kicad_only_pairs, near_miss_diff_pairs, near_miss_text
-        missed = near_miss_diff_pairs(pcb_data)
-        if missed:
-            print(f"\nPairs by their pins, but not by their names ({len(missed)} found):")
-            for miss in missed:
-                print(f"  {near_miss_text(miss)}")
+        both = board_pairs(pcb_data)
+        others = [q for q in both.pairs if q.why != 'their names']
+        if others:
+            print(f"\nOf these, told by more than their names ({len(others)}):")
+            its = {(m['p'], m['n']): near_miss_text(m) for m in near_miss_diff_pairs(pcb_data)}
+            for q in sorted(others):
+                print(f"  {its.get((q.p, q.n)) or f'{q.p} and {q.n}: {q.why}'}")
+        if both.none:
+            print(f"\nNamed as a pair, but none: each is routed as a single line ({len(both.none)}):")
+            for q in sorted(both.none):
+                print(f"  {q.p}  /  {q.n}: {q.why}")
         only = kicad_only_pairs(pcb_data)
         if only:
             print(f"\nKiCad's own router pairs these by their names, route_diff.py does not ({len(only)}):")

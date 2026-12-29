@@ -536,9 +536,7 @@ def class_reescape(core, args, result):
     partners = set()
     if args.get('diff_pair_patterns'):
         from bga_fanout.diff_pair import find_differential_pairs
-        from net_queries import board_net_names
-        for dp in find_differential_pairs(fp, args['diff_pair_patterns'],
-                                          board_net_names(pcb)).values():
+        for dp in find_differential_pairs(fp, args['diff_pair_patterns'], pcb).values():
             if dp.p_pad and dp.n_pad:
                 partners.add(frozenset((dp.p_pad.net_id, dp.n_pad.net_id)))
 

@@ -20,7 +20,7 @@ in the way out, steps aside round the front leg's via or ball), the two legs sid
 spacing past the array's last row, pointing out, with the pair step's own setback clear in front of them -- where the
 pair step launches.
 
-WHICH PAIRS: every differential pair (list_nets.find_differential_pairs, as the chain reads them) both of whose legs are
+WHICH PAIRS: every differential pair (pairs.on_board, as the chain reads them) both of whose legs are
 balls of one ball array the step served, neither leg a net the step handed on (its records' protected nets), that is
 not electrically short (the pair step's own test, diff_pair_multipoint.diff_pair_is_short): the pairs the chain would
 fan out again -- but a pair whose far end is a part with surface pads on both outer faces (card-edge fingers, read off
@@ -470,12 +470,11 @@ def skew_tied(board, pcb):
     the address lines it is matched to. A rule that matches each pair's P against its own N only (within_diff_pairs)
     ties no pair to anything"""
     from check_drc import skew_rule_groups
-    from list_nets import find_differential_pairs
+    from pairs import on_board
     partner = {}
     by = {n.name: i for i, n in pcb.nets.items() if n.name}
-    for pr in find_differential_pairs(pcb) or []:
-        p, n = (pr[0], pr[1]) if isinstance(pr, (tuple, list)) else (pr.p, pr.n)
-        p, n = by.get(getattr(p, 'name', p)), by.get(getattr(n, 'name', n))
+    for p, n in on_board(pcb):
+        p, n = by.get(p), by.get(n)
         if p is not None and n is not None:
             partner[p], partner[n] = n, p
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -492,13 +491,11 @@ def skew_tied(board, pcb):
 def tooth_pairs(pcb, arrays, handed, width, gap, tied=None):
     """[(ref, P name, N name)]: the pairs that get teeth (the module's WHICH PAIRS); and {(P, N): why} the pairs on an
     array left out by the rule, for the record. TIED: skew_tied's {net id: rule}"""
-    from list_nets import find_differential_pairs
     from diff_pair_multipoint import diff_pair_is_short
+    from pairs import on_board
     by = {n.name: n for n in pcb.nets.values() if n.name}
     out, out_why = [], {}
-    for pr in find_differential_pairs(pcb) or []:
-        p, n = (pr[0], pr[1]) if isinstance(pr, (tuple, list)) else (pr.p, pr.n)
-        p, n = getattr(p, 'name', p), getattr(n, 'name', n)
+    for p, n in on_board(pcb):
         if p not in by or n not in by:
             continue
         for ref in arrays:

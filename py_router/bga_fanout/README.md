@@ -24,7 +24,7 @@ themselves.
   rotation transform above still applies after it -- and the copper is mirrored back
   (`bga_fanout/flip_frame.py`), so a board and its mirror get the same escapes. A part on the
   front skips it entirely.
-- **Differential pairs side by side** - the pairs of the part, told by the names of their nets, are laid
+- **Differential pairs side by side** - the pairs of the part, [as every step tells them](../../docs/differential-pairs.md#identifying-differential-pairs), are laid
   before all other balls, P and N on one layer and together from the array on; see
   [Differential pairs first](#differential-pairs-first)
 - **Collision-free routing** - Automatic layer assignment to avoid conflicts
@@ -421,7 +421,7 @@ python3 py_router/bga_fanout.py board.kicad_pcb -c U1 -o out.kicad_pcb \
 A pair is to run as one from the array on. Led out ball by ball, its two nets mostly leave on
 two layers or some way apart, and the pair step finds no two ends to go on from. So the pairs
 of the part whose two balls the call fans out are laid before all other balls, whichever method
-does those (`pair_ways.py`). They are told by the names of their nets; `--diff-pairs` picks some
+does those (`pair_ways.py`). They are the pairs [every step takes for one](../../docs/differential-pairs.md#identifying-differential-pairs); `--diff-pairs` picks some
 of them, and a bare `--diff-pairs` none.
 
 A gap between two rows of balls mostly holds one track, not two. On the balls' own layer each

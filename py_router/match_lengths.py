@@ -268,7 +268,6 @@ def pairs_on(pcb, board):
     from check_drc import _recorded_lanes, recorded_chain_groups, skew_rule_groups
     from diff_xnet import find_ac_coupled_xnets
     from fast_nets import link_of_nets, recorded_groups
-    from list_nets import find_differential_pairs as no_crystals
     from net_queries import find_differential_pairs, pin_pair_pads
     from routing_config import DiffPairNet
     name, out, taken = {i: n.name for i, n in pcb.nets.items()}, [], set()
@@ -285,8 +284,7 @@ def pairs_on(pcb, board):
     for chain, p, n in recorded_chain_groups(board, pcb):
         add((list(p), list(n)), chain['tolerance_mm'], 'the pair step', chain.get('pads') or None)
     taken |= {n for q in out for n in q.nets}
-    called, real = find_differential_pairs(pcb, ['*']), {frozenset(q) for q in no_crystals(pcb)}
-    left = {k: q for k, q in called.items() if q.is_complete and frozenset((q.p_net_name, q.n_net_name)) in real}
+    left = {k: q for k, q in find_differential_pairs(pcb, ['*']).items() if q.is_complete}
     # {net: ({'mm' or 'ps': what its datasheet allows}, whose)}; two nets that a record holds together are a pair whatever they are called
     told = {}
     for why, nets, most, _by, two in recorded_groups(pcb, board):

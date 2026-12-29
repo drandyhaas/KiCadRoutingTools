@@ -161,9 +161,14 @@ find_differential_pairs(pcb_data, patterns: List[str])
     -> Dict[str, DiffPairNet]
 ```
 
-Finds complete P/N pairs among nets matching the patterns, keyed by base
+The differential pairs of the board that match the patterns, keyed by base
 name (when two conventions share a base, the second pair is keyed
-`<base>(<style>)`). Recognized suffix conventions:
+`<base>(<style>)`). Which nets are pairs says `board_pairs.board_pairs(pcb_data)`,
+the one answer every step asks: `.pairs` and `.none`, each a tuple of `(p, n, base,
+why)`, the second the nets named as a pair that are none
+([what tells them](differential-pairs.md#identifying-differential-pairs)). One of
+those is selected only by a pattern that is the name of one of its nets.
+Recognized suffix conventions:
 
 | Style | Example pair |
 |-------|--------------|
@@ -220,8 +225,8 @@ The single-net helper is `extract_diff_pair_base(net_name)`, returning
 
 `near_miss_diff_pairs(pcb_data)` gives the pairs of a board that these conventions miss
 though two pins of one part say that they are pairs: `[{'p', 'n', 'at': (part, pin of p,
-pin of n), 'rename': {old: new}}]`, the renames being the ones that would pair
-([how it decides](differential-pairs.md#pairs-by-their-pins-but-not-by-their-names)).
+pin of n), 'rename': {old: new}}]`, the renames being the ones by which the names alone would tell
+([how it decides](differential-pairs.md#pairs-by-names-and-pins)); `board_pairs` takes them in.
 `near_miss_text(miss)` puts one into words. `kicad_only_pairs(pcb_data)` gives the
 `[(P net, N net)]` that KiCad's own router pairs by their names and `route_diff.py` does not.
 
@@ -229,8 +234,8 @@ A project can also declare its pairs by a net class. `board_class_pairs(pcb_path
 net_names)` gives those: `[{'p', 'n', 'class', 'width', 'gap'}]` for each class
 all of whose nets are legs of pairs, the P or N standing anywhere in the name
 (`IO_L10_P_35` and `IO_L10_N_35`), and for the named pairs of a class that sets a
-pair width and gap of its own. The bus step reads it; `find_differential_pairs`
-does not.
+pair width and gap of its own. `board_pairs` takes in the first of the two, the
+bus step the sizes as well.
 
 #### `find_single_ended_nets`
 

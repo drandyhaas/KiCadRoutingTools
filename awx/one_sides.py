@@ -190,10 +190,10 @@ def leaving(x, S, search):
     """[one_leaving.Both]: the differential pairs that only leave the array of a side (`S` {ref: Side}), no bus's and with no pour: a leg of theirs is one
     ball there, a party of its own with a way on to find, the net's other pads none of them on a part of the search"""
     import one_leaving
-    from list_nets import find_differential_pairs
+    import pairs
     pitch, ids, got = planned(x.rules)[3], {n.name: i for i, n in x.pcb.nets.items() if n.name}, []
-    for pr in find_differential_pairs(x.pcb) or ():
-        nets = [ids.get(n) for n in ((pr[0], pr[1]) if isinstance(pr, (tuple, list)) else (pr.p, pr.n))]
+    for pr in pairs.on_board(x.pcb):
+        nets = [ids.get(n) for n in pr]
         if None in nets or set(nets) & set(x.nid.values()):
             continue
         for s in S.values():
