@@ -610,11 +610,27 @@ def _no_kicad() -> bool:
 _LATER_FORMATS: set = set()
 
 
+def stage_bare(board_file: str, to: str) -> None:
+    """`board_file` copied `to` a file that KiCad is asked about and that is then thrown away, without the lines its
+    footprints draw on the user's own layers (`kicad_parser.without_user_lines`): no fill and no link hangs on them, and they can be
+    nine tenths of what KiCad loads. Never a board anyone is given."""
+    from kicad_parser import without_user_lines
+    with open(board_file, encoding='utf-8', newline='') as f:
+        text = f.read()
+    bare = without_user_lines(text)
+    if bare is text:
+        shutil.copyfile(board_file, to)
+        return
+    with open(to, 'w', encoding='utf-8', newline='') as f:
+        f.write(bare)
+
+
 def _filled_copy(board_file: str, tmpdir: str, timeout: int,
-                 project_from: Optional[str] = None):
+                 project_from: Optional[str] = None, bare: bool = False):
     """(a copy of `board_file` in `tmpdir` whose pours KiCad has filled, or
     None where it did not; the finished process). By pcbnew where a python has
-    it and it loads the board, else by kicad-cli.
+    it and it loads the board, else by kicad-cli. `bare`: staged by `stage_bare`,
+    for a caller that reads the fill off the copy and keeps nothing else of it.
 
     The copy is staged with the board's siblings. Mid-chain boards have no
     sibling project yet (the writeback runs after the oracle, #338) -- the
@@ -622,7 +638,7 @@ def _filled_copy(board_file: str, tmpdir: str, timeout: int,
     at the real netclasses and custom rules (#1494)."""
     stem = os.path.splitext(os.path.basename(board_file))[0]
     staged = os.path.join(tmpdir, stem + '.kicad_pcb')
-    shutil.copyfile(board_file, staged)
+    (stage_bare if bare else shutil.copyfile)(board_file, staged)
     _stage_siblings(board_file, tmpdir, stem, project_from)
     kpy, r = find_kicad_python(), None
     with open(staged, encoding='utf-8', errors='replace') as f:
@@ -724,7 +740,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     try:
         doing('KiCad fills the pours')
         for again in range(3):
-            filled, r = _filled_copy(board_file, tmpdir, timeout, project_from)
+            filled, r = _filled_copy(board_file, tmpdir, timeout, project_from, bare=True)
             if filled is not None or not _not_started(r.returncode):
                 break
             print(f"  (KiCad did not start, exit code 0x{r.returncode & 0xFFFFFFFF:08X}"

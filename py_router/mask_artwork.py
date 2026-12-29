@@ -369,12 +369,13 @@ def board_mask_artwork(pcb_data) -> List[dict]:
     board_info.mask_artwork (None = not read yet), so a parse that never
     routes pays nothing. Footprint artwork takes the footprint's pose from
     pcb_data, so a part moved in memory carries its artwork along."""
+    from kicad_parser import without_user_lines
     bi = pcb_data.board_info
     if getattr(bi, 'mask_artwork', None) is None:
         path, drawn, art = getattr(pcb_data, 'source_path', '') or '', [], []
         if path and os.path.isfile(path):
             with open(path, 'r', encoding='utf-8') as f:
-                drawn = list(_graphics(f.read(), getattr(pcb_data, 'footprints', None)))
+                drawn = list(_graphics(without_user_lines(f.read()), getattr(pcb_data, 'footprints', None)))
         bare = list(_pads_without_copper(pcb_data))
         opened = _openings([*drawn, *bare], pcb_data)
         # (a pad of mask alone is closed to others where a net's pad stands in it, a jumper's bridge, a thermal pad's window.

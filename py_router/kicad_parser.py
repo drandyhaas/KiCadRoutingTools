@@ -6551,6 +6551,24 @@ def read_board_text(path: str, quiet: bool = False) -> str:
     return content
 
 
+def without_user_lines(content: str) -> str:
+    """`content` without the lines (`fp_line`) that its footprints draw on the user's own layers, User.1 to User.45, in KiCad's layout of today.
+    No reader of a board asks for them, and the drawing of a part's body can be all but the whole file: on 65 of the 658 boards counted more than
+    four fifths of it, up to 70 of 75 MB in 389,000 lines, which every scan of the text went through."""
+    head, end = '\n\t\t(fp_line\n', '\n\t\t)'
+    if '(layer "User.' not in content:
+        return content
+    first, *rest = content.split(head)
+    out = [first]
+    for piece in rest:
+        i = piece.find(end)
+        if i > 0 and '\n\t\t\t(layer "User.' in piece[:i]:
+            out.append(piece[i + len(end):])
+        else:
+            out += head, piece
+    return ''.join(out)
+
+
 def _via_blocks(content: str) -> List[Tuple[int, str]]:
     """``(start offset, paren-balanced text)`` for every ``(via ...)`` in a file.
 
@@ -9211,7 +9229,7 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
             f"which reads the board through KiCad itself.")
     # A file from before 6.0's arc format: rewrite its center/angle arcs as
     # start/mid/end on this ANALYSIS copy, the form every reader below matches.
-    content = strip_bare_shape_locks(upgrade_legacy_arcs(content, kicad_version))
+    content = without_user_lines(strip_bare_shape_locks(upgrade_legacy_arcs(content, kicad_version)))
     if _PARSE_MEMO is not None:
         _PARSE_MEMO['live'][id(content)] = content
 

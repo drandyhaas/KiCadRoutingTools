@@ -263,11 +263,11 @@ def _fast_connectivity_project(board_file: str, project_from: Optional[str] = No
     staging fails (caller runs kicad-cli directly on the original board)."""
     tmpdir = None
     try:
-        from kicad_exact_fill import _effective_sibling
+        from kicad_exact_fill import _effective_sibling, stage_bare
         tmpdir = tempfile.mkdtemp(prefix='oracle_drc_')
         stem = os.path.splitext(os.path.basename(board_file))[0]
         staged_pcb = os.path.join(tmpdir, stem + '.kicad_pcb')
-        shutil.copyfile(board_file, staged_pcb)
+        stage_bare(board_file, staged_pcb)
         # #1494: the board's custom rules move the pour `--refill-zones`
         # makes, so they are staged too, or the opens are read off a fill
         # the board will not ship with

@@ -27,7 +27,7 @@ def asked(codes):
     """(how often KiCad was asked, the status of the refill, what was said) where its processes end with CODES, one after the other"""
     calls, said = [], io.StringIO()
 
-    def child(board_file, tmpdir, timeout, project_from=None):
+    def child(board_file, tmpdir, timeout, project_from=None, bare=False):
         rc = codes[min(len(calls), len(codes) - 1)]
         calls.append(rc)
         return (board_file if rc == 0 else None), subprocess.CompletedProcess([], rc, '', '')
