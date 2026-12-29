@@ -853,11 +853,15 @@ def segment_to_rect_distance(x1: float, y1: float, x2: float, y2: float,
         (distance, closest_point_on_segment)
     """
     # Sample points along the segment and find minimum distance to rectangle.
-    # point_to_rect_distance is inlined here (this is the DRC hotspot -- one call
-    # per sample, hundreds of thousands per board) with the corner-radius branch
-    # invariants hoisted out of the loop. The per-sample arithmetic is identical
-    # to point_to_rect_distance, so the result is unchanged.
-    min_dist = float('inf')
+    # point_to_rect_distance is inlined here (this is the DRC hotspot, hundreds
+    # of thousands of samples per board) with the corner-radius branch
+    # invariants hoisted out of the loop.
+    # NOT EVERY SAMPLE IS LOOKED AT. The one beside the rectangle's middle is
+    # first; then they are gone through in their order, and from one that
+    # stands d mm farther off than the nearest seen so far the next d mm of the
+    # segment are passed over: no place on them is as near. The sample kept is
+    # the first of the least distance, as if each had been looked at.
+    min_dist = nearest = float('inf')
     closest_pt = (x1, y1)
     dx_seg = x2 - x1
     dy_seg = y2 - y1
@@ -865,11 +869,15 @@ def segment_to_rect_distance(x1: float, y1: float, x2: float, y2: float,
     inner_half_x = half_x - corner_radius
     inner_half_y = half_y - corner_radius
     sqrt = math.sqrt
+    length2 = dx_seg * dx_seg + dy_seg * dy_seg
 
     # Check endpoints and intermediate points (keep the original expression form
     # verbatim so num_samples is bit-identical to before)
     num_samples = max(10, int(math.sqrt((x2-x1)**2 + (y2-y1)**2) / 0.05))  # Sample every ~0.05mm
-    for i in range(num_samples + 1):
+    per_mm = num_samples / sqrt(length2) if length2 > 0 else 0.0
+    i = round(min(1.0, max(0.0, ((cx - x1) * dx_seg + (cy - y1) * dy_seg) / length2)) * num_samples) if length2 > 0 else 0
+    looking = False                             # (the first is a look ahead)
+    while i <= num_samples:
         t = i / num_samples
         px = x1 + t * dx_seg
         py = y1 + t * dy_seg
@@ -883,9 +891,15 @@ def segment_to_rect_distance(x1: float, y1: float, x2: float, y2: float,
             ex = max(0, rel_x - half_x)
             ey = max(0, rel_y - half_y)
             dist = sqrt(ex * ex + ey * ey)
+        if dist < nearest:
+            nearest = dist
+        if not looking:
+            looking, i = True, 0
+            continue
         if dist < min_dist:
             min_dist = dist
             closest_pt = (px, py)
+        i += max(1, int((dist - nearest - 1e-9) * per_mm))
 
     return min_dist, closest_pt
 
