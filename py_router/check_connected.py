@@ -2860,7 +2860,7 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
         try:
             from kicad_oracle import find_kicad_cli, kicad_unconnected
             _cli = find_kicad_cli()
-            _links = kicad_unconnected(pcb_file, _cli) if _cli else None
+            _links = kicad_unconnected(pcb_file, _cli, count_first=True) if _cli else None
             if _links is None:
                 # kicad_unconnected() returns None for a missing CLI, a DRC
                 # timeout (ORACLE_DRC_TIMEOUT 240s), a bad return code, or

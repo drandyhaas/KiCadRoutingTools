@@ -363,7 +363,8 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
                       timeout: int = ORACLE_DRC_TIMEOUT,
                       timed_out: Optional[set] = None,
                       again: bool = False,
-                      project_from: Optional[str] = None) -> Optional[List[Tuple]]:
+                      project_from: Optional[str] = None,
+                      count_first: bool = False) -> Optional[List[Tuple]]:
     """[(net, (x,y,layer|None), (x,y,layer|None)), ...] per kicad-cli DRC
     unconnected item, after a zone refill. None on tool failure.
 
@@ -384,7 +385,13 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     the project and rules its pours are filled by, so the moment
     the oracle rewrites the board between rounds the memo misses and a fresh
     DRC runs; there is no staleness window. refill_islands memoizes the same
-    way for the same reason. `again` asks KiCad anew whatever the memo holds."""
+    way for the same reason. `again` asks KiCad anew whatever the memo holds.
+
+    Where the process that filled the board's pours counted no link left
+    (kicad_exact_fill.links_left), there is nothing to list and no check runs:
+    the check fills them the same way, and takes many times as long as the
+    fill where a pour meets hundreds of keep-outs. `count_first`: for a caller
+    that has not had them filled, the fill is asked for that count first."""
     # `if timed_out and` -- truthiness, not `is not None`. The deleted
     # cross-call skip was criticised in this very change for evaluating
     # `_fill_cost_key` as its LEFT operand and parsing the whole board for a
@@ -396,11 +403,17 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
         print(f"  KiCad-oracle recheck: kicad-cli DRC already timed out on "
               f"this board earlier in THIS call; not re-paying {timeout}s")
         return None
+    from kicad_exact_fill import (_FILL_SIBLINGS, _effective_sibling, find_kicad_python,
+                                  links_left, refill_islands)
+    if not again:
+        if count_first and find_kicad_python():
+            refill_islands(board_file, project_from=project_from)
+        if links_left(board_file, project_from) == 0:
+            return []
     _memo_key, _text = None, b''
     try:
         with open(board_file, 'rb') as _bf:
             _text = _bf.read()
-        from kicad_exact_fill import _FILL_SIBLINGS, _effective_sibling
         _said = hashlib.sha1(_text)
         for _ext in _FILL_SIBLINGS:
             _sib = _effective_sibling(board_file, _ext, project_from)
@@ -2499,7 +2512,7 @@ def links_on_the_board(board_file: str) -> Optional[Dict[str, int]]:
     from kicad_exact_fill import refill_islands
     from kicad_parser import parse_kicad_pcb
     cli = find_kicad_cli()
-    links = kicad_unconnected(board_file, cli) if cli else None
+    links = kicad_unconnected(board_file, cli, count_first=True) if cli else None
     if not links:
         return links if links is None else {}
     pcb = parse_kicad_pcb(board_file)

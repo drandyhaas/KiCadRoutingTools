@@ -35,6 +35,7 @@ reason (not just the symptom) when falling back.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -94,7 +95,14 @@ filler.Fill(zones)
 # delivered board for fill_for_delivery (#1906: KiCad 10.0.7+ drops it)
 import tool_records
 tool_records.save_board(pcbnew.SaveBoard, dst, board, aSkipSettings=True)
-print("REFILL_OK", len(list(zones)))
+print("REFILL_OK", len(list(zones)), flush=True)   # (what follows may fail, the fill is there)
+# How many links are missing on the board as filled: KiCad's own count, a
+# hundredth of a second here and a whole check in a process of its own.
+try:
+    board.BuildConnectivity()
+    print("LINKS", board.GetConnectivity().GetUnconnectedCount(False))
+except Exception as e:
+    print("(links not counted:", e, ")")
 """
 
 
@@ -393,7 +401,8 @@ def _polygon_area(poly) -> float:
     return abs(a) / 2.0
 
 
-_REFILL_MEMO: Dict[tuple, dict] = {}
+#: {what the fill hangs on: (its islands, how many links it leaves missing or None)}
+_REFILL_MEMO: Dict[tuple, tuple] = {}
 _REFILL_MEMO_CAP = 8
 # Keys whose refill FAILED (audit finding): remember the "no" so N consumers
 # do not each pay a pcbnew subprocess to rediscover it.
@@ -585,7 +594,27 @@ def memoized_refill_islands(board_file: str, project_from: str = None
     _mk = _refill_memo_key(board_file, project_from)
     if _mk is None or _mk not in _REFILL_MEMO:
         return None
-    return _own_islands(_REFILL_MEMO[_mk])
+    return _own_islands(_REFILL_MEMO[_mk][0])
+
+
+def links_left(board_file: str, project_from: str = None) -> Optional[int]:
+    """How many links KiCad found missing on `board_file` as it filled its
+    pours in this process, every net counted; None where it has not filled
+    them, or did not say. Never a fill of its own."""
+    return _REFILL_MEMO.get(_refill_memo_key(board_file, project_from), (None, None))[1]
+
+
+def _links_told(r, filled: str) -> Optional[int]:
+    """What the process R that filled the board FILLED said of the links left:
+    pcbnew counts them, kicad-cli lists them in the report beside the board."""
+    said = re.search(r'^LINKS (\d+)$', r.stdout or '', re.M)
+    if said:
+        return int(said.group(1))
+    try:
+        with open(filled + '.json', encoding='utf-8') as f:
+            return len(json.load(f)['unconnected_items'])
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def _without_fills(text: str) -> str:
@@ -733,8 +762,8 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if _mk is not None and _mk in _REFILL_FAILED:
         return None, RefillStatus('memoised_failure')
     if _mk is not None and _mk in _REFILL_MEMO:
-        return (_own_islands(_REFILL_MEMO[_mk]),
-                _ok_status(_REFILL_MEMO[_mk], memo=True))
+        return (_own_islands(_REFILL_MEMO[_mk][0]),
+                _ok_status(_REFILL_MEMO[_mk][0], memo=True))
     tmpdir = tempfile.mkdtemp(prefix='exact_fill_')
     _t0 = time.monotonic()
     try:
@@ -760,6 +789,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
         doing("reading KiCad's fill")
         with open(filled, 'r', encoding='utf-8') as f:
             text = f.read()
+        links = _links_told(r, filled)
     except subprocess.TimeoutExpired:
         # A TIMEOUT is not remembered as a failure: it is a budget verdict,
         # not a property of the board, and a later step may legitimately have
@@ -786,7 +816,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if _mk is not None:
         if len(_REFILL_MEMO) >= _REFILL_MEMO_CAP:
             _REFILL_MEMO.pop(next(iter(_REFILL_MEMO)))
-        _REFILL_MEMO[_mk] = _own_islands(_out)
+        _REFILL_MEMO[_mk] = _own_islands(_out), links
     return _out, _ok_status(_out, time.monotonic() - _t0)
 
 
