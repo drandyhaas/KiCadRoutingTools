@@ -232,7 +232,7 @@ def _foreign_pad_arrays(pcb_data, layer):
 
 
 def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
-                         net_clearances=None, area=None, layer=None, need=None):
+                         net_clearances=None, area=None, layer=None, need=None, scoped=None):
     """Exact min edge distance from the sample points of one straight piece (its
     ends first and last) to the CUSTOM pads of other
     nets (check_drc.point_to_pad_distance -- the model kicad-cli agrees with to
@@ -251,7 +251,10 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
     that can be the nearest (check_drc._sides_near_box) or lie across the points'
     heights: the same answer. A single point (the point
     callers) keeps the scalar path: numpy set-up costs more than one walk.
-    `layer`: the pads' mask openings there count too."""
+    `layer`: the pads' mask openings there count too. `scoped` (config, own_type):
+    a rule by net class or kind of item takes the class's place, as for the
+    plain pads (_fold_scoped_pad_excess). Left out, a track was moved to 0.175 mm
+    of such a pad where the board's rule for tracks asks 0.2."""
     if not custom:
         return 1e9
     line = tuple(float(v) for end in (pts[0], pts[-1]) for v in end)
@@ -270,6 +273,22 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
             return adj
         lc = getattr(pad, 'local_clearance', 0.0) or 0.0
         return lc - base_clearance if lc > 0 else ex_
+
+    def _past_base(nid, pad):
+        """what the moving net keeps from the pad past `base_clearance`"""
+        if base_clearance is None:
+            return 0.0
+        lc = getattr(pad, 'local_clearance', 0.0) or 0.0
+        adj = max(lc - base_clearance, 0.0)
+        if net_clearances:
+            adj = max(adj, net_clearances.get(nid, base_clearance) - base_clearance)
+        if scoped is not None:
+            ruled = _scoped_excess(scoped[0], net_id, (nid,), 'pad', base_clearance, layer, pad_types=(pad_kind(pad),), own_type=scoped[1])[0]
+            if not math.isnan(ruled):
+                adj = lc - base_clearance if lc > 0 else ruled
+        return max(_area_adj(pad, adj), mask_keep(pad, layer) - base_clearance)
+    if scoped is not None:
+        from kicad_dru import pad_kind
     R = _FOREIGN_PAD_WINDOW
     best = 1e9
     if len(pts) <= 2:
@@ -278,13 +297,7 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
                 continue
             ex = pad.size_x / 2.0
             ey = pad.size_y / 2.0
-            adj = 0.0
-            if base_clearance is not None:
-                adj = max((getattr(pad, 'local_clearance', 0.0) or 0.0) - base_clearance, 0.0)
-                if net_clearances:
-                    adj = max(adj, net_clearances.get(nid, base_clearance)
-                              - base_clearance)
-                adj = max(_area_adj(pad, adj), mask_keep(pad, layer) - base_clearance)
+            adj = _past_base(nid, pad)
             for (px, py) in pts:
                 if abs(px - pad.global_x) > R + ex or abs(py - pad.global_y) > R + ey:
                     continue
@@ -298,13 +311,7 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
             continue
         ex = pad.size_x / 2.0
         ey = pad.size_y / 2.0
-        adj = 0.0
-        if base_clearance is not None:
-            adj = max((getattr(pad, 'local_clearance', 0.0) or 0.0) - base_clearance, 0.0)
-            if net_clearances:
-                adj = max(adj, net_clearances.get(nid, base_clearance)
-                          - base_clearance)
-            adj = max(_area_adj(pad, adj), mask_keep(pad, layer) - base_clearance)
+        adj = _past_base(nid, pad)
         if need is not None and _apart_at_least(box, *line) - adj >= need + 1e-9:
             continue
         if PX is None:
@@ -389,7 +396,7 @@ def _pt_foreign_pad_dist(pcb_data, net_id, x, y, layer, base_clearance=None,
     best_custom = _custom_pad_min_dist(custom, net_id, ((x, y),), base_clearance,
                                        net_clearances,
                                        area=_custom_area_ctx(config, x, y, x, y, layer),
-                                       layer=layer)
+                                       layer=layer, scoped=_custom_scoped_ctx(config, own_type))
     if cx.size == 0:
         return best_custom
     R = _FOREIGN_PAD_WINDOW
@@ -741,6 +748,11 @@ def _fold_bare_holes(config, pcb_data, layer, near, plc, excess, base_clearance,
     return np.where(bare & (plc[near] <= 0), config.clearance - base_clearance, excess) if bare.any() else excess
 
 
+def _custom_scoped_ctx(config, own_type):
+    """What `_custom_pad_min_dist` needs to hold a custom pad to a rule by net class or kind of item; None where the board has none."""
+    return (config, own_type) if getattr(config, 'scoped_clearance', None) is not None else None
+
+
 def _custom_area_ctx(config, x1, y1, x2, y2, layer):
     """#1843: what `_custom_pad_min_dist` needs to hold a custom pad to a
     rule area's value: (the area, the moving copper's region, layer)."""
@@ -773,7 +785,8 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     sy = y1 + (y2 - y1) * _t
     best_custom = min(_custom_pad_min_dist(
         custom, net_id, np.column_stack((sx, sy)), base_clearance, net_clearances,
-        area=_custom_area_ctx(config, x1, y1, x2, y2, layer), layer=layer, need=need),
+        area=_custom_area_ctx(config, x1, y1, x2, y2, layer), layer=layer, need=need,
+        scoped=_custom_scoped_ctx(config, own_type)),
         # #1853: the holes of the pads at the rules binding them
         _seg_pad_hole_rule_dist(config, pcb_data, net_id, x1, y1, x2, y2, layer, base_clearance, own_type))
     if cx.size == 0:
