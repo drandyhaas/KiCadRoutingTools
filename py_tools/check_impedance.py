@@ -98,10 +98,12 @@ DEFAULT_GAP_TOLERANCE = 0.05
 # controlled-impedance tolerance. Disclosure only -- the exit code ignores it.
 DECLARED_OHMS_TOLERANCE_PCT = 10.0
 
-# A diff pair's P and N count as coupled where their copper is within this
-# multiple of the declared pair gap: a breakout or a fan-out apart from its
-# partner is not a coupled line, and the formula does not apply there.
-COUPLED_GAP_FACTOR = 2.0
+# A pair's declared impedance is read where P and N face each other within this
+# multiple of its gap: a breakout or a fan-out apart from its partner is not a
+# coupled line, and the formula does not apply there. Not the router's 1.5
+# (diff_pair_custody.COUPLED_GAP_FACTOR: does the pair have a coupled run at
+# all): a stretch that has drifted to 1.5 to 2 times the gap is one to name.
+FACING_GAP_FACTOR = 2.0
 
 # A partner track faces a leg while it is within this angle of parallel to it.
 # A KiCad track arc is read as chords, and the two arcs of one bend can get
@@ -865,7 +867,7 @@ def shipped_impedance(pcb, segs, partner_segs, spec: dict,
     cg = float(spec.get('coplanar_gap') or 0.0)
     pg = float(spec.get('pair_gap') or 0.0)
     target = float(spec.get('ohms') or 0.)
-    limit = COUPLED_GAP_FACTOR * pg if pg > 0 else 0.5
+    limit = FACING_GAP_FACTOR * pg if pg > 0 else 0.5
     cache = {}
     partners = {}
     if diff:
@@ -922,7 +924,7 @@ def profile_geometry(segs, partner_segs, profile, in_pair: Optional[bool] = None
     it drawn more than PROFILE_WIDTH_TOLERANCE off that width; `unsized` on
     layers it gives none, which nothing is graded on; and for a differential
     profile with `partner_segs`, `coupled` -- the length that faces the
-    partner on its layer (`_facing`), within COUPLED_GAP_FACTOR x the
+    partner on its layer (`_facing`), within FACING_GAP_FACTOR x the
     profile's gap -- and `off_gap` of it more than PROFILE_GAP_TOLERANCE off
     that gap. A member fanning in to its pads is not parallel to its partner,
     so it is graded on width alone. `rows` lists what is off with its length,
@@ -958,7 +960,7 @@ def profile_geometry(segs, partner_segs, profile, in_pair: Optional[bool] = None
         if gap_want is None:
             continue
         for a, b, gap, _status in _facing(_axis(seg), seg.width, partners.get(seg.layer, ()),
-                                          COUPLED_GAP_FACTOR * gap_want):
+                                          FACING_GAP_FACTOR * gap_want):
             if gap is None:                 # no partner beside it, or two
                 continue
             out['coupled'] += b - a
