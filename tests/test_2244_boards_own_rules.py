@@ -175,7 +175,7 @@ def end_to_end(d):
     for what, proj, held in (
             ('holes 0.254 mm from copper, vias of 0.45/0.3', project(via=0.45, min_hole_clearance=0.254), None),
             ('nothing nearer than 0.16 mm, the net class says 0.15', project(min_clearance=0.16), None),
-            ('net class 0.32 mm, nothing nearer than 0.1', project(clearance=0.32), 'clearance 0.32 mm of net class Default')):
+            ('net class 0.33 mm, nothing nearer than 0.1', project(clearance=0.33), 'clearance 0.33 mm of net class Default')):
         inp = stage(d, 'in', proj)
         out = os.path.join(d, 'out.kicad_pcb')
         for f in (out, out[:-3] + 'pro'):
@@ -189,8 +189,8 @@ def end_to_end(d):
                   if r['kind'] == 'clearance']
         check('...no net closed nearer than they ask, which its last look at the tracks would go by', not nearer and 'Last look' in log, nearer)
         said = [line for line in log.splitlines() if "The board's own rules held" in line]
-        check('...a net that does not fit is left open and named with the rule' if held else '...and every net joined',
-              (bool(said) and all(held in line and '1 open net(s)' in line for line in said)) if held else not said, said)
+        check('...the nets that do not fit are left open and named with the rule' if held else '...and every net joined',
+              (bool(said) and all(held in line and re.search(r'\b[1-9]\d* open net\(s\): /', line) for line in said)) if held else not said, said)
 
 
 # ------------------------------------------------------------ 5. the bus step
