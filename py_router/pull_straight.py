@@ -97,9 +97,9 @@ CUTS = (5.0, 3.0, 2.0, 1.5, 1.0, 0.8, 0.6, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2,
 def loose_ways(pcb):
     """{id(track)}: the tracks of every way that ends where no copper of its net stands, from that end back to the first pad, via or third track"""
     from check_drc import point_to_pad_distance
+    from connectivity import end_touches
     from geometry_utils import point_to_segment_distance, via_on_layer
     from kicad_parser import pad_is_plated_through
-    from pcb_modification import AT_BOUND
     key, lies, vias, out = lambda p: (round(p[0], 3), round(p[1], 3)), {}, {}, set()                         # noqa: E731
     ends = lambda s: ((s.start_x, s.start_y), (s.end_x, s.end_y))                                            # noqa: E731
     for s in pcb.segments:
@@ -110,9 +110,8 @@ def loose_ways(pcb):
 
     def stands(e, s):
         """whether a via or a pad of the net stands at the end E of its track S"""
-        half = s.width / 2
-        return any(math.dist(e, (v.x, v.y)) <= v.size / 2 + half and via_on_layer(v, s.layer) for v in vias.get(s.net_id, ())) or any(
-            (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and point_to_pad_distance(*e, q) <= half for q in pcb.pads_by_net.get(s.net_id, ()))
+        return any(end_touches(math.dist(e, (v.x, v.y)), s.width, v.size) and via_on_layer(v, s.layer) for v in vias.get(s.net_id, ())) or any(
+            (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and end_touches(point_to_pad_distance(*e, q), s.width, 0.0) for q in pcb.pads_by_net.get(s.net_id, ()))
     for its in lies.values():
         at = {}
         for s in its:
@@ -121,7 +120,7 @@ def loose_ways(pcb):
         for s in its:
             for e in ends(s):
                 if len(at[key(e)]) > 1 or stands(e, s) or any(
-                        o is not s and point_to_segment_distance(*e, *ends(o)[0], *ends(o)[1]) <= (s.width + o.width) / 2 + AT_BOUND for o in its):
+                        o is not s and end_touches(point_to_segment_distance(*e, *ends(o)[0], *ends(o)[1]), s.width, o.width) for o in its):
                     continue
                 t = s
                 while t is not None and id(t) not in out:
@@ -134,11 +133,12 @@ def loose_ways(pcb):
 def cut_tails(pcb, nets, free):
     """A TRACK THAT RUNS PAST WHAT IT JOINS, of the NETS: where a track is drawn nearer to its pads, another of its net that ended on it crosses it now and goes on to
     where it was; an escape laid before the rest passes over the via or the pad the route took. Joined all the same, and a loose end to KiCad (track_dangling). Such
-    an end of a track of FREE {id: the track}, with no copper of the net at it, is cut back to the first of the net's tracks (its middle line), vias and pads that the
-    track meets from there. One that meets none before its other end is taken out, and after it what ends loose then: a dead way goes whole; but not on a net with a pad
+    an end of a track of FREE {id: the track}, with no copper of the net at it (a mere touch is no joint, to KiCad neither: connectivity.end_touches), is cut back to the first of the
+    net's tracks (its middle line), vias and pads that the track meets from there. One that meets none before its other end is taken out, and after it what ends loose then: a dead way goes whole; but not on a net with a pad
     still open, which it may lead to. FREE is kept in step. How many"""
     from check_connected import check_net_connectivity
     from check_drc import point_to_pad_distance
+    from connectivity import end_touches
     from geometry_utils import point_to_segment_distance, via_on_layer
     from kicad_parser import Segment, pad_is_plated_through, pour_zones
     from pcb_modification import AT_BOUND
@@ -153,9 +153,9 @@ def cut_tails(pcb, nets, free):
             others = [o for o in its if o is not s and o.layer == s.layer]      # (a line the board draws with the net too)
             for e, far in (((s.start_x, s.start_y), (s.end_x, s.end_y)), ((s.end_x, s.end_y), (s.start_x, s.start_y))):
                 half, mm = s.width / 2, math.dist(e, far)
-                if mm < AT_BOUND or any(point_to_segment_distance(*e, o.start_x, o.start_y, o.end_x, o.end_y) <= half + o.width / 2 + AT_BOUND for o in others) \
-                        or any(math.dist(e, (v.x, v.y)) <= v.size / 2 + half and via_on_layer(v, s.layer) for v in vias) \
-                        or any((s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and point_to_pad_distance(*e, q) <= half for q in pads):
+                if mm < AT_BOUND or any(end_touches(point_to_segment_distance(*e, o.start_x, o.start_y, o.end_x, o.end_y), s.width, o.width) for o in others) \
+                        or any(end_touches(math.dist(e, (v.x, v.y)), s.width, v.size) and via_on_layer(v, s.layer) for v in vias) \
+                        or any((s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and end_touches(point_to_pad_distance(*e, q), s.width, 0.0) for q in pads):
                     continue
                 dx, dy = (far[0] - e[0]) / mm, (far[1] - e[1]) / mm
                 foot = lambda x, y: min(max((x - e[0]) * dx + (y - e[1]) * dy, 0.0), mm)                    # noqa: B023, E731

@@ -21,7 +21,9 @@ count for it, and the copper is unchanged.
   1. the repro shape is flagged once, at the T end, and the strict collapse
      keeps C (it is load-bearing);
   2. the split: B becomes two collinear pieces covering it, check_weird is
-     clean, connectivity is unchanged;
+     clean, connectivity is unchanged; (2c) a third track whose end just
+     touches the T end counts for nothing there, one that lies in it by a
+     micrometre does (asked of kicad-cli 10.0.6, which says the same);
   3. two joints on one host: cut at the first alone, the second dangles, so
      the host is cut at both; and (3b) a host's dead stretch past its joint,
      which no removal could take while the host was whole, goes to the
@@ -198,6 +200,23 @@ def mixed_contacts(tmp):
     check('a physically free end is not a KiCad-dangling joint',
           kicad_dangling_end(free, pcb.segments[:2], [], [], [],
                              pcb.board_info.copper_layers) is None)
+
+
+def only_touched(tmp):
+    print('2c. a track that just touches the T end')
+    for gap, dangles in ((0.1, True), (0.099, False)):      # (0.1: half of each width)
+        rb = RoutingBoard(w=40, h=20)
+        for ref, x, y in (('P1', 3, 10), ('P2', 13, 10), ('P3', 8.2, 12), ('P4', 8, 8)):
+            rb.pad(ref, x, y, NET, sx=0.4, sy=0.4)
+        rb.seg(3, 10, 13, 10, NET, w=0.3)
+        rb.seg(8, 10, 8.2, 10.1, NET, w=0.1)
+        rb.seg(8.2, 10.1, 8.2, 12, NET, w=0.1)
+        rb.seg(8, 8, 8, 10 - gap, NET, w=0.1)
+        path = os.path.join(tmp, f'touch{gap}.kicad_pcb')
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(rb.text())
+        got = [(f['x'], f['y']) for f in kd(parse_kicad_pcb(path))]
+        check(f'its end {gap} mm away: ' + ('loose' if dangles else 'joined'), got == ([(8.0, 10.0)] if dangles else []), got)
 
 
 def two_joints(tmp):
@@ -403,6 +422,7 @@ def main():
         shape(tmp)
         split(tmp)
         mixed_contacts(tmp)
+        only_touched(tmp)
         two_joints(tmp)
         exposed_tail(tmp)
         controls(tmp)

@@ -303,9 +303,8 @@ def _end_cap_on_track(fx, fy, s, seg_index) -> bool:
                 if ((round(o.start_x, 3), round(o.start_y, 3)) in own
                         or (round(o.end_x, 3), round(o.end_y, 3)) in own):
                     continue
-                if (_pt_seg_dist(fx, fy, o.start_x, o.start_y,
-                                 o.end_x, o.end_y)
-                        < (s.width + o.width) / 2.0 - 1e-6):
+                if end_touches(_pt_seg_dist(fx, fy, o.start_x, o.start_y,
+                                            o.end_x, o.end_y), s.width, o.width):
                     return True
     return False
 
@@ -614,9 +613,9 @@ def kicad_dangling_end(s, others, net_vias, net_pads, net_zones,
     for the same end. Where a via, pad or zone is involved KiCad's verdict
     turns on zone-fill and anchor details this model does not reproduce, so
     it says nothing rather than guess. Never size-filtered: KiCad warns at
-    any length. The touch test is a superset of KiCad's connectivity graph,
-    and an extra toucher only adds a count, so the model can miss a joint
-    but never invents one.
+    any length. A track touches an end as KiCad has it
+    (connectivity.end_touches): one that stands exactly at it counts for
+    nothing.
 
     ``others`` is the same-net track copper to judge against (``s`` itself is
     skipped by identity): every segment of the net, or any subset that still
@@ -634,8 +633,8 @@ def kicad_dangling_end(s, others, net_vias, net_pads, net_zones,
     for o in others:
         if o is s or o.layer != s.layer or getattr(o, 'graphic', False):
             continue
-        hits = [_pt_seg_dist(x, y, o.start_x, o.start_y, o.end_x, o.end_y)
-                <= o.width / 2.0 + acc + 1e-9 for x, y in ends]
+        hits = [end_touches(_pt_seg_dist(x, y, o.start_x, o.start_y, o.end_x, o.end_y),
+                            s.width, o.width) for x, y in ends]
         if any(hits):
             touchers.append((o, hits))
     if not all(any(h[end] for _o, h in touchers) for end in (0, 1)):
