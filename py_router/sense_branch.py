@@ -760,6 +760,62 @@ def pour_cut(pcb_data, net_id: int, layer: str, gap: float):
 
 
 
+def on_their_own(pcb_data, which) -> Dict[int, SenseBranch]:
+    """Take the protected branches WHICH(branch) picks for routes like any other on the parsed board PCB_DATA, each as the net of its own it is between its join pad and its
+    sense pads -> {the net id it has from here on: the branch}. So it can be laid again in another place and still meet its net's other copper at the join pad alone. A
+    branch that is all of its net keeps the net's number and is held no more; one of a net that goes on gets a number of its own, and its start a pad of that number that
+    lies on the join pad, as a net tie's does (PCBData.overlaid_pads): a track of it may leave there, and nowhere else touch the net. (What the net's other tracks have in the
+    join pad is no obstacle to it: they are read from the pad's edge on.) The board is one to ask on, not to write."""
+    from dataclasses import replace
+    out, keep, short = {}, [], {}
+    for b in getattr(pcb_data, 'sense_branches', None) or ():
+        if not (b.protected and which(b)):
+            keep.append(b)
+            continue
+        real, mine = b.net_id, [b.join, *b.sense_pads]
+        rest = [p for p in pcb_data.pads_by_net.get(real, ()) if not any(p is q for q in mine)]
+        new = real
+        if rest:
+            pcb_data.overlaid_pads(real)                        # (read off the board as it is, before a pad is added)
+            new = max(pcb_data.nets) + 1
+            start = replace(b.join, net_id=new)
+            pcb_data.nets[new] = replace(pcb_data.nets[real], net_id=new, pads=[start, *b.sense_pads])
+            pcb_data.pads_by_net[new] = [start, *b.sense_pads]
+            pcb_data.nets[real] = replace(pcb_data.nets[real], pads=[b.join, *rest])
+            pcb_data.pads_by_net[real] = [b.join, *rest]
+            pcb_data._overlaid_pads.setdefault(new, {})[id(b.join)] = ([start], b.join)
+            pcb_data._overlaid_pads.setdefault(real, {})[id(start)] = ([b.join], start)
+            mine = {id(s) for s in b.segments}
+            for s in pcb_data.segments:
+                if s.net_id == real and id(s) not in mine and _pad_on(b.join, s.layer):
+                    s = short.get(id(s), s) or s
+                    short[id(s)] = _to_the_edge(s, b.join)
+        for o in b.segments + b.vias + b.sense_pads:
+            o.net_id, o.sense = new, ''
+        for o in b.segments + b.vias:
+            o.held_by = ''
+        out[new] = b
+    if any(v is not s for s in pcb_data.segments for v in (short.get(id(s), s),)):
+        pcb_data.segments[:] = [v for s in pcb_data.segments for v in (short.get(id(s), s),) if v is not None]
+    pcb_data.sense_branches = keep
+    return out
+
+
+def _to_the_edge(s, pad):
+    """the track S without its part in PAD's copper (its round end stands at the pad's edge); S itself where it has none there, None where nothing is left"""
+    from dataclasses import replace
+    ends = [_in_pad(pad, x, y, 0.0) for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+    if not any(ends):
+        return s
+    at = np.linspace(0.0, 1.0, 2 + int(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) / _EPS))
+    xs, ys = s.start_x + (s.end_x - s.start_x) * at, s.start_y + (s.end_y - s.start_y) * at
+    out = np.nonzero(_pad_sd(pad, xs, ys) >= s.width / 2)[0]
+    if not len(out):
+        return None
+    i, j = (out[0] if ends[0] else 0), (out[-1] if ends[1] else len(at) - 1)
+    return replace(s, start_x=float(xs[i]), start_y=float(ys[i]), end_x=float(xs[j]), end_y=float(ys[j])) if i < j else None
+
+
 def regrouped(content: str, name: str, gone, new) -> str:
     """The board text CONTENT with the member uuids GONE taken off the group NAME, and NEW put to it."""
     import re

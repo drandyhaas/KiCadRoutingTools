@@ -39,6 +39,7 @@ import copy
 import io
 import math
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -326,10 +327,10 @@ def _whole_again(pcb, cfg, ncl, nets, box, grid, goal, may, rungs):
     return [], set()
 
 
-def _clear(pcb, cfg, new, rungs):
+def _clear(pcb, cfg, new, rungs, kin=None):
     """whether the items `new` keep their distance from every other net's copper on the board, a net with a way found at a
     smaller one (`rungs`: [(net id, rung config, way)]) that: KiCad's list of links, which decides, tells nothing of a
-    short"""
+    short. `kin`: {a net id: the ids that are the same net on the board} (_Board.lines)"""
     from rip_restore import _conflict_sweep
     by, at = {}, {}
     for o in new:
@@ -337,7 +338,7 @@ def _clear(pcb, cfg, new, rungs):
     for n, rung, *_way in rungs:
         if rung.clearance < at.get(n, cfg).clearance - 1e-9:
             at[n] = replace(rung, net_clearances={i: c for i, c in (rung.net_clearances or {}).items() if i != n})
-    return not any(_conflict_sweep(pcb, at.get(n, cfg), {n}, segs, vias) for n, (segs, vias) in by.items())
+    return not any(_conflict_sweep(pcb, at.get(n, cfg), {n, *(kin or {}).get(n, ())}, segs, vias) for n, (segs, vias) in by.items())
 
 
 def _take_over(out, gone, new):
@@ -454,10 +455,12 @@ class _Search:
         fill, which of them) where a route laid again has cut that off and nothing else is worse)"""
         board, name = self.board, self.name
         gone, new = self.change()
-        if not _clear(self.pcb, board.cfg, new, rungs):
+        if not _clear(self.pcb, board.cfg, new, rungs, board.kin()):
             return None, None
         text = board.written(gone, new)
         staged = _stage(board.file, board.tmpdir, text)
+        if not board.lines_hold(staged, gone + new):
+            return None, None
         after, before = _links(staged, board.src), board.links
         if after is None or after[name] > before[name]:
             return None, None
@@ -497,6 +500,8 @@ class _Search:
         if not b:
             return None
         gap, dearer, ways, asked = _gap(a, b), Counter(), [], []
+        if board.lines and not board.line_near(gap):
+            return None                             # (asked before with the lines where they are)
         start = list(pcb.segments), list(pcb.vias)
         for turn in range(2 + MORE if deeper else 2):
             for k in range(WAYS):
@@ -644,7 +649,14 @@ class _Board:
         self.file, self.src, self.config, self.classes, self.maps = board_file, src, config, classes, maps or {}
         self.movable, self.asked, self.log = {n: (set(sv[0]), set(sv[1])) for n, sv in movable.items()}, asked, log
         self.tmpdir, self.links = tempfile.mkdtemp(prefix='cutpiece_'), None
+        self.lines, self.give = {}, False           # (sensing lines that may move: give_lines)
         self.read()
+
+    def give_lines(self):
+        """let the sensing lines the step laid (sense_lines) go too, each as the net of its own it is (sense_branch.on_their_own) -> whether there are any"""
+        self.give = True
+        self.read()
+        return bool(self.lines)
 
     def read(self):
         """the file as it is now"""
@@ -654,10 +666,37 @@ class _Board:
         self.pcb = pcb = _quiet(parse_kicad_pcb, self.file)
         self.ids = {n.name: i for i, n in pcb.nets.items()}
         self.poured = {pcb.nets[z.net_id].name for z in pour_zones(pcb.zones or ()) if z.net_id in pcb.nets}
+        if self.give:
+            from sense_branch import on_their_own
+            laid = lambda b, n: any(_seg_key(s) in n[0] for s in b.segments) or any(_via_key(v) in n[1] for v in b.vias)       # noqa: E731
+            name = lambda b: pcb.nets[b.net_id].name                                                    # noqa: E731
+            self.lines = on_their_own(pcb, lambda b: name(b) not in self.asked and laid(b, self.movable.get(name(b), ((), ()))))
         self.cfg = self._bound(pcb)
         self.ncl = getattr(self.cfg, 'net_clearances', None)
         self.plain = self._plannable()
         self._were = {}
+
+    def kin(self):
+        """{a net id: the ids that are the same net on the board}: a sensing line's and its net's"""
+        out = {}
+        for i, b in self.lines.items():
+            if i != b.net_id:
+                out.setdefault(i, set()).add(b.net_id)
+                out.setdefault(b.net_id, set()).add(i)
+        return out
+
+    def line_near(self, gap):
+        """whether a sensing line that may move stands in the room about `gap` where routes are laid again"""
+        (ax, ay, bx, by), m = gap[1:], _tracks(self.cfg, BOX_TRACKS[1])
+        x0, y0, x1, y1 = min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m
+        return any(max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1 and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1
+                   for s in self.pcb.segments if s.net_id in self.lines)
+
+    def lines_hold(self, staged, items):
+        """whether the sensing lines some of `items` are of still lead from their resistor's pad to the chip's, and meet their net there alone, on the board `staged`"""
+        from kicad_parser import parse_kicad_pcb
+        names = {self.lines[o.net_id].name for o in items if o.net_id in self.lines}
+        return not names or names <= {b.name for b in _quiet(parse_kicad_pcb, staged).sense_branches if b.protected}
 
     def _bound(self, pcb):
         """the run's config on the board just parsed: its by-name maps by THIS board's net numbers, and the board's own rules
@@ -671,7 +710,7 @@ class _Board:
         if self.classes:
             cfg.net_clearances = rekey_by_name(self.classes, pcb.nets)
         for field, named in self.maps.items():
-            held = rekey_by_name(named, pcb.nets)
+            held = {i: v for i, v in rekey_by_name(named, pcb.nets).items() if i not in self.lines}      # (a line is of the run's own width)
             setattr(cfg, field, set(held) if isinstance(getattr(cfg, field), set) else held)
         with rules_said.quietly():
             install_layer_clearances(cfg, dict(cfg.layer_clearances or {}), self.src, pcb, net_keepouts=True)
@@ -684,7 +723,8 @@ class _Board:
         plan of the run's): not one that keeps its width along its whole route -- an impedance's, any wider than the run's
         track where nothing may be narrower than asked --, nor one with a rule of its own the plan does not hold"""
         from plan_together import at_rule_width, plannable_ids
-        ids = sorted(self.ids[n] for n in {*self.movable, *self.asked} if n in self.ids)
+        # (the rest of a net whose sensing line has gone apart from it stands: its end at the resistor's pad would be read as a loose one)
+        ids = sorted({self.ids[n] for n in {*self.movable, *self.asked} if n in self.ids} - {b.net_id for b in self.lines.values()} | set(self.lines))
         return set(plannable_ids(self.pcb, at_rule_width(self.cfg, ids), ids, self.ncl or {}))
 
     def thin(self, name):
@@ -702,6 +742,7 @@ class _Board:
         with a pour of its own is: its pads hang on the pour by taps no plan of routes reads)"""
         from kicad_parser import is_immutable_copper
         moves, plain = {self.ids[n]: sv for n, sv in self.movable.items() if n in self.ids}, self.plain
+        moves.update({i: self.movable[self.pcb.nets[i].name] for i in self.lines})
         old = {id(o) for o in list(self.pcb.segments) + list(self.pcb.vias)}
 
         def answer(o):
@@ -738,6 +779,7 @@ class _Board:
         from kicad_parser import board_uses_name_nets
         from kicad_writer import (generate_segment_sexpr, generate_via_sexpr, remove_segments_from_content,
                                   remove_vias_from_content)
+        from sense_branch import regrouped
         by_name, nets = board_uses_name_nets(self.text), self.pcb.nets
         name = lambda n: nets[n].name if by_name else None                                            # noqa: E731
         off = {o.net_id: nets[o.net_id].name for o in gone} if by_name else None
@@ -749,7 +791,12 @@ class _Board:
               generate_segment_sexpr((o.start_x, o.start_y), (o.end_x, o.end_y), o.width, o.layer, o.net_id, name(o.net_id))
               for o in new]
         i = text.rfind(')')
-        return text[:i] + '\n'.join(sx) + '\n' + text[i:]
+        text = text[:i] + '\n'.join(sx) + '\n' + text[i:]
+        for n, b in self.lines.items():             # (a sensing line laid again is held as it was)
+            off, on = [o.uuid for o in gone if o.net_id == n], [re.search(r'\(uuid "([^"]+)"', x)[1] for o, x in zip(new, sx) if o.net_id == n]
+            if off or on:
+                text = regrouped(text, b.name, off, on)
+        return text
 
 
 def repair_cut_pieces(board_file, links, movable, config, project_from=None, net_clearances_by_name=None,
@@ -774,22 +821,33 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
             log('  Cut-piece repair: KiCad gave no list of the missing links -- nothing asked')
             return out
         todo = sorted((n for n in names if board.links[n] and n in board.ids), key=lambda n: (board.links[n], n))
-        vain = {n: {} for n in todo}                # {net: {a piece asked for in vain: with how many questions}}
-        for asks, name in [(a, n) for a in (ASKS if len(todo) * ASKS[-1] > ASKS_ALL else ASKS[-1:]) for n in todo]:
-            while board.links[name] and sum(q >= asks for q in vain[name].values()) < PIECES and out['asked'] < ASKS_ALL:
+        vain, most = {n: {} for n in todo}, ASKS_ALL        # {net: {a piece asked for in vain: with how many questions}}
+
+        def turns():
+            """(questions, net) for each net asked for; then for those still open with the sensing lines the step laid let go: they stand as long as they are in nobody's only way"""
+            nonlocal most
+            order = lambda nets: [(a, n) for a in (ASKS if len(nets) * ASKS[-1] > ASKS_ALL else ASKS[-1:]) for n in nets]      # noqa: E731
+            yield from order(todo)
+            left = [n for n in todo if board.links[n]]
+            if left and board.give_lines():
+                most = out['asked'] + ASKS_ALL
+                vain.update({n: {} for n in left})
+                yield from order(left)
+        for asks, name in turns():
+            while board.links[name] and sum(q >= asks for q in vain[name].values()) < PIECES and out['asked'] < most:
                 pieces, islands = board.pieces(name)
                 piece = next((c for c in pieces[1:] if vain[name].get(_pads_key(c), 0) < asks), None)
                 if piece is None:
                     break
                 at = f"{piece['pads'][0].component_ref}.{piece['pads'][0].pad_number}"
                 doing(f"a way for {name}'s piece at {at} with the routes round it")
-                pcb, search = board.pcb, _Search(board, name, min(asks, ASKS_ALL - out['asked']))
+                pcb, search = board.pcb, _Search(board, name, min(asks, most - out['asked']))
                 got = search.join(name, piece, pieces, islands, DEEPER)
                 out['tried'] += search.plans
                 out['asked'] += search.asked
                 if got is None:
                     vain[name][_pads_key(piece)] = asks if search.short else ASKS[-1]
-                    if vain[name][_pads_key(piece)] == ASKS[-1]:
+                    if vain[name][_pads_key(piece)] == ASKS[-1] and (search.ways or not board.give):          # (named the first time)
                         log(f"  Cut-piece repair: {name}'s piece at {at} not joined: no way round which every route comes back "
                             f"({search.ways} asked for{', one more too long to ask for' if search.large else ''})")
                     continue
@@ -814,7 +872,7 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
                 board.links = after
             if name in out['repaired'] and name not in out['whole'] and not board.links[name]:
                 out['whole'].append(name)
-        left = [n for n in todo if board.links[n]] if out['asked'] >= ASKS_ALL else []
+        left = [n for n in todo if board.links[n]] if out['asked'] >= most else []
         if left:
             log(f"  Cut-piece repair: {ASKS_ALL} questions are as many as are asked at a time; still open: {', '.join(left)}")
     except Exception as e:                                      # noqa: BLE001

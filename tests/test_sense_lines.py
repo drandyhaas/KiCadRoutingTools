@@ -10,6 +10,7 @@ ends on 21 routed boards 27 read more than a tenth too much, 12 more than twice 
      rule of the board gives the net a width of its own, its line is left to the routing.
   3. the file holds each in a `sense:` group, so that a later step joins the net at the resistor's pad alone.
   4. a pair that begins at two net ties standing on the resistor's pads is laid the same way (the pair step gives such a pair up).
+  5. an open net is never the price: where a line stands in its only way, the line gives way, and is still a line of its own from the resistor's pad to the chip's.
 
     python3 tests/test_sense_lines.py
 """
@@ -296,11 +297,47 @@ def ties(td):
     ok('4. nor check_drc.py, but what the given board has: a tie on each of the pads', before == after == ['2'], f'{before} before, {after} after')
 
 
+def track(net, *ends, own=None):
+    return f'\t(segment (start {ends[0]} {ends[1]}) (end {ends[2]} {ends[3]}) (width 0.25) (layer "F.Cu") (net "{net}") (uuid "{own or uuid.uuid4()}"))\n'
+
+
+def gives_way(td):
+    """X has a pad above and one below the line from R1 to U1, on a board of one layer whose whole width the net N takes: its load's track from the left edge to R1, the line from
+    there to the right edge. The line is this step's, and held"""
+    print('5. an open net is never the price')
+    from kicad_oracle import find_kicad_cli
+    if find_kicad_cli(warn=False) is None:
+        print('  --   not asked: no KiCad here to say which nets are open')
+        return
+    import pour_cut_exchange as X
+    from routing_config import GridRouteConfig
+    one = lambda ref, x, y, net, size=0.4: part(ref, x, y, [pad(1, 0, 0, net, (size, size))])          # noqa: E731
+    parts = [one('X1', 10, 10.4, 'X'), one('X2', 10, 3, 'X'), one('R1', 7, 7, 'N', 1.2), one('U1', 19.65, 7, 'N'), one('L1', 0.35, 7, 'N')]
+    area = ('\t(zone (net "N") (layer "F.Cu") (uuid "%s") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))'
+            ' (polygon (pts (xy 0.3 5) (xy 5 5) (xy 5 9) (xy 0.3 9))))\n' % uuid.uuid4())
+    for what, more in (('in tracks', ''), ('with a pour', area)):
+        own, load = str(uuid.uuid4()), track('N', 0.35, 7, 7, 7)
+        given = board(td, 'given', parts, (20, 14), load + more)
+        path = board(td, 'shut', parts, (20, 14), load + track('N', 7, 7, 19.65, 7, own=own) + f'\t(group "sense:R1.1" (uuid "{uuid.uuid4()}") (members "{own}"))\n' + more)
+        cfg, maps = X.by_name(GridRouteConfig(layers=['F.Cu'], grid_step=0.1, clearance=0.2, track_width=0.25, via_size=0.6, via_drill=0.3), {})
+        movable = X.laid_since(parsed(path), parsed(given), {'X', 'N'})
+        if not more:
+            movable['N'] = ({k for k in movable['N'][0] if k[1][0] >= 7 or k[2][0] > 8}, set())            # (the line alone: the load's track was there)
+        log = []
+        out = X.repair_cut_pieces(path, [('X',)], movable, cfg, project_from=path, net_widths_by_name=maps, log=log.append)
+        now = parsed(path)
+        others, joined = hangs_on(now, 'U1.1', 'R1.1')
+        ok(f'5. N {what}: X is joined across the line', out['whole'] == ['X'], log)
+        ok(f'5. N {what}: the line has moved, is a line of its own from the resistor to the chip, and held', joined and not others and [b.reason for b in now.sense_branches] == [None]
+           and len(now.sense_branches[0].segments) > 1, f"joined: {joined}; without R1.1 it reaches {others}; {the_lines(now)}")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='sense_lines_') as td:
         finds(td)
         steps(td)
         ties(td)
+        gives_way(td)
     print(f"\n{'all checks passed' if not FAILS else str(len(FAILS)) + ' FAILED: ' + '; '.join(FAILS)}")
     return 1 if FAILS else 0
 

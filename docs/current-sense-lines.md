@@ -35,6 +35,8 @@ The step names each with what it laid:
 3. **The one drawn to the other.** The first is laid, the second beside it, and the first once more beside the second: in both orders, and once with the first drawn to the middle between the two. The best counts track, vias at the run's price, and three times the length on which the two are more than a millimetre apart. The first leaves the second room at its pads. Two lines without a way are asked for once more on a grid twice as fine. Where they cannot lie side by side, each still leaves from its own pad.
 4. **Held.** A KiCad group `sense:<REF>.<PAD>` holds the tracks and vias of each line ([Kelvin sense branches](configuration.md#kelvin-sense-branches-board-declared-no-option)). The net's other copper joins at the resistor's pad alone, in this step and in every later one: pours, areas for supplies and patches at converters go round the line. To let a line go, ungroup it in KiCad.
 
+**An open net is never the price.** Where a net stays open after every pass of the step, it is asked for once more together with the routes in its way, and then with these lines free to move too. A line that gives way is laid again as what it is, from the resistor to the chip, and held where it then lies.
+
 ## Where to look
 
 - `py_router/sense_lines.py`: which lines (`sensing`), how they are laid (`lay`), the groups in the file (`declare`).

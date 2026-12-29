@@ -1319,6 +1319,10 @@ def _ask_open_nets(names, given, pcb_data, output_file, results_data, config, in
             net_ids_by_name=oracle_net_ids_by_name(pcb_data.nets))
         if gui and rec['repaired']:
             merge(rec, results_data)
+        if rec['repaired'] and getattr(pcb_data, '_laid_sense_groups', None):
+            from sense_lines import groups_on                   # (a sensing line that gave way is held where it now stands)
+            now = {g[0]: g for g in groups_on(parse_kicad_pcb(board))}
+            pcb_data._laid_sense_groups = [now.get(g[0], g) for g in pcb_data._laid_sense_groups]
     finally:
         drop(tmps)
     part = len([n for n in rec['repaired'] if n not in rec['whole']])
