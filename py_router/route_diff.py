@@ -3958,6 +3958,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         run_obstacle_audit(base_obstacles, state.working_obstacles,
                            state.net_obstacles_cache, label="route_diff",
                            pcb_data=pcb_data, config=config)
+    from routing_context import _LAID
+    _LAID.clear()                       # (the maps kept for the pairs go with the run: the plugin's process lives on)
 
     # #1421: route.py's --json-out, here too. Written last so the document
     # carries the via-protection record (#962), which the printed

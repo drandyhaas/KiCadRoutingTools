@@ -507,12 +507,14 @@ _MERGE_MEMO_BYTES_MAX = 256 * 2 ** 20
 def merge_track_proximity_costs(obstacles: GridObstacleMap,
                                  per_net_costs: Dict[int, np.ndarray],
                                  ghost_costs: Dict[int, np.ndarray] = None,
-                                 config: GridRouteConfig = None):
+                                 config: GridRouteConfig = None, priced: bool = False):
     """Merge pre-computed per-net track proximity costs into the obstacle map.
 
     Args:
         obstacles: The obstacle map to add costs to
         per_net_costs: Dict of net_id -> numpy array with columns [layer, gx, gy, cost]
+        priced: those are on the map already (max mode, where it does not
+            matter in which order the sources come)
         ghost_costs: optional ripped-corridor layer ghosts (C1-filtered by the
             caller), composed in the SAME pass. In max mode this is identical
             to the historical separate merge call (per-cell max commutes); the
@@ -542,7 +544,7 @@ def merge_track_proximity_costs(obstacles: GridObstacleMap,
             ghost_costs = {k: v for k, v in ghost_costs.items()
                            if k not in overlap}
     # Concatenate all arrays for efficient batch processing
-    arrays_to_merge = [arr for arr in per_net_costs.values() if len(arr) > 0]
+    arrays_to_merge = [] if priced else [arr for arr in per_net_costs.values() if len(arr) > 0]
     if ghost_costs:
         arrays_to_merge += [arr for arr in ghost_costs.values() if len(arr) > 0]
     if not arrays_to_merge:

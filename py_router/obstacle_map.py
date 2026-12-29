@@ -3879,9 +3879,11 @@ def via_floor_npth_holes(pcb_data: PCBData, routed_net_ids) -> list:
 @_area_composed
 def add_net_stubs_as_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                                 net_id: int, config: GridRouteConfig,
-                                extra_clearance: float = 0.0, _shapes=None):
+                                extra_clearance: float = 0.0, _shapes=None, own=None):
     """Add a net's stub segments as obstacles to the map.
 
+    ``own``: the board's segments of this net, for a caller that has picked
+    them out for many nets at once (None: they are looked for here).
     ``_shapes`` (internal): this net's #1181 filled graphic shapes, handed to
     the #1226 rung re-run so it does not rescan the board for them."""
     if getattr(config, 'via_span', None):                # #1842: the span's view
@@ -3900,9 +3902,9 @@ def add_net_stubs_as_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
     _via_only = isinstance(obstacles, _RungViaSink)   # #1226 rung re-run: vias only
     _nb_cells: Dict[int, list] = {}
     _nb_vias: list = []
-    for seg in pcb_data.segments:
-        if seg.net_id != net_id:
-            continue
+    if own is None:
+        own = [seg for seg in pcb_data.segments if seg.net_id == net_id]
+    for seg in own:
         layer_idx = layer_map.get(seg.layer)
         if layer_idx is None:
             continue
@@ -3946,7 +3948,7 @@ def add_net_stubs_as_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
     # #1181: a net-tagged filled graphic of this net is copper inside too.
     if _shapes is None:
         from check_drc import filled_graphic_shapes
-        _shapes = [_sh for _sh in filled_graphic_shapes(pcb_data) if _sh.net_id == net_id]
+        _shapes = filled_graphic_shapes(pcb_data, own)
     for _sh in _shapes:
         _runs = filled_graphic_interior_runs(
             pcb_data, coord, _sh, getattr(pcb_data.board_info, 'board_bounds', None))
@@ -3961,7 +3963,7 @@ def add_net_stubs_as_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
     # the maps routing_context.build_single_ended_obstacles returns; without
     # this, every via of a routed net's search was legal on foreign copper.
     _stamp_rungs_at_own_via(obstacles, config, lambda s, c: add_net_stubs_as_obstacles(
-        s, pcb_data, net_id, c, extra_clearance, _shapes=_shapes), populated_only=True)
+        s, pcb_data, net_id, c, extra_clearance, _shapes=_shapes, own=own), populated_only=True)
 
 
 @_area_composed
@@ -4179,10 +4181,11 @@ def _via_h2h_cells(via, config: GridRouteConfig, coord: GridCoord):
 def add_net_vias_as_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                                net_id: int, config: GridRouteConfig,
                                extra_clearance: float = 0.0,
-                               diagonal_margin: float = 0.0):
+                               diagonal_margin: float = 0.0, own=None):
     """Add a net's vias as obstacles to the map (via_keepout_cells).
 
     Args:
+        own: the board's vias of this net, as add_net_stubs_as_obstacles' segments
         diagonal_margin: on a pair's centreline map (extra_clearance > 0), the margin (grid
                         units) its whole-cell via discs carry; the single-ended search's stamp
                         is exact and reads none.
@@ -4200,9 +4203,9 @@ def add_net_vias_as_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
     # Add vias - use actual via size and max track width (vias span all layers).
     # obstacle_clearance carries this net's own netclass clearance (#326 B5) plus
     # PR392's routing-side cross-class floor.
-    for via in pcb_data.vias:
-        if via.net_id != net_id:
-            continue
+    if own is None:
+        own = [via for via in pcb_data.vias if via.net_id == net_id]
+    for via in own:
         _add_via_obstacle(obstacles, via, coord, num_layers,
                           via_keepout_reach(via, config, obs_clearance, extra_clearance, net_id=net_id),
                           pair_margin=diagonal_margin if extra_clearance > 0 else None,
@@ -4214,7 +4217,7 @@ def add_net_vias_as_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
             obstacles.add_blocked_vias_batch(_h2h)
     # #1226: into each per-net via rung too, at that rung's via and drill.
     _stamp_rungs_at_own_via(obstacles, config, lambda s, c: add_net_vias_as_obstacles(
-        s, pcb_data, net_id, c, extra_clearance, diagonal_margin), populated_only=True)
+        s, pcb_data, net_id, c, extra_clearance, diagonal_margin, own=own), populated_only=True)
 
 
 def _ledger_bracket(obstacles):

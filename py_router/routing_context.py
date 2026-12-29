@@ -6,7 +6,8 @@ like building obstacle maps and recording route results.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
+from operator import attrgetter
 from typing import List, Set, Dict, Optional, Tuple, TYPE_CHECKING
 import contextlib
 import math
@@ -220,6 +221,71 @@ def _relocation_plane_ids(pcb_data, skip):
             if n not in skip]
 
 
+# What `_with_routed` laid last on the two maps a pair is routed on, its centreline's and its legs': by the map's identity, the config's content (a
+# pair with sizes of its own has a config of its own each time) and the extra clearance -> (map and config, {net: its copper as it was laid},
+# {source of cost: its rows}, the map with them on it)
+_LAID: "OrderedDict[tuple, tuple]" = OrderedDict()
+_LAID_MAX = 2
+_TRACK_AT = attrgetter('start_x', 'start_y', 'end_x', 'end_y', 'width', 'layer', 'graphic')
+_VIA_AT = attrgetter('x', 'y', 'size', 'drill', 'via_type')
+
+
+def _copper_of(pcb_data, config, nets, grounds=()):
+    """({net: its tracks on the board}, {net: its vias, of the GROUNDS too}), as the maps read the board (a step with vias of a span its view)"""
+    if getattr(config, 'via_span', None):                # #1842
+        from via_span import obstacle_board
+        pcb_data = obstacle_board(pcb_data, config)
+    out = []
+    for items, its in ((pcb_data.segments, set(nets)), (pcb_data.vias, {*nets, *grounds})):
+        out.append(defaultdict(list))
+        for item in items:
+            if item.net_id in its:
+                out[-1][item.net_id].append(item)
+    return out
+
+
+def _with_routed(base, pcb_data, config, routed_net_ids, grounds, extra_clearance, costs):
+    """A copy of the map `base` with all copper of the routed nets, the vias of the GROUNDS and the rows of `costs`, {source: its rows}, on it.
+
+    One pair is asked for some ten times over, and nothing of that changes in between; from one pair to the next one route has
+    come, with its return vias. So the map laid last is kept and given what has come since. Only where copper of it went, or was
+    laid otherwise, or a source has other rows, all of it is laid anew."""
+    nets = set(routed_net_ids)
+    tracks, vias = _copper_of(pcb_data, config, nets, grounds)
+    tracks_at = {n: [_TRACK_AT(s) for s in tracks[n]] for n in nets}
+    vias_at = {n: [(*_VIA_AT(v), *(v.layers or ())) for v in vias[n]] for n in nets | set(grounds)}
+    # {what is laid of a net: (its tracks, its vias, its pads)}; a ground's vias are there for themselves, routed or not
+    now = {**{n: (tracks_at[n], vias_at[n], [id(p) for p in pcb_data.pads_by_net.get(n, ())]) for n in nets},
+           **{('vias', g): ([], vias_at[g], []) for g in grounds}}
+
+    def grown(was, its):
+        """whether `its` is what was laid and at most more tracks and vias"""
+        return its is not None and was[2] == its[2] and all(b[:len(a)] == a for a, b in zip(was[:2], its))
+    from plane_pad_tap import _config_key
+    key = id(base), _config_key(config), extra_clearance
+    _held, laid, priced, out = _LAID.get(key) or (None, {}, {}, None)
+    if out is None or not all(grown(was, now.get(k)) for k, was in laid.items()) or any(costs.get(k) is not rows for k, rows in priced.items()):
+        laid, priced, out = {}, {}, base.clone_fresh()
+        _LAID[key] = (base, config), laid, priced, out       # (held: nothing else gets the identity of the map, or of what the config holds)
+        while len(_LAID) > _LAID_MAX:
+            _LAID.popitem(last=False)
+    _LAID.move_to_end(key)
+    for k, its in now.items():
+        n, was = k[1] if isinstance(k, tuple) else k, laid.get(k)
+        more = tracks[n][len(was[0]) if was else 0:] if its[0] else [], vias[n][len(was[1]) if was else 0:]
+        if more[0]:
+            add_net_stubs_as_obstacles(out, pcb_data, n, config, extra_clearance, own=more[0])
+        if more[1]:
+            add_net_vias_as_obstacles(out, pcb_data, n, config, extra_clearance, own=more[1])
+        if its[2] and was is None:
+            add_net_pads_as_obstacles(out, pcb_data, n, config, extra_clearance)
+        laid[k] = its
+    new = {k: rows for k, rows in costs.items() if k not in priced}
+    merge_track_proximity_costs(out, new)
+    priced.update(new)
+    return out.clone_fresh()
+
+
 def build_diff_pair_obstacles(
     diff_pair_base_obstacles,
     pcb_data,
@@ -262,30 +328,24 @@ def build_diff_pair_obstacles(
     Returns:
         Tuple of (obstacles, unrouted_stubs)
     """
-    obstacles = diff_pair_base_obstacles.clone_fresh()
-
-    # Add previously routed nets as obstacles
-    # Note: Cannot use cache for routed nets because their segments have changed
-    for routed_id in routed_net_ids:
-        add_net_stubs_as_obstacles(obstacles, pcb_data, routed_id, config, extra_clearance)
-        add_net_vias_as_obstacles(obstacles, pcb_data, routed_id, config, extra_clearance)
-        add_net_pads_as_obstacles(obstacles, pcb_data, routed_id, config, extra_clearance)
-
-    # Add GND vias as obstacles
-    for ground in return_net_ids(pcb_data, gnd_net_id):
-        add_net_vias_as_obstacles(obstacles, pcb_data, ground, config, extra_clearance)
+    # The routed nets, the return vias of the grounds, and what it costs to go
+    # along a routed net (summed up, all sources of cost go on in one pass, below)
+    costs = _per_net_cost_sources(track_proximity_cache, (p_net_id, n_net_id))
+    obstacles = _with_routed(diff_pair_base_obstacles, pcb_data, config, routed_net_ids, return_net_ids(pcb_data, gnd_net_id),
+                             extra_clearance, {} if env_knobs.PROXIMITY_SUM else costs)
 
     # Add other unrouted nets as obstacles (can use cache since they haven't changed)
     other_unrouted = [nid for nid in remaining_net_ids
                      if nid != p_net_id and nid != n_net_id]
     other_unrouted += _relocation_plane_ids(
         pcb_data, set(other_unrouted) | set(routed_net_ids) | {p_net_id, n_net_id})
+    tracks, vias = _copper_of(pcb_data, config, other_unrouted)
     for other_net_id in other_unrouted:
         if net_obstacles_cache and other_net_id in net_obstacles_cache:
             add_net_obstacles_from_cache(obstacles, net_obstacles_cache[other_net_id])
         else:
-            add_net_stubs_as_obstacles(obstacles, pcb_data, other_net_id, config, extra_clearance)
-            add_net_vias_as_obstacles(obstacles, pcb_data, other_net_id, config, extra_clearance)
+            add_net_stubs_as_obstacles(obstacles, pcb_data, other_net_id, config, extra_clearance, own=tracks[other_net_id])
+            add_net_vias_as_obstacles(obstacles, pcb_data, other_net_id, config, extra_clearance, own=vias[other_net_id])
             add_net_pads_as_obstacles(obstacles, pcb_data, other_net_id, config, extra_clearance)
 
     # Add stub proximity costs (includes chip pads as pseudo-stubs)
@@ -310,8 +370,7 @@ def build_diff_pair_obstacles(
     from history_congestion import add_history_source
     from keep_away import add_keepaway_source
     merge_track_proximity_costs(
-        obstacles, _per_net_cost_sources(track_proximity_cache,
-                                         (p_net_id, n_net_id)),
+        obstacles, costs,
         ghost_costs=add_keepaway_source(add_history_source(
             {**filter_ripped_ghosts(ripped_route_layer_costs, config, routed_net_ids, (p_net_id, n_net_id)),
              **(_stub_surplus or {})}, config),
@@ -319,7 +378,7 @@ def build_diff_pair_obstacles(
             # No extra clearance = build_diff_pair_leg_obstacles: the hybrid
             # pair's one-track legs, not the coupled centreline.
             single_track=not extra_clearance),
-        config=config)
+        config=config, priced=not env_knobs.PROXIMITY_SUM)
 
     # Add cross-layer track data
     add_cross_layer_tracks(obstacles, pcb_data, config, layer_map,
@@ -564,14 +623,16 @@ def build_single_ended_obstacles(
 
     # Add previously routed nets as obstacles
     # Note: Cannot use cache for routed nets because their segments have changed
-    for routed_id in list(routed_net_ids) + _raw_unrouted:
-        add_net_stubs_as_obstacles(obstacles, pcb_data, routed_id, config)
-        add_net_vias_as_obstacles(obstacles, pcb_data, routed_id, config, diagonal_margin=diagonal_margin)
+    laid, grounds = list(routed_net_ids) + _raw_unrouted, return_net_ids(pcb_data, gnd_net_id)
+    tracks, vias = _copper_of(pcb_data, config, laid, grounds)
+    for routed_id in laid:
+        add_net_stubs_as_obstacles(obstacles, pcb_data, routed_id, config, own=tracks[routed_id])
+        add_net_vias_as_obstacles(obstacles, pcb_data, routed_id, config, diagonal_margin=diagonal_margin, own=vias[routed_id])
         add_net_pads_as_obstacles(obstacles, pcb_data, routed_id, config)
 
     # Add GND vias as obstacles
-    for ground in return_net_ids(pcb_data, gnd_net_id):
-        add_net_vias_as_obstacles(obstacles, pcb_data, ground, config, diagonal_margin=diagonal_margin)
+    for ground in grounds:
+        add_net_vias_as_obstacles(obstacles, pcb_data, ground, config, diagonal_margin=diagonal_margin, own=vias[ground])
 
     # The pad of another part that one of this net's own lies on (this map is a
     # clone for one net: nothing to put back)

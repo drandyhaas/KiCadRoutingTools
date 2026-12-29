@@ -149,18 +149,19 @@ REGISTRY = {
                  'reroute and the stranded-net probe route on it directly and '
                  'unlifted. Pre-existing: the working map is a batch map, so '
                  'the old bake never covered it either'),
-    ('py_router/routing_context.py', 'build_diff_pair_obstacles'): (
-        NO_LIFT, 'the diff-pair engine has never carried the own-pad lift '
+    ('py_router/routing_context.py', '_with_routed'): (
+        NO_LIFT, 'the map build_diff_pair_obstacles begins with: the diff-pair '
+                 'engine has never carried the own-pad lift '
                  '(#908 wired it into the single-ended paths only)'),
     ('py_router/route_diff.py', 'batch_route_diff_pairs'): (
-        NO_LIFT, 'diff-pair base maps; see build_diff_pair_obstacles'),
+        NO_LIFT, 'diff-pair base maps; see _with_routed'),
     ('py_router/routing_context.py', 'build_leg_base'): (
         NO_LIFT, "the hybrid legs' fallback base map (#1736), stamped at the "
                  "call's track width; the legs route on a clone from "
-                 'build_diff_pair_leg_obstacles; see build_diff_pair_obstacles'),
+                 'build_diff_pair_leg_obstacles; see _with_routed'),
     ('py_router/route_diff.py', '_pair_map_builder'): (
         NO_LIFT, 'the base map of a pair narrowed to fit (#1742), built as its '
-                 "geometry's diff-pair base map is; see build_diff_pair_obstacles"),
+                 "geometry's diff-pair base map is; see _with_routed"),
     ('py_router/bga_fanout/__init__.py', '_generate_bga_fanout_core'): (
         NO_LIFT, 'BGA fanout escapes; built for every fanned net at once, so '
                  'the old bake never fired here either'),
