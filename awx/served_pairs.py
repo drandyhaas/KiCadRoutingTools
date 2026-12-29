@@ -1117,6 +1117,7 @@ def led_first(board, work, buses, sizes=None, board_rules=False, log=print):
     goes without, and the rest are escaped again: such a pair is the buses' field's and the teeth's (lay_teeth). The boards go to WORK, the project
     beside each as it came: the step settles the board's floors at its end."""
     import autoroute as ar
+    import field_ties
     import route_bus as rb
     from kicad_parser import parse_kicad_pcb
     from bga_fanout.geometry import movable_passive
@@ -1175,6 +1176,10 @@ def led_first(board, work, buses, sizes=None, board_rules=False, log=print):
             whole = [pr for pr in left if not lost & set(pr) and leave_together(laid, *balls(laid, ref, pr), max(grid.pitch_x, grid.pitch_y))]
             if whole == left:
                 cur, led[ref] = out, left
+                # (the project's least track as thin as theirs: graded at the board's own, each of their tracks stood in the count of the board the buses came to, and hid
+                # as many violations of theirs)
+                its = {i for i, n in laid.nets.items() if any(n.name in pr for pr in left)}
+                field_ties.floors_to_drawn(out, [dict(width=s.width) for s in laid.segments if s.net_id in its], [])
                 break
             left = whole
         log(f'served_pairs: {ref}: {len(led.get(ref) or ())} of {asked} pair(s) no bus has led out before the buses')

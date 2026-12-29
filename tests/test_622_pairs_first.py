@@ -10,7 +10,8 @@ The board is the teeth's (test_622_served_pair_teeth): an 8 x 8 ball array U1, p
    to the left, to the right and behind, one hand is right and the other wrong; asked across the way out alone, both were right after a turn.
 2. LED OUT FIRST: of the bare board's pairs those no bus has leave side by side, by the right hand, in no violation, nothing else on the board changed (no
    supply ball served: the step plans those with its lanes); the pair of the bus, one a skew rule matches to another net and one with copper on a ball are
-   not touched.
+   not touched. In no violation either where the board's own least track is a hair wider than theirs: the project beside them has their width (graded at the
+   board's, each of their tracks was a violation of the board the buses came to, and hid one of the buses').
 3. AS ONE OR NOT AT ALL: with a wall round one pair's corner that pair has nothing laid, and the others leave all the same.
 4. LEFT ALONE: the teeth stage lays nothing for such a pair and records it for the chain; with the far pads the other way round the same escapes are
    the wrong hand, and a tooth takes them up.
@@ -19,6 +20,7 @@ The board is the teeth's (test_622_served_pair_teeth): an 8 x 8 ball array U1, p
 """
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -118,6 +120,17 @@ def main():
     _b, first2, got2 = led('held', with_copper(bare, [(3, 'F.Cu', (x, y), (x + 0.4, y + 0.4), 'own')]))
     check(got2 == {'U1': [PAIR['C'], PAIR['D']]} and copper(first2)['SB_P'] == {('F.Cu', *(round(c, 3) for c in (x, y, x + 0.4, y + 0.4)))} and 'SB_N' not in copper(first2),
           f'2: a pair with copper on a ball is left as it came (got {got2})')
+
+    # (...the board's own least track a hair wider than the pairs' are drawn, its least via as it was)
+    rules_, thin = {'min_track_width': T.TRACK + 0.002, 'min_via_diameter': 0.4, 'min_clearance': 0.0}, at('thin')
+    write(thin, bare, dru=True)
+    with open(thin[:-len('.kicad_pcb')] + '.kicad_pro', 'w') as f:
+        json.dump({'board': {'design_settings': {'rules': rules_}}, 'net_settings': {'classes': [{'name': 'Default', 'clearance': T.CLEAR, 'track_width': T.TRACK}]}}, f)
+    os.makedirs(os.path.join(work, 'thin_its'))
+    first4, _led = sp.led_first(thin, os.path.join(work, 'thin_its'), [('U1', 'J1')], SIZES, log=quiet)
+    now_ = json.load(open(first4[:-len('.kicad_pcb')] + '.kicad_pro'))['board']['design_settings']['rules']
+    check(first4 != thin and T.drc_count(first4) == T.drc_count(thin), f'2: in no violation where the board asks a hair more of a track ({T.drc_count(first4)} against {T.drc_count(thin)} before)')
+    check(now_ == dict(rules_, min_track_width=T.TRACK), f'2: ...the least track lowered to theirs and nothing else (got {now_})')
 
     # ---- 3 (a wall round the corner C stands in, on every layer)
     wall = [(8, L, a, b, f'wall-{i}-{j}') for i, L in enumerate(T.LAYERS)
