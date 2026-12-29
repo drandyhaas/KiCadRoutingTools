@@ -1249,6 +1249,7 @@ class Over:
         self.mm = {L: np.full((len(P), len(Q)), lane_ways.NONE) for L in layers}
         for L, p, q in turn:
             self.mm[L][p, q] = eight_ways.length(P[p], Q[q])
+        self._pieces = {}
 
     def passages(self, _k):
         return np.zeros((0, 4)), None, None, np.zeros(0)
@@ -1275,6 +1276,19 @@ class Over:
                 odd, stand = lane_ways.gone_over(pts[:-1], pts[1:], np.asarray(line, float), self.sides)
                 hit[p, q] = odd.sum() % 2 or stand.any()
         return hit
+
+    def meets(self, L, hit, round_=False):
+        """Between.meets, of these ways: [p, q]: does a straight piece of the way there answer yes to `hit`. None: no way does"""
+        if L not in self._pieces:
+            its = [(p, q, self.points(L, p, q)) for on, p, q in self.turn if on == L]
+            self._pieces[L] = its and ([p for p, _q, _pts in its], [q for _p, q, _pts in its], np.concatenate([pts[:-1] for *_at, pts in its]), np.concatenate([pts[1:] for *_at, pts in its]),
+                                       np.cumsum([0] + [len(pts) - 1 for *_at, pts in its])[:-1])
+        if round_ or not self._pieces[L]:
+            return None
+        p, q, a, b, at = self._pieces[L]
+        got = np.zeros(self.mm[L].shape, bool)
+        got[p, q] = np.logical_or.reduceat(hit(a, b), at)
+        return got if got.any() else None
 
 
 def gap_across(x, S, P, Q, bus, nets, every_side, copper):

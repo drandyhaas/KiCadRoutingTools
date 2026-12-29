@@ -10,7 +10,7 @@ at whatever angle the two happened to stand. This pins:
    directions itself;
 2. eight_ways.drawn, tracks: a step a hair off its direction runs straight but for a jog in its middle, one track a straight run, its ends where they were;
 3. pairs.end_legs: a pair's legs from its tips to where the router takes over, each piece in one of the eight directions, no turn over 45 degrees, no nearer each other than they may;
-4. one_sides.Over: the ways over from one lattice to the next, by the turns that are clear, none where none is.
+4. one_sides.Over: the ways over from one lattice to the next, by the turns that are clear, none where none is; asked what lies across them as a lane's ways between two parts are.
 (The field as it is drawn: tests/test_622_group_one_queue.py #10. The ways of a pad: tests/test_622_lattice_pad_agents.py #6.)
 """
 import math
@@ -92,6 +92,14 @@ check('4. a way over by its turn, one that needs none, none where none is clear'
 check('4. ...as long as it is drawn', (round(float(W.length('F.Cu')[0, 0]), 6), bool(W.length('F.Cu')[0, 1] >= lane_ways.NONE), bool((W.length('F.Cu', True) >= lane_ways.NONE).all())),
       (round(long([(0, 0), (0.1, 0.1), (0.2, 0.1)]), 6), True, True))
 check('4. ...met by a line across it', W.cross('F.Cu', np.array([[0.15, 0.0, 0.15, 0.2]])).tolist(), [[True, False], [False, False]])
+meets = lambda L, hit, r=False: (lambda got: None if got is None else got.tolist())(W.meets(L, hit, r))           # noqa: E731
+check('4. ...asked as a lane\'s ways between two parts are, what lies across it or stands beside it: the way it is, whichever of its pieces',
+      [meets('F.Cu', lane_ways.lies_across(np.array([[0.15, 0.0, 0.15, 0.2]]))), meets('F.Cu', lane_ways.lies_across(np.array([[0.0, 0.1, 0.1, 0.0]]))), meets('B.Cu', lane_ways.lies_across(np.array([[0.1, 0.3, 0.1, 0.5]]))),
+       meets('F.Cu', lane_ways.runs_beside(np.array([[0.2, 0.15]]), np.array([0.06]))), meets('F.Cu', lane_ways.runs_beside(np.array([[0.2, 0.15]]), np.array([0.04])))],
+      [[[True, False], [False, False]], [[True, False], [False, False]], [[False, False], [False, True]], [[True, False], [False, False]], None])
+check('4. ...none where nothing does, nor of a way round', (meets('B.Cu', lane_ways.lies_across(np.array([[0.1, 0.0, 0.1, 0.2]]))), meets('F.Cu', lane_ways.lies_across(np.array([[0.15, 0.0, 0.15, 0.2]])), True)), (None, None))
+least = SI.Passing(W, []).least('F.Cu', [], [(2.0, [((7,), np.array([[0.15, 0.0, 0.15, 0.2]]), lane_ways.lies_across)])])
+check('4. ...so what a way there puts off is told of all of them at once', [round(float(v), 6) for v in np.asarray(least)[0]], [2.0, SI.OS.SHUT])
 check('4. ...a point every tenth of a millimetre', max(math.dist(a, b) for a, b in zip(W.drawn('F.Cu', 0, 0), W.drawn('F.Cu', 0, 0)[1:])) <= 0.15)
 
 print('FAIL: ' + '; '.join(BAD) if BAD else 'PASS: no track at an odd angle')
