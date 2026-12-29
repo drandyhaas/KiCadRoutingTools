@@ -394,7 +394,11 @@ benchmark is. `set1monster`, `set2monster` and `set3monster`
 hold boards too heavy for an ordinary set (what `validate_candidate.py` tiers
 `monster`: more than 8 copper layers or 500+ footprints), and set3monster also
 takes a board whose replay is too slow for one (set25's spartan6_4layer, ~2.7 h
-of route steps). Every set `N` has its
+of route steps). From set34 on a set is a **blind draw** of about 40 finished
+boards from GitHub, picked by rules and a seed fixed before the first search and
+never by how hard they look: each is run once as a test on boards nobody had
+worked on, then it joins the corpus (`fetch_setN.py`'s docstring says when it was
+drawn and from how many). Every set `N` has its
 `manifest_setN.json`, `fetch_setN.py` and `prep_setN.sh` here; RUNBOOK →
 "Building a board set" is the recipe. The first four:
 

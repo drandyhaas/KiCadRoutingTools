@@ -286,6 +286,28 @@ SET_BLURB = {
         "set matches it: 0001/0002 (an autosave copy), 0048/0051 and 0049/0050\n"
         "(Pimoroni variants) score 1.0 against each other."
     ),
+    "set34": (
+        "set34 is the first BLIND DRAW (2026-12-28): 40 finished boards from GitHub that\n"
+        "nobody here had used, routed once as a test on boards the router was never\n"
+        "tuned to, before anybody developed on them.\n"
+        "\n"
+        "Rules and 168 search words of all fields were written down before the first\n"
+        "search and nobody asked how hard a board looks. 16170 repositories found; 7675\n"
+        "left that are no fork, changed since 2023, state an open licence and are named\n"
+        "nowhere here; the first 2000 in an order given by the seed 20261228 were looked\n"
+        "into, and of each one board with a project beside it was drawn by the same seed\n"
+        "(1321). Kept were those of KiCad 6 to 10 with 30 parts or 40 nets, a closed\n"
+        "outline, at least 95 percent of the joins made by KiCad's own check, and neither\n"
+        "the name nor the content (parts and nets, dedupe_score, schematic symbols) of a\n"
+        "board of ours. From them the seed drew 15 small boards (under 300 pads on nets),\n"
+        "15 middle ones (to 1000) and 10 large ones, at most two an owner; none was\n"
+        "swapped.\n"
+        "\n"
+        "2 to 20 layers, 11 boards with a .kicad_dru. Three are of the monster kind and\n"
+        "stay, because a draw is a draw: benchpower (1085 footprints), tdab_eeg_board\n"
+        "(616) and pcie_accel_20l_rev03 (20 layers). Every source is pinned to a commit\n"
+        "and every licence is the one its repository states (manifest: license)."
+    ),
 }
 
 def fetch_pro(raw_url, dest):
@@ -388,7 +410,7 @@ for s in sorted(by_set):
             "has_kicad_pro": got_pro,
             "tier": b["tier"], "packages": TIER_PKG.get(b["tier"], "?"),
             "lane": b.get("lane", ""),
-            "license": "see repo", "short_name": b["name"], "note": b["note"] or b["repo"],
+            "license": b.get("license", "see repo"), "short_name": b["name"], "note": b["note"] or b["repo"],
         })
         mapping.append((b["name"], slug))
     json.dump(manifest, open(STRESS_TESTS / f"manifest_{s}.json", "w"), indent=2)

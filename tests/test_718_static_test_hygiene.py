@@ -725,7 +725,7 @@ _DECLARED_BASELINE_COUNT = 8
 #: says what the shape actually is.
 _NOT_A_BASELINE = (
     (r'tests/stress/manifest_set\d+(monster)?\.json$',
-     'stress-corpus manifests -- set1..set33 and the three `monster` sets: '
+     'stress-corpus manifests -- set1 on and the three `monster` sets: '
      'they name the boards to fetch and record nothing'),
     (r'tests/stress/corpus_rules\.json$',
      'where the custom rules files of those boards are to be fetched from '
