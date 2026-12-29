@@ -309,7 +309,7 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
     if was.open is None:
         return text, {**did, 'left': 'no KiCad to fill it'}
     layers, chosen, thin = list(dict.fromkeys(l for _u, l, _c, _t in its)), {u: c for u, _l, c, _t in its}, {l: t for _u, l, _c, t in its}
-    most, asks, stands, way = least_gaps(pcb, board), list(layers), {l: was for l in layers}, None
+    most, asks, stands, way, last = least_gaps(pcb, board), list(layers), {l: was for l in layers}, None, (None, was)
     holds = lambda run: run.open is not None and run.open <= was.open                                        # noqa: E731
     words = {l: {l, *re.findall(r'\(\d+ "%s" \w+ "([^"]+)"' % re.escape(l), text)} for l in layers}          # (a board may have words of its own for its layers)
     # (what a layer gives up depends on its own distance alone: one fill tells it for all of them, and the next is asked for those alone that gave up something)
@@ -319,6 +319,7 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
             continue
         say('How far the ground may stand off...')
         run = ask(drawn(text, way), near=True)
+        last = way, run
         gone = lost({l: was for l in asks}, run, {l: max(way[u] - c for u, l_, c, _t in its if l_ == l) for l in asks}, thin) if run.open is not None else asks
         # (nor may the pour break the distance it is given: of two pads on one place KiCad's fill stands off one alone, and too near to the other where that one has a smaller clearance of its own)
         gone = {*gone, *(l for l in asks if any(run.near[w] > was.near[w] for w in words[l]))}
@@ -353,7 +354,7 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
         # (a pad may lose its last hold where no piece of note goes. Were it not the spokes: all layers go to the farthest distance at which it holds, and those that no missing link
         # names back to where they were, if it holds then too. KiCad names the pad, and the pour nearest to it on whatever layer; the pour alone: then it is the layer with a
         # piece cut off that holds a pad)
-        run = ask(drawn(text, chosen))
+        run = last[1] if last[0] == chosen else ask(drawn(text, chosen))
         if run.open is not None and not holds(run):
             named = [l for l in layers if any(run.ends.get(w) for w in words[l]) or words[l] & set(run.ends) and cut_off(pcb, ids, l, run)]
             ways = [w for d in DISTANCES[1:] for w in [{u: max(c, min(chosen[u], d)) for u, _l, c, _t in its}] if w != chosen]
