@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple, Dict, Set, Union
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 import env_knobs
 import numpy as np
 from collections import OrderedDict
@@ -5516,11 +5517,15 @@ def _pad_dist_le_batch(xs, ys, pad, tol):
             x2, y2 = np.roll(x1, -1), np.roll(y1, -1)
             ex, ey = x2 - x1, y2 - y1
             len_sq = ex * ex + ey * ey
+            # (none past the box round this polygon is in it or that near to it)
+            far = tol + 1e-6
+            in_box = np.flatnonzero((xs >= x1.min() - far) & (xs <= x1.max() + far) & (ys >= y1.min() - far) & (ys <= y1.max() + far))
             # Chunk the (points x edges) broadcasts to bound temporaries.
             _B = 8192
-            for s in range(0, xs.size, _B):
-                px = xs[s:s + _B, None]
-                py = ys[s:s + _B, None]
+            for s in range(0, in_box.size, _B):
+                its = in_box[s:s + _B]
+                px = xs[its, None]
+                py = ys[its, None]
                 # Even-odd ray cast, the scalar _point_in_poly comparisons
                 # (its (i, j=i-1) vertex pairs are this same edge set).
                 cond = (y1[None, :] > py) != (y2[None, :] > py)
@@ -5539,7 +5544,7 @@ def _pad_dist_le_batch(xs, ys, pad, tol):
                 ddx = apx - t * ex[None, :]
                 ddy = apy - t * ey[None, :]
                 d2 = (ddx * ddx + ddy * ddy).min(axis=1)
-                out[s:s + _B] |= inside | (d2 <= tol_sq)
+                out[its] |= inside | (d2 <= tol_sq)
         return out
     # Rounded/rect/circle/oval path, the scalar point_to_pad_distance tail.
     if pad.shape in ('circle', 'oval'):
@@ -5621,10 +5626,7 @@ def _compute_net_tie_corridors(pcb_data, config, coord):
     (`_tie_corridor_key`): a rescue run rebuilds its maps hundreds of times
     with the same tie pads and rules, and each rebuild re-measured every
     corridor (160 s of a 600 s route step on a board with custom-pad net
-    ties). The result is read, never edited, by the base build. Each corridor's
-    cells are held as the sorted packed keys `_assemble_net_tie_lifts` reads
-    them as ((gx << 32) + gy): a set of tuples per entry was most of the
-    memo's memory."""
+    ties). The result is read, never edited, by the base build."""
     try:
         key = _tie_corridor_key(pcb_data, config, coord)
     except Exception:                                          # noqa: BLE001
@@ -5633,18 +5635,44 @@ def _compute_net_tie_corridors(pcb_data, config, coord):
     if hit is not None:
         _TIE_CORRIDOR_MEMO.move_to_end(key)
         return hit
-    out = {n: {pid: _pack_tie_cells(cells) for pid, cells in e.items()}
-           for n, e in _compute_net_tie_corridors_impl(pcb_data, config, coord).items()}
+    out = _compute_net_tie_corridors_impl(pcb_data, config, coord)
     _TIE_CORRIDOR_MEMO[key] = out
     while len(_TIE_CORRIDOR_MEMO) > 64:
         _TIE_CORRIDOR_MEMO.popitem(last=False)
     return out
 
 
-def _pack_tie_cells(cells):
-    """A corridor's (gx, gy) cells as sorted packed int64 keys."""
-    return np.sort(np.fromiter(((gx << 32) + gy for gx, gy in cells),
-                               dtype=np.int64, count=len(cells)))
+def _packed(gx, gy):
+    """cells as int64 keys"""
+    return (np.asarray(gx, dtype=np.int64) << 32) + np.asarray(gy, dtype=np.int64)
+
+
+def _unpacked(keys):
+    """(gx, gy) of those"""
+    gy = ((keys + 2 ** 31) & 0xffffffff) - 2 ** 31
+    return (keys - gy) >> 32, gy
+
+
+class _TieCorridor:
+    """The cells past a net tie's partner pad where a net's copper may stand: all of a box of the grid, (x0, y0, x1, y1), but the ones `shut` (_packed,
+    sorted, no two the same). (Held so: the box of a printed antenna has six million cells, its tie shuts a few thousand)"""
+
+    def __init__(self, box, shut):
+        self.box, self.shut = box, shut
+
+    def holds(self, gx, gy):
+        x0, y0, x1, y1 = self.box
+        return (gx >= x0) & (gx <= x1) & (gy >= y0) & (gy <= y1) & ~np.isin(_packed(gx, gy), self.shut)
+
+    def __len__(self):
+        x0, y0, x1, y1 = self.box
+        return (x1 - x0 + 1) * (y1 - y0 + 1) - len(self.shut)
+
+    def __iter__(self):
+        x0, y0, x1, y1 = self.box
+        gx, gy = (c.ravel() for c in np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1), indexing='ij'))
+        on = self.holds(gx, gy)
+        return zip(gx[on].tolist(), gy[on].tolist())
 
 
 def _compute_net_tie_corridors_impl(pcb_data, config, coord):
@@ -5678,11 +5706,11 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
     against the near one: one set of cells for both took the near one's
     keep-out off as well, and a track was laid along it, a short.
 
-    Returns {tied_net_id: {id(partner pad): set[(gx,gy)]}}.
+    Returns {tied_net_id: {id(partner pad): _TieCorridor}}.
     """
     corridors: Dict[int, dict] = {}
     try:
-        from check_drc import (net_tie_contact_point, pad_copper_gap, tie_contact_on_edge,
+        from check_drc import (net_tie_contact_points, pad_copper_gap, tie_contact_on_edge,
                                KICAD_DRC_EPSILON_MM, NET_TIE_CONTACT_EPS)
     except Exception:
         return corridors
@@ -5705,22 +5733,15 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                           else config.track_width / 2)
                 entry = corridors.setdefault(own.net_id, {})
                 pads_of_net = [p for p in members if p.net_id == own.net_id]
-                found, shut = [], set()         # [(partner, the cells open past it, those beside the own pad)], the cells kept shut
+                found = []              # [(partner, the box round it, the cells near it that are shut, those of the rest beside the own pad)]
                 for partner in partners:
                     pex = partner.size_x / 2 + partner.size_y / 2
                     x0, x1 = partner.global_x - pex, partner.global_x + pex
                     y0, y1 = partner.global_y - pex, partner.global_y + pex
-                    # Candidate cells: everything a stamp of this partner's
+                    # The box: everything a stamp of this partner's
                     # copper could have blocked (bbox + keep-out reach + 1).
                     reach = half_w + config.clearance + coord.grid_step
-                    gx0, gy0 = coord.to_grid(x0 - reach, y0 - reach)
-                    gx1, gy1 = coord.to_grid(x1 + reach, y1 + reach)
-                    xs = np.arange(gx0, gx1 + 1, dtype=np.int32)
-                    ys = np.arange(gy0, gy1 + 1, dtype=np.int32)
-                    GX, GY = np.meshgrid(xs, ys)
-                    cxm = GX.ravel() * coord.grid_step
-                    cym = GY.ravel() * coord.grid_step
-                    ok = np.ones(cxm.shape, dtype=bool)
+                    box = (*coord.to_grid(x0 - reach, y0 - reach), *coord.to_grid(x1 + reach, y1 + reach))
                     # #1728: the waiver is LOCAL. A cell inside the partner
                     # stamp's reach is lifted only when the partner point its
                     # copper meets (or grazes) lies on the own pad, as the
@@ -5732,49 +5753,80 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                             config.obstacle_clearance(partner.net_id), partner)
                     except Exception:                         # noqa: BLE001
                         _pcl = config.clearance
-                    _near_idx = np.flatnonzero(_pad_dist_le_batch(
-                        cxm, cym, partner, half_w + _pcl + coord.grid_step))
-                    beside = np.zeros(cxm.shape, dtype=bool)
-                    if _near_idx.size and pad_copper_gap(own, partner) > NET_TIE_CONTACT_EPS:
-                        ok[_near_idx] = False       # (no point of the partner lies on the own pad)
-                    elif _near_idx.size:
-                        _cp = np.array([net_tie_contact_point(partner, cxm[i], cym[i])
-                                        for i in _near_idx], dtype=np.float64)
+                    within = half_w + _pcl + coord.grid_step
+                    gx, gy = _cells_near_pad(partner, within, box, coord)
+                    ok, beside = np.zeros(gx.shape, dtype=bool), np.zeros(gx.shape, dtype=bool)
+                    if gx.size and not pad_copper_gap(own, partner) > NET_TIE_CONTACT_EPS:     # (else no point of the partner lies on the own pad)
+                        cx, cy = gx * coord.grid_step, gy * coord.grid_step
+                        # (the point of the partner nearest to a cell is no farther off it than `within`: on the own pad
+                        # only where the cell is as near that pad)
+                        _by_own = np.flatnonzero(_pad_dist_le_batch(cx, cy, own, within + 1e-3))
+                        _cp = net_tie_contact_points(partner, cx[_by_own], cy[_by_own])
                         # (at a rectangle this very point is KiCad's question; at the other
                         # shapes it asks where the track goes on to: net_tie_contacts)
-                        ok[_near_idx[~_pad_dist_le_batch(_cp[:, 0], _cp[:, 1], own, KICAD_DRC_EPSILON_MM if tie_contact_on_edge(partner)
-                                                         else NET_TIE_CONTACT_EPS)]] = False
+                        ok[_by_own] = _pad_dist_le_batch(_cp[:, 0], _cp[:, 1], own, KICAD_DRC_EPSILON_MM if tie_contact_on_edge(partner)
+                                                         else NET_TIE_CONTACT_EPS)
                         if not tie_contact_on_edge(partner):
-                            _on = np.zeros(_near_idx.shape, dtype=bool)
+                            _on = np.zeros(gx.shape, dtype=bool)
                             for p in pads_of_net:
-                                _on |= _pad_dist_le_batch(cxm[_near_idx], cym[_near_idx], p, KICAD_DRC_EPSILON_MM)
-                            beside[_near_idx[~_on]] = True
-                    cells = lambda which: set(zip(GX.ravel()[which].tolist(), GY.ravel()[which].tolist()))      # noqa: E731,B023
-                    found.append((partner, cells(ok & ~beside), cells(ok & beside)))
-                    shut |= cells(_near_idx) - found[-1][1]
-                boxed_in = not _tie_way_out(coord.to_grid(own.global_x, own.global_y), shut)
-                for partner, at, beside in found:
-                    if boxed_in:
-                        at |= beside
-                    if at:
-                        entry.setdefault(id(partner), set()).update(at)
+                                _on |= _pad_dist_le_batch(cx, cy, p, KICAD_DRC_EPSILON_MM)
+                            beside = ok & ~_on
+                    keys = _packed(gx, gy)
+                    found.append((partner, box, keys[~ok], keys[beside]))
+                boxed_in = not _tie_way_out(coord.to_grid(own.global_x, own.global_y), np.concatenate([k for f in found for k in f[2:]]))
+                for partner, box, shut, beside in found:
+                    if not boxed_in:
+                        shut = np.concatenate([shut, beside])
+                    before = entry.get(id(partner))         # (another pad of this net: open past one of them is open)
+                    way = _TieCorridor(box, np.unique(shut) if before is None else np.intersect1d(before.shut, shut))
+                    if len(way):
+                        entry[id(partner)] = way
     return {n: e for n, e in corridors.items() if e}
 
 
+def _cells_near_pad(pad, within, box, coord):
+    """(gx, gy): the cells of that box, (x0, y0, x1, y1), whose middle is no farther than `within` off the pad's copper; a pad drawn as polygons is asked
+    about one after the other, each round itself alone"""
+    x0, y0, x1, y1 = box
+    parts = [None]
+    if getattr(pad, 'polygons', None):
+        parts = [p for p in pad.polygons if len(p) > 1]
+    out = [np.zeros(0, dtype=np.int64)]
+    for part in parts:
+        i0, j0, i1, j1 = box
+        if part is not None:
+            low, high = np.min(part, axis=0) - within, np.max(part, axis=0) + within
+            (i0, j0), (i1, j1) = coord.to_grid(*low), coord.to_grid(*high)
+            i0, j0, i1, j1 = max(x0, i0 - 1), max(y0, j0 - 1), min(x1, i1 + 1), min(y1, j1 + 1)
+        gx, gy = (c.ravel() for c in np.meshgrid(np.arange(i0, i1 + 1), np.arange(j0, j1 + 1), indexing='ij'))
+        near = _pad_dist_le_batch(gx * coord.grid_step, gy * coord.grid_step, pad if part is None else SimpleNamespace(polygons=[part]), within)
+        out.append(_packed(gx[near], gy[near]))
+    return _unpacked(np.unique(np.concatenate(out)))
+
+
 def _tie_way_out(start, shut) -> bool:
-    """Whether a search begun at the cell START gets past the last of the cells its tie keeps SHUT"""
-    if not shut:
+    """Whether a search begun at the cell START gets past the last of the cells its tie keeps `shut` (_packed)"""
+    if not len(shut):
         return True
-    (x0, x1), (y0, y1) = ((min(c[k] for c in shut), max(c[k] for c in shut)) for k in (0, 1))
-    seen, todo = {start}, [start] if start not in shut else []
+    gx, gy = _unpacked(shut)
+    x0, y0 = int(gx.min()) - 1, int(gy.min()) - 1
+    cells = np.full((int(gx.max()) - x0 + 2, int(gy.max()) - y0 + 2), 2, dtype=np.uint8)       # (the frame round them: past the last)
+    cells[1:-1, 1:-1] = 0
+    cells[gx - x0, gy - y0] = 1                                                                 # (shut, or been there)
+    x, y = start[0] - x0, start[1] - y0
+    if not (0 <= x < cells.shape[0] and 0 <= y < cells.shape[1]) or cells[x, y]:
+        return not (0 <= x < cells.shape[0] and 0 <= y < cells.shape[1]) or cells[x, y] == 2
+    row = cells.shape[1]
+    cells, todo = bytearray(cells.tobytes()), [x * row + y]
+    steps = [i * row + j for i in (-1, 0, 1) for j in (-1, 0, 1) if i or j]
     while todo:
-        x, y = todo.pop()
-        if not (x0 <= x <= x1 and y0 <= y <= y1):
-            return True
-        for c in ((x + i, y + j) for i in (-1, 0, 1) for j in (-1, 0, 1)):
-            if c not in seen and c not in shut:
-                seen.add(c)
-                todo.append(c)
+        at = todo.pop()
+        for d in steps:
+            if not cells[at + d]:
+                cells[at + d] = 1
+                todo.append(at + d)
+            elif cells[at + d] == 2:
+                return True
     return False
 
 
@@ -5791,12 +5843,8 @@ def _assemble_net_tie_lifts(corridors, recorded, layer_map):
             cells = entry.get(key)
             if cells is None or not len(arr):
                 continue
-            # Item 13: packed-int membership instead of a tuple-set probe per row
-            # (the memo hands the cells over packed already).
-            packed_cells = (cells if isinstance(cells, np.ndarray)
-                            else _pack_tie_cells(cells))
             a = np.asarray(arr, dtype=np.int64)
-            mask = np.isin((a[:, 0] << 32) + a[:, 1], packed_cells)
+            mask = cells.holds(a[:, 0], a[:, 1])
             if mask.any():
                 lifts.setdefault(net_id, []).append(arr[mask])
     return lifts

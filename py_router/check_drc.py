@@ -3161,13 +3161,7 @@ def net_tie_contact_point(partner_pad, px, py):
         if point_to_pad_distance(px, py, partner_pad) <= 0:
             return (px, py)
 
-        def on(a, b):
-            dx, dy = b[0] - a[0], b[1] - a[1]
-            d2 = dx * dx + dy * dy
-            k = min(1.0, max(0.0, ((px - a[0]) * dx + (py - a[1]) * dy) / d2)) if d2 else 0.0
-            return a[0] + k * dx, a[1] + k * dy
-        return min((on(a, b) for poly in partner_pad.polygons for a, b in zip(poly, [*poly[1:], poly[0]])),
-                   key=lambda q: math.dist(q, (px, py)))
+        return _nearest_on([(a, b) for poly in partner_pad.polygons for a, b in zip(poly, [*poly[1:], poly[0]])], px, py)
     rot = getattr(partner_pad, 'rect_rotation', 0.0) or 0.0
     dx, dy = px - partner_pad.global_x, py - partner_pad.global_y
     if rot:
@@ -3184,6 +3178,40 @@ def net_tie_contact_point(partner_pad, px, py):
         return (partner_pad.global_x + qx * c - qy * s,
                 partner_pad.global_y + qx * s + qy * c)
     return (partner_pad.global_x + qx, partner_pad.global_y + qy)
+
+
+def net_tie_contact_points(partner_pad, xs, ys):
+    """net_tie_contact_point of many points at once, (N, 2): the same points. (Of a pad drawn as polygons the edges as near as the nearest are found
+    for all of them together, and those few are asked one by one)"""
+    import numpy as np
+    from obstacle_map import _pad_dist_le_batch
+    points = list(zip(np.asarray(xs, dtype=float).tolist(), np.asarray(ys, dtype=float).tolist()))
+    polygons = getattr(partner_pad, 'polygons', None)
+    if not polygons or not points:
+        return np.array([net_tie_contact_point(partner_pad, *q) for q in points], dtype=float).reshape(-1, 2)
+    edges = [(a, b) for poly in polygons for a, b in zip(poly, [*poly[1:], poly[0]])]
+    (ax, ay), (bx, by) = (np.array([e[k] for e in edges], dtype=float).T for k in (0, 1))
+    dx, dy = bx - ax, by - ay
+    d2 = np.where(dx * dx + dy * dy, dx * dx + dy * dy, 1.0)
+    out, on_it = [], _pad_dist_le_batch(xs, ys, partner_pad, 0.0).tolist()
+    for s in range(0, len(points), 1024):
+        q = np.array(points[s:s + 1024])
+        px, py = q[:, :1], q[:, 1:]
+        k = np.clip(((px - ax) * dx + (py - ay) * dy) / d2, 0.0, 1.0)
+        off = np.hypot(ax + k * dx - px, ay + k * dy - py)
+        for (x, y), near, on in zip(points[s:s + 1024], off <= off.min(axis=1, keepdims=True) + 1e-9, on_it[s:s + 1024]):
+            out.append((x, y) if on else _nearest_on([edges[e] for e in np.flatnonzero(near)], x, y))
+    return np.array(out, dtype=float)
+
+
+def _nearest_on(edges, px, py):
+    """the point of those edges, [(a, b)], nearest to (px, py); of several as near the first"""
+    def on(a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        d2 = dx * dx + dy * dy
+        k = min(1.0, max(0.0, ((px - a[0]) * dx + (py - a[1]) * dy) / d2)) if d2 else 0.0
+        return a[0] + k * dx, a[1] + k * dy
+    return min((on(a, b) for a, b in edges), key=lambda q: math.dist(q, (px, py)))
 
 
 def tie_contact_on_edge(partner_pad) -> bool:

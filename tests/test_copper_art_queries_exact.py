@@ -469,8 +469,7 @@ def test_tie_memo(pcb):
     a = om._compute_net_tie_corridors(work, cfg, coord)
     b = om._compute_net_tie_corridors(work, cfg, coord)
     def norm(c):
-        return {(k, pad): sorted((cells if hasattr(cells, 'dtype') else om._pack_tie_cells(cells)).tolist())
-                for k, v in c.items() for pad, cells in v.items()}
+        return {(k, pad): sorted(cells) for k, v in c.items() for pad, cells in v.items()}
     check("tie memo: the corridors the build computes", norm(a) == norm(ref) and bool(ref),
           f"{sum(len(cells) for v in ref.values() for cells in v.values())} cells")
     check("tie memo: a second build is served the same result", b is a)
