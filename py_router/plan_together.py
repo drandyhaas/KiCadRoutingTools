@@ -1444,13 +1444,13 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     drawn_in = copper_keepout_gate(pcb)
     joints = _idle_joints(pcb, config)
 
-    dear = {}                                     # {the ground that nets pay for: dearer's answer, and what it was read from}
+    dear = {}                                     # {the ground that nets pay for: dearer's answer, what it was read from, and `both` tables}
     pays = {}                                     # {a net's id: which of these is its}
 
     def dearer(nid):
         """how much dearer a step on each cell is to the net NID and a via at each place, for the ground it pays for
         (net_keepouts.priced): (the cells' table, the places', of numbers that stand for a price; the prices of a step by them, of
-        a via); None where there is none"""
+        a via; the cells' table and the places' of that price with the history on it, for the crate: `history_is`); None where there is none"""
         if nid not in pays:
             from net_keepouts import priced
             its = priced(pcb, (nid,), config) if bound_here else []
@@ -1460,21 +1460,38 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 for k_, (cells, places, _price) in enumerate(its, 1):        # (the dearer last; a via is a mm of track there)
                     steps[tables._cells(cells, False)] = vias_[tables._cells(places, True)] = k_
                 by = np.asarray([0.0] + [price for _cells, _places, price in its])
-                dear[key] = (steps, vias_, by, by / via_mm), its
+                more = steps, vias_, by, by / via_mm
+                dear[key] = (*more, *(() if fast is None else (HIST_A + by[steps], VHIST_A + (by / via_mm)[vias_]))), its
         return dear[pays[nid]][0] if pays[nid] else None
 
-    lent = {}                                     # {a name: the table of the board's size that `part` fills}
+    def history_is(cells, their, places=NOTHING, theirs=0.0):
+        """THE HISTORY OF CELLS AND PLACES, what a search pays for what was fought over there: from now on it is THEIR, of the places THEIRS. It goes on
+        the tables of those who pay for ground besides at once: summed anew for each search of such a net, over all its window, it took as long as the
+        searches, on a board with two sides of a barrier and 780 nets"""
+        HIST_A[cells], VHIST_A[places] = their, theirs
+        for (steps, vias_, by, by_via, both, both_via), _its in dear.values():
+            both[cells], both_via[places] = HIST_A[cells] + by[steps[cells]], VHIST_A[places] + by_via[vias_[places]]
 
-    def part(name, kind, win, fill):
+    def fought_over(on):
+        """the cells and places ON ('v', the place) dearer by one from now on"""
+        for u in on:
+            hist[u] = hist.get(u, 0.0) + 1.0
+        if fast is not None and on:
+            cells, places = [u for u in on if not isinstance(u, tuple)], [u for u in on if isinstance(u, tuple)]
+            history_is(cells, [hist[u] for u in cells], [i for _v, i in places], [hist[u] for u in places])
+
+    lent = []                                     # [the table of the board's size that `in_window` fills]
+
+    def in_window(win, theirs, who):
         """A TABLE THAT ONE NET'S SEARCH READS, for the crate, which takes tables of the board's size and reads of them its window and a
-        cell round it (`win`): that part filled by `fill(the part, the same part of a table of the board's)`, in the one table there is
-        by this name. One for each net was, on a board of 15 million cells, some gigabytes, and as many seconds"""
+        cell round it (`win`): WHO of the numbers THEIRS, in that part of the one table there is. One for each net was, on a board of 15
+        million cells, some gigabytes, and as many seconds"""
         wi0, wj0, wi1, wj1 = win
-        if name not in lent:
-            lent[name] = np.zeros((1 if name == 'places' else nL) * N, dtype=kind)
+        if not lent:
+            lent.append(np.zeros(nL * N, dtype=np.int32))
         at = lambda a: a.reshape(-1, H, W)[:, max(wj0 - 1, 0):wj1 + 2, max(wi0 - 1, 0):wi1 + 2]                 # noqa: E731
-        fill(at(lent[name]), at)
-        return lent[name]
+        np.take(who, at(theirs), out=at(lent[0]), mode='clip')
+        return lent[0]
 
     off_own = {}                                  # {a net's id: the places of its vias --same-net-pad-clearance closes}
 
@@ -1505,7 +1522,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         if fast is not None:
             was = OWN_A[u].copy(), HIST_A[u].copy()
             OWN_A[u] = nid
-            HIST_A[u] += OVERLAID_PAD_COST
+            history_is(u, was[1] + OVERLAID_PAD_COST)
         else:
             was = [(OWN[k], hist.get(k)) for k in u.tolist()]
             for k, (_o, v) in zip(u.tolist(), was):
@@ -1514,7 +1531,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             yield
         finally:
             if fast is not None:
-                OWN_A[u], HIST_A[u] = was
+                OWN_A[u] = was[0]
+                history_is(u, was[1])
             else:
                 for k, (o, v) in zip(u.tolist(), was):
                     OWN[k] = o
@@ -1927,14 +1945,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         for t in its:
             lift(t, -1)
         was, vwas = HIST_A[cells].copy(), VHIST_A[at].copy()
-        HIST_A[cells], VHIST_A[at] = KIN - 1.0, KIN - 1.0
+        history_is(cells, KIN - 1.0, at, KIN - 1.0)
         cheapest[0] = KIN - 1.0
         s['kin_vias'] = set(at)
         try:
             return search_own(s, pf, first, hold)
         finally:
             cheapest[0] = 0.0
-            HIST_A[cells], VHIST_A[at] = was, vwas
+            history_is(cells, was, at, vwas)
             for t in its:
                 lift(t, +1)
 
@@ -2170,13 +2188,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         tick()
         more = dearer(nid)
         if fast is not None:
-            steps, places, room_ = HIST_A, VHIST_A, None
-            if more is not None:
-                steps = part('steps', np.float64, win, lambda to, at: np.add(at(HIST_A), more[2][at(more[0])], out=to))
-                places = part('places', np.float64, win, lambda to, at: np.add(at(VHIST_A), more[3][at(more[1])], out=to))
+            (steps, places), room_ = more[4:] if more else (HIST_A, VHIST_A), None
             if nid in wide:
                 theirs, who, _disc, r_ = tight[wide[nid]]
-                room_ = NO_WALL, part('theirs', np.int32, win, lambda to, at: np.take(who, at(theirs), out=to, mode='clip')), r_
+                room_ = NO_WALL, in_window(win, theirs, who), r_
             return fast(OWN_A, VOWN_A, USE_A, VUSE_A, steps, places, INZ_A, LC_TAP if nid in tapn else LC, W, nid, h, cmin, via_mm * cmin,
                         pf, list(src), list(tgt), list(txy), [], win,
                         room=None if ROOM_A is None else (ROOM_A, NECK, VROOM_A, VIA_NECK),
@@ -2554,14 +2569,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 if on:
                     n_on += 1
                     s['contested'] = s.get('contested', 0) + 1      # (its window the wider: window)
-                for u in on:
-                    hist[u] = hist.get(u, 0.0) + 1.0
-                    if fast is not None:
-                        if isinstance(u, tuple):
-                            VHIST_A[u[1]] = hist[u]
-                        else:
-                            HIST_A[u] = hist[u]
-                    n_sh += 1
+                fought_over(on)
+                n_sh += len(on)
             if low is None or n_on < low:
                 low, low_at = n_on, it
             if best is None or n_on <= best[0]:
@@ -2675,13 +2684,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             if not ask(s, PLACE):
                 continue
             on = shared(s)
-            for u in on:
-                hist[u] = hist.get(u, 0.0) + 1.0
-                if fast is not None:
-                    if isinstance(u, tuple):
-                        VHIST_A[u[1]] = hist[u]
-                    else:
-                        HIST_A[u] = hist[u]
+            fought_over(on)
             foes = foes_of(s)
             if foes and turns[id(s)] >= TURNS * (1 if s.get('tap') else 2):
                 take_up(s)
