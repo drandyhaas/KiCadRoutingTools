@@ -867,8 +867,10 @@ def pads_without_current(pcb_data, net_names, asked=(),
     out (``asked``: the run's width-asked power nets). A net absent from the
     result has no such pad; nor has one of a net class wider than the Default
     class (list_nets.wide_class_nets): the board asks that width of the whole
-    net, a memory's lines too, whatever its pins take. Cached on ``pcb_data``
-    per (nets, asked): the parts do not change during a route step."""
+    net, a memory's lines too, whatever its pins take. On the output of a power
+    stage (list_nets.net_roles) the pin that drives it, typed an output like any
+    signal's, carries the load's current. Cached on ``pcb_data`` per (nets,
+    asked): the parts do not change during a route step."""
     key = (frozenset(net_names), frozenset(asked or ()))
     cache = getattr(pcb_data, _CACHE_ATTR, None)
     if isinstance(cache, dict) and key in cache:
@@ -876,9 +878,11 @@ def pads_without_current(pcb_data, net_names, asked=(),
     components = classified_components(pcb_data, input_file)
     paths = trace_power_paths(pcb_data, components)
     may = nets_that_may_carry_current(components, paths, asked)
-    from list_nets import wide_class_nets
+    from list_nets import NetSigns, net_roles, wide_class_nets
     board = input_file or getattr(pcb_data, 'source_path', None)
     wanted = set(net_names) - (wide_class_nets(pcb_data, board).keys() if board else set())
+    signs = NetSigns(pcb_data)
+    net_roles(pcb_data, signs)
     out: Dict[str, Dict[Tuple[str, str], str]] = {}
     for net in pcb_data.nets.values():
         if net.name not in wanted:
@@ -888,7 +892,7 @@ def pads_without_current(pcb_data, net_names, asked=(),
             if comp is None:
                 continue
             why = pad_current_reason(comp, pad.pad_number, net.name, may)
-            if why is not None:
+            if why is not None and not (net.name in signs.outputs and comp.role in (ComponentRole.CURRENT_SINK, ComponentRole.POWER_SOURCE)):
                 out.setdefault(net.name, {})[(pad.component_ref, pad.pad_number)] = why
     if not isinstance(cache, dict):
         cache = {}

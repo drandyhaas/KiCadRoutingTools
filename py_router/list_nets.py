@@ -1596,12 +1596,15 @@ class NetSigns:
     """What PCB_DATA's parts say of the nets they stand on: the capacitors to
     a ground (`caps`, {net: how many}), the nets on the far side of the
     resistors (`resistors`) and of the inductors and ferrite beads (`coils`),
-    and the parts of more than two pads (`chips`)."""
+    and the parts of more than two pads (`chips`). `net_roles` sets `feeds`,
+    {net: why} of the supplies in series in front of another
+    (small_supplies), and `unsure`, those that may be one or a signal."""
 
     def __init__(self, pcb_data):
         from kicad_parser import non_aperture_pads
         self.grounds = board_grounds(pcb_data)
         self.caps, self.resistors, self.coils, self.chips = {}, {}, {}, set()
+        self.sources, self.feeds, self.unsure, self.outputs, self.recorded, self.carried, self.lines = {}, {}, {}, {}, {}, set(), set()
         for ref, fp in pcb_data.footprints.items():
             pads = copper_pads(non_aperture_pads(fp))
             nets = {p.net_name for p in pads if p.net_name}
@@ -1675,7 +1678,7 @@ class NetSigns:
         return None
 
 
-def net_roles(pcb_data, signs=None):
+def net_roles(pcb_data, signs=None, legs=None):
     """{net name: (role, why)}: WHAT EACH NET IS, the one answer every step
     asks -- the plan of a chain (autoroute.analyze), the step that pours the
     finished board's supplies (poured_supplies), the bus step and the via
@@ -1694,11 +1697,12 @@ def net_roles(pcb_data, signs=None):
       "Net-(U1-EN)", is not the net's own. A leg of a differential pair is
       none, whatever its pins say.
 
-    SIGNS: NetSigns(PCB_DATA), where the caller has read them already."""
+    SIGNS: NetSigns(PCB_DATA), where the caller has read them already. LEGS: the names of the legs of the differential pairs,
+    where find_differential_pairs itself asks (it would ask this)."""
     from poured_supplies import pour_bar
     from small_supplies import small_supplies
     signs = signs or NetSigns(pcb_data)
-    legs = {n for pair in find_differential_pairs(pcb_data) for n in pair}
+    legs = {n for pair in find_differential_pairs(pcb_data) for n in pair} if legs is None else set(legs)
     bar = pour_bar(len(pcb_data.board_info.copper_layers or ()))
     out = {}
     for net in pcb_data.nets.values():
@@ -1723,8 +1727,8 @@ def net_roles(pcb_data, signs=None):
             why = signs.supply(net, bar)
         if why:
             out[name] = ('supply', why)
-    small = small_supplies(pcb_data, signs, out)
-    out.update({n: ('supply', why) for n, why in small.items() if n not in legs})
+    small = small_supplies(pcb_data, signs, out, legs)
+    out.update({n: ('supply', why) for n, why in small.items()})
     return out
 
 

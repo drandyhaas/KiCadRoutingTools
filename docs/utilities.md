@@ -3814,7 +3814,7 @@ pours (`poured_supplies.py`), the bus step and the return-via and
 reference-plane checks what no signal is (`list_nets.power_net_evidence`, which
 adds a net the board draws a pour for), and the last lines of a run which
 supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
-(`supplies`).
+(`supplies`), and the outputs of power stages (`outputs`).
 
 - **A ground**, by its name (`GND`, `AGND`, `VSS`). On a board that names no net
   a ground (`Earth`, a cell's minus) it is the net the ground pins of the most
@@ -3826,14 +3826,42 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
   a signal's; a coil or a ferrite bead to another net; or as many pads as
   designers pour a supply from (17 on four layers, 10 on six, 6 on eight),
   below ten of them three on one part. A smaller net, from 3 pads on, is one
-  when a supply's current runs through it (`small_supplies.py`): when
-  something brings it -- a coil, a bead, a fuse, a diode, a jumper, a switch, a
+  when a supply's current runs through it (`small_supplies.py`): when something
+  brings it -- a coil, a bead, a fuse, a diode, a jumper, a switch, a
   transistor, a connector, a chip's output, a resistor of one ohm at most --
   and a chip's supply pin takes it, or two capacitors hold it and another such
   part passes it on. A larger resistor brings none: what is behind it is a
-  filtered or measured signal, or takes next to nothing. A net with a signal's
-  name of its own is none (`CORE_EN`; `Net-(U1-EN)` is a name KiCad makes of a
-  pin), nor is a leg of a differential pair.
+  filtered or measured signal, or takes next to nothing. So is the line in
+  front of a supply, from 2 pads on: a net a fuse, a bead, a coil or a current
+  sensor joins to one, and a net a diode, a jumper, a switch or a transistor
+  joins to one (never a resistor), where a connector, a battery or the next
+  such part brings the current and nothing on it is a signal's (a chip's pin, a
+  gate, a larger resistor, an LED, a keyboard's row). One that has both stays
+  at a signal's width, and `autoroute.py` names it. And one part, or the name,
+  can give a supply away from 2 pads on: a battery's pole; a socket's supply
+  pin (`VBUS`) with something that takes it; a capacitor of 4.7 uF and more to
+  a ground behind a terminal or a part in series, with nothing of a signal's on
+  the net; a name that begins with a `+` or a voltage (`5V0_SYS`, `3V3_FFC`;
+  `A15_5V` is a signal at that level), or that is a supply's as a whole
+  (`VSYS`, `SERVO_PWR`) between two parts that carry a current. A net with a
+  signal's name of its own is none (`CORE_EN`; `Net-(U1-EN)` is a name KiCad
+  makes of a pin), nor is a leg of a differential pair.
+- **The output of a power stage** (`outputs`; no supply: it gets a supply's
+  width and no pour): a motor's phase, a heater's line, a relay's contact. It
+  is a net with a load on it -- a plug, a coil, a part of two nets of no known
+  kind -- that a transistor switches to a supply or a ground, that several
+  output pins of one chip drive, or one called `OUT`, or whose current runs on
+  through a resistor of one ohm at most; a relay's coil or contact; the net
+  behind a driver's coil; two transistors back to back; and the lines of a plug
+  that has neither a ground nor a supply and is driven by one chip's outputs
+  alone. No gate stands on it, a signal's pin only beside such a resistor or in
+  a half bridge, and no small capacitor leads from it to another part: that
+  couples a signal.
+- **What an agent put on record goes first** ([What the parts
+  are](circuit-record.md): `supply_line`, `power_output`): then these nets and
+  no others are lines in front of a supply and outputs. Without that record
+  they are told by the circuit, as above, and `autoroute.py` says so in a line
+  of its own.
 - **A reference** (`VREF`), by its parts, never by its name: a divider feeds it
   (a resistor to a ground, one to a net with a capacitor, no other and no
   coil), or half its pins on chips are reference pins by their function. It

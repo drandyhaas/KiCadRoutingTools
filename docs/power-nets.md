@@ -33,12 +33,15 @@ How each of the last steps works, and how to run it by itself:
 
 **Which nets are supplies** the tools read off the board: by the net's name, by the parts'
 power pins, by its capacitors, and for a small supply without a telling name by what its
-current runs through, such as a fuse, a ferrite bead or a switch
+current runs through, such as a fuse, a ferrite bead or a switch. So are **the line in front
+of a supply** (from the terminal over the fuse and the protection transistor to the rail) and
+**the outputs of power stages** (a heater's line, a motor's phases, a relay's contacts), which
+carry the same current and have no supply's name
 ([the rules](utilities.md#what-a-net-is-a-ground-a-supply-a-reference)). To see what is taken
-for a supply on your board, and what told it:
+for one on your board, and what told it:
 
 ```bash
-python3 py_router/autoroute.py my_board.kicad_pcb out.kicad_pcb --dry-run    # `supplies` in its AUTOROUTE_ANALYSIS line
+python3 py_router/autoroute.py my_board.kicad_pcb out.kicad_pcb --dry-run    # `supplies` and `outputs` in its AUTOROUTE_ANALYSIS line
 ```
 
 At the end `autoroute.py` names each supply that still lies in tracks narrower than asked.

@@ -1518,7 +1518,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         bus_step = routing_defaults.BUS_STEP
     from kicad_parser import parse_kicad_pcb, pour_zones
     from list_nets import (read_design_rules, effective_floors, wide_class_nets,
-                           find_differential_pairs, net_roles, power_name_kind,
+                           find_differential_pairs, net_roles, power_name_kind, NetSigns,
                            power_pin_parts, power_net_order, route_group_steps)
 
     pcb = parse_kicad_pcb(board)
@@ -1585,8 +1585,13 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # What each net is, by the one rule every step asks (list_nets.net_roles).
     # No reference is a power net: it carries no current, and designers draw
     # it as wide as a signal.
-    roles = net_roles(pcb)
-    real = lambda t: t[1] >= 3 and not t[0].lower().startswith('unconnected-')
+    signs = NetSigns(pcb)
+    roles = net_roles(pcb, signs)
+    real = lambda t: (t[1] >= 3 or t[0] in signs.carried) and not t[0].lower().startswith('unconnected-')
+    if signs.unsure:
+        unsure = sorted(signs.unsure.items())
+        print(f"AUTOROUTE: {len(unsure)} net(s) that may feed a supply and may be a signal stay at a signal's width: "
+              + '; '.join(f'{n} ({why})' for n, why in unsure[:4]) + (' ..' if len(unsure) > 4 else ''), flush=True)
     # ties by name, never by board file order (#1755)
     gnd, supplies = (
         sorted(filter(real, ((n.name, len(n.pads)) for n in pcb.nets.values()
@@ -1752,8 +1757,11 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # (a net its class asks to be wide, below: under --board-rules every one is as wide as its class, a pair has a width of its own)
     by_class = {} if board_rules else {n: q for n, q in sorted(wide_class_nets(pcb, board).items())
                                        if n not in {*power_nets, *pairs, *switch_nodes, *coil_outputs}}
+    # THE OUTPUTS OF POWER STAGES, a motor's, a heater's, a relay's contacts: no supplies, and routed as wide as one
+    outputs = {n: why for n, why in signs.outputs.items()
+               if n not in {*power_nets, *pairs, *switch_nodes, *coil_outputs, *by_class, *(n for n, r in roles.items() if r[0] == 'ground')}}
     globs, unnamed = {}, []
-    for n in dict.fromkeys(plane_nets + power_nets + pairs + switch_nodes + coil_outputs + [*by_class]):
+    for n in dict.fromkeys(plane_nets + power_nets + pairs + switch_nodes + coil_outputs + [*by_class] + [*outputs]):
         g = _glob(n)
         if _selects_exactly(g, n, names):
             globs[n] = g
@@ -1790,8 +1798,8 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # A NET ITS CLASS ASKS TO BE WIDE is routed as wide as that says, as a rail is at its own width: narrower where there is no
     # room, and drawn up to it at the end. (Not one whose width is its impedance: by a tuning profile, or on record)
     from protected_nets import pro_path_for_board, read_impedance_specs
-    by_class = {n: q for n, q in by_class.items() if n in globs and n not in {
-        *(pcb.nets[i].name for i in profiled), *read_impedance_specs(pro_path_for_board(board))}}
+    ohms = {*(pcb.nets[i].name for i in profiled), *read_impedance_specs(pro_path_for_board(board))}
+    by_class, outputs = ({n: q for n, q in nets.items() if n in globs and n not in ohms} for nets in (by_class, outputs))
     if by_class:
         from collections import Counter
         said = Counter(by_class.values())
@@ -1799,6 +1807,14 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
               + ', '.join(f'{c} {w:g} mm ({k})' for (c, w), k in sorted(said.items())), flush=True)
         power_nets += [*by_class]
         widths.update({n: w for n, (_c, w) in by_class.items()})
+    power_nets += [*outputs]
+    widths.update(rail_widths(pcb, [*outputs], board))
+    # (what is told by the circuit alone, where no agent has put it on record)
+    guessed = {**({} if 'supply_line' in signs.recorded else {**signs.sources, **signs.feeds}), **({} if 'power_output' in signs.recorded else signs.outputs)}
+    guessed = sorted((n, why) for n, why in guessed.items() if n in power_nets)
+    if guessed:
+        print(f"AUTOROUTE: {len(guessed)} net(s) carry a supply's or a load's current by what stands on them, nothing on record: "
+              + '; '.join(f'{n} ({why})' for n, why in guessed[:4]) + (' ..' if len(guessed) > 4 else ''), flush=True)
 
     return dict(layers=layers, clearance=clearance, track=track, via=via,
                 drill=drill, fine_via=fine_via, fine_drill=fine_drill,
@@ -1806,7 +1822,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
                 planes=planes, kept_pours=[] if finish else keep,
                 regions=[] if finish else regions,
-                plane_nets=plane_nets, power_nets=power_nets, power_widths=widths, class_nets={n: c for n, (c, _w) in by_class.items()},
+                plane_nets=plane_nets, power_nets=power_nets, power_widths=widths, class_nets={n: c for n, (c, _w) in by_class.items()}, outputs=outputs,
                 switch_nodes=switch_nodes, coil_outputs=coil_outputs, layer_costs=layer_costs, supply_layers=supply_layers,
                 parts=parts, grid=grid,
                 # the fine-pitch parts whose fanout must end every escape on
@@ -1901,7 +1917,7 @@ def of_the_shipped(board, a, given, timing=(), given_up=()):
         groups = read(pcb, board, before={t['group']: t['farthest_ps'][0] for t in timing or ()})
         good, said = verdict(groups)
         return {'odd_angle_tracks': len(odd_angle_tracks(pcb, 0.0, before=parse_kicad_pcb(given))),
-                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board, set(a.get('class_nets') or ())),
+                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board, {*(a.get('class_nets') or ()), *(a.get('outputs') or ())}),
                 **({'memory': {'good': good, 'said': said, 'groups': groups}} if groups else {}),
                 **({'given_up': [{'pair': list(p), 'mm': round(max(c['length_p_mm'], c['length_n_mm']), 1),
                                   'side_by_side_mm': round(c['coupled_mm'], 1)} for p, c in rows]} if rows else {})}

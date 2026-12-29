@@ -360,7 +360,9 @@ def main():
         got = {k: v['coil_outputs'] for k, v in seen.items()}
         n7 = seen['filter']
         check('21. the net behind the coil, and at the input, where the plan does not know it', got == {
-                  'node': ['VOUT'], 'none': [], 'filter': ['N7'], 'ground': [], 'supply': [], 'input': ['VOUT', 'N8']}
+                  'node': ['VOUT'], 'none': [], 'filter': ['N7'], 'ground': [], 'supply': [], 'input': ['VOUT']}
+              # (the input behind a bead is a supply by the 10 uF on it, small_supplies)
+              and 'N8' in seen['input']['power_nets']
               and AP.switch_node_nets(read(os.path.join(td, 'plan ground.kicad_pcb'))) == (['LX'], []) and '+3V3' in seen['supply']['power_nets'] and 'N7' not in n7['power_nets'] and n7['power_widths']['N7'] == AP.RAIL_WIDTH and n7['globs']['N7'] == AP._glob('N7'), f"{got} {a['power_nets']}")
         check('21. named in the plan, no power net of its route steps', a['switch_nodes'] == ['LX'] and 'LX' not in a['power_nets'] and a['power_widths']['LX'] == AP.RAIL_WIDTH
               and a['globs']['LX'] == AP._glob('LX') and b['switch_nodes'] == [], f"{a['switch_nodes']} {a['power_nets']} {a['power_widths']} {b['switch_nodes']}")

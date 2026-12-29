@@ -9,10 +9,20 @@ through, by what stands on them.
    whose value cannot be read; what takes it -- a chip's pin by type or function -- and what does not, whatever the file
    types it: a gate's input, a sense line, an enable, a reference, a ground's pin, a converter's node before its coil; and
    what a name may add where the pins have no functions;
-2. each is a power net of the autorouter's plan, at the width of a power track, and the plan says what told it; none of
-   the others is one;
+   and THE LINE IN FRONT OF A SUPPLY, from two pads on, by the next part in series: a terminal behind its fuse, the terminal
+   before that behind a jumper, a solar cell's behind a diode; but no option's strap, push button, LED, keyboard's row. One
+   that has a terminal and a signal's pin is named as not sure;
+   and what ONE PART OR THE NAME gives away: a battery's pole, a socket's supply pin, a large capacitor behind a terminal, a
+   voltage at the head of a name (at its end it is the level of a signal);
+   and THE OUTPUTS OF POWER STAGES, which are no supplies: a half bridge, a transistor to ground before a plug, a relay's
+   contact, a sense resistor, a plug whose lines are one chip's outputs, a driver's pin into a coil and what is behind it; but
+   no line with a gate or a signal's pin on it, and none that a small capacitor couples on;
+2. each is a power net of the autorouter's plan, at the width of a power track, and the plan says what told it; none of the others is one;
 3. a board without them has the power nets it had;
-4. a part's value in ohms, as boards write it.
+4. a part's value in ohms, and in farads, as boards write it;
+5. WHAT AN AGENT PUT ON RECORD GOES FIRST: the lines in front of a supply and the outputs are those of the board's record and
+   no others, none where it says none, those of the circuit where it says it could not be told; a part recorded as a shunt
+   is in series with nothing.
 """
 import contextlib
 import io
@@ -24,7 +34,11 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, d) for d in ('py_router', 'py_placer', 'tests')]
 import autoroute as AP                                                  # noqa: E402
-from small_supplies import ohms                                         # noqa: E402
+from kicad_parser import parse_kicad_pcb                                # noqa: E402
+from list_nets import NetSigns, net_roles                               # noqa: E402
+from circuit_record import save_circuit                                 # noqa: E402
+from protected_nets import persist_power_analysis                       # noqa: E402
+from small_supplies import farads, ohms                                 # noqa: E402
 from test_switch_patches import buck, part, two                         # noqa: E402
 
 FAILS, COUNT = [], {}
@@ -51,8 +65,8 @@ def chip(*pins, kind='U'):
         f'(pintype "{m[2]}")' if m[2] else ''), text)
 
 
-def cap(net, to='GND'):
-    return two(ref('C'), 'Capacitor_SMD:C_0603', '1u', 20, 15, net, to)
+def cap(net, to='GND', value='1u'):
+    return two(ref('C'), 'Capacitor_SMD:C_0603', value, 20, 15, net, to)
 
 
 def res(net, to, value):
@@ -69,7 +83,7 @@ def fet(gate, source, drain):
 
 
 def rows():
-    """[(net, whether it is a supply, what stands on it, its parts)]; +3V3, held by a capacitor, feeds what is fed"""
+    """[(net, whether it is a supply or an 'output', what stands on it, its parts)]; +3V3, held by a capacitor, feeds what is fed"""
     vdd = lambda net, *more: chip((net, 'VDDA', 'power_in'), *more)     # noqa: E731
     return [
         ('BEAD', True, "a chip's pin behind a bead", vdd('BEAD') + cap('BEAD') + bridge('FB', '+3V3', 'BEAD', '600R')),
@@ -106,13 +120,101 @@ def rows():
         ('SWINGS', False, 'the node between a converter and its coil, typed as power', chip(('SWINGS', 'SW1', 'power_out'), ('SWINGS', 'SW1', 'power_out'), ('+3V3', 'VIN', 'power_in'))
          + two(ref('L'), 'Inductor_SMD:L_1210', '2.2uH', 20, 15, 'SWINGS', 'COILED', 1.6, 3.0)),
         ('COILED', True, 'behind that coil', vdd('COILED') + cap('COILED')),
-        ('PAIR', False, 'a pin and a capacitor: two pads', vdd('PAIR') + cap('PAIR'))]
+        ('PAIR', False, 'a pin and a capacitor: two pads', vdd('PAIR') + cap('PAIR')),
+        ('FRONT', True, 'a terminal and a fuse, two pads', bridge('J', 'FRONT', 'GND') + bridge('F', 'FRONT', '+3V3')),
+        ('OUTSIDE', True, 'a terminal and a jumper to a line of that kind', bridge('J', 'OUTSIDE', 'GND') + bridge('JP', 'OUTSIDE', 'INSIDE')),
+        ('INSIDE', True, 'that line, a jumper on the one side and a fuse on the other', bridge('F', 'INSIDE', '+3V3')),
+        ('SUNNY', True, 'a terminal and a diode', bridge('J', 'SUNNY', 'GND') + bridge('D', 'SUNNY', '+3V3')),
+        ('SWITCHED_IN', True, 'a battery and a switch', bridge('BT', 'SWITCHED_IN', 'GND') + bridge('SW', 'SWITCHED_IN', '+3V3')),
+        ('GUARDED', True, "a terminal and a transistor's channel", bridge('J', 'GUARDED', 'GND') + fet('GND', '+3V3', 'GUARDED')),
+        ('METERED', True, "a terminal and a current sensor, by its pins", bridge('J', 'METERED', 'GND')
+         + chip(*[('METERED', 'IP+', 'passive')] * 2, *[('+3V3', 'IP-', 'passive')] * 2)),
+        ('GAUGED', True, 'the same by IN+ and IN-, two pads each', bridge('J', 'GAUGED', 'GND')
+         + chip(*[('GAUGED', 'IN+', 'input')] * 2, *[('+3V3', 'IN-', 'input')] * 2)),
+        ('AMPLIFIED', False, "an amplifier's pins of those names", bridge('J', 'AMPLIFIED', 'GND') + chip(('AMPLIFIED', 'IN+', 'input'), ('+3V3', 'IN-', 'input'))),
+        ('CHOSEN', True, 'three ways to three supplies and nothing else', bridge('D', 'CHOSEN', '+3V3') + bridge('D', 'CHOSEN', 'V1P8_A') + bridge('SW', 'CHOSEN', 'CORE')),
+        ('POSTED', True, 'a terminal by the reference X, and a jumper', bridge('X', 'POSTED', 'GND') + bridge('JP', 'POSTED', '+3V3')),
+        ('OPTION', False, 'a terminal behind 0 ohms', bridge('J', 'OPTION', 'GND') + res('+3V3', 'OPTION', '0R')),
+        ('STRAP', False, "an option's strap", bridge('JP', 'STRAP', '+3V3') + chip(('STRAP', 'CFG0', 'input'))),
+        ('BUTTON', False, 'a push button on a connector', bridge('SW', 'BUTTON', '+3V3') + bridge('J', 'BUTTON', 'SDA')),
+        ('LAMP', False, 'a diode behind a resistor', bridge('D', 'LAMP', '+3V3') + res('LAMP', 'LIT', '330')),
+        ('ROW', False, "a keyboard's row", bridge('J', 'ROW', 'SDA') + ''.join(bridge('D', 'ROW', to) for to in ('+3V3', 'SDA', 'LIT'))),
+        ('EITHER', False, "a terminal, a diode and a signal's pin", bridge('J', 'EITHER', 'GND') + bridge('D', 'EITHER', '+3V3')
+         + chip(('EITHER', 'GPIO4', 'bidirectional'))),
+        # one part, or the name
+        ('POLE', True, 'the pole of a battery that has no ground at its other end', bridge('BT', 'POLE', 'LOWER') + chip(('POLE', '', ''))),
+        ('LOWER', True, 'and that other end, a second battery on it', bridge('BT', 'LOWER', 'GND')),
+        ('SOCKET', True, "a socket's supply pin and a chip's that says nothing", chip(('SOCKET', 'VBUS', 'passive'), kind='J') + chip(('SOCKET', '', ''))),
+        ('HELD', True, 'a terminal and 10 uF to ground', bridge('J', 'HELD', 'GND') + cap('HELD', value='10uF/25V') + chip(('HELD', '', ''))),
+        ('DEBOUNCED', False, 'the same with 100 nF', bridge('J', 'DEBOUNCED', 'GND') + cap('DEBOUNCED', value='100nF') + chip(('DEBOUNCED', '', ''))),
+        ('5V0_SYS', True, 'a voltage at the head of its name', bridge('J', '5V0_SYS', 'GND') + bridge('J', '5V0_SYS', 'GND')),
+        ('24VAC_IN', True, 'an alternating one', bridge('J', '24VAC_IN', 'GND') + bridge('J', '24VAC_IN', 'GND')),
+        ('A15_5V', False, 'a voltage at its end', chip(('A15_5V', 'B7', 'bidirectional')) + bridge('J', 'A15_5V', 'GND')),
+        ('12V_MODE', False, 'a voltage and a word for a signal', chip(('12V_MODE', '', '')) + bridge('J', '12V_MODE', 'GND')),
+        ('1V0_GOOD', False, 'the word that it stands', chip(('1V0_GOOD', '', '')) + bridge('J', '1V0_GOOD', 'GND')),
+        ('V_EXT', True, 'its whole name, between two parts', bridge('J', 'V_EXT', 'GND') + chip(('V_EXT', '', ''))),
+        ('V_OUT', False, 'that name on a pin that drives it', bridge('J', 'V_OUT', 'GND') + chip(('V_OUT', 'IO3', 'output'))),
+        ('WIRED', True, 'a terminal, and a plug of two lines to a supply: a switch on wires', bridge('J', 'WIRED', 'GND') + bridge('J', 'WIRED', '+3V3')),
+        # outputs of power stages
+        ('PHASE', 'output', "a half bridge, a plug and the driver's own pin", fet('HI', 'PHASE', '+3V3') + fet('LO', 'GND', 'PHASE') + bridge('J', 'PHASE', 'GND')
+         + chip(('PHASE', 'VS', 'passive'))),
+        ('PHASE_2', 'output', 'a half bridge to ground over a shunt', fet('HI', 'PHASE_2', '+3V3') + fet('LO', 'ISENSE', 'PHASE_2') + bridge('J', 'PHASE_2', 'GND')
+         + chip(('PHASE_2', 'SH', 'input'))),
+        ('SINKS', 'output', 'a plug and a transistor to ground', bridge('J', 'SINKS', '+3V3') + fet('LO', 'GND', 'SINKS')),
+        ('GUARDS', False, 'a plug, and two protection diodes in one case to ground', bridge('J', 'GUARDS', 'SDA') + part(ref('D'), 'Package_TO_SOT_SMD:SOT-23', 'synth', 20, 15, [
+            ('1', 'GUARDS', 'C1', 0, 0, 0.5, 0.5), ('2', 'SDA', 'C2', 1, 0, 0.5, 0.5), ('3', 'GND', 'C3', 2, 0, 0.5, 0.5)])),
+        ('READS', False, "the same and a signal's pin: a level", bridge('J', 'READS', '+3V3') + fet('LO', 'GND', 'READS') + chip(('READS', 'GPIO7', 'bidirectional'))),
+        ('BACKS', 'output', 'two transistors back to back on the way to ground', fet('LO', 'GND', 'BACKS') + fet('HI', 'PACK_M', 'BACKS')),
+        ('STACK', False, 'one above the other, as in a gate', fet('LO', 'GND', 'STACK') + fet('HI', 'STACK', 'PACK_M')),
+        ('CONTACT', 'output', "a relay's contact and a terminal", bridge('J', 'CONTACT', 'GND') + part(ref('K'), 'Relay_THT:synth', 'synth', 20, 15, [
+            (str(k + 1), n, '', k, 0, 1.0, 1.0) for k, n in enumerate(('CONTACT', 'COMMON', 'OPEN'))])),
+        ('ISENSE', 'output', "a chip's pin and 0.1 ohm to ground", chip(('ISENSE', 'ISENA', 'input')) + res('ISENSE', 'GND', '0R1')),
+        ('MOT_1', 'output', "a plug without a ground, all of it one chip's outputs", chip(('MOT_1', 'U', 'output'), ('MOT_2', 'V', 'output')) + bridge('J', 'MOT_1', 'MOT_2')),
+        ('MOT_2', 'output', 'its other line', ''),
+        ('RS485_A', False, "the same, a field bus's by its name", chip(('RS485_A', '', ''), ('RS485_A', '', ''), ('RS485_B', '', ''), ('RS485_B', '', '')) + bridge('J', 'RS485_A', 'RS485_B')),
+        ('LAMPS_A', 'output', 'and with another name', chip(('LAMPS_A', '', ''), ('LAMPS_A', '', ''), ('LAMPS_B', '', ''), ('LAMPS_B', '', '')) + bridge('J', 'LAMPS_A', 'LAMPS_B')),
+        ('LAMPS_B', 'output', 'its other line', ''),
+        ('AMP', 'output', "a driver's pin OUT into a coil", chip(('AMP', 'OUTPL', 'input')) + bridge('L', 'AMP', 'SPEAKER', '10uH')),
+        ('SPEAKER', 'output', 'and what is behind it, a plug', bridge('J', 'SPEAKER', 'GND') + cap('SPEAKER', value='680n')),
+        ('COUPLED', False, 'the same, but a small capacitor leads on to another chip', chip(('COUPLED', 'OUT', 'output')) + bridge('L', 'COUPLED', 'CHOKED', '68n')
+         + cap('COUPLED', 'FURTHER', '100p') + chip(('FURTHER', 'IN', 'input'))),
+        ('DRIVEN', False, 'a transistor to ground and the gate of another', fet('LO', 'GND', 'DRIVEN') + fet('DRIVEN', 'GND', 'X9') + bridge('J', 'DRIVEN', 'GND'))]
+
+
+def on_record(td, more):
+    """what net_roles says of the lines and the outputs once an agent has put them on record"""
+    path = os.path.join(td, 'record.kicad_pcb')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(buck(more=more))
+    with open(path[:-3] + 'pro', 'w', encoding='utf-8') as f:
+        f.write('{}')
+
+    def say(kinds):
+        with contextlib.redirect_stdout(io.StringIO()):
+            save_circuit(path, kinds, by='test')
+            signs = NetSigns(pcb := parse_kicad_pcb(path))
+            roles = net_roles(pcb, signs)
+        return signs, roles
+    by_circuit, _r = say({})
+    s, roles = say({'supply_line': [{'nets': ['STRAP'], 'why': 'it feeds a card'}], 'power_output': [{'nets': ['LAMP', 'PHASE'], 'why': 'a lamp and a motor'}]})
+    ok('5. on record: those lines and those outputs, and no others', s.feeds == {'STRAP': 'it feeds a card'} and roles['STRAP'][0] == 'supply'
+       and set(s.outputs) == {'LAMP', 'PHASE'} and 'POLE' not in roles and s.recorded == {'supply_line': 'test', 'power_output': 'test'}, f'{s.feeds} {s.outputs} {s.recorded}')
+    s, _r = say({'supply_line': {'none': 'one supply, on its own net'}, 'power_output': {'none': 'nothing leaves the board'}})
+    ok('5. recorded as none: none', not s.feeds and not s.outputs and len(s.recorded) == 2, f'{s.feeds} {s.outputs}')
+    s, _r = say({'supply_line': {'not known': 'no parts list'}, 'power_output': None})
+    ok('5. not known, or taken back: by the circuit again', (s.feeds, s.outputs, s.recorded) == (by_circuit.feeds, by_circuit.outputs, {}) and s.feeds and s.outputs, f'{s.feeds} {s.outputs}')
+    fuse = by_circuit.feeds['FRONT'].split()[-1]
+    with contextlib.redirect_stdout(io.StringIO()):
+        persist_power_analysis(path[:-3] + 'pro', {fuse: {'role': 'shunt'}}, {})
+        signs = NetSigns(pcb := parse_kicad_pcb(path))
+        net_roles(pcb, signs)
+    ok('5. a part recorded as a shunt is in series with nothing', set(by_circuit.feeds) - set(signs.feeds) == {'FRONT'}, str(set(by_circuit.feeds) ^ set(signs.feeds)))
 
 
 def main():
     table = rows()
     more = ''.join(r[3] for r in table) + cap('+3V3') + chip(('+3V3', 'VDD', 'power_in'))
-    plan = {}
+    plan, signs = {}, None
     with tempfile.TemporaryDirectory(prefix='supplies_') as td:
         for name, kw in (('with', dict(more=more)), ('without', {})):
             path = os.path.join(td, name + '.kicad_pcb')
@@ -120,13 +222,23 @@ def main():
                 f.write(buck(**kw))
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 plan[name] = AP.analyze(path)
+                if signs is None:
+                    signs = NetSigns(pcb := parse_kicad_pcb(path))
+                    net_roles(pcb, signs)
+        on_record(td, more)
     a, b = plan['with'], plan['without']
     for net, yes, what, _p in table:
-        ok(f"1. {net}: {what}{'' if yes else ': none'}", (net in a['supplies']) == yes, a['supplies'].get(net, ''))
-    supplies = {n for n, yes, _w, _p in table if yes}
-    ok('2. the power nets of the plan: these, and those it had', {*a['power_nets']} == {*b['power_nets'], '+3V3', *supplies}
-       and 'SWINGS' in a['switch_nodes'], f"{ {*a['power_nets']} ^ {*b['power_nets'], '+3V3', *supplies} } {a['switch_nodes']}")
-    ok('2. at the width of a power track', {a['power_widths'][n] for n in supplies} == {AP.RAIL_WIDTH}, str(a['power_widths']))
+        said = 'output' if net in a['outputs'] else net in a['supplies']
+        ok(f"1. {net}: {what}{'' if yes else ': none'}", said == yes, a['outputs'].get(net) or a['supplies'].get(net, ''))
+    ok('1. in series: the lines of that kind and no other', {n for n in signs.feeds if n != 'JACK'} == {
+        'FRONT', 'OUTSIDE', 'INSIDE', 'SUNNY', 'GUARDED', 'METERED', 'GAUGED', 'CHOSEN', 'POSTED', 'WIRED'}, str(signs.feeds))
+    ok('1. not sure, and named with what speaks against it', set(signs.unsure) >= {'EITHER'} and re.fullmatch(
+        r'D\d+ leads to \+3V3, but U\d+ stands on it', signs.unsure['EITHER']), str(signs.unsure))
+    supplies, outputs = ({n for n, yes, _w, _p in table if yes == kind} for kind in (True, 'output'))
+    more = {*b['power_nets'], '+3V3', *supplies, *outputs}
+    ok('2. the power nets of the plan: these, and those it had', {*a['power_nets']} == more and 'SWINGS' in a['switch_nodes'],
+       f"{ {*a['power_nets']} ^ more } {a['switch_nodes']}")
+    ok('2. each at the width of a power track', {a['power_widths'][n] for n in supplies | outputs} == {AP.RAIL_WIDTH}, str(a['power_widths']))
     ok('2. the plan says what told it', re.fullmatch(r'through FB\d+ to a supply pin of U\d+', a['supplies']['BEAD'])
        and re.fullmatch(r'held by a capacitor to a supply pin of U\d+', a['supplies']['PULLS'])
        and re.fullmatch(r'through F\d+, Q\d+, 2 capacitors to ground', a['supplies']['FUSED']), str({n: a['supplies'][n] for n in supplies}))
@@ -136,6 +248,12 @@ def main():
               '49.9': 49.9, '0402': None, 'R': None, 'DNP': None, '~': None, '': None, None: None}
     bad = {v: ohms(v) for v, x in values.items() if (ohms(v) is None) != (x is None) or x is not None and abs(ohms(v) - x) > 1e-9 * max(x, 1)}
     ok('4. a value in ohms', not bad, str(bad))
+    values = {'2.32k, 1%': 2320, '0805, 10k, 1/1': 1e4, 'R0402_4K7_1%_0.0625W': 4700, 'NA/R0402': None}
+    bad = {v: ohms(v) for v, x in values.items() if ohms(v) != x}
+    ok('4. ...beside the size of its land, or a comma', not bad, str(bad))
+    values = {'4u7': 4.7e-6, '10uF/25V': 1e-5, '0.1 uF': 1e-7, 'T47u': 4.7e-5, 'C_100n_0402': 1e-7, '560uF, 63V': 5.6e-4, '0u1 X7R': 1e-7, '1µ': 1e-6, '~': None, 'C': None}
+    bad = {v: farads(v) for v, x in values.items() if (farads(v) is None) != (x is None) or x and abs(farads(v) - x) > 1e-3 * x}
+    ok('4. a value in farads', not bad, str(bad))
     if FAILS:
         print(f'{len(FAILS)} FAILED')
         sys.exit(1)
