@@ -21,6 +21,8 @@ swapped.
 stay, because a draw is a draw: benchpower (1085 footprints), tdab_eeg_board
 (616) and pcie_accel_20l_rev03 (20 layers). Every source is pinned to a commit
 and every licence is the one its repository states (manifest: license).
+c64_saver2 and e_bike have 19 nets, one under the 20 validate_candidate.py asks
+for (it passes on every board from set35 on): drawn, they stay.
 
 Downloads each board and its sibling project files -- the .kicad_pro (DRC floor,
 #441) and the .kicad_dru (per-layer clearance rules, #498) --

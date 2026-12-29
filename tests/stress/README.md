@@ -23,7 +23,9 @@ python3 fetch_setN.py                        # -> $STRESS_DIR/sources/github_set
 #    removes tracks/vias/pour zones (keeps rule areas), regenerates Edge.Cuts
 #    as plain chained lines, drops non-copper board graphics, and retypes all
 #    copper layers as 'signal' (the last three work around kicad_parser
-#    limitations, see "Parser workarounds" below).
+#    limitations, see "Parser workarounds" below). From set35 on it is run with
+#    --as-drawn: the board as it is, less tracks, vias and pours (a screw's hole
+#    drawn as a via stays).
 bash prep_setN.sh                            # -> boards_setN/ + boards_unrouted_setN/
 ```
 
@@ -398,7 +400,11 @@ of route steps). From set34 on a set is a **blind draw** of about 40 finished
 boards from GitHub, picked by rules and a seed fixed before the first search and
 never by how hard they look: each is run once as a test on boards nobody had
 worked on, then it joins the corpus (`fetch_setN.py`'s docstring says when it was
-drawn and from how many). Every set `N` has its
+drawn and from how many). **set35 to set39 are the reserve, not routed yet**
+(36 boards each, a third from the easy, the middle and the hard end of the supply
+by neutral numbers; the `tier` in a manifest is the older estimate, by size): one is
+taken a week, and until its turn nobody routes it, looks into it or builds its boards.
+Every set `N` has its
 `manifest_setN.json`, `fetch_setN.py` and `prep_setN.sh` here; RUNBOOK →
 "Building a board set" is the recipe. The first four:
 
@@ -450,8 +456,9 @@ reference.
 ## Parser workarounds baked into strip_routing.py
 
 These masked real kicad_parser issues found during corpus preparation. The
-parser issues are fixed now (each item says how), but the prep scripts still
-apply the normalizations, so every set is prepared the same way:
+parser issues are fixed now (each item says how), but the prep scripts of the
+sets before set35 still apply the normalizations, because their recorded runs
+hang on them. From set35 on (`prep_set2.py --as-drawn`) only the third is left:
 
 1. `power`-type copper layers were dropped from `copper_layers` (the parser
    accepted only `signal`) — boards commonly type their plane layers `power`.

@@ -188,6 +188,17 @@ input) corpora are created from open-hardware GitHub repos. All tooling lives in
    `boards_unrouted_setN/<name>.kicad_pcb`, and copies the sibling `.kicad_pro`.
    Every board needs a `.kicad_pro` (netclass); download it alongside the `.pcb`
    or generate a default.
+   **From set35 on the prep scripts pass `--as-drawn`: the board stays as it is but
+   for its tracks, vias and pours** -- the true outline (arcs, rounded corners,
+   several outlines) wherever KiCad reads it as closed, the margin, rule areas,
+   copper graphics, the openings drawn in mask and paste, what stands on User.1 and
+   User.2 (the guide lines and keep-out areas our tools read), the copper layers'
+   types, and vias of 1 mm drill and more, which are screw holes (locked); silk,
+   fabrication, notes and dimensions on the board itself go. In the sets before it a
+   rounded corner is square, a notch in the edge is filled in, the openings drawn on
+   the board itself and the screw holes drawn as vias are gone, and every copper layer
+   is typed `signal`: an old and a new set are not compared as if they were prepared
+   alike.
 5. **`assemble_corpus.py`** wires steps 2–4 together from
    `sources/candidates/curation.json` (`{name, set, slug, src, repo, raw_url,
    ...}`; `set` is the set's name, so `set26` and `set3monster` both work):

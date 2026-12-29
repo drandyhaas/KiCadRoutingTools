@@ -17,7 +17,7 @@ A pre-existing entry with NO short_name is refused by name before anything is
 written (#2108): the regenerated prep MAP could give it no row. The hand-written
 prep scripts whose manifests carry no short_name at all are therefore never
 overwritten by a curation that adds to their set."""
-import argparse, json, os, shutil, subprocess, sys
+import argparse, json, os, re, shutil, subprocess, sys
 from pathlib import Path
 
 # It takes no arguments and writes the corpus as soon as it runs; parsing
@@ -306,9 +306,139 @@ SET_BLURB = {
         "2 to 20 layers, 11 boards with a .kicad_dru. Three are of the monster kind and\n"
         "stay, because a draw is a draw: benchpower (1085 footprints), tdab_eeg_board\n"
         "(616) and pcie_accel_20l_rev03 (20 layers). Every source is pinned to a commit\n"
-        "and every licence is the one its repository states (manifest: license)."
+        "and every licence is the one its repository states (manifest: license).\n"
+        "c64_saver2 and e_bike have 19 nets, one under the 20 validate_candidate.py asks\n"
+        "for (it passes on every board from set35 on): drawn, they stay."
+    ),
+    "set35": (
+        "set35 is a RESERVE for the blind test, NOT ROUTED YET (drawn 2026-12-28): 36\n"
+        "finished boards from GitHub that nobody here had used. One such set a week is\n"
+        "routed once, old code against new, before anybody develops on it; until its\n"
+        "turn nobody routes it, looks into it or develops on it. When it has had its\n"
+        "turn it joins the corpus: write the date here.\n"
+        "\n"
+        "It is one of the sets drawn from what set34 left over (its own words in\n"
+        "fetch_set34.py say how the boards were found and checked; validate_candidate.py\n"
+        "passes here on every one). Each of them is a mix by itself: 12 easy, 12 medium\n"
+        "and 12 hard boards, told by neutral numbers alone (pads, crossings of the\n"
+        "straight joins, the finest pitch, pairs), never by routing; 14 under 300 pads,\n"
+        "18 to 1000, 4 above; 2 to 8 layers. 31 of them carry something that at most\n"
+        "one board in twenty of ours had: custom rules (10 here), distances of 1 mm and\n"
+        "more, a round, long or flexible outline, blind or filled vias, ball arrays of\n"
+        "0.5 mm, heavy copper, drawn copper, tracks in arcs or at odd angles, names in\n"
+        "another script. Within that the seed 20261228 chose.\n"
+        "\n"
+        "The boards are as their designers left them, less tracks, vias and pours\n"
+        "(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,\n"
+        "the margin, guide lines and keep-out areas, the copper layers' types, and screw\n"
+        "holes drawn as vias (1 mm drill and more, locked). The sets before set35 were\n"
+        "prepared otherwise: never compare the two as if they were alike."
+    ),
+    "set36": (
+        "set36 is a RESERVE for the blind test, NOT ROUTED YET (drawn 2026-12-28): 36\n"
+        "finished boards from GitHub that nobody here had used. One such set a week is\n"
+        "routed once, old code against new, before anybody develops on it; until its\n"
+        "turn nobody routes it, looks into it or develops on it. When it has had its\n"
+        "turn it joins the corpus: write the date here.\n"
+        "\n"
+        "It is one of the sets drawn from what set34 left over (its own words in\n"
+        "fetch_set34.py say how the boards were found and checked; validate_candidate.py\n"
+        "passes here on every one). Each of them is a mix by itself: 12 easy, 12 medium\n"
+        "and 12 hard boards, told by neutral numbers alone (pads, crossings of the\n"
+        "straight joins, the finest pitch, pairs), never by routing; 14 under 300 pads,\n"
+        "17 to 1000, 5 above; 2 to 8 layers. 31 of them carry something that at most\n"
+        "one board in twenty of ours had: custom rules (13 here), distances of 1 mm and\n"
+        "more, a round, long or flexible outline, blind or filled vias, ball arrays of\n"
+        "0.5 mm, heavy copper, drawn copper, tracks in arcs or at odd angles, names in\n"
+        "another script. Within that the seed 20261228 chose.\n"
+        "\n"
+        "The boards are as their designers left them, less tracks, vias and pours\n"
+        "(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,\n"
+        "the margin, guide lines and keep-out areas, the copper layers' types, and screw\n"
+        "holes drawn as vias (1 mm drill and more, locked). The sets before set35 were\n"
+        "prepared otherwise: never compare the two as if they were alike."
+    ),
+    "set37": (
+        "set37 is a RESERVE for the blind test, NOT ROUTED YET (drawn 2026-12-28): 36\n"
+        "finished boards from GitHub that nobody here had used. One such set a week is\n"
+        "routed once, old code against new, before anybody develops on it; until its\n"
+        "turn nobody routes it, looks into it or develops on it. When it has had its\n"
+        "turn it joins the corpus: write the date here.\n"
+        "\n"
+        "It is one of the sets drawn from what set34 left over (its own words in\n"
+        "fetch_set34.py say how the boards were found and checked; validate_candidate.py\n"
+        "passes here on every one). Each of them is a mix by itself: 12 easy, 12 medium\n"
+        "and 12 hard boards, told by neutral numbers alone (pads, crossings of the\n"
+        "straight joins, the finest pitch, pairs), never by routing; 14 under 300 pads,\n"
+        "17 to 1000, 5 above; 2 to 8 layers. 31 of them carry something that at most\n"
+        "one board in twenty of ours had: custom rules (15 here), distances of 1 mm and\n"
+        "more, a round, long or flexible outline, blind or filled vias, ball arrays of\n"
+        "0.5 mm, heavy copper, drawn copper, tracks in arcs or at odd angles, names in\n"
+        "another script. Within that the seed 20261228 chose.\n"
+        "\n"
+        "The boards are as their designers left them, less tracks, vias and pours\n"
+        "(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,\n"
+        "the margin, guide lines and keep-out areas, the copper layers' types, and screw\n"
+        "holes drawn as vias (1 mm drill and more, locked). The sets before set35 were\n"
+        "prepared otherwise: never compare the two as if they were alike."
+    ),
+    "set38": (
+        "set38 is a RESERVE for the blind test, NOT ROUTED YET (drawn 2026-12-28): 36\n"
+        "finished boards from GitHub that nobody here had used. One such set a week is\n"
+        "routed once, old code against new, before anybody develops on it; until its\n"
+        "turn nobody routes it, looks into it or develops on it. When it has had its\n"
+        "turn it joins the corpus: write the date here.\n"
+        "\n"
+        "It is one of the sets drawn from what set34 left over (its own words in\n"
+        "fetch_set34.py say how the boards were found and checked; validate_candidate.py\n"
+        "passes here on every one). Each of them is a mix by itself: 12 easy, 12 medium\n"
+        "and 12 hard boards, told by neutral numbers alone (pads, crossings of the\n"
+        "straight joins, the finest pitch, pairs), never by routing; 12 under 300 pads,\n"
+        "19 to 1000, 5 above; 2 to 8 layers. 31 of them carry something that at most\n"
+        "one board in twenty of ours had: custom rules (14 here), distances of 1 mm and\n"
+        "more, a round, long or flexible outline, blind or filled vias, ball arrays of\n"
+        "0.5 mm, heavy copper, drawn copper, tracks in arcs or at odd angles, names in\n"
+        "another script. Within that the seed 20261228 chose.\n"
+        "\n"
+        "The boards are as their designers left them, less tracks, vias and pours\n"
+        "(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,\n"
+        "the margin, guide lines and keep-out areas, the copper layers' types, and screw\n"
+        "holes drawn as vias (1 mm drill and more, locked). The sets before set35 were\n"
+        "prepared otherwise: never compare the two as if they were alike."
+    ),
+    "set39": (
+        "set39 is a RESERVE for the blind test, NOT ROUTED YET (drawn 2026-12-28): 36\n"
+        "finished boards from GitHub that nobody here had used. One such set a week is\n"
+        "routed once, old code against new, before anybody develops on it; until its\n"
+        "turn nobody routes it, looks into it or develops on it. When it has had its\n"
+        "turn it joins the corpus: write the date here.\n"
+        "\n"
+        "It is one of the sets drawn from what set34 left over (its own words in\n"
+        "fetch_set34.py say how the boards were found and checked; validate_candidate.py\n"
+        "passes here on every one). Each of them is a mix by itself: 12 easy, 12 medium\n"
+        "and 12 hard boards, told by neutral numbers alone (pads, crossings of the\n"
+        "straight joins, the finest pitch, pairs), never by routing; 14 under 300 pads,\n"
+        "17 to 1000, 5 above; 2 to 8 layers. 31 of them carry something that at most\n"
+        "one board in twenty of ours had: custom rules (16 here), distances of 1 mm and\n"
+        "more, a round, long or flexible outline, blind or filled vias, ball arrays of\n"
+        "0.5 mm, heavy copper, drawn copper, tracks in arcs or at odd angles, names in\n"
+        "another script. Within that the seed 20261228 chose.\n"
+        "\n"
+        "The boards are as their designers left them, less tracks, vias and pours\n"
+        "(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,\n"
+        "the margin, guide lines and keep-out areas, the copper layers' types, and screw\n"
+        "holes drawn as vias (1 mm drill and more, locked). The sets before set35 were\n"
+        "prepared otherwise: never compare the two as if they were alike."
     ),
 }
+
+def as_drawn(s):
+    """From set35 on prep_setN.sh leaves a board as it is but for tracks, vias and pours
+    (prep_set2.py --as-drawn). The sets before keep the old way, their recorded runs
+    hang on it."""
+    m = re.fullmatch(r"set(\d+)", s)
+    return " --as-drawn" if m and int(m.group(1)) >= 35 else ""
+
 
 def fetch_pro(raw_url, dest):
     """Fetch the board's sibling project files from the repo beside the board.
@@ -450,7 +580,7 @@ for entry in "${{MAP[@]}}"; do
   if [ -z "$srcfile" ]; then echo "MISS $name (frag '$frag')"; continue; fi
   echo "== $name <- $(basename "$srcfile")"
   "$KPY" "$PREP" "$srcfile" "$STRESS/boards_{s}/$name.kicad_pcb" \\
-         "$STRESS/boards_unrouted_{s}/$name.kicad_pcb" 2>/dev/null || echo "  FAIL $name"
+         "$STRESS/boards_unrouted_{s}/$name.kicad_pcb"{as_drawn(s)} 2>/dev/null || echo "  FAIL $name"
   profile="${{srcfile%.kicad_pcb}}.kicad_pro"
   [ -f "$profile" ] && cp "$profile" "$STRESS/boards_{s}/$name.kicad_pro"
 done
