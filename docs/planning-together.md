@@ -115,6 +115,9 @@ it.)
    the routes around make way: up to four times.
 8. **What is kept.** Each route is measured once more exactly as it will be drawn.
    One that comes out too close to another goes to the ordinary search.
+   The short piece that joins a route to the net's own copper is made narrower where a
+   track of the run's width would stand too close to other copper there, for that copper
+   is often narrower itself: a line of a pair, or an escape between two vias.
 9. **Laying.** A net the plan has no route for is tried once more among the planned
    ones, if need be on a finer grid and at smaller sizes. Then the planned nets are
    laid as planned; the run does not rip them up again. The other nets are routed

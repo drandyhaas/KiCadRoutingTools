@@ -137,6 +137,12 @@ Engine parameters and defaults:
   by `route.py` and by a plan in the real dialog, on a small board built for it.
   The plugin asks, joins the net, and the open board holds the command's copper to
   the piece: the route it took up is gone, both nets are laid anew. Seconds.
+- `test_planned_ends_gui.py` — a planned route whose first bit stands too near
+  other copper at the run's track is kept, that bit made narrower
+  (`plan_together.py`, `neck_ends`): by `route.py` and by a plan in the real
+  dialog, on two small boards built for it. The plugin lays both nets by the plan
+  and refuses none, and the open board holds the command's copper to the piece.
+  Seconds.
 - `test_edge_descent_gui.py` — a net the board is too narrow for at its own edge
   distance comes nearer to the edge by a plan as by `route.py`: the same copper after
   two steps and the same rules file, and a finished result's rule taken over by the

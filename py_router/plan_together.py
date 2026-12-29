@@ -3120,6 +3120,35 @@ def route_results(config, routes, small=None, joints=lambda nid: None):
     return out
 
 
+def neck_ends(pcb_data, config, results):
+    """THE ENDS OF THE PLANNED ROUTES THAT STAND TOO NEAR THE BOARD'S COPPER, made narrower as the search does with its own routes'
+    (single_ended_routing's _neck_terminal_grazes): `results` [(net id, its legs, its route result)]. A way begins and ends on a cell; the bit from the
+    point of the net's own copper that the cell stands for is on no table, and that copper stands where the run's track may not -- a line of a pair
+    beside its partner, an escape between two vias. A whole route was refused at its turn (single_ended_loop) for a bit of 0.09 mm that was 3 um
+    too near, and the searches for the refused took the ground of the next: 77 routes of 109 on one board. As wide as there is room, and no
+    narrower than the fab's least track or the copper it leaves; a route that clears the board stays as it is"""
+    from net_queries import KICAD_DRC_EPSILON_MM
+    from rip_restore import _copper_conflicts
+    from single_ended_routing import _fab_track_floor, _neck_terminal_grazes
+    own = None                                    # ({(net id, layer): the board's tracks}, made for the first route that needs it)
+    for nid, legs, r in results:
+        if not _copper_conflicts(pcb_data, config, {nid}, r['new_segments'], r['new_vias'], tol=KICAD_DRC_EPSILON_MM, holes=False):
+            continue
+        if own is None:
+            own = collections.defaultdict(list)
+            for s in pcb_data.segments:
+                own[s.net_id, s.layer].append(s)
+        ends, floor = [], _fab_track_floor(pcb_data)
+        for way, e, f in legs:
+            for p, (gx, gy, li) in ((e, way[0]), (f, way[-1])):
+                ends.append((gx * config.grid_step, gy * config.grid_step))
+                if p is not None:
+                    ends.append(p[:2])
+                    floor = min([floor, *(s.width for s in own[nid, config.layers[li]]
+                                          if _seg_dist(p, p, (s.start_x, s.start_y), (s.end_x, s.end_y)) < 1e-3)])
+        _neck_terminal_grazes(r['new_segments'], ends, pcb_data, nid, config, floor=floor, area_neck=False)
+
+
 def _with_the_plan(pcb_data, results, taps=()):
     """the board with the copper of the route results `results` and `taps` on it: a view, its copper and its fills its own and
     the rest the board's"""
@@ -3674,7 +3703,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     small = (*small_, rep['small']) if small_ else None
     joints = _idle_joints(pcb_data, of_plan, small)
     route_trace.plan_told(pcb_data)
-    config._planned_taps = tap_results(of_plan, rep.pop('tap_routes', []), small, joints)
+    tap_ways = rep.pop('tap_routes', [])
+    config._planned_taps = tap_results(of_plan, tap_ways, small, joints)
     seen_ = set()
     for t in config._planned_taps:
         # (two taps of a net that take one way: their copper drawn once)
@@ -3701,6 +3731,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     if progress:
         progress(0, 0, 'Planning the nets together: drawing the routes...')
     config._planned_routes = route_results(of_plan, routes, small, joints)
+    neck_ends(pcb_data, config, [(nid, routes[nid], r) for nid, r in config._planned_routes.items()]
+              + [(nid, legs, t) for (nid, _name, legs), t in zip(tap_ways, config._planned_taps)])
     if small and any(small[2].values()):
         from dataclasses import replace
         from net_rescue import _note_rungs

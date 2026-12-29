@@ -2577,8 +2577,11 @@ def _replan(pcb_data, config, nets, net_clearances, taps=(), view=None, wide=Tru
     small = (*small_, rep['small']) if small_ else None
     asked = {t['tap'] for t in taps}
     joints = PT._idle_joints(pcb_data, of_plan, small)
-    again = PT.tap_results(of_plan, [t for t in rep.pop('tap_routes', []) if t[1] in asked], small, joints)
+    tap_ways = [t for t in rep.pop('tap_routes', []) if t[1] in asked]
+    again = PT.tap_results(of_plan, tap_ways, small, joints)
     found = PT.route_results(of_plan, routes, small, joints)
+    PT.neck_ends(pcb_data, config, [(nid, routes[nid], r) for nid, r in found.items()]
+                 + [(nid, legs, t) for (nid, _name, legs), t in zip(tap_ways, again)])
     if wide:
         PT.draw_wide(pcb_data, of_plan, found, again)
     for r in list(found.values()) + again:
