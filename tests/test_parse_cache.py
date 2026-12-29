@@ -1,7 +1,8 @@
 """parse_kicad_pcb's content-keyed cache: a hit equals a fresh parse, is an
 independent object, says what the parse said, and a changed file re-parses. A
 copy of a board under another name is the same text; and a run of several
-processes shares its parses in a folder (shared_parses)."""
+processes shares its parses in a folder (shared_parses), as the autorouter's
+steps do."""
 import contextlib
 import io
 import os
@@ -154,6 +155,73 @@ def test_processes_of_a_run_share_their_parses():
         assert len(seen) == 7
 
 
+def test_the_autorouters_steps_share_their_parses():
+    """A run of autoroute.py names one folder to itself and its steps, a text
+    a step parsed is read back by the next, and the folder goes with the run;
+    one the user named stays."""
+    import autoroute
+    with _board() as board:
+        was = os.environ.pop(kicad_parser.PARSE_STORE, None)
+        try:
+            seen = []
+
+            @autoroute._shares_its_parses()
+            def run():
+                seen.append(os.environ[kicad_parser.PARSE_STORE])
+                step = subprocess.run([sys.executable, '-X', 'utf8', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import kicad_parser; '
+                                       'kicad_parser.parse_kicad_pcb(sys.argv[2])', os.path.join(HERE, '..', 'py_router'), board],
+                                      env=autoroute._child_env(), capture_output=True, text=True)
+                assert step.returncode == 0, step.stderr
+                assert len(os.listdir(seen[-1])) == 1
+                real, kicad_parser._parse_kicad_pcb = kicad_parser._parse_kicad_pcb, None      # (it is not parsed again)
+                try:
+                    return kicad_parser.parse_kicad_pcb(board)
+                finally:
+                    kicad_parser._parse_kicad_pcb = real
+            assert run().footprints
+            assert not os.path.exists(seen[0]) and kicad_parser.PARSE_STORE not in os.environ
+            mine = tempfile.mkdtemp(prefix='t_mine_')
+            os.environ[kicad_parser.PARSE_STORE] = mine
+            kicad_parser.clear_parse_cache()
+            assert run().footprints
+            assert seen[1] == mine and os.path.isdir(mine) and os.environ[kicad_parser.PARSE_STORE] == mine
+            shutil.rmtree(mine)
+        finally:
+            os.environ.pop(kicad_parser.PARSE_STORE, None)
+            if was is not None:
+                os.environ[kicad_parser.PARSE_STORE] = was
+
+
+def test_the_folder_of_parses_is_bounded():
+    """Past its size the parses nobody asked for the longest go; the one just
+    written stays, however large."""
+    with _board() as board:
+        folder, size = tempfile.mkdtemp(prefix='t_bound_'), kicad_parser._PARSE_STORE_BYTES
+        try:
+            with kicad_parser.shared_parses(folder):
+                names = []
+                for k in range(4):
+                    with open(board, 'a') as f:
+                        f.write(' ')
+                    kicad_parser.parse_kicad_pcb(board)
+                    new = [n for n in os.listdir(folder) if n not in names]
+                    names += new
+                    os.utime(os.path.join(folder, new[0]), ns=(k, k))
+                    if k == 2:
+                        # (room for two; the first is asked for again)
+                        kicad_parser._PARSE_STORE_BYTES = int(2.5 * os.path.getsize(os.path.join(folder, names[0])))
+                        os.utime(os.path.join(folder, names[0]), ns=(9, 9))
+                assert sorted(os.listdir(folder)) == sorted([names[0], names[3]]), os.listdir(folder)
+                kicad_parser._PARSE_STORE_BYTES = 1
+                with open(board, 'a') as f:
+                    f.write(' ')
+                kicad_parser.parse_kicad_pcb(board)
+                assert len(os.listdir(folder)) == 1
+        finally:
+            kicad_parser._PARSE_STORE_BYTES = size
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def test_layer_arguments_are_part_of_the_key():
     with _board() as board:
         a = kicad_parser.parse_kicad_pcb(board)
@@ -239,6 +307,8 @@ TESTS = [
     test_changed_file_reparses,
     test_a_copy_under_another_name_is_the_same_text,
     test_processes_of_a_run_share_their_parses,
+    test_the_autorouters_steps_share_their_parses,
+    test_the_folder_of_parses_is_bounded,
     test_layer_arguments_are_part_of_the_key,
     test_hit_repeats_what_the_parse_printed,
     test_other_threads_output_is_not_replayed,

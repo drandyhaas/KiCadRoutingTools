@@ -9084,6 +9084,8 @@ _PARSE_CACHE_LOCK = threading.Lock()
 # read back in 0.03 s.
 _PARSE_STORE = None
 PARSE_STORE = 'KRT_PARSE_STORE'
+#: ...the folder holds this much; the parses nobody asked for the longest go
+_PARSE_STORE_BYTES = 512 * 1024 * 1024
 
 
 @contextlib.contextmanager
@@ -9115,11 +9117,19 @@ def _stored_parse(key, value=None):
             with open(path, 'rb') as f:
                 got = pickle.load(f)
             pickle.loads(got[0])
+            os.utime(path)
             return got
         part = f'{path}.{os.getpid()}.{threading.get_ident()}'
         with open(part, 'wb') as f:
             pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(part, path)
+        its = sorted((s.st_mtime_ns, s.st_size, e.path) for e in os.scandir(folder) if e.name.endswith('.parse') for s in (e.stat(),))
+        over = sum(size for _t, size, _p in its) - _PARSE_STORE_BYTES
+        for _t, size, old in its:
+            if over <= 0 or old == path:
+                break
+            os.remove(old)
+            over -= size
     except Exception:
         pass
     return None

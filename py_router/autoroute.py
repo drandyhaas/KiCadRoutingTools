@@ -5057,6 +5057,25 @@ def said_of_two(t):
             f"the board of the chain {t['ships']} the bus step ships: {t['why']}"]
 
 
+@contextlib.contextmanager
+def _shares_its_parses():
+    """A run's steps, and the checks between them, read one another's boards: each text is parsed once, by whoever reads it
+    first, and kept for the others in a folder that goes with the run (one the environment names is kept as it is)"""
+    from kicad_parser import PARSE_STORE, shared_parses
+    if os.environ.get(PARSE_STORE):
+        yield
+        return
+    folder = tempfile.mkdtemp(prefix='krt_parses_')
+    os.environ[PARSE_STORE] = folder
+    try:
+        with shared_parses(folder):
+            yield
+    finally:
+        os.environ.pop(PARSE_STORE, None)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@_shares_its_parses()
 def main():
     from redo_record import record_invocation
     record_invocation()  # stress-test redo manifest (#132); no-op unless REDO_MANIFEST set

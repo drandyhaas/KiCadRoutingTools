@@ -59,7 +59,11 @@ Parse a `.kicad_pcb` file and return a fully populated [`PCBData`](#pcbdata).
   name, the same two layers) from memory, with an object of its own each time, so
   changing one leaves the next as the file has it. The last four boards are kept;
   `clear_parse_cache()` forgets them, `KRT_PARSE_CACHE=0` turns this off, and
-  `with shared_parses(folder):` shares them between the processes of one run
+  `with shared_parses(folder):` shares them between the processes of one run,
+  its children told of the folder by `KRT_PARSE_STORE`. `autoroute.py` and the
+  bus step do so by themselves; for a chain run by hand, set that variable to an
+  empty folder before the first step. The folder is bounded (512 MB; the parses
+  nobody asked for the longest go) and is the run's to remove
 - Keeps nothing of the board's text once it returns. Three whole-file
   questions (pad primitives masked, footprint blocks, footprint edge points)
   are memoised so one parse asks each once, and the memos are keyed on the
