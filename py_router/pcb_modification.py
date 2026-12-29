@@ -7242,8 +7242,8 @@ def track_keepouts(pcb_data, config=None):
                       (min(p[0] for p in _poly), min(p[1] for p in _poly),
                        max(p[0] for p in _poly), max(p[1] for p in _poly)),
                       set(_ko.get('layers') or ()) or None, _ko,
-                      # (a part's clearance rule, #2071: its own distance)
-                      _ko.get('clearance') or None))
+                      # (its own distance: a part's clearance rule's, #2071, and the 0 of a finger strip's, which the route kept)
+                      _ko.get('clearance')))
     if getattr(config, 'keepout_enabled', False):
         for _kz in (getattr(pcb_data, 'keepout_zones', None) or []):
             if len(_kz.points) >= 3:

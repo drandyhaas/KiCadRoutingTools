@@ -1089,7 +1089,7 @@ FINGER_VIA_PLACE_MM = 0.6
 FINGER_WAY_MIN_COLUMN_MM = 0.45 + 0.1 + 3 * 0.1
 
 #: What of a finger strip's regions is the router's own wish and no rule KiCad grades: no report blames copper in one.
-FINGER_WISHES = ('exit', 'place', 'under', 'pair')
+FINGER_WISHES = ('exit', 'place', 'under', 'pair', 'side')
 
 
 def derive_finger_bands(pcb_data) -> List[dict]:
@@ -1109,6 +1109,13 @@ def derive_finger_bands(pcb_data) -> List[dict]:
     * and the finger's own strip past its outer end, which its own net may
       not enter either (`finger_band` 'tail'): a finger is entered from its
       inner end.
+    * ...nor by its long sides: the gap on either side of a finger, up to the
+      midpoints, is closed to its own net as well (`finger_band` 'side'; to a net
+      routed alone, for the two lines of a pair come down between their fingers).
+      To the router the way beside the finger and in at its middle is as long as
+      the one in at its end, and on 10 of 23 boards it lay 2 to 4 mm deep between
+      two fingers, where the socket wipes it; of their designers one does that. A
+      wish: the runs that finish what is open do not hold it (`handed_on`).
     * with KICAD_FINGER_EXITS on (the default; env_knobs FINGER_EXITS),
       each finger's EXIT (`finger_band` 'exit'): its column carried on from
       its inner end FINGER_EXIT_MM inward, that no OTHER net's via may enter,
@@ -1354,6 +1361,16 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                                         'tracks_allowed': False, 'vias_allowed': True,
                                         'nets': names - {own}, 'clearance': 0.0,
                                         'finger_band': 'place', 'ref': ref,
+                                        'pad': p.pad_number})
+                    for a, b in ((lefts[i], ext[i][0]), (ext[i][1], rights[i])) if own else ():
+                        if b - a > 1e-6:
+                            out.append({'name': f"beside finger {ref}.{p.pad_number} {layer}",
+                                        'rule': None,
+                                        'polygon': rect(a, b, inner[i], edge),
+                                        'holes': [], 'layers': {layer},
+                                        'tracks_allowed': False, 'vias_allowed': True,
+                                        'nets': frozenset({own}), 'clearance': 0.0, 'wish': True,
+                                        'finger_band': 'side', 'ref': ref,
                                         'pad': p.pad_number})
                     if own:
                         out.append({'name': f"finger tail {ref}.{p.pad_number} {layer}",
@@ -1742,6 +1759,8 @@ def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False) -> Tuple[int,
         band = ko.get('finger_band')
         if band == 'pair':
             return pair and ko['nets'].issuperset(names) and not ko['beside'].issuperset(names)
+        if band == 'side':
+            return len(names) == 1 and binds(ko, names[0])
         return (all if band in ('column', 'exit', 'place') or ko.get('mask_opening') else any)(binds(ko, n) for n in names)
     return tuple(i for i, ko in enumerate(kos) if names and not ko.get('layer_ban') and bound(ko))
 

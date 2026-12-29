@@ -1450,7 +1450,10 @@ They are preferences of the router, not rules of the board: `check_drc` does not
 The strip of the fingers itself, from their inner ends to the board's edge, is closed whatever the
 settings: no via of any net in a finger or between two, no track of another net across one. The
 socket's springs wipe there, and the edge is ground off at a slant. `check_drc` reports what lies in
-it as `keepout`.
+it as `keepout`. A finger's own track comes in at its inner end: the gaps beside it are closed to
+it as well, for the way down beside a finger and in at its middle is no longer. Where a finger can be
+reached no other way, the last passes of a route step, which join what is still open, go there all
+the same, and nothing is reported.
 
 **The pads a spring pin presses on**, the target of a programming cable, are contacts too, wherever on
 the board they lie: no via of any net stands in one or on its rim, for its hole is just where the pin

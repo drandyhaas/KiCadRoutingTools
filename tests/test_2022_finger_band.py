@@ -39,7 +39,15 @@ a shorter presence finger in line with the others.
   7. a pair laid as one keeps off the first 1.6 mm in front of another net's
      finger, but at a finger between its own two; no track runs under the strip
      on a layer without a finger, but a net's to its pad there; check_drc
-     reports neither.
+     reports neither;
+  8. a finger is entered at its inner end, not beside it: a net that comes from
+     the side ran 2.3 mm down the gap and in at the finger's middle, which is as
+     long. The gaps on both sides are closed to its own net alone, not to the two
+     of a pair together; the runs that finish what is open do not hold it, and
+     check_drc does not grade it. The passes that draw a track anew keep off the
+     strip by what the router keeps, nothing past the track's own copper: with the
+     run's clearance in place of that 0 the last look led no end that stands at a
+     finger's rim to its middle.
 
     python3 tests/test_2022_finger_band.py
 """
@@ -338,6 +346,43 @@ def wishes(tmp):
     ok('check_drc reports neither', {k['finger_band'] for k in check_drc.finger_band_areas(pcb)} == {'via', 'column', 'tail'})
 
 
+def entry(tmp):
+    print('8. a finger is entered at its inner end')
+    from net_keepouts import _binding, attach, derive_finger_bands, handed_on
+    for at in ((20, 8), (24, 11), (3, 9)):       # (N3's finger stands at x = 11.25, 1.5 mm wide, from y = 12.6)
+        src, out = (os.path.join(tmp, f'entry{at[0]}{end}.kicad_pcb') for end in ('', '_out'))
+        write_board(src, extra=_pad('U3', *at, 'N3'))
+        run_utils.run_step([run_utils.tool('route.py'), src, out, '--nets', 'N3', '--layers', 'F.Cu', 'B.Cu', '--clearance', '0.2',
+                            '--track-width', '0.25', '--via-size', '0.6', '--via-drill', '0.3'], outputs=[out])
+        pcb = parse(out)
+        its = [s for s in pcb.segments if pcb.nets[s.net_id].name == 'N3']
+        beside = [(round(s.start_x + (s.end_x - s.start_x) * k / 100, 2), round(s.start_y + (s.end_y - s.start_y) * k / 100, 2)) for s in its for k in range(101)]
+        beside = [p for p in beside if p[1] > INNER + 0.05 and abs(p[0] - 11.25) > 0.75]
+        ok(f'from {at}: no track beside the finger', its and not beside, str(beside[:3]))
+    pcb = parse(src)
+    kos = derive_finger_bands(pcb)
+    side = [k for k in kos if k['finger_band'] == 'side']
+    ok('two gaps a finger, each closed to its own net on its own layer',
+       len(side) == 8 and all(k['nets'] == {FINGER_NETS[int(k['pad']) - 1]} and k['layers'] == {'F.Cu'} and not k['tracks_allowed'] for k in side), str(len(side)))
+    attach(pcb, kos)
+    ids = {n.name: i for i, n in pcb.nets.items()}
+    bound = lambda *names: sum(pcb._net_keepouts[i]['finger_band'] == 'side' for i in _binding(pcb, [ids[n] for n in names], pair=len(names) > 1))   # noqa: E731
+    ok('they bind the net alone, not the two of a pair', (bound('N2'), bound('N2', 'N3')) == (2, 0), str((bound('N2'), bound('N2', 'N3'))))
+    # (N3 comes from the side and goes down the finger at its rim, 0.025 mm of copper short of it)
+    rim = [(20, 8, 16.35, 8), (16.35, 8, 11.85, 12.5), (11.85, 12.5, 11.85, 15)]
+    src, out = (os.path.join(tmp, f'rim{end}.kicad_pcb') for end in ('', '_out'))
+    write_board(src, extra=_pad('U3', 20, 8, 'N3') + ''.join(_segment(*s, 'F.Cu', 'N3') for s in rim))
+    run_utils.run_step([run_utils.tool('pull_straight.py'), src, out], outputs=[out])
+    pcb2 = parse(out)
+    its = [s for s in pcb2.segments if pcb2.nets[s.net_id].name == 'N3']
+    ends = [(s.start_x, s.start_y) for s in its] + [(s.end_x, s.end_y) for s in its]
+    inside = [s for s in its if min(s.start_y, s.end_y) > INNER]
+    ok('the last look ends it in the middle of the finger', any(abs(x - 11.25) < 0.05 and abs(y - 15.6) < 0.05 for x, y in ends)
+       and all(abs(s.start_x - 11.25) < 0.05 and abs(s.end_x - 11.25) < 0.05 for s in inside), str([(s.start_x, s.start_y, s.end_x, s.end_y) for s in its]))
+    ok('a wish: not handed on, not graded', not any(k['finger_band'] == 'side' for k in handed_on(pcb)) and band_rows(write_board(
+        os.path.join(tmp, 'beside.kicad_pcb'), extra=_segment(12.3, 12.0, 12.3, 14.5, 'F.Cu', 'N3')))[0] == [])
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         derive(tmp)
@@ -347,6 +392,7 @@ def main():
         pair(tmp)
         both_lines(tmp)
         wishes(tmp)
+        entry(tmp)
     if failures:
         print(f"FAIL: {len(failures)} check(s)")
         sys.exit(1)
