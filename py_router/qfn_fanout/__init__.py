@@ -1846,7 +1846,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                     continue
                 # local_clearance is per-PAD and RAISES the floor, exactly as
                 # check_drc's `_pad_pair_cl = max(local_clearance, pair)`.
-                _eff = max(_pcl, pad_asks(p, seg.layer, seg.width))
+                _eff = max(_pcl, pad_asks(p, seg.layer, seg.width, from_pin=True))
                 if check_pad_segment_overlap(p, seg, _eff, _board_cu)[0]:
                     return False
         return True

@@ -117,7 +117,7 @@ ROWS = [
 
     # ---- the pad half's exclusions ---------------------------------------
     ('pad-half-ignores-local-clearance', 'q',
-     "                _eff = max(_pcl, pad_asks(p, seg.layer, seg.width))\n",
+     "                _eff = max(_pcl, pad_asks(p, seg.layer, seg.width, from_pin=True))\n",
      "                _eff = _pcl\n",
      (T_619,), 'KILLED'),
     # The waiver defect an adversarial review found: check_drc requires BOTH

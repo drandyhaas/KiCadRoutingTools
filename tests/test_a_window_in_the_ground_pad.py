@@ -15,7 +15,11 @@ lays, that ring covered every pin's middle, and not one of 54 lanes came out.
    lets each track end as far out in its pin as it takes. KiCad finds nothing in the mask then, every track is in its pin still, and a second
    look moves none. On the other side of the board nothing is asked: a track that ends in a part's pad beneath the ground pad stays in its middle;
 4. -1.5 mm, tracks 0.1 mm wide and fiducials with twice the margin, so that KiCad looks as far as it asks: a pin lies in that whole, and its track
-   ends in its middle as everywhere.
+   ends in its middle as everywhere;
+5. who keeps how much there: a track of a fan-out, which begins in the middle of its pin, less than that middle is off; every other one as much as
+   leaves the pin's outer end free; a via, which is bound to no pin, all that KiCad asks;
+6. the whole chain (autoroute.py) at -1.5 mm: no net is open and KiCad finds nothing in the mask. The route step's own tracks left the pins by their
+   sides, inside of what KiCad asks, while they kept no more than a fan-out's.
 """
 import collections
 import contextlib
@@ -33,6 +37,7 @@ sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
 from check_drc import point_to_pad_distance                             # noqa: E402
 from kicad_oracle import find_kicad_cli                                 # noqa: E402
 from kicad_parser import parse_kicad_pcb                                # noqa: E402
+from mask_openings import keep                                          # noqa: E402
 from run_utils import evidence, tool                                    # noqa: E402
 
 BAD, N = [], [0]
@@ -139,6 +144,18 @@ with tempfile.TemporaryDirectory(prefix='window_') as tmp:
     fanned(tmp, -1.5, 0.1, 1.0)
     was, now = in_pins(os.path.join(tmp, 'out.kicad_pcb')), in_pins(looked_at(tmp, 'out.kicad_pcb', 3))
     check('4. pins that lie in what KiCad asks whole: their tracks end in the middle', len(now) == len(was) and max(now) < 0.006, f'{len(was)} -> {len(now)}, up to {max(now):.3f} off')
+    ground = next(q for q in tracks(os.path.join(tmp, 'in.kicad_pcb'))[0].footprints['U1'].pads if q.pad_number == '65')
+    # (its copper ends 0.925 mm from the pins' middles and 1.325 from their outer ends)
+    got = [round(k, 3) for k in (keep(ground, 'F.Cu', 0.1, from_pin=True), keep(ground, 'F.Cu', 0.1), keep(ground, None, 0.5), keep(ground, 'F.Cu', 0.1, by_kicad=True))]
+    check("5. a fan-out's track, any other, a via, and what KiCad asks of a track", got == [0.825, 1.225, 1.0, 1.4], got)
+    fanned(tmp, -1.5, 0.1)
+    out = os.path.join(tmp, 'whole.kicad_pcb')
+    r = subprocess.run([sys.executable, '-X', 'utf8', tool('autoroute.py'), os.path.join(tmp, 'in.kicad_pcb'), out, '--no-bus-step'], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    said = re.search(r'^AUTOROUTE_OUTPUT: (\{.*\})$', r.stdout, re.M)
+    assert said, (r.stdout + r.stderr)[-900:]
+    found, open_ = mask_findings(evidence(out)), json.loads(said[1])['open']
+    check('6. the whole chain: no net open', open_ == 0, open_)
+    check('6. ...and KiCad finds nothing in the mask' + ('' if found is not None else ' (no kicad-cli here: not asked)'), not found, found)
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
