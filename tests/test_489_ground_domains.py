@@ -18,6 +18,9 @@ Covers:
   * an explicit net name still pins every via board-wide
   * add_gnd_vias places each companion via on the signal's OWN domain, and
     same-domain coverage is what counts as "already has a return"
+  * what the pair step routes after a pair keeps off the return vias of EVERY
+    ground, not of the board-global one alone: a later track ran 0.38 mm deep
+    through one on another
 
 Run with:  python3 tests/test_489_ground_domains.py
 """
@@ -197,6 +200,28 @@ def run():
         check(pinned and all(v.net_id == GND for v in pinned),
               f"an explicit net must pin every return via to it, got "
               f"{[v.net_id for v in pinned]}")
+
+    # the maps of what is routed next, a single net's and a pair's, with a return
+    # via on either ground laid since the run's base maps were built
+    from routing_context import build_diff_pair_obstacles, build_single_ended_obstacles
+    from routing_config import GridCoord, GridRouteConfig
+    from obstacle_map import build_base_obstacle_map
+    for split in (True, False):
+        later = _board(split=split)
+        cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'])
+        own = [DSIG, ASIG] if split else [DSIG]
+        base = build_base_obstacle_map(later, cfg, own)
+        spots = {GND: (4.0, 5.0), **({AGND: (24.0, 5.0)} if split else {})}
+        later.vias += [make_via(net_id=n, x=x, y=y) for n, (x, y) in spots.items()]
+        layers = {'F.Cu': 0, 'B.Cu': 1}
+        single, _ = build_single_ended_obstacles(base, later, cfg, [], own, own, DSIG, GND, {}, layers)
+        pair, _ = build_diff_pair_obstacles(base, later, cfg, [], own, own, own[0], own[-1], GND, {}, layers, 0.0)
+        for n, (x, y) in spots.items():
+            at = GridCoord(cfg.grid_step).to_grid(x, y)
+            check(all(m.is_blocked(*at, 0) and m.is_blocked(*at, 1) for m in (single, pair)),
+                  f"{'split' if split else 'one'} ground: the maps of the next net and the next pair must hold the return via on {later.nets[n].name}")
+        none, _ = build_single_ended_obstacles(base, later, cfg, [], own, own, DSIG, None, {}, layers)
+        check(not none.is_blocked(*GridCoord(cfg.grid_step).to_grid(4.0, 5.0), 0), "a run that lays no return via adds none to its maps")
 
     if fails:
         for f in fails:

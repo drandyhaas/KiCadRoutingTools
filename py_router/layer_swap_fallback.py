@@ -12,6 +12,7 @@ from typing import List, Optional, Tuple, Dict
 from kicad_parser import PCBData
 from routing_config import GridRouteConfig, DiffPairNet
 from connectivity import find_stub_free_ends
+from net_queries import return_net_ids
 from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
 from obstacle_map import (
     add_net_stubs_as_obstacles, add_net_vias_as_obstacles,
@@ -520,8 +521,8 @@ def try_fallback_layer_swap(pcb_data, pair, pair_name: str, config,
                                         add_net_vias_as_obstacles(reroute_obstacles, pcb_data, pair.p_net_id, config, diff_pair_extra_clearance)
                                         add_net_stubs_as_obstacles(reroute_obstacles, pcb_data, pair.n_net_id, config, diff_pair_extra_clearance)
                                         add_net_vias_as_obstacles(reroute_obstacles, pcb_data, pair.n_net_id, config, diff_pair_extra_clearance)
-                                        if gnd_net_id is not None:
-                                            add_net_vias_as_obstacles(reroute_obstacles, pcb_data, gnd_net_id, config, diff_pair_extra_clearance)
+                                        for ground in return_net_ids(pcb_data, gnd_net_id):
+                                            add_net_vias_as_obstacles(reroute_obstacles, pcb_data, ground, config, diff_pair_extra_clearance)
                                         # The just-routed pair's copper (rip_result) is NOT in
                                         # pcb_data yet -- the caller commits it after we return
                                         # -- so stamp it from the result: segments AND every

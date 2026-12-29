@@ -3706,6 +3706,19 @@ def resolve_return_net_id(pcb_data: PCBData, net_id: Optional[int] = None,
     return resolve_gnd_net_id(pcb_data)
 
 
+def return_net_ids(pcb_data: PCBData, gnd_net_id: Optional[int]) -> List[int]:
+    """The grounds that the return vias a run lays may stand on: GND_NET_ID, the
+    one the run has picked for the board (None: it lays none), and on a board
+    with several each other one a pair may return to (`resolve_return_net_id`).
+    The maps of what is routed after a pair are given the vias of all of them:
+    with those of the one alone, a later track ran through another's."""
+    if gnd_net_id is None:
+        return []
+    domains = resolve_ground_domains(pcb_data)
+    its = [nid for nid in sorted(domains) if domains[nid]]
+    return list(dict.fromkeys([gnd_net_id, *(its if len(its) > 1 else [])]))
+
+
 def describe_ground_domains(pcb_data: PCBData,
                             preferred_name: Optional[str] = None
                             ) -> Optional[str]:

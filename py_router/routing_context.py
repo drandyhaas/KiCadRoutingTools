@@ -27,7 +27,7 @@ from obstacle_cache import (
     remove_net_obstacles_from_cache
 )
 from connectivity import get_stub_endpoints
-from net_queries import get_chip_pad_positions
+from net_queries import get_chip_pad_positions, return_net_ids
 from pcb_modification import add_route_to_pcb_data
 
 
@@ -271,8 +271,8 @@ def build_diff_pair_obstacles(
         add_net_pads_as_obstacles(obstacles, pcb_data, routed_id, config, extra_clearance)
 
     # Add GND vias as obstacles
-    if gnd_net_id is not None:
-        add_net_vias_as_obstacles(obstacles, pcb_data, gnd_net_id, config, extra_clearance)
+    for ground in return_net_ids(pcb_data, gnd_net_id):
+        add_net_vias_as_obstacles(obstacles, pcb_data, ground, config, extra_clearance)
 
     # Add other unrouted nets as obstacles (can use cache since they haven't changed)
     other_unrouted = [nid for nid in remaining_net_ids
@@ -569,8 +569,8 @@ def build_single_ended_obstacles(
         add_net_pads_as_obstacles(obstacles, pcb_data, routed_id, config)
 
     # Add GND vias as obstacles
-    if gnd_net_id is not None:
-        add_net_vias_as_obstacles(obstacles, pcb_data, gnd_net_id, config, diagonal_margin=diagonal_margin)
+    for ground in return_net_ids(pcb_data, gnd_net_id):
+        add_net_vias_as_obstacles(obstacles, pcb_data, ground, config, diagonal_margin=diagonal_margin)
 
     # The pad of another part that one of this net's own lies on (this map is a
     # clone for one net: nothing to put back)
