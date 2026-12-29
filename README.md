@@ -836,8 +836,9 @@ KiCadRoutingTools/
 │   ├── match_lengths.py          # Last steps: the nets of a DDR memory, a fast pair or a length rule matched
 │   ├── switch_patches.py         # Last steps: patches of copper at a voltage converter and its coil
 │   ├── closing_grade.py          # The last word: what KiCad finds by the rules the board came with
-│   ├── pour_last.py              # Last steps: ground on every copper layer that has none, and the next two
+│   ├── pour_last.py              # Last steps: ground on every copper layer that has none, and the next three
 │   ├── tab_patches.py            # Copper round each tab that leads heat out and lies on no ground
+│   ├── rail_pours.py             # A pour of its own beside a supply's tracks that stayed narrow
 │   ├── pad_vias.py               # More vias in hot pads and a supply's large ones, into the pours
 │   ├── ground_ties.py            # Last steps: vias that tie the ground of the layers, each where it gains something
 │   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid

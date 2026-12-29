@@ -421,17 +421,18 @@ def _pieces(pcb, more, nets):
         [z for z in pcb.zones if z.net_id == n], pcb_data=with_them)['pad_components'].values())) for n in nets}
 
 
-def lay(pcb, done, pours, above, row):
-    """The patch ROW laid on DONE, over the fill priority ABOVE of POURS: [] -- or not, where it would part a pad of another net from its pour on
-    that face: the names of those nets"""
+def lay(pcb, done, pours, above, *rows):
+    """The patches ROWS laid on DONE, over the fill priority ABOVE of POURS: [] -- or none of them, where they would part a pad of another net from its
+    pour on that face: the names of those nets"""
     from shapely.geometry import Polygon
-    beside, was = {z.net_id for z in pours if z.layer == row[1] and z.net_id != row[0] and Polygon(z.polygon).buffer(0).intersects(row[2])}, done.pieces
+    shapes, was = [(z, Polygon(z.polygon).buffer(0)) for z in pours], done.pieces
+    beside = {z.net_id for z, shape in shapes if any(z.layer == row[1] and z.net_id != row[0] and shape.intersects(row[2]) for row in rows)}
     was.update(_pieces(pcb, done.zones(above), beside - set(was)))
-    done.laid.append(row)
+    done.laid += rows
     now = _pieces(pcb, done.zones(above), beside)
     parts = sorted(pcb.nets[n].name for n in beside if now[n] > was[n])
     if parts:
-        done.laid.pop()
+        del done.laid[-len(rows):]
     else:
         was.update(now)
     return parts

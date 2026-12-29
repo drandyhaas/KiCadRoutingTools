@@ -25,7 +25,7 @@ In a chain of your own each of these is a command:
 | On the finished board | A larger supply that ended in tracks gets an area of an inner layer, and its pads a via each into it (four and more layers) | `supply_blocks.py`, then `route.py` for those nets |
 | | A voltage converter gets patches of copper: between the chip and its coil, behind the coil, and at its input | `switch_patches.py` |
 | | The power tracks are drawn as wide as they fit | [`route.py --rails-only`](#the-finishing-step-power-tracks-as-wide-as-they-fit) |
-| Last | Ground is poured on every copper layer that has none; a regulator's or a transistor's tab on another net gets copper round it, up to 2 cm²; and the pads that lead heat or a strong supply into a pour get more vias | `pour_last.py --net GND --via-size MM --via-drill MM` |
+| Last | Ground is poured on every copper layer that has none; a regulator's or a transistor's tab on another net gets copper round it, up to 2 cm²; a supply's track that stayed narrower than it can be of use gets [a pour of its own beside it](#a-pour-beside-the-tracks); and the pads that lead heat or a strong supply into a pour get more vias | `pour_last.py --net GND --via-size MM --via-drill MM` |
 | | The ground of the layers is tied with vias, [each where it gains something](route-plane.md#the-ground-of-the-layers-tied) | `ground_ties.py` |
 
 How each of the last steps works, and how to run it by itself:
@@ -239,6 +239,20 @@ takes next to nothing off the drop.
 Two kinds keep to the width the board gives them: a load's line of a net class wider than the
 Default class, and a net whose current is on record, up to 5 A, where the table ends. A supply's
 class is a least width like any other: designers pour or widen more than half of such supplies.
+
+### A pour beside the tracks
+
+A track grows round its own middle, so one that runs beside a neighbour stays as thin as that
+side allows, however much room there is on the other. That room is known when the last ground is
+poured, and `pour_last.py` gives it to the supply (`rail_pours.py`): each track of a supply, of a
+ground without a pour or of the output of a power stage that stayed narrower than it can be of use
+gets a pour of its own net, drawn as wide as the track could have been, half to either side of its
+middle. KiCad leaves out of it what stands in the way.
+
+It lies on the layers that this ground is poured on, above the ground and beside every other pour.
+The ground poured before the routing stays whole, for the signals refer to it. None is laid where it
+would part a ground pad from its ground, nor where the neighbours leave it hardly any room. The
+ground on the outer layers loses one or two per cent of its area by them.
 
 `--json-out` (and the GUI's results) carry `rail_widths`: `under_mm_before` and `under_mm`, the
 mm of those tracks under the width asked for; `tracks`, `pieces`, `mm` widened, `shortest_mm`;
