@@ -1711,11 +1711,39 @@ def net_roles(pcb_data, signs=None, legs=None):
       none, whatever its pins say.
 
     SIGNS: NetSigns(PCB_DATA), where the caller has read them already. LEGS: the names of the legs of the differential pairs,
-    where find_differential_pairs itself asks (it would ask this)."""
+    where find_differential_pairs itself asks (it would ask this).
+
+    A step asks this up to forty times, and it takes a quarter of a second on a large board: the answer is kept on PCB_DATA with
+    what it was read from (`_roles_read_from`), and given again as long as that is the same."""
+    legs = {n for pair in find_differential_pairs(pcb_data) for n in pair} if legs is None else set(legs)
+    had = pcb_data.__dict__.get('_net_roles')
+    if had is None or had[0] != _roles_read_from(pcb_data, legs):
+        told = signs or NetSigns(pcb_data)
+        roles = _net_roles(pcb_data, told, legs)
+        # (what it was read from is taken afterwards: some of those asked keep their own answers on the parts)
+        had = pcb_data.__dict__['_net_roles'] = _roles_read_from(pcb_data, legs), roles, told
+    if signs is not None:
+        vars(signs).update(vars(had[2]))
+    return dict(had[1])
+
+
+def _roles_read_from(pcb_data, legs):
+    """What `net_roles` is read from, in one digest: the parts with their pads as they stand, the nets and the pads on them, the
+    board's layers and size, the pairs' LEGS, the net classes of radio lines, and what is on record of its parts and nets. No
+    track is in it"""
+    import hashlib
+    import pickle
+    from crystals_and_antennas import rf_classes
+    from protected_nets import read_circuit_for_pcb_data, read_power_analysis_for_pcb_data
+    info = pcb_data.board_info
+    return hashlib.blake2b(pickle.dumps((
+        pcb_data.footprints, pcb_data.nets, pcb_data.pads_by_net, info.copper_layers, info.board_bounds, sorted(legs), rf_classes(pcb_data),
+        read_circuit_for_pcb_data(pcb_data), read_power_analysis_for_pcb_data(pcb_data)), -1), digest_size=16).digest()
+
+
+def _net_roles(pcb_data, signs, legs):
     from poured_supplies import pour_bar
     from small_supplies import small_supplies
-    signs = signs or NetSigns(pcb_data)
-    legs = {n for pair in find_differential_pairs(pcb_data) for n in pair} if legs is None else set(legs)
     bar = pour_bar(len(pcb_data.board_info.copper_layers or ()))
     out = {}
     for net in pcb_data.nets.values():

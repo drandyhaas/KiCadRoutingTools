@@ -18,6 +18,9 @@ capacitor to ground. A supply only the second knew and could not pour lay in tra
 6. Where no net is NAMED a ground, the ground pins of the parts tell it: the net the most parts have theirs on, two at
    least; a name on one pad, or on a pin left open, names none. The plan pours it, and a capacitor to it tells a supply.
 7. A net called V_{IN}, as KiCad writes a subscript, reaches the step it is named to under its own name.
+8. The answer is kept on the board and given again, tracks or no tracks; read anew, and as a board just parsed gives it, once
+   anything it was read from is another: a pin's type, a net's name, a part's value, a net class, what is put on record, in the
+   file or on the board open in KiCad. What a caller does with it changes no later answer.
 """
 import contextlib
 import io
@@ -29,6 +32,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import autoroute                                              # noqa: E402
+import circuit_record                                         # noqa: E402
 import list_nets                                              # noqa: E402
 import poured_supplies                                        # noqa: E402
 from kicad_parser import parse_kicad_pcb                      # noqa: E402
@@ -243,6 +247,56 @@ def t_name_of_a_place(tmp):
     expect(out and said.strip() == "['/Boost/V_{IN}', '/Boost/V_{OUT}']", said.strip())
 
 
+def t_kept(tmp):
+    print('8. kept on the board')
+    b = B()
+    Net(b, 'GND').pin('GND', 'power_in', n=2)
+    Net(b, 'CORE').pin(typ='power_in').pin()
+    Net(b, 'FRONT').pin().pin('IO').two('C')
+    pcb, path, read = b.parse(tmp), os.path.join(tmp, 'b.kicad_pcb'), []
+    really = list_nets._net_roles
+    list_nets._net_roles = lambda *a: read.append(1) or really(*a)
+    try:
+        def anew():
+            """the answer without the kept one, its lines in front of a supply, and whether the kept one was read anew for it"""
+            n, signs, fresh = len(read), list_nets.NetSigns(pcb), list_nets.NetSigns(pcb)
+            got = list_nets.net_roles(pcb, signs)
+            legs = {x for pair in list_nets.find_differential_pairs(pcb) for x in pair}
+            told = really(pcb, fresh, legs)
+            return got == told and vars(signs) == vars(fresh), len(read) > n, got
+        same, new, first = anew()
+        expect(same and new and 'CORE' not in first, f'told of the board ({first})')
+        first['CORE'] = ('supply', 'a caller says so')
+        pcb.segments.append(None)
+        same, new, got = anew()
+        expect(same and not new and 'CORE' not in got, 'given again, with a track more, whatever a caller did with the last')
+        pad = next(p for p in pcb.nets[next(i for i, n in pcb.nets.items() if n.name == 'CORE')].pads if p.pintype == 'passive' and p.component_ref[0] == 'U')
+        pad.pintype = 'power_in'
+        same, new, got = anew()
+        expect(same and new and got.get('CORE', ('',))[0] == 'supply', f"a pin's type: read anew ({got.get('CORE')})")
+        front = next(n for n in pcb.nets.values() if n.name == 'FRONT')
+        front.name = '+5V'
+        same, new, got = anew()
+        expect(same and new and got.get('+5V', ('',))[0] == 'supply', "a net's name")
+        front.name = 'FRONT'
+        next(f for r, f in pcb.footprints.items() if r[0] == 'C').value = 'another'
+        same, new, got = anew()
+        expect(same and new and 'FRONT' not in got, "a part's value")
+        with open(path[:-3] + 'pro', 'w', encoding='utf-8') as f:
+            f.write('{"net_settings": {"classes": [{"name": "Default"}, {"name": "RF50"}], "netclass_patterns": [{"netclass": "RF50", "pattern": "FRONT"}]}}')
+        expect(anew()[:2] == (True, True), 'a class of radio lines in the project')
+        with contextlib.redirect_stdout(io.StringIO()):
+            circuit_record.save_circuit(path, {'supply_line': [{'nets': ['FRONT'], 'why': 'it feeds a card'}]}, by='test')
+        same, new, got = anew()
+        expect(same and new and got.get('FRONT') == ('supply', 'it feeds a card'), f"what is put on record in the file ({got.get('FRONT')})")
+        pcb.live_records_provider = lambda: {'circuit': {'supply_line': {'none': 'nothing in front', 'by': 'test'}}}
+        same, new, got = anew()
+        expect(same and new and 'FRONT' not in got, 'and on the board open in KiCad')
+        expect(anew()[:2] == (True, False), 'and then given again')
+    finally:
+        list_nets._net_roles = really
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='net_roles_') as tmp:
         t_declared(tmp)
@@ -252,6 +306,7 @@ def main():
         t_last_lines(tmp)
         t_unnamed_ground(tmp)
         t_name_of_a_place(tmp)
+        t_kept(tmp)
     print(f'\n{len(FAILS)} failure(s)' if FAILS else '\nPASS')
     return 1 if FAILS else 0
 
