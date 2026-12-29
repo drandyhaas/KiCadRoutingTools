@@ -173,7 +173,7 @@ class Said:
                 return
         self.starved = {(round(i['pos']['x'], 2), round(i['pos']['y'], 2)) for v in found['violations'] if v['type'] == 'starved_thermal' for i in v['items']}
         close = [[i['description'] for i in v['items']] for v in found['violations'] if v['type'] == 'clearance']
-        self.near = Counter(m[2] for its in close if not all(d.startswith('Zone') for d in its) for d in its for m in [re.match(r'Zone \[(.+?)\] on ([^,]+)', d)] if m and m[1] in nets)
+        self.near = Counter(m[2] for its in close if not all(d.startswith('Zone') for d in its) for d in its for m in [re.match(r"Zone (?:'.*?' )?\[(.+?)\] on ([^,]+)", d)] if m and m[1] in nets)
         self.open = len(found['unconnected_items'])
         links = [v['items'] for v in found['unconnected_items'] if any(f'[{n}]' in i['description'] for i in v['items'] for n in nets)]
         self.loose = [{(round(i['pos']['x'], 2), round(i['pos']['y'], 2)) for i in its if re.search(r'\bpad\b', i['description'], re.I)} for its in links]

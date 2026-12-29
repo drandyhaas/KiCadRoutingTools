@@ -43,6 +43,7 @@ sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
 import ground_finish as GF  # noqa: E402
 from list_nets import board_grounds  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
+from pour_last import GROUND  # noqa: E402
 from run_utils import evidence, tool  # noqa: E402
 from synth import RoutingBoard  # noqa: E402
 
@@ -62,7 +63,7 @@ def written(path, draw, rect=False, more=''):
     b.net('GND')
     draw(b)
     text = b.text()
-    zones = ''.join(f'  (zone (net 1) (net_name "GND") (layer "{layer}") (uuid "{uid}") (hatch edge 0.5) (connect_pads yes (clearance 0.1)) (min_thickness 0.1)\n'
+    zones = ''.join(f'  (zone (net 1) (net_name "GND") (layer "{layer}") (uuid "{uid}") (name "{GROUND}") (hatch edge 0.5) (connect_pads yes (clearance 0.1)) (min_thickness 0.1)\n'
                     '    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 0.3 0.3) (xy 29.7 0.3) (xy 29.7 19.7) (xy 0.3 19.7))))\n' for layer, uid in UID.items())
     text = text[:text.rstrip().rindex(')')] + more + zones + ')\n'
     with open(path, 'w', encoding='utf-8') as f:
