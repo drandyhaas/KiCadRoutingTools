@@ -28,7 +28,8 @@
 17. the ways among many corners are found with no table of all of them by all, and what is found is nobody's to write to;
 18. which of many straights cross which of many segments, those of lines, is the answer to each pair asked by itself: ends that touch, one on another, a segment of no length;
 19. TWO LINES CROSS WHERE THEY CHANGE SIDES: at a corner both turn at, along an edge both run on, they do or only touch, and the answer is the same whichever of the two is
-   asked about the other and whichever way round each runs; two that go over each other and come back do.
+   asked about the other and whichever way round each runs; two that go over each other and come back do;
+20. the points of several lists of them, each once and in their order.
 """
 import heapq
 import itertools
@@ -379,6 +380,11 @@ LINES = {'both turn at one corner and part': (False, [(-2, -0.6), C, (-0.6, 2)],
 for what, (want, *two) in LINES.items():
     got = [LW.change_sides(np.array(a[::i], float), np.array(b[::j], float), True) for a, b in (two, two[::-1]) for i, j in itertools.product((1, -1), (1, -1))]
     check(f'19. {what}: they ' + ('cross' if want else 'only touch') + ', whichever is asked and whichever way round each runs', got == [want] * 8, got)
+
+# ---- 20
+rng_ = np.random.default_rng(20)
+its = [[rng_.integers(0, 90, k) for k in ks] for ks in ((0,), (7,), (3, 0, 40), (200, 200))]
+check('20. the points of several lists, each once and in their order', all(np.array_equal(LW.distinct(v, 90), np.unique(np.concatenate(v))) for v in its) and LW.distinct([], 90).dtype == np.int64 and not len(LW.distinct([], 90)))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

@@ -10,7 +10,7 @@ import math
 
 import numpy as np
 
-from lane_ways import crossings
+from lane_ways import crossings, distinct
 
 OUT = 'out'             # (Parties.piece: nothing more to do)
 SHUT = 1e5              # (no way: dearer than any way there is -- and small enough that a sum of them loses no digit)
@@ -139,11 +139,11 @@ class Pad:
         """copper, of a track along the points `line` and a via on place v (None: none) of side s, at `to`"""
         got, none = [], np.zeros(0, np.int64)
         for S2, bars, X2, Y2 in self.cast:
-            st, sv = S2.cast(S2, bars, X2, Y2, line, [self.layer] * len(line), None, self.step) if len(line) else (none, none)
+            st, sv = S2.cast(S2, bars, X2, Y2, line, self.layer, None, self.step) if len(line) else (none, none)
             a, b = (none, none) if v is None else S2.shadow((), v) if S2 is s else S2.cast(S2, bars, X2, Y2, (), (), to)
             if len(st) or len(sv) or len(a) or len(b):
                 here = v if S2 is s else None
-                got.append((S2, ((), here, self.net, (np.union1d(st, a), np.union1d(sv, b)), b if here is None else np.setdiff1d(b, [here]))))
+                got.append((S2, ((), here, self.net, (distinct((st, a), S2.na * S2.n), distinct((sv, b), S2.n)), b if here is None else b[b != here])))
         return got
 
     def walked(self, w):

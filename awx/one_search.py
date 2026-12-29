@@ -9,6 +9,7 @@ limit, no order that decides. The best state, the fewest waiting, is kept and go
 What it asks of a part is `Side`: points, steps, places, and what may not stand beside what as offsets. It never asks
 what kind of part it is. What lies between two parts of a bus is `Gap`: it chooses a lane's two ends, their layer and
 its place in the bus's order in one go. Python and numpy, the innermost loop compiled where the router has it (ends_kernels)."""
+import bisect
 import collections
 import math
 import time
@@ -18,6 +19,7 @@ import numpy as np
 import ends_kernels
 import one_matched as OM
 from held import Held, trim
+from lane_ways import distinct
 from one_buses import Buses
 from one_layer import Layered
 from one_leaving import Leaving
@@ -92,6 +94,7 @@ class Side:
         self.Cw, self.Pw = np.zeros(self.n, np.int32), np.zeros(self.n)
         self.by_row = {}            # {another row than the balls' that a track comes to a via on, a far face's pad's: the same two for it} (from_row)
         self._in, self._entered = np.zeros(self.na * self.n, bool), {}
+        self._via_shuts = {}        # {a via's place: what it shuts, to a track and to a via (shadow)}
         self.Ot, self.Ov = collections.defaultdict(set), collections.defaultdict(set)
         self.at_via = collections.defaultdict(dict)         # place -> {agent: its net}
         self.out = set()            # the pins' own points at which a track sticks out of its pad: copper of its way's, not the pad's (bare)
@@ -119,7 +122,7 @@ class Side:
         self.rim = {int(c): self.edge[near[i]].astype(np.int64) for i, c in enumerate(self.edge) if near[i].any()}
         # A VIA STANDS `via_bar` mm OFF ONE THAT LEAVES THERE: the lane goes on from that point at its own width, more perhaps than the track
         # inside, by which the lattice says what clears what
-        self.rim_v, self.v_rim = {}, collections.defaultdict(list)
+        self.rim_v, self.v_rim, self._via_shuts = {}, collections.defaultdict(list), {}
         at = np.array([self.xy(c) for c in range(self.n)], float) if via_bar else None
         for c in self.edge.tolist() if via_bar else ():
             near = np.flatnonzero(np.hypot(*(at - at[c]).T) < via_bar - 1e-6)
@@ -215,14 +218,16 @@ class Side:
                 bits = self.push[r]
                 sv.append(np.array([q - WAYS[b][0] * self.nj - WAYS[b][1] for q in cs for b in range(4) if bits[q] >> b & 1], np.int64))
         if via is not None:
-            st.extend(r * self.n + self._off([via], self.tv[r]) for r in range(self.na))
-            st.extend(r * self.n + np.array(self.v_rim[via], np.int64) for r in range(self.na) if via in self.v_rim)
-            for r, bits in self.push.items():
-                qs = [(b, via + WAYS[b][0] * self.nj + WAYS[b][1]) for b in range(4)]
-                st.append(r * self.n + np.array([q for b, q in qs if 0 <= q < self.n and bits[q] >> b & 1], np.int64))
-            sv.append(self._off([via], self.vv))
-        e = np.zeros(0, np.int64)
-        return np.unique(np.concatenate(st)) if st else e, np.unique(np.concatenate(sv)) if sv else e
+            if via not in self._via_shuts:
+                st_ = [r * self.n + self._off([via], self.tv[r]) for r in range(self.na)]
+                st_.extend(r * self.n + np.array(self.v_rim[via], np.int64) for r in range(self.na) if via in self.v_rim)
+                for r, bits in self.push.items():
+                    qs = [(b, via + WAYS[b][0] * self.nj + WAYS[b][1]) for b in range(4)]
+                    st_.append(r * self.n + np.array([q for b, q in qs if 0 <= q < self.n and bits[q] >> b & 1], np.int64))
+                self._via_shuts[via] = distinct(st_, self.na * self.n), self._off([via], self.vv)
+            for its, more in zip((st, sv), self._via_shuts[via]):
+                its.append(more)
+        return distinct(st, self.na * self.n), distinct(sv, self.n)
 
     def lie_over(self, S2, bars, X2, Y2):
         """side S2's points lie among this one's: `bars` mm (another's track off a track; another's via off a track of the pads' row of
@@ -230,16 +235,19 @@ class Side:
         self.over.append((S2, bars, np.asarray(X2), np.asarray(Y2)))
 
     def cast(self, S2, bars, X2, Y2, xy, names, via, half=0.0, free=False):
-        """the shadow on side S2 of copper that does not stand on its points: tracks through `xy` [(x, y)] on the layers `names`,
+        """the shadow on side S2 of copper that does not stand on its points: tracks through `xy` [(x, y)] on the layers `names` (one name: all of them on it),
         `half` mm between two of them at most; `via` (x, y) or None. A track stands on its points alone, and comes nearest somewhere between two:
         by half its own step off a via, by half the lesser of the two steps off another track; and it is drawn as its own part's lattice has it on that layer, not as the
         other's -- the same answer cast from there to here (`free`: it is of no part's lattice, a lane's between two parts, and takes the wider).
         NO STEP OVER IT: where the points of either stand farther apart than twice the bar, a track that passes between two of them is far enough from
         both, and the step from the one to the other lies across it: two tracks are held apart by half the longer step then, from either side alike"""
-        st, sv, n, nj = [], [], S2.n, S2.nj
+        st, sv, n = [], [], S2.n
         pts, by = np.array(xy, float).reshape(-1, 2), collections.defaultdict(list)
-        for k, L in enumerate(names):
-            by[L].append(k)
+        if isinstance(names, str):
+            by[names] = slice(None)
+        else:
+            for k, L in enumerate(names):
+                by[L].append(k)
         for L, ks in by.items():
             for bar, off, out, base in ((bars[0], min(half, S2.pitch), st, S2.row[L] * n), (bars[1] if self.row[L] == 0 and not free else bars[2], half, sv, 0)):
                 out.append(base + round_points(X2, Y2, pts[ks], math.hypot(max(bar, half / 2, S2.pitch / 2) if out is st else bar, off / 2)))
@@ -248,8 +256,7 @@ class Side:
             for r in range(S2.na):
                 st.append(r * n + round_points(X2, Y2, at, math.hypot(bars[1] if r == 0 else bars[2], S2.pitch / 2)))
             sv.append(round_points(X2, Y2, at, bars[3]))
-        e = np.zeros(0, np.int64)
-        return np.unique(np.concatenate(st)) if st else e, np.unique(np.concatenate(sv)) if sv else e
+        return distinct(st, S2.na * n), distinct(sv, n)
 
     def shadows(self, tr, v, net):
         """[(side, (tracks, via, net, shadow))] of copper on this side: here, and on every side that lies over this one"""
@@ -790,12 +797,12 @@ class Gap:
         H = np.zeros((n + 1, n + 1))
         me = (None, None, dive, self.short if short is None else short)
         for *its, pay in got:
-            H[np.searchsorted(sa, its[0]) + 1, np.searchsorted(sb, its[1]) + 1] += self.weight(me, its, pay)
+            H[bisect.bisect_left(sa, its[0]) + 1, bisect.bisect_left(sb, its[1]) + 1] += self.weight(me, its, pay)
         for its in apart:
-            H[np.searchsorted(sa, its[0]) + 1, np.searchsorted(sb, its[1]) + 1] += self.slot
+            H[bisect.bisect_left(sa, its[0]) + 1, bisect.bisect_left(sb, its[1]) + 1] += self.slot
         H = H.cumsum(0).cumsum(1)       # (the weight of those that stand before both)
         # (before it at the one end and past it at the other: one in the very same place is neither)
-        a0, a1, b0, b1 = (np.searchsorted(v, w, side) for v, w in ((sa, self.oa), (sb, at)) for side in ('left', 'right'))
+        a0, a1, b0, b1 = (np.searchsorted(v, w, side) for v, w in ((np.array(sa), self.oa), (np.array(sb), at)) for side in ('left', 'right'))
         return H[a0][:, -1:] - H[a0][:, b1] + H[-1:, b0] - H[a1][:, b0]
 
     def taut(self, on, Lb, others):
