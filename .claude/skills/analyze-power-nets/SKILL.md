@@ -253,6 +253,80 @@ stage ([What the parts are](../../../docs/circuit-record.md)). Each kind is reco
 has none, `{'not known': why}` where you could not tell. Every step then takes these nets and no others for such, whatever
 they are called; without the record it goes by the circuit and the names.
 
+## Step 8: Record the Converters and the Hot Pads
+
+The steps after you lay copper of its own kind round a switching converter and under a hot part: the
+way from the switch to the coil is held free before any route and gets a patch at the end, the
+supply pins are joined to their capacitor, and a pad that leads heat out gets a grid of vias into
+the pours. Which nets and pads these are, the board file does not say. Without a record the steps go
+by the circuit (a pin called SW, a coil with a capacitor behind it, the largest pad under a chip);
+that finds most and misses some. **Names and footprints show you where to look and prove nothing:
+the datasheet does.**
+
+List every coil, transformer and large pad, with what stands on them, and what the steps would take
+by themselves:
+
+```python
+import sys
+sys.path.insert(0, 'py_router')
+from kicad_parser import parse_kicad_pcb
+import converters
+
+pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
+at = lambda net_id, ref: ', '.join(f'{p.component_ref}.{p.pad_number} {p.pinfunction or ""}'.strip()
+                                   for p in pcb.nets[net_id].pads if p.component_ref != ref)[:220]
+for ref, fp in sorted(pcb.footprints.items()):
+    pads = [p for p in fp.pads if p.net_id]
+    if ref[:1] in 'LT' or 'inductor' in fp.footprint_name.lower():
+        print(ref, '|', fp.value, '|', fp.footprint_name)
+        for net_id in dict.fromkeys(p.net_id for p in pads):
+            print('   ', pcb.nets[net_id].name, '<-', at(net_id, ref))
+    for p in pads:
+        if not p.drill and p.size_x * p.size_y >= 3:
+            print(f'{ref}.{p.pad_number}', '|', fp.value, '|', f'{p.size_x:.1f} x {p.size_y:.1f} mm', p.net_name, p.pinfunction or '')
+print('switch nodes by the circuit:', [(n['net'], n['part'], n['inductor']) for n in converters.nodes(pcb)])
+print('inputs by the circuit:', [(i[2], [p.pad_number for p in i[3]], i[4].component_ref) for i in converters.inputs(pcb)])
+print('hot pads by the circuit:', sorted({f'{p.component_ref}.{p.pad_number}' for p in converters.hot_pads(pcb)}))
+```
+
+Then go through them with the datasheets (the pin table, the typical application, the page on layout):
+
+- **`switch_node`**: the net between a converter's switch and its coil. The pin is called SW, LX, PH, but
+  also OUT, L1 and L2, DCC, REG_OUT; a chip that is no converter by its name often has one inside (a
+  controller's core supply, a radio, a backlight driver, a charger). A buck-boost has two, one at each
+  end of its coil. With the switch in a transistor of its own, `chip` is that transistor and
+  `parts` the diode or the second transistor beside it. **Not one:** a coil of a filter, of a radio's
+  matching or a bias tee, a choke in a motor's or a loudspeaker's line.
+- **`input_loop`**: the pins the converter takes its current by and the capacitor the datasheet wants
+  closest to them (the small ceramic one, not the bulk one), with the ground pins it returns to.
+- **`feedback`**: the net by which it senses its output, with the pads it should sense at (`senses`: the
+  output capacitor, the load), and not a net that only sets a current or a frequency.
+- **`hot_pad`**: a pad that leads heat out, by what the part turns into heat: a linear regulator the voltage
+  it drops times its current, a transistor and a driver their losses, a power LED nearly all it takes.
+  The exposed pad of a chip whose datasheet wants it soldered to a plane with vias counts, also where
+  it is the chip's only ground and makes little heat (`heat: 'its only ground'`); so does a tab on a
+  supply. **Not one:** a pad on a switch node, whose copper has to stay small, and a
+  mounting pad.
+
+```python
+from circuit_record import save_circuit
+save_circuit('path/to/file.kicad_pcb', {
+    'switch_node': [{'net': 'Net-(D2-K)', 'chip': 'U2', 'coil': 'L1', 'parts': ['D2'],
+                     'why': 'pin 2 OUTPUT is the emitter of the switch (datasheet, page 3), D2 the catch diode'}],
+    'input_loop': [{'chip': 'U2', 'pins': ['1'], 'cap': 'C1', 'ground_pins': ['3'],
+                    'why': 'VIN, "bypass with a low ESR capacitor adjacent to the regulator" (page 11)'}],
+    'feedback': [{'net': '+5V', 'chip': 'U2', 'pins': ['4'], 'senses': ['C2.1'], 'why': 'pin 4 FEEDBACK (page 3)'}],
+    'hot_pad': [{'part': 'U2', 'pad': '3', 'heat': '3 A step-down, some 3 W', 'why': 'the tab is ground and the way of its heat (page 21)'}],
+}, by='analyze-power-nets')
+```
+
+A kind is recorded whole: every one there is on the board, for the steps then ask no name any more.
+Where you looked and the board has none, record that (`'hot_pad': {'none': 'nothing on it takes more than 50 mW'}`),
+and no step looks for one; where you could not tell, `{'not known': 'no datasheet of U5 found'}`, and the
+steps go by the circuit. Leave a kind out only where you did not look. Record it on the board the chain STARTS from;
+in a session that may not write files, name them in the report instead. What a row may hold:
+`docs/circuit-record.md`.
+
 ## Example Analysis Session
 
 When analyzing a board like kit-dev-coldfire-xilinx_5213:
