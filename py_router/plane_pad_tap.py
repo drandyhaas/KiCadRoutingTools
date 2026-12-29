@@ -37,6 +37,7 @@ from geometry_utils import closest_point_on_segment
 from plane_obstacle_builder import (
     build_via_obstacle_map,
     build_routing_obstacle_map,
+    via_place_open,
     _smd_pad_reaches_layer,
 )
 
@@ -1240,7 +1241,7 @@ def _verify_shared_via_map(shared_obs, local, config, net_id,
                            full_pcb_data=None):
     """TAP_MAP_VERIFY=1: assert the shared whole-board map answers this tap's
     queries exactly like a freshly built per-pad window map (the pre-#263
-    behavior). find_via_position reads only is_via_blocked(pad centre) and
+    behavior). find_via_position reads only via_place_open(pad centre) and
     open_via_cells_within(centre, radius); the open list covers every other
     cell it can look at, so list equality proves the tap sees identical maps
     (the Rust query is a deterministic stable sort over a fixed scan order)."""
@@ -1248,7 +1249,8 @@ def _verify_shared_via_map(shared_obs, local, config, net_id,
                                  same_net_pad_clearance=same_net_pad_clearance)
     coord = GridCoord(config.grid_step)
     gx, gy = coord.to_grid(pad.global_x, pad.global_y)
-    assert shared_obs.is_via_blocked(gx, gy) == ref.is_via_blocked(gx, gy), \
+    assert via_place_open(shared_obs, pad.global_x, pad.global_y, coord) == \
+        via_place_open(ref, pad.global_x, pad.global_y, coord), \
         f"TAP_MAP_VERIFY: pad-centre blocked mismatch at {pad.component_ref}.{pad.pad_number}"
     radius = coord.to_grid_dist(max_search_radius)
     a = shared_obs.open_via_cells_within(gx, gy, radius)

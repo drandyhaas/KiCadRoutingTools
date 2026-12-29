@@ -62,12 +62,11 @@ def via_straight_steps(cfg) -> int:
 def via_stamp(cfg, extra: float = 0.0):
     """HOW FAR A VIA KEEPS THE LANES' GRID CELLS, about its own centre: the lanes' maps stamp their vias by this function of the reach (the via's radius, half a
     track, the clearance and `extra`; py_router's build_base_obstacle_map, `via_exact`), and the plan asks for the same (via_ring). A cell at exactly that far is
-    open. Two things are in it beside the reach. A STEP is tested on its two end cells alone, and the middle of a diagonal one between two cells `d` off stands
-    sqrt(d2 - g2 / 2) off: so much farther out, no step comes nearer than the reach. And a PAIR's outer leg stands off its centreline at a 45-degree corner by half
-    its pitch (`extra`) over the cosine of 22.5 degrees. Rounded up to whole cells and a quarter instead, as a map for every grid does it, 0.380 mm was 0.406 on
-    a grid of 0.025: no lane passed midway between two vias 0.8 mm apart, 0.025 mm clear of both"""
-    corner, step = extra * (1.0 / math.cos(math.pi / 8) - 1.0), cfg.grid_step / math.sqrt(2.0)
-    return lambda reach: math.hypot(reach + corner, step)
+    open. Two things are in it beside the reach: what a STEP cuts past a point, as on every map of the router's (routing_utils.step_reach: one radius for them
+    all); and a PAIR's outer leg stands off its centreline at a 45-degree corner by half its pitch (`extra`) over the cosine of 22.5 degrees."""
+    from routing_utils import step_reach
+    corner, grid = extra * (1.0 / math.cos(math.pi / 8) - 1.0), cfg.grid_step
+    return lambda reach: step_reach(reach + corner, grid)
 
 
 def via_ring(cfg, extra: float = 0.0, size: float = None) -> float:

@@ -1007,7 +1007,7 @@ def sense_obstacle_rows(b: SenseBranch, config, coord, layer_map, clearance: flo
     build_base_obstacle_map draws for another net's copper -- minus every
     cell where new copper of `b`'s net would meet them only on the join pad."""
     from obstacle_map import (_add_segment_obstacle, _add_via_obstacle,
-                              _add_pad_obstacle, _via_track_expansion_per_layer)
+                              _add_pad_obstacle, via_keepout_reach)
     from routing_utils import segment_blocked_cells_array
     from routing_config import extra_on_layer
     import routing_defaults as defaults
@@ -1031,18 +1031,14 @@ def sense_obstacle_rows(b: SenseBranch, config, coord, layer_map, clearance: flo
     for v in b.vias:
         if _via_on_join(v, join):
             continue                    # a via on the join pad is the join
-        vs = v.size if v.size > 0 else config.via_size
-        full = _via_track_expansion_per_layer(vs, config, coord, clearance, extra_clearance,
-                                              net_id=b.net_id, via=v)
+        full, vv = via_keepout_reach(v, config, clearance, extra_clearance, net_id=b.net_id)
         # Per layer of THIS map (a plane tap map has one layer).
-        vte = [full[config.layers.index(n)] if n in config.layers else max(full)
-               for n in names]
-        vv = max(1.0, (vs / 2 + config.via_size / 2
-                       + config.stack_clearance(clearance, b.net_id)) * coord.inv_step)
+        reach = ([full[config.layers.index(n)] if n in config.layers else max(full) for n in names], vv)
         # On the layers of its span only, as build_base_obstacle_map stamps
         # every other via (a blind via leaves the layers below it free).
-        _add_via_obstacle(col, v, coord, len(names), vte, vv,
-                          diagonal_margin=defaults.DIAGONAL_MARGIN, routing_layers=names)
+        _add_via_obstacle(col, v, coord, len(names), reach,
+                          pair_margin=defaults.DIAGONAL_MARGIN if extra_clearance > 0 else None,
+                          routing_layers=names)
     for p in b.sense_pads:
         _add_pad_obstacle(col, p, coord, layer_map, config, extra_clearance,
                           clearance_override=(clearance if config.scoped_clearance is None

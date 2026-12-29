@@ -86,9 +86,10 @@ def _make_fixture(d):
 
 
 #: the nets an earlier step routes: their copper walls the other four in
-WALLS = ['N0', 'N1', 'N2', 'N7']
+WALLS = ['N1', 'N3', 'N5', 'N7']
+#: (nothing narrower than asked: necked down, some of the four have a way at the run's grid)
 GEOMETRY = ['--track-width', '0.1', '--clearance', '0.28', '--grid-step', '0.1',
-            '--via-size', '0.3', '--via-drill', '0.15']
+            '--via-size', '0.3', '--via-drill', '0.15', '--escalation', 'off']
 
 
 def _route(src, dst, nets, js):

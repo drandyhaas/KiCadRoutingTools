@@ -457,6 +457,8 @@ In the GUI, the **Allow via-in-pad** checkbox and **Same-net Pad Clearance** spi
 
 Since vias are through-hole (spanning all layers), the obstacle map checks for clearance on **all copper layers**, not just the plane layer. This prevents DRC violations from vias overlapping tracks on inner layers.
 
+Every keep-out is measured from the copper's true place and is no wider than the clearance asks (`routing_utils.step_reach`), so a tap finds the room between the vias of a ball array. A via may stand between cells of the grid, in the middle of its pad: it may where the cells round that point are open.
+
 ### A* Trace Routing
 
 When a consumer of the placement engine (repair taps, fanout escapes) needs

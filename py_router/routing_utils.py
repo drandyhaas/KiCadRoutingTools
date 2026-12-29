@@ -831,9 +831,19 @@ def kept_shape(key, cells) -> "np.ndarray":
     return out
 
 
-def disc_shape(block_range: int, effective_sq: float) -> "np.ndarray":
-    """circle_offsets as a shape about its middle"""
-    return kept_shape(('disc', block_range, float(effective_sq)), lambda: circle_offsets(block_range, effective_sq))
+def step_reach(reach: float, grid_step: float) -> float:
+    """HOW FAR FROM A POINT TWO CELLS HAVE TO STAND so that the step from one to the other passes it no nearer than `reach`:
+    a search that takes a step on its two end cells alone closes the cells nearer than this round a via. The step that
+    comes nearest goes from corner to corner of a cell, with the point square off its middle, grid * sqrt(2) / 2 from
+    either end: sqrt(reach * reach + grid * grid / 2). 0.004 mm more than a reach of 0.6 on a 0.1 mm grid."""
+    return math.hypot(reach, grid_step / math.sqrt(2.0))
+
+
+def ring_shape(off_x: float, off_y: float, reach: float, grid_step: float) -> "np.ndarray":
+    """the cells nearer than `reach` to a point (off_x, off_y) from the middle of its own cell, one at exactly that open, as
+    a shape about that cell"""
+    it = (round(off_x, 9), round(off_y, 9), round(off_x, 9), round(off_y, 9), reach, grid_step)
+    return kept_shape(('ring', *it), lambda: segment_blocked_cells_array(*it))
 
 
 def pad_shape(half_width, half_height, margin, grid_step, corner_radius, corner_buffer, off_x, off_y,

@@ -36,12 +36,13 @@ BUS_STEP = False
 # Grid parameters
 GRID_STEP = 0.1  # mm
 
-# Via-obstacle diagonal expansion margin: how far a via's keep-out reaches
-# diagonally on the routing grid. MUST be identical between the per-net obstacle
-# cache (_collect_via_obstacles) and the full obstacle map, or incremental
-# rip/rebuild desyncs (see obstacle_map.py). Coincidentally equals CLEARANCE but
-# is a distinct concept; centralized so the call sites can't drift.
-DIAGONAL_MARGIN = 0.25  # mm
+# Via-obstacle diagonal expansion margin (grid cells) of a pair's centreline map
+# (extra_clearance > 0): its whole-cell via discs carry it (obstacle_map.
+# via_keepout_cells; the single-ended search's via stamp is exact and reads none).
+# MUST be identical between the per-net obstacle cache (_collect_via_obstacles)
+# and the full obstacle map, or incremental rip/rebuild desyncs. Centralized so
+# the call sites can't drift.
+DIAGONAL_MARGIN = 0.25  # grid cells
 
 # Allowance subtracted from mm-exact PLACEMENT validation thresholds so that
 # grid-quantized copper (endpoints rounded to the routing grid) is not

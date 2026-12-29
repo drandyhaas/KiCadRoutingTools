@@ -15,9 +15,9 @@ first, so no through via fits under the BGA; four inner balls and four
 connector pads on a net `VDD`; and a `VDD` pour on In1.Cu.
 
 Checks:
-  1. through vias: `repair_planes.py` taps the connector pads and none of
-     the balls (3 of 7 pads reach the plane by a tap; the balls are joined to
-     the connector by surface tracks instead), with no via under the BGA;
+  1. through vias: `repair_planes.py` taps the pads with no via under the BGA:
+     a ball reaches the plane by a surface track to a via past the array's
+     edge, or to the connector's;
   2. `--via-span F.Cu In1.Cu`: all 7 pads are tapped, with micro vias
      F.Cu-In1.Cu at the class's micro via size, at the balls; check_drc is
      clean, the net is connected, and the project's via and drilled-hole
@@ -188,7 +188,7 @@ def main():
         print("1. through vias")
         out, _log, got = repair(td, 'through', accept=True)
         pcb = parse_kicad_pcb(evidence(out, 'the repaired board'))
-        ok(got == (3, 7), f"3 of 7 pads are tapped: {got}")
+        ok(got and 3 <= got[0] <= got[1] == 7, f"the connector's 3 pads at least are tapped, of 7: {got}")
         ok(pcb.vias and all(v.via_type == 'through' for v in pcb.vias)
            and not any(under_bga(v) for v in pcb.vias),
            f"with through vias, none under the BGA: "

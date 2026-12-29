@@ -17,7 +17,7 @@ from routing_config import GridRouteConfig, GridCoord, extra_on_layer
 import routing_defaults as defaults
 from routing_utils import build_layer_map, iter_pad_blocked_cells, \
     pad_blocked_cells_array, segment_blocked_cells_array, segment_blocked_spans, \
-    circle_offsets, GRID_TIE_EPS, ALL_STEPS
+    GRID_TIE_EPS, ALL_STEPS, step_reach
 from net_queries import expand_pad_layers
 
 
@@ -959,9 +959,8 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
         # half-width is the routing-side RESERVE width (#156: nominal for the
         # single-ended engine, the impedance layer width for the diff engine) --
         # never this net's own configured (power) width, which the routed net's
-        # track_margin already covers. Matches _via_track_expansion_per_layer
-        # (obstacle_map), whose docstring calls the wider variant out as
-        # double-counting.
+        # track_margin already covers. Matches obstacle_map's
+        # _via_track_reach_mm_per_layer (the via stamp's reach).
         layer_widths.append(config.route_reserve_width(layer_name))
         # #498: a .kicad_dru layer rule REPLACES the net/class value on its layer.
         clr_l = config.layer_clearance(layer_name, obs_clearance, net_id)
@@ -1052,39 +1051,17 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
                 blocked_cell_spans_set.append(_interior_run_rows(_runs, _li))
             blocked_via_spans_set.append(_runs)
 
-    # Process vias. Keep-out from the via's ACTUAL size, not config.via_size: a
-    # fanout via-in-pad is larger (e.g. 0.45 vs 0.3), and using config under-
-    # expanded it by ~half the size difference. At grid 0.1 that was masked by the
-    # off-grid offset (off_cells) of those vias; at grid 0.05 the same vias land
-    # on-grid (off_cells=0), exposing 74 track-via grazes. Matches the non-cache
-    # add_net_vias_as_obstacles, which already uses via.size.
+    # Process vias: the one via stamp of the search's maps (obstacle_map.via_keepout_cells) at the via's ACTUAL
+    # size (via_keepout_reach): a fanout via-in-pad is larger than config.via_size (e.g. 0.45 vs 0.3). #498: the
+    # via meets each layer's copper ON that layer (a per-layer rule); barrels meet on every stack layer (the stack
+    # max); #1853: a hole_clearance rule holds a track off its HOLE.
+    from obstacle_map import via_keepout_reach
     for via in _net_vias:
-        vs = via.size if (getattr(via, 'size', 0) and via.size > 0) else config.via_size
-        # #498: the via meets each layer's copper ON that layer -> per-layer rule.
-        via_track_list = [max(1, coord.to_grid_dist_safe(
-            vs / 2 + lw / 2 + config.layer_clearance(ln, obs_clearance, net_id)
-            + extra_on_layer(extra_clearance, ln)))
-            for ln, lw in zip(config.layers, layer_widths)]
-        if getattr(config, 'hole_rules', None) is not None:
-            # #1853: a hole_clearance rule holds a track off this via's HOLE
-            from hole_rule_routing import via_track_reach
-            for _i, (ln, lw) in enumerate(zip(config.layers, layer_widths)):
-                _reach = via_track_reach(config, via, ln, lw,
-                                         extra_on_layer(extra_clearance, ln))
-                if _reach is not None:
-                    via_track_list[_i] = max(via_track_list[_i],
-                                             coord.to_grid_dist_safe(_reach))
-        # Via-via: this via (actual size) vs a future ROUTE via (config.via_size).
-        # Float radius (no floor) so the disc threshold blocks the true clearance.
-        # #498: barrels meet on every stack layer -> stack max.
-        via_via_radius = max(1.0, (vs / 2 + config.via_size / 2
-                                   + config.stack_clearance(obs_clearance, net_id)
-                                   + config.via_hole_extra(config.stack_clearance(obs_clearance, net_id), via)
-                                   ) * coord.inv_step)
-        _collect_via_obstacles(via, coord, num_layers, via_track_list,
-                                via_via_radius, diagonal_margin,
-                                blocked_cells_set, blocked_vias_set,
-                                routing_layers=config.layers)
+        _collect_via_obstacles(via, coord, num_layers,
+                               via_keepout_reach(via, config, obs_clearance, extra_clearance, net_id=net_id),
+                               diagonal_margin if extra_clearance > 0 else None,
+                               blocked_cells_set, blocked_vias_set,
+                               routing_layers=config.layers)
         # #441: net-INDEPENDENT drill hole-to-hole keepout, stamped into the via
         # map IN ADDITION to the copper via-via disc above (which is copper-only:
         # vs/2 + via_size/2 + clearance). A future ROUTE via must also clear this
@@ -1253,52 +1230,20 @@ def _collect_segment_obstacles(seg, coord: GridCoord, layer_idx: int,
         blocked_vias.append(vspans)
 
 
-def _collect_via_obstacles(via, coord: GridCoord, num_layers: int,
-                            via_track_expansion_grid, via_via_expansion_grid: int,
-                            diagonal_margin: float,
+def _collect_via_obstacles(via, coord: GridCoord, num_layers: int, reach, pair_margin,
                             blocked_cells: List["np.ndarray"],
                             blocked_vias: List["np.ndarray"],
                             routing_layers=None):
-    """Collect via obstacle cells into sets (no obstacle map modification).
-
-    Args:
-        via_track_expansion_grid: Either a single int or list of ints (per-layer) for impedance control
-    """
-    gx, gy = coord.to_grid(via.x, via.y)
-    center = np.array([gx, gy], dtype=np.int32)
-
-    # Sub-grid offset of the real via centre from its quantized cell. An off-grid
-    # via (e.g. a BGA fanout via-in-pad) has its blocked disc centred on the
-    # ROUNDED cell, so foreign copper that clears the rounded centre still grazes
-    # the TRUE centre by up to the offset (issue #70). Grow each blocking radius by
-    # this offset so the disc covers the real via. On-grid (router-placed) vias
-    # have offset ~0 and are unchanged. Mirror of obstacle_map._add_via_obstacle.
-    off_cells = math.hypot(via.x - gx * coord.grid_step,
-                           via.y - gy * coord.grid_step) / coord.grid_step
-
-    def add_layer_cells(offs, layer_idx):
-        cells = center + offs
-        rows = np.empty((len(cells), 3), dtype=np.int32)
-        rows[:, :2] = cells
-        rows[:, 2] = layer_idx
-        blocked_cells.append(rows)
-
-    span = via_span_layer_indices(via, routing_layers, num_layers)
-    # Support per-layer expansion for impedance-controlled routing
-    if isinstance(via_track_expansion_grid, list):
-        for layer_idx in span:
-            layer_expansion = via_track_expansion_grid[layer_idx]
-            radius = layer_expansion + diagonal_margin + off_cells
-            add_layer_cells(circle_offsets(int(math.ceil(radius)), radius ** 2), layer_idx)
-    else:
-        radius = via_track_expansion_grid + diagonal_margin + off_cells
-        offs = circle_offsets(int(math.ceil(radius)), radius ** 2)
-        for layer_idx in span:
-            add_layer_cells(offs, layer_idx)
-
-    via_radius = via_via_expansion_grid + off_cells
-    via_offs = circle_offsets(int(math.ceil(via_radius)), via_radius * via_radius)
-    blocked_vias.append(center + via_offs)
+    """Collect a via's keep-out cells into the lists (no obstacle map modification): the one via stamp of the
+    search's maps, obstacle_map.via_keepout_cells (REACH in mm; PAIR_MARGIN for a pair's centreline map)."""
+    from obstacle_map import via_keepout_cells
+    rows, vias = via_keepout_cells(via, coord, num_layers, reach, routing_layers, pair_margin=pair_margin)
+    for layer_idx, cells in rows:
+        out = np.empty((len(cells), 3), dtype=np.int32)
+        out[:, :2] = cells
+        out[:, 2] = layer_idx
+        blocked_cells.append(out)
+    blocked_vias.append(np.asarray(vias, dtype=np.int32))
 
 
 def overlaid_cells(obstacles, pcb_data: PCBData, net_id: int, config: GridRouteConfig,
@@ -1795,9 +1740,11 @@ def _precompute_via_placement_obstacles(
     """
     import math
     coord = GridCoord(config.grid_step)
-    # build_via_obstacle_map / build_routing_obstacle_map add a half-cell
-    # discretization cushion to the via-block margin; removal must match (#208).
-    grid_cushion = config.grid_step / 2
+    # build_via_obstacle_map / build_routing_obstacle_map grow every keep-out from
+    # its true place so (routing_utils.step_reach); removal must match (#208).
+    from plane_obstacle_builder import ring_columns
+    grown = lambda reach: step_reach(reach, config.grid_step)                                          # noqa: E731
+    ring = lambda via, reach: expand_via_spans(ring_columns(via.x, via.y, grown(reach), coord))        # noqa: E731
     # #543: mirror the builders' cross-class pricing (see exclude_net_id above).
     _own = exclude_net_id is not None and net_id == exclude_net_id
     obs_clr = config.clearance if _own else config.obstacle_clearance(net_id)
@@ -1821,12 +1768,12 @@ def _precompute_via_placement_obstacles(
     for seg in pcb_data.segments:
         if seg.net_id != net_id:
             continue
-        # Via map: capsule at via_size/2 + seg/2 + clearance + cushion (== _add_segment_via_obstacle).
+        # Via map: capsule at via_size/2 + seg/2 + clearance, grown (== build_via_obstacle_map's).
         # #543: the net's class clearance under the seg's layer rule (#434/#498),
         # exactly as build_via_obstacle_map prices this segment.
-        via_margin = (config.via_size / 2 + seg.width / 2
-                      + config.layer_clearance(seg.layer, obs_clr, _obs_net) + grid_cushion
-                      + config.via_hole_extra(config.layer_clearance(seg.layer, obs_clr, _obs_net)))
+        via_margin = grown(config.via_size / 2 + seg.width / 2
+                           + config.layer_clearance(seg.layer, obs_clr, _obs_net)
+                           + config.via_hole_extra(config.layer_clearance(seg.layer, obs_clr, _obs_net)))
         via_chunks.append(segment_blocked_cells_array(
             seg.start_x, seg.start_y, seg.end_x, seg.end_y, via_margin, config.grid_step))
         # Routing map: capsule at the per-layer track width, NO cushion (== _add_segment_routing_obstacle).
@@ -1840,24 +1787,20 @@ def _precompute_via_placement_obstacles(
     for via in pcb_data.vias:
         if via.net_id != net_id:
             continue
-        gx, gy = coord.to_grid(via.x, via.y)
-        center = np.array([[gx, gy]], dtype=np.int32)  # (1, 2)
-        # Via map: per-size via-via disc + cushion at the grid-snapped centre
-        # (== build_via_obstacle_map's per-size circle, keyed on this via's size).
+        # Via map: the via-via ring (== build_via_obstacle_map's).
         # #543: stack-max class clearance for foreign vias, run clearance for the
-        # exclude net's own -- exactly the builder's (size, clearance) grouping.
-        vv_mm = (via.size / 2 + config.via_size / 2
-                 + config.stack_clearance(obs_clr, _obs_net) + grid_cushion
-                 + config.via_hole_extra(config.stack_clearance(obs_clr, _obs_net), via))
-        vv_sq = (vv_mm / config.grid_step) ** 2
-        via_chunks.append(center + circle_offsets(max(1, int(math.ceil(math.sqrt(vv_sq)))), vv_sq))
+        # exclude net's own.
+        gx, gy = coord.to_grid(via.x, via.y)
+        _stack = config.stack_clearance(obs_clr, _obs_net)
+        via_chunks.append(ring(via, via.size / 2 + config.via_size / 2 + _stack
+                               + config.via_hole_extra(_stack, via)))
         # Via map: drill hole-to-hole keepout, stamped IN ADDITION to the via-via
         # disc by _add_drill_hole_via_obstacles (== block_via_cells_near_drills, a
         # float-centre disc, strict <). Removing it too keeps the via map exactly in
         # sync -- without it the ripped via leaves a stale drill keepout (#208).
         h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
         if h2h > 0 and via.drill > 0:
-            req = via.drill / 2.0 + config.via_drill / 2.0 + h2h
+            req = grown(via.drill / 2.0 + config.via_drill / 2.0 + h2h)
             # tie -> OPEN, mirroring block_via_cells_near_drills (see above)
             req_sq = (req - GRID_TIE_EPS) ** 2
             de = coord.to_grid_dist_safe(req) + 1  # ceil + 1-cell bbox margin (matches source)
@@ -1868,25 +1811,11 @@ def _precompute_via_placement_obstacles(
             dmask = ((cx - via.x) ** 2 + (cy - via.y) ** 2) < req_sq
             via_chunks.append(
                 np.column_stack([(gx + dxg)[dmask], (gy + dyg)[dmask]]).astype(np.int32))
-        # Routing map: float-centre real-distance disc + half-cell, per-layer track
-        # width (== build_routing_obstacle_map's via loop). The via spans all layers.
+        # Routing map: the ring at the per-layer track width (==
+        # build_routing_obstacle_map's via loop). The via spans all layers.
         for layer in all_copper_layers:
-            r_mm = (via.size / 2 + track_w_by_layer[layer] / 2
-                    + config.layer_clearance(layer, obs_clr, _obs_net)  # #543 (#434/#498)
-                    + config.grid_step / 2)
-            rg = coord.to_grid_dist_safe(r_mm)
-            # tie -> OPEN. Mirrors build_routing_obstacle_map's via loop, which
-            # applies the identical epsilon -- the half-cell buffer in r_mm puts
-            # this radius on an exact grid multiple readily (0.25 + 0.1 + 0.2 +
-            # 0.05 = 0.6 = 6 x a 0.1 grid).
-            r_sq = (r_mm - GRID_TIE_EPS) ** 2
-            off = np.arange(-rg, rg + 1)
-            exg, eyg = np.meshgrid(off, off, indexing="ij")
-            ddx = (gx + exg) * config.grid_step - via.x
-            ddy = (gy + eyg) * config.grid_step - via.y
-            mask = (ddx * ddx + ddy * ddy) <= r_sq
-            cell_chunks[layer].append(
-                np.column_stack([(gx + exg)[mask], (gy + eyg)[mask]]).astype(np.int32))
+            cell_chunks[layer].append(ring(via, via.size / 2 + track_w_by_layer[layer] / 2
+                                           + config.layer_clearance(layer, obs_clr, _obs_net)))  # #543 (#434/#498)
 
     # Concatenate chunks into the final arrays (keep duplicates for reference counting)
     if via_chunks:

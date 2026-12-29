@@ -46,6 +46,15 @@ def n_copper(path):
         return len(re.findall(r'^\s*\((segment|via)\b', f.read(), re.M))
 
 
+def pieces(path):
+    """The pair's tracks and vias by their place."""
+    from kicad_parser import parse_kicad_pcb
+    pcb = parse_kicad_pcb(evidence(path, 'board'))
+    of = {n.net_id for n in pcb.nets.values() if n.name in PAIR}
+    return ({(s.net_id, s.layer, s.start_x, s.start_y, s.end_x, s.end_y) for s in pcb.segments if s.net_id in of}
+            | {(v.net_id, v.x, v.y) for v in pcb.vias if v.net_id in of})
+
+
 def main():
     evidence(BOARD, 'diff-pair board')
     from copy_board import copy_board
@@ -72,7 +81,7 @@ def main():
         assert cu['coupled_mm'] > 0.5 * cu['length_p_mm'], cu
         # the single-ended originals are gone from the file (the re-route
         # replaced them; it did not stack on them)
-        assert n_copper(fr) < 2 * n_copper(se), (n_copper(fr), n_copper(se))
+        assert pieces(se) and not pieces(se) & pieces(fr), pieces(se) & pieces(fr)
 
         # now protected: a glob is no override, exact names are
         r = check(PY + [tool('route_diff.py'), fr, os.path.join(tmp, 'g.kicad_pcb'),

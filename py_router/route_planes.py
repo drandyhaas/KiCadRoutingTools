@@ -64,6 +64,7 @@ from plane_obstacle_builder import (
     identify_target_pads,
     build_via_obstacle_map,
     block_via_position,
+    via_place_open,
     exposed_pad_array_window,
     _add_segment_routing_obstacle,
     _add_board_edge_track_obstacles
@@ -161,7 +162,7 @@ def find_via_position(
         return position_preference is None or position_preference(_x, _y)
 
     # Try pad center first - if not blocked, use it (no routing needed)
-    if not obstacles.is_via_blocked(pad_gx, pad_gy):
+    if via_place_open(obstacles, pad.global_x, pad.global_y, coord):
         if position_filter is None or position_filter(pad.global_x, pad.global_y):
             if _pref_ok(pad.global_x, pad.global_y):
                 return (pad.global_x, pad.global_y)
@@ -2534,8 +2535,7 @@ def compute_thermal_via_array(pad, obstacles, coord, config, via_size,
                     continue
             elif getattr(pad, 'rect_rotation', 0.0) and not point_in_pad_rect(x, y, pad):
                 continue
-            gx, gy = coord.to_grid(x, y)
-            if obstacles.is_via_blocked(gx, gy):
+            if not via_place_open(obstacles, x, y, coord):
                 continue
             pos, _ = clamp_tap_via_to_edge((x, y), pad, pcb_data, config, via_size)
             if abs(pos[0] - x) > pitch / 2 or abs(pos[1] - y) > pitch / 2:
@@ -3067,8 +3067,7 @@ def _stitch_plane_area_vias(
                 return 'covered', d0
             banded = False
             for x, y in _candidates(cx, cy, max_nudge):
-                gx, gy = coord.to_grid(x, y)
-                if obstacles.is_via_blocked(gx, gy):
+                if not via_place_open(obstacles, x, y, coord):
                     continue
                 if shut is not None and shut(vias=[Via(x=x, y=y, size=via_size, drill=via_drill,
                                                        layers=['F.Cu', 'B.Cu'], net_id=net_id)]):
@@ -4003,9 +4002,8 @@ def create_plane(
                     pad, obstacles, coord, config, via_size, via_drill,
                     hole_to_hole_clearance, pcb_data)
                 for (_ax, _ay) in _arr:
-                    _agx, _agy = coord.to_grid(_ax, _ay)
-                    if obstacles.is_via_blocked(_agx, _agy):
-                        continue      # a just-placed array via blocks this cell
+                    if not via_place_open(obstacles, _ax, _ay, coord):
+                        continue      # a just-placed array via stands too near
                     if _shut is not None and _shut(vias=[Via(
                             x=_ax, y=_ay, size=via_size, drill=via_drill,
                             layers=['F.Cu', 'B.Cu'], net_id=net_id)]):

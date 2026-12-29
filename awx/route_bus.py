@@ -6194,9 +6194,10 @@ def _far_caged(a, balls, rung, to, reach=None, grid=True):
     window on a layer it stands on. A VIA SITE IS MEASURED ON THE WALLS' SHAPES, at the tap grid's own point: the
     raster's room reads a wall up to a cell nearer than it is, and a two-pad net's way out ran through two vias 0.075
     mm from two lanes at a clearance of 0.1 -- free in the grade, no way for the route step -- while a margin of a
-    cell closed a dogbone site with 0.018 mm to spare. Compiled (grid_router.far_cage_test, the cells the
-    slack field's own): the raster of a net and part is one, and one walk of its room from the targets answers each
-    of its balls. A BALL IT READS FREE IS ASKED AGAIN ON THE ROUTE STEP'S OWN GRID (_on_route_grid): the raster's
+    cell closed a dogbone site with 0.018 mm to spare. A pad's corner and another via ask no more of it than their
+    copper does (0.0 for the grid of the keep-outs), as on the route step's map. Compiled (grid_router.far_cage_test,
+    the cells the slack field's own): the raster of a net and part is one, and one walk of its room from the targets
+    answers each of its balls. A BALL IT READS FREE IS ASKED AGAIN ON THE ROUTE STEP'S OWN GRID (_on_route_grid): the raster's
     cells are not the grid's points, and a way through an exact fit no grid point lies in is no way for the route
     step's search -- the grade's question and a remedy's check; not a remedy's selection (`grid` False, _caged_on)"""
     import numpy as np
@@ -6207,7 +6208,7 @@ def _far_caged(a, balls, rung, to, reach=None, grid=True):
         from grid_router import far_cage_test
     except ImportError as exc:
         raise SystemExit(f'route_bus: grid_router has no far_cage_test ({exc}) -- rebuild it: python3 build_router.py')
-    from routing_defaults import FINE_TAP_GRID_STEP as g, RESCUE_GRID_STEP
+    from routing_defaults import FINE_TAP_GRID_STEP as g
     track, via, clearance = rung
     pad = balls[0]
     part_ = a.pcb.footprints[pad.component_ref].pads
@@ -6240,7 +6241,7 @@ def _far_caged(a, balls, rung, to, reach=None, grid=True):
             a.via_keep, a.holes, a.pads, a.pad_mask, a.pad_net, a.pad_polys, a.keepouts, int(pad.net_id),
             float(clearance), float(track), float(via), room, 2.0 * room + 1.0,
             [c for c, _m in px_], [c for c, _m in py_], [m for _c, m in px_], [m for _c, m in py_],
-            RESCUE_GRID_STEP, np.array(tgt, dtype=np.int64).reshape(-1, 4), np.array(starts, dtype=np.int64).reshape(-1, 3)]
+            0.0, np.array(tgt, dtype=np.int64).reshape(-1, 4), np.array(starts, dtype=np.int64).reshape(-1, 3)]
     caged = [bool(c_) for c_ in far_cage_test(*args)]
     # (...and each ball it reads free asked again on the route step's own grid -- not by a remedy's selection: `grid`)
     return _on_route_grid(a, balls, rung, to, view, caged, args) if grid else caged
@@ -6353,8 +6354,8 @@ def _on_route_grid(a, balls, rung, to, view, caged, args):
     and mask artwork a wall, and the board's edge (_screen_edge_walls) -- is free on the grid without the map. Along
     its way each point x has the margin less s / 2 (a cell's centre to the next) and the raster's reading of a wall,
     up to s / sqrt2 nearer or farther than it is; the grid point nearest x is g / sqrt2 from it; the map stamps a
-    track's copper exactly, a pad's up to g / 2 past its shape (its corner buffer), a via's up to g (its radius in
-    whole cells) + g / 4 (the diagonal margin) + g / sqrt2 (its centre's cell) past its disc, and the board's edge at
+    track's copper exactly, a pad's corner and a via's disc farther by what a step cuts past a point (routing_utils.
+    step_reach: less than g / 2), a via as far off its hole as a rule of the board's may ask, and the board's edge at
     the clearance and half the track, measured from the grid point. So every grid point nearest a point of the way is
     free, and as x runs along the way they step from one to an 8-neighbour: a way the route step's search takes.
     Where the way leaves the ball's copper, the grid point nearest is free on the same reading with s more (the

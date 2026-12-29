@@ -8012,20 +8012,16 @@ def inprogress_via_ring_cells(v, net_id: int, config: GridRouteConfig,
     The radius is ``obstacle_map.same_net_via_ring_mm``: the larger of the
     copper via-via spacing and the drill hole-to-hole minimum (#1070 -- the
     copper term alone is SMALLER on fine vias: 0.25/0.15, clearance 0.09,
-    h2h 0.3 gives 0.34 vs 0.45), grown by the via's sub-grid offset so the
-    spacing holds from its TRUE centre, not its rounded cell (#70). The via's
-    own cell is left out so a later edge can still REUSE the barrel."""
+    h2h 0.3 gives 0.34 vs 0.45), measured from the via's TRUE centre, exactly
+    (obstacle_map.same_net_via_ring_cells' predicate). The cell its centre
+    rounds to is left out so a later edge can still REUSE the barrel."""
     from obstacle_map import same_net_via_ring_mm
-    vgx, vgy = coord.to_grid(v.x, v.y)
-    off_cells = math.hypot(v.x - vgx * coord.grid_step,
-                           v.y - vgy * coord.grid_step) / coord.grid_step
-    radius = (same_net_via_ring_mm(config, net_id, getattr(v, 'drill', 0.0) or 0.0)
-              * coord.inv_step) + off_cells
-    rng = int(math.ceil(radius))
-    radius_sq = radius * radius
-    return [(vgx + ex, vgy + ey)
-            for ex in range(-rng, rng + 1) for ey in range(-rng, rng + 1)
-            if 0 < ex * ex + ey * ey <= radius_sq]
+    from routing_utils import segment_blocked_cells_array
+    own = coord.to_grid(v.x, v.y)
+    ring = same_net_via_ring_mm(config, net_id, getattr(v, 'drill', 0.0) or 0.0)
+    return [(int(gx), int(gy)) for gx, gy in
+            segment_blocked_cells_array(v.x, v.y, v.x, v.y, ring, coord.grid_step)
+            if (int(gx), int(gy)) != own]
 
 
 def _route_multipoint_taps_impl(

@@ -1209,6 +1209,19 @@ too (the route step's plan does). `capsule_axis_gap_cells` is the capsule's,
 with the capsule's own predicate for "open"; on-grid copper has none.
 
 ```python
+step_reach(reach, grid_step) -> float        # sqrt(reach**2 + grid_step**2 / 2)
+```
+How far from a point two neighbouring cells have to stand so that the step from
+one to the other passes it no nearer than `reach` (0.604 mm for 0.6 on a 0.1 mm
+grid). Every map measures a via from its true centre, on the grid or off it, and
+closes the cells nearer than this to a track. Another via takes no step: it is
+kept the reach itself, on a map whose vias stand on cells. The plane steps' via
+map keeps `step_reach` there too, since a tap's via may stand between cells (in
+the middle of its pad): such a place is open where the cells round it are. A
+pair's centreline map keeps a disc of whole cells, its legs standing off the
+cells it steps on.
+
+```python
 point_in_pad_rect(x, y, pad, margin=0.0) -> bool
 point_to_pad_rect_dist(x, y, pad, margin=0.0) -> float
 pad_rect_halfspan(pad, margin=0.0) -> Tuple[float, float]

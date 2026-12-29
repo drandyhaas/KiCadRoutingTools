@@ -32,7 +32,7 @@ from obstacle_map import (GridObstacleMap, build_layer_map,
                           add_segments_list_as_obstacles, remove_segments_list_from_obstacles,
                           add_vias_list_as_obstacles, remove_vias_list_from_obstacles,
                           _add_segment_obstacle, _add_via_obstacle,
-                          _via_track_expansion_per_layer)
+                          via_keepout_reach)
 from obstacle_cache import _collect_segment_obstacles, _collect_via_obstacles
 
 LAYERS = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
@@ -149,27 +149,19 @@ def test_base_cache_parity(verbose, config):
         if not (cb != cc or vb != vc) and verbose:
             print(f"  seg/{name}: base==cache ({len(cb)} track, {len(vb)} via cells)  OK")
 
-    # via-as-obstacle parity: build_base now uses the SAME per-layer track keep-out
-    # as the cache (no max_track_width over-cover), so they're bit-identical even
-    # for per-layer/impedance widths.
-    inv = 1.0 / config.grid_step
-    for name, via in VIAS.items():
-        vs = via.size
-        via_track_per_layer = _via_track_expansion_per_layer(vs, config, coord, config.clearance)
-        via_via_grid = max(1.0, (vs / 2 + config.via_size / 2 + config.clearance) * inv)
-        # #156: the via->track ring reserves the routing-side RESERVE width per
-        # layer (nominal for the single-ended engine; the impedance/power extra
-        # rides the routed net's own track_margin), mirroring the cache's
-        # layer_widths input in precompute_net_obstacles.
-        via_track_list = [max(1, coord.to_grid_dist_safe(vs / 2 + lw / 2 + config.clearance))
-                          for lw in [config.route_reserve_width(l) for l in LAYERS]]
+    # via-as-obstacle parity: the base map and the cache stamp a via through ONE function
+    # (obstacle_map.via_keepout_cells) at ONE reach (via_keepout_reach): the single-ended
+    # search's exact stamp and a pair centreline map's whole-cell disc alike.
+    for name, via in [(f'{n}/{mode}', v) for n, v in VIAS.items() for mode in ('exact', 'pair')]:
+        reach = via_keepout_reach(via, config, config.clearance)
+        pm = 0.25 if name.endswith('/pair') else None
 
         mb = GridObstacleMap(len(LAYERS))
-        _add_via_obstacle(mb, via, coord, len(LAYERS), via_track_per_layer, via_via_grid, diagonal_margin=0.25)
+        _add_via_obstacle(mb, via, coord, len(LAYERS), reach, pair_margin=pm)
 
         mc = GridObstacleMap(len(LAYERS))
         bc, bv = [], []
-        _collect_via_obstacles(via, coord, len(LAYERS), via_track_list, via_via_grid, 0.25, bc, bv)
+        _collect_via_obstacles(via, coord, len(LAYERS), reach, pm, bc, bv)
         if bc:
             mc.add_blocked_cells_batch(np.ascontiguousarray(np.vstack(bc).astype(np.int32)))
         if bv:

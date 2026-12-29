@@ -2,8 +2,9 @@
 """The plane repair writes every track it laid.
 
 A ground pour is cut by a ring of another net's track with a via in it every
-millimetre. The strap between the two pieces finds no way through, and the
-repair's last word, the net routed as an ordinary one, does. The repair counted
+millimetre, too near each other for a track of the strap's width. The strap
+between the two pieces finds no way through, and the repair's last word, the
+net routed as an ordinary one, does. The repair counted
 straps and tapped pads before it wrote its file, found neither, and copied the
 input: the join it had just reported was in no file.
 
@@ -36,7 +37,7 @@ def main():
             text = open(src, encoding='utf-8').read().rstrip()
             with open(src, 'w', encoding='utf-8') as f:
                 f.write(text[:-1] + ''.join(
-                    f'\\t(via (at {x} {y}) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") (net {net["S"]}))\\n'
+                    f'\\t(via (at {x} {y}) (size 0.6) (drill 0.2) (layers "F.Cu" "B.Cu") (net {net["S"]}))\\n'
                     for k in range(4) for x, y in ((8 + k, 8), (12, 8 + k), (12 - k, 12), (8, 12 - k))) + ')\\n')
             board = parse_kicad_pcb(src)
             repair_planes(src, dst, ['G'], ['B.Cu'], track_width=.2, clearance=.15, via_size=.4, via_drill=.2,

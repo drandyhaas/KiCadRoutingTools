@@ -74,10 +74,11 @@ def quiet(fn, *a, **k):
         return fn(*a, **k)
 
 
-def board(td, name, kind=None, side=F, low=LOW, high=0.28, clearance=None):
+def board(td, name, kind=None, side=F, low=LOW, high=0.28, clearance=None, shut=False):
     """The field as a file with its rules: two rows 10 mm apart on `side`,
     their pads `high` mm high, and a pad of another net at (10, 5).
-    `clearance`: what the board's Default class asks, where it has one."""
+    `clearance`: what the board's Default class asks, where it has one.
+    `shut`: the front is a keep-out."""
     at = os.path.join(td, name)
     os.makedirs(at)
     path = os.path.join(at, 'b.kicad_pcb')
@@ -91,7 +92,9 @@ def board(td, name, kind=None, side=F, low=LOW, high=0.28, clearance=None):
             '    (min_thickness 0.25)\n'
             '    (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))\n'
             '    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n'
-            '    (polygon (pts (xy 1 1) (xy 19 1) (xy 19 19) (xy 1 19))))\n') if kind == AREA else ''
+            '    (polygon (pts (xy 1 1) (xy 19 1) (xy 19 19) (xy 1 19))))\n') if kind == AREA or shut else ''
+    if shut:        # (no track and no via on the front, so that nothing goes round by it)
+        room = room.replace('"F.Cu" "B.Cu"', '"F.Cu"').replace('(tracks allowed) (vias allowed)', '(tracks not_allowed) (vias not_allowed)')
     with open(path, 'w', encoding='utf-8') as fh:
         fh.write('(kicad_pcb (version 20241229) (generator "t") (general (thickness 1.6)) (paper "A4")\n'
                  '  (layers\n    (0 "F.Cu" signal)\n    (2 "B.Cu" signal)\n    (25 "Edge.Cuts" user)\n  )\n'
@@ -416,7 +419,7 @@ def steps(td):
             ('a rule area', AREA, F, ('--track-width', '0.2', '--power-nets', 'SIG', '--power-nets-widths', '0.4')),
             ('Board Setup, a promise under --escalation board', SETUP, F, ('--track-width', '0.4', '--escalation', 'board'))):
         # (0.35 mm of copper there leaves 0.175 mm: the run's 0.2 is to be narrowed, which the board's own class allows)
-        path = board(td, re.sub('[^a-z]', '', what.lower()), kind, side, low, high=0.3, clearance=0.1 if 'board' in args else None)
+        path = board(td, re.sub('[^a-z]', '', what.lower()), kind, side, low, high=0.3, clearance=0.1 if 'board' in args else None, shut=kind == BACK)
         laid, pcb, log = step(path, '--nets', 'SIG', '--clearance', '0.2', *args)
         at = [s for s in laid if s.net_id == 1 and (kind not in (LAYER, BACK) or s.layer == (F if kind == LAYER else B))]
         ok(at and least(at) >= low - 1e-6 and connected(pcb), f"{what}: {widths(at)}")

@@ -190,8 +190,9 @@ def escapes(td, board):
     ok(len(pcb.vias) == 72 and all(len(vs) == 2 for vs in by_net.values())
        and {(v.via_type, tuple(v.layers)) for v in pcb.vias} == {('micro', ('F.Cu', 'In1.Cu'))},
        f"{len(pcb.vias)} micro vias F.Cu-In1.Cu, two on each of {len(by_net)} nets")
-    ok(len(pcb.segments) == 72 and {s.layer for s in pcb.segments} == {'F.Cu'},
-       f"{len(pcb.segments)} short tracks on F.Cu join each via to its pad")
+    laid = len(pcb.segments)
+    ok(72 <= laid <= 144 and {s.layer for s in pcb.segments} == {'F.Cu'},
+       f"{laid} short tracks on F.Cu, one or two for each via, join it to its pad")
     beside = 0
     for nid, vs in by_net.items():
         for pad in pcb.pads_by_net[nid]:
@@ -216,9 +217,9 @@ def escapes(td, board):
     micro = [v for v in pcb.vias if v.via_type == 'micro']
     stubs = [s for s in pcb.segments if s.layer == 'F.Cu']
     ok('existing track(s) and via(s) with copper outside the span are held in place'
-       in r.stdout and len(micro) == 72 and len(stubs) == 72,
+       in r.stdout and len(micro) == 72 and len(stubs) == laid,
        f"the step keeps every escape: {len(micro)} micro vias and {len(stubs)} stubs "
-       f"of 72, though {36 - n} net(s) did not complete")
+       f"of 72 and {laid}, though {36 - n} net(s) did not complete")
     ok('Ripping' in r.stdout, "and it still rips and retries its own routes")
     ok(len(buried) > 0 and {tuple(v.layers) for v in buried} == {('In1.Cu', 'In6.Cu')}
        and {v.via_type for v in pcb.vias} == {'micro', 'buried'},

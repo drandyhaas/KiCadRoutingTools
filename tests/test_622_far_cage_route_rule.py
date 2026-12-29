@@ -5,13 +5,12 @@ part (awx/route_bus.py: _caged_on, _far_caged, walls_made; rust_router/src/cage.
   python3 tests/test_622_far_cage_route_rule.py
 
 1. A VIA SITE IS THE ROUTE STEP'S. The far test's via site is measured at the tap grid's point on the walls' own
-   shapes, held to the route step's keep-outs at its finest grid (routing_defaults.RESCUE_GRID_STEP): half a cell
-   more off a pad's corner -- for a round ball everywhere but along its axes. On a synthetic two-layer board -- a 3x3
+   shapes, and asks what the route step's map asks of a via: the clearance. On a synthetic two-layer board -- a 3x3
    array of 0.4 mm round balls at a 0.6 mm pitch, its middle ball on SIG fenced in on the front, the back under the
    array standing copper but for a channel out from the site between it and its lower right neighbour, SIG's other
    pad 15 mm off -- the middle ball's only way is a via on that site, its room off the four balls 0.164 mm:
    a. a via with 0.018 mm to spare: FREE;
-   b. a via with 0.005 mm to spare -- inside the half cell the far test keeps off a pad's corner: CAGED;
+   b. a via with 0.005 mm to spare: FREE;
    c. a via 0.005 mm too wide: CAGED;
    (a-c the raster's verdicts, before _far_caged asks a free ball again on the route step's own grid) and
    d. ON THE ROUTE STEP'S OWN GRIDS, the same array half a cell off its main one (0.1 mm: the board has no fine-pitch
@@ -121,7 +120,7 @@ try:
                 [p for p in pcb.nets[ball.net_id].pads if p.component_ref != 'U1'])
     pcb, ball, a, to = crop_of(CX, CY)
     for spare, want, why in ((0.018, False, 'a. a via with 0.018 mm to spare: FREE'),
-                             (0.005, True, 'b. a via with 0.005 mm to spare, inside the half cell the far test keeps: CAGED'),
+                             (0.005, False, 'b. a via with 0.005 mm to spare: FREE'),
                              (-0.005, True, 'c. a via 0.005 mm too wide: CAGED')):
         via = 2 * (ROOM - spare)
         grid = rb._on_route_grid

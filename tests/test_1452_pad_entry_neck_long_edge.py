@@ -23,9 +23,10 @@ Checks:
      at the routed 0.2 mm, copper at 0.5 mm, nothing below the 0.25 mm
      request, and every piece under 0.5 mm within the allowance of a pad of
      the net, at most the allowance of it at any one pad.
-  4. End to end, ``off``, net at 1.6 mm (no 1.6 mm track can land within the
-     allowance of the pin): the pin stays open, the log says why (span and
-     allowance), and no hint advises a smaller track.
+  4. End to end, ``off``, the same net with two locked tracks before the pin,
+     a channel for the 0.25 mm track alone and longer than the allowance: the
+     pin stays open, the log says why (span and allowance), and no hint advises
+     a smaller track.
 
     python3 tests/test_1452_pad_entry_neck_long_edge.py
 """
@@ -34,6 +35,7 @@ import os
 import shutil
 import sys
 import tempfile
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _d in ('py_router', 'rust_router', 'tests'):
@@ -99,9 +101,21 @@ check("control: an ordinary box-in keeps the static hint",
 
 
 # ---- 3./4. end to end -------------------------------------------------------
-def route(tmp, width):
-    out = os.path.join(tmp, f'out_{width:g}.kicad_pcb')
-    r = run_check([sys.executable, '-X', 'utf8', tool('route.py'), FIXTURE, out,
+def walled(tmp):
+    """The fixture with a locked track either side of the pin's way out, from 0.7 to 3.6 mm off it, 0.45 mm off its middle."""
+    with open(evidence(FIXTURE, 'the fixture'), encoding='utf-8') as fh:
+        t = fh.read()
+    k, board = t.rindex('\t(embedded_fonts'), os.path.join(tmp, 'walled.kicad_pcb')
+    walls = ''.join(f'\t(segment (start 11.9 {y}) (end 9 {y}) (width 0.1) (locked yes) (layer "F.Cu") (net "WALL") '
+                    f'(uuid "{uuid.uuid4()}"))\n' for y in (9.3, 10.2))
+    with open(board, 'w', encoding='utf-8') as fh:
+        fh.write(t[:k] + walls + t[k:])
+    return board
+
+
+def route(tmp, width, board=FIXTURE):
+    out = os.path.join(tmp, f'out_{os.path.basename(board)}')
+    r = run_check([sys.executable, '-X', 'utf8', tool('route.py'), board, out,
                    '--nets', 'VCC', '--layers', 'F.Cu',
                    '--track-width', str(TRACK_W), '--clearance', str(CLEARANCE),
                    '--via-size', '0.6', '--via-drill', '0.3',
@@ -167,8 +181,8 @@ try:
     check("the fine-pitch pin's entry is the narrow part",
           per_pad[f"U1.{fine.pad_number}"] > 0, str(per_pad))
 
-    print("4. off, net at 1.6 mm: refused, and said so")
-    out, log = route(tmp, 1.6)
+    print("4. off, a channel longer than the allowance: refused, and said so")
+    out, log = route(tmp, NET_W, walled(tmp))
     r = run_check([sys.executable, '-X', 'utf8', tool('check_connected.py'), out,
                    '--nets', 'VCC'])
     check("the pin stays open", 'Disconnected' in r.stdout, r.stdout[-300:])

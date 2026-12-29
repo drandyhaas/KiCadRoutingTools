@@ -204,11 +204,9 @@ def via_sites_ref(walls, own, view, step, via, clearance, cand):
     """of the raster's cells `cand` (rows, cols), those where a via of `via` fits at a point of the route step's tap
     grid (routing_defaults.FINE_TAP_GRID_STEP) in the cell, measured on the walls' own shapes (`walls`: the ball's
     _walls; the copper of net `own` no wall): each wall's distance less `clearance` at least via / 2 -- a pad's (its
-    rectangle with corners rounded at check_drc.pad_corner_radius, tilted; a custom pad by its outlines) less half a
-    cell of the route step's finest grid (routing_defaults.RESCUE_GRID_STEP) off its corner, as route.py's
-    pad_blocked_cells_array stamps it (corner_buffer); a via's from the cell its centre rounds to, less how far the
-    centre stands off it, as route.py's _add_via_obstacle stamps it"""
-    from routing_defaults import FINE_TAP_GRID_STEP as g, RESCUE_GRID_STEP as fine
+    rectangle with corners rounded at check_drc.pad_corner_radius, tilted; a custom pad by its outlines), a via's from
+    its centre, as the route step's map measures both for a via"""
+    from routing_defaults import FINE_TAP_GRID_STEP as g
     a = rb._CageCrop(walls, lambda o: True)
     nl = len(a.layers)
     full = (1 << nl) - 1
@@ -229,7 +227,7 @@ def via_sites_ref(walls, own, view, step, via, clearance, cand):
                 py.append(y)
     owner, px, py = np.array(owner, dtype=np.int64), np.array(px), np.array(py)
     room = np.full(len(px), np.inf)
-    grow = via / 2.0 + clearance + fine + 1e-6
+    grow = via / 2.0 + clearance + 1e-6
 
     def near(x0, y0, x1, y1):
         return np.nonzero((px >= x0 - grow) & (px <= x1 + grow) & (py >= y0 - grow) & (py <= y1 + grow))[0]
@@ -265,9 +263,8 @@ def via_sites_ref(walls, own, view, step, via, clearance, cand):
         if a.via_net[i] == own:
             continue
         x, y, r = a.vias[i]
-        cx, cy = round(x / fine) * fine, round(y / fine) * fine
         ix = near(x - r, y - r, x + r, y + r)
-        room[ix] = np.minimum(room[ix], np.hypot(px[ix] - cx, py[ix] - cy) - math.hypot(x - cx, y - cy) - r)
+        room[ix] = np.minimum(room[ix], np.hypot(px[ix] - x, py[ix] - y) - r)
     for i in range(a.holes.shape[0]):
         x0, y0, x1, y1, r = a.holes[i]
         ix = near(min(x0, x1) - r, min(y0, y1) - r, max(x0, x1) + r, max(y0, y1) + r)
@@ -288,10 +285,7 @@ def via_sites_ref(walls, own, view, step, via, clearance, cand):
                 qx, qy = qx * c - qy * s_, qx * s_ + qy * c
             r = max(0.0, min(r, min(sx, sy) / 2.0))
             ax, ay = np.abs(qx) - (sx / 2.0 - r), np.abs(qy) - (sy / 2.0 - r)
-            thr = 0.0 if r > 0 else fine / 2.0
-            corner = (ax > -thr) & (ay > -thr)
-            d = np.hypot(np.maximum(ax, 0.0), np.maximum(ay, 0.0)) + np.minimum(np.maximum(ax, ay), 0.0) - r \
-                - np.where(corner, fine / 2.0, 0.0)
+            d = np.hypot(np.maximum(ax, 0.0), np.maximum(ay, 0.0)) + np.minimum(np.maximum(ax, ay), 0.0) - r
         room[ix] = np.minimum(room[ix], d)
     for mask, poly, hs in a.keepouts:
         if not (int(mask) & full) or len(poly) < 3:

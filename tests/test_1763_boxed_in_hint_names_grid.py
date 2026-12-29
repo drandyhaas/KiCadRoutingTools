@@ -19,8 +19,8 @@ Rows:
   2. unit: laid_by_this_run reads the invocation's recorded input.
   3. unit: static_boxin_hint records on_grid_step with its verdict and names
      it in the hint.
-  4. the route: the run's final hint names the blocking copper as this run's
-     own, and the failed-net history names --grid-step 0.05 for the open nets;
+  4. the route: the run's final hint names the blocking copper of the eight as
+     this run's own, and the failed-net history names --grid-step 0.05 for the open nets;
      JSON_SUMMARY's boxed_in carries on_grid_step.
 
     python3 tests/test_1763_boxed_in_hint_names_grid.py
@@ -135,9 +135,16 @@ def main():
             return 1
         print(f"  open at grid 0.1: {failed}")
         tail = log[log.find('Final reconciliation'):] if 'Final reconciliation' in log else log
+        def names_own(hint):
+            """whether the hint calls each of the eight nets it lists this run's own (the board has a net of its own beside
+            them, laid before)"""
+            asked = set(re.findall(r"'([^']+)'", hint.split('--rip-existing-nets', 1)[1].split(' to rip', 1)[0]))
+            some = re.search(r"routed by this run itself \(([^)]*)\)", hint)
+            own = set(re.findall(r"'([^']+)'", some[1])) if some else asked if 'this run routed itself' in hint else set()
+            return own == asked & set(group) != set()
+        hints = [l for l in tail.splitlines() if 'the blocking copper belongs to' in l and '--rip-existing-nets' in l]
         check("the final hint calls the blocking copper this run's own",
-              'net(s) this run routed itself' in tail
-              and 'committed by an earlier run/step' not in tail)
+              bool(hints) and all(map(names_own, hints)), str([h[:200] for h in hints]))
         check("the failed-net history names --grid-step 0.05",
               re.search(r'Boxed in at this geometry .*re-route this net scoped '
                         r'\(--nets\) at --grid-step 0\.05', log) is not None)

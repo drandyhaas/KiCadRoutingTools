@@ -15,9 +15,11 @@ their nets, and on fine vias it is the larger one:
 
 so the rings left sites open 0.34-0.36 mm from the net's own barrels, the
 0.351-0.369 mm pairs the issue measured. On standard vias the copper rule is
-the larger (0.5/0.3, clearance 0.25, h2h 0.2: 0.75 vs 0.5), which is why the
-rings must stay cell-for-cell identical there -- asserted below against the
-old formula, not against a recorded number.
+the larger (0.5/0.3, clearance 0.25, h2h 0.2: 0.75 vs 0.5), so the rings
+there are the copper term -- since the exact via stamp, measured from each
+via's TRUE centre, a cell at exactly the ring open, as every via keep-out of
+the search's maps -- asserted below cell for cell against that predicate, not
+against a recorded number.
 
 THE RESCUE HALF. `net_rescue`'s bare-ball escape rung runs
 `bga_fanout.generate_bga_fanout`, whose engines read the drill floor from the
@@ -115,35 +117,29 @@ def nearest_open(cells, x, y, step, reach=1.0):
     return best
 
 
-def legacy_ring(vias, net_id, config):
-    """The ring exactly as main stamped it before #1070 (copper only)."""
-    coord = GridCoord(config.grid_step)
+def exact_ring(vias, net_id, config):
+    """The ring as every via keep-out of the search's maps is stamped (obstacle_map.via_keepout_cells): the cells
+    whose centre is nearer the via's TRUE centre than same_net_via_ring_mm -- the larger of the copper spacing
+    (via_size + clearance on standard geometry) and the drill rule -- a cell at exactly the ring open."""
+    step = config.grid_step
     out = []
-    e = max(1.0, (config.via_size + config.clearance) * coord.inv_step)
     for v in vias:
         if v.net_id != net_id:
             continue
-        gx, gy = coord.to_grid(v.x, v.y)
-        off = math.hypot(v.x - gx * coord.grid_step,
-                         v.y - gy * coord.grid_step) / coord.grid_step
-        r = e + off
-        rng = int(math.ceil(r))
+        ring = same_net_via_ring_mm(config, net_id, v.drill)
+        gx, gy = round(v.x / step), round(v.y / step)
+        rng = int(math.ceil(ring / step)) + 2
         for ex in range(-rng, rng + 1):
             for ey in range(-rng, rng + 1):
-                if ex * ex + ey * ey <= r * r:
+                if math.hypot((gx + ex) * step - v.x, (gy + ey) * step - v.y) < ring - 1e-6:
                     out.append((gx + ex, gy + ey))
     return out
 
 
-def legacy_inprogress(v, config):
-    coord = GridCoord(config.grid_step)
-    vgx, vgy = coord.to_grid(v.x, v.y)
-    off = math.hypot(v.x - vgx * coord.grid_step,
-                     v.y - vgy * coord.grid_step) / coord.grid_step
-    r = (config.via_size + config.clearance) * coord.inv_step + off
-    rng = int(math.ceil(r))
-    return [(vgx + ex, vgy + ey) for ex in range(-rng, rng + 1)
-            for ey in range(-rng, rng + 1) if 0 < ex * ex + ey * ey <= r * r]
+def exact_inprogress(v, config):
+    """exact_ring of one via, less the cell its centre rounds to (kept open so a later edge reuses the barrel)"""
+    own = (round(v.x / config.grid_step), round(v.y / config.grid_step))
+    return sorted(c for c in exact_ring([v], v.net_id, config) if c != own)
 
 
 # Via centres: on-grid, and off-grid (a BGA via-in-pad) -- the ring must hold
@@ -170,7 +166,7 @@ def test_existing_via_ring_fine():
 
 
 def test_existing_via_ring_default_unchanged():
-    print("\n2. standard geometry: the ring is the old ring, cell for cell")
+    print("\n2. standard geometry: the copper term, measured exactly from the true centre, cell for cell")
     arms = [(0.5, 0.3, 0.25, 0.2), (0.6, 0.3, 0.2, 0.25), (0.45, 0.2, 0.1, 0.2)]
     for (vs, vd, cl, h2h) in arms:
         for step in (0.1, 0.05):
@@ -179,12 +175,16 @@ def test_existing_via_ring_default_unchanged():
             vias.append(make_via(10.5, 10.2, net_id=4, size=vs, drill=vd))   # foreign
             rec = Recorder()
             add_same_net_via_clearance(rec, make_pcb(vias=vias), 3, c)
-            old = legacy_ring(vias, 3, c)
-            # Mutation: any change to the copper term, the sub-grid growth or
-            # the <= boundary moves this set on standard boards.
+            old = exact_ring(vias, 3, c)
+            # Mutation: any change to the copper term, a growth by the sub-grid
+            # offset or a whole-cell rounding moves this set on standard boards.
             check(f"{vs}/{vd} clr {cl} h2h {h2h} grid {step}: identical cells",
                   sorted(rec.rungs[0]) == sorted(old),
                   f"{len(rec.rungs[0])} vs {len(old)} rows")
+            for (x, y) in CENTRES:
+                d = nearest_open(rec.rungs[0], x, y, step)
+                check(f"{vs}/{vd} grid {step} ({x},{y}): nearest open site at the copper spacing",
+                      vs + cl - 1e-9 <= d <= vs + cl + 1.5 * step, f"{d:.4f} mm")
 
 
 def test_ring_uses_the_nets_own_drill():
@@ -253,9 +253,9 @@ def test_inprogress_ring():
             coord = GridCoord(step)
             for (x, y) in CENTRES:
                 v = make_via(x, y, net_id=7, size=vs, drill=vd)
-                check(f"{vs}/{vd} grid {step} ({x},{y}): identical to the old ring",
-                      inprogress_via_ring_cells(v, 7, c, coord)
-                      == legacy_inprogress(v, c))
+                check(f"{vs}/{vd} grid {step} ({x},{y}): the exact ring less its own cell",
+                      sorted(inprogress_via_ring_cells(v, 7, c, coord))
+                      == exact_inprogress(v, c))
 
 
 def test_inplace_prepare_restore_balanced():

@@ -8,7 +8,7 @@
    of a pair at a mitred 45-degree corner;
 2. ...and no more than that is shut: every cell farther off than the plan's own measure (pairs.via_ring) is open, every nearer one shut;
 3. midway between two vias 0.8 mm apart (0.45 mm, track 0.1, clearance 0.1 and the lanes' hair) a lane passes: 0.380 mm of the 0.400 there are;
-4. a map built for any other search is as it was: `via_exact` left out, or True."""
+4. one radius for all of them: the route step's own map (`via_exact` left out) shuts the lanes' cells and no other; the plan's (True) the reach itself."""
 import math
 import os
 import sys
@@ -77,9 +77,11 @@ two = [(5.0, 4.6), (5.0, 5.4)]
 S = shut(cfg, two, via_exact=pairs.via_stamp(cfg))
 n = len(S) // 2
 check('3. a lane passes midway between two vias 0.8 mm apart', not S[:, n].any() and S[n, n - 1] and S[n, n + 1] and abs(pairs.via_ring(cfg) - 0.3804) < 1e-4, pairs.via_ring(cfg))
-old, exact = shut(cfg, two), shut(cfg, two, via_exact=True)
-check('4. a map for another search is as it was: whole cells and a quarter, or the reach itself', old[n, n] and int(old.sum()) > int(S.sum()) >= int(exact.sum()) and not exact[n, n],
-      (int(old.sum()), int(S.sum()), int(exact.sum())))
+off = [(5.0 + 0.4 * G, 4.6 - 0.3 * G), (5.0 - 0.45 * G, 5.4 + 0.2 * G)]
+same = [bool((shut(cfg, at) == shut(cfg, at, via_exact=pairs.via_stamp(cfg))).all()) for at in (two, off)]
+exact = shut(cfg, two, via_exact=True)
+check('4. the route step\'s own map shuts the same cells, the plan\'s the reach itself', all(same) and int(S.sum()) >= int(exact.sum()) and not exact[n, n],
+      (same, int(S.sum()), int(exact.sum())))
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

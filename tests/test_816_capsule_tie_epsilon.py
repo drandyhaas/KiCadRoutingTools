@@ -318,7 +318,7 @@ def test_every_float_centre_disc_carries_the_epsilon():
             checked += 1
             if 'GRID_TIE_EPS' not in rhs:
                 missing.append(f'{fn}:{i}  {rhs}')
-    check(checked >= 6,
+    check(checked >= 5,
           'the census actually found the disc radii (%d)' % checked)
     check(not missing,
           'every float-centre disc radius carries GRID_TIE_EPS'

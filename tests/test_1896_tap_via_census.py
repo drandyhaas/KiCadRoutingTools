@@ -17,8 +17,9 @@ Rows:
      no copper, a via no pad reaches, a blind via that does not reach the
      pour, and another net's via under a pad;
   2. repair_planes.py on tests/fixtures/1842/plane_under (8 VDD pads on F.Cu,
-     a VDD pour on In1.Cu, no through-via site under the BGA): the repair taps
-     J1.16 and J1.21 and the join gate runs a surface track from the four
+     a VDD pour on In1.Cu, no through-via site under the BGA, and a tap's via
+     searched for no further than 3 mm, short of the BGA's edge): the repair
+     taps J1.16 and J1.21 and the join gate runs a surface track from the four
      balls to one of those vias, so VDD is complete with 2 vias.
      JSON_SUMMARY.tap_vias counts exactly the board's 2 VDD vias, with the four
      balls on the one the track reaches;
@@ -140,7 +141,8 @@ def repair_row(td):
     print("2. repair_planes.py: the board it writes")
     board, out = stage(td, 'repair')
     r = check(PY + [tool('repair_planes.py'), board, out, '--nets', 'VDD',
-                    '--plane-layers', 'In1.Cu', '--clearance', '0.1'],
+                    '--plane-layers', 'In1.Cu', '--clearance', '0.1',
+                    '--max-search-radius', '3'],
               accept=True, timeout=1800)
     log = (r.stdout or '') + (r.stderr or '')
     doc = {}
@@ -174,8 +176,10 @@ def repair_row(td):
 GUI_DRIVER = """import json, os, sys
 sys.path.insert(0, os.path.join(sys.argv[1], 'py_router'))
 from route import batch_route
-r = batch_route(sys.argv[2], '', ['VDD'], clearance=0.1, skip_routing=True,
-                return_results=True)
+# (the sizes and layers route.py takes from the board, as the dialog hands them on)
+r = batch_route(sys.argv[2], '', ['VDD'], clearance=0.1, skip_routing=True, return_results=True,
+                layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'In5.Cu', 'In6.Cu', 'B.Cu'],
+                track_width=0.1, via_size=0.46, via_drill=0.2, hole_to_hole_clearance=0.2, board_edge_clearance=0.3)
 print('GUI_TAP_VIAS: ' + json.dumps(r[3].get('tap_vias')))
 """
 

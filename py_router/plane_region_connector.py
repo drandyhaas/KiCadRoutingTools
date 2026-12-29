@@ -18,20 +18,17 @@ from kicad_parser import (PCBData, Via, Segment, Pad, POSITION_DECIMALS,
                           pad_drill_circles, pad_is_plated_through)
 from routing_config import GridRouteConfig, GridCoord
 from routing_utils import (point_in_pad_rect, pad_rect_halfspan, filter_cells_in_pad_rect,
-                           segment_blocked_cells_array)
+                           segment_blocked_cells_array, step_reach)
 from geometry_utils import UnionFind
 from mask_openings import pad_asks
 from bresenham_utils import walk_line
 from obstacle_map import (add_board_edge_obstacles, add_user_keepout_obstacles,
                           add_rule_area_keepout_obstacles, add_pour_barrier_obstacles,
                           _batch_cells_one_layer, _batch_vias, _interior_run_rows,
-                          block_track_cells_near_drills, resolve_hole_clearance,
+                          block_track_cells_near_drills, block_via_cells_near_drills, resolve_hole_clearance,
                           block_track_cells_near_override_pad_holes, _pad_has_copper,
                           block_via_cells_near_npth_floors, via_floor_npth_holes)
-from plane_obstacle_builder import (
-    _precompute_circle_offsets, _foreign_filled_graphic_interiors,
-    _batch_block_circles_via, _batch_block_circles_cell
-)
+from plane_obstacle_builder import _foreign_filled_graphic_interiors, ring_columns
 
 import sys
 import os
@@ -3735,11 +3732,10 @@ def build_base_obstacles(
         Tuple of (obstacle_map, layer_map)
     """
     coord = GridCoord(config.grid_step)
-    # Half-cell discretization cushion (matches build_via_obstacle_map /
-    # build_routing_obstacle_map): the keep-out cells are grid-snapped, but the
-    # router's own connection/merge geometry can land OFF grid between cells, so
-    # without this margin an off-grid connector segment grazes foreign copper
-    # sub-cell (issue #173). Far smaller than the old flat 0.8mm over-block.
+    # Half a cell more round tracks and pads: the router's own connection/merge
+    # geometry can land OFF grid between cells, so without this margin an
+    # off-grid connector segment grazes foreign copper sub-cell (issue #173).
+    # A via's ring has none, being measured from its centre (step_reach).
     cushion = config.grid_step / 2
 
     num_layers = len(routing_layers)
@@ -3768,29 +3764,25 @@ def build_base_obstacles(
     # reaches past the ring's keep-out: as on the map the nets are routed on.
     held = getattr(config, 'hole_rules', None) is not None
     from hole_rule_routing import via_track_reach
-    foreign_centers_by_size: Dict[tuple, List[Tuple[int, int]]] = {}
+    rings, places = [[] for _ in routing_layers], []
     for via in pcb_data.vias:
         if via.net_id in exclude_net_ids:
             continue
-        # #498: one grouped value stamps ALL layers here, so take the stack max
+        # #498: one value for ALL layers here, so take the stack max
         # -- conservative on relaxed layers (over-blocks a repair join near a
         # foreign via), never under the rule on tightened ones.
         _clr = config.stack_clearance(config.obstacle_clearance(via.net_id), via.net_id)
-        off_hole = tuple(via_track_reach(config, via, layer, track_width, cushion) or 0.0
-                         for layer in routing_layers) if held else (0.0,) * num_layers
-        foreign_centers_by_size.setdefault(
-            (via.size, _clr, config.via_hole_extra(_clr, via), off_hole), []).append(
-            coord.to_grid(via.x, via.y))
-    for (vsize, _clr, hole_extra, off_hole), centers in foreign_centers_by_size.items():
-        track_keepout_mm = vsize / 2 + track_width / 2 + _clr + cushion
-        offs = {mm: _precompute_circle_offsets((mm / coord.grid_step) ** 2)
-                for mm in {max(track_keepout_mm, h) for h in off_hole}}
-        for layer_idx in range(num_layers):
-            _batch_block_circles_cell(obstacles, centers,
-                                      offs[max(track_keepout_mm, off_hole[layer_idx])], layer_idx)
-        via_keepout_mm = vsize / 2 + config.via_size / 2 + _clr + hole_extra + cushion
-        via_offs = _precompute_circle_offsets((via_keepout_mm / coord.grid_step) ** 2)
-        _batch_block_circles_via(obstacles, centers, via_offs)
+        for cells, layer in zip(rings, routing_layers):
+            reach = via.size / 2 + track_width / 2 + _clr
+            if held:
+                reach = max(reach, via_track_reach(config, via, layer, track_width) or 0.0)
+            cells.append(ring_columns(via.x, via.y, step_reach(reach, config.grid_step), coord))
+        places.append(ring_columns(via.x, via.y, via.size / 2 + config.via_size / 2 + _clr
+                                   + config.via_hole_extra(_clr, via), coord))
+    if places:
+        for layer_idx, cells in enumerate(rings):
+            obstacles.add_blocked_cell_spans_batch(_interior_run_rows(np.concatenate(cells), layer_idx))
+        obstacles.add_blocked_via_spans_batch(np.ascontiguousarray(np.concatenate(places)))
 
     # Add proximity costs around other nets' vias (on all layers)
     proximity_radius_grid = coord.to_grid_dist(proximity_radius)
@@ -3815,18 +3807,10 @@ def build_base_obstacles(
     # h2h + config.via_drill, which let a 0.15-drill repair via land 0.354mm from
     # a 0.3-drill stitching via (needs 0.425 -- issue #274).
     # Via reuse is handled separately by snapping routes to existing vias
-    via_centers_by_radius: Dict[int, List[Tuple[int, int]]] = {}
-    for via in pcb_data.vias:
-        r = _base_via_hole_radius(via, coord, config, hole_to_hole_clearance)
-        via_centers_by_radius.setdefault(r, []).append(coord.to_grid(via.x, via.y))
-    for radius, centers in via_centers_by_radius.items():
-        hole_circle_offsets = _precompute_circle_offsets(radius * radius)
-        _batch_block_circles_via(obstacles, centers, hole_circle_offsets)
+    holes = _via_holes(pcb_data.vias, config)
 
     # Block via placement near ALL through-hole pad holes (including same-net)
     # Via reuse at pads is handled separately by snapping routes to pad positions
-    # Group pads by clearance radius for batch processing
-    pad_centers_by_radius: Dict[int, List[Tuple[int, int]]] = {}
     for pad_net_id, pads in pcb_data.pads_by_net.items():
         for pad in pads:
             # Any drilled pad: PTH barrels AND NPTH mounting holes (which often
@@ -3836,15 +3820,8 @@ def build_base_obstacles(
             # kept clear, not just a circle at its centre. Round drills yield one
             # circle == the old behaviour.
             if pad.drill > 0:
-                for hx, hy, hdia in pad_drill_circles(pad):
-                    gx, gy = coord.to_grid(hx, hy)
-                    r_grid = max(1, coord.to_grid_dist_safe(
-                        hole_to_hole_clearance + hdia / 2 + config.via_drill / 2))
-                    pad_centers_by_radius.setdefault(r_grid, []).append((gx, gy))
-
-    for radius, centers in pad_centers_by_radius.items():
-        pad_circle_offsets = _precompute_circle_offsets(radius * radius)
-        _batch_block_circles_via(obstacles, centers, pad_circle_offsets)
+                holes.extend(pad_drill_circles(pad))
+    block_via_cells_near_drills(obstacles, holes, config.via_drill, hole_to_hole_clearance, config.grid_step)
 
     # Block existing segments from other nets on each layer
     # Also block vias along segments (vias span all layers, so can't place via where segment exists)
@@ -4054,12 +4031,10 @@ def _stamp_base_segment(obstacles, seg, coord, layer_map, config, track_width, c
     _block_segment_via_obstacle(obstacles, seg, coord, via_seg_expansion_mm)
 
 
-def _base_via_hole_radius(via, coord, config, hole_to_hole_clearance):
-    """Grid radius of build_base_obstacles' hole-to-hole via keep-out around an
-    existing via (every net). Shared with extend_base_obstacles."""
-    vdrill = via.drill if via.drill and via.drill > 0 else config.via_drill
-    return max(1, coord.to_grid_dist_safe(
-        hole_to_hole_clearance + vdrill / 2 + config.via_drill / 2))
+def _via_holes(vias, config):
+    """The holes of VIAS (every net's), [(x, y, drill)], as build_base_obstacles
+    keeps a new via's hole off them. Shared with extend_base_obstacles."""
+    return [(v.x, v.y, v.drill if v.drill and v.drill > 0 else config.via_drill) for v in vias]
 
 
 def extend_base_obstacles(obstacles, new_segments, new_vias, exclude_net_ids,
@@ -4082,10 +4057,8 @@ def extend_base_obstacles(obstacles, new_segments, new_vias, exclude_net_ids,
     coord = GridCoord(config.grid_step)
     cushion = config.grid_step / 2
     layer_map = {layer: idx for idx, layer in enumerate(routing_layers)}
-    for via in new_vias:
-        r = _base_via_hole_radius(via, coord, config, hole_to_hole_clearance)
-        _batch_block_circles_via(obstacles, [coord.to_grid(via.x, via.y)],
-                                 _precompute_circle_offsets(r * r))
+    block_via_cells_near_drills(obstacles, _via_holes(new_vias, config), config.via_drill,
+                                hole_to_hole_clearance, config.grid_step)
     for seg in new_segments:
         if seg.net_id in exclude_net_ids:
             continue
@@ -4200,11 +4173,8 @@ def keep_vias_apart(obstacles: GridObstacleMap, via_positions: List[Tuple[float,
     the same net and may end on it or cross it. (Kept off it as from another
     net's, the next join found the small piece of pour the strap had landed on
     closed on every side.)"""
-    if via_positions:
-        coord = GridCoord(config.grid_step)
-        radius = coord.to_grid_dist_safe(hole_to_hole_clearance + config.via_drill)
-        _batch_block_circles_via(obstacles, [coord.to_grid(vx, vy) for vx, vy in via_positions],
-                                 _precompute_circle_offsets(radius * radius))
+    block_via_cells_near_drills(obstacles, [(vx, vy, config.via_drill) for vx, vy in via_positions],
+                                config.via_drill, hole_to_hole_clearance, config.grid_step)
 
 
 def route_plane_connection_wide(

@@ -17,13 +17,13 @@ from area_clearance import composed_builder as _area_composed_builder
 from area_clearance import composed as _area_composed
 from routing_config import GridRouteConfig, GridCoord
 from routing_utils import iter_pad_blocked_cells, pad_blocked_cells_array, \
-    segment_blocked_cells_array, segment_blocked_spans
+    segment_blocked_cells_array, segment_blocked_spans, ring_shape, step_reach, ALL_STEPS
 from obstacle_map import (point_in_polygon, point_to_polygon_edge_distance,
                           add_user_keepout_obstacles, add_rule_area_keepout_obstacles,
                           block_via_cells_near_drills, block_track_cells_near_drills,
                           block_track_cells_near_override_pad_holes,
                           _pad_has_copper,
-                          _rasterize_polygon_box, _box_masked_cells,
+                          _rasterize_polygon_box, _box_masked_cells, polygon_pad_track_mask,
                           _scanline_inside_rows,
                           _banded_edge_distance_rows, _block_cells_on_layers,
                           _batch_cells_one_layer, _batch_vias, GRID_TIE_EPS)
@@ -34,77 +34,6 @@ import routing_defaults as defaults
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router')))
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 from grid_router import GridObstacleMap
-
-
-_CIRCLE_OFFSETS_MEMO: Dict[float, np.ndarray] = {}
-
-
-def _precompute_circle_offsets(radius_sq: float) -> np.ndarray:
-    """Pre-compute circle offsets for a given squared radius.
-
-    Returns numpy array of shape (N, 2) with (dx, dy) offsets. Pure in
-    radius_sq, so memoized; the array is read-only (callers only add it to
-    centres).
-    """
-    hit = _CIRCLE_OFFSETS_MEMO.get(radius_sq)
-    if hit is None:
-        hit = _CIRCLE_OFFSETS_MEMO[radius_sq] = _circle_offsets(radius_sq)
-        hit.setflags(write=False)
-    return hit
-
-
-def _circle_offsets(radius_sq: float) -> np.ndarray:
-    radius_int = int(math.ceil(math.sqrt(radius_sq)))
-    offsets = []
-    for ex in range(-radius_int, radius_int + 1):
-        for ey in range(-radius_int, radius_int + 1):
-            if ex * ex + ey * ey <= radius_sq:
-                offsets.append((ex, ey))
-    return np.array(offsets, dtype=np.int32)
-
-
-def _batch_block_circles_via(obstacles: GridObstacleMap, centers: List[Tuple[int, int]],
-                              circle_offsets: np.ndarray):
-    """Block via positions for multiple centers using batched numpy operations."""
-    if not centers:
-        return
-    centers_arr = np.array(centers, dtype=np.int32)  # (N, 2)
-    # Broadcast: (N, 1, 2) + (1, K, 2) -> (N, K, 2) -> (N*K, 2)
-    all_cells = (centers_arr[:, np.newaxis, :] + circle_offsets[np.newaxis, :, :]).reshape(-1, 2)
-    obstacles.add_blocked_vias_batch(all_cells)
-
-
-def _batch_block_circles_cell(obstacles: GridObstacleMap, centers: List[Tuple[int, int]],
-                               circle_offsets: np.ndarray, layer_idx: int):
-    """Block cells for multiple centers using batched numpy operations."""
-    if not centers:
-        return
-    centers_arr = np.array(centers, dtype=np.int32)  # (N, 2)
-    all_cells = (centers_arr[:, np.newaxis, :] + circle_offsets[np.newaxis, :, :]).reshape(-1, 2)
-    layer_col = np.full((all_cells.shape[0], 1), layer_idx, dtype=np.int32)
-    all_cells_3 = np.hstack([all_cells, layer_col])  # (N*K, 3)
-    obstacles.add_blocked_cells_batch(all_cells_3)
-
-
-def block_circle(obstacles: GridObstacleMap, cx: int, cy: int, radius_sq: float,
-                 layer_idx: Optional[int] = None, via_mode: bool = False):
-    """Block cells in a circular region.
-
-    Args:
-        obstacles: The obstacle map to update
-        cx, cy: Center of the circle in grid coordinates
-        radius_sq: Squared radius in grid units (avoids precision loss)
-        layer_idx: Layer index for routing obstacles (ignored if via_mode=True)
-        via_mode: If True, use add_blocked_via; if False, use add_blocked_cell
-    """
-    radius_int = int(math.ceil(math.sqrt(radius_sq)))
-    for ex in range(-radius_int, radius_int + 1):
-        for ey in range(-radius_int, radius_int + 1):
-            if ex*ex + ey*ey <= radius_sq:
-                if via_mode:
-                    obstacles.add_blocked_via(cx + ex, cy + ey)
-                else:
-                    obstacles.add_blocked_cell(cx + ex, cy + ey, layer_idx)
 
 
 def _point_in_pad_copper(pad: Pad, x: float, y: float, extra: float = 0.0) -> bool:
@@ -521,8 +450,12 @@ def build_via_obstacle_map(
     # #1843: `_into` is the composition's filtered view of the real map
     obstacles = _into if _into is not None else GridObstacleMap(num_layers)
 
-    # Half grid step cushion to account for grid discretization.
-    grid_cushion = config.grid_step / 2
+    # Every keep-out below is measured from the copper's true place and reaches
+    # step_reach of what the clearance asks (routing_utils): a hair more, so that
+    # a via that stands between cells -- in the middle of its pad, on a lattice of
+    # its own -- is clear of everything where the cells round it are
+    # (via_place_open).
+    grown = lambda reach: step_reach(reach, config.grid_step)                                          # noqa: E731
 
     # Add existing vias as obstacles (including same net - can't place a new via
     # too close to another). The via-to-via clearance is the EXISTING via's
@@ -530,30 +463,26 @@ def build_via_obstacle_map(
     # via's ACTUAL size (issue #173, parity with route.py's add_vias_list_as_
     # obstacles). The old form used config.via_size for both radii, so a larger
     # existing via (e.g. a 0.5mm plane via vs a 0.3mm repair via) was under-
-    # blocked and a new via could land within clearance of it. Group by actual
-    # via size so each size gets its own keep-out disc.
+    # blocked and a new via could land within clearance of it.
     t0 = time.time()
     # #434: foreign vias are priced at config.obstacle_clearance(net_id) --
     # max(run clearance, their netclass clearance) -- so tap vias honor KiCad's
     # pairwise max(classA, classB); same-net vias keep the run clearance.
-    # Group by (size, clearance); all-Default boards collapse to the old groups.
     # #1853: a .kicad_dru hole_clearance rule grows the keep-out by
     # config.via_hole_extra, as the per-net mirror a rip takes the stamps off
     # with (obstacle_cache.precompute_via_placement_obstacles) grows it: built
     # without it, a rip took off cells the map never held and opened via sites
     # on the copper still there. 0.0 without such a rule.
-    centers_by_size: Dict[Tuple[float, float, float], List[Tuple[int, int]]] = {}
+    _via_rings = []
     for via in pcb_data.vias:
         _clr = (config.clearance if via.net_id == exclude_net_id
                 else config.obstacle_clearance(via.net_id))
         _clr = config.stack_clearance(  # #498: barrels meet on every layer
             _clr, None if via.net_id == exclude_net_id else via.net_id)
-        centers_by_size.setdefault((via.size, _clr, config.via_hole_extra(_clr, via)),
-                                   []).append(coord.to_grid(via.x, via.y))
-    for (vsize, _clr, _hole), via_centers in centers_by_size.items():
-        via_via_expansion_mm = vsize / 2 + config.via_size / 2 + _clr + grid_cushion + _hole
-        circle_offsets = _precompute_circle_offsets((via_via_expansion_mm / config.grid_step) ** 2)
-        _batch_block_circles_via(obstacles, via_centers, circle_offsets)
+        _via_rings.append(ring_columns(via.x, via.y, grown(
+            via.size / 2 + config.via_size / 2 + _clr + config.via_hole_extra(_clr, via)), coord))
+    if _via_rings:
+        obstacles.add_blocked_via_spans_batch(np.ascontiguousarray(np.concatenate(_via_rings)))
     if verbose:
         print(f"  Vias: {len(pcb_data.vias)} vias in {time.time() - t0:.2f}s")
 
@@ -568,15 +497,14 @@ def build_via_obstacle_map(
         # Include any copper layer (*.Cu)
         if not seg.layer.endswith('.Cu'):
             continue
-        # Use actual segment width for clearance calculation (not config.track_width)
-        # Include grid cushion for discretization; price the segment's net at its
-        # netclass clearance (#434 cross-class).
+        # Use actual segment width for clearance calculation (not config.track_width);
+        # price the segment's net at its netclass clearance (#434 cross-class).
         _gr = getattr(seg, 'graphic', False)    # #1931: a Graphic to a scoped rule
         _seg_clr = config.layer_clearance(  # #498: meet on seg.layer
             seg.layer, config.obstacle_clearance(seg.net_id, graphic=_gr),
             seg.net_id, graphic=_gr)
-        seg_expansion_mm = (config.via_size / 2 + seg.width / 2 + _seg_clr + grid_cushion
-                            + (0.0 if _gr else config.via_hole_extra(_seg_clr)))  # #1853
+        seg_expansion_mm = grown(config.via_size / 2 + seg.width / 2 + _seg_clr
+                                 + (0.0 if _gr else config.via_hole_extra(_seg_clr)))  # #1853
         # FFI batching (2026-08-14): accumulate the memoized capsule arrays
         # and stamp once after the loop -- concatenation preserves the exact
         # row multiset/order and the batch inserts commute, so the map state
@@ -674,22 +602,16 @@ def _add_segment_via_obstacle(obstacles: GridObstacleMap, seg: Segment,
     _batch_vias(obstacles, vias)
 
 
-def _block_custom_pad_polys(obstacles, pad, coord, margin, via_mode, layer_idx=None):
-    """Block a custom comb/finger pad by its real copper polygon(s) expanded by
-    `margin`, leaving the finger channels open instead of filling the bounding box
-    (issue #188). Used by the plane obstacle builder's via- and track-blocking."""
-    import numpy as np
+def _block_custom_pad_vias(obstacles, pad, coord, margin):
+    """Block a via's places round a custom comb/finger pad by its real copper polygon(s) expanded by
+    `margin`, leaving the finger channels open instead of filling the bounding box (issue #188)."""
     for poly in pad.polygons:
         gx_lo, gy_lo, nx, ny, inside, edist = _rasterize_polygon_box(poly, coord, margin)
         if inside is None:
             continue
-        mask = inside | (edist <= margin - GRID_TIE_EPS)
-        gxs, gys = _box_masked_cells(gx_lo, gy_lo, nx, mask)
-        for gx_i, gy_i in zip(gxs.tolist(), gys.tolist()):
-            if via_mode:
-                obstacles.add_blocked_via(gx_i, gy_i)
-            else:
-                obstacles.add_blocked_cell(gx_i, gy_i, layer_idx)
+        cells = np.column_stack(_box_masked_cells(gx_lo, gy_lo, nx, inside | (edist <= margin - GRID_TIE_EPS)))
+        if len(cells):
+            obstacles.add_blocked_vias_batch(np.ascontiguousarray(cells, dtype=np.int32))
 
 
 def _add_pad_via_obstacle(obstacles: GridObstacleMap, pad: Pad,
@@ -703,9 +625,8 @@ def _add_pad_via_obstacle(obstacles: GridObstacleMap, pad: Pad,
     gx, gy = coord.to_grid(pad.global_x, pad.global_y)
     half_width = pad.size_x / 2
     half_height = pad.size_y / 2
-    # Half a grid step more all round, and as much again at the corners: a
-    # plane step's via may stand at its pad's own centre, off the cell that was
-    # asked. (The signal maps need neither: routing_utils.shut_by_steps.)
+    # (a hair more than the clearance asks, for a via that stands between cells:
+    # build_via_obstacle_map)
     # Foreign pads are priced at their net's netclass clearance (#434).
     clearance = (config.pad_obstacle_clearance(pad)             # #1491
                  if clearance_override is None else clearance_override)
@@ -724,9 +645,9 @@ def _add_pad_via_obstacle(obstacles: GridObstacleMap, pad: Pad,
         from obstacle_map import _via_hole_copper_floor
         clearance = max(config.pad_override_clearance(clearance, pad),
                         _via_hole_copper_floor(config))
-    margin = config.via_size / 2 + clearance + config.grid_step / 2
+    margin = step_reach(config.via_size / 2 + clearance, config.grid_step)
     if getattr(pad, 'polygons', None):
-        _block_custom_pad_polys(obstacles, pad, coord, margin, via_mode=True)
+        _block_custom_pad_vias(obstacles, pad, coord, margin)
         return
     # Corner radius based on pad shape (circle/oval use min dimension, roundrect uses rratio)
     if pad.shape in ('circle', 'oval'):
@@ -743,7 +664,7 @@ def _add_pad_via_obstacle(obstacles: GridObstacleMap, pad: Pad,
     # the plane via map had not yet picked up (#225 -- ~38M scalar cell calls per
     # GND build on daisho).
     cells = pad_blocked_cells_array(gx, gy, half_width, half_height, margin,
-                                    config.grid_step, corner_radius, config.grid_step / 2,
+                                    config.grid_step, corner_radius,
                                     off_x=pad.global_x - gx * coord.grid_step,
                                     off_y=pad.global_y - gy * coord.grid_step,
                                     rotation_deg=pad.rect_rotation)
@@ -1291,7 +1212,23 @@ def _add_drill_hole_via_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
     # the signal router) rather than a disk centred on the quantized drill cell,
     # so a stitching via cannot land a sub-cell inside the minimum (issue #70).
     block_via_cells_near_drills(obstacles, drill_holes, config.via_drill,
-                                config.hole_to_hole_clearance, config.grid_step)
+                                config.hole_to_hole_clearance, config.grid_step,
+                                between_cells=True)
+
+
+def via_place_open(obstacles, x: float, y: float, coord: GridCoord) -> bool:
+    """Whether a via may stand at (X, Y) by a plane step's via map, on a cell or between cells: the cells round the point --
+    one, two or four -- are open. Each of them stands step_reach off everything, so no point between them is nearer to
+    anything than the clearance asks."""
+    fx, fy = x * coord.inv_step, y * coord.inv_step
+    return not any(obstacles.is_via_blocked(i, j) for i in {math.floor(fx + 1e-6), math.ceil(fx - 1e-6)}
+                   for j in {math.floor(fy + 1e-6), math.ceil(fy - 1e-6)})
+
+
+def ring_columns(x: float, y: float, reach: float, coord: GridCoord) -> np.ndarray:
+    """the cells nearer than REACH to the point (X, Y), (N, 3) columns [gx, gy from, gy to]"""
+    gx, gy = coord.to_grid(x, y)
+    return ring_shape(x - gx * coord.grid_step, y - gy * coord.grid_step, reach, coord.grid_step) + np.array([gx, gy, gy], dtype=np.int32)
 
 
 def block_via_position(obstacles: GridObstacleMap, via_x: float, via_y: float,
@@ -1315,14 +1252,13 @@ def block_via_position(obstacles: GridObstacleMap, via_x: float, via_y: float,
         via_size: Via outer (copper) diameter; with clearance, also enforce via-via copper clearance
         clearance: Copper-to-copper clearance
     """
-    gx, gy = coord.to_grid(via_x, via_y)
     # Drill hole-to-hole: (this_drill/2)+(other_drill/2)+clearance = via_drill + clearance
     required_dist = via_drill + hole_to_hole_clearance
     # Via-ring copper-to-copper (same-size vias): (size/2)+(size/2)+clearance = via_size + clearance
     if via_size is not None and clearance is not None:
         required_dist = max(required_dist, via_size + clearance)
-    radius_sq = (required_dist / coord.grid_step) ** 2
-    block_circle(obstacles, gx, gy, radius_sq, via_mode=True)
+    obstacles.add_blocked_via_spans_batch(np.ascontiguousarray(
+        ring_columns(via_x, via_y, step_reach(required_dist, coord.grid_step), coord)))
 
 
 @_area_composed_builder(layers_of=lambda a: [a['route_layer']])
@@ -1403,20 +1339,18 @@ def build_routing_obstacle_map(
                             route_layer, config.pad_obstacle_clearance(pad),  # #1491
                             pad=pad),
                         pad, layer=route_layer)
-                    # Half-grid discretization cushion, matching this file's own
-                    # VIA stamps and build_base_obstacles (#173) -- the segment
-                    # capsule below deliberately carries NO cushion, same as the
-                    # main builder's (see PR #532: adding one there costs grid/2
-                    # of tap routability for a um-scale chord-dip class): cells
-                    # are blocked by CENTER distance, so without the cushion a
-                    # tap trace through a barely-free cell can sit up to
-                    # ~grid/2 inside the pad's clearance ring (orangecrab
-                    # step11: GND jog 1.5um under the U9 custom pad's ring --
-                    # a real KiCad clearance violation).
-                    margin = route_track_w / 2 + pad_clr + config.grid_step / 2
+                    # (as the signal map stamps a pad: every step of a track is
+                    # measured round its corners, routing_utils.shut_by_steps and
+                    # obstacle_map.polygon_pad_track_mask. The segment capsule
+                    # below carries no more than its clearance either)
+                    margin = route_track_w / 2 + pad_clr
                     if getattr(pad, 'polygons', None):
-                        _block_custom_pad_polys(obstacles, pad, coord, margin,
-                                                via_mode=False, layer_idx=layer_idx)
+                        for poly in pad.polygons:
+                            _raster = polygon_pad_track_mask(poly, coord, margin, config.grid_step / 2)
+                            if _raster is not None:
+                                _x0, _y0, _nx, _shut = _raster
+                                _pad_cell_arrs.append(np.column_stack(
+                                    _box_masked_cells(_x0, _y0, _nx, _shut)).astype(np.int32))
                         pad_count += 1
                         continue
                     # Corner radius based on pad shape
@@ -1430,10 +1364,10 @@ def build_routing_obstacle_map(
                     # obstacle builder; the plane routing map had kept the scalar
                     # per-cell loop (#225).
                     cells = pad_blocked_cells_array(gx, gy, half_width, half_height, margin,
-                                                    config.grid_step, corner_radius, config.grid_step / 2,
+                                                    config.grid_step, corner_radius,
                                                     off_x=pad.global_x - gx * coord.grid_step,
                                                     off_y=pad.global_y - gy * coord.grid_step,
-                                                    rotation_deg=pad.rect_rotation)
+                                                    rotation_deg=pad.rect_rotation, steps=ALL_STEPS)
                     if len(cells):
                         _pad_cell_arrs.append(cells)
                     pad_count += 1
@@ -1499,36 +1433,21 @@ def build_routing_obstacle_map(
 
     # Add vias as obstacles (they block all layers)
     t0 = time.time()
-    via_count = 0
+    via_count, _rings = 0, []
     for via in pcb_data.vias:
         if via.net_id == exclude_net_id:
             continue
-        gx, gy = coord.to_grid(via.x, via.y)
-        # Block cells by REAL distance to the via centre (not the grid-quantised
-        # cell) plus a half-cell buffer for the routed track's own discretisation,
-        # so a sub-cell via offset can't let a 0.3 mm plane trace sit inside the
-        # clearance envelope (#70). The grid-circle-on-quantised-cell form lost up
-        # to ~half a cell on the via side.
-        r_mm = (via.size / 2 + route_track_w / 2
-                + config.layer_clearance(  # #498: the route meets it on route_layer
-                    route_layer, config.obstacle_clearance(via.net_id), via.net_id)
-                + config.grid_step / 2)
-        rg = coord.to_grid_dist_safe(r_mm)
-        r_sq = (r_mm - GRID_TIE_EPS) ** 2   # tie -> OPEN; twin in obstacle_cache
-        # Vectorized real-centre disc (bit-identical to the scalar double loop:
-        # same (gx+ex)*step - via.x distance and <= r_sq test), one batch call (#225).
-        ex = np.arange(-rg, rg + 1, dtype=np.int32)
-        exg, eyg = np.meshgrid(ex, ex, indexing="ij")
-        ddx = (gx + exg) * config.grid_step - via.x
-        ddy = (gy + eyg) * config.grid_step - via.y
-        mask = (ddx * ddx + ddy * ddy) <= r_sq
-        if mask.any():
-            vcells = np.empty((int(mask.sum()), 3), dtype=np.int32)
-            vcells[:, 0] = exg[mask] + gx
-            vcells[:, 1] = eyg[mask] + gy
-            vcells[:, 2] = layer_idx
-            obstacles.add_blocked_cells_batch(vcells)
+        # (from its true centre, a track's steps no nearer than the clearance,
+        # as on the signal map: obstacle_map.via_keepout_cells)
+        _rings.append(ring_columns(via.x, via.y, step_reach(
+            via.size / 2 + route_track_w / 2
+            + config.layer_clearance(  # #498: the route meets it on route_layer
+                route_layer, config.obstacle_clearance(via.net_id), via.net_id), config.grid_step), coord))
         via_count += 1
+    if _rings:
+        _rows = np.concatenate(_rings)
+        obstacles.add_blocked_cell_spans_batch(np.ascontiguousarray(
+            np.column_stack([_rows, np.full(len(_rows), layer_idx, dtype=np.int32)])))
     if verbose:
         print(f"  Vias: {via_count} vias in {time.time() - t0:.2f}s")
 

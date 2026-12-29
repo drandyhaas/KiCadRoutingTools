@@ -31,7 +31,7 @@ from grid_router import GridObstacleMap                                         
 from kicad_parser import parse_kicad_pcb                                                        # noqa: E402
 from obstacle_cache import _CellCollector                                                       # noqa: E402
 from routing_config import GridRouteConfig                                                      # noqa: E402
-from routing_utils import circle_offsets, columns_of, disc_shape, pad_blocked_cells_array, pad_shape    # noqa: E402
+from routing_utils import columns_of, pad_blocked_cells_array, pad_shape, ring_shape, segment_blocked_cells_array    # noqa: E402
 
 BAD, N = [], [0]
 
@@ -95,9 +95,10 @@ def main():
 
     wrong = []
     for k in range(300):
-        r = rnd.uniform(0.5, 30.0)
-        if sorted(cells_of(disc_shape(int(r) + 1, r * r), 0, 0)) != sorted(map(tuple, circle_offsets(int(r) + 1, r * r).tolist())):
-            wrong.append(('disc', r))
+        g = rnd.choice((0.025, 0.05, 0.1))
+        r, x, y = rnd.uniform(0.05, 1.5), rnd.uniform(-g / 2, g / 2), rnd.uniform(-g / 2, g / 2)
+        if sorted(cells_of(ring_shape(x, y, r, g), 0, 0)) != sorted(map(tuple, segment_blocked_cells_array(x, y, x, y, r, g).tolist())):
+            wrong.append(('ring', r))
         a = [rnd.uniform(0.05, 1.5), rnd.uniform(0.05, 1.5), rnd.uniform(0.05, 0.4), rnd.choice((0.025, 0.05, 0.1)), rnd.choice((0.0, 0.05, 0.1)),
              rnd.choice((0.0, 0.0125, 0.05)), rnd.uniform(-0.05, 0.05), rnd.uniform(-0.05, 0.05), rnd.choice((0.0, 0.0, 30.0, 45.0, 171.5))]
         got = pad_shape(*a)
