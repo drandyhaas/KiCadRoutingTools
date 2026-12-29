@@ -8081,9 +8081,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         # pins its span unless the touch sits at a kept endpoint.
                         # (touch_x, touch_y, chain_seg_index, reach, what touches: the
                         # line along its middle and half its width. A kept end holds it
-                        # with its middle in that copper: one that only reached it with
-                        # its edge left a net hanging by 0.01 mm, its corner in the via
-                        # cut off)
+                        # with its middle in that copper, or the way that comes runs into
+                        # it: an end that only reached it with its edge left a net hanging
+                        # by 0.01 mm, its corner in the via cut off)
                         chain_ids = {id(s) for s in chain}
                         _cxs = [p[0] for p in vpts]
                         _cys = [p[1] for p in vpts]
@@ -8232,18 +8232,27 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                                        poly[p + 1][0], poly[p + 1][1])
                                                 for p in range(i, j)) + 1e-9
 
+                        # [(a line or a pad, how near)]: what the stretch asked about last
+                        # holds and neither of its ends does, but by a graze. The way that
+                        # comes for it has to run into that as deep (`lies`).
+                        owed = []
+
                         def held(poly, leg_pos):
                             tl, pl = _legsets(poly, leg_pos)
 
                             def span_free(i, j):
                                 ax, ay = poly[i]
                                 bx, by = poly[j]
+                                owed.clear()
                                 for line, half, r, legs in tl:
                                     if any(i <= p < j for p in legs):
                                         off = min(_pt_seg_dist(ax, ay, *line), _pt_seg_dist(bx, by, *line))
-                                        if off >= r or off > half + near_tol and off > near_tol + min(
-                                                segment_to_segment_distance(*poly[p], *poly[p + 1], *line) for p in range(i, j)):
+                                        if off >= r:
                                             return False
+                                        near = off if off <= half + near_tol else min(
+                                            segment_to_segment_distance(*poly[p], *poly[p + 1], *line) for p in range(i, j))
+                                        if off > near + near_tol:
+                                            owed.append((line, max(half, near)))
                                 # Pad touches are exempt only when the pad EXACTLY
                                 # touches a kept endpoint's capsule end -- a bounding-
                                 # radius "near the endpoint" test waived mid-span pad
@@ -8252,9 +8261,12 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                 for pad, legs in pl:
                                     if any(i <= p < j for p in legs):
                                         off = min(point_to_pad_distance(ax, ay, pad), point_to_pad_distance(bx, by, pad))
-                                        if off > w / 2.0 + near_tol or off > near_tol and off > near_tol + min(
-                                                segment_to_pad_copper_distance(*poly[p], *poly[p + 1], pad) for p in range(i, j)):
+                                        if off > w / 2.0 + near_tol:
                                             return False
+                                        near = off if off <= near_tol else min(
+                                            segment_to_pad_copper_distance(*poly[p], *poly[p + 1], pad) for p in range(i, j))
+                                        if off > near + near_tol:
+                                            owed.append((pad, near))
                                 return True
                             return span_free
 
@@ -8295,6 +8307,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
 
                         def lies(poly, i, j, pts):
                             if any(_lies_on(e, poly[i:j + 1]) and not _lies_on(e, pts) for e in joined):
+                                return False
+                            if any(min(segment_to_segment_distance(*a, *b, *what) if isinstance(what, tuple) else segment_to_pad_copper_distance(*a, *b, what)
+                                       for a, b in zip(pts, pts[1:])) > near + near_tol for what, near in owed):
                                 return False
                             return clears_in_place(clears_m, config, pts, poly[i:j + 1], layer, net_id, w) and band_kept(poly, i, j, pts)
 
