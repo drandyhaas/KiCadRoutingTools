@@ -186,6 +186,9 @@ def lifted(pcb_data):
     finally:
         for p, r, w in had:
             p.mask_reach, p.mask_window = r, w
+        # (nobody asks the maps made in here again: a map of a large window is a hundred megabytes, and a view of the board
+        # that is still about knows of them)
+        (pcb_data.__dict__.get('_rescue_map_cache') or {}).clear()
         pcb_data.__dict__.update(kept)
         pcb_data._foreign_seg_arr_cache = None
         info.mask_keepouts, info.own_copper_open = on, opened
