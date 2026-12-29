@@ -27,19 +27,19 @@ from protected_nets import rip_refusal
 from rip_up_reroute import rip_up_net, restore_net
 from mirror_pads import into_the_route, lay_again
 from rip_defer import queue_reroute, release_deferred  # #510 churn
-from polarity_swap import apply_polarity_swap, get_canonical_net_id, rip_combo_already_tried
+from polarity_swap import get_canonical_net_id, rip_combo_already_tried
 from layer_swap_fallback import try_fallback_layer_swap, add_own_stubs_as_obstacles_for_diff_pair
 from routing_context import (
     build_single_ended_obstacles, build_diff_pair_obstacles,
     hybrid_leg_maps,
-    record_single_ended_success, record_diff_pair_success, record_pair_paths,
+    record_single_ended_success,
     prepare_obstacles_inplace, restore_obstacles_inplace
 )
-from obstacle_cache import update_net_obstacles_after_routing, refresh_net_obstacles, committed_net_ids
+from obstacle_cache import update_net_obstacles_after_routing
 from diff_pair_custody import (classify_diff_pair_failure, record_casualty,
                                record_pair_diag, blocker_names)
 from terminal_colors import RED, GREEN, RESET
-from diff_pair_loop import route_afresh, hybrid_afresh
+from diff_pair_loop import route_afresh, hybrid_afresh, take_in_pair
 from ways_on import leave_ways_on
 
 
@@ -87,10 +87,8 @@ def run_reroute_loop(
     reroute_queue = state.reroute_queue
     rip_and_retry_history = state.rip_and_retry_history
     rerouted_pairs = state.rerouted_pairs
-    polarity_swapped_pairs = state.polarity_swapped_pairs
     remaining_net_ids = state.remaining_net_ids
     results = state.results
-    pad_swaps = state.pad_swaps
     base_obstacles = state.base_obstacles
     diff_pair_base_obstacles = state.diff_pair_base_obstacles
     diff_pair_extra_clearance = state.diff_pair_extra_clearance
@@ -877,23 +875,10 @@ def run_reroute_loop(
                 result = leave_ways_on(state, ripped_pair, config, result, lambda: route_afresh(
                     state, ripped_pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance))
                 print(f"  REROUTE SUCCESS: {len(result['new_segments'])} segments, {len(result['new_vias'])} vias ({elapsed:.2f}s)")
-                results.append(result)
+                take_in_pair(state, ripped_pair, ripped_pair_name, result, config, obstacle_cache)
                 successful += 1
                 total_iterations += result['iterations']
                 rerouted_pairs.add(ripped_pair_name)
-                if result.get('polarity_swap_denied'):
-                    state.polarity_swap_denied_pairs.add(ripped_pair_name)
-                apply_polarity_swap(pcb_data, result, pad_swaps, ripped_pair_name, polarity_swapped_pairs)
-                record_diff_pair_success(
-                    pcb_data, result, ripped_pair, ripped_pair_name, config,
-                    remaining_net_ids, routed_net_ids, routed_net_paths, routed_results,
-                    diff_pair_by_net_id, track_proximity_cache, layer_map,
-                    working_obstacles=state.working_obstacles,            # #806
-                    net_obstacles_cache=state.net_obstacles_cache,
-                )
-                # Allow re-queuing if this pair gets ripped again later
-                queued_net_ids.discard(ripped_pair.p_net_id)
-                queued_net_ids.discard(ripped_pair.n_net_id)
             else:
                 # Reroute failed - try rip-up and retry
                 iterations = result['iterations'] if result else 0
@@ -1117,39 +1102,10 @@ def run_reroute_loop(
                                     ripped={i for _n, _saved, ids, _in in ripped_items for i in ids or ()})
                             if retry_result and not retry_result.get('failed') and not retry_result.get('probe_blocked'):
                                 print(f"  REROUTE RETRY SUCCESS (N={N}): {len(retry_result['new_segments'])} segments, {len(retry_result['new_vias'])} vias")
-                                results.append(retry_result)
+                                take_in_pair(state, ripped_pair, ripped_pair_name, retry_result, config, obstacle_cache)
                                 successful += 1
                                 total_iterations += retry_result['iterations']
                                 rerouted_pairs.add(ripped_pair_name)
-                                apply_polarity_swap(pcb_data, retry_result, pad_swaps, ripped_pair_name, polarity_swapped_pairs)
-                                add_route_to_pcb_data(pcb_data, retry_result, debug_lines=config.debug_lines)
-                                refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,  # #806
-                                                      pcb_data, config,
-                                                      committed_net_ids(retry_result,
-                                                                        (ripped_pair.p_net_id, ripped_pair.n_net_id)))
-                                from plane_fragility import fragility_on_copper_change  # #466
-                                fragility_on_copper_change(config, pcb_data,
-                                                           retry_result.get('new_segments'),
-                                                           retry_result.get('new_vias'))
-                                if ripped_pair.p_net_id in remaining_net_ids:
-                                    remaining_net_ids.remove(ripped_pair.p_net_id)
-                                if ripped_pair.n_net_id in remaining_net_ids:
-                                    remaining_net_ids.remove(ripped_pair.n_net_id)
-                                routed_net_ids.append(ripped_pair.p_net_id)
-                                routed_net_ids.append(ripped_pair.n_net_id)
-                                record_pair_paths(routed_net_paths, ripped_pair, retry_result)
-                                routed_results[ripped_pair.p_net_id] = retry_result
-                                routed_results[ripped_pair.n_net_id] = retry_result
-                                diff_pair_by_net_id[ripped_pair.p_net_id] = (ripped_pair_name, ripped_pair)
-                                diff_pair_by_net_id[ripped_pair.n_net_id] = (ripped_pair_name, ripped_pair)
-                                track_proximity_cache[ripped_pair.p_net_id] = compute_track_proximity_for_net(pcb_data, ripped_pair.p_net_id, config, layer_map)
-                                track_proximity_cache[ripped_pair.n_net_id] = compute_track_proximity_for_net(pcb_data, ripped_pair.n_net_id, config, layer_map)
-                                # Allow re-queuing if this pair gets ripped again later
-                                queued_net_ids.discard(ripped_pair.p_net_id)
-                                queued_net_ids.discard(ripped_pair.n_net_id)
-                                # Invalidate blocking analysis cache since we added segments
-                                invalidate_obstacle_cache(obstacle_cache, ripped_pair.p_net_id)
-                                invalidate_obstacle_cache(obstacle_cache, ripped_pair.n_net_id)
 
                                 # Queue ripped nets and add to history
                                 rip_and_retry_history.add((current_canonical, blocker_canonicals))
@@ -1236,37 +1192,10 @@ def run_reroute_loop(
 
                         if swap_success and swap_result:
                             print(f"  {GREEN}FALLBACK LAYER SWAP SUCCESS{RESET}")
-                            results.append(swap_result)
+                            take_in_pair(state, ripped_pair, ripped_pair_name, swap_result, config, obstacle_cache)
                             successful += 1
                             total_iterations += swap_result['iterations']
                             rerouted_pairs.add(ripped_pair_name)
-
-                            apply_polarity_swap(pcb_data, swap_result, pad_swaps, ripped_pair_name, polarity_swapped_pairs)
-                            add_route_to_pcb_data(pcb_data, swap_result, debug_lines=config.debug_lines)
-                            refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,  # #806
-                                                  pcb_data, config,
-                                                  committed_net_ids(swap_result,
-                                                                    (ripped_pair.p_net_id, ripped_pair.n_net_id)))
-                            from plane_fragility import fragility_on_copper_change  # #466
-                            fragility_on_copper_change(config, pcb_data,
-                                                       swap_result.get('new_segments'),
-                                                       swap_result.get('new_vias'))
-                            if ripped_pair.p_net_id in remaining_net_ids:
-                                remaining_net_ids.remove(ripped_pair.p_net_id)
-                            if ripped_pair.n_net_id in remaining_net_ids:
-                                remaining_net_ids.remove(ripped_pair.n_net_id)
-                            routed_net_ids.append(ripped_pair.p_net_id)
-                            routed_net_ids.append(ripped_pair.n_net_id)
-                            track_proximity_cache[ripped_pair.p_net_id] = compute_track_proximity_for_net(pcb_data, ripped_pair.p_net_id, config, layer_map)
-                            track_proximity_cache[ripped_pair.n_net_id] = compute_track_proximity_for_net(pcb_data, ripped_pair.n_net_id, config, layer_map)
-                            record_pair_paths(routed_net_paths, ripped_pair, swap_result)
-                            routed_results[ripped_pair.p_net_id] = swap_result
-                            routed_results[ripped_pair.n_net_id] = swap_result
-                            diff_pair_by_net_id[ripped_pair.p_net_id] = (ripped_pair_name, ripped_pair)
-                            diff_pair_by_net_id[ripped_pair.n_net_id] = (ripped_pair_name, ripped_pair)
-                            # Invalidate blocking analysis cache since we added segments
-                            invalidate_obstacle_cache(obstacle_cache, ripped_pair.p_net_id)
-                            invalidate_obstacle_cache(obstacle_cache, ripped_pair.n_net_id)
                             reroute_succeeded = True
 
                 # Last-resort hybrid (issue #244): a rip-reroute casualty whose lane
@@ -1303,20 +1232,10 @@ def run_reroute_loop(
                               f"+ point-to-point terminal legs{RESET}")
                         hyb = leave_ways_on(state, ripped_pair, config, hyb, lambda: hybrid_afresh(
                             state, ripped_pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance))
-                        results.append(hyb)
+                        take_in_pair(state, ripped_pair, ripped_pair_name, hyb, config, obstacle_cache)
                         successful += 1
                         total_iterations += hyb.get('iterations', 0)
                         rerouted_pairs.add(ripped_pair_name)
-                        record_diff_pair_success(
-                            pcb_data, hyb, ripped_pair, ripped_pair_name, config,
-                            remaining_net_ids, routed_net_ids, routed_net_paths, routed_results,
-                            diff_pair_by_net_id, track_proximity_cache, layer_map,
-                            working_obstacles=state.working_obstacles,    # #806
-                            net_obstacles_cache=state.net_obstacles_cache)
-                        queued_net_ids.discard(ripped_pair.p_net_id)
-                        queued_net_ids.discard(ripped_pair.n_net_id)
-                        invalidate_obstacle_cache(obstacle_cache, ripped_pair.p_net_id)
-                        invalidate_obstacle_cache(obstacle_cache, ripped_pair.n_net_id)
                         reroute_succeeded = True
 
                 if not reroute_succeeded:

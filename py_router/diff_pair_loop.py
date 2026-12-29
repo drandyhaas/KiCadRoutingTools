@@ -32,7 +32,7 @@ from diff_pair_multipoint import (
 )
 from pair_geometry import PairGeometry, pair_frame
 from routing_context import (build_diff_pair_obstacles, hybrid_leg_maps,
-                             record_pair_paths)
+                             record_diff_pair_success, record_pair_paths)
 from diff_pair_custody import (classify_diff_pair_failure, record_casualty,
                                record_pair_diag, way_asked_mm,
                                blocker_names as custody_blocker_names)
@@ -203,6 +203,28 @@ def _annotate_pair_lengths(result, pair, pcb_data, config):
         result['route_length'] = max(p_len + p_stub, n_len + n_stub)
     else:
         result['route_length'] = centreline + (p_stub + n_stub) / 2
+
+
+def take_in_pair(state, pair, pair_name, result, config, obstacle_cache):
+    """A pair just laid becomes part of the run: its result, the swap of polarity
+    it carries or was refused, its copper on the board and in the working map,
+    its nets among the routed ones -- and free to be queued again if the pair is
+    ripped later."""
+    state.results.append(result)
+    if result.get('polarity_swap_denied'):
+        state.polarity_swap_denied_pairs.add(pair_name)
+    apply_polarity_swap(state.pcb_data, result, state.pad_swaps, pair_name,
+                        state.polarity_swapped_pairs)
+    # (#806: the map the later searches run on is kept in step with the commit)
+    record_diff_pair_success(
+        state.pcb_data, result, pair, pair_name, config, state.remaining_net_ids,
+        state.routed_net_ids, state.routed_net_paths, state.routed_results,
+        state.diff_pair_by_net_id, state.track_proximity_cache, state.layer_map,
+        working_obstacles=state.working_obstacles,
+        net_obstacles_cache=state.net_obstacles_cache)
+    for net_id in (pair.p_net_id, pair.n_net_id):
+        state.queued_net_ids.discard(net_id)
+        invalidate_obstacle_cache(obstacle_cache, net_id)
 
 
 def pair_width_floors(config, pcb_data, pair) -> Dict[str, float]:
@@ -1061,13 +1083,11 @@ def route_diff_pairs(
     layer_map = state.layer_map
     reroute_queue = state.reroute_queue
     queued_net_ids = state.queued_net_ids
-    polarity_swapped_pairs = state.polarity_swapped_pairs
     polarity_swap_denied_pairs = state.polarity_swap_denied_pairs
     rip_and_retry_history = state.rip_and_retry_history
     ripup_success_pairs = state.ripup_success_pairs
     remaining_net_ids = state.remaining_net_ids
     results = state.results
-    pad_swaps = state.pad_swaps
     all_unrouted_net_ids = state.all_unrouted_net_ids
     gnd_net_id = state.gnd_net_id
     base_obstacles = state.base_obstacles
@@ -1489,86 +1509,12 @@ def route_diff_pairs(
                 gnd_net_id, track_proximity_cache, layer_map)
             result = leave_ways_on(state, pair, config, result, lambda: route_afresh(
                 state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance))
-            # Calculate actual routed length from segments (includes connectors and via barrels)
-            new_segments = result.get('new_segments', [])
-            new_vias = result.get('new_vias', [])
-            p_segments = [s for s in new_segments if s.net_id == pair.p_net_id]
-            n_segments = [s for s in new_segments if s.net_id == pair.n_net_id]
-            p_vias = [v for v in new_vias if v.net_id == pair.p_net_id]
-            n_vias = [v for v in new_vias if v.net_id == pair.n_net_id]
-            p_routed_length = calculate_route_length(p_segments, p_vias, pcb_data)
-            n_routed_length = calculate_route_length(n_segments, n_vias, pcb_data)
-            centerline_length = (p_routed_length + n_routed_length) / 2
-
-            # Calculate stub lengths for pad-to-pad measurement
-            # Use pre-calculated stub lengths from routing, accounting for polarity swap
-            p_src_stub = result.get('p_src_stub_length', 0.0)
-            p_tgt_stub = result.get('p_tgt_stub_length', 0.0)
-            n_src_stub = result.get('n_src_stub_length', 0.0)
-            n_tgt_stub = result.get('n_tgt_stub_length', 0.0)
-
-            polarity_fixed = result.get('polarity_fixed', False)
-            if polarity_fixed:
-                # After swap: P gets P_source + N_target, N gets N_source + P_target
-                p_stub_length = p_src_stub + n_tgt_stub
-                n_stub_length = n_src_stub + p_tgt_stub
-            else:
-                p_stub_length = p_src_stub + p_tgt_stub
-                n_stub_length = n_src_stub + n_tgt_stub
-            avg_stub_length = (p_stub_length + n_stub_length) / 2
-
-            # Store lengths for length matching
-            result['centerline_length'] = centerline_length
-            result['stub_length'] = avg_stub_length
-            result['p_stub_length'] = p_stub_length
-            result['n_stub_length'] = n_stub_length
-            result['p_routed_length'] = p_routed_length
-            result['n_routed_length'] = n_routed_length
-            # For inter-pair matching: use max(P,N) total if intra-pair will equalize them, else use average
-            if intra_pair_on(config, pair.p_net_id):
-                p_total = p_routed_length + p_stub_length
-                n_total = n_routed_length + n_stub_length
-                result['route_length'] = max(p_total, n_total)
-            else:
-                result['route_length'] = centerline_length + avg_stub_length
-
+            _annotate_pair_lengths(result, pair, pcb_data, config)
             print(f"  SUCCESS: {len(result['new_segments'])} segments, {len(result['new_vias'])} vias, {result['iterations']} iterations ({elapsed:.2f}s)")
-            print(f"    Centerline length: {centerline_length:.3f}mm, stub length: {avg_stub_length:.3f}mm, total: {result['route_length']:.3f}mm")
-            results.append(result)
+            print(f"    Centerline length: {result['centerline_length']:.3f}mm, stub length: {result['stub_length']:.3f}mm, total: {result['route_length']:.3f}mm")
+            take_in_pair(state, pair, pair_name, result, config, obstacle_cache)
             successful += 1
             total_iterations += result['iterations']
-            if result.get('polarity_swap_denied'):
-                polarity_swap_denied_pairs.add(pair_name)
-
-            # Check if polarity was fixed
-            apply_polarity_swap(pcb_data, result, pad_swaps, pair_name, polarity_swapped_pairs)
-
-            add_route_to_pcb_data(pcb_data, result, debug_lines=config.debug_lines)
-            # #806: keep the persistent working map in step with the commit
-            # (the single-ended loop's contract), or every later search on
-            # that map -- a ripped victim's reroute, a terminal restore --
-            # runs blind to this pair's copper. Every net the commit touched:
-            # the pair's GND return vias ride on the return net.
-            refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
-                                  pcb_data, config,
-                                  committed_net_ids(result, (pair.p_net_id, pair.n_net_id)))
-
-            if pair.p_net_id in remaining_net_ids:
-                remaining_net_ids.remove(pair.p_net_id)
-            if pair.n_net_id in remaining_net_ids:
-                remaining_net_ids.remove(pair.n_net_id)
-            routed_net_ids.append(pair.p_net_id)
-            routed_net_ids.append(pair.n_net_id)
-            track_proximity_cache[pair.p_net_id] = compute_track_proximity_for_net(pcb_data, pair.p_net_id, config, layer_map)
-            track_proximity_cache[pair.n_net_id] = compute_track_proximity_for_net(pcb_data, pair.n_net_id, config, layer_map)
-            record_pair_paths(routed_net_paths, pair, result)
-            routed_results[pair.p_net_id] = result
-            routed_results[pair.n_net_id] = result
-            diff_pair_by_net_id[pair.p_net_id] = (pair_name, pair)
-            diff_pair_by_net_id[pair.n_net_id] = (pair_name, pair)
-            # Invalidate cache entries since we added segments
-            invalidate_obstacle_cache(obstacle_cache, pair.p_net_id)
-            invalidate_obstacle_cache(obstacle_cache, pair.n_net_id)
         else:
             iterations = result['iterations'] if result else 0
             polarity_skip = bool(result and result.get('polarity_skip'))
@@ -1814,77 +1760,12 @@ def route_diff_pairs(
                                     state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance),
                                 ripped={i for _n, _saved, ids, _in in ripped_items for i in ids or ()})
                         if retry_result and not retry_result.get('failed') and not retry_result.get('probe_blocked'):
-                            # Calculate actual routed length from segments (includes connectors and via barrels)
-                            new_segments = retry_result.get('new_segments', [])
-                            new_vias = retry_result.get('new_vias', [])
-                            p_segments = [s for s in new_segments if s.net_id == pair.p_net_id]
-                            n_segments = [s for s in new_segments if s.net_id == pair.n_net_id]
-                            p_vias = [v for v in new_vias if v.net_id == pair.p_net_id]
-                            n_vias = [v for v in new_vias if v.net_id == pair.n_net_id]
-                            p_routed_length = calculate_route_length(p_segments, p_vias, pcb_data)
-                            n_routed_length = calculate_route_length(n_segments, n_vias, pcb_data)
-                            centerline_length = (p_routed_length + n_routed_length) / 2
-
-                            # Use pre-calculated stub lengths from routing, accounting for polarity swap
-                            p_src_stub = retry_result.get('p_src_stub_length', 0.0)
-                            p_tgt_stub = retry_result.get('p_tgt_stub_length', 0.0)
-                            n_src_stub = retry_result.get('n_src_stub_length', 0.0)
-                            n_tgt_stub = retry_result.get('n_tgt_stub_length', 0.0)
-
-                            polarity_fixed = retry_result.get('polarity_fixed', False)
-                            if polarity_fixed:
-                                p_stub_length = p_src_stub + n_tgt_stub
-                                n_stub_length = n_src_stub + p_tgt_stub
-                            else:
-                                p_stub_length = p_src_stub + p_tgt_stub
-                                n_stub_length = n_src_stub + n_tgt_stub
-                            avg_stub_length = (p_stub_length + n_stub_length) / 2
-
-                            retry_result['centerline_length'] = centerline_length
-                            retry_result['stub_length'] = avg_stub_length
-                            retry_result['p_stub_length'] = p_stub_length
-                            retry_result['n_stub_length'] = n_stub_length
-                            retry_result['p_routed_length'] = p_routed_length
-                            retry_result['n_routed_length'] = n_routed_length
-                            # For inter-pair matching: use max(P,N) total if intra-pair will equalize them
-                            if intra_pair_on(config, pair.p_net_id):
-                                p_total = p_routed_length + p_stub_length
-                                n_total = n_routed_length + n_stub_length
-                                retry_result['route_length'] = max(p_total, n_total)
-                            else:
-                                retry_result['route_length'] = centerline_length + avg_stub_length
-
+                            _annotate_pair_lengths(retry_result, pair, pcb_data, config)
                             print(f"  RETRY SUCCESS (N={N}): {len(retry_result['new_segments'])} segments, {len(retry_result['new_vias'])} vias")
-                            print(f"    Centerline length: {centerline_length:.3f}mm, total: {retry_result['route_length']:.3f}mm")
-                            results.append(retry_result)
+                            print(f"    Centerline length: {retry_result['centerline_length']:.3f}mm, total: {retry_result['route_length']:.3f}mm")
+                            take_in_pair(state, pair, pair_name, retry_result, config, obstacle_cache)
                             successful += 1
                             total_iterations += retry_result['iterations']
-
-                            apply_polarity_swap(pcb_data, retry_result, pad_swaps, pair_name, polarity_swapped_pairs)
-
-                            add_route_to_pcb_data(pcb_data, retry_result, debug_lines=config.debug_lines)
-                            refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,  # #806
-                                                  pcb_data, config,
-                                                  committed_net_ids(retry_result, (pair.p_net_id, pair.n_net_id)))
-                            if pair.p_net_id in remaining_net_ids:
-                                remaining_net_ids.remove(pair.p_net_id)
-                            if pair.n_net_id in remaining_net_ids:
-                                remaining_net_ids.remove(pair.n_net_id)
-                            routed_net_ids.append(pair.p_net_id)
-                            routed_net_ids.append(pair.n_net_id)
-                            track_proximity_cache[pair.p_net_id] = compute_track_proximity_for_net(pcb_data, pair.p_net_id, config, layer_map)
-                            track_proximity_cache[pair.n_net_id] = compute_track_proximity_for_net(pcb_data, pair.n_net_id, config, layer_map)
-                            record_pair_paths(routed_net_paths, pair, retry_result)
-                            routed_results[pair.p_net_id] = retry_result
-                            routed_results[pair.n_net_id] = retry_result
-                            diff_pair_by_net_id[pair.p_net_id] = (pair_name, pair)
-                            diff_pair_by_net_id[pair.n_net_id] = (pair_name, pair)
-                            # Allow re-queuing if this pair gets ripped again later
-                            queued_net_ids.discard(pair.p_net_id)
-                            queued_net_ids.discard(pair.n_net_id)
-                            # Invalidate cache entries since we added segments
-                            invalidate_obstacle_cache(obstacle_cache, pair.p_net_id)
-                            invalidate_obstacle_cache(obstacle_cache, pair.n_net_id)
 
                             rip_and_retry_history.add((current_canonical, blocker_canonicals))
 
@@ -1957,76 +1838,12 @@ def route_diff_pairs(
                         ripped_route_via_positions=state.ripped_route_via_positions)
 
                     if swap_success and swap_result:
-                        # Calculate actual routed length from segments (includes connectors and via barrels)
-                        new_segments = swap_result.get('new_segments', [])
-                        new_vias = swap_result.get('new_vias', [])
-                        p_segments = [s for s in new_segments if s.net_id == pair.p_net_id]
-                        n_segments = [s for s in new_segments if s.net_id == pair.n_net_id]
-                        p_vias = [v for v in new_vias if v.net_id == pair.p_net_id]
-                        n_vias = [v for v in new_vias if v.net_id == pair.n_net_id]
-                        p_routed_length = calculate_route_length(p_segments, p_vias, pcb_data)
-                        n_routed_length = calculate_route_length(n_segments, n_vias, pcb_data)
-                        centerline_length = (p_routed_length + n_routed_length) / 2
-
-                        # Use pre-calculated stub lengths from routing, accounting for polarity swap
-                        p_src_stub = swap_result.get('p_src_stub_length', 0.0)
-                        p_tgt_stub = swap_result.get('p_tgt_stub_length', 0.0)
-                        n_src_stub = swap_result.get('n_src_stub_length', 0.0)
-                        n_tgt_stub = swap_result.get('n_tgt_stub_length', 0.0)
-
-                        polarity_fixed = swap_result.get('polarity_fixed', False)
-                        if polarity_fixed:
-                            p_stub_length = p_src_stub + n_tgt_stub
-                            n_stub_length = n_src_stub + p_tgt_stub
-                        else:
-                            p_stub_length = p_src_stub + p_tgt_stub
-                            n_stub_length = n_src_stub + n_tgt_stub
-                        avg_stub_length = (p_stub_length + n_stub_length) / 2
-
-                        swap_result['centerline_length'] = centerline_length
-                        swap_result['stub_length'] = avg_stub_length
-                        swap_result['p_stub_length'] = p_stub_length
-                        swap_result['n_stub_length'] = n_stub_length
-                        swap_result['p_routed_length'] = p_routed_length
-                        swap_result['n_routed_length'] = n_routed_length
-                        # For inter-pair matching: use max(P,N) total if intra-pair will equalize them
-                        if intra_pair_on(config, pair.p_net_id):
-                            p_total = p_routed_length + p_stub_length
-                            n_total = n_routed_length + n_stub_length
-                            swap_result['route_length'] = max(p_total, n_total)
-                        else:
-                            swap_result['route_length'] = centerline_length + avg_stub_length
-
+                        _annotate_pair_lengths(swap_result, pair, pcb_data, config)
                         print(f"  {GREEN}FALLBACK LAYER SWAP SUCCESS{RESET}")
-                        print(f"    Centerline length: {centerline_length:.3f}mm, total: {swap_result['route_length']:.3f}mm")
-                        results.append(swap_result)
+                        print(f"    Centerline length: {swap_result['centerline_length']:.3f}mm, total: {swap_result['route_length']:.3f}mm")
+                        take_in_pair(state, pair, pair_name, swap_result, config, obstacle_cache)
                         successful += 1
                         total_iterations += swap_result['iterations']
-
-                        apply_polarity_swap(pcb_data, swap_result, pad_swaps, pair_name, polarity_swapped_pairs)
-                        add_route_to_pcb_data(pcb_data, swap_result, debug_lines=config.debug_lines)
-                        refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,  # #806
-                                              pcb_data, config,
-                                              committed_net_ids(swap_result, (pair.p_net_id, pair.n_net_id)))
-                        if pair.p_net_id in remaining_net_ids:
-                            remaining_net_ids.remove(pair.p_net_id)
-                        if pair.n_net_id in remaining_net_ids:
-                            remaining_net_ids.remove(pair.n_net_id)
-                        routed_net_ids.append(pair.p_net_id)
-                        routed_net_ids.append(pair.n_net_id)
-                        track_proximity_cache[pair.p_net_id] = compute_track_proximity_for_net(pcb_data, pair.p_net_id, config, layer_map)
-                        track_proximity_cache[pair.n_net_id] = compute_track_proximity_for_net(pcb_data, pair.n_net_id, config, layer_map)
-                        record_pair_paths(routed_net_paths, pair, swap_result)
-                        routed_results[pair.p_net_id] = swap_result
-                        routed_results[pair.n_net_id] = swap_result
-                        diff_pair_by_net_id[pair.p_net_id] = (pair_name, pair)
-                        diff_pair_by_net_id[pair.n_net_id] = (pair_name, pair)
-                        # Allow re-queuing if this pair gets ripped again later
-                        queued_net_ids.discard(pair.p_net_id)
-                        queued_net_ids.discard(pair.n_net_id)
-                        # Invalidate cache entries since we added segments
-                        invalidate_obstacle_cache(obstacle_cache, pair.p_net_id)
-                        invalidate_obstacle_cache(obstacle_cache, pair.n_net_id)
                         ripped_up = True
 
             if not ripped_up:
@@ -2052,32 +1869,9 @@ def route_diff_pairs(
                               f"terminal legs")
                         hyb = leave_ways_on(state, pair, config, hyb, lambda: hybrid_afresh(
                             state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance))
-                        add_route_to_pcb_data(pcb_data, hyb, debug_lines=config.debug_lines)
-                        refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,  # #806
-                                              pcb_data, config,
-                                              committed_net_ids(hyb, (pair.p_net_id, pair.n_net_id)))
-                        results.append(hyb)
+                        take_in_pair(state, pair, pair_name, hyb, config, obstacle_cache)
                         successful += 1
                         total_iterations += hyb.get('iterations', 0)
-                        if pair.p_net_id in remaining_net_ids:
-                            remaining_net_ids.remove(pair.p_net_id)
-                        if pair.n_net_id in remaining_net_ids:
-                            remaining_net_ids.remove(pair.n_net_id)
-                        routed_net_ids.append(pair.p_net_id)
-                        routed_net_ids.append(pair.n_net_id)
-                        routed_results[pair.p_net_id] = hyb
-                        routed_results[pair.n_net_id] = hyb
-                        record_pair_paths(routed_net_paths, pair, hyb)
-                        diff_pair_by_net_id[pair.p_net_id] = (pair_name, pair)
-                        diff_pair_by_net_id[pair.n_net_id] = (pair_name, pair)
-                        track_proximity_cache[pair.p_net_id] = compute_track_proximity_for_net(pcb_data, pair.p_net_id, config, layer_map)
-                        track_proximity_cache[pair.n_net_id] = compute_track_proximity_for_net(pcb_data, pair.n_net_id, config, layer_map)
-                        # Allow re-queuing if this pair is ripped later (matches the
-                        # other success paths; the inline copy had drifted).
-                        queued_net_ids.discard(pair.p_net_id)
-                        queued_net_ids.discard(pair.n_net_id)
-                        invalidate_obstacle_cache(obstacle_cache, pair.p_net_id)
-                        invalidate_obstacle_cache(obstacle_cache, pair.n_net_id)
                         continue
                     hybrid_rejected = True
                 if not polarity_skip:

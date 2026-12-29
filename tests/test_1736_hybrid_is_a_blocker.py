@@ -13,7 +13,7 @@ Rows:
   - `record_diff_pair_success` (the reconcile and reroute commit path)
     records both members of a hybrid result, with an empty path, and keeps a
     coupled result's grid paths as they are;
-  - the main loop's inline hybrid commit records its members too.
+  - the main loop's hybrid commit goes the same way (`take_in_pair`).
 
     python3 tests/test_1736_hybrid_is_a_blocker.py
 """
@@ -74,7 +74,7 @@ def main():
     i = src.find('HYBRID ESCAPE: direct coupled middle')
     tail = src[i:i + 2500] if i >= 0 else ''
     check("the main loop's hybrid commit records its members",
-          'record_pair_paths(routed_net_paths, pair, hyb)' in tail)
+          'take_in_pair(state, pair, pair_name, hyb, ' in tail)
 
     if FAILS:
         print(f"\nFAIL: {len(FAILS)} row(s): {FAILS}")
