@@ -122,6 +122,9 @@ def main():
             b.seg(x0, 15, x1, 15, 'VBUS')
         got = useful(b, td)
         ok(got == {('VBUS', 5.0, 15.0): 1.0, ('VBUS', 9.0, 15.0): 1.0, ('VBUS', 13.0, 15.0): 1.0, ('VBUS', 21.0, 15.0): 0.8}, f'1. one part of 1 mm feeds four of 0.8: 1 -- {got}')
+        most = [next(iter(rw.one_part_brings(q, [i for i, n in q.nets.items() if n.name == 'VBUS']).values()))
+                for q in (parsed(written(c, td, 'brings')) for c in (b, line(left=5.0, right=8.0)))]
+        ok([round(m, 3) for m in most] == [1.0, 5.0], f'1. what one part brings there, and between pads of 5 and 8 mm: 1 and 5 -- {most}')
         b = line(left=3.0, right=0.8)                           # (a fork at x 25: two loads of 0.8 beside each other)
         b.pad('U2', 25, 25, 'VBUS', sx=0.8, sy=0.8)
         b.seg(15, 15, 15, 25, 'VBUS')

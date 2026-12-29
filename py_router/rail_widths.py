@@ -486,6 +486,19 @@ def _takes(board, net_ids, input_file=None):
                 if carrying(p.component_ref) and (p.component_ref, p.pad_number) not in none.get(board.nets[i].name, {})} for i in net_ids}
 
 
+def one_part_brings(board, net_ids, input_file=None, takes=None):
+    """{net id: mm}: HOW MUCH COPPER EACH OF `net_ids` CAN USE AT MOST: one part brings its current, so no more than the pads of any one part
+    and those of all the others both take, each its short side (`takes`: _takes of those nets). 0 where a current runs through
+    the pads of one part alone. What a supply bears where no record says it: plane_resistance rates that width in amperes"""
+    out = {}
+    for i, its in (takes or _takes(board, net_ids, input_file)).items():
+        by = collections.Counter()
+        for k, mm in its.items():
+            by[board.pads_by_net[i][k].component_ref] += mm
+        out[i] = max((min(mm, sum(by.values()) - mm) for mm in by.values()), default=0.0)
+    return out
+
+
 def line_widths(board, names, input_file=None):
     """{net name: mm} a route step is asked to draw the nets NAMES at, which lead a current from one part to another: LINE_SHARE of
     what such a line can be of use, the short side of the second widest pad a current runs through. One with a single such pad
@@ -526,16 +539,13 @@ def useful_widths(board, net_ids, input_file=None):
         if v.net_id in ids:
             vias[v.net_id].append(v)
     out, takes = {}, _takes(board, sorted(segs), input_file)
+    brings = one_part_brings(board, sorted(segs), input_file, takes)
     for i in sorted(segs):
         got = segment_loads(i, segs[i], vias.get(i, ()), list(board.pads_by_net.get(i) or ()), pours.get(i, ()), takes[i], board.board_info.copper_layers)
         for s in segs[i] if i in pours else ():
             if any(z.layer == s.layer and point_in_polygon(s.start_x, s.start_y, z.polygon) and point_in_polygon(s.end_x, s.end_y, z.polygon) for z in pours[i]):
                 got.pop(id(s), None)
-        by = collections.Counter()
-        for k, mm in takes[i].items():
-            by[board.pads_by_net[i][k].component_ref] += mm
-        most = min(WIDEST_BY_CURRENT, max((min(mm, sum(by.values()) - mm) for mm in by.values()), default=0.0))
-        out.update({k: min(mm, most) for k, mm in got.items()})
+        out.update({k: min(mm, brings[i], WIDEST_BY_CURRENT) for k, mm in got.items()})
     return out
 
 
