@@ -21,6 +21,8 @@ change layers, with a GND pad. Via 0.45/0.3 (ring 0.075), clearance 0.13.
   4. Control: a distance the ring and the clearance cover (0.20) lays the
      same copper as none.
   5. A crossover's barrel is held off the other leg the same way.
+  6. In a channel too narrow for the spacing the hole distance asks at the last
+     via, the pair still goes through coupled, as it does without the distance.
 
     python3 tests/test_pair_vias_keep_board_hole_distance.py
 """
@@ -58,7 +60,16 @@ def _rule(name, value, net):
             f' (condition "A.NetName == \'{net}\' || B.NetName == \'{net}\'"))\n')
 
 
-def route(hole, rules=''):
+def channel(width):
+    """Walls of another net on every layer, `width` between their centrelines, round the pair."""
+    lo, hi = 8 - width / 2, 8 + width / 2
+    return ''.join(
+        f'  (segment (start {a} {b}) (end {c} {d}) (width 0.2) (layer "{layer}") (net 4))\n'
+        for layer in ('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu')
+        for a, b, c, d in ((2, lo, 28, lo), (2, hi, 28, hi), (2, lo, 2, hi), (28, lo, 28, hi)))
+
+
+def route(hole, rules='', walls='', gnd=True):
     """Route the pair; -> (its copper, the nearest hole-to-copper distance
     between two nets, the P-to-N via distance, the log's end)."""
     spec = importlib.util.spec_from_file_location(
@@ -73,7 +84,7 @@ def route(hole, rules=''):
     with tempfile.TemporaryDirectory(prefix='tpairhole_') as d:
         src, out = os.path.join(d, 'b.kicad_pcb'), os.path.join(d, 'out.kicad_pcb')
         with open(src, 'w') as f:
-            f.write(t.BOARD)
+            f.write(t.BOARD.rstrip()[:-1] + walls + ')\n')
         with open(os.path.join(d, 'b.kicad_pro'), 'w') as f:
             json.dump(proj, f)
         if rules:
@@ -100,8 +111,8 @@ def route(hole, rules=''):
     copper = sorted([(v.net_id, round(v.x, 4), round(v.y, 4)) for v in pcb.vias]
                     + [(s.net_id, s.layer, round(s.start_x, 4), round(s.start_y, 4),
                         round(s.end_x, 4), round(s.end_y, 4)) for s in pcb.segments], key=str)
-    if {v.net_id for v in pcb.vias} != {1, 2, 3}:
-        return None, near, pn, 'not all of P, N and GND have vias'
+    if {v.net_id for v in pcb.vias} != ({1, 2, 3} if gnd else {2, 3}):
+        return None, near, pn, 'the wrong nets have vias'
     return copper, near, pn, ''
 
 
@@ -114,8 +125,9 @@ def main():
     with ThreadPoolExecutor(max_workers=2) as pool:     # (a second or two each)
         jobs = [pool.submit(route, *a) for a in (
             (0.0,), (0.35,), (0.2, _rule('pair', 0.4, '/D_P') + _rule('other', 0.6, 'GPIO1')),
-            (0.35, _rule('near', 0.1, '/D_P')), (0.2,))]
-        board, floor, named, nearer, covered = [j.result() for j in jobs]
+            (0.35, _rule('near', 0.1, '/D_P')), (0.2,),
+            (0.35, '', channel(2.0), False))]     # (no room for GND vias there)
+        board, floor, named, nearer, covered, narrow = [j.result() for j in jobs]
     plain, near, plain_pn, log = board
     check('no hole distance: the pair routes', plain is not None, log)
 
@@ -137,6 +149,10 @@ def main():
     got, near, pn, log = covered
     check('control: a distance ring + clearance covers changes no copper',
           got is not None and got == plain, log)
+
+    got, near, pn, log = narrow
+    check('a 2.0 mm channel: the pair goes through coupled and keeps the distance',
+          got is not None and near >= 0.35 - 1e-4, log or f'nearest {near:.4f}')
 
     from diff_pair_crossover import _intra_clear
     leg = [Segment(-1.0, 0.45, 1.0, 0.45, TRACK, 'F.Cu', 3)]
