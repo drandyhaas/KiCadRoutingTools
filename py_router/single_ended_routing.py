@@ -1205,15 +1205,6 @@ def _foreign_seg_exempt(pcb_data, layer, net_id, n_rows, validated=False):
     return mask
 
 
-def _foreign_seg_bboxes(pcb_data, layer, validated=False):
-    """(min_x, max_x, min_y, max_y) arrays of the foreign segments+vias
-    on `layer`, built with -- and valid exactly as long as -- the arrays
-    of _foreign_seg_arrays. `validated` as in _foreign_seg_exempt."""
-    if not validated:
-        _foreign_seg_arrays(pcb_data, layer)
-    return pcb_data._foreign_seg_arr_cache[1][(layer, 'bbox')]
-
-
 #: Grid buckets over a layer's foreign-copper rows (_RowGrid): the bucket edge
 #: in mm, the most buckets one row is entered in (a longer row is read by every
 #: query instead), the fewest rows worth bucketing, and how many window queries

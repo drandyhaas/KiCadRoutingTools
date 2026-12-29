@@ -43,20 +43,6 @@ except ImportError:
     PoseRouter = None
 
 
-# Map direction (dx, dy) to theta_idx (0-7) for pose-based routing
-# DIRECTIONS in Rust: E(1,0)=0, NE(1,-1)=1, N(0,-1)=2, NW(-1,-1)=3, W(-1,0)=4, SW(-1,1)=5, S(0,1)=6, SE(1,1)=7
-DIRECTION_TO_THETA = {
-    (1, 0): 0,    # East
-    (1, -1): 1,   # NE
-    (0, -1): 2,   # North
-    (-1, -1): 3,  # NW
-    (-1, 0): 4,   # West
-    (-1, 1): 5,   # SW
-    (0, 1): 6,    # South
-    (1, 1): 7,    # SE
-}
-
-
 def direction_to_theta_idx(dx: float, dy: float) -> int:
     """Convert a direction vector (dx, dy) to a theta_idx (0-7) for pose-based routing."""
     if abs(dx) < 0.01 and abs(dy) < 0.01:

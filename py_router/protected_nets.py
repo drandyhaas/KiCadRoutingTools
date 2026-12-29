@@ -741,10 +741,6 @@ def read_power_widths_for_pcb_data(pcb_data, input_file: Optional[str] = None
 POUR_SERVED_KEY = "pour_served_pads"
 
 
-def pour_served_key(component_ref: str, pad_number: str) -> str:
-    return f"{component_ref}.{pad_number}"
-
-
 def note_pour_served_pads(mapping: Dict[str, dict]) -> None:
     """Record balls this fanout step promised to serve by fill contact
     ({"REF.PAD": {"net": name, "layer": layer, "how": 'pour'|'pour_track'}})."""
@@ -805,11 +801,6 @@ def persist_qfn_lattice_parts(pro_path: str, mapping: Dict[str, dict],
     return _persist_map(pro_path, QFN_LATTICE_KEY, mapping,
                         "QFN lattice parts (a later fanout step lays them no more)",
                         verbose, board=board)
-
-
-def read_qfn_lattice_parts(pro_path: str) -> Dict[str, dict]:
-    """The parts the lattice laid, for the board beside a .kicad_pro ({} when none)."""
-    return _dict_map_from(_namespace(pro_path), QFN_LATTICE_KEY)
 
 
 def read_qfn_lattice_parts_for_pcb_data(pcb_data, input_file: Optional[str] = None

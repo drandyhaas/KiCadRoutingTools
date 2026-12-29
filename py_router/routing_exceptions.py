@@ -25,54 +25,12 @@ class ConfigurationError(RoutingError):
     pass
 
 
-class NoPathFoundError(RoutingError):
-    """Raised when no valid path can be found for a net."""
-
-    def __init__(self, net_id: int, net_name: str = "", message: str = ""):
-        self.net_id = net_id
-        self.net_name = net_name
-        super().__init__(message or f"No path found for net {net_name or net_id}")
-
-
-class ObstacleMapError(RoutingError):
-    """Raised when obstacle map construction fails."""
-    pass
-
-
-class InputFileError(RoutingError):
-    """Raised when input file cannot be read or parsed."""
-    pass
-
-
-class OutputFileError(RoutingError):
-    """Raised when output file cannot be written."""
-    pass
-
-
-class LayerError(RoutingError):
-    """Raised when layer configuration is invalid."""
-    pass
-
-
 class LayerCostsCountError(ConfigurationError):
     """--layer-costs does not give one value per routing layer. The message
     says which layers and which values, so a CLI prints it as a clean ERROR
     line rather than a traceback (``user_facing``, honoured by cli_banner's
     excepthook); the GUI shows the message as it shows any engine error."""
     user_facing = True
-
-
-class GridResolutionError(RoutingError):
-    """Raised when grid resolution causes issues."""
-    pass
-
-
-class DependencyError(RoutingError):
-    """Raised when required Python dependencies are missing."""
-
-    def __init__(self, missing_packages: list, message: str = ""):
-        self.missing_packages = missing_packages
-        super().__init__(message or f"Missing dependencies: {', '.join(missing_packages)}")
 
 
 class NetNotFoundError(RoutingError):

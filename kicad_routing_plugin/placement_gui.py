@@ -490,11 +490,6 @@ class PlacementTab(wx.Panel):
         self.status_text.SetLabel(text)
         self.status_text.SetToolTip(text)
 
-    def _populate_ai_combos(self):
-        """Kept as the old entry point; the refresh owns the combos now
-        so there is ONE place that decides what a backend offers."""
-        self._refresh_cli_status()
-
     @staticmethod
     def _combo_value(ctrl):
         value = ctrl.GetValue().strip()

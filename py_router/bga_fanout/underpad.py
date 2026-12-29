@@ -2059,9 +2059,6 @@ def generate_underpad_escape(footprint: Footprint,
     bx0, by0 = occ.cell(grid.min_x, grid.min_y)
     bx1, by1 = occ.cell(grid.max_x, grid.max_y)
 
-    def in_bbox(ix, iy):
-        return bx0 <= ix <= bx1 and by0 <= iy <= by1
-
     def heur(ix, iy):
         return max(0, min(ix - bx0, bx1 - ix, iy - by0, by1 - iy))
 

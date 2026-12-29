@@ -32,9 +32,8 @@ from shapely.ops import unary_union
 
 NONE = -1          # a cell no region pours
 
-# 8-neighbour and 4-neighbour structuring elements: alternated, they grow an octagon (a human's chamfered blob)
+# the 8-neighbour structuring element
 _SQ = np.ones((3, 3), dtype=bool)
-_PLUS = ndimage.generate_binary_structure(2, 1)
 
 
 class RasterGrid:

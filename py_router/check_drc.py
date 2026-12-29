@@ -4737,19 +4737,6 @@ def hole_rule_grade_lines(grade):
             for g in grade]
 
 
-def hole_row_key(v: dict):
-    """The `hole_rule_grade` pair key of a copper-to-hole row, or None."""
-    t = v.get('type')
-    if t == 'track-hole' and v.get('seg_loc'):
-        return ('track', v.get('hole_ref'), tuple(round(c, 4) for c in v['seg_loc']),
-                v.get('layer'))
-    if t == 'via-hole' and v.get('via_loc'):
-        return ('via', v.get('hole_ref'), tuple(round(c, 4) for c in v['via_loc']))
-    if t == 'pad-hole':
-        return ('pad', v.get('hole_ref'), v.get('pad_ref'))
-    return None
-
-
 def check_via_drill_overlap(via1: Via, via2: Via, hole_to_hole_clearance: float,
                             clearance_margin: float = 0.05) -> Tuple[bool, float]:
     """Check if two via drill holes violate hole-to-hole clearance.

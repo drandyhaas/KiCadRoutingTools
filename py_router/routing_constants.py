@@ -27,26 +27,6 @@ POWER_NET_EXCLUSION_PATTERNS = [
     '*GND*', '*VCC*', '*VDD*', '+*V', '-*V', 'unconnected-*', ''
 ]
 
-# Via placement multipliers
-VIA_EXCLUSION_MARGIN_MULTIPLIER = 1.5  # Multiplied by via_size for pad exclusion zones
-VIA_CLOSE_RADIUS_MULTIPLIER = 2.5     # Default multiplier for close via search radius
-VIA_SKIP_RADIUS_MULTIPLIER = 2.0      # Multiplier for skipping existing vias
-
-# Spatial indexing
-DEFAULT_SPATIAL_INDEX_CELL_SIZE = 2.0  # mm - for DRC checking
-ORPHAN_STUB_CELL_SIZE = 0.5           # mm - for orphan stub detection
-
-# Tolerances (mm)
-ORPHAN_STUB_VIA_TOLERANCE = 0.15      # Distance to consider endpoint near a via
-ORPHAN_STUB_PAD_TOLERANCE = 0.5       # Distance to consider endpoint near a pad
-
-# Plane region routing
-MIN_OPEN_SPACE_CLEARANCE_CELLS = 2    # Minimum clearance in grid cells for open space routing
-PROXIMITY_COST_MULTIPLIER = 1000      # Multiplier for proximity cost calculation
-
-# Resistance analysis (plane_resistance.py)
-RAY_CAST_LENGTH = 1000.0              # mm - ray length for polygon width sampling
-
 # Max-current chart fit: I = k * dT^0.44 * A^0.725, A in mils^2.
 #
 # This is the IPC-2221 fit, NOT IPC-2152 (#489 §6) -- these constants carried

@@ -117,10 +117,6 @@ class PairTable:
     def to_json(self):
         return {'base': self.base, 'kinds': self.kinds, 'values': self.values, 'rules': self.rules}
 
-    @classmethod
-    def from_json(cls, d):
-        return cls(d['kinds'], d['values'], d['rules'], d['base'])
-
     def describe(self):
         """one line per kind pair a rule asks more of"""
         inv = collections.defaultdict(list)

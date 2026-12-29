@@ -6107,18 +6107,6 @@ class LegalityContext:
         """
         return self.keepout_excess(ref, x, y, rot) == 0.0
 
-    def pad_oob_amount(self, ref: str, x: float, y: float, rot: float,
-                       exact: bool = True, edges=None) -> float:
-        """Board-boundary violation of the part's PAD extent (catches pads off
-        the board even when a bad courtyard rect is inside)."""
-        pp = self.parts.get(ref)
-        if pp is None or self.gate is None:
-            return 0.0
-        ext = pp.extent(x, y, rot)
-        if ext is None:
-            return 0.0
-        return self.gate.rect_outside_amount(ext, exact=exact, edges=edges)
-
 
 def format_waiver_warnings(grade, limit: int = 6):
     """Lines naming declared waivers that resolved to nothing (#897).

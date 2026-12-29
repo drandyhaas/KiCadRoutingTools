@@ -495,16 +495,3 @@ def layer_palette(copper_layers: Sequence[str],
             out[name] = pal[inner % len(pal)]
             inner += 1
     return out
-
-
-def audit_lines(th: Theme = None) -> list:
-    """The theme as a table, for a console or a commit message. Deliberately
-    not a `__main__`: this is a leaf library, and a runnable module would owe a
-    `KRT_TOOL` declaration."""
-    th = DARK if th is None else th
-    out = ['theme %s -- %d roles, %d layers at alpha %d'
-           % (th.name, len(ROLES), len(th.layers), th.layer_alpha)]
-    for role in ROLES:
-        out.append('  %-22s %-16s %s'
-                   % (role, str(th.rgb(role)), th.mark(role)))
-    return out

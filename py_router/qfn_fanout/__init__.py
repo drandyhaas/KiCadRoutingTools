@@ -2160,7 +2160,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             #    the centre being on it at all.
             #
             # Either way the via shipped at NOMINAL size with no #202 clamp,
-            # free to bulge past the pad -- while `print_via_in_pad_note` below
+            # free to bulge past the pad -- while the run's FAB NOTE
             # counted the very same via as needing IPC-4761 Type VII, because
             # it asks the fab question: does the BARREL overlap the copper. The
             # commit loop now calls that same predicate, on the pad this leg is

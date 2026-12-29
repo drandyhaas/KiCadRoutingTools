@@ -163,7 +163,7 @@ def register_congestion_field(pcb_data: PCBData, config: GridRouteConfig,
 # of its own terminals -- the C5 disk-exemption pattern applied to the
 # congestion family, so owners' last-mile approach is never taxed.
 # Built once at batch start (build_congestion2 -> attach to config);
-# stamped per-net at prepare (stamp_congestion2). Off unless
+# priced per-net at prepare (congestion2_rows). Off unless
 # KICAD_CONGESTION2_COST > 0.
 
 def congestion2_knobs():
@@ -341,12 +341,3 @@ def congestion2_rows(config, net_id, routed_net_ids):
     if rows:
         return np.array(rows, dtype=np.int32)
     return None
-
-
-def stamp_congestion2(obstacles, config, net_id, routed_net_ids):
-    """Legacy direct stamp (max-insert) -- kept for callers outside the
-    composition pass; the routing builders feed congestion2_rows into
-    merge_track_proximity_costs instead."""
-    rows = congestion2_rows(config, net_id, routed_net_ids)
-    if rows is not None:
-        obstacles.set_layer_proximity_batch(rows)

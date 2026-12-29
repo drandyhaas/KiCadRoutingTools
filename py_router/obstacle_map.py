@@ -309,10 +309,6 @@ class _RungPassStampProxy:
         return getattr(self._real, name)
 
 
-#: Shared empty set for the #908 own-pad lift lookup, so the hot segment
-#: loop allocates nothing per row.
-_EMPTY_NETS = frozenset()
-
 def _obstacle_progress_reporter(progress_callback, label: str = ""):
     """Throttled sub-phase progress for the base obstacle build (#556).
 

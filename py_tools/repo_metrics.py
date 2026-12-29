@@ -678,35 +678,6 @@ def reign_downloads(releases, listed=None, times=None, partial=False):
     return out, (stamps[0] if len(stamps) > 1 else None)
 
 
-def _grouped_bars(rows, series, width=880, height=220):
-    """Two bars per category. Labels live in HTML -- see `_axis_frame`."""
-    if not rows:
-        return '<p class="muted">no data yet</p>'
-    top = max([v for _, d in rows for v in d.values()] + [1])
-    pad = 3.0
-    w, h = width, height - 2 * pad
-    slot = w / max(1, len(rows))
-    bw = max(1.5, slot / (len(series) + 1))
-    out = [f'<svg viewBox="0 0 {width} {height}" class="chart" '
-           f'preserveAspectRatio="none" role="img">']
-    for frac in (0, 0.5, 1):
-        y = pad + h - h * frac
-        out.append(f'<line x1="0" y1="{y:.1f}" x2="{w}" y2="{y:.1f}" '
-                   f'class="grid" vector-effect="non-scaling-stroke"/>')
-    for i, (label, vals) in enumerate(rows):
-        base = i * slot + (slot - bw * len(series)) / 2
-        for j, (key, colour, sname) in enumerate(series):
-            v = vals.get(key, 0)
-            bh = h * v / top
-            out.append(
-                f'<rect x="{base + j * bw:.2f}" y="{pad + h - bh:.1f}" '
-                f'width="{bw * 0.9:.2f}" height="{max(bh, 0.6):.1f}" fill="{colour}">'
-                f'<title>{_esc(label)} — {_esc(sname)}: {v:,}</title></rect>')
-    out.append('</svg>')
-    return (_axis_frame(''.join(out), top, rows[0][0], rows[-1][0], height)
-            + _legend([{'color': c, 'label': n} for _k, c, n in series]))
-
-
 def _bars(rows, unit=''):
     if not rows:
         return '<p class="muted">no data yet</p>'

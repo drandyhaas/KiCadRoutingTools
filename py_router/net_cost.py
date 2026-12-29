@@ -114,9 +114,3 @@ def big_net_threshold(pcb_data, net_ids=None, factor: Optional[float] = None) ->
         return 0.0
     median = costs[len(costs) // 2]
     return median * factor
-
-
-def clear_cache(pcb_data=None) -> None:
-    """Drop a board's cost cache (pads do not move mid-run; for tests/tools)."""
-    if pcb_data is not None and hasattr(pcb_data, '_net_cost_cache'):
-        pcb_data._net_cost_cache.clear()

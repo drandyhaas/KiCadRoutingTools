@@ -340,10 +340,6 @@ PLANE_MAX_RIP_NETS = 3  # max blocker nets to rip up
 # failed to restore them (test-board run 6: VCC3V3/VCC1V1 destroyed twice,
 # ripped_reconnect 0/2). Deliberately ripping a rail is still possible by
 PLANE_TRACK_VIA_CLEARANCE = 0.8  # mm - clearance from track center to other nets' via centers
-SAME_NET_PAD_CLEARANCE = -1.0  # mm - edge-to-edge clearance between via and same-net pads
-                               # when placing plane stitching vias. -1 disables (allow via-in-pad).
-                               # Any value >= 0 forces vias to be placed outside same-net pads
-                               # with that much edge-to-edge clearance.
 
 # Fine-pitch tap escalation (plane_pad_tap.py, issues #99/#104)
 # When a tap can't be placed at the nominal clearance/grid on dense fine-pitch

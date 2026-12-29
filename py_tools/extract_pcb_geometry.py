@@ -228,17 +228,6 @@ def print_summary(data: Dict[str, Any]) -> None:
         print()
 
 
-def find_stubs_near_point(data: Dict[str, Any], x: float, y: float, radius: float) -> List[Dict]:
-    """Find stub endpoints within radius of a point."""
-    import math
-    results = []
-    for stub in data["stubs"]:
-        dist = math.sqrt((stub["x"] - x)**2 + (stub["y"] - y)**2)
-        if dist <= radius:
-            results.append({**stub, "distance": dist})
-    return sorted(results, key=lambda s: s["distance"])
-
-
 def main():
     parser = argparse.ArgumentParser(
         description="Extract KiCad PCB geometry to JSON",

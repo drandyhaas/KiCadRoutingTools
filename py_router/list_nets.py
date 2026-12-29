@@ -35,16 +35,6 @@ from typing import List
 from kicad_parser import parse_kicad_pcb, find_components_by_type
 
 
-# KiCad netclass field -> the routing-CLI flag that consumes it.
-_NETCLASS_FIELDS = [
-    ('clearance', 'clearance', '--clearance'),
-    ('track_width', 'track_width', '--track-width'),
-    ('via_diameter', 'via_size', '--via-size'),
-    ('via_drill', 'via_drill', '--via-drill'),
-    ('diff_pair_gap', 'diff_pair_gap', '--diff-pair-gap (route_diff.py)'),
-    ('diff_pair_width', 'diff_pair_width', '--track-width (route_diff.py)'),
-]
-
 # Board Constraints (KiCad: Board Setup -> Constraints) live in the .kicad_pro
 # under board.design_settings.rules. Unlike the net-class *defaults*, THESE are
 # what DRC actually enforces for the geometric rules: a net-class track_width /

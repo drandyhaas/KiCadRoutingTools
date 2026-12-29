@@ -36,7 +36,6 @@ PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(PLUGIN_DIR)
 AWX_DIR = os.path.join(ROOT_DIR, 'awx')
 ROUTE_BUS_SCRIPT = os.path.join(AWX_DIR, 'route_bus.py')
-EVENTS_NAME = 'events.jsonl'
 
 # A group's stages, in order, for the stage gauge: its buses captured (each read
 # by itself), the group's ends found, the buses routed on its field, the merge

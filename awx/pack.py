@@ -1086,7 +1086,6 @@ def _weighted_path(free, cost, s, t):
 PULL = float(awx_settings.get('PACK_PULL', '0.5'))
 REACH = float(awx_settings.get('PACK_REACH', '1.0'))    # (mm) a distance counts to this: a gap wider is room already
 JUMP_EPS = 0.02               # (mm of the measure) a jumped run must lower it by more than this
-JUMP_LONGER = 1.5             # (the old pack's taut retry, PACK_JUMP=0, is no part of the jump's)
 JUMP_ITERS = 10               # a lane's jumps, again until none moves it, at most this many
 
 

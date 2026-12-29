@@ -6280,7 +6280,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         carve_in_memory_copper(config, pcb_data)
 
     # Congestion v2 (#424): demand/capacity bins + owner terminals; per-net
-    # stamping happens at prepare (routing_context.stamp_congestion2).
+    # pricing happens at prepare (congestion_field.congestion2_rows).
     # No-op unless KICAD_CONGESTION2_COST > 0.
     from congestion_field import build_congestion2
     config._congestion2 = build_congestion2(pcb_data, config,

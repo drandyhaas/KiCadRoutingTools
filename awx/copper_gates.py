@@ -60,8 +60,3 @@ class Gates:
         if not self._off_keepouts([pt], None, size / 2):
             return False
         return not self.copper or self.copper.via_hit(pt[0], pt[1], size, net_id, clearance) is None
-
-    def move_ok(self, move, net_id, width, via_size, clearance):
-        """an escape move (escape_moves.Move): each of its legs a track, its site a via"""
-        return (all(self.track_ok(a, b, L, width, net_id, clearance) for a, b, L in move.legs)
-                and (move.site is None or self.via_ok(move.site, via_size, net_id, clearance)))

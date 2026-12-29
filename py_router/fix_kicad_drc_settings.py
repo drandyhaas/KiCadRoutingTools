@@ -1040,18 +1040,6 @@ def live_declared_rules(board, keys=None):
     return out
 
 
-def live_fab_floor_rules(bds) -> dict:
-    """The FAB_FLOOR_KEYS a live board's design settings HOLD now, mm, every
-    one of them -- including pcbnew's factory stand-ins. What the board
-    DECLARES is :func:`live_declared_fab_floor_rules`."""
-    out = {}
-    for key, attr in FAB_FLOOR_LIVE_ATTR.items():
-        v = getattr(bds, attr, None)
-        if isinstance(v, (int, float)) and v > 0:
-            out[key] = v / 1e6                    # nm -> mm; divide (#493)
-    return out
-
-
 #: board key -> {rule: mm} for the FAB_FLOOR_KEYS a live writer of this session
 #: set that pcbnew has no attribute for: `min_via_drill`, the repo's own via-
 #: drill floor, which the CLI's writeback writes into the project beside the

@@ -32,11 +32,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-#: How far a zone's fill is pushed toward transparent. A plan is CONTEXT while
-#: parts move -- loud enough to be a statement, quiet enough that the copper
-#: and the parts stay the subject.
-FILL_ALPHA = 0.06
-
 
 def _rect_pts(tf, rect):
     x0, y0, x1, y1 = rect

@@ -528,7 +528,6 @@ def _seg_capsule_row_budget() -> int:
     return int(env_knobs.RASTER_CACHE_MB * 0.05 * 1e6 / 8)
 
 
-_SQUARE_OFFSETS_CACHE: Dict[int, "np.ndarray"] = {}
 _CIRCLE_OFFSETS_CACHE: Dict[Tuple[int, float], "np.ndarray"] = {}
 
 

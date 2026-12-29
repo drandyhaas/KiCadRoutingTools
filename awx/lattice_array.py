@@ -1267,13 +1267,6 @@ class Array:
             self.match[s] = p
         return ok
 
-    def can_give(self, s):
-        """give_up(s) would hold -- asked, nothing changed"""
-        m0, s0 = dict(self.match), {k: list(v) for k, v in self.shared.items()}
-        ok = self.give_up(s)
-        self.match, self.shared = m0, s0
-        return ok
-
     def leave_to(self, n, net):
         """THE SITE n LEFT TO A VIA OF `net` ALONE -- a walled pad's or a cut island's lesson (leave_sites): no via of
         another net there. It restricts the site and never opens it: a site the board's own copper already shuts to

@@ -129,16 +129,6 @@ def _pad_touches_copper_group(pad, group, net_vias, routing_layers) -> bool:
     return False
 
 
-def _get_pad_coords(p) -> Tuple[float, float]:
-    """Get x, y coordinates from Pad object or dict."""
-    if hasattr(p, 'global_x'):
-        return p.global_x, p.global_y
-    elif isinstance(p, dict):
-        return p['x'], p['y']
-    else:
-        raise ValueError(f"Unknown pad type: {type(p)}")
-
-
 def calculate_stub_length(pcb_data, net_id: int) -> float:
     """
     Calculate the total length of existing stub segments for a net.

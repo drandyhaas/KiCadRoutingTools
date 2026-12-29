@@ -26,7 +26,7 @@ from obstacle_map import (point_in_polygon, point_to_polygon_edge_distance,
                           _rasterize_polygon_box, _box_masked_cells, polygon_pad_track_mask,
                           _scanline_inside_rows,
                           _banded_edge_distance_rows, _block_cells_on_layers,
-                          _batch_cells_one_layer, _batch_vias, GRID_TIE_EPS)
+                          _batch_cells_one_layer, GRID_TIE_EPS)
 
 import sys
 import os
@@ -36,29 +36,10 @@ import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY bef
 from grid_router import GridObstacleMap
 
 
-def _point_in_pad_copper(pad: Pad, x: float, y: float, extra: float = 0.0) -> bool:
-    """Return True if (x, y) lies within the pad's copper rectangle (rotation-aware).
-
-    `extra` expands the pad bounds, e.g. by a via radius so that a via whose
-    copper overlaps the pad edge still counts as touching.
-    """
-    dx = x - pad.global_x
-    dy = y - pad.global_y
-    # size_x/size_y are board-resolved; the rectangle's residual tilt is
-    # rect_rotation (0 for orthogonal pads), not the total pad rotation.
-    rot = math.radians(getattr(pad, 'rect_rotation', 0.0) or 0.0)
-    cos_r = math.cos(rot)
-    sin_r = math.sin(rot)
-    lx = dx * cos_r + dy * sin_r
-    ly = -dx * sin_r + dy * cos_r
-    return (abs(lx) <= pad.size_x / 2 + extra and
-            abs(ly) <= pad.size_y / 2 + extra)
-
-
 def _points_in_pad_copper_mask(pad: Pad, xs, ys, extra=0.0):
-    """Vectorized twin of _point_in_pad_copper: boolean mask over the point
-    arrays (xs, ys). `extra` may be a scalar or a per-point array (e.g. via
-    radius). Rotation-aware via the pad's residual rect_rotation."""
+    """Which of the points (xs, ys) lie within the pad's copper rectangle grown
+    by `extra` (a scalar, or one value per point, e.g. a via's radius), as a
+    boolean mask. Rotation-aware via the pad's residual rect_rotation."""
     dx = xs - pad.global_x
     dy = ys - pad.global_y
     rot = math.radians(getattr(pad, 'rect_rotation', 0.0) or 0.0)
@@ -593,18 +574,6 @@ def build_via_obstacle_map(
         print(f"  Total obstacle build: {time.time() - t_start:.2f}s")
 
     return obstacles
-
-
-def _add_segment_via_obstacle(obstacles: GridObstacleMap, seg: Segment,
-                               coord: GridCoord, expansion_mm: float):
-    """Add a segment as via-blocking obstacle: an exact point-to-segment
-    (capsule) keep-out from the TRUE float segment, shared with route.py's
-    obstacle builder (issue #173). The previous bresenham stamp snapped the
-    endpoints to the grid and walked integer cells, so an off-grid/diagonal
-    segment's via keep-out under-covered sub-cell and a later via grazed it."""
-    vias = segment_blocked_cells_array(seg.start_x, seg.start_y,
-                                       seg.end_x, seg.end_y, expansion_mm, coord.grid_step)
-    _batch_vias(obstacles, vias)
 
 
 def _block_custom_pad_vias(obstacles, pad, coord, margin):

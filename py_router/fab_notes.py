@@ -167,11 +167,6 @@ def _input_match(via, snap_by_net):
     return None
 
 
-def _preexisting(via, snap_by_net) -> bool:
-    """Is `via` at the spot of one the input board already had?"""
-    return _input_match(via, snap_by_net) is not None
-
-
 def _format_can_declare(pcb_data) -> bool:
     """Can this board's file format carry a per-via capping/filling token?
 

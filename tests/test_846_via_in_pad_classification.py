@@ -4,7 +4,7 @@
 The QFN under-pad commit loop decided "via-in-pad" with
 ``hypot(via - pad) <= POSITION_TOLERANCE`` -- 0.001 mm. That is not the
 question #202's clamp exists to answer, and it is not the question
-``fab_notes.print_via_in_pad_note`` answers three lines later in the same run.
+the run's FAB NOTE answered three lines later.
 So the same via could be reported as needing IPC-4761 Type VII **and** shipped
 at nominal size with no clamp, free to bulge past the pad edge.
 

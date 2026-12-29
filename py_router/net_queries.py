@@ -1469,17 +1469,6 @@ def _walk_between(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad, tolera
     return None
 
 
-def tracks_between(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad,
-                   tolerance: float = 0.02) -> List[Segment]:
-    """The tracks of the net that lie on the way `pin_pair_path_length`
-    measures between two of its pads, in file order: a track elsewhere on the
-    net -- the stub to a termination, the way on to a third part -- makes that
-    way no longer. [] where no copper joins the two."""
-    got = _walk_between(pcb_data, net_id, pad_a, pad_b, tolerance)
-    on = {id(info[1]) for info in got[2] if info and info[0] == 'track'} if got else ()
-    return [s for s in pcb_data.segments if id(s) in on]
-
-
 def way_between(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad,
                 tolerance: float = 0.02) -> Optional[list]:
     """The way a signal takes from `pad_a` to `pad_b` of the net, piece by piece and in turn: [(the track, or None for a hop inside a

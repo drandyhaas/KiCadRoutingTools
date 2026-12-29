@@ -1910,7 +1910,6 @@ DIM = (140, 148, 160)
 ACCENT = (255, 210, 90)
 F_COL = (240, 84, 66)
 B_COL = (60, 120, 235)
-LAYC = (F_COL, B_COL)
 # an INNER layer's colour, In1.Cu on. COLOUR IS FOR LAYERS ONLY: the eight copper colours stand apart by LIGHTNESS as
 # well as hue -- F.Cu red (CIELAB L 57), B.Cu blue (52), In1 pale yellow (95), In2 teal (65), In3 mauve (59), In4
 # orange (75), In5 pale sky (87), In6 violet (37) -- every two of them at least dE 20 apart as seen and under a
@@ -6641,9 +6640,6 @@ def chrome(C, scene, t, T_total, t_abs, scenes):
         C.text(x0 + j * wch + wch / 2, FOOT[1] + 19, st, 16 if len(stages) <= 10 else 14, ACCENT if on else
                (TEXT if done else DIM), bold=on, anchor='mm')
     C.rect((x0, FOOT[3] - 8, x0 + (x1 - x0) * t_abs / T_total, FOOT[3] - 4), fill=(90, 96, 108))
-
-
-_BASE = None
 
 
 def base_image(film):

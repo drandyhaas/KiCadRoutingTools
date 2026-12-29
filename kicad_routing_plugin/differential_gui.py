@@ -350,23 +350,6 @@ class DiffPairSelectionPanel(wx.Panel):
         """
         self._update_pair_list(sync_from_visible=sync_from_visible)
 
-    def get_selected_pairs(self):
-        """Get list of selected differential pair base names."""
-        # Update checked state from visible items
-        for i in range(self.pair_list.GetCount()):
-            name = self.pair_list.GetString(i)
-            if self.pair_list.IsChecked(i):
-                self._checked_pairs.add(name)
-            else:
-                self._checked_pairs.discard(name)
-
-        # Return base names (strip _P/N suffix)
-        selected = []
-        for display_name in self._checked_pairs:
-            base_name = display_name.replace('_P/N', '')
-            selected.append(base_name)
-        return selected
-
     def set_selected_pairs_by_net(self, net_names):
         """Pre-check differential pairs whose P or N net is in net_names.
 
@@ -1744,10 +1727,6 @@ class DifferentialTab(wx.Panel):
             board_val = class_diff_pair_geometry(_get_netclass_parameters('Default') or {})[1]
             val = board_val if board_val is not None else self.diff_pair_gap.GetValue()
         return self._fab_floor_via_parent('clearance', val)
-
-    def get_selected_pairs(self):
-        """Get list of selected differential pair base names."""
-        return self.pair_panel.get_selected_pairs()
 
     def get_selected_pair_net_ids(self):
         """Get list of (base_name, p_net_id, n_net_id) for selected pairs."""

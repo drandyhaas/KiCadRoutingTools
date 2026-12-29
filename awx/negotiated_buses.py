@@ -53,9 +53,8 @@ from coherent_nets import block_net_name  # noqa: E402
 from lattice_capture import file_name  # noqa: E402
 import step_processes  # noqa: E402
 
-POLL = 5.0          # (s) between looks at the buses' processes while their captures are made
-# ...and while they route (_run_all): the merge waits for the last bus's process to end and for no more. At POLL it
-# waited up to 5 s past that end, each time a group's buses were routed -- a round, a rung
+# (s) between looks at the buses' processes: the merge waits for the last one's end and for no more. At 5 s it waited
+# up to that long past the end, each time a group's buses were routed -- a round, a rung
 EXIT_POLL = 0.25
 RESERVED = 'reserved'   # (the protection a bus's nets carry on the shared field until the merge)
 FIELD_NUDGE = 0.5       # (merge) mm: a field via a bus moved -- a crowded end's room (ends_nudge) -- stands this near
@@ -573,7 +572,7 @@ def _capture_all(jobs, files, log, buses, of):
                 bus_events.emit('capture', 'end', group=of, bus=':'.join(buses[name]), ok=got[name], exit=p.returncode,
                                 secs=int(time.time() - t0), log=next(lp for n_, _a, _e, lp in jobs if n_ == name))
             if left:
-                # (EXIT_POLL, as the buses' exits are seen: at POLL a capture that stood was read up to 5 s late --
+                # (EXIT_POLL, as the buses' exits are seen: at 5 s a capture that stood was read up to that late --
                 # four buses' captures stood 12 to 21 s in and the group's ends began at 25)
                 time.sleep(EXIT_POLL)
         return got

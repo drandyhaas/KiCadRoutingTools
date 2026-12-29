@@ -596,19 +596,6 @@ def _elect_tethers(pcb_data, movable=None):
     return out
 
 
-def _cap_power_nets(pcb_data, fp) -> Set[int]:
-    """The nets a cap is tethered ON. Match on the POWER net, not on ground. A
-    decoupling cap bridges a rail and GND, and GND is shared with nearly every
-    part on the board -- so matching on "shares a net" lets the nearest 4-pad
-    part win on ground alone. Measured, that tethered a rail decap to the
-    CRYSTAL and the flash's own C2 to the USB connector, and the reported
-    distance was then to the wrong part in both directions."""
-    from net_queries import is_ground_net_name
-    nets = {p.net_id for p in fp.pads if p.net_id > 0}
-    return {n for n in nets
-            if not is_ground_net_name(_net_name(pcb_data, n))} or nets
-
-
 def nearest_chip(pt, candidates) -> Tuple[Optional[str], Optional[float]]:
     """`(ref, distance)` -- the election's argmin over `(ref, bounds)`
     candidates in the order given (the first strict minimum wins), or

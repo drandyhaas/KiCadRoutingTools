@@ -41,10 +41,3 @@ def walk_line(gx1: int, gy1: int, gx2: int, gy2: int) -> Generator[Tuple[int, in
         if e2 < dx:
             err += dx
             gy += sy
-
-
-def is_diagonal_segment(gx1: int, gy1: int, gx2: int, gy2: int) -> bool:
-    """Check if a segment is diagonal (not axis-aligned)."""
-    return abs(gx2 - gx1) > 0 and abs(gy2 - gy1) > 0
-
-

@@ -513,17 +513,6 @@ class NetSelectionPanel(wx.Panel):
         """Re-enable connectivity checking after settings restore."""
         self._suspend_check = False
 
-    def set_component_filter(self, component_ref):
-        """Set the component filter value.
-
-        This can be used to filter by component even when the component filter
-        text control is not shown.
-        """
-        self._component_filter_value = component_ref
-        if self.component_filter_ctrl:
-            self.component_filter_ctrl.SetValue(component_ref)
-        self._update_net_list()
-
     def _update_net_list(self, sync_from_visible=True):
         """Update the net list based on filters.
 

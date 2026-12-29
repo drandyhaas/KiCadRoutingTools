@@ -55,7 +55,6 @@ from kicad_exact_fill import find_kicad_python  # noqa: E402
 
 PLUGIN_NAME = "KiCadRoutingTools"
 PLUGIN_DISPLAY_NAME = "KiCad Routing Tools"
-KICAD_VERSIONS = ["10.0", "9.99", "9.0"]  # Checked in order; 9.99 = nightly
 # PCM (Plugin & Content Manager) package identifier from metadata.json. A PCM
 # install lands in 3rdparty/plugins/<identifier-with-dots-as-underscores>/ next
 # to our dev install, putting the same top-level modules on sys.path and
