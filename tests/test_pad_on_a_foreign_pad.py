@@ -24,6 +24,12 @@ one sealed ours: every net with such a pad stayed open.
   5. a route step joins every net, across the pads of this kind that shut its
      own in and no others: the net of the shunt's pad reaches it beside the
      small one, whose only way out a track across it would shut in
+  6. a net wider than the run's leaves that pad as far as its own width asks:
+     it leaves a long pad by the near side and runs along it. The pad's
+     keep-out is stamped for the run's track, and off the map; with nothing
+     left to keep the wider line's half width from, the way lay too near, and
+     the line was drawn at the run's width there, or 0.022 mm inside the
+     clearance where nothing narrows it (the single lines of a pair)
 
 Run:
     python3 tests/test_pad_on_a_foreign_pad.py
@@ -95,10 +101,10 @@ HEAD = ('(kicad_pcb (version 20241229) (generator "pcbnew") (general (thickness 
         + '(gr_rect (start 4 4) (end 36 22) (layer "Edge.Cuts") (stroke (width 0.1) (type solid)))\n')
 
 
-def write(folder, name, copper=()):
+def write(folder, name, copper=(), parts=PARTS):
     path = os.path.join(folder, name + '.kicad_pcb')
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(HEAD + '\n'.join(PARTS) + '\n' + '\n'.join(copper) + '\n)\n')
+        f.write(HEAD + '\n'.join(parts) + '\n' + '\n'.join(copper) + '\n)\n')
     return path
 
 
@@ -247,10 +253,30 @@ def routed(got, folder):
         on == {('R1.1', 1), ('M1.1', 4), ('M1.2', 3), ('N2.1', 3)})
 
 
+def wide_beside(got, folder):
+    from route import batch_route
+    parts = [part('R1', 10, 10, [smd(1, 0, 0, 1.4, 4.0, POWER)]),
+             part('T1', 10.5, 9, ['(net_tie_pad_groups "1, 2")', smd(1, 0, 0, 0.25, 0.25, LINE, 'circle'),
+                                  smd(2, -0.45, 0, 0.25, 0.25, POWER, 'circle')]),
+             part('U1', 10.5, 17, [smd(1, 0, 0, 0.5, 0.5, LINE)])]
+    for wide in (0.2, 0.3):
+        src, dst = write(folder, f'wide{wide}', parts=parts), os.path.join(folder, f'wide{wide}_o.kicad_pcb')
+        quiet(batch_route, src, dst, ['LINE'], layers=['F.Cu', 'B.Cu'], track_width=0.2, clearance=0.2, via_size=0.6, via_drill=0.3, grid_step=0.1,
+              power_nets=['LINE'], power_nets_widths=[wide])
+        pcb = quiet(parse_kicad_pcb, dst)
+        its = [t for t in pcb.segments if t.net_id == LINE[0]]
+        # (along the pad: beside it, and off its copper)
+        beside = [(min(t.start_x, t.end_x) - t.width / 2 - 10.7, t.width) for t in its if abs(t.start_x - t.end_x) < 1e-6 and min(t.start_x, t.end_x) > 10.75
+                  and min(t.start_y, t.end_y) < 12 and max(t.start_y, t.end_y) > 9.5]
+        # Mutation: the opened cells alone priced -- the wide one drawn at 0.2 mm.
+        got[f'wide: a line of {wide:g} mm runs along that pad at its own width'] = bool(beside) and max(w for _g, w in beside) > wide - 1e-6
+        got[f'wide: ...and keeps its clearance from it ({wide:g} mm)'] = bool(beside) and min(g for g, _w in beside) > 0.2 - 1e-3
+
+
 def main():
     got = {}
     with tempfile.TemporaryDirectory() as folder:
-        for f in (which_pads, maps, grade, kicads_rows, routed):
+        for f in (which_pads, maps, grade, kicads_rows, routed, wide_beside):
             f(got, folder)
     for what, ok in got.items():
         print(f'  {"PASS" if ok else "FAIL"}: {what}')

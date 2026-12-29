@@ -576,7 +576,8 @@ def build_single_ended_obstacles(
     # clone for one net: nothing to put back)
     _laid = {n: net_obstacles_cache[n] for n in {*other_unrouted, *routed_net_ids}
              if n in (net_obstacles_cache or {})}
-    open_overlaid_cells(obstacles, overlaid_cells(obstacles, pcb_data, net_id, config, _laid))
+    open_overlaid_cells(obstacles, overlaid_cells(obstacles, pcb_data, net_id, config, _laid),
+                        config.track_margins_for_net(net_id))
 
     # Add stub proximity costs (includes chip pads as pseudo-stubs)
     stub_proximity_net_ids = _stub_proximity_source_ids(
@@ -672,7 +673,7 @@ def build_incremental_obstacles(
     # The pad of another part that one of this net's own lies on (this map is a
     # clone for one net: nothing to put back)
     open_overlaid_cells(obstacles, overlaid_cells(
-        obstacles, pcb_data, net_id, config, net_obstacles_cache))
+        obstacles, pcb_data, net_id, config, net_obstacles_cache), config.track_margins_for_net(net_id))
 
     # Add stub proximity costs (includes chip pads as pseudo-stubs)
     stub_proximity_net_ids = _stub_proximity_source_ids(
@@ -816,7 +817,7 @@ def prepare_obstacles_inplace(
     for _arr in _lifted:
         working_obstacles.remove_blocked_cells_batch(_arr)
     _over = overlaid_cells(working_obstacles, pcb_data, net_id, config, net_obstacles_cache)
-    open_overlaid_cells(working_obstacles, _over)
+    open_overlaid_cells(working_obstacles, _over, config.track_margins_for_net(net_id))
     if _lifted or _over:
         _lift_record(_TIE_LIFTED, working_obstacles, net_id, _lifted + _over)
 

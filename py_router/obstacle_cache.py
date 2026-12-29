@@ -1303,14 +1303,42 @@ def overlaid_cells(obstacles, pcb_data: PCBData, net_id: int, config: GridRouteC
     return [a for a in out if len(a)]
 
 
-def open_overlaid_cells(obstacles, rows: List["np.ndarray"]) -> None:
+def cells_about(cells: "np.ndarray", more: float) -> "np.ndarray":
+    """The cells [(x, y)] no farther than `more` cells from one of `cells`, with these; none where that is less than one cell."""
+    n = int(more + 1e-6)
+    if not n or not len(cells):
+        return np.empty((0, 2), dtype=np.int32)
+    at0 = cells.min(axis=0) - n
+    H, W = cells.max(axis=0) - at0 + n + 1
+    runs, near, col = np.zeros((H, W + 1), dtype=np.int32), np.zeros((H, W), dtype=bool), np.arange(W)
+    runs[cells[:, 0] - at0[0], cells[:, 1] - at0[1] + 1] = 1
+    runs = np.cumsum(runs, axis=1)
+    for d in range(-n, n + 1):              # (line by line: as far along it as the circle is wide there)
+        k = int(math.sqrt(max(more * more - d * d, 0.0)) + 1e-6)
+        wide = runs[:, np.minimum(col + k + 1, W)] > runs[:, np.maximum(col - k, 0)]
+        near[max(d, 0):H + min(d, 0)] |= wide[max(-d, 0):H - max(d, 0)]
+    return (np.argwhere(near) + at0).astype(np.int32)
+
+
+def open_overlaid_cells(obstacles, rows: List["np.ndarray"], margins=()) -> None:
     """Take `rows` (`overlaid_cells`) off the map, at the price that leads a
-    track out of the foreign pad the shortest way, not across it."""
+    track out of the foreign pad the shortest way, not across it.
+
+    `margins`: how much wider the net's track is than the one the pad is stamped
+    for, in cells on each layer (`config.track_margins_for_net`). A search keeps
+    such a net that far from what is shut, and with the pad off the map from
+    nothing: a line of 0.145 mm ran along the pad 0.022 mm too near, where one
+    of the run's 0.1 mm just clears it. So the cells that near cost the same."""
+    if not rows:
+        return
     for cells in rows:
         obstacles.remove_blocked_cells_batch(cells)
-        obstacles.set_layer_proximity_batch(np.column_stack(
-            [cells[:, 2], cells[:, 0], cells[:, 1],
-             np.full(len(cells), int(1000 * defaults.OVERLAID_PAD_COST))]).astype(np.int32))
+    dear = np.concatenate([np.asarray(a)[:, :3] for a in rows])
+    about = [cells_about(dear[dear[:, 2] == li, :2], more) for li, more in enumerate(margins)]
+    dear = np.concatenate([dear] + [np.column_stack([a, np.full(len(a), li)]) for li, a in enumerate(about)])
+    obstacles.set_layer_proximity_batch(np.column_stack(
+        [dear[:, 2], dear[:, 0], dear[:, 1],
+         np.full(len(dear), int(1000 * defaults.OVERLAID_PAD_COST))]).astype(np.int32))
 
 
 def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
