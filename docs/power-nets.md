@@ -167,14 +167,14 @@ step says how many mm that is, and the finishing step draws them:
 python3 py_router/route.py routed.kicad_pcb finished.kicad_pcb --rails-only
 ```
 
-It routes nothing: every track of a net asked for a width, whichever step laid it, is drawn as
-wide as it fits where it lies, up to the width asked for (`rail_widths.widen_rails`), and those
-of the supplies [wider than that](#wider-than-asked). No track
-moves, and the project is carried through as it is. One thing goes: the bit of a widened track
-that lies wholly on a pad or via of its net and joins nothing any more, because the wide track
-ends well inside the pad without it. The widths are the ones the route steps
-were given, as the board's records hold them (`power_widths`), and of a net with a recorded
-current that current's; `--power-nets` / `--power-nets-widths` add to them.
+It routes nothing: every track of a net asked for a width, whichever step laid it, is drawn as wide
+as it fits where it lies, up to the width asked for (`rail_widths.widen_rails`), and those of the
+supplies [wider than that](#wider-than-asked). Where a wide one changes its layer it gets [vias to
+match](#vias-where-a-wide-track-changes-layer). No track moves, and the project is carried through
+as it is. One thing goes: the bit of a widened track that lies wholly on a pad or via of its net and
+joins nothing any more, because the wide track ends well inside the pad without it. The widths are
+the ones the route steps were given, as the board's records hold them (`power_widths`), and of a net
+with a recorded current that current's; `--power-nets` / `--power-nets-widths` add to them.
 
 **Run it once, last.** What it draws wide is room a later step no longer has, and no step can
 know that it is the last. So an ordinary route step widens nothing: it says how many mm have
@@ -240,6 +240,23 @@ Two kinds keep to the width the board gives them: a load's line of a net class w
 Default class, and a net whose current is on record, up to 5 A, where the table ends. A supply's
 class is a least width like any other: designers pour or widen more than half of such supplies.
 
+### Vias where a wide track changes layer
+
+A route step lays one via wherever a track changes its layer, and the barrel of a 0.25 mm hole has
+the copper of 0.6 mm of track. A line of 2 mm that goes through it gets hot there first. So the
+finishing step ends with a look at those vias (`change_vias.py`): where the narrower of the two
+sides bears about twice what the barrel bears, by the table [the drop
+report](utilities.md#power-drop-report-check_power_droppy) rates both with, others are laid beside
+it until together they bear what the track bears: two from 1.3 mm of track on at a hole of 0.25 mm,
+three from 2.5 mm. That is where designers draw the line: on the boards of 625 designs none of 49
+such places relies on one via. A pour of the net on the other layer counts as the wider side.
+
+The via that was there stays. The others stand in a row along the track, or across it, wherever the
+router may stand a via of that net and no other net's pour is parted or squeezed; where one of the
+two layers has no copper of the net there, a short track goes along, as wide as the one it carries
+on or as there is room for. Where there is no room for all, the step names the place. The drop gains
+next to nothing by them, a millivolt or two at one ampere: it is a matter of heat.
+
 ### A pour beside the tracks
 
 A track grows round its own middle, so one that runs beside a neighbour stays as thin as that
@@ -254,13 +271,15 @@ The ground poured before the routing stays whole, for the signals refer to it. N
 would part a ground pad from its ground, nor where the neighbours leave it hardly any room. The
 ground on the outer layers loses one or two per cent of its area by them.
 
-`--json-out` (and the GUI's results) carry `rail_widths`: `under_mm_before` and `under_mm`, the
-mm of those tracks under the width asked for; `tracks`, `pieces`, `mm` widened, `shortest_mm`;
-`wider_than_asked`, for each net that went on beyond it `widest_mm` and how many `mm`; `pour_held`, the tracks held for another net's pour; and `narrowest_strap`, the piece of a cut
-pour with three loads or more that hangs by the narrowest track (`net`, `width_mm`, `loads`,
-`area_mm2`), read on KiCad's own fill of the written board. That one is a track with one tight
-spot, or a pour that wants a second layer: widening in place does not cure it. An ordinary route
-step carries `rail_widths` as `under_mm` and `room_mm`.
+`--json-out` (and the GUI's results) carry `rail_widths`: `under_mm_before` and `under_mm`, the mm
+of those tracks under the width asked for; `tracks`, `pieces`, `mm` widened, `shortest_mm`;
+`wider_than_asked`, for each net that went on beyond it `widest_mm` and how many `mm`;
+`change_vias`, for each net the places where a wide track lacked vias (`at`, `layers`, how many it
+`had`, `has` and should have, `of`); `pour_held`, the tracks held for another net's pour; and
+`narrowest_strap`, the piece of a cut pour with three loads or more that hangs by the narrowest
+track (`net`, `width_mm`, `loads`, `area_mm2`), read on KiCad's own fill of the written board. That
+one is a track with one tight spot, or a pour that wants a second layer: widening in place does not
+cure it. An ordinary route step carries `rail_widths` as `under_mm` and `room_mm`.
 
 ## Trunk First: Pads That Carry No Current
 

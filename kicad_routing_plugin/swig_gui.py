@@ -1728,7 +1728,8 @@ class RoutingDialog(wx.Dialog):
             "The finishing step, once nothing is left to route: route no net, and "
             "draw the power nets' tracks as wide as they fit where they lie, up to "
             "the width asked for (Power Widths, else the widths the routing steps "
-            "were given). No track moves. Every net is looked at, whatever is "
+            "were given) and a supply's beyond it, with vias beside one that a wide "
+            "track goes through. No track moves. Every net is looked at, whatever is "
             "selected. A later routing step would find less room, so run it last")
         options_inner.Add(self.rails_only, 0, wx.ALL, 3)
 

@@ -34,7 +34,9 @@ def board_edge(board):
 class ViaPlaces:
     """Where through vias of one size may stand on a finished board, and what they do to its pours. KiCad fills the board once, when a pour is first asked for"""
 
-    def __init__(self, pcb, board, size, drill, edge, classes):
+    def __init__(self, pcb, board, size, drill, edge, classes, config=None):
+        """CONFIG: of the run that asks, whose clearances hold then; else the board's own"""
+        from dataclasses import replace
         from fab_tiers import own_rule_floor
         from kicad_dru import install_layer_clearances
         from list_nets import board_default_netclass_clearance, resolve_cli_floor
@@ -43,18 +45,18 @@ class ViaPlaces:
         from routing_config import GridRouteConfig
         import routing_defaults as RD
         self.pcb, self.board, self.size, self.drill, self.classes, self.pours = pcb, board, size, drill, classes, None
-        self.config = GridRouteConfig(
+        layers = list(pcb.board_info.copper_layers)
+        self.config = replace(config, via_size=size, via_drill=drill, grid_step=GRID_MM, layers=layers) if config is not None else GridRouteConfig(
             clearance=own_rule_floor('clearance') or board_default_netclass_clearance(board) or RD.CLEARANCE, via_size=size, via_drill=drill, grid_step=GRID_MM,
-            layers=list(pcb.board_info.copper_layers), board_edge_clearance=edge,
+            layers=layers, board_edge_clearance=edge,
             hole_to_hole_clearance=resolve_cli_floor(board, 'hole_to_hole', None, RD.HOLE_TO_HOLE_CLEARANCE, '--hole-to-hole-clearance'))
-        install_layer_clearances(self.config, None, board, pcb, net_keepouts=True)
+        if config is None:
+            install_layer_clearances(self.config, None, board, pcb, net_keepouts=True)
         attach(pcb, getattr(getattr(self.config, 'rules', None), 'net_keepouts', None))
         self.off_pads = max(read_snpc_for_pcb_data(pcb, board), self.config.clearance)
 
-    def free(self, net_id, room, off_pads):
-        """[(x, y)] of the grid in the shape ROOM where the router may stand a via of NET_ID, OFF_PADS mm away from the net's own pads (-1: in them)"""
-        import numpy as np
-        import shapely
+    def may_stand(self, net_id, off_pads):
+        """(x, y) -> may the router stand a via of NET_ID there, OFF_PADS mm away from the net's own pads (-1: in them)? Between the points of the grid, where all round it may"""
         import rules_said
         from kicad_dru import install_track_clearances
         from net_keepouts import via_site_filter
@@ -66,10 +68,18 @@ class ViaPlaces:
             install_track_clearances(self.config, None, self.board, self.pcb, routed_net_ids=[net_id])
         sites = build_via_obstacle_map(self.pcb, self.config, net_id, verbose=False, same_net_pad_clearance=off_pads, keepout_track_cells=False)
         allowed, cell = via_site_filter(self.pcb, net_id, self.size, grid_step=GRID_MM, via_drill=self.drill), GridCoord(GRID_MM).to_grid
+        near = lambda a: {math.floor(a / GRID_MM + 1e-4) * GRID_MM, math.ceil(a / GRID_MM - 1e-4) * GRID_MM}       # noqa: E731
+        return lambda x, y: not any(sites.is_via_blocked(*cell(a, b)) for a in near(x) for b in near(y)) and (allowed is None or allowed(x, y))
+
+    def free(self, net_id, room, off_pads):
+        """[(x, y)] of the grid in the shape ROOM where a via of NET_ID `may_stand`"""
+        import numpy as np
+        import shapely
+        may = self.may_stand(net_id, off_pads)
         steps = lambda a, b: np.arange(round(a / GRID_MM), round(b / GRID_MM) + 1) * GRID_MM      # noqa: E731
         x0, y0, x1, y1 = room.bounds
         xs, ys = (v[shapely.contains_xy(room, *g)] for g in [np.meshgrid(steps(x0, x1), steps(y0, y1))] for v in g)
-        return [(float(x), float(y)) for x, y in zip(xs, ys) if not sites.is_via_blocked(*cell(x, y)) and (allowed is None or allowed(x, y))]
+        return [(float(x), float(y)) for x, y in zip(xs, ys) if may(x, y)]
 
     def poured(self, net_id, layers):
         """what KiCad fills on LAYERS of the pours of NET_ID, where anything of the net stands on it; empty without KiCad"""

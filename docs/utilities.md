@@ -3671,7 +3671,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    the reason.
 11. **The finishing step**, on the board to ship: `route.py --rails-only` draws
    the power tracks as wide as they fit, and those of the switch nodes and of the
-   nets behind their coils and at their inputs, named to it (`--power-nets`). Its grade is on the patches too: where
+   nets behind their coils and at their inputs, named to it (`--power-nets`), and lays vias beside one
+   that a wide track goes through alone. Its grade is on the patches too: where
    the board with both grades worse, the step runs again without them.
 12. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
    pour of the ground net on every copper layer that has none, the size of the

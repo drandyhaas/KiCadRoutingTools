@@ -2537,6 +2537,23 @@ def _ship_pieces(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
         return [(h, ps) for h, ps in pairs if id(h) not in missed]
 
 
+def _ship_added(pcb_data, output_file, rd, segments, vias, cleanup):
+    """New copper of an end-of-run pass: into the written file on the CLI (``rd`` None), as a result of the run on the GUI"""
+    if not segments and not vias:
+        return
+    if rd is not None:
+        rd.setdefault('results', []).append({'new_segments': list(segments), 'new_vias': list(vias), 'cleanup': cleanup})
+        pcb_data.segments = list(pcb_data.segments) + list(segments)
+        pcb_data.vias = list(pcb_data.vias) + list(vias)
+        bump_copper_epoch(pcb_data)
+    else:
+        from kicad_writer import add_tracks_and_vias_to_pcb
+        add_tracks_and_vias_to_pcb(
+            output_file, output_file,
+            [{'start': (s.start_x, s.start_y), 'end': (s.end_x, s.end_y), 'width': s.width, 'layer': s.layer, 'net_id': s.net_id} for s in segments],
+            [{'x': v.x, 'y': v.y, 'size': v.size, 'drill': v.drill, 'layers': v.layers, 'net_id': v.net_id} for v in vias])
+
+
 def _ship_widths(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
     """_ship_pieces for a pass that changes widths. A track that takes ONE
     width whole keeps its place on the board and gets that width there (the
@@ -3232,7 +3249,13 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             pairs = _ship_widths(pcb_data, output_file, rd, pairs, name_of,
                                  'rail_widths', 'rail widths')
         if not dry_run:
+            # A WIDE TRACK CHANGES LAYER THROUGH AS MANY VIAS AS BEAR WHAT IT BEARS, each beside the one that stands there
             # (`board` holds the pieces: widen_rails left them there)
+            from change_vias import lay as _change_vias
+            vias, ways, rec['change_vias'] = _change_vias(
+                board, config, _ids, input_file, skip=lambda s: id(s) in skip,
+                via_hole=board_constraint(input_file, 'min_hole_clearance'))
+            _ship_added(pcb_data, output_file, rd, ways, vias, 'change_vias')
             _left = {nm: narrow_places(
                 board, [s for s in board.segments if s.net_id == n
                         and not getattr(s, 'graphic', False)],
@@ -3240,12 +3263,21 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             rec['narrow_places'] = {nm: q for nm, q in _left.items() if q}
 
         def _say_places():
+            _rows = [(nm, q) for nm, qs in rec.get('change_vias', {}).items() for q in qs]
+            if _rows:
+                _lack = [(nm, q) for nm, q in _rows if q['has'] < q['of']]
+                print(f"  Rail widths: {sum(q['has'] - q['had'] for _nm, q in _rows)} via(s) laid beside {sum(q['has'] > q['had'] for _nm, q in _rows)} where a wide "
+                      "track changes layer, so that together they bear what it bears"
+                      + (f"; {len(_lack)} place(s) without the room for all: " + ', '.join(
+                          f"{nm} at ({q['at'][0]:g}, {q['at'][1]:g}) {q['has']} of {q['of']}" for nm, q in _lack[:5]) + (', ..' if len(_lack) > 5 else '')
+                         if _lack else ''))
             if rec.get('narrow_places'):
                 print("  Rail widths: narrow still for longer than a pad's "
                       "neck, the worst first: " + said_places(
                           [(nm, rails[nm], q) for nm, qs in
                            rec['narrow_places'].items() for q in qs]))
         if not pairs:
+            rec['nets'] = sorted(rec.get('change_vias') or ())
             _say_places()
             return rec
         rec.update(
@@ -3254,7 +3286,7 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             pieces=(sum(len(ps) for h, ps in pairs if not h.arc)
                     + len({h.arc for h, _ps in pairs if h.arc})),
             mm=round(sum(wider[id(h)] for h, _ps in pairs), 2),
-            nets=sorted({name_of[h.net_id] for h, _ps in pairs}),
+            nets=sorted({name_of[h.net_id] for h, _ps in pairs} | set(rec.get('change_vias') or ())),
             shortest_mm=(round(min(_len(p) for _h, ps in pairs
                                    if len(ps) > 1 for p in ps), 3)
                          if any(len(ps) > 1 for _h, ps in pairs) else None))
@@ -12934,7 +12966,9 @@ For differential pair routing, use route_diff.py:
     parser.add_argument("--rails-only", action="store_true",
                         help="The finishing step of a chain: route nothing, "
                              "draw the power nets' tracks as wide as they fit "
-                             "where they lie, up to the width asked for. No "
+                             "where they lie, up to the width asked for and a "
+                             "supply's beyond it, with vias beside one that a "
+                             "wide track goes through. No "
                              "track moves. Run it once, after every step that "
                              "lays copper: a later step would find less room. "
                              "The widths are the ones the route steps were "

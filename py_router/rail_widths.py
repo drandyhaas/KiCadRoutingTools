@@ -570,6 +570,68 @@ def one_after_the_other(first, then):
     return out + [(s, ps) for s, ps in then if id(s) in more]
 
 
+class Room:
+    """HOW WIDE a track may be drawn where it lies on `board`: the module's text, from the clearance to the keep-away bands. `via_hole`:
+    the rule for copper to a via's hole, as widen_rails has it. `of` says whose track it is"""
+
+    def __init__(self, board, config, via_hole=None):
+        from obstacle_map import resolve_hole_clearance, shipped_hole_rule
+        from pcb_modification import track_clears_fn
+        from single_ended_routing import _keepout_gate
+        self.board, self.config, self.net_id = board, config, None
+        self.hole = float(resolve_hole_clearance(board, config) or 0.0)
+        self.via_hole = shipped_hole_rule(config) if via_hole is None else via_hole
+        self.area = getattr(config, 'area_clearance', None)
+        self.keepout, self.openings = _keepout_gate(board), _mask_openings(board)
+        self.clears, _base = track_clears_fn(board, config, config.clearance, getattr(config, 'net_clearances', None),
+                                             float(getattr(config, 'board_edge_clearance', 0.0) or 0.0))
+
+    def of(self, net_id):
+        import numpy as np
+        from area_clearance import foreign_holes
+        from keep_away import band_meter
+        self.net_id, self.band = net_id, band_meter(self.board, self.config, net_id)
+        # (a via's hole at the rule the board ships with, as the router's own tracks keep it: its ring and the clearance
+        # stand between them. At the board's declared floor a supply was refused its width beside every via)
+        self.holes = (np.asarray(foreign_holes(self.board, net_id, max(0.0, self.hole - self.via_hole)), dtype=float).reshape(-1, 3)
+                      if self.hole > 0.0 else None)
+        return self
+
+    def widest(self, piece, cap, want, steps, bulge=0.0):
+        """the width up to `want`, and to `cap`, `piece` may be drawn at, one of `steps()` where not that one; its own where no wider
+        one fits. `bulge`: how far the item it is a chord of reaches past it"""
+        from area_clearance import _hole_room, room_width_of
+        from paste_apertures import track_mask_margin
+        from single_ended_routing import _terminal_room
+        board, config, nid = self.board, self.config, self.net_id
+        low = config.rule_width_bounds(nid, piece.layer, 0.0)       # (a rule of the board: none narrower, a pad's cap or no)
+        top = max(min(want, cap), low)
+        if top <= piece.width + 1e-9 or (self.area is not None and room_width_of(self.area, _at_width(piece, want)) is not None):
+            return piece.width
+        # what a wide item needs beside it more than its width: an arc reaches past its chords, and the opening of
+        # a track with exposed copper may reach farther than the clearance
+        more = 2.0 * bulge
+        if getattr(piece, 'mask_exposed', False):
+            more += 2.0 * max(0.0, track_mask_margin(piece, board.board_info) - config.clearance)
+        q = _at_width(piece, top)
+        need, d, edge, _sense = _terminal_room(q, (), board, nid, config)
+        room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, self.hole, self.holes) + top / 2.0,
+                          _mask_room(self.openings, nid, piece, top)) + NM) - more
+        line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
+        for w in sorted({top, *(max(w_, low) for w_ in steps())}, reverse=True):
+            if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and self.clears(*line, piece.layer, nid, w + more)
+                    and (self.keepout is None or not self.keepout(segments=[_at_width(piece, w)], vias=[]))
+                    and (self.band is None or self.band(piece.layer, *line, w) <= self.band(piece.layer, *line, piece.width) + 1e-6)):
+                return w
+        return piece.width
+
+
+def _at_width(piece, w):
+    q = copy.copy(piece)
+    q.width = w
+    return q
+
+
 def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_hole=None, useful=None):
     """THE TRACKS OF `net_ids` ON `board`, EACH AS WIDE AS IT FITS up to config.get_net_track_width (the module's text):
     [(track, its pieces)], the tracks that change. `board.segments` is left holding the pieces (pass a view), in the net
@@ -580,25 +642,15 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
     copper to a via's hole the board ships with, where the caller writes none (None: the one a routing step writes,
     obstacle_map.shipped_hole_rule). `useful` ({id(track): mm}, useful_widths): a track in it up to that where it is more than
     the net's width, the net that can use the widest first"""
-    import numpy as np
-    from area_clearance import _hole_room, foreign_holes, room_width_of, split_segment
+    from area_clearance import split_segment
     from fix_kicad_drc_settings import connection_width_floor
-    from keep_away import band_meter
     from kicad_parser import is_immutable_copper
-    from obstacle_map import resolve_hole_clearance, shipped_hole_rule
-    from paste_apertures import track_mask_margin
-    from pcb_modification import track_clears_fn
     from pour_guard import PourSplitCheck
-    from single_ended_routing import _keepout_gate, _terminal_room, fixed_copper
-    hole = float(resolve_hole_clearance(board, config) or 0.0)
-    area = getattr(config, 'area_clearance', None)
-    keepout = _keepout_gate(board)
+    from single_ended_routing import fixed_copper
+    room, at_width = Room(board, config, via_hole), _at_width
     reach = float(getattr(config, 'neckdown_length', 0.0) or 0.0)
     floor = 2.0 * float(getattr(config, 'neckdown_taper_length', 0.0) or 0.0)
-    clears, _base = track_clears_fn(board, config, config.clearance, getattr(config, 'net_clearances', None),
-                                    float(getattr(config, 'board_edge_clearance', 0.0) or 0.0))
     web = connection_width_floor(board)
-    openings = _mask_openings(board)
     pours = (PourSplitCheck(board, lambda n, L: config.layer_clearance(L, config.obstacle_clearance(n)), web=web)
              if pours else None)
     pairs, held, before = [], 0, list(board.segments)
@@ -624,40 +676,10 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
             continue
         pad_at = _pad_nodes(board, nid, own)
         caps = _pad_reach(own, pad_at, reach)
-        band = band_meter(board, config, nid)
-        # (a via's hole at the rule the board ships with, as the router's own tracks keep it: its ring and the clearance
-        # stand between them. At the board's declared floor a supply was refused its width beside every via)
-        holes = (np.asarray(foreign_holes(board, nid, max(0.0, hole - (shipped_hole_rule(config) if via_hole is None else via_hole))),
-                            dtype=float).reshape(-1, 3) if hole > 0.0 else None)
-
-        def at_width(piece, w):
-            q = copy.copy(piece)
-            q.width = w
-            return q
+        room.of(nid)
 
         def widest(piece, cap, want):
-            """the width up to `want` `piece` may be drawn at, its own where no wider one fits"""
-            low = config.rule_width_bounds(nid, piece.layer, 0.0)       # (a rule of the board: none narrower, a pad's cap or no)
-            top = max(min(want, cap), low)
-            if top <= piece.width + 1e-9 or (area is not None
-                                             and room_width_of(area, at_width(piece, want)) is not None):
-                return piece.width
-            # what a wide item needs beside it more than its width: an arc reaches past its chords, and the opening of
-            # a track with exposed copper may reach farther than the clearance
-            more = 2.0 * (_bulge(one[id(piece)]) if getattr(piece, 'arc', 0) else 0.0)
-            if getattr(piece, 'mask_exposed', False):
-                more += 2.0 * max(0.0, track_mask_margin(piece, board.board_info) - config.clearance)
-            q = at_width(piece, top)
-            need, d, edge, _sense = _terminal_room(q, (), board, nid, config)
-            room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, hole, holes) + top / 2.0,
-                              _mask_room(openings, nid, piece, top)) + NM) - more
-            line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
-            for w in sorted({top, *(max(w_, low) for w_ in steps(want, piece))}, reverse=True):
-                if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and clears(*line, piece.layer, nid, w + more)
-                        and (keepout is None or not keepout(segments=[at_width(piece, w)], vias=[]))
-                        and (band is None or band(piece.layer, *line, w) <= band(piece.layer, *line, piece.width) + 1e-6)):
-                    return w
-            return piece.width
+            return room.widest(piece, cap, want, lambda: steps(want, piece), _bulge(one[id(piece)]) if getattr(piece, 'arc', 0) else 0.0)
 
         def drawn_at(track, ws):
             """`track` in len(ws) equal parts of these widths: one piece for each run of one width -- it is cut where its
