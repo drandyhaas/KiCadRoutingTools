@@ -85,6 +85,9 @@ Plan conversion and delivery:
 - `test_card_edges_gui.py` — the parts that a skill's run names as a card's edge
   (a plan's `card_edges` step, the Planes tab's Ask AI button) stand on the open
   board's records, and the route step after it lays no via in their fingers.
+- `test_circuit_record_gui.py` — what a skill's run says the parts and nets of the
+  board are (a plan's `circuit` step, the Planes tab's Ask AI button) stands on the
+  open board's records, where every later step reads it.
 - `test_plan_refused_step_stops.py` — a step that produces nothing stops the
   plan.
 - `test_plan_finish_step_gui.py` — a plan's `finish` step gives the live board

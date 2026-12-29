@@ -94,7 +94,7 @@ window, in the plugin's folder (Codex in one made for the run), shows a live tra
 | Route tab (Options) | **Ask AI** (Power Nets) | `/analyze-power-nets` | Fills the Power Nets / Power Widths fields |
 | Differential tab | **Ask AI** | `/identify-diff-pairs` | Checks confirmed pairs, unchecks name-matching false positives; unconventional pairs reported in the log |
 | Planes tab | **Ask AI** (assignments) | `/recommend-plane-mappings` | Fills the net → layer assignment list (replace/merge prompt) |
-| Planes tab | **Ask AI** (GND vias) | `/find-high-speed-nets` | Fills the GND via Max Distance field; records the card edges it names on the open board |
+| Planes tab | **Ask AI** (GND vias) | `/find-high-speed-nets` | Fills the GND via Max Distance field; records on the open board the card edges it names and [what the parts are](circuit-record.md) |
 
 The AI Routing sub-tab's **Backend**, **Model**, and **Effort** selectors apply to every button
 above except the two placement buttons, which have their own on the Placement

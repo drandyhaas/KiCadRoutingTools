@@ -9,7 +9,7 @@ out goes onto the board, and every step asks there first.
   3. "none on this board" is an answer (no rows, recorded), "not known" is none (the reader goes by the board itself), nor is a kind nobody recorded;
   4. a row that names what the board no longer has is left out; where none is left, the reader goes by the board itself;
   5. a board open in KiCad has it on the open board, and a step's output carries it down the chain;
-  6. the end of a skill's RESULT line.
+  6. the plugin: the end of a skill's RESULT line, and a plan's step that records it.
 
     python3 tests/test_circuit_record.py
 """
@@ -147,7 +147,10 @@ def none_and_not_known(td):
     save(path, {'antenna': {'none': 'a board without a radio'}, 'hot_pad': {'not known': 'no data sheet of U2 found'}})
     pcb = parse(path)
     got = cr.on_record(pcb, 'antenna')
-    ok('none on this board: an answer without rows', got == [] and got is not None and got.recorded, got)
+    ok('none on this board: an answer without rows, and why', got == [] and got is not None and got.recorded and got.none == 'a board without a radio', got)
+    ok('a line for the log says who said what', got.said(str) == 'none on this board, says find-high-speed-nets: a board without a radio'
+       and cr.Found([ANTENNA], recorded=True, by=BY).said(lambda r: r['part']) == f"E9: {ANTENNA['why']} (recorded by {BY})"
+       and 'nothing is recorded' in cr.Found([ANTENNA]).said(lambda r: r['part']), got.said(str))
     ok('not known: no answer', cr.on_record(pcb, 'hot_pad') is None and cr.not_known(pcb) == {'hot_pad': 'no data sheet of U2 found'}, cr.not_known(pcb))
 
 
@@ -195,11 +198,21 @@ def down_the_chain(td):
     ok("a step's output carries it", got == ([ANTENNA], []) and got[1].recorded, got)
 
 
-def the_result_line():
-    print("6. a skill's RESULT line")
-    ok('a JSON on one line', cr.from_result(' {"antenna": {"none": "no radio"}} ') == ({'antenna': {'none': 'no radio'}}, ''), '')
-    ok('nothing said', cr.from_result('') == cr.from_result(None) == ({}, ''), '')
-    ok('what is none is told', cr.from_result('{"antenna": ')[0] == {} and 'no JSON' in cr.from_result('{"antenna": ')[1] and 'object' in cr.from_result('[1]')[1], cr.from_result('[1]'))
+def the_plugin():
+    print('6. the plugin')
+    ok("the end of a RESULT line", cr.split_result('2.5;J1=PCIe x4 edge CIRCUIT={"antenna": {"none": "no radio"}} ') == ('2.5;J1=PCIe x4 edge', {'antenna': {'none': 'no radio'}}, ''),
+       cr.split_result('2.5;J1=PCIe x4 edge CIRCUIT={"antenna": {"none": "no radio"}} '))
+    ok('... nothing said of the parts', cr.split_result('2.5') == ('2.5', {}, '') and cr.split_result(None) == ('', {}, ''), '')
+    ok('... what is none is told, the rest is kept', cr.split_result('2.5 CIRCUIT={"antenna": ')[:2] == ('2.5', {}) and 'no JSON' in cr.split_result('2.5 CIRCUIT={"antenna": ')[2]
+       and 'object' in cr.split_result('2.5;CIRCUIT=[1]')[2], cr.split_result('2.5;CIRCUIT=[1]'))
+    import types
+    sys.modules.setdefault('wx', types.ModuleType('wx'))
+    sys.path.insert(0, os.path.join(ROOT, 'kicad_routing_plugin'))
+    from ai_plan import parse_plan_result, step_label
+    steps, errors = parse_plan_result(json.dumps({'steps': [{'action': 'circuit', 'kinds': {'antenna': [ANTENNA], 'hot_pad': {'none': 'x'}}}, {'action': 'circuit'},
+                                                            {'action': 'route', 'nets': ['*']}]}))
+    ok('a plan records it in a step of its own, one that names no kind is dropped', [s['action'] for s in steps] == ['circuit', 'route'] and len(errors) == 1
+       and 'antenna, hot pad' in step_label(1, steps[0]), (steps, errors))
 
 
 def main():
@@ -209,7 +222,7 @@ def main():
         none_and_not_known(td)
         a_changed_board(td)
         down_the_chain(td)
-    the_result_line()
+    the_plugin()
     print()
     if FAILS:
         print(f'FAILED ({len(FAILS)}):')

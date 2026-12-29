@@ -13,13 +13,17 @@ import json
 
 import wx
 
-KNOWN_ACTIONS = ("card_edges", "fanout", "optimize_caps", "bus", "route_diff", "route",
+KNOWN_ACTIONS = ("circuit", "card_edges", "fanout", "optimize_caps", "bus", "route_diff", "route",
                  "route_planes", "repair_planes", "finish")
 
 # Appended to the /plan-pcb-routing prompt so the plan lands as parseable JSON.
 PLAN_RESULT_SCHEMA = (
     'RESULT=<compact single-line JSON> with this exact schema: '
     '{"steps": [ '
+    '{"action": "circuit", "kinds": {"<kind>": [{"<field>": ..., "why": "<what tells it>"}, ...] '
+    '| {"none": "<why the board has none>"} | {"not known": "<why>"}, ...}} '
+    '(the first step: what the parts and nets of the board are, each kind that the skills '
+    'have you record with save_circuit, as you would give it to that) | '
     '{"action": "card_edges", "parts": {"<ref>": "<what card edge it is>", ...}} '
     '(the first step, on a board with parts that the skill has you record as a '
     'card\'s edge; else none) | '
@@ -119,6 +123,9 @@ def parse_plan_result(value):
             continue
         if action == "fanout" and not step.get("component"):
             errors.append(f"step {i + 1}: fanout without component, dropped")
+            continue
+        if action == "circuit" and not (isinstance(step.get("kinds"), dict) and step["kinds"]):
+            errors.append(f"step {i + 1}: circuit without kinds, dropped")
             continue
         if action == "card_edges" and not (isinstance(step.get("parts"), dict) and step["parts"]):
             errors.append(f"step {i + 1}: card_edges without parts, dropped")
@@ -269,6 +276,8 @@ def step_label(index, step):
         if kind != "BGA" and (step.get("params") or {}).get("qfn_lattice"):
             kind += " lattice"      # the QFN panel's lattice option (experimental)
         return f"{index}. Fanout {step.get('component')} ({kind})"
+    if action == "circuit":
+        return f"{index}. Record what the parts are: {', '.join(k.replace('_', ' ') for k in step.get('kinds') or {})}"
     if action == "card_edges":
         return f"{index}. Record the card edges, no via in their fingers: {', '.join(sorted(step.get('parts') or {}))}"
     if action == "optimize_caps":
@@ -1587,6 +1596,7 @@ class PlanExecutor:
             # Written at once, on the open board, where every later step
             # reads it (synchronous like optimize_caps).
             "card_edges": (self._record_card_edges, lambda: False),
+            "circuit": (self._record_circuit, lambda: False),
             # Obsolete (#562): plane repair runs inside every route step's
             # finalize. Legacy plans' repair steps complete instantly as
             # no-ops (synchronous like optimize_caps; the start-grace period
@@ -1606,6 +1616,16 @@ class PlanExecutor:
         if not record_card_edges(self.dialog.board_filename, parts, self.dialog.pcb_data,
                                  log=lambda text: self.log(f"AI plan: {text}")):
             raise ValueError("the card edges of the plan could not be recorded")
+
+    def _record_circuit(self):
+        """What the parts and nets are, as the plan's circuit steps say, on the
+        open board's records (gui_utils.record_circuit). Not recorded, the
+        plan stops: the steps after it would go by names."""
+        from .gui_utils import record_circuit
+        kinds = {k: v for s in self.steps if s["action"] == "circuit" for k, v in s["kinds"].items()}
+        if not record_circuit(self.dialog.board_filename, kinds, self.dialog.pcb_data, by="plan-pcb-routing",
+                              log=lambda text: self.log(f"AI plan: {text}")):
+            raise ValueError("what the plan says the parts are could not be recorded")
 
     # -- sequencing ----------------------------------------------------------
 

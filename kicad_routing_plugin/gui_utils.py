@@ -1880,6 +1880,23 @@ def record_card_edges(board_filename, parts, pcb_data, log):
     return True
 
 
+def record_circuit(board_filename, kinds, pcb_data, by, log):
+    """Record on the open board what its parts and nets are, KINDS {kind: what
+    of it there is} as a skill found it out: every step asks there before it
+    goes by a name (circuit_record). BY: the skill. LOG(text) is told what came
+    of it. -> whether it is on record now"""
+    import pcbnew
+    from circuit_record import save_circuit
+    try:
+        new = save_circuit(board_filename, kinds, by=by, live=pcbnew.GetBoard(), pcb=pcb_data)
+    except ValueError as e:
+        log(f"what the parts are is not recorded: {e}")
+        return False
+    log(f"what the parts are {'is recorded on the board' if new else 'is on record already'}: "
+        + ', '.join(f"{k.replace('_', ' ')} {len(v) if isinstance(v, list) else next(iter(v or {'taken back': 0}))}" for k, v in kinds.items()))
+    return True
+
+
 def apply_cap_moves_to_live_board(board, pcb_data, moves):
     """#666's scoped cap move on the LIVE board.
 

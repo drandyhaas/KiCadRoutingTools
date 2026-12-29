@@ -733,7 +733,10 @@ class PlanesTab(wx.Panel):
             "(a bare number), and after it, for each part that is a card's "
             "edge (the skill's Step 8), ;<reference>=<what edge it is, "
             "without a semicolon>, e.g. RESULT=2.5 where the board has none, "
-            "or RESULT=2.5;J1=mini PCI Express card edge",
+            "or RESULT=2.5;J1=mini PCI Express card edge. Last on the same line "
+            "CIRCUIT=<compact JSON>: what the skill has you record with "
+            "save_circuit, as you would give it to that, e.g. "
+            'RESULT=2.5 CIRCUIT={"antenna": {"none": "no radio on the board"}}',
             intro=f"Running find-high-speed-nets on {os.path.basename(board)} ...\n"
                   "(datasheet lookups; typically a few minutes)",
             # Obey the backend/model/effort selected on the AI tab
@@ -799,6 +802,7 @@ class PlanesTab(wx.Panel):
 
     def _apply_gnd_via_recommendation(self, value):
         """Validate the AI's RESULT value and apply it to the GUI controls."""
+        value = self._record_circuit(value)
         value, _sep, edges = value.partition(';')
         self._record_card_edges(edges)
         try:
@@ -815,6 +819,20 @@ class PlanesTab(wx.Panel):
             note = "" if clamped == distance else f" (clamped from {distance})"
             self.append_log(f"AI recommended GND via distance: {clamped} mm{note}; "
                             "enabled 'Add GND vias near signal vias'\n")
+
+    def _record_circuit(self, value):
+        """Record on the open board what the skill's RESULT line says the parts
+        and nets are. -> the line without it. Nothing said: what is on record
+        stays."""
+        from circuit_record import split_result
+        from .gui_utils import record_circuit
+        value, kinds, wrong = split_result(value)
+        log = lambda said: self.append_log(f"AI: {said}\n") if self.append_log else None      # noqa: E731
+        if wrong:
+            log(f"what the parts are is not read: {wrong}")
+        if kinds:
+            record_circuit(self.board_filename, kinds, self.pcb_data, 'find-high-speed-nets', log)
+        return value
 
     def _record_card_edges(self, text):
         """Record the parts that the skill's RESULT line names as a card's

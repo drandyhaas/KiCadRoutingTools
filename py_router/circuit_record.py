@@ -46,12 +46,18 @@ NONE, NOT_KNOWN = 'none', 'not known'
 
 
 class Found(list):
-    """The rows of one kind on one board. `recorded`: they are what the board's record says (and an empty list is "none on this board"), not what the board file
-    says by itself. `by`: who said so"""
+    """The rows of one kind on one board, each with its `why`. `recorded`: they are what the board's record says, not what the board file says by itself. `by`: who said
+    so. `none`: why the board has none of it, where the record says that (an empty list, and no name is asked)"""
 
-    def __init__(self, rows=(), recorded=False, by='the board itself'):
+    def __init__(self, rows=(), recorded=False, by='the board itself', none=''):
         super().__init__(rows)
-        self.recorded, self.by = recorded, by
+        self.recorded, self.by, self.none = recorded, by, none
+
+    def said(self, what):
+        """who says what, in a line for a run's log: WHAT names a row"""
+        if not self:
+            return f'none on this board, says {self.by}: {self.none}' if self.recorded else 'none that the board tells'
+        return '; '.join(f"{what(r)}: {r.get('why', '')}" for r in self) + (f' (recorded by {self.by})' if self.recorded else ' (by the board alone: nothing is recorded)')
 
 
 def _wrong(pcb, kind, row):
@@ -157,7 +163,7 @@ def on_record(pcb_data, kind, input_file=None):
         raise ValueError(f"{kind}: no such kind; there are {', '.join(KINDS)}")
     said = read_circuit_for_pcb_data(pcb_data, input_file).get(kind) or {}
     rows = [r for r in said.get('rows') or () if not _wrong(pcb_data, kind, r)]
-    return Found(rows, recorded=True, by=said.get('by') or 'the record') if rows or NONE in said else None
+    return Found(rows, recorded=True, by=said.get('by') or 'the record', none=said.get(NONE, '')) if rows or NONE in said else None
 
 
 def not_known(pcb_data, input_file=None):
@@ -166,14 +172,15 @@ def not_known(pcb_data, input_file=None):
     return {k: v[NOT_KNOWN] for k, v in read_circuit_for_pcb_data(pcb_data, input_file).items() if NOT_KNOWN in v}
 
 
-def from_result(text):
-    """({kind: what of it there is}, what is wrong or '') of the end of a skill's RESULT line, a JSON on one line (the plugin's button: a run that may write nothing says it
-    there)"""
+def split_result(value):
+    """(the RESULT line of a skill's run without it, {kind: what of it there is}, what is wrong with that or '') of a line that ends in CIRCUIT= and a JSON: a run that may
+    write nothing says there what the parts are, `RESULT=2.5 CIRCUIT={"antenna": {"none": "no radio on the board"}}` (the plugin's buttons)"""
     import json
-    if not (text or '').strip():
-        return {}, ''
+    rest, _mark, text = (value or '').partition('CIRCUIT=')
+    if not text.strip():
+        return rest.rstrip(' ;'), {}, ''
     try:
         kinds = json.loads(text)
     except ValueError as e:
-        return {}, f'no JSON: {e}'
-    return (kinds, '') if isinstance(kinds, dict) else ({}, 'no JSON object {kind: ..}')
+        return rest.rstrip(' ;'), {}, f'no JSON: {e}'
+    return (rest.rstrip(' ;'), kinds, '') if isinstance(kinds, dict) else (rest.rstrip(' ;'), {}, 'no JSON object {kind: ..}')

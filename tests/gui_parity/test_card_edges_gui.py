@@ -96,6 +96,7 @@ def case(which, td):
         tab = types.SimpleNamespace(board_filename=path, pcb_data=pcb, append_log=said.append, create_options=types.SimpleNamespace(
             gnd_via_distance=control('distance'), add_gnd_vias_check=control('add')))
         tab._record_card_edges = lambda text: PlanesTab._record_card_edges(tab, text)
+        tab._record_circuit = lambda value: PlanesTab._record_circuit(tab, value)
         with contextlib.redirect_stdout(io.StringIO()):
             PlanesTab._apply_gnd_via_recommendation(tab, '2.5;J1=20-pin module edge')
         ok('the distance is read', set_to == {'distance': 2.5, 'add': True}, set_to)

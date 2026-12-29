@@ -49,7 +49,7 @@ save_circuit('board.kicad_pcb', {
 
 It goes into the project beside the board (`circuit` in the `.kicad_pro`'s `kicad_routing_tools`), which every later step's output carries. Record it on the board that the chain starts from.
 
-`barrier` and `domain` are read by every step that pours: [a pour stays on its side of a barrier](route-plane.md#a-pour-stays-on-its-side-of-a-barrier).
+In KiCad the plugin records it on the open board: a routing plan from the AI tab begins with a step that does, and the Planes tab's **Ask AI** button records what `/find-high-speed-nets` found.
 
 Three things keep records of their own: the roles of the parts in the power tree and the current of each net ([Power Net Analysis](power-nets.md)), [how equally long the lines of a link have to be](matched-lengths.md#what-a-datasheet-asks-for), and [which parts are a card's edge](configuration.md#edge-connector-fingers).
 
@@ -60,4 +60,4 @@ from circuit_record import on_record
 found = on_record(pcb, 'hot_pad')     # None: go by the board itself; [] : none on this board; else the rows
 ```
 
-What comes back is a list of the rows, with `found.by`, who said so. `not_known(pcb)` names the kinds that an agent looked for and could not tell.
+What comes back is a list of the rows, with `found.by`, who said so, and `found.none`, why the board has none. `found.said(lambda row: row['part'])` puts it in a line for a log: who says what, or that it is told by the board alone. `not_known(pcb)` names the kinds that an agent looked for and could not tell.
