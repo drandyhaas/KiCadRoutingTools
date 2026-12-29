@@ -157,7 +157,8 @@ def merge(out, boards, src=None, log=print, field=None, group=None):
     its lanes' way (whole_route.repair_passives) -- where that bus left it, and each VIA of the field's own copper (a
     net no bus routes: a plane's, a supply's) that a bus moved to give one of its ends room (field_via_moves) where that
     bus left it. A NET TWO OF THE BUSES LAY, each a lane of its own (route_bus.line_buses), has what each bus laid itself and has left of its own lane's ends on the field
-    (`group`, its directory: group_ends.whose); what both lanes stand on, locked there, once and free again. Returns {net short name: the bus (route_bus.bus_name, of the group off
+    (`group`, its directory: group_ends.whose); what two lanes stand on, locked there, once and free again, from the first of the buses THAT STAND ON IT: of a line that runs on through
+    several chips no bus is on every ball's via. Returns {net short name: the bus (route_bus.bus_name, of the group off
     `src`) that routed it, the first of two}"""
     import group_ends
     import make_bench as mb
@@ -191,9 +192,9 @@ def merge(out, boards, src=None, log=print, field=None, group=None):
             every_ |= {full_of[n] for n in list(j.get('routed') or []) + list(j.get('refused') or {}) if n in full_of}
         with contextlib.redirect_stdout(io.StringIO()):
             fvias = field_vias(parse_kicad_pcb(field), every_)
-    # OF A NET TWO OF THEM LAY each gives what it laid, and of the field's copper its own lane's alone; the first of them what is neither's alone, too
+    # OF A NET TWO OF THEM LAY each gives what it laid, and of the field's copper its own lane's; what two lanes stand on once (`once`: given), and the first of them what is nobody's, too
     uid = lambda blk: (re.search(r'\(uuid "([^"]+)"\)', blk) or (None, ''))[1]            # noqa: E731
-    on_field, had, held = set(), set(), set()
+    on_field, had, held, once = set(), set(), set(), set()
     if group and field:
         with open(field, encoding='utf-8') as f:
             on_field = set(re.findall(r'\(uuid "([^"]+)"\)', f.read()))
@@ -207,7 +208,7 @@ def merge(out, boards, src=None, log=print, field=None, group=None):
     w, two = of_two(named(boards[0][1]))
     for token in ('segment', 'via') if two else ():
         txt = mb.walk_blocks(txt, token, lambda blk: uid(blk) in w.theirs)
-    had |= two
+    had, once = had | two, once | w.both
     for b, s in rest:
         j = json.load(open(s))
         names = {full_of[n] for n in list(j.get('routed') or []) + list(j.get('refused') or {}) if n in full_of}
@@ -235,13 +236,13 @@ def merge(out, boards, src=None, log=print, field=None, group=None):
             m2 = block_net_name(block)
             if (m and int(m.group(1)) in ids) or (m2 is not None and m2 in names):
                 net, u = m2 if m2 is not None else pbb.nets[int(m.group(1))].name, uid(block)
-                if net not in two or u not in on_field or u in w.mine or (net not in had and u not in w.theirs):
+                if net not in two or u not in on_field or u in w.mine or (u not in once if u in w.both else net not in had and u not in w.theirs):
                     add.append(block)
             return False
         bt = open(b, encoding='utf-8').read()
         mb.walk_blocks(bt, 'segment', grab)
         mb.walk_blocks(bt, 'via', grab)
-        had |= two
+        had, once = had | two, once | w.both
         log(f'  merged: {name}\'s {len(names)} net(s), {len(j.get("routed") or [])} of them routed')
     if nudged:
         log(f'  merged: {len(nudged)} via(s) of the field\'s own copper where the bus that moved them left them: '
