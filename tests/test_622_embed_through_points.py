@@ -25,7 +25,8 @@ through_points gives those places: [(run, run, (x, y))]. A run is (lane, k).
    leaves on the far side, not where it comes back off the side it came from;
 7. two runs of one lane, or of two layers: never;
 8. same_layer_crossings counts a crossing through a point once, beside the pieces that lie across each other, and
-   one place read both ways once.
+   one place read both ways once;
+9. (Standing.with_run) one run tried another way in a layout that stands makes as many crossings as are counted in the whole layout with it there.
 """
 import ast
 import math
@@ -53,7 +54,7 @@ def check(what, ok, got=None):
 def take(ns, *names):
     """the named functions alone, out of the script (the script builds a board's whole embedding when it is
     imported), defined in the namespace `ns`"""
-    fns = [n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    fns = [n for n in TREE.body if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names]
     if len(fns) != len(names):
         raise SystemExit(f'BROKEN TEST: awx/whole_embed.py lacks one of {names}')
     exec(compile(ast.Module(body=fns, type_ignores=[]), 'whole_embed.py', 'exec'), ns)
@@ -160,6 +161,22 @@ PL = {A: [(0.0, 0.0), (4.0, 0.0)], B: [(2.0, -1.0), (2.0, 1.0)]}
 check('8. two pieces across each other, no point of either on the other: once, as before',
       len(crossings(PL)) == 1 and through(PL) == [], crossings(PL))
 check('8. same_layer_crossings reads through_points', 'in through_points(PL, segs, at, tree,' in SRC)
+
+# 9. one run tried another way in a layout that stands: as many crossings as the layout with it there has
+rng, tried, some = np.random.default_rng(9), [], 0
+for turn in range(40):
+    grid = lambda n: [tuple(q) for q in rng.integers(0, 9, (n, 2)).astype(float).tolist()]         # noqa: E731 (points on points of others, runs along others)
+    PL = {(f'n{i}', k): grid(int(rng.integers(2, 7))) for i in range(9) for k in range(2)}
+    layer = {k: int(rng.integers(0, 3)) for k in PL}
+    ns = {'math': math, 'np': np, 'shapely': shapely, 'LineString': LineString, 'KEYS': list(PL), 'RUN': {k: {'L': layer[k]} for k in PL}, 'layout': lambda PL=PL: PL}
+    take(ns, 'through_points', 'same_layer_crossings', 'Standing')
+    stand = ns['Standing']()
+    for key in list(PL)[::5]:
+        line = grid(5)
+        want = len(ns['same_layer_crossings']({**PL, key: line}))
+        tried.append(stand.with_run(key, line) == want and stand.with_run(key, PL[key]) == len(stand.xs))
+        some += want > 0
+check('9. a run tried another way: the crossings of the layout with it there, those of the others not asked again', all(tried) and some > 100, (tried.count(False), len(tried), some))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
