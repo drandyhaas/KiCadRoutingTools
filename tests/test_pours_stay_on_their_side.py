@@ -266,6 +266,9 @@ def main():
                 except Exception as e:                                           # noqa: BLE001  (what it says is the result)
                     told.append(f'{type(e).__name__}: {e}'[:90])
             ok(f'{name}: the shape is had, off every pad of its own and over every other', told == [True, True], (grounds(x), told))
+        import shapely
+        ok('a border that no pad is near enough to: no point of it asked, and no step breaks off', D._along(shapely.from_wkt('LINESTRING EMPTY'), 0.5) == []
+           and [round(q.x, 2) for q in D._along(shapely.from_wkt('LINESTRING (0 0, 1 0)'), 0.5)] == [0, 0.5, 1])
         print('9. an earth, on both sides')
         mains = [chip('J4', 4, 8, ['L', 'N', 'PE']), chip('SW1', 12, 8, ['L', 'N', 'L1', 'N1', 'PE']), rows('T1', 20, 7, ['L1', 'N1'], ['+5V', 'GND'], 8), two('C1', 36, 8, '+5V', 'GND'),
                  chip('U2', 42, 14, ['+5V', 'GND', 'S1']), chip('J1', 50, 7, ['PE', 'GND', '+5V', 'S1'])]

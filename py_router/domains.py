@@ -248,10 +248,8 @@ class Domains(list):
                 by = _united(g.buffer(far / 2) for g in beside)
                 off.append(shapely.difference(line, by, grid_size=GRID_MM).buffer(far / 2))
                 pads, step = shapely.STRtree(beside), min(0.5, max(0.1, far / 8))
-                near = shapely.intersection(line, by, grid_size=GRID_MM)
-                for part in getattr(near, 'geoms', [near]):
-                    for q in (part.interpolate(d) for d in _steps(part.length, step)) if part.geom_type == 'LineString' else ():
-                        off.append(q.buffer(min(far / 2, q.distance(beside[int(pads.nearest(q))]))))
+                for q in _along(shapely.intersection(line, by, grid_size=GRID_MM), step):
+                    off.append(q.buffer(min(far / 2, q.distance(beside[int(pads.nearest(q))]))))
             for ref in self.parted.get((mine, k), ()):
                 a, b = ([g for g, r in zip(shapes, refs) if r == ref] for shapes, refs in ((ours, whose), (theirs, on)))
                 under = shapely.difference(_united(a + b).convex_hull, _united(a).convex_hull, grid_size=GRID_MM)
@@ -270,9 +268,14 @@ def _united(shapes):
     return shapely.union_all(list(shapes), grid_size=GRID_MM)
 
 
-def _steps(length, step):
-    n = max(1, int(math.ceil(length / step)))
-    return [length * i / n for i in range(n + 1)]
+def _along(shape, step):
+    """[a point each STEP mm along the lines of SHAPE]; none of an empty one (a round pad's distance is a polygon's, and may end just short of the line it is near)"""
+    out = []
+    for part in getattr(shape, 'geoms', [shape]):
+        if part.geom_type == 'LineString' and not part.is_empty:
+            n = max(1, int(math.ceil(part.length / step)))
+            out += [part.interpolate(part.length * i / n) for i in range(n + 1)]
+    return out
 
 
 def _joined(joins, rows, earths):
