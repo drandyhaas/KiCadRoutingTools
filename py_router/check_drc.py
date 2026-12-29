@@ -16,7 +16,7 @@ import re
 import numpy as np
 from collections import defaultdict, namedtuple
 from typing import List, Tuple, Set, Optional, Dict, Any
-from kicad_parser import parse_kicad_pcb, pad_on_layer, Segment, Via, Pad, PCBData
+from kicad_parser import parse_kicad_pcb, pad_on_layer, pad_is_bare_hole, Segment, Via, Pad, PCBData
 from geometry_utils import (
     point_to_segment_distance,
     closest_point_on_segment,
@@ -2994,6 +2994,19 @@ def _pad_has_no_copper(pad: Pad) -> bool:
     if getattr(pad, 'pad_type', '') == 'np_thru_hole':
         return True
     return not any(l == '*.Cu' or l.endswith('.Cu') for l in pad.layers)
+
+
+def _pad_land_is_clear(pad: Pad) -> bool:
+    """True when the copper passes (pad to track, pad to via, pad to pad) have
+    nothing of this pad to grade. `_pad_has_no_copper` takes every unplated
+    hole for a bare one; an unplated hole whose land is wider than its drill
+    has a copper ring, and KiCad holds other nets' tracks, vias and pads off it
+    by the copper clearance (asked of kicad-cli 10.0.6: a ring on both faces
+    or on one, a square land). `kicad_parser.pad_is_bare_hole` is the router's
+    test for it (#2304). The hole's own floors stay with `_pad_has_no_copper`."""
+    if getattr(pad, 'pad_type', '') == 'np_thru_hole':
+        return pad_is_bare_hole(pad)
+    return _pad_has_no_copper(pad)
 
 
 # Sweep item 5 (#625 follow-up): the pad-pad and pad-touch passes ran 64
@@ -10091,8 +10104,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
         for pad, pad_net in spatial_idx.get_nearby_pads_for_segment(seg):
             if pad_net == seg_net:
                 continue  # Same net
-            if _pad_has_no_copper(pad):
-                continue  # NPTH hole: covered by the copper-to-hole check
+            if _pad_land_is_clear(pad):
+                continue  # bare hole: covered by the copper-to-hole check
             # Net-tie exemption (footprint net_tie_pad_groups): KiCad permits
             # the tied net's copper to contact the partner pad where the
             # collision point lies ON the tied net's own pad
@@ -10187,8 +10200,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             for pad, pad_net in spatial_idx.get_nearby_pads(via.x, via.y, layer):
                 if pad_net == via_net:
                     continue  # Same net
-                if _pad_has_no_copper(pad):
-                    continue  # NPTH hole: covered by the drill-to-drill check
+                if _pad_land_is_clear(pad):
+                    continue  # bare hole: covered by the drill-to-drill check
                 _pv_key = (id(pad), id(via))
                 if _pv_key in _pv_seen:
                     continue  # already tested on another layer (the check is layer-independent)
@@ -10236,8 +10249,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     for pad_net, pads in pads_by_net.items():
         net1_matches = matching_net_ids is None or pad_net in matching_net_ids
         for pad1 in pads:
-            if _pad_has_no_copper(pad1):
-                continue  # NPTH hole: no copper to short/graze
+            if _pad_land_is_clear(pad1):
+                continue  # bare hole: no copper to short/graze
             for layer in _expand_cu(pad1.layers, routing_layers):
                 if not layer.endswith('.Cu'):
                     continue
@@ -10246,8 +10259,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         continue
                     if pad2_net == pad_net:
                         continue  # Same net -- allowed to touch
-                    if _pad_has_no_copper(pad2):
-                        continue  # NPTH hole: no copper to short/graze
+                    if _pad_land_is_clear(pad2):
+                        continue  # bare hole: no copper to short/graze
                     # Pads of ONE footprint are graded by the own-pad census
                     # after the baseline is read (#1306), not here.
                     _b1 = _pad_block.get(id(pad1))
