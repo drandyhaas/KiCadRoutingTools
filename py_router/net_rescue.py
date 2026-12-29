@@ -1251,8 +1251,9 @@ def _asked_before(pcb_data, window, net_id, config, net_clearances, how):
 
 def _ran_out(result, cfg) -> bool:
     """Whether a search found nothing because one side of it ran out of ground, not of steps: a search that comes to its budget from both sides has taken it
-    from either (single_ended_routing._probe_route_with_frontier_once)"""
-    return bool(result and result.get('failed')) and min(result.get(f'iterations_{side}', cfg.max_iterations) for side in ('forward', 'backward')) < cfg.max_iterations
+    from either (single_ended_routing._probe_route_with_frontier_once). A way that was found and then refused is told as failed too, but with no cells
+    that closed it"""
+    return bool(result and result.get('failed') and (result.get('blocked_cells_forward') or result.get('blocked_cells_backward'))) and min(result.get(f'iterations_{side}', cfg.max_iterations) for side in ('forward', 'backward')) < cfg.max_iterations
 
 
 def _tally_search(stats, result):

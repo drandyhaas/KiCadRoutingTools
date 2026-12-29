@@ -12,7 +12,8 @@ layer, 14 mm apart, a wall between them across the whole window, with a door:
 2. a door for the first rung: one search, as before; one that only a finer rung passes: found by the first rung that does, not by the last; one that the last
    alone passes: found by it. Each time the way, the sizes and the config of a rescue that asks them in their order;
 3. where searches end at their budget the last rung's runs on to its end, and tells; one too large for that says nothing: all rungs are asked, in their order;
-4. rungs on different grids (a wide net's): in their order;
+4. rungs on different grids (a wide net's): in their order; and so where the last one found a way that was refused, by the board's edge or a keep-out at its end:
+   that says nothing about the others;
 5. the fewest cells a side came to, by which the half grid is asked, is the one all the rungs would have left.
 """
 import contextlib
@@ -61,13 +62,17 @@ def config(**kw):
     return replace(c, **kw)
 
 
-def ask(door, in_order=False, **kw):
-    """((the way's track, the sizes it was found at), [the sizes searched], the tally) of the gap; IN_ORDER: by a rescue that asks its rungs one after the other"""
+def ask(door, in_order=False, refused=None, **kw):
+    """((the way's track, the sizes it was found at), [the sizes searched], the tally) of the gap; IN_ORDER: by a rescue that asks its rungs one after the other;
+    REFUSED: the size of via whose way is turned down once it is found, as a keep-out at its end does"""
     real, ran_out, ticking, sizes = SE.route_net_with_obstacles, NR._ran_out, NR.ticking, []
 
     def spy(window, net, cfg, *a, **k):
         sizes.append((round(cfg.clearance, 3), cfg.track_width, cfg.via_size))
-        return real(window, net, cfg, *a, **k)
+        got = real(window, net, cfg, *a, **k)
+        if cfg.via_size == refused and got and not got.get('failed'):
+            return dict(failed=True, iterations=got['iterations'], iterations_forward=got['iterations'], iterations_backward=0, blocked_cells_forward=[], blocked_cells_backward=[])
+        return got
     SE.route_net_with_obstacles, tally = spy, {}
     if in_order:
         NR.ticking = lambda its: ticking(sorted(its))
@@ -97,6 +102,9 @@ def main():
     ladder = ask(0.0, in_order=True)[1]
     check('2. ...the first rung, one between and the last each find one', 0 in found.values() and any(k and ladder[k] != ladder[-1] for k in found.values()) and
           any(k is not None and ladder[k][:2] == ladder[-1][:2] for k in found.values()), found)
+    got, sizes, _t = ask(0.7, refused=ladder[-1][2])
+    was, every, _t = ask(0.7, in_order=True)
+    check('4. a way at the last sizes that is refused: the others are asked, and theirs is found', got == was and got is not None and sizes[1] == ladder[-1] and len(sizes) > 2, (got and got[1:], was and was[1:], sizes))
     limits = NR.defaults.RESCUE_MAX_ITERATIONS, SE.DYNAMIC_ITERATIONS_CEILING
     NR.defaults.RESCUE_MAX_ITERATIONS = 6000
     try:
