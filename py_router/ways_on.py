@@ -124,13 +124,15 @@ class _Ground:
 
     def __init__(self, ways, good):
         self.of, self.good, self.map, self.laid, self.found = ways, good, None, {}, {}
+        self.lifted = None                          # (the net whose copper is off the map just now, for all its pins to be asked: know)
 
     def in_step(self):
         """the map as the board has its nets now: a net that was routed or ripped since has another entry in the run's cache, one laid stays"""
         w = self.of
         if self.map is None:
             self.map = w.bare()
-        now = {n: (w.cache.get(n) if w.cache is not None else None, not self.good or n in w.held or n in w.stays()) for n in w.nets if w.cache is None or n in w.cache}
+        stays = w.held | set(w.stays()) if self.good else ()
+        now = {n: (w.cache.get(n) if w.cache is not None else None, not self.good or n in stays) for n in w.nets if w.cache is None or n in w.cache}
         gone = [n for n, (key, _e) in self.laid.items() if n not in now or now[n][0] is not key[0] or now[n][1] != key[1]]
         for n in gone:
             remove_net_obstacles_from_cache(self.map, self.laid.pop(n)[1])
@@ -155,13 +157,15 @@ class _Ground:
         """`ask`() with the net's own copper off that map, its cells ends of a route, and the keep-outs that bind it on it"""
         from net_keepouts import stamp
         its, net_id = self.of.pieces(net_id), self.of.net(net_id)
-        entry = self.laid[net_id][1]
-        remove_net_obstacles_from_cache(on, entry)
+        entry = None if on is self.map and net_id == self.lifted else self.laid[net_id][1]
+        if entry is not None:
+            remove_net_obstacles_from_cache(on, entry)
         try:
             with stamp(on, self.of.pcb, (net_id,), self.of.config), _ends_marked(on, (p.cells for p in its)):
                 return ask()
         finally:
-            add_net_obstacles_from_cache(on, entry)
+            if entry is not None:
+                add_net_obstacles_from_cache(on, entry)
 
     def _search(self, on, router, sources, targets):
         """a path between the two lists of cells on that map; None where the room of either ends without one; () where neither does within FAR cells"""
@@ -374,12 +378,30 @@ class _Ground:
 
     def ways(self, net_id):
         """meet's answer for the board as it is now"""
-        self.in_step()
-        self.of.pieces(net_id)
-        if net_id not in self.found:
-            # (a way past all copper is one past what stays)
-            self.found[net_id] = self.meet(net_id, self.of.stands.ways(net_id)[1] if self.good and net_id not in self.of.pins else ())
+        self.know([net_id])
         return self.found[net_id]
+
+    def know(self, nets):
+        """`found` holds meet's answer for each of those `nets` for the board as it is now. The copper of a net is taken off the map once for all that is asked of it:
+        beside a connector that is each of its ground pins, and the ground of a large board has the cells of thousands of pads"""
+        self.in_step()
+        new = defaultdict(list)
+        for n in nets:
+            self.of.pieces(n)
+            if n not in self.found:
+                new[self.of.net(n)].append(n)
+        if self.good:
+            self.of.stands.know([n for its in new.values() for n in its if n not in self.of.pins])
+        for net_id, its in new.items():
+            entry = self.laid[net_id][1]
+            remove_net_obstacles_from_cache(self.map, entry)
+            self.lifted = net_id
+            try:
+                for n in its:                       # (a way past all copper is one past what stays)
+                    self.found[n] = self.meet(n, self.of.stands.found[n][1] if self.good and n not in self.of.pins else ())
+            finally:
+                self.lifted = None
+                add_net_obstacles_from_cache(self.map, entry)
 
     def cut(self, nets, more, new, ways_past=None):
         """([(net, the way (i, j, path) lost)] of `nets`, with the copper `more` (its entries `new`, {net: entry}) laid as well: two pieces that could meet and then cannot,
@@ -388,8 +410,9 @@ class _Ground:
         for me in sorted(set(own.values())):        # (a pair brings vias of the ground net with it: no wall to that net's own pins)
             foreign, ask = [e for n, e in new.items() if n != me], []
             fresh = self.of.map_of(foreign)
+            self.know([n for n in nets if own[n] == me])
             for n in (n for n in nets if own[n] == me):
-                groups, ways = self.ways(n)
+                groups, ways = self.found[n]
                 lost = [w for w in ways if w[2] and _crossed(w[2], fresh)]
                 if lost:
                     ask.append((n, [w for w in ways if w not in lost] + (ways_past or {}).get(n, []), lost))

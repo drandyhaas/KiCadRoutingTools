@@ -30,7 +30,8 @@ small made-up board, a walled lane with a stub's end in it:
 11. A PIN OF A NET WITH A POUR that no via hangs on yet has to come out of its pocket, or neither the pour nor a tap gets to it: a pair laid
    round it, too near for a via beside it, shuts it in for good, and is asked for another way and taken up for it like for any net. One with
    room for a via does not; nor is asked for a pin with a via of its net, one that what a later step takes up shuts in, or that stood shut in.
-   The way held for it is copper of its net, and the vias of that net a pair brings along are no wall to it;
+   The way held for it is copper of its net, and the vias of that net a pair brings along are no wall to it. However many of its pins are asked,
+   the copper of the net is taken off the map once for them: a ground net has the cells of thousands of pads;
 12. for a window of the board the cells of a net's piece are worked out on the pads that reach into it alone: a poured net has hundreds.
 """
 import os
@@ -412,6 +413,18 @@ later = ways(board(zones=[zone], segments=round_(sizes - 0.05, 2)[:3]))
 check('11. what a later step takes up shuts none in: the steps that tap the pin take it up', later.cut_by(tight[3:], []) == [], by_pin(later, later.cut_by(tight[3:], [])))
 gnd = [Via(4 + dx, 14 + dy, 0.45, 0.2, [F, B], 6) for dx, dy in ((0.9, 0), (-0.9, 0), (0, 0.9), (0, -0.9))]
 check('11. the vias of its own net that a pair brings are no wall to it', Wz.cut_by(roomy, gnd) == [] and Wz.cut_by([], gnd) == [])
+
+
+both, off_ = ways(board(zones=[zone])), []
+off = WO.remove_net_obstacles_from_cache
+WO.remove_net_obstacles_from_cache = lambda on, entry: (off_.append((id(on), id(entry))), off(on, entry))[1]
+try:
+    got = both.cut_by(near, [])
+finally:
+    WO.remove_net_obstacles_from_cache = off
+grounds_ = [g for g in (both.stands, both.good) if 6 in g.laid]
+check('11. two of its pins asked: its copper is off each map once', len(both.near(near, [])) == 2 and grounds_ and all(off_.count((id(g.map), id(g.laid[6][1]))) <= 1 for g in grounds_) and any((id(g.map), id(g.laid[6][1])) in off_ for g in grounds_),
+      [off_.count((id(g.map), id(g.laid[6][1]))) for g in grounds_])
 
 
 def at_the_pin(segments):
