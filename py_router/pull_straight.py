@@ -1488,9 +1488,10 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     pcb.segments = sorted(pcb.segments, key=lambda s: (s.net_id in pcb.nets and pcb.nets[s.net_id].name or '', s.layer, round(s.width, 4),
                                                        *sorted((at(s.start_x, s.start_y), at(s.end_x, s.end_y)))))
     # (and the same tracks drawn the other way: the passes walk a run from the start of its first track, so where two ways tie, the way it
-    # was drawn picked one. Each track now starts at the end that sorts first)
+    # was drawn picked one. Each track now starts at the end that sorts first; the copper a part draws is no track and stays as it is:
+    # check_drc knows its pieces by their two ends)
     for s in pcb.segments:
-        if not getattr(s, 'arc', 0) and at(s.end_x, s.end_y) < at(s.start_x, s.start_y):
+        if not getattr(s, 'arc', 0) and not getattr(s, 'graphic', False) and at(s.end_x, s.end_y) < at(s.start_x, s.start_y):
             s.start_x, s.start_y, s.end_x, s.end_y = s.end_x, s.end_y, s.start_x, s.start_y
     pcb._foreign_seg_arr_cache = None
     rules = read_design_rules(board) or {}
