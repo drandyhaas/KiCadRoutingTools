@@ -76,6 +76,8 @@ _NET_OF = attrgetter('net_id')
 _SEG_NUM_FIELDS = (attrgetter('start_x'), attrgetter('start_y'),
                    attrgetter('end_x'), attrgetter('end_y'))
 _WIDTH_OF = attrgetter('width')
+_VIA_NUM_FIELDS = (attrgetter('x'), attrgetter('y'), attrgetter('size'))
+_DRILL_OF = attrgetter('drill')
 # The sample-by-foreign sweeps below (_seg_foreign_pad_dist,
 # _seg_foreign_seg_dist) run in ROW CHUNKS so that no matrix exceeds this
 # many elements (512 KB of float64). Every element is computed from its own
@@ -1041,6 +1043,15 @@ def _seg_columns(seq):
                       for f in _SEG_NUM_FIELDS)
     w = np.fromiter(map(_WIDTH_OF, seq), dtype=float, count=n)
     return lay, nid, ax, ay, bx, by, np.where(w > 0, w, 0.0) / 2.0
+
+
+def _via_columns(seq):
+    """(net, x, y, radius, drill's radius) arrays of the vias SEQ, each read at C speed"""
+    n = len(seq)
+    nid = np.fromiter(map(_NET_OF, seq), dtype=np.int64, count=n)
+    x, y, size = (np.fromiter(map(f, seq), dtype=float, count=n) for f in _VIA_NUM_FIELDS)
+    drill = np.fromiter((d or 0.0 for d in map(_DRILL_OF, seq)), dtype=float, count=n)
+    return nid, x, y, size / 2, drill / 2
 
 
 def _copper_snapshot(pcb_data):
