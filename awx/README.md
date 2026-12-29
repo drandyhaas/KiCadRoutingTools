@@ -2296,13 +2296,16 @@ starts from its layout where that stage is run.
 - **Its rows as they come to bind** (`lp_lazy.py`): few of them do -- a lane
   is straight nearly everywhere, and of the eight tangents a column's length is
   cut by at most two hold. The program is solved with the rows near binding at
-  a start (the first pass's answer for the second, the reference lines for the
-  first; a tangent of a length counts as near within 0.002 mm, any other row
+  a start (a tangent of a length counts as near within 0.002 mm, any other row
   within 0.05), then with those its answer breaks, until it breaks none: the
-  whole program's optimum, its tie-break making it one point. A round after the
-  first begins where the round before it ended, with that one's rows and basis,
-  each row known by what it says: where a repair moved a few lanes the solver is
-  there in a few steps.
+  whole program's optimum, its tie-break making it one point. It starts where
+  one before it ended, with that one's rows and basis, each row known by what it
+  says: the second pass at the first's end, a round after the first at the end
+  of the round before, and where a repair moved a few lanes the solver is there
+  in a few steps. A bus's first program starts at the answer of its **sketch**,
+  the same program with each lane standing at every fourth column alone and
+  running straight between: that takes a tenth of the time, and says which rows
+  come to bind, where the reference lines, millimetres off, do not.
 - **Turns:** a lane turns at most 45 degrees a column, a pair 45 degrees per
   turning run. A lane is bounded by the free interval its reference lies in,
   outside the arrays' pad boxes grown to the line their stubs end on (the

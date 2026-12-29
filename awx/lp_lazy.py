@@ -2,6 +2,7 @@
 
   lp_lazy     the whole program's one optimum, solved on the rows near binding at a start, then with those its answer breaks, until it breaks none
   _End        where a program ended, told by what its rows say and not by their place: a loop's round asks nearly the program of the round before
+  _sketch     where one begins that none before it ended near: its lanes standing at every fourth column alone
   lp_by_dual  a program solved as its dual, from an earlier solve's basis where there is one"""
 import math
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ except Exception:
 IPM_ITERS = 500      # the interior point's iterations before the dual simplex takes over (it ends in 58-103 here)
 NEAR = 0.05          # mm: a row is taken from the start where the start stands this near its bar
 LAZY_TOL = 1e-7      # a row broken by more than this (relative to its bar) is added
+EVERY = 4            # columns: at every so many'th alone the lanes stand in a program's sketch (2 took the widest bus's first program 69 s in all, 4 41, 8 58)
 
 
 def lp_lazy(c, A, b, bnd, near, nv, xo, name=None, keys=None):
@@ -35,7 +37,7 @@ def lp_lazy(c, A, b, bnd, near, nv, xo, name=None, keys=None):
     two was the same to the solves' own memo, and 20 to 33 s were spent on an answer already held. (Solved again,
     two coordinates of it came a rounding step, 6e-8 mm, from the first answer's: the geometry written was the same
     file.) An answer the solver did not finish is not kept.
-    `keys` [nv] what each offset is of (any two programs' the same: the same offset); `name` the pass it is: where a program ended is where the next may begin (_End)"""
+    `keys` [nv] what each offset is of, (.. whose, its column) (any two programs' the same: the same offset); `name` the pass it is: where a program ended is where the next may begin (_End)"""
     A = A.tocsr()
     c, b, bounds = np.asarray(c, float), np.asarray(b, float), _bounds(bnd)
     k = lp_memo.key('lp_lazy', IPM_ITERS, LAZY_TOL, c, A, b, *bounds, np.asarray(near, float), int(nv))
@@ -43,7 +45,7 @@ def lp_lazy(c, A, b, bnd, near, nv, xo, name=None, keys=None):
     says = _says(c, A, b, nv, keys) if keys is not None and _hs is not None and np.isfinite(np.array(bounds)[:, :nv]).all() else None
     out = lp_memo.solved(k, None, 'lp_lazy') if lp_memo.held(k, 'lp_lazy') else None
     if out is None:
-        out = _lp_lazy(c, A, b, bnd, near, nv, xo, says)
+        out = _lp_lazy(c, A, b, bnd, near, nv, xo, says, keys)
         if out[0].status == 0:
             lp_memo.solved(k, lambda: out, 'lp_lazy')
     if says is not None and out[0].status == 0 and out[0].end[2] is not None:
@@ -138,13 +140,48 @@ def _carried(basis, was, at):
             np.concatenate([kept(rs[:m0], _where(more, col), own), kept(rs[m0:], off, own)]))
 
 
-def _lp_lazy(c, A, b, bnd, near, nv, xo, says=None):
+def _sketch(c, A, b, bnd, near, nv, xo, keys):
+    """[offset] A PROGRAM'S ANSWER WERE EACH LANE TO STAND at every fourth of its columns alone, and at its two ends, AND TO RUN STRAIGHT BETWEEN: most of a lane is straight, so it says which rows of
+    the whole one come to bind, where the lanes' reference lines, millimetres off, do not (the first program of a bus of 69 lanes, 517,000 rows: solved on those near its lines in 28 s, and in 100 more
+    with the 77,000 that its answer broke), and it is there in a tenth of the time.
+    A row is asked with each offset read off the two that it lies between. Those of the columns between say what the ones beside them do and are left out: what a row costs counts for its four columns
+    -- but a bend's, which is one bend. Those at a lane's end and those about one offset, a wall's, are all asked. `xo`, where it has no answer"""
+    lanes = {}
+    lane, k = np.array([lanes.setdefault(q[:-1], len(lanes)) for q in keys]), np.array([q[-1] for q in keys])
+    o = np.lexsort((k, lane))
+    first = np.append(True, lane[o][1:] != lane[o][:-1])
+    tip = np.zeros(nv, bool)
+    tip[o] = first | np.append(first[1:], True)
+    on = tip[o] | (k[o] % EVERY == 0)
+    at, lo = o[on], np.cumsum(on) - 1               # (the offsets that stand; of each in turn, which of them is the last not past it)
+    hi = lo + ~on
+    w = (k[o] - k[at[lo]]) / np.maximum(k[at[hi]] - k[at[lo]], 1)
+    P = csr_matrix((np.concatenate([1 - w, w]), (np.concatenate([o, o]), np.concatenate([lo, hi]))), shape=(nv, len(at)))
+    P.eliminate_zeros()
+
+    Ao, n = A[:, :nv], np.diff(A[:, :nv].indptr)
+    its, some = Ao.indices, np.flatnonzero(n)
+    begin = Ao.indptr[some]
+    mid = k[its[np.lexsort((k[its], np.repeat(np.arange(len(b)), n)))]][begin + (n[some] - 1) // 2]
+    each = (n[some] == 1) | np.logical_or.reduceat(tip[its], begin)
+    bend = (n[some] == 3) & (np.minimum.reduceat(lane[its], begin) == np.maximum.reduceat(lane[its], begin))
+    rows = some[each | (mid % EVERY == 0)]
+    times = np.where(each | bend, 1.0, EVERY)[each | (mid % EVERY == 0)]
+    Ae = A[rows][:, nv:].tocsc()
+    more = np.flatnonzero(np.diff(Ae.indptr))       # (the further columns that those rows ask; a column's rows are all of one kind)
+    cost = np.concatenate([P.T @ c[:nv], c[nv + more] * times[Ae.indices[Ae.indptr[more]]]])
+    got = _lp_lazy(cost, hstack([Ao[rows] @ P, Ae[:, more]]), b[rows], [bnd[j] for j in np.concatenate([at, nv + more])], near[rows], len(at), xo[at])[0]
+    return np.clip(P @ got.x[:len(at)], *_bounds(bnd[:nv])) if got.status == 0 else xo
+
+
+def _lp_lazy(c, A, b, bnd, near, nv, xo, says=None, keys=None):
     """THE WHOLE PROGRAM'S OPTIMUM, SOLVED ON THE ROWS THAT COME NEAR BINDING: on those within `near` (one for each row) of it at the start `xo` (the first nv columns; every further one
     at the least its rows there ask), then again with every row its answer breaks, and those near binding beside them, until it breaks none: then it is the whole program's, its
     tie-break making that one point. The columns after the first nv are the rows' own, at least 0 and each at a price: one that no row taken asks for anything is 0, and is left out.
     Each solve after the first goes on from the one before's basis (lp_by_dual's `warm`): the rows it adds are columns of the dual, so the answer before stays feasible there, and the
     primal simplex comes from it to the same optimum, within the solver's tolerances. (res, solves, rows taken)
-    IT BEGINS WHERE A PROGRAM BEFORE IT ENDED (`says`: _End), with that one's offsets, rows and basis: at the end that has most of the rows to take here, unless it lacks more than it has: then at `xo`. In a
+    IT BEGINS WHERE A PROGRAM BEFORE IT ENDED (`says`: _End), with that one's offsets, rows and basis: at the end that has most of the rows to take here, unless it lacks more than it has: then at its
+    sketch (`keys`: _sketch), or at `xo`. In a
     loop that settles most lanes stand as they did, and a round's programs are some steps from the last one's: each row that is new, or bound there and is gone, is a few. What a start costs says less:
     a second pass began at the first's answer, cheaper than at the round before's, and took 28,000 steps where from there it is 9,700
     With its tangents alone lazy a bus of 10 lanes took 88,000 of 102,000 rows and 101,000 of 157,000, for some 12,000 that bind"""
@@ -167,7 +204,8 @@ def _lp_lazy(c, A, b, bnd, near, nv, xo, says=None):
             new = int((near_ & ~had).sum()) + gone
             if new < min(least, (near_ | had).sum() / 2):
                 active, end, least = near_ | had, e, new
-    active = close(whole(xo)) if end is None else active
+    if end is None:
+        active = close(whole(xo if says is None else _sketch(c, A, b, bnd, near, nv, xo, keys)))
     n_, warm, took = 0, None, None
     while True:
         n_ += 1

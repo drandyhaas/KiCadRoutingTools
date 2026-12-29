@@ -8,7 +8,9 @@
 4. asked again it is answered from memory, however many of the small programs of the stages after it were answered between;
 5. a loop's next round, one bar moved and its rows written in another order, goes on from where the round before ended: the same answer as the whole program's; of two ends from the one that has
    more of its rows; from its own start where the one there is lacks more than it has, and where the program before was another bus's;
-6. where scipy lacks HiGHS's own binding, and with it the basis to go on from, the same answer in two solves at the most.
+6. a program that none before it ended near begins at its sketch, its lanes standing at every fourth column alone: nearer its answer than the lanes' own lines are, and on fewer rows to the same;
+   a wall between two of the columns that stand is kept off as well; where the sketch has no answer it begins at the lines;
+7. where scipy lacks HiGHS's own binding, and with it the basis to go on from, the same answer in two solves at the most.
 
     python3 tests/test_622_lp_lazy.py
 """
@@ -146,9 +148,27 @@ check("5. ...and after another bus's program", how[0] == 'alone' and np.abs(res.
 LL._highs_dual_run = run_
 
 # ---- 6.
+many = [('T', f'N{n}', k) for n in range(8) for k in range(120)]
+wide = program(lanes=8, columns=120, things=((21, 40, -9.0, 0.9), (61, 74, 1.2, 9.0), (90, 101, -9.0, 1.5)))
+c6, A6, b6, bounds6, near6, nv6, line6, _t = wide
+whole6, sketch = LL.lp_by_dual(c6, A6, b6, bounds6), LL._sketch(c6, A6, b6, bounds6, near6, nv6, line6, many)
+off = [np.abs(x_ - whole6.x[:nv6]) for x_ in (line6, sketch)]
+check('6. the sketch is nearer the answer than the lines are', off[1].mean() < 0.2 * off[0].mean() and off[1].max() < 0.3 * off[0].max(), [(round(d.mean(), 3), round(d.max(), 3)) for d in off])
+at_line, at_sketch = (LL._lp_lazy(c6, A6, b6, bounds6, near6, nv6, x_) for x_ in (line6, sketch))
+check(f'6. begun there {at_sketch[2]} rows for {at_line[2]}, to the same answer', at_sketch[2] < 0.9 * at_line[2] and all(np.abs(r_[0].x - whole6.x).max() < 2e-7 for r_ in (at_line, at_sketch)))
+LL._ENDS.clear(); lp_memo._MEMO.clear()
+res, solves, rows = LL.lp_lazy(*wide[:5], nv6, line6, 'first', many)
+check('6. ...and a first program begins there', rows == at_sketch[2] and np.abs(res.x - whole6.x).max() < 2e-7, (rows, at_sketch[2]))
+thin = program(things=((22, 22, -9.0, 1.4),))
+kept, bare = LL._sketch(*thin[:5], nv, line, names), LL._sketch(*program(things=())[:5], nv, line, names)
+check('6. a wall at a column that does not stand is kept off', kept[22] > 1.4 - 1e-6 and bare[22] < 0.1, (kept[22], bare[22]))
+c3, A3, b3, bounds3, near3, nv3, line3, _t = program(wall=(0.0, 1.0))
+check('6. ...the lines where it has no answer', LL._sketch(c3, A3, b3, bounds3, near3, nv3, line3, names) is line3)
+
+# ---- 7.
 LL._hs = None
 res, solves, rows = LL._lp_lazy(c, A, b, bounds, near, nv, line)
-check(f'6. with no basis: the same answer, {solves} solves', res.status == 0 and np.abs(res.x - whole.x).max() < 2e-7 and solves <= 2, (res.status, np.abs(res.x - whole.x).max(), solves, rows))
+check(f'7. with no basis: the same answer, {solves} solves', res.status == 0 and np.abs(res.x - whole.x).max() < 2e-7 and solves <= 2, (res.status, np.abs(res.x - whole.x).max(), solves, rows))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
