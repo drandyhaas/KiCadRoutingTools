@@ -3657,7 +3657,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    and straight: told its width, their search leads it round other pads to keep it.
    They keep its way free: no other net's track or via between the chip's pad and
    the coil's, between the coil and the nearest capacitor of what it feeds, nor
-   between the chip's supply pin and the capacitor at its input, on the face they
+   between the chip's supply pin and the capacitor at its input (of a converter that
+   steps up: between its diode, or its output pin, and the capacitor there), on the face they
    stand on: straight, or the shortest way round what stands there already, 4 mm
    at most (`net_keepouts.derive_converter_ways`, in every routing step, with no
    flag).
@@ -3675,7 +3676,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    the board: without KiCad, no vias). So does the input: the supply pin with the
    shortest loop from the switching pad over it to a capacitor to ground, that
    capacitor, and those of its net beside them; designers lay that joint 0.3 mm wide
-   and more on every second board. The run names each patch, and each node left with
+   and more on every second board. A converter that steps up gives its current on in pulses
+   instead, through its diode or by its output pin: there the patch goes from that pad to
+   the nearest capacitor. The run names each patch, and each node left with
    the reason.
 11. **The finishing step**, on the board to ship: `route.py --rails-only` draws
    the power tracks as wide as they fit, and those of the switch nodes and of the

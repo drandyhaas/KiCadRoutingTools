@@ -20,7 +20,7 @@ KINDS = {
     'antenna': ('what sends or receives, and the line to it', (), ('part', 'area', 'nets'), ('chip', 'pins', 'series', 'ohms', 'mhz')),
     'crystal': ('a crystal, a resonator or an oscillator, and its lines', ('part', 'nets'), (), ('chip', 'pins', 'mhz')),
     'switch_node': ("the net between a converter's switch and its coil", ('net', 'chip', 'coil'), (), ('parts',)),
-    'input_loop': ("a converter's supply pins and the capacitor that feeds them", ('chip', 'pins', 'cap'), (), ('ground_pins',)),
+    'input_loop': ("a converter's supply pins and the capacitor that feeds them; of one that steps up, the pad that gives its pulses on and the capacitor there", ('chip', 'pins', 'cap'), (), ('ground_pins',)),
     'feedback': ('the net by which a converter senses its output', ('net', 'chip'), (), ('pins', 'senses')),
     'power_output': ("the output of a power stage: a motor's phase, a loudspeaker's line, a heater", ('nets',), (), ('chip', 'parts')),
     'hot_pad': ('a pad that leads heat out of its part', ('part', 'pad'), (), ('heat',)),

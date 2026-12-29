@@ -1,13 +1,14 @@
 """WHAT A BOARD'S SWITCHING CONVERTERS ARE, AND ITS HOT PADS: the one place every step asks.
 
     nodes(pcb)      the nets between a converter's switch and its coil, which carry its whole current in pulses
-    inputs(pcb)     each converter's supply pins and the capacitor that feeds them
+    inputs(pcb)     where its current comes in pulses beside that: its supply pins and the capacitor that feeds them; of a
+                    converter that steps up, the pad that gives the pulses on and the capacitor there
     held_legs(..)   the short ways of its current, for the plan of all nets to hold before any other route (held_first)
     hot_pads(pcb)   the pads that lead the heat out of their parts
 
 THE RECORD COMES FIRST (circuit_record): an agent that read the datasheets put it there, and where a kind is on record no name, pin or shape is asked -- also where the
 record says that the board has none. Only where nothing is recorded, as when autoroute.py runs by itself, or where the record says "not known", is it read off the board file: the
-nodes by placement.emc_roles.power_switch_nodes, the inputs by switch_patches.input_pads, the hot pads by route_planes.is_thermal_pad. Each answer is a
+nodes by placement.emc_roles.power_switch_nodes, the inputs by switch_patches.input_pads and pulse_pads, the hot pads by route_planes.is_thermal_pad. Each answer is a
 circuit_record.Found, which tells which of the two it was (`recorded`, `by`).
 """
 
@@ -28,14 +29,17 @@ def nodes(pcb):
 
 
 def inputs(pcb, at=None):
-    """Found: [(net id, face, chip, [its supply pins], the pad of the capacitor that feeds them)] of the converters whose nodes are AT (nodes(pcb))"""
+    """Found: [(net id, face, chip, [its supply pins], the pad of the capacitor that feeds them)] of the converters whose nodes are AT (nodes(pcb)), and the same of
+    the pad by which a converter that steps up gives its pulses on (the chip's, its diode's) with the capacitor that takes them"""
     from circuit_record import Found, on_record
     from geometry_utils import pad_copper_shape, shape_geom
     from paste_apertures import pad_on_copper_side
-    from switch_patches import input_pads
+    from switch_patches import input_pads, pulse_pads
     said = on_record(pcb, 'input_loop')
     if said is None:
-        return Found(input_pads(pcb, nodes(pcb) if at is None else at, lambda p: shape_geom(*pad_copper_shape(p))))
+        at, shape = nodes(pcb) if at is None else at, lambda p: shape_geom(*pad_copper_shape(p))
+        rows = input_pads(pcb, at, shape)
+        return Found(rows + [r for r in pulse_pads(pcb, at, shape) if r[:3] not in {q[:3] for q in rows}])
     out = []
     for r in said:
         pins = [p for p in pcb.footprints[r['chip']].pads if str(p.pad_number) in r['pins'] and p.net_id and p.pad_type != 'np_thru_hole']

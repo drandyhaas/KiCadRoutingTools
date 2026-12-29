@@ -298,7 +298,9 @@ Then go through them with the datasheets (the pin table, the typical application
   `parts` the diode or the second transistor beside it. **Not one:** a coil of a filter, of a radio's
   matching or a bias tee, a choke in a motor's or a loudspeaker's line.
 - **`input_loop`**: the pins the converter takes its current by and the capacitor the datasheet wants
-  closest to them (the small ceramic one, not the bulk one), with the ground pins it returns to.
+  closest to them (the small ceramic one, not the bulk one), with the ground pins it returns to. A converter
+  that steps up, or makes a negative voltage, takes its current smoothly and gives it on in pulses: there
+  `chip` and `pins` are its diode's pad, or its own output pin, and `cap` the output's ceramic capacitor.
 - **`feedback`**: the net by which it senses its output, with the pads it should sense at (`senses`: the
   output capacitor, the load), and not a net that only sets a current or a frequency.
 - **`hot_pad`**: a pad that leads heat out, by what the part turns into heat: a linear regulator the voltage

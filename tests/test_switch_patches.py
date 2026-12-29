@@ -44,6 +44,8 @@ THE INPUT, VIN, fed by a connector, with a capacitor at the chip's pin and anoth
 
 24. one patch from the pin to both, below the node's in priority and above the output's, no via; another net's track across:
     none, and why; none where VIN is poured on that face, nor where nothing feeds it.
+27. a converter that steps up, its coil fed from VIN: one from the diode on its node, or from its own output pin, to the capacitor there; one
+    from the upper of two transistors to the capacitor at its other end; none from a pin that senses the net behind the coil, to a capacitor more than 4 mm away, nor where the diode comes from ground.
 
 ITS VIAS (--via-size), on four layers, VOUT poured on one, ground on another; KiCad's fill is handed in, so that the
 checks run without a KiCad.
@@ -304,6 +306,20 @@ def main():
                     g.covers(Point(*at)) for at in ((8, 9), (5.8, 8.6), (5, 10))) and z['LX'].priority > z['VIN'].priority > z['VOUT'].priority and g.distance(box(6.4, 9.6, 7.2, 10.4)) > 0.1, f'{got[name]}')
         check('24. none behind another net\'s track, nor where it is poured, nor of a net nothing feeds', got['a track across'][:2] == ([], 'the other nets part the chip from every other pad')
               and not got['a track across'][2] and got['poured'] == ([], None, True) and got['not fed'][0] == [] and not got['not fed'][2], f'{got}')
+        # (a boost: the coil comes from VIN, and the diode, or the chip's own pin, gives on to VOUT)
+        diode_out, cap6 = two('D1', 'Diode_SMD:D_SOD-123', 'SS14', 13, 13.5, 'LX', 'VOUT', 1.0, 3.0), lambda x, y: two('C6', 'Capacitor_SMD:C_0805', '10u', x, y, 'VOUT', 'GND', 0.8, 1.8)  # noqa: E731
+        own, got = [*BUCK, ('6', 'VOUT', 'VOUT')], {}
+        for name, kw in (('by a diode', dict(coil_to='VIN', more=diode_out + cap6(18.2, 13.5))), ("by the chip's pin", dict(coil_to='VIN', pins=own, more=cap6(12, 13.2))),
+                         ('a buck that senses there', dict(pins=own, more=cap6(12, 13.2))), ('no capacitor within 4 mm', dict(coil_to='VIN', more=diode_out + cap6(21.2, 13.5))),
+                         ('a diode from ground', dict(coil_to='VIN', more=diode_out.replace('"VOUT"', '"GND"') + cap6(18.2, 13.5)))):
+            _w, _n, pcb, said = run(f'steps up {name}', out_cap=False, **kw)
+            z = {z.net_name: z for z in pcb.zones}
+            got[name] = [(o['net'], o['chip'], o['pads'], o['of']) for o in said['inputs'] if o['net'] != 'VIN'], 'VOUT' in z and Polygon(z['VOUT'].polygon).area > 1.5
+        check('27. a converter that steps up gives its pulses to the capacitor at its output: that way gets the patch', got["by a diode"] == ([('VOUT', 'D1', 2, 2)], True)
+              and got["by the chip's pin"] == ([('VOUT', 'U1', 2, 2)], True), f'{got}')
+        check('27. none where the current is smooth: behind the coil, too far off, from ground', [got[k][0] for k in list(got)[2:]] == [[], [], []], f'{got}')
+        _w, _n, pcb, said = run('two transistors', pins=fet, chip='Q1', more=high + two('C7', 'Capacitor_SMD:C_0805', '10u', 8, 18.6, 'VIN', 'GND', 0.8, 1.8))
+        check('27. the upper of two transistors takes them from the capacitor at the input', [(o['net'], o['chip'], o['pads']) for o in said['inputs']] == [('VIN', 'Q2', 2)], f'{said}')
         import pour_guard
         import switch_patches as SP
         sheet, real = [(0.5, 0.5), (39.5, 0.5), (39.5, 29.5), (0.5, 29.5)], pour_guard.fill_islands

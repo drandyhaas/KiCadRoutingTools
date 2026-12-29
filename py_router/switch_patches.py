@@ -34,6 +34,11 @@ capacitor gives the converter its current in pulses, and what of the loop is lon
 joined 9 of 10 such pins to their capacitor on that face, half of them 0.3 mm wide and more, nearly all of those by a pour.)
 No vias of its own: the pulses are the capacitor's.
 
+SO DOES THE OTHER PAD THE PULSES PASS: a converter that steps up takes its current smoothly and gives it on in pulses, through the diode
+on its node or by a pin of its own, and of two transistors the upper one takes the input's. From that pad to the nearest
+capacitor to ground the patch is the same, told among the inputs by the part whose pad it is. (On 33 boards that way had
+6.7 mOhm in the middle without it, on their designers' 1.9.)
+
 WHERE ANOTHER NET IS POURED ON THAT FACE its pour gives way to the patch. One that would part a pad of that net from the
 rest of it (check_connected, on the fill model) is left out, and the others stay.
 
@@ -52,6 +57,7 @@ OUT is the board with the patches, everything else of it as it was; none: OUT is
 import json
 import math
 import os
+import re
 import sys
 
 from pad_vias import GRID_MM, ViaPlaces, board_edge
@@ -250,6 +256,42 @@ def input_pads(pcb, nodes, shape):
             beside = next(g for g in _sides([shape(p) for p in mine]) if any(s.equals(shape(pads[i])) for s in g))
             pins = [p for p in mine if any(s.equals(shape(p)) for s in beside)]
             out.setdefault((pads[i].net_id, face, chip, k, tuple(id(p) for p in pins)), (pads[i].net_id, face, chip, pins, caps[k]))
+    return list(out.values())
+
+
+def pulse_pads(pcb, nodes, shape):
+    """The same rows where a converter of NODES gives its current on in pulses, each once: one that steps up, or makes a negative
+    voltage, feeds its output only while its switch is open; one of two transistors takes its input's by the upper. What stands
+    on the node beside the coil and has no more than three nets (a diode, a transistor, a converter of three pins) has its other
+    end there, and else the chip, by a pin called OUT; from it to the nearest capacitor to ground on that face, no more than
+    REACH_MM away. Never a net that a coil of the chip leads to: behind the coil the current is smooth, and the pin there senses it"""
+    from list_nets import board_grounds
+    from paste_apertures import pad_on_copper_side
+    from placement.emc_roles import pin_function_name
+    from placement.groups import is_decoupling_cap
+    grounds, ids, caps, smooth, out = board_grounds(pcb), {n.name: i for i, n in pcb.nets.items()}, {}, {}, {}
+    ground = {i for i, n in pcb.nets.items() if n.name in grounds}
+    for ref, fp in sorted(pcb.footprints.items()):
+        if nodes and is_decoupling_cap(fp, ref) and any(p.net_id in ground for p in fp.pads):
+            for p in fp.pads:
+                caps.setdefault(p.net_id, []).append(p)
+    for node in nodes:
+        smooth.setdefault(node['part'], {0, *ground, *(ids[n['net']] for n in nodes)}).update(p.net_id for p in pcb.footprints[node['inductor']].pads)
+    for node in nodes:
+        chip, few, rows = node['part'], lambda ref: len({p.net_id for p in pcb.footprints[ref].pads if p.net_id}) <= 3, []    # noqa: E731
+        for ref in [*(r for r in node['parts'] if r != node['inductor'] and few(r)), chip]:
+            for p in pcb.footprints[ref].pads if not (ref == chip and rows) else ():
+                if p.net_id in smooth[chip] or p.net_id not in caps or p.pad_type == 'np_thru_hole' \
+                        or not (few(ref) or re.match(r'P?V?OUT\d*$', pin_function_name(p) or '')):
+                    continue
+                for face in (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1]):
+                    far = min(((round(shape(p).distance(shape(q)), 3), k) for k, q in enumerate(caps[p.net_id])
+                               if q.component_ref != ref and pad_on_copper_side(p, face) and pad_on_copper_side(q, face)), default=None)
+                    if far and far[0] <= REACH_MM:
+                        rows.append((far[0], p.net_id, face, ref, far[1]))
+        for _d, net_id, face, ref, k in sorted(rows)[:1]:
+            pins = [p for p in pcb.footprints[ref].pads if p.net_id == net_id and p.pad_type != 'np_thru_hole' and pad_on_copper_side(p, face)]
+            out.setdefault((net_id, face, ref), (net_id, face, ref, pins, caps[net_id][k]))
     return list(out.values())
 
 

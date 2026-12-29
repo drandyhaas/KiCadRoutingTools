@@ -1540,7 +1540,8 @@ def way_round(one, other, stands, room: float, field):
 def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
     """The short ways a converter's current takes on the face its parts stand
     on: from its switching pads (or a transistor's, and its diode's) to the
-    coil; from the capacitor at its input to its pins there; and from the coil to
+    coil; from the capacitor at its input to its pins there (of one that steps up,
+    from the capacitor at its output to the pad that feeds it); and from the coil to
     the nearest pad of what it feeds. Each is closed
     to the tracks and vias of every other net and kept CLEARANCE from them. The
     whole current goes there, and a designer draws these before any signal
