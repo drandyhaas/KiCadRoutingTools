@@ -105,9 +105,8 @@ def what_is_held(td):
     marked, plain = of(board(td, 'marked', plain=False)), of(board(td, 'plain'))
     on_record = of(board(td, 'on_record', record={'J1': WHY}))
     ok('nothing at a row of plain pads', plain == {}, plain)
-    fingers = on_record.pop('finger', 0)       # (KiCad's own has these where its fingers reach the board's edge; these end 1.4 mm short of it)
     ok('on record its strip is held as the edge that KiCad marks', on_record == marked and marked.get('column') == 4, (on_record, marked))
-    ok("... and each of its fingers closed to vias, the screw's hole left out", fingers == 4, fingers)
+    ok("... and each of its fingers closed to vias, the screw's hole left out", on_record.get('finger') == 4, on_record)
 
 
 def in_the_strip(path):

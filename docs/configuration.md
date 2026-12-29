@@ -1452,6 +1452,12 @@ settings: no via of any net in a finger or between two, no track of another net 
 socket's springs wipe there, and the edge is ground off at a slant. `check_drc` reports what lies in
 it as `keepout`.
 
+**The pads a spring pin presses on**, the target of a programming cable, are contacts too, wherever on
+the board they lie: no via of any net stands in one or on its rim, for its hole is just where the pin
+lands. KiCad has the pad type `connect` for them. The land round a screw's hole has the same type and
+may have vias, as designers put them there, and so may a pad that takes solder
+(`net_keepouts.derive_contact_pads`; `check_drc` reports a via in one as `keepout`).
+
 **Which parts are such an edge.** KiCad says it of its own footprints by the type of their pads
 (`connect`), and every step knows those. M.2, SODIMM and cartridge edges are mostly drawn with
 plain pads, and then nothing on the board says it: a connector soldered at the edge has the same

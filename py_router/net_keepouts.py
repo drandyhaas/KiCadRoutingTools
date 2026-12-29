@@ -39,7 +39,8 @@ An `edge_clearance` rule that binds some nets harder than others (#1678,
 lowest floor over the nets, and a net above it gets the rest while it routes.
 
 Four kinds come from the board itself, with no rule to name them: a card edge's
-finger strip (#1116, #2022, `derive_mating_keepouts`), the room round a bare hole on
+finger strip and the pads a spring pin presses on (#1116, #2022,
+`derive_mating_keepouts`), the room round a bare hole on
 the layers without the pad it stands in (`derive_hole_rings`), the openings drawn in
 the solder mask, each for its own pads' nets (`derive_mask_openings`), and the
 straight ways between a converter and its coil (`derive_converter_ways`), which are
@@ -964,9 +965,10 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
     leave the finger. [] when the board has no such footprint.
 
     The outline and shape tests are what separate a mating edge from the
-    other unassembled pad footprints the two predicates accept -- a
-    Tag-Connect or pogo-pin target, touch pads, solder pads, an SMD header --
-    where human boards do drop vias. Distance alone cannot: over the corpus
+    other unassembled pad footprints the two predicates accept: touch pads,
+    solder pads, an SMD header, where human boards do drop vias, and the
+    target of a cable's spring pins, whose pads `derive_contact_pads` holds.
+    Distance alone cannot: over the corpus
     a real edge's fingers stand up to 1.0 mm from the outline (Zorro3) and a
     Tag-Connect at the edge stands 1.0 mm from it too. A finger is a strip
     (`_elongated_fingers`), a pogo target a dot."""
@@ -997,9 +999,40 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
                 continue
             out.append({'name': f"contact finger {ref}.{p.pad_number}", 'rule': None,
                         'polygon': pad_outline_polygon(p), 'holes': [],
-                        'layers': {l for l in p.layers if l in copper} or set(copper),
+                        'layers': {l for l in p.layers if l in copper} or set(copper), 'ref': ref,
                         'tracks_allowed': True, 'vias_allowed': False, 'nets': names})
     return out
+
+
+def contact_pads(fp) -> list:
+    """The pads of a footprint that something presses on and nothing is soldered
+    to: KiCad has a pad type for them, `connect` -- the targets of a programming
+    cable's spring pins, a card's fingers. It draws the land round a screw's hole
+    with the same type: a pad with a hole of its own part in it is that."""
+    from check_pads import pad_outline_polygon
+    from obstacle_map import point_in_polygon
+    pads = [p for p in fp.pads if p.pad_type == 'connect' and not p.drill and not any('Paste' in l for l in p.layers)]
+    holes = [(p.global_x, p.global_y) if p.hole_x is None else (p.hole_x, p.hole_y) for p in fp.pads if p.drill] if pads else ()
+    return [p for p in pads if not any(point_in_polygon(x, y, pad_outline_polygon(p)) for x, y in holes)]
+
+
+def derive_contact_pads(pcb_data, fingers=None) -> List[dict]:
+    """One via-only region per contact pad (`contact_pads`) of a part that is no
+    card's edge, which `derive_contact_fingers` holds: a hole in the pad, or a
+    via's rim on it, is what the spring pin lands on. The router dropped its vias
+    there as in any pad: 32 on 16 of the 46 boards of the corpus with such pads,
+    where their designers have 2 on one. FINGERS: what derive_contact_fingers
+    gave, where it is at hand."""
+    from check_pads import pad_outline_polygon
+    held = {ko['ref'] for ko in (derive_contact_fingers(pcb_data) if fingers is None else fingers)}
+    names = frozenset(n.name for nid, n in pcb_data.nets.items() if nid and n.name)
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
+    return [{'name': f"contact pad {ref}.{p.pad_number}", 'rule': None,
+             'polygon': pad_outline_polygon(p), 'holes': [],
+             'layers': {l for l in p.layers if l in copper} or set(copper), 'ref': ref,
+             'tracks_allowed': True, 'vias_allowed': False, 'nets': names}
+            for ref, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()) if ref not in held
+            for p in contact_pads(fp) if p.size_x > 0 and p.size_y > 0]
 
 
 def _strip_footprints(pcb_data):
@@ -1336,13 +1369,15 @@ def derive_finger_bands(pcb_data) -> List[dict]:
 
 def derive_mating_keepouts(pcb_data) -> List[dict]:
     """The keep-outs a mating edge connector's geometry makes, with no rule
-    to name them: no via in a contact finger (#1116) and no copper in the
+    to name them: no via in a contact finger (#1116) nor in a pad a spring pin
+    presses on (`derive_contact_pads`), and no copper in the
     finger strip but a finger's own entry (#2022). One list for every
     derivation site -- `design_rules.install_design_rules` and the KiCad
     oracle's own re-parse (kicad_oracle), which re-derived only the rules
     file's keep-outs and so welded GND through the strip and dropped a via in
     two fingers at once."""
-    return derive_contact_fingers(pcb_data) + derive_finger_bands(pcb_data)
+    fingers = derive_contact_fingers(pcb_data)
+    return fingers + derive_contact_pads(pcb_data, fingers) + derive_finger_bands(pcb_data)
 
 
 def derive_hole_rings(pcb_data) -> List[dict]:

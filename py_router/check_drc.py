@@ -7398,13 +7398,15 @@ def _accept_inherited(rows, inherited, violations, accepted):
 
 def contact_finger_areas(pcb_data):
     """The via-only regions over an edge connector's contact fingers
-    (#1116), as `keepout_census` reads an area: the regions the router keeps
-    vias out of (`net_keepouts.derive_contact_fingers`), so the router and
-    this grade cannot disagree about which pad is a finger. [] when the board
-    has none."""
-    from net_keepouts import derive_contact_fingers
+    (#1116) and the pads a spring pin presses on, as `keepout_census` reads
+    an area: the regions the router keeps vias out of
+    (`net_keepouts.derive_contact_fingers`, `derive_contact_pads`), so the
+    router and this grade cannot disagree about which pad is one. [] when the
+    board has none."""
+    from net_keepouts import derive_contact_fingers, derive_contact_pads
+    fingers = derive_contact_fingers(pcb_data)
     return [dict(ko, in_footprint=True, contact_finger=True)
-            for ko in derive_contact_fingers(pcb_data)]
+            for ko in fingers + derive_contact_pads(pcb_data, fingers)]
 
 
 def finger_band_areas(pcb_data):
@@ -7524,7 +7526,8 @@ def _mask_opening_pass(pcb_data, matching_net_ids, baseline_pd, accepted, quiet)
 def _finger_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
                  violations, accepted, tol, quiet):
     """#1116: a via whose copper reaches into an edge connector's contact
-    finger, as a `keepout` row (`contact_finger` True) -- a drilled hole in
+    finger or a pad a spring pin presses on, as a `keepout` row
+    (`contact_finger` True) -- a drilled hole in
     the plating the socket wipes against. No net is exempt, its own
     included: KiCad sees a same-net via in a same-net pad as legal copper,
     so this is check_drc's own finding, on kicad_drc_compare's keep-out
@@ -7545,7 +7548,7 @@ def _finger_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
     n_viol, n_inh = _accept_inherited(rows, inherited, violations, accepted)
     if quiet or not rows:
         return
-    print("Vias in an edge connector's contact fingers: %d (violations), "
+    print("Vias in contact pads (an edge connector's fingers, a spring pin's targets): %d (violations), "
           "%d inherited from --baseline (accepted)%s" % (
               n_viol, n_inh,
               '; pass --baseline <input board> to accept the vias the board '
@@ -11769,7 +11772,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                             print(f"    Seg: ({v['seg_loc'][0]:.2f},{v['seg_loc'][1]:.2f})-({v['seg_loc'][2]:.2f},{v['seg_loc'][3]:.2f})")
                         elif v.get('contact_finger'):
                             print(f"  Via:{v['net1']} in {v['area']} "
-                                  f"(no via in an edge connector's mating copper)")
+                                  f"(no via in a pad that something is pressed on, not soldered to)")
                         else:
                             print(f"  Via:{v['net1']} in keep-out rule area {_an} "
                                   f"(vias not allowed)")
