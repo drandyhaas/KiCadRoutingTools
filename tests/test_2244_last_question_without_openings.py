@@ -22,6 +22,7 @@ TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TESTS_DIR)
 sys.path.insert(0, os.path.join(os.path.dirname(TESTS_DIR), 'py_router'))
 import run_utils                                                # noqa: E402
+from kicad_oracle import find_kicad_cli                         # noqa: E402
 from synth import RoutingBoard                                  # noqa: E402
 
 RULES = dict(fine=dict(track=0.127, clearance=0.15, via=0.45, drill=0.2, h2h=0.2),
@@ -84,7 +85,7 @@ def route(src, dst, r):
 
 def drc(path):
     """(copper and mask faults by kind, open), or None without kicad-cli"""
-    cli = os.environ.get('KICAD_CLI') or shutil.which('kicad-cli')
+    cli = os.environ.get('KICAD_CLI') or find_kicad_cli(warn=False)
     if not cli:
         return None
     subprocess.run([cli, 'pcb', 'drc', '--format', 'json', '-o', path + '.json', path], capture_output=True)
@@ -110,8 +111,8 @@ def main():
                 print(f'   SKIP 1. {tag}: no kicad-cli')
             else:
                 check(not got[1] and set(got[0]) == {'solder_mask_bridge'}, f'1. {tag}: joined: {got}')
-    print(f'{len(BAD)} failed' if BAD else 'all passed')
-    return 1 if BAD else 0
+    print(f'{len(BAD)} failed' if BAD else 'not run: no kicad-cli' if None in res else 'all passed')
+    return 1 if BAD else 77 if None in res else 0
 
 
 if __name__ == '__main__':

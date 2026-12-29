@@ -14,7 +14,6 @@ and a track laid right under the text ran over the tail of a slash: bare copper,
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,13 +23,14 @@ sys.path.insert(0, TESTS_DIR)
 sys.path.insert(0, os.path.join(os.path.dirname(TESTS_DIR), 'py_router'))
 import run_utils                                                # noqa: E402
 from synth import RoutingBoard                                  # noqa: E402
+from kicad_oracle import find_kicad_cli                         # noqa: E402
 from mask_artwork import extract_mask_artwork                   # noqa: E402
 
 RULES = dict(fine=dict(track=0.127, clearance=0.15, via=0.45, drill=0.2, h2h=0.2),
              hostile=dict(track=0.2, clearance=0.2, via=0.6, drill=0.3, h2h=0.25))
 KINDS = {'clearance', 'shorting_items', 'tracks_crossing', 'hole_clearance', 'track_width', 'copper_edge_clearance',
          'solder_mask_bridge'}
-CLI = os.environ.get('KICAD_CLI') or shutil.which('kicad-cli')
+CLI = os.environ.get('KICAD_CLI') or find_kicad_cli(warn=False)
 BAD = []
 
 
@@ -146,7 +146,7 @@ def routed(td, tag, r):
 def main():
     if not CLI:
         print('SKIP: no kicad-cli')
-        return 0
+        return 77                   # (run_all's word for a test that did not run)
     with tempfile.TemporaryDirectory() as td:
         boxes(td)
         for tag, r in RULES.items():
