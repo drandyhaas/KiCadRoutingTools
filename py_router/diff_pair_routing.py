@@ -4792,6 +4792,8 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                         if _split1303 is None or _sp[1] > _split1303[1]:
                             _split1303 = _sp
                         continue
+                    if _hole_spread_uncouples(all_segs, _cur_s, p_net_id, n_net_id, config):
+                        continue
                     _sc = _joint_score(_cur_s, _cur_v)
                     if _best_joint is None or _sc < _best_joint[0]:
                         _best_joint = (_sc, _cur_s, _cur_v)
@@ -5722,17 +5724,17 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
 SEAM_SPLIT_SHARE = 0.5
 
 
-def seam_coupling(segs, p_net_id, n_net_id):
+def seam_coupling(segs, p_net_id, n_net_id, max_gap=None):
     """#1303: (alongside mm, route mm) of a seam re-ask's copper: the length
     of P and N side by side -- KiCad's coupling geometry
     (`net_queries.diff_pair_coupling`): parallel facing spans on one layer, at
-    any distance, as KiCad counts them when the board sets no maximum gap --
-    and the route's length, max(P, N). No obstruction test: a candidate is not
+    any distance (or up to MAX_GAP), as KiCad counts them when the board sets no
+    maximum gap -- and the route's length, max(P, N). No obstruction test: a candidate is not
     on the board. Distance is the re-ask score's business (`_split_len`)."""
     from net_queries import diff_pair_coupling
     p_tracks = [s for s in segs if s.net_id == p_net_id]
     n_tracks = [s for s in segs if s.net_id == n_net_id]
-    c = diff_pair_coupling(None, p_net_id, n_net_id, None, None,
+    c = diff_pair_coupling(None, p_net_id, n_net_id, None, max_gap,
                            p_tracks=p_tracks, n_tracks=n_tracks,
                            obstruction=False)
 
@@ -5779,6 +5781,24 @@ def seam_splits_pair(base_segs, cand_segs, p_net_id, n_net_id, config):
     if c_share >= SEAM_SPLIT_SHARE * b_share:
         return None
     return b_share, c_share
+
+
+def _hole_spread_uncouples(base_segs, cand_segs, p_net_id, n_net_id, config):
+    """Does a #444 re-ask leave a coupled pair standing apart, where the hole
+    rule holds its vias wider than the clearance (`_own_hole_floor`)? The
+    single-ended re-ask runs on from via to via at the vias' distance, past
+    what reads coupled, and in a narrow channel no later pass brings the two
+    together. Asked only there: at the clearance's own spacing the same test
+    refuses good re-asks (`seam_splits_pair`)."""
+    if _own_hole_floor(config, p_net_id, n_net_id) <= config.pair_clearance(p_net_id, n_net_id, None, kind='stack'):
+        return False
+    from diff_pair_custody import COUPLED_GAP_FACTOR, coupled_floor_mm, meets_coupled_floor
+    gap = config.diff_pair_gap
+    floor = coupled_floor_mm(config.track_width, gap)
+
+    def coupled(segs):
+        return meets_coupled_floor(*seam_coupling(segs, p_net_id, n_net_id, COUPLED_GAP_FACTOR * gap), floor)
+    return coupled(base_segs) and not coupled(cand_segs)
 
 
 def pull_to_pair_gap(cand_segs, pcb_data, p_net_id, n_net_id, mover,
