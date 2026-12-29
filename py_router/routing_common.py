@@ -310,8 +310,8 @@ def power_branch_ids(board, segments, power_names, input_file=None,
 def _current_tree(net_id, segments, vias, pads, zones, noncurrent, copper_layers=None):
     """The graph branch_segment_ids describes, cut at its bridges: (the net's tracks, their edges [(node, node, track index)],
     the piece a node is of (a function), the tree {piece: [(piece, edge index)]}, the pieces that are anchors, the piece of a
-    pad ('p', its index) or a pour ('z', its index), None where no track meets it) -- or None where the copper reads as
-    joining less than check_net_connectivity says"""
+    pad ('p', its index) or a pour ('z', its index), None where no track meets it) -- or None where the net has no track or
+    check_net_connectivity cannot read it"""
     import math as _math
     from collections import defaultdict
     segs = [s for s in segments if not getattr(s, 'graphic', False)]
@@ -470,20 +470,43 @@ def _current_tree(net_id, segments, vias, pads, zones, noncurrent, copper_layers
         chain = [('e', i, 0)] + [k for _t, k in sorted(cuts.get(i, ()))] + [('e', i, 1)]
         for a, b in zip(chain, chain[1:]):
             edges.append((a, b, i))
-    # Guard: the copper graph joins the pads at least as check_connected's does
+    # WHAT check_connected JOINS AND THE READING ABOVE MISSED is joined as its graph says: two pads that touch, two tracks that cross, a
+    # wide track's side on a pad. (Of 4301 supplies and outputs of finished boards 55 had such a joint. One unread, and the whole net had
+    # no tree: none of its tracks was drawn as wide as it could be of use, 113 pads of a supply on 0.3 mm)
     try:
         from check_connected import check_net_connectivity
-        ref = check_net_connectivity(net_id, segs, vias, pads, [])
-        tmp = dict(parent)
-        for a, b, _i in edges:
-            join(a, b)
-        mine = {find(('p', k)) for k in range(len(pads))}
-        parent.clear()
-        parent.update(tmp)
-        if len(mine) > max(1, ref.get('num_components') or 1):
-            return None
+        graph = check_net_connectivity(net_id, segs, vias, pads, [], return_graph=True)['graph']
     except Exception:                                            # noqa: BLE001
         return None
+    whose, beside, whole = {}, defaultdict(list), dict(parent)
+    for i in range(len(segs)):
+        whose[2 * i], whose[2 * i + 1] = ('e', i, 0), ('e', i, 1)
+    whose.update({n: ('p', k) for k, n in graph['pad_index_repr'].items()})
+    whose.update({n: ('v', k) for k, ns in graph['via_point_ids'].items() for n in ns})
+    for a, b in graph['edges']:
+        beside[a].append(b)
+        beside[b].append(a)
+    todo = list(whose)
+    for a in todo:                    # (a point of its own, a pad's on another layer, is the item's that it hangs on)
+        for b in beside[a]:
+            if b not in whose:
+                whose[b] = whose[a]
+                todo.append(b)
+
+    def root(a):
+        while whole[a] != a:
+            whole[a] = whole[whole[a]]
+            a = whole[a]
+        return a
+    for a, b, _i in edges:
+        whole[root(a)] = root(b)
+    for a, b in graph['edges']:
+        a, b = node(whose[a]), node(whose[b])
+        whole.setdefault(a, a)
+        whole.setdefault(b, b)
+        if root(a) != root(b):
+            whole[root(a)] = root(b)
+            join(a, b)
     # Where a pour joins: vias, current pads, a track's free end
     incid = defaultdict(int)
     for a, b, _i in edges:

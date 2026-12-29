@@ -10,7 +10,8 @@ at it, or at a signal's.
 1. HOW WIDE A TRACK CAN BE OF USE (rail_widths.useful_widths): what the pads on the side that takes less take, each its short
    side, up to the 3 mm where the table of widths ends. The trunk before a fork takes both branches, but no more than one part
    can bring in; a capacitor's and a pull-up's pad take none, so the way to one alone is of no use; a pour takes any, and a
-   track inside one of its net is left out. WHO CARRIES A CURRENT is told by the circuit and not by the first letter of a
+   track inside one of its net is left out. No joint of the net goes unread, two pads that touch and two tracks that cross:
+   one that did left the whole net at what was asked. WHO CARRIES A CURRENT is told by the circuit and not by the first letter of a
    reference: a fuse called R11, plugs called X4, CN1 and CON1, a net tie, the resistor a current is measured by, a pin PVIN
    typed as an input; and no capacitor array called CN3, no gate of a transistor whose source does;
 2. such a line is drawn that wide, though 0.3 was asked, a supply's of a wide class too, and no signal's is; a load's line of
@@ -161,6 +162,18 @@ def main():
         b.seg(15, 15, 25, 15, 'VBUS')
         got = useful(b, td)
         ok(got == {('VBUS', 5.0, 15.0): 1.6, ('VBUS', 15.0, 15.0): 0.8, ('VBUS', 15.0, 25.0): 0.8}, f'1. the trunk of a fork takes both branches -- {got}')
+        b = line()                                              # (a second line of the net crosses the first, and no track ends there)
+        for ref, y in (('J2', 5), ('F2', 25)):
+            b.pad(ref, 15, y, 'VBUS', sx=1.2, sy=1.2)
+        b.seg(15, 5, 15, 25, 'VBUS')
+        got = useful(b, td)
+        ok(got == {('VBUS', 5.0, 15.0): 3.0, ('VBUS', 15.0, 5.0): 1.2}, f'1. two tracks of the net that cross: past the crossing it brings what 3 mm take, 3 and 1.2 -- {got}')
+        b = RoutingBoard(w=40, h=30)                            # (two long pads end to end: they touch by their short sides, and the track leaves from the first)
+        for ref, x, y, sx, sy in (('J1', 5, 15, 1.5, 3.0), ('J2', 5, 12.02, 1.0, 3.0), ('F1', 25, 15, 3.0, 3.0)):
+            b.pad(ref, x, y, 'VBUS', sx=sx, sy=sy)
+        b.seg(5, 15, 25, 15, 'VBUS')
+        got = useful(b, td)
+        ok(got == {('VBUS', 5.0, 15.0): 2.5}, f'1. two pads of 1.5 and 1 mm that touch: what both take, 2.5 -- {got}')
         b = line()
         b.pad('D9', 20, 25, 'LIT')
         for ref, x, y, far, value in (('C1', 15, 20, 'GND', '1u'), ('R1', 20, 20, 'LIT', '330')):
