@@ -517,14 +517,19 @@ class AutorouteTab(wx.Panel):
     def is_busy(self):
         return self.is_running() or self._apply_pending
 
-    def run_for_plan(self, given=None):
+    def run_for_plan(self, given=None, same_net_pad_clearance=None):
         """The plan executor's invoke: the chain's last steps (--finish) on
         the board the plan has routed; when they end, their result is applied
         with no question asked and the step marked produced. GIVEN: the board
-        as it was before the plan, whose tracks stay as they are drawn."""
+        as it was before the plan, whose tracks stay as they are drawn.
+        SAME_NET_PAD_CLEARANCE: the step's own value (#581); None sends no
+        flag, so the board's recorded value holds."""
         from .gui_utils import PLAN_STEP_PRODUCED
         setattr(self, PLAN_STEP_PRODUCED, False)
-        self._plan_run = self.run(['--finish', *(['--given', given] if given else [])])
+        extra = ['--finish', *(['--given', given] if given else [])]
+        if same_net_pad_clearance is not None:
+            extra.append(f'--same-net-pad-clearance={same_net_pad_clearance}')
+        self._plan_run = self.run(extra)
 
     def _snapshot(self, workdir):
         """Write the board to WORKDIR/input.kicad_pcb with its project

@@ -5130,12 +5130,13 @@ def main():
                          'the time a signal takes, and the two lines of each fast '
                          'differential pair. A board with none of them has no such step')
     ap.add_argument('--same-net-pad-clearance', type=float, default=None, metavar='MM',
-                    help='edge-to-edge clearance (mm) every step keeps between its '
+                    help='edge-to-edge clearance (mm) the steps keep between their '
                          'vias and same-net SMD pads and paste openings (#581): > 0 '
-                         'is no via-in-pad, -1 allows it whatever the board '
-                         'has recorded. A chip fan-out can still set a via under '
-                         'a paste opening (FAB NOTE in the step logs). Recorded in the output, never in the '
-                         'input (default: the recorded value, else -1)')
+                         'is no via-in-pad, -1 allows it whatever the board has '
+                         'recorded. Thermal arrays under an exposed pad are exempt '
+                         '(#2063). A QFN or BGA fan-out can set a via under a nearby '
+                         'part\'s paste and does not guarantee the gap. Recorded in '
+                         'the output (default: the recorded value, else -1)')
     ap.add_argument('--write-fill', action='store_true',
                     help='write the shipped board with its zones FILLED (KiCad\'s own '
                          'ZONE_FILLER, needs KiCad\'s python), so it reads no phantom '
