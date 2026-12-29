@@ -9,8 +9,9 @@ the board is etched; of 468 boards 23 designers pour as near. And a pin soldered
 heat of the iron away before its far end melts. So the last step on a finished board, after all that lays copper, changes the pours of its
 grounds (--net: of these nets), those the board GIVEN has not. No track, no via and no other net's pour changes.
 
-- DISTANCE: each stands DISTANCES off the other nets, the farthest at which KiCad's own fill leaves no net open that was joined and gives
-  up no piece of the ground (lost): a finger between two lines, an area that hung on one neck. Where one layer alone needs it nearer, that
+- DISTANCE: each stands DISTANCES off the other nets, the farthest at which KiCad's own fill leaves no net open that was joined, gives
+  up no piece of the ground (lost): a finger between two lines, an area that hung on one neck, and stands nowhere nearer than it is to: of
+  two pads on one place it stands off one alone, by the clearance that one has of its own. Where one layer alone needs it nearer, that
   one goes as far as it can by itself. A net class, a rule or a pad's own clearance that asks more holds it farther off as ever, and on a layer
   with a track that is as wide as it is for a gap to the ground beside it (pour_last.made_for_a_gap) it goes no farther than that gap.
 - SPOKES: a plated hole is joined by spokes SPOKE wide over that one of GAPS at which the fewest holes have to stay solid, the widest of
@@ -34,6 +35,7 @@ import re
 import shutil
 import sys
 import tempfile
+from collections import Counter
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
@@ -117,20 +119,21 @@ class Said:
     """what KiCad says of the board's TEXT, standing beside BOARD, by one run of its check, which fills the pours: `open`, how many links it misses (None: no KiCad),
     `islands` {layer: [polygon]}, the fill of NETS, and `starved` {(x, y)}, the pads it names for fewer spokes than LEAST, or than the project or a rule asks; a spoke that ends
     in a piece of the pour with nothing else on it does not count there; `loose` [{(x, y)}], the pads that each missing link of theirs ends at (a hole none of whose spokes finds the
-    pour is no starved one to KiCad, but one that is not joined); `ends` {layer, by the board's word for it: whether it is a pad or a track that a missing link of theirs ends at there, and not the pour alone}.
+    pour is no starved one to KiCad, but one that is not joined); `ends` {layer, by the board's word for it: whether it is a pad or a track that a missing link of theirs ends at there, and not the pour alone};
+    `near` {layer, by that word: how often their pour stands nearer to other copper than it is to, but for another pour's}, where NEAR asks for it: that check takes KiCad longer.
     `asked` counts the runs. Of two pours that lie over each other KiCad fills the lower one before it has the upper one now and then (one run of twenty on such a board, 10.0.6),
     and both over the whole layer: such an answer is none, and it is asked again"""
     asked = 0
 
-    def __init__(self, text, board, nets):
+    def __init__(self, text, board, nets, near=False):
         for _again in range(3):
-            self.open, self.islands, self.starved, self.loose, self.ends, self._ground, self._others = None, {}, set(), [], {}, {}, []
-            self._ask(text, board, nets)
+            self.open, self.islands, self.starved, self.loose, self.ends, self.near, self._ground, self._others = None, {}, set(), [], {}, Counter(), {}, []
+            self._ask(text, board, nets, near)
             if not any(self.ground(layer).contains(p) for layer, p in self._others):
                 return
         self.open = None
 
-    def _ask(self, text, board, nets):
+    def _ask(self, text, board, nets, near):
         from kicad_exact_fill import _effective_sibling
         from kicad_oracle import find_kicad_cli, quiet_checks, refilled_drc
         from shapely import Polygon
@@ -151,6 +154,8 @@ class Said:
                 said = json.load(f)
             asks = said['board']['design_settings']
             asks['rule_severities']['starved_thermal'] = 'error'
+            if near:
+                asks['rule_severities']['clearance'] = 'error'
             rules = asks.setdefault('rules', {})
             rules['min_resolved_spokes'] = max(LEAST, int(rules.get('min_resolved_spokes') or 0))
             with open(project, 'w', encoding='utf-8') as f:
@@ -164,6 +169,8 @@ class Said:
             except (OSError, ValueError):
                 return
         self.starved = {(round(i['pos']['x'], 2), round(i['pos']['y'], 2)) for v in found['violations'] if v['type'] == 'starved_thermal' for i in v['items']}
+        close = [[i['description'] for i in v['items']] for v in found['violations'] if v['type'] == 'clearance']
+        self.near = Counter(m[2] for its in close if not all(d.startswith('Zone') for d in its) for d in its for m in [re.match(r'Zone \[(.+?)\] on ([^,]+)', d)] if m and m[1] in nets)
         self.open = len(found['unconnected_items'])
         links = [v['items'] for v in found['unconnected_items'] if any(f'[{n}]' in i['description'] for i in v['items'] for n in nets)]
         self.loose = [{(round(i['pos']['x'], 2), round(i['pos']['y'], 2)) for i in its if re.search(r'\bpad\b', i['description'], re.I)} for its in links]
@@ -284,22 +291,25 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
         return text, {**did, 'left': 'no pour of the run on a ground net'}
     ids = {i for i, n in pcb.nets.items() if n.name in did['nets']}
     Said.asked = 0
-    ask = lambda text_: Said(text_, board, did['nets'])                                                      # noqa: E731
+    ask = lambda text_, near=False: Said(text_, board, did['nets'], near)                                    # noqa: E731
     say("The ground by KiCad's own fill...")
-    was = ask(text)
+    was = ask(text, near=True)
     if was.open is None:
         return text, {**did, 'left': 'no KiCad to fill it'}
     layers, chosen, thin = list(dict.fromkeys(l for _u, l, _c, _t in its)), {u: c for u, _l, c, _t in its}, {l: t for _u, l, _c, t in its}
     most, asks, stands, way = least_gaps(pcb, board), list(layers), {l: was for l in layers}, None
     holds = lambda run: run.open is not None and run.open <= was.open                                        # noqa: E731
+    words = {l: {l, *re.findall(r'\(\d+ "%s" \w+ "([^"]+)"' % re.escape(l), text)} for l in layers}          # (a board may have words of its own for its layers)
     # (what a layer gives up depends on its own distance alone: one fill tells it for all of them, and the next is asked for those alone that gave up something)
     for far in DISTANCES:
         had, way = way, {**chosen, **{u: max(c, min(far, most.get(l, far))) for u, l, c, _t in its if l in asks}}
         if way in (chosen, had):
             continue
         say('How far the ground may stand off...')
-        run = ask(drawn(text, way))
+        run = ask(drawn(text, way), near=True)
         gone = lost({l: was for l in asks}, run, {l: max(way[u] - c for u, l_, c, _t in its if l_ == l) for l in asks}, thin) if run.open is not None else asks
+        # (nor may the pour break the distance it is given: of two pads on one place KiCad's fill stands off one alone, and too near to the other where that one has a smaller clearance of its own)
+        gone = {*gone, *(l for l in asks if any(run.near[w] > was.near[w] for w in words[l]))}
         stands.update({l: run for l in asks if l not in gone})
         chosen.update({u: way[u] for u, l, _c, _t in its if l in asks and l not in gone})
         asks = [l for l in asks if l in gone]
@@ -331,7 +341,6 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
         # piece cut off that holds a pad)
         run = ask(drawn(text, chosen))
         if run.open is not None and not holds(run):
-            words = {l: {l, *re.findall(r'\(\d+ "%s" \w+ "([^"]+)"' % re.escape(l), text)} for l in layers}  # (a board may have words of its own for its layers)
             named = [l for l in layers if any(run.ends.get(w) for w in words[l]) or words[l] & set(run.ends) and cut_off(pcb, ids, l, run)]
             ways = [w for d in DISTANCES[1:] for w in [{u: max(c, min(chosen[u], d)) for u, _l, c, _t in its}] if w != chosen]
             near, run = next(((w, r) for w in ways for r in [ask(drawn(text, w))] if holds(r)), ({u: c for u, _l, c, _t in its}, was))

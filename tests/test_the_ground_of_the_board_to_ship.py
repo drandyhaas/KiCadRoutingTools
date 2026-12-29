@@ -23,7 +23,9 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
    as it is where no pour is the run's, and where there is no KiCad;
 10. in the chain (autoroute.finish_ground) its board ships only where it grades no worse;
 11. A LINE MADE FOR A GAP, an antenna's or one of a recorded coplanar gap: on its layer the ground stands no farther off than that, on the other as far as ever;
-12. one KiCad at a time, and none after the answer is known: a face that goes to 0.2 mm is not asked for at 0.15."""
+12. one KiCad at a time, and none after the answer is known: a face that goes to 0.2 mm is not asked for at 0.15;
+13. STACKED: two pads of another net on one place, one with a clearance of its own, 0.05 mm. KiCad's fill stands off that one alone, and 0.15 mm off is too near to the other
+    by KiCad's own check: that face stays as near as it was, the other goes to 0.25, and KiCad finds nothing on the board."""
 import contextlib
 import io
 import os
@@ -139,6 +141,18 @@ def main():
                 json.dump(d, open(pro, 'w', encoding='utf-8'))
             _t, _n, said = settled(path)
             check(f'11. {what}: its layer no farther than 0.2, the other as far as ever', said['distance'] == {'F.Cu': 0.2, 'B.Cu': 0.25}, said)
+        stacked = ('  (footprint "synth:SJ" (layer "F.Cu") (uuid "synth-sj") (at 15 15)\n    (property "Reference" "SJ" (at 0 -2 0) (layer "F.SilkS") (uuid "synth-sjr"))\n'
+                   + ''.join(f'    (pad "1" smd rect (at 0 0) (size 1.2 1.6) (layers "F.Cu" "F.Mask") (net 2 "T"){own} (uuid "synth-sj{k}"))\n' for k, own in enumerate((' (clearance 0.05)', ''))) + '  )\n')
+        path = written(at('stacked'), free, more=stacked)
+        _t, new, said = settled(path)
+        check('13. a face with two pads on one place stands no nearer to them than it is to', said['distance'] == {'F.Cu': 0.1, 'B.Cu': 0.25} and said['spokes'] and said['fills'] <= 6, said)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(new)
+        rows = GF.Said(new, path, ['GND'], near=True)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(new.replace(zone(new, 'F.Cu'), zone(new, 'F.Cu').replace('(clearance 0.1)', '(clearance 0.25)')))
+        close = GF.Said(open(path, encoding='utf-8').read(), path, ['GND'], near=True)
+        check('13. ...where KiCad finds nothing, and would have at 0.25', (dict(rows.near), dict(close.near)) == ({}, {'F.Cu': 1}), (rows.near, close.near))
         import kicad_oracle
         import threading
         at_once, most, real = [0], [0], kicad_oracle.refilled_drc
