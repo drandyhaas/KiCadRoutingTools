@@ -2293,12 +2293,16 @@ starts from its layout where that stage is run.
   tangent cuts, so a lane takes the **comfortable pitch**, a track more than
   the bar, wherever there is room); the bends; every neighbour short of that
   pitch, four times as steeply below halfway to the bar.
-- **The tangents lazy** (`lp_lazy`): the second pass's tangent cuts (a
-  column's length, a pitch, a via's room, each at several slopes) are most
-  of its rows and few of them bind. It is solved with those near binding at
-  the first pass's answer, then again with any its answer breaks, until it
-  breaks none: the whole LP's optimum, its tie-break making it one point. On
-  the two-end bus, 228 000 rows: two solves on 130 000, 40 s to 16 s.
+- **Its rows as they come to bind** (`lp_lazy.py`): few of them do -- a lane
+  is straight nearly everywhere, and of the eight tangents a column's length is
+  cut by at most two hold. The program is solved with the rows near binding at
+  a start (the first pass's answer for the second, the reference lines for the
+  first; a tangent of a length counts as near within 0.002 mm, any other row
+  within 0.05), then with those its answer breaks, until it breaks none: the
+  whole program's optimum, its tie-break making it one point. A round after the
+  first begins where the round before it ended, with that one's rows and basis,
+  each row known by what it says: where a repair moved a few lanes the solver is
+  there in a few steps.
 - **Turns:** a lane turns at most 45 degrees a column, a pair 45 degrees per
   turning run. A lane is bounded by the free interval its reference lies in,
   outside the arrays' pad boxes grown to the line their stubs end on (the
@@ -3617,7 +3621,7 @@ With nothing supplied, as on the benches:
 | `whole_movie.py`, `whole_movie_sound.py` | a film of one run on any number of layers, five minutes at most (colour for layers only: each copper layer its colour, apart by lightness as well as hue, a via a ring split in its two layers, every other meaning in greys and shapes; a legend of the board's stack-up), the ends to the copper: a cold open on the laid copper; for a bus step's run on its group's field, the group's ends (its buses, the lattices, its search run again from its recorded inputs and watched -- every state on the way to the one laid, compared with the run's by `--check` and kept as `trace_ends.json` -- and the field as laid), then one bus end to end -- its round's solve and geometry (the 2-D geometry too, where the loop ran it) run again under observation and filmed only where each writes what the chain wrote (`--check`: that comparison alone; a negotiated bus's first solve compared with its `solve.solo.json`, the coupled solve's plan then a scene of its own, and the negotiation from the step's records: every bus on one clock, the coupled solve's couplings, every bus laying its copper, all together on the merged board) -- the lay, its loop told plainly, the negotiation and every bus together, what the step lays last on the merged board (its router's nets, the ties, the starts of pairs no bus routes, the pairs' widths), and a closing on the board it hands on; of a group it follows the featured bus, whichever bus's run is named, each bus called as in the step's log (`U2-U3` from chip to chip) and another bus's lane of a line they share drawn as the copper in the way it is; `--sound` adds a sound track (`whole_movie_sound.py`): every scene narrated from the run's own numbers, effects on what the scenes draw and music, mixed by ffmpeg, the film's timeline fitted to the narration -- spoken by default in the neural Kokoro-82M voice `kokoro:am_puck` (installed into `~/.cache/krt_tts` and its weights fetched there on first use only; `whole_movie_sound.py --fetch` ahead of time), or `--voice NAME` a macOS `say` voice; without `--sound` the film is unchanged; `--short` cuts the run instead into a 30 s short of a few of its moments (a hook on the laid copper, the group's search, the taut strings, the solve's plans on the strings, the 2-D geometry's rounds, the snap, the lay last), each an excerpt of the film at one framing of the bus, chosen from the run's own records, cut on the pulse of the film's own music, with its effects at -14 LUFS and no words, captions or cards |
 | `plane_render.py` | a board drawn with its planes: each zone as KiCad fills it (its outline without KiCad's python), each (net, layer) its own colour at alpha, outlined thin black; the buses' tracks (route_bus summaries, or every net's) by layer over them, the arrays boxed, the page turned by quarter turns (`tests/test_622_plane_render.py`) |
 | `baseline_render.py` | boards of one bus drawn alike in a grid, to compare them by eye: the bus's nets by layer, every other net's copper grey |
-| `stage_cache.py`, `stage_memo.py`, `lp_memo.py`, `awx_settings.py`, `detmath.py` | the stage cache on disk, a harness's; a stage and an LP asked again in one process answered from memory; the settings every module reads by name; one answer per LP |
+| `stage_cache.py`, `stage_memo.py`, `lp_memo.py`, `lp_lazy.py`, `awx_settings.py`, `detmath.py` | the stage cache on disk, a harness's; a stage and an LP asked again in one process answered from memory; the geometry's LP solved on the rows that come to bind; the settings every module reads by name; one answer per LP |
 | `qfn_lattice.py`, `lattice_qfn.py`, `lattice_plan.py` | a row part's lattice by itself: the tool, the lanes laid on it, the plan of their order and layers ([above](#a-row-parts-lattice-qfn_latticepy-opt-in)) |
 | `served_pairs.py` | the ways out of the served arrays' differential pairs no bus routes: led out before the buses, or given a tooth after them ([above](#the-bus-step-on-a-real-board)) |
 | `chain_after_bus.py`, `chain_fanouts.py` | the rest of autoroute's chain on a board the step handed on; its plan and fanouts alone, which the step asks before it keeps a tie |
@@ -3975,9 +3979,8 @@ the Bus tab. It does not run from the start by default
 - **Units.** `rules.py`'s margins on `via_need`, `lane_min` and `end_keep`,
   the braid's planning distances the whole route starts from, and the snap's
   `W_DEV` are millimetres where they should be the rules' units.
-- **Speed.** Of the geometry's time, the LP in HiGHS is about 70% -- its first,
-  full pass 40%, the lazy second 30% -- and the islands' sides are another fifth,
-  most of it the Python of each island's reach.
+- **Speed.** Of the geometry's time, the LP in HiGHS is about 60% and the
+  islands' sides a seventh, most of that the Python of each island's reach.
 - **Memory.** `braid.py` pins HiGHS at import, which loads `scipy.optimize`
   in stages that solve no LP.
 - **Intra-pair skew:** nothing plans a pair's two legs to one length; a skew

@@ -24,18 +24,9 @@ give their room). The bench from BENCH / NETS / DEST (whole_ctx)."""
 import sys, json, math, collections, functools, time
 import awx_settings
 import numpy as np
-from scipy.optimize import linprog
-from scipy.sparse import coo_matrix, csr_matrix, hstack, vstack
-from types import SimpleNamespace
-try:
-    import scipy.optimize._highspy._core as _hs      # (scipy's own HiGHS, as linprog runs it, with its basis: lp_by_dual)
-    if not all(hasattr(_hs, a) for a in ('_Highs', 'HighsLp', 'HighsBasis', 'HighsBasisStatus', 'HighsModelStatus',
-                                         'MatrixFormat')):
-        _hs = None                                    # (a scipy whose binding lacks them: linprog, as before)
-except Exception:
-    _hs = None
+from scipy.sparse import coo_matrix
 import detmath
-import lp_memo
+from lp_lazy import NEAR, lp_by_dual, lp_lazy
 import whole_ctx
 import whole_frame
 import route_layers
@@ -59,6 +50,7 @@ K_MAX = whole_frame.SLOPE_MAX            # the steepest a lane runs to its spine
 W_LEN, W_BEND, W_COMF, W_HARD = 1.0, 3.0, 1.0, 1e4
 TANG = [0.0, 1.0, -1.0, 2.5, -2.5, 5.0, -5.0]
 LEN_T = [0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0]   # the slopes a column's added length is cut at
+NEAR_LEN = 0.002                         # mm: one of those is taken from the start where the start stands this near it, so close do they lie to one another
 # the tangent cuts under-state sqrt(1 + k^2) between their tangent points: the SLOPED ones are scaled by the set's own
 # worst ratio (the flat cut stays exact, so a flat pair is not over-held)
 _kk = np.linspace(0.0, K_MAX, 4001)
@@ -613,9 +605,9 @@ def build_and_solve(sides, prev=None):
         extra.append(cost)
         return nv + len(extra) - 1
 
-    lazy = []
+    near = []
 
-    def le(terms, b, elastic=None, tangent=False):
+    def le(terms, b, elastic=None, within=NEAR):
         r = len(rhs)
         for j, a_ in terms:
             rows.append(r); cols.append(j); vals.append(a_)
@@ -624,7 +616,7 @@ def build_and_solve(sides, prev=None):
             tags.append((e, elastic))
             rows.append(r); cols.append(e); vals.append(-1.0)
         rhs.append(b)
-        lazy.append(tangent)
+        near.append(within)
 
     bounds = {}
     orders = {}
@@ -716,7 +708,7 @@ def build_and_solve(sides, prev=None):
                             terms = [(ja, 1.0), (jb, -1.0)]
                             for (p1, p0) in sl:
                                 terms += [(p1, sep * be / (len(sl) * G)), (p0, -sep * be / (len(sl) * G))]
-                            le(terms, -sep * al, ('pitch', f, k, a, b, Ly), tangent=True)
+                            le(terms, -sep * al, ('pitch', f, k, a, b, Ly))
                     e = newvar(W_COMF * G)
                     le([(ja, 1.0), (jb, -1.0), (e, -1.0)], -(P_COMF + hw[a] + hw[b] + st_ + dk_))
                     # ...and steeper below the midpoint to the minimum: the tightest pairs are spread first
@@ -795,7 +787,7 @@ def build_and_solve(sides, prev=None):
                         for t0_, sc_ in tangents([(j1, j0)]):
                             al, be = sc_ / math.sqrt(1 + t0_ * t0_), sc_ * t0_ / math.sqrt(1 + t0_ * t0_)
                             terms = [(jb_, sg), (jm, -sg), (j1, sg * need * be / G), (j0, -sg * need * be / G)]
-                            le(terms, -need * al, ('via', f, k, n, nb), tangent=True)
+                            le(terms, -need * al, ('via', f, k, n, nb))
     for i, (f, n, cu, kc) in enumerate(vias):
         for (f2, m_, cu2, kc2) in vias[i + 1:]:
             ds = abs(FR[f]['s'](cu) - FR[f2]['s'](cu2)) if f2 == f else math.inf
@@ -880,7 +872,7 @@ def build_and_solve(sides, prev=None):
             d = newvar(W_LEN)
             for t_ in LEN_T:
                 r_ = math.sqrt(1 + t_ * t_)
-                le([(b, t_ / r_), (a, -t_ / r_), (d, -1.0)], -G * (1 / r_ - 1), tangent=True)
+                le([(b, t_ / r_), (a, -t_ / r_), (d, -1.0)], -G * (1 / r_ - 1), within=NEAR_LEN)
             if k > v['k0']:
                 p = var[(f, n, k - 1)]
                 d2 = newvar(W_BEND)
@@ -1018,22 +1010,15 @@ def build_and_solve(sides, prev=None):
     for j, b in bounds.items():
         bnd[j] = b
     tb = time.time()
-    lz = np.array(lazy, bool)
-    how = ''
-    if lz.any():
-        # (the tangents' rows LAZY, from the pass before -- its answer says which can bind -- or, in the first pass, from
-        # the pieces' reference offsets: lp_lazy. The first pass whole, a four-bus board's widest bus: 38 s; lazy, three
-        # solves on 197 000 of its 225 000 rows, 26 s, the same geometry)
-        xo = np.array([prev[inv[j]] if prev is not None and inv[j] in prev else PIECE[inv[j][:2]]['ref'](inv[j][2] * G)
-                       for j in range(nv)])
-        res, n_, na_ = lp_lazy(cost, Aub, np.array(rhs), bnd, lz, nv, xo)
-        how = f' ({n_} solve(s) on {na_} of them: the tangents lazy)'
-        if res.status != 0:
-            # (a lazy solve the solver could not finish: the whole LP, as it was asked)
-            log(f'  LP status {res.status} with the tangents lazy: {res.message} -- the whole LP')
-            res, how = lp_by_dual(cost, Aub, np.array(rhs), bnd), ''
-    else:
-        res = lp_by_dual(cost, Aub, np.array(rhs), bnd)
+    # (from the pass before, whose answer says which rows can bind -- in the first pass from the pieces' reference offsets)
+    xo = np.array([prev[inv[j]] if prev is not None and inv[j] in prev else PIECE[inv[j][:2]]['ref'](inv[j][2] * G)
+                   for j in range(nv)])
+    res, n_, na_ = lp_lazy(cost, Aub, np.array(rhs), bnd, np.array(near), nv, xo, 'first' if prev is None else 'second', list(var))
+    how = f' ({n_} solve(s) on {na_} of them)'
+    if res.status != 0:
+        # (a lazy solve the solver could not finish: the whole LP, as it was asked)
+        log(f'  LP status {res.status} with its rows lazy: {res.message} -- the whole LP')
+        res, how = lp_by_dual(cost, Aub, np.array(rhs), bnd), ''
     if res.status != 0:
         log(f'  LP status {res.status}: {res.message}')
         return None
@@ -1046,169 +1031,6 @@ def build_and_solve(sides, prev=None):
     log(f'  joint LP: {len(PIECE)} pieces, {nv} o-vars, {len(rhs)} rows{how}, build {tb - t0:.0f}s solve {time.time() - tb:.0f}s, '
         f'obj {res.fun:.1f}; elastic paid: ' + (', '.join(f'{k} {len(v)} (max {max(q[0] for q in v):.3f})' for k, v in paid.items()) or 'none'))
     return dict(o=o, paid=paid, vias=vias, orders=orders)
-
-
-IPM_ITERS = 500      # the interior point's iterations before the dual simplex takes over (it ends in 58-103 here)
-LAZY_NEAR = 0.1      # mm: a tangent's row taken from the start when the pass before's answer stands this near its bar
-LAZY_TOL = 1e-7      # a row broken by more than this (relative to its bar) is added
-
-
-def lp_lazy(c, A, b, bnd, lz, nv, xo):
-    """_lp_lazy (below), THE WHOLE LP ANSWERED ONCE IN THIS PROCESS (lp_memo): the same cost, rows, bars, bounds and
-    lazy rows asked again are given the answer they had, whatever the start `xo` -- the start chooses which rows are
-    taken first, never the optimum, which the tie-break makes one point. The last bus of a negotiated group asked its
-    loop's first pass, the very LP of its coupled plan's layout a minute before, from other reference offsets (the
-    other buses' lanes on its bench by then: 871 of 150 543 differed): other rows were taken first, no solve of the
-    two was the same to the solves' own memo, and 20 to 33 s were spent on an answer already held. (Solved again,
-    two coordinates of it came a rounding step, 6e-8 mm, from the first answer's: the geometry written was the same
-    file.) An answer the solver did not finish is not kept"""
-    A = A.tocsr()
-    k = lp_memo.key('lp_lazy', IPM_ITERS, LAZY_NEAR, LAZY_TOL, np.asarray(c, float), A, np.asarray(b, float),
-                    np.array([-np.inf if l_ is None else l_ for l_, _h in bnd], float),
-                    np.array([np.inf if h_ is None else h_ for _l, h_ in bnd], float), np.asarray(lz, bool), int(nv))
-    if lp_memo.held(k, 'lp_lazy'):
-        return lp_memo.solved(k, None, 'lp_lazy')
-    out = _lp_lazy(c, A, b, bnd, lz, nv, xo)
-    return lp_memo.solved(k, lambda: out, 'lp_lazy') if out[0].status == 0 else out
-
-
-def _lp_lazy(c, A, b, bnd, lz, nv, xo):
-    """lp_by_dual's LP with the rows `lz` (the tangent cuts: most of the second pass's rows, few of them binding) LAZY:
-    solved on the others and those of `lz` within LAZY_NEAR of binding at the start -- the pass before's offsets `xo`
-    (the first nv columns; in the first pass the pieces' reference offsets), each extra column at the least its tangents
-    there ask -- then again with every row its
-    answer breaks (and those near binding beside them), until it breaks none: then it is the whole LP's optimum, its
-    tie-break making that one point. The two-end USB and Ethernet bus's second pass, 228 000 rows: two solves on
-    130 000 of them, 40 s to 16 s, the same geometry. Each solve after the first starts from the one before's basis
-    (lp_by_dual's `warm`): the rows it adds are columns of the dual, so the answer before stays feasible there, and the
-    primal simplex goes on from it to the same optimum, within the solver's tolerances -- a DDR3 bus's second pass,
-    three solves on 175 000 of its 314 000 rows, 26 s. (res, solves, rows taken)"""
-    A = A.tocsr()
-    tol = LAZY_TOL * (1.0 + np.abs(b))
-    s_ = A[:, :nv] @ xo - b
-    Ae = A[:, nv:].tocoo()
-    m = lz[Ae.row] & (Ae.data < 0)
-    ex = np.zeros(A.shape[1] - nv)
-    np.maximum.at(ex, Ae.col[m], s_[Ae.row[m]] / -Ae.data[m])
-    near = lambda x_: (A @ x_ - b) > -LAZY_NEAR - tol
-    active = ~lz | near(np.concatenate([xo, ex]))
-    n_, warm = 0, None
-    while True:
-        n_ += 1
-        took = np.flatnonzero(active)
-        res = lp_by_dual(c, A[active], b[active], bnd, warm=warm)
-        if res.status != 0:
-            return res, n_, int(active.sum())
-        new = ((A @ res.x - b) > tol) & ~active
-        if not new.any():
-            return res, n_, int(active.sum())
-        active |= near(res.x) & ~active
-        warm = _widened(res.basis, took, np.flatnonzero(active)) if res.basis is not None else None
-
-
-def _widened(basis, was, now):
-    """lp_by_dual's basis of an LP on the rows `was`, for the same LP on the rows `now` (a superset): the dual's columns
-    are the rows taken, in their order, then the bounds' multipliers -- a row taken before keeps its column's status, a
-    new one's starts nonbasic at zero; the dual's rows (the LP's columns) keep theirs"""
-    cs, rs = basis
-    at = np.full(int(now[-1]) + 1, -1)
-    at[was] = np.arange(len(was))
-    q_ = at[now]
-    return np.concatenate([np.where(q_ >= 0, cs[np.maximum(q_, 0)], int(_hs.HighsBasisStatus.kLower)), cs[len(was):]]), rs
-
-
-def _highs_dual(cd, Aub, bub, Aeq, beq, warm=None):
-    """(the row duals of Aub's rows, of Aeq's, the basis (column, row statuses)) of min cd'y, Aub y <= bub, Aeq y = beq,
-    y >= 0 -- by HiGHS's interior point and crossover with linprog's own settings for 'highs-ipm' (the same answer bit
-    for bit), or, from the basis `warm` of the same model, by its primal simplex; None where it does not end optimal.
-    An LP solved before in this process on the same arrays is answered as it was (lp_memo)"""
-    A = vstack([Aub, Aeq]).tocsc()
-    return lp_memo.solved(lp_memo.key('highs_dual', IPM_ITERS, np.asarray(cd, float), A, bub, beq, Aub.shape[0],
-                                      None if warm is None else tuple(warm)),
-                          lambda: _highs_dual_run(cd, Aub, bub, Aeq, beq, A, warm), 'highs_dual')
-
-
-def _highs_dual_run(cd, Aub, bub, Aeq, beq, A, warm):
-    lp = _hs.HighsLp()
-    lp.num_col_, lp.num_row_ = A.shape[1], A.shape[0]
-    lp.col_cost_ = np.asarray(cd, float)
-    lp.col_lower_, lp.col_upper_ = np.zeros(A.shape[1]), np.full(A.shape[1], np.inf)
-    lp.row_lower_ = np.concatenate([np.full(Aub.shape[0], -np.inf), beq])
-    lp.row_upper_ = np.concatenate([bub, beq])
-    am = lp.a_matrix_
-    am.format_ = _hs.MatrixFormat.kColwise
-    am.num_col_, am.num_row_ = A.shape[1], A.shape[0]
-    am.start_, am.index_, am.value_ = A.indptr.astype(np.int32), A.indices.astype(np.int32), A.data.astype(float)
-    h = _hs._Highs()
-    h.setOptionValue('output_flag', False)
-    if warm is None:
-        h.setOptionValue('solver', 'ipm')
-        h.setOptionValue('ipm_iteration_limit', IPM_ITERS)
-        h.setOptionValue('simplex_iteration_limit', IPM_ITERS)
-    else:
-        h.setOptionValue('solver', 'simplex')
-        h.setOptionValue('simplex_strategy', 4)          # (primal: the warm basis is feasible, not yet optimal)
-    h.passModel(lp)
-    if warm is not None:
-        st_ = {int(s): s for s in (_hs.HighsBasisStatus.kLower, _hs.HighsBasisStatus.kBasic, _hs.HighsBasisStatus.kUpper,
-                                    _hs.HighsBasisStatus.kZero, _hs.HighsBasisStatus.kNonbasic)}
-        b_ = _hs.HighsBasis()
-        b_.col_status = [st_[v] for v in warm[0].tolist()]
-        b_.row_status = [st_[v] for v in warm[1].tolist()]
-        b_.valid = True
-        h.setBasis(b_)
-    h.run()
-    if h.getModelStatus() != _hs.HighsModelStatus.kOptimal:
-        return None
-    y = np.asarray(h.getSolution().row_dual)
-    b_ = h.getBasis()
-    return (y[:Aub.shape[0]], y[Aub.shape[0]:],
-            (np.array([int(s) for s in b_.col_status], np.int8), np.array([int(s) for s in b_.row_status], np.int8)))
-
-
-def lp_by_dual(c, A, b, bnd, warm=None):
-    """min c'x subject to A x <= b and the column bounds bnd, solved as its DUAL by the same solver (scipy's HiGHS
-    interior point) and x read back from the dual's multipliers: the same optimum. This LP has more rows than columns
-    and an elastic slack on most rows; its dual has a row per column, and every slack's is a plain inequality --
-    HiGHS's interior point takes it six times faster (K51 pass 2: 31 s, not 188). The LP has many optima; the dual
-    lands on one of them, as the primal does. `warm`: the basis of an earlier solve (_widened), started from by the
-    simplex; the answer carries `basis`, its own (None off scipy's HiGHS)"""
-    lo = np.array([-np.inf if l_ is None else l_ for l_, _h in bnd], float)
-    hi = np.array([np.inf if h_ is None else h_ for _l, h_ in bnd], float)
-    A = A.tocsc()
-    n = A.shape[1]
-    plain = (lo == 0) & ~np.isfinite(hi)                    # x >= 0 alone: its dual row an inequality
-    bj = np.flatnonzero(~plain)                             # the rest: an equality, a multiplier per finite bound
-    fl, fh = bj[np.isfinite(lo[bj])], bj[np.isfinite(hi[bj])]
-    AT = (-A.T).tocsr()
-    pos = np.full(n, -1)
-    pos[bj] = np.arange(len(bj))
-    U = coo_matrix((np.ones(len(fl)), (pos[fl], np.arange(len(fl)))), shape=(len(bj), len(fl)))
-    W = coo_matrix((-np.ones(len(fh)), (pos[fh], np.arange(len(fh)))), shape=(len(bj), len(fh)))
-    args = (np.concatenate([b, -lo[fl], hi[fh]]),)
-    kw = dict(A_ub=hstack([AT[plain], csr_matrix((int(plain.sum()), len(fl) + len(fh)))]).tocsr(), b_ub=c[plain],
-              A_eq=hstack([AT[bj], U, W]).tocsr(), b_eq=c[bj], bounds=(0, None))
-    x = np.zeros(n)
-    r = None
-    if _hs is not None and warm is not None:
-        r = _highs_dual(args[0], kw['A_ub'], kw['b_ub'], kw['A_eq'], kw['b_eq'], warm)
-    if _hs is not None and r is None:
-        r = _highs_dual(args[0], kw['A_ub'], kw['b_ub'], kw['A_eq'], kw['b_eq'])
-    if r is not None:
-        x[plain], x[bj] = -r[0], -r[1]
-        x = detmath.lp_round(x)
-        return SimpleNamespace(status=0, message='', x=x, fun=math.fsum(c * x), basis=r[2])
-    res = linprog(*args, **kw, method='highs-ipm', options={'maxiter': IPM_ITERS}) if _hs is None else None
-    if res is None or res.status != 0:
-        # ...an interior point that does not end -- zynq K18's pass 2 ran 2329 iterations in a minute and on for half an
-        # hour, residuals at 1e-15 and never declared optimal -- by the dual simplex: the same LP, one optimum
-        # (detmath.lp_tie_break), the same point after lp_round
-        res = linprog(*args, **kw, method='highs-ds')
-    if res.status == 0:
-        x[plain] = -res.ineqlin.marginals
-        x[bj] = -res.eqlin.marginals
-    x = detmath.lp_round(x)
-    return SimpleNamespace(status=res.status, message=res.message, x=x, fun=math.fsum(c * x), basis=None)
 
 
 ROOMLESS = {}
