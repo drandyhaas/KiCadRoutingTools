@@ -62,6 +62,11 @@ class InPours(ViaPlaces):
         return self.pcb.vias[-1]
 
 
+def least_apart(size, drill, hole_to_hole):
+    """(mm) the least distance of two vias of a grid (route_planes.array_sites). A via stands within half of it from its place in the grid, or not at all"""
+    return max(2 * size, drill + hole_to_hole)
+
+
 def wanted(pcb, size, drill, hole_to_hole):
     """[(net id, the layer the pad lies on, the copper of the pad or its panes, its name, the places its vias belong at)] of the pads of nets with a pour on another layer: a
     grid in the middle of each (route_planes.array_sites)"""
@@ -82,10 +87,10 @@ def wanted(pcb, size, drill, hole_to_hole):
     def ask(net_id, layer, pads, name, most=None):
         if pours.get(net_id, set()) - {layer}:
             its = unary_union([pad_copper(p) for p in pads])
-            (x0, y0, x1, y1), hull = its.bounds, its.convex_hull.buffer(-size / 2)
+            (x0, y0, x1, y1), room = its.bounds, its.buffer(-size / 2)
             sites = array_sites((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0 - size, y1 - y0 - size, size, drill, hole_to_hole, most=most)
-            # (a corner of the grid may lie a hair outside a pad with round corners: the via goes to the nearest place that is on it)
-            out.append((net_id, layer, its, name, [q for q in sites if hull.distance(Point(q)) <= 2 * GRID_MM]))
+            # (the grid lies over the pad's box, and a pad that is round, cut at a corner or turned 45 degrees does not fill it: a place counts where a via can stand on the metal near it)
+            out.append((net_id, layer, its, name, [q for q in sites if room.distance(Point(q)) <= least_apart(size, drill, hole_to_hole) / 2]))
     from shapely.geometry import Point
     hot = {}
     for p in converters.hot_pads(pcb, 0.0):
@@ -114,7 +119,7 @@ def more_vias(path, size, drill):
     from routing_utils import GRID_TIE_EPS
     pcb = parse_kicad_pcb(path)
     places = InPours.of_board(pcb, path, size, drill, GRID_MM)
-    apart, said, laid, drilled = max(2 * size, drill + places.config.hole_to_hole_clearance), [], [], {}
+    apart, said, laid, drilled = least_apart(size, drill, places.config.hole_to_hole_clearance), [], [], {}
     for fp in pcb.footprints.values():
         for p in fp.pads:
             if p.drill and p.net_id:

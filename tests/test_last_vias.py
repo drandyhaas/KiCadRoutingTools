@@ -12,7 +12,8 @@ KiCad's fill is handed in, so that the checks run without a KiCad.
 6. on record that the chip makes no heat: none;
 7. pour_last.py --via-size lays them once its ground is poured, and says it; autoroute hands it the board's via;
 8. a hole as far from another net's copper as the board has holes stand, where a narrow ring at the clearance leaves it nearer;
-9. none in the pads of a board that has on record that its vias stay off them (#581).
+9. none in the pads of a board that has on record that its vias stay off them (#581);
+10. a pad that does not fill its box, turned 45 degrees or with a side cut off: as many as stand wholly on its metal near the places of the grid.
 
     python3 tests/test_last_vias.py
 """
@@ -48,7 +49,7 @@ def main():
     from circuit_record import save_circuit
     from kicad_parser import parse_kicad_pcb
     from pad_vias import more_vias
-    from shapely.geometry import LineString, Point, box
+    from shapely.geometry import LineString, Point, Polygon, box
     td, real = tempfile.mkdtemp(prefix='last_vias_'), pour_guard.fill_islands
     n = [0]
     layers = ['F.Cu', 'F.Mask']
@@ -134,6 +135,21 @@ def main():
         d.setdefault('kicad_routing_tools', {})['same_net_pad_clearance'] = 0.2
         json.dump(d, open(pro, 'w', encoding='utf-8'))
         check('9. none in a pad that vias stay off, by the board\'s record', run(path)[1] == [])
+
+        # (3.5 mm square, turned: four places of the grid on it, eight more beside it. And one place on the cut pad, over a track on the back, the other beside its slant)
+        turned = T._pad('17', 'GND', 0, 0, 3.5, 3.5, layers).replace('(at 0 0)', '(at 0 0 45)')
+        said, new, _text = run(board(pads=[turned], vias=((104, 104),)))
+        half = 3.5 / 2 ** 0.5
+        metal = Polygon([(T.UX + half, T.UY), (T.UX, T.UY + half), (T.UX - half, T.UY), (T.UX, T.UY - half)])
+        check('10. turned 45 degrees: eight and more, each wholly on its metal', len(new) >= 8 and all(metal.covers(Point(v.x, v.y).buffer(v.size / 2 - 1e-6)) for v in new), f'{said}')
+        its = [(-1.1, -0.8), (1.1, -0.8), (0.2, 0.8), (-1.1, 0.8)]
+        cut = T._pad('17', 'GND', 0, 0, 0.3, 0.3, layers).replace('smd rect', 'smd custom').replace('(uuid', '(options (clearance outline) (anchor rect)) (primitives (gr_poly (pts '
+                    + ' '.join(f'(xy {x} {y})' for x, y in its) + ') (width 0) (fill yes))) (uuid')
+        x = T.UX - 0.55
+        seg = f'\t(segment (start {x} {T.UY - 4}) (end {x} {T.UY + 4}) (width 0.2) (layer "B.Cu") (net "SIGB") (uuid "{T._uid()}"))\n'
+        said, new, _text = run(board(pads=[cut], vias=((104, 104),), more=seg))
+        metal = Polygon([(T.UX + x, T.UY + y) for x, y in its])
+        check('10. a side cut off: one, wholly on its metal', len(new) == 1 and metal.covers(Point(new[0].x, new[0].y).buffer(new[0].size / 2 - 1e-6)), f'{said}')
 
         path, out = board(vias=((T.UX, T.UY),), zones=()), os.path.join(td, 'out.kicad_pcb')
         pour_guard.fill_islands = lambda pcb, wanted: ({k: [SHEET] for k in wanted}, 'kicad_refill', '')
