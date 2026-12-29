@@ -25,9 +25,10 @@ import io
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 for _p in ('py_router', 'py_placer', 'py_tools'):
@@ -38,17 +39,6 @@ TOL = 1e-5      # mm: pcbnew's GetArcMid rounds to whole nanometres
 #: the apex of each arc stands this far past its 20 mm chord
 SAGS = (0.7, 1.0, 1.3, 1.6, 2.0, 2.3, 2.6, 3.1, 3.7, 4.3)
 failures = []
-
-
-def reexec_into_kicad():
-    from kicad_locate import kicad_python_candidates
-    for py in kicad_python_candidates():
-        if py == sys.executable or not os.path.exists(py):
-            continue
-        if subprocess.run([py, '-c', 'import pcbnew'], capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([py, '-X', 'utf8', os.path.abspath(__file__)]).returncode)
-    print('NOT RUN: no python with pcbnew found')
-    sys.exit(2)
 
 
 def check(label, ok, detail=''):
@@ -121,10 +111,8 @@ def kicad_box(board, pcbnew):
 
 
 def main():
-    try:
-        import pcbnew
-    except ImportError:
-        reexec_into_kicad()
+    under_kicad(__file__, 'pcbnew', missing=2)
+    import pcbnew
     from kicad_parser import build_pcb_data_from_board, parse_kicad_pcb
     from placement.floorplan import outline_state
     if not os.path.isfile(FIXTURE):

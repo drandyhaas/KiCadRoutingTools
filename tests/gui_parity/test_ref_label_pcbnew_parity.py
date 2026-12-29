@@ -21,28 +21,15 @@ Needs pcbnew; re-execs into KiCad's python automatically.
 
     python3 tests/gui_parity/test_ref_label_pcbnew_parity.py
 """
-import glob
 import os
-import subprocess
 import sys
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))  # #522
 sys.path.insert(0, os.path.join(REPO, 'py_placer'))  # placement split
 sys.path.insert(0, os.path.join(REPO, 'py_tools'))  # #522
-
-# Newest KiCad first by NUMERIC version: a plain string sort puts KiCad\9.0
-# above KiCad\10.0, so a box with both ran this under 9.0.
-from kicad_locate import path_version_key  # noqa: E402
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\\Program Files\\KiCad\\bin\\python.exe"),
-    # KiCad 9/10 install under a VERSIONED directory on Windows
-    # (C:\Program Files\KiCad\10.0\bin). Newest first.
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
 
 BOARDS = [
     os.path.join(REPO, 'kicad_files', 'splitflap_driver.kicad_pcb'),
@@ -50,25 +37,6 @@ BOARDS = [
 ]
 
 TOL = 1e-6  # mm; both sides are nm-quantized so real agreement is exact
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable:
-            continue
-        if os.path.exists(cand):
-            r = subprocess.run([cand, '-c', 'import pcbnew'],
-                               capture_output=True)
-            if r.returncode == 0:
-                argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-                if os.name == 'nt':
-                    # os.execv re-splits argv on spaces through the CRT on
-                    # Windows ("C:\Program Files\..." tears in two);
-                    # subprocess quotes correctly.
-                    sys.exit(subprocess.run(argv).returncode)
-                os.execv(cand, argv)
-    print("ERROR: no python with pcbnew found")
-    sys.exit(2)
 
 
 def compare_board(board_path):
@@ -182,8 +150,5 @@ def main():
 
 
 if __name__ == '__main__':
-    try:
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, 'pcbnew', missing=2)
     sys.exit(main())

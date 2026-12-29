@@ -10,15 +10,11 @@ from pathlib import Path
 import sys
 import tempfile
 
+from under_kicad import under_kicad
+
 ROOT = Path(__file__).resolve().parents[2]
-try:
-    import pcbnew
-except ImportError:
-    sys.path.insert(0, str(ROOT / 'py_router'))
-    from headless_plan import reexec_into_kicad
-    reexec_into_kicad(__file__)
-    print('SKIP: native pad coverage requires KiCad pcbnew')
-    raise SystemExit(77)
+under_kicad(__file__, 'pcbnew')
+import pcbnew
 
 sys.path[:0] = [str(ROOT/'py_router'), str(ROOT/'py_placer')]
 from copy_board import copy_board

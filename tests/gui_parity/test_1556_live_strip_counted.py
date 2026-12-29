@@ -32,42 +32,17 @@ Checks, on a real pcbnew board:
 import ast
 import glob
 import os
-import subprocess
 import sys
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]
-KICAD_PYTHONS = [
-    '/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/'
-    'Versions/Current/bin/python3',
-    '/usr/bin/python3',
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-            key=path_version_key, reverse=True),
-]
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew'],
-                          capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print("ERROR: no python with pcbnew found; this gate does not self-skip, "
-          "because a gate that exits 0 without running reports everything it "
-          "guards as checked.")
-    sys.exit(2)
 
 
 def main():
-    try:
-        import pcbnew
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, 'pcbnew', missing=2)
+    import pcbnew
     sys.path.insert(0, REPO)
     for sub in ('py_router', 'py_placer', 'py_tools'):
         sys.path.insert(0, os.path.join(REPO, sub))

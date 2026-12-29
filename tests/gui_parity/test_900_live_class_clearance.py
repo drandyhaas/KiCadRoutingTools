@@ -41,49 +41,22 @@ distinguishable, and so is a class that was not written at all. (The board stand
 as one whose Default class an earlier step lowered from 0.4: a class that asks more
 than the board's ordinary nets is never lowered, fab_tiers.asks_more.)
 """
-import glob
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
-
-# Every versioned install, newest first by NUMERIC version (a string sort
-# puts KiCad\9.0 above KiCad\10.0).
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]    # this file orders its own sys.path further down
-KICAD_PYTHONS = [
-    '/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/'
-    'Versions/Current/bin/python3',
-    '/usr/bin/python3',
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
 
 MM = 1e6
 OVERRIDE = 0.0508
 ROUTED = 0.15
 DEFAULT_DECLARED = 0.2
 WIDE_DECLARED = 0.4
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew'],
-                          capture_output=True).returncode == 0:
-            argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-            if os.name == 'nt':
-                sys.exit(subprocess.run(argv).returncode)
-            os.execv(cand, argv)
-    print("SKIP: no python with pcbnew found")
-    sys.exit(77)
 
 
 def _set_override(pad, mm):
@@ -106,10 +79,7 @@ def _set_override(pad, mm):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, 'pcbnew')
 
     import pcbnew
     globals()['pcbnew'] = pcbnew

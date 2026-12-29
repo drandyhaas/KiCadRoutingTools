@@ -24,40 +24,15 @@ python exists.
 
     python3 -X utf8 tests/gui_parity/test_962_native_graphic_overrun.py
 """
-import glob
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Newest KiCad first by NUMERIC version: a plain string sort puts KiCad\9.0
-# above KiCad\10.0, so a box with both ran this under 9.0.
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]    # this file orders its own sys.path further down
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
 FAILS = []
-
-
-def _reexec():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew'], capture_output=True).returncode == 0:
-            argv = [cand, '-X', 'utf8', os.path.abspath(__file__)] + sys.argv[1:]
-            if os.name == 'nt':
-                sys.exit(subprocess.run(argv).returncode)
-            os.execv(cand, argv)
-    print("NOT RUN: no python with pcbnew found (exit 2, not a pass)")
-    sys.exit(2)
 
 
 def check(name, cond, detail=''):
@@ -67,10 +42,7 @@ def check(name, cond, detail=''):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec()
+    under_kicad(__file__, 'pcbnew', missing=2)
     import pcbnew
     for p in ('py_router', 'py_placer', 'tests'):
         sys.path.insert(0, os.path.join(REPO, p))

@@ -12,9 +12,10 @@ plugin can set a uuid; on an older one the copper stays and the run says so.
 import contextlib
 import io
 import os
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -30,15 +31,8 @@ def check(name, cond, detail=''):
 
 
 def main():
-    try:
-        import pcbnew
-    except ImportError:
-        from kicad_locate import kicad_python_candidates
-        for python in kicad_python_candidates():
-            if os.path.exists(python) and subprocess.run([python, '-c', 'import pcbnew'], capture_output=True).returncode == 0:
-                return subprocess.call([python, os.path.abspath(__file__)])
-        print('SKIP: no KiCad python')
-        return 77
+    under_kicad(__file__, 'pcbnew')
+    import pcbnew
     import test_1737_net_tie_landing_order as shunt
     from kicad_routing_plugin.gui_utils import refill_all_zones
     print(f'KiCad {pcbnew.GetBuildVersion()}')

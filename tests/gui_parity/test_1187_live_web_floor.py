@@ -25,28 +25,16 @@ Needs KiCad python (pcbnew); re-execs into it like its siblings.
     python3 tests/gui_parity/test_1187_live_web_floor.py
 """
 import contextlib
-import glob
 import io
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Every versioned install, newest first by NUMERIC version (a string sort
-# puts KiCad\9.0 above KiCad\10.0).
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]    # main() orders its own sys.path below
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/"
-    "Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-            key=path_version_key, reverse=True),
-]
 
 SRC = os.path.join(REPO, 'kicad_files', 'lvds_converter_dualclk_gnd.kicad_pcb')
 DECLARED = {'min_track_width': 0.3}
@@ -58,21 +46,6 @@ def check(name, ok, detail=''):
     print(f"  {'PASS' if ok else 'FAIL'}: {name}" + (f" -- {detail}" if detail else ''))
     if not ok:
         FAILS.append(name)
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew'],
-                          capture_output=True).returncode == 0:
-            # os.execv re-splits argv on spaces on Windows ("Program Files").
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print("ERROR: no python with pcbnew found; this gate does not self-skip, "
-          "because a gate that exits 0 without running reports everything it "
-          "guards as checked.")
-    sys.exit(2)
 
 
 def _stage(d, rules):
@@ -90,10 +63,7 @@ def _file_rule(board_path, key):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, 'pcbnew', missing=2)
     import pcbnew
     sys.path.insert(0, os.path.dirname(REPO))
     for sub in ('', 'py_router', 'py_placer', 'py_tools'):

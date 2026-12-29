@@ -13,6 +13,8 @@ import os
 import sys
 import tempfile
 
+from under_kicad import under_kicad
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 for _sub in (REPO, os.path.join(REPO, 'py_router'), os.path.join(REPO, 'tests'), HERE):
@@ -42,13 +44,8 @@ def last_words():
 
 
 def main():
-    try:
-        import pcbnew
-    except ImportError as exc:
-        from headless_plan import reexec_into_kicad
-        reexec_into_kicad(__file__)
-        print(f'ERROR: KiCad Python with pcbnew is required: {exc}')
-        return 2
+    under_kicad(__file__, 'pcbnew', missing=2)
+    import pcbnew
     import test_autoroute_classes_apart as T
     from fix_kicad_drc_settings import apply_targets_to_board, compute_targets, live_ordinary_clearance
     from list_nets import board_ordinary_clearance

@@ -21,29 +21,14 @@ Needs pcbnew; re-execs into KiCad's python, exits 77 when there is none.
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 sys.path.insert(0, os.path.join(REPO, 'tests'))
-
-
-def _reexec_into_kicad():
-    from kicad_exact_fill import kicad_python_candidates
-    for cand in kicad_python_candidates():
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew'],
-                          capture_output=True).returncode == 0:
-            argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-            if os.name == 'nt':
-                # os.execv re-splits argv on spaces on Windows ("Program Files")
-                sys.exit(subprocess.run(argv).returncode)
-            os.execv(cand, argv)
-    print("SKIP: needs KiCad's python (pcbnew); none found")
-    sys.exit(77)
 
 
 def kicad_members(pcbnew, src, pattern, tmp):
@@ -74,11 +59,8 @@ def kicad_members(pcbnew, src, pattern, tmp):
 
 
 def main():
-    try:
-        import pcbnew
-    except ImportError:
-        _reexec_into_kicad()
-        return 2
+    under_kicad(__file__, 'pcbnew')
+    import pcbnew
     from design_rules import netclass_pattern_matches, netclass_pattern_problem
     from test_2102_netclass_pattern_regex import BOARDS, NAMES, ROWS
     print(f'pcbnew {pcbnew.GetBuildVersion()}')

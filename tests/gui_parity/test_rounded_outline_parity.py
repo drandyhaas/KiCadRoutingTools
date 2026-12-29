@@ -32,6 +32,8 @@ import subprocess
 import sys
 import tempfile
 
+from under_kicad import under_kicad
+
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(TESTS), 'py_router'))
 sys.path.insert(0, TESTS)
@@ -41,17 +43,6 @@ from test_rounded_outline import H, R, W, board, part, rect  # noqa: E402
 TOL = 1e-5              # mm: ten of pcbnew's nanometres
 KICAD_CHORD = 0.001     # mm: the sag of the arcs in the outline KiCad hands out, as measured
 failures = []
-
-
-def reexec_into_kicad():
-    from kicad_locate import kicad_python_candidates
-    for py in kicad_python_candidates():
-        if py == sys.executable or not os.path.exists(py):
-            continue
-        if subprocess.run([py, '-c', 'import pcbnew'], capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([py, '-X', 'utf8', os.path.abspath(__file__)]).returncode)
-    print('NOT RUN: no python with pcbnew found')
-    sys.exit(2)
 
 
 def check(label, ok, detail=''):
@@ -103,10 +94,8 @@ def drc(path, tmp):
 
 
 def main():
-    try:
-        import pcbnew
-    except ImportError:
-        reexec_into_kicad()
+    under_kicad(__file__, 'pcbnew', missing=2)
+    import pcbnew
     if not hasattr(pcbnew.PCB_SHAPE, 'GetCornerRadius'):
         print(f'SKIP: KiCad {pcbnew.GetBuildVersion()} has no rounded rectangles')
         return 77

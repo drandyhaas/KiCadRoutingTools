@@ -31,26 +31,12 @@ and must never collect a gate that re-execs.
 
     python3 -X utf8 tests/gui_parity/test_726_parse_path_parity.py
 """
-import glob
 import os
-import subprocess
 import sys
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from under_kicad import under_kicad
 
-# Newest KiCad first by NUMERIC version: a plain string sort puts KiCad\9.0
-# above KiCad\10.0, so a box with both ran this under 9.0.
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]    # this file orders its own sys.path further down
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    # KiCad 9/10 install under a VERSIONED directory on Windows. Newest first.
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 #: The five tracked boards that carry a duplicate reference, plus two clean
 #: controls. Named rather than globbed: a board that stops being a witness must
@@ -60,22 +46,6 @@ WITNESSES = ('esp_prog', 'glasgow_revC', 'orangecrab_ext_pll', 'ulx3s',
 CONTROLS = ('tigard', 'cap_chain')
 
 TOL = 1e-6      # mm; both sides are nm-quantized, so real agreement is exact
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew'],
-                          capture_output=True).returncode == 0:
-            argv = [cand, '-X', 'utf8', os.path.abspath(__file__)] + sys.argv[1:]
-            if os.name == 'nt':
-                # os.execv re-splits argv on spaces through the CRT on Windows
-                # ("C:\Program Files\..." tears in two); subprocess quotes it.
-                sys.exit(subprocess.run(argv).returncode)
-            os.execv(cand, argv)
-    print("SKIP: no python with pcbnew found")
-    sys.exit(77)
 
 
 FAILURES = []
@@ -90,10 +60,7 @@ def check(cond, what, detail=''):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, 'pcbnew')
 
     import pcbnew
     for _p in ('', 'py_router', 'py_placer', 'py_tools'):

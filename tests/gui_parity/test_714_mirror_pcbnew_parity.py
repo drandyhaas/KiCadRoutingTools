@@ -57,30 +57,18 @@ from __future__ import annotations
 import io
 import contextlib
 import argparse
-import glob
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 sys.path.insert(0, os.path.join(REPO, 'py_placer'))
 sys.path.insert(0, os.path.join(REPO, 'tests'))
-
-# Newest KiCad first by NUMERIC version: a plain string sort puts KiCad\9.0
-# above KiCad\10.0, so a box with both ran this under 9.0.
-from kicad_locate import path_version_key  # noqa: E402
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/"
-    "Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
 
 # (board, ref) -- every board here is generator_version 10.0.
 FIXTURES = [
@@ -184,25 +172,6 @@ REQUIRED_SURFACES = ('fp_arc', 'fp_curve', 'model', 'fp_poly', 'fp_circle',
                      'solder_paste_margin_ratio')
 
 _NUM = re.compile(r'^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$')
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable:
-            continue
-        if os.path.exists(cand):
-            r = subprocess.run([cand, '-c', 'import pcbnew'], capture_output=True)
-            if r.returncode == 0:
-                argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-                if os.name == 'nt':
-                    # os.execv re-splits argv on spaces through the CRT on
-                    # Windows ("C:\Program Files\..." tears in two).
-                    sys.exit(subprocess.run(argv).returncode)
-                os.execv(cand, argv)
-    print("ERROR: no python with pcbnew found. This is the ACCEPTANCE gate for "
-          "#714; it does not self-skip, because a killer gate that exits 0 "
-          "reports every mutation row it guards as SURVIVED.")
-    sys.exit(2)
 
 
 # ------------------------------------------------------------- s-expressions
@@ -563,8 +532,5 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    try:
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, 'pcbnew', missing=2)
     sys.exit(main())

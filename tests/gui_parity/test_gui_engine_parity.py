@@ -62,21 +62,13 @@ import shutil
 import subprocess
 import sys
 
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, 'py_router'))  # #522
 sys.path.insert(0, os.path.join(REPO, 'py_tools'))  # #522
 sys.path.insert(0, os.path.join(REPO, 'tests', 'gui_parity'))  # replay_plan_vs_run
-
-# KiCad 9/10 install under a VERSIONED directory on Windows
-# (C:\Program Files\KiCad\10.0\bin), which a bare .../KiCad/bin path misses.
-# Shared with the engine (#647) so the layouts are described once -- and so
-# this list gets the NUMERIC version sort: the local `sorted(..., reverse=True)`
-# this replaced ordered "9.0" above "10.0" and handed a dual-install machine
-# its older KiCad. The loop below still does its own pcbnew verification.
-from kicad_exact_fill import kicad_python_candidates  # noqa: E402
-
-KICAD_PYTHONS = kicad_python_candidates()
 
 
 def _host_env():
@@ -97,26 +89,6 @@ DEFAULT_BOARD = os.path.join(REPO, "kicad_files", "splitflap_driver.kicad_pcb")
 # The splitflap chain is expressed twice below: run_cli_leg() as the recorded
 # stress commands, GUI_PLAN as the equivalent Claude-tab plan. They must stay
 # in step with each other.
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable:
-            continue
-        if os.path.exists(cand):
-            r = subprocess.run([cand, '-c', 'import pcbnew'],
-                               capture_output=True)
-            if r.returncode == 0:
-                argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-                if os.name == 'nt':
-                    # os.execv goes through the CRT on Windows and re-splits the
-                    # argument vector on spaces, so a path like
-                    # "C:\Program Files\KiCad\10.0\bin\python.exe" is torn in two.
-                    # subprocess quotes it correctly.
-                    sys.exit(subprocess.run(argv).returncode)
-                os.execv(cand, argv)
-    print("ERROR: no python with pcbnew found")
-    sys.exit(2)
 
 
 def stage_board(board, workdir):
@@ -380,8 +352,5 @@ def main():
 
 
 if __name__ == '__main__':
-    try:
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, 'pcbnew', missing=2)
     sys.exit(main())

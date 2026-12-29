@@ -20,6 +20,8 @@ import os
 import sys
 from types import SimpleNamespace
 
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 BOARD = os.path.join(REPO, 'kicad_files', 'watchy.kicad_pcb')     # (two TP4, two TP5)
@@ -40,16 +42,8 @@ def fields(pcb):
 
 
 def main():
-    try:
-        import pcbnew
-    except ImportError:
-        import subprocess
-        from kicad_exact_fill import find_kicad_python
-        kpy = find_kicad_python()
-        if kpy is None or os.path.realpath(kpy) == os.path.realpath(sys.executable):
-            print('SKIP: no python with pcbnew found')
-            return 77
-        return subprocess.run([kpy, '-X', 'utf8', os.path.abspath(__file__)]).returncode
+    under_kicad(__file__, 'pcbnew')
+    import pcbnew
     for p in ('', 'py_placer', 'py_tools'):
         sys.path.insert(0, os.path.join(REPO, p))
     from kicad_parser import build_pcb_data_from_board

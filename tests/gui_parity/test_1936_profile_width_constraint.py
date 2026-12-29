@@ -18,9 +18,9 @@ board, whose one rule gives 0.11 / 0.22 / 0.33 mm, checks that it is read
 right, so a KiCad that lays the structure out otherwise fails the test as
 broken rather than as a disagreement.
 
-Needs KiCad 10's python (pcbnew). Run under any python, it re-execs into the
-first KiCad interpreter `kicad_locate.kicad_python_candidates` finds; exit 77
-where there is none, or an older KiCad, which has no tuning profiles.
+Needs KiCad 10's python (pcbnew). Run under any python, it re-execs into
+KiCad's (`under_kicad`); exit 77 where there is none, or an older KiCad, which
+has no tuning profiles.
 
     python3 tests/gui_parity/test_1936_profile_width_constraint.py
 """
@@ -28,9 +28,10 @@ import contextlib
 import ctypes
 import io
 import os
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -94,19 +95,8 @@ def cases(agree):
 
 
 def main():
-    try:
-        import pcbnew
-    except Exception as e:                                     # noqa: BLE001
-        from kicad_locate import kicad_python_candidates
-        here = os.path.realpath(sys.executable)
-        for cand in kicad_python_candidates():
-            if not os.path.exists(cand) or os.path.realpath(cand) == here:
-                continue
-            if subprocess.run([cand, '-c', 'import pcbnew'], capture_output=True).returncode == 0:
-                print(f"(re-running under KiCad's python: {cand})", flush=True)
-                return subprocess.run([cand, os.path.abspath(__file__)]).returncode
-        print(f"SKIP: needs KiCad's python (pcbnew), and none was found: {e}")
-        return 77
+    under_kicad(__file__, 'pcbnew')
+    import pcbnew
     if int(pcbnew.GetBuildVersion().split('.')[0]) < 10:
         print(f"SKIP: tuning profiles came with KiCad 10, this is {pcbnew.GetBuildVersion()}")
         return 77

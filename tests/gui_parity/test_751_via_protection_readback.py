@@ -27,28 +27,17 @@ Needs pcbnew; re-execs into KiCad's python automatically.
 
     python3 tests/gui_parity/test_751_via_protection_readback.py
 """
-import glob
 import os
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, 'py_router'))  # #522
 sys.path.insert(0, os.path.join(REPO, 'py_placer'))
 sys.path.insert(0, os.path.join(REPO, 'py_tools'))  # #522
-
-# Newest KiCad first by NUMERIC version: a plain string sort puts KiCad\9.0
-# above KiCad\10.0, so a box with both ran this under 9.0.
-from kicad_locate import path_version_key  # noqa: E402
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
 
 # IPC-4761 Type VII (filled + capped + plated), the #489 s8 motivating spec:
 # every token in the family, so a partial reader is caught as well as a blind one.
@@ -94,21 +83,6 @@ BOARD = '''(kicad_pcb
 \t)
 )
 '''
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable:
-            continue
-        if os.path.exists(cand):
-            r = subprocess.run([cand, '-c', 'import pcbnew'], capture_output=True)
-            if r.returncode == 0:
-                argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-                if os.name == 'nt':
-                    sys.exit(subprocess.run(argv).returncode)
-                os.execv(cand, argv)
-    print("ERROR: no python with pcbnew found")
-    sys.exit(2)
 
 
 def _blind_pcbnew():
@@ -236,8 +210,5 @@ def run():
 
 
 if __name__ == '__main__':
-    try:
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, 'pcbnew', missing=2)
     sys.exit(0 if run() else 1)
