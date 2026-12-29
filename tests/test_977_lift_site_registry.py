@@ -178,8 +178,6 @@ REGISTRY = {
         NO_LIFT, "QFN fanout's stub map at an escalation rung, a power "
                  "net's width or a stub's net class (#1328, #1318, #1529); "
                  "built as generate_qfn_fanout's"),
-    ('py_router/route_planes.py', 'main'): (
-        NO_LIFT, 'plane base map (the standalone plane CLI)'),
     ('py_router/route_planes.py', 'route_plane_connection'): (
         NO_LIFT, 'plane region join'),
     ('py_router/plane_region_connector.py', 'route_plane_connection_wide'): (

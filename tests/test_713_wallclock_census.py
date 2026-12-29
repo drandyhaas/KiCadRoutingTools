@@ -262,6 +262,11 @@ REGISTRY = {
         'multipad_unconnected_to_route keys its cache of a board\'s jumper '
         'declarations on (path, os.path.getmtime) so a re-saved board is read '
         'afresh (#1405); the mtime decides only whether the file is re-read'),
+    'py_router/list_nets.py': (
+        'file_mtime',
+        'keys the names of a board\'s nets, read to tell what its ordinary '
+        'nets are asked, on (path, os.path.getmtime) of the board and its '
+        'project; the mtime decides only whether the board is read again'),
     'py_router/check_drc.py': (
         'file_mtime',
         'keys its memos of a board\'s sibling .kicad_dru / .kicad_pro on '
