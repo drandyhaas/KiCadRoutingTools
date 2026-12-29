@@ -641,19 +641,15 @@ def install(ctx, c, geo):
                 legs += [tuple(xo['entry']['P']), tuple(xo['entry']['N']), tuple(xo['exit']['P']), tuple(xo['exit']['N'])]
 
         def band(xs, ys, L):
-            X, Y = np.meshgrid(np.asarray(xs, float), np.asarray(ys, float), indexing='ij')
-            ok = np.zeros(X.shape, dtype=bool)
-            for (p, q, L_) in segs:
-                if not open_layers and L_ != L:
-                    continue
-                d_ = _seg_dist(X, Y, p, q)
-                ok |= d_ <= w + 1e-9
-            for e in ends:
-                ok |= np.hypot(X - e[0], Y - e[1]) <= 1.5 * g + slack + 1e-9
-            for (vx, vy) in vias:
-                ok |= np.hypot(X - vx, Y - vy) <= w + 1e-9
-            for (lx, ly) in legs:
-                ok |= np.hypot(X - lx, Y - ly) <= g + slack + 1e-9
+            xs, ys = np.asarray(xs, float), np.asarray(ys, float)
+            ok = np.zeros((len(xs), len(ys)), dtype=bool)
+            its = [(p, q, w) for (p, q, L_) in segs if open_layers or L_ == L] + [(e, e, 1.5 * g + slack) for e in ends] + [(v, v, w) for v in vias] + [(e, e, g + slack) for e in legs]
+            for p, q, r in its:
+                # (of the cells about it alone: a lane that runs across the board has fifty such pieces, each asked of half a million cells)
+                (i0, i1), (j0, j1) = (np.searchsorted(c_, (min(p[k_], q[k_]) - r - 1e-6, max(p[k_], q[k_]) + r + 1e-6)) for k_, c_ in enumerate((xs, ys)))
+                if i1 > i0 and j1 > j0:
+                    X, Y = np.meshgrid(xs[i0:i1], ys[j0:j1], indexing='ij')
+                    ok[i0:i1, j0:j1] |= _seg_dist(X, Y, p, q) <= r + 1e-9
             return ok
         return band
 
