@@ -27,7 +27,9 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
 13. STACKED: two pads of another net on one place, one with a clearance of its own, 0.05 mm. KiCad's fill stands off that one alone, and 0.15 mm off is too near to the other
     by KiCad's own check: that face stays as near as it was, the other goes to 0.25, and KiCad finds nothing on the board;
 14. a fill whose corners taken out leave one hole in another is mended before anything is asked of it: no overlay with such a shape comes to an end;
-15. a board with a picture of areas that forbid pours stays as it is, KiCad unasked, and says why."""
+15. a board with a picture of areas that forbid pours stays as it is, KiCad unasked, and says why;
+16. ITS OWN SPOKES: a surface pad that asks for spokes by its own word, a track on either side of it, has one into the open and one into the strip between it and the
+    next pad. At 0.2 mm the strip is gone and the pad has too few by KiCad's check: that face goes to 0.15 mm, the other to 0.25."""
 import contextlib
 import io
 import os
@@ -299,6 +301,19 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             now, did = GF.settle(plain[:end] + picture + plain[end:], parse_kicad_pcb(path), {'GND'}, path)
         check('15. a board with a picture in it is left as it is', now == plain[:end] + picture + plain[end:] and f'{GF.PICTURE + 1} corners' in did['left'] and GF.Said.asked == asked, did)
+        own = ('  (footprint "synth:SS" (layer "F.Cu") (uuid "synth-ss") (at 22 6)\n    (property "Reference" "SS" (at 0 -2 0) (layer "F.SilkS") (uuid "synth-ssr"))\n'
+               '    (pad "1" smd rect (at 0 0) (size 1.6 0.8) (layers "F.Cu" "F.Mask") (net 1 "GND") (zone_connect 1) (thermal_gap 0.2) (thermal_bridge_width 0.2) (uuid "synth-ss1"))\n'
+               '    (pad "2" smd rect (at 0 1.28) (size 1.6 0.8) (layers "F.Cu" "F.Mask") (net 2 "T") (uuid "synth-ss2"))\n  )\n')
+
+        def shut_in(b):
+            free(b)
+            for x in (20.85, 23.15):
+                b.seg(x, 5, x, 8, 'U')
+        path = written(at('own'), shut_in, more=own)
+        _t, new, said = settled(path)
+        few = [len(GF.Said(new.replace('(clearance 0.15)', f'(clearance {mm:g})'), path, ['GND']).starved) for mm in (0.15, 0.2)]
+        check('16. a face stays as near as a pad with a word of its own needs for its spokes', said['distance'] == {'F.Cu': 0.15, 'B.Cu': 0.25} and new.count('(zone_connect 1)') == 1, said)
+        check('16. ...where KiCad finds nothing, and would have at 0.2', few[0] == 0 and few[1] > 0, few)
         import shapely
         whole, inner, hole = ([(k, k), (10 - k, k), (10 - k, 10 - k), (k, 10 - k)] for k in (0, 2, 4))
         nested, fill = shapely.Polygon(whole, [inner, hole]), GF.Said.__new__(GF.Said)

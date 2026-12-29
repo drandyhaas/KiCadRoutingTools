@@ -300,7 +300,7 @@ is `ground_finish.py`. Of the ground's pours it changes two things and nothing e
 - **The distance.** Each layer's ground stands 0.25 mm off the other nets, or 0.2, or 0.15, the farthest at which it stays
   whole: KiCad fills the board, and a distance at which a pad would lose its ground, or a piece of it would go (more than
   1 % of the layer), is not taken there, nor one that KiCad's own fill then breaks (it keeps off one alone of two pads on one
-  place). A net class, a rule of the `.kicad_dru` or a pad's own clearance that asks for more holds as ever, and beside a line whose impedance was worked out with ground beside it the ground comes no farther than that gap.
+  place), nor one that leaves a pad with too few of the spokes it asks for itself. A net class, a rule of the `.kicad_dru` or a pad's own clearance that asks for more holds as ever, and beside a line whose impedance was worked out with ground beside it the ground comes no farther than that gap.
 - **The spokes.** Each plated hole of the ground is joined by spokes 0.2 mm wide over a gap of 0.5 mm (0.4 or 0.3 where
   that leaves more holes their spokes), at least two on each layer, or as many as the project asks for. Surface pads stay solid.
   So do holes that nobody solders, the vias drawn as holes in a chip's cooling pad and those round a screw; a hole on which a

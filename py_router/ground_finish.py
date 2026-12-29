@@ -11,7 +11,7 @@ grounds (--net: of these nets), those the board GIVEN has not. No track, no via 
 
 - DISTANCE: each stands DISTANCES off the other nets, the farthest at which KiCad's own fill leaves no net open that was joined, gives
   up no piece of the ground (lost): a finger between two lines, an area that hung on one neck, and stands nowhere nearer than it is to: of
-  two pads on one place it stands off one alone, by the clearance that one has of its own. Where one layer alone needs it nearer, that
+  two pads on one place it stands off one alone, by the clearance that one has of its own; nor may a pad that asks for spokes itself lose one it needs. Where one layer alone needs it nearer, that
   one goes as far as it can by itself. A net class, a rule or a pad's own clearance that asks more holds it farther off as ever, and on a layer
   with a track that is as wide as it is for a gap to the ground beside it (pour_last.made_for_a_gap) it goes no farther than that gap.
 - SPOKES: a plated hole is joined by spokes SPOKE wide over that one of GAPS at which the fewest holes have to stay solid, the widest of
@@ -120,7 +120,7 @@ def hole(p):
 
 class Said:
     """what KiCad says of the board's TEXT, standing beside BOARD, by one run of its check, which fills the pours: `open`, how many links it misses (None: no KiCad),
-    `islands` {layer: [polygon]}, the fill of NETS, and `starved` {(x, y)}, the pads it names for fewer spokes than LEAST, or than the project or a rule asks; a spoke that ends
+    `islands` {layer: [polygon]}, the fill of NETS, and `starved` {(layer, (x, y))}, the pads it names for fewer spokes than LEAST, or than the project or a rule asks; a spoke that ends
     in a piece of the pour with nothing else on it does not count there; `loose` [{(x, y)}], the pads that each missing link of theirs ends at (a hole none of whose spokes finds the
     pour is no starved one to KiCad, but one that is not joined); `ends` {layer, by the board's word for it: whether it is a pad or a track that a missing link of theirs ends at there, and not the pour alone};
     `near` {layer, by that word: how often their pour stands nearer to other copper than it is to, but for another pour's}, where NEAR asks for it: that check takes KiCad longer.
@@ -171,7 +171,8 @@ class Said:
                     text = f.read()
             except (OSError, ValueError):
                 return
-        self.starved = {(round(i['pos']['x'], 2), round(i['pos']['y'], 2)) for v in found['violations'] if v['type'] == 'starved_thermal' for i in v['items']}
+        self.starved = {(m[1], (round(i['pos']['x'], 2), round(i['pos']['y'], 2))) for v in found['violations'] if v['type'] == 'starved_thermal'
+                        for m in [re.search(r'\(layer ([^;]+);', v['description'])] if m for i in v['items']}
         close = [[i['description'] for i in v['items']] for v in found['violations'] if v['type'] == 'clearance']
         self.near = Counter(m[2] for its in close if not all(d.startswith('Zone') for d in its) for d in its for m in [re.match(r"Zone (?:'.*?' )?\[(.+?)\] on ([^,]+)", d)] if m and m[1] in nets)
         self.open = len(found['unconnected_items'])
@@ -318,6 +319,8 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
         gone = lost({l: was for l in asks}, run, {l: max(way[u] - c for u, l_, c, _t in its if l_ == l) for l in asks}, thin) if run.open is not None else asks
         # (nor may the pour break the distance it is given: of two pads on one place KiCad's fill stands off one alone, and too near to the other where that one has a smaller clearance of its own)
         gone = {*gone, *(l for l in asks if any(run.near[w] > was.near[w] for w in words[l]))}
+        # (nor leave a pad that asks for spokes by its own word with too few: one of them ended in the strip between it and the next pad, which is no more)
+        gone |= {l for l in asks if any(w in words[l] for w, _at in run.starved - was.starved)}
         stands.update({l: run for l in asks if l not in gone})
         chosen.update({u: way[u] for u, l, _c, _t in its if l in asks and l not in gone})
         asks = [l for l in asks if l in gone]
@@ -331,7 +334,7 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
         """(the text with the spokes over GAP and the holes FEW solid too, what KiCad says of it, the holes that have to be solid besides)"""
         text_, open_ = drawn(text, chosen, gap, much + few), [k for k in copper if k not in few]
         fill = ask(text_)
-        stay = {where[q] for q in fill.starved if q in where} & set(open_)
+        stay = {where[q] for _l, q in fill.starved if q in where} & set(open_)
         for link in [] if holds(fill) else [link for link in fill.loose if link not in was.loose]:
             # (of the two pads at its ends the one that the fill touches nowhere)
             ends = [where[q] for q in link if where.get(q) in open_]
