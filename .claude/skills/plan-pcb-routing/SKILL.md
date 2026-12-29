@@ -1624,7 +1624,9 @@ python3 py_router/list_nets.py <board> --route-groups
 
 It prints `Route groups: none` on almost every board, and then the plan is
 unchanged. Otherwise it lists two or more groups, each with the `--nets` its
-step passes.
+step passes. Before them it may list the switch nodes of converters: a step holds
+the short way of such a net before any other route, but only of the nets it routes
+itself, so they get a small step of their own, the first.
 
 **Why:** a route.py call prices each obstacle ONCE, at the widest clearance any
 net it routes needs against it. In one `--nets '*'` call:

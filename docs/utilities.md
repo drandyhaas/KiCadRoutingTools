@@ -3530,7 +3530,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    apart (`list_nets.py --route-groups`), each pass is one `route.py` call
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort
-   budget and the pass graded and kept as one.
+   budget and the pass graded and kept as one. The first call lays the switch nodes of
+   converters, where a later group has any: the calls before that group's knew nothing of
+   the short way such a net needs.
 
    A pass that goes on from a board with nets open gives a net that other tracks shut in
    the ground round its pads: what the chain has laid within 2 mm of them is taken up

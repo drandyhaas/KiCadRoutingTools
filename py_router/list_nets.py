@@ -1766,15 +1766,16 @@ def find_high_connection_nets(pcb_data, top_n=10):
     return nets_by_count[:top_n]
 
 
-def route_group_nets_args(groups, i) -> List[str]:
+def route_group_nets_args(groups, i, but=()) -> List[str]:
     """The `--nets` patterns route.py step `i` of `groups`
     (kicad_dru.scoped_route_groups) passes: a group a rule binds by its nets'
     own names (a literal names its net alone, #2125); the nets no rule binds
-    as '*' less every bound net, so the step needs no list of hundreds."""
+    as '*' less every bound net, so the step needs no list of hundreds. BUT:
+    names a step before the groups' has (switch_nodes_first)."""
     g = groups[i]
     if g['bound']:
-        return list(g['names'])
-    return ['*'] + ['!' + n for h in groups if h['bound'] for n in h['names']]
+        return [n for n in g['names'] if n not in but]
+    return ['*'] + ['!' + n for h in groups for n in h['names'] if h['bound'] or n in but]
 
 
 def route_group_order(groups) -> List[int]:
@@ -1793,10 +1794,25 @@ def route_group_steps(pcb_data, pcb_path=None) -> List[List[str]]:
     """Every route.py step's `--nets` patterns for a board whose .kicad_dru
     keeps groups of nets apart (kicad_dru.scoped_route_groups), in the order
     they run; [] when one step serves every net. The plan skill prints them
-    (--route-groups) and autoroute routes each pass this way."""
+    (--route-groups) and autoroute routes each pass this way. Before the
+    groups goes a step of the `switch_nodes_first`, where there are any."""
     from kicad_dru import scoped_route_groups
     groups = scoped_route_groups(pcb_data, pcb_path)
-    return [route_group_nets_args(groups, i) for i in route_group_order(groups)]
+    first = switch_nodes_first(pcb_data, groups)
+    return [step for step in (first, *(route_group_nets_args(groups, i, first) for i in route_group_order(groups))) if step]
+
+
+def switch_nodes_first(pcb_data, groups) -> List[str]:
+    """The switch nodes of converters that are not among the nets of the first
+    of GROUPS to run. A step holds the short way of such a net before any other
+    route (held_first), but only of the nets it routes itself: the steps before
+    it took that way, and a converter's pulses went five times round. So these
+    nets go in a step of their own, before the groups'."""
+    if not groups:
+        return []
+    import converters
+    late = {n for i in route_group_order(groups)[1:] for n in groups[i]['names']}
+    return [n for n in dict.fromkeys(q['net'] for q in converters.nodes(pcb_data)) if n in late]
 
 
 def print_route_groups(pcb_data, pcb_path) -> None:
@@ -1814,13 +1830,17 @@ def print_route_groups(pcb_data, pcb_path) -> None:
           f"routes needs against it -- one call routing them all walls in nets the rule "
           f"does not bind. Route each group in its own route.py step, in this order "
           f"(every other flag as the plan's route step):")
-    for k, i in enumerate(route_group_order(groups), 1):
+    first = switch_nodes_first(pcb_data, groups)
+    if first:
+        print(f"  1. {len(first)} net(s), the switch nodes of converters, whose short ways the groups after would take:")
+        print(f"     --nets {' '.join(map(shlex.quote, first))}")
+    for k, i in enumerate((i for i in route_group_order(groups) if route_group_nets_args(groups, i, first)), 2 if first else 1):
         g = groups[i]
         what = (f"bound by {', '.join(repr(r) for r in g['rules'])}" if g['bound']
                 else "no scoped rule binds them")
         print(f"  {k}. {len(g['nets'])} net(s), {what}: e.g. {', '.join(g['names'][:6])}"
               + (' ...' if len(g['names']) > 6 else ''))
-        print(f"     --nets {' '.join(shlex.quote(a) for a in route_group_nets_args(groups, i))}")
+        print(f"     --nets {' '.join(shlex.quote(a) for a in route_group_nets_args(groups, i, first))}")
     print()
 
 

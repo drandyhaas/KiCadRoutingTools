@@ -23,6 +23,8 @@ Checks, on an in-repo board given a rule keeping its clock nets 1 mm from its da
     first walled in every shift-register pin of the fast step that way). kicad_dru.scoped_widening_nets
     names the data nets against a clock call and no net no rule binds; route.py routing the clocks after
     the data says it left the routed data nets out.
+ 7. the switch node of a converter goes in a step of its own before the groups' and in none of theirs: a step holds the
+    short way of such a net before any other route, but only of the nets it routes itself.
 
     python3 tests/test_scoped_route_groups.py
 """
@@ -175,6 +177,17 @@ def main():
               routed_data and r.returncode == 0 and len(said) == 1
               and all(nm in said[0] for nm in named) and f'{len(named)} pre-existing' in said[0],
               (routed_data, said, r.stdout[-600:]))
+        from test_switch_patches import buck
+        conv = os.path.join(td, 'conv.kicad_pcb')
+        open(conv, 'w', encoding='utf-8').write(buck())
+        open(conv[:-9] + 'kicad_dru', 'w').write('(version 1)\n(rule "the supply keeps off its enable" (constraint clearance (min 1mm))\n'
+                                                 '  (condition "(A.NetName == \'VIN\' && B.NetName == \'EN\') || (A.NetName == \'EN\' && B.NetName == \'VIN\')"))\n')
+        steps = list_nets.route_group_steps(_parse(conv), conv)
+        check("7. the switch node goes in a step of its own, the first", steps[0] == ['LX'] and len(steps) > 2, steps)
+        check("7. ...and in none of the groups' steps", all('LX' not in q for q in steps[1:]) and '!LX' in steps[-1], steps)
+        r = run(run_utils.tool('list_nets.py'), conv, '--route-groups')
+        said = [shlex.split(l.strip())[1:] for l in r.stdout.splitlines() if l.strip().startswith('--nets ')]
+        check("7. ...as list_nets --route-groups prints them", said == steps, (said, steps))
     src = open(os.path.join(REPO, 'py_router', 'route.py'), encoding='utf-8').read()
     check("5. batch_route calls the warning at its top-level call",
           'if final_reconcile and getattr(config, \'scoped_clearance\', None) is not None:\n'
