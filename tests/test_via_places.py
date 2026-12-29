@@ -6,12 +6,20 @@ The grid of --stitch-vias (route_planes) and the ties of the finished board (gro
   1. the distance: a twentieth of the wave in the board, by the largest epsilon_r of its stackup, by FR-4's without one; never under a millimetre;
   2. the place: as each rule for itself says it, on 3,000 places of a board with tracks, a pad, holes, an edge and an area closed to one net's vias alone; and a
      via laid counts for the next;
-  3. both steps ask it, and lay nothing where it says no.
+  3. both steps ask it, and lay nothing where it says no;
+  4. a via taken counts for a net that asks for the first time after it as for one that asked before, and at the distance the two nets' classes ask;
+  5. a hole as far from another net's copper as the board has holes stand: by the narrower of the two rings in question, neighbour by neighbour; of a board
+     that keeps no such distance, none; and KiCad's 0.25 mm where the project says nothing;
+  6. two vias that go together part a pour or not as one: where the second would, the first does not count either;
+  7. nobody else has a map of places of its own: the last vias, the patches, the wide tracks' vias and the return vias ask this class, and the last steps take
+     their rules from finish_rules alone.
 
     python3 tests/test_via_places.py
 """
+import ast
 import contextlib
 import io
+import json
 import math
 import os
 import random
@@ -26,7 +34,8 @@ import via_places                                                       # noqa: 
 import net_keepouts as NK                                                # noqa: E402
 from kicad_parser import Via                                             # noqa: E402
 from routing_config import GridCoord, GridRouteConfig                    # noqa: E402
-from test_ground_ties import CLEAR, GROUND, TURN, board, parse, tied, track, via   # noqa: E402
+from test_circuit_record import pad, part                                # noqa: E402
+from test_ground_ties import CLEAR, GROUND, TURN, board, parse, pour, tied, track, via   # noqa: E402
 
 FAILS = []
 
@@ -82,6 +91,7 @@ def main():
         ok(f'as every rule for itself has it ({said[True]} places free, {said[False]} not)', not wrong and min(said.values()) > 200, (len(wrong), wrong[:5]))
         ok('the area is closed to the net it names alone', not places.open(gnd, 26.0, 9.0) and places.open(ids['SIG'], 26.0, 9.0))
         ok('beside a via just laid no nearer than two vias may stand', before and after == [False, False, True], (before, after))
+        ok('none off the board, however far', not any(places.open(ids['SIG'], x, y) for x, y in ((-0.5, 20), (-9, 20), (69, 20), (30, 55), (30, -20))))
         print('3. both steps ask it')
         asked, real = [], via_places.ViaPlaces.open
         via_places.ViaPlaces.open = lambda self, net, x, y: asked.append((net, x, y)) or False
@@ -101,6 +111,69 @@ def main():
             via_places.ViaPlaces.open = real
         ok('the ties: asked, and none laid where it says no', n_ties > 0 and not ties, (n_ties, ties))
         ok('the grid: asked, and none laid where it says no', n_grid > 0 and not shut and len(laid) > 5, (n_grid, len(shut), len(laid)))
+        print('4. a via taken counts for every net')
+        pcb = parse(board(td, 'taken', GROUND))
+        gnd, sig = (next(i for i, n in pcb.nets.items() if n.name == name) for name in ('GND', 'SIG'))
+        rows = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            for before in (True, False):
+                places = via_places.ViaPlaces(pcb, conf, 0.6, 0.3, -1.0, classes={sig: 0.5}, board=pcb.source_path)
+                if before:
+                    places.open(sig, 40.0, 30.0)
+                places.open(gnd, 40.0, 30.0)
+                places.take(25.0, 20.0, gnd)
+                rows[before] = [places.open(sig, 25.0 + d, 20.0) for d in (0.0, 0.8, 1.0, 1.2)]
+        ok('0.5 mm between their rings, as the class of the one asks, whether it asked before or not', rows[True] == rows[False] == [False, False, False, True], rows)
+        print('5. from a hole to other copper')
+        # (tracks of SIG, and two vias of +5V with rings of 0.1 and of 0.25 mm; the via asked for has 0.1: at a clearance of 0.13 it lacks 0.02 beside the tracks, as beside the
+        # one via, and nothing beside the other but for its own ring)
+        thin = board(td, 'thin', GROUND + [track(10, 30, 50, 30, 'SIG', width=0.2), via(20, 10, '+5V', 0.5, 0.3), via(40, 10, '+5V', 0.8, 0.3)])
+        pro = thin[:-len('.kicad_pcb')] + '.kicad_pro'
+        d = json.load(open(pro, encoding='utf-8'))
+        nearest = {}
+        for rule, size in ((0.25, 0.5), (0.4, 0.5), (0, 0.5), (None, 0.5), (0.25, 0.8)):
+            rules = d['board']['design_settings']['rules']
+            d['net_settings']['classes'][0]['clearance'] = 0.13
+            rules.pop('min_hole_clearance', None)
+            if rule is not None:
+                rules['min_hole_clearance'] = rule
+            json.dump(d, open(pro, 'w', encoding='utf-8'))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pcb = parse(thin)
+                gnd = next(i for i, n in pcb.nets.items() if n.name == 'GND')
+                places = via_places.ViaPlaces.of_board(pcb, thin, size, 0.3, 0.01)
+                nearest[rule, size] = [round(min(k for k in range(100) if places.open(gnd, *at(k * 0.01))) * 0.01, 2)
+                                 for at in (lambda s: (30.0, round(30 + s, 2)), lambda s: (round(20 + s, 2), 10.0), lambda s: (round(40 + s, 2), 10.0))]
+        # (from middle to middle, ring by ring: 0.25 + 0.1 + 0.13 to the track, 0.25 + 0.25 + 0.13 and 0.25 + 0.4 + 0.13 to the vias. A map keeps a step more, 0.01 mm here)
+        as_far = lambda rule, want, size=0.5: all(-1e-9 <= got - w <= 0.0101 for got, w in zip(nearest[rule, size], want))                                                  # noqa: E731
+        ok('0.25 mm: each 0.02 farther than the clearance has it', as_far(0.25, (0.5, 0.65, 0.8)), nearest)
+        ok('0.4: the hole of the via with the wide ring too, by the other\'s narrow one', as_far(0.4, (0.65, 0.8, 0.95)), nearest)
+        ok('none where the board declares 0; KiCad\'s own 0.25 where it says nothing', as_far(0, (0.48, 0.63, 0.78)) and nearest[None, 0.5] == nearest[0.25, 0.5], nearest)
+        ok('a via with a ring of 0.25 keeps the clearance alone, but beside the one whose own ring is thin', as_far(0.25, (0.63, 0.8, 0.93), 0.8), nearest[0.25, 0.8])
+        print('6. two that go together')
+        # (a supply 2 mm wide on an inner layer from pad to pad: a via leaves it a way on its other side, one from each side does not)
+        rail = [pour('+5V', 'In1.Cu', (10, 20, 50, 22))] + [part(f'C{k}', x, 21, [pad(1, 0, 0, '+5V', (0.4, 0.4)).replace('"F.Cu" "F.Mask" "F.Paste"', '"In1.Cu"')]) for k, x in enumerate((11, 49))]
+        pcb = parse(board(td, 'rail', GROUND + rail, ('F.Cu', 'In1.Cu', 'B.Cu')))
+        gnd, sig = (next(i for i, n in pcb.nets.items() if n.name == name) for name in ('GND', 'SIG'))
+        guard = via_places.pour_check(pcb, conf)
+        one, two = (via_places.dots(conf, net, 30.0, y, 0.6, 0.3, ['F.Cu', 'In1.Cu', 'B.Cu']) for net, y in ((gnd, 20.45), (sig, 21.5)))
+        got = [via_places.whole(guard, its) for its in (one + two, two, one)]
+        ok('refused as a whole, and the first is not there for the next question; one that is laid is', got == [False, True, False], got)
+        print('7. nobody has another')
+        import change_vias
+        import pad_vias
+        import switch_patches
+        ok('the last vias, the patches and the wide tracks\' vias', issubclass(pad_vias.InPours, via_places.ViaPlaces) and issubclass(switch_patches._Vias, pad_vias.InPours)
+           and 'open' not in vars(pad_vias.InPours) and 'open' not in vars(switch_patches._Vias) and change_vias.lay)
+        made, edges = [], []
+        for name in ('pad_vias', 'switch_patches', 'tab_patches', 'rail_pours', 'change_vias', 'add_gnd_vias', 'ground_ties', 'ground_finish', 'pour_last', 'supply_blocks',
+                     'pull_straight', 'match_lengths'):
+            for q in ast.walk(ast.parse(open(os.path.join(ROOT, 'py_router', name + '.py'), encoding='utf-8').read())):
+                called = getattr(q.func, 'attr', getattr(q.func, 'id', '')) if isinstance(q, ast.Call) else ''
+                made += [(name, called)] if called in ('build_via_obstacle_map', 'build_base_obstacle_map', 'GridRouteConfig') else []
+                edges += [(name, called)] if called in ('fab_edge_floor', 'read_project_edge_clearance') else []
+        ok('no map and no rules of their own', not made, made)
+        ok('the edge from finish_rules', not edges, edges)
     print(f"\n{len(FAILS)} failed" if FAILS else '\nall ok')
     return 1 if FAILS else 0
 

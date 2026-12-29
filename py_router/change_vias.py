@@ -12,7 +12,7 @@ half of them; and from one and three quarters on not one of 49 relies on a singl
 WHERE. Beside the via that stands there, and that one stays: in a row along the track, else across it, else at 45 degrees, a clearance between their rings as the router stands
 two of a net. Where the net's wide copper leads there on both layers nothing else is needed; where on one alone, a short track goes along on the other, as wide as the one it
 carries on or as there is room for. The router's
-own map says where a via may stand (pad_vias.ViaPlaces), the finishing step how wide a track may be there (rail_widths.Room), and neither may part another net's pour or squeeze it to
+own map says where a via may stand (via_places), the finishing step how wide a track may be there (rail_widths.Room), and neither may part another net's pour or squeeze it to
 a thread (pour_guard). Where there is no room there are fewer, and the run says so."""
 import math
 
@@ -36,20 +36,22 @@ def lay(board, config, net_ids, board_file, skip=None, via_hole=None):
     import shapely
     from shapely.geometry import LineString, Polygon
     from shapely.ops import unary_union
-    from fix_kicad_drc_settings import connection_width_floor
+    from dataclasses import replace
     from geometry_utils import point_to_segment_distance, via_copper_layers
     from kicad_parser import Segment, Via, is_immutable_copper, pad_is_plated_through, pour_zones
-    from pad_vias import GRID_MM, ViaPlaces
-    from pour_guard import PourSplitCheck
+    from pad_vias import GRID_MM, InPours
     from pour_last import before
     from rail_widths import Room, _finer
     from routing_config import own_net_hole_spacing
     from routing_utils import GRID_TIE_EPS
+    from via_places import dots, pour_check, whole
     layers = list(board.board_info.copper_layers or ())
     poured, places, vias, tails, rows = {}, {}, [], [], {}
     for z in pour_zones(before(board.zones)):
         poured.setdefault(z.net_id, {}).setdefault(z.layer, []).append(Polygon(z.polygon).buffer(0))
     room = guard = None
+    # (this step writes no project: its vias are graded by the one that stands there)
+    held, off_pads = replace(config, via_hole_clearance=max(config.via_hole_clearance, via_hole or 0.0)), max(config.same_net_pad_clearance, config.clearance)
 
     for nid in ticking(sorted(net_ids, key=lambda n: board.nets[n].name)):
         stand = sorted((v for v in board.vias if v.net_id == nid and v.drill and (v.via_type or 'through') == 'through'), key=lambda v: (v.x, v.y))
@@ -58,7 +60,7 @@ def lay(board, config, net_ids, board_file, skip=None, via_hole=None):
             if s.net_id == nid and not getattr(s, 'graphic', False) and not (skip is not None and skip(s)):
                 own.setdefault(s.layer, []).append(s)
         holes = [(p.global_x, p.global_y) for p in board.pads_by_net.get(nid) or () if pad_is_plated_through(p)]
-        filled, may = {}, {}
+        filled = {}
         for v in ticking(stand):
             if is_immutable_copper(v):
                 continue
@@ -74,7 +76,7 @@ def lay(board, config, net_ids, board_file, skip=None, via_hole=None):
             apart = max(v.size + config.clearance, v.drill + own_net_hole_spacing(config))
             kind = (v.size, v.drill)
             if kind not in places:
-                places[kind] = ViaPlaces(board, board_file, *kind, config.board_edge_clearance, config.net_clearances, config)
+                places[kind] = InPours(board, held, *kind, off_pads, next((p.bands for p in places.values()), None), held.net_clearances, board_file, GRID_MM)
             for L, outlines in poured.get(nid, {}).items():
                 if L not in filled:
                     filled[L] = places[kind].poured(nid, {L}).intersection(unary_union(outlines))
@@ -100,10 +102,8 @@ def lay(board, config, net_ids, board_file, skip=None, via_hole=None):
                 continue
             if room is None:
                 room = Room(board, config, via_hole)
-                guard = PourSplitCheck(board, lambda n, L: config.layer_clearance(L, config.obstacle_clearance(n)), web=connection_width_floor(board))
+                guard = pour_check(board, held)
             room.of(nid)
-            if kind not in may:
-                may[kind] = places[kind].may_stand(nid, places[kind].off_pads)
             has = had
             # ALONG THE TRACK FIRST, to both sides, then across it, then between; and nothing of the next round before this one
             t = here[two[-1]]
@@ -114,7 +114,7 @@ def lay(board, config, net_ids, board_file, skip=None, via_hole=None):
                 step = GRID_MM * math.hypot(dx, dy)
                 for j in range(math.ceil(apart / step), int(reach / step) + 1):
                     x, y = round(v.x + j * dx * GRID_MM, 6), round(v.y + j * dy * GRID_MM, 6)
-                    if may[kind](x, y):
+                    if places[kind].open(nid, x, y) and not places[kind].in_band(nid, x, y):
                         on = leads(x, y)
                         if on:
                             sites.append((len(on) < 2, int(j * step / apart + 1e-6), k // 2, round(j * step, 6), k, x, y, on))
@@ -133,11 +133,8 @@ def lay(board, config, net_ids, board_file, skip=None, via_hole=None):
                     if not piece.width:
                         continue
                     more = [piece]
-                dots = [Segment(x, y, x, y, v.size, L, nid) for L in layers] + more
-                if guard.zones and any(guard.squeezed(nid, d.layer, d.width, [], [d]) for d in dots):
+                if not whole(guard, dots(held, nid, x, y, v.size, v.drill, layers) + more):
                     continue
-                for d in dots:
-                    guard.commit(nid, [], [d])
                 new = Via(x=x, y=y, size=v.size, drill=v.drill, layers=list(v.layers), net_id=nid, via_type=v.via_type)
                 vias.append(new)
                 tails += more

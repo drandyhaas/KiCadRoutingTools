@@ -38,6 +38,7 @@ import os
 import re
 import sys
 
+from finish_rules import board_edge
 from kicad_parser import Zone
 from pad_vias import more_vias
 from tab_patches import patches
@@ -348,12 +349,6 @@ def like_the_largest(pcb, own=None):
             RD.PLANE_MIN_THICKNESS if z is None or z.min_thickness is None else z.min_thickness, z)
 
 
-def _edge(board):
-    """mm a pour keeps from the board's edge, by the project of the file BOARD and what a fab can hold"""
-    from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
-    return max((read_project_edge_clearance(board) or 0.0) if board else 0.0, fab_edge_floor(board) if board else 0.0)
-
-
 def ground_zones(pcb, net_name, board='', keep_off=None):
     """[Zone] to add for NET_NAME, all at fill priority 0. BOARD: the file, for what its project declares; KEEP_OFF: the KeepOff of the board, where the
     caller has one"""
@@ -367,7 +362,7 @@ def ground_zones(pcb, net_name, board='', keep_off=None):
     box = pcb.board_info.board_bounds
     if not net_id or not box:
         return []
-    edge = _edge(board)
+    edge = board_edge(board)
     x0, y0, x1, y1 = box[0] + edge, box[1] + edge, box[2] - edge, box[3] - edge
     sheet = Polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
     own = [z for z in pour_zones(pcb.zones) if z.net_id == net_id and not z.in_footprint and len(z.polygon) > 2]
@@ -422,7 +417,7 @@ def main():
     if (args.via_size is None) != (args.via_drill is None):
         p.error('--via-size and --via-drill go together')
     pcb = parse_kicad_pcb(args.input)
-    keep_off = KeepOff(pcb, _edge(args.input), args.input)
+    keep_off = KeepOff(pcb, board_edge(args.input), args.input)
     sides = keep_off.sides
     print(''.join(f'  {s}\n' for s in sides.said(args.net)), end='')
     nets = [args.net] + [d['ground'] for d in sides if len(sides) > 1 and args.net not in d['grounds'] and d['ground'] != 'none']

@@ -907,9 +907,20 @@ class GridRouteConfig:
         or ``other_via`` (an existing via, whose own hole the new via's copper
         is held off the same way) is given, each read as the item it is.
         0.0 with no such rule. And what two vias keep more than a via and a
-        track where the board leaves its vias open (mask_openings.OpenVias)."""
+        track where the board leaves its vias open (mask_openings.OpenVias).
+        And Board Setup's own copper-to-hole distance, where this copper is
+        graded at it as it stands (``via_hole_clearance``): the narrower of
+        the two rings in question leaves its hole that much too near."""
         asked = self.scoped_clearance.sc.open_vias if self.scoped_clearance is not None and other_via is not None else None
         extra = max(0.0, asked.via - clearance) if asked is not None else 0.0
+        if self.via_hole_clearance > 0.0:
+            ring = self.via_size - self.via_drill
+            its = getattr(other_via, 'drill', 0.0) or 0.0 if other_via is not None else 0.0
+            if its > 0.0:
+                ring = min(ring, (getattr(other_via, 'size', 0.0) or self.via_size) - its)
+            elif pad is not None and pad.drill and pad.pad_type != 'np_thru_hole':
+                ring = min(ring, max(0.0, min(pad.size_x, pad.size_y) - pad.drill))
+            extra = max(extra, self.via_hole_clearance - ring / 2.0 - clearance)
         if self.hole_rules is None:
             return extra
         from hole_rule_routing import via_hole_extra

@@ -10,11 +10,13 @@ A route step joins a pad to its pour by one via, whatever the pad carries. Two k
   as together have the copper of the pad's length (a barrel of 0.2 mm that of half a millimetre of track), MOST at most. One via there burns before anything else does.
   (Behind smaller pads designers have one or two, as the route steps lay them.)
 
-WHERE. In the pad itself, wholly on its copper, where the router may stand a via of the net (its own via map, with every rule of the board), over what KiCad fills of a pour of the net on
+WHERE. In the pad itself, wholly on its copper, where the router may stand a via of the net (via_places: every rule of the board), over what KiCad fills of a pour of the net on
 another layer, and where it parts no other net's pour (pour_guard): each as near its place in the grid as it can stand. None without a KiCad to fill the board. They carry the mark of a via under solder.
 None on a net without a pour elsewhere: a converter's switch node above all, whose copper is to be small.
 """
 import math
+
+from via_places import ViaPlaces
 
 #: The grid the places are read on (mm)
 GRID_MM = 0.05
@@ -24,71 +26,26 @@ LARGE_MM = 3.0
 MOST = 8
 
 
-def board_edge(board):
-    """(mm) how far copper stays from the edge of the board in the file BOARD: by its project, the fab, its own rules"""
-    from fab_tiers import own_rule_floor
-    from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
-    return max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board), own_rule_floor('board_edge') or 0.0)
-
-
-class ViaPlaces:
-    """Where through vias of one size may stand on a finished board, and what they do to its pours. KiCad fills the board once, when a pour is first asked for"""
-
-    def __init__(self, pcb, board, size, drill, edge, classes, config=None):
-        """CONFIG: of the run that asks, whose clearances hold then; else the board's own"""
-        from dataclasses import replace
-        from fab_tiers import own_rule_floor
-        from kicad_dru import install_layer_clearances
-        from list_nets import board_default_netclass_clearance, resolve_cli_floor
-        from net_keepouts import attach
-        from protected_nets import read_snpc_for_pcb_data
-        from routing_config import GridRouteConfig
-        import routing_defaults as RD
-        self.pcb, self.board, self.size, self.drill, self.classes, self.pours = pcb, board, size, drill, classes, None
-        layers = list(pcb.board_info.copper_layers)
-        self.config = replace(config, via_size=size, via_drill=drill, grid_step=GRID_MM, layers=layers) if config is not None else GridRouteConfig(
-            clearance=own_rule_floor('clearance') or board_default_netclass_clearance(board) or RD.CLEARANCE, via_size=size, via_drill=drill, grid_step=GRID_MM,
-            layers=layers, board_edge_clearance=edge,
-            hole_to_hole_clearance=resolve_cli_floor(board, 'hole_to_hole', None, RD.HOLE_TO_HOLE_CLEARANCE, '--hole-to-hole-clearance'))
-        if config is None:
-            install_layer_clearances(self.config, None, board, pcb, net_keepouts=True)
-        attach(pcb, getattr(getattr(self.config, 'rules', None), 'net_keepouts', None))
-        self.off_pads = max(read_snpc_for_pcb_data(pcb, board), self.config.clearance)
-
-    def may_stand(self, net_id, off_pads):
-        """(x, y) -> may the router stand a via of NET_ID there, OFF_PADS mm away from the net's own pads (-1: in them)? Between the points of the grid, where all round it may"""
-        import rules_said
-        from kicad_dru import install_track_clearances
-        from net_keepouts import via_site_filter
-        from plane_obstacle_builder import build_via_obstacle_map
-        from routing_config import GridCoord
-        if self.classes:
-            self.config.set_net_clearances(self.classes, [net_id])
-        with rules_said.quietly():
-            install_track_clearances(self.config, None, self.board, self.pcb, routed_net_ids=[net_id])
-        sites = build_via_obstacle_map(self.pcb, self.config, net_id, verbose=False, same_net_pad_clearance=off_pads, keepout_track_cells=False)
-        allowed, cell = via_site_filter(self.pcb, net_id, self.size, grid_step=GRID_MM, via_drill=self.drill), GridCoord(GRID_MM).to_grid
-        near = lambda a: {math.floor(a / GRID_MM + 1e-4) * GRID_MM, math.ceil(a / GRID_MM - 1e-4) * GRID_MM}       # noqa: E731
-        return lambda x, y: not any(sites.is_via_blocked(*cell(a, b)) for a in near(x) for b in near(y)) and (allowed is None or allowed(x, y))
+class InPours(ViaPlaces):
+    """Places for the vias of a finished board that lead into its pours: `free`, those of a shape; `poured`, what KiCad fills of a net's pours (it fills the board once,
+    when that is first asked for); `lay`, the via on the board and in the way of the next"""
 
     def free(self, net_id, room, off_pads):
-        """[(x, y)] of the grid in the shape ROOM where a via of NET_ID `may_stand`"""
+        """[(x, y)] of the grid in the shape ROOM where a via of NET_ID may stand, OFF_PADS mm away from the net's own pads (-1: in them)"""
         import numpy as np
         import shapely
-        may = self.may_stand(net_id, off_pads)
         steps = lambda a, b: np.arange(round(a / GRID_MM), round(b / GRID_MM) + 1) * GRID_MM      # noqa: E731
         x0, y0, x1, y1 = room.bounds
         xs, ys = (v[shapely.contains_xy(room, *g)] for g in [np.meshgrid(steps(x0, x1), steps(y0, y1))] for v in g)
-        return [(float(x), float(y)) for x, y in zip(xs, ys) if may(x, y)]
+        return [(float(x), float(y)) for x, y in zip(xs, ys) if self.open(net_id, x, y, off_pads) and not self.in_band(net_id, x, y)]
 
     def poured(self, net_id, layers):
         """what KiCad fills on LAYERS of the pours of NET_ID, where anything of the net stands on it; empty without KiCad"""
         from shapely.geometry import MultiPoint, Polygon
         from shapely.ops import unary_union
-        from fix_kicad_drc_settings import connection_width_floor
         from geometry_utils import via_on_layer
         from paste_apertures import pad_on_copper_side
-        from pour_guard import PourSplitCheck, fill_islands
+        from pour_guard import fill_islands
         name, out = self.pcb.nets[net_id].name, []
         fills, source, _why = fill_islands(self.pcb, {(name, l): [] for l in layers})
         if source != 'zone_outlines':
@@ -96,24 +53,12 @@ class ViaPlaces:
                 stands = MultiPoint([(v.x, v.y) for v in self.pcb.vias if v.net_id == net_id and via_on_layer(v, l)]
                                     + [(p.global_x, p.global_y) for p in self.pcb.pads_by_net.get(net_id, ()) if pad_on_copper_side(p, l)])
                 out += [g for g in (Polygon(p).buffer(0) for p in polys if len(p) > 2) if g.intersects(stands)]
-            if self.pours is None:
-                c = self.config
-                self.pours = PourSplitCheck(self.pcb, lambda n, l: c.layer_clearance(l, c.obstacle_clearance(n)), web=connection_width_floor(self.pcb))
         return unary_union(out)
-
-    def leaves_whole(self, net_id, layer, x, y):
-        """may a via stand here for the other nets' pours on the layers but LAYER? One that may is there for the next"""
-        from kicad_parser import Segment
-        dots = [Segment(x, y, x, y, self.size, l, net_id) for l in self.config.layers if l != layer]
-        if any(self.pours.squeezed(net_id, d.layer, self.size, [], [d]) for d in dots):
-            return False
-        for d in dots:
-            self.pours.commit(net_id, [], [d])
-        return True
 
     def lay(self, net_id, x, y):
         from kicad_parser import Via
         self.pcb.vias.append(Via(x=x, y=y, size=self.size, drill=self.drill, layers=['F.Cu', 'B.Cu'], net_id=net_id, free=True))
+        self.take(x, y, net_id)
         return self.pcb.vias[-1]
 
 
@@ -166,10 +111,9 @@ def more_vias(path, size, drill):
     from fab_notes import apply_stamps_in_memory, via_protection_stamps
     from kicad_parser import parse_kicad_pcb, pour_zones
     from kicad_writer import add_tracks_and_vias_to_pcb
-    from list_nets import net_clearance_map_by_id
     from routing_utils import GRID_TIE_EPS
     pcb = parse_kicad_pcb(path)
-    places = ViaPlaces(pcb, path, size, drill, board_edge(path), net_clearance_map_by_id(path, {i: n.name for i, n in pcb.nets.items() if n.name}))
+    places = InPours.of_board(pcb, path, size, drill, GRID_MM)
     apart, said, laid, drilled = max(2 * size, drill + places.config.hole_to_hole_clearance), [], [], {}
     for fp in pcb.footprints.values():
         for p in fp.pads:
@@ -208,7 +152,8 @@ def more_vias(path, size, drill):
             moved = [(x + v[0] - q[0], y + v[1] - q[1]) for x, y in sites]
             if all(room.buffer(1e-6).covers(Point(q)) for q in moved) and len(fill(moved)) >= len(fill(sites)):
                 sites = moved
-        for x, y in fill(sites, lambda x, y: places.leaves_whole(net_id, layer, x, y)):
+        others = [l for l in places.config.layers if l != layer]
+        for x, y in fill(sites, lambda x, y: places.leaves_whole(net_id, x, y, others)):
             laid.append(places.lay(net_id, x, y))
             n += 1
         said.append({'pad': name, 'net': pcb.nets[net_id].name, 'had': had, 'laid': n, 'of': len(sites)})

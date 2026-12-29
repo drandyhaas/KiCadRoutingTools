@@ -10,7 +10,9 @@ KiCad's fill is handed in, so that the checks run without a KiCad.
 4. a pad drawn as sixteen panes: each via wholly on a pane;
 5. a supply's surface pad of 5 mm that hangs on one via: as many as have the copper of its length, a via of 0.3 mm for 0.73 mm; one of 2.9 mm, or of a signal: none;
 6. on record that the chip makes no heat: none;
-7. pour_last.py --via-size lays them once its ground is poured, and says it; autoroute hands it the board's via.
+7. pour_last.py --via-size lays them once its ground is poured, and says it; autoroute hands it the board's via;
+8. a hole as far from another net's copper as the board has holes stand, where a narrow ring at the clearance leaves it nearer;
+9. none in the pads of a board that has on record that its vias stay off them (#581).
 
     python3 tests/test_last_vias.py
 """
@@ -110,6 +112,28 @@ def main():
             got[what] = [(s['pad'], s['had'], s['laid'], s['of']) for s in run(path)[0]]
         check("5. a supply's large pad by its copper", got == {'5 mm': [('J1.1', 1, 5, 6)], '2.9 mm': [], 'a signal': []}, f'{got}')
         check('6. on record that it makes no heat: none', run(board(record={'hot_pad': {'none': 'a level shifter'}}))[:2] == ([], []))
+
+        # (a track beneath the middle row, 0.14 mm from its vias' copper: clear of that at 0.13, but 0.24 from their holes, where the board asks 0.25)
+        y = T.UY + 0.25 + 0.14 + 0.1
+        path = board(more=f'\t(segment (start {T.UX - 4} {y}) (end {T.UX + 4} {y}) (width 0.2) (layer "B.Cu") (net "SIGB") (uuid "{T._uid()}"))\n')
+        pro = path[:-len('.kicad_pcb')] + '.kicad_pro'
+        d = json.load(open(pro, encoding='utf-8'))
+        d['net_settings']['classes'][0]['clearance'] = 0.13
+        d['board'].setdefault('design_settings', {}).setdefault('rules', {})['min_hole_clearance'] = 0.25
+        json.dump(d, open(pro, 'w', encoding='utf-8'))
+        real_size, T.VIA = T.VIA, 0.5
+        try:
+            said, new, _text = run(path)
+        finally:
+            T.VIA = real_size
+        gaps = sorted(round(abs(v.y - y) - 0.1 - T.DRILL / 2, 3) for v in new)
+        check('8. no hole nearer to the track beneath than the board asks', len(new) >= 6 and gaps[0] >= 0.25 - 1e-6, f'{said} {gaps[:4]}')
+        path = board()
+        pro = path[:-len('.kicad_pcb')] + '.kicad_pro'
+        d = json.load(open(pro, encoding='utf-8'))
+        d.setdefault('kicad_routing_tools', {})['same_net_pad_clearance'] = 0.2
+        json.dump(d, open(pro, 'w', encoding='utf-8'))
+        check('9. none in a pad that vias stay off, by the board\'s record', run(path)[1] == [])
 
         path, out = board(vias=((T.UX, T.UY),), zones=()), os.path.join(td, 'out.kicad_pcb')
         pour_guard.fill_islands = lambda pcb, wanted: ({k: [SHEET] for k in wanted}, 'kicad_refill', '')

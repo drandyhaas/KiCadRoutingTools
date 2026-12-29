@@ -3727,7 +3727,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    poured last; and a supply's surface pad of 3 mm and more, at the coil of a strong
    converter or the connector it comes in by, gets as many as together have the
    copper of its length, eight at most. Each stands in the pad, where the router may
-   stand a via of the net, over what KiCad fills of its pour, and parts no other pour
+   stand a via of the net (none on a board that has on record that its vias stay off
+   their own pads), over what KiCad fills of its pour, and parts no other pour
    (without a KiCad: none). Which pads get hot is read off the board's
    [record](circuit-record.md) where an agent looked it up. The step names each pad
    with what it had, got and should have.

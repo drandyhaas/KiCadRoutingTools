@@ -13,7 +13,8 @@ a hole of 0.25 mm. The finishing step draws it as wide as its pads; then:
 3. another net's copper round it on an inner layer leaves no place: none is laid, and the record says so;
 4. the last way of a ground's pour past the via stays open. CONTROL: without the pour a via stands there;
 5. from a track into a pour of the net as from track to track (asked where KiCad can fill the pour);
-6. the plugin's side gives the same vias and tracks.
+6. the plugin's side gives the same vias and tracks;
+7. no hole of theirs nearer to another net's copper than the board has holes stand.
 """
 import contextlib
 import io
@@ -123,6 +124,16 @@ def main():
         named = lambda q: sorted((s.layer, *sorted(((round(s.start_x, 3), round(s.start_y, 3)), (round(s.end_x, 3), round(s.end_y, 3)))), round(s.width, 3)) for s in q.segments)   # noqa: E731
         ok(len(new) == 1 and len(new[0]['new_vias']) == len(new[0]['new_segments']) == 1 and vias(p) == vias(parsed(out)) and named(p) == named(parsed(out)),
            f'6. the plugin gets what the file gets -- {vias(p)}, {named(p)}')
+
+        # 7 (a track inside, 0.11 mm from the copper of the via that would stand first: 0.235 from its hole)
+        gaps = {}
+        for rule in (None, 0.25):
+            b = line()
+            b.seg(16.06, 12, 16.06, 18, 'DATA', w=0.1, layer='In1.Cu')
+            pro = {'board': {'design_settings': {'rules': {'min_clearance': GAP, **({'min_hole_clearance': rule} if rule else {'min_hole_clearance': 0})}}}}
+            at = vias(parsed(finished(b, td, f'hole{rule}', pro=pro)[2]))
+            gaps[rule] = (len(at), round(min(abs(x - 16.06) - 0.05 - 0.125 for x, _y in at), 3))
+        ok(gaps[None][1] < 0.25 <= gaps[0.25][1] + 1e-6 and gaps[0.25][0] == 3, f'7. (how many, how far from their holes to the track inside): {gaps}')
     print(f'{len(fails)} FAILED' if fails else 'PASSED')
     sys.exit(bool(fails))
 

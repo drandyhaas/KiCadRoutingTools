@@ -485,7 +485,7 @@ class Ground:
         others = [l for l in self.cu.layers if self.cu.others_near(l, x, y, r, net)]
         if others and not self.places.leaves_whole(net, x, y, others):
             return False
-        self.places.take(x, y)
+        self.places.take(x, y, net)
         size, drill = self.places.size, self.places.drill
         self.vias.append(Via(x=x, y=y, size=size, drill=drill, layers=['F.Cu', 'B.Cu'], net_id=net, free=True))
         self.barrels.append((x, y, net, [l for l in self.cu.layers if l in joins], size / 2))

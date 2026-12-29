@@ -61,7 +61,8 @@ import os
 import re
 import sys
 
-from pad_vias import GRID_MM, ViaPlaces, board_edge
+from finish_rules import CLEARANCE_HELP, board_edge
+from pad_vias import GRID_MM, InPours
 from progress_stages import a_run, line_callback, ticking
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
@@ -394,12 +395,15 @@ class _Patches:
                 for i, (n, layer, piece, keep) in enumerate(self.laid)]
 
 
-class _Vias(ViaPlaces):
+class _Vias(InPours):
     """Vias from a patch into the pours its net has on other layers (the module's text)"""
 
-    def __init__(self, pcb, board, size, drill, done):
-        super().__init__(pcb, board, size, drill, done.edge, done.classes)
-        self.done, self.laid = done, []
+    @classmethod
+    def on(cls, done, board, size, drill):
+        """for the patches DONE of the board in the file BOARD"""
+        its = cls.of_board(done.pcb, board, size, drill, GRID_MM)
+        its.done, its.laid = done, []
+        return its
 
     def beside(self, net_id, layer, pads):
         """([outline] that takes in the vias beside PADS, the shapes one patch of NET_ID on LAYER joins; how many of them are
@@ -447,7 +451,7 @@ class _Vias(ViaPlaces):
             if min((math.hypot(x - a, y - b) for a, b in vias), default=pitch) < pitch - 1e-6:
                 continue
             got = take(x, y, size / 2)
-            if got and self.leaves_whole(net_id, layer, x, y):
+            if got and self.leaves_whole(net_id, x, y, [l for l in self.config.layers if l != layer]):
                 has[k] += 1
                 laid += 1
                 out.append(got[1])
@@ -529,7 +533,7 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
     hulls = lambda parts: outline([g for ps in parts if ps for g in _sides(shapes(ps))])     # noqa: E731
     plain = lambda pads: not any(p.zone_connection in ('none', 'thermal') or p.sense for p in pads)     # noqa: E731  (a pin that senses hangs on its own line)
     done, todo, rows = _Patches(pcb, board), [], []
-    vias = _Vias(pcb, board, *via, done) if via else None
+    vias = _Vias.on(done, board, *via) if via else None
     for node in ticking(nodes):
         name, net_id = node['net'], ids[node['net']]
         if any(z.net_id == net_id for z in pours) or any(n == net_id for n, _l in drawn) or net_id in held:
@@ -635,7 +639,6 @@ def main():
     from fab_tiers import keep_board_rules
     from kicad_parser import detect_kicad_version, parse_kicad_pcb, pcb_uses_name_nets
     from kicad_writer import generate_via_sexpr, generate_zone_sexpr, via_net_name
-    from pull_straight import CLEARANCE_HELP
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('input')
     p.add_argument('output')

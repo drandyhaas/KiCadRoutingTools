@@ -647,7 +647,7 @@ def main():
     import argparse
     import routing_defaults as RD
     from copy_board import copy_siblings
-    from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
+    from finish_rules import board_edge
     from kicad_parser import parse_kicad_pcb, pcb_uses_name_nets, pour_zones
     from kicad_writer import generate_zone_sexpr
     from pour_last import like_the_largest
@@ -668,8 +668,7 @@ def main():
     said += [f'{n}: left as it is, as asked' for n in names if n in args.leave and n not in held]
     held.update(args.leave)
     ids = {n.name: i for i, n in pcb.nets.items()}
-    edge = max(read_project_edge_clearance(args.input) or 0.0, fab_edge_floor(args.input))
-    blocks, more = plan(pcb, [ids[n] for n in names if n not in held], clearance, width, edge, progress_callback=line_callback())
+    blocks, more = plan(pcb, [ids[n] for n in names if n not in held], clearance, width, board_edge(args.input), progress_callback=line_callback())
     said += more
     rails = [pcb.nets[n].name for n, _l, _o, _s in blocks]
     text = open(args.input, encoding='utf-8').read()

@@ -51,6 +51,7 @@ import math
 import os
 import sys
 
+from finish_rules import CLEARANCE_HELP, rules_of  # noqa: F401  (match_lengths asks for both here)
 from progress_stages import a_run, line_callback, ticking
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
@@ -76,9 +77,6 @@ WHOLE, PART = 100, 8
 #: Why protected_nets holds a net whose way is to be kept but whose shape nobody asked for: a lane of the bus step
 LANES = ('bus', 'router bus')
 
-#: What `--clearance` is to a step on the finished board (match_lengths.py too)
-CLEARANCE_HELP = ("the Default net class's clearance (default: the project's, which a step before that narrowed one net has written down to "
-                  "that net's): for a board that keeps its own rules, theirs, Board Setup's copper-to-hole distance with it")
 #: (mm between the middles) Two members of a pair farther apart than this do not go together
 BESIDE = 1.0
 #: (mm) By how much a pour's neck has to stay wider than its least width where NARROW asks (_Exchange)
@@ -92,37 +90,6 @@ ON_GRID = 0.1 + SAME
 KICAD_HAIR = 2.5e-3
 #: (mm along either track) How far from a square corner it is cut, the farthest that is clear of these where the whole way across is not. They bound the effort alone
 CUTS = (5.0, 3.0, 2.0, 1.5, 1.0, 0.8, 0.6, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1)
-
-
-def rules_of(pcb, board, clearance=None):
-    """The config that holds a track of PCB, read from the file BOARD, to all that the route step holds it to. CLEARANCE: the Default
-    class's, where the project may say less: a step before that narrowed one net has written it down for all (#1160). Given, the board
-    keeps its own rules, all of them (fab_tiers.keeps_board_rules)"""
-    import routing_defaults as RD
-    from fab_tiers import keep_board_rules, own_rule_floor
-    from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
-    from kicad_dru import install_layer_clearances, install_track_clearances
-    from keep_away import normalize_keep_away_specs, resolve_keep_away
-    from list_nets import board_default_netclass_clearance, net_clearance_map_by_id, read_design_rules
-    from net_keepouts import attach
-    from routing_config import GridRouteConfig
-    if clearance:
-        clearance = keep_board_rules(board, clearance)
-    config = GridRouteConfig(
-        clearance=clearance or board_default_netclass_clearance(board) or RD.CLEARANCE, layers=list(pcb.board_info.copper_layers),
-        board_edge_clearance=max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board), own_rule_floor('board_edge') or 0.0))
-    config.net_clearances = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name}) or {}
-    rules = read_design_rules(board) or {}
-    config.plated_hole_clearance = (rules.get('constraints') or {}).get('min_hole_clearance') or 0.0
-    # (what a way out of a pad that still waits takes)
-    stock = (rules.get('classes') or {}).get('Default') or {}
-    config.track_width, config.via_size = stock.get('track_width') or RD.TRACK_WIDTH, stock.get('via_diameter') or RD.VIA_SIZE
-    config.keep_away = normalize_keep_away_specs(resolve_keep_away(None, board, pcb, announce=False) or ())
-    config.keep_away_free, config.keep_away_cost = RD.KEEP_AWAY_FREE, RD.KEEP_AWAY_COST
-    install_layer_clearances(config, None, board, pcb, net_keepouts=True)
-    install_track_clearances(config, None, board, pcb)          # (and the rules between classes and kinds of copper)
-    attach(pcb, getattr(getattr(config, 'rules', None), 'net_keepouts', None))
-    return config
 
 
 def loose_ways(pcb):
