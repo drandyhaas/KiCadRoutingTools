@@ -90,6 +90,7 @@ class Side:
         # (the same counted where a way ENTERS a shadow alone: [way, row and point entered]; a via's, where its track stands in none of that party's)
         self.Ce, self.Pe = np.zeros((4, self.na * self.n), np.int32), np.zeros((4, self.na * self.n))
         self.Cw, self.Pw = np.zeros(self.n, np.int32), np.zeros(self.n)
+        self.by_row = {}            # {another row than the balls' that a track comes to a via on, a far face's pad's: the same two for it} (from_row)
         self._in = np.zeros(self.na * self.n, bool)
         self.Ot, self.Ov = collections.defaultdict(set), collections.defaultdict(set)
         self.at_via = collections.defaultdict(dict)         # place -> {agent: its net}
@@ -164,6 +165,20 @@ class Side:
         ev = sv[~m[sv]]
         m[st] = False
         return en, ev
+
+    def from_row(self, r):
+        """tracks come to vias on row r here too (a pad's on the far face), with nothing laid yet"""
+        if r and r not in self.by_row:
+            self.by_row[r] = np.zeros(self.n, np.int32), np.zeros(self.n)
+
+    def via_entered(self, st, sv, r):
+        """`entered`'s points of a via where the track to it comes on row r. (Told by row 0 alone, a via of the far face had the ground of every track on this one for
+        nothing: that party's shadow lies over the place on row 0, where no track of the via's had paid for it)"""
+        m = self._in
+        m[st] = True
+        ev = sv[~m[r * self.n + sv]]
+        m[st] = False
+        return ev
 
     def shadow(self, tracks, via):
         """(the points [row * n + c] shut to a foreign track, the points [c] shut to a foreign via) by `tracks` [(row, c)] and `via`"""
@@ -246,6 +261,10 @@ class Side:
         self.Pt[st] += s * p
         self.Pv[sv] += s * p
         self.Pw[ev] += s * p
+        for r, (Cr, Pr) in self.by_row.items():
+            ev = self.via_entered(st, sv, r)
+            Cr[ev] += s
+            Pr[ev] += s * p
         if s > 0:
             for x in st.tolist():
                 self.Ot[x].add(a)
@@ -1017,17 +1036,22 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self.leans = collections.defaultdict(set)       # agent -> those whose copper hangs on its via
         self.lines = collections.defaultdict(dict)      # layer -> {party: (its net, [(a, b)] its lines on no lattice)} as they stand
         self._boxes = {}            # (...and their boxes: lines_near)
+        for a in pads:
+            for s in (getattr(a, 'on', None) or getattr(a, 'reach', None) or ()) if isinstance(a, Pad) else ():
+                if s.row.get(a.layer, s.nl) < s.nl:
+                    s.from_row(s.row[a.layer])
         self.bar = min((a.cast[0][1][0] for a in pads if isinstance(a, Pad)), default=0.0)        # (mm between two such lines)
         self.set_matched()
         self.set_bytes()
         self.set_leaving(())
 
     # ---- prices
-    def maps(self, s, me=0, net=None, open_=False):
+    def maps(self, s, me=0, net=None, open_=False, row=0):
         """(T [row of lay, c], V [c], E) of side s as things stand: what a track, a via there costs, and what it costs to put off
-        those there (Side.reach; None while they are shared) -- for one of `net`, where its own copper is no obstacle to it (Side.joins)"""
+        those there (Side.reach; None while they are shared) -- for one of `net`, where its own copper is no obstacle to it (Side.joins), and whose track comes to
+        its via on `row`"""
         m, E = s.nl * s.n, None
-        Ct, Pt, Pe, Cv, Pw, Pv = s.Ct, s.Pt, s.Pe, s.Cv, s.Pw, s.Pv
+        Ct, Pt, Pe, Cv, Pw, Pv = s.Ct, s.Pt, s.Pe, s.Cv, s.by_row[row][1] if row else s.Pw, s.Pv
         own = s.same(net, open_)
         if own:
             Ct, Pt, Pe, Cv, Pw, Pv = Ct.copy(), Pt.copy(), Pe.copy(), Cv.copy(), Pw.copy(), Pv.copy()
@@ -1036,6 +1060,8 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
                 # (all of its shadow off, and its via's hole on again)
                 h = np.fromiter(hole, np.int64, len(hole))
                 en, ev = s.entered(st, np.concatenate([sv, h]))
+                if row:
+                    ev = s.via_entered(st, np.concatenate([sv, h]), row)
                 for k in range(4):
                     Pe[k][en[k]] -= p
                 Ct[st] -= 1
@@ -1840,6 +1866,8 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             s.Pv[:] = p * s.Cv
             s.Pe[:] = p * s.Ce
             s.Pw[:] = p * s.Cw
+            for Cr, Pr in s.by_row.values():
+                Pr[:] = p * Cr
             for own in s.of_net.values():
                 for a, w in own.items():
                     own[a] = w[:3] + (p, w[4])

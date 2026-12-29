@@ -587,7 +587,7 @@ class Parties:
         which first piece, (side, [(row, c)..] from that piece's end to the via)). What the first piece puts off is asked where the choice falls on it"""
         a = self.others[k]
         for s, (near, left, far, *_turns) in a.on.items():
-            T, V, E = self.maps(s, a.num, a.net, True)
+            T, V, E = self.maps(s, a.num, a.net, True, row=s.row[a.layer])
             end = V + left + self.VIA
             end[[c for c, its in s.at_via.items() if a.net in its.values()]] -= self.VIA
             if best is not None and float((far + end).min()) >= best[0] - 1e-9:
@@ -620,6 +620,8 @@ class Parties:
         else:
             if a.layer in s.row and s.row[a.layer] < s.nl:
                 out[s.row[a.layer]] = near
+                if s.row[a.layer]:
+                    V = np.where(s.Cv > 0, s.by_row[s.row[a.layer]][1] + s.Hv, 0.0) if self.pen else V
             out = np.minimum(out, np.where(s.place(a.net), near + V + self.VIA, SHUT))
             if a.later is not None:
                 out = np.minimum(out, a.round[s])
