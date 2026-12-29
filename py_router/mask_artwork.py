@@ -771,6 +771,22 @@ def extract_mask_artwork(content: str, footprints=None, copper_graphics=None,
     return _keepouts(_drawings(content, footprints), footprints, copper_graphics, routed_nets)
 
 
+def drawn_pieces(content: str, cu: str) -> List[Tuple[object, list]]:
+    """[(a piece of what is drawn in the mask over the outer layer CU, [(shape, a call that gives [it as it is drawn], None for
+    text)] of the drawings it is made of)]: drawings that touch are one opening. A piece CONTAINS what it is made of, with square
+    corners where a stroke's are round (`_geoms`): whoever asks how near something comes asks the shapes as they are drawn"""
+    from shapely import STRtree, union_all
+    its = [(g, make) for g, mask, _kind, _key, make in _drawings(content, None) if _MASK_TO_CU[mask] == cu]
+    if not its:
+        return []
+    whole = union_all([g for g, _make in its])
+    pieces = [p for p in getattr(whole, 'geoms', [whole]) if p.geom_type == 'Polygon' and not p.is_empty]
+    out = [(p, []) for p in pieces]
+    for i, k in zip(*STRtree(pieces).query([g for g, _make in its], predicate='intersects')):
+        out[k][1].append(its[i])
+    return out
+
+
 def _keepouts(drawn, footprints, copper_graphics, routed_nets, clearance=MASK_REGISTRATION) -> List[dict]:
     """`extract_mask_artwork` of what is `drawn` (`_drawings`)."""
     from shapely import union_all

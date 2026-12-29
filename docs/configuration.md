@@ -1654,7 +1654,9 @@ Notes:
   copper clearance. From an opening with pads in it other nets keep the board's mask margin as
   well, which KiCad's check gives a shape drawn on the mask as it gives a pad's opening.
 - **A pour** on an outer layer is cut out of an opening that another net's copper stands in, a
-  pad, a track or another pour, and of the bare ring round an unplated hole.
+  pad, a track or another pour, and of the bare ring round an unplated hole. Copper stands in it
+  that comes nearer than the 0.05 mm a track keeps (more where the board has a mask margin): a
+  track that passes a shield's land leaves the land its ground.
 - Copper already on the board is left where it is; only the copper a run lays is kept out.
 - It reaches every engine that builds its map with the shared keep-out stamper: single-ended and
   differential-pair routing and the plane steps. The bus step does not read it, nor do the BGA/QFN fanouts, but

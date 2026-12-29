@@ -22,7 +22,10 @@ round a pad of GND, G3, one round nothing.
 8. the land of an unplated hole, whose opening reaches farther than the hole keeps free, is cut out, and a spot of bare mask with a
    pad of another net in it; not one with nothing or the ground's own pad in it;
 9. the pour laid last likewise, out of such a spot where another net's track passes, and out of a drawing that another net's pour
-   reaches into, by the board's mask margin farther; KiCad names none of it (where kicad-cli is installed).
+   reaches into, by the board's mask margin farther; KiCad names none of it (where kicad-cli is installed);
+10. a shield's land, the ground bare in one large drawing, keeps its ground beside a track that passes it no nearer than the router
+   keeps its own off a drawing, at a corner as at a side, for KiCad names nothing there; one nearer still takes it. (Asked with
+   square corners, a track 0.059 mm from the corner of such a land had cost it all of its 30 cm2.)
 """
 import contextlib
 import io
@@ -138,6 +141,39 @@ def main():
             check('9. KiCad names no pour in an opening', not any(any('Zone' in d for d in its) for v in named.values() for its in v), named)
         else:
             print('SKIP 9. no kicad-cli here')
+
+        # 10
+        stroke, wide = 0.12, 0.2
+        pads[:] = [th('G1', 'GND', 20, 15), th('G2', 'GND', 36, 5), th('A1', 'A', 3, 3), th('A2', 'A', 37, 27)]
+
+        def land(name, off, corner):
+            """the pour laid last on the back, where a land is drawn from (10, 10) to (30, 20) and a track of A passes OFF its edge"""
+            far = off + stroke / 2 + wide / 2          # from the drawing's own line to the track's
+            k = far / 2 ** 0.5
+            ends = ((10 - k - 3, 10 - k + 3), (10 - k + 3, 10 - k - 3)) if corner else ((8, 10 - far), (32, 10 - far))
+            board(at(name), {})
+            text = open(at(name), encoding='utf-8').read().rstrip()
+            with open(at(name), 'w', encoding='utf-8') as f:
+                f.write(text[:-1] + '  (gr_poly (pts (xy 10 10) (xy 30 10) (xy 30 20) (xy 10 20)) (stroke (width %s) (type solid)) (fill solid) '
+                        '(layer "B.Mask") (uuid "land"))\n  (segment (start %s %s) (end %s %s) (width %s) (layer "B.Cu") (net %s) (uuid "past"))\n)\n'
+                        % (stroke, *ends[0], *ends[1], wide, a))
+            assert read(at(name)).nets[a].name == 'A', 'BROKEN TEST: the track is not of A'
+            subprocess.run([sys.executable, tool('pour_last.py'), at(name), at(name + '_out'), '--net', 'GND'], capture_output=True)
+            back = max((z for z in read(evidence(at(name + '_out'), 'the pour')).zones if z.layer == 'B.Cu'), key=lambda z: Polygon(z.polygon).area)
+            return Polygon(back.polygon, back.holes)
+        board(at('names'), {})
+        a = next(i for i, n in read(at('names')).nets.items() if n.name == 'A')
+        inner = box(10.5, 10.5, 29.5, 19.5)
+        kept = {n: land(n, *how).covers(inner) for n, how in (('past_corner', (0.059, True)), ('at_corner', (0.05, True)), ('at_side', (0.05, False)))}
+        check('10. a land keeps its ground beside a track at the distance our own keep', all(kept.values()), kept)
+        shape = land('too_near', 0.04, True)
+        check('10. ...and loses it to one nearer', not shape.intersects(box(10, 10, 30, 20).buffer(stroke / 2 + 0.049)))
+        if cli:
+            for n, want in (('past_corner', 0), ('at_side', 0)):
+                subprocess.run([cli, 'pcb', 'drc', '--refill-zones', '--severity-error', '--format', 'json', '-o', at(n)[:-9] + 'json', at(n + '_out')], capture_output=True)
+                with open(at(n)[:-9] + 'json', encoding='utf-8') as f:
+                    got = sum(v['type'] == 'solder_mask_bridge' for v in json.load(f)['violations'])
+                check('10. KiCad names no bridge there', got == want, (n, got))
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 

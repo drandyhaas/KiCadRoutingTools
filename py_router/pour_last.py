@@ -254,23 +254,27 @@ def beside_impedance(pcb, layer, board):
 def bared_drawings(pcb, layer):
     """[(shape, {the nets whose copper lies bare in it})] of what is drawn in the solder mask over the outer LAYER, and of what
     a pad without copper opens there (mask_artwork): a second net there would be a solder bridge away from the first. The land
-    of an unplated hole, no net's, is an item of its own to KiCad, so that one net there is enough: -1 stands for it"""
+    of an unplated hole, no net's, is an item of its own to KiCad, so that one net there is enough: -1 stands for it.
+
+    A net lies in a drawing where its copper comes nearer to it, as it is DRAWN, than the router keeps its own tracks off it:
+    MASK_PAD_RIM, by which a fab's mask may lie beside its place, or what KiCad's check asks, where that is more. (Asked of the
+    drawing with square corners and grown with them, one track that passed the corner of a shield's land at 0.059 mm cost the
+    whole land its ground.)"""
     from shapely import STRtree
     from shapely.geometry import LineString, Point, Polygon
     from geometry_utils import via_on_layer
-    from mask_artwork import board_drawn_openings, extract_mask_artwork
+    from mask_artwork import board_drawn_openings, drawn_pieces
     from paste_apertures import pad_on_copper_side
     from geometry_utils import pad_copper_shape, shape_geom
     from kicad_parser import pour_zones
     path, grown = getattr(pcb, 'source_path', '') or '', max(getattr(pcb.board_info, 'pad_to_mask_clearance', 0.0) or 0.0, 0.0)
-    drawn = [(o.shape.buffer(_rim(pcb)), {-1} if o.kind == 'land' else set()) for o in board_drawn_openings(pcb)
+    drawn = [(o.shape.buffer(_rim(pcb)), {-1} if o.kind == 'land' else set(), None) for o in board_drawn_openings(pcb)
              if o.layer == layer and o.kind in ('hole', 'land', 'pad')]
     # (as it is drawn: what a router keeps out of, board_mask_artwork, has the pads it opens cut out of it, and half a mm
     # round them, where a pour has its clearance and no more)
     if os.path.isfile(path):
         with open(path, encoding='utf-8') as f:
-            drawn += [(Polygon(a['polygon'], a['holes']).buffer(_rim(pcb, grown), join_style=2), set())
-                      for a in extract_mask_artwork(f.read()) if layer in a['layers']]
+            drawn += [(piece, set(), its) for piece, its in drawn_pieces(f.read(), layer)]
     if not drawn:
         return []
     copper = [(i, shape_geom(*pad_copper_shape(p))) for i, ps in pcb.pads_by_net.items() for p in ps if pad_on_copper_side(p, layer)]
@@ -280,7 +284,24 @@ def bared_drawings(pcb, layer):
     copper += [(z.net_id, Polygon(z.polygon, [h for h in z.holes or () if len(h) > 2]).buffer(0)) for z in pour_zones(pcb.zones)
                if z.net_id and z.layer == layer and len(z.polygon) > 2]
     tree = STRtree([g for _n, g in copper])
-    return [(d, its | {copper[k][0] for k in tree.query(d, predicate='intersects')}) for d, its in drawn]
+    # (a hair less: a track of ours lies exactly there)
+    asks = max(MASK_PAD_RIM, grown + (getattr(pcb.board_info, 'mask_to_copper_clearance', 0.0) or 0.0)) - 1e-3
+    out = []
+    for shape, nets, its in drawn:
+        if its is None:
+            out.append((shape, nets | {copper[k][0] for k in tree.query(shape, predicate='intersects')}))
+            continue
+        parts, made = STRtree([g for g, _make in its]), {}
+        for k in tree.query(shape, predicate='dwithin', distance=asks):
+            net, own = copper[k]
+            for i in parts.query(own, predicate='dwithin', distance=asks) if net not in nets else ():
+                if i not in made:
+                    made[i] = its[i][1]()[0] if its[i][1] else its[i][0]
+                if made[i].dwithin(own, asks):
+                    nets.add(net)
+                    break
+        out.append((shape.buffer(_rim(pcb, grown), join_style=2), nets))
+    return out
 
 
 class KeepOff:
