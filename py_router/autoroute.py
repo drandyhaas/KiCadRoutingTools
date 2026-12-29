@@ -1517,6 +1517,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     if bus_step is None:
         bus_step = routing_defaults.BUS_STEP
     from kicad_parser import parse_kicad_pcb, pour_zones
+    from power_paths import recorded_widths
     from list_nets import (read_design_rules, effective_floors, wide_class_nets,
                            find_differential_pairs, net_roles, power_name_kind, NetSigns,
                            power_pin_parts, power_net_order, route_group_steps)
@@ -1757,8 +1758,9 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # (a net its class asks to be wide, below: under --board-rules every one is as wide as its class, a pair has a width of its own)
     by_class = {} if board_rules else {n: q for n, q in sorted(wide_class_nets(pcb, board).items())
                                        if n not in {*power_nets, *pairs, *switch_nodes, *coil_outputs}}
-    # THE OUTPUTS OF POWER STAGES, a motor's, a heater's, a relay's contacts: no supplies, and routed as wide as one
-    outputs = {n: why for n, why in signs.outputs.items()
+    # THE OUTPUTS OF POWER STAGES, a motor's, a heater's, a relay's contacts, and what the recorded power analysis traced a current
+    # through: no supplies, and routed as wide as one
+    outputs = {n: why for n, why in {**dict.fromkeys(recorded_widths(pcb, board), 'its current is on record'), **signs.outputs}.items()
                if n not in {*power_nets, *pairs, *switch_nodes, *coil_outputs, *by_class, *(n for n, r in roles.items() if r[0] == 'ground')}}
     globs, unnamed = {}, []
     for n in dict.fromkeys(plane_nets + power_nets + pairs + switch_nodes + coil_outputs + [*by_class] + [*outputs]):

@@ -100,6 +100,23 @@ Focus AI analysis on these component types:
 - **Look for**: Connection to power nets, barrel jack footprints, terminal blocks
 - **Classify as**: POWER_SOURCE if it brings power onto the board
 
+### Loads on a plug (J*, P*, TB*, CN*, and the pads wires are soldered to)
+A heater, a motor, a fan, a lamp or a solenoid is not on the board, so nothing takes its current unless you say so, and
+every net on its way stays at a signal's width: the fuse, the terminal, the transistor, the motor's lines.
+- **Question**: What is plugged in there, and how much does it draw? (The title block, the silk, the driver's datasheet)
+- **Classify the plug** as a CURRENT_SINK with the load's current, and name **all** the nets the load stands between:
+  `classify_component(components, 'J4', ComponentRole.CURRENT_SINK, current_rating_ma=15000, supply_nets=['/HEAT_A', '/HEAT_B'])`
+- **The transistor or relay that switches it** is a PASS_THROUGH, so the trace goes on through it.
+- **A driver chip** (motor, solenoid, audio power, an LED driver) is a POWER_SOURCE from the motor's supply to its outputs,
+  and the plug the sink: `classify_component(components, 'U9', ComponentRole.POWER_SOURCE, current_rating_ma=2400,
+  supply_nets=['A1', 'A2', 'B1', 'B2'], input_nets=['VM'])`, then `classify_component(components, 'J6',
+  ComponentRole.CURRENT_SINK, current_rating_ma=2400, supply_nets=['A1', 'A2', 'B1', 'B2'])` with the current of one phase
+
+### In front of a rail
+Follow each rail back to where it comes onto the board: a jumper, a series diode, a protection transistor, a fuse in its
+holder, a plug two wires go to (a switch on the front panel) each pass the whole current. Each is a PASS_THROUGH, and what
+stands at the end, a terminal, a battery or a socket, a POWER_SOURCE. One part left unclassified stops the trace there.
+
 ### Diodes (D* followed by digit)
 - **Question**: Protection diode, rectifier, or LED?
 - **Look for**: Part number (1N4004 = rectifier, BAT54 = Schottky, LED = LED)
@@ -132,6 +149,13 @@ After classifying all components:
 paths = trace_power_paths(pcb_data, components)
 recommendations = get_power_net_recommendations(pcb_data, components, paths)
 ```
+
+**Then go through what it says is left.** `get_power_net_recommendations` warns with the nets that carry a current by what
+stands on them and that no traced load runs through (`untraced_nets`), each with the parts that told it: a line behind a
+fuse, a plug a transistor switches, a motor's phase. Look each one up, classify what takes its current (Step 4) and trace
+again, until every net left on the list is one you know to carry next to nothing. The list is read off the circuit, the pins
+and the names, so it can miss one: a power stage whose pins say nothing, a net two connectors share. Look for those by the
+datasheets of the drivers, the transistors and the plugs.
 
 `recommendations` is `{net_name: width_mm}`. A sink's `current_rating_ma` is
 its TOTAL supply current: it is charged once to each supply net it draws on
@@ -207,8 +231,27 @@ CURRENT_SINK, current_rating_ma=1, supply_nets=['+3V3'])` makes its sense pins
 on the monitored rail branches; a series sense resistor in the power path is
 `PASS_THROUGH`, or its rail's load stops at it. When unsure, leave a part
 unclassified: unread pads carry current. The record also keeps
-`net_current_ma`, the current each net carries. In a session that may not write files, skip
-this step: the route step then reads the automatic classification alone.
+`net_current_ma`, the current each net carries, and **a net on that record is routed at the width of its current by every
+later step, whether or not the call names it in `--power-nets`** (a width given there wins; a ground that has a pour is left
+out: its current runs there), and widened up to it by the last step, `route.py --rails-only`. In a session that may not
+write files, skip this step: the route step then reads the automatic classification alone.
+
+Record too WHAT the lines are, all of them there are on the board:
+
+```python
+from circuit_record import save_circuit
+save_circuit("path/to/file.kicad_pcb", {
+    'supply_line': [{'nets': ['/VIN_RAW', '/HEAT_A'], 'parts': ['F3', 'F4'],
+                     'why': 'the 24 V terminal J23, and behind its fuse F4 the heated bed on J4'}],
+    'power_output': [{'nets': ['/HEAT_B'], 'parts': ['TR2'], 'why': 'the bed, 15 A, switched to ground by TR2'},
+                     {'nets': ['A1', 'A2', 'B1', 'B2'], 'chip': 'U9', 'why': 'a stepping motor on J6 (datasheet: 2.4 A a phase)'}],
+}, by='analyze-power-nets')
+```
+
+`supply_line` is a net a supply comes in by, in front of its fuse, switch or filter, `power_output` the output of a power
+stage ([What the parts are](../../../docs/circuit-record.md)). Each kind is recorded whole; `{'none': why}` where the board
+has none, `{'not known': why}` where you could not tell. Every step then takes these nets and no others for such, whatever
+they are called; without the record it goes by the circuit and the names.
 
 ## Example Analysis Session
 
@@ -262,5 +305,5 @@ When analyzing a board like kit-dev-coldfire-xilinx_5213:
    instead of pouring it.
 1. **Do not rely on component reference prefixes** for ICs, connectors, or transistors - always look up the actual part
 2. **Check net connections** - a connector on a power net is likely a power connector
-3. **Trace upstream** - if a component feeds into a known power net, its input is also a power net
+3. **Trace upstream** - if a component feeds into a known power net, its input is also a power net; and **downstream** - what a transistor, a relay or a driver switches carries its load's current
 4. **Ground nets** are always power nets - include GND, GNDA, AGND, VSS, etc.

@@ -667,7 +667,15 @@ route step asked a width for, so a supply left out of `--power-nets` ships at th
 signal track. **So does a net whose net class asks for a wider track than the Default
 class** (a relay's contacts, a motor's windings): the same plan
 names them too (`class_nets`, their widths in `power_widths`), and they go into
-`--power-nets` at their class's width. Where a part has no part number or no datasheet answer, classify it and
+`--power-nets` at their class's width. **And so does what no supply's name covers and
+carries its current all the same**: the line in front of a rail (terminal, fuse,
+jumper, protection transistor) and the outputs of power stages (a heater's line, a
+motor's phases). That plan lists what it can tell of them by the circuit and the
+names (`supplies` "in series with ..", `outputs`); you find out by the datasheets,
+name the load on each plug in `/analyze-power-nets`, and record both kinds
+(`supply_line`, `power_output`, that skill's Step 7): every step takes what is on
+record and asks no name. A net whose current is on record is routed at that current's
+width by every step without being named in the call. Where a part has no part number or no datasheet answer, classify it and
 estimate its current yourself, and say in the report which currents are estimates. A
 power net the analysis could not trace gets the width its IPC-2221 table gives
 for your estimate. Settle the widths here: changing them after the board is

@@ -113,7 +113,7 @@ def cli(tmp):
     rows = s.get('power_stubs_at_width') or []
     check("U1.33 is still listed, as named",
           [(r['pad'], r['escape'], r['why']) for r in rows]
-          == [('U1.33', 'via-drop', '--power-nets names it at 0.3 mm')], repr(rows))
+          == [('U1.33', 'via-drop', 'it is asked for at 0.3 mm')], repr(rows))
     check("its copper is identical to arm 1", copper(out1) == copper(out2))
 
     print("3. --power-nets GND at the drawn width")

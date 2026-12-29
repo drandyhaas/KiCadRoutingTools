@@ -4889,10 +4889,18 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         print(f"WARNING: --power-nets given without --power-nets-widths: the "
               f"{len(power_nets)} power net pattern(s) get no width of their own "
               f"(pass one width per pattern).")
-    if power_nets and power_nets_widths:
-        if len(power_nets) != len(power_nets_widths):
-            raise ValueError(f"--power-nets ({len(power_nets)}) and --power-nets-widths ({len(power_nets_widths)}) must have same length")
-        power_net_widths = identify_power_nets(pcb_data, power_nets, power_nets_widths)
+    # (a net the call names no width for, and a recorded power analysis traced a current through: the width that current asks)
+    from power_paths import asked_widths
+    if power_nets and power_nets_widths and len(power_nets) != len(power_nets_widths):
+        raise ValueError(f"--power-nets ({len(power_nets)}) and --power-nets-widths ({len(power_nets_widths)}) must have same length")
+    power_net_widths = asked_widths(pcb_data, power_nets, power_nets_widths, input_file)
+    if power_net_widths:
+        _named = identify_power_nets(pcb_data, power_nets, power_nets_widths) if power_nets and power_nets_widths else {}
+        _traced = {_n: _w for _n, _w in power_net_widths.items() if _n not in _named}
+        if _traced:
+            print(f"{len(_traced)} net(s) at the width of the current the board's records give them (net_current_ma): "
+                  + ', '.join(f'{pcb_data.nets[_n].name} {_w:g} mm' for _n, _w in sorted(_traced.items(), key=lambda q: (-q[1], pcb_data.nets[q[0]].name))[:8])
+                  + (' ..' if len(_traced) > 8 else ''))
         if class_track_widths and power_net_widths and net_track_widths:
             # --class-track-widths: a power net that has a class width of
             # its own routes at the wider of it and its --power-nets-widths

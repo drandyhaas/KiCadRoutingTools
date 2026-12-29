@@ -44,6 +44,13 @@ for one on your board, and what told it:
 python3 py_router/autoroute.py my_board.kicad_pcb out.kicad_pcb --dry-run    # `supplies` and `outputs` in its AUTOROUTE_ANALYSIS line
 ```
 
+The circuit does not tell everything: a heater that hangs on a plug is on no board file. An agent
+that looks the parts up ([below](#ai-powered-power-net-analysis)) records what it found on the
+board, and every step takes that first: which nets such lines are
+([What the parts are](circuit-record.md)), and the current of each net. **A net whose current is
+on record is routed at the width of that current** ([the table](#track-width-guidelines-ipc-2221))
+by every `route.py` step that is not told another, and widened up to it at the end.
+
 At the end `autoroute.py` names each supply that still lies in tracks narrower than asked.
 
 ## Command-Line Options
@@ -165,8 +172,8 @@ wide as it fits where it lies, up to the width asked for (`rail_widths.widen_rai
 moves, and the project is carried through as it is. One thing goes: the bit of a widened track
 that lies wholly on a pad or via of its net and joins nothing any more, because the wide track
 ends well inside the pad without it. The widths are the ones the route steps
-were given, as the board's records hold them (`power_widths`); `--power-nets` /
-`--power-nets-widths` add to them.
+were given, as the board's records hold them (`power_widths`), and of a net with a recorded
+current that current's; `--power-nets` / `--power-nets-widths` add to them.
 
 **Run it once, last.** What it draws wide is room a later step no longer has, and no step can
 know that it is the last. So an ordinary route step widens nothing: it says how many mm have
@@ -317,11 +324,11 @@ In the plugin, the **Ask AI** button beside the Power Nets field runs the same s
 2. **Identify unknowns** - Components that need datasheet lookup (ICs, connectors, transistors, diodes)
 3. **Datasheet lookup** - Uses WebSearch to look up datasheets for unknown components
 4. **Component classification** - Determines each component's role:
-   - POWER_SOURCE: Regulators, power input connectors
-   - CURRENT_SINK: ICs that consume power (MCUs, CPLDs, FPGAs)
+   - POWER_SOURCE: Regulators, power input connectors, motor drivers
+   - CURRENT_SINK: ICs that consume power (MCUs, CPLDs, FPGAs), and the plug of a load that is not on the board (a heater, a motor, a fan)
    - PASS_THROUGH: Series elements (inductors, ferrite beads, fuses, power switches)
    - SHUNT: Decoupling capacitors, pull-up resistors
-5. **Trace power paths** - Traces current flow from sinks back to sources
+5. **Trace power paths** - Traces current flow from sinks back to sources, and names the nets that look like power lines and that no load runs through yet
 6. **Width recommendations** - Calculates track widths from the IPC-2221 chart fit and estimated current (see the note under Track Width Guidelines: this is 2221, not 2152)
 
 ### Why AI Analysis Helps

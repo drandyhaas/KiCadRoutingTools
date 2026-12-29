@@ -472,11 +472,8 @@ def _note_power_stubs_at_width(footprint, pcb_data, tracks, infos, track_width,
         return
     from list_nets import power_net_evidence
     why = power_net_evidence(pcb_data)
-    named = {}
-    if power_nets:
-        from net_queries import identify_power_nets
-        named = identify_power_nets(pcb_data, list(power_nets),
-                                    list(power_nets_widths or ()))
+    from power_paths import asked_widths
+    named = asked_widths(pcb_data, power_nets, power_nets_widths)
     ref = getattr(footprint, 'reference', '?')
     seen = set()
     for pad, kind, t in rows:
@@ -485,7 +482,7 @@ def _note_power_stubs_at_width(footprint, pcb_data, tracks, infos, track_width,
         if nid in named:
             if kind == 'surface' or named[nid] <= t['width'] + 1e-9:
                 continue
-            reason = f"--power-nets names it at {named[nid]:g} mm"
+            reason = f"it is asked for at {named[nid]:g} mm"
         label = f"{ref}.{pad.pad_number}"
         if reason is None or label in seen:
             continue
@@ -3295,11 +3292,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         base = _base_cl if cl == clearance else _obs_cfg.layer_clearance(layer, cl)
         return max(cl, _obs_cfg.pad_override_clearance(base, pad, layer=layer))
     # The pad window must reach the widest clearance any pad is held to.
-    _power_w = {}
-    if power_nets:
-        from net_queries import identify_power_nets
-        _power_w = {nid: max(track_width, w) for nid, w in identify_power_nets(
-            pcb_data, list(power_nets), list(power_nets_widths or ())).items()}
+    from power_paths import asked_widths
+    _power_w = {nid: max(track_width, w) for nid, w in asked_widths(pcb_data, power_nets, power_nets_widths).items()}
     _w_max = max([track_width] + list(_power_w.values()))
     _pad_reach = _w_max / 2 + max(
         [clearance, _base_cl] + list(_nc.values())
