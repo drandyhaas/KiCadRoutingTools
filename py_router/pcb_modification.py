@@ -4088,12 +4088,27 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     return removed_s, removed_v
 
 
+def as_it_stands(settled, net_id, segs, vias, *more) -> bool:
+    """Whether the net stands as it did when SETTLED[net_id] was last written,
+    which is written anew: its tracks and vias themselves, and of each track
+    what may be changed on it; MORE is what else the caller's answer hangs on.
+    For a pass that goes over the nets again and again and found nothing to do
+    on one: it takes the entry out of the dict where it did something. The two
+    lists are held with it, so that no later track takes the place of one."""
+    now = ([(id(s), s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.layer) for s in segs], [id(v) for v in vias], more)
+    if net_id in settled and settled[net_id][0] == now:
+        return True
+    settled[net_id] = now, segs, vias
+    return False
+
+
 def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
                               keep_input_copper: bool = False,
                               protect_segment_ids=None,
                               stats: Optional[dict] = None,
                               length_net_ids=(),
                               keep_middles: float = 0.0,
+                              settled: Optional[dict] = None,
                               ) -> Tuple[int, List[Segment]]:
     """Remove copper that is redundant under the STRICT removability model
     (StrictRemovalModel; #217 classes 1-2, #1063): superseded parallel chains
@@ -4129,6 +4144,9 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
     stays, a pad's middle being what lies no farther than that (mm) from it:
     clean_angles.ASIDE for the last look, which leads each track there itself,
     MIDDLE_NEAR for whoever finds them led.
+    ``settled``: a dict that a caller who comes round again keeps from one call
+    to the next (as_it_stands): a net of which nothing was redundant and that
+    stands as it did is not looked at again.
     """
     from collections import defaultdict
 
@@ -4181,6 +4199,8 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
                     if id(s) in protect
                     or (keep_input_copper and id(s) not in seg_owner)}
         droppable = {id(v) for v in net_vias if id(v) in via_owner}
+        if settled is not None and as_it_stands(settled, net_id, net_segs, net_vias, readonly, droppable, web_floor, net_id in stub_ids, keep_middles):
+            continue
         model = StrictRemovalModel(net_id, net_segs, net_vias, pads,
                                    copper_layers, readonly_ids=readonly,
                                    droppable_via_ids=droppable,
@@ -4197,6 +4217,8 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
         E, D = model.greedy(debug_name=_dbg)
         if not E:
             continue
+        if settled is not None:
+            del settled[net_id]
         nets_touched += 1
         for i in sorted(E):
             s = net_segs[i]
@@ -7323,6 +7345,8 @@ def keepout_clears_fn(pcb_data, config=None, clearance: float = 0.1, hair: float
             for q in range(n + 1):
                 t = q / n
                 px, py = x1 + t * (x2 - x1), y1 + t * (y2 - y1)
+                if px < kx0 - margin or px > kx1 + margin or py < ky0 - margin or py > ky1 + margin:
+                    continue                # (as far from all of it as it asks)
                 inside = False
                 for ring in rings:          # even-odd: holes un-block
                     if point_in_polygon(px, py, ring):

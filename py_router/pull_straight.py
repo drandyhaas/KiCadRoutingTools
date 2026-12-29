@@ -273,7 +273,7 @@ def out_of_windows(pcb, nets, free):
     return n
 
 
-def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None):
+def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None, settled=None):
     """EACH TRACK ENDS IN THE MIDDLE of the pad or the via it goes to. An end of a track of FREE {id: the track}, of one of the NETS, that stands in the copper of
     a pad or a via of its net beside its middle is taken there, the first way that is clear: the track itself drawn on (or cut back) where it runs at the middle; the
     track moved over beside itself, its corner along the one before it (the way of #2296); a piece or two led on from its end, straight or by an elbow, of which the
@@ -282,14 +282,15 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None):
     asks for, every end is taken there, and the corner of a track that only passes gets a piece to it. Not OVER: no track is moved over (one of a pair, whose
     distance from the other it would change), and none where that would cut a pour in two. What other copper of the net touches a track that goes, it touches the one
     that comes, and a net less joined than it was keeps its tracks. No end goes to a pad's middle that stands in the ring of a window (out_of_windows).
-    LAID {id: (a piece led on, the end it leads on from)} takes note of what comes so (still_leads)."""
+    LAID {id: (a piece led on, the end it leads on from)} takes note of what comes so (still_leads).
+    SETTLED: a dict the caller keeps from lap to lap (as_it_stands): a net none of whose ends was to go anywhere and that stands as it did is passed over."""
     import eight_ways
     from check_connected import check_net_connectivity
     from check_drc import point_depth_in_pad, point_to_pad_distance, segment_to_pad_copper_distance
     from clean_angles import ASIDE, clean_ways
     from geometry_utils import point_to_segment_distance, segment_to_segment_distance_seg as segment_to_segment_distance, via_on_layer
     from kicad_parser import Segment, pad_has_copper, pad_is_plated_through
-    from pcb_modification import AT_BOUND, MIDDLE_NEAR, clears_in_place, track_clears_fn
+    from pcb_modification import AT_BOUND, MIDDLE_NEAR, as_it_stands, clears_in_place, track_clears_fn
     from pour_guard import PourSplitCheck
     in_it = ASIDE + AT_BOUND                        # (how near to a pad's middle an end is as good as in it)
     clears, base = track_clears_fn(pcb, config, config.clearance, config.net_clearances, config.board_edge_clearance, AT_BOUND)
@@ -304,6 +305,8 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None):
     for v in pcb.vias:
         vias.setdefault(v.net_id, []).append(v)
     for net_id in ticking(sorted(segs, key=lambda i: pcb.nets[i].name)):
+        if settled is not None and as_it_stands(settled, net_id, segs[net_id], vias.get(net_id, ()), [id(s) in free for s in segs[net_id]], least, over):
+            continue
         # (a piece that begins and ends in one micron is none, to all that reads tracks by their corners)
         its = [s for s in segs[net_id] if id(s) not in free or key(s.start_x, s.start_y) != key(s.end_x, s.end_y)]
         at, own_vias = {}, vias.get(net_id, ())
@@ -432,6 +435,8 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None):
                 across = on_a_track(s, e)
                 if near and across and not {id(o) for o in across} <= {id(o) for o in before(s, e)}:
                     continue
+                if settled is not None:
+                    settled.pop(net_id, None)       # (whether it can go there hangs on the copper of other nets too)
                 # (less than a micron beside a via's middle: every track of the joint itself ends there)
                 old, way = ([s], [beyond(s, e), c]) if not near and key(*e) == key(*c) else taken_to(s, e, c, near, len(here) == 1) or (None, None)
                 there = lambda p, q: any({key(*r) for r in ends(t)} == {key(*p), key(*q)} for t in at.get((s.layer, key(*p)), ()))  # noqa: E731
@@ -508,23 +513,32 @@ def rim_bits(pcb, nets, free, idle):
     return len(gone)
 
 
-def crumbs(pcb, nets, free):
+def crumbs(pcb, nets, free, settled=None):
     """THE BITS THAT JOIN NOTHING, of the NETS with a pour, which the route step's clean-up leaves alone: a track of FREE that lies in one pad's copper whole, as whatever
     ends at its ends does too, is taken out, unless it leads another on to the middle; and one that lies on another from end to end, as two ways between the same two
-    points do once both are straight. How many"""
+    points do once both are straight. How many. SETTLED: as to_middles has it, of the nets that have none"""
     from check_drc import point_depth_in_pad
     from kicad_parser import pad_has_copper, pad_is_plated_through
     from clean_angles import ASIDE
-    from pcb_modification import AT_BOUND, pieces_to_middles
-    gone = set()
+    from pcb_modification import AT_BOUND, as_it_stands, pieces_to_middles
+    gone, tracks, barrels = set(), {}, {}
+    for s in pcb.segments:
+        if s.net_id in nets and not s.graphic:
+            tracks.setdefault(s.net_id, []).append(s)
+    for v in pcb.vias:
+        barrels.setdefault(v.net_id, []).append(v)
     for net_id in nets:
-        pads, vias = [q for q in pcb.pads_by_net.get(net_id, ()) if q.size_x and q.size_y and pad_has_copper(q)], [v for v in pcb.vias if v.net_id == net_id]
-        segs = [s for s in pcb.segments if s.net_id == net_id and not s.graphic]
+        segs, vias, had = tracks.get(net_id, []), barrels.get(net_id, []), len(gone)
+        if settled is not None and as_it_stands(settled, net_id, segs, vias, [id(s) in free for s in segs]):
+            continue
+        pads = [q for q in pcb.pads_by_net.get(net_id, ()) if q.size_x and q.size_y and pad_has_copper(q)]
+        # (what lies in a pad is no farther from its middle than the pad is long and wide)
+        within = [(q.global_x, q.global_y, q.size_x + q.size_y, q) for q in pads]
         while True:
             lead = pieces_to_middles(segs, vias, pads, pcb.board_info.copper_layers, ASIDE)
             its = {id(s) for i, s in enumerate(segs) if id(s) in free and i not in lead and any(
-                (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q))
-                and min(point_depth_in_pad(s.start_x, s.start_y, q), point_depth_in_pad(s.end_x, s.end_y, q)) >= s.width / 4 - AT_BOUND for q in pads)}
+                -r <= s.start_x - x <= r and -r <= s.start_y - y <= r and (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q))
+                and min(point_depth_in_pad(s.start_x, s.start_y, q), point_depth_in_pad(s.end_x, s.end_y, q)) >= s.width / 4 - AT_BOUND for x, y, r, q in within)}
             if not its:
                 break
             gone |= its
@@ -535,6 +549,8 @@ def crumbs(pcb, nets, free):
             if id(s) in free and wide.get(k, 0.0) >= s.width - 1e-6:
                 gone.add(id(s))
             wide[k] = max(wide.get(k, 0.0), s.width)
+        if settled is not None and len(gone) > had:
+            del settled[net_id]
     pcb.segments, pcb._foreign_seg_arr_cache = [s for s in pcb.segments if id(s) not in gone], None
     return len(gone)
 
@@ -1497,13 +1513,14 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     mine = {id(s) for s in own}
     drawn = lambda: [s for s in pcb.segments if id(s) in mine or id(s) not in old]                          # noqa: E731
     odd, squares, uneven, led_on = [], 0, {}, {}
+    settled = {q: {} for q in ('crumbs', 'ends', 'pairs', 'doubled', 'crumbs left')}    # (each pass's own: what it need not look at again)
     for look in range(PASSES):                      # (a corner cut opens a straighter way beyond it: what the cuts moved is asked again, until none is cut)
         for again in range(PASSES * look, PASSES * (look + 1)):
             say(0, 0, 'Tracks led to the middle of their pads and vias...')
-            crumbs(pcb, nets & set(poured), known)
+            crumbs(pcb, nets & set(poured), known, settled['crumbs'])
             # (from the second time on the ends that what went has left beside their pads' middles)
-            led = {**to_middles(pcb, config, nets, known, again and MIDDLE_NEAR, laid=led_on),
-                   **to_middles(pcb, config, paired, beside, again and MIDDLE_NEAR, over=False, laid=led_on)}
+            led = {**to_middles(pcb, config, nets, known, again and MIDDLE_NEAR, laid=led_on, settled=settled['ends']),
+                   **to_middles(pcb, config, paired, beside, again and MIDDLE_NEAR, over=False, laid=led_on, settled=settled['pairs'])}
             asked = asked | set(led)
             if not asked:
                 break
@@ -1538,8 +1555,8 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
             stay = still_leads(pcb, led_on)
             theirs = lambda: [s for s in pcb.segments if s.net_id in pulled_ and its(s) and id(s) not in stay]  # noqa: E731
             if pulled_:
-                collapse_strict_redundant([{'new_segments': theirs()}], pcb, pulled_, keep_input_copper=True, keep_middles=ASIDE)
-                crumbs(pcb, pulled_ & set(poured), {id(s): s for s in theirs()})
+                collapse_strict_redundant([{'new_segments': theirs()}], pcb, pulled_, keep_input_copper=True, keep_middles=ASIDE, settled=settled['doubled'])
+                crumbs(pcb, pulled_ & set(poured), {id(s): s for s in theirs()}, settled['crumbs left'])
                 cut_tails(pcb, pulled_, {id(s): s for s in theirs()})
             known = {id(s): s for s in pcb.segments if s.net_id in nets and its(s)}
             beside = {id(s): s for s in pcb.segments if s.net_id in paired and its(s)}
