@@ -24,10 +24,15 @@ of its four corners projected -- far larger than its copper in a slanted or bent
 7. corridor.round_cover: a round pad or hole covered by a cross of two rectangles, reaching at most 0.23 of its
    radius past it (its box's square, 0.41);
 8. corridor.pads_across: a two-pad part's pads across the lanes of its home frame (one beside the other in offset) or
-   along them -- judged in the frame that sees it whole, nearest its spine.
+   along them -- judged in the frame that sees it whole, nearest its spine;
+9. corridor.open_runs: the free stretches of a line across a board, worked out where it comes to each side, are to the digit those found by asking every point of it: lines along the axes,
+   at 45 degrees and any other, some just on a side; and the homes and carried sides of many parts asked at once are those of each by itself.
 """
+import math
 import os
 import sys
+
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'awx'))
@@ -171,13 +176,41 @@ def main():
         fails.append(f'pads_across: {got8}, want (True, False, False, True) (across / along the trunk; along / across '
                      f'the ring that is the part\'s home)')
 
+    # 9.
+    rng, O = np.random.default_rng(9), np.arange(-60, 60 + 1e-9, 0.1 / 6)
+    lim, boxes, wrong, runs = (0.3, 0.3, 59.7, 39.7), [(10, 10, 22.5, 20), (30.1, 5, 44, 25), (20, 18, 35, 30)], 0, 0
+    for turn in range(24):
+        w = rng.choice([0, 0.5, 1, 1.5, 0.25, 0.75], 40) * math.pi if turn % 2 else rng.uniform(-math.pi, math.pi, 40)
+        nx, ny, cx, cy = np.cos(w), np.sin(w), rng.uniform(-5, 65, 40), rng.uniform(-5, 45, 40)
+        if turn % 4 == 1:
+            nx, ny = np.round(nx), np.round(ny)
+        if turn % 3 == 0:
+            cx, cy = np.round(cx, 1), np.round(cy, 1)
+        for i, got in enumerate(cor.open_runs(cx, cy, nx, ny, O, lim, boxes[:turn % 4])):
+            X, Y = cx[i] + O * nx[i], cy[i] + O * ny[i]
+            ok = (X >= lim[0]) & (X <= lim[2]) & (Y >= lim[1]) & (Y <= lim[3])
+            for x0, y0, x1, y1 in boxes[:turn % 4]:
+                ok &= ~((X > x0) & (X < x1) & (Y > y0) & (Y < y1))
+            e = np.diff(np.r_[0, ok.astype(int), 0])
+            want = [(float(O[a]), float(O[b - 1])) for a, b in zip(np.flatnonzero(e == 1), np.flatnonzero(e == -1))]
+            wrong += got != want
+            runs += len(want)
+    if wrong or runs < 900:
+        fails.append(f'open_runs: {wrong} of 960 lines have other runs than those of all their points ({runs} runs)')
+    mids, tops = [tuple(v) for v in rng.uniform((-2, -4), (24, 4), (60, 2)).tolist()], rng.uniform(0, 3, 60).tolist()
+    spans = {f: [(s_.project_pt(c_)[0] - 1, s_.project_pt(c_)[0] + 1) for c_ in mids] for f, s_ in sp8.items()}
+    if cor.part_homes(sp8, spans, mids) != [cor.part_home(sp8, {f: vs[i] for f, vs in spans.items()}, c_) for i, c_ in enumerate(mids)] \
+            or cor.side_carries(tr8, rg8, mids, tops, 0.2) != [cor.side_carry(tr8, rg8, c_, t, 0.2) for c_, t in zip(mids, tops)]:
+        fails.append('part_homes / side_carries: many parts at once are not answered as each by itself')
+
     for f in fails:
         print(f'  FAIL: {f}')
     if fails:
         return 1
     print('PASS: a column\'s extent exact and narrower than the projected box where the frame slants; the side carried '
           'by the travel; the home whole before near; one side per lane and part, from the home split first; a lane '
-          'at a corner drawn where its two lines cross, never past it; a round pad covered by its cross; two pads across or along their home frame')
+          'at a corner drawn where its two lines cross, never past it; a round pad covered by its cross; two pads across or along their home frame; a line\'s free stretches '
+          'worked out as if every point were asked')
     return 0
 
 

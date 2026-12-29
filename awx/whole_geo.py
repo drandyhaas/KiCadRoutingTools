@@ -259,14 +259,10 @@ def intervals_many(ftag, sp, ss, margin, own=(False, 0), under=frozenset()):
         S_ = np.array(list(todo.values()), float)
         kk = np.clip(np.searchsorted(sp.S, S_, side='right') - 1, 0, sp.n - 1)
         t_ = S_ - sp.S[kk]
-        X = (sp.P[kk, 0] + t_ * sp.d[kk, 0])[:, None] + OS[None, :] * sp.nrm[kk, 0][:, None]
-        Y = (sp.P[kk, 1] + t_ * sp.d[kk, 1])[:, None] + OS[None, :] * sp.nrm[kk, 1][:, None]
-        ok = (X >= BX0 + EDGE) & (X <= BX1 - EDGE) & (Y >= BY0 + EDGE) & (Y <= BY1 - EDGE)
-        for b in [PADS_BOX[i] if (own[0] if i == 0 else own[1] == i) else BOX[i] for i in range(len(BOX))
-                  if i not in under]:
-            ok &= ~((X > b[0] - margin) & (X < b[2] + margin) & (Y > b[1] - margin) & (Y < b[3] + margin))
-        for k_, row in zip(todo, _runs(ok)):
-            _ivc[k_] = row
+        bs_ = [PADS_BOX[i] if (own[0] if i == 0 else own[1] == i) else BOX[i] for i in range(len(BOX)) if i not in under]
+        _ivc.update(zip(todo, _cor.open_runs(
+            sp.P[kk, 0] + t_ * sp.d[kk, 0], sp.P[kk, 1] + t_ * sp.d[kk, 1], sp.nrm[kk, 0], sp.nrm[kk, 1], OS, (BX0 + EDGE, BY0 + EDGE, BX1 - EDGE, BY1 - EDGE),
+            [(b[0] - margin, b[1] - margin, b[2] + margin, b[3] + margin) for b in bs_])))
     return [_ivc[k_] for k_ in keys]
 
 
@@ -1275,14 +1271,15 @@ def static_sides(sol):
     # ends, nearest its spine -- and carried into every other frame by a point on that side. Each frame's offset runs
     # its own way round the part: decided in each, the trunk sent DQ10 below C98 and the ring above it, the handoff
     # crossed C98 between the two, and a flip flipped both and crossed it again (zynq K44)
-    home, carry = {}, {}
     spines = {f: FR[f]['sp'] for f in FR}
-    for ii, st_ in enumerate(STATIC):
-        (x0, y0, x1, y1) = st_[:4]
-        c_ = ((x0 + x1) / 2, (y0 + y1) / 2)
-        h = home[ii] = _cor.part_home(spines, {f: boxes[f][ii][:2] for f in FR}, c_)
+    mid_ = [((st_[0] + st_[2]) / 2, (st_[1] + st_[3]) / 2) for st_ in STATIC]
+    home = dict(enumerate(_cor.part_homes(spines, boxes, mid_)))
+    carry = {(ii, f): 1 for ii in home for f in FR}
+    for h in FR:
+        its = [ii for ii in home if home[ii] == h]
         for f in FR:
-            carry[(ii, f)] = 1 if f == h else _cor.side_carry(spines[h], spines[f], c_, boxes[h][ii][3], LANE_ST)
+            if f != h and its:
+                carry.update(zip([(ii, f) for ii in its], _cor.side_carries(spines[h], spines[f], [mid_[ii] for ii in its], [boxes[h][ii][3] for ii in its], LANE_ST)))
     # each part's own pads (an island's: whole_ctx.part_islands joins parts no lane passes between), its box else
     RECTS = [ISL.get((st_[5], frozenset(st_[4]))) or [tuple(st_[:4])] for st_ in STATIC]
 
@@ -1298,6 +1295,9 @@ def static_sides(sol):
     # edge, its side forced each way by which edge was nearer, and a lane alone on its layer was sent above, below and
     # above three such vias in 3 mm)
     for f, bl in boxes.items():
+        at_ = [np.arange(b_[0], b_[1] + 1e-9, G) for b_ in bl if b_[6] is None and b_[1] >= 0]
+        for und_ in {under_on(Ly) for b_ in bl for Ly in b_[4]} if at_ else ():
+            intervals_many(f, FR[f]['sp'], np.concatenate(at_), round(B_M, 4), under=und_)          # (all their columns at once: a field's tracks are thousands of pieces)
         for ii, (sa, sb, oa, ob, Ls, lab, own) in enumerate(bl):
             if own is not None or sb < 0:
                 continue
@@ -1364,12 +1364,20 @@ def static_sides(sol):
                 continue
             for k_ in range(int(math.floor((sa - gmax_) / G)), int(math.ceil((sb + gmax_) / G)) + 1):
                 bc_[k_].append(ii)
+    # (...in tables, for a column asks of hundreds: each frame's boxes, whose own end each is, and by column which)
+    TAB = {f: np.array([b_[:4] for b_ in bl], float).reshape(-1, 4) for f, bl in boxes.items()}
+    whose = {n: i for i, n in enumerate(sorted({n for _f, n in PIECE}))}
+    OWNER = {f: np.array([whose.get(b_[6], -1) for b_ in bl], int) for f, bl in boxes.items()}
+    COL = {f: {k_: np.array(v_) for k_, v_ in by_col[f].items()} for f in by_col}
+
+    def beside(f, n, s_, o_, g, its=slice(None)):
+        """which of frame f's boxes (of `its` alone), but lane n's own ends, its offset o_ at column s_ is within WIN of, their span grown by g reaching that column"""
+        B = TAB[f][its]
+        on = (OWNER[f][its] != whose[n]) & (B[:, 0] - g <= s_) & (s_ <= B[:, 1] + g) & (B[:, 2] - WIN <= o_) & (o_ <= B[:, 3] + WIN)
+        return (np.flatnonzero(on) if isinstance(its, slice) else its[on]).tolist()
     for (f, n, k), o_ in sol['o'].items():
-        s_ = k * G
-        g = LANE_ST + hw[n]
-        for ii in by_col[f].get(k, ()):
-            (sa, sb, oa, ob, Ls, lab, own) = boxes[f][ii]
-            if own != n and sa - g <= s_ <= sb + g and oa - WIN <= o_ <= ob + WIN:
+        if k in COL[f]:
+            for ii in beside(f, n, k * G, o_, LANE_ST + hw[n], COL[f][k]):
                 mean_o[(f, n, ii)].append(o_)
     # ONE SPLIT PER ISLAND AND LAYER: the island stands BETWEEN two lanes of the order (where a human puts a part
     # between two lanes) -- every same-layer lane below the split passes below it, every one above passes above.
@@ -1708,11 +1716,10 @@ def static_sides(sol):
         s_ = k * G
         lay = layers_at(n, lay_u(f, n, FR[f]['u'](s_)))
         at_end = (k - v['k0'] < 2 and v['o0'] is not None) or (v['k1'] - k < 2 and v['o1'] is not None)
-        for ii in by_col[f].get(k, ()):
+        g = LANE_ST + hw[n]
+        for ii in beside(f, n, s_, o_, g, COL[f][k]) if k in COL[f] else ():
             (sa, sb, oa, ob, Ls, lab, own) = boxes[f][ii]
-            g = LANE_ST + hw[n]
-            if (own == n or oa - WIN > o_ or o_ > ob + WIN or not (Ls & lay) or not (sa - g <= s_ <= sb + g)
-                    or (at_end and not lab.startswith(('end ', 'stub ', 'svia ')))):
+            if not (Ls & lay) or (at_end and not lab.startswith(('end ', 'stub ', 'svia '))):
                 continue
             ext = extent(f, s_, ii, g)
             if (ext is None or max(ext[0], oa - g) > min(ext[1], ob + g)
@@ -1728,10 +1735,9 @@ def static_sides(sol):
         # (a lane's own terminal, its tooth or its berth -- not the handoff between its trunk and ring pieces, whose free
         # end was left unchecked against the islands: zynq K32's DQ3 ended its trunk 0.15 from C98's pad)
         at_end = (k - v['k0'] < 2 and v['o0'] is not None) or (v['k1'] - k < 2 and v['o1'] is not None)
-        for ii, (sa, sb, oa, ob, Ls, lab, own) in enumerate(boxes[f]):
-            if own == n or oa - WIN > o_ or o_ > ob + WIN:
-                continue
-            g = LANE_ST + hw[n]
+        g = LANE_ST + hw[n]
+        for ii in beside(f, n, s_, o_, max(g, VIA_ST + max(hw[n], VX[n]))):          # (its span as a lane's or as a via's: past both it gives no row)
+            (sa, sb, oa, ob, Ls, lab, own) = boxes[f][ii]
             if at_end and not lab.startswith(('end ', 'stub ', 'svia ')):
                 continue
             lane_side = None              # (the side this column's lane row takes of the island, where it has one)
@@ -1980,10 +1986,8 @@ bxs = {}
 for f in FR:
     sp = FR[f]['sp']
     bxs[f] = {}
-    for st_ in STATIC:
-        (x0, y0, x1, y1, Ls, lab) = st_[:6]
-        so = [sp.project_pt(q) for q in ((x0, y0), (x0, y1), (x1, y0), (x1, y1))]
-        lo_, hi_ = min(q[0] for q in so), max(q[0] for q in so)
+    for st_, (lo_, hi_, _o0, _o1) in zip(STATIC, sp.boxes(STATIC)):
+        lab = st_[5]
         if lab in bxs[f]:           # a part with pads on one layer and on both is two islands of one label: both spans
             lo_, hi_ = min(lo_, bxs[f][lab][0]), max(hi_, bxs[f][lab][1])
         bxs[f][lab] = (lo_, hi_)

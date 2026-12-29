@@ -394,16 +394,68 @@ def pads_across(spines, pads) -> bool:
 def part_home(spines, spans, centre: Pt):
     """the frame that sees a part WHOLE -- its span (sa, sb), the s of its four corners there, not cut at the frame's
     ends -- nearest its spine; `spines` {frame: Spine}, `spans` {frame: (sa, sb)}"""
-    return min((not (spans[f][0] > 1e-6 and spans[f][1] < spines[f].L - 1e-6), abs(spines[f].project_pt(centre)[1]), f)
-               for f in sorted(spines))[2]
+    return part_homes(spines, {f: [v] for f, v in spans.items()}, [centre])[0]
+
+
+def part_homes(spines, spans, centres):
+    """[part_home] of many parts: `spans` {frame: [(sa, sb, ..) of each]}. (Projected at once: a field's tracks are thousands of parts, and a call for each costs by the call)"""
+    C = np.array(centres, float).reshape(-1, 2)
+    off = {f: np.abs(sp.project(C[:, 0], C[:, 1])[1]).tolist() for f, sp in spines.items()}
+    return [min((not (spans[f][i][0] > 1e-6 and spans[f][i][1] < spines[f].L - 1e-6), off[f][i], f) for f in sorted(spines))[2] for i in range(len(C))]
 
 
 def side_carry(sp_from: Spine, sp_to: Spine, centre: Pt, o_hi: float, room: float) -> int:
     """+1 or -1: a part's +1 side in spine `sp_from` (its offsets above `o_hi`, the top of its box there) as a side in
     `sp_to` -- a point `room` beyond it at the centre's s, against the centre, both measured in `sp_to`"""
-    s_c, _o = sp_from.project_pt(centre)
-    up = sp_from.xy(s_c, o_hi + room)
-    return 1 if sp_to.project_pt(up)[1] >= sp_to.project_pt(centre)[1] else -1
+    return side_carries(sp_from, sp_to, [centre], [o_hi], room)[0]
+
+
+def side_carries(sp_from: Spine, sp_to: Spine, centres, tops, room: float):
+    """[side_carry] of many parts, their tops `tops` in `sp_from`"""
+    C = np.array(centres, float).reshape(-1, 2)
+    up = np.array([sp_from.xy(s, o + room) for s, o in zip(sp_from.project(C[:, 0], C[:, 1])[0].tolist(), tops)], float).reshape(-1, 2)
+    return [1 if a >= b else -1 for a, b in zip(sp_to.project(up[:, 0], up[:, 1])[1].tolist(), sp_to.project(C[:, 0], C[:, 1])[1].tolist())]
+
+
+def open_runs(cx, cy, nx, ny, O, inside, boxes):
+    """[[(from, to), ..] per line]: of the points O (evenly spaced, rising) of each line (cx + O nx, cy + O ny) the runs that lie in the rectangle `inside` (x0, y0, x1, y1: its sides too) and in none
+    of `boxes` (their sides are out of them), each by its first point and its last. WHERE A LINE COMES TO A SIDE is worked out and read off the few points about it, each as it would be if all were
+    asked: a line across a board is ten thousand points, and a bus beside a field of tracks asks for thirty thousand lines"""
+    C, D, m, N = np.stack([cx, cy]).astype(float), np.stack([nx, ny]).astype(float), len(cx), len(O)
+    step, first = (O[-1] - O[0]) / max(1, N - 1), O[0]
+    around = np.arange(-2, 4)
+
+    def past(ax, at, ask):
+        """([line], [line]) from which point, and up to which (not with it), `ask` (the coordinate `ax` of the points, `at`) says yes: along a line it says so on one side of one point alone"""
+        c, d = C[ax], D[ax]
+        a, b = ask(c + O[0] * d, at), ask(c + O[-1] * d, at)
+        lo, hi = np.zeros(m, np.int64), np.where(a & b, N, 0)
+        turn = np.flatnonzero(a != b)
+        if len(turn):
+            c, d = c[turn], d[turn]
+            near = np.clip(np.floor(np.clip((at - c) / d, O[0], O[-1]) / step - first / step).astype(np.int64)[:, None] + around, 0, N - 1)
+            yes = ask(c[:, None] + O[near] * d[:, None], at)
+            hit = yes == b[turn][:, None]           # (as the far end is: from the first such point on)
+            k = np.where(hit.any(1), hit.argmax(1), 0)
+            i = near[np.arange(len(turn)), k]
+            sure = hit.any(1) & (k > 0)
+            for q in np.flatnonzero(~sure).tolist():            # (not among those: all are asked)
+                i[q] = int(np.flatnonzero(ask(c[q] + O * d[q], at) == b[turn[q]])[0])
+            lo[turn], hi[turn] = np.where(b[turn], i, 0), np.where(b[turn], N, i)
+        return lo, hi
+
+    def between(its):
+        its = [past(*q) for q in its]
+        return np.max([q[0] for q in its], 0), np.min([q[1] for q in its], 0)
+    ge, le, gt, lt = np.greater_equal, np.less_equal, np.greater, np.less
+    lo, hi = between(((0, inside[0], ge), (0, inside[2], le), (1, inside[1], ge), (1, inside[3], le)))
+    out = [[(a, b)] if a < b else [] for a, b in zip(lo.tolist(), hi.tolist())]
+    for x0, y0, x1, y1 in boxes:
+        a_, b_ = between(((0, x0, gt), (0, x1, lt), (1, y0, gt), (1, y1, lt)))
+        for i in np.flatnonzero(a_ < b_).tolist():
+            a, b = int(a_[i]), int(b_[i])
+            out[i] = [q for u, v in out[i] for q in ((u, min(v, a)), (max(u, b), v)) if q[0] < q[1]]
+    return [[(float(O[a]), float(O[b - 1])) for a, b in its] for its in out]
 
 
 def decide_sides(meets, home, split_side, box_mid, carry):
