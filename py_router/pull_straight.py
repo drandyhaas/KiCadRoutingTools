@@ -1372,6 +1372,7 @@ def pull_pairs(pcb, config, pairs, free, ruled=(), floor=0.0):
     something is the worse for it (_Exchange), nor nearer to each other than they may be (`least_apart`; RULED: the pairs whose gap a rule of the board gives, FLOOR: its
     minimum clearance)."""
     from kicad_parser import Segment
+    from single_ended_routing import fixed_copper
     asks, board = [_BesidePartner(pcb, config) for _ in range(2)], _Exchange(pcb, config, free)
     together = alone = 0
     for ids in ticking(pairs):
@@ -1400,7 +1401,9 @@ def pull_pairs(pcb, config, pairs, free, ruled=(), floor=0.0):
         for i_, its in zip(ids, runs):
             for run in its:
                 gaps = {pairs[ids], config.clearance}
-                alone += sum(board.lay(ids, gaps, [(i_, *run[:2], was, new)], level=True) for was, new in _alone(run, beside, i_, board, board.beside(ids, gaps, i_, *run[:2])))
+                with fixed_copper(pcb):                 # (nothing is laid before all is asked)
+                    ways = _alone(run, beside, i_, board, board.beside(ids, gaps, i_, *run[:2]))
+                alone += sum(board.lay(ids, gaps, [(i_, *run[:2], was, new)], level=True) for was, new in ways)
     return together, alone
 
 

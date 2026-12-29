@@ -7434,14 +7434,12 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
         _holes += [(p.net_id, *a, *b, r) for f in pcb_data.footprints.values() for p in f.pads
                    if p.drill and pad_is_plated_through(p) for a, b, r in (pad_drill_capsule(p),)]
         _holes = np.array(_holes, dtype=float).reshape(-1, 6)
+        _whose, _r = _holes[:, 0], _holes[:, 5]
+        _x1, _y1, _x0, _y0 = (*(np.maximum(_holes[:, k], _holes[:, k + 2]) + _r for k in (1, 2)), *(np.minimum(_holes[:, k], _holes[:, k + 2]) - _r for k in (1, 2)))
 
     def plated_clears(x1, y1, x2, y2, w, net_id):
         far = _plated + w / 2.0 - 1e-4
-        near = _holes[(_holes[:, 0] != net_id)
-                      & (np.maximum(_holes[:, 1], _holes[:, 3]) + _holes[:, 5] + far > min(x1, x2))
-                      & (np.minimum(_holes[:, 1], _holes[:, 3]) - _holes[:, 5] - far < max(x1, x2))
-                      & (np.maximum(_holes[:, 2], _holes[:, 4]) + _holes[:, 5] + far > min(y1, y2))
-                      & (np.minimum(_holes[:, 2], _holes[:, 4]) - _holes[:, 5] - far < max(y1, y2))]
+        near = _holes[(_x1 + far > min(x1, x2)) & (_x0 - far < max(x1, x2)) & (_y1 + far > min(y1, y2)) & (_y0 - far < max(y1, y2)) & (_whose != net_id)]
         return not len(near) or bool(np.all(
             _seg_capsule_axis_dist(x1, y1, x2, y2, *near.T[1:5]) - near[:, 5] >= far))
 

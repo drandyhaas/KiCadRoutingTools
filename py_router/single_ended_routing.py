@@ -1284,7 +1284,9 @@ class _RowGrid:
             b = int(np.searchsorted(self.bid, col + j1, side='right'))
             if b > a:
                 parts.append(self.rows[a:b])
-        return np.unique(np.concatenate(parts))
+        got = np.concatenate(parts)                     # (np.unique, which hashes, takes three times as long on so few)
+        got.sort()
+        return got[np.append(got[1:] != got[:-1], True)] if got.size else got
 
 
 def _foreign_seg_rows(pcb_data, layer, nid, net_id, lo_x, hi_x, lo_y, hi_y):
