@@ -43,7 +43,7 @@ still waits for its copper may need the room for a via (#958). Here every net is
   join in passing no check here sees. A lock the GIVEN board has not is the run's own, on a lane the later steps are to leave
   where it is: the lane is pulled, and what comes for it is locked as it was. Without --given every lock is the user's, and so is
   every way that ends loose, an antenna drawn as a track, a line to measure at, a spur (loose_ways): it stays as it is drawn;
-- the same tracks in another order in the file, as KiCad saves them, come out the same.
+- the same tracks in another order in the file, as KiCad saves them, or each drawn the other way, come out the same.
 """
 import json
 import math
@@ -1442,6 +1442,11 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     at = lambda x, y: (round(x, 4), round(y, 4))                                                            # noqa: E731
     pcb.segments = sorted(pcb.segments, key=lambda s: (s.net_id in pcb.nets and pcb.nets[s.net_id].name or '', s.layer, round(s.width, 4),
                                                        *sorted((at(s.start_x, s.start_y), at(s.end_x, s.end_y)))))
+    # (and the same tracks drawn the other way: the passes walk a run from the start of its first track, so where two ways tie, the way it
+    # was drawn picked one. Each track now starts at the end that sorts first)
+    for s in pcb.segments:
+        if not getattr(s, 'arc', 0) and at(s.end_x, s.end_y) < at(s.start_x, s.start_y):
+            s.start_x, s.start_y, s.end_x, s.end_y = s.end_x, s.end_y, s.start_x, s.start_y
     pcb._foreign_seg_arr_cache = None
     rules = read_design_rules(board) or {}
     classes = rules.get('classes') or {}
