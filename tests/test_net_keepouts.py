@@ -419,8 +419,9 @@ def test_diff_pair_paths_stamp_their_maps():
 
     leg_args = (None,) * 7    # layer_names .. pair_vias: the probe reads none
     work, base = _Map(), _Map()
+    middle = dpr._route_direct_coupled_middle.__wrapped__       # (stamped twice, its legs' map outside, its own inside)
     real = (dpr._route_hybrid_leg.__wrapped__,
-            dpr._route_direct_coupled_middle.__wrapped__,
+            middle.__wrapped__,
             dpr._route_diff_pair_with_obstacles_impl)
     try:
         dpr._route_hybrid_leg.__wrapped__ = probe('leg', work)
@@ -430,9 +431,11 @@ def test_diff_pair_paths_stamp_their_maps():
         assert seen.pop('leg') == (False,), "an exempt net's leg is not"
 
         mixed = SimpleNamespace(p_net_id=d9, n_net_id=d8)
-        dpr._route_direct_coupled_middle.__wrapped__ = probe('mid', work)
+        middle.__wrapped__ = probe('mid', work, base)
         dpr._route_direct_coupled_middle(pcb, mixed, cfg, work, None)
-        assert seen.pop('mid') == (True,), "pair bound through one member"
+        assert seen.pop('mid') == (True, False), "pair bound through one member"
+        dpr._route_direct_coupled_middle(pcb, mixed, cfg, work, None, leg_obstacles=base)
+        assert seen.pop('mid') == (True, True), "...and the map of its legs, where they have one of their own"
 
         dpr._route_diff_pair_with_obstacles_impl = probe('pair', work, base)
         dpr.route_diff_pair_with_obstacles(pcb, mixed, cfg, work, base, None)
@@ -440,7 +443,7 @@ def test_diff_pair_paths_stamp_their_maps():
             "the pair map and the connectors' base map are both stamped")
     finally:
         (dpr._route_hybrid_leg.__wrapped__,
-         dpr._route_direct_coupled_middle.__wrapped__,
+         middle.__wrapped__,
          dpr._route_diff_pair_with_obstacles_impl) = real
     assert not (work.cells or work.vias or base.cells or base.vias), (
         "every stamp is removed on exit")
