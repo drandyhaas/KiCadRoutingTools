@@ -614,9 +614,8 @@ def fab_edge_floor(pcb_path=None) -> float:
         ncu = 2
         if pcb_path:
             try:
-                from list_nets import _count_copper_layers
-                with open(pcb_path, encoding='utf-8') as f:
-                    ncu = _count_copper_layers(f.read()) or 2
+                from list_nets import copper_layer_count
+                ncu = copper_layer_count(pcb_path) or 2
             except Exception:
                 pass
         return float(fab_floor_min(ncu).get('board_edge') or 0.0)
@@ -4362,9 +4361,8 @@ def main():
     # the chosen fab capability; compute_targets still takes the SMALLER of this and
     # any tighter object already on the board.
     try:
-        from list_nets import _count_copper_layers
-        with open(pcb_path, encoding='utf-8') as _f:
-            _ncu = _count_copper_layers(_f.read())
+        from list_nets import copper_layer_count
+        _ncu = copper_layer_count(pcb_path)
     except (OSError, ImportError):
         _ncu = 2
     _fab = fab_floor_min(_ncu)
