@@ -5,9 +5,9 @@
 
 The board (four copper layers, the one routed F.Cu): U1, a 5 x 5 ball array at a 0.8 mm pitch whose eight balls
 round the centre one each have a via of their own in the pad. Two of those vias, a pitch apart, leave 0.35 mm between
-them: the board's narrowest track passes, its centre on the line between them, but the run's 0.1 mm grid has no cell
-there that the via's keep-out, rounded up to whole cells, leaves open -- so the centre ball's net X has no way out at
-the run's grid, at any width. Its other pad, R1, lies 16 mm east. Halfway there stand the two pads of Z, a net a
+them: the board's narrowest track passes, its centre on the line between them, but the array stands half a cell off the
+run's 0.1 mm grid, whose nearest cells are 0.05 mm off that line, too near one of the two -- so the centre ball's net X
+has no way out at the run's grid, at any width. Its other pad, R1, lies 16 mm east. Halfway there stand the two pads of Z, a net a
 keep-away rule prices (so the plan leaves it to the router), 1.6 mm apart across X's straight line: the one way Z
 joins on F.Cu. Further south a wall of foreign copper crosses the board with ONE gap a single track passes, and Y and
 E each have a pad above it and one below.
@@ -39,7 +39,7 @@ from run_utils import tool, check as run_check, evidence                  # noqa
 BAD = []
 N = [0]
 TRACK, CLEAR, STEP = 0.15, 0.1, 0.1
-PITCH, CX, CY = 0.8, 8.0, 8.0                                             # U1's pitch and centre ball (mm)
+PITCH, CX, CY = 0.8, 8.05, 8.05                                           # U1's pitch and centre ball (mm)
 
 
 def check(what, ok, detail=''):
