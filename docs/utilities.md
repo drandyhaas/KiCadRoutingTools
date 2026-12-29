@@ -2956,12 +2956,12 @@ See [qfn_fanout/README.md](../py_router/qfn_fanout/README.md) for detailed docum
 
 ## Decap Clearance Repair (`place_fanout_clearance.py`)
 
-The routing chain's step after a BGA fanout: it nudges the decoupling caps
+The routing chain's step after a BGA fanout: it moves the decoupling caps
 (and resistors and ferrite beads, `--cap-prefix`) near a ball field off the
-fanout vias and escape copper they now graze, and pulls a cap pad onto a
-same-net ball's via where one is within `--capture-radius`. It is the one
-placement step that writes copper (a via nudge), so it writes the DRC floor
-back to the project like a routing step.
+fanout vias and escape copper they now graze. What grazes nothing stays where
+the designer put it.
+It is the one placement step that writes copper (a via nudge), so it writes the
+DRC floor back to the project like a routing step.
 
 ```bash
 python3 -X utf8 py_placer/place_fanout_clearance.py fanned.kicad_pcb cleared.kicad_pcb \
@@ -2974,7 +2974,16 @@ OUT defaults to `<input>_capcleared.kicad_pcb`. `py_router/place_fanout_clearanc
 is a forwarder to this script, kept so recorded chains that call the old path
 still replay.
 
-- **Moves.** A cap moves at most `--max-displacement` (default 2 mm), grown
+- **What moves, and where to.** A part whose pads graze foreign copper goes to
+  the clear place that serves it best: the least way from where it stood, the
+  least farther from the pins its nets lead to, and for a decoupling cap a place
+  where a pad stands on a via of its net, or under a ball of it, whose via will
+  reach the pad, for that pad then needs none of its own. Such a pad is worth
+  `--capture-radius` (default 2) mm of way from the pin. All four quarter turns
+  are tried at once: turned, a pad may land on its own net's via where unturned
+  there is only a place farther off, or one it has no way out of. A part that
+  grazes nothing is moved only to make room for another.
+- **How far.** A cap moves at most `--max-displacement` (default 2 mm), grown
   by `--displacement-growth` up to `--max-displacement-cap` (3 mm) when it
   cannot clear; one that still cannot is reported `Unresolved` for a hand
   fix. A cap no pose clears whose copper TOUCHES another net's where it
@@ -2984,9 +2993,11 @@ still replay.
   route the net of the copper on that line takes it off the pad and re-routes
   it; what it cannot take is named at the end of its run (see
   [pad contacts](api-routing-config.md#pad-contacts-1680)). A stuck cap whose
-  only clear poses are blocked by one other mover has that mover moved to a
-  clear pose of its own, named on the `Moved to make room` line (result key
-  `made_room`, #1681). Quarter-turn rotations are tried unless `--no-rotate`;
+  only clear poses are blocked by other movers has them move on, each to a
+  clear pose of its own, that one's holder to the next: under an array the parts
+  fill the room between the vias, and one finds its place when several move by
+  one. They are named on the `Moved to make room` line (result key `made_room`,
+  #1681). `--no-rotate` keeps every part's angle;
   `--beneath-only` moves only the passives under a BGA's package and keeps
   them there. `--near REF ...` moves the passives near those parts instead of
   the BGAs' (each part's own box the region a passive is near, nothing held
@@ -3422,8 +3433,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    kept bus step it moves only the parts by the ball arrays the chain itself
    fanned out (`--near`), and does not run when the bus step served every
    ball array: the parts by an array the bus step served stay where its
-   escapes and its walled-ball check left them (moved, a signal resistor
-   pulled toward its own net's ball sealed another net's escape). A decoupling
+   escapes and its walled-ball check left them. A decoupling
    cap ends within 2 mm of its supply pin, or no farther from it than it stood;
    the step's result names one with no clear place there. A 2-pad
    C/R/FB part it leaves shorted to a BGA's fanout copper (a `short: true`

@@ -22,12 +22,15 @@ dropping vias straight down. That gives two complementary goals:
              violations to FIX when present at the seed, not just to avoid
              introducing. Same-net vias/pads are fine - a cap pad may sit right
              on one (via-in-pad / same-net copper sharing).
-  * ATTRACT - pull each cap pad toward the nearest BGA ball of its OWN net, so
-             that a later GND/power via dropped at the ball also lands on the
-             cap pad (one shared via connects ball + cap + plane).
+  * SERVE  - of the clear places the one near the pins the part serves, and, of a
+             decoupling cap, one where a pad stands on a via of its OWN net or
+             beneath a ball of it, so that a later GND/power via dropped at the
+             ball also lands on the cap pad (one shared via connects ball + cap
+             + plane). What stands clear stays where the designer put it.
 
 Move set: small nudges within a per-cap displacement budget plus 90-degree
-rotations. Cost = foreign-via penetration (strong) + same-net attraction +
+rotations. Cost = foreign-via penetration (strong) + the vias it asks and the way
+from its pins (`out_of_place`) +
 displacement (mild, so caps stay near their seed). The board edge,
 locked-part courtyards, AND other caps' courtyards are HARD constraints: a
 move may never introduce or worsen a courtyard overlap, so caps never end up
@@ -37,6 +40,7 @@ displacement cap; if it still can't, it's reported unresolved.
 """
 from __future__ import annotations
 
+import collections
 import itertools
 import math
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -585,13 +589,17 @@ def _court_local(shapes, ref, side, local_bounds):
     return box(*local_bounds)
 
 # Objective weights. Foreign-copper clearance (via + track + pad grazes, see
-# graze_penalty) dominates everything, then pulling pads onto same-net balls,
-# then a mild displacement regularizer (so caps that are already fine and far
-# from a same-net ball stay put). Cap-cap / locked-part overlap is a HARD
+# graze_penalty) dominates everything, then the vias a place saves and how far
+# it is from the pins the part serves (out_of_place), then a mild displacement
+# regularizer. Cap-cap / locked-part overlap is a HARD
 # constraint (cost() is inf there), not weighted.
 VIA_WEIGHT = 50.0
-ATTRACT_WEIGHT = 1.0
+PLACE_WEIGHT = 1.0
 DISPLACEMENT_WEIGHT = 0.3
+#: To leave another part where it stands is worth so many mm of way (_clear_by_a_chain), and a chain has so many moves at most
+LIFT_PRICE, CHAIN_MOVES = 2.0, 250
+#: So many pins of a net are looked at for the nearest to a pad of it: those near it where the part stood; none farther off is the nearest within its reach.
+NEAREST_PINS = 8
 #: The candidate pitch of the via-clear fallback and the #1563 apart rung, at
 #: most: they search once per stuck cap over the whole displacement cap, where
 #: the descent's `step` (0.2) steps past the gaps of a dense ball field.
@@ -1045,10 +1053,16 @@ class _Cap:
         # the BGA package the part is beneath (package_box): every pose it is moved to keeps its pads within it
         # (stays_beneath); None -- built apart from the step's rule -- moves it anywhere its budget reaches
         self.beneath = None
+        # {net: ([a chip's pin of it], mm)}: the pins the part serves with its pad of that net, grounds aside, and how far the nearest is from where the
+        # part stood (_Repair._pads_and_pins); empty on a part built apart from it
+        self.serves: Dict[int, Tuple[List[tuple], float]] = {}
+        # of a decoupling capacitor (grouping's rule) {net: [(x, y, radius)]}: the vias of its nets within its reach, those that stand and those its nets'
+        # balls will get; None on any other part
+        self.vias_near: Optional[Dict[int, List[tuple]]] = None
         # pads: (off_x, off_y, half_x, half_y, net_id) relative to fp center.
         # Copper pads only -- a footprint may define solder-paste apertures as
         # separate paste-only "pads" (e.g. gkl_misc C_0201_0603Metric), which are
-        # not copper and must not enter the clearance/attraction geometry.
+        # not copper and must not enter the clearance geometry.
         self.pads = []
         # #725, mirroring PartPads (legality.py): the per-pad clearance FLOOR
         # rides in a parallel list index-aligned with self.pads, never widened
@@ -1059,7 +1073,7 @@ class _Cap:
         # NOTE the copper filter below stays _Cap's own `endswith('.Cu')` test
         # and is deliberately NOT unified with legality._pad_carries_copper,
         # which additionally rejects np_thru_hole. Unifying would change which
-        # pads enter pad_rects/pad_bbox/attraction and desynchronise the
+        # pads enter pad_rects/pad_bbox/out_of_place and desynchronise the
         # n_copper cap-detection test in _Repair.__init__ -- a placement change
         # dressed as a clearance fix. Building the floors against THIS rule
         # makes the alignment true by construction.
@@ -1661,8 +1675,8 @@ class _Repair:
                                                 via=v))
 
         # --- avoidance: foreign-net tracks the cap's pads can actually TOUCH ---
-        # Fanout escapes can land on the bottom (cap) side; attraction could
-        # then pull a cap onto an escape track -> a PAD-SEGMENT violation.
+        # Fanout escapes can land on the bottom (cap) side; a move could
+        # then take a cap onto an escape track -> a PAD-SEGMENT violation.
         # #725: element 5 is the OVER-REACH, like self.vias[3] above, and the
         # segment's floor is keyed by its REAL layer.
         # #731: so is element 6, which used to be the 'F'/'B' board SIDE. That
@@ -1696,11 +1710,11 @@ class _Repair:
             self._register_segment(s.start_x, s.start_y, s.end_x, s.end_y,
                                    s.net_id, s.width, s.layer)
 
-        # --- attraction: BGA balls grouped by net ---
-        # A cap pad is pulled toward the nearest ball of its own net, so a via
-        # dropped later at that ball also lands on the cap pad. Restricted to
-        # real BGA footprints (detect_package_type == 'BGA').
-        self.attract: Dict[int, List[Tuple[float, float]]] = {}
+        # --- BGA balls grouped by net ---
+        # A via dropped later at a ball also lands on the cap pad beneath it
+        # (out_of_place). Restricted to real BGA footprints
+        # (detect_package_type == 'BGA').
+        self.balls: Dict[int, List[Tuple[float, float]]] = {}
         bga_bboxes: List[Tuple[float, float, float, float]] = []
         bga_pkgs: List[Tuple[float, float, float, float]] = []   # (the packages a part may be beneath)
         self.bga_refs: List[str] = []
@@ -1710,7 +1724,7 @@ class _Repair:
             bga_pkgs.append(package_box(fp, courtyards))
             for p in fp.pads:
                 if p.net_id > 0:
-                    self.attract.setdefault(p.net_id, []).append(
+                    self.balls.setdefault(p.net_id, []).append(
                         (p.global_x, p.global_y))
         # (`near_refs`: the parts whose passives this pass moves INSTEAD of a
         # BGA's -- each part's own box the region a cap is near, nothing
@@ -2084,6 +2098,8 @@ class _Repair:
                         self._pair_effs(ref, cap, oref, self.caps[oref]),
                         _frames_of(cap, cap.x, cap.y, cap.rot),
                         _frames_of(self.caps[oref], None, None, None))
+
+        self._pads_and_pins(pcb_data)
 
     def _cap_may_reach_edge(self, ref, cap):
         """Cached prune for the real-outline gate (#370 B2): a cap moves at
@@ -3715,19 +3731,40 @@ class _Repair:
                 return True
         return False
 
-    def attraction(self, cap, x, y, rot):
-        """Sum over pads of the distance to the nearest same-net BGA ball,
-        clamped to capture_radius (so a pad with no same-net ball within reach
-        contributes a flat constant and creates no long-range pull)."""
+    def out_of_place(self, cap, x, y, rot):
+        """What a pose costs beside its grazes and the way there, in mm: what it takes the part's pads farther from the pins they serve than they stood
+        (_Cap.serves), and of a decoupling capacitor `capture_radius` for each pad that will ask a via of its own: it stands on none of its net and under
+        no ball of it, whose via, dropped in the ball, would reach it (_Cap.vias_near); merely NEAR one saves nothing."""
         total = 0.0
         for (bx0, by0, bx1, by1, net) in cap.pad_rects(x, y, rot):
-            balls = self.attract.get(net)
-            if not balls:
-                continue
-            cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
-            nearest = min(math.hypot(ax - cx, ay - cy) for ax, ay in balls)
-            total += min(nearest, self.capture_radius)
+            if cap.vias_near is not None and not any(
+                    math.hypot(max(bx0 - ax, ax - bx1, 0.0), max(by0 - ay, ay - by1, 0.0)) < r - EPS for ax, ay, r in cap.vias_near.get(net, ())):
+                total += self.capture_radius
+            if net in cap.serves:
+                pins, stood = cap.serves[net]
+                total += max(0.0, min(_rect_gap((bx0, by0, bx1, by1), pin) for pin in pins) - stood)
         return total
+
+    def _pads_and_pins(self, pcb_data):
+        """What `out_of_place` goes by: each mover's `serves` and `vias_near`"""
+        from .grouping import decap_view, is_ground
+        decaps, ring = decap_view(pcb_data).decaps(), self._default_via_size / 2.0
+        vias = {net: [(x, y, ring) for x, y in at] for net, at in self.balls.items()}
+        for v in self.vias:
+            vias.setdefault(v[2], []).append((v[0], v[1], self._via_radius_by_id.get(id(v), (v, ring))[1]))
+        for ref, cap in self.caps.items():
+            pads = cap.pad_rects(cap.seed_x, cap.seed_y, cap.seed_rot)
+            if ref in decaps:
+                far = self._max_disp_cap + max(math.hypot(max(abs(r[0] - cap.seed_x), abs(r[2] - cap.seed_x)), max(abs(r[1] - cap.seed_y), abs(r[3] - cap.seed_y))) for r in pads)
+                cap.vias_near = {net: [v for v in vias.get(net, ()) if math.dist(v[:2], (cap.seed_x, cap.seed_y)) < far + v[2]] for *_r, net in pads}
+            for *rect, net in pads:
+                if net <= 0 or net in cap.serves or is_ground(getattr((pcb_data.nets or {}).get(net), 'name', '')):
+                    continue
+                pins = [pad_rect(p) for p in (pcb_data.pads_by_net or {}).get(net, ())
+                        if p.component_ref in pcb_data.footprints and sum(map(_pad_carries_copper, pcb_data.footprints[p.component_ref].pads)) > 2]
+                if pins:
+                    pins = sorted(((_rect_gap(rect, r), r) for r in pins), key=lambda q: q[0])[:NEAREST_PINS]
+                    cap.serves[net] = [r for _gap, r in pins], pins[0][0]
 
     def _blocked_geom(self, ref, cap, x, y, rot, blockers=None):
         """The cheap, purely geometric hard constraints: board edge and
@@ -3907,7 +3944,7 @@ class _Repair:
         disp = math.hypot(x - cap.seed_x, y - cap.seed_y)
         graze = (sum(via_by_net.values()) + seg_pen + pad_pen)
         return (VIA_WEIGHT * graze
-                + ATTRACT_WEIGHT * self.attraction(cap, x, y, rot)
+                + PLACE_WEIGHT * self.out_of_place(cap, x, y, rot)
                 + DISPLACEMENT_WEIGHT * disp)
 
 
@@ -4047,14 +4084,14 @@ def _on_cap_lattice(cap, rot) -> bool:
 
 
 def _soft_cost(st, cap, x, y, rot):
-    """What cost() weighs a graze-free pose by: attraction and displacement."""
-    return (ATTRACT_WEIGHT * st.attraction(cap, x, y, rot)
+    """What cost() weighs a graze-free pose by: how far out of place it is, and displacement."""
+    return (PLACE_WEIGHT * st.out_of_place(cap, x, y, rot)
             + DISPLACEMENT_WEIGHT * math.hypot(x - cap.seed_x, y - cap.seed_y))
 
 
 def _best_apart(st, ref, cap, rots, max_disp, step, grid_step):
     """#1563: the pose within `max_disp` whose pads touch no foreign copper
-    (contact_depth 0), least graze first, then attraction and displacement as
+    (contact_depth 0), least graze first, then place and displacement as
     cost() weighs them; None when every pose touches something. Returns
     (best (cost, x, y, rot) or None, the decap claims it breaks or None).
     The decap gate holds unless no apart pose keeps it -- then the pose
@@ -4227,6 +4264,47 @@ def _clear_by_moving_one(st, ref, cap, free, clear_of, claims=None,
     return found
 
 
+def _clear_by_a_chain(st, ref, free, clear_of):
+    """[(part, its pose)] for a chain of moves that ends with `ref`, and with every part that had to leave its place for it, clear of all foreign
+    copper; None where none was found. For a part whose clear poses each have more than one other mover in the way (`_clear_by_moving_one`): the
+    parts under an array fill the room between its vias, and one finds its place only when several move on.
+
+    One part after the other takes the clear pose that costs it least, any mover that stands there LIFTED, for LIFT_PRICE, and put in line for a
+    pose of its own; each time a part is lifted again it costs as much more, so that no two take one place from each other for ever. On return the
+    board is as it was; the caller applies the poses. `free`, `clear_of`: `_clear_by_moving_one`'s."""
+    near, stood = dict(st.cap_caps), {r: (c.x, c.y, c.rot) for r, c in st.caps.items()}
+    line, lifted = [ref], collections.Counter()
+    try:
+        for _ in ticking(range(CHAIN_MOVES)):
+            r = line.pop(0)
+            part, best = st.caps[r], None
+            if r not in clear_of:
+                clear_of[r] = sorted((_soft_cost(st, part, *p),) + p for p in free(r))
+            st.cap_caps[r] = [o for o in near[r] if o not in line]      # (one in line stands nowhere)
+            for soft, *pose in clear_of[r]:
+                if best is not None and soft >= best[0]:
+                    break
+                movers = []
+                if st._blocked_geom(r, part, *pose, movers) or st._tether_refuses(r, *pose):
+                    continue
+                price = soft + sum(LIFT_PRICE * (1 + lifted[o]) for o in movers)
+                if best is None or price < best[0]:
+                    best = price, pose, movers
+            if best is None:
+                return None
+            st.apply_pose(r, *best[1])
+            lifted.update(best[2])
+            line += best[2]
+            if not line:
+                return [(q, (c.x, c.y, c.rot)) for q, c in st.caps.items() if (c.x, c.y, c.rot) != stood[q]]
+        return None
+    finally:
+        st.cap_caps.update(near)
+        for q, pose in stood.items():
+            if pose != (st.caps[q].x, st.caps[q].y, st.caps[q].rot):
+                st.apply_pose(q, *pose)
+
+
 def _remeasure_broken_claims(st, refs):
     """A decap claim the fallback broke was measured at the pose it took then;
     a part #1681's search moves again ends elsewhere. Re-measure each broken
@@ -4268,7 +4346,7 @@ def _cap_rotations(cap, claim, allow_rotations, rotate) -> List[float]:
     if not (allow_rotations and rotate):
         return [cap.rot]
     if claim is None:
-        return ROTATIONS
+        return [cap.rot] + [a for a in ROTATIONS if a != cap.rot]       # (its own first: of two places as good the one it need not turn for)
     from .floorplan import declared_ladder
     out1122 = [cap.rot]
     for a in declared_ladder(claim):
@@ -4303,9 +4381,9 @@ def repair_fanout_clearance(pcb_data: PCBData, pcb_file: str,
                             beneath_only: bool = False,
                             near_refs: Sequence[str] = (),
                             intent=None) -> Dict:
-    """Nudge near-BGA decoupling caps off foreign-net fanout copper (vias
-    #130, escape tracks #278, component pads #275) and toward same-net balls.
-    Run AFTER bga_fanout.py. `_repair_one_arm` runs the pass and documents
+    """Move near-BGA decoupling caps off foreign-net fanout copper (vias
+    #130, escape tracks #278, component pads #275), each to the place that serves
+    it best. Run AFTER bga_fanout.py. `_repair_one_arm` runs the pass and documents
     every parameter and result key; this is its public door.
 
     #1067: with an `intent` the pass holds its decap claims (a ladder: a cap
@@ -4540,9 +4618,9 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                             # names the ones past it all the same
                             decap_reach: Optional[float] = None,
                             far_of: Optional[float] = None) -> Dict:
-    """Nudge near-BGA decoupling caps off foreign-net fanout copper (vias
-    #130, escape tracks #278, component pads #275) and toward same-net balls.
-    Run AFTER bga_fanout.py.
+    """Move near-BGA decoupling caps off foreign-net fanout copper (vias
+    #130, escape tracks #278, component pads #275), each to the place that serves
+    it best. Run AFTER bga_fanout.py.
 
     Returns a dict with 'placements' (list of {reference,new_x,new_y,
     new_rotation} for moved caps), 'resolved', 'unresolved', 'via_resolved',
@@ -4780,14 +4858,18 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
         on_move(st)  # seed frame
 
     budget = {r: max_displacement for r in st.caps}
-    rotate = {r: False for r in st.caps}
+    # A PART STAYS WHERE THE DESIGNER PUT IT UNLESS IT HAS TO MOVE: one that stands on nothing foreign only where it makes room for another. (Of 2167 parts
+    # this pass moved on 66 boards 1045 and more had stood on nothing foreign: they were pulled towards a ball of their net. That saved one via in sixty.)
+    # One that has to move is offered every angle at once (but where the caller lets nothing move): turned, its pad may stand on its own net's via, where
+    # unturned there is only a place farther off, or one the pad has no way out of.
+    rotate = {r: allow_rotations and max_displacement > 0 and r in violators0 for r in st.caps}
     # #1563: caps in contact with foreign copper at the seed
     seed_shorted = {r for r, c in st.caps.items()
                     if st.contact_depth(r, c, c.x, c.y, c.rot) > EPS}
-    # #1681: {cap: the other mover the fallback moved to make room for it}
+    # #1681: {cap: the other movers the fallback moved to make room for it, 'C1, C2'}
     made_room: Dict[str, str] = {}
     # process worst violators first
-    order = sorted((r for r in st.caps if r not in st.held),
+    order = sorted((r for r in violators0 if r not in st.held),
                    key=lambda r: st.graze_penalty(
         r, st.caps[r], st.caps[r].x, st.caps[r].y, st.caps[r].rot),
         reverse=True)
@@ -4878,7 +4960,7 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                           f"cap(s)")
 
         # Fallback (#213): a cap may still graze a foreign via because the
-        # soft cost (same-net attraction + displacement) judged the tiny
+        # soft cost (its place + displacement) judged the tiny
         # penetration cheaper than a clear-but-distant spot, so the greedy
         # descent never relocates it. A shipped PAD-VIA short is worse than a
         # displaced decap, so for any cap still in via-conflict, jump it to
@@ -5037,6 +5119,16 @@ def _repair_one_arm(pcb_data: PCBData, pcb_file: str,
                 if _pair is not None:
                     _set(ref, _pair[:3], _pair[3:])
                     _remeasure_broken_claims(st, (ref, _pair[3]))
+            # ...and then the poses that several others stand in the way of
+            for ref in _still(stuck):
+                if ref not in _still([ref]):
+                    continue                # (moved on for one before it)
+                _chain = _clear_by_a_chain(st, ref, _free, _clear_of)
+                if _chain is not None:
+                    for _r, _pose in _chain:
+                        st.apply_pose(_r, *_pose)
+                    made_room[ref] = ', '.join(sorted(r for r, _p in _chain if r != ref))
+                    _remeasure_broken_claims(st, [r for r, _p in _chain])
             # Still boxed in: the least that has to go past its claim, by its
             # own move alone or with one other part's. A cap somewhat far from
             # its pin before one short to foreign copper; one that nothing

@@ -51,6 +51,9 @@ FIX = os.path.join(TESTS_DIR, 'fixtures', '1067', 'u30_crop.kicad_pcb')
 TOOL = run_utils.tool('place_fanout_clearance.py')
 NO_ROOM = os.path.join(TESTS_DIR, 'fanout_clearance_no_room.py')
 LIMIT = 2.5
+# A place on a shared via worth more to a cap than its supply pin's nearness, which no pass by itself weighs so: the arms A and B differ by the gate alone,
+# and without it a cap walks off a regulator's pin 1. (At the default the pass worsens no claim but C63's, with the gate or without.)
+SHARED = ['--capture-radius', '6']
 MOVED = re.compile(r'^Moved \d+ cap\(s\); resolved \d+/\d+ initial '
                    r'violations(?: \(\d+ freed by via-nudge\))?; \d+ '
                    r'unresolved\.$', re.M)
@@ -130,8 +133,8 @@ def _arms():
         td = tempfile.mkdtemp(prefix='t1067_')
         ip = _intent_file(td)
         _CACHE.update(td=td, ip=ip, intent=fp.load_intent(ip),
-                      off=_run(td, 'off'),
-                      on=_run(td, 'on', ['--intent', ip]))
+                      off=_run(td, 'off', SHARED),
+                      on=_run(td, 'on', [*SHARED, '--intent', ip]))
     return _CACHE
 
 

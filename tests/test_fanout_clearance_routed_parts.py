@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """place_fanout_clearance: a part a track DEAD-ENDS on is not moved.
 
-The pass moves passives off foreign copper and toward same-net balls, and
-leaves every track where it was. A part with a track of its own net ending on
+The pass moves passives off foreign copper, and leaves every track where it
+was. A part with a track of its own net ending on
 one of its pads, and nothing else holding that end -- a lane's end, a pull-up
 joined to its lane -- moved 0.8 mm and left that track's end on no copper:
 the net open, its copper laid.

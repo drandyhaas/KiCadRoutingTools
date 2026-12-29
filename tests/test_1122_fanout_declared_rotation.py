@@ -16,9 +16,8 @@ arm below is chosen so that the run KEPT is the ungated one.
 
 Fixture: test_1067's U30 crop at --clearance 0.1 with a 1.0 / 2.0 mm budget
 (TIGHT) and that test's 2.0 mm decap limits, measured on this tree: with no
-block the ungated run is kept and C24 270 -> 90, C33 180 -> 0 and C63 0 -> 180
-are all turned. (0.6 / 2.0 and C24 -> 180 until #1520 priced the pads' round
-corners, which reorders the descent.) Declaring C24 at 270 keeps the ungated run, holds C24, and
+block the ungated run is kept and C24 270 -> 180, C33 180 -> 0 and C63 0 -> 180
+are all turned. Declaring C24 at 270 keeps the ungated run, holds C24, and
 leaves C33 and C63 turning -- so "held" is the declaration's doing.
 
 Run: python3 -X utf8 tests/test_1122_fanout_declared_rotation.py [case ...]
@@ -94,7 +93,7 @@ def test_the_fixture_turns_caps():
     the ungated run."""
     with tempfile.TemporaryDirectory() as td:
         s, turned, _o, _p = _run(td, [], 'none')
-    assert turned.get('C24') == (270.0, 90.0), turned
+    assert turned.get('C24') == (270.0, 180.0), turned
     assert s['decap']['compared']['kept'] == 'ungated', s['decap']['compared']
     # A run whose intent declares no rotation prints what it printed before.
     assert 'declared_rotations' not in s, s.get('declared_rotations')
@@ -108,7 +107,7 @@ def test_the_rotation_list():
         def __init__(self, rot, seed=None):
             self.rot, self.seed_rot = rot, rot if seed is None else seed
     c270 = Cap(270.0)
-    assert _cap_rotations(c270, None, True, True) == ROTATIONS
+    assert _cap_rotations(c270, None, True, True) == [270.0, 0.0, 90.0, 180.0] and set(ROTATIONS) == {0.0, 90.0, 180.0, 270.0}, 'its own angle first'
     assert _cap_rotations(c270, None, True, False) == [270.0]
     assert _cap_rotations(c270, None, False, True) == [270.0]
     assert _cap_rotations(c270, (270.0, None), True, True) == [270.0]
@@ -293,10 +292,11 @@ def test_the_escalation_guard_saves_a_round():
         b = _board(td)
         from unittest.mock import patch
         from placement import fanout_clearance as fc
-        # #1681's make-room rung held off: with it C63 ends clear and only
-        # one arm runs, so the rounds the guard saves are not counted
+        # the make-room rungs (#1681) held off: with them C63 ends clear and
+        # only one arm runs, so the rounds the guard saves are not counted
         with contextlib.redirect_stdout(io.StringIO()), \
-                patch.object(fc, '_clear_by_moving_one', lambda *a, **k: None):
+                patch.object(fc, '_clear_by_moving_one', lambda *a, **k: None), \
+                patch.object(fc, '_clear_by_a_chain', lambda *a, **k: None):
             r = repair_fanout_clearance(
                 parse_kicad_pcb(b), b, clearance=0.1, max_displacement=1.0,
                 max_displacement_cap=2.0, intent=fp.load_intent(ip),

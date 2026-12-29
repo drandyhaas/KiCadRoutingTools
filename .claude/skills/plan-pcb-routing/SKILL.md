@@ -628,8 +628,9 @@ ONCE (#130).** A fanout drops vias near the ball field; where a foreign-net via
 lands under a decoupling cap placed at a ball, the via copper overlaps the
 cap pad → a real `PAD-VIA` DRC violation at the clearance floor. The fix is
 placement, so run `place_fanout_clearance.py` on the **fanned** board to
-nudge those caps clear (and pull each pad toward its nearest same-net ball so
-a power/GND via dropped there later shares the via). See "Step 1c" below for
+move those caps clear, each to the place that serves it best (near its pin, a pad
+on a via of its net or under a ball of it, so that they share the via); what grazes
+nothing stays. See "Step 1c" below for
 the command. It's cheap, only touches caps near a BGA, and is a no-op when
 nothing collides — but run it ONCE after ALL fanouts are done, before signal
 routing, never once per BGA: two passes compound the displacement (see Step 1c
@@ -2484,8 +2485,8 @@ run that moved nothing lowers no size floor (#1578). `--no-fix-drc-settings`
 writes none of it and carries the input's project through as it was. Feed `board_step1c.kicad_pcb`
 into the next step. **With multiple BGAs, run it ONCE after the LAST fanout,
 not after each.** The pass is board-global — it reads every via on the board
-(`for v in pcb_data.vias`) and every BGA footprint for the same-net ball
-attraction — so a single late run already sees every constraint at once. Per-BGA
+(`for v in pcb_data.vias`) and the balls of every BGA footprint that a cap's
+pads may share a via with — so a single late run already sees every constraint at once. Per-BGA
 runs are not equivalent, in two ways:
 - **Displacement compounds.** Each cap's seed is wherever it sits on the board
   it is handed (`seed_x, seed_y = fp.x, fp.y`), and the budget

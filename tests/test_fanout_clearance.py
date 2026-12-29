@@ -1,9 +1,9 @@
 """
 Tests for the fanout-clearance placement repair (issue #130).
 
-The repair runs AFTER a fanout: it nudges decoupling caps so their pads clear
-foreign-net fanout vias, pulls each pad toward same-net balls, and never lets
-caps overlap each other. We use kicad_files/orangecrab_ext_pll.kicad_pcb and
+The repair runs AFTER a fanout: it moves decoupling caps so that their pads
+clear foreign-net fanout vias, near the pins they serve, and never lets caps
+overlap each other. We use kicad_files/orangecrab_ext_pll.kicad_pcb and
 inject synthetic vias (instead of depending on a real fanout) so the cases
 are deterministic and fast.
 """
