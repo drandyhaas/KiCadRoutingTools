@@ -18,6 +18,8 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
+
 from bga_fanout.collision import check_segment_collision
 from bga_fanout.types import BGAGrid, DiffPairPads, FanoutRoute, create_track
 
@@ -92,7 +94,9 @@ class Room:
                       is_edge_pad(p.global_x, p.global_y, grid)[0] and p.net_id in {*nets, *others})
                      for p in footprint.pads if p.net_id and len(pcb_data.pads_by_net.get(p.net_id, ())) > 1]
         self.others = others
-        self.laid: Dict[str, List[Tuple]] = {l: [] for l in self.layers}          # [(from, to, net)]
+        self.at = np.array([(x, y) for x, y, *_ in self.vias], dtype=float).reshape(-1, 2).T
+        self.reach = self.width + config.max_pair_clearance() + 1e-6              # (farther off no two tracks of two nets are too near)
+        self.laid: Dict[str, List[Tuple]] = {l: [] for l in self.layers}          # [(from, to, net, the box round it: x from, to, y from, to)]
         self.rim: Dict[str, List[Tuple]] = {s: [] for s in SIDES}                 # the straight ways out of the outer balls on a side: [(where across it, that piece, may the ball leave elsewhere?)]
         self.bound: Dict[str, List[Tuple]] = {l: [] for l in self.layers}         # [(a pair's balls, where it leaves the array, its far end)]
 
@@ -114,24 +118,28 @@ class Room:
         return self.width + gap
 
     def lay(self, layer, way, net):
-        self.laid[layer] += [(a, b, net) for a, b in zip(way, way[1:])]
+        self.laid[layer] += [(a, b, net, (min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1]))) for a, b in zip(way, way[1:])]
 
     def clear(self, layer, way, net, mate, but=()) -> bool:
         """May a track of NET, whose partner is MATE, go this way on LAYER? BUT: the outer balls' ways there that would go, each of
         which then has a via to come as well"""
         from geometry_utils import point_to_segment_distance
-        pieces, down = list(zip(way, way[1:])), {a for a, _b, _net in but}
+        pieces, down = list(zip(way, way[1:])), {a for a, *_ in but}
+        x0, x1, y0, y1 = (f(q[k] for q in way) + s * self.reach for k in (0, 1) for f, s in ((min, -1), (max, 1)))
         for piece in self.laid[layer]:
-            a, b, other = piece
-            if other not in (net, mate) and piece not in but and any(check_segment_collision(
-                    p, q, a, b, self.width + self.config.pair_clearance(net, other, layer)) for p, q in pieces):
+            a, b, other, (u0, u1, v0, v1) = piece
+            if u1 < x0 or u0 > x1 or v1 < y0 or v0 > y1 or other in (net, mate) or piece in but:
+                continue
+            apart = self.width + self.config.pair_clearance(net, other, layer)
+            if any(check_segment_collision(p, q, a, b, apart) for p, q in pieces):
                 return False
         if (layer == self.top or self.drilled) and not self.balls.clear([{'start': p, 'end': q} for p, q in pieces], layer, net):
             return False
         for p, q in () if self.drilled else pieces:
             x0, x1, y0, y1 = min(p[0], q[0]) - 1, max(p[0], q[0]) + 1, min(p[1], q[1]) - 1, max(p[1], q[1]) + 1
-            if any(n != net and x0 < x < x1 and y0 < y < y1 and not (outer and layer == self.top and (x, y) not in down) and point_to_segment_distance(x, y, *p, *q)
-                   < r + self.width / 2 + self.config.pair_clearance(net, n, layer, kind='layer') - 1e-6 for x, y, n, r, outer in self.vias):
+            near = np.flatnonzero((self.at[0] > x0) & (self.at[0] < x1) & (self.at[1] > y0) & (self.at[1] < y1))
+            if any(n != net and not (outer and layer == self.top and (x, y) not in down) and point_to_segment_distance(x, y, *p, *q)
+                   < r + self.width / 2 + self.config.pair_clearance(net, n, layer, kind='layer') - 1e-6 for x, y, n, r, outer in (self.vias[k] for k in near)):
                 return False
         return all(self.map.line_clear(*p, *q, layer, self.config) for p, q in pieces)
 
