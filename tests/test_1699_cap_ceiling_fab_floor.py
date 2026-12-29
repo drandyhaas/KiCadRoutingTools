@@ -8,7 +8,10 @@ says the same thing, and the #768/#769 contract stands around it.
 
   A. the pin: the floor by layer count, the log, what the pass priced and wrote,
      on the path that moves nothing and the one that moves a cap.
-  B. what moves it: an overrides file, a value at or above the floor.
+  B. what moves it: an overrides file, a value at or above the floor. And a class
+     that asks more than the board's ordinary nets: its own clearance, priced and
+     written alike (fab_tiers.asks_more). The boards of all other rows stand as
+     after a step that lowered their Default class from 0.4, so that Wide does not.
   C. what it leaves alone: the omitted branch, and what the board itself declares
      below the floor (a class, a .kicad_dru rule, a pad override).
   D. the refusal, --no-fix-drc-settings, and the flag in a converted plan.
@@ -46,7 +49,7 @@ def check(label, ok, detail=''):
 
 
 def stage(td, name, board=FLAT, *, wide=None, default=None, classes=None, four_layers=False,
-          dru=None, pad_clearance=None):
+          dru=None, pad_clearance=None, lowered=True):
     d = os.path.join(td, name)
     os.makedirs(d)
     src = os.path.join(d, 'in.kicad_pcb')
@@ -83,6 +86,12 @@ def stage(td, name, board=FLAT, *, wide=None, default=None, classes=None, four_l
                 c['clearance'] = wide
             if c['name'] == 'Default' and default is not None:
                 c['clearance'] = default
+        with open(pro, 'w', encoding='utf-8') as f:
+            json.dump(doc, f, indent=1)
+    if lowered:
+        with open(pro, encoding='utf-8') as f:
+            doc = json.load(f)
+        doc.setdefault('kicad_routing_tools', {})['ordinary_clearance'] = 0.4
         with open(pro, 'w', encoding='utf-8') as f:
             json.dump(doc, f, indent=1)
     if dru is not None:
@@ -151,6 +160,9 @@ def moved_by(td):
     check('above the floor: Wide at the ceiling', project(out)[0].get('Wide') == 0.3, project(out)[0])
     check('...Default as declared', project(out)[0].get('Default') == 0.2, project(out)[0])
     check('...and no pin line', 'physical fab floor' not in log)
+    out, log = run(stage(td, 'more', lowered=False), '--clearance', 0.3)
+    check("a class that asks more than the board's ordinary nets: written as declared", project(out)[0] == {'Default': 0.2, 'Wide': 0.4}, project(out)[0])
+    check('...and priced so (test_768_cap_clearance_ceiling has the number)', 'NET CLASS Wide asks more' in log, log[:600])
 
 
 def left_alone(td):

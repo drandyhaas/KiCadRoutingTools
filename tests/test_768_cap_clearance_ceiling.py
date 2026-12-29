@@ -266,6 +266,8 @@ class TestTheCapIsAMinNotADrop(unittest.TestCase):
         its own, and no ceiling's."""
         m, bare = self._model(0.1, ceiling=0.1, board=FLAT), self._model(FLAT_DEFAULT, board=FLAT)
         self.assertEqual({k: round(v, 6) for k, v in m.net_floor.items()}, {k: FLAT_WIDE for k in bare.net_floor})
+        said = [n for n in m.notes if 'capped' in n]
+        self.assertTrue(len(said) == 1 and '0.2 -> 0.1' in said[0] and '0.4' not in said[0], said)
 
     def test_ON_THE_BRANCH_flat_hierarchy_declares_the_two_classes_this_file_assumes(self):
         """Assert the rig before asserting about it. Every number below is
