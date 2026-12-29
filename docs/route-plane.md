@@ -304,7 +304,8 @@ This feature is for single-ended signal vias placed by `route.py`.
 **A return via needs its ground net poured on two layers.** A via that joins fewer than two layers
 connects nothing, and the next `route.py` removes it (#1166). So on a net poured on one layer, or
 none, the step warns and places none, on either front. On a net poured on more, a return via must join
-two of its layers, by the test the removal uses (`check_weird.via_support_parts`). A pour from an
+two of its layers, by the test the removal uses (`check_weird.via_support_parts`), and a pour counts where
+it is filled: in a pocket that other tracks close on both layers there is none. A pour from an
 earlier step counts, as does one in this call.
 
 | Option | Default | Description |

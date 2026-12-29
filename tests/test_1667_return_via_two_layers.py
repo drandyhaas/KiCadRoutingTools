@@ -9,12 +9,15 @@ own test, on the zones as the board will hold them, on both fronts:
 
   A. a net poured on one layer, or on none: nothing placed, a warning that says
      why, also collected for a front-end that does not show the console; the
-     same when the net's own track runs beside the site, because the obstacle
-     map stamps the net's own copper, so a site never touches it;
+     same when the net's own track runs beside the site;
   B. two layers: the pour may be an earlier step's, this call's or both
      (the CLI reads them from the written file, the GUI hands over `poured_now`,
      where `replace_existing` takes the old pour's place);
-  C. two layers that do not both cover a site: that site is passed over for one
+  C. (a pour counts where it is FILLED: in a pocket that other tracks close on
+     both layers its outline holds no copper that is joined to the net, and no
+     via is laid there, where KiCad named nine open links for nine such vias on
+     one board; in a pocket on one layer alone a via joins it to the other's)
+     two layers that do not both cover a site: that site is passed over for one
      that lies in both, and a signal via with no such site gets no via and says
      so;
   D. every via it places survives the sweep (`sweep_dangling_via_branches`), and
@@ -107,19 +110,11 @@ def too_few_layers():
         check(f'{name}: the warning says why', what in log and 'second layer' in log
               and 'route.py removes' in log, log.strip().splitlines()[-1][:120])
         check(f'{name}: the warning is collected once', len(notes) == 1 and what in notes[0], f'{notes}')
-    # The net's own track beside the site on the other layer: a via touching it
-    # would join two layers, and the sweep would keep it, but the map stamps the
-    # net's own copper, so no site reaches it. Nothing else could be placed.
+    # The net's own track beside the site on the other layer.
     track = Segment(start_x=9.0, start_y=10.5, end_x=11.0, end_y=10.5, width=0.2,
                     layer='F.Cu', net_id=GND)
     vias, _log = place(board([zone('B.Cu')], [track]))
     check('one layer plus a same-net track: no via', vias == [], f'{len(vias)}')
-    two = board([zone('F.Cu'), zone('B.Cu')], [track])
-    vias, _log = place(two)
-    check('the map stamps the net\'s own track: a via on two pours stays off it',
-          bool(vias) and not any(
-              ((v.x - 10.0) ** 2 + (v.y - 10.5) ** 2) ** 0.5 < 0.3 + 0.1 for v in vias),
-          f'{[(v.x, v.y) for v in vias]}')
 
 
 def two_layers():
@@ -158,6 +153,17 @@ def partial_coverage():
     check('no such site in reach: no via, and it says so',
           vias == [] and 'no clear site' in log and "pours on two layers" in log,
           log.strip().splitlines()[-1][:100])
+
+
+def pocket():
+    print('C. a pocket that the fill does not reach')
+    corners = [(5.5, 5.5), (14.5, 5.5), (14.5, 14.5), (5.5, 14.5), (5.5, 5.5)]
+    ring = lambda *layers: [Segment(start_x=a, start_y=b, end_x=c, end_y=d, width=0.2, layer=layer, net_id=SIG)   # noqa: E731
+                            for layer in layers for (a, b), (c, d) in zip(corners, corners[1:])]
+    vias, log = place(board([zone('F.Cu'), zone('B.Cu')], ring('F.Cu', 'B.Cu')))
+    check('closed on both layers: no via, and it says so', vias == [] and 'pours on two layers' in log, f'{len(vias)}')
+    vias, _log = place(board([zone('F.Cu'), zone('B.Cu')], ring('F.Cu')))
+    check('closed on one alone: a via, which joins the pocket to the ground', len(vias) == 1, f'{len(vias)}')
 
 
 def survives_the_sweep():
@@ -275,6 +281,7 @@ if __name__ == '__main__':
     too_few_layers()
     two_layers()
     partial_coverage()
+    pocket()
     survives_the_sweep()
     cli()
     already_covered()

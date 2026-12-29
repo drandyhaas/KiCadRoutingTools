@@ -23,8 +23,8 @@ def _zones_after_pour(pcb_data: PCBData, poured_now) -> List[Zone]:
     fresh = [z for z in (poured_now or ()) if not z.get('keepout')]
     replaced = {(z['net_name'], z['layer']) for z in fresh if z.get('replace_existing')}
     return ([z for z in (pcb_data.zones or ()) if (z.net_name, z.layer) not in replaced]
-            + [Zone(net_id=z['net_id'], net_name=z['net_name'], layer=z['layer'],
-                    polygon=list(z['polygon_points'])) for z in fresh])
+            + [Zone(net_id=z['net_id'], net_name=z['net_name'], layer=z['layer'], polygon=list(z['polygon_points']),
+                    clearance=z.get('clearance'), min_thickness=z.get('min_thickness')) for z in fresh])
 
 
 @a_run
@@ -49,8 +49,10 @@ def add_gnd_vias_to_existing_board(
     the chain's closing route.py removes it (#1166,
     pcb_modification.sweep_dangling_via_branches). A net poured on fewer than
     two layers gets no return via and a warning, and on a net poured on more, a
-    site must lie inside the net's pours on two layers by the sweep's own test
-    (check_weird.via_support_parts).
+    site must reach the net on two layers by the sweep's own test
+    (check_weird.via_support_parts), a pour counting where its fill is and no
+    farther (plane_fill_model.trusted_zone_model): in a pocket between tracks
+    the outline of a pour holds no copper, and a via there joins nothing.
 
     Args:
         pcb_data: PCB data with existing vias and pads
@@ -154,20 +156,30 @@ def add_gnd_vias_to_existing_board(
     # What a return via can join: the sweep's model, on the zones as the board
     # will hold them once this call's pours are in (`_zones`, above).
     from check_weird import via_support_parts
+    from plane_fill_model import trusted_zone_model
     _copper = list(pcb_data.board_info.copper_layers or ['F.Cu', 'B.Cu'])
-    _poured_layers: Dict[int, set] = {}
+    _poured: Dict[int, list] = {}
     for _z in pour_zones(_zones):
         if _z.layer in _copper:
-            _poured_layers.setdefault(_z.net_id, set()).add(_z.layer)
+            _poured.setdefault(_z.net_id, []).append(_z)
+    _poured_layers = {nid: {z.layer for z in zs} for nid, zs in _poured.items()}
+    _models: dict = {}
 
     def _joins_two_layers(x_mm: float, y_mm: float, net_id: int) -> bool:
         via = Via(x=x_mm, y=y_mm, size=config.via_size, drill=config.via_drill,
                   layers=["F.Cu", "B.Cu"], net_id=net_id)
+        # (the pours that are filled there, and whether one of them is by its main piece: two pockets one over the other join nothing either)
+        filled = {}
+        for z in _poured.get(net_id, ()):
+            model = trusted_zone_model(pcb_data, z, _models, net_clearances)
+            piece = model.query_component(x_mm, y_mm)
+            if piece is not None:
+                filled[id(z)] = (z, piece == model.largest_component())
         _span, fixed, by_seg = via_support_parts(
             via, [s for s in pcb_data.segments if s.net_id == net_id],
             pcb_data.pads_by_net.get(net_id, []),
-            [z for z in _zones if z.net_id == net_id], _copper)
-        return len(set(fixed) | set(by_seg.values())) >= 2
+            [z for z, _main in filled.values()], _copper)
+        return len(set(fixed) | set(by_seg.values())) >= 2 and (bool(by_seg) or any(main for _z, main in filled.values()))
 
     # Try many angles for better coverage (every 15 degrees = 24 directions)
     angles_deg = list(range(0, 360, 15))
