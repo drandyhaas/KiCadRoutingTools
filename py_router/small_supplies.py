@@ -412,6 +412,8 @@ def _outputs(pcb, supplies, leave, legs, stands):
         if any(kind == 'gate' for _ref, kind, _far, _here in on) or couples(i, {ref for ref, _k, _f, _h in on}):
             continue
         r = at[i] = dict(ways=[], shunts=[], loads=[], coils=[], relays=[], chips=[], signal=False)
+        # (a resistor to the gate of a transistor whose channel stands here holds that one shut, or open: it is no signal's)
+        own = {p.net_id for ref, kind, _far, _here in on if kind == 'channel' for p in pcb.footprints[ref].pads if (pin_function_name(p) or '?')[0] in 'GB'}
         for ref, kind, far, here in on:
             if kind == 'channel':
                 r['ways'].append((ref, far, {(pin_function_name(p) or '?')[0] for p in here}))
@@ -425,7 +427,7 @@ def _outputs(pcb, supplies, leave, legs, stands):
                 r['relays'].append(ref)
             elif kind == 'chip':
                 r['chips'].append((ref, here))
-            r['signal'] |= kind == 'signal'
+            r['signal'] |= kind == 'signal' and not far <= own
     name = lambda ids: ', '.join(sorted(pcb.nets[j].name for j in ids))                                  # noqa: E731
 
     # (the plugs of a load: two to four nets, no ground and no supply, each net with one chip on it, the same one, that drives it)

@@ -181,6 +181,10 @@ def rows():
             ('1', 'GUARDS', 'C1', 0, 0, 0.5, 0.5), ('2', 'SDA', 'C2', 1, 0, 0.5, 0.5), ('3', 'GND', 'C3', 2, 0, 0.5, 0.5)])),
         ('READS', False, "the same and a signal's pin: a level", bridge('J', 'READS', '+3V3') + fet('LO', 'GND', 'READS') + chip(('READS', 'GPIO7', 'bidirectional'))),
         ('BACKS', 'output', 'two transistors back to back on the way to ground', fet('LO', 'GND', 'BACKS') + fet('HI', 'PACK_M', 'BACKS')),
+        ('BACKS_2', 'output', 'two back to back behind a supply, each held shut by a resistor to its own gate', fet('GATE_1', 'BACKS_2', '+3V3') + fet('GATE_2', 'BACKS_2', 'PACK_M')
+         + res('BACKS_2', 'GATE_1', '4k7') + res('BACKS_2', 'GATE_2', '4k7') + res('GATE_1', 'GND', '10k') + res('GATE_2', 'GND', '10k')),
+        ('SWITCHED', False, 'the same with a resistor that leads on to a chip: a signal switched', fet('GATE_3', 'SWITCHED', '+3V3') + fet('GATE_4', 'SWITCHED', 'PACK_M')
+         + res('SWITCHED', 'GATE_3', '4k7') + res('SWITCHED', 'READ', '10k') + chip(('READ', 'AIN', 'input'))),
         ('STACK', False, 'one above the other, as in a gate', fet('LO', 'GND', 'STACK') + fet('HI', 'STACK', 'PACK_M')),
         ('CONTACT', 'output', "a relay's contact and a terminal", bridge('J', 'CONTACT', 'GND') + part(ref('K'), 'Relay_THT:synth', 'synth', 20, 15, [
             (str(k + 1), n, '', k, 0, 1.0, 1.0) for k, n in enumerate(('CONTACT', 'COMMON', 'OPEN'))])),
