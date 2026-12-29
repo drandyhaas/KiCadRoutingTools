@@ -69,8 +69,9 @@ congestion before the router starts:
                    dogbone (BGA) or under-pad (QFN) method, keeping the attempt
                    that escaped most, then grazed least; an array the kept bus
                    step laid copper on is not fanned out again but for the
-                   balls of its differential pairs the step does not route,
-                   fanned out again as pairs first (refan_served_pairs), and
+                   balls of a differential pair the step neither routes nor
+                   leads out side by side, fanned out again as pairs first
+                   (refan_served_pairs), and
                    every fanout leaves out the nets it handed on protected
   4. decaps        place_fanout_clearance once, after the fanouts, not under --keep-placement (after a
                    kept bus step only by the ball arrays the chain fanned out:
@@ -2840,7 +2841,8 @@ def bus_handoff(before, after, arrays, summary=None):
     protected and BEFORE's do not (the lanes handed on, and the poured nets
     the step laid copper of), 'names': every net name of AFTER, 'balls':
     {served array: the net names of its pads}, 'teeth': {served array: the
-    legs of the differential pairs the step laid a TOOTH for there} -- read
+    legs of the differential pairs that leave it side by side, by the step's
+    doing} -- read
     off its SUMMARY's `pair_teeth` (awx/served_pairs.py): a pair the pair step
     goes on from as it stands, which no fanout fans again --, 'before':
     BEFORE}."""
@@ -2890,11 +2892,11 @@ def bus_handoff(before, after, arrays, summary=None):
 
 
 def teeth_said(h):
-    """The decision's words for the pairs the bus step H laid teeth for:
+    """The decision's words for the pairs the bus step H led out as pairs:
     '' when none."""
     t = (h or {}).get('teeth') or {}
     n = sum(len(v) // 2 for v in t.values())
-    return (f"; {n} differential pair(s) leave {', '.join(sorted(t))} by the step's teeth, "
+    return (f"; {n} differential pair(s) leave {', '.join(sorted(t))} side by side already, "
             f"left out of the fanouts: the pair step goes on from them" if n else '')
 
 

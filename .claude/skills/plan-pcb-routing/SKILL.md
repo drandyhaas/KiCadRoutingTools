@@ -2124,7 +2124,9 @@ Each source's buses are one GROUP: every bus's ends found by one search with the
 arrays' fanout -- every ball of the source and of each ball-array destination
 served -- and every bus routed on that field at the same time, their solves
 coupled. The lanes run on EVERY copper layer, the planes' included (a run on a
-plane's layer is priced, so lanes take one only where it saves a via).
+plane's layer is priced, so lanes take one only where it saves a via). Before the
+first bus, the differential pairs of these arrays that no bus has are led out of
+them side by side, so that the lanes go round them and not the other way about.
 
 Then ONE call routes them, on the poured board -- no `--bus`: the step routes
 exactly what `--find` printed:
@@ -2218,9 +2220,11 @@ them. So:
 - `route_diff.py` (Step 2a) gets only the pairs the bus did NOT hand on:
   a multipoint pair (a DDR clock to two channels and its termination parts)
   is no bus lane, unless it is one of the lines that go on from chip to chip (a
-  strobe two memories share), and the bus's own pairs are already routed. (The autorouter first
-  takes up the step's escapes of such pairs and fans those balls out again as pairs;
-  no command does that for a plan, so read whether they coupled.);
+  strobe two memories share), and the bus's own pairs are already routed. The step has led
+  the others out of its arrays side by side, before it laid a bus, and `route_diff.py` goes
+  on from there: no fanout for them. (One it could not lead out so is in the summary's
+  `pair_teeth_left`; the autorouter takes its escapes up and fans its balls out again as a
+  pair. No command does that for a plan, so read whether it coupled.);
 - `route.py --nets "*"` finishes everything else, as always, but **with no plane
   forbidden**: the lanes cross the planes, and the step hands on balls whose only
   way out does, so a `-1` leaves such a ball no way at all. From the pair step on,

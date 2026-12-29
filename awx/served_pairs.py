@@ -8,6 +8,11 @@ legs' ends, and two dog-bones a pitch apart among the other balls' vias leave it
 two rows of vias, no pair. So the chain took such a pair's escapes up and fanned its balls out again as a pair, where
 the array's corner often had no room left for it either.
 
+THE PAIRS GO FIRST (`led_first`): before the step lays its first bus, bga_fanout leads the pairs no bus has out of the arrays the buses serve, side by
+side to the array's edge, as on a board without a bus; the buses' fan-out and lanes then stand round them. Led out last, a pair found other nets' vias
+on its way, and left at another face, with its legs on the wrong sides, or on an inner layer. The teeth, below, are for the pairs that did not get
+out so.
+
 A TOOTH is a pair's way out of the array, laid as a pair: both legs on one copper layer, from the field's dog-bones (a
 VIA tooth: the vias kept, the ways on past them taken up) or from the balls themselves on their own layer (a PAD tooth: the pair's own escape copper
 taken up), each leg a straight run, a 45-degree jog onto its line and a straight run out (the leg behind the other,
@@ -35,12 +40,13 @@ in the way refuses the option, and is named.
 
 THE CHOICE, per board: one small exact model (CP-SAT): at most one option a pair, no two options' copper or launch room
 in each other's way, every dependency held; the most pairs with a tooth, then the fewest vias (the tooth's own and the
-far end's, when the tooth's layer is not the far pads'), then the hand that meets the far pads' order, then a layer no
+far end's, when the tooth's layer is not the far pads'; a pair whose legs stand on the wrong sides for its far pads,
+`hands_agree`, crosses them on its way, which takes four), then a layer no
 pour covers, then the shortest (the tooth and the way left from its tips to the far pads).
 
-THE FIELD'S OWN PAIRS: a pair with no tooth whose two escapes, as the one search laid them (one_leaving), end side by side
-on one layer leaves the array as a pair already: it is recorded with the teeth (kind 'field'), nothing laid, and the
-chain leaves its escapes alone (`leave_together`).
+THE FIELD'S OWN PAIRS: a pair whose two escapes, as `led_first` or the one search laid them (one_leaving), end side by side
+on one layer (`leave_together`), each leg on the side its far pad asks for, leaves the array as a pair already: it is recorded with the teeth
+(kind 'field'), nothing laid, and the chain leaves its escapes alone. With the legs on the wrong sides it is kept so only where no tooth is laid.
 
 NO FIT: any other pair with no option, or none the model can choose, keeps the field's escapes, and the chain's re-fan
 takes it as before. It is named with what refused it first, so each miss says which kind of option would have fitted.
@@ -60,10 +66,13 @@ KRT_TOOL = {'scope': [], 'kind': 'actor'}   # a research tool (awx), catalogued,
 import argparse
 import collections
 import contextlib
+import glob
 import io
 import json
 import math
 import os
+import re
+import subprocess
 import sys
 import time
 
@@ -75,9 +84,10 @@ import rules_said  # noqa: E402
 
 EPS = 1e-6
 TINY = 1e-3         # mm: a jog or a run shorter is none (no sliver of track)
-# the model's ranks, one above the next: a tooth, then vias, then the far pads' order, then a pour's layer, then the mm
-# of the tooth and of the way left from its tips to the far pads (in hundredths)
-_TOOTH, _VIA, _HAND, _POUR, _MM = 10 ** 10, 10 ** 8, 10 ** 7, 10 ** 6, 100
+# the model's ranks, one above the next: a tooth, then vias (CROSSING of them where the legs have to change sides on the way), then a pour's
+# layer, then the mm of the tooth and of the way left from its tips to the far pads (in hundredths)
+_TOOTH, _VIA, _POUR, _MM = 10 ** 10, 10 ** 8, 10 ** 6, 100
+CROSSING = 4
 KEEP = 4            # options kept a pair, face, kind, layer and hand: the fewest dependencies, then the shortest
 
 
@@ -539,6 +549,29 @@ def solid_layers(pcb):
             and z.layer in inner}
 
 
+def hands_agree(face, across, way, far):
+    """Whether a pair that leaves by FACE with P ACROSS mm from N (along the face's C) comes to its far pads (P, N), WAY (dx, dy) from there,
+    with each leg at its own pad. Laid side by side a pair keeps its hand however it turns: P on the left of N, seen the way it goes, is on the
+    left when it arrives, square to the line of the two pads. (Compared across the way out alone, a pair that leaves at the lower edge for a
+    connector on the left had either hand right: its two far pads stand at one place there. Half of them wound round the connector.)"""
+    u = (far[0].global_x - far[1].global_x, far[0].global_y - far[1].global_y)
+    return across * (way[0] * u[1] - way[1] * u[0]) >= -EPS
+
+
+def leaves_rightly(pcb, ref, bp, bn, grid, far):
+    """`leave_together`'s answer for the pair's balls BP and BN of the array REF, where the legs' ends stand beside each other across the way out,
+    each on the side its far pad asks for; else None"""
+    got = leave_together(pcb, bp, bn, max(grid.pitch_x, grid.pitch_y))
+    if got is None:
+        return None
+    (px, py), (nx, ny) = got[1]
+    x, y = (px + nx) / 2, (py + ny) / 2
+    face = Face(max((grid.min_x - x, (-1, 0)), (x - grid.max_x, (1, 0)), (grid.min_y - y, (0, -1)), (y - grid.max_y, (0, 1)))[1])
+    way = ((far[0].global_x + far[1].global_x) / 2 - x, (far[0].global_y + far[1].global_y) / 2 - y)
+    across = face.ac(px, py)[1] - face.ac(nx, ny)[1]
+    return got if abs(across) > TINY and hands_agree(face, across, way, far) else None
+
+
 def unit_options(pcb, unit, grid, starts, checker, width, gap_of, setback, far, layers, solid, blockers, ways=None):
     """Every option of UNIT (ref, P, N) -- see the module's OPTIONS. GRID: the array's bga grid; STARTS: {'pad':
     ((x, y), (x, y), layers), 'via': ...} the two legs' starts of each kind; FAR: the far pads (P, N); GAP_OF(layer):
@@ -565,7 +598,6 @@ def unit_options(pcb, unit, grid, starts, checker, width, gap_of, setback, far, 
         if a_edge - a_pair > (a_edge - a_back) / 2 + pd_ / 2 + EPS:
             continue
         a0 = a_edge + pd_
-        fa_p, fa_n = face.ac(far[0].global_x, far[0].global_y)[1], face.ac(far[1].global_x, far[1].global_y)[1]
         for kind in ('pad', 'via'):
             st = starts.get(kind)
             if not st:
@@ -661,8 +693,8 @@ def unit_options(pcb, unit, grid, starts, checker, width, gap_of, setback, far, 
                         if hemmed:
                             blockers[f"{kind} tooth, shuts in {pcb.nets[hemmed].name}'s way out"] += 1
                             continue
-                        match = (abs(fa_p - fa_n) < EPS) or ((tp - tn) * (fa_p - fa_n) > 0)
                         tmid = face.xy(a_t, (tp + tn) / 2)
+                        match = hands_agree(face, tp - tn, (fmid[0] - tmid[0], fmid[1] - tmid[1]), far)
                         kept.append(Option(
                             unit=unit, face=face.d, kind=kind, layer=layer, hand=hand, legs=(sp_, sn_),
                             zones=(zp, zn), owners=frozenset(own), vias=2 if kind == 'via' else 0,
@@ -673,7 +705,7 @@ def unit_options(pcb, unit, grid, starts, checker, width, gap_of, setback, far, 
                     kept.sort(key=lambda o: (len(o.owners), o.length + o.detour))
                     out += kept[:KEEP]
     for o in out:
-        o.cost = ((o.vias + o.far_vias) * _VIA + o.mismatch * _HAND + o.pour * _POUR
+        o.cost = ((o.vias + o.far_vias + CROSSING * o.mismatch) * _VIA + o.pour * _POUR
                   + min(int(round((o.length + o.detour) * _MM)), _POUR - 1))
     return out
 
@@ -878,6 +910,9 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
                        f"rules lay that end, and the pair keeps the field's escapes")
             continue
         fars[u] = far
+        if leaves_rightly(pcb, ref, bp, bn, grids[ref], far):
+            skip[u] = 'it leaves the array as a pair already'       # (recorded as the field's own, below)
+            continue
         es, ev = escape_of(pcb, bp)
         es2, ev2 = escape_of(pcb, bn)
         escapes[u] = (es + es2, ev + ev2)
@@ -1072,6 +1107,111 @@ def _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl, ways):
                 bad.setdefault(min(mine, key=lambda t: min(far(s) for s in t[1] if s.layer == e[2]) if any(s.layer == e[2] for s in t[1]) else 1e9)[0],
                                f"shuts in {names.get(e[0])}'s way out")
     return bad
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the pairs no bus has, led out before the buses
+
+def led_first(board, work, buses, sizes=None, board_rules=False, log=print):
+    """THE PAIRS NO BUS HAS, LED OUT FIRST: (the board with their ways out, or BOARD itself where there are none, {array: [(P, N)]}). For each
+    ball array of BUSES [(src, dest)], bga_fanout escapes the balls of the pairs the pair step will lay (tooth_pairs) as pairs, with the step's
+    sizes and the pair step's track and gap, on every layer no pour covers, holding every part where it stands: the command the chain fans an
+    array's pairs out with where no bus is. A pair it does not get out as one -- a ball dropped, its copper in a violation, the legs apart --
+    goes without, and the rest are escaped again: such a pair is the buses' field's and the teeth's (lay_teeth). The boards go to WORK, the project
+    beside each as it came: the step settles the board's floors at its end."""
+    import autoroute as ar
+    import route_bus as rb
+    from kicad_parser import parse_kicad_pcb
+    from bga_fanout.geometry import movable_passive
+    from bga_fanout.grid import analyze_bga_grid
+    from check_drc import run_drc
+    from copy_board import copy_board
+    from list_nets import net_clearance_map
+    t0 = time.time()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        pcb = parse_kicad_pcb(board)
+    arrays = [r for r in dict.fromkeys(r for s, d in buses for r in [s, *d.split('+')]) if r in pcb.footprints and rb.is_array(pcb.footprints[r])]
+    if not arrays:
+        return board, {}
+    rules = rb.resolve_rules(board, log=lambda *a, **k: None, **{k: v for k, v in (sizes or {}).items() if k in rb.SIZE_ARGS})
+    width, gap = ar.pair_step_sizes(board, board_rules)
+    units, _why = tooth_pairs(pcb, arrays, {n for s, d in buses for n in rb.bus_claims(pcb, s, d)[0]}, width, gap, skew_tied(board, pcb))
+    cur, led, solid, layers = board, {}, solid_layers(pcb), list(pcb.board_info.copper_layers)
+    names = {n.name: n for n in pcb.nets.values() if n.name}
+    classes = {n: mm if board_rules else min(mm, rules.clearance) for n, mm in (net_clearance_map(board, list(names)) or {}).items()}
+    balls = lambda p_, ref, pr: [next(q for q in p_.nets[names[n].net_id].pads if q.component_ref == ref) for n in pr]      # noqa: E731
+    for ref in arrays:
+        left = [(p, n) for r, p, n in units if r == ref]
+        if not left:
+            continue
+        grid = analyze_bga_grid(pcb.footprints[ref])
+        held = sorted({fp.reference for k, fp in pcb.footprints.items() if k != ref and fp.reference and movable_passive(
+            fp, pcb, [p for p in fp.pads if any(str(l_).endswith('.Cu') for l_ in p.layers)])})
+        tries, asked = 0, len(left)
+        while left:
+            tries += 1
+            out = os.path.join(work, f'pairs_first_{ref}_{tries}.kicad_pcb')
+            globs = [glob.escape(n) for pr in left for n in pr]
+            with contextlib.redirect_stdout(io.StringIO()):
+                copy_board(cur, out)
+            r = subprocess.run(
+                [sys.executable, '-X', 'utf8', os.path.join(HERE, '..', 'py_router', 'bga_fanout.py'), cur, '--output', out, '--component', ref,
+                 '--nets', *globs, '--diff-pairs', *globs, '--layers', *layers, '--layer-costs', *['-1.0' if l_ in solid else '1.0' for l_ in layers],
+                 '--track-width', f'{width:g}', '--diff-pair-gap', f'{max(gap, rules.clearance):g}', '--grid-step', f'{ar.GRID_FINE:g}',
+                 '--no-fix-drc-settings', '--plane-drop', 'off',        # (the supplies' balls are the step's own, in one plan with its lanes)
+                 '--clearance', f'{rules.clearance:g}', *([] if board_rules else ['--clearance-ceiling', f'{rules.clearance:g}']),
+                 *(['--escalation', 'board'] if board_rules else []), '--via-size', f'{rules.via_size:g}', '--via-drill', f'{rules.via_drill:g}',
+                 *(['--immovable-refs', ','.join(held)] if held else [])],
+                capture_output=True, text=True, encoding='utf-8', errors='replace')
+            said = re.search(r'^JSON_SUMMARY: (\{.*\})$', r.stdout, re.M)
+            if r.returncode or not said:
+                log(f'served_pairs: the fan-out of the pairs on {ref} gave no board (exit {r.returncode}): left to the field')
+                left = []
+                break
+            said = json.loads(said.group(1))
+            lost = set(said.get('unescaped_nets') or ())
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                laid = parse_kicad_pcb(out)
+                rows = run_drc(out, clearance=rules.clearance, quiet=True, max_print=0, check_sizes=False, pcb_data=laid, via_in_paste=False,
+                               net_clearances=classes or None) if ar.rung_grazes(said) else ()
+            lost |= {x for row in rows if any(k in row['type'] for k in ('segment', 'via', 'track')) for x in (row.get('net1'), row.get('net2'))}
+            whole = [pr for pr in left if not lost & set(pr) and leave_together(laid, *balls(laid, ref, pr), max(grid.pitch_x, grid.pitch_y))]
+            if whole == left:
+                cur, led[ref] = out, left
+                break
+            left = whole
+        log(f'served_pairs: {ref}: {len(led.get(ref) or ())} of {asked} pair(s) no bus has led out before the buses')
+    if led:
+        log(f'served_pairs: led out first in {time.time() - t0:.1f} s')
+    return cur, led
+
+
+def given_back(board, out, before, first, led, arrays):
+    """The board to go on with after the buses: BOARD, or OUT, written without the ways out `led_first` laid (FIRST: its board, BEFORE: the one it was
+    given) at an array of LED the buses laid no copper on. The chain fans such an array out itself, pairs and all, and would read those ways as its
+    fan-out (autoroute.bus_handoff)."""
+    import autoroute as ar
+    from copy_board import copy_board
+    from kicad_parser import parse_kicad_pcb, board_uses_name_nets
+    from kicad_writer import remove_segments_from_content, remove_vias_from_content
+    served = set(ar.bus_handoff(first, board, arrays)['served'])
+    legs = {n for ref, prs in led.items() if ref not in served for pr in prs for n in pr}
+    if not legs:
+        return board
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        had, pcb = parse_kicad_pcb(before), parse_kicad_pcb(board)
+    was = {x.uuid for x in (*had.segments, *had.vias)}
+    segs, vias = ([x for x in its if x.net_id in pcb.nets and pcb.nets[x.net_id].name in legs and x.uuid not in was] for its in (pcb.segments, pcb.vias))
+    with open(board, encoding='utf-8') as fh:
+        content = fh.read()
+    nbi = {i: n.name for i, n in pcb.nets.items()} if board_uses_name_nets(content) else None
+    content, _n = remove_segments_from_content(content, segs, nbi)
+    content, _n = remove_vias_from_content(content, vias, nbi)
+    with contextlib.redirect_stdout(io.StringIO()):
+        copy_board(board, out)
+    with open(out, 'w', encoding='utf-8') as fh:
+        fh.write(content)
+    return out
 
 
 def arrays_of_summary(path):

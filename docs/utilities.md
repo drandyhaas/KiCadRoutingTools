@@ -3356,11 +3356,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    between two fast pairs laid first there is no room left for one, and no later step has
    a finer via then.
    An array the kept bus step laid copper on is not fanned out again, and
-   every fanout also excludes the nets the bus step handed on protected --
-   but for the balls of its differential pairs the step does not route: the
-   step served each with a via beside it, and from two vias inside a ball
-   field the pair step finds no room to start a coupled pair, so those
-   escapes are taken up and the balls fanned out again first, with
+   every fanout also excludes the nets the bus step handed on protected.
+   Its differential pairs that no bus has the step has led out itself, side by
+   side, before it laid a bus, and the pair step goes on from there. One it
+   could not lead out so it served with a via beside each ball, and from two
+   vias inside a ball field the pair step finds no room to start a coupled pair:
+   those escapes are taken up and the balls fanned out again first, with
    `bga_fanout --diff-pairs`, every part held (`--immovable-refs`) and
    without the dogbone method (the step's own escape over again). A pair it
    cannot escape whole -- a ball dropped, or its copper in a violation --

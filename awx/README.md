@@ -230,10 +230,22 @@ a reason to throw the bus away: sdi_mipi_conv's SDI bus on four layers, 14
 nets laid clean, had been refused whole for one cap pad on a via the arrays'
 fanout had laid under it.
 
-Last, the served arrays' differential pairs get their **teeth**
-(`served_pairs.py`), on the board every group, router round and supply tie
-has finished, so the buses' copper is the same with them or without. A pair
-no bus routes, both of whose legs are balls of an array the step served and
+The differential pairs **no bus has go first** (`served_pairs.led_first`).
+Before the step lays its first bus, `bga_fanout.py --diff-pairs` leads each
+pair that the pair step will lay out of the arrays the buses serve, its two
+legs side by side to the array's edge, as the chain does on a board without a
+bus. The buses' fan-out and lanes then stand round those ways; the balls of the
+supplies are left to the step, which plans them with its lanes. Led out after
+the buses, such a pair found other nets' vias on its way, and left at another
+face with its legs on the wrong sides, or on an inner layer. The pair step
+goes on from where they end. At an array the buses then lay nothing on, the
+ways out are taken back, and the chain fans it out.
+
+Last, the pairs that did not get out so -- a ball dropped, the legs apart, or
+on the wrong sides for the pads they go to -- get their **teeth**
+(`served_pairs.lay_teeth`), on the board every group, router round and supply tie
+has finished. A pair no bus routes, both of whose legs are balls of an array the
+step served and
 that the pair step would not lay single-ended as short, leaves its array as a
 pair: from the field's two dog-bones (a via tooth, the vias kept) or from its
 two balls on their own layer (a ball tooth, its escape taken up), each leg a
@@ -245,7 +257,11 @@ check_drc's pairwise clearance; one that needs another tooth pair's escape
 gone holds that pair to a ball tooth (an inner pair's way out below is often
 the column its outer neighbour leaves free by not using vias, as a human lays
 a SerDes corner), and one small CP-SAT model chooses: the most teeth, then the
-fewest vias, the far pads' order, a layer no pour covers, the shortest. A pair
+fewest vias, a layer no pour covers, the shortest. Legs on the wrong sides for
+their far pads count as the four vias it takes to cross them: a pair laid side by
+side keeps P on the same side of N however it turns, so which side is right
+follows from the way out, the way to the far pads and how those stand
+(`hands_agree`). A pair
 whose far end has surface pads on both outer faces (card-edge fingers) is left
 to the chain's finger rules. A pair with no tooth keeps the field's escapes and
 is named in the step's summary (`pair_teeth_left`) with what refused it first,
@@ -3602,7 +3618,7 @@ With nothing supplied, as on the benches:
 | `baseline_render.py` | boards of one bus drawn alike in a grid, to compare them by eye: the bus's nets by layer, every other net's copper grey |
 | `stage_cache.py`, `stage_memo.py`, `lp_memo.py`, `awx_settings.py`, `detmath.py` | the stage cache on disk, a harness's; a stage and an LP asked again in one process answered from memory; the settings every module reads by name; one answer per LP |
 | `qfn_lattice.py`, `lattice_qfn.py`, `lattice_plan.py` | a row part's lattice by itself: the tool, the lanes laid on it, the plan of their order and layers ([above](#a-row-parts-lattice-qfn_latticepy-opt-in)) |
-| `served_pairs.py` | the teeth of the served arrays' differential pairs no bus routes ([above](#the-bus-step-on-a-real-board)) |
+| `served_pairs.py` | the ways out of the served arrays' differential pairs no bus routes: led out before the buses, or given a tooth after them ([above](#the-bus-step-on-a-real-board)) |
 | `chain_after_bus.py`, `chain_fanouts.py` | the rest of autoroute's chain on a board the step handed on; its plan and fanouts alone, which the step asks before it keeps a tie |
 | `run_trace.py` | what a run saves, for a person to read: the code that ran and its settings (`run.json`) |
 | `bus_events.py` | the bus step's progress events: one JSON object a line in `<OUT stem>.bus/events.jsonl` (`BUS_EVENTS`), written by every process of the step as it goes and read by the GUI's Bus tab -- never by the routing (`tests/test_bus_events.py`; the stages and payloads: `docs/bus-routing.md`, "Progress events") |

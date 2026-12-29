@@ -24,6 +24,9 @@ groups in turn, each on the board the one before handed on. The lanes run on eve
 that leaves the board short of clean is routed again a rung down the fab ladder (--escalation, route.py's flag and
 default: _escalated, escalation_ladder) -- the buses that left nets open alone, where the others are clean, their
 copper kept -- and OUT's project floor is lowered to the copper it ships (shipped_rules).
+BEFORE THE FIRST GROUP the differential pairs of these arrays that no bus has are led out of them side by side, for the
+chain's pair step to go on from, and the buses are laid round them (served_pairs.led_first); one that did not get out so
+gets its tooth after the last (served_pairs.lay_teeth).
 
 route_bus() takes a board as the chain hands it on and writes it back with the bus laid, in the board's own frame,
 at the chain's sizes (resolve_rules: the routing CLIs' flags, an omitted one resolved as route.py resolves it):
@@ -1734,6 +1737,13 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
     groups = bus_groups(buses)
     cur, runs, codes, routers, unheld = board, [], [], [], []
     run_sizes = sizes
+    # THE PAIRS NO BUS HAS GO FIRST: led out of the arrays while their balls are bare (served_pairs.led_first)
+    import served_pairs
+    its_arrays, board_rules_ = [r_ for s_, d_ in buses for r_ in [s_] + d_.split('+')], awx_settings.get(ESCALATION_SETTING) == 'board'
+    if buses:
+        bus_events.doing('the pairs no bus routes led out of their arrays, before the buses')
+    first, led = served_pairs.led_first(board, work, buses, sizes, board_rules_, log)
+    cur = first
 
     # (every bus's lanes on every copper layer: the setting each bus's process takes, unless the caller named them)
     env_ = awx_settings.environ()
@@ -1769,14 +1779,13 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
     # round and supply tie has finished: a pair no bus routes leaves its array as a pair, where it fits, and the chain's
     # pair step goes on from it -- the chain's re-fan leaves such a pair alone (autoroute.bus_handoff reads the record)
     teeth = None
+    if led:
+        cur = served_pairs.given_back(cur, os.path.join(work, 'given_back.kicad_pcb'), board, first, led, its_arrays)
     if runs:
-        import served_pairs
-        bus_events.doing('the pairs no bus routes led out of their arrays')
+        bus_events.doing('the other pairs no bus routes led out of their arrays')
         t_out = os.path.join(work, 'teeth.kicad_pcb')
         _fresh(t_out)
-        teeth = served_pairs.lay_teeth(
-            cur, t_out, before=board, arrays=[r_ for s_, d_ in buses for r_ in [s_] + d_.split('+')], sizes=sizes,
-            board_rules=awx_settings.get(ESCALATION_SETTING) == 'board', log=log)
+        teeth = served_pairs.lay_teeth(cur, t_out, before=board, arrays=its_arrays, sizes=sizes, board_rules=board_rules_, log=log)
         if teeth.get('board'):
             cur = teeth['board']
     if runs:
@@ -1844,6 +1853,7 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
     with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
         json.dump(dict(board=board, out=out, buses=runs, plan=plan, exit=code, design_rules=design, router=routers, odd_angle_tracks=len(slants),
                        pours_cut=cuts if cuts is not None else dict(skipped=no_cuts),
+                       pairs_first={r_: [list(p_) for p_ in ps_] for r_, ps_ in led.items()},
                        pair_teeth=(teeth or {}).get('teeth') or [], pair_teeth_left=(teeth or {}).get('left') or [],
                        **({'rules_not_obeyed': unheld} if unheld else {}),
                        **({'length_groups': lengths} if lengths else {}),
