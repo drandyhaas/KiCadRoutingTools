@@ -432,13 +432,13 @@ Many KiCad symbols have incorrect pintype annotations. Common mislabeling patter
 ### Recommended Power Nets
 | Net Name | Width | Reason |
 |----------|-------|--------|
-| Net-(TB201-P1) | 0.5mm | Power input path |
-| Net-(F201-Pad1) | 0.5mm | After fuse |
-| +3.3V | 0.5mm | Main rail, 500mA total |
+| Net-(TB201-P1) | 1.0mm | Power input path |
+| Net-(F201-Pad1) | 1.0mm | After fuse |
+| +3.3V | 1.0mm | Main rail, 500mA total |
 | /VDDPLL | 0.3mm | PLL supply, 10mA |
 
 ### Routing Command
---power-nets "GND" "+3.3V" "/VDDPLL" "/VCCA" "Net-(TB201-P1)" --power-nets-widths 0.5 0.5 0.3 0.3 0.5
+--power-nets "GND" "+3.3V" "/VDDPLL" "/VCCA" "Net-(TB201-P1)" --power-nets-widths 1.0 1.0 0.3 0.3 1.0
 ```
 
 ## Track Width Guidelines (IPC-2221)
@@ -449,16 +449,19 @@ These come from the **IPC-2221** current-carrying charts (`I = k × ΔT^0.44 ×
 A^0.725`), which this project labeled IPC-2152 in several places until #489 §6.
 IPC-2152 is the later standard and reverses 2221's 2× derating of *internal*
 layers, so the widths below are conservative for inner-layer routing. The
-recommended column already carries safety margin over the bare formula.
+recommended width is what `autoroute.py` and the skill ask of a net
+(`power_paths.current_to_width_mm`): twice what the current needs, for a fab's
+tolerance, for heat and for the voltage lost on the way.
 
 | Current | 1oz Cu, 10C rise | 1oz Cu, 20C rise | Recommended |
 |---------|-------------------|-------------------|-------------|
-| <100mA  | 0.15mm (6 mil)    | 0.10mm (4 mil)    | 0.25mm      |
-| 100-500mA | 0.25mm (10 mil) | 0.20mm (8 mil)    | 0.35mm      |
-| 500mA-1A | 0.40mm (16 mil)  | 0.30mm (12 mil)   | 0.50mm      |
-| 1-2A    | 0.60mm (24 mil)   | 0.45mm (18 mil)   | 0.60mm      |
-| 2-5A    | 1.00mm (40 mil)   | 0.75mm (30 mil)   | 1.00mm      |
-| >5A     | Use planes        | Use planes        | Plane       |
+| <50mA   | 0.15mm (6 mil)    | 0.10mm (4 mil)    | 0.30mm      |
+| 50-100mA | 0.15mm (6 mil)   | 0.10mm (4 mil)    | 0.50mm      |
+| 100-500mA | 0.25mm (10 mil) | 0.20mm (8 mil)    | 0.70mm      |
+| 500mA-1A | 0.40mm (16 mil)  | 0.30mm (12 mil)   | 1.00mm      |
+| 1-2A    | 0.60mm (24 mil)   | 0.45mm (18 mil)   | 1.20mm      |
+| 2-5A    | 1.00mm (40 mil)   | 0.75mm (30 mil)   | 2.00mm      |
+| >5A     | Use planes        | Use planes        | 3.00mm, better a plane |
 
 The table is for 1 oz (35 µm) copper. Half the copper needs twice the width for
 the same current, or carries about 40% less at the same width, and the inner
@@ -473,8 +476,8 @@ gets the word `assumed` and no warning.
 
 ### General Recommendations
 
-- **Ground nets**: Use widest practical width (0.4-0.5mm) or copper planes
-- **Main power** (3.3V, 5V): 0.35-0.5mm depending on total load
+- **Ground nets**: copper planes, else the widest practical width
+- **Main power** (3.3V, 5V): 0.7-1.2mm by its total load, as the table has it
 - **Low-current supplies** (VREF, PLL): 0.25-0.3mm
 - **Regulator outputs**: Size for max output current + margin
 - **Regulator inputs**: Same width as output (input current = output current + quiescent current)
