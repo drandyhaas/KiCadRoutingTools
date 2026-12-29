@@ -209,6 +209,17 @@ S.lay_on('a', (tr, None, 'a', S.shadow(tr, None)), -1, 7.0)
 want = [0.2 * 2, 0.2 * 11 + 7.0, 0.2 * 25 + 7.0, 0.2 * 18 + 7.0, 0.2]
 check('6. beside a party for a whole row its count once, from a pin in its shadow too, nothing where the way leaves it at once', np.allclose(got, want) and not S.Pe.any() and not S.Ce.any(), (got, want))
 check('6. ...and a pin whose track end sticks out of its pad there pays it wherever it goes', np.isclose(stick, 0.4 + 7.0), stick)
+# (weighed anew where it stands: as if taken off and laid on again at the new weight)
+S1, S2, cu_ = side('s', 9, 30, ['P', 'Q'], tt=off, tv=(wide, off), vv=wide), side('s', 9, 30, ['P', 'Q'], tt=off, tv=(wide, off), vv=wide), (tr, 4 * 30 + 24, 'a', S.shadow(tr, 4 * 30 + 24))
+for s_ in (S1, S2):
+    s_.from_row(1)                  # (a pad of the far face comes to its vias here too)
+    s_.lay_on('a', cu_, 1, 2.0)
+    s_.lay_on('b', (tr[:9], None, 'b', S.shadow(tr[:9], None)), 1, 1.0)
+S1.weigh('a', cu_, -2.0); S1.weigh('a', cu_, 5.0, 5.0)
+S2.lay_on('a', cu_, -1, 2.0); S2.lay_on('a', cu_, 1, 5.0)
+check('6. a party that stands is weighed anew as if it were taken off and laid on again', all(np.array_equal(getattr(S1, n_), getattr(S2, n_)) for n_ in ('Pt', 'Pv', 'Pe', 'Pw', 'Ct', 'Cv', 'Ce', 'Cw', 'Nt'))
+      and [{a_: v_[3] for a_, v_ in its_.items()} for its_ in S1.of_net.values()] == [{a_: v_[3] for a_, v_ in its_.items()} for its_ in S2.of_net.values()] and S1.Pw.any() and S1.Pe.any()
+      and np.array_equal(S1.by_row[1], S2.by_row[1]) and S1.by_row[1][1].any())
 
 # ---- 7. a change of layer between the two ends
 A, B = side('A', 12, 24, ('F', 'B', 'I1')), side('B', 12, 24, ('B', 'F', 'I1'), x0=18.0)
@@ -355,7 +366,7 @@ check('12. a full passage: the one that costs least is put off; with room in it,
       and OS.Search.full(fake, {('F', 1): 2}, 'a') == set() and OS.Search.full(fake, {('F', 1): 1}, 'c') == {'a', 'b'} and OS.Search.full(fake, {}, 'c') == set())
 
 # (who stands in each passage is listed once a change: lanes laid, taken off, laid by another way and counted dearer, a hundred times over, and each time asked against the list made anew)
-Z = types.SimpleNamespace(_laid=None, _through=None, strips=False, through=lambda: OS.Search.through(Z), too_many=lambda *its: OS.Search.too_many(Z, *its), off_grid={}, off_vias={}, cu={}, way={}, fellows_of={}, byte_of={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
+Z = types.SimpleNamespace(_laid=None, _through=None, strips=False, through=lambda: OS.Search.through(Z), too_many=lambda *its: OS.Search.too_many(Z, *its), off_grid={}, off_vias={}, cu={}, way={}, moved=[], fellows_of={}, byte_of={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
                           p=dict.fromkeys('abcdef', 1.0), on_whom=lambda k, w: (), leans={}, drawn=lambda k, w: (), lines={}, loose=lambda k, w: None, alone_at=lambda k, w: None)
 rng_, bad_ = np.random.default_rng(5), []
 

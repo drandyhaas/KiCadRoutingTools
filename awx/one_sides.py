@@ -1001,9 +1001,9 @@ class Passing:
         [(whose, its pieces [m, 4], [p, q] or one: what crossing it costs)], `off` [(what one costs that is put off, [(which, the thing of its that does it, (thing) ->
         Between.meets' `hit`)])], once whichever of them does. Asked of all the ways at once: asked of one after the other as each came to be the cheapest, twenty thousand
         ways of one lane were asked what the lanes of another bus across it cost, for the one that was taken; and as many what the pads' tracks across them did"""
-        W, best = self.W, None
+        W, best, plus = self.W, None, lambda c, x: x if c is None else c + x
         for round_ in (False, True):
-            its, c = self._hits.setdefault((L, round_), {}), None
+            its, c, tally = self._hits.setdefault((L, round_), {}), None, {}
             for w, things in off:
                 on = None
                 for j, thing, hit in things:
@@ -1012,14 +1012,24 @@ class Passing:
                         its[j] = thing, None if got is None else lane_ways.packed(got)
                     if its[j][1] is not None:
                         on = lane_ways.bits(its[j][1]) if on is None else on | lane_ways.bits(its[j][1])
-                if on is not None:
-                    c = (0.0 if c is None else c) + np.where(on, w, 0.0)
+                if on is None:
+                    continue
+                if w != int(w):
+                    c = plus(c, np.where(on, w, 0.0))
+                elif w in tally and tally[w][1] < 255:
+                    tally[w][0] += on
+                    tally[w][1] += 1
+                else:                   # (a whole count: how many of each, a byte a place, is the same sum for a tenth of the work)
+                    c = plus(c, float(w) * tally[w][0]) if w in tally else c
+                    tally[w] = [on.astype(np.uint8), 1]
+            for w, (n, _k) in tally.items():
+                c = plus(c, float(w) * n)
             for j, line, w in met:
                 if its.get(j, (None,))[0] is not line:
                     hit = W.cross(L, line, round_)
                     its[j] = line, lane_ways.packed(hit) if hit.any() else None
                 if its[j][1] is not None:
-                    c = (0.0 if c is None else c) + np.where(lane_ways.bits(its[j][1]), w, 0.0)
+                    c = plus(c, np.where(lane_ways.bits(its[j][1]), w, 0.0))
             if c is None and not round_:
                 return 0.0          # (nobody stands across the way straight on: it costs no more, and the way round is not asked)
             x = W.length(L, round_)

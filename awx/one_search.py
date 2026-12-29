@@ -68,7 +68,7 @@ class Side:
         self.name, self.ni, self.nj, self.n, self.xy = name, ni, nj, ni * nj, xy
         self.lay, self.rows, self.nl, self.na = list(lay), list(rows), len(lay), len(rows)
         self.row = {L: i for i, L in enumerate(self.rows)}
-        self.go, self.edge, self.cls, self._place, self._pl, self.back_go = go, np.asarray(edge), cls, place, {}, None
+        self.go, self.edge, self.cls, self._place, self._pl, self.back_go, self._out = go, np.asarray(edge), cls, place, {}, None, None
         self.go_apart = go
         self.into = None            # (a step's price by the point it comes to: one_pairs.Walk)
         self.whose, self.on_edge = np.zeros(self.n, np.int32), np.zeros(self.n, bool)
@@ -91,7 +91,7 @@ class Side:
         self.Ce, self.Pe = np.zeros((4, self.na * self.n), np.int32), np.zeros((4, self.na * self.n))
         self.Cw, self.Pw = np.zeros(self.n, np.int32), np.zeros(self.n)
         self.by_row = {}            # {another row than the balls' that a track comes to a via on, a far face's pad's: the same two for it} (from_row)
-        self._in = np.zeros(self.na * self.n, bool)
+        self._in, self._entered = np.zeros(self.na * self.n, bool), {}
         self.Ot, self.Ov = collections.defaultdict(set), collections.defaultdict(set)
         self.at_via = collections.defaultdict(dict)         # place -> {agent: its net}
         self.out = set()            # the pins' own points at which a track sticks out of its pad: copper of its way's, not the pad's (bare)
@@ -127,6 +127,14 @@ class Side:
                 self.rim_v[c] = near
                 for v in near.tolist():
                     self.v_rim[v].append(c)
+
+    def steps_out(self):
+        """([edge point, 2], [edge point, 2]) where a track comes from that leaves by each edge point, and the edge points themselves"""
+        if self._out is None:
+            i, j = self.edge // self.nj, self.edge % self.nj
+            at = lambda cs: np.array([self.xy(int(c)) for c in cs], float)          # noqa: E731
+            self._out = at(np.clip(i, 1, self.ni - 2) * self.nj + np.clip(j, 1, self.nj - 2)), at(self.edge)
+        return self._out
 
     def place(self, net):
         got = self._pl.get(net)
@@ -170,6 +178,7 @@ class Side:
         """tracks come to vias on row r here too (a pad's on the far face), with nothing laid yet"""
         if r and r not in self.by_row:
             self.by_row[r] = np.zeros(self.n, np.int32), np.zeros(self.n)
+            self._entered.clear()
 
     def via_entered(self, st, sv, r):
         """`entered`'s points of a via where the track to it comes on row r. (Told by row 0 alone, a via of the far face had the ground of every track on this one for
@@ -179,6 +188,16 @@ class Side:
         ev = sv[~m[r * self.n + sv]]
         m[st] = False
         return ev
+
+    def enters(self, w):
+        """(`entered`'s two, [`via_entered` for each of `by_row`]) of the shadow of the copper `w`, which is laid on, taken off and weighed anew many times: said once"""
+        st, sv = w[3]
+        had = self._entered.get(id(st))
+        if had is None or had[0] is not st or had[1] is not sv:
+            if len(self._entered) > 2000:
+                self._entered.clear()
+            had = self._entered[id(st)] = st, sv, (*self.entered(st, sv), [self.via_entered(st, sv, r) for r in self.by_row])
+        return had[2]
 
     def shadow(self, tracks, via):
         """(the points [row * n + c] shut to a foreign track, the points [c] shut to a foreign via) by `tracks` [(row, c)] and `via`"""
@@ -246,7 +265,7 @@ class Side:
     def lay_on(self, a, w, s, p):
         """the copper `w` (tracks, via, net, shadow) of agent a counted in (s 1) at weight p, or out (s -1)"""
         tr, v, net, (st, sv) = w[:4]
-        en, ev = self.entered(st, sv)
+        en, ev, others = self.enters(w)
         for x in {r * self.n + c for r, c in tr}:
             self.Nt[x] += s
             (self.on[x].add if s > 0 else self.on[x].discard)(a)
@@ -261,10 +280,9 @@ class Side:
         self.Pt[st] += s * p
         self.Pv[sv] += s * p
         self.Pw[ev] += s * p
-        for r, (Cr, Pr) in self.by_row.items():
-            ev = self.via_entered(st, sv, r)
-            Cr[ev] += s
-            Pr[ev] += s * p
+        for (Cr, Pr), er in zip(self.by_row.values(), others):
+            Cr[er] += s
+            Pr[er] += s * p
         if s > 0:
             for x in st.tolist():
                 self.Ot[x].add(a)
@@ -288,6 +306,20 @@ class Side:
             if v is not None:
                 self.at_via[v].pop(a, None)
             self.of_net[self.own(a, net) if self.own is not None else net].pop(a, None)
+
+    def weigh(self, a, w, by, p=None):
+        """the copper `w` of agent a, which stands, weighs `by` more -- `p`, where that is said last: so much in all from now on"""
+        (st, sv), (en, ev, others) = w[3], self.enters(w)
+        for k in range(4):
+            self.Pe[k][en[k]] += by
+        self.Pt[st] += by
+        self.Pv[sv] += by
+        self.Pw[ev] += by
+        for (_Cr, Pr), er in zip(self.by_row.values(), others):
+            Pr[er] += by
+        its = self.of_net.get(self.own(a, w[2]) if self.own is not None else w[2])
+        if p is not None and its and a in its:
+            its[a] = (*its[a][:3], p, its[a][4])
 
     def same(self, net, open_=False):
         """{agent: ..} of `of_net` whose copper is no obstacle to one of `net` here (`open_`: to one that is none to them on any side)"""
@@ -1035,7 +1067,8 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self.stuck = False                              # (the queue went back to its best state: as many placings as parties with never fewer waiting)
         self.leans = collections.defaultdict(set)       # agent -> those whose copper hangs on its via
         self.lines = collections.defaultdict(dict)      # layer -> {party: (its net, [(a, b)] its lines on no lattice)} as they stand
-        self._boxes = {}            # (...and their boxes: lines_near)
+        self._boxes, self._laid_box = {}, {}            # (...and their boxes: lines_near; those of the ways between the parts: ways_over)
+        self.moved, self._crossed = [], {}              # (whoever was laid or taken off, one after the other; {pad: Crossed})
         for a in pads:
             for s in (getattr(a, 'on', None) or getattr(a, 'reach', None) or ()) if isinstance(a, Pad) else ():
                 if s.row.get(a.layer, s.nl) < s.nl:
@@ -1367,6 +1400,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         for s, c in cu:
             s.lay_on(k, c, 1, self.p[k])
         self.way[k], self._laid, self._through = w, None, None
+        self.moved.append(k)
         if k in self.fellows_of:
             self.length_of[k] = self.long(k, w)
         if k in self.byte_of:
@@ -1393,6 +1427,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         for s, c in cu:
             s.lay_on(k, c, -1, p)
         self.way[k], self._laid, self._through = None, None, None
+        self.moved.append(k)
         for o in self.on_whom(k, w):
             self.leans[o].discard(k)
         for L, _ls in self.drawn(k, w):
@@ -1421,7 +1456,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
 
     # ---- first: everybody takes the cheapest, sharing priced up round by round
     def rounds(self, n=25, grow=1.3, cap=1000.0):
-        self.pen, self.seeking, self.cu, self.off_grid, self.off_vias = False, True, {}, {}, {}
+        self.pen, self.seeking, self.cu, self.off_grid, self.off_vias, self._crossed = False, True, {}, {}, {}, {}
         # (EACH WEIGHS WHAT IT STANDS TO LOSE: a pad one part in as many ways as it has. With the full weight the lanes arranged themselves round
         # a hundred pads that had ninety places each; without any the few that have six came too late. The ways on wait for the turns)
         order = [k for k in self.order if self.rank(k) < 2]
@@ -1846,7 +1881,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         stand = [k for k in self.way if self.way[k] is not None and p.get(k, 1.0) != self.cu[k][1]]
         for k in stand:
             for s, c in self.cu[k][0]:
-                s.lay_on(k, c, -1, self.cu[k][1])
+                s.weigh(k, c, -self.cu[k][1])
         self.p.update(p)
         for s, (t, v) in zip(self.sides, H):
             s.Ht[:], s.Hv[:] = t, v
@@ -1854,7 +1889,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             self.others[k].H[:] = h
         for k in stand:
             for s, c in self.cu[k][0]:
-                s.lay_on(k, c, 1, self.p[k])
+                s.weigh(k, c, self.p[k], self.p[k])
             self.cu[k] = self.cu[k][0], self.p[k]
 
     def forget(self, p=1.0):
@@ -2005,7 +2040,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         for s in self.sides:
             if s.name in H and H[s.name][0].shape == s.Ht.shape:
                 s.Ht[:], s.Hv[:] = H[s.name]
-        self.way, self.cu, self.off_grid, self.off_vias, self._laid, self._through = {}, {}, {}, {}, None, None
+        self.way, self.cu, self.off_grid, self.off_vias, self._laid, self._through, self._crossed = {}, {}, {}, {}, None, None, {}
         return self.round_these(old, most)
 
     def round_these(self, old, most=None):

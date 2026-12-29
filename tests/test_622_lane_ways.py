@@ -26,7 +26,8 @@
 16. which of all the ways cross a line laid across them, asked of all at once: as each answers by itself, on every layer, past a third part and round it -- and with a step
    inside its part at either end, of a line that runs along the very edge the ways begin at;
 17. the ways among many corners are found with no table of all of them by all, and what is found is nobody's to write to;
-18. TWO LINES CROSS WHERE THEY CHANGE SIDES: at a corner both turn at, along an edge both run on, they do or only touch, and the answer is the same whichever of the two is
+18. which of many straights cross which of many segments, those of lines, is the answer to each pair asked by itself: ends that touch, one on another, a segment of no length;
+19. TWO LINES CROSS WHERE THEY CHANGE SIDES: at a corner both turn at, along an edge both run on, they do or only touch, and the answer is the same whichever of the two is
    asked about the other and whichever way round each runs; two that go over each other and come back do.
 """
 import heapq
@@ -348,6 +349,26 @@ its = [Wn.F, Wn.nodes(0), *wn._ways('F.Cu', False), *(v for v in wn._tree('F.Cu'
 check('17. ...and to write to what was found is an error', len(its) == 12 and all(shut(v) for v in its), [shut(v) for v in its])
 
 # ---- 18
+rng_ = np.random.default_rng(18)
+lines_ = [np.cumsum(rng_.uniform(-0.6, 0.6, (n_, 2)), 0) + rng_.uniform(2, 8, 2) for n_ in (90, 40, 7, 130)]
+segs_ = np.concatenate([np.concatenate([l_[:-1], l_[1:]], 1) for l_ in lines_])
+segs_[5, 2:] = segs_[5, :2]
+U = rng_.uniform(0, 10, (300, 2))
+V = U + rng_.uniform(-2, 2, U.shape)
+some_ = rng_.choice(len(segs_), 100, replace=False)
+U[:50], V[50:80], U[80:100], V[290:] = segs_[some_[:50], :2], segs_[some_[50:80], 2:], segs_[some_[80:]].reshape(-1, 2, 2).mean(1), U[290:]
+
+
+def pair(a, b, c, d):
+    left = lambda p, q, r: (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]) >= -1e-9           # noqa: E731
+    return left(a, b, c) != left(a, b, d) and left(c, d, a) != left(c, d, b)
+
+
+want = np.array([[pair(u, v, t[:2], t[2:]) for t in segs_.tolist()] for u, v in zip(U.tolist(), V.tolist())])
+check('18. many asked at once are answered as each pair is', np.array_equal(LW.across(U, V, segs_), want) and np.array_equal(LW.across(segs_[:, :2], segs_[:, 2:], np.concatenate([U, V], 1)), want.T)
+      and np.array_equal(LW.across(U[:3], V[:3], segs_), want[:3]) and 300 < want.sum() < want.size / 20, int(want.sum()))
+
+# ---- 19
 C = (0.0, 0.0)
 LINES = {'both turn at one corner and part': (False, [(-2, -0.6), C, (-0.6, 2)], [(0, -2), C, (2, 0)]),
          'one straight on through the corner the other turns at': (False, [(-2, -1), C, (2, 1)], [(-2, 1), C, (-1, 2)]),
@@ -357,7 +378,7 @@ LINES = {'both turn at one corner and part': (False, [(-2, -0.6), C, (-0.6, 2)],
          'over and back round a thing between': (True, [(-1, 0), (0, 1), (3, 1), (4, 0)], [(-1, 1), (1.5, 0), (4, 1)])}
 for what, (want, *two) in LINES.items():
     got = [LW.change_sides(np.array(a[::i], float), np.array(b[::j], float), True) for a, b in (two, two[::-1]) for i, j in itertools.product((1, -1), (1, -1))]
-    check(f'18. {what}: they ' + ('cross' if want else 'only touch') + ', whichever is asked and whichever way round each runs', got == [want] * 8, got)
+    check(f'19. {what}: they ' + ('cross' if want else 'only touch') + ', whichever is asked and whichever way round each runs', got == [want] * 8, got)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
