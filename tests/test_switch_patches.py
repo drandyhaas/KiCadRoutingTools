@@ -12,7 +12,10 @@ a bootstrap capacitor from the node back to U1. One thing is changed at a time.
    pads of an 0402, a second coil, a connector on the node, a far end no capacitor holds, a part that is no chip: none;
 4. pins with names, none of them a switch node's: none, whatever else stands there;
 5. a ferrite bead for the coil, by its reference or its value: none, though the pin is named SW;
-6. a transistor for the chip: its drain with a diode on the node, or a half bridge: taken; alone, as a load switch is: none.
+6. a transistor for the chip: its drain with a diode on the node, or a half bridge: taken; alone, as a load switch is: none;
+26. a pin called OUT, told by what stands round the coil: the far end comes back to the chip; a diode from ground stands on the node; both of
+   the coil's ends are the chip's: taken. None where a capacitor ties the node to ground, as every linear regulator's output is, a coil of
+   12 nH, a second coil, a connector, a capacitor that leads on, or a pin that takes a supply.
 
 THE PATCH. The same buck on a routed board, 40 x 30 mm, a track of 0.1 mm from the chip to the coil.
 
@@ -173,6 +176,21 @@ def main():
         high = part('Q2', 'Package_TO_SOT_SMD:synth', 'synth', 10, 16, [('1', 'EN', 'G', -2, 0, 0.9, 0.7), ('2', 'LX', 'S', 2, 0, 0.9, 0.7), ('3', 'VIN', 'D', -2, 1, 0.9, 0.7)])
         got = [nodes(pins=fet, chip='Q1', more=diode), nodes(pins=fet, chip='Q1', more=high), nodes(pins=fet, chip='Q1')]
         check('6. a transistor needs what carries the current once it is off', got == [{'LX': ['D1', 'L1', 'Q1']}, {'LX': ['L1', 'Q1', 'Q2']}, {}], f'{got}')
+
+        back = [('5', 'LX', 'OUT') if p[0] == '5' else ('3', 'VOUT', 'FB') if p[0] == '3' else p for p in BUCK]
+        two_ends = [('5', 'LX', 'L1') if p[0] == '5' else p for p in BUCK] + [('6', 'LX2', 'L2')]
+        got = [nodes(pins=back), nodes(pins=named('OUT'), more=diode), nodes(pins=two_ends, coil_to='LX2'), nodes(pins=named('OUT'))]
+        check("26. the coil's far end comes back; a diode from ground; both ends the chip's; with none of these: no node",
+              got == [{'LX': ['L1', 'U1']}, {'LX': ['D1', 'L1', 'U1']}, {'LX': ['L1', 'U1'], 'LX2': ['L1', 'U1']}, {}], f'{got}')
+        wrong = {
+            'a capacitor to ground': dict(more=two('C9', 'Capacitor_SMD:C_0402', '1u', 14, 14, 'LX', 'GND', 0.5, 1.0)),
+            'a coil of 12 nH': dict(coil=('L1', 'Inductor_SMD:L_0805', '12nH')),
+            'a second coil': dict(more=two('L2', 'Inductor_SMD:L_1210', '2.2uH', 15, 14, 'LX', 'VIN', 1.6, 3.0)),
+            'a connector': dict(more=two('J1', 'Connector_Coaxial:SMA', 'SMA', 14, 15, 'LX', 'GND', 1.5, 3.0)),
+            'a capacitor that leads on': dict(more=two('C9', 'Capacitor_SMD:C_0402', '47p', 14, 14, 'LX', 'S', 0.5, 1.0)),
+            'a pin that takes a supply': dict(pins=[('5', 'LX', 'AVDD') if p[0] == '5' else p for p in back])}
+        got = {k: nodes(**{'pins': back, **kw}) for k, kw in wrong.items()}
+        check('26. and a sign of something else: none', not any(got.values()), f'{[(k, g) for k, g in got.items() if g]}')
 
         def run(name, **kw):
             a, b = os.path.join(td, f'{name}.kicad_pcb'), os.path.join(td, f'{name}_out.kicad_pcb')

@@ -3639,7 +3639,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    transistor that carries the current once it is off; or, where the chip's pins
    have no names, a coil of a power coil's size, its far end held by a capacitor
    to ground, and nothing that speaks of a radio: no coupling capacitor, no coil
-   of a few nH, no connector. The route steps lay such a net as any other, short
+   of a few nH, no connector; or, where the pin is called OUT or the like, a power
+   coil on a net that no capacitor ties to ground, whose far end comes back to the
+   chip, whose two ends are both the chip's, or beside which a diode stands. An
+   agent that read the datasheets [records it](circuit-record.md), and then the
+   record alone counts. The route steps lay such a net as any other, short
    and straight: told its width, their search leads it round other pads to keep it.
    They keep its way free: no other net's track or via between the chip's pad and
    the coil's, between the coil and the nearest capacitor of what it feeds, nor
