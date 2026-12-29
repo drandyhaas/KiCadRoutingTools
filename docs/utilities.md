@@ -3681,7 +3681,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    radio module without a rule area from any other part's free end: it names the
    module (`NOTE: U1 is a radio by its description; ...`), and you draw a rule area
    there.
-13. **KiCad has the last word** (`autoroute.join_by_kicad`), where a KiCad is
+13. **The ground of the layers is tied** (`autoroute.tie_grounds`, `ground_ties.py`),
+   on a board with ground on two layers and more, where a KiCad is installed: vias,
+   no track and no pour. When the last pour is laid the layers' grounds are joined at
+   the pads alone, and each via has to earn its place:
+   [The Ground of the Layers, Tied](route-plane.md#the-ground-of-the-layers-tied).
+14. **KiCad has the last word** (`autoroute.join_by_kicad`), where a KiCad is
    installed. The grades above read a pour off a model of its fill. On a pour of
    your own a net can be whole there and open in KiCad: the ring round a pad with
    thermal spokes cuts the pour in two, or two pours of one priority lie over one
@@ -3894,6 +3899,7 @@ number above.
 | 10. patches at converters | `py_router/switch_patches.py IN OUT [--at-least MM] [--via-size MM --via-drill MM] [--clearance MM]` | `--at-least` (default 0.3): lay a patch only where it is this wide at its neck. `--via-size` with `--via-drill`: vias from the patch behind a coil into its net's pours on other layers (needs KiCad; without them, none). `--clearance`: as in 8. |
 | 11. power tracks as wide as they fit | `py_router/route.py IN OUT --rails-only` | [The Finishing Step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
 | 12. ground on the other layers | `py_router/pour_last.py IN OUT --net GND` | `--net` (required): the ground net |
+| 13. the ground of the layers tied | `py_router/ground_ties.py IN OUT --via-size MM --via-drill MM [--pitch MM]` | `--via-size`, `--via-drill` (required). `--pitch` (default 20): no stretch of the ground farther than this from a tie; 0: no ties at loose ends |
 | the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad finds on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |
 
 `supply_blocks.py` takes the tracks of the supplies it pours off the board, so it needs a

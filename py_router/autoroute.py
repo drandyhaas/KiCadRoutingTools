@@ -128,7 +128,8 @@ poured (lay_supplies), the stairs taken out of the signal tracks
 those of a DDR memory to arrive with their strobe or clock, and the two lines of
 each fast differential pair to one length (match_lengths, not with
 --no-match-lengths), the switch nodes patched, the power tracks drawn wide
-(finish_rails), ground on the other layers (pour_ground); the nets KiCad's own
+(finish_rails), ground on the other layers (pour_ground), the ground of the
+layers tied (tie_grounds); the nets KiCad's own
 check then finds unconnected and ours does not, routed once more
 (join_by_kicad); and the locks the bus step set on its lanes come off
 (unlock_lanes).
@@ -256,6 +257,7 @@ TOOLS = {
     'supply_blocks': os.path.join(HERE, 'supply_blocks.py'),
     'switch_patches': os.path.join(HERE, 'switch_patches.py'),
     'pour_last': os.path.join(HERE, 'pour_last.py'),
+    'ground_ties': os.path.join(HERE, 'ground_ties.py'),
     'pull_straight': os.path.join(HERE, 'pull_straight.py'),
     'match_lengths': os.path.join(HERE, 'match_lengths.py'),
 }
@@ -1222,22 +1224,39 @@ def match_lengths(ch, a, board, grade):
     return (out, got) if kept else (board, grade)
 
 
-def pour_ground(ch, a, board, grade):
-    """THE LAST STEP (pour_last.py): ground on every copper layer of BOARD, the board to ship, that has none, beneath the
-    pours there, each ground on its own side of the board's barriers (domains); no track, via or pour of the board changes.
-    (the board to ship, its grade): with the ground, or BOARD as it was where the step failed or its board grades worse"""
+def _on_top(ch, tool, args, tag, board, grade, nothing=lambda did: None):
+    """A last step that only adds copper to BOARD, the board to ship: TOOL with ARGS, as the step TAG. (whether it was kept, what it said, the board to ship, its
+    grade): BOARD as it was where the step failed, laid NOTHING (why, of what it said) or its board grades worse"""
     ch.cur = board
-    out, did, _ = ch.run('pour_last', ['{IN}', '{OUT}', *_exact_args('--net', a['grounds'][:1])], 'ground', hold=True)
-    got = ch.grade(out, before=grade) if out else None
-    if not out:
-        ch.end_step()
-        return board, grade
+    out, did, _ = ch.run(tool, ['{IN}', '{OUT}', *args], tag, hold=True)
+    why = nothing(did) if out and did else None
+    if not out or why:
+        ch.end_step(**({'result': why} if why else {}))
+        return False, did or {}, board, grade
+    got = ch.grade(out, before=grade)
     said = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
     kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
     ch.end_step(result=said + (': kept' if kept else ': not kept'), grade=got, kept=kept)
-    if (did or {}).get('sides'):
+    return (True, did or {}, out, got) if kept else (False, did or {}, board, grade)
+
+
+def pour_ground(ch, a, board, grade):
+    """GROUND ON THE OTHER LAYERS (pour_last.py): on every copper layer of BOARD, the board to ship, that has none, beneath the pours there, each ground on its own
+    side of the board's barriers (domains); no track, via or pour of the board changes. (the board to ship, its grade), as _on_top has them"""
+    kept, did, board, grade = _on_top(ch, 'pour_last', _exact_args('--net', a['grounds'][:1]), 'ground', board, grade)
+    if did.get('sides'):
         ch.decide('ground', kept, '; '.join(did['sides']))
-    return (out, got) if kept else (board, grade)
+    return board, grade
+
+
+def tie_grounds(ch, a, board, grade):
+    """THE GROUND OF THE LAYERS TIED (ground_ties.py): a via where a field of it would be dropped, where a signal's return current has a long way round, and at the
+    ends that hang loose; vias alone. (the board to ship, its grade), as _on_top has them"""
+    kept, did, board, grade = _on_top(ch, 'ground_ties', ['--via-size', str(a['via']), '--via-drill', str(a['drill'])], 'ties', board, grade,
+                                      nothing=lambda did: None if did['ties'] else did['left'] or 'no via is worth its place')
+    if did.get('said'):
+        ch.decide('ties', kept, did['said'])
+    return board, grade
 
 
 def _as_drawn(grade):
@@ -2808,6 +2827,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, by_itse
         row('ground', 'pour_last', f"pour {a['grounds'][0]} on every copper layer it is not poured on",
             'beneath the pours there, on the board to ship: a pour that stands while the board is routed is filled '
             'again by every step, and what the tracks leave is known now')
+        row('ties', 'ground_ties', 'tie the ground of the layers with vias',
+            'where a field of it holds no pad and the fill would drop it, where a signal changes its layer or crosses a cut and its return current '
+            'has a long way round, and where a stretch of ground hangs loose')
     row('kicad_links', 'route', 'route the nets KiCad itself finds unconnected on the finished board, alone, nothing ripped',
         'only where it finds one that our own check calls whole: that check reads a pour off a model of its fill', optional=True)
     rules = {k: a[k] for k in ('clearance', 'track', 'via', 'drill', 'fine_via',
@@ -4904,7 +4926,7 @@ def whole_chain(args, a, plan, src, out, work, row=None, stands=None, buses=None
     for p in plan['steps']:
         # (the last steps come below, on the board to ship; what became of the second chain, WithTheBuses says)
         if p['tag'] not in ch.started and p['tag'] != WITH_BUS and not (p['tag'] in ('supplies', 'route_supplies', 'straight', 'lengths', 'switch_nodes',
-                                                                                    'rails', 'ground', 'kicad_links')
+                                                                                    'rails', 'ground', 'ties', 'kicad_links')
                                                                        and final and not ch.over):
             emit('AUTOROUTE_STEP', under(ch, {'tag': p['tag'], 'tool': p['tool'], 'parent': None,
                                               'state': 'skipped', 't': round(time.time(), 3),
@@ -4916,7 +4938,8 @@ def whole_chain(args, a, plan, src, out, work, row=None, stands=None, buses=None
     ch.ships_from = final
     # (before the plan and the summary are written: they name the board that ships)
     for last, called_for in ((ship_by_supplies, len(a['layers']) > 2), (pull_straight, True), (match_lengths, a.get('lengths') or a.get('equal_pairs')),
-                             (finish_with_patches, a['power_nets'] or a['switch_nodes']), (pour_ground, a.get('grounds'))):
+                             (finish_with_patches, a['power_nets'] or a['switch_nodes']), (pour_ground, a.get('grounds')),
+                             (tie_grounds, a.get('grounds') and len(a['layers']) > 1)):
         if final and called_for:
             final, grade = last(ch, a, final, grade)
             if stands:

@@ -232,6 +232,36 @@ runs *before* the lattice, so fence vias count as existing bonds for the
 lattice's coverage rule and the rim is not stitched twice. Interior cutouts
 are not fenced.
 
+### The Ground of the Layers, Tied
+
+A lattice (above) puts a via everywhere, and one beside each signal via (below) asks only how near the
+next one is. The last steps of a full route (`autoroute.py`, and its `--finish` on a chain of your own) do
+neither. `ground_ties.py` runs after the last pour, when the board's copper is known, and a via has to earn its
+place in one of three ways:
+
+- **A field of the ground that holds no pad.** Where tracks ring a part of an outer layer and no ground pad
+  stands in it, the fill drops it: a layer that is ground on paper is bare. One via to the ground of another
+  layer keeps it. Every field of 10 mm² and more gets one near its middle: from that size on designers keep more
+  such fields than they let go.
+- **A signal's return current with a long way round.** It comes back in the poured copper nearest to the track,
+  beside it on its own layer or on the next one, and in what is no more than twice as far. Where the signal
+  goes on to another layer, or another net has cut that copper, the current runs to the next place where the
+  pours are joined, and back. Each free place for a via is a short cut that costs what a via costs the router,
+  7.5 mm of track. A return current that is better off with it gets it, those with the most to gain first, and
+  for the next one it is there already.
+- **A stretch of ground that hangs loose.** No place of the ground is farther than `--pitch` (20 mm) from a tie, or it
+  gets one, where 10 mm² and more of ground gain by it.
+
+No tie comes nearer to other copper than the board's rules allow, stands in a pad, parts another net's pour or comes
+into a [keep-away band](design-brief.md#keep_away-two-net-groups-apart) of the design brief. It needs KiCad, which fills
+the board; without one it lays nothing and says so. The run counts what the vias are for:
+
+```
+Ground: 69 via(s) tie the ground of the layers: 44 keep 3489 mm2 that the fill would drop, 20 where a signal changes its layer, 5 at loose ends
+```
+
+Its last line, `JSON_SUMMARY`, names each via with the place, the signal it is for and its way round before and after.
+
 ### GND Return Via Placement
 
 When a signal transitions between layers via a via, the return current on the GND plane must also

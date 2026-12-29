@@ -26,6 +26,7 @@ In a chain of your own each of these is a command:
 | | A voltage converter gets patches of copper: between the chip and its coil, behind the coil, and at its input | `switch_patches.py` |
 | | The power tracks are drawn as wide as they fit | [`route.py --rails-only`](#the-finishing-step-power-tracks-as-wide-as-they-fit) |
 | Last | Ground is poured on every copper layer that has none | `pour_last.py --net GND` |
+| | The ground of the layers is tied with vias, [each where it gains something](route-plane.md#the-ground-of-the-layers-tied) | `ground_ties.py` |
 
 How each of the last steps works, and how to run it by itself:
 [Its last steps by themselves](utilities.md#its-last-steps-by-themselves).

@@ -712,8 +712,8 @@ def test_run():
         plan = ev[0][1]
         # the board declares no class: the standard tier, then the floor (#2021)
         expect([s['tag'] for s in plan['steps']]
-               == ['planes', 'route', 'route_p2', 'route_floor_on', 'route_floor', 'route_floor_p2', 'route_on', 'route_last', 'straight', 'rails', 'ground', 'kicad_links'],
-               f"the plan lists planes, route, the optional passes, the straight tracks, the finishing step, the last ground, KiCad's last word and the floor "
+               == ['planes', 'route', 'route_p2', 'route_floor_on', 'route_floor', 'route_floor_p2', 'route_on', 'route_last', 'straight', 'rails', 'ground', 'ties', 'kicad_links'],
+               f"the plan lists planes, route, the optional passes, the straight tracks, the finishing step, the last ground, its ties, KiCad's last word and the floor "
                f"rung's ({plan['steps']})")
         expect(plan['rules']['clearance'] > 0 and plan['rules_why'],
                "the plan carries the design rules and where they came from")
@@ -730,19 +730,21 @@ def test_run():
         expect(skipped and all(p.get('reason') for p in skipped),
                f"a skipped row says why ({skipped})")
         summ = ev[-1][1]
-        # (the ground of the other layers is the last step, after the finishing one: what names the shipped step is
-        # written after it)
+        # (the ground of the other layers and its ties are the last steps, after the finishing one: what names the shipped
+        # step is written after them)
         def copper(path):
             with open(path, encoding='utf-8') as f:
                 return sorted(re.findall(r'\((?:segment|via|arc)\s.*?\(uuid "[^"]*"\)', f.read(), re.S))
-        expect(summ['final_tag'] == 'ground' and summ['output'] == out
+        # (the ties of its layers need a KiCad to fill the board with: without one that step lays nothing)
+        tied = any(p['tag'] == 'ties' and p.get('kept') for p in steps)
+        expect(summ['final_tag'] == ('ties' if tied else 'ground') and summ['output'] == out
                and copper(os.path.join(out + '.autoroute', summ['final_step'])) == copper(out) != [],
                f"the summary names the step whose board shipped, and the output ({summ})")
         plan = json.load(open(out + '.autoroute/plan.json'))
         tags = [s['tag'] for s in plan['steps']]
-        expect(tags[-2:] == ['rails', 'ground'] and os.path.basename(plan['final']) == summ['final_step']
+        expect(tags[-3:] == ['rails', 'ground', 'ties'] and os.path.basename(plan['final']) == summ['final_step']
                and summ['steps'] == len(tags),
-               f"plan.json has the last two steps and names the board ({tags}, {plan['final']}, {summ['steps']} steps)")
+               f"plan.json has the last three steps and names the board ({tags}, {plan['final']}, {summ['steps']} steps)")
         expect(tags[0] == 'planes' and tags[1] == 'route',
                f"planes first, then route ({tags})")
         expect(plan['grade'] is not None and plan['grade']['open'] == 0,
@@ -764,7 +766,7 @@ def test_run():
             return
         evidence(fin, 'finished board')
         fplan = json.load(open(fin + '.autoroute/plan.json'))
-        expect([s['tag'] for s in fplan['steps']] == ['input', 'straight', 'rails', 'ground'],
+        expect([s['tag'] for s in fplan['steps']] == ['input', 'straight', 'rails', 'ground', 'ties'],
                f"--finish on a fully connected board grades it and runs no route pass, and the last steps ({fplan['steps']})")
         # (a supply's track may come out wider: a second look of the finishing step can find room for a few micrometres more)
         where = lambda path: [re.sub(r'\(width [^)]*\)', '', o) for o in laid(path)]                     # noqa: E731

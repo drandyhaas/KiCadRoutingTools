@@ -837,6 +837,7 @@ KiCadRoutingTools/
 │   ├── switch_patches.py         # Last steps: patches of copper at a voltage converter and its coil
 │   ├── closing_grade.py          # The last word: what KiCad finds by the rules the board came with
 │   ├── pour_last.py              # Last steps: ground on every copper layer that has none
+│   ├── ground_ties.py            # Last steps: vias that tie the ground of the layers, each where it gains something
 │   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid
 │   ├── plan_together.py          # Whole routes for all nets of a run, before one is laid
 │   ├── held_first.py             # The short pieces of nets the plan holds first: a capacitor and its pin
@@ -1163,7 +1164,7 @@ for `GridRouteConfig` fields. The tool-specific guides go deeper on their area:
 | `render_power.py` | A board's power components over its rails | [Utilities](docs/utilities.md#power-view-render_powerpy) |
 | `make_plan.py` / `run_plan.py` | Build a GUI routing plan from a recorded chain / run one headless | [Plans from the CLI](docs/claude-skills.md#plans-from-the-command-line) |
 | `autoroute.py` | Route a board end to end with no agent: a plane, fanout, decap, diff-pair and route chain built from the board itself; `--finish`: its last steps on a board routed another way | [Utilities](docs/utilities.md#deterministic-plan-router-autoroutepy) |
-| `supply_blocks.py`, `pull_straight.py`, `match_lengths.py`, `switch_patches.py`, `route.py --rails-only`, `pour_last.py` | Those last steps one by one | [Utilities](docs/utilities.md#its-last-steps-by-themselves), [Power and Ground](docs/power-nets.md#power-and-ground-on-a-whole-board), [Matched Lengths](docs/matched-lengths.md) |
+| `supply_blocks.py`, `pull_straight.py`, `match_lengths.py`, `switch_patches.py`, `route.py --rails-only`, `pour_last.py`, `ground_ties.py` | Those last steps one by one | [Utilities](docs/utilities.md#its-last-steps-by-themselves), [Power and Ground](docs/power-nets.md#power-and-ground-on-a-whole-board), [Matched Lengths](docs/matched-lengths.md) |
 
 ```bash
 # Full option list for any tool

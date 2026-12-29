@@ -1986,6 +1986,8 @@ Based on the analysis, generate a step-by-step plan. The general order is:
    it on the SPEED TIER, not on pour count**: recommend `--stitch-vias` only
    when `/find-high-speed-nets` puts the board at high tier or above (RF,
    TMDS/SerDes, DDR) — "GND pours on 2+ layers" alone is NOT sufficient.
+   Every other board gets its ties from the finishing command (step 5,
+   `ground_ties.py`): no lattice, a via only where it joins or shortens something.
    Measured cost of stitching low-speed boards (15-board wave): the
    re-pour + mandatory trailing route.py roughly double a small board's
    wall time, and the stitch pass is the source of the recurring
@@ -4097,6 +4099,7 @@ step graded and kept only where no net more is open and no violation more stands
 | `switch_patches.py` | a patch of copper at a converter's input, its switch node and behind its coil | the whole current runs there, and its net's name says nothing of it |
 | `route.py --rails-only` | the power tracks as wide as they fit | a step after it would find less room |
 | `pour_last.py` | ground on every copper layer that has none, clear of impedance tracks, antennas and connector fingers | what the tracks leave is known now |
+| `ground_ties.py` | vias that tie the ground of the layers: one in each field of it that holds no pad, which the fill would drop; where a signal changes its layer or crosses a cut in the ground and the current that comes back under it has a long way round; where a stretch of ground hangs loose | where the ground lies is known now, and a via is in nobody's way any more |
 | `route.py`, only where KiCad's own check finds a net unconnected that ours calls whole | those nets once more, alone, nothing ripped; it lays the links KiCad names | our check reads a pour off a model of its fill; KiCad has the last word |
 
 **Run it once, as the last command that writes the board** -- after every route
