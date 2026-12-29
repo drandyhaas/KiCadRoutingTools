@@ -35,7 +35,10 @@ A BOARD THAT DECLARES NO RULE, a controller and a memory with a byte lane, its s
 21. the bumps keep off another net's via what the project's hole rule says from its hole, where that is more than the clearance from its small
     ring (the step writes no rule of its own, as a routing step does);
 22. a meander whose arms stand one width apart is drawn anew three widths apart once all is drawn, where there is room by then: the same delay on less track. Between
-    two walls it stays as it was. In a byte whose bits are close beside each other the one at the edge is, and nothing gets worse for it.
+    two walls it stays as it was. In a byte whose bits are close beside each other the one at the edge is, and nothing gets worse for it;
+23. the last step (route.py --rails-only) draws the nets that were matched as wide as they are asked to be, where each stays within its limits: a wide track is slower on
+    an outer layer. A bit at the very edge of its limit stays narrow and is named; so does one that is recorded as matched and that no group here holds; the two
+    lines of the strobe stay as they are.
 
 THE CHAIN: 14. autoroute.match_lengths ships the board with the meanders where no net more is open and no kind of violation has one
 more, else the board before it; the step stands in the plan after the straightening and before the power tracks, there and where another
@@ -587,6 +590,41 @@ def drawn_apart(td):
           and not kinds and not broken, f"{said['spread']} {ends(said)} {ends(without)} {without['added_mm']} {said['added_mm']} {kinds} {broken}")
 
 
+def drawn_wide(td):
+    """the widths, once all is matched"""
+    def last(src, dst, nets, mm):
+        r = subprocess.run([sys.executable, '-X', 'utf8', tool('route.py'), src, dst, '--rails-only', '--power-nets', *nets, '--power-nets-widths', *[str(mm)] * len(nets)],
+                           capture_output=True, text=True, encoding='utf-8', errors='replace')
+        if r.returncode or 'JSON_SUMMARY: ' not in r.stdout or 'skipped' in r.stdout:
+            raise AssertionError(f'BROKEN TEST: the last step failed ({r.returncode})\n{(r.stdout + r.stderr)[-1500:]}')
+        return r.stdout
+
+    def wide(path, mm):
+        """{net: the share of its length that is MM wide}"""
+        its = {}
+        for s in read(path).segments:
+            on = its.setdefault(s.net_id, [0.0, 0.0])
+            on[s.width >= mm - 1e-6] += math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+        return {n.name: round(its[i][1] / sum(its[i]), 2) for i, n in read(path).nets.items() if i in its}
+    bits, strobe = [n for n in LANE if 'DQS' not in n], ['DDR_DQS0_P', 'DDR_DQS0_N']
+    off = lambda path, n: from_lead(arrivals(path), [n], 'DDR_DQS0')                                          # noqa: E731
+    # (how much longer DQ3 may be to arrive a third of a picosecond inside the 10 that it may be late)
+    lane = {**dict.fromkeys(bits, 0), 'DDR_DQ3': 0.5}
+    one, two = (memory(td, f'edge{k}', {**{n: (row, k * lane.get(n, 0)) for n, (row, _mm) in LANE.items()}, **ORDERS}) for k in (0, 1))
+    lane['DDR_DQ3'] = round(0.5 * (9.7 - off(one, 'DDR_DQ3')) / (off(two, 'DDR_DQ3') - off(one, 'DDR_DQ3')), 3)
+    src, out = memory(td, 'edge', {**{n: (row, lane.get(n, 0)) for n, (row, _mm) in LANE.items()}, **ORDERS}, records={**dict.fromkeys([*bits, *strobe, 'ALONE'], 'length-matched')},
+                      walls=[('ALONE', 'F.Cu', 10, 100, 40, 100)]), os.path.join(td, 'edge_wide.kicad_pcb')
+    was = off(src, 'DDR_DQ3')
+    text = last(src, out, [*bits, *strobe, 'ALONE'], 0.3)
+    got, late = wide(out, 0.3), {n: off(out, n) for n in bits}
+    check('23. the bits that were matched are as wide as asked, each within its 10 ps', 9.5 < was < 10 and max(late.values()) <= 10 and all(got[n] > 0.9 for n in bits if n != 'DDR_DQ3'), f'{was} {got} {late}')
+    check('23. ...the one that would be too late by it is as it was, and named', got['DDR_DQ3'] == 0 and abs(late['DDR_DQ3'] - was) < 0.01
+          and 'would leave the limits they were matched to: DDR_DQ3\n' in text, f'{got} {text[-600:]}')
+    check('23. ...and so are the two lines of the strobe, and a net matched by nobody knows what', got['DDR_DQS0_P'] == got['DDR_DQS0_N'] == got['ALONE'] == 0, str(got))
+    kinds, broken = grade(out)
+    check('23. no violation, nothing open', not kinds and not broken, f'{kinds} {broken}')
+
+
 def tuner_bumps(piece):
     """one bump of 1 mm to either side in the middle of a piece"""
     x = math.dist(piece.a, piece.b) / 2
@@ -682,7 +720,7 @@ def a_check_that_follows(td):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='match_lengths_') as td_:
-        for part in (with_rules, an_area_and_kicads_word, a_hole_rule, without_rules, given_back, drawn_apart, the_chain, a_check_that_follows):
+        for part in (with_rules, an_area_and_kicads_word, a_hole_rule, without_rules, given_back, drawn_apart, drawn_wide, the_chain, a_check_that_follows):
             part(td_)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed' + (f'; FAILED: {BAD}' if BAD else ''))
     sys.exit(1 if BAD else 0)

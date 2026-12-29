@@ -3134,9 +3134,11 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     (GUI). No track moves; one is cut where its width changes.
 
     Left as they are: locked and sense-held copper, the branches to pads that
-    carry no current (_power_branch_ids), and every net recorded for its
-    geometry (a matched group, a routed pair: protected_nets.GEOMETRY_REASONS)
-    or drawn at an impedance width.
+    carry no current (_power_branch_ids), and every net drawn at an impedance
+    width or recorded for its geometry (a routed pair, a matched group:
+    protected_nets.GEOMETRY_REASONS) -- but a net matched in length, a single
+    track that the lengths step knows a limit for: its length stays, and it is
+    drawn wider where its signal keeps that limit then (match_lengths.Wider).
 
     ``dry_run``: nothing is changed: how many mm have room, for a route step
     to say. An estimate: no pour is filled for it, and joints that would only
@@ -3153,17 +3155,18 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     import copy as _copy
     import math as _math
     from fab_tiers import fab_floors
-    from protected_nets import GEOMETRY_REASONS, read_for_pcb_data
+    from match_lengths import Wider
+    from protected_nets import GEOMETRY_REASONS, MATCHED_REASONS, read_for_pcb_data
     from rail_widths import (beyond_asked, narrow_places, one_after_the_other, said_places,
                              useful_widths, widen_rails, without_needless_ends)
     _held = (set(getattr(config, 'net_layer_widths', None) or ())
              | set(getattr(config, 'coplanar_net_ids', None) or ()))
     try:
-        _prot = {n for n, why in read_for_pcb_data(pcb_data, input_file).items()
+        _prot = {n: why for n, why in read_for_pcb_data(pcb_data, input_file).items()
                  if why in GEOMETRY_REASONS}
         asked = {net.name: n for n, net in pcb_data.nets.items()
                  if net.name in rails and n not in _held
-                 and net.name not in _prot}
+                 and (net.name not in _prot or _prot[net.name] in MATCHED_REASONS)}
         if not asked:
             return None
         from dataclasses import replace as _replace
@@ -3202,6 +3205,12 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             # (every width and clearance is priced by net id)
             print("  WARNING: rail widths: the written board numbers its nets "
                   "apart from the run; its rails are left as drawn")
+            return None
+        # (a net matched in length: only where it can be told how late its signal may come)
+        matched = {n for nm, n in asked.items() if nm in _prot}
+        timed = Wider(board, input_file, matched) if matched else None
+        asked = {nm: n for nm, n in asked.items() if n not in matched or n in timed.nets}
+        if not asked:
             return None
         # A track may be narrower than this run's own track width: the pass
         # steps up from the least a fab makes at no extra charge, not from the
@@ -3243,6 +3252,13 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             pairs = one_after_the_other(pairs, more_)
         if pairs and not dry_run:
             pairs = without_needless_ends(board, pairs)
+            if timed:
+                had = {h.net_id for h, _ps in pairs}
+                pairs = timed.kept(pairs)
+                had -= {h.net_id for h, _ps in pairs}
+                if had:
+                    print("  Rail widths: as narrow as they were, for drawn wide they would leave the limits they were "
+                          "matched to: " + ', '.join(sorted(name_of[n] for n in had)))
         for h, ps in pairs if more_ else ():
             for p in ps:
                 if p.width > config.power_net_widths[h.net_id] + 1e-3:

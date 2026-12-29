@@ -988,8 +988,10 @@ def leave_frame(ch, board):
 def finish_rails(ch, a, board, grade):
     """THE FINISHING STEP (route.py --rails-only): the power nets' tracks of BOARD, the board to ship, as wide as they
     fit, and those of the switch nodes and of the nets behind their coils and at their inputs, which no step before it knows as power nets. Once, after every route pass: what it draws wide is room a later pass would not have, and no pass knows that it
-    is the last. (the board to ship, its grade): the finished one, graded again -- or BOARD as it was, where the step
+    is the last. The bus step's own lock comes off its lanes first: it is for the steps that move tracks, and neither this one
+    nor one after it does. (the board to ship, its grade): the finished one, graded again -- or BOARD as it was, where the step
     failed or its board grades worse"""
+    ch.unlocked += unlock_lanes(board, (_given_args(ch) or [None, None])[1])
     ch.cur = board
     nodes = [*(a.get('switch_nodes') or ()), *(a.get('coil_outputs') or ())]
     if ch.finish:
@@ -2398,6 +2400,7 @@ class Chain(ChainEvents):
         # the board as the user has it: a track on it stays as it is drawn (pull_straight), a lock on it locked
         # (unlock_lanes). The chain's input, but where a step of the run's own laid copper on that (chain_after_bus)
         self.given = baseline
+        self.unlocked = 0           # (how many tracks and vias of the bus step's lanes lost its lock already: finish_rails)
         self.finish = False         # (--finish: the last steps on a board that another chain has routed)
         self.lengths = None         # ({net: what it is out of its length group's limits} on the board to ship, once match_lengths has run on it)
         self.pairs = None           # (the pairs whose two lines are to be equally long, as it left them, likewise)
@@ -5061,9 +5064,11 @@ def unlock_lanes(board, given):
     from protected_nets import MATCHED_LANE, pro_path_for_board, read_protected_nets
     from pull_straight import LANES
     lanes = {n for n, why in read_protected_nets(pro_path_for_board(board)).items() if why in (*LANES, MATCHED_LANE)}
+    if not lanes:
+        return 0
     with open(board, encoding='utf-8', newline='') as fh:
         text = fh.read()
-    if not lanes or '(locked yes)' not in text:
+    if '(locked yes)' not in text:
         return 0
     with contextlib.redirect_stdout(sys.stderr):
         pcb, users = parse_kicad_pcb(board), parse_kicad_pcb(given) if given else None
@@ -5584,9 +5589,9 @@ def main():
             return 1
         ships.final = final
         ships.record()                 # (with the shift back, the last step of the board that ships)
-    summary['unlocked'] = _ship(final, out, ch.given)
+    summary['unlocked'] = ch.unlocked + _ship(final, out, ch.given)
     if summary['unlocked']:
-        print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step after it is left to keep off them",
+        print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step is left that has to keep off them",
               flush=True)
     summary.update(of_the_shipped(out, a, ch.given, ch.timing, ch.given_up.get(ch.ships_from, ())))
     if a.get('classes_apart'):

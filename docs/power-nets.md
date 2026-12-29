@@ -205,9 +205,16 @@ Route tab's *Only widen the power tracks (last step)* (plan parameter `rails_onl
   width. Such a track keeps its width.
 - **Thermal spokes are not looked at.** A track drawn wide beside another net's pad can take one of the spokes that join
   the pad to its pour; the pad stays joined by the others, and KiCad may report `starved_thermal`.
+- **A net matched in length** keeps its length, but on an outer layer a wide track is slower, by 1
+  or 2 %. A single track of a group that the [lengths step](matched-lengths.md) holds to a limit is
+  drawn wide where it is within that limit afterwards, or no farther out of it than before. Else it
+  stays as it was and is named. So the lines of a memory whose net class asks for a
+  wider track get it at the end, when no meander needs the ground beside them any more.
 - **It stays as it is:** locked and sense-held copper; a branch to pads that carry no current
-  (next section); a net recorded as a coupled pair or a matched group, or drawn at an impedance
-  width; and a track in a rule area with a track width of its own. Unlocked tracks drawn by
+  (next section); a net recorded as a coupled pair or as matched to a limit nobody can read off the
+  board, or drawn at an impedance width; and a track in a rule area with a track width of its own.
+  The lock that the bus step sets on its lanes is no reason: `autoroute.py`, with `--finish` too,
+  takes it off before this step. Unlocked tracks drawn by
   hand are widened too: lock a track to keep its width. Within `--neckdown-length` of a pad no
   track is wider than the pad's short side (one drawn wider than asked: within the pad's own
   short side).

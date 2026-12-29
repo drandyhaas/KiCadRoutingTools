@@ -19,7 +19,8 @@ said: a 1.5 mm rail a route step had been asked for, a power class drawing
 4. the last widening, finish_rails, on a board another chain has routed
    (--finish), is told the supplies that no route step of that chain had a width
    for, and no other; on the run's own board, whose steps were told every one,
-   it is told none;
+   it is told none. Before it the bus step's own lock comes off its lanes, so that
+   it may draw them wide; a track that the board as given has locked keeps its lock;
 5. wide_class_nets: a net of a class whose track is wider than the Default class's is named with that width, also where most of the
    nets are in it; none of a class as wide as Default's, less than a tenth wider or narrower, none of one pad, and none where
    Default says no width. In the plan of a board such nets
@@ -44,6 +45,7 @@ from kicad_parser import parse_kicad_pcb                    # noqa: E402
 from list_nets import wide_class_nets                       # noqa: E402
 from power_paths import pads_without_current                # noqa: E402
 from power_paths import current_to_width_mm                  # noqa: E402
+from protected_nets import persist_protected_nets            # noqa: E402
 from test_1522_autoroute_fab_floor import OpenChain          # noqa: E402
 
 FAILS = []
@@ -114,7 +116,7 @@ def test_finish_rails(tmp, widths):
     a['globs']['SW'] = 'SW'
     for finish, want in ((True, ['SW', 'VMOT']), (False, ['SW'])):
         asked = []
-        ch = SimpleNamespace(cur=None, finish=finish, end_step=lambda **_kw: None,
+        ch = SimpleNamespace(cur=None, finish=finish, given=None, frame=None, unlocked=0, end_step=lambda **_kw: None,
                              run=lambda kind, args, tag, hold=False: (asked.append(args), (None, None, None))[1])
         AP.finish_rails(ch, a, board, None)
         args = asked[0]
@@ -125,6 +127,22 @@ def test_finish_rails(tmp, widths):
         AP.finish_rails(ch, dict(a, board_rules=True, clearance=0.2), board, None)
         k = asked[1].index('--clearance') if '--clearance' in asked[1] else 0
         expect(asked[1][k:k + 4] == ['--clearance', '0.2', '--escalation', 'board'], f"under --board-rules at the board's own rules: {asked[1]}")
+    # (a lane of the bus step, net LANE, in two tracks: the first is the user's own and locked, the second the step's)
+    def tracks(name, *its):
+        path = os.path.join(tmp, name + '.kicad_pcb')
+        with open(path, 'w') as f:
+            f.write('(kicad_pcb (version 20241229) (generator "t") (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (net 0 "") (net 1 "LANE")\n'
+                    + '\n'.join(f'(segment (start {x} 1) (end {x + 5} 1) (width 0.1) (locked yes) (layer "F.Cu") (net 1) (uuid "s{x}"))' for x in its) + '\n)\n')
+        with open(path[:-len('pcb')] + 'pro', 'w') as f:
+            json.dump({}, f)
+        return path
+    given, board = tracks('given', 1), tracks('lanes', 1, 6)
+    persist_protected_nets(board[:-len('pcb')] + 'pro', {'LANE': 'bus'}, verbose=False)
+    seen = []
+    ch = SimpleNamespace(cur=None, finish=False, given=given, frame=None, unlocked=0, end_step=lambda **_kw: None,
+                         run=lambda kind, args, tag, hold=False: (seen.append({s.start_x: s.locked for s in parse_kicad_pcb(ch.cur).segments}), (None, None, None))[1])
+    AP.finish_rails(ch, a, board, None)
+    expect(seen == [{1.0: True, 6.0: False}] and ch.unlocked == 1, f"the step finds the lane unlocked, but for what the user locked: {seen}, {ch.unlocked}")
 
 
 def test_wide_classes(tmp):

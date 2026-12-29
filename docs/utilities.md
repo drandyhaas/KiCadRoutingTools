@@ -3717,7 +3717,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
 11. **The finishing step**, on the board to ship: `route.py --rails-only` draws
    the power tracks as wide as they fit, and those of the switch nodes and of the
    nets behind their coils and at their inputs, named to it (`--power-nets`), and lays vias beside one
-   that a wide track goes through alone. Its grade is on the patches too: where
+   that a wide track goes through alone. The nets of a class wider than the Default class get its
+   width there too, the bus step's lanes among them, whose lock comes off first; one that was
+   matched in length only where it stays within its limits. Its grade is on the patches too: where
    the board with both grades worse, the step runs again without them.
 11a. **The small vias: the copper round their holes** (`autoroute.grow_rings`, `grow_vias.py`),
    in steps of 0.05 mm up to the size the run asks for, as far as there is room: after the power

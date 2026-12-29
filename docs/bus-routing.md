@@ -67,6 +67,8 @@ route_bus: the group's ends left 0 open, drc 0, 0 walled on the board
 
 These are the bus nets not joined, the violations the step made, and the balls and pads its lanes left no way out. (A group it laid again has the line twice: the last one counts.) A net it could not join, or one in a violation, goes back as it came, for `route.py`; the rest of the bus stays. `summary.json` lists the buses, each with its `exit` and the file (`summary`) that names its nets routed and refused, and why. Under `design_rules` stands all that was laid below the sizes asked for, under `pours_cut` each pour the lanes left in pieces, which the route step joins.
 
+**The lanes are as wide as the step's track**, all of them, also those of a net class that asks for more. Theirs is drawn at the end, where there is room: once every net is laid and the lengths are matched, by [the finishing step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit). Sooner it would take the ground that later nets and the meanders need.
+
 **The lanes are locked** in KiCad and recorded as protected (#521), so that no later step moves them. `autoroute.py` and `chain_after_bus.py` take the locks off when all is routed. After steps of your own, `autoroute.py LAST.kicad_pcb OUT.kicad_pcb --finish --given BOARD.kicad_pcb` does (BOARD: the one you started from); or unlock them in KiCad. Do not fan out a bus's ball arrays again: every ball of them is served, and the field is full. A QFN or connector a bus ends on is not done: the step lays the bus's pins alone, and the others are fanned out as usual.
 
 ### When something is left undone

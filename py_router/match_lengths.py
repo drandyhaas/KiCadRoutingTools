@@ -381,6 +381,38 @@ def timed_pairs(pcb, board):
     return {n: (len(its), longest) for n, (its, longest) in out.items()}
 
 
+class Wider:
+    """For a step that draws tracks wider and moves none (route.py --rails-only): the nets NETS, matched on PCB, read from the file BOARD. Their lengths stay, but on an outer layer a signal is slower
+    in a wide track, by 1 or 2 %. `nets`: the single tracks among them that a group here holds to a limit"""
+
+    def __init__(self, pcb, board, nets):
+        from net_queries import find_differential_pairs
+        with rules_said.quietly():
+            self.pcb, self.groups = pcb, [g for wave in groups_on(pcb, board) for g in wave if not set(nets).isdisjoint(g.nets)]
+        twos = {n for q in find_differential_pairs(pcb, ['*']).values() for n in (q.p_net_id, q.n_net_id)}
+        self.nets = {n for g in self.groups for n in g.nets if n in nets and n not in twos and n not in g.mates}
+        for g in self.groups:
+            g.read(pcb)
+        self.was = [g.apart() for g in self.groups]
+
+    def kept(self, changes):
+        """of CHANGES [(a track, its pieces, which lie on the board now)] those by which no net is out of a limit that it kept, or farther out than it was: the tracks of one that would be lie there
+        as before, or those of its whole group where it was not drawn wider itself"""
+        while True:
+            back, wide = set(), self.nets & {s.net_id for s, _pieces in changes}
+            for g, was in zip(self.groups, self.was):
+                g.read(self.pcb)
+                for n, off in g.apart().items():
+                    if abs(off) > abs(was.get(n, 0.0)) + (WORTH[g.unit] if n in was else 0.0):
+                        back |= {n} & wide or wide.intersection(g.nets)
+            if not back:
+                return changes
+            gone = {id(p) for s, pieces in changes if s.net_id in back for p in pieces}
+            self.pcb.segments = [s for s in self.pcb.segments if id(s) not in gone] + [s for s, _pieces in changes if s.net_id in back]
+            self.pcb._foreign_seg_arr_cache = None
+            changes = [(s, pieces) for s, pieces in changes if s.net_id not in back]
+
+
 def leads_first(pcb, board, config, results):
     """`draw_out_leads` for the pair step at its end: PCB the board as it stands, RESULTS the dicts of what this run has laid, whose `new_segments` are kept in
     step. Says what it did"""
