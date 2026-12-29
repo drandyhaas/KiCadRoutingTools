@@ -195,6 +195,8 @@ def cut_tails(pcb, nets, free):
                         u = ((o.start_x - e[0]) * dy - (o.start_y - e[1]) * dx) / den
                         if AT_BOUND < t <= mm + AT_BOUND and -1e-6 <= u <= 1 + 1e-6:
                             at.append(t)
+                    # (and one that ends in its copper, a hair beside its middle: cut away past that, the two ends lay side by side)
+                    at += [foot(*p) for p in ((o.start_x, o.start_y), (o.end_x, o.end_y)) if point_to_segment_distance(*p, *e, *far) < half - 1e-3]
                 met = min(at, default=mm)
                 if met > mm - AT_BOUND:
                     if not at and not any(key(*far) in (key(o.start_x, o.start_y), key(o.end_x, o.end_y)) for o in others):
