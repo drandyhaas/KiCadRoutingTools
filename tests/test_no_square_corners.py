@@ -13,9 +13,9 @@ that people draw have hardly any. The board: 60 x 60 mm, 0.2 mm tracks 0.15 mm a
 4. VIA: a corner in a via stays;
 5. WIDE: where two widths meet, the cut has the wider one and each leg keeps its own; GIVEN: a corner drawn on the board as it was given stays;
 6. PAIR: the two tracks of a pair that turn side by side are cut together and run as far apart on the slant as before it; PARTING: where they
-   turn away from one another each is cut, 0.5 mm from the corner at most, and the two are no more different in length than they were; LEAVE:
-   so is the one that turns away from the other running on; KINDS: where one doubles back and the other turns square, which one length would
-   shorten by 1.4 and by 0.8 of it, the two come out at most 0.1 mm more different than they were;
+   turn away from one another each is cut, no farther from the corner than the two stand apart, and they are no more different in length than
+   they were; LEAVE: so is the one that turns away from the other running on, 0.35 mm of a pair that close and 0.6 of one that wide; KINDS:
+   where one doubles back and the other turns square, which one length would shorten by 1.4 and by 0.8 of it, they come out no more different;
    on a board with a rule on how much of a pair may run apart (`diff_pair_uncoupled`) those of PARTING and LEAVE stay, that of PAIR goes;
 7. nothing comes nearer to anything than is allowed (check_drc), and KiCad, asked by a rule of the board that no corner be sharper than 135
    degrees (`track_angle`), finds the corners of 1, 2 and 6 before and not after (where kicad-cli is installed);
@@ -100,6 +100,7 @@ def main():
         a, c, b = (x, 40), (x, 45), (x + 5 * way, 45)
         add(([(n, 'F.Cu', *a, *c, W), (n, 'F.Cu', *c, *b, W)], [(f'{n}1', *a, n, 'F.Cu', W, W), (f'{n}2', *b, n, 'F.Cu', W, W)]), (x + 3 * way, 42, 'BLOCK', 'F.Cu', 4, 4))
     for n, way, block in (('LEAVE_P', [(22, 3), (22, 16)], (2, 58, 0.4, 0.4)), ('LEAVE_N', [(22.35, 3), (22.35, 12), (28, 12)], (4, 58, 0.4, 0.4)),
+                          ('WIDER_P', [(17, 32), (17, 43)], (2, 57, 0.4, 0.4)), ('WIDER_N', [(16.4, 32), (16.4, 41), (7, 41)], (4, 57, 0.4, 0.4)),
                           ('KINDS_P', [(20.5, 23.66), (25.37, 28.53), (25.37, 24.63)], (21.4, 32.2, 3.2, 9.6)),
                           ('KINDS_N', [(20.3, 23.955), (25.1225, 28.7775), (23.4, 30.5), (23.4, 38)], (23.75, 28.78, 0.4, 0.4))):
         add(([(n, 'F.Cu', *a, *b, 0.1) for a, b in zip(way, way[1:])], [(f'{n}{i}', *way[-i], n, 'F.Cu', 0.1, 0.1) for i in (0, 1)]), (*block[:2], 'BLOCK', 'F.Cu', *block[2:]))
@@ -134,12 +135,13 @@ def main():
         check('6. a pair that turns side by side is cut together', [square(t) for t in two] == [0, 0]
               and abs(abs(slant(two[0]) - slant(two[1])) / math.sqrt(2) - 0.35) < 1e-3, str(two))
         two = [now['PART_P'], now['PART_N']]
-        check('6. ...and where it parts each is, 0.5 mm at most, as long as each other', [square(t) for t in two] == [0, 0]
-              and abs(mm(two[0]) - mm(two[1])) < 2e-3 and [round(max(slants(t)), 3) for t in two] == [0.5, 0.5], str(two))
-        check('6. ...one that leaves the other is cut no farther either', square(now['LEAVE_N']) == 0 and [round(v, 3) for v in slants(now['LEAVE_N'])] == [0.5], str(now['LEAVE_N']))
+        check('6. ...and where it parts each is, as far as the two stand apart, as long as each other', [square(t) for t in two] == [0, 0]
+              and abs(mm(two[0]) - mm(two[1])) < 2e-3 and [round(max(slants(t)), 3) for t in two] == [0.35, 0.35], str(two))
+        check('6. ...one that leaves the other is cut no farther either, of a wider pair as much farther', [square(now[n]) for n in ('LEAVE_N', 'WIDER_N')] == [0, 0]
+              and [[round(v, 3) for v in slants(now[n])] for n in ('LEAVE_N', 'WIDER_N')] == [[0.35], [0.6]], f"{now['LEAVE_N']} {now['WIDER_N']}")
         apart = [abs(mm(b['KINDS_P']) - mm(b['KINDS_N'])) for b in (was, now)]
-        check('6. ...and corners of two kinds are cut and leave the two as unequal as they were, to 0.1 mm', apart[1] <= apart[0] + 0.1
-              and [square(now[n]) for n in ('KINDS_P', 'KINDS_N')] == [0, 0], f"{apart[0]:.3f} -> {apart[1]:.3f}, {now['KINDS_P']} {now['KINDS_N']}")
+        check('6. ...and corners of two kinds are cut and leave the two as unequal as they were', apart[1] <= apart[0] + 1e-3 and square(now['KINDS_N']) == 0
+              and mm(now['KINDS_P']) < mm(was['KINDS_P']) - 0.2, f"{apart[0]:.3f} -> {apart[1]:.3f}, {now['KINDS_P']} {now['KINDS_N']}")
         with open(path[:-3] + 'dru', 'a', encoding='utf-8') as f:
             f.write(TOGETHER)
         ruled = os.path.join(td, 'ruled.kicad_pcb')

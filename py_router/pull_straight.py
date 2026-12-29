@@ -81,13 +81,8 @@ SAME, BEGIN = 1e-3, 0.02
 ON_GRID = 0.1 + SAME
 #: (mm) A track that runs past a via's middle no farther aside than this is drawn to the middle itself: KiCad asks for the point to its last digit
 KICAD_HAIR = 2.5e-3
-#: (mm along either track) How far from a square corner it is cut, the farthest that is clear of these where the whole way across is not
+#: (mm along either track) How far from a square corner it is cut, the farthest that is clear of these where the whole way across is not. They bound the effort alone
 CUTS = (5.0, 3.0, 2.0, 1.5, 1.0, 0.8, 0.6, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1)
-
-#: (mm) How far from its corner a pair's track is cut that turns away from its partner beside it: farther, the two part company before they
-#: have to. And how much more unequal the two may come out of a cut that both get: at a corner that they turn side by side the outer one, which
-#: is the longer way round, loses a third of their distance more than the inner one, and the next corner the other way gives it back
-AWAY, UNEVEN = 0.5, 0.1
 
 
 def rules_of(pcb, board, clearance=None):
@@ -435,8 +430,9 @@ def cut_corners(pcb, config, free, pairs=(), apart=None):
     there, a piece at 45 degrees (of the wider one's width) joins them short of the corner, as far from it as is clear. The pulling leaves such a corner where the whole way
     across is not free, and where two widths meet. Of a leg at whose other end the track turns on the same way a cut takes half, so that no right angle is left in two steps.
     Long cuts first: in a bundle the inner corner makes room for the one round it. Two of one of the PAIRS [(net, net)] near one another are cut together, by one length, and
-    where they turn side by side the outer one so much farther that they keep their distance; one by itself where the pair comes out no more different in length than it was.
-    One that turns away from its partner is cut AWAY from the corner at most, and not at all on a board with a rule on how much of a pair may run apart.
+    where they turn side by side the outer one so much farther that they keep their distance: it is shorter by 0.34 of that distance more than the inner one then, which the next
+    corner the other way gives back, and that much more unequal than it was a pair may come out; at any other corner, and by the cut of one alone, no more at all. One that turns
+    away from its partner is cut no farther from the corner than the two stand apart, and not at all on a board with a rule on how much of a pair may run apart.
     FREE is kept in step, and so is APART {net id: how unequal its pair was before the first cut}, where a caller asks more than once. How many"""
     import eight_ways
     from check_connected import check_net_connectivity
@@ -485,7 +481,7 @@ def cut_corners(pcb, config, free, pairs=(), apart=None):
     apart = {} if apart is None else apart
     for n, m in mate.items():
         apart.setdefault(n, abs(mm[n] - mm[m]))
-    away = 0.0 if any('diff_pair_uncoupled' in r.constraints for r in getattr(getattr(config, 'rules', None), 'rules', ())) else AWAY
+    ruled = any('diff_pair_uncoupled' in r.constraints for r in getattr(getattr(config, 'rules', None), 'rules', ()))
 
     def stands_at(net_id, layer, p):
         """whether a via or a pad of the net stands at the point P"""
@@ -538,9 +534,10 @@ def cut_corners(pcb, config, free, pairs=(), apart=None):
         tracks[net_id, layer], pcb.segments = ([s for s in ss if all(s is not o for o in its)] + new for ss in (tracks[net_id, layer], pcb.segments))
         pcb._foreign_seg_arr_cache = None
 
-    def leaves(net_id, line, layer):
-        """whether the partner of the net runs beside the track along LINE"""
-        return any(segment_to_segment_distance_seg(o, Segment(*line[0], *line[1], 0.0, layer, net_id)) < BESIDE for o in tracks.get((mate.get(net_id), layer), ()))
+    def beside_it(net_id, layer, lines):
+        """how near the partner of the net runs to the track along one of the LINES, middle to middle, None where it runs beside none"""
+        off = min((segment_to_segment_distance_seg(o, Segment(*a, *b, 0.0, layer, net_id)) for o in tracks.get((mate.get(net_id), layer), ()) for a, b in lines), default=BESIDE)
+        return off if off < BESIDE else None
 
     def cut(k, m, along=False):
         """(the tracks that went, those that came) where the corner K could be cut M mm from it, else None. ALONG: its pair turns there side by side"""
@@ -555,7 +552,8 @@ def cut_corners(pcb, config, free, pairs=(), apart=None):
         way = tuple((v > 0.5) - (v < -0.5) for v in ((q[0] - p[0]) / m, (q[1] - p[1]) / m))
         if any(legs[i][2] <= m + AT_BOUND and not goes_on(net_id, layer, its[i], legs[i][0], w) for i, w in ((0, way), (1, (-way[0], -way[1])))):
             return None
-        if m > away + AT_BOUND and not along and any(leaves(net_id, (c, e), layer) for e in (p, q)):
+        near = None if along else beside_it(net_id, layer, [(c, p), (c, q)])
+        if near is not None and (ruled or m > near + AT_BOUND):
             return None
         width = max(s.width for s in its)
         new = [Segment(*a, *b, w, layer, net_id) for a, b, w in ((legs[0][0], p, its[0].width), (p, q, width), (q, legs[1][0], its[1].width)) if key(a) != key(b)]
@@ -595,7 +593,7 @@ def cut_corners(pcb, config, free, pairs=(), apart=None):
                     if not its_own:
                         break
                     went.append((q[0], its_own))
-                if len(went) == len(its) and (k[0] not in mate or abs(mm[k[0]] - mm[mate[k[0]]]) <= apart[k[0]] + (UNEVEN if both else SAME)):
+                if len(went) == len(its) and (k[0] not in mate or abs(mm[k[0]] - mm[mate[k[0]]]) <= apart[k[0]] + SAME + ((2 - math.sqrt(2)) * both[2] if both else 0.0)):
                     return [q for q, _far in its], [q for net_id, (_old, new) in went for s in new for e in ends(s) for q in ((net_id, s.layer, key(e)),) if corner(q)]
                 for net_id, (old, new) in went[::-1]:
                     lay(net_id, new, old)
