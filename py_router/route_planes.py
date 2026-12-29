@@ -2497,18 +2497,21 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
 def array_sites(x: float, y: float, span_x: float, span_y: float, via_size: float, via_drill: float,
                 hole_to_hole_clearance: float, pitch: float = None, most: int = None) -> List[Tuple[float, float]]:
     """The places of a via array round the middle (X, Y) of a pad whose copper holds the middle of a via over SPAN_X by SPAN_Y mm: a
-    grid, one via there where no second fits, none where not one does. At PITCH from via to via, by default the largest of 2 via diameters, drill +
-    hole-to-hole and THERMAL_VIA_PITCH_MM; as many as the pad holds and MOST at most (THERMAL_VIAS_MOST), those in the middle: the
-    part's heat comes from its die, and the rim is left to the tracks of the other layers"""
+    grid, one via there where no second fits, none where not one does. At PITCH from via to via, by default THERMAL_VIA_PITCH_MM, or the
+    least distance where that is more: 2 via diameters, or drill + hole-to-hole. As many as the pad holds and MOST at most (THERMAL_VIAS_MOST), those in
+    the middle: the part's heat comes from its die, and the rim is left to the tracks of the other layers. A pad too narrow for two at PITCH has two side by
+    side where the least distance fits, as far apart as it holds them: of designers who set vias in a pad of 1.6 mm the middle one sets four"""
     if span_x < 0 or span_y < 0:
         return []
+    least = max(via_size * 2.0, via_drill + hole_to_hole_clearance)
     if pitch is None:
-        pitch = max(via_size * 2.0, via_drill + hole_to_hole_clearance, defaults.THERMAL_VIA_PITCH_MM)
-    fit = [int(span / pitch + 1e-9) + 1 for span in (span_x, span_y)]
+        pitch = max(least, defaults.THERMAL_VIA_PITCH_MM)
+    fit = [int(span / pitch + 1e-9) + 1 if span >= pitch else 1 + (span >= least - 1e-9) for span in (span_x, span_y)]
+    dx, dy = (min(pitch, span) for span in (span_x, span_y))
     # (the fullest grid, of as full ones the squarest, its longer row along the pad's longer side)
     n = max(((i, j) for i in range(1, fit[0] + 1) for j in range(1, fit[1] + 1) if i * j <= (most or defaults.THERMAL_VIAS_MOST)),
             key=lambda n: (n[0] * n[1], -abs(n[0] - n[1]), n[0] if fit[0] >= fit[1] else n[1]))
-    return [(x + (i - (n[0] - 1) / 2) * pitch, y + (j - (n[1] - 1) / 2) * pitch) for j in range(n[1]) for i in range(n[0])]
+    return [(x + (i - (n[0] - 1) / 2) * dx, y + (j - (n[1] - 1) / 2) * dy) for j in range(n[1]) for i in range(n[0])]
 
 
 def compute_thermal_via_array(pad, obstacles, coord, config, via_size,

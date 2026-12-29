@@ -129,7 +129,8 @@ def wanted(pcb, size, drill, hole_to_hole):
             its = unary_union([shape_geom(*pad_copper_shape(p)) for p in pads])
             (x0, y0, x1, y1), hull = its.bounds, its.convex_hull.buffer(-size / 2)
             sites = array_sites((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0 - size, y1 - y0 - size, size, drill, hole_to_hole, most=most)
-            out.append((net_id, layer, its, name, [q for q in sites if hull.buffer(1e-6).covers(Point(q))]))
+            # (a corner of the grid may lie a hair outside a pad with round corners: the via goes to the nearest place that is on it)
+            out.append((net_id, layer, its, name, [q for q in sites if hull.distance(Point(q)) <= 2 * GRID_MM]))
     from shapely.geometry import Point
     hot = {}
     for p in converters.hot_pads(pcb, 0.0):
