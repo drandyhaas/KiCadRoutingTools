@@ -3265,12 +3265,22 @@ def _probe_route_with_frontier_once(
         turns = 'BF' if len(forward_targets) <= len(forward_sources) else 'FB'
         spent, budget = {'F': 0, 'B': 0}, max(probe_iterations, 1)
         island = joined = None
+        # (OVER GROUND THAT IS ONLY PRICED -- the routes a search may cross at the price of laying them again -- there is nearly always a way, and turns
+        # that come to no island are followed by the whole search, often one of them for the second time. So there the first
+        # side's whole search comes after the turns that cost next to nothing, and the others only where it finds nothing)
+        early = 16 * max(probe_iterations, 1) if getattr(config, 'priced_ground', False) else None
         while not (island or joined):
+            if early and budget >= early and 'F' not in known:
+                known['F'] = _full(forward_sources, forward_targets)
+                if known['F'][0] is not None:
+                    break
             budget = min(4 * budget, _dyn_base)
             whole = budget >= _dyn_base
             for k in turns[:1] if whole else turns:
                 its, other = ends[k]
-                if whole:
+                if whole and k in known and len(aims[k]) == len(other):
+                    got = known[k]
+                elif whole:
                     got = _full(its, aims[k])
                     _note_dynamic_extension(got[1], _dyn_base, print_prefix)
                 else:
@@ -3295,6 +3305,9 @@ def _probe_route_with_frontier_once(
         second_total_iters += spent['B']
         total_iterations += spent['F'] + spent['B']
         if island:
+            if 'F' in known:
+                first_total_iters += known['F'][1]
+                total_iterations += known['F'][1]
             _diag(f"{print_prefix}No way: the {first_label if island == 'F' else second_label} side's "
                   f"search ran out of states in {got[1]} iterations")
             if island == 'F':

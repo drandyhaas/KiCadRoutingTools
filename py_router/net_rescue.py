@@ -1675,7 +1675,7 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window, kept=None):
         rows = np.argwhere(via > 0)
         obstacles.set_stub_proximity_batch(np.column_stack(
             [rows[:, 0] + i0, rows[:, 1] + j0, via[tuple(rows.T)]]).astype(np.int32))
-    return replace(cfg, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
+    return replace(cfg, priced_ground=True, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
                    stub_proximity_cost=0)
 
 

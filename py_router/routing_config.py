@@ -229,6 +229,9 @@ class GridRouteConfig:
     # rescue on its rungs' route calls; never on a search whose frontier
     # feeds rip-up.
     island_first: bool = False
+    # ...a search over the ground of routes that is only priced (net_rescue._price_lifted): there is nearly always a way, so the
+    # whole search from the first side is asked after the cheapest turns, not after all of them once more.
+    priced_ground: bool = False
     turn_cost: int = 1000  # Penalty for direction changes (encourages straighter paths)
     # BGA exclusion zones (auto-detected from PCB) - vias blocked inside these areas
     bga_exclusion_zones: List[Tuple[float, float, float, float]] = field(default_factory=list)

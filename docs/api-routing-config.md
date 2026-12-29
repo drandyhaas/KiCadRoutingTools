@@ -84,6 +84,7 @@ source to zero at the radius.
 | `keep_away_cost` | `0.5` | Cost per cell inside a keep-away band (0 = measure and report only) |
 | `plan_probe` | `False` | Marks a config for a trial search whose path is only looked at: the checks that keep a route from shorting at its terminals are off, so no copper may come of it. Nothing in the engine sets it now |
 | `island_first` | `False` | A search whose answer is the path alone (the net rescue's window searches, whose failed frontier and iteration counts decide nothing): when both direction probes run to their budget the two sides are asked in turn, each time for four times the steps, aiming at the other side's seeds and every state that side leaves an unenterable seed by, and the answer is no route outright once either runs out of states -- the answer both full searches would give, one of them often only at its budget. Set by the rescue on its rung routes; never on a search whose frontier feeds rip-up |
+| `priced_ground` | `False` | A search over ground that holds other routes at a price, not closed (`net_rescue._price_lifted`): there is nearly always a way, so the first side's whole search comes after the cheapest of the island-first turns and makes the others needless. The answer is the same |
 | `ripped_route_avoidance_radius` | `1.0` | Radius around just-ripped routes |
 | `ripped_route_avoidance_cost` | `0.1` | Cost for other nets near a ripped net's former route, reserving it for that net's reroute (the ripped net itself never pays it) |
 
