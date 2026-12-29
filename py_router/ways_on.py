@@ -271,7 +271,7 @@ class _Ground:
         gap = _closest_pair(*([q for p in g for q in p.at] for g in (me, rest)))
         cx, cy, half, half_y, step = gap_window(gap, w.config, fit_gap=True)
         on, view, config, grid, inside = self._window(net_id, cx, cy, half, half_y, step, lifted=True)
-        cells = [[tuple(map(inside, w.cells(p, grid))) for p in g] for g in (me, rest)]
+        cells = [[tuple(map(inside, w.cells(p, grid, view.board_info.board_bounds))) for p in g] for g in (me, rest)]
         with stamp(on, view, (net_id,), config), _ends_marked(on, (all_ for g in cells for all_, _some in g)):
             a, b = ([c for _all, some in g for c in some] for g in cells)
             path, seen, _closed = w.router(net_id).route_with_frontier(on, a, b, ROOM)
@@ -291,8 +291,9 @@ class _Ground:
         on, view, config, grid, inside = self._window(net_id, (x0 + x1) / 2, (y0 + y1) / 2, half, half_y, step, more, lifted=True)
         (i0, j0), (i1, j1) = grid.to_grid(x0, y0), grid.to_grid(x1, y1)
         ring = [(i, j) for i in range(i0, i1 + 1) for j in (j0, j1)] + [(i, j) for i in (i0, i1) for j in range(j0 + 1, j1)]
-        all_, mine = map(inside, w.cells(piece, grid))
-        others = [tuple(map(inside, w.cells(p, grid))) for p in its if p is not piece]
+        box = view.board_info.board_bounds
+        all_, mine = map(inside, w.cells(piece, grid, box))
+        others = [tuple(map(inside, w.cells(p, grid, box))) for p in its if p is not piece]
         with stamp(on, view, (net_id,), config):
             out = [(i, j, k) for i, j in inside(ring) for k in range(len(w.layers)) if not on.is_blocked(i, j, k)]
             out += [c for _all, some in others for c in some]
@@ -313,7 +314,7 @@ class _Ground:
         if step >= w.config.grid_step:
             return None
         on, view, config, at, inside = self._window(net_id, cx, cy, half, half_y, step, more)
-        ends = [[(inside(all_), inside(some)) for i in g for all_, some in (w.cells(its[i], at),)] for g in (me, rest)]
+        ends = [[(inside(all_), inside(some)) for i in g for all_, some in (w.cells(its[i], at, view.board_info.board_bounds),)] for g in (me, rest)]
         with stamp(on, view, (net_id,), config), _ends_marked(on, (all_ for g in ends for all_, _some in g)):
             some = [[c for _all, some in g for c in some] for g in ends]
             path = self._search(on, w.router(net_id), *some) if all(some) else None
@@ -593,10 +594,10 @@ class WaysOn:
         return list(parts.values())
 
     @staticmethod
-    def cells(piece, coord):
+    def cells(piece, coord, box=None):
         """({(x, y, layer)}: where a route may set out from that piece on the grid `coord`: along its tracks, at its vias, and from its pads -- their middles and the points along
         their edges, one of which every way off a pad or onto it goes over --, [those a search is given: a millimetre apart along a track, a dozen round a pad. It walks along
-        the rest])"""
+        the rest]); for who looks into a window of the board alone, BOX (mm), without the pads that do not reach into it"""
         from check_drc import point_to_pad_distance
         step, out, some = coord.grid_step, set(), set()
         for points, on in piece.runs:
@@ -605,6 +606,8 @@ class WaysOn:
             some.update((*c, layer) for c in its[::k] + its[-1:] for layer in on)
         for pad, on in piece.pads:
             h = max(pad.size_x, pad.size_y) / 2
+            if box and (max(box[0] - pad.global_x, pad.global_x - box[2]) > h + step or max(box[1] - pad.global_y, pad.global_y - box[3]) > h + step):
+                continue
             (x0, y0), (x1, y1) = (coord.to_grid(pad.global_x + k * h, pad.global_y + k * h) for k in (-1, 1))
             its = {(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1) if point_to_pad_distance(x * step, y * step, pad) <= 0}
             rim = sorted((c for c in its if any((c[0] + dx, c[1] + dy) not in its for dx in (-1, 0, 1) for dy in (-1, 0, 1))),

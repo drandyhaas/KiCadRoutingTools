@@ -30,9 +30,11 @@ small made-up board, a walled lane with a stub's end in it:
 11. A PIN OF A NET WITH A POUR that no via hangs on yet has to come out of its pocket, or neither the pour nor a tap gets to it: a pair laid
    round it, too near for a via beside it, shuts it in for good, and is asked for another way and taken up for it like for any net. One with
    room for a via does not; nor is asked for a pin with a via of its net, one that what a later step takes up shuts in, or that stood shut in.
-   The way held for it is copper of its net, and the vias of that net a pair brings along are no wall to it.
+   The way held for it is copper of its net, and the vias of that net a pair brings along are no wall to it;
+12. for a window of the board the cells of a net's piece are worked out on the pads that reach into it alone: a poured net has hundreds.
 """
 import os
+import random
 import re
 import sys
 import types
@@ -44,7 +46,7 @@ import ways_on as WO  # noqa: E402
 from kicad_parser import BoardInfo, Net, Pad, PCBData, Segment, Via, Zone  # noqa: E402
 from obstacle_cache import precompute_all_net_obstacles, refresh_net_obstacles  # noqa: E402
 from obstacle_map import build_base_obstacle_map  # noqa: E402
-from routing_config import DiffPairNet, GridRouteConfig  # noqa: E402
+from routing_config import DiffPairNet, GridCoord, GridRouteConfig  # noqa: E402
 from routing_context import build_diff_pair_obstacles  # noqa: E402
 
 BAD, N = [], [0]
@@ -436,6 +438,20 @@ check('11. ...its two nets go to the next route step as those of a pair with pad
       and 'the stretch of it round 1 pad(s)' in said and 'POURED at R4.1' in said, (st.diff_pair_single_ended_nets, st.pair_diagnostics, said))
 Wn = WO.WaysOn(st.pcb_data, st.config, st.net_obstacles_cache)
 check('11. ...and the pin has its way back, on the run\'s own maps too', Wn.cut_by([], []) == [] and all(len(Wn.apart(n_)) < 2 for n_ in Wn.pins if 'R4.1' in Wn.called(n_)))
+
+# ---- 12
+rnd = random.Random(5)
+pads_ = [(Pad(component_ref='P', pad_number=str(k), global_x=rnd.uniform(0, 30), global_y=rnd.uniform(0, 20), local_x=0, local_y=0, size_x=rnd.uniform(.2, 3), size_y=rnd.uniform(.2, 3),
+              shape=rnd.choice(('rect', 'circle', 'oval', 'roundrect')), layers=[F], net_id=1, net_name='', rect_rotation=rnd.choice((0, 0, 30))), [0]) for k in range(60)]
+many, same = types.SimpleNamespace(runs=[([(x / 2, 7.0) for x in range(60)], [0, 1])], pads=pads_), 0
+for step in (0.1, 0.05):
+    at = GridCoord(step)
+    for _ in range(12):
+        x, y, w_, h_ = rnd.uniform(-2, 30), rnd.uniform(-2, 20), rnd.uniform(.5, 9), rnd.uniform(.5, 9)
+        (i0, j0), (i1, j1) = at.to_grid(x, y), at.to_grid(x + w_, y + h_)
+        some, all_ = ([sorted(c for c in cs if i0 <= c[0] <= i1 and j0 <= c[1] <= j1) for cs in WO.WaysOn.cells(many, at, *box)] for box in (((x, y, x + w_, y + h_),), ()))
+        same += some == all_
+check('12. in a window of the board, the cells of a piece without the pads that do not reach into it: those of all its pads that lie there', same == 24, same)
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
