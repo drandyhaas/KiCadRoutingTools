@@ -6,7 +6,7 @@ A pour that stands while a board is routed is filled again by every step that as
 track is there is filled once. So the planes the routing needs are poured before it, and the ground of all the other
 layers here, on the board to ship. Nothing of the board changes but the order of its pours:
 
-- each copper layer with a via or a pad of NET on it, and no pour of NET that covers half the board, gets one the size
+- each copper layer with a via or a pad of NET on it, and no pour of NET that covers half the board or that this step laid, gets one the size
   of the board, with the clearance, the least width and the pad connection of NET's largest pour;
 - it lies BENEATH every pour the board has: where one stands at fill priority 0, all are raised by one, their order kept;
 - it keeps out of the openings of other nets' pads in the solder mask, where copper would ship bare a bridge away from
@@ -400,7 +400,8 @@ def ground_zones(pcb, net_name, board='', keep_off=None):
         sheet = sheet.intersection(keep_off.parts[net_id])
     side = sheet.difference(unary_union(keep_off.other_side(net_id))) if keep_off.other_side(net_id) else sheet
     for layer in pcb.board_info.copper_layers:
-        if unary_union([Polygon(z.polygon).buffer(0) for z in own if z.layer == layer]).area >= side.area / 2:
+        # (a pour of this step is the layer's ground, however little of the board was left for it: a board is finished once)
+        if any(z.layer == layer and z.name == GROUND for z in own) or unary_union([Polygon(z.polygon).buffer(0) for z in own if z.layer == layer]).area >= side.area / 2:
             continue
         pads = [p for p in pcb.pads_by_net.get(net_id, ()) if pad_on_copper_side(p, layer) and p.zone_connection != 'none']
         spokes = [p for p in pads if p.zone_connection == 'thermal']

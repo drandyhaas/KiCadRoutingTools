@@ -16,7 +16,7 @@ copper. Three blocks drawn in the mask of the front, one over S's track, one 0.3
    the last;
    every new pour is cut out round the slot and T;
 4. apart from those priorities and the new zones the file is as it was, every byte;
-5. asked again, it adds nothing;
+5. asked again, it adds nothing, not on a layer either where other areas left it less than half of the board;
 6. a board whose ground is on one face alone, no via: no pour where it would touch nothing of its net, be it a layer or
    the part of one that a cut-out (a slot from edge to edge) leaves apart;
 7. on an outer face it stays out of the field of an edge connector's contact fingers (test_1116's plug), also between them;
@@ -145,6 +145,12 @@ def main():
         check('4. the rest of the file as it was', re.sub(r'\(priority 1\)\s*', '', rest) == t, '')
         again = pour(out, twice)
         check('5. asked again, nothing', len(again.zones) == len(pcb.zones), f'{len(again.zones)} of {len(pcb.zones)}')
+        import pour_last
+        front = next(z for z in again.zones if z.layer == 'F.Cu' and z.name == pour_last.GROUND)
+        front.polygon, front.holes = [(1, 1), (9, 1), (9, 9), (1, 9)], []
+        with contextlib.redirect_stdout(io.StringIO()):
+            its = [[z.layer for z in pour_last.ground_zones(again, 'GND', twice)] for front.name in (front.name, 'a designer\'s')]
+        check("5. ...nor where its own pour is a small one; beside a designer's it does", its == [[], ['F.Cu']], its)
         writer()(face, [smd('G1', 'GND', 5, 5), smd('G2', 'GND', 15, 25)], [], w=40, h=30)
         t = open(face, encoding='utf-8').read()
         end = t.rindex(')')
