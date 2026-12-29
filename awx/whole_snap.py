@@ -677,9 +677,9 @@ def build(n, neck=False):
              [(e_[0], e_[1], e_[2], e_[3], 0.0, 0 if e_ in EXACT else 1) for e_ in LEGS]
     for L in bad:
         near.mark(bad[L], [(p_, q_, TW + CL + hw[n] + hm + g / 2 * (OFFG[n] + om)) for (_m, L_, p_, q_, hm, om) in placed if L_ == L])
-    # a placed via keeps n's track cells out of its RING (pairs.via_ring), and here as far again as it stands off its
-    # grid point; a pair's centreline by the pair's -- the flat clearance left 0.300 where the router blocks to 0.306 (8 singles
-    # refused) and 0.450 where it blocks a pair to 0.456 (SDQS0 behind SDQ4's via)
+    # a placed via keeps n's track cells out of its RING, about its own centre (pairs.via_ring); a pair's centreline by
+    # the pair's -- the flat clearance left 0.300 where the router blocks to 0.306 (8 singles refused) and 0.450 where it
+    # blocks a pair to 0.456 (SDQS0 behind SDQ4's via)
     snap_('placed')
     if PV is not None:
         # (two kinds of nets spaced pair by pair: the placed lanes and the board's static tracks of another kind a
@@ -716,10 +716,7 @@ def build(n, neck=False):
     # a tested cell where the router asks 0.535, and the dive was refused
     rings = [((tx_, ty_), (tx_, ty_), VR + TW / 2 + CL + HALF + hw[n] + g / 2 * (1 + OFFG[n])) for (m, tx_, ty_) in PDIVE if m != n]
     for (m, bx_, by_) in PVIAS:
-        rx, ry = round(bx_ / g) * g, round(by_ / g) * g
-        # ...and about the barrel itself, as the audit measures it (plan_audit.check_dives): a barrel leaning off
-        # its grid point toward a track passes the router's ring round the point and fails the audit's round it
-        rings += [(c_, c_, ring_n + math.hypot(bx_ - rx, by_ - ry)) for c_ in ((rx, ry), (bx_, by_))]
+        rings.append(((bx_, by_), (bx_, by_), ring_n))
     for L in bad:
         near.mark(bad[L], rings)
     # the lanes not yet placed keep their SHARE of every gap: a cell is n's only where its distance to the neighbour's
@@ -742,23 +739,20 @@ def build(n, neck=False):
         barrels, and the unplaced lanes' shares (a via is wider than its track, and one slid along the line
         out of the room the plan gave it takes the neighbour's row: SDQ14's via, 0.053 on, closed SDQ12)"""
         vb = np.zeros(X.shape, bool)
-        # a via stands outside the RING of every other lane's track (pairs.via_ring about the grid point the via
-        # rounds to: the single's round a single's line, the pair's round a pair's centreline) -- whichever routes
-        # later meets it that way; a barrel off the grid by its own offset (a ring round the rounded point is met a
-        # barrel's offset beyond the barrel, as the audit bars it: twice held 6-16 um more);
+        # a via stands outside the RING of every other lane's track (pairs.via_ring about its own centre: the single's
+        # round a single's line, the pair's round a pair's centreline) -- whichever routes later meets it that way;
         # a placed piece OFF the grid (a join onto an off-grid terminal) half a step more, as the audit bars it
-        boff = math.hypot(ox - round(ox / g) * g, oy - round(oy / g) * g)
-        its = [(p_, q_, (RING_PAIR if m in prs else RING) + boff + (0 if on_grid(p_, q_) else g / 2)) for (m, _L, p_, q_) in PLACED]
+        its = [(p_, q_, (RING_PAIR if m in prs else RING) + (0 if on_grid(p_, q_) else g / 2)) for (m, _L, p_, q_) in PLACED]
         # ...and a placed pair's COPPER, each leg a track (its body's legs, its end legs, its crossover's): where its
         # tips stand wider than its pitch its end legs leave its centreline's ring, and the router keeps a via a
         # track's ring from them -- the audit's bar, which read the centreline alone, left them a track's bar
-        its += [(p_, q_, RING + boff + (0 if on_grid(p_, q_) else g / 2)) for (_m, _L, p_, q_) in LEGS]
+        its += [(p_, q_, RING + (0 if on_grid(p_, q_) else g / 2)) for (_m, _L, p_, q_) in LEGS]
         its += [((bx_, by_), (bx_, by_), VVB + g / 2 * (OFFG[n] + (0 if (m, bx_, by_) in EXACT else OFFG[m]))) for (m, bx_, by_) in PVIAS]
         # ...and a via off the cells the pair router tests a placed pair's dive at, as it prices a via there (a pair's
         # barrels too)
         its += [((tx_, ty_), (tx_, ty_), 2 * VR + CL + g / 2) for (m, tx_, ty_) in PDIVE if m != n]
         near.mark(vb, its, False, ox, oy)
-        near.mark(vb, [(p_, q_, (RING_PAIR if m in prs else RING) + boff) for m in unplaced_v for p_, q_ in zip(LANE[m]['pts'], LANE[m]['pts'][1:])]
+        near.mark(vb, [(p_, q_, RING_PAIR if m in prs else RING) for m in unplaced_v for p_, q_ in zip(LANE[m]['pts'], LANE[m]['pts'][1:])]
                   + [(b_, b_, VVB + g / 2 * (OFFG[n] + OFFG[m])) for m in unplaced_v for b_ in LANE[m]['barrels']], True, ox, oy)
         return vb
 

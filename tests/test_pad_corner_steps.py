@@ -24,8 +24,7 @@ What each check pins:
   5. on the map of the plan's search, which looks at the two cells beside a diagonal step as well, no step that search can
      take passes a pad too near.
   6. nor does one the router's search takes for a track wider than the run's, which looks round the step for closed cells.
-  7. on the map of the bus step's lanes (build_base_obstacle_map with a function for the vias) half a grid step more is kept
-     round the corners, as the audit of those lanes reads them (awx/pairs.pad_corner_buffer).
+  7. the map of the bus step's lanes (build_base_obstacle_map with a function for the vias) closes the same cells.
 
 Checks 2 and 3 need KiCad; without it they are left out and the file exits 77 (a skip, not a pass).
 """
@@ -184,7 +183,6 @@ def closest(pads, pcb, tid, track, clearance, via, keep):
     from obstacle_cache import precompute_net_obstacles
     from obstacle_map import build_base_obstacle_map
     from routing_config import GridRouteConfig
-    from routing_utils import pad_blocked_cells_array
     out = dict(open_t=[], open_v=[], shut_t=[], shut_v=[], nearest=[], plan=[], own=[], wide=[], lane=[])
     reach_t, reach_v = track / 2 + keep, via / 2 + keep
     for g in GRIDS:
@@ -201,12 +199,7 @@ def closest(pads, pcb, tid, track, clearance, via, keep):
             read = lambda f: np.array([[f(int(a), int(b)) for b in gy] for a in gx])                       # noqa: E731
             shut, shut_p = read(lambda a, b: base.is_blocked(a, b, 0)), read(lambda a, b: plan.is_blocked(a, b, 0))
             shut_v, dist = read(base.is_via_blocked), shapely.distance(poly, shapely.points(X * g, Y * g)) - r
-            if not pad.polygons:
-                cx, cy = round(pad.global_x / g), round(pad.global_y / g)
-                want = pad_blocked_cells_array(cx, cy, pad.size_x / 2, pad.size_y / 2, reach_t, g, r, g / 2, pad.global_x - cx * g,
-                                               pad.global_y - cy * g, pad.rect_rotation)
-                got = read(lambda a, b: lane.is_blocked(a, b, 0))
-                out['lane'].append({(int(a), int(b)) for a, b in zip(X[got], Y[got])} == {tuple(c) for c in want.tolist()})
+            out['lane'].append(bool((read(lambda a, b: lane.is_blocked(a, b, 0)) == shut).all()))
             at = lambda k: (round(float(X[k] * g), 6), round(float(Y[k] * g), 6))                         # noqa: E731
             held = precompute_net_obstacles(pcb, pad.net_id, cfg)
             cells = {(int(a), int(b)) for a, b in zip(X[shut], Y[shut])}, {(int(a), int(b)) for a, b in zip(X[shut_v], Y[shut_v])}
@@ -273,7 +266,7 @@ def main():
                   f"nearest {min(got['plan']) * 1000:+.2f} um from the reach")
             check(f"6. no step the search takes for a wider track on the run's map passes too near ({what})", min(got['wide']) > -1e-6,
                   f"{' / '.join(f'{track + w:g}' for w in WIDER)} mm, nearest {min(got['wide']) * 1000:+.2f} um from the need")
-            check(f"7. the map of the bus step's lanes keeps half a grid step more there, as they are audited ({what})", all(got['lane']),
+            check(f"7. the map of the bus step's lanes closes the same cells ({what})", all(got['lane']),
                   f"{sum(got['lane'])} of {len(got['lane'])} pads")
             if not kicad:
                 continue

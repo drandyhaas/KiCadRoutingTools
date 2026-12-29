@@ -97,7 +97,7 @@ def island_boxes(ctx, skip, layn, clr):
 
 
 def via_box(ctx, v):
-    """the box round via v of another net at its reach for a lane: the router's ring about the grid point it rounds to (pairs.svia_reach)"""
+    """the box round via v of another net at its reach for a lane: the router's ring about it (pairs.svia_reach)"""
     import pairs
     r = max(v.size / 2, pairs.svia_reach(ctx.cfg, v.x, v.y, v.size))
     return v.x - r, v.y - r, v.x + r, v.y + r

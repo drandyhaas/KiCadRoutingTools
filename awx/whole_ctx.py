@@ -50,10 +50,8 @@ def bench():
 def part_islands(ctx, skip=(), split=None):
     """{(part, pad index): its ISLAND's label} for every pad of every part but `skip` (the arrays): a lane goes round
     an island, never through it. Pads -- one part's or several's -- whose copper stands closer on a layer they share
-    than a lane can surely pass between are one island: a track, its clearance either side, the router's corner buffer
-    either side (a gap between two pads runs past their corners: pairs.pad_corner_buffer) and a grid step, so that a
-    grid column is free -- K35's R4 and R5 stood 0.37 mm apart, a lane through the gap asked 0.362 and the router's
-    grid had no column there. The two pads of a TWO-pad part farther apart are two islands, and a lane may pass between
+    than a lane can surely pass between are one island: a track, its clearance either side and a grid step, so that a
+    grid column is free. The two pads of a TWO-pad part farther apart are two islands, and a lane may pass between
     them: held to one island a part, an 0402 whose pads stand 0.42 mm apart (the bar 0.387) was gone round by the lane
     its gap faced (synth_handoff btw_0402) -- where `split(ref)` allows it (the geometry: its pads ACROSS the lanes,
     corridor.pads_across); none by default. A part of more pads is one island -- BUT NOT ROUND A LANE'S OWN END: a lane
@@ -66,7 +64,7 @@ def part_islands(ctx, skip=(), split=None):
     import pairs as _pairs
     cfg = ctx.cfg
     g = cfg.grid_step
-    need = cfg.track_width + 2 * cfg.clearance + 2 * _pairs.corner_buffer(g) + g
+    need = cfg.track_width + 2 * cfg.clearance + g
     boxes = []
     RL = route_layers.layers()          # (a hole's copper, or a drilled pad's, on every routing layer)
     for ref, fp in ctx.pcb.footprints.items():

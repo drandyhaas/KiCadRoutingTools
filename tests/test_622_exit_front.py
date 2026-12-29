@@ -16,11 +16,8 @@ capacitor on B.Cu with a pad straight in front of it -- this pins:
 5. the capacitor's pads beside the run, not in front: clear;
 6. an exit heading AWAY from the capacitor: clear;
 7. the run straight BETWEEN the capacitor's two pads, the gap wide enough for a track (a track and a clearance to each
-   pad, and the router's corner buffer at its corners, pairs.pad_corner_buffer): clear -- a passive is no wall where
-   a track threads it;
-8. the same with the gap a little too narrow for one: blocked (a via fitting before it, 1);
-8b. a gap the flat bar passes but not the corner buffer: blocked -- no grid column crosses it (the router's rule, and
-   the audit's: plan_audit.check_static).
+   pad): clear -- a passive is no wall where a track threads it;
+8. the same with the gap a little too narrow for one: blocked (a via fitting before it, 1).
 """
 import os
 import sys
@@ -33,7 +30,6 @@ os.environ.pop('AWX_RULES', None)        # (the default rules: the test's distan
 
 import end_front  # noqa: E402
 import braid as bd  # noqa: E402
-import pairs  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 
 BOARD = """(kicad_pcb (version 20240108) (generator "test")
@@ -79,7 +75,6 @@ def main():
     print('=' * 60)
     via = bd.VIA_SIZE / 2 + bd.CLEAR                  # a via's centre from the pad's edge
     run = bd.CLEAR + bd.TRACK / 2                      # a track's centre from it
-    cb = pairs.corner_buffer(bd.GRID)              # ...and at a pad's corners the router's buffer further
     if not via > run + 0.06:
         raise SystemExit(f'BROKEN TEST: a via ({via:.3f}) needs no more room than a track ({run:.3f}) here')
     fails = []
@@ -91,9 +86,8 @@ def main():
                 ('on the other layer', dict(near_edge=run + 0.03, layer='F.Cu'), 0),
                 ('beside the run, not in front', dict(near_edge=0.3, x=2.0), 0),
                 ('the exit heading away', dict(near_edge=via + 0.1, direction='up'), 0),
-                ('between the pads, room for a track', dict(near_edge=via + 0.1, gap=2 * (run + cb) + 0.04), 0),
-                ('between the pads, too narrow for one', dict(near_edge=via + 0.1, gap=2 * run - 0.04), 1),
-                ('between the pads, short of the corner buffer', dict(near_edge=via + 0.1, gap=2 * run + 0.02), 1)):
+                ('between the pads, room for a track', dict(near_edge=via + 0.1, gap=2 * run + 0.04), 0),
+                ('between the pads, too narrow for one', dict(near_edge=via + 0.1, gap=2 * run - 0.04), 1)):
             got = level(td, what.replace(' ', '_').replace(',', ''), **kw)
             if got != want:
                 fails.append(f'{what}: {got}, want {want}')
@@ -102,9 +96,8 @@ def main():
     if fails:
         return 1
     print(f'PASS: clear beyond the reach, on the other layer, beside the run, heading away and threading the pads '
-          f'(a gap of {2 * (run + cb) + 0.04:.3f}); blocked by gaps of {2 * run - 0.04:.3f} and {2 * run + 0.02:.3f} (the '
-          f'corner buffer) and with a via\'s room before it, '
-          f'1; blocked with none, 2')
+          f'(a gap of {2 * run + 0.04:.3f}); blocked by a gap of {2 * run - 0.04:.3f} and with a via\'s room before it, 1; '
+          f'blocked with none, 2')
     return 0
 
 

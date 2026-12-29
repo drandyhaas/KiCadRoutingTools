@@ -650,7 +650,7 @@ def check_dives(ctx, corridors, show_all=False):
                     need_static = VR + CL + g2 * vo
                     # (distance, its bar, what)
                     st = min([(float(d_[0]), need_static + (more_ if kind_ != 'hole' else 0.0), told(kind_, nm_, i_, on_))
-                              for kind_, nm_, i_, on_, d_, more_ in stands.each((x, y), None, own[nm], 0.0 if nm in pairs else g)]
+                              for kind_, nm_, i_, on_, d_, more_ in stands.each((x, y), None, own[nm])]
                              # (...and, where the holes ask more than that copper, their bar: board_rules.standing_holes)
                              + [(math.hypot(hx_ - x, hy_ - y), d_ + g2 * vo, lab_)
                                 for hx_, hy_, d_, i_, lab_ in standing if i_ not in own[nm]],
@@ -658,23 +658,16 @@ def check_dives(ctx, corridors, show_all=False):
                     if short(st[0], st[1]):
                         hits.append(f'static {st[0]:+.3f}/{st[1]:.3f} ({st[2]})')
                         fail['static'] += 1
-                    # a via keeps a track's grid cells out of its RING (pairs.via_ring), and here as far again as it stands
-                    # off its grid point; a pair's
+                    # a via keeps a track's grid cells out of its RING, about its own centre (pairs.via_ring); a pair's
                     # centreline by the pair's ring -- the router's pair map is its centreline's
-                    # (a site ON the grid is where the router puts it: its barrels' own offsets. A site not yet
-                    # placed is charged none: short of the bar by half a step at most, it does not fail -- the snap
-                    # places it on the grid and its audit holds the placed site to the bar exactly (K28 SCKE1: 0.322
-                    # against 0.331, and a whole round spent moving it))
-                    voff = (math.hypot(x - round(x / g) * g, y - round(y / g) * g)
-                            if _pt_on_grid(s[0], s[1], g) or s in exact_b[nm] else 0.0)
                     # (...a pair's LEGS by a track's ring, from a via a router places among them. A crossover's barrel
                     # no router places: the pair step lays it where it is drawn once it clears the copper and the
                     # reserved lines by the clearance (connect._legs_clear), so the clearance is its bar from a leg --
                     # held to the ring, a laid crossover 0.447 off the next pair's leg, its copper 0.147 from it at a
                     # 0.1 rule, failed the last two rounds of an all-pair bus, which then laid that same plan clean)
                     leg_bar = ((lambda p, q: VR + TW / 2 + CL) if s in exact_b[nm] else
-                               (lambda p, q: ring_one + voff + g2 * (0 if _on_grid(p, q, g) else 1)))
-                    ln = min([(dseg(x, y, p, q), ring[om] + voff + g2 * (0 if _on_grid(p, q, g) else 1), om, L)
+                               (lambda p, q: ring_one + g2 * (0 if _on_grid(p, q, g) else 1)))
+                    ln = min([(dseg(x, y, p, q), ring[om] + g2 * (0 if _on_grid(p, q, g) else 1), om, L)
                               for om in M if om != nm for (p, q, L) in ring_lines[om]]
                              + [(dseg(x, y, p, q), leg_bar(p, q), om, L)
                                 for om in leg_lines if om != nm for (p, q, L) in leg_lines[om]],
@@ -880,9 +873,7 @@ def check_static(ctx, corridors, only=None):
     nets on its layer -- pads (a drilled pad on both layers, an unplated hole by
     its drill), the base segments (other nets' and other lanes' stubs and teeth)
     and base vias -- nearer than half a track plus the clearance to that
-    copper's edge (and a single's, in a pad's corner zone, the router's corner
-    buffer further: pairs.pad_corner_buffer): a planned line the router cannot sit
-    on. The pitch audit measures lanes against lanes and the dives audit vias
+    copper's edge: a planned line the router cannot sit on. The pitch audit measures lanes against lanes and the dives audit vias
     against static copper; neither sees a line through a pad. A base via counts
     by the ring the router keeps a track's cells off it (pairs.svia_reach) --
     but by its own copper at the lane's own tooth or berth, the point the
@@ -928,18 +919,18 @@ def check_static(ctx, corridors, only=None):
 
                 def lands_open(Q):
                     """per point of Q: the grid point nearest it is one the router leaves open beside every via near the
-                    lane -- its ring about the point the via rounds to, grown by the via's way off that point"""
-                    c_ = np.round(np.asarray(Q, float) / g)
-                    return np.array([np.hypot(c_[:, 0] - round(v.x / g), c_[:, 1] - round(v.y / g)) * g
-                                     >= r_ + TW / 2 + CL - 1e-9 for v, r_ in vias]).reshape(-1, len(c_)).all(0)
+                    lane"""
+                    c_ = np.round(np.asarray(Q, float) / g) * g
+                    return np.array([np.hypot(c_[:, 0] - v.x, c_[:, 1] - v.y) >= r_ + TW / 2 + CL - 1e-9
+                                     for v, r_ in vias]).reshape(-1, len(c_)).all(0)
                 x0, y0 = P.min(0) - 4 * bd.LANE_MIN       # the vias near the lane: a few lane pitches round it
                 x1, y1 = P.max(0) + 4 * bd.LANE_MIN
                 inb = lambda x, y: x0 <= x <= x1 and y0 <= y <= y1
                 # (each thing's distance less what it asks past the clearance -- a pad's own, a hole's wall, a keep-out's less than it --, as the router keeps it:
-                # graded at the clearance alone, a lane the audit passed there the router refused; a single's off a pad with the router's corner buffer)
+                # graded at the clearance alone, a lane the audit passed there the router refused)
                 cand = [(d_ - more_, f'keepout {nm_[8:]} ' + '+'.join(sorted(l_ for l_, o_ in zip(stands.layers, on_) if o_)) if kind_ == 'keepout' else
                          f'copper {name(i_)}' if kind_ == 'track' else f'pad {nm_} {name(i_)}' if kind_ == 'pad' else f'hole {nm_} {name(i_)}')
-                        for kind_, nm_, i_, on_, d_, more_ in stands.each(P, L, own, 0.0 if nm in pairs else g) if kind_ != 'via']
+                        for kind_, nm_, i_, on_, d_, more_ in stands.each(P, L, own) if kind_ != 'via']
                 vias += [(v, _pairs.svia_reach(cfg, v.x, v.y, v.size)) for v in ctx.base_vias
                          if v.net_id not in own and inb(v.x, v.y)]
                 # (a lane leaving its own end past a via the END stands nearer than the bar -- its neighbour's, in a fine

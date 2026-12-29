@@ -444,10 +444,9 @@ DIVES = bool(prs) and '--no-dives' not in OPT
 HALF = PP / 2
 OFF = _pairs.dive_offset(_cfg, HALF) if prs else 0.0                 # a barrel off the pair's line
 _goff = lambda v: abs(v - round(v / GS) * GS)
-# (how far off its grid point a barrel can stand once the snap lays the dive on the grid, the worst of the headings,
-# twice: the router rings the point it rounds to)
-VX_OFF = 2 * max(math.hypot(_goff(OFF * -dy / math.hypot(dx, dy)), _goff(OFF * dx / math.hypot(dx, dy)))
-                 for dx, dy in OCT8I[:4]) if prs else 0.0
+# (how far off its grid point a barrel can stand once the snap lays the dive on the grid, the worst of the headings)
+VX_OFF = max(math.hypot(_goff(OFF * -dy / math.hypot(dx, dy)), _goff(OFF * dx / math.hypot(dx, dy)))
+             for dx, dy in OCT8I[:4]) if prs else 0.0
 RING, RING_PAIR = _pairs.via_ring(_cfg), _pairs.via_ring(_cfg, HALF)     # a via's reach into a track's grid cells
 DIVE_RUN = _pairs.via_straight(_cfg, OCT8[1]) + GS       # the straight run either side of the via: the longer
 #                                                          (diagonal) heading's -- the stretch the polish reads
