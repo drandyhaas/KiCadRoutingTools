@@ -89,6 +89,12 @@ LENGTH_GROUPS_KEY = "length_groups"
 #: for it, as the same skill told them by what they are
 #: (card_edges.save_card_edges): {ref: {'why': what it is, 'by': who said so}}.
 CARD_EDGES_KEY = "card_edges"
+#: What the parts and nets of the board are, as an agent found it out
+#: (circuit_record.save_circuit): {kind: {'rows': [{field: ..., 'why': ...},
+#: ...], 'by': who said so}}, or {kind: {'none': why, 'by': ...}} where the
+#: board has none and {kind: {'not known': why, 'by': ...}} where it could not
+#: be told. The kinds and their fields: circuit_record.KINDS.
+CIRCUIT_KEY = "circuit"
 
 _GLOB_CHARS = set('*?[')
 
@@ -481,6 +487,54 @@ def read_card_edges_for_pcb_data(pcb_data, input_file: Optional[str] = None
     same discovery rule as read_impedance_for_pcb_data), {} when none."""
     return _dict_map_from(_pcb_data_namespace(pcb_data, input_file),
                           CARD_EDGES_KEY)
+
+
+def persist_circuit(pro_path: str, kinds: Dict[str, Optional[dict]],
+                    verbose: bool = True, board=None) -> bool:
+    """Store what the parts and nets of the board are (CIRCUIT_KEY, checked
+    by circuit_record.save_circuit): each of ``kinds`` REPLACES what was
+    recorded of that kind, None takes it back, and a kind not named stays.
+    FILE (``board`` None) into the project, LIVE into the open board's
+    records, as persist_card_edges."""
+    value = json.loads(json.dumps(kinds or {}))
+
+    def _apply(ns):
+        was = ns.get(CIRCUIT_KEY) or {}
+        now = {k: v for k, v in {**was, **value}.items() if v is not None}
+        if now == was:
+            return False
+        ns[CIRCUIT_KEY] = now
+        return True
+    if board is not None:
+        changed = tool_records.update_live_namespace(board, _apply)
+    elif not pro_path or not os.path.isfile(pro_path):
+        if verbose:
+            print(f"  (what the parts are is not recorded: no project file "
+                  f"{pro_path!r} beside the board)")
+        return False
+    else:
+        proj = tool_records.load_project(pro_path)
+        changed = _apply(proj.setdefault(PRO_NAMESPACE, {}))
+        if changed:
+            tool_records.stamp_revision(proj)
+            with open(pro_path, 'w', encoding='utf-8') as f:
+                json.dump(proj, f, indent=2)
+    if changed and verbose:
+        said = [f"{k} {len(v['rows'])}" if v and v.get('rows') else
+                f"{k} {'taken back' if v is None else 'none' if 'none' in v else 'not known'}"
+                for k, v in sorted(value.items())]
+        print(f"  What the parts are, on record: {', '.join(said)} (every step "
+              f"reads it before any name)")
+    return changed
+
+
+def read_circuit_for_pcb_data(pcb_data, input_file: Optional[str] = None
+                              ) -> Dict[str, dict]:
+    """What is recorded of the parts and nets of the board an engine is
+    working on (the same discovery rule as read_impedance_for_pcb_data), {}
+    when nothing is. Read it through circuit_record.on_record."""
+    return _dict_map_from(_pcb_data_namespace(pcb_data, input_file),
+                          CIRCUIT_KEY)
 
 
 def persist_deferred_audits(pro_path: str, record: Optional[dict],

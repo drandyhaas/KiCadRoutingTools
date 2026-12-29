@@ -808,6 +808,7 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 | [QFN Fanout](py_router/qfn_fanout/README.md) | QFN/QFP escape routing generator |
 | [Rust Router](rust_router/README.md) | Building and using the Rust A* module |
 | [Power Net Analysis](docs/power-nets.md) | Which nets are supplies, their track widths, what the tools do with power and ground on a whole board, AI analysis |
+| [What the Parts Are, on Record](docs/circuit-record.md) | What an agent found out of the board's parts and nets (antennas, crystals, switch nodes, hot pads ..), recorded so that every step reads it instead of a name |
 | [Claude Skills](docs/claude-skills.md) | All eleven AI skills: placement and routing end to end, routing plans, power/high-speed/diff-pair analysis, stackup, plane mappings, failure diagnosis, board review, the 3D movie |
 | [Placement](py_placer/placement/README.md) | Placement by function: groups, one annealed objective, legality, the floorplan intent's grade |
 | [Integration Tests](tests/README.md) | Test scripts and performance benchmarks |

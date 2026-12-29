@@ -9,9 +9,10 @@ the hole clearance the via descent ladder preferred a ring for, under the
 rule a writeback left), ``saved_severities`` (#856),
 ``route_laps`` (#1807, the improvement gate's record of recent net trades),
 ``qfn_lattice_parts`` (the parts qfn_fanout's lattice method laid, which a later
-fanout step lays no more) and ``power_roles`` / ``net_current_ma`` (the
+fanout step lays no more), ``power_roles`` / ``net_current_ma`` (the
 analyze-power-nets skill's classification, which the route step judges a power
-net's pads by). The CLI keeps it in the sibling ``.kicad_pro``
+net's pads by) and ``circuit`` (what the parts and nets are, as an agent found
+it out: circuit_record). The CLI keeps it in the sibling ``.kicad_pro``
 under ``"kicad_routing_tools"``, and every chain step carries the project.
 
 WHY A SECOND HOME. KiCad's own project save rewrites the ``.kicad_pro`` from
