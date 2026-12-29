@@ -19,8 +19,10 @@ THE PATCH. The same buck on a routed board, 40 x 30 mm, a track of 0.1 mm from t
 7. one patch on the pads' face, no larger than the hull of the pads, above every pour, more than a millimetre at its neck,
    told with the 0.1 mm that was there; every line of the board but the new pour is as it was;
 8. without the track the patch alone joins the net (check_net_connectivity);
-9. another net's track between the chip and the coil: no patch, the reason said, OUT is IN; a wide track there already: none;
-   one that leaves the patch 0.3 mm at its neck: a patch, one that leaves it 0.2: none;
+9. another net's track all across between the chip and the coil: no patch, the reason said, OUT is IN; a wide track there already: none;
+   a pad that leaves the straight patch 0.3 mm at its neck: a straight patch;
+25. another part's pad across the straight way: the patch goes round it, clear of it, as wide as a power track at least and wider than the
+   track that goes round there now; where the way round is longer than the node's tracks are: none, and why;
 10. the coil on the other face; a pour of the node's own; copper drawn for it; a locked track: none, each said;
 11. a pad of another net open in the mask past the clearance: the patch is cut out round it;
 12. a radio's coil in the converter's place: nothing.
@@ -203,12 +205,21 @@ def main():
             was, now, pcb, said = run(name, **kw)
             check(f'{"9" if name in ("walled", "wide already") else "10"}. {name}: none, and why', sum(z.net_name == 'LX' for z in pcb.zones) == (name == 'a pour of its own')
                   and not said['patches'] and why in said['left'].get('LX', ''), f"{said['left']}")
-        got = {}
-        for tall in (2.05, 2.1):
-            # (a pad of another net over most of the way: the hull keeps 0.3 mm above it, and 0.25)
-            _w, _n, pcb, said = run(f'pad of {tall}', tie=False, more=part('U6', 'synth:P', 'synth', 13.3, 10.9, [('1', 'S', '', 0, 0, 0.3, tall)]))
-            got[tall] = [p['neck_mm'] for p in said['patches']] or said['left']
-        check('9. as wide as a power track: a patch, less: none', got[2.05] == [0.3] and '0.25 mm' in got[2.1].get('LX', ''), f'{got}')
+        # (a pad of another net over most of the way: the hull keeps 0.3 mm above it)
+        _w, _n, pcb, said = run('pad of 2.05', tie=False, more=part('U6', 'synth:P', 'synth', 13.3, 10.9, [('1', 'S', '', 0, 0, 0.3, 2.05)]))
+        check('9. as wide as a power track: a patch', [p['neck_mm'] for p in said['patches']] == [0.3], f'{said}')
+        # (3 mm of another net's pad all across it, and the node's track round that, 7.4 mm; without the track there are the 3 mm to the bootstrap capacitor)
+        across = part('U6', 'synth:P', 'synth', 13.3, 10, [('1', 'S', '', 0, 0, 0.5, 3.0)])
+        way = [('LX', 12, 10, 12, 12.2, 0.1), ('LX', 12, 12.2, 15, 12.2, 0.1), ('LX', 15, 12.2, 15, 10, 0.1)]
+        _w, _n, pcb, said = run('round a pad', tie=False, tracks=way, more=across)
+        z = [z for z in pcb.zones if z.net_name == 'LX']
+        left = Polygon(z[0].polygon).difference(box(13.05, 8.5, 13.55, 11.5).buffer(0.2)) if z else Polygon()
+        pin, coil = box(11.55, 9.65, 12.45, 10.35), box(14.2, 9.2, 15.8, 10.8)
+        check('25. round the pad of another part, clear of it, wider than the track there', len(z) == 1 and z[0].layer == 'F.Cu' and said['patches'][0]['was_mm'] == 0.1
+              and said['patches'][0]['neck_mm'] >= 0.3 and any(p.intersects(pin) and p.intersects(coil) for p in getattr(left, 'geoms', [left])), f'{said}')
+        check('25. and nothing of it past the pads it joins', bool(z) and Polygon(z[0].polygon).bounds[0] > 11 and Polygon(z[0].polygon).bounds[2] < 16.4, f'{Polygon(z[0].polygon).bounds if z else None}')
+        _w, _n, pcb, said = run('too far round', tie=False, more=across)
+        check('25. no longer than the tracks there: none, and why', not said['patches'] and 'the other nets leave it 0 mm' in said['left'].get('LX', ''), f'{said}')
         near, z = part('U5', 'synth:P', 'synth', 13.6, 11.3, [('1', 'S', '', 0, 0, 0.5, 0.5)]), {}
         for name, more in (('shut', near), ('open', opened(near, 'U5', 0.6))):
             _w, _n, pcb, said = run(name, more=more)

@@ -3649,8 +3649,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    flag).
    On the finished board it gets a patch on the face where the chip and the coil
    stand: the hull of their pads, no larger, with no via. Only where the other nets leave it
-   as wide at its neck as the next step makes a track at best; the others go to
-   that step as they are. The coil's other side gets one as well: from its pad to
+   as wide at its neck as the next step makes a track at best; where another part's
+   pad stands between the two it goes round that by the shortest way, no longer than
+   the tracks there. The others go to that step as they are. The coil's other side gets one as well: from its pad to
    those of its net on that face that stand no more than 2 mm from one another, the
    output's capacitors, one plain hull unless another net's pad stands in it. Where
    the output has a pour on another layer, the patch grows by the vias that lead

@@ -17,8 +17,9 @@ current. It lies above every other pour, with the clearance and the least width 
 the other nets' copper as any pour does; it stays out of what the ground poured last stays out of (pour_last.KeepOff).
 
 One is laid only where what the other nets leave of it joins the coil and the chip by --at-least, the width the finishing
-step gives a power track at best, and by more than the tracks there do already. Any other node keeps its tracks, which
-that step then widens.
+step gives a power track at best, and by more than the tracks there do already. Where another part's pad stands between the two
+(the bootstrap capacitor, a ground pad of the chip) it goes round that by the shortest way, as wide as the wider of the pads and
+no longer than the tracks that join them now. Any other node keeps its tracks, which that step then widens.
 
 THE COIL'S OTHER SIDE, the converter's output (a boost's input), gets one too: the coil's pad and the pads of its net on that
 face, each no farther than LINK_MM from another of them -- the capacitors that take the coil's ripple, the filter behind it --
@@ -280,6 +281,41 @@ class _Patches:
         return piece, piece.difference(unary_union(_others(self.pcb, layer, net_id, piece, keep, self.classes)
                                                    + [z.buffer(keep) for n, l, z, _c in self.laid if l == layer and n != net_id])), keep
 
+    def round_the_others(self, sides, net_id, layer, at_least, longest):
+        """The hulls of SIDES, groups of pad shapes of NET_ID on LAYER, joined along the least tree as `outline` joins them, but two that
+        a pad or a track of another net parts by the shortest way round what stands there that is AT_LEAST wide, no longer than LONGEST: as wide along it as
+        the wider of the two, for the fill to cut back to what the others leave"""
+        from shapely.geometry import LineString
+        from shapely.ops import unary_union
+        from net_keepouts import way_round
+        hulls = [unary_union(g).convex_hull for g in sides]
+        have, rest, out = [0], set(range(1, len(hulls))), list(hulls)
+
+        def across(shape):
+            x, y = shape.minimum_rotated_rectangle.exterior.coords.xy
+            return min(math.hypot(x[1] - x[0], y[1] - y[0]), math.hypot(x[2] - x[1], y[2] - y[1]))
+        while rest:
+            far, a, b = min((hulls[a].distance(hulls[b]), a, b) for a in have for b in rest)
+            have.append(b)
+            rest.discard(b)
+            ends, straight = (sides[a], sides[b]), unary_union([hulls[a], hulls[b]]).convex_hull
+            piece, ground, _keep = self.room(straight, net_id, layer, ends)
+            if piece is not None and neck(ground, *ends) >= at_least - 1e-6:
+                out.append(straight)
+                continue
+            field = straight.buffer(max(0.0, longest - far) / 2)                    # (a line no longer than that leaves it nowhere)
+            piece, ground, _keep = self.room(field, net_id, layer, ends)
+            if piece is None:
+                continue
+            shut = field.difference(ground).buffer(0.005).simplify(0.005)
+            ways = [(p, w, q) for p in sides[a] for q in sides[b] for w in [way_round(p, q, [shut], at_least / 2, field)] if w is not None and w.length <= longest]
+            if ways:
+                # (from middle to middle and flat there: past the pads it would only be more of the board's noisiest copper)
+                p, line, q = min(ways, key=lambda t: t[1].length)
+                line = LineString([p.centroid, *line.coords, q.centroid])
+                out.append(line.buffer(max(across(hulls[a]), across(hulls[b]), at_least) / 2, cap_style=2, join_style=3))
+        return unary_union(out).buffer(0)
+
     def zones(self, above):
         """[Zone] of the patches, all over the fill priority ABOVE: each over the ones laid after it, which were asked with it
         there"""
@@ -488,12 +524,18 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
         if not plain(here[node['part']] + here[node['inductor']]):
             left[name] = 'a pad of it asks for no pour, or for spokes'
             continue
-        todo.append((hulls(here.values()), name, net_id, layer, here[node['part']], here[node['inductor']]))
-    for whole, name, net_id, layer, chip, coil in sorted(todo, key=lambda t: (t[0].area, t[1])):
+        todo.append((hulls(here.values()), name, net_id, layer, here[node['part']], here[node['inductor']], [g for ps in here.values() if ps for g in _sides(shapes(ps))]))
+    for whole, name, net_id, layer, chip, coil, sides in sorted(todo, key=lambda t: (t[0].area, t[1])):
         ends = shapes(chip), shapes(coil)
         piece, ground, keep = done.room(whole, net_id, layer, ends)
         wide = 0.0 if piece is None else neck(ground, *ends)
         was = width_now(pcb, net_id, chip, coil)
+        if wide < at_least - 1e-6:
+            # (another part's pad between the two, or a track: round it, no longer than the tracks that join them now)
+            runs = sum(math.hypot(s.start_x - s.end_x, s.start_y - s.end_y) for s in pcb.segments if s.net_id == net_id)
+            bent = done.round_the_others(sides, net_id, layer, at_least, runs)
+            piece, ground, keep = done.room(bent, net_id, layer, ends)
+            wide = 0.0 if piece is None else neck(ground, *ends)
         if wide < at_least - 1e-6 or wide <= was + 1e-6:
             left[name] = (f'the other nets leave it {wide:g} mm between the coil and the chip' if wide < at_least - 1e-6
                           else f'its tracks are {was:g} mm wide already')

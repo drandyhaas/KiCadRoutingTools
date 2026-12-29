@@ -1442,7 +1442,7 @@ def _round_pads_for_open_vias(pcb_data, names, least) -> List[dict]:
     return out
 
 
-def _way_round(one, other, stands, room: float, field):
+def way_round(one, other, stands, room: float, field):
     """The shortest line in the shape FIELD from the pad shape ONE to the pad
     shape OTHER that keeps ROOM from each of the shapes STANDS; None where there
     is none."""
@@ -1566,7 +1566,7 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
         if any(room.intersects(o) for o in stands_in(room, nid, face)):
             half = CONVERTER_WAY_WIDTH_MM / 2
             field = a.union(b).convex_hull.buffer((CONVERTER_WAY_MM - far) / 2)
-            bent = _way_round(a, b, list(stands_in(field, nid, face)), half + clearance - 1e-3, field)
+            bent = way_round(a, b, list(stands_in(field, nid, face)), half + clearance - 1e-3, field)
             if bent is None or bent.length > CONVERTER_WAY_MM:
                 return None
             way = bent.buffer(half, cap_style=2, join_style=2)
