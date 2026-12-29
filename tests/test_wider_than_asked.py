@@ -19,7 +19,10 @@ at it, or at a signal's.
    once;
 4. it enters a pad narrower than itself at that pad's width, for no longer than the pad is wide;
 5. the ground poured beside it is not parted. CONTROL: without the pour the track is as wide as it can be of use;
-6. the step's record says of each net how wide and how many mm (`wider_than_asked`), and the plugin's side gives the same.
+6. the step's record says of each net how wide and how many mm (`wider_than_asked`), and the plugin's side gives the same;
+7. A FINISHED BOARD STAYS AS IT IS WHEN IT IS FINISHED AGAIN, though its wide tracks overlap where thin ones met, its lines begin at
+   other places and pours laid last lie there: a width that would save less than a change of width costs is left. CONTROL: what
+   would save more is drawn, and any other pour of the net takes any width.
 """
 import contextlib
 import io
@@ -32,9 +35,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, d) for d in ('py_router', 'py_placer', 'tests')]
 from run_utils import check, evidence                                   # noqa: E402
 from synth import RoutingBoard                                          # noqa: E402
+import pour_last                                                        # noqa: E402
 import rail_widths as rw                                                # noqa: E402
 import route as rt                                                      # noqa: E402
-from kicad_parser import parse_kicad_pcb                                # noqa: E402
+from kicad_parser import Zone, parse_kicad_pcb                          # noqa: E402
 
 PY, ROUTE, DRC = [sys.executable, '-X', 'utf8'], os.path.join(ROOT, 'py_router', 'route.py'), os.path.join(ROOT, 'py_router', 'check_drc.py')
 GAP, fails = 0.1, []
@@ -79,8 +83,8 @@ def parsed(path):
 
 
 def finished(b, td, name, net='VBUS', pro=None):
-    """({net: [(x0, x1, width)]} after the finishing step told 0.3 mm for NET, its record, the board's path)"""
-    src, out, js = written(b, td, name, pro), os.path.join(td, name + '_out.kicad_pcb'), os.path.join(td, name + '.json')
+    """({net: [(x0, x1, width)]} after the finishing step told 0.3 mm for NET, its record, the board's path). B: the board, or the path of one"""
+    src, out, js = b if isinstance(b, str) else written(b, td, name, pro), os.path.join(td, name + '_out.kicad_pcb'), os.path.join(td, name + '.json')
     check(PY + [ROUTE, src, out, '--rails-only', '--power-nets', *net.split(), '--power-nets-widths', *['0.3'] * len(net.split()),
                 '--track-width', '0.1', '--clearance', str(GAP), '--json-out', js], accept=True)
     got = {}
@@ -247,6 +251,39 @@ def main():
                                 power_nets=['VBUS'], power_nets_widths=[0.3], rails_only=True)[3]
         ok([s.width for s in p.segments] == [2.0] and rd['rail_widths']['wider_than_asked']['VBUS']['widest_mm'] == 2.0,
            f"6. the same with no file written -- {[s.width for s in p.segments]}, {rd['rail_widths']['wider_than_asked']}")
+
+        # 7
+        def fork():                                             # (0.5 mm after the fork the branch turns away: both ends of that bit lie in the wide trunk)
+            b = RoutingBoard(w=40, h=30)
+            for ref, x, y, size in (('J1', 5, 15, 3.0), ('F1', 25, 15, 2.0), ('U2', 25, 20, 1.0)):
+                b.pad(ref, x, y, 'VBUS', sx=size, sy=size)
+            for row in ((5, 15, 12, 15), (12, 15, 25, 15), (12, 15, 12, 15.5), (12, 15.5, 16, 20), (16, 20, 25, 20)):
+                b.seg(*row, 'VBUS')
+            b.seg(18, 15.55, 18, 17, 'DATA', w=0.1)
+            return b
+
+        def corners():                                          # (the line changes its width inside a slanted track, which is two tracks from then on)
+            b = RoutingBoard(w=40, h=30)
+            for ref, x, y, size in (('J1', 5, 15, 2.0), ('F1', 25, 22, 3.0), ('U2', 25, 8, 1.0)):
+                b.pad(ref, x, y, 'VBUS', sx=size, sy=size)
+            for row in ((5, 15, 10, 15), (10, 15, 17, 22), (17, 22, 25, 22), (10, 15, 10.6, 14.4), (10.6, 14.4, 17, 8), (17, 8, 25, 8)):
+                b.seg(*row, 'VBUS')
+            b.seg(13, 17.3, 13, 14, 'DATA', w=0.1)
+            return b
+        for b in (fork(), corners()):
+            once, _rec, out = finished(b, td, 'once')
+            again, rec, _out = finished(out, td, 'again')
+            ok(max(w for *_x, w in once['VBUS']) >= 2.0 and again == once and not rec['wider_than_asked'], f'7. finished again: nothing changes -- {once}, {again}')
+        for w0, room, then in ((1.0, 1.2, 1.0), (1.0, 3.0, 3.0), (0.3, 0.36, 0.36)):
+            piece = parsed(written(line(w=room), td, 'even')).segments[0]                     # (20 mm: 20 squares at 1 mm)
+            rw._even([[piece, w0]], [1.0], 0.3)
+            ok(piece.width == then, f'7. drawn {w0} before, with room for {room}: {then} -- {piece.width}')
+        p = parsed(written(line(), td, 'pour'))
+        p.zones = [Zone(net_id=p.segments[0].net_id, net_name='VBUS', layer='F.Cu', polygon=[(3, 12), (27, 12), (27, 18), (3, 18)])]
+        for name, use in (('', {}), (pour_last.BESIDE, {id(p.segments[0]): 2.0}), (pour_last.TAB, {id(p.segments[0]): 2.0})):
+            p.zones[0].name = name
+            got = rw.useful_widths(p, [p.segments[0].net_id])
+            ok(got == use, f"7. a pour of the net {'the last step laid: no other width for its tracks' if name else 'over the track: it leads into the pour and nowhere else'} -- {list(got.values())}")
     print(f'{len(fails)} FAILED' if fails else 'PASSED')
     sys.exit(bool(fails))
 

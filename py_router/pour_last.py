@@ -43,6 +43,9 @@ import rail_pours
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
+#: What the pours it lays are called in KiCad's list of zones: whoever opens the board reads what each is for, and `before` knows them by it
+GROUND, TAB, BESIDE = 'poured last', 'round a hot tab', 'beside its tracks'
+
 #: The share of its clearance a pour gives up to keep out of the pads' mask openings
 MASK_RAISE = 0.1
 
@@ -420,6 +423,11 @@ def ground_zones(pcb, net_name, board='', keep_off=None):
     return out
 
 
+def before(zones):
+    """ZONES without the pours this step laid: the finishing step, which comes before it, reads a finished board so, as it was when it was first finished"""
+    return [z for z in zones or () if getattr(z, 'name', '') not in (GROUND, TAB, BESIDE)]
+
+
 def main():
     try:
         from redo_record import record_invocation
@@ -450,6 +458,9 @@ def main():
     # (above the ground, none that takes a pad off it)
     above, tabs = patches(replace(pcb, zones=[*pcb.zones, *zones]), args.input)
     beside, supplies = rail_pours.pours(replace(pcb, zones=[*pcb.zones, *zones, *above]), layers, args.input)
+    for name, laid in ((GROUND, zones), (TAB, above), (BESIDE, beside)):
+        for z in laid:
+            z.name = name
     above += beside
     text = open(args.input, encoding='utf-8').read()
     if any(not z.priority and z.layer in layers for z in pour_zones(pcb.zones)):
@@ -459,7 +470,7 @@ def main():
     add = ''.join('\n' + generate_zone_sexpr(
         z.net_id, z.net_name, z.layer, z.polygon, clearance=z.clearance, min_thickness=z.min_thickness,
         thermal_gap=z.thermal_gap or ZONE_THERMAL_GAP, thermal_bridge_width=z.thermal_bridge_width or ZONE_THERMAL_BRIDGE_WIDTH,
-        direct_connect=z.pad_connection != 'thermal', use_net_name=pcb_uses_name_nets(pcb), priority=z.priority or 0, holes=z.holes) for z in above + zones)
+        direct_connect=z.pad_connection != 'thermal', use_net_name=pcb_uses_name_nets(pcb), priority=z.priority or 0, holes=z.holes, name=z.name) for z in above + zones)
     end = text.rstrip().rindex(')')
     with open(args.output, 'w', encoding='utf-8', newline='') as f:
         f.write(text[:end].rstrip() + add + '\n' + text[end:])

@@ -2551,7 +2551,7 @@ def _ship_added(pcb_data, output_file, rd, segments, vias, cleanup):
         add_tracks_and_vias_to_pcb(
             output_file, output_file,
             [{'start': (s.start_x, s.start_y), 'end': (s.end_x, s.end_y), 'width': s.width, 'layer': s.layer, 'net_id': s.net_id} for s in segments],
-            [{'x': v.x, 'y': v.y, 'size': v.size, 'drill': v.drill, 'layers': v.layers, 'net_id': v.net_id} for v in vias])
+            [{'x': v.x, 'y': v.y, 'size': v.size, 'drill': v.drill, 'layers': v.layers, 'net_id': v.net_id, 'via_type': v.via_type} for v in vias])
 
 
 def _ship_widths(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
@@ -3148,6 +3148,7 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     asked still} (rail_widths.narrow_places)}, or None where it did not run."""
     import copy as _copy
     import math as _math
+    from fab_tiers import fab_floors
     from protected_nets import GEOMETRY_REASONS, read_for_pcb_data
     from rail_widths import (beyond_asked, narrow_places, one_after_the_other, said_places,
                              useful_widths, widen_rails, without_needless_ends)
@@ -3199,14 +3200,15 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
                   "apart from the run; its rails are left as drawn")
             return None
         # A track may be narrower than this run's own track width: the pass
-        # steps up from what is drawn, and the width asked for is the net's.
+        # steps up from the least a fab makes at no extra charge, not from the
+        # narrowest that lies there, which another look at the board finds wider.
         _ids = set(asked.values())
         _own = [s for s in board.segments if s.net_id in _ids
                 and not getattr(s, 'graphic', False)]
         config = _replace(config, power_net_widths={
             **config.power_net_widths, **{n: rails[nm] for nm, n in asked.items()}},
             track_width=min([config.track_width, *rails.values(),
-                             *(s.width for s in _own)]))
+                             fab_floors(len(board.board_info.copper_layers))['track_width']]))
         # (an antenna's line has no such branch: every bit of it is the line)
         skip = _power_branch_ids(board, board.segments,
                                  sorted(nm for nm, n in asked.items() if n not in config.feed_nets),
@@ -3232,7 +3234,7 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
         if beyond:
             more_ = widen_rails(board, config, beyond, skip=lambda s: id(s) in skip, stats=rec,
                                 via_hole=board_constraint(input_file, 'min_hole_clearance'),
-                                useful=useful_widths(board, beyond, input_file))
+                                useful=useful_widths(board, beyond, input_file, {n: config.power_net_widths[n] for n in beyond}))
             rec['pour_held'] = rec.get('pour_held', 0) + held_
             pairs = one_after_the_other(pairs, more_)
         if pairs and not dry_run:

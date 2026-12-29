@@ -1519,6 +1519,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     if bus_step is None:
         bus_step = routing_defaults.BUS_STEP
     from kicad_parser import parse_kicad_pcb, pour_zones
+    from pour_last import before
     from power_paths import recorded_widths
     from list_nets import (read_design_rules, effective_floors, wide_class_nets,
                            find_differential_pairs, net_roles, power_name_kind, NetSigns,
@@ -1635,8 +1636,9 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     if finish:
         # The board's own pours: their nets are power nets, and an INNER
         # layer carrying one is a plane the signals should keep off. Teardrops
-        # are zones too, but routing output on a signal net, not a pour.
-        zones = [z for z in pour_zones(pcb.zones) if not z.in_footprint and z.net_name]
+        # are zones too, but routing output on a signal net, not a pour; and
+        # what an earlier --finish poured last was no plane to its last steps.
+        zones = [z for z in pour_zones(before(pcb.zones)) if not z.in_footprint and z.net_name]
         planes = sorted({(z.net_name, z.layer) for z in zones})
         plane_nets = sorted({n for n, _ in planes})
         power_nets = plane_nets + [n for n, _ in supplies if n not in plane_nets]

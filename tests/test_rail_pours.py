@@ -13,6 +13,9 @@ wide to one of 3, a signal close beside it on one side, nothing on the other.
    back, whose ground was there first and stays whole;
 3. a pour of another supply on the front is not cut: the new one keeps its distance;
 4. a ground pad whose only way out runs beside the track keeps it: no pour there. CONTROL: laid all the same it parts the pad;
+5. every pour of the last step carries a name, read back from the board, and the finishing step reads the board without them: finished
+   again, it keeps its tracks and lays no via where one, wide on the other layer, comes through beside the new pour. CONTROL: with
+   another pour of the net there it does.
 """
 import contextlib
 import io
@@ -27,10 +30,11 @@ sys.path[:0] = [os.path.join(ROOT, d) for d in ('py_router', 'py_placer', 'tests
 from run_utils import check, evidence                                   # noqa: E402
 from synth import RoutingBoard                                          # noqa: E402
 from kicad_parser import parse_kicad_pcb, pour_zones                    # noqa: E402
+import pour_last                                                        # noqa: E402
 import rail_pours                                                       # noqa: E402
 import switch_patches                                                   # noqa: E402
 
-PY, LAST = [sys.executable, '-X', 'utf8'], os.path.join(ROOT, 'py_router', 'pour_last.py')
+PY, LAST, ROUTE = [sys.executable, '-X', 'utf8'], *(os.path.join(ROOT, 'py_router', f) for f in ('pour_last.py', 'route.py'))
 GAP, fails = 0.1, []
 
 
@@ -123,6 +127,38 @@ def main():
         finally:
             switch_patches.lay = real
         ok(forced and whole([]) == 1 and switch_patches._pieces(p, forced, {ids['GND']})[ids['GND']] > 1, f'4. ...and laid all the same it parts the pad -- {[box(z) for z in forced]}')
+
+        # 5
+        b = board(w=0.3)                                        # (thin on the front as far as the via, for a signal lies beside it; then 2 mm wide on the back)
+        b.items = [i for i in b.items if '(end 25 10)' not in i]
+        b.seg(5, 10, 18, 10, 'VBUS', w=0.3)
+        b.via(18, 10, 'VBUS')
+        b.seg(18, 10, 18, 20, 'VBUS', w=0.3, layer='B.Cu')
+        b.pad('F2', 18, 20, 'VBUS', sx=2.0, sy=2.0, tht=True)
+        pour(b, 'VBUS', 'F.Cu', 3, 11.2, 7, 13)                 # (one of its own that was there before, away from the via)
+
+        def copper(path):
+            with contextlib.redirect_stdout(io.StringIO()):
+                p = parse_kicad_pcb(evidence(path))
+            return p, sorted([s.layer, *sorted([(s.start_x, s.start_y), (s.end_x, s.end_y)]), round(s.width, 4)] for s in p.segments), sorted((v.x, v.y) for v in p.vias)
+
+        def look(name, to):
+            check(PY + [ROUTE, os.path.join(td, name + '.kicad_pcb'), os.path.join(td, to + '.kicad_pcb'), '--rails-only', '--power-nets', 'VBUS', '--power-nets-widths', '0.3',
+                        '--track-width', '0.1', '--clearance', str(GAP)], accept=True)
+            return copper(os.path.join(td, to + '.kicad_pcb'))
+        for f, text in (('one.kicad_pcb', b.text()), ('one.kicad_pro', json.dumps({'net_settings': {'classes': [{'name': 'Default', 'clearance': GAP, 'track_width': 0.2}]}}))):
+            with open(os.path.join(td, f), 'w', encoding='utf-8') as out:
+                out.write(text)
+        _p, tracks, vias = look('one', 'wide')
+        check(PY + [LAST, os.path.join(td, 'wide.kicad_pcb'), os.path.join(td, 'two.kicad_pcb'), '--net', 'GND'], accept=True)
+        p = copper(os.path.join(td, 'two.kicad_pcb'))[0]
+        again, named = look('two', 'three'), sorted((z.net_name, z.layer, z.name) for z in p.zones)
+        ok(named == [('GND', 'B.Cu', ''), ('GND', 'F.Cu', pour_last.GROUND), ('VBUS', 'F.Cu', ''), ('VBUS', 'F.Cu', pour_last.BESIDE)]
+           and again[1:] == (tracks, vias), f'5. finished again: the same copper -- {named}, {again[1:]}, {tracks}, {vias}')
+        text = open(os.path.join(td, 'two.kicad_pcb'), encoding='utf-8').read()
+        with open(os.path.join(td, 'two.kicad_pcb'), 'w', encoding='utf-8') as out:
+            out.write(text.replace(pour_last.BESIDE, 'a sheet'))
+        ok(len(look('two', 'sheet')[2]) > len(vias), '5. ...and with another pour of the net, more vias')
     print(f'{len(fails)} FAILED' if fails else 'PASSED')
     sys.exit(bool(fails))
 

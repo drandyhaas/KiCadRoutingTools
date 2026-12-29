@@ -3711,6 +3711,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    with the reason. **And beside the tracks of a supply a pour of its own** (`rail_pours.py`),
    where they stayed narrower than they can be of use
    ([A pour beside the tracks](power-nets.md#a-pour-beside-the-tracks)).
+   Each pour of this step has a name in KiCad's list of zones that says what it is for:
+   `poured last`, `round a hot tab`, `beside its tracks`. By it another `--finish` reads the
+   finished board as the first one did, and leaves its tracks as they are.
    **Then the last vias** (`pad_vias.py`), with every pour there: a route step
    joins a pad to its pour by one via, whatever the pad carries. The exposed pad of a
    chip and the tab of a transistor get the grid their size asks for

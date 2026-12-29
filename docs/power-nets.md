@@ -178,7 +178,10 @@ with a recorded current that current's; `--power-nets` / `--power-nets-widths` a
 
 **Run it once, last.** What it draws wide is room a later step no longer has, and no step can
 know that it is the last. So an ordinary route step widens nothing: it says how many mm have
-room. To route on, start from the board before the finishing step. `autoroute.py` runs it on
+room. To route on, start from the board before the finishing step. Run again on the finished board
+it leaves the board as it is: it reads the widths the nets were asked for, not those it drew, and
+the pours that were there before the last ones, and draws a line anew only where that saves more
+than a change of width costs. `autoroute.py` runs it on
 the board it ships, after every route pass, and grades that board again; so does
 `autoroute.py --finish`, the last command of an agent's chain. In the GUI it is the
 Route tab's *Only widen the power tracks (last step)* (plan parameter `rails_only`).
@@ -214,7 +217,7 @@ Route tab's *Only widen the power tracks (last step)* (plan parameter `rails_onl
   pieces is replaced by them (and leaves its group).
 - **No saw of tiny pieces.** No other track is cut into pieces shorter than the width asked for, or
   than `--neckdown-taper-length` where that is less, a piece takes one of eight widths between the
-  narrowest track and that width (wider than asked, of widths a sixth apart), and a wide run no
+  narrowest track a fab makes and that width (wider than asked, of widths a sixth apart), and a wide run no
   longer than twice `--neckdown-taper-length` with a narrower one beside it stays narrow.
 
 ### Wider than asked
@@ -264,7 +267,8 @@ side allows, however much room there is on the other. That room is known when th
 poured, and `pour_last.py` gives it to the supply (`rail_pours.py`): each track of a supply, of a
 ground without a pour or of the output of a power stage that stayed narrower than it can be of use
 gets a pour of its own net, drawn as wide as the track could have been, half to either side of its
-middle. KiCad leaves out of it what stands in the way.
+middle. KiCad leaves out of it what stands in the way. In KiCad's list of zones it is called
+`beside its tracks`.
 
 It lies on the layers that this ground is poured on, above the ground and beside every other pour.
 The ground poured before the routing stays whole, for the signals refer to it. None is laid where it

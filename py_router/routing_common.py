@@ -269,6 +269,7 @@ def power_branch_ids(board, segments, power_names, input_file=None,
                 bool(getattr(x, 'graphic', False)))
     try:
         from power_paths import pads_without_current
+        from pour_last import before
         judged = pads_without_current(board, power_names, power_names,
                                       input_file=input_file)
         if not judged:
@@ -279,7 +280,7 @@ def power_branch_ids(board, segments, power_names, input_file=None,
             segs_by.setdefault(s.net_id, []).append(s)
         for v in board.vias:
             vias_by.setdefault(v.net_id, []).append(v)
-        for z in getattr(board, 'zones', None) or ():
+        for z in before(getattr(board, 'zones', None)):
             zones_by.setdefault(z.net_id, []).append(z)
         out = set()
         for name, nc in judged.items():
@@ -674,7 +675,7 @@ def segment_loads(net_id, segments, vias, pads, zones, takes, copper_layers=None
         for p in reversed(order[start:]):
             below[p] = sum(here.get(p, ())) + sum(below[q] for q, _k in tree.get(p, ()) if up[q] == p)
         whole.update(dict.fromkeys(order[start:], below[root]))
-    out = {}
+    out, inside = {}, {}
     for a, b, i in E:
         p, q = pf(a), pf(b)
         if p != q:
@@ -683,9 +684,11 @@ def segment_loads(net_id, segments, vias, pads, zones, takes, copper_layers=None
         else:
             ways = [*here.get(p, ()), *(below[c] for c, _k in tree.get(p, ()) if up[c] == p), whole[p] - below[p]]
             mm = min(max(ways), whole[p] - max(ways))
-        # (a track that other copper meets on its way is as wide as its widest stretch asks)
-        out[id(segs[i])] = max(out.get(id(segs[i]), 0.0), mm)
-    return out
+        # (a track that other copper meets on its way is as wide as its widest stretch asks. One that ends in the joint it begins
+        # in is no way: a neighbour's end lies over the first bit of the track. It speaks only where the track has no other)
+        into = inside if a == b else out
+        into[id(segs[i])] = max(into.get(id(segs[i]), 0.0), mm)
+    return {**inside, **out}
 
 
 def segment_identity(s, net_name):

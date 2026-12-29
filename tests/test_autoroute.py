@@ -769,19 +769,7 @@ def test_run():
         expect([s['tag'] for s in fplan['steps']] == ['input', 'straight', 'rails', 'ground', 'ties'],
                f"--finish on a fully connected board grades it and runs no route pass, and the last steps ({fplan['steps']})")
 
-        def where(path):
-            """{(what, net, layers): the middle lines of its tracks or the points of its vias}, in however many pieces: a second look of the
-            finishing step may find room to draw a part of a supply's track a little wider"""
-            import shapely
-            got = {}
-            for o in laid(path):
-                at = [tuple(map(float, m)) for m in re.findall(r'\((?:start|end|at) ([-\d.]+) ([-\d.]+)\)', o)]
-                got.setdefault((len(at), *(re.search(word, o)[0] for word in (r'\(net [^)]*\)', r'\(layers? [^)]*\)'))), []).append(
-                    shapely.LineString(at) if len(at) > 1 else shapely.Point(at[0]))
-            return {k: shapely.unary_union(v) for k, v in got.items()}
-        now, was = where(fin), where(out)
-        expect(now.keys() == was.keys() and all(now[k].hausdorff_distance(was[k]) < 1e-4 for k in was),
-               "...and moves no track: every one of the input's is taken for the user's own")
+        expect(laid(fin) == laid(out), "...and leaves every track and via as it is: a finished board stays so when it is finished again")
         # the board the route step left, finished as an agent's chain is: the last steps are the chain's own, so is the copper
         again = os.path.join(tmp, 'again.kicad_pcb')
         r = _autoroute(evidence(os.path.join(out + '.autoroute', [s for s in plan['steps'] if s['tag'] == 'route'][0]['log'][:-len('.log')]
@@ -791,8 +779,8 @@ def test_run():
         expect(r.returncode == 2 and '--given goes with --finish' in r.stderr, "--given without --finish is refused")
         r = _autoroute(out, again, '--finish', '--given', BOARD + '.gone')
         expect(r.returncode == 2 and '--given: no board at' in r.stderr, "--given with a board that is not there is refused")
-        expect(('GND', 'B.Cu') in [tuple(p) for p in fplan['analysis']['planes']],
-               "--finish reads the poured plane from the board's pours")
+        expect([tuple(p) for p in fplan['analysis']['planes']] == [('GND', 'B.Cu')],
+               f"--finish reads the poured plane from the board's pours, and none that was poured last for one ({fplan['analysis']['planes']})")
         expect(_connected(fin)[0] == 0, "check_connected: still fully routed")
 
         print("input inside the output's work directory, stale sibling at the output")

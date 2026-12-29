@@ -34,20 +34,21 @@ def lay(board, config, net_ids, board_file, skip=None, via_hole=None):
     {net: [{'at', 'layers', 'had', 'has', 'of'}]}, a row for each place that lacked one). `skip(track)`: no way of the current;
     `via_hole` as rail_widths.widen_rails has it; `board_file`: the file whose project and rules hold"""
     import shapely
-    from shapely.geometry import LineString
+    from shapely.geometry import LineString, Polygon
     from shapely.ops import unary_union
     from fix_kicad_drc_settings import connection_width_floor
     from geometry_utils import point_to_segment_distance, via_copper_layers
     from kicad_parser import Segment, Via, is_immutable_copper, pad_is_plated_through, pour_zones
     from pad_vias import GRID_MM, ViaPlaces
     from pour_guard import PourSplitCheck
+    from pour_last import before
     from rail_widths import Room, _finer
     from routing_config import own_net_hole_spacing
     from routing_utils import GRID_TIE_EPS
     layers = list(board.board_info.copper_layers or ())
     poured, places, vias, tails, rows = {}, {}, [], [], {}
-    for z in pour_zones(board.zones):
-        poured.setdefault(z.net_id, set()).add(z.layer)
+    for z in pour_zones(before(board.zones)):
+        poured.setdefault(z.net_id, {}).setdefault(z.layer, []).append(Polygon(z.polygon).buffer(0))
     room = guard = None
 
     for nid in ticking(sorted(net_ids, key=lambda n: board.nets[n].name)):
@@ -74,9 +75,9 @@ def lay(board, config, net_ids, board_file, skip=None, via_hole=None):
             kind = (v.size, v.drill)
             if kind not in places:
                 places[kind] = ViaPlaces(board, board_file, *kind, config.board_edge_clearance, config.net_clearances, config)
-            for L in poured.get(nid, ()):
+            for L, outlines in poured.get(nid, {}).items():
                 if L not in filled:
-                    filled[L] = places[kind].poured(nid, {L})
+                    filled[L] = places[kind].poured(nid, {L}).intersection(unary_union(outlines))
                 if shapely.contains_xy(filled[L], v.x, v.y):
                     asks[L] = math.inf
             two = sorted(asks, key=lambda L: (-asks[L], layers.index(L)))[:2]
@@ -137,7 +138,7 @@ def lay(board, config, net_ids, board_file, skip=None, via_hole=None):
                     continue
                 for d in dots:
                     guard.commit(nid, [], [d])
-                new = Via(x=x, y=y, size=v.size, drill=v.drill, layers=list(v.layers), net_id=nid)
+                new = Via(x=x, y=y, size=v.size, drill=v.drill, layers=list(v.layers), net_id=nid, via_type=v.via_type)
                 vias.append(new)
                 tails += more
                 board.vias = board.vias + [new]

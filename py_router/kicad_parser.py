@@ -1013,6 +1013,7 @@ class Zone:
     # outline drops it). The fill never enters a hole. Both parse paths fill
     # it; `polygon` stays the outline alone.
     holes: List[List[Tuple[float, float]]] = field(default_factory=list)
+    name: str = ""  # (name "..."): what the designer reads in KiCad's list of zones
 
 
 def pour_zones(zones):
@@ -8761,6 +8762,7 @@ def extract_zones(content: str, name_to_id: Dict[str, int] = None) -> List[Zone]
         # island_removal_mode / island_area_min sit inside the (fill ...) block.
         # Absent tokens mean KiCad defaults: priority 0, mode 0 (always remove
         # isolated islands).
+        name_match = re.search(r'\(name\s+"((?:[^"\\]|\\.)*)"\)', zone_header)
         prio_match = re.search(r'\(priority\s+(\d+)\)', zone_header)
         priority = int(prio_match.group(1)) if prio_match else 0
         irm_match = re.search(r'\(island_removal_mode\s+(\d+)\)', zone_header)
@@ -8849,6 +8851,7 @@ def extract_zones(content: str, name_to_id: Dict[str, int] = None) -> List[Zone]
                 in_footprint=in_footprint,
                 teardrop=is_teardrop,
                 holes=holes,
+                name=_unescape_kicad_string(name_match.group(1)) if name_match else '',
             ))
 
     return zones
@@ -12144,6 +12147,7 @@ def _extract_zones_from_pcbnew(board, to_mm, get_layer_name):
                     in_footprint=_in_fp,
                     teardrop=_td,
                     holes=holes,
+                    name=str(zone.GetZoneName() or ''),
                 ))
     except Exception:
         pass
@@ -12677,7 +12681,8 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 tuple((_kiround(x * 1e6), _kiround(y * 1e6)) for x, y in z.polygon),
                 # #1279: the cut-outs, the same way.
                 tuple(tuple((_kiround(x * 1e6), _kiround(y * 1e6)) for x, y in h)
-                      for h in (getattr(z, 'holes', None) or ())))
+                      for h in (getattr(z, 'holes', None) or ())),
+                getattr(z, 'name', ''))
 
     def _zone_fmt(s):
         import zlib
@@ -12685,7 +12690,7 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 f"island_mode={s[3]}" + (f" island_area_min={s[4]}" if s[3] == 2 else '')
                 + f" outline=#{zlib.crc32(repr(s[5]).encode()):08x}"
                 + (f" holes={len(s[6])}#{zlib.crc32(repr(s[6]).encode()):08x}" if s[6] else '')
-                + "]")
+                + (f" name={s[7]!r}" if s[7] else '') + "]")
 
     from collections import Counter as _Counter
     _zb, _zf = {}, {}

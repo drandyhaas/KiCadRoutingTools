@@ -410,6 +410,7 @@ question a gap is asked (`mask_openings.lifted`), so no net stays open for it.
 | `pad_connection` | str | How the pour joins its net's pads: `thermal` (KiCad's default, `(connect_pads (clearance X))`), `solid` (`connect_pads yes`), `none` (`no`) or `thru_hole_only`. Read by both parse paths (`zone_connection_settings` / pcbnew `GetPadConnection()`); route_planes uses it to say what replacing the pour changes (#1329). A pad's own or footprint's override outranks it: ask `pad_zone_connection(pad, zone)` (see `Pad.zone_connection`) |
 | `thermal_gap`, `thermal_bridge_width` | float | The `(fill ...)` block's thermal-relief gap and spoke width; `None` when the file has no token (the live board reports pcbnew's default instead) |
 | `in_footprint` | bool | Zone is owned by a footprint (nested in its `(footprint ...)` block); points are still board coordinates. Plane creation neither replaces nor aborts on these |
+| `name` | str | `(name "...")` (pcbnew `GetZoneName()`), what KiCad's list of zones shows; `''` without one. `pour_last.py` names each pour it lays (`poured last`, `round a hot tab`, [`beside its tracks`](power-nets.md#a-pour-beside-the-tracks)), and the finishing step reads a finished board without them (`pour_last.before`) |
 | `teardrop` | bool | KiCad's `(attr (teardrop ...))` (pcbnew `IsTeardropArea()`): a generated teardrop area where a track meets a pad or via. Routing output, so `assess_placement`'s `has_copper` counts it (#1164) |
 | `holes` | List[List[Tuple[float, float]]] | The outline's cut-outs: KiCad's file holds ONE outline per zone and every later `(polygon ...)` block of it is a hole in that outline (pcbnew loads it so, `Outline().HoleCount(0)`). The fill never enters one. Read the same way as `polygon`, by both parse paths; `[]` without cut-outs (#1279) |
 
@@ -791,8 +792,8 @@ openings (paired within one signature by nearest bounds,
 `_pair_nearest_bounds`, never by a sort of float coordinates), the unmeasured
 graphic copper, and the sense branches.
 Zones are compared per (net, layer) as a multiset of the teardrop
-flag, the outline's and its cut-outs' vertices on the nm grid, the priority
-and the island-removal semantics, so a pour and the teardrops that share its net and
+flag, the outline's and its cut-outs' vertices on the nm grid, the priority,
+the name and the island-removal semantics, so a pour and the teardrops that share its net and
 layer cannot be paired with the wrong partner; a disagreement on the flag is
 named as a `teardrop count` line (#1164, pinned by
 `tests/gui_parity/test_1164_teardrop_parity.py`). Both fronts hold the
