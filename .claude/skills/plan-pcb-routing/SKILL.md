@@ -2032,26 +2032,27 @@ Based on the analysis, generate a step-by-step plan. The general order is:
    selection (the `"*"` covers them). The fragility field steers it away from
    severing the Step 1 pours.
 4. **Finalize planes (only at the tier Step 10 rule 10 names)** -
-   Re-run `route_planes` with the same nets/layers plus `--add-gnd-vias` (and
-   any `--stitch-*` flags): an existing same-net zone is REPLACED in place, and
-   the return/stitching vias now adapt around the finished signals — the #56
-   ordering concern lives here, not at the pour. This step cannot rip either --
-   the pour never taps, so there is no blocker to clear.
-   **Stitching is normal human practice, not an exotic add-on**: 58% of ~400
-   human corpus boards carry a free-standing GND stitch lattice. **But gate
-   it on the SPEED TIER, not on pour count**: recommend `--stitch-vias` only
-   when `/find-high-speed-nets` puts the board at high tier or above (RF,
-   TMDS/SerDes, DDR) — "GND pours on 2+ layers" alone is NOT sufficient.
-   Every other board gets its ties from the finishing command (step 5,
-   `ground_ties.py`): no lattice, a via only where it joins or shortens something.
-   Measured cost of stitching low-speed boards (15-board wave): the
-   re-pour + mandatory trailing route.py roughly double a small board's
-   wall time, and the stitch pass is the source of the recurring
-   8–21 µm via-segment micro-graze DRC class and occasional orphan stitch
-   vias — pure cost when nothing on the board needs the lattice. Leave
-   the PITCH at the tool default (20 mm); only `/find-high-speed-nets` output
-   tightens it (via `--stitch-max-freq`, which derives λ/20 and overrides the
-   pitch). Do not hand-pick a pitch from corpus statistics.
+   Re-run `route_planes` with the same nets/layers plus `--add-gnd-vias`: an existing
+   same-net zone is REPLACED in place, and the return vias now adapt around the finished
+   signals — the #56 ordering concern lives here, not at the pour. This step cannot rip
+   either -- the pour never taps, so there is no blocker to clear.
+   **No stitching grid (`--stitch-vias`) here, on any tier.** The layers of the ground are
+   tied by the finishing command (step 5, `ground_ties.py`), on every board and with every
+   track laid: a via where a field of ground would be dropped by the fill, where a signal's
+   return current has a long way round, where a stretch of ground hangs loose.
+   A board gets one of the two, and the ties do what a grid is laid for: on 67 finished
+   boards drawn at random 1,894 ties kept 51,330 mm² of
+   ground that the fill drops, on 47 boards, and gave 45 % of the layer changes a way back of 10 mm or less (28 %
+   without any); 2,021 vias of a grid at a twentieth of the wave of 1 GHz kept 3,352 mm² and gave
+   30 %.
+   What the speed tier adds is the DISTANCE: at high tier or above `/find-high-speed-nets`
+   records the frequency of the board's fast lines (`fast_line`, `mhz`), and the ties leave
+   no ground farther from one than a twentieth of the wave of the highest; without a record
+   20 mm. Do not hand-pick a pitch from corpus statistics.
+   `--stitch-vias` (with `--stitch-max-freq`, the same formula) is for a board that you
+   finish without the finishing command and for a supply poured on two layers;
+   `--stitch-edge-fence`, a row of vias along the board's edge, where the user asks for one
+   against radiation.
    **Do not recommend `--add-teardrops`** (7% of human boards use teardrops)
    and **do not set `--thermal-relief`** — leave the tool's default connection
    style alone: the finishing command (step 5, `ground_finish.py`) gives the ground's
@@ -2865,7 +2866,7 @@ look at the tracks it laid: the stairs the smoothing left round a fine-pitch par
 each track ends in the middle of its pad or via, and none is left at an odd angle
 (`last_look` in `--json-out`; `odd_left` there are those with no clear way at 0, 45 and 90).
 
-### Step 3 of the example chain: Finalize Planes — GND Return Vias + Stitching (high speed tier or above)
+### Step 3 of the example chain: Finalize Planes — GND Return Vias (high speed tier or above)
 Step 10 rule 10 says when this step runs; below that tier the chain goes from
 the Step 2 route to the finishing command. When it runs, re-run `route_planes` with the SAME
 nets/layers as Step 1 plus the via flags: an existing same-net zone on the
@@ -4921,7 +4922,7 @@ Lessons from a dry-run audit (an agent following this skill end-to-end):
 9. **Never split more than six rails onto one plane layer** — prefer
    wide traces for the overflow (six measured: one fill island per rail,
    every BGA supply ball on its own rail's main island).
-10. **Stitch/GND-via tail only at high speed tier or above** (from
+10. **GND-via tail only at high speed tier or above** (from
    `/find-high-speed-nets`) — and when it runs, the chain still ends on
    `route.py` before the finishing command. Low-speed and medium-tier boards end at the Step 2 route (plus
    Step 2d iterations) and that command, with no re-pour tail: the medium tier's 5.0 mm row

@@ -175,6 +175,27 @@ step shares (`--fab-tier`, `--fab-overrides`, `--escalation`,
 `--enable-used-layers`); see [Configuration](configuration.md#fab-tier-options)
 and [Post-Route DRC Settings](configuration.md#post-route-drc-settings).
 
+### Vias That Tie the Layers Together: the Ties or the Grid
+
+A net poured on several layers is one piece of copper only where vias join them. Two steps lay such vias, and a
+board gets one of the two:
+
+- **The ties** ([below](#the-ground-of-the-layers-tied), `ground_ties.py`) on every board that is finished by the last
+  steps: `autoroute.py`, and its `--finish` on a chain of your own. A tie stands where the ground of the finished board
+  gains by it.
+- **The grid** (`--stitch-vias`, next) where you pour planes with `route_planes.py` or the Planes tab and finish the
+  board without those steps, and for a supply poured on two layers. It stands everywhere, at one distance.
+
+Both ask one test whether a via may stand at a place, and one formula how far apart they stand (`via_places.py`): 20 mm,
+or a twentieth of the wave that the highest frequency of interest has in this board. That is `--stitch-max-freq` for the
+grid; the ties take the highest frequency on the board's record of a [fast line](circuit-record.md).
+
+On 67 finished boards drawn at random from those with ground on two layers, 1,894 ties gave 45 % of the layer changes
+a way back of 10 mm or less (28 % without any) and kept 51,330 mm² of ground that the fill drops; 2,021 vias of a grid
+at a twentieth of the wave of 1 GHz gave 30 % and kept 3,352 mm². KiCad finds nothing new on any of them. A grid
+stands in the middle of the ground that is there: it cannot bring back a field that the fill has dropped, and where a
+signal changes its layer in a gap between the pours it finds no room near by.
+
 ### Area Via Stitching (#485)
 
 A deliberate, periodic lattice of vias bonding a plane net's pours across the
@@ -234,7 +255,7 @@ are not fenced.
 
 ### The Ground of the Layers, Tied
 
-A lattice (above) puts a via everywhere, and one beside each signal via (below) asks only how near the
+A grid (above) puts a via everywhere, and one beside each signal via (below) asks only how near the
 next one is. The last steps of a full route (`autoroute.py`, and its `--finish` on a chain of your own) do
 neither. `ground_ties.py` runs after the last pour, when the board's copper is known, and a via has to earn its
 place in one of three ways:
@@ -250,7 +271,10 @@ place in one of three ways:
   7.5 mm of track. A return current that is better off with it gets it, those with the most to gain first, and
   for the next one it is there already.
 - **A stretch of ground that hangs loose.** No place of the ground is farther than `--pitch` (20 mm) from a tie, or it
-  gets one, where 10 mm² and more of ground gain by it.
+  gets one, where 10 mm² and more of ground gain by it. With the frequency of a fast line on the board's record no
+  farther than a twentieth of the wave of the highest.
+
+A board that has its ties gets none when it is finished again.
 
 No tie comes nearer to other copper than the board's rules allow, stands in a pad, parts another net's pour or comes
 into a [keep-away band](design-brief.md#keep_away-two-net-groups-apart) of the design brief. It needs KiCad, which fills

@@ -4053,7 +4053,7 @@ number above.
 | 11. power tracks as wide as they fit | `py_router/route.py IN OUT --rails-only` | [The Finishing Step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
 | 11a. the copper round them | the same without `--holes-only` | without 7a. before it, both at once |
 | 12. ground on the other layers, patches round hot tabs, pours beside a supply's thin tracks, and the last vias | `py_router/pour_last.py IN OUT --net GND [--via-size MM --via-drill MM]` | `--net` (required): the ground net; `--via-size` and `--via-drill`: lay the last vias, of this size (default: none) |
-| 13. the ground of the layers tied | `py_router/ground_ties.py IN OUT --via-size MM --via-drill MM [--pitch MM]` | `--via-size`, `--via-drill` (required). `--pitch` (default 20): no stretch of the ground farther than this from a tie; 0: no ties at loose ends |
+| 13. the ground of the layers tied | `py_router/ground_ties.py IN OUT --via-size MM --via-drill MM [--pitch MM]` | `--via-size`, `--via-drill` (required). `--pitch` (default 20, or a twentieth of the wave of the highest frequency on record of a fast line): no stretch of the ground farther than this from a tie; 0: no ties at loose ends |
 | 15. the ground as it ships | `py_router/ground_finish.py IN OUT [--given BOARD] [--net NAME ...]` | `--given`: a pour this board has too stays as it is; without it every pour of the ground is taken for the run's. `--net`: the pours of these nets (default: every ground of the board) |
 | the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad finds on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |
 

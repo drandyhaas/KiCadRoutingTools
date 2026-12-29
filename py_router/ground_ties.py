@@ -25,7 +25,12 @@ ground on paper is bare. One via to the ground of another layer keeps it. Each f
 largest first, near its middle, where the ground of another layer lies over or under it.
 
 LOOSE ENDS. A stretch of a pour farther than --pitch from every tie hangs in the air at that end. It gets one as far out as
-one fits.
+one fits. Where the board's record has a frequency for its fast lines, the distance is a twentieth of the wave in this board, as
+for the grid of route_planes.py --stitch-max-freq (via_places.pitch_at).
+
+A SECOND LOOK at a board that has its ties lays none. So a return current that gained nothing at first is asked again when all
+the others have theirs, for the last tie laid may be half of its short way; and the hole that a tie makes in a supply's pour is no
+cut in the copper under a signal.
 
 None is laid that would part another net's pour from a pad of its own, or leave one on a thread of it (pour_guard), nor
 where no pour of the ground reaches a pad. Without a KiCad to fill the board nothing is laid. No track, via or pour of the
@@ -43,7 +48,7 @@ import numpy as np
 
 from progress_stages import a_run, line_callback, ticking
 import routing_defaults as RD
-from via_places import ViaPlaces
+from via_places import ViaPlaces, pitch_at
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
@@ -60,6 +65,8 @@ AGAIN_MM = 3.0
 #: mm2: a field is worth a via from here on. On 165 boards with ground on two layers and more designers gave one to 37 % of their fields of 5 to 10 mm2, to half of
 #: those of 10 to 15, to two of three up to 50 and to four of five above 75; how wide or how long a field is changes little
 LEAST_MM2 = 10.0
+#: mm round a via within which the hole it makes in another net's pour closes
+HOLE_MM = 0.8
 #: The cells (mm) the pours are read on; so many of them to a side of one of the graph's; the most of them on a board; the side of the squares it is gone
 #: through by, each with as much of its surroundings as the ways in it reach (one no longer than FAR_MM strays FAR_MM / 2)
 FINE_MM, TIMES, CELLS, SQUARE_MM = 0.1, 2, 9e6, 24.0
@@ -104,6 +111,7 @@ class Copper:
             if rings and l in self.fill and name in ids:
                 self.fill[l][_parity(rings, self.x0, self.y0, self.h, self.shape)] = ids[name]
         self.poured = {int(n) for f in self.fill.values() for n in np.unique(f) if n}
+        self._heal([v for v in pcb.vias if v.free and v.net_id in {ids[n] for n in grounds if n in ids}])
         z = layer_heights(pcb)[0]
         #: {layer: [(the layer next to it, mm between them)]}, of those with a pour
         self.next = {l: [(k, max(0.05, abs(z[l] - z[k]))) for j in (i - 1, i + 1) if 0 <= j < len(self.layers) for k in [self.layers[j]] if self.fill[k].any()]
@@ -132,6 +140,24 @@ class Copper:
         self.at = {l: c[TIMES // 2::TIMES, TIMES // 2::TIMES] for l, c in copper.items()}
         self.coarse = self.at[self.layers[0]].shape
         self.high = (pcb.board_info.board_thickness or 1.6) / max(1, len(self.layers) - 1)
+
+    def _heal(self, ties):
+        """the holes that the vias TIES make in the pours of other nets, filled in (the module's text)"""
+        from scipy.ndimage import binary_dilation, label
+        for v in ties:
+            r = v.size / 2 + HOLE_MM
+            for f in self.fill.values():
+                i0, i1, j0, j1 = self._window(v.x - r, v.y - r, v.x + r, v.y + r)
+                win = f[i0:i1, j0:j1]
+                i, j = int((v.x - self.x0) / self.h) - i0, int((v.y - self.y0) / self.h) - j0
+                if not (0 <= i < win.shape[0] and 0 <= j < win.shape[1]) or win[i, j]:
+                    continue
+                part, _n = label(win == 0)
+                hole = part == part[i, j]
+                if not (hole[0].any() or hole[-1].any() or hole[:, 0].any() or hole[:, -1].any()):      # (else a gap that was there)
+                    round_ = np.unique(win[binary_dilation(hole) & ~hole])
+                    if len(round_) == 1:
+                        win[hole] = round_[0]
 
     def _window(self, x0, y0, x1, y1):
         i = lambda v: int((v - self.x0) / self.h)                                       # noqa: E731
@@ -188,7 +214,7 @@ class Break:
     __slots__ = ('kind', 'net', 'at', 'frm', 'to', 'now', 'was')
 
     def __init__(self, kind, net, at, frm, to):
-        self.kind, self.net, self.at, self.frm, self.to, self.now, self.was = kind, net, at, frm, to, 0.0, 0.0
+        self.kind, self.net, self.at, self.frm, self.to, self.now, self.was = kind, net, at, frm, to, 0.0, None
 
 
 def _carriers(far):
@@ -391,6 +417,7 @@ class Ground:
                     self.deep[g, l] = (distance_transform_edt(np.pad(cu.fill[l] == g, 1))[1:-1, 1:-1][k::TIMES, k::TIMES] * cu.h >= r) & (cu.at[l] == g)
         self.barrels = list(cu.barrels)
         self.hung, self.piece = self._hung()
+        self.every = {k: d.copy() for k, d in self.deep.items()}        # (those in the fields too that get no tie and go)
 
     def _hung(self):
         """({(ground, layer): the cells of its copper that hang together with a pad of it}, {(ground, layer): the number of the piece each cell is of, 0: none}): a tie
@@ -441,10 +468,7 @@ class Ground:
                     its, middle = np.argwhere(mine & self.deep[g, l] & over), np.argwhere(mine).mean(axis=0)
                     for i, j in its[np.argsort(np.hypot(*(its - middle).T), kind='stable')][:200].tolist():
                         x, y = (round((c + (q + 0.5) * cu.g) / step) * step for c, q in ((cu.x0, i), (cu.y0, j)))
-                        joins = [m for m in on if self.deep[g, m][i, j]]
-                        if self.via(x, y, g, joins, {'for': '', 'kind': 'field', 'mm2': round(mm2, 1), 'layer': l}):
-                            for m in joins:
-                                self.hung[g, m] |= self.piece[g, m] == self.piece[g, m][i, j]
+                        if self.via(x, y, g, {'for': '', 'kind': 'field', 'mm2': round(mm2, 1), 'layer': l}):
                             again = True
                             break
             for l in on:
@@ -475,8 +499,8 @@ class Ground:
                     out.append((x, y, g, [(l, i, j) for l in on if self.deep[g, l][i, j]]))
         return out
 
-    def via(self, x, y, net, joins, why):
-        """a via of NET at (X, Y) that joins the layers JOINS, where one may stand and parts no other net's pour; whether it is laid"""
+    def via(self, x, y, net, why):
+        """a via of NET at (X, Y), where one may stand and parts no other net's pour; whether it is laid"""
         from kicad_parser import Via
         if not self.places.open(net, x, y) or self.places.in_band(net, x, y):
             return False
@@ -486,16 +510,30 @@ class Ground:
         if others and not self.places.leaves_whole(net, x, y, others):
             return False
         self.places.take(x, y, net)
+        k = math.ceil(self.places.size / 2 / self.cu.g)
+        i, j = int((x - self.cu.x0) / self.cu.g), int((y - self.cu.y0) / self.cu.g)
+        a, b = np.ogrid[max(0, i - k):min(self.cu.coarse[0], i + k + 1), max(0, j - k):min(self.cu.coarse[1], j + k + 1)]
+        ring = np.hypot(self.cu.x0 + (a + 0.5) * self.cu.g - x, self.cu.y0 + (b + 0.5) * self.cu.g - y) <= self.places.size / 2
+        for l in self.cu.layers:
+            its = self.piece.get((net, l))
+            # (a field too small for a tie of its own that this one meets: the fill keeps it now)
+            for n in np.unique(its[a, b][ring & ~self.hung[net, l][a, b]]).tolist() if its is not None else ():
+                if n:
+                    mine = its == n
+                    self.hung[net, l] |= mine
+                    self.deep[net, l] |= mine & self.every[net, l]
+                    self.cu.at[l][mine] = net
+            self.cu.at[l][a, b][ring] = net
         size, drill = self.places.size, self.places.drill
         self.vias.append(Via(x=x, y=y, size=size, drill=drill, layers=['F.Cu', 'B.Cu'], net_id=net, free=True))
-        self.barrels.append((x, y, net, [l for l in self.cu.layers if l in joins], size / 2))
+        self.barrels.append((x, y, net, self.cu.layers, size / 2))
         self.told.append({'x': round(x, 4), 'y': round(y, 4), 'net': self.pcb.nets[net].name, **why})
         return True
 
     def put(self, sq, k, why):
         """the site K of the square SQ gets its via; whether it did"""
         x, y, net, cells = sq.sites[k]
-        laid = self.via(x, y, net, {c[0] for c in cells}, why)
+        laid = self.via(x, y, net, why)
         (sq.lay if laid else sq.shut)(k)
         return laid
 
@@ -512,7 +550,8 @@ class Ground:
         # (a way no longer than a tie costs has nothing to gain: asked first, and near)
         todo, laid = [], set()
         for n, b in enumerate(its):
-            b.was = b.now = sq.way(b, sq.bare)[0]
+            b.now = sq.way(b, sq.bare)[0]
+            b.was = b.now if b.was is None else b.was
             if b.now >= TIE_MM and sq.sites:
                 mm, through = sq.way(b, sq.graph, b.now)
                 if through:
@@ -553,7 +592,7 @@ class Ground:
             # (a thin strip is no stretch of ground: a via is for as much of it as for a field)
             mm2 = int(((near > pitch) & (then <= pitch)).sum()) * self.cu.g ** 2
             x, y, net, on = sites[k]
-            if mm2 >= LEAST_MM2 and self.via(x, y, net, {c[0] for c in on}, {'for': '', 'kind': 'loose end', 'was_mm': round(float(far[k]), 1), 'mm2': round(mm2, 1)}):
+            if mm2 >= LEAST_MM2 and self.via(x, y, net, {'for': '', 'kind': 'loose end', 'was_mm': round(float(far[k]), 1), 'mm2': round(mm2, 1)}):
                 near = then
             else:
                 near[cells[k]] = 0.0                    # (none stands there, or it is not worth one: the next)
@@ -587,13 +626,26 @@ def squares(cu, rim_mm):
     return [((max(0, i0 - rim), min(nx, i1 + rim), max(0, j0 - rim), min(ny, j1 + rim)), (i0, i1, j0, j1)) for i0, i1 in parts(nx) for j0, j1 in parts(ny)]
 
 
+def fastest(pcb):
+    """the highest frequency (MHz) the board's record has of a fast line: said, or by its rise time (0.35 / ns); None without any"""
+    from circuit_record import on_record
+    said = [float(r['mhz']) if r.get('mhz') else 350.0 / float(r['rise_ns']) for r in on_record(pcb, 'fast_line') or () if r.get('mhz') or r.get('rise_ns')]
+    return max(said, default=None)
+
+
 @a_run
-def ties(pcb, board, size, drill, pitch=RD.STITCH_PITCH, progress_callback=None):
-    """([Via], what is said of them as the module's JSON_SUMMARY has it) for the finished board PCB of the file BOARD"""
+def ties(pcb, board, size, drill, pitch=None, progress_callback=None):
+    """([Via], what is said of them as the module's JSON_SUMMARY has it) for the finished board PCB of the file BOARD. PITCH: the most mm from any place of the
+    ground to a tie; without it by the highest frequency on record of a fast line, or RD.STITCH_PITCH"""
     from kicad_parser import pour_zones
     from list_nets import board_grounds, net_roles
     from kicad_exact_fill import refill_islands_ex
     said = {'ties': [], 'breaks': 0, 'long': [0, 0], 'mean_mm': [0.0, 0.0], 'left': ''}
+    if pitch is None:
+        by = fastest(pcb)
+        pitch = pitch_at(pcb, by)[0] if by else RD.STITCH_PITCH
+        if by:
+            said['pitch'] = f"no ground farther than {pitch:.1f} mm from a tie: a twentieth of the wave at {by:g} MHz, the highest on record of a fast line"
     grounds = board_grounds(pcb)
     zones = [z for z in pour_zones(pcb.zones) if z.net_id and len(z.polygon) > 2]
     by = collections.defaultdict(set)
@@ -621,12 +673,16 @@ def ties(pcb, board, size, drill, pitch=RD.STITCH_PITCH, progress_callback=None)
     ground.fields()
     broken = breaks(pcb, cu, signals)
     cell = lambda b: (int((b.at[0] - cu.x0) / cu.g), int((b.at[1] - cu.y0) / cu.g))                         # noqa: E731
-    for whole, core in ticking(squares(cu, FAR_MM / 2)):
-        its = [b for b in broken for i, j in [cell(b)] if core[0] <= i < core[1] and core[2] <= j < core[3]]
-        if its:
-            ground.returns(whole, its)
+    parts = [(whole, its) for whole, core in squares(cu, FAR_MM / 2) for its in [[b for b in broken for i, j in [cell(b)] if core[0] <= i < core[1] and core[2] <= j < core[3]]] if its]
+    for whole, its in ticking(parts):
+        ground.returns(whole, its)
     for whole, core in ticking(squares(cu, pitch)) if pitch else ():
         ground.ends(whole, core, pitch)
+    laid = -1
+    while laid < len(ground.vias):
+        laid = len(ground.vias)
+        for whole, its in parts:
+            ground.returns(whole, its)
     was, now = [b.was for b in broken], [b.now for b in broken]
     kinds = collections.Counter(t['kind'] for t in ground.told)
     words = [f"{kinds['field']} keep {sum(t['mm2'] for t in ground.told if t['kind'] == 'field'):.0f} mm2 that the fill would drop"] * bool(kinds['field'])
@@ -652,7 +708,7 @@ def main():
     p.add_argument('output')
     p.add_argument('--via-size', type=float, required=True, help='the ties\' size in mm')
     p.add_argument('--via-drill', type=float, required=True, help='their drill in mm')
-    p.add_argument('--pitch', type=float, default=RD.STITCH_PITCH, help=f'no stretch of the ground farther than this from a tie, in mm (default: {RD.STITCH_PITCH:g}; 0: only where a signal gains)')
+    p.add_argument('--pitch', type=float, help=f'no stretch of the ground farther than this from a tie, in mm (default: {RD.STITCH_PITCH:g}, or a twentieth of the wave of the highest frequency on record of a fast line; 0: only where a signal gains)')
     args = p.parse_args()
     pcb = parse_kicad_pcb(args.input)
     vias, said = ties(pcb, args.input, args.via_size, args.via_drill, args.pitch, progress_callback=line_callback())
@@ -668,7 +724,7 @@ def main():
         f.write(text)
     if os.path.abspath(args.output) != os.path.abspath(args.input):
         copy_siblings(args.input, args.output)
-    print(f"Ground: {said.get('said') or 'no via, ' + (said['left'] or 'none is worth its place')}", flush=True)
+    print(f"Ground: {said.get('said') or 'no via, ' + (said['left'] or 'none is worth its place')}" + (f"; {said['pitch']}" if said.get('pitch') else ''), flush=True)
     print('JSON_SUMMARY: ' + json.dumps(said), flush=True)
     return 0
 

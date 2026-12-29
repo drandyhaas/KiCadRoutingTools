@@ -419,12 +419,24 @@ flags — the plan's finalize-planes step; the tool default is 2.0 mm):
 are routed with `route_diff.py`, which adds its own GND return vias automatically.
 The `--gnd-via-distance` recommendation here applies to single-ended signal vias only.
 
-**Stitch-via pitch (this skill is the ONLY thing that tightens it).** When the
-plan's finalize-planes step runs `--stitch-vias`, the lattice pitch stays at
-the tool default unless THIS skill recommends `--stitch-max-freq <MHz>` — set
-it to the highest frequency of interest found above (the tool derives the
-lambda/20 pitch itself; pass the frequency, not a pitch). Boards whose top
-tier is Low/Medium need no recommendation — the default pitch stands.
+**How far apart the ground's layers are tied (this skill is the ONLY thing that tightens it).**
+The finishing command ties the ground of the layers with vias on every board
+(`ground_ties.py`), and leaves no ground farther than 20 mm from one. At high tier or
+above that is too far. So record the fast lines with the highest frequency of
+interest found above, and it takes a twentieth of that wave in this board instead (pass the
+frequency, not a distance):
+
+```python
+from circuit_record import save_circuit
+save_circuit('board.kicad_pcb', {'fast_line': [
+    {'nets': ['/DDR_CK_P', '/DDR_CK_N'], 'mhz': 800, 'why': "DDR3-1600: the clock's frequency (U3's data sheet, page 1)"}]},
+    by='find-high-speed-nets')
+```
+
+Record it on the board the chain starts from. A board whose top tier is Low or Medium
+needs none: 20 mm stands. The grid of `route_planes.py --stitch-vias` is not for a board that
+the finishing command finishes; where one is laid without it, give it the same frequency by
+`--stitch-max-freq <MHz>`.
 
 ### Impedance-Controlled Routing Recommendation (actionable)
 

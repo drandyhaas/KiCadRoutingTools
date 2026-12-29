@@ -147,6 +147,18 @@ def main():
         ok('ties for it alone, none of its ground farther than the pitch and a little from one', set(t['kind'] for t in said['ties']) == {'loose end'} and far < 23, (round(far, 1), its))
         ok('and no more than that asks', len(said['ties']) <= 8, len(said['ties']))
         ok('none with --pitch 0', not tied(src3, pitch=0)[1]['ties'])
+        near = lambda said: max(min(((x - a) ** 2 + (y - b) ** 2) ** 0.5 for a, b in at(said) + [(3.2, 20)]) for x in range(1, 60, 2) for y in range(1, 40, 2))             # noqa: E731
+        from circuit_record import save_circuit
+        told = board(td, 'told_fast', GROUND)
+        save_circuit(told, {'fast_line': [{'nets': ['SIG'], 'mhz': 1000, 'why': 'a test'}]}, by='a test')
+        _v, fast = tied(told, pitch=None)
+        ok('with a fast line on record: a twentieth of its wave in the board, and the run says so', 5 < near(fast) < 8 and '7.1 mm' in fast['pitch'] and '1000 MHz' in fast['pitch'],
+           (round(near(fast), 1), fast.get('pitch')))
+        told = board(td, 'told', GROUND)
+        save_circuit(told, {'fast_line': [{'nets': ['SIG'], 'mhz': 250, 'why': 'a test'}, {'nets': ['+5V'], 'rise_ns': 0.7, 'why': 'a test'}]}, by='a test')
+        _v, rec = tied(told, pitch=None)
+        ok('by the highest of several: 0.7 ns are 500 MHz', '14.1 mm' in rec.get('pitch', '') and 'on record' in rec['pitch'] and near(said) > near(rec) > near(fast), rec.get('pitch'))
+        ok('without one as ever', 'pitch' not in tied(src3, pitch=None)[1] and at(tied(src3, pitch=None)[1]) == at(said))
         print('4. where none may stand')
         # (the field full of another net's pads, 0.9 mm apart: no room for a via of 0.6 between them)
         full = [part('U1', 16, 11, [pad(1 + i + 20 * j, i * 0.95, j * 0.95, 'SIG' if (i + j) % 2 else '+5V') for i in range(20) for j in range(20)])]
@@ -174,6 +186,38 @@ def main():
         one = [q for q in GROUND if '"B.Cu")' not in q or 'zone' not in q]
         vias, said = tied(board(td, 'one', one + RING))
         ok('none with the ground on one layer, and that is said', not vias and said['left'] == 'no ground is poured on two layers', said)
+        print('4b. a second look')
+        # (a signal beside each tie's likely place, a field too small for a tie of its own, a supply under it all that every tie makes a hole in)
+        small = [track(42, 24, 45, 24, 'SIG'), track(45, 24, 45, 27, 'SIG'), track(45, 27, 42, 27, 'SIG'), track(42, 27, 42, 24, 'SIG')]
+        near_ = [track(5, 20.6, 49, 20.6, '+5V', width=0.2), track(22, 12, 28, 28, 'SIG', 'B.Cu')]
+        supply = [pour('+5V', 'In1.Cu')] + [part('C1', 50, 5, [pad(1, 0, 0, '+5V').replace('"F.Cu" "F.Mask" "F.Paste"', '"In1.Cu"')])]
+        for name, more, lays in (('two layers', RING + TURN + small, ('F.Cu', 'B.Cu')), ('three', RING + TURN + small + near_ + supply, ('F.Cu', 'In1.Cu', 'B.Cu'))):
+            first, said = tied(board(td, 'once_' + str(len(lays)), GROUND + more, lays))
+            laid = [via(v.x, v.y, 'GND').replace('(drill 0.3)', '(drill 0.3) (free yes)') for v in first]
+            _v, twice = tied(board(td, 'twice_' + str(len(lays)), GROUND + more + laid, lays))
+            ok(f'{name}: {len(first)} ties, and none when the board is read with them', len(first) > 5 and not twice['ties'], twice['ties'])
+        gained, real = [], ground_ties.Ground.returns
+        ground_ties.Ground.returns = lambda self, *a: gained.append(-len(self.vias)) or real(self, *a) or gained.append(gained.pop() + len(self.vias))
+        try:
+            tied(board(td, 'rounds', GROUND + RING + TURN))
+        finally:
+            ground_ties.Ground.returns = real
+        ok('the return currents are asked until none gains a tie more', gained[0] > 0 and gained[-1] == 0, gained)
+        import kicad_exact_fill                                          # noqa: F401
+        with contextlib.redirect_stdout(io.StringIO()):
+            path = board(td, 'read', GROUND + TURN + small + supply + [via(30, 30, 'GND').replace('(drill 0.3)', '(drill 0.3) (free yes)'), via(12, 30, 'GND')], ('F.Cu', 'In1.Cu', 'B.Cu'))
+            pcb = parse(path)
+            gnd, five = (next(i for i, n in pcb.nets.items() if n.name == name) for name in ('GND', '+5V'))
+            cu = ground_ties.Copper(pcb, fill(path), ['GND'])
+            of = lambda x, y, layer='In1.Cu': int(cu.fill[layer][int((x - cu.x0) / cu.h), int((y - cu.y0) / cu.h)])                                 # noqa: E731
+            hole = of(30, 30), of(30.45, 30), of(12, 30)
+            ground = ground_ties.Ground(pcb, cu, ground_ties.ViaPlaces.of_board(pcb, path, 0.6, 0.3), {gnd})
+            ground.fields()
+            on = lambda x, y: int(cu.at['F.Cu'][int((x - cu.x0) / cu.g), int((y - cu.y0) / cu.g)])                                                # noqa: E731
+            was, laid = on(44, 26), ground.via(43.5, 25.5, gnd, {'for': '', 'kind': 'turn'})
+        ok('the hole of a tie in the supply under it is no cut in the supply, that of another via is one', hole == (five, five, 0), hole)
+        ok('a field too small for a tie of its own that one goes through is ground again, and the tie is on every layer',
+           (was, laid, on(44, 26)) == (0, True, gnd) and list(ground.barrels[-1][3]) == ['F.Cu', 'In1.Cu', 'B.Cu'], (was, laid, on(44, 26), ground.barrels[-1]))
         print('5. the board that comes out')
         out = os.path.join(td, 'out.kicad_pcb')
         r = subprocess.run([sys.executable, tool('ground_ties.py'), src, out, '--via-size', '0.6', '--via-drill', '0.3'], capture_output=True, text=True, encoding='utf-8', errors='replace')

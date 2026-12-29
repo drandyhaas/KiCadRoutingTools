@@ -55,6 +55,8 @@ It goes into the project beside the board (`circuit` in the `.kicad_pro`'s `kica
 
 In KiCad the plugin records it on the open board: a routing plan from the AI tab begins with a step that does, and the Planes tab's **Ask AI** button records what `/find-high-speed-nets` found.
 
+`barrier` and `domain` are read by every step that pours: [a pour stays on its side of a barrier](route-plane.md#a-pour-stays-on-its-side-of-a-barrier). The highest frequency of a `fast_line` (its `mhz`, or 350 MHz over its `rise_ns`) says [how far the ground may be from a tie](route-plane.md#the-ground-of-the-layers-tied).
+
 Three things keep records of their own: the roles of the parts in the power tree and the current of each net ([Power Net Analysis](power-nets.md)), [how equally long the lines of a link have to be](matched-lengths.md#what-a-datasheet-asks-for), and [which parts are a card's edge](configuration.md#edge-connector-fingers).
 
 ## Read it
