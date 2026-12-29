@@ -15,7 +15,7 @@ values the stricter one holds and the project ships as it came:
   1. the one reading of it (fab_tiers): what KiCad grades the input at is the
      floor, no request lowers it, every size is raised to it, the via's ring with
      them; under a ceiling the older reading stands
-  2. both fronts install the same floors and draw the same sizes
+  2. both fronts install the same floors and draw the same sizes, the ring a hole asks for among them
   3. Board Setup's copper-to-hole distance is the lowest of the board's hole
      rules: the declared value, KiCad's 0.25 mm where the project declares none,
      none for a declared 0 or a check the project ignores; a rule of the
@@ -123,6 +123,17 @@ def both_fronts(d):
     check('...and draws the same sizes', quiet(ft.enforce_fab_floors, 4, **ASKED)[0] == drawn, drawn)
     quiet(ft.set_fab_tier_from_config, dict(config, clearance_ceiling=0.15))
     check('a class ceiling in the plugin is the older reading there too', not ft.keeps_board_rules() and ft.project_writeback())
+    # (a hole stands 0.254 mm off other copper by a ring of 0.254 less the clearance the run keeps, which is the board's 0.16 and not
+    # the 0.15 it was asked for: the command took a small via of 0.408 mm where the plugin took 0.4)
+    pcb = stage(d, 'fronts_hole', project(min_clearance=0.16, min_hole_clearance=0.254))
+    quiet(ft.set_policy_from_args, NS(escalation='board', **ASKED), pcb)
+    was = ft.get_via_hole_clearance()
+    quiet(ft.enforce_fab_floors, 4, announce=False, **ASKED)
+    check('a prediction of the sizes changes nothing', ft.get_via_hole_clearance() == was, (was, ft.get_via_hole_clearance()))
+    quiet(ft.enforce_fab_floors, 4, **ASKED)
+    check("a hole's ring goes by the clearance as raised", ft.get_via_hole_clearance() == (0.254, 0.16), ft.get_via_hole_clearance())
+    quiet(ft.keep_board_rules, pcb, 0.15)
+    check('...and in a step on the finished board', ft.get_via_hole_clearance() == (0.254, 0.16), ft.get_via_hole_clearance())
 
 
 # ------------------------------------------------------------ 3. the holes

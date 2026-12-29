@@ -1516,6 +1516,9 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None,
         if line:
             say(line)
             pinned['via_size'] = pair.size
+    if announce and 'clearance' in pinned and _VIA_HOLE_CLEARANCE:
+        # (what a hole asks of its ring goes by the clearance the run keeps, the raised one: a prediction changes nothing)
+        set_via_hole_clearance(_VIA_HOLE_CLEARANCE[0], pinned['clearance'])
     return pinned
 
 
@@ -2485,7 +2488,10 @@ def keep_board_rules(pcb_path, clearance):
     and returns the clearance held at the board's own."""
     from types import SimpleNamespace
     set_policy_from_args(SimpleNamespace(escalation='board', clearance=clearance), pcb_path)
-    return max(float(clearance), own_rule_floor('clearance'))
+    kept = max(float(clearance), own_rule_floor('clearance'))
+    if _VIA_HOLE_CLEARANCE:
+        set_via_hole_clearance(_VIA_HOLE_CLEARANCE[0], kept)      # (as enforce_fab_floors does)
+    return kept
 
 
 def policy_floors_from_args(args, pcb_path=None, announce=True):
