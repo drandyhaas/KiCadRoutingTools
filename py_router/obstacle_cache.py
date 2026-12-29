@@ -598,19 +598,45 @@ def expand_via_spans(spans: "np.ndarray") -> "np.ndarray":
     return out
 
 
-def _unique_rows(arr: np.ndarray) -> np.ndarray:
-    """Row-deduplicate an int32 (N,2) or (N,3) cell array.
+#: Rows marked at a time, and rows a net's cells may come to before those there are marked (_Rows): both bound the memory, no cell hangs on either
+_ROWS_AT_A_TIME = 1 << 22
+_ROWS_BEFORE_MARKING = 1 << 24
+
+
+class _Rows(list):
+    """The arrays of cells a net blocks, as its copper's stamps come to them: put together to one each time they are many, for a
+    supply's pads lie side by side and block the same cells -- 90 million rows on one board where 17 million cells were left of them
+    (the pair step's peak 8.9 GB as they were put together at the end, 6.1 so)."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows, self.most = 0, _ROWS_BEFORE_MARKING
+
+    def append(self, arr):
+        super().append(arr)
+        self.rows += len(arr)
+        if self.rows > self.most:
+            self[:] = [_unique_rows(*self)]
+            self.rows = len(self[0])
+            self.most = max(_ROWS_BEFORE_MARKING, 2 * self.rows)
+
+
+def _unique_rows(*arrs: np.ndarray) -> np.ndarray:
+    """Row-deduplicate an int32 (N,2) or (N,3) cell array, or several together.
 
     Equivalent to np.unique(arr, axis=0) except for row order, which callers
     must not rely on (these are unordered cell sets). np.unique(axis=0) sorts
     rows as void records, which dominated routing time at fine grid steps;
     marking cells in a bounding-box bitmap dedupes without sorting at all.
+    Several arrays, and a long one piece by piece, are marked one after the
+    other: put together first they stood in memory four times over.
     """
-    mins = arr.min(axis=0)
-    rel = arr - mins  # stays int32; ravel_multi_index widens internally
-    dims = (rel.max(axis=0) + 1).astype(np.int64)
+    arrs = [a for a in arrs if len(a)] or arrs[:1]
+    mins = np.min([a.min(axis=0) for a in arrs], axis=0)
+    dims = (np.max([a.max(axis=0) for a in arrs], axis=0) - mins + 1).astype(np.int64)
     total = int(np.prod(dims))
     if total > _BITMAP_DEDUPE_MAX_CELLS:
+        arr = np.concatenate(arrs)
         # Sparse outlier (huge extent): pack rows into scalar int64 keys so
         # np.unique sorts scalars instead of void records.
         a = arr.astype(np.int64)
@@ -620,9 +646,11 @@ def _unique_rows(arr: np.ndarray) -> np.ndarray:
         _, idx = np.unique(key, return_index=True)
         return arr[idx]
     seen = np.zeros(total, dtype=bool)
-    seen[np.ravel_multi_index(rel.T, dims)] = True
+    for arr in arrs:
+        for k in range(0, len(arr), _ROWS_AT_A_TIME):
+            seen[np.ravel_multi_index((arr[k:k + _ROWS_AT_A_TIME] - mins).T, dims)] = True
     uniq = np.flatnonzero(seen)
-    out = np.empty((len(uniq), arr.shape[1]), dtype=arr.dtype)
+    out = np.empty((len(uniq), arrs[0].shape[1]), dtype=arrs[0].dtype)
     for i, col in enumerate(np.unravel_index(uniq, dims)):
         out[:, i] = col + mins[i]
     return out
@@ -941,8 +969,8 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
 
     # Collect cell arrays; deduplicated with np.unique at the end (same
     # unique-cell semantics as the per-cell sets this replaces)
-    blocked_cells_set: List["np.ndarray"] = []
-    blocked_vias_set: List["np.ndarray"] = []
+    blocked_cells_set: List["np.ndarray"] = _Rows()
+    blocked_vias_set: List["np.ndarray"] = _Rows()
     # #815: segment keep-outs accumulate here in SPAN form; pads and vias stay
     # in the cell lists above (they come from integer offset tables, not the
     # capsule memo, so spans buy nothing there).
@@ -1111,12 +1139,12 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
     # Concatenate and deduplicate (the Rust map refcounts batch adds, so
     # each cell must appear once per net - same as the old set semantics)
     if blocked_cells_set:
-        blocked_cells_arr = _unique_rows(np.concatenate(blocked_cells_set))
+        blocked_cells_arr = _unique_rows(*blocked_cells_set)
     else:
         blocked_cells_arr = np.empty((0, 3), dtype=np.int32)
 
     if blocked_vias_set:
-        blocked_vias_arr = _unique_rows(np.concatenate(blocked_vias_set))
+        blocked_vias_arr = _unique_rows(*blocked_vias_set)
     else:
         blocked_vias_arr = np.empty((0, 2), dtype=np.int32)
 
@@ -1161,7 +1189,7 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
             if len(_sd.blocked_via_spans):
                 _small_cells.append(expand_via_spans(_sd.blocked_via_spans))
             _small_cat = [a for a in _small_cells if len(a)]
-            data.blocked_vias_small = (_unique_rows(np.concatenate(_small_cat))
+            data.blocked_vias_small = (_unique_rows(*_small_cat)
                                        if _small_cat
                                        else np.empty((0, 2), dtype=np.int32))
         # #530 decision 4: one more pass per distinct per-net via geometry, so
@@ -1182,7 +1210,7 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
             if len(_rd.blocked_via_spans):
                 _cells.append(expand_via_spans(_rd.blocked_via_spans))
             _cat = [a for a in _cells if len(a)]
-            data.blocked_vias_rungs[_r] = (_unique_rows(np.concatenate(_cat)) if _cat
+            data.blocked_vias_rungs[_r] = (_unique_rows(*_cat) if _cat
                                            else np.empty((0, 2), dtype=np.int32))
     if not _small_pass:
         # A STABLE identity for every cache object, armed or not. id() cannot
