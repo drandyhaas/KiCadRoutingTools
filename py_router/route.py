@@ -1301,8 +1301,8 @@ def _ask_open_nets(names, given, pcb_data, output_file, results_data, config, in
     of the nets it routes were open on it (their stubs may move too). Both fronts, as _verified_pour_reaudit -> the
     repair's record, None where nothing was asked"""
     from kicad_oracle import oracle_net_ids_by_name
-    from pour_cut_exchange import OPEN_NETS, by_name, laid_since, repair_cut_pieces
-    if not 0 < len(names) <= OPEN_NETS:
+    from pour_cut_exchange import by_name, laid_since, repair_cut_pieces
+    if not names:
         return None
     gui = results_data is not None
     board, tmps = stage() if gui else (output_file, [])
@@ -1310,7 +1310,8 @@ def _ask_open_nets(names, given, pcb_data, output_file, results_data, config, in
         if not board:
             print(f"\nOpen nets: no staged board -- {', '.join(names)} not asked again")
             return None
-        print(f"\nOpen nets: asking for {', '.join(names)} together with the routes in the way")
+        print(f"\nOpen nets: asking for {', '.join(names[:12])}{f' and {len(names) - 12} more' if len(names) > 12 else ''}"
+              " together with the routes in the way")
         cfg, maps = by_name(config, pcb_data.nets)
         rec = repair_cut_pieces(
             board, [(n,) for n in names], laid_since(parse_kicad_pcb(board), *given()), cfg, project_from=input_file,
