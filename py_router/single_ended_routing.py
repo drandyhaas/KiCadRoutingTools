@@ -738,7 +738,7 @@ def _custom_area_ctx(config, x1, y1, x2, y2, layer):
 
 def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                           base_clearance=None, net_clearances=None, config=None,
-                          own_type='track', need=None):
+                          own_type='track', need=None, near_to=None):
     """Min foreign-pad edge distance sampled along a (short, terminal) segment.
     Pads are modelled as rounded rects (corner_r), so round/oval/roundrect pads --
     e.g. BGA balls -- use their true outline, not the bounding-box corner that
@@ -750,7 +750,11 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     pad's netclass excess so cross-class pad grazes are enforced.
     `config` (#1491): its class/type-scoped .kicad_dru rules replace the class
     term for the pads they bind against the moving net's `own_type` item
-    ('track', or 'via' for a via probed as a zero-length segment)."""
+    ('track', or 'via' for a via probed as a zero-length segment).
+    `near_to`, with `need`: a list that is told which pad came nearer than
+    `need`: (ax, ay, bx, by, far, of), a line inside the pad's copper, how far
+    round it the pad and its excess reach at the least, and the array it was
+    read from (_foreign_pad_arrays' second)."""
     nids, cx, cy, hx, hy, cr, rc, rs, ex, ey, plc, custom = \
         _foreign_pad_arrays(pcb_data, layer)
     n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.02) + 1)
@@ -864,7 +868,13 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
         d = np.hypot(dx, dy) - fcr[None, :]
         if excess is not None:
             d = d - excess[None, :]
-        best = min(best, float(np.min(d)))
+        least = float(np.min(d))
+        if near_to is not None and least < min(need, best):
+            k = int(np.argmin(d)) % fcx.size
+            half, r = abs(fhx[k] - fhy[k]), min(fhx[k], fhy[k])
+            ux, uy = (frc[k] * half, frs[k] * half) if fhx[k] >= fhy[k] else (-frs[k] * half, frc[k] * half)
+            near_to[:] = [*map(float, (fcx[k] - ux, fcy[k] - uy, fcx[k] + ux, fcy[k] + uy, r + (0.0 if excess is None else excess[k]))), cx]
+        best = min(best, least)
     return min(best, best_custom)
 
 
@@ -1323,12 +1333,12 @@ def _net_excess(fnid, net_clearances, track_clearances, base_clearance):
     return hit[2][fnid]
 
 
-def _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2, hw, excess, need):
+def _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2, hw, excess, need, near_to=None):
     """_seg_foreign_seg_dist's sampled sweep for a caller that only compares the result with `need`: the value is
     exact whenever it is below need, and some value >= need otherwise. A column whose exact segment-to-segment lower
     bound (every sample lies on the moving segment, so no sampled distance is below it) is need + 1e-9 or more
     cannot take the minimum below need, so only the other columns are swept, each computed as in the full sweep:
-    `result < need` and the value below need are bit-identical to the full sweep's."""
+    `result < need` and the value below need are bit-identical to the full sweep's. `near_to`: _seg_foreign_seg_dist's."""
     pax_ = x1 - ax; pay_ = y1 - ay
     tt_ = np.where(L2 > 0, np.clip((pax_ * abx + pay_ * aby) / safe_L2, 0.0, 1.0), 0.0)
     lb = np.hypot(x1 - (ax + tt_ * abx), y1 - (ay + tt_ * aby))
@@ -1366,14 +1376,18 @@ def _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2
         dist = np.hypot(sxc[:, None] - projx, syc[:, None] - projy) - hw[None, :]
         if excess is not None:
             dist = dist - excess[None, :]
-        best = min(best, float(np.min(dist)))
+        least = float(np.min(dist))
+        if near_to is not None and least < min(need, best):
+            k = int(np.argmin(dist)) % ax.size
+            near_to[:] = [float(v) for v in (ax[k], ay[k], ax[k] + abx[k], ay[k] + aby[k], hw[k] + (0.0 if excess is None else excess[k]))]
+        best = min(best, least)
     return best
 
 
 def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                           net_clearances=None, base_clearance=0.0,
                           track_clearances=None, exact=None, config=None,
-                          own_type='track', need=None):
+                          own_type='track', need=None, near_to=None):
     """Min edge distance from a (short, terminal) segment to any OTHER-net segment or
     via on `layer` -- the segment analogue of _seg_foreign_pad_dist. Distance is from
     the terminal centreline to the foreign copper EDGE (point-to-segment distance to
@@ -1403,7 +1417,10 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     the class term for the foreign tracks they bind against the moving net's
     `own_type` item ('track', or 'via' for a via probed as a zero-length
     segment). A pass that MOVES copper must pass it, or it can lay copper
-    inside a rule the router held (a 0.6 mm HV-to-HV rule smoothed to 0.2)."""
+    inside a rule the router held (a 0.6 mm HV-to-HV rule smoothed to 0.2).
+
+    `near_to`, with `need`: a list that is told which track or via came nearer
+    than `need`, as _seg_foreign_pad_dist tells a pad (`of`: _foreign_seg_arrays' second)."""
     nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer, net_id)
     if nid.size == 0:
         return 1e9
@@ -1466,7 +1483,10 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
             if _own is not None:
                 excess = _raise_excess(excess, np.full(int(near.size), _own))
     if need is not None and not exact:
-        return _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2, hw, excess, need)
+        got = _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2, hw, excess, need, near_to)
+        if near_to and got < need:
+            near_to.append(fax)
+        return got
     if exact:
         # The exact segment-to-segment distance (2026-09-11): the minimum
         # between two segments is attained at an endpoint of one of them
