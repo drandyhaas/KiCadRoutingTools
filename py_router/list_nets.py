@@ -933,6 +933,20 @@ def resolve_net_class(net_name, rules):
     return 'Default'
 
 
+def wide_class_nets(pcb, board):
+    """{net name: (its class, mm)} of the nets the board itself asks to be wider than a signal: those of a net class whose
+    track is wider than the Default class's. A class only as wide as that says nothing of the net, and what a class asks is
+    otherwise more than the chain lays (its first rung is narrower than most Default classes), so only this one reads."""
+    rules = read_design_rules(board)
+    width = lambda c: (rules.get('classes') or {}).get(c, {}).get('track_width')                      # noqa: E731
+    out = {}
+    for n in pcb.nets.values():
+        cls = resolve_net_class(n.name, rules) if n.name and len(n.pads) > 1 and width('Default') else 'Default'
+        if cls != 'Default' and (width(cls) or 0) > width('Default') + 1e-6:
+            out[n.name] = cls, float(width(cls))
+    return out
+
+
 def net_clearance_map(pcb_path, net_names, rules=None):
     """Per-net netclass clearance for #326 grading/routing parity.
 

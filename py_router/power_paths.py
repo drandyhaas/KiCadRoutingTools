@@ -865,8 +865,10 @@ def pads_without_current(pcb_data, net_names, asked=(),
     classification ``classified_components`` gives (the recorded one over the
     automatic one) and the nets ``nets_that_may_carry_current`` cannot rule
     out (``asked``: the run's width-asked power nets). A net absent from the
-    result has no such pad. Cached on ``pcb_data`` per (nets, asked): the
-    parts do not change during a route step."""
+    result has no such pad; nor has one of a net class wider than the Default
+    class (list_nets.wide_class_nets): the board asks that width of the whole
+    net, a memory's lines too, whatever its pins take. Cached on ``pcb_data``
+    per (nets, asked): the parts do not change during a route step."""
     key = (frozenset(net_names), frozenset(asked or ()))
     cache = getattr(pcb_data, _CACHE_ATTR, None)
     if isinstance(cache, dict) and key in cache:
@@ -874,7 +876,9 @@ def pads_without_current(pcb_data, net_names, asked=(),
     components = classified_components(pcb_data, input_file)
     paths = trace_power_paths(pcb_data, components)
     may = nets_that_may_carry_current(components, paths, asked)
-    wanted = set(net_names)
+    from list_nets import wide_class_nets
+    board = input_file or getattr(pcb_data, 'source_path', None)
+    wanted = set(net_names) - (wide_class_nets(pcb_data, board).keys() if board else set())
     out: Dict[str, Dict[Tuple[str, str], str]] = {}
     for net in pcb_data.nets.values():
         if net.name not in wanted:

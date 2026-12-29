@@ -9,7 +9,7 @@ Power nets (GND, VCC, etc.) typically require wider tracks than signal nets to h
 1. **Manual patterns** - Specify net patterns and widths via CLI
 2. **AI-powered analysis** - Use the `/analyze-power-nets` skill for datasheet lookup and component analysis
 
-A board whose net classes already size its power nets needs neither: when `--track-width` is omitted, every net routes at its own net class's track width (and any `.kicad_dru` `track_width` rule that matches it), so a `Power` class drawn at 0.5 mm routes at 0.5 mm. `--power-nets` is for the nets the classes do not size, and outranks the class width for the nets it names.
+A board whose net classes already size its power nets needs neither: when `--track-width` is omitted, every net routes at its own net class's track width (and any `.kicad_dru` `track_width` rule that matches it), so a `Power` class drawn at 0.5 mm routes at 0.5 mm. `--power-nets` is for the nets the classes do not size, and outranks the class width for the nets it names. A chain that gives its steps an explicit `--track-width`, as `autoroute.py` does, names in it every net of a class wider than the Default class as well, at its class's width: such a net is drawn that wide wherever there is room, and narrower where there is none. (A net whose width is its impedance's, by a tuning profile or by a recorded `--impedance`, keeps that one.)
 
 ## Power and Ground on a Whole Board
 

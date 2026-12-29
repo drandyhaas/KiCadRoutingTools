@@ -657,7 +657,10 @@ board's connections, and recommends a width per net
 (`supplies`, each with what told it, and `power_widths`), those no name tells
 included, which `--power` does not list. The finishing command widens only what a
 route step asked a width for, so a supply left out of `--power-nets` ships at the
-signal track. Where a part has no part number or no datasheet answer, classify it and
+signal track. **So does a net whose net class asks for a wider track than the Default
+class** (a relay's contacts, a motor's windings): the same plan
+names them too (`class_nets`, their widths in `power_widths`), and they go into
+`--power-nets` at their class's width. Where a part has no part number or no datasheet answer, classify it and
 estimate its current yourself, and say in the report which currents are estimates. A
 power net the analysis could not trace gets the width its IPC-2221 table gives
 for your estimate. Settle the widths here: changing them after the board is

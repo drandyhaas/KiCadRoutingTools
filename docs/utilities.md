@@ -3835,7 +3835,7 @@ there. After `--finish` a supply that no route step of the chain before was give
 width for is widened as well, to the width this chain asks of it.
 
 ```
-AUTOROUTE: supplies with no pour in tracks narrower than asked of them: VCC_AUX 12.5 of 88.7 mm under 0.3 mm
+AUTOROUTE: supplies and nets of a wide class, with no pour, in tracks narrower than asked of them: VCC_AUX 12.5 of 88.7 mm under 0.3 mm
 ```
 
 ### What it writes and prints

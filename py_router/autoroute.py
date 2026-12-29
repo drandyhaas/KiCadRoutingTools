@@ -95,7 +95,9 @@ congestion before the router starts:
                    of them has to change layer at every one that lies across
                    theirs), with the poured nets, the grounds
                    and every supply (list_nets.net_roles) as
-                   power nets, a first pass that keeps signals off the ground
+                   power nets, and as such at its class's width a net
+                   of a net class wider than the Default class
+                   (wide_class_nets), a first pass that keeps signals off the ground
                    planes, an inner layer of supplies alone open to them at
                    SUPPLY_LAYER_COST,
                    on the 0.1 mm grid when every fine-pitch part's escapes
@@ -1495,7 +1497,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     if bus_step is None:
         bus_step = routing_defaults.BUS_STEP
     from kicad_parser import parse_kicad_pcb, pour_zones
-    from list_nets import (read_design_rules, effective_floors,
+    from list_nets import (read_design_rules, effective_floors, wide_class_nets,
                            find_differential_pairs, net_roles, power_name_kind,
                            power_pin_parts, power_net_order, route_group_steps)
 
@@ -1727,8 +1729,11 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # alone on this board. A net no pattern isolates is left out of the
     # lists that name it (a diff pair goes as a pair) and reported.
     names = sorted({n.name for n in pcb.nets.values() if n.name})
+    # (a net its class asks to be wide, below: under --board-rules every one is as wide as its class, a pair has a width of its own)
+    by_class = {} if board_rules else {n: q for n, q in sorted(wide_class_nets(pcb, board).items())
+                                       if n not in {*power_nets, *pairs, *switch_nodes, *coil_outputs}}
     globs, unnamed = {}, []
-    for n in dict.fromkeys(plane_nets + power_nets + pairs + switch_nodes + coil_outputs):
+    for n in dict.fromkeys(plane_nets + power_nets + pairs + switch_nodes + coil_outputs + [*by_class]):
         g = _glob(n)
         if _selects_exactly(g, n, names):
             globs[n] = g
@@ -1748,19 +1753,32 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # (#1936: and the nets the board sizes by a tuning profile, which every step
     # draws so whatever width the chain gives it)
     from tuning_profiles import names_a_profile
+    profiled = set()
     if names_a_profile(board):
         from collections import Counter
         from design_rules import DesignRules
         with contextlib.redirect_stdout(sys.stderr):
             dr = DesignRules.from_project(pcb, board)
-        by = Counter(dr.tuning_profile(i).name for i, n in pcb.nets.items()
-                     if i and len(n.pads) > 1 and dr.profile_widths(i, layers))
+        profiled = {i for i, n in pcb.nets.items() if i and len(n.pads) > 1 and dr.profile_widths(i, layers)}
+        by = Counter(dr.tuning_profile(i).name for i in profiled)
         if by:
             print(f"AUTOROUTE: {sum(by.values())} net(s) follow a tuning profile of the project "
                   f"({', '.join(f'{k}: {v}' for k, v in sorted(by.items()))}): each step draws "
                   f"them at its widths and pair gaps", flush=True)
     pairs = [n for i in range(0, len(pairs) - 1, 2) for n in pairs[i:i + 2]
              if pairs[i] in globs and pairs[i + 1] in globs]
+    # A NET ITS CLASS ASKS TO BE WIDE is routed as wide as that says, as a rail is at its own width: narrower where there is no
+    # room, and drawn up to it at the end. (Not one whose width is its impedance: by a tuning profile, or on record)
+    from protected_nets import pro_path_for_board, read_impedance_specs
+    by_class = {n: q for n, q in by_class.items() if n in globs and n not in {
+        *(pcb.nets[i].name for i in profiled), *read_impedance_specs(pro_path_for_board(board))}}
+    if by_class:
+        from collections import Counter
+        said = Counter(by_class.values())
+        print(f"AUTOROUTE: {len(by_class)} net(s) of a net class wider than the Default class are routed at its width: "
+              + ', '.join(f'{c} {w:g} mm ({k})' for (c, w), k in sorted(said.items())), flush=True)
+        power_nets += [*by_class]
+        widths.update({n: w for n, (_c, w) in by_class.items()})
 
     return dict(layers=layers, clearance=clearance, track=track, via=via,
                 drill=drill, fine_via=fine_via, fine_drill=fine_drill,
@@ -1768,7 +1786,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
                 planes=planes, kept_pours=[] if finish else keep,
                 regions=[] if finish else regions,
-                plane_nets=plane_nets, power_nets=power_nets, power_widths=widths,
+                plane_nets=plane_nets, power_nets=power_nets, power_widths=widths, class_nets={n: c for n, (c, _w) in by_class.items()},
                 switch_nodes=switch_nodes, coil_outputs=coil_outputs, layer_costs=layer_costs, supply_layers=supply_layers,
                 parts=parts, grid=grid,
                 # the fine-pitch parts whose fanout must end every escape on
@@ -1845,7 +1863,8 @@ _WAY_PROBE = (
 def of_the_shipped(board, a, given, timing=(), given_up=()):
     """What the board the run ships says of itself, for the last lines: {'odd_angle_tracks': how many of its tracks run at
     no multiple of 45 degrees, however short, those of the board GIVEN to the run left out;
-    'thin_supplies': its supplies with no pour in tracks narrower than asked of them (rail_widths.thin_supplies);
+    'thin_supplies': its supplies with no pour, and the nets their class asks to be wide, in tracks narrower than asked of
+    them (rail_widths.thin_supplies);
     'memory', where it has a DDR: {'good': whether each byte runs on one layer with its strobe and every net arrives in time,
     'said': that in words, 'groups': net by net} (memory_report);
     'given_up', where pairs were (GIVEN_UP, [(P, N)]: route_passes, unpaired): [{'pair': [P, N], 'mm', 'side_by_side_mm'}]}.
@@ -1862,7 +1881,7 @@ def of_the_shipped(board, a, given, timing=(), given_up=()):
         groups = read(pcb, board, before={t['group']: t['farthest_ps'][0] for t in timing or ()})
         good, said = verdict(groups)
         return {'odd_angle_tracks': len(odd_angle_tracks(pcb, 0.0, before=parse_kicad_pcb(given))),
-                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board),
+                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board, set(a.get('class_nets') or ())),
                 **({'memory': {'good': good, 'said': said, 'groups': groups}} if groups else {}),
                 **({'given_up': [{'pair': list(p), 'mm': round(max(c['length_p_mm'], c['length_n_mm']), 1),
                                   'side_by_side_mm': round(c['coupled_mm'], 1)} for p, c in rows]} if rows else {})}
@@ -5269,7 +5288,7 @@ def main():
             print(f"AUTOROUTE: whether {n} is joined could not be judged: no fill model of its pour on {why}, and no KiCad to ask",
                   flush=True)
     if summary['thin_supplies']:
-        print("AUTOROUTE: supplies with no pour in tracks narrower than asked of them: " + ', '.join(
+        print("AUTOROUTE: supplies and nets of a wide class, with no pour, in tracks narrower than asked of them: " + ', '.join(
             f"{n} {r['under_mm']:g} of {r['length_mm']:g} mm under {r['asked_mm']:g} mm"
             for n, r in summary['thin_supplies'].items()), flush=True)
         places = [(n, r['asked_mm'], p) for n, r in summary['thin_supplies'].items() for p in r['places']]

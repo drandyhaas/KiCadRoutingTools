@@ -681,9 +681,9 @@ def said_places(rows, most=5):
                      for net, want, r in rows[:most]) + (f'; {len(rows) - most} more' if len(rows) > most else '')
 
 
-def thin_supplies(pcb, asked, input_file=None):
+def thin_supplies(pcb, asked, input_file=None, also=()):
     """{net: {'asked_mm', 'under_mm', 'length_mm', 'narrowest_mm', 'places'}}, the most millimetres first: the supplies of PCB
-    (list_nets.net_roles) that lie in tracks alone, no pour of theirs on it, and narrower than ASKED(name) mm, for more
+    (list_nets.net_roles), and the nets named in ALSO, that lie in tracks alone, no pour of theirs on it, and narrower than ASKED(name) mm, for more
     than one neck's length in all (pad_neck_zone_mm). Not counted is what is narrow on purpose: a neck at a pad
     (pad_neck_mm) and a branch to pads that carry no current (routing_common.power_branch_ids). 'places': narrow_places'
     rows of the net"""
@@ -692,7 +692,8 @@ def thin_supplies(pcb, asked, input_file=None):
     from routing_common import power_branch_ids
     roles = net_roles(pcb)
     poured = {z.net_id for z in pour_zones(pcb.zones) if not z.in_footprint}
-    laid = {i: [] for i, n in pcb.nets.items() if i not in poured and len(n.pads) > 2 and roles.get(n.name, (None,))[0] == 'supply'}
+    laid = {i: [] for i, n in pcb.nets.items() if i not in poured and (
+        n.name in also or len(n.pads) > 2 and roles.get(n.name, (None,))[0] == 'supply')}
     for s in pcb.segments:
         if s.net_id in laid and not getattr(s, 'graphic', False):
             laid[s.net_id].append(s)
