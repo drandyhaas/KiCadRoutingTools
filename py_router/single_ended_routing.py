@@ -5941,17 +5941,22 @@ def _keepout_gate(pcb_data):
     Built once for the keep-outs the board has: every path that is made into
     tracks asks for it, some thousands a run, and building it walks all of
     them. (Kept with the board it was built for, since a view of a part of the
-    board takes its attributes along.)"""
+    board takes its attributes along. The board is held weakly, by the gate too:
+    a view that held itself was freed by the garbage collector alone, with all
+    the obstacle maps it knew of.)"""
     if pcb_data is None:
         return None
-    of = (pcb_data, getattr(getattr(pcb_data, 'board_info', None), 'keepouts', None),
+    of = (getattr(getattr(pcb_data, 'board_info', None), 'keepouts', None),
           getattr(pcb_data, '_net_keepouts', None))
-    many = [len(its or ()) for its in of[1:]]
+    many = [len(its or ()) for its in of]
     kept = getattr(pcb_data, '_keepout_gate_kept', None)
-    if kept is None or kept[1] != many or any(a is not b for a, b in zip(kept[0], of)):
+    if (kept is None or kept[1] != many or any(a is not b for a, b in zip(kept[0], of))
+            or kept[2] and kept[2]() is not pcb_data):
+        import weakref
         from check_drc import copper_keepout_gate
-        kept = pcb_data._keepout_gate_kept = of, many, copper_keepout_gate(pcb_data)
-    return kept[2]
+        gate = copper_keepout_gate(weakref.proxy(pcb_data))
+        kept = pcb_data._keepout_gate_kept = of, many, gate and weakref.ref(pcb_data), gate
+    return kept[3]
 
 
 def _track_refused(gate, net_id, config, layer, a, b) -> str:
