@@ -353,7 +353,7 @@ class _Ground:
                 me = group[min(left)]
                 rest = left - me
                 path = self._search(self.map, router, cells(me), cells(rest)) if rest else None
-                fine = self._finer(net_id, me, rest, more) if rest and path is None else None
+                fine = self._finer(net_id, me, rest, more) if rest and path is None and self.of.finer else None
                 if path is None and fine is None:   # (no way on: a group of its own)
                     done.append(me)
                     left = rest
@@ -464,13 +464,17 @@ def _nearest(cells, others):
 
 class WaysOn:
     """...of the nets of `cache` (a run's obstacle cache: a net routed or ripped since has another entry) or, without one, of every net of the board. `stays`(): the nets
-    whose copper no later step moves, besides the protected and the poured ones. `now`: asked for the step at hand, whose clearance no retry of its own goes below"""
+    whose copper no later step moves, besides the protected and the poured ones. `now`: asked for the step at hand, whose clearance no retry of its own goes below; `as_it_is`:
+    of its search alone, at its own track and via and on its own grid, not at the finest a retry draws"""
 
-    def __init__(self, pcb_data, config, cache=None, stays=lambda: (), now=False):
+    def __init__(self, pcb_data, config, cache=None, stays=lambda: (), now=False, as_it_is=False):
         from protected_nets import cached_protection_map
         self.pcb, self.cache, self.stays = pcb_data, cache, stays
         track, via, drill, clearance = later_sizes(pcb_data, config.track_width, config.via_size, config.via_drill, config.clearance)
         clearance = config.clearance if now else clearance
+        self.finer = not as_it_is
+        if as_it_is:
+            track, via, drill, clearance = config.track_width, config.via_size, config.via_drill, config.clearance
         # (a net class that asks more than the run keeps it in the later steps too: such a net's ways are asked at its distance, others' round its copper)
         apart = {n: c for n, c in config.net_clearances.items() if c > config.clearance + 1e-9}
         self.config = replace(config, track_width=track, via_size=via, via_drill=drill, clearance=clearance, net_clearances=apart, classes_net_by_net=True, net_clearance_floor=clearance,
@@ -749,9 +753,10 @@ def stamp_held_ways(obstacles, pcb_data, config, extra_clearance=0.0):
 
 
 @contextmanager
-def _of_file(board, nets, track, via, drill, clearance, grid, own_rules=False):
+def _of_file(board, nets, track, via, drill, clearance, grid, own_rules=False, nearer=None):
     """(a board file, the config of a route pass at those sizes), to be asked about those NETS. OWN_RULES: the passes keep the board's own rules
-    (fab_tiers.keeps_board_rules, installed for this process), its distance of copper from holes too"""
+    (fab_tiers.keeps_board_rules, installed for this process), its distance of copper from holes too. NEARER: the nets of the classes that ask more
+    clearance (list_nets.classes_that_ask_more) keep it, but for these, by name, which come as near as any other; None: no class is asked about"""
     from fix_kicad_drc_settings import effective_board_edge_clearance
     from kicad_dru import install_layer_clearances, install_track_clearances
     from kicad_parser import parse_kicad_pcb
@@ -768,6 +773,11 @@ def _of_file(board, nets, track, via, drill, clearance, grid, own_rules=False):
     with rules_said.quietly():
         install_layer_clearances(config, None, board, pcb, net_keepouts=True)
         install_track_clearances(config, None, board, pcb, routed_net_ids=[i for i, n in pcb.nets.items() if n.name in nets])
+    if nearer is not None:
+        from list_nets import classes_that_ask_more
+        its = classes_that_ask_more(board, {i: n.name for i, n in pcb.nets.items() if n.name and len(n.pads) > 1})
+        asked = {n: r['clearance'] for r in its.values() for n in r['nets'] if n not in nearer}
+        config.set_net_clearances({i: asked[n.name] for i, n in pcb.nets.items() if n.name in asked}, pcb.nets, net_by_net=True)
     # (what a rule of the board keeps a net from. A region that no rule makes is let be: a later step may give it up)
     attach(pcb, [k for k in getattr(config.rules, 'net_keepouts', None) or () if k.get('rule') or k.get('edge_band')])
     with lifted(pcb):                   # (another pad's mask opening is no wall: a gap with no other way is closed through one)
@@ -865,6 +875,50 @@ def ways_from(board, nets, pairs=(), last=False, since=None, tried=False, **size
             own = {}
             if cleared(n, own):
                 out.setdefault('of', {})[pcb.nets[n].name] = own
+    return out
+
+
+def whose_distance(board, nets, **sizes):
+    """{an open net of a board file: the nets that have to come nearer}: OF WHICH NETS THE CLASS CLOSES THE LAST WAY. A net class that asks more clearance than the board's ordinary
+    nets keeps it, and an open net may stand behind such a net's distance, or its own. Each of those NETS that no class keeps apart, or that is apart with every class as near as any
+    other, is left out. First the net itself comes nearer, where it is of such a class; else those whose distance a way breaks that is found with all of them near, and
+    of these none without which the net has its way all the same"""
+    out, near = {}, set()
+    with _of_file(board, nets, nearer=(), **sizes) as (pcb, config):
+        own = dict(config.net_clearances)
+
+        def asked(these):
+            config.set_net_clearances({n: c for n, c in own.items() if n not in these}, pcb.nets, net_by_net=True)
+            return WaysOn(pcb, config, as_it_is=True)
+
+        def meets(n, these):
+            return len(asked(these).apart(n, good=False)) < 2
+
+        def broken(n):
+            """the nets whose distance the way of N breaks that it has with every class near"""
+            ways, held = asked(own), asked(())
+            if len(ways.apart(n, good=False)) > 1:
+                return None
+            paths, laid = [p for _i, _j, p in ways.stands.ways(n)[1] if p], defaultdict(lambda: ([], []))
+            for k, all_ in enumerate((pcb.segments, pcb.vias)):
+                for o in all_:
+                    laid[o.net_id][k].append(o)
+            return {n} & set(own) | {m for m in own if m != n and any(
+                _crossed(p, held.map_of([entry_of(pcb, held.config, m, *laid[m], pads=True)])) for p in paths)}
+        for n in [n for n in pcb.pads_by_net if n and pcb.nets[n].name in nets and len(pcb.pads_by_net[n]) > 1] if own else ():
+            if meets(n, near):
+                continue
+            these = {n} if n in own and meets(n, near | {n}) else broken(n)
+            if these is None:
+                continue
+            these -= near
+            if not meets(n, near | these):
+                these = set(own) - near
+            for m in sorted(these - {n}, key=lambda m: pcb.nets[m].name) if len(these) > 1 else ():
+                if meets(n, near | these - {m}):
+                    these.discard(m)
+            near |= these
+            out[pcb.nets[n].name] = sorted(pcb.nets[m].name for m in these)
     return out
 
 

@@ -1087,11 +1087,16 @@ Use the printed flags as-is:
   ordinary nets are asked is the Default class's clearance, or what more than half of the
   nets to be routed are asked by their classes, where that is more; from a tenth over it
   on a class asks more.) Every step
-  names it, the pours stand off by it, and the project keeps it. A net that stays open
-  at that distance is routed once more without it, after every finer size has failed:
-  the same `route.py` step with `--net-clearances FILE`, a JSON map of that class's nets
-  to the step's own clearance (what `autoroute.py` does as its last rung, `classes`), and
-  is then named in your report with how near it comes and beside what. Widths: with `--track-width` omitted
+  names it, the pours stand off by it, and the project keeps it. Where a net stays open for
+  that distance, its own or that of a net beside its way, a few places must not cost a whole
+  rung. After the passes at the first sizes, in this order, each from the best board so far:
+  one pass at the next finer size, the class kept; one pass at the board's own sizes with
+  those nets alone nearer, `route.py` with `--net-clearances FILE`, a JSON map of them to the
+  step's own clearance and of every other net of such a class to its class's; the finer size
+  for the whole board; and last every net of such a class at the step's clearance.
+  `autoroute.py` does it so (`route_nearer`, `route_classes`; `ways_on.whose_distance` names
+  the nets), and with `--finish` it does so on a board you have routed yourself. Name each
+  such net in your report with how near it comes and beside what. Widths: with `--track-width` omitted
   each net routes at its own class width, but an explicit `--track-width`
   applies to every net, so carry a class that needs a wider track (current,
   impedance) through `--power-nets`/`--power-nets-widths` or `--impedance`.

@@ -16,6 +16,10 @@ said a word. Such a class is a statement about its nets (fab_tiers.asks_more), a
    are the parts' own; a class whose nets all keep it is said to be kept.
 3. The chain on a board with a slot between two walls. Wide enough: the net goes through at its class's 0.8 mm. Too narrow for that: it
    goes through all the same, nothing is open, the last lines name it, and the project keeps the class, so that KiCad shows the places.
+   A FEW PLACES DO NOT COST A WHOLE RUNG: that net alone comes nearer, in one pass at the first sizes (route_nearer); another net of the class
+   that has its room keeps the distance, and no finer size is tried.
+4. Whose distance closes an open net's way (ways_on.whose_distance): its own; that of a net beside its way, and of two such the one it passes;
+   none where it has its way all the same, or none with every class near.
 """
 import json
 import os
@@ -25,7 +29,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router')]
 import autoroute as A  # noqa: E402
 
 BAD, N = [], [0]
@@ -119,12 +123,13 @@ def words():
 
 
 def board(path, slot):
-    """two walls of locked track with SLOT mm between them on both layers; HV1, of a class at 0.8 mm, has a pad on either side, N1 both on one"""
+    """two walls of locked track with SLOT mm between them on both layers; HV1, of a class at 0.8 mm, has a pad on either side, HV2 of that class and the others both on one"""
     walls = [(0.6, 4.0 - slot / 2 - 0.1, 2), (4.0 + slot / 2 + 0.1, 7.4, 3)]
-    pads = [('R1', 3, 4, 1, 'HV1'), ('R2', 17, 4, 1, 'HV1'), ('R3', 3, 2, 4, 'N1'), ('R4', 7, 2, 4, 'N1')]
+    pads = [('R1', 3, 4, 1, 'HV1'), ('R2', 17, 4, 1, 'HV1'), ('R3', 3, 2, 4, 'N1'), ('R4', 7, 2, 4, 'N1'), ('R5', 13, 6.5, 5, 'HV2'), ('R6', 18, 6.5, 5, 'HV2'),
+            ('R7', 13, 1, 6, 'N2'), ('R8', 18, 1, 6, 'N2'), ('R9', 3, 6.5, 7, 'N3'), ('R10', 7, 6.5, 7, 'N3')]
     out = ['(kicad_pcb (version 20241229) (generator "t") (general (thickness 1.6)) (paper "A4")',
            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (1 "F.Mask" user) (3 "B.Mask" user) (25 "Edge.Cuts" user))',
-           '(setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "HV1") (net 2 "W1") (net 3 "W2") (net 4 "N1")',
+           '(setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "HV1") (net 2 "W1") (net 3 "W2") (net 4 "N1") (net 5 "HV2") (net 6 "N2") (net 7 "N3")',
            '(gr_rect (start 0 0) (end 20 8) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))']
     out += [f'(footprint "p:{r}" (layer "F.Cu") (at {x} {y}) (property "Reference" "{r}" (at 0 0) (layer "F.SilkS"))'
             f' (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net {i} "{n}")))' for r, x, y, i, n in pads]
@@ -148,8 +153,9 @@ def chain(td, name, slot):
         raise SystemExit('BROKEN TEST: the chain ended without a board\n' + (r.stdout + r.stderr)[-2000:])
     with open(out[:-9] + 'kicad_pro') as fh:
         project = json.load(fh)
-    return json.loads(said[-1]), [ln for ln in r.stdout.splitlines() if ln.startswith('AUTOROUTE: net class HV asks')], {
-        c['name']: c['clearance'] for c in project['net_settings']['classes']}
+    steps = [json.loads(ln[16:]) for ln in r.stdout.splitlines() if ln.startswith('AUTOROUTE_STEP: ')]
+    return dict(json.loads(said[-1]), passes=[q['tag'] for q in steps if q.get('state') == 'done' and q['tag'].startswith('route')]), [
+        ln for ln in r.stdout.splitlines() if ln.startswith('AUTOROUTE: net class HV asks')], {c['name']: c['clearance'] for c in project['net_settings']['classes']}
 
 
 def runs():
@@ -162,12 +168,39 @@ def runs():
         check('3. too narrow: nothing open either, the net named with how near it stands, the project keeps the class',
               s['open'] == 0 and [q.get('net') for q in near] == ['HV1'] and 0.1 <= near[0]['nearest_mm'] < 0.8 and len(lines) == 1 and 'HV1' in lines[0]
               and project['HV'] == 0.8, (s['open'], near, lines, project))
+        check('3. ...in one pass for that net alone, no finer size tried', 'route_nearer' in s['passes'] and not [q for q in s['passes'] if q.startswith(('route_floor', 'route_classes'))], s['passes'])
+
+
+def whose():
+    import contextlib
+    import io
+    from ways_on import whose_distance
+    sizes = dict(track=0.127, via=0.45, drill=0.2, clearance=0.127, grid=0.1)
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, 'b.kicad_pcb')
+
+        def ask(slot, *more, nets=('HV1',)):
+            """the answer for a board with that slot, the walls drawn on to the board's edges, N1's second pad beyond them and MORE tracks (x, y0, y1, net, layer) on it"""
+            board(path, slot)
+            more += tuple((10.0, a, b, i, la) for la in ('F.Cu', 'B.Cu') for a, b, i in ((0.1, 0.7, 2), (7.3, 7.9, 3)))
+            with open(path) as fh:
+                text = fh.read().replace('(at 7 2)', '(at 13 2)')
+            with open(path, 'w') as fh:
+                fh.write(text.rstrip()[:-1] + ''.join(f'(segment (start {x} {a}) (end {x} {b}) (width 0.2) (layer "{la}") (net {i}))\n' for x, a, b, i, la in more) + ')')
+            with contextlib.redirect_stdout(io.StringIO()):
+                return whose_distance(path, list(nets), **sizes)
+        check('4. its own distance', ask(1.0) == {'HV1': ['HV1']}, ask(1.0))
+        check('4. none where the net has its way at its distance, nor where it has none with every class near', ask(2.0) == {} and ask(0.2) == {}, (ask(2.0), ask(0.2)))
+        # (a track of the class's other net in the middle of the slot, on both layers: room beside it, but not at 0.8 mm)
+        got = ask(2.0, *((10.0, 3.9, 4.1, 5, la) for la in ('F.Cu', 'B.Cu')), nets=('N1',))
+        check('4. that of a net beside the way of an ordinary one', got == {'N1': ['HV2']}, got)
 
 
 if __name__ == '__main__':
     measure()
     rungs()
     words()
+    whose()
     runs()
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     sys.exit(1 if BAD else 0)

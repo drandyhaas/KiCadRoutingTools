@@ -3475,8 +3475,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (`route_floor`, or `route_least` with `--board-rules`), and on a board with a net
    class that asks more than the board's ordinary nets one after them all, `route_classes`: the
    finest sizes again, the nets of such classes no farther off than any other
-   (`--net-clearances`). What closes only there is named in the last lines, how near it
-   comes and beside what (`nearer_than_class` in the summary). Each begins with a pass
+   (`--net-clearances`). Before the whole board goes to a finer size those nets alone come
+   nearer whose distance closes an open net's way, its own or that of a net beside it
+   (`route_nearer`): one pass from the best board at its own sizes, for which
+   `ways_on.whose_distance` names the nets in seconds. Every other net of such a class
+   keeps its distance. What closes only so is named in the last lines, how near it
+   comes and beside what (`nearer_than_class` in the summary). Each rung begins with a pass
    from the best board so far (`route_floor_on`), where one of the nets still open has
    a way there at these sizes (`ways_on.ways_from`, asked in seconds): the pass joins it
    in the time of a second pass, and every other net keeps the wider sizes. After one

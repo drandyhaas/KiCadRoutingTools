@@ -230,6 +230,7 @@ import argparse
 import collections
 import contextlib
 import fnmatch
+import hashlib
 import io
 import json
 import math
@@ -2293,6 +2294,10 @@ class ChainEvents:
         """Chain.ways_from, likewise"""
         return {'way': [], 'without': [], 'ground': {}}
 
+    def whose_distance(self, board, nets, sizes):
+        """Chain.whose_distance, likewise"""
+        return {}
+
     def plan_leaves(self, board, args):
         """Chain.plan_leaves, likewise"""
 
@@ -2465,6 +2470,12 @@ class Chain(ChainEvents):
         fails"""
         self.say('Which of the open nets have a way on the best board...')
         return self._ways('ways_from', board, [list(nets), [list(p) for p in pairs], last, since, tried], sizes) or {'way': [], 'without': [], 'ground': {}}
+
+    def whose_distance(self, board, nets, sizes):
+        """{one of NETS, open on BOARD: the nets of the net classes that ask more whose distance closes its way at SIZES} (ways_on.whose_distance); {} where the
+        question fails"""
+        self.say('Whose distance keeps the open nets from their way...')
+        return nets and self._ways('whose_distance', board, [list(nets)], sizes) or {}
 
     def pairs_to_give_up(self, board, pairs, since):
         """[(P, N)]: of the PAIRS those that may be taken up whole on BOARD: laid by the pair step alone -- no track of theirs on the board SINCE,
@@ -2691,12 +2702,14 @@ def _rules_args(a, clearance=None):
     return ['--clearance-ceiling', str(c)] + (['--net-clearances', a['classes_cut']] if a.get('classes_cut') else [])
 
 
-def cut_classes(a, clearance, work):
-    """The file (--net-clearances) that has the nets of A's 'classes_apart' routed at CLEARANCE, no farther off than any other: for
-    what would not close at the distance their classes ask. The project keeps the classes, so KiCad shows each place"""
-    path = os.path.join(work, f'classes_at_{clearance:g}.json')
+def cut_classes(a, clearance, work, nets=True):
+    """The file (--net-clearances) that has NETS (True: every one) of A's 'classes_apart' routed at CLEARANCE, no farther off than any other, and the
+    rest of them at their class's: for what would not close at the distance their classes ask. The project keeps the classes, so KiCad shows each place"""
+    at = {n: clearance if nets is True or n in nets else r['clearance'] for r in a['classes_apart'].values() for n in r['nets']}
+    named = '' if nets is True else '_' + hashlib.sha1('\n'.join(sorted(nets)).encode()).hexdigest()[:8]
+    path = os.path.join(work, f'classes_at_{clearance:g}{named}.json')
     with open(path, 'w', encoding='utf-8') as fh:
-        json.dump({n: clearance for r in a['classes_apart'].values() for n in r['nets']}, fh, indent=1)
+        json.dump(at, fh, indent=1)
     return path
 
 
@@ -2881,11 +2894,19 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, by_itse
            f".kicad_dru clearance rule keeps apart first, then the other nets"
            if a.get('route_groups') else ''))
     rungs = size_rungs(a)
+    def nearer_row():
+        row(NEARER, 'route', "route the nets still open from the best board, the nets of a net class nearer whose distance closes their way",
+            "only where an open net has a way without that distance (ways_on.whose_distance): those nets alone come as near as any other, every other net of such a "
+            'class keeps its distance and all keep their sizes; the last lines name them', optional=True)
     for k, (r, tags) in enumerate(zip(route_rungs(a), route_tags(a))):
+        if k == 1 and r.get('cut'):
+            nearer_row()
         if k:
             row(on_tag(tags), 'route', f"route the nets still open at the {r['name']} sizes ({rung_text(r)}), from the best board so far",
                 'only where one of them has a way there, as it stands or with the tracks that shut it in taken up round its pad and '
                 'planned together with it (ways_on.ways_from); every other net keeps the wider sizes', optional=True)
+            if k == 1 and a.get('classes_apart') and not r.get('cut'):
+                nearer_row()
             row(tags[0], 'route',
                 f"route every net again at the {r['name']} sizes ({rung_text(r)})",
                 'only while nets stay open after the wider sizes; from the board '
@@ -4223,7 +4244,8 @@ def rung_costs(a, rung, layers, costs):
 def rung_text(r):
     """A rung's sizes as the plan and the log say them"""
     return f"{r['clearance']:g} mm clearance, {r['track']:g} mm track" + (f", via {r['via']:g}/{r['drill']:g}" if r.get('via') else '') + (
-        ", the net classes that ask more than the board's ordinary nets at that clearance too" if r.get('cut') else '')
+        ", the net classes that ask more than the board's ordinary nets at that clearance too" if r.get('cut') is True else
+        f", {len(r['cut'])} net(s) of such net classes at that clearance too" if r.get('cut') else '')
 
 
 def route_tags(a):
@@ -4237,6 +4259,7 @@ def route_tags(a):
     return out
 
 
+NEARER = 'route_nearer'                        # the pass with the nets alone whose class's distance closes an open net's way no farther off than any other (route_passes)
 LAST_PASSES = ('route_on', 'route_last')       # the passes from the best board once every other is done (route_passes; a second of a kind: '.._n2')
 UNPAIRED = 'route_unpaired'                    # ...and the one after them, a pair given up whole
 
@@ -4378,7 +4401,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     def base_for(r, alone=()):
         b = ['{IN}', '{OUT}', '--nets', '*', '--no-bga-zones',
-             *_rules_args({**a, 'classes_cut': cut_classes(a, r['clearance'], ch.work)} if r.get('cut') else a, r['clearance']),
+             *_rules_args({**a, 'classes_cut': r.get('cut') and cut_classes(a, r['clearance'], ch.work, r['cut'])}, r['clearance']),
              '--track-width', str(r['track']),
              '--via-size', str(r.get('via', a['via'])), '--via-drill', str(r.get('drill', a['drill'])),
              '--grid-step', str(a['grid'])]
@@ -4444,6 +4467,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     def skip_from(k, i, why):
         """Skip rung K's passes from I on, and every later one."""
+        if a.get('classes_apart'):
+            ch.skip(NEARER, why)
         for j in range(k, len(tags)):
             for tag in ([on_tag(tags[j])] if j > max(k, 0) else []) + tags[j][i if j == k else 0:]:
                 ch.skip(tag, why)
@@ -4557,8 +4582,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             return False
         if best is None or best[0] is None or _improves(g, best[0]):
             best = (g, out)
-            if a.get('classes_apart') and (tag.startswith('route_classes') or tag.startswith((*LAST_PASSES, UNPAIRED))):
-                a['classes_cut'] = cut_classes(a, rungs[-1]['clearance'], ch.work)       # (every step after it too: the board has copper inside)
+            if a.get('classes_apart'):           # (every step after it too: the board has copper inside)
+                r = made.get(out) or {}
+                a['classes_cut'] = r.get('cut') and cut_classes(a, r['clearance'], ch.work, r['cut'])
             ch.accept(out)
             ch.end_step(result=f"{g['open']} open, {g['drc']} DRC: best so far",
                         grade=g, kept=True)
@@ -4569,6 +4595,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                f"sizes, not above {os.path.basename(best[1])}",
                         grade=g, kept=False)
         return True
+    made = {}                          # ({a board: the sizes of the pass that laid it, with the nets of a net class that came nearer for it, or for one it goes on from})
     tried = {}                         # ({a board a pass went on from, the sizes, what was taken up for it (laid_from's KEY): whether it ended by its own plan})
     given_up = ch.given_up = {}        # ({a board: the pairs (P, N) taken up whole for it, or for one it goes on from})
     # (the board that has no track of the chain's: what it has as well is not taken up)
@@ -4594,9 +4621,13 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     def ways(r, g0, board, laid=(), last=False, left=False):
         """What ch.ways_from says of the nets open on BOARD, graded G0, at R's sizes"""
-        return ch.ways_from(board, g0['open_nets'], laid, dict(
-            track=r['track'], clearance=r['clearance'], via=r.get('via', a['via']), drill=r.get('drill', a['drill']), grid=a['grid'],
-            **({'own_rules': True} if a.get('board_rules') else {})), last, since, left)
+        cut = r.get('cut')
+        return ch.ways_from(board, g0['open_nets'], laid, dict(asked_at(r), **({'nearer': list(cut or ())} if a.get('classes_apart') and cut is not True else {})), last, since, left)
+
+    def asked_at(r):
+        """R's sizes as the questions of ways_on take them"""
+        return dict(track=r['track'], clearance=r['clearance'], via=r.get('via', a['via']), drill=r.get('drill', a['drill']), grid=a['grid'],
+                    **({'own_rules': True} if a.get('board_rules') else {}))
 
     def grounds(g0, board, got, args, alone, key):
         """THE GROUND TO CLEAR on BOARD, graded G0, for a pass with ARGS, {net: [(x, y)]} (GOT: ways' answer): that of all the shut-in nets at once, and where that pass has
@@ -4636,7 +4667,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     def key_of(r, board, without=()):
         """... for a pass from BOARD at R's sizes, those stretches of pairs taken up as well"""
-        return lambda ground: (board, r['track'], r['clearance'], r.get('via'), bool(r.get('cut')), json.dumps([list(without), ground]))
+        return lambda ground: (board, r['track'], r['clearance'], r.get('via'), json.dumps([r.get('cut'), list(without), ground]))
 
     def row_tag(row):
         """(the tag of the next pass under the planned ROW, the row it is shown under where that is not its own)"""
@@ -4652,6 +4683,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             ch.skip(row, 'there is no graded board to go on from')
             return None
         g0, board = best
+        nearer = (made.get(board) or {}).get('cut')          # (what came nearer on that board stays so)
+        if nearer and r.get('cut') is not True:
+            r = dict(r, cut=True if nearer is True else sorted({*nearer, *(r.get('cut') or ())}))
         got = ways(r, g0, board, whole(board), last, left)
         gives, key, before = bool(got['without'] or got['ground']), key_of(r, board, got['without']), 'a pass at these sizes went on from there before'
         had = tried.get(key(got['ground']))
@@ -4677,6 +4711,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         out, tag = laid_from(g0, on, got, later(r), row, g0['open'], alone, key)
         if not tag:
             ch.skip(row, before)
+        made[out] = r
         g = graded(out) if out else None
         if g is None or not kept(g, out, tag, (g0, board), fewer=bool(got['without'])):
             return None
@@ -4684,6 +4719,22 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         if board in given_up:
             given_up[out] = given_up[board]
         return g
+
+    def come_nearer():
+        """A FEW PLACES DO NOT COST A WHOLE RUNG. A net class that asks more clearance than the board's ordinary nets keeps it, and a net may stay open for it: its own
+        distance, or that of a net beside its way. Before the whole step is routed again at a finer size, those nets alone come as near as any other (ways_on.whose_distance:
+        without whose distance the open nets have their way), at the sizes of the best board, in one pass from there. On two boards that took one net and two nets nearer and
+        12 and 36 s; every finer size and then every net of every such class came to 6 and 4 nets nearer and some 400 and 650 s. What stays open has the finer sizes, and in the
+        end all such classes nearer"""
+        if best is None or best[0] is None:
+            return ch.skip(NEARER, 'there is no graded board to go on from')
+        r = made.get(best[1]) or rungs[0]
+        its = ch.whose_distance(best[1], best[0]['open_nets'], asked_at(r))
+        for n, theirs in its.items():
+            print(f"  {n}: a way where {', '.join('it' if m == n else m for m in theirs)} come(s) nearer than the net class asks", flush=True)
+        if not its:
+            return ch.skip(NEARER, "no open net waits for a net class's distance alone")
+        goes_on(dict(r, name='nearer', cut=sorted({m for theirs in its.values() for m in theirs})), NEARER)
 
     def unpaired(r):
         """THE LAST OF ALL, from a board without one of the pairs the pair step laid, whole, its two nets routed as single ones. Which, the plan of the pass says
@@ -4730,6 +4781,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 f"{'/'.join(p)}: a net is open after every pass, and without this pair the plan leaves {n_} open for {g0['open']}; the last pass goes on from "  # noqa: B023
                 f"{os.path.basename(board)} without it, its nets routed as singles"))                                                                      # noqa: B023
             out = route_pass(args(p), tag, g0['open'], parent)
+            made[out] = r
             g = graded(out) if out else None
             if g is not None and kept(g, out, tag, on, fewer=True):
                 ch.starts.append((g, out))
@@ -4760,12 +4812,16 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             done = True
             break
         if k:
+            if k == 1 and r.get('cut'):
+                come_nearer()
             # first from the best board: one that joins half of the open nets or more is followed by another
             row = on_tag(tags[k])
-            while True:
+            while not (best and best[0]) or best[0]['open']:
                 was = best[0]['open'] if best and best[0] else 0
                 if not (goes_on(r, row) or goes_on(r, row, left=True)) or 2 * best[0]['open'] > was or not best[0]['open']:
                     break
+            if k == 1 and a.get('classes_apart') and not r.get('cut') and best and best[0] and best[0]['open']:
+                come_nearer()
             if best and best[0] and not best[0]['open']:
                 skip_from(k, 0, 'no open net left')
                 done = True
@@ -4807,6 +4863,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 ch.cur = on[1] if on else ch.cur
                 tag, parent = row_tag(passes[i])
                 out = route_pass(args, tag, fewer, parent)
+            made[out] = r
             if ch.last_iterations is not None:
                 spent = (spent or 0) + ch.last_iterations
                 if first is None:
