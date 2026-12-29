@@ -243,9 +243,9 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
                     seg_index[(s.layer, cx, cy)].append(s)
 
         def in_its_own_via(s):
-            """whether both ends of S lie on one via of the net, and neither leads anywhere else. What ends at the same point lies on
-            that via itself, where the point is a quarter of the track's width inside its copper. What leads another track on to the
-            via's very middle is none: the last look draws it, and KiCad measures a length by it"""
+            """whether both ends of S lie on one via of the net, and neither leads anywhere else. A track that ends in the copper at
+            one of them lies on that via itself, where its end is a quarter of the width inside the via's. What leads another
+            track on to the via's very middle is none: the last look draws it, and KiCad measures a length by it"""
             half = (s.width or 0.0) / 2.0
             if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) > ring_most + 2 * half:
                 return False
@@ -256,7 +256,12 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
                 if any(math.hypot(a[0] - v[0], a[1] - v[1]) <= VIA_CENTRE_TOL and degree[b[2]] > 1 for a, b in (ends, ends[::-1])):
                     continue
                 others = [w for w in via_pts if w is not v]
-                if not any(degree[k] > 1 and math.hypot(x - v[0], y - v[1]) > v[2] / 2.0 - half / 2.0
+
+                def leads_on(x, y):
+                    return any(math.hypot(a - x, b - y) <= half + (o.width or 0.0) / 2.0 and math.hypot(a - v[0], b - v[1]) > v[2] / 2.0 - half / 2.0
+                               for cx in (-1, 0, 1) for cy in (-1, 0, 1) for o in seg_index.get((s.layer, int(x // _CELL) + cx, int(y // _CELL) + cy), ())
+                               if o is not s for a, b in ((o.start_x, o.start_y), (o.end_x, o.end_y)))
+                if not any(leads_on(x, y)
                            or _point_anchored(x, y, s.layer, others, pad_pts, seg_index, _CELL, s, tol, fills=fills)
                            or fill_anchor is not None and fill_anchor(x, y, s.layer) for x, y, k in ends):
                     return True

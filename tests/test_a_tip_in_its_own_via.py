@@ -7,7 +7,7 @@ A fan-out leads a line out of its pin to a via, and a tip of 0.4 mm on from ther
 and the tip was read as anchored at both ends: it held the via, the via the line, and a board shipped with 8 mm of them on a crystal's net.
 
 1. the tip from the via's middle to its rim is taken out, and one that lies within the ring from edge to edge;
-2. not one that leads a track on: from its end at the rim another goes on to a pad;
+2. not one that leads a track on: from its end at the rim another goes on to a pad, or from 0.014 mm beside it;
    nor one that leads a track, whose end lies in the ring, to the via's middle, where the last look draws it;
 3. nor one that ends on a pad there, or in another via's ring;
 4. WHOLE: route.py on a board with such an escape beside a route that joins the net: escape, via and tip are gone, the net is joined."""
@@ -44,6 +44,8 @@ def main():
     check('1. one across the ring goes', gone([line, across]) == [1], gone([line, across]))
     lane, far = make_seg(5, 5.4, 5, 9, layer='B.Cu'), make_pad(1, 5, 9, num='2', layers=('B.Cu',))
     check('2. one that leads a track on stays', gone([line, tip, lane], pads=(pad, far)) == [], gone([line, tip, lane], pads=(pad, far)))
+    beside = make_seg(5.01, 5.41, 5, 9, layer='B.Cu')
+    check('2. one that leads a track on a hair beside its end stays', gone([line, tip, beside], pads=(pad, far)) == [], gone([line, tip, beside], pads=(pad, far)))
     ends, lead = make_seg(5, 5.1, 5, 9, layer='B.Cu'), make_seg(5, 5, 5, 5.1, layer='B.Cu')
     check("2. one that leads a track to the via's middle stays", gone([line, ends, lead], pads=(pad, far)) == [], gone([line, ends, lead], pads=(pad, far)))
     near = make_pad(1, 5, 5.7, num='2', layers=('B.Cu',))
