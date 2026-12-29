@@ -515,7 +515,7 @@ def give_way(state, diff_pair_ids_to_route) -> int:
     from contextlib import contextmanager
     from geometry_utils import stretch
     from pcb_modification import bump_copper_epoch
-    from ways_on import shut_in_by
+    from ways_on import asker, shut_in_by
     pcb_data, taken = state.pcb_data, 0
 
     def lay(segments, vias, nets):
@@ -553,8 +553,8 @@ def give_way(state, diff_pair_ids_to_route) -> int:
         if result is None or result is not state.routed_results.get(own[1]):
             return []
         cut = in_question(pair, result, near)
-        return shut_in_by(state, pair, result, lambda: away(committed_net_ids(result, own), cut)) if cut else []
-    laid = {n: k for k, n in enumerate(state.routed_net_ids)}
+        return shut_in_by(state, pair, result, lambda: away(committed_net_ids(result, own), cut), known) if cut else []
+    laid, known = {n: k for k, n in enumerate(state.routed_net_ids)}, {}
     while True:
         its = [(freed(pair), laid.get(pair.p_net_id, -1), pair_name, pair) for pair_name, pair in diff_pair_ids_to_route]
         free, _k, pair_name, pair = max(its, key=lambda q: (len(q[0]), q[1]), default=([], 0, '', None))
@@ -581,6 +581,9 @@ def give_way(state, diff_pair_ids_to_route) -> int:
             return taken
         for nid, nm in ((pair.p_net_id, pair.p_net_name), (pair.n_net_id, pair.n_net_name)):
             state.diff_pair_single_ended_nets[nid] = nm
+        # (copper taken up shuts in no net but one whose own it was: any other that had a way has it, and is not asked again)
+        own, net = committed_net_ids(result, (pair.p_net_id, pair.n_net_id)), asker(state).net
+        known = {n: at for n, at in known.items() if not at and net(n) not in own}
         record_pair_diag(state, pair_name, outcome=None if part else 'deferred', reason='shuts-others-in', stage='give-way',
                          blocking_nets=names)
         print(f"  {pair_name}: the stretch of it round {len(near)} pad(s) taken up again: it kept {', '.join(names)} from the only "

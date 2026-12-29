@@ -26,7 +26,7 @@ small made-up board, a walled lane with a stub's end in it:
 10. AT THE END OF THE RUN a pair that still keeps a net from its only way for good gives way: with the stretch of it round the pads that
    stand shut in where that is enough, the rest of it staying, else it is taken up again, its own two nets left to the
    single-ended follow-up; one that leaves the net a way, or beside copper that a later step lays again, or whose own copper does not
-   give the way back, stays as it was laid;
+   give the way back, stays as it was laid; a net near several pairs is asked once as the board stands, for all of them;
 11. A PIN OF A NET WITH A POUR that no via hangs on yet has to come out of its pocket, or neither the pour nor a tap gets to it: a pair laid
    round it, too near for a via beside it, shuts it in for good, and is asked for another way and taken up for it like for any net. One with
    room for a via does not; nor is asked for a pin with a via of its net, one that what a later step takes up shuts in, or that stood shut in.
@@ -339,11 +339,11 @@ import diff_pair_loop as DL  # noqa: E402
 from routing_state import RoutingState  # noqa: E402
 
 
-def at_the_end(segments, more=(), vias=(), walls_stay=True):
-    """(the pairs taken up, whether the copper is on the board, the state, what was said) at the end of a run whose one pair laid `segments`, with the copper `more`"""
+def at_the_end(segments, more=(), vias=(), walls_stay=True, names=('X',), second=()):
+    """(the pairs taken up, whether the copper is on the board, the state, what was said) at the end of a run whose one pair laid `segments`, with the copper `more`; a `second` one laid that"""
     b = board(segments=[*more], more=[pad(ref, x, y, net) for ref, x in (('U9', 7), ('J9', 12)) for y, net in ((8, 3), (9, 4))])
     b._protection_map_memo = {'WALL': 'bus'} if walls_stay else {}
-    b.segments += segments
+    b.segments += [*segments, *second]
     laid = {'new_segments': list(segments), 'new_vias': list(vias)}
     st = RoutingState(pcb_data=b, config=config())
     st.net_obstacles_cache = precompute_all_net_obstacles(b, [n for n, ps in b.pads_by_net.items() if len(ps) > 1], st.config, extra_clearance=0.0)
@@ -352,9 +352,11 @@ def at_the_end(segments, more=(), vias=(), walls_stay=True):
     st.routed_net_ids += [3, 4]
     st.routed_results.update({3: laid, 4: laid})
     st.diff_pair_by_net_id.update({n: ('X', PAIR) for n in (3, 4)})
+    if second:
+        st.routed_results.update(dict.fromkeys((7, 8), {'new_segments': list(second), 'new_vias': []}))
     was = [(s.layer, s.start_x, s.start_y, s.end_x, s.end_y, s.net_id) for s in b.segments]
     with contextlib.redirect_stdout(io.StringIO()) as said:
-        n = DL.give_way(st, [('X', PAIR)])
+        n = DL.give_way(st, [(name, PAIR) for name in names] + [('SECOND', DiffPairNet('SECOND', 7, 8, 'ROOMS', 'RING'))] * bool(second))
     return n, all(any(s is t for t in b.segments) for s in segments), st, said.getvalue(), was == [(s.layer, s.start_x, s.start_y, s.end_x, s.end_y, s.net_id) for s in b.segments]
 
 
@@ -367,6 +369,20 @@ check('10. ...one that leaves it a way stays', (n, there, same, said) == (0, Tru
 check('10. ...and one beside other copper that a later step lays again', at_the_end(CUTS['new_segments'], walls_stay=False)[:2] == (0, True))
 n, there, st, said, same = at_the_end(CUTS['new_segments'], more=[seg(6.5, 4.8, 6.5, 5.2, 2)])
 check('10. ...and one whose copper is not all that stands in the way, the board as it was', (n, there, same) == (0, True, True) and st.routed_results[3] is st.routed_results[4] and len(st.results) == 1, (n, there, same, said))
+
+asks, apart = [], WO.WaysOn.apart
+WO.WaysOn.apart = lambda self, net_id, *a, **k: (asks.append(self.called(net_id)), apart(self, net_id, *a, **k))[1]
+try:
+    clear, asked_clear = at_the_end(CLEAR['new_segments'], names=('X', 'Y', 'Z'))[:2], list(asks)
+    asks.clear()
+    given, asked_given = at_the_end(CUTS['new_segments'], names=('X', 'Y', 'Z'))[:2], list(asks)
+    asks.clear()
+    other, asked_other = at_the_end(CUTS['new_segments'], second=[seg(5, 9.6, 14, 9.6, 7), seg(5, 9.8, 14, 9.8, 8)])[:2], list(asks)
+finally:
+    WO.WaysOn.apart = apart
+check('10. a net near three pairs is asked once as the board stands, not once a pair', clear == (0, True) and len(asked_clear) == len(set(asked_clear)) > 0, (clear, asked_clear))
+check('10. ...and one shut in once more for each of them, without that one\'s copper', given == (1, False) and asked_given.count('STUB') == 1 + 3, (given, asked_given))
+check('10. ...and the nets whose own copper was taken up are asked anew', other == (1, False) and 'N' in asked_other[:5] and {'P', 'N'} <= set(asked_other[5:]) and 'WALL' not in asked_other[5:], (other, asked_other))
 
 # ---- 11: the pin R4.1 at (4, 14); its net has a pour on the other layer
 def round_(r, net=3):

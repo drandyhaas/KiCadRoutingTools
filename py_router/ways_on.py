@@ -1015,14 +1015,16 @@ def nets_cut_apart(state):
     return {asker(state).called(n): {'by': by, 'why': why} for n, (by, why) in told.items() if len(asker(state).apart(n, afresh=True)) > 1}
 
 
-def shut_in_by(state, pair, result, away):
+def shut_in_by(state, pair, result, away, known=None):
     """[(a net, in words, the pads of its that stand shut in)]: THE NETS THAT NO LATER STEP JOINS, as the board stands, and one would without the route `result` that a pair of the run has, or the
     stretch of it in question, of those near it: a piece of theirs
     stands in a pocket past what none moves, on the rescue's finer grid too. `away`(): the context in which that copper is off the board. None of them is a net that other
     copper keeps from its way as well, an escape of a net still to be routed: later steps lay such copper again, and joined nets that stood so. Nor one with two pieces in
-    two rooms that do not meet: a step that lays a track off every grid has joined two such"""
+    two rooms that do not meet: a step that lays a track off every grid has joined two such.
+    `known`: {net: its pads that stand shut in} as the board stands, for a caller that asks of one pair after the other: a net near ten of them has the one answer"""
     if not state.net_obstacles_cache:
         return []
+    known = {} if known is None else known
     ways, (segments, vias) = asker(state), _copper(result)
 
     def shut(n):
@@ -1030,8 +1032,9 @@ def shut_in_by(state, pair, result, away):
     # (no pair is still to come: the stubs of one that was given up are a single's now, like any escape)
     stays, ways.stays = ways.stays, lambda: {n for n, r in state.routed_results.items() if not (r or {}).get('se_member_fallback')}
     try:
-        near = [(n, shut(n)) for n in ways.near(segments, vias, {pair.p_net_id, pair.n_net_id, *(o.net_id for o in (*segments, *vias))})]
-        near = [(n, at) for n, at in near if at]
+        near = ways.near(segments, vias, {pair.p_net_id, pair.n_net_id, *(o.net_id for o in (*segments, *vias))})
+        known.update((n, shut(n)) for n in near if n not in known)
+        near = [(n, known[n]) for n in near if known[n]]
         if near:
             with away():
                 near = [(n, at) for n, at in near if not shut(n)]
