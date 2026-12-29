@@ -72,6 +72,7 @@ A `+` and a `-` are how the poles of a supply are called as well. Laid as a pair
 - a battery, a relay or a loudspeaker stands on them, or they are called a battery's (`BAT+`, `PACK-`, `CELL2+`),
 - they come from two numbered outputs of one driver (`OUT1` and `OUT2`): a motor's or a coil's winding; the driver of a pair names the side on its pins (`OUT+`, `TXP`),
 - a capacitor lies across the two and only one other part stands on them: a chip's own capacitor, of a charge pump for instance,
+- a resistor of an ohm and less joins the two: they are the two sides of one that a [current is measured by](current-sense-lines.md) (`IN+` and `IN-` of a supply),
 - their pins hold a level each: `VRP` / `VRN`, by which a bank of an FPGA calibrates its outputs, and `FBP` / `FBN`, by which a converter senses its own,
 - they are the two ends of a crystal.
 

@@ -4,7 +4,7 @@
   python3 tests/test_board_pairs.py
 
 1. THE NAMES tell a pair, less the couples that are none for all their names: the poles of a supply or a battery, the two ends of a chip's own capacitor,
-   of a crystal, of a loudspeaker, of a motor, what a relay switches, two pins that hold a level each. The reason is given. A pair whose pins only look alike stays one.
+   of a resistor a current is measured by, of a crystal, of a loudspeaker, of a motor, what a relay switches, two pins that hold a level each. The reason is given. A pair whose pins only look alike stays one.
 2. NAMES AND PINS together tell one where the sign stands inside the names; names alone do not. A clock and its complement, CK and ~{CK}, are one.
 3. A NET CLASS that holds nothing but couples declares pairs.
 4. THE RECORD goes before all of it: exactly the recorded pairs, whatever they are called; or none.
@@ -37,12 +37,12 @@ def check(what, ok, got=''):
 
 
 def text(parts):
-    """A board of PARTS [(reference, library name, [(net, pin's function, pin's type)])], each a row of pads 8 mm below the one before"""
-    nets = {net: k for k, net in enumerate(dict.fromkeys(net for _r, _l, pins in parts for net, *_ in pins), 1)}
+    """A board of PARTS [(reference, library name, [(net, pin's function, pin's type)], its value or none)], each a row of pads 8 mm below the one before"""
+    nets = {net: k for k, net in enumerate(dict.fromkeys(net for _r, _l, pins, *_v in parts for net, *_ in pins), 1)}
     out = ['(kicad_pcb (version 20241229) (generator "pcbnew") (general (thickness 1.6))\n (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))\n (net 0 "")\n']
     out += [f' (net {i} "{net}")\n' for net, i in nets.items()]
-    for k, (ref, lib, pins) in enumerate(parts):
-        out.append(f' (footprint "{lib}" (layer "F.Cu") (at 5 {5 + 8 * k}) (property "Reference" "{ref}")\n')
+    for k, (ref, lib, pins, *value) in enumerate(parts):
+        out.append(f' (footprint "{lib}" (layer "F.Cu") (at 5 {5 + 8 * k}) (property "Reference" "{ref}")' + (f' (property "Value" "{value[0]}")' if value else '') + '\n')
         for n, (net, *pin) in enumerate(pins):
             fn, kind = (*pin, None, None)[:2]
             out.append(f'  (pad "{n + 1}" smd rect (at {n * 0.5} 0) (size 0.3 0.3) (layers "F.Cu") (net {nets[net]} "{net}")'
@@ -95,6 +95,8 @@ def by_names():
             ("a bank's two reference resistors", [u('U1', ('A+', 'IO_25_VRP_34'), ('A-', 'IO_0_VRN_34')), ('R1', 'x:R', [('A+',), ('GND',)]), ('R2', 'x:R', [('A-',), ('+1V5',)])], 'the pin IO_0_VRN_34 of U1 holds a level'),
             ("a converter's sense pins", [u('U1', ('A+', 'FBP'), ('A-', 'FBN')), ('R1', 'x:R', [('A+',), ('GND',)]), ('R2', 'x:R', [('A-',), ('OUT',)])], 'the pin FBN of U1 holds a level'),
             ("a motor driver's two outputs", [u('U1', ('A+', 'OUT1_3', 'output'), ('A-', 'OUT2_5', 'output')), ('J1', 'x:plug', [('A+',), ('A-',)])], 'OUT1 and OUT2 of U1 are two outputs of a driver'),
+            ('the two ends of a resistor a current is measured by', [u('U1', ('A+', 'VBUS1'), ('A+', 'IN+'), ('A-', 'IN-')), ('R1', 'x:R', [('A+',), ('A-',)], 'R010'), ('J1', 'x:plug', [('A-',), ('GND',)])],
+             'the resistor R1, R010, joins the two'),
             ('a crystal', [('Y1', 'x:crystal', [('A+',), ('A-',)]), u('U1', ('A+',), ('A-',))], 'the two ends of a crystal')):
         pairs, none = told(parts)
         check(f'{what}: none', not pairs and none.get(two, '').startswith(why), (pairs, none))
@@ -102,7 +104,8 @@ def by_names():
         pairs, none = told([u('U1', (f'{name}+',), (f'{name}-',)), ('J1', 'x:plug', [(f'{name}+',), (f'{name}-',)])])
         check(f"{name}+ and {name}-: a battery's poles", not pairs and "a battery's poles" in none.get((f'{name}+', f'{name}-'), ''), (pairs, none))
     for what, parts in (
-            ('a termination across an input that nothing else drives', [u('U1', ('A+', 'RX+'), ('A-', 'RX-')), ('R1', 'x:R', [('A+',), ('A-',)])]),
+            ('a termination across an input that nothing else drives', [u('U1', ('A+', 'RX+'), ('A-', 'RX-')), ('R1', 'x:R', [('A+',), ('A-',)], '100R')]),
+            ("the lines from such a resistor's own two pads for them", [u('U1', ('A+', 'IN+'), ('A-', 'IN-')), ('R1', 'x:R', [('VIN',), ('A+',), ('A-',), ('OUT',)], 'R010')]),
             ('a capacitor across a line between two parts', [u('U1', ('A+',), ('A-',)), u('U2', ('A+',), ('A-',)), ('C1', 'x:C', [('A+',), ('A-',)])]),
             ("a transmitter's outputs", [u('U1', ('A+', 'OUT1+'), ('A-', 'OUT1-')), ('J1', 'x:plug', [('A+',), ('A-',)])]),
             ('a reference clock', [u('U1', ('A+', 'REFCLK+'), ('A-', 'REFCLK-')), ('J1', 'x:plug', [('A+', 'REFCLK+'), ('A-', 'REFCLK-')])]),

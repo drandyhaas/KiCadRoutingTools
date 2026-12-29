@@ -19,7 +19,7 @@ This is what every step takes for a pair as long as the board has no record of i
   `DPLUS`/`DMINUS`, DDR `_t`/`_c`), and below them those that more than their names tells: two
   pins of one part, a net class that holds nothing but pairs;
 - **"Named as a pair, but none"**: the poles of a supply or a battery, a charge pump's capacitor,
-  each with its reason. Check the reason against the circuit;
+  the two sides of a resistor a current is measured by, each with its reason. Check the reason against the circuit;
 - the nets that only KiCad's own router pairs by their names (`GP12` / `GN12`): about half of
   such nets are pairs, so look these up in the datasheets first, by the two pins they go to.
 

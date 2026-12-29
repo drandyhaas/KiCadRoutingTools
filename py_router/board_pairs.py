@@ -53,6 +53,7 @@ def _why_none(pcb, p, n, base) -> Optional[str]:
     """Why the two nets P and N, named as a pair (BASE: the name less the signs), are none; None where they may be one"""
     from kicad_parser import non_aperture_pads
     from list_nets import _is_two_terminal_resonator_pair
+    from small_supplies import passes_on
     if _is_two_terminal_resonator_pair(pcb, {x.name: x for x in (p, n)}, p.name, n.name):
         return 'the two ends of a crystal'
     if _BATTERY.search(base.rsplit('/', 1)[-1].strip('_-.').upper()):
@@ -78,6 +79,9 @@ def _why_none(pcb, p, n, base) -> Optional[str]:
             return f'the battery {ref} stands on them'
         if re.match(r'(LS|SP)\d', ref) and ref in on[0] & on[1]:
             return f'the loudspeaker {ref} hangs on the two'
+        # (one that a current is measured by: no pair's, it would short the two. One with pads of its own for the lines that measure stands on more nets)
+        if re.match(r'R\d', ref) and ref in on[0] & on[1] and len({q.net_id for q in ends[ref] if q.net_id}) == 2 and passes_on(fp):
+            return f'the resistor {ref}, {fp.value}, joins the two: what comes in at the one goes out at the other'
         if re.match(r'C\d', ref) and len(ends[ref]) == 2 and on[0] == on[1] and len(on[0]) == 2:
             return f"the capacitor {ref} lies across the two, and only {next(iter(on[0] - {ref}))} stands on them besides"
     return None
