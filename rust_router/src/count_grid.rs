@@ -110,6 +110,31 @@ impl CountGrid {
         }
     }
 
+    /// The present cells of the column gx, OR-ed into `out` as bits from the row y0 on, a multiple of 64
+    pub(crate) fn or_column(&self, gx: i32, y0: i32, out: &mut [u64]) {
+        debug_assert!(y0 & MASK == 0);
+        for (k, w) in out.iter_mut().enumerate() {
+            let (key, off) = split(gx, y0 + ((k as i32) << SHIFT));
+            if let Some(&t) = self.index.get(&key) {
+                if self.nonzero[t as usize] > 0 {
+                    let its = &self.tiles[t as usize][off..off + SIDE as usize];
+                    for (i, &n) in its.iter().enumerate() {
+                        *w |= ((n != 0) as u64) << i;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The box (x from, y from, x to, y to) of the tiles that hold a cell
+    pub(crate) fn tile_box(&self) -> Option<(i32, i32, i32, i32)> {
+        self.keys.iter().zip(&self.nonzero).filter(|(_, &n)| n > 0).fold(None, |its, (&key, _)| {
+            let (x, y) = (((key >> 32) as u32 as i32) << SHIFT, ((key as u32) as i32) << SHIFT);
+            let b = (x, y, x + MASK, y + MASK);
+            Some(its.map_or(b, |a: (i32, i32, i32, i32)| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))))
+        })
+    }
+
     #[inline]
     pub fn contains(&self, gx: i32, gy: i32) -> bool {
         self.get(gx, gy) != 0

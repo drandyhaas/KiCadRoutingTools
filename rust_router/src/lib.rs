@@ -28,6 +28,7 @@ mod cage;
 mod lattice_route;
 mod ends_kernels;
 mod geometry_kernels;
+mod ground;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -189,5 +190,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(geometry_kernels::point_segment_distances, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_kernels::poly_keepout_cells, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_kernels::component_labels, m)?)?;
+    m.add_function(wrap_pyfunction!(ground::ground_between, m)?)?;
     Ok(())
 }

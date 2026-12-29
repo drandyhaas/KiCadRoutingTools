@@ -6,7 +6,7 @@ searches and obstacle map, the search of the nets planned together, the placer's
 per-move kernels, and the inner loops of the `awx/` bus step. The rest is Python
 that calls in here.
 
-**Current Version: 0.25.3** (the crate version in `Cargo.toml`)
+**Current Version: 0.26.0** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.25.4](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.25.4)
@@ -471,6 +471,7 @@ not fit one another are refused.
 | `capsule_spans`, `capsule_cells` | The grid cells within a margin of a segment | `py_router/routing_utils.py` |
 | `poly_keepout_cells` | The lattice cells inside a polygon or too near one of its edges | `py_router/bga_fanout/underpad.py` |
 | `component_labels` | The connected pieces of a graph, as a label a point | `py_router/check_connected.py` |
+| `ground_between` | Whether two groups of cells of a `GridObstacleMap` have a way between them at all, and how many cells of ground each can come to: `(joined, cells, cells)`, or `None` where the map holds cells far outside its window | `py_router/open_ground.py`: before a whole search whose path alone is read, and for the last word on a net |
 | `point_segment_distances` | Each point's distance to a segment | the tests |
 
 ## Architecture
@@ -493,6 +494,7 @@ src/
 ├── lane_search.rs        # awx whole-route snap: a single lane's grid search
 ├── pair_search.rs        # awx whole-route snap: a pair's grid search
 ├── plan_search.rs        # the routes planned together: one net's way through the plan's tables
+├── ground.rs             # the free ground of a map in pieces: whether two groups of cells have a way between them at all
 ├── cage.rs               # awx bus step: the cage tests of its walled grade, near and far
 ├── lattice_route.rs      # awx: an array's live state on its lattice, a lane's way out, the balls still unserved
 └── ends_kernels.rs       # awx ends: a lane's prices settled on a lattice, a pair's two legs walked side by side
@@ -511,6 +513,18 @@ src/
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History
+
+### 0.26.0 (2026-12-29)
+
+- **`ground_between`** (new, `ground.rs`): whether two groups of cells have a way between them at all, and how many cells
+  of ground each can come to, told from the map without a search. A search that finds nothing goes through all the ground
+  it can reach, a cell at a time out of the heap, before it says so, and 87 in 100 steps of the single-track search were
+  spent that way (the route logs of 47 boards). The free cells of each layer are taken as runs, column by column; runs
+  that touch, straight or cornerwise, and runs that a via may join are one piece of ground. The moves are the search's
+  own -- what a wide track sweeps, the cells a source or a target opens, exclusion zones, free vias, the via's size,
+  forbidden layers, a cell that may be left and not entered -- so the answer is that of a search from either side with no
+  end to its steps (`tests/test_ground_between.py` compares the two on random maps). `py_router/open_ground.py` asks it
+  before a whole search whose path alone is read, and for the last word on a net.
 
 ### 0.25.3 (2026-12-27)
 

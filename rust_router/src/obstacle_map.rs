@@ -1890,6 +1890,140 @@ impl GridObstacleMap {
     }
 }
 
+/// The ground of a map read column by column (ground.rs): `track_column` and `via_column` OR what is blocked of a column into the bits given
+pub(crate) struct GroundColumns<'a> {
+    map: &'a GridObstacleMap,
+    y0: i32,
+    words: usize,
+    vias: &'a CountGrid,
+    /// the cells of each layer that a source or a target opens, by column
+    opened: Vec<FxHashMap<i32, Vec<i32>>>,
+    free_vias: FxHashMap<i32, Vec<i32>>,
+    /// the column the zones' bits were made for, and they
+    zone_x: Option<i32>,
+    zone: Vec<u64>,
+}
+
+fn by_column<'a>(cells: impl Iterator<Item = &'a u64>) -> FxHashMap<i32, Vec<i32>> {
+    let mut out: FxHashMap<i32, Vec<i32>> = FxHashMap::default();
+    for &key in cells {
+        let (x, y) = unpack_xy(key);
+        out.entry(x).or_default().push(y);
+    }
+    out
+}
+
+impl BlockedBitmap {
+    /// The column gx of `layer` OR-ed into `out`, whose bits begin at the row y0; it holds the window
+    fn or_column(&self, gx: i32, layer: usize, y0: i32, out: &mut [u64]) {
+        let c = gx.wrapping_sub(self.min_x);
+        if (c as u32) < self.width as u32 {
+            let base = layer * self.words_per_layer;
+            copy_bit_run(&self.bits[base..base + self.words_per_layer], c as usize * self.height as usize,
+                         out, (self.min_y - y0) as usize, self.height as usize);
+        }
+    }
+
+    fn window(&self) -> Option<(i32, i32, i32, i32)> {
+        (self.width > 0).then(|| (self.min_x, self.min_y, self.min_x + self.width - 1, self.min_y + self.height - 1))
+    }
+}
+
+impl GridObstacleMap {
+    fn vias_at(&self, rung: usize) -> &CountGrid {
+        // (is_via_blocked_rung: a rung nothing was stamped at is the run's own)
+        match rung.checked_sub(1).and_then(|k| self.blocked_vias_rungs.get(k)) {
+            Some(m) if !m.is_empty() => m,
+            _ => &self.blocked_vias,
+        }
+    }
+
+    /// The box past which nothing is blocked, for a track or a via of `rung`; None where a bitmap holds cells outside its window
+    pub(crate) fn blocked_box(&self, rung: usize) -> Option<(i32, i32, i32, i32)> {
+        let maps = [&self.blocked_bitmap, &self.static_blocked_bitmap, &self.static_via_bitmap];
+        if maps.iter().any(|m| m.overflow.iter().any(|o| !o.is_empty())) {
+            return None;
+        }
+        let its = maps.iter().filter_map(|m| m.window()).chain(self.vias_at(rung).tile_box()).chain(self.bga_zones.iter().copied());
+        Some(its.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))).unwrap_or((0, 0, 0, 0)))
+    }
+
+    /// Its columns on the `layers`, from the row y0 on, a multiple of 64, as many `words` long; the box above lies in them
+    pub(crate) fn ground_columns(&self, layers: &[usize], rung: usize, y0: i32, words: usize) -> GroundColumns<'_> {
+        let mut opened = vec![FxHashMap::default(); self.num_layers];
+        for &l in layers {
+            opened[l] = by_column(self.source_target_cells[l].iter());
+        }
+        GroundColumns { map: self, y0, words, vias: self.vias_at(rung), opened, free_vias: by_column(self.free_via_positions.iter()),
+                        zone_x: None, zone: Vec::new() }
+    }
+}
+
+impl GroundColumns<'_> {
+    /// What the BGA zones shut of the column: all of a zone but its allowed cells
+    fn zones(&mut self, gx: i32) {
+        if self.zone_x == Some(gx) {
+            return;
+        }
+        self.zone_x = Some(gx);
+        self.zone.clear();
+        self.zone.resize(self.words, 0);
+        for &(ax, ay, bx, by) in &self.map.bga_zones {
+            if gx >= ax && gx <= bx {
+                for gy in ay..=by {
+                    if !self.map.allowed_cells.contains(&pack_xy(gx, gy)) {
+                        let i = (gy - self.y0) as usize;
+                        self.zone[i >> 6] |= 1 << (i & 63);
+                    }
+                }
+            }
+        }
+    }
+
+    /// (as is_blocked: what a bitmap holds is open to a source or a target alone; a zone shuts the rest of it)
+    pub(crate) fn track_column(&mut self, gx: i32, layer: usize, out: &mut [u64]) {
+        self.map.blocked_bitmap.or_column(gx, layer, self.y0, out);
+        self.map.static_blocked_bitmap.or_column(gx, layer, self.y0, out);
+        let mut opened: Vec<usize> = Vec::new();
+        if let Some(ys) = self.opened[layer].get(&gx) {
+            for &gy in ys {
+                let i = (gy - self.y0) as usize;
+                if gy >= self.y0 && i >> 6 < out.len() && out[i >> 6] >> (i & 63) & 1 != 0 {
+                    opened.push(i);
+                }
+            }
+        }
+        if !self.map.bga_zones.is_empty() {
+            self.zones(gx);
+            for (w, z) in out.iter_mut().zip(&self.zone) {
+                *w |= z;
+            }
+        }
+        for i in opened {
+            out[i >> 6] &= !(1 << (i & 63));
+        }
+    }
+
+    pub(crate) fn via_column(&mut self, gx: i32, out: &mut [u64]) {
+        self.vias.or_column(gx, self.y0, out);
+        self.map.static_via_bitmap.or_column(gx, 0, self.y0, out);
+        if !self.map.bga_zones.is_empty() {
+            self.zones(gx);
+            for (w, z) in out.iter_mut().zip(&self.zone) {
+                *w |= z;
+            }
+        }
+        if let Some(ys) = self.free_vias.get(&gx) {
+            for &gy in ys {
+                let i = (gy - self.y0) as usize;
+                if gy >= self.y0 && i >> 6 < out.len() {
+                    out[i >> 6] &= !(1 << (i & 63));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod rect_tests {
     use super::*;
