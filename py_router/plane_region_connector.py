@@ -1951,6 +1951,9 @@ def find_region_connection_points(
 # point" while hundreds sit next to the region, and the fallback silently stops
 # rescuing exactly the hemmed-in shards it exists for.
 _OPEN_SPACE_VALIDITY_PROBES = 256
+#: How far an open cell's clearance is measured, in cells: a cell farther than
+#: this from anything blocked is as open as any.
+_OPEN_SPACE_CLEAR = 10
 
 
 def find_open_space_point(
@@ -1996,88 +1999,48 @@ def find_open_space_point(
     cx = sum(a[0] for a in anchors) / len(anchors)
     cy = sum(a[1] for a in anchors) / len(anchors)
 
-    search_radius_grid = coord.to_grid_dist(search_radius)
+    r = coord.to_grid_dist(search_radius)
     center_gx, center_gy = coord.to_grid(cx, cy)
 
-    best_clearance = 0
-    best_point = None
-    candidates: List[Tuple[int, int, int, int]] = []
+    # What is blocked round the centroid, as far past the search as the
+    # clearance is measured; then how open each cell is, all at once: the
+    # rings of cells round it, up to CLEAR, that hold nothing blocked.
+    x0, y0, side = center_gx - r - _OPEN_SPACE_CLEAR, center_gy - r - _OPEN_SPACE_CLEAR, 2 * (r + _OPEN_SPACE_CLEAR) + 1
+    is_blocked = base_obstacles.is_blocked
+    blocked = np.fromiter((is_blocked(gx, gy, plane_layer_idx) for gx in range(x0, x0 + side) for gy in range(y0, y0 + side)),
+                          dtype=bool, count=side * side).reshape(side, side)
+    clear = np.full((side, side), _OPEN_SPACE_CLEAR)
+    if blocked.any():
+        from scipy.ndimage import distance_transform_cdt
+        clear = np.minimum(distance_transform_cdt(~blocked, metric='chessboard') - 1, _OPEN_SPACE_CLEAR)
+    inner = slice(_OPEN_SPACE_CLEAR, side - _OPEN_SPACE_CLEAR)
+    clear = clear[inner, inner]
 
-    # Search in a grid around the centroid
-    for dx in range(-search_radius_grid, search_radius_grid + 1):
-        for dy in range(-search_radius_grid, search_radius_grid + 1):
-            gx, gy = center_gx + dx, center_gy + dy
-
-            # Skip cells outside the board (bounds = board area minus edge
-            # clearance). Empty space beyond the outline scores maximum clearance,
-            # so without this the "most open" point lands off-board, placing the
-            # open-space via and its route outside the edge (issue #119).
-            if bounds is not None:
-                fx, fy = coord.to_float(gx, gy)
-                if not (bounds[0] <= fx <= bounds[2] and bounds[1] <= fy <= bounds[3]):
-                    continue
-
-            # Skip if this cell is blocked
-            if base_obstacles.is_blocked(gx, gy, plane_layer_idx):
-                continue
-
-            # Skip if via placement is blocked here
-            if base_obstacles.is_via_blocked(gx, gy):
-                continue
-
-            # Calculate clearance - distance to nearest blocked cell
-            clearance = _calculate_clearance(gx, gy, base_obstacles, plane_layer_idx, max_check=10)
-
-            if validity is None:
-                if clearance > best_clearance:
-                    best_clearance = clearance
-                    best_point = coord.to_float(gx, gy)
-            elif clearance >= 2:
-                # Deterministic order: most open first, then nearest the
-                # region, then grid order (see _OPEN_SPACE_VALIDITY_PROBES).
-                candidates.append((-clearance,
-                                   (gx - center_gx) ** 2 + (gy - center_gy) ** 2,
-                                   gx, gy))
-
-    if validity is None:
-        # Only return if we found a point with meaningful clearance (at least 2 grid steps)
-        if best_clearance >= 2:
-            return best_point
-        return None
-
-    candidates.sort()
-    for _c, _d2, gx, gy in candidates[:_OPEN_SPACE_VALIDITY_PROBES]:
-        fx, fy = coord.to_float(gx, gy)
-        if validity(fx, fy):
-            return (fx, fy)
+    # Open to a track, and by two cells and more: "open" says something.
+    # Cells outside the board (bounds = board area minus edge clearance) are
+    # none: empty space beyond the outline scores highest, and the open-space
+    # via and its route landed off the board (issue #119).
+    open_ = clear >= 2
+    if bounds is not None:
+        fx, fy = coord.to_float(np.arange(center_gx - r, center_gx + r + 1), np.arange(center_gy - r, center_gy + r + 1))
+        open_ &= np.outer((bounds[0] <= fx) & (fx <= bounds[2]), (bounds[1] <= fy) & (fy <= bounds[3]))
+    dx, dy = np.nonzero(open_)
+    clear, dx, dy = clear[dx, dy], dx - r, dy - r
+    # Most open first; as open, for a point the caller has to accept, nearest
+    # the region (see _OPEN_SPACE_VALIDITY_PROBES); then grid order.
+    order = np.lexsort((dy, dx, -clear) if validity is None else (dy, dx, dx * dx + dy * dy, -clear))
+    probes = 0
+    for i in order:
+        gx, gy = center_gx + int(dx[i]), center_gy + int(dy[i])
+        if base_obstacles.is_via_blocked(gx, gy):
+            continue
+        point = coord.to_float(gx, gy)
+        if validity is None or validity(*point):
+            return point
+        probes += 1
+        if probes == _OPEN_SPACE_VALIDITY_PROBES:
+            break
     return None
-
-
-def _calculate_clearance(
-    gx: int, gy: int,
-    obstacles: GridObstacleMap,
-    layer_idx: int,
-    max_check: int = 10
-) -> int:
-    """Calculate clearance from a grid cell to nearest obstacle.
-
-    #546: walk each Chebyshev ring's PERIMETER directly. The old loop scanned
-    the full (2r+1)^2 square and filtered with `abs(dx) == r or abs(dy) == r`
-    -- ~1500 wasted iterations per call at max_check=10, 795M abs() calls in
-    a 6-minute crkbd profile (65s, the hottest Python frame after the edge
-    kernels). The result only depends on WHICH ring first contains a blocked
-    cell, so perimeter order does not matter."""
-    is_blocked = obstacles.is_blocked
-    for r in range(1, max_check + 1):
-        for dx in range(-r, r + 1):
-            if is_blocked(gx + dx, gy - r, layer_idx) or \
-                    is_blocked(gx + dx, gy + r, layer_idx):
-                return r - 1
-        for dy in range(-r + 1, r):
-            if is_blocked(gx - r, gy + dy, layer_idx) or \
-                    is_blocked(gx + r, gy + dy, layer_idx):
-                return r - 1
-    return max_check
 
 
 from terminal_colors import GREEN, RED, YELLOW, RESET
