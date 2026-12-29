@@ -321,6 +321,15 @@ PLANE_MAX_SEARCH_RADIUS = 10.0  # mm - max radius to search for via position
 # size; an exposed pad below it is named in the step's output.
 THERMAL_PAD_MIN_MM = 2.0
 THERMAL_VIAS = True
+# mm from via to via in the array, and how many a pad gets at most, in its middle
+# (4 by 4 there), where the die is. The makers of such parts ask for a grid of 1.0 to 1.2 mm
+# and say that more vias bring less and less; designers' stand 0.86 to 1.27 mm apart
+# (half of them), 4 in a pad of 2.5 mm, 9 in one of 3 to 6 mm, 16 in larger ones.
+# At 1.2 mm three tracks of 0.1 mm pass between two vias on the board's other side,
+# at 1.0 two. (A 0.2 mm barrel leads 230 K/W through 1.6 mm of board, 16 of them 14:
+# one more would take off less than 1.)
+THERMAL_VIA_PITCH_MM = 1.2
+THERMAL_VIAS_MOST = 16
 PLANE_PAD_STRAP_RADIUS = 1.5  # mm - max distance to strap a plane pad to an
                               # adjacent already-connected same-net pad instead
                               # of drilling another via (issue #349)

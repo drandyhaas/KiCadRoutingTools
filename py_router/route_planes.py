@@ -2494,6 +2494,23 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
     return my_area >= max(areas) - 1e-9 and my_area >= 2.5 * median
 
 
+def array_sites(x: float, y: float, span_x: float, span_y: float, via_size: float, via_drill: float,
+                hole_to_hole_clearance: float, pitch: float = None, most: int = None) -> List[Tuple[float, float]]:
+    """The places of a via array round the middle (X, Y) of a pad whose copper holds the middle of a via over SPAN_X by SPAN_Y mm: a
+    grid, one via there where no second fits, none where not one does. At PITCH from via to via, by default the largest of 2 via diameters, drill +
+    hole-to-hole and THERMAL_VIA_PITCH_MM; as many as the pad holds and MOST at most (THERMAL_VIAS_MOST), those in the middle: the
+    part's heat comes from its die, and the rim is left to the tracks of the other layers"""
+    if span_x < 0 or span_y < 0:
+        return []
+    if pitch is None:
+        pitch = max(via_size * 2.0, via_drill + hole_to_hole_clearance, defaults.THERMAL_VIA_PITCH_MM)
+    fit = [int(span / pitch + 1e-9) + 1 for span in (span_x, span_y)]
+    # (the fullest grid, of as full ones the squarest, its longer row along the pad's longer side)
+    n = max(((i, j) for i in range(1, fit[0] + 1) for j in range(1, fit[1] + 1) if i * j <= (most or defaults.THERMAL_VIAS_MOST)),
+            key=lambda n: (n[0] * n[1], -abs(n[0] - n[1]), n[0] if fit[0] >= fit[1] else n[1]))
+    return [(x + (i - (n[0] - 1) / 2) * pitch, y + (j - (n[1] - 1) / 2) * pitch) for j in range(n[1]) for i in range(n[0])]
+
+
 def compute_thermal_via_array(pad, obstacles, coord, config, via_size,
                               via_drill, hole_to_hole_clearance, pcb_data,
                               pitch: float = None) -> List[Tuple[float, float]]:
@@ -2502,45 +2519,31 @@ def compute_thermal_via_array(pad, obstacles, coord, config, via_size,
     A 5x5mm QFN exposed pad used to get ONE via out of the reuse/strap logic
     ("share ONE via plus short pad-layer straps") -- electrically fine,
     thermally backwards: the exposed pad's whole job is to pump heat into the
-    plane through a via field. Grid the pad at ``pitch`` (default: the
-    largest of 2 via diameters, drill + hole-to-hole, and 1.0mm -- classic
-    thermal-via spacing that also guarantees lattice-internal drill
-    clearance), keep only sites whose annulus sits fully on the (rotated)
+    plane through a via field. Grid the pad (`array_sites`, at ``pitch`` where
+    one is given), keep only sites whose annulus sits fully on the (rotated)
     pad copper, and cull each through the SAME predicates single-via
     placement uses: obstacles.is_via_blocked + the board-edge clamp. The
     caller re-checks blocked-ness as it commits sites (each placed via
     blocks its hole-to-hole neighborhood). Returns world (x, y) sites,
     possibly empty -- the caller then falls through to the normal path.
     """
-    if pitch is None:
-        pitch = max(via_size * 2.0, via_drill + hole_to_hole_clearance, 1.0)
     hw, hh = pad_rect_halfspan(pad)
     inset = via_size / 2.0  # annulus fully on the pad copper
-    span_x, span_y = hw - inset, hh - inset
-    if span_x < 0 or span_y < 0:
-        return []
-    nx = max(1, int(span_x * 2 / pitch) + 1)
-    ny = max(1, int(span_y * 2 / pitch) + 1)
-    xs = ([pad.global_x] if nx == 1 else
-          [pad.global_x - span_x + i * (2 * span_x / (nx - 1)) for i in range(nx)])
-    ys = ([pad.global_y] if ny == 1 else
-          [pad.global_y - span_y + i * (2 * span_y / (ny - 1)) for i in range(ny)])
     is_circle = getattr(pad, 'shape', '') == 'circle'
     r_max = min(pad.size_x, pad.size_y) / 2.0 - inset
     sites = []
-    for y in ys:
-        for x in xs:
-            if is_circle:
-                if ((x - pad.global_x) ** 2 + (y - pad.global_y) ** 2) > r_max ** 2:
-                    continue
-            elif getattr(pad, 'rect_rotation', 0.0) and not point_in_pad_rect(x, y, pad):
+    for x, y in array_sites(pad.global_x, pad.global_y, 2 * (hw - inset), 2 * (hh - inset), via_size, via_drill, hole_to_hole_clearance, pitch):
+        if is_circle:
+            if ((x - pad.global_x) ** 2 + (y - pad.global_y) ** 2) > r_max ** 2:
                 continue
-            if not via_place_open(obstacles, x, y, coord):
-                continue
-            pos, _ = clamp_tap_via_to_edge((x, y), pad, pcb_data, config, via_size)
-            if abs(pos[0] - x) > pitch / 2 or abs(pos[1] - y) > pitch / 2:
-                continue  # clamp had to drag it off its lattice cell
-            sites.append(pos)
+        elif getattr(pad, 'rect_rotation', 0.0) and not point_in_pad_rect(x, y, pad):
+            continue
+        if not via_place_open(obstacles, x, y, coord):
+            continue
+        pos, _ = clamp_tap_via_to_edge((x, y), pad, pcb_data, config, via_size)
+        if abs(pos[0] - x) > via_size or abs(pos[1] - y) > via_size:
+            continue  # clamp had to drag it off its lattice cell
+        sites.append(pos)
     return sites
 
 
