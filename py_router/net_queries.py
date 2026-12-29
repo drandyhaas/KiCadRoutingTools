@@ -3453,12 +3453,10 @@ def is_ground_net_name(name: str) -> bool:
     """True if a net name is in the GND family (GND, /GND, GNDA, AGND, DGND,
     PGND, GND_D, GND1, ...); the sheet-path prefix is stripped first (#379).
 
-    KNOWN and deliberately not widened: this does NOT match `VSS`, while
-    `list_nets.find_power_nets` calls VSS ground. No tracked board names a net
-    `VSS*`, so the divergence is structurally untestable here -- and widening a
-    predicate five other call sites already depend on, to fix a case no fixture
-    can exercise, is how the "second copy drifts" lesson gets earned rather than
-    read. Consumers that care must say which spelling they mean.
+    A NAME alone, and not the answer to "is this net a ground of the board":
+    that is `list_nets.board_grounds`, which knows VSS, a ground that only the
+    parts' pins tell, and that `GND_DET` is a signal. This one knows none of the
+    three.
     """
     b = _gnd_base(name)
     return b.startswith('GND') or b in _GND_SUFFIX_NAMES
@@ -3568,9 +3566,10 @@ def resolve_gnd_net_id(pcb_data: PCBData,
 
     Returns ``(net_id, net_name)``, or ``(None, None)`` if no ground net is
     found. Priority: an explicit ``preferred_name`` (e.g. ``--gnd-via-net``: the
-    net of that name, else one ending in it, case ignored) > a 'GND' > the GND
-    family, picking the shortest family
-    name so a plain 'GND' beats 'GNDA'/'GNDD'. Among nets that end in one name
+    net of that name, else one ending in it, case ignored) > a 'GND' > the
+    shortest name of the board's grounds (`list_nets.board_grounds`, which every
+    step asks: VSS too, a ground told by the parts' pins where none is named one,
+    and no signal that only begins with GND). Among nets that end in one name
     the board's own is taken -- the least deep sheet path, then the most pads
     -- never a sheet's namesake by its net id: a sheet-local /Expansion/GND of
     two pads is a separate net, not the board's ground. net 0 (unconnected) is
@@ -3592,19 +3591,36 @@ def resolve_gnd_net_id(pcb_data: PCBData,
     exact = sorted(((nid, net) for nid, net in nets if _gnd_base(net.name) == 'GND'), key=rank)
     if exact:
         return exact[0][0], exact[0][1].name
-    fam = [(nid, net) for nid, net in nets if is_ground_net_name(net.name)]
+    fam = ground_net_ids(pcb_data)
     if fam:
-        fam.sort(key=lambda kv: (len(kv[1].name), kv[0]))
-        return fam[0][0], fam[0][1].name
+        return min(fam, key=lambda kv: (len(kv[1]), kv[0]))
     return None, None
 
 
-def _ground_family_net_ids(pcb_data: PCBData) -> List[Tuple[int, str]]:
-    """[(net_id, name)] of every ground-family net, deterministically ordered."""
+def ground_net_ids(pcb_data: PCBData) -> List[Tuple[int, str]]:
+    """[(net_id, name)] of the board's grounds (`list_nets.board_grounds`), deterministically ordered."""
+    from list_nets import board_grounds
+    names = board_grounds(pcb_data)
     fam = [(nid, net.name) for nid, net in pcb_data.nets.items()
-           if nid != 0 and net.name and is_ground_net_name(net.name)]
+           if nid != 0 and net.name in names]
     fam.sort(key=lambda kv: (len(kv[1]), kv[1], kv[0]))
     return fam
+
+
+def grounds_on_its_side(pcb_data: PCBData, net_id: int) -> Optional[List[int]]:
+    """The grounds a net may return to on a board whose barriers part it in
+    sides no current passes between (`domains`: an isolator, a relay, the mains
+    side of a supply): those of its own side, the largest first; [] for a side
+    that has none, and for a net that stands on no side (an earth's, the chassis').
+    None on a board of one side: any of its grounds."""
+    sides = getattr(pcb_data, '_board_sides', None)
+    if sides is None:
+        from domains import domains
+        sides = pcb_data._board_sides = domains(pcb_data)
+    if len(sides) < 2:
+        return None
+    k, ids = sides.at.get(net_id), {n.name: i for i, n in pcb_data.nets.items()}
+    return [] if k is None else [ids[g] for g in sides[k]['grounds'] if g in ids]
 
 
 def ground_domain_bridges(pcb_data: PCBData) -> List[Dict]:
@@ -3620,7 +3636,7 @@ def ground_domain_bridges(pcb_data: PCBData) -> List[Dict]:
     nets. Net ties are included via footprint.net_tie_groups. Returns
     [{'ref', 'net_ids'}].
     """
-    fam_ids = {nid for nid, _ in _ground_family_net_ids(pcb_data)}
+    fam_ids = {nid for nid, _ in ground_net_ids(pcb_data)}
     bridges = []
     for ref, fp in sorted(pcb_data.footprints.items()):
         if fp.dnp:
@@ -3643,7 +3659,7 @@ def resolve_ground_domains(pcb_data: PCBData) -> Dict[int, Set[str]]:
     designer built the split to separate, while connectivity and DRC both stay
     green.
 
-    Each ground-family net is a domain, seeded with the components that touch it.
+    Each ground of the board is a domain, seeded with the components that touch it.
     Bridge parts (see ground_domain_bridges) are excluded so a domain's membership
     does not leak across the split. A component touching two domains directly
     (not through a bridge) is left out of both -- it is genuinely ambiguous, and
@@ -3653,7 +3669,7 @@ def resolve_ground_domains(pcb_data: PCBData) -> Dict[int, Set[str]]:
     if cached is not None:
         return cached
 
-    fam = _ground_family_net_ids(pcb_data)
+    fam = ground_net_ids(pcb_data)
     bridge_refs = {b['ref'] for b in ground_domain_bridges(pcb_data)}
 
     touches: Dict[str, Set[int]] = {}
@@ -3681,29 +3697,34 @@ def resolve_return_net_id(pcb_data: PCBData, net_id: Optional[int] = None,
     has 0 or 1 ground domains (the overwhelmingly common case) or the caller
     passes `preferred_name` (--gnd-via-net still wins outright).
 
+    On a board that an isolator, a relay or the like parts in sides, only a
+    ground of the signal's own side: a return via of the other side's stands in
+    the gap the isolator was bought for. (None, None) where its side has none.
+
     With several ground domains, the signal's own endpoint components decide:
     the domain shared by the components its pads sit on. Ambiguous or unknown
-    falls back to the board-global answer, so behaviour never gets worse than
-    before -- it just stops being confidently wrong on the boards where grounding
-    matters most.
+    falls back to the board-global answer, or to the largest ground of its side.
     """
     if preferred_name:
         return resolve_gnd_net_id(pcb_data, preferred_name)
 
-    domains = resolve_ground_domains(pcb_data)
-    if net_id is None or len([d for d in domains if domains[d]]) < 2:
-        return resolve_gnd_net_id(pcb_data)
+    main, domains = resolve_gnd_net_id(pcb_data), resolve_ground_domains(pcb_data)
+    if net_id is None:
+        return main
+    named = lambda nid: (nid, pcb_data.nets[nid].name)   # noqa: E731
+    own = grounds_on_its_side(pcb_data, net_id)
+    if own is not None:
+        if not own:
+            return None, None
+        domains = {nid: refs for nid, refs in domains.items() if nid in own}
+        main = main if main[0] in own else named(own[0])
+    if len([d for d in domains if domains[d]]) < 2:
+        return main
 
     refs = {p.component_ref for p in pcb_data.pads_by_net.get(net_id, ()) or ()
             if p.component_ref}
-    if not refs:
-        return resolve_gnd_net_id(pcb_data)
-
     hits = [nid for nid, members in sorted(domains.items()) if refs & members]
-    if len(hits) == 1:
-        net = pcb_data.nets.get(hits[0])
-        return hits[0], (net.name if net else None)
-    return resolve_gnd_net_id(pcb_data)
+    return named(hits[0]) if len(hits) == 1 else main
 
 
 def return_net_ids(pcb_data: PCBData, gnd_net_id: Optional[int]) -> List[int]:
@@ -3741,8 +3762,8 @@ def describe_ground_domains(pcb_data: PCBData,
                       (", ..." if len(bridges) > 4 else "") + ".")
     return (f"NOTE: {len(domains)} ground domains found: {'; '.join(parts)}."
             f"{bridge_txt} Return vias are matched to each signal's own domain "
-            f"from its endpoint components; pass --gnd-via-net to force one net "
-            f"for the whole board.")
+            f"from its endpoint components, on its own side of the board's barriers; "
+            f"pass --gnd-via-net to force one net for the whole board.")
 
 
 def gnd_candidate_names(pcb_data: PCBData) -> List[str]:

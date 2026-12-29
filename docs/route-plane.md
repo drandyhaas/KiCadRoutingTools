@@ -335,13 +335,21 @@ included -- was stitched to it. On a split-ground board that is worse than doing
 nothing: it can bridge the very domains the split exists to separate, while
 connectivity and DRC both report green.
 
-Each ground-family net (`GND*`, `AGND`, `DGND`, `PGND`, ...) is now a **domain**,
-seeded with the components that touch it. The single-point tie between domains --
+Each ground of the board (`list_nets.board_grounds`: `GND*`, `AGND`, `VSS`, ..., by
+its name, or where none has one by the parts' ground pins) is a **domain**, seeded
+with the components that touch it. The single-point tie between domains --
 a ferrite, a 0 Ω link, a net tie -- is detected structurally (a populated 2-pad
 part with one pad on each ground) and excluded from that seeding, so membership
 cannot leak across the split. A signal's return domain is then the domain of its
-endpoint components; anything ambiguous falls back to the board-global answer, so
-behaviour never gets worse than before.
+endpoint components; anything ambiguous falls back to the board's main ground.
+
+**Never across a barrier.** Where an isolator, a relay or a transformer parts the
+board in sides that no current passes between
+([A pour stays on its side of a barrier](#a-pour-stays-on-its-side-of-a-barrier)),
+a signal returns to a ground of its own side: the one its components stand on, else
+that side's largest. On a side without a ground (a relay's contacts, the mains) it
+gets no return via, and the step says for which nets. The same holds for a
+differential pair's return vias.
 
 Boards with one ground resolve exactly as before (verified across the corpus set:
 12 single-ground boards unchanged for every net, 3 split-ground boards corrected).
@@ -349,7 +357,7 @@ A run on a multi-domain board prints the domains, the tie, and the per-domain vi
 count. `--gnd-via-net AGND` still pins everything to one net board-wide.
 
 Helpers: `net_queries.resolve_ground_domains`, `ground_domain_bridges`,
-`resolve_return_net_id`, `describe_ground_domains`.
+`grounds_on_its_side`, `resolve_return_net_id`, `describe_ground_domains`.
 
 #### A pour stays on its side of a barrier
 

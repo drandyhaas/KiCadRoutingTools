@@ -4592,11 +4592,14 @@ python3 py_tools/check_return_vias.py routed.kicad_pcb [--nets GLOB ...] \
 - `--gnd-via-net` — pin every return to one ground net, as the step's flag
   does; default each via's own ground domain (#489).
 
-A signal via is a via on a net that is neither ground (every ground domain) nor
+A signal via is a via on a net that is neither ground (every ground of the board) nor
 power (`list_nets.power_net_evidence`: a supply by its name, its pins or its
 parts, `list_nets.net_roles`, or a net the board draws a pour for). The test is
 `return_vias.ReturnViaModel`, the one `route_planes.py --add-gnd-vias` and the
 Planes tab skip a covered via with, so the check and the step cannot disagree.
+A signal on a side of the board's barriers that has no ground (a relay's contacts,
+the mains) has nothing to return to: `without_ground` counts those vias, and they
+are none of `signal_vias`.
 The JSON carries `signal_vias`, `uncovered`, `power_vias` (left out),
 `power_nets` (the nets those vias are on, each with its via count and why it
 reads as power, also listed on the console), `distance_mm`, `gnd_net`, `by_net`

@@ -102,9 +102,15 @@ def add_gnd_vias_to_existing_board(
     # The signal vias: neither ground (every domain) nor power (a supply, or a
     # net with a pour -- list_nets.power_net_evidence). A supply's via needs
     # no return via of its own.
-    signal_vias = model.signal_vias()
+    signal_vias, without = model.signal_vias(), model.without_ground()
+    if without:
+        names = sorted({pcb_data.nets[v.net_id].name for v in without})
+        print(f"  {len(without)} signal vias get none: their side of the board's barriers has no ground "
+              f"({', '.join(names[:5])}{', ..' if len(names) > 5 else ''})")
 
     if not signal_vias:
+        if without:
+            return []
         print("No signal vias found in board -- nothing needs a return via yet; a chain pours its planes before any "
               "fanout or routing (#562), so run the GND return vias after routing")
         return []

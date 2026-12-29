@@ -748,19 +748,27 @@ print(f"coupled {r['coupled_mm']} mm, uncoupled {r['uncoupled_mm']} mm, "
 
 ```python
 resolve_gnd_net_id(pcb_data, preferred_name=None) -> Tuple[Optional[int], Optional[str]]
+ground_net_ids(pcb_data) -> List[Tuple[int, str]]
 resolve_ground_domains(pcb_data) -> Dict[int, Set[str]]
 ground_domain_bridges(pcb_data) -> List[Dict]
+grounds_on_its_side(pcb_data, net_id) -> Optional[List[int]]
 resolve_return_net_id(pcb_data, net_id=None, preferred_name=None)
     -> Tuple[Optional[int], Optional[str]]
 describe_ground_domains(pcb_data, preferred_name=None) -> Optional[str]
 ```
 
-`resolve_gnd_net_id` gives the board-global ground (explicit name > exact `GND` >
-the GND family). Use `resolve_return_net_id` for **return-via placement**: it
+`ground_net_ids` are the board's grounds (`list_nets.board_grounds`).
+`resolve_gnd_net_id` gives the board-global one (explicit name > exact `GND` >
+the shortest name among them). Use `resolve_return_net_id` for **return-via placement**: it
 returns the ground net a given signal should return to, which on a split-ground
 board is its own domain rather than one arbitrary net (#489 §5).
 
-`resolve_ground_domains` maps each ground-family net to the components returning
+`grounds_on_its_side`: on a board that isolators or relays part in sides, the
+grounds on the net's own side, the largest first, `[]` where that side has none;
+`None` on a board of one side. A signal returns to no other, and
+`resolve_return_net_id` gives `(None, None)` where there is none.
+
+`resolve_ground_domains` maps each ground to the components returning
 to it. `ground_domain_bridges` finds the single-point ties between domains
 (populated 2-pad parts with one pad on each ground — ferrites, 0 Ω links, net
 ties), which are excluded from domain membership so it cannot leak across the
@@ -768,8 +776,9 @@ split. `describe_ground_domains` returns a one-shot warning string when a board
 has several domains and the caller has not disambiguated, else `None`.
 
 `resolve_return_net_id` is identical to `resolve_gnd_net_id` whenever the board
-has fewer than two ground domains or a `preferred_name` is given, and falls back
-to it for any signal whose domain is ambiguous.
+has one side and fewer than two ground domains, or a `preferred_name` is given, and
+falls back to it, or to the largest ground of its side, for any signal whose domain
+is ambiguous.
 
 ### `expand_pad_layers`
 

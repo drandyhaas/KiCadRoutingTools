@@ -3107,8 +3107,9 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
     # Use max track width for clearance since track width varies by layer
     gnd_via_perp_grid = 0
     gnd_via_along_grid = 0
-    if config.gnd_via_enabled:
-        _gnd_id, _ = resolve_return_net_id(pcb_data, p_net_id)
+    # (none is laid, and no room kept for one, where the pair's side of the board has no ground)
+    _gnd_id = resolve_return_net_id(pcb_data, p_net_id)[0] if config.gnd_via_enabled else None
+    if _gnd_id is not None:
         gnd_via_perp_mm, via_via_dist_mm, _ = _gnd_via_offsets(
             config, spacing_mm, _gnd_id, (p_net_id, n_net_id))
         gnd_via_perp_grid = coord.to_grid_dist(gnd_via_perp_mm)

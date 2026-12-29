@@ -7,12 +7,16 @@ the Planes tab) skips a covered via with it, and `py_tools/check_return_vias.py`
 and board_score's `advisory.return_vias` report the vias it leaves uncovered.
 
 A SIGNAL via is a via on a net that is neither ground nor power:
-- ground is every ground domain (`net_queries.resolve_ground_domains`, #489)
-  plus the resolved return net;
+- ground is every ground of the board (`net_queries.ground_net_ids`);
 - power is `list_nets.power_net_evidence`: a supply, by its name, its pins or
   its parts (`list_nets.net_roles`), or a net the board draws a pour for. A
   supply's via is not a signal and needs no return via of its own.
 Return copper is the ground net's vias and its drilled pads (`pad.drill > 0`).
+
+A signal on one side of an isolator returns on that side alone. On a side
+without a ground (the mains side of a supply, a relay's contacts) there is no
+return via for it, and neither the step nor the check misses one
+(`ReturnViaModel.without_ground`).
 """
 from __future__ import annotations
 
@@ -30,7 +34,7 @@ class ReturnViaModel:
 
     def __init__(self, pcb_data, gnd_net_name: Optional[str] = None,
                  zones=None):
-        from net_queries import (resolve_gnd_net_id, resolve_ground_domains)
+        from net_queries import (ground_net_ids, resolve_gnd_net_id, resolve_ground_domains)
         from list_nets import power_net_evidence
         self.pcb_data = pcb_data
         self.explicit_name = (gnd_net_name or "").strip() or None
@@ -50,10 +54,10 @@ class ReturnViaModel:
                 self.inexact_name = resolved
         self.domains = {nid: refs for nid, refs
                         in resolve_ground_domains(pcb_data).items() if refs}
-        # Every ground DOMAIN's vias are excluded, not just the resolved one:
-        # an AGND via is not a signal via needing a return path.
-        self.ground_ids = set(self.domains) or {self.gnd_net_id}
-        self.ground_ids.add(self.gnd_net_id)
+        # Every ground's vias are excluded, not just the resolved one's: an
+        # AGND via is not a signal via needing a return path.
+        self.ground_ids = {self.gnd_net_id, *(nid for nid, _name in ground_net_ids(pcb_data))}
+        self._returns: Dict[int, Optional[int]] = {}
         # {net_id: why it reads as power}, the ground nets left out.
         self.power_why = {nid: why for nid, why
                           in power_net_evidence(pcb_data, zones).items()
@@ -74,21 +78,30 @@ class ReturnViaModel:
     def found(self) -> bool:
         return self.gnd_net_id is not None
 
-    def return_net_for(self, via) -> int:
+    def return_net_for(self, via) -> Optional[int]:
         """The ground net a signal via returns on: the pinned net, else its
-        own domain's (single-domain boards resolve to the one ground)."""
-        if self.explicit_name or len(self.domains) < 2:
+        own domain's (single-domain boards resolve to the one ground); None
+        where its side of the board's barriers has no ground."""
+        if self.explicit_name:
             return self.gnd_net_id
-        from net_queries import resolve_return_net_id
-        dom_id, _name = resolve_return_net_id(self.pcb_data, via.net_id,
-                                              self.explicit_name)
-        return dom_id if dom_id is not None else self.gnd_net_id
+        if via.net_id not in self._returns:
+            from net_queries import resolve_return_net_id
+            self._returns[via.net_id] = resolve_return_net_id(self.pcb_data, via.net_id)[0]
+        return self._returns[via.net_id]
 
     def is_signal(self, net_id) -> bool:
         return bool(net_id) and net_id not in self.ground_ids \
             and net_id not in self.power_ids
 
     def signal_vias(self, net_ids: Optional[Iterable[int]] = None) -> list:
+        """The signal vias (on NET_IDS when given) that have a ground to return to."""
+        return [v for v in self._signals(net_ids) if self.return_net_for(v) is not None]
+
+    def without_ground(self, net_ids: Optional[Iterable[int]] = None) -> list:
+        """...and those on a side of the board that has none."""
+        return [v for v in self._signals(net_ids) if self.return_net_for(v) is None]
+
+    def _signals(self, net_ids):
         want = None if net_ids is None else set(net_ids)
         return [v for v in self.pcb_data.vias if self.is_signal(v.net_id)
                 and (want is None or v.net_id in want)]
@@ -107,11 +120,13 @@ def return_via_coverage(pcb_data, distance: float, net_ids=None,
     """The coverage report: every signal via (on NET_IDS when given) with no
     return point of its own ground domain within DISTANCE mm.
 
-    {'distance_mm', 'gnd_net', 'signal_vias', 'uncovered', 'power_vias',
+    {'distance_mm', 'gnd_net', 'signal_vias', 'without_ground', 'uncovered', 'power_vias',
      'power_nets': {name: {'vias', 'why'}},
      'by_net': {name: {'signal_vias', 'uncovered'}},
      'uncovered_vias': [{'net', 'x', 'y', 'return_net', 'nearest_mm'}]}
     `uncovered` is None, with a `reason`, when the board has no ground net.
+    `without_ground` counts the signal vias on a side of the board's barriers
+    that has no ground: they are none of `signal_vias`.
     `power_vias` counts the vias left out as power (on NET_IDS when given),
     and `power_nets` names their nets, each with its via count and why it
     reads as power (`list_nets.power_net_evidence`)."""
@@ -131,6 +146,7 @@ def return_via_coverage(pcb_data, distance: float, net_ids=None,
     out = {'distance_mm': distance,
            'gnd_net': name(model.gnd_net_id) if model.found else None,
            'signal_vias': len(sig),
+           'without_ground': len(model.without_ground(want)),
            'power_vias': sum(r['vias'] for r in power_nets.values()),
            'power_nets': dict(sorted(power_nets.items()))}
     if not model.found:
