@@ -1279,23 +1279,32 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         # A NET OF A WIDTH OF ITS OWN is found at the run's track, so that it has a way wherever a track has one, and is drawn
         # at its width where that fits (plan_run). Where it does not -- nearer the board's walls, another planned net's
         # copper or another route than its width keeps -- a step of its search is dearer (NECK): `tight` {a width: (the cells
-        # each planned net's own copper makes so to the others, -1 where the board's walls do to all; how far a route's ground
-        # reaches past its own: a mask)}
+        # that its walls and its nets' copper make so, a table of numbers; whose copper each number stands for: 0 no one's, -1 of
+        # more than one or of a wall, and so dear to all; how far a route's ground reaches past its own: a mask)}
         # (how many cells more its reach has than the run's track's: rows of cells along an axis, and along a diagonal.
         # The difference of the two in millimetres is less than a cell at many a track and grid, and so was none)
         rows = lambda w_, u: (math.ceil(((w_ + track) / 2.0 + c) / u - 1e-9) - math.ceil((track + c) / u - 1e-9)) * u / h     # noqa: E731
         past = {w_: max(rows(w_, h), rows(w_, h / SQ2)) for w_ in sorted({w_ for nid, w_ in wide.items() if C[LV[nid]] == c})}
-        at_walls = {w_: _least(painted(want | tapn, c, w_)) for w_ in past}
+        # (a number of a byte for each net of that width, and one for all others: a table of the nets' ids took two, and ten widths
+        # on a board of 15 million cells and six layers a gigabyte more)
+        whose = {w_: np.asarray([0, -1, *sorted(nid for nid, w in wide.items() if w == w_ and C[LV[nid]] == c)], dtype=np.int32) for w_ in past}
+        at_walls = {}
+        for w_ in past:
+            its = painted(want | tapn, c, w_)
+            at_walls[w_] = (its != 0).astype(np.min_scalar_type(len(whose[w_])))
+            for k_, nid in enumerate(whose[w_][2:].tolist(), 2):
+                at_walls[w_][its == nid] = k_
+            del its
         for li in range(nL if past else 0):
             # (how far a wall is from each cell is asked once for all the widths: on a large board it takes a second a layer)
             from scipy import ndimage
             wall = ndimage.distance_transform_edt(~blk[li])
             for w_, r_ in past.items():
-                at_walls[w_][li][wall <= r_ + 1e-9] = -1
+                at_walls[w_][li][wall <= r_ + 1e-9] = 1
         for w_, r_ in past.items():
             k_ = int(math.ceil(r_))
             d_ = np.arange(-k_, k_ + 1)
-            t.tight[w_] = (at_walls[w_], (d_[:, None] ** 2 + d_[None, :] ** 2 <= r_ * r_ + 1e-9)[None], r_)
+            t.tight[w_] = (at_walls[w_], whose[w_], (d_[:, None] ** 2 + d_[None, :] ** 2 <= r_ * r_ + 1e-9)[None], r_)
             # ...AND ITS ROOM IS GROUND TOO (`room`): where such a route lies, the cells nearer it than its width keeps, and the
             # places of vias, are dearer to every other net by as much, so that what is laid beside it stands off by its width where
             # that costs little
@@ -2166,8 +2175,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 steps = part('steps', np.float64, win, lambda to, at: np.add(at(HIST_A), more[2][at(more[0])], out=to))
                 places = part('places', np.float64, win, lambda to, at: np.add(at(VHIST_A), more[3][at(more[1])], out=to))
             if nid in wide:
-                theirs, _disc, r_ = tight[wide[nid]]
-                room_ = NO_WALL, part('theirs', np.int32, win, lambda to, at: np.copyto(to, at(theirs))), r_
+                theirs, who, _disc, r_ = tight[wide[nid]]
+                room_ = NO_WALL, part('theirs', np.int32, win, lambda to, at: np.take(who, at(theirs), out=to, mode='clip')), r_
             return fast(OWN_A, VOWN_A, USE_A, VUSE_A, steps, places, INZ_A, LC_TAP if nid in tapn else LC, W, nid, h, cmin, via_mm * cmin,
                         pf, list(src), list(tgt), list(txy), [], win,
                         room=None if ROOM_A is None else (ROOM_A, NECK, VROOM_A, VIA_NECK),
@@ -2706,9 +2715,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         """of the cells `P`, where a step of the net costs NECK more (search_leg_at), its own route lifted"""
         out = ROOM_A[P] > 0
         if nid in wide:
-            theirs, disc, _r = tight[wide[nid]]
+            theirs, who, disc, _r = tight[wide[nid]]
             li, j, i = P // N, P % N // W, P % W
-            own_, k_ = theirs[li, j, i], disc.shape[1] // 2
+            own_, k_ = who[theirs[li, j, i]], disc.shape[1] // 2
             dj, di = np.nonzero(disc[0])
             at = li[:, None], np.clip(j[:, None] + dj - k_, 0, H - 1), np.clip(i[:, None] + di - k_, 0, W - 1)
             out |= ((own_ != 0) & (own_ != nid)) | ((USE_A.reshape(nL, H, W)[at] > 0) |

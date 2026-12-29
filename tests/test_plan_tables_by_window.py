@@ -8,7 +8,7 @@ of the plan's time went into adding whole boards.
 Two layers, 100 x 20 mm: A (1 mm wide) at the left pays for the ground across its way, past a wall; C (0.6 mm) at the right; B is as wide as the run.
 
 1. A's first search reads the price where net_keepouts.priced has it, and nothing dearer elsewhere in its window;
-2. ...the wall, dear to all, B's pad, dear to A, and free ground;
+2. ...the wall and B's pad as dear to it, its own pad and free ground as not;
 3. nothing is filled beyond the window and a cell round it, and every search is lent the same table;
 4. the plan is the one that the search in Python finds, which reads no table that is lent.
 
@@ -87,8 +87,8 @@ def main():
                 price[layer, j - j0, i - i0] = much
     check('1. the price where the ground is dearer, and nowhere else', price[:, inside].max() == PRICE and np.array_equal(shape(one['steps'])[:, inside], price[:, inside]),
           (price[:, inside].max(), np.abs(shape(one['steps'])[:, inside] - price[:, inside]).max()))
-    check("2. the wall is dear to all, B's pad to A, the ground between is free", (at(one['theirs'], 10, 13), at(one['theirs'], 5, 5), at(one['theirs'], 7.5, 8)) == (-1, ids['B'], 0)
-          and not one['walls'], (at(one['theirs'], 10, 13), at(one['theirs'], 5, 5), at(one['theirs'], 7.5, 8), ids))
+    reads = [int(at(one['theirs'], x, y)) for x, y in ((10, 13), (5, 5), (5, 10), (7.5, 8))]
+    check("2. the wall and B's pad are dear to A, its own pad and the ground between are not", reads == [-1, -1, ids['A'], 0] and not one['walls'], (reads, ids))
     check('3. nothing beyond its window', not inside.all() and not shape(one['steps'])[:, ~inside].any() and not shape(one['theirs'])[:, ~inside].any(), one['win'])
     wide = [q['lent'] for q in asked if q['theirs'] is not None]
     check('3. one table for the nets of both widths', {q['nid'] for q in asked if q['theirs'] is not None} == {ids['A'], ids['C']} and all(t is wide[0] for t in wide), len(wide))
