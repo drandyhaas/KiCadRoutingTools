@@ -107,6 +107,9 @@ def board(strap=0.1, more=(), loads=3):
 
 
 two = [('In2.Cu', BIG), ('In2.Cu', SMALL)]
+import pour_cost  # noqa: E402  (py_router's)
+check(pours.cost_of is pour_cost.cost_of and pours.pieces_of is pour_cost.pieces_of,
+      '4. the pieces of a pour and what they hang by are asked where the finishing step asks (pour_cost)')
 cost = pours.cost_of(board(), P, two)
 check(cost is not None and [(p['area'], p['vias'], p['loads'], p['hangs_by']) for p in cost]
       == [(400.0, 1, 0, None), (16.0, 2, 3, 0.1)],
