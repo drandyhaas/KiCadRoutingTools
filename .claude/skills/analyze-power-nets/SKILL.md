@@ -305,7 +305,7 @@ Then go through them with the datasheets (the pin table, the typical application
   it drops times its current, a transistor and a driver their losses, a power LED nearly all it takes.
   The exposed pad of a chip whose datasheet wants it soldered to a plane with vias counts, also where
   it is the chip's only ground and makes little heat (`heat: 'its only ground'`); so does a tab on a
-  supply. **Not one:** a pad on a switch node, whose copper has to stay small, and a
+  supply or an output, which gets up to 2 cm² of copper round it. **Not one:** a pad on a switch node, whose copper has to stay small, and a
   mounting pad.
 
 ```python

@@ -3686,7 +3686,19 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    clearance, or a cut-out of the zone). It cannot tell the antenna end of a
    radio module without a rule area from any other part's free end: it names the
    module (`NOTE: U1 is a radio by its description; ...`), and you draw a rule area
-   there. **Then the last vias** (`pad_vias.py`), with every pour there: a route step
+   there. **Above it a patch round each tab that leads heat out and lies on another net**
+   (`tab_patches.py`): a linear regulator's, a power transistor's, a rectifier's. A route
+   step joins such a tab by a track, and it keeps no more copper than itself. The patch
+   grows out from the tab on its own face into the room there is, up to 2 cm² joined to
+   the tab: by a maker's figures that is three quarters of all the cooling the board can
+   give (a SOT-223 falls from 136 to 84 K/W, a TO-252 from 103 to 60). What another net's
+   track cuts off, or joins by a neck of less than 1 mm, stays the ground's: no heat comes
+   there; so does a strip of 1 mm along the board's edge. Tabs of different nets share the
+   ground between them, tabs of one net have one patch. The ground gives way; where a pad
+   would lose its pour by that, the patch is as much smaller.
+   A tab between a switch and its coil gets none, for that copper has to stay small, nor
+   one with copper of its net on it already. The step names each patch, and each tab left
+   with the reason. **Then the last vias** (`pad_vias.py`), with every pour there: a route step
    joins a pad to its pour by one via, whatever the pad carries. The exposed pad of a
    chip and the tab of a transistor get the grid their size asks for
    ([Thermal via arrays](route-plane.md)), as far as places are left, also where the
@@ -3946,7 +3958,7 @@ number above.
 | 9. the lengths matched | `py_router/match_lengths.py IN OUT [--given BOARD] [--tolerance PS] [--clearance MM]` | [Matched Lengths](matched-lengths.md#ways-to-run-it) |
 | 10. patches at converters | `py_router/switch_patches.py IN OUT [--at-least MM] [--via-size MM --via-drill MM] [--clearance MM]` | `--at-least` (default 0.3): lay a patch only where it is this wide at its neck. `--via-size` with `--via-drill`: vias from the patch behind a coil into its net's pours on other layers (needs KiCad; without them, none). `--clearance`: as in 8. |
 | 11. power tracks as wide as they fit | `py_router/route.py IN OUT --rails-only` | [The Finishing Step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
-| 12. ground on the other layers, and the last vias | `py_router/pour_last.py IN OUT --net GND [--via-size MM --via-drill MM]` | `--net` (required): the ground net; `--via-size` and `--via-drill`: lay the last vias, of this size (default: none) |
+| 12. ground on the other layers, patches round hot tabs, and the last vias | `py_router/pour_last.py IN OUT --net GND [--via-size MM --via-drill MM]` | `--net` (required): the ground net; `--via-size` and `--via-drill`: lay the last vias, of this size (default: none) |
 | 13. the ground of the layers tied | `py_router/ground_ties.py IN OUT --via-size MM --via-drill MM [--pitch MM]` | `--via-size`, `--via-drill` (required). `--pitch` (default 20): no stretch of the ground farther than this from a tie; 0: no ties at loose ends |
 | the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad finds on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |
 
@@ -3962,7 +3974,7 @@ python3 py_router/route.py blocks.kicad_pcb supplied.kicad_pcb --nets VCORE +3V3
 
 Give that route step the sizes and `--layer-costs` of the chain's own. The other tools end
 in a line of their own too: `JSON_SUMMARY` with what was pulled straight, matched or patched (and
-each node left to its tracks, with why), `POUR_LAST` with the layers poured and the pads that got more vias. `pour_last.py`
+each node left to its tracks, with why), `POUR_LAST` with the layers poured, the tabs that got a patch and the pads that got more vias. `pour_last.py`
 also names a radio module whose antenna end lies over the new ground, and each side of an
 isolation barrier that the ground was kept off, with the distance.
 

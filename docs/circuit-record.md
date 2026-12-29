@@ -62,6 +62,6 @@ from circuit_record import on_record
 found = on_record(pcb, 'hot_pad')     # None: go by the board itself; [] : none on this board; else the rows
 ```
 
-The steps that lay a converter's copper and the vias under hot pads ask through `converters.py` (`nodes`, `inputs`, `hot_pads`), which puts the record before what the circuit says.
+The steps that lay a converter's copper, the copper round hot tabs and the vias under hot pads ask through `converters.py` (`nodes`, `inputs`, `hot_pads`), which puts the record before what the circuit says.
 
 What comes back is a list of the rows, with `found.by`, who said so, and `found.none`, why the board has none. `found.said(lambda row: row['part'])` puts it in a line for a log: who says what, or that it is told by the board alone. `not_known(pcb)` names the kinds that an agent looked for and could not tell.

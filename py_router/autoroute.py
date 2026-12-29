@@ -1239,8 +1239,9 @@ def _on_top(ch, tool, args, tag, board, grade, nothing=lambda did: None):
 
 def pour_ground(ch, a, board, grade):
     """GROUND ON THE OTHER LAYERS (pour_last.py): on every copper layer of BOARD, the board to ship, that has none, beneath the pours there, each ground on its own
-    side of the board's barriers (domains); no track, via or pour of the board changes. And, with every pour there, more vias in the pads that lead heat or a
-    strong supply into one (pad_vias.py). (the board to ship, its grade), as _on_top has them"""
+    side of the board's barriers (domains); no track, via or pour of the board changes. Above it a patch round each tab that leads heat out and lies on another
+    net (tab_patches.py), and, with every pour there, more vias in the pads that lead heat or a strong supply into one (pad_vias.py). (the board to ship, its
+    grade), as _on_top has them"""
     kept, did, board, grade = _on_top(ch, 'pour_last', [*_exact_args('--net', a['grounds'][:1]), '--via-size', str(a['via']), '--via-drill', str(a['drill'])], 'ground', board, grade)
     if did.get('sides'):
         ch.decide('ground', kept, '; '.join(did['sides']))

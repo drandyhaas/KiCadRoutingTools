@@ -152,14 +152,13 @@ def width_now(pcb, net_id, one, other):
     return 0.0
 
 
-def _others(pcb, layer, net_id, window, clearance, classes):
-    """[shape] of what a pour of NET_ID keeps free on LAYER round the other nets' copper and the holes near WINDOW"""
+def _others(pcb, layer, net_id, window, clearance, classes, pads):
+    """[shape] of what a pour of NET_ID keeps free on LAYER round the other nets' copper and the holes near WINDOW. PADS [(pad, its copper)]: those on
+    LAYER that may be near"""
     from shapely.geometry import LineString, Point, Polygon
     from geometry_utils import via_on_layer
     from kicad_parser import pad_drill_capsule
     from mask_openings import pad_asks
-    from paste_apertures import pad_on_copper_side
-    from geometry_utils import pad_copper_shape, shape_geom
     own = classes.get(net_id, 0.0)
     gap = lambda n, more=0.0: max(clearance, own, classes.get(n, 0.0), more or 0.0)          # noqa: E731
     left, low, right, high = window.bounds
@@ -177,8 +176,9 @@ def _others(pcb, layer, net_id, window, clearance, classes):
                 (x1, y1), (x2, y2), r = pad_drill_capsule(p)
                 if r > 0:
                     take(LineString([(x1, y1), (x2 + 1e-6, y2)]).buffer(r), gap(0))
-            elif p.net_id != net_id and pad_on_copper_side(p, layer):
-                take(shape_geom(*pad_copper_shape(p)), gap(p.net_id, pad_asks(p, layer)))
+    for p, shape in pads:
+        if p.net_id != net_id and p.pad_type != 'np_thru_hole':
+            take(shape, gap(p.net_id, pad_asks(p, layer)))
     for v in pcb.vias:
         if v.net_id != net_id and via_on_layer(v, layer) and not far(v.x, v.y, v.x, v.y, v.size / 2 + gap(v.net_id)):
             take(Point(v.x, v.y).buffer(v.size / 2), gap(v.net_id))
@@ -271,20 +271,41 @@ class _Patches:
         self.inside = inside.difference(unary_union([Polygon(c).buffer(0) for c in info.board_cutouts or () if len(c) > 2])).buffer(-edge)
         self.edge, self.keep_off = edge, KeepOff(pcb, edge, board)
         self.classes = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name})
+        self.pads, self.kept, self.pieces = {}, {}, {}      # (what does not change from one patch to the next: near, keeps, lay)
+
+    def near(self, layer, window, keep):
+        """[(pad, its copper)] of the pads on LAYER that a pour in WINDOW with the clearance KEEP may come near"""
+        import shapely
+        from geometry_utils import pad_copper_shape, shape_geom
+        from mask_openings import pad_asks
+        from paste_apertures import pad_on_copper_side
+        if layer not in self.pads:
+            its = [(p, shape_geom(*pad_copper_shape(p))) for fp in self.pcb.footprints.values() for p in fp.pads if pad_on_copper_side(p, layer)]
+            far = max([0.0, *self.classes.values(), *(pad_asks(p, layer) or 0.0 for p, _s in its)])
+            self.pads[layer] = its, shapely.STRtree([s for _p, s in its]), far
+        its, tree, far = self.pads[layer]
+        return [its[i] for i in sorted(tree.query(window.buffer(max(far, keep))))]
+
+    def keeps(self, net_id, layer):
+        """what the ground laid last keeps out of (KeepOff.on), for a patch of NET_ID on LAYER"""
+        key = net_id, layer, len(self.pcb.vias)
+        if key not in self.kept:
+            self.kept[key] = self.keep_off.on(layer, net_id, self.clearance)
+        return self.kept[key]
 
     def room(self, whole, net_id, layer, ends):
         """(the piece of WHOLE a pour of NET_ID may be drawn on on LAYER that touches one of each group of shapes in ENDS,
         what the other nets' copper leaves of it, the clearance it keeps); (None, ..) where there is no such piece"""
         from shapely.geometry import Polygon
         from shapely.ops import unary_union
-        keep, off, beside = self.keep_off.on(layer, net_id, self.clearance)
+        keep, off, beside = self.keeps(net_id, layer)
         rules = [Polygon(k['polygon'], k.get('holes') or None).buffer(0) for k in self.pcb.board_info.keepouts
                  if not k.get('copper_pour_allowed', True) and layer in k['layers']]
         field = whole.intersection(self.inside).difference(unary_union(off + beside + rules))
         piece = next((p for p in getattr(field, 'geoms', [field]) if all(any(p.intersects(s) for s in e) for e in ends)), None)
         if piece is None:
             return None, None, keep
-        return piece, piece.difference(unary_union(_others(self.pcb, layer, net_id, piece, keep, self.classes)
+        return piece, piece.difference(unary_union(_others(self.pcb, layer, net_id, piece, keep, self.classes, self.near(layer, piece, keep))
                                                    + [z.buffer(keep) for n, l, z, _c in self.laid if l == layer and n != net_id])), keep
 
     def round_the_others(self, sides, net_id, layer, at_least, longest):
@@ -400,19 +421,30 @@ def _pieces(pcb, more, nets):
         [z for z in pcb.zones if z.net_id == n], pcb_data=with_them)['pad_components'].values())) for n in nets}
 
 
+def lay(pcb, done, pours, above, row):
+    """The patch ROW laid on DONE, over the fill priority ABOVE of POURS: [] -- or not, where it would part a pad of another net from its pour on
+    that face: the names of those nets"""
+    from shapely.geometry import Polygon
+    beside, was = {z.net_id for z in pours if z.layer == row[1] and z.net_id != row[0] and Polygon(z.polygon).buffer(0).intersects(row[2])}, done.pieces
+    was.update(_pieces(pcb, done.zones(above), beside - set(was)))
+    done.laid.append(row)
+    now = _pieces(pcb, done.zones(above), beside)
+    parts = sorted(pcb.nets[n].name for n in beside if now[n] > was[n])
+    if parts:
+        done.laid.pop()
+    else:
+        was.update(now)
+    return parts
+
+
 def _leave_out_what_parts(pcb, done, pours, above, rows, vias):
     """The patches of DONE that part a pad of another net from its pour on their face, taken out again with their vias.
     ROWS [(a patch, the list and the entry that tell of it, the name to say it by, its vias)]"""
-    from shapely.geometry import Polygon
-    laid, done.laid, left = done.laid, [], {}
+    laid, done.laid, done.pieces, left = done.laid, [], {}, {}
     for row in laid:
-        beside = {z.net_id for z in pours if z.layer == row[1] and z.net_id != row[0] and Polygon(z.polygon).buffer(0).intersects(row[2])}
-        was = _pieces(pcb, done.zones(above), beside) if beside else {}
-        done.laid.append(row)
-        now = _pieces(pcb, done.zones(above), beside) if beside else {}
-        parts = sorted(pcb.nets[n].name for n in beside if now[n] > was[n])
+        parts = lay(pcb, done, pours, above, row)
         if parts:
-            done.laid.pop()
+            done.pieces = {}
             _row, told, entry, name, its = next(r for r in rows if r[0] is row)
             told.remove(entry)
             left[name] = f"a patch would part a pad of {', '.join(parts)} from its pour"

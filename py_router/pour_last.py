@@ -26,6 +26,9 @@ layers here, on the board to ship. Nothing of the board changes but the order of
   that has none, a relay's contacts, the mains, nothing is;
 - it leaves alone NET's pads that ask for spokes of their own (a library's thermal relief): between the tracks there is
   seldom room for enough of them (KiCad's starved_thermal), and the pad has its ground already.
+
+Two things that wait for the last track as well come with it: above it a patch of copper round each tab that leads heat out
+and lies on another net (tab_patches), and after it, with --via-size, more vias in the pads that need them (pad_vias).
 """
 import json
 import os
@@ -34,6 +37,7 @@ import sys
 
 from kicad_parser import Zone
 from pad_vias import more_vias
+from tab_patches import patches
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
@@ -382,6 +386,7 @@ def main():
     except Exception:                   # noqa: BLE001 -- outside a recorded run
         pass
     import argparse
+    from dataclasses import replace
     from copy_board import copy_siblings
     from kicad_parser import parse_kicad_pcb, pcb_uses_name_nets, pour_zones
     from kicad_writer import ZONE_THERMAL_BRIDGE_WIDTH, ZONE_THERMAL_GAP, generate_zone_sexpr
@@ -400,14 +405,17 @@ def main():
     print(''.join(f'  {s}\n' for s in sides.said(args.net)), end='')
     nets = [args.net] + [d['ground'] for d in sides if len(sides) > 1 and args.net not in d['grounds'] and d['ground'] != 'none']
     zones = [z for net in nets for z in ground_zones(pcb, net, args.input, keep_off)]
+    cooling, tabs = patches(replace(pcb, zones=[*pcb.zones, *zones]), args.input)   # (none that takes a pad off this ground)
     text = open(args.input, encoding='utf-8').read()
     layers = list(dict.fromkeys(z.layer for z in zones))
     if any(not z.priority and z.layer in layers for z in pour_zones(pcb.zones)):
         text = raise_pours(text, 1)
+        for z in cooling:
+            z.priority += 1
     add = ''.join('\n' + generate_zone_sexpr(
         z.net_id, z.net_name, z.layer, z.polygon, clearance=z.clearance, min_thickness=z.min_thickness,
         thermal_gap=z.thermal_gap or ZONE_THERMAL_GAP, thermal_bridge_width=z.thermal_bridge_width or ZONE_THERMAL_BRIDGE_WIDTH,
-        direct_connect=z.pad_connection != 'thermal', use_net_name=pcb_uses_name_nets(pcb), holes=z.holes) for z in zones)
+        direct_connect=z.pad_connection != 'thermal', use_net_name=pcb_uses_name_nets(pcb), priority=z.priority or 0, holes=z.holes) for z in cooling + zones)
     end = text.rstrip().rindex(')')
     with open(args.output, 'w', encoding='utf-8', newline='') as f:
         f.write(text[:end].rstrip() + add + '\n' + text[end:])
@@ -416,10 +424,14 @@ def main():
     for ref, deep in radio_ends(pcb, text, zones):
         print(f"  NOTE: {ref} is a radio by its description; the free end of its body, {deep:g} mm deep, lies over this ground and no "
               f"rule area is drawn there: draw one if its antenna is in that end")
+    for t in tabs['patches']:
+        print(f"  {t['tab']} ({t['net']}): {t['mm2']} mm2 of copper on {t['layer']} to lead its heat into, it had {t['was_mm2']}")
+    for tab, why in tabs['left'].items():
+        print(f'  {tab}: no patch for its heat, {why}')
     vias = more_vias(args.output, args.via_size, args.via_drill) if args.via_size else []
     for v in vias:
         print(f"  {v['pad']} ({v['net']}): {v['had']} + {v['laid']} vias of the {v['of']} it should have")
-    print('POUR_LAST: ' + json.dumps({'net': args.net, 'layers': layers, 'cutouts': sum(len(z.holes) for z in zones), 'vias': vias}), flush=True)
+    print('POUR_LAST: ' + json.dumps({'net': args.net, 'layers': layers, 'cutouts': sum(len(z.holes) for z in zones), 'tabs': tabs['patches'], 'vias': vias}), flush=True)
     print('JSON_SUMMARY: ' + json.dumps({'poured': {n: [z.layer for z in zones if z.net_name == n] for n in nets}, 'sides': sides.said(args.net)}), flush=True)
     return 0
 
