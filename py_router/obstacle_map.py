@@ -5806,26 +5806,16 @@ def _tie_way_out(start, shut) -> bool:
     """Whether a search begun at the cell START gets past the last of the cells its tie keeps `shut` (_packed)"""
     if not len(shut):
         return True
+    from scipy.ndimage import label
     gx, gy = _unpacked(shut)
     x0, y0 = int(gx.min()) - 1, int(gy.min()) - 1
-    cells = np.full((int(gx.max()) - x0 + 2, int(gy.max()) - y0 + 2), 2, dtype=np.uint8)       # (the frame round them: past the last)
-    cells[1:-1, 1:-1] = 0
-    cells[gx - x0, gy - y0] = 1                                                                 # (shut, or been there)
+    free = np.ones((int(gx.max()) - x0 + 2, int(gy.max()) - y0 + 2), dtype=bool)       # (with a frame round them: past the last)
+    free[gx - x0, gy - y0] = False
     x, y = start[0] - x0, start[1] - y0
-    if not (0 <= x < cells.shape[0] and 0 <= y < cells.shape[1]) or cells[x, y]:
-        return not (0 <= x < cells.shape[0] and 0 <= y < cells.shape[1]) or cells[x, y] == 2
-    row = cells.shape[1]
-    cells, todo = bytearray(cells.tobytes()), [x * row + y]
-    steps = [i * row + j for i in (-1, 0, 1) for j in (-1, 0, 1) if i or j]
-    while todo:
-        at = todo.pop()
-        for d in steps:
-            if not cells[at + d]:
-                cells[at + d] = 1
-                todo.append(at + d)
-            elif cells[at + d] == 2:
-                return True
-    return False
+    if not (0 < x < free.shape[0] - 1 and 0 < y < free.shape[1] - 1):
+        return True
+    rooms = label(free, np.ones((3, 3), dtype=int))[0]
+    return bool(free[x, y] and rooms[x, y] == rooms[0, 0])
 
 
 def _assemble_net_tie_lifts(corridors, recorded, layer_map):
