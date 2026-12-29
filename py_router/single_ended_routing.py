@@ -3983,9 +3983,9 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
 
     # #1546: a stub tip's blocked grid snap launches from a free corner.
     sources = _clear_launch_rows(sources, obstacles, coord, pcb_data, net_id,
-                                 bounds)
+                                 config, bounds)
     targets = _clear_launch_rows(targets, obstacles, coord, pcb_data, net_id,
-                                 bounds)
+                                 config, bounds)
 
     # Endpoint stub-proximity exemption (soft-knobs C5): a target that sits
     # beside ANOTHER net's stub paid full stub cost on the final approach
@@ -7098,7 +7098,7 @@ def _route_multipoint_main_impl(
         _vs = _vias_by_comp.get(_cid, [])
         _pts = _clear_launch_rows(
             get_all_segment_tap_points(_segs, coord, layer_names, vias=_vs),
-            obstacles, coord, pcb_data, net_id)
+            obstacles, coord, pcb_data, net_id, config)
         # Keyed by cell, valued by the OWNER float point of that cell --
         # the conversion below welds the route to the owner of the cell
         # the router actually launched from (Phase 3's tap_point_map
@@ -7258,15 +7258,8 @@ def _route_multipoint_main_impl(
         pad_a_obj = pad_a[5] if len(pad_a) > 5 else None
         pad_b_obj = pad_b[5] if len(pad_b) > 5 else None
 
-        if _pad_all_layer_reach(pcb_data, pad_a_obj):
-            sources = [(pad_a[0], pad_a[1], layer_idx) for layer_idx in range(len(layer_names))]
-        else:
-            sources = [(pad_a[0], pad_a[1], pad_a[2])]  # (gx, gy, layer_idx)
-
-        if _pad_all_layer_reach(pcb_data, pad_b_obj):
-            targets = [(pad_b[0], pad_b[1], layer_idx) for layer_idx in range(len(layer_names))]
-        else:
-            targets = [(pad_b[0], pad_b[1], pad_b[2])]
+        _rows_a, _rows_b = (_terminal_rows(p, obstacles, coord, pcb_data, net_id, config) for p in (pad_a, pad_b))
+        sources, targets = ([r[:3] for r in rows] for rows in (_rows_a, _rows_b))       # (gx, gy, layer_idx)
 
         # Island-wide launch: every cell of each endpoint's copper island is
         # a legal start/land (its stubs, trunks, and vias on all layers) --
@@ -7287,8 +7280,10 @@ def _route_multipoint_main_impl(
                                                 obstacles, pcb_data, net_id)
         targets = _augment_all_blocked_pad_side(targets, pad_b_obj, config,
                                                 obstacles, pcb_data, net_id)
-        # the seeded cells weld to their own grid point (below, #1777)
-        _seeded = (set(sources) | set(targets)) - _pre
+        # the seeded cells weld to their own grid point (below, #1777), as do
+        # those beside a via's middle (_off_near_middles)
+        _seeded = (set(sources) | set(targets)) - _pre | {
+            r[:3] for p, rows in ((pad_a, _rows_a), (pad_b, _rows_b)) for r in rows if r[3:5] != tuple(p[3:5])}
 
         # Mark source/target cells -- THIS attempt's only. An override lets
         # the A* enter a cell another net's clearance blocks, so it belongs to
@@ -7620,7 +7615,100 @@ def _terminal_row(rows, cell, layer_names, coord):
     return first
 
 
-def _clear_launch_rows(rows, obstacles, coord, pcb_data, net_id, bounds=None):
+def _off_near_middles(rows, obstacles, coord, pcb_data, net_id, config):
+    """The launch rows, those of a via's middle that has no room for a track on their layer led off it.
+
+    A via gives a route every layer to begin or to end on, and the bit of track from its middle to the grid is on no map.
+    Another net's copper may stand so near a via of the given board, on one of its layers, that a track at that very middle
+    comes inside the clearance, however narrow: the route laid that bit. But the via's ring is copper of the net on every
+    layer, and a track may begin on any point of it. So the row starts from the grid point of the ring nearest to the middle
+    where a track has room, welded to that point itself: no bit is drawn. A layer whose ring has no such point is no start
+    while a layer a track may take has one (its middle or a point of its ring); where none has, its rows stay as they are: what
+    is wrong there is the via's place, and no route's to mend.
+
+    Asked of a point offered on several layers, and there of those on which the map closes the row's cell or one beside it (with
+    these nine open nothing stands as near as that). The answers are kept while the board's copper and the sizes asked with stand."""
+    offered = {}
+    for r in rows:
+        offered.setdefault((r[3], r[4]), {}).setdefault(r[2], (r[0], r[1]))
+    asked = {(x, y, tuple(li for li, (gx, gy) in at.items()
+                          if any(obstacles.is_blocked(gx + i, gy + j, li) for i in (-1, 0, 1) for j in (-1, 0, 1)))): at
+             for (x, y), at in offered.items() if len(at) > 1}
+    if not any(layers for _x, _y, layers in asked):
+        return rows
+    key = (net_id, coord.grid_step, config.obstacle_clearance(net_id), *(config.get_net_track_width(net_id, name) for name in config.layers),
+           *_foreign_seg_base_sig(pcb_data))
+    kept = getattr(pcb_data, '_near_middles', None)
+    if kept is None or kept[0] != key:
+        kept = pcb_data._near_middles = (key, {})
+    more = [q for q in asked if q[2] and q not in kept[1]]
+    if more:
+        kept[1].update(_starts_on_the_rings(more, coord, pcb_data, net_id, config))
+    may, led = {i for i, name in enumerate(config.layers) if name in config.routable_layers()}, {}
+    for q, at in asked.items():
+        near = kept[1].get(q)                            # ({layer with no room at the middle: its start on the ring, or None})
+        if near and any(li in may and near.get(li, 1) is not None for li in at):
+            led.update({(li, *q[:2]): to for li, to in near.items()})
+    if not led:
+        return rows
+    out, taken = [], {(r[0], r[1], r[2]) for r in rows if (r[2], r[3], r[4]) not in led}
+    for r in rows:
+        to = led.get((r[2], r[3], r[4]), r)
+        if to is r:
+            out.append(r)
+        elif to is not None and (*to, r[2]) not in taken:
+            taken.add((*to, r[2]))
+            out.append((*to, r[2], *coord.to_float(*to), *r[5:]))
+    return out
+
+
+@_queries_copper
+def _starts_on_the_rings(points, coord, pcb_data, net_id, config):
+    """{(x, y, layers) of `points`: {a layer (index) of `layers` on which a track of the net that ends at (x, y) comes inside the
+    clearance of another net's copper or of the board's edge, as narrow as it may be drawn: the grid point (gx, gy) nearest to
+    (x, y), in the ring of the net's via there, where one that ends there does not -- at the net's width, else at that
+    narrowest --, or None}}"""
+    from fab_tiers import may_narrow
+    from geometry_utils import via_on_layer
+    vias = [v for v in pcb_data.vias if v.net_id == net_id]
+
+    def dot(x, y, layer, width):
+        return Segment(start_x=x, start_y=y, end_x=x, end_y=y, width=width, layer=layer, net_id=net_id)
+
+    def room(x, y, layer, width):
+        return _terminal_short_by(dot(x, y, layer, width), [(x, y)], pcb_data, net_id, config)[0] <= NECK_GRAZE_TOL
+
+    out = {}
+    for x, y, layers in points:
+        near = out[x, y, layers] = {}
+        for li in layers:
+            layer = config.layers[li]
+            wide = low = config.get_net_track_width(net_id, layer)
+            if may_narrow():
+                low = min(wide, _neck_floor(config, dot(x, y, layer, wide), _fab_track_floor(pcb_data)))
+            if room(x, y, layer, low):
+                continue
+            ring = set()
+            for v in vias:
+                if math.hypot(v.x - x, v.y - y) < v.size / 2.0 and via_on_layer(v, layer):
+                    (cx, cy), k = coord.to_grid(v.x, v.y), int(v.size / 2.0 / coord.grid_step) + 1
+                    ring.update((math.hypot(px - x, py - y), gx, gy) for gx in range(cx - k, cx + k + 1) for gy in range(cy - k, cy + k + 1)
+                                for px, py in (coord.to_float(gx, gy),) if math.hypot(px - v.x, py - v.y) < v.size / 2.0 - 1e-6)
+            near[li] = next(((gx, gy) for width in (wide, low) for _d, gx, gy in sorted(ring)
+                             if room(*coord.to_float(gx, gy), layer, width)), None)
+    return out
+
+
+def _terminal_rows(terminal, obstacles, coord, pcb_data, net_id, config):
+    """A terminal of a net of several pads (an entry of its pad_info: gx, gy, layer_idx, x, y, pad) as launch rows: on its own layer, or on every one
+    where its hole or a via at its middle leads to them (_pad_all_layer_reach), from beside a middle with no room (_off_near_middles)."""
+    gx, gy, layer_idx, x, y = terminal[:5]
+    if not _pad_all_layer_reach(pcb_data, terminal[5] if len(terminal) > 5 else None):
+        return [(gx, gy, layer_idx, x, y)]
+    return _off_near_middles([(gx, gy, li, x, y) for li in range(len(config.layers))], obstacles, coord, pcb_data, net_id, config)
+
+
+def _clear_launch_rows(rows, obstacles, coord, pcb_data, net_id, config, bounds=None):
     """Move each launch row whose cell another net's clearance blocks onto
     the nearest FREE grid point of the square around its owner point (#1546).
 
@@ -7639,11 +7727,15 @@ def _clear_launch_rows(rows, obstacles, coord, pcb_data, net_id, bounds=None):
     launch is kept with its own owner. Order is kept. With `bounds` (a
     route's grid window) a corner outside it is not a candidate.
 
+    Before that the rows of a via's middle that has no room for a track on
+    their layer are led off it (`_off_near_middles`).
+
     Query the map with no endpoint overrides on it: an overridden cell reads
     free, and its row is then kept as it was.
     """
     if not rows:
         return rows
+    rows = _off_near_middles(rows, obstacles, coord, pcb_data, net_id, config)
     own_pads = None
     taken = {(r[0], r[1], r[2]) for r in rows}
     step = coord.grid_step
@@ -8065,7 +8157,7 @@ def _route_multipoint_taps_impl(
         _pts = _clear_launch_rows(
             get_all_segment_tap_points(_segs, coord, layer_names,
                                        vias=_p3_vias_by_comp.get(_cid, [])),
-            obstacles, coord, pcb_data, net_id)
+            obstacles, coord, pcb_data, net_id, config)
         # Keyed by cell, valued by the OWNER float point (Phase 3's
         # tap_point_map / end-weld contract: weld to the owner of the cell
         # the router actually used, never to a distant anchor).
@@ -8228,7 +8320,7 @@ def _route_multipoint_taps_impl(
                 coord, layer_names,
                 vias=[_v for _v in all_vias if id(_v) not in _pour_taps
                       and (_branch or id(_v) not in branch_copper)]),
-            obstacles, coord, pcb_data, net_id)
+            obstacles, coord, pcb_data, net_id, ecfg)
 
         # Always include the designated source pad position as a potential source
         # This is critical for zone-connected pads that have no segments to them yet
@@ -8247,19 +8339,10 @@ def _route_multipoint_taps_impl(
 
         # Add source pad position as a valid source (on all layers for
         # through-hole pads and pads with a same-net via at their center)
-        if _pad_all_layer_reach(pcb_data, src_pad_obj):
-            # Reaches any copper layer
-            for layer_idx in range(len(layer_names)):
-                key = (src_gx, src_gy, layer_idx)
-                if key not in tap_point_map:
-                    sources.append(key)
-                    tap_point_map[key] = (src_x, src_y, layer_names[layer_idx])
-        else:
-            # SMD pad - use specific layer from pad_info
-            key = (src_gx, src_gy, src_pad[2])
-            if key not in tap_point_map:
-                sources.append(key)
-                tap_point_map[key] = (src_x, src_y, layer_names[src_pad[2]])
+        for _r in _terminal_rows((src_gx, src_gy, src_pad[2], src_x, src_y, src_pad_obj), obstacles, coord, pcb_data, net_id, ecfg):
+            if _r[:3] not in tap_point_map:
+                sources.append(_r[:3])
+                tap_point_map[_r[:3]] = (_r[3], _r[4], layer_names[_r[2]])
 
         # #545 F1: every cell of every ROUTED component's existing island is
         # a legal launch (its stubs, trunks, vias on all layers), exactly
@@ -8294,11 +8377,8 @@ def _route_multipoint_taps_impl(
         # same-net via at their center (the router can land on any layer)
         tgt_gx, tgt_gy = tgt_pad[0], tgt_pad[1]
         tgt_pad_obj = tgt_pad[5]
-        if _pad_all_layer_reach(pcb_data, tgt_pad_obj):
-            targets = [(tgt_gx, tgt_gy, layer_idx) for layer_idx in range(len(layer_names))]
-        else:
-            # SMD pad or specific layer - use the layer from pad_info
-            targets = [(tgt_gx, tgt_gy, tgt_pad[2])]
+        _tgt_rows = _terminal_rows(tgt_pad, obstacles, coord, pcb_data, net_id, ecfg)
+        targets = [_r[:3] for _r in _tgt_rows]
 
         # #545 F2: the TARGET pad's whole island is a legal landing -- a tap
         # reaching any cell of the island connects the component (the pad is
@@ -8320,6 +8400,9 @@ def _route_multipoint_taps_impl(
                     if _cell not in _tset:
                         targets.append(_cell)
                         _tset.add(_cell)
+
+        # (a cell beside a via's middle welds to its own point: _off_near_middles)
+        _tgt_isl = {**{_r[:3]: _r[3:5] for _r in _tgt_rows if _r[3:5] != (tgt_x, tgt_y)}, **_tgt_isl}
 
         # Mark source/target cells -- THIS edge's only (_SCOPE_OVERRIDES_NOTE).
         obstacles.clear_source_target_cells()
