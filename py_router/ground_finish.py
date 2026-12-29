@@ -11,8 +11,8 @@ grounds (--net: of these nets), those the board GIVEN has not. No track, no via 
 
 - DISTANCE: each stands DISTANCES off the other nets, the farthest at which KiCad's own fill leaves no net open that was joined and gives
   up no piece of the ground (lost): a finger between two lines, an area that hung on one neck. Where one layer alone needs it nearer, that
-  one goes as far as it can by itself. A net class, a rule or a pad's own clearance that asks more holds it farther off as ever, and it goes
-  no farther than the least coplanar gap an impedance on record was sized for.
+  one goes as far as it can by itself. A net class, a rule or a pad's own clearance that asks more holds it farther off as ever, and on a layer
+  with a track that is as wide as it is for a gap to the ground beside it (pour_last.made_for_a_gap) it goes no farther than that gap.
 - SPOKES: a plated hole is joined by spokes SPOKE wide over that one of GAPS at which the fewest holes have to stay solid, the widest of
   those: it is the length of the spokes that keeps the heat in the hole. SMD pads are solid as before. Solid, by its own mark
   (zone_connect), stays a hole that would have fewer than two spokes on a layer; one that a piece of the ground hangs on; the vias under a
@@ -262,18 +262,14 @@ def in_one_pad(pcb, ids):
     return sorted(out)
 
 
-def least_coplanar_gap(pcb, board):
-    """(mm) the least coplanar gap that an impedance on the board's record was sized for, None where there is none"""
-    from protected_nets import read_impedance_for_pcb_data
-    gaps = [r.get('coplanar_gap') for r in (read_impedance_for_pcb_data(pcb, board) or {}).values() if isinstance(r, dict) and r.get('coplanar_gap')]
-    return min(gaps, default=None)
-
-
-def side_by_side(ask, of):
-    """[ask(x) for x in OF], two at a time: each waits for a KiCad of its own"""
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(2) as pool:
-        return list(pool.map(ask, of))
+def least_gaps(pcb, board):
+    """{layer: mm}: how far the ground may stand off there at the most, for a track on it that was made for that gap; no other layer"""
+    from pour_last import made_for_a_gap
+    gaps, out = {i: mm for name, mm in made_for_a_gap(pcb, board).items() if mm for i, n in pcb.nets.items() if n.name == name}, {}
+    for s in pcb.segments:
+        if s.net_id in gaps and not s.graphic:
+            out[s.layer] = min(gaps[s.net_id], out.get(s.layer, math.inf))
+    return out
 
 
 def settle(text, pcb, nets, board, given_text='', progress_callback=None):
@@ -294,23 +290,19 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
     if was.open is None:
         return text, {**did, 'left': 'no KiCad to fill it'}
     layers, chosen, thin = list(dict.fromkeys(l for _u, l, _c, _t in its)), {u: c for u, _l, c, _t in its}, {l: t for _u, l, _c, t in its}
-    gap_most, asks, stands = least_coplanar_gap(pcb, board), list(layers), {l: was for l in layers}
-    fars, holds = [d for d in DISTANCES if gap_most is None or d <= gap_most], lambda run: run.open is not None and run.open <= was.open     # noqa: E731
-
-    def tried(far):
-        """({uuid: distance} with the layers ASKS at FAR, what KiCad says of it, the layers that would give up a piece)"""
-        way = {**chosen, **{u: max(c, far) for u, l, c, _t in its if l in asks}}
-        run = ask(drawn(text, way))
-        return way, run, lost({l: was for l in asks}, run, {l: max(way[u] - c for u, l_, c, _t in its if l_ == l) for l in asks}, thin) if run.open is not None else asks
-    # (what a layer gives up depends on its own distance alone: one fill tells it for all of them. Most often the farthest does not do for some layer and the others are
-    # both wanted, so these are asked side by side)
-    for some in (fars[:1], fars[1:]):
-        some = [d for d in some if any(c < d for _u, l, c, _t in its if l in asks)]
+    most, asks, stands, way = least_gaps(pcb, board), list(layers), {l: was for l in layers}, None
+    holds = lambda run: run.open is not None and run.open <= was.open                                        # noqa: E731
+    # (what a layer gives up depends on its own distance alone: one fill tells it for all of them, and the next is asked for those alone that gave up something)
+    for far in DISTANCES:
+        had, way = way, {**chosen, **{u: max(c, min(far, most.get(l, far))) for u, l, c, _t in its if l in asks}}
+        if way in (chosen, had):
+            continue
         say('How far the ground may stand off...')
-        for way, run, gone in side_by_side(tried, some):
-            stands.update({l: run for l in asks if l not in gone})
-            chosen.update({u: way[u] for u, l, _c, _t in its if l in asks and l not in gone})
-            asks = [l for l in asks if l in gone]
+        run = ask(drawn(text, way))
+        gone = lost({l: was for l in asks}, run, {l: max(way[u] - c for u, l_, c, _t in its if l_ == l) for l in asks}, thin) if run.open is not None else asks
+        stands.update({l: run for l in asks if l not in gone})
+        chosen.update({u: way[u] for u, l, _c, _t in its if l in asks and l not in gone})
+        asks = [l for l in asks if l in gone]
     pads = {hole(p): p for p in pads_of(pcb, ids) if pad_is_plated_through(p)}
     much = sorted({*carries_much(pcb, ids, board), *in_one_pad(pcb, ids)})
     pads = {k: p for k, p in pads.items() if not getattr(p, 'zone_connection', None)}
@@ -341,18 +333,20 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
         if run.open is not None and not holds(run):
             words = {l: {l, *re.findall(r'\(\d+ "%s" \w+ "([^"]+)"' % re.escape(l), text)} for l in layers}  # (a board may have words of its own for its layers)
             named = [l for l in layers if any(run.ends.get(w) for w in words[l]) or words[l] & set(run.ends) and cut_off(pcb, ids, l, run)]
-            ways = [w for d in fars[1:] for w in [{u: max(c, min(chosen[u], d)) for u, _l, c, _t in its}] if w != chosen]
-            near, run = next(((w, r) for w, r in zip(ways, side_by_side(lambda w: ask(drawn(text, w)), ways)) if holds(r)), ({u: c for u, _l, c, _t in its}, was))
+            ways = [w for d in DISTANCES[1:] for w in [{u: max(c, min(chosen[u], d)) for u, _l, c, _t in its}] if w != chosen]
+            near, run = next(((w, r) for w in ways for r in [ask(drawn(text, w))] if holds(r)), ({u: c for u, _l, c, _t in its}, was))
             back = {u: near[u] if l in named else chosen[u] for u, l, _c, _t in its}
             again = ask(drawn(text, back)) if named and back != near else None
             chosen, run = (back, again) if again and holds(again) else (near, run)
             stands = dict.fromkeys(layers, run)
             first = asked(GAPS[0], [])
-    # (the gap at which the fewest holes have to be solid, the widest of those. A hole joined solid changes the fill round the one beside it, so each is asked again until none
-    # has too few spokes and no piece is given up; and the one with the fewest so far is followed first, for none gets fewer on its way)
+    # (the gap at which the fewest holes have to be solid, the widest of those: none is asked for after one that needs none. A hole joined solid changes the fill round the
+    # one beside it, so each is asked again until none has too few spokes and no piece is given up; and the one with the fewest so far is followed first, for none gets fewer on its way)
     ways = {GAPS[0]: ([], first)}                   # {gap: (the holes it needs solid, what `asked` said with those it had)}
-    if first[2]:
-        ways.update((g, ([], got)) for g, got in zip(GAPS[1:], side_by_side(lambda g: asked(g, []), GAPS[1:])))
+    for g in GAPS[1:]:
+        if not all(got[2] for _few, got in ways.values()):
+            break
+        ways[g] = [], asked(g, [])
     while True:
         gap = min(ways, key=lambda g: (len(ways[g][0]) + len(ways[g][1][2]), -g))
         few, (text_, fill, stay) = ways[gap]

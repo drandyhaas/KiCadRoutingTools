@@ -21,7 +21,9 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
 8. TWO GROUNDS, each on a face of its own: both are set off and joined by spokes, by the same fills;
 9. the command writes that board and nothing but the pours' own words and the solid holes' marks changes; it says what it did; the board stays
    as it is where no pour is the run's, and where there is no KiCad;
-10. in the chain (autoroute.finish_ground) its board ships only where it grades no worse."""
+10. in the chain (autoroute.finish_ground) its board ships only where it grades no worse;
+11. A LINE MADE FOR A GAP, an antenna's or one of a recorded coplanar gap: on its layer the ground stands no farther off than that, on the other as far as ever;
+12. one KiCad at a time, and none after the answer is known: a face that goes to 0.2 mm is not asked for at 0.15."""
 import contextlib
 import io
 import os
@@ -116,12 +118,47 @@ def main():
         check('2. a face with a neck to a pad goes as far as leaves it', said['distance'] == {'F.Cu': 0.2, 'B.Cu': 0.25} and said['open'] == [0, 0], said)
         _t, _n, said = settled(written(at('piece'), lambda b: pocket(b, False)))
         check('3. ...and one with a neck to a piece without a pad too', said['distance'] == {'F.Cu': 0.2, 'B.Cu': 0.25}, said)
+        check('12. ...by four fills: the pours as they were, 0.25, 0.2 and the spokes', said['fills'] == 4, said)
 
         def edge(b):
             free(b)
             b.pad('E1', 1.2, 10, 'GND', 1.7, 1.7, tht=True)
             for layer in ('F.Cu', 'B.Cu'):
                 b.seg(0.6, 8.9, 6, 8.9, 'U', layer=layer)
+        from circuit_record import save_circuit
+        for what, record, spec in (('an antenna\'s', {'antenna': [{'part': 'J2', 'nets': ['T'], 'ohms': 50, 'why': 'a line to an antenna'}]}, None),
+                                   ('one of a recorded gap', None, {'T': {'ohms': 50, 'coplanar_gap': 0.2}})):
+            path = written(at('feed' + str(bool(record))), free)
+            if record:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    save_circuit(path, record, by='find-high-speed-nets')
+            else:
+                pro = path[:-len('kicad_pcb')] + 'kicad_pro'
+                d = json.load(open(pro, encoding='utf-8'))
+                d['kicad_routing_tools'] = {'net_impedance': spec}
+                json.dump(d, open(pro, 'w', encoding='utf-8'))
+            _t, _n, said = settled(path)
+            check(f'11. {what}: its layer no farther than 0.2, the other as far as ever', said['distance'] == {'F.Cu': 0.2, 'B.Cu': 0.25}, said)
+        import kicad_oracle
+        import threading
+        at_once, most, real = [0], [0], kicad_oracle.refilled_drc
+        lock = threading.Lock()
+
+        def counted(*a, **k):
+            with lock:
+                at_once[0] += 1
+                most[0] = max(most[0], at_once[0])
+            try:
+                return real(*a, **k)
+            finally:
+                with lock:
+                    at_once[0] -= 1
+        kicad_oracle.refilled_drc = counted
+        try:
+            settled(written(at('one'), lambda b: pocket(b, True)))
+        finally:
+            kicad_oracle.refilled_drc = real
+        check('12. one KiCad at a time', most[0] == 1, most[0])
         _t, new, said = settled(written(at('edge'), edge))
         check('4. a hole that would keep one spoke stays solid', said['solid'] == ['E1.1'] and new.count('(zone_connect 2)') == 1, said)
         shell = ('  (footprint "synth:P" (layer "F.Cu") (uuid "synth-e1") (at 1.2 10)\n    (property "Reference" "E1" (at 0 -2 0) (layer "F.SilkS") (uuid "synth-e1r"))\n'
