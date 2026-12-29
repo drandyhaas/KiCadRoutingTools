@@ -194,8 +194,8 @@ class Ways:
         """[(line, x, y)] of those from a on by d, each walked by what the field says is free at its point: the points it comes to whose reading leaves the answer
         open -- and (line, nan, nan) of one that something shuts"""
         if k not in self._flat:
-            self._flat[k] = np.ascontiguousarray(self.F[..., k]).ravel()
-        F, w, most, lo = self._flat[k], int(self.n[1]), self.n - 1.001, self.lo
+            self._flat[k] = np.ascontiguousarray(self.F[..., k]).ravel(), self.leaps(k).ravel()
+        (F, leap), w, most, lo = self._flat[k], int(self.n[1]), self.n - 1.001, self.lo
         n = np.hypot(*d.T)
         live, t, got = np.arange(len(a)), np.zeros(len(a)), []
         ax, ay, dx, dy, m, long_ = *a.T, *d.T, n, np.maximum(n, 1e-12)
@@ -217,8 +217,19 @@ class Ways:
             on = np.flatnonzero(~(bad | (t >= m - 1e-9)))
             if len(on) < len(live):
                 live, t, v, ax, ay, dx, dy, m, long_ = (z.take(on) for z in (live, t, v, ax, ay, dx, dy, m, long_))
-            t = np.minimum(t + np.maximum(v, 0.05), m)
+                o = o.take(on)
+            # (in the open a walk goes on by FAR at a time, for no more is known at a point: as many such steps at once as come to nothing on the way)
+            t = np.minimum(t + np.maximum(v, 0.05) * np.where(v >= FAR - 1e-6, leap.take(o), 1.0), m)
         return np.concatenate(got) if got else np.zeros((0, 3))
+
+    def leaps(self, k):
+        """[point] how many steps of FAR a straight walk on layer k may take from anywhere beside it and read nothing but FAR at each: all that is read on the way lies nearer to the point than
+        the nearest place where less is free"""
+        free = self.F[..., k] >= np.float32(FAR)
+        if free.all():
+            return np.full(free.shape, 1e3)
+        from scipy.ndimage import distance_transform_edt
+        return np.maximum((distance_transform_edt(free) * self.STEP - 3 * self.STEP) // (FAR + 1e-3), 1.0)
 
     # ---- where it passes between two things
     MOST = 6            # (a passage more lanes than this fit in is none)

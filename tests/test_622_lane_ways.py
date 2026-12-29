@@ -29,7 +29,8 @@
 18. which of many straights cross which of many segments, those of lines, is the answer to each pair asked by itself: ends that touch, one on another, a segment of no length;
 19. TWO LINES CROSS WHERE THEY CHANGE SIDES: at a corner both turn at, along an edge both run on, they do or only touch, and the answer is the same whichever of the two is
    asked about the other and whichever way round each runs; two that go over each other and come back do;
-20. the points of several lists of them, each once and in their order.
+20. the points of several lists of them, each once and in their order;
+21. a sight line walked by leaps where all about it is open: nothing is on the way of a leap that a walk step by step would have come to, and every line between two corners is told as by such a walk.
 """
 import heapq
 import itertools
@@ -385,6 +386,26 @@ for what, (want, *two) in LINES.items():
 rng_ = np.random.default_rng(20)
 its = [[rng_.integers(0, 90, k) for k in ks] for ks in ((0,), (7,), (3, 0, 40), (200, 200))]
 check('20. the points of several lists, each once and in their order', all(np.array_equal(LW.distinct(v, 90), np.unique(np.concatenate(v))) for v in its) and LW.distinct([], 90).dtype == np.int64 and not len(LW.distinct([], 90)))
+
+# ---- 21
+apart = [(float(x), float(y), float(x) + 0.4, float(y) + 0.2, 0.2, 'F.Cu') for x, y in rng_.uniform((-1.5, 4.6), (11.5, 9.4), (9, 2))]
+told, far_, missed = [], [], 0
+for its in (apart, some):
+    W21, _w = ways(board(its))
+    N21, leap = W21.nodes(0)[::3], W21.leaps(0)
+    far_.append(float(leap.max()))
+    ask = ~np.eye(len(N21), dtype=bool)
+    by_leaps = W21.clear(N21, N21, 0, ask)
+    W21._flat, W21.leaps = {}, lambda k: np.ones(W21.F.shape[:2])
+    told.append((int((by_leaps != W21.clear(N21, N21, 0, ask)).sum()), len(N21), round(float(by_leaps.mean()), 2)))
+    p21 = rng_.uniform(W21.lo + 0.2, W21.hi - 0.2, (4000, 2))
+    n21, a21 = leap[tuple(((p21 - W21.lo) / W21.STEP).astype(int).T)], rng_.uniform(0, 2 * np.pi, len(p21))
+    for step in range(1, int(n21.max()) + 1):
+        on = p21[n21 >= step] + step * LW.FAR * np.stack([np.cos(a21), np.sin(a21)], 1)[n21 >= step]
+        on = on[((on > W21.lo) & (on < W21.hi)).all(1) & (n21[n21 >= step] > 1)]
+        missed += int((W21.at(on, 0) < LW.FAR - 1e-6).sum())
+check('21. every line between two corners is told as by a walk step by step', all(t[0] == 0 and t[1] > 30 and 0.02 < t[2] < 0.98 for t in told) and far_[0] > 3, (told, far_))
+check('21. ...and nothing is on the way of a leap', not missed, missed)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
