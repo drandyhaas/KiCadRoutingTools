@@ -9264,6 +9264,8 @@ def main():
     # (the step in the board's redo manifest, #132: after --find, which routes nothing -- it prints the buses, and its
     # --json-out is that listing -- and never a group's bus's own process, started by the step it is part of)
     if not own:
+        import step_processes
+        step_processes.told_to_end()
         from redo_record import record_invocation
         record_invocation()
     # (before the run is spent: without ortools every stage that plans fails in a log of its own, #1355)

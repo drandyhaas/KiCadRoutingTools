@@ -36,6 +36,7 @@ import sys
 import time
 
 import awx_settings
+import step_processes
 # (last on the path: nothing that was found before is found elsewhere now)
 sys.path.append(os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'py_router')))
 import progress_stages  # noqa: E402
@@ -65,10 +66,13 @@ def default_path(out):
 def run(work):
     """The step's events file for the block: the one the caller named (BUS_EVENTS given: appended to), else
     WORK/events.jsonl, started empty and given as BUS_EVENTS to everything inside -- the step's own events and every
-    stage process it starts. Yields the path"""
+    stage process it starts. Yields the path. And everything it starts knows whose run it is (step_processes.STEP: this
+    process's, or the one that this is a stage of itself)"""
+    own = {step_processes.STEP: awx_settings.get(step_processes.STEP) or str(os.getpid())}
     given = awx_settings.get(ENV)
     if given:
-        yield given
+        with awx_settings.given({**awx_settings.environ(), **own}):
+            yield given
         return
     path = os.path.join(os.path.abspath(work), NAME)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -77,7 +81,7 @@ def run(work):
             os.remove(path)
     except OSError:
         pass
-    with awx_settings.given({**awx_settings.environ(), ENV: path}):
+    with awx_settings.given({**awx_settings.environ(), **own, ENV: path}):
         yield path
 
 
@@ -99,6 +103,7 @@ def emit(stage, kind, group=_FROM_SETTINGS, bus=_FROM_SETTINGS, **payload):
     """one event, appended to BUS_EVENTS (nothing when it is unset). `bus` not given: the process's own (BUS); given
     (None included), as given. `group` not given: the bus's (progress_stages.group_of), else the process's own bus's, else the group the
     process works for (for_group)"""
+    step_processes.with_parent()
     path = awx_settings.get(ENV)
     if not path:
         return
@@ -142,6 +147,7 @@ def doing(said):
     """What this process is at, in words, until it says something else: a "progress" event, which the row of the stage at
     work shows -- and after it, with their counts, what its loops and the functions it calls say of how far they are
     (progress_stages: ticking, doing). The tools the step runs as children say theirs themselves (line_callback)"""
+    step_processes.with_parent()
     if awx_settings.get(ENV):
         run_ = progress_stages.follow(_said)
         if run_.said != said:

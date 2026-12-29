@@ -2482,6 +2482,8 @@ class Chain(ChainEvents):
             # starts empty -- and never in a BUS_EVENTS this process was given)
             env.pop('BUS_EVENTS', None)
             env.pop('BUS_EVENTS_BUS', None)
+            # (a stage of this process's run: it ends with it, awx/step_processes)
+            env['BUS_STEP_PID'] = str(os.getpid())
             ev['events'] = bus_events_path(out)
         if fewer is not None:
             env.setdefault('KICAD_PLAN_FEWER', str(fewer))

@@ -51,6 +51,7 @@ import awx_settings  # noqa: E402
 import bus_events  # noqa: E402
 from coherent_nets import block_net_name  # noqa: E402
 from lattice_capture import file_name  # noqa: E402
+import step_processes  # noqa: E402
 
 POLL = 5.0          # (s) between looks at the buses' processes while their captures are made
 # ...and while they route (_run_all): the merge waits for the last bus's process to end and for no more. At POLL it
@@ -113,6 +114,7 @@ def _run_all(jobs, log, buses, ended=None, of=None):
             procs[name] = (subprocess.Popen(argv, cwd=HERE, env=env, stdout=f, stderr=subprocess.STDOUT), f)
         codes = {}
         while len(codes) < len(procs):
+            step_processes.with_parent()
             for name, (p, f) in procs.items():
                 if name in codes or p.poll() is None:
                     continue
@@ -129,12 +131,7 @@ def _run_all(jobs, log, buses, ended=None, of=None):
         return codes
     finally:
         for p, f in procs.values():
-            if p.poll() is None:
-                p.terminate()
-                try:
-                    p.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    p.kill()
+            step_processes.stop(p)
             f.close()
 
 
@@ -563,6 +560,7 @@ def _capture_all(jobs, files, log, buses, of):
                                             start_new_session=hasattr(os, 'killpg')), f)
         left = set(procs)
         while left:
+            step_processes.with_parent()
             for name in sorted(left):
                 p = procs[name][0]
                 if not os.path.isfile(files[name]) and p.poll() is None:
@@ -641,12 +639,19 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
     glog = group + '.log'
     bus_events.emit('ends', 'start', group=of, bus=None, round=1, rounds=1, log=glog)
     with open(glog, 'w', encoding='utf-8') as f:
-        rc = subprocess.run([sys.executable, '-u', '-X', 'utf8', os.path.join(HERE, 'group_ends.py'), caps, group,
-                             '--board=' + board]
-                            + (['--rungs-below=' + ','.join(f'{t_:g}:{v_:g}' for t_, v_ in rungs_below)]
-                               if rungs_below else [])
-                            + (['--after=' + ends_of(after)] if after else []),
-                            cwd=HERE, env={**_env0(), **ONE_THREAD}, stdout=f, stderr=subprocess.STDOUT).returncode
+        p = subprocess.Popen([sys.executable, '-u', '-X', 'utf8', os.path.join(HERE, 'group_ends.py'), caps, group,
+                              '--board=' + board]
+                             + (['--rungs-below=' + ','.join(f'{t_:g}:{v_:g}' for t_, v_ in rungs_below)]
+                                if rungs_below else [])
+                             + (['--after=' + ends_of(after)] if after else []),
+                             cwd=HERE, env={**_env0(), **ONE_THREAD}, stdout=f, stderr=subprocess.STDOUT)
+        try:
+            while p.poll() is None:
+                step_processes.with_parent()
+                time.sleep(EXIT_POLL)
+        finally:
+            step_processes.stop(p)
+        rc = p.returncode
     for ln in open(glog, encoding='utf-8', errors='replace'):
         if ln.startswith('group ends: '):
             log('  ' + ln.rstrip()[:300])

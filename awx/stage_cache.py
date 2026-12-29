@@ -37,7 +37,7 @@ CACHE = awx_settings.get('STAGE_CACHE_DIR') or os.path.join(HERE, 'tmp', 'stage_
 # with them in the key a new session restored nothing, and one named the agent's 217 MB binary, hashed every stage
 VOLATILE = {'_', 'OLDPWD', 'PWD', 'SHLVL', 'TERM_SESSION_ID', 'SECURITYSESSIONID', 'COLUMNS', 'LINES',
             'STAGE_CACHE', 'STAGE_CACHE_DIR', 'SSH_AUTH_SOCK', 'LaunchInstanceID', 'AI_AGENT', 'COLORTERM',
-            'OSLogRateLimit', 'GIT_EDITOR'}
+            'OSLogRateLimit', 'GIT_EDITOR', 'BUS_STEP_PID'}
 VOLATILE_PREFIX = ('CLAUDE', '__CF', 'XPC_', 'TERM_PROGRAM')
 
 

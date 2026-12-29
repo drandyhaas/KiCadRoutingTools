@@ -3622,6 +3622,7 @@ With nothing supplied, as on the benches:
 | `served_pairs.py` | the ways out of the served arrays' differential pairs no bus routes: led out before the buses, or given a tooth after them ([above](#the-bus-step-on-a-real-board)) |
 | `chain_after_bus.py`, `chain_fanouts.py` | the rest of autoroute's chain on a board the step handed on; its plan and fanouts alone, which the step asks before it keeps a tie |
 | `run_trace.py` | what a run saves, for a person to read: the code that ran and its settings (`run.json`) |
+| `step_processes.py` | the step's processes end together: the step told to end takes its stages with it, and a stage whose parent is gone ends by itself at its next word (`tests/test_622_step_ends_its_stages.py`) |
 | `bus_events.py` | the bus step's progress events: one JSON object a line in `<OUT stem>.bus/events.jsonl` (`BUS_EVENTS`), written by every process of the step as it goes and read by the GUI's Bus tab -- never by the routing (`tests/test_bus_events.py`; the stages and payloads: `docs/bus-routing.md`, "Progress events") |
 
 **Shared pieces:**

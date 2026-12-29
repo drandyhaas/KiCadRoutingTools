@@ -31,7 +31,7 @@ import awx_settings
 
 # settings that name the session, not anything a stage reads (stage_cache's; BUS_EVENTS: the file a stage tells its
 # progress to)
-_VOLATILE = {'BUS_EVENTS', '_', 'OLDPWD', 'PWD', 'SHLVL', 'TERM_SESSION_ID', 'SECURITYSESSIONID', 'COLUMNS', 'LINES',
+_VOLATILE = {'BUS_EVENTS', 'BUS_STEP_PID', '_', 'OLDPWD', 'PWD', 'SHLVL', 'TERM_SESSION_ID', 'SECURITYSESSIONID', 'COLUMNS', 'LINES',
              'SSH_AUTH_SOCK', 'LaunchInstanceID', 'AI_AGENT', 'COLORTERM', 'OSLogRateLimit', 'GIT_EDITOR'}
 _VOLATILE_PREFIX = ('CLAUDE', '__CF', 'XPC_', 'TERM_PROGRAM')
 _SOLVE_META = ('firm_broken', 'soft_broken')       # (see the docstring)
