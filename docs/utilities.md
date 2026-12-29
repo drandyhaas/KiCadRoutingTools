@@ -3315,7 +3315,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    between them, the room the signals between the arrays need. Signals are kept off
    the ground planes until the route step's second pass, off the supplies' layer until
    the route step (`--plane-layer-cost`, 6.). GND on B.Cu on 2-layer
-   boards, where the pour is an outer layer the signals share. A rail poured
+   boards, where the pour is an outer layer the signals share. Another ground with as many
+   pads as designers pour a supply from has
+   [its part of the ground's layers](route-plane.md#a-second-ground-gets-its-part-of-the-board). A rail poured
    here is a supply the board file declares, by its name or by power pins of two
    parts ([what a net is](#what-a-net-is-a-ground-a-supply-a-reference)); one
    that only its parts tell gets its pour on the finished board (7.).

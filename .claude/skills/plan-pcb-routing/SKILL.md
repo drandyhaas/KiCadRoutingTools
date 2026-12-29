@@ -1900,9 +1900,14 @@ mechanically — do not eyeball it:
 3. **Secondary grounds / split rails** (`AGND`, `GNDA`, `DGND`, `VREF`, or any rail
    tied to its parent through a single 0Ω resistor or ferrite bead — find the tie
    with `list_nets.py`: the part with one pad on each net). These are real,
-   separate nets. Pour each as **its own local region** (sharing an inner
-   layer with the main ground is fine) and let the single tie component join it to
-   the parent. **Never** merge it into the parent plane (that shorts the split and
+   separate nets. Pour each ground of many pads as **its own local region** on every
+   layer the main ground has (`--nets GND GNDA --plane-layers B.Cu B.Cu`: the plane step
+   divides the layer between the two, each has the ground nearer to its own pads) and let
+   the single tie component join it to the parent. Many is what designers pour a supply from
+   (`poured_supplies.py`): 17 pads on two and four layers, 10 on six, 6 on eight.
+   `autoroute.py` does the same, and the last pour of the finishing command gives it the
+   same part on the other layers. A ground of fewer pads is laid as tracks, as designers
+   mostly do, unless the datasheet of its part asks for a field of its own. **Never** merge it into the parent plane (that shorts the split and
    defeats its purpose — a green connectivity check then hides an electrical error)
    and **never** leave it out (that leaves it unrouted). Give each its own `--nets`
    entry in the plane step, so it appears in BOTH lists in step 2 above.

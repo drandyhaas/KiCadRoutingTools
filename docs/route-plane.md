@@ -360,6 +360,24 @@ count. `--gnd-via-net AGND` still pins everything to one net board-wide.
 Helpers: `net_queries.resolve_ground_domains`, `ground_domain_bridges`,
 `grounds_on_its_side`, `resolve_return_net_id`, `describe_ground_domains`.
 
+#### A second ground gets its part of the board
+
+An analog or a power ground beside the circuit's own is poured where its pads stand. Under one ground
+poured over the whole outline its pads hang on thin tracks through the other's copper, and it is a second
+ground by name only. Name both nets with the same layer, and the plane step divides the layer between them: each has
+the ground that is nearer to its own pads. (A supply beside a ground keeps to islands and bands along its pads, and
+so does a second ground where the first would fall apart.)
+
+```bash
+python3 py_router/route_planes.py board.kicad_pcb board_step1.kicad_pcb --nets GND GNDA --plane-layers B.Cu B.Cu
+```
+
+`autoroute.py` does so for each ground with as many pads as designers pour a supply from: 17 on two and four
+copper layers, 10 on six, 6 on eight. Of 97 second grounds on boards whose designers pour, that rule and the
+designer agree on 84. `pour_last.py` gives such a ground the same part on the other layers and keeps the first
+one out of it. The part that joins the two at one point (a link of 0 ohm, a ferrite, a net tie) stays the only
+place where they meet.
+
 #### A pour stays on its side of a barrier
 
 An isolated interface, a relay's contacts, the mains side of a supply or the cable side of a
@@ -612,7 +630,7 @@ When multiple nets share the same plane layer (e.g., `--nets "VA19|VA11" --plane
 
 1. **Spines.** Every net's connection points on the layer join its MST: vias, the **virtual vias** of the pads the route step will drop to this plane (a BGA's balls included), and pads with copper on the layer. Each MST edge is routed on the layer as the middle of a plane neck, so it keeps from another net's via exactly the via's radius plus the zone clearance plus half the zone's minimum width, and from other nets' pads, holes and slots the same margin. It pays no proximity cost: that cost discourages *tracks* from breaking a plane up, while a spine *is* the plane. A bend costs about the corridor's width of path, so corridors run in long straight 0/45/90 stretches. A link to a pad on the layer may leave from anywhere on the pad's edge. The background's spines route last; edges that fail are retried with their nets first (up to 5 tries, the best kept), judged first by the other nets' failures.
 2. **Partition.** The Voronoi diagram of every net's points plus its spine samples. A spine is seeded every quarter of its distance to the nearest other net's point, so its boundary with a pad beside it runs straight.
-3. **Reach.** The background net (the largest board-wide reach × pad count, scored on the net's full pad set) is the whole layer's sheet. Every other net keeps its Voronoi share only inside its reach: a **chamfered octagon** round each 5 mm cluster of its points, grown 2 mm, and a **3 mm corridor** along each spine, mitred at its bends. Two of a net's corridors less than a corridor's width apart run together where the gap is the net's own share. Every piece is held to the background invariant (#662 3b): the sheet, as the fill will pour it, stays one region that matters -- a detached piece that holds a background pad or a quarter of the sheet is a severing, a source-less sliver is not (fill island removal culls it). An island that would sever it shrinks (half its inflation, then none) and else drops, leaving those pads to the route step, which carries every plane net in its `--nets`; a corridor that would sever it is refused. A background with a plane on another layer too (one this run pours, or one already on the board) is the sheet alone: its pads are served through that plane, so it neither takes part in the partition nor holds the others back.
+3. **Reach.** The background net (the largest board-wide reach × pad count, scored on the net's full pad set) is the whole layer's sheet. Every other net keeps its Voronoi share only inside its reach: a **chamfered octagon** round each 5 mm cluster of its points, grown 2 mm, and a **3 mm corridor** along each spine, mitred at its bends. (A ground beside a background that is a ground too keeps its whole share, where the background stays one region: [A second ground gets its part of the board](#a-second-ground-gets-its-part-of-the-board).) Two of a net's corridors less than a corridor's width apart run together where the gap is the net's own share. Every piece is held to the background invariant (#662 3b): the sheet, as the fill will pour it, stays one region that matters -- a detached piece that holds a background pad or a quarter of the sheet is a severing, a source-less sliver is not (fill island removal culls it). An island that would sever it shrinks (half its inflation, then none) and else drops, leaving those pads to the route step, which carries every plane net in its `--nets`; a corridor that would sever it is refused. A background with a plane on another layer too (one this run pours, or one already on the board) is the sheet alone: its pads are served through that plane, so it neither takes part in the partition nor holds the others back.
 4. **Raster finishing** (`plane_split_raster.py`). The regions go onto one label grid, and each net's fill is modelled as KiCad pours it: inside the board's real shape (its outline less its Edge.Cuts cutouts) less the edge clearance, clear of other nets' pads and vias and of holes (a milled NPTH slot by the edge clearance, as KiCad grades it), pulled back only from the smaller zones that outrank it, and opened at the minimum width. A piece of fill holding none of its net's pads or vias is fed by nothing; it goes to the neighbour whose own fill carries it on to one of that neighbour's anchors, else back to the background. Each region is then drawn as an octilinear polygon. The background's own cells inside another net's region are poured as **pockets** of their own, but only where they hold one of its pads, so a panel's rails behind their tabs never become a zone.
 
 A spine keeps from another net's track on the layer, and from another net's spine routed before it, the clearance KiCad grades the two nets at: both net classes, then the `.kicad_dru` layer rule (#1131).

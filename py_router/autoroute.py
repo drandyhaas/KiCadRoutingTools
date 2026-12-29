@@ -32,7 +32,8 @@ congestion before the router starts:
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
                    rail, then GND again; a rail with balls on two ball arrays
                    a region of the dominant rail's layer (shared_rails);
-                   GND on B.Cu on 2-layer boards;
+                   GND on B.Cu on 2-layer boards; another ground of many
+                   pads its part of the ground's layers;
                    poured first, and signals kept off the ground planes
                    until the route step's later passes. A pour the board
                    already has of that net on that layer, covering half the
@@ -1585,6 +1586,19 @@ def pair_step_sizes(board, board_rules=False):
     return up['pair_width'], up['pair_gap']
 
 
+def second_grounds(pcb, grounds, n_layers):
+    """The GROUNDS [(name, pads)] of PCB beside the first that get their part of its layers: an analog or a power ground beside the circuit's, the ground of an
+    isolated side, of a second board in the file. Those with as many pads as designers pour a supply from (poured_supplies; on two layers, for which that has
+    no number, as on four). Not a ground with no other net beside it, a mounting hole's: designers pour the first one up to it"""
+    from domains import domains
+    from poured_supplies import pour_bar
+    bar = pour_bar(max(n_layers, 4))
+    more = [g for g, pads in grounds[1:] if pads >= bar]
+    ids = {n.name: i for i, n in pcb.nets.items()}
+    sides = domains(pcb) if more else None
+    return [g for g in more if ids[g] in sides.at]
+
+
 def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
             floor_first=False, keep_placement=False, bus_step=None, lengths=True):
     """The board read for the chain. BUS_STEP (None: routing_defaults.BUS_STEP,
@@ -1697,6 +1711,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
             planes += [(n, layers[at[1]]) for n in regions]
         else:
             planes.append((gnd[0][0], layers[-1]))
+        planes += [(g, l) for g in second_grounds(pcb, gnd, n_layers) for n, l in planes if n == gnd[0][0]]
     # route_planes takes EXACT names: a name argparse cannot carry stays a
     # power net (passed as a pattern) instead of a plane, but where it is the
     # one name passed ('--nets=-BATT').

@@ -315,13 +315,17 @@ class KeepOff:
         self.to_mask = read_project_mask_clearance(board) if board else 0.0
         self.fingers = finger_strips(pcb)
         self.sides, self.shut = domains(pcb, board or None), {}
+        self.parts = ground_parts(pcb, self.sides)
         self.everywhere = [Polygon(p).buffer(0) for _ref, p in npth_slot_keepout_polygons(pcb, edge)]
         self.antennas = antenna_areas(pcb)
 
     def other_side(self, net_id):
-        """[the shape no pour of NET_ID lies in, for another side of the board's barriers has it]; [] on a board of one side"""
+        """[the shape no pour of NET_ID lies in, for another side of the board's barriers has it; for a ground, where another has its part of the board, too]"""
         if net_id not in self.shut:
-            self.shut[net_id] = [g for g in [self.sides.closed(net_id)] if g is not None]
+            from list_nets import board_grounds
+            one = self.pcb.nets[net_id].name in board_grounds(self.pcb)
+            self.shut[net_id] = [g for g in [self.sides.closed(net_id)] if g is not None] \
+                + [g.buffer(like_the_largest(self.pcb, n)[0], join_style=2) for n, g in self.parts.items() if one and n != net_id and self.sides.at.get(n) == self.sides.at.get(net_id)]
         return self.shut[net_id]
 
     def on(self, layer, net_id, clearance):
@@ -353,6 +357,20 @@ def like_the_largest(pcb, own=None):
             RD.PLANE_MIN_THICKNESS if z is None or z.min_thickness is None else z.min_thickness, z)
 
 
+def ground_parts(pcb, sides):
+    """{net id: the shape of its pours, over all layers} of the grounds that have a part of the board beside the ground of their side (the plane step gives a second
+    ground of many pads its part of the ground's layers). SIDES: the board's Domains"""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    from kicad_parser import pour_zones
+    from list_nets import board_grounds
+    grounds, by = set(board_grounds(pcb)) - {d['ground'] for d in sides}, {}
+    for z in pour_zones(pcb.zones):
+        if z.net_id and z.net_name in grounds and not z.in_footprint and len(z.polygon) > 2:
+            by.setdefault(z.net_id, []).append(Polygon(z.polygon, [h for h in z.holes or () if len(h) > 2]).buffer(0))
+    return {n: unary_union(gs) for n, gs in sorted(by.items())}
+
+
 def ground_zones(pcb, net_name, board='', keep_off=None):
     """[Zone] to add for NET_NAME, all at fill priority 0. BOARD: the file, for what its project declares; KEEP_OFF: the KeepOff of the board, where the
     caller has one"""
@@ -373,6 +391,8 @@ def ground_zones(pcb, net_name, board='', keep_off=None):
     clearance, width, like = like_the_largest(pcb, net_id)
     say = lambda key, default: default if like is None or getattr(like, key) is None else getattr(like, key)  # noqa: E731
     keep_off, out = keep_off or KeepOff(pcb, edge, board), []
+    if net_id in keep_off.parts:
+        sheet = sheet.intersection(keep_off.parts[net_id])
     side = sheet.difference(unary_union(keep_off.other_side(net_id))) if keep_off.other_side(net_id) else sheet
     for layer in pcb.board_info.copper_layers:
         if unary_union([Polygon(z.polygon).buffer(0) for z in own if z.layer == layer]).area >= side.area / 2:
@@ -425,6 +445,7 @@ def main():
     sides = keep_off.sides
     print(''.join(f'  {s}\n' for s in sides.said(args.net)), end='')
     nets = [args.net] + [d['ground'] for d in sides if len(sides) > 1 and args.net not in d['grounds'] and d['ground'] != 'none']
+    nets += [pcb.nets[n].name for n in keep_off.parts if pcb.nets[n].name not in nets]
     zones = [z for net in nets for z in ground_zones(pcb, net, args.input, keep_off)]
     layers = list(dict.fromkeys(z.layer for z in zones))
     # (above the ground, none that takes a pad off it)

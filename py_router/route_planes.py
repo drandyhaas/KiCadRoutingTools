@@ -1232,12 +1232,15 @@ def _shape_grid_cells(kind, shp, coord):
 
 
 def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_thickness, name_of, geom,
-                     must_hold=True):
+                     must_hold=True, grounds=frozenset()):
     """The background rail (_background_net: board-wide reach x consumers) becomes the whole layer's sheet; every
     other net keeps its Voronoi share only within its REACH -- islands round its anchors (vias, virtual vias, pads:
     clusters SPLIT_LINK_MM apart, each the chamfered octagon round them grown SPLIT_INFLATE_MM) joined by its spines
     as corridors (1.5x the inflation wide) -- the rest going to the sheet beneath it: nearest-seed Voronoi otherwise
-    hands a reference net a plane. Every piece is held to invariant 3b (#662): the sheet, less the pieces each
+    hands a reference net a plane. But one of the GROUNDS beside another ground keeps its whole share, if the sheet stays
+    one region: designers divide the area between two grounds, so that what stands and runs there has its own beneath it
+    (on 9 boards with such a ground the share overlaps their part by 60 %, islands and corridors by 45 %). Every piece is
+    held to invariant 3b (#662): the sheet, less the pieces each
     widened by the fill's clearance band (carve_mm), stays one region -- an island that would sever it shrinks (half
     its inflation, then none) and else is left to the route step, a corridor that would is refused. The
     background's own cells inside another net's reach stay its pockets, so its balls there keep their plane (a
@@ -1293,7 +1296,11 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     region = {nid: [] for nid in others}
     shrunk = demoted = refused = 0
     import plane_split_raster as _psr
+    areas = {nid for nid in others if nid in grounds and dom in grounds and admit(share[nid])}
     for nid in others:
+        if nid in areas:
+            region[nid].append(share[nid])
+            continue
         for cl in _clusters(list(dict.fromkeys(anchors_by_net.get(nid, ()))), link=SPLIT_LINK_MM):
             for r in (SPLIT_INFLATE_MM, SPLIT_INFLATE_MM / 2.0, 0.0):
                 # (the cluster's octagon -- the chamfered rectangle a human draws round a group of parts; never
@@ -1308,7 +1315,7 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
                 demoted += 1
     half = 1.5 * SPLIT_INFLATE_MM / 2.0
     bands = {nid: [] for nid in others}
-    for nid, path in sorted(((n, p) for n, p in routes if n in region and len(p) >= 2),
+    for nid, path in sorted(((n, p) for n, p in routes if n in region and n not in areas and len(p) >= 2),
                             key=lambda t: LineString(t[1]).length):
         tube = _psr.mitred_band(path, half)
         have = unary_union(region[nid]) if region[nid] else None
@@ -1560,6 +1567,8 @@ def _generate_multinet_layer_zones(
             })
         return zone_sexprs, debug_line_sexprs, zone_data_list
 
+    from list_nets import board_grounds
+    _grounds = {net_name_to_id[n] for n in board_grounds(pcb_data) if n in net_name_to_id}
     # ONE model of what a fill keeps clear of, for the spines, the background check and the finishing
     _geom = _layer_geometry(pcb_data, layer, zone_clearance, board_edge_clearance)
     _pad_cells = _plane_pad_cells(_geom, min_thickness / 2.0, GridCoord(config.grid_step))
@@ -1815,7 +1824,7 @@ def _generate_multinet_layer_zones(
         [(nid, path) for nid, lyr, path in connection_routes if lyr == layer],
         zone_polygon, min_thickness,
         {nid: (pcb_data.nets[nid].name if nid in pcb_data.nets else str(nid)) for nid in augmented_vias_by_net},
-        _geom, must_hold=not _bg_elsewhere)
+        _geom, must_hold=not _bg_elsewhere, grounds=_grounds)
 
     # Voronoi cells are NOT guaranteed disjoint -- usp_obc_v7's In1.Cu came out
     # with the whole Net-(U5-GND) pour nested inside the GND cell. Overlapping
