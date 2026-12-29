@@ -254,7 +254,7 @@ def skills():
     for gone in ('cheap and harmless', 'Skip this step entirely',
                  'drop `--add-gnd-vias`', 'The step is\n  included'):
         check(f'plan-pcb-routing no longer says "{gone}"', gone not in plan)
-    rule = re.search(r'\n10\. \*\*Stitch/GND-via tail.*?(?=\n\S|\Z)', plan, re.S)
+    rule = re.search(r'\n10\. \*\*GND-via tail.*?(?=\n\S|\Z)', plan, re.S)
     check('rule 10 is there', rule is not None)
     text = re.sub(r'\s+', ' ', rule.group(0)) if rule else ''
     check('rule 10 names both tiers below it', 'Low-speed and medium-tier boards end at the Step 2 route' in text, text[:200])
