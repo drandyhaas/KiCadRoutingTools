@@ -22,7 +22,11 @@ the net open on every run. This pins, on a board shaped like it:
      the fill, so the end-of-run dangling-via sweep keeps it and its track;
   6. a run on a board in memory gives it back without its terminals, so the
      next run on the same board (the plugin's second step) gives the islands
-     of ITS nets their own: with the first run's left on it, none were added.
+     of ITS nets their own: with the first run's left on it, none were added;
+  7. a LOCKED via of a net that stands alone -- a wire's hole on a one-pad net, a
+     probe's place beside a net of two pads -- is such an island: the net is
+     routed to it and it stays as it was, where a loose via that is not locked
+     gets no terminal.
 
     python3 tests/test_659_art_terminals.py
 """
@@ -32,6 +36,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import uuid
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
@@ -90,6 +95,12 @@ def _rect(x1, y1, x2, y2, net, layer):
     return ('\t(gr_rect\n\t\t(start %g %g)\n\t\t(end %g %g)\n\t\t(stroke\n\t\t\t(width 0.2)\n'
             '\t\t\t(type solid)\n\t\t)\n\t\t(fill yes)\n\t\t(layer "%s")\n\t\t(net "%s")\n\t)\n'
             % (x1, y1, x2, y2, layer, net))
+
+
+def _via(x, y, net, locked=True):
+    return (f'\t(via\n\t\t(at {x} {y})\n\t\t(size 1.7)\n\t\t(drill 1.2)\n\t\t(layers "F.Cu" "B.Cu")\n'
+            + ('\t\t(locked yes)\n' if locked else '')
+            + f'\t\t(net "{net}")\n\t\t(uuid "{uuid.uuid4()}")\n\t)\n')
 
 
 def _edge(x1, y1, x2, y2):
@@ -179,7 +190,7 @@ def main():
 
         print('4. a run whose --nets leaves TP out adds no terminal:')
         r2 = route(board, os.path.join(td, 'out2.kicad_pcb'), ['OTHER'])
-        ok('no art terminal announced', 'Art islands' not in r2.stdout, r2.stdout[-200:])
+        ok('no art terminal announced', 'art~' not in r2.stdout, r2.stdout[-200:])
 
         print('5. a via landing inside a filled island is kept:')
         board5 = write_board(os.path.join(td, 'in5.kicad_pcb'),
@@ -216,6 +227,34 @@ def main():
             ok(f"{net}'s run gives its island a terminal", f'art~{net}~1' in log.getvalue())
             ok('   and takes it back', not any(r.startswith('art~') for r in live.footprints)
                and not any(p.component_ref.startswith('art~') for l in live.pads_by_net.values() for p in l))
+
+        print('7. a locked via that stands alone:')
+        board7 = write_board(os.path.join(td, 'in7.kicad_pcb'),
+                             [_via(10, 15, 'TP'), _via(25, 10, 'OTHER'), _via(5, 10, 'OTHER', locked=False)])
+        pcb = parse(board7)
+        with contextlib.redirect_stdout(io.StringIO()):
+            added = add_art_terminals(pcb, ['*'])
+        ok('one terminal for each locked one, none for the other', sorted(added) == ['art~OTHER~1', 'art~TP~1'], f'{added}')
+        pad = pcb.footprints['art~TP~1'].pads[0] if 'art~TP~1' in pcb.footprints else None
+        ok('it is the hole on both sides', pad is not None and (pad.global_x, pad.global_y, pad.drill, sorted(pad.layers))
+           == (10.0, 15.0, 1.2, ['B.Cu', 'F.Cu']), f'{pad}')
+        out7 = os.path.join(td, 'out7.kicad_pcb')
+        r7 = route(board7, out7, ['*'])
+        ok('route.py ran', r7.returncode == 0 and 'Traceback' not in r7.stdout + r7.stderr, (r7.stdout + r7.stderr)[-300:])
+        if os.path.exists(out7):
+            got = parse(out7)
+            ok('both stay as they were, locked', sorted((v.x, v.y, v.size, v.drill) for v in got.vias if v.locked)
+               == [(10.0, 15.0, 1.7, 1.2), (25.0, 10.0, 1.7, 1.2)], f'{[(v.x, v.y, v.locked) for v in got.vias]}')
+            for net in ('TP', 'OTHER'):
+                nid = next(k for k, n in got.nets.items() if n.name == net)
+                segs, vias = [s for s in got.segments if s.net_id == nid], [v for v in got.vias if v.net_id == nid]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    g = check_net_connectivity(nid, segs, vias, got.pads_by_net[nid], [], return_graph=True, pcb_data=got)['graph']
+                uf = UnionFind()
+                for a, b in g['edges']:
+                    uf.union(a, b)
+                roots = {uf.find(x) for x in (*g['pad_index_repr'].values(), *g['via_index_repr'].values())}
+                ok(f'{net}: its pads and its hole are one piece of copper', len(roots) == 1, f'{len(roots)} pieces')
     print('PASS' if not failures else f'FAIL ({len(failures)}): {failures}')
     return 1 if failures else 0
 
