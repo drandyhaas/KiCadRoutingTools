@@ -17,6 +17,8 @@ The map, two copper layers, one lifted track (and, for 3, a second net's on the 
    a layer clear of it next to nothing;
 3b. of a dozen boards of tracks and vias at random, some past the window's edge, every cell's price is the one counted
    cell by cell over the whole window, for a net of the run's width and for a wide one.
+3c. near an end of the search a via pays nothing: with that taken off the map beforehand every cell reads as it did while
+   each look asked one end after the other (fails without the function).
 
 The search (one gap of net A, one copper layer, 30 x 24 mm; walls with doors, lifted tracks across them):
 4. three lifted nets stand across the straight way and a way round all three costs less than a via's worth: the way
@@ -80,7 +82,7 @@ def map_checks():
     m = GridObstacleMap(2)
     lifted = [(7, [make_seg(5.0, 2.0, 5.0, 8.0, net_id=7, width=TRACK, layer='F.Cu')]),
               (8, [make_seg(2.0, 5.0, 8.0, 5.0, net_id=8, width=TRACK, layer='B.Cu')])]
-    c2 = NR._price_lifted(m, c, A, lifted, window)
+    c2, _prices = NR._price_lifted(m, c, A, lifted, window)
     pay = lambda cells, li=0: sum(m.get_layer_region_cost(x, y, li) for x, y in cells)                 # noqa: E731
     straight, diag = pay([(x, 40) for x in range(0, 100)]), pay([(x, x) for x in range(0, 100)])
     check('1. a way across the track pays one via\'s worth, straight and at 45 degrees', straight == diag == one,
@@ -143,6 +145,32 @@ def counted():
         if got != (track, via) or not track or not via or bool(k % 2) != (max(margins, default=0) > 0 if hasattr(margins, '__len__') else margins > 0):
             wrong.append((k, len(got[0]), len(track), len(got[1]), len(via), margins))
     check('3b. the prices counted cell by cell, on a dozen boards of copper at random', not wrong, wrong[:3] or '')
+
+
+def off_the_ends():
+    """3c: near an end of the search a via pays nothing for lifted ground. Taken off the map before the search that is what every look at a cell
+    read while each end was asked, one after the other"""
+    import random
+    import numpy as np
+    from grid_router import GridObstacleMap
+    from single_ended_routing import _price_vias_off_ends
+    rnd, wrong, off = random.Random(3), [], 0
+    for k in range(30):
+        w, r = 70, rnd.randrange(1, 9)
+        prices = np.array([(x, y, rnd.randrange(1, 90)) for x in range(-3, w) for y in range(-5, w) if rnd.random() < 0.6], dtype=np.int32)
+        ends = [(rnd.randrange(-20, w + 20), rnd.randrange(-20, w + 20)) for _ in range(rnd.choice((1, 3, 40)))]
+        ends += ends[:2]
+        asked, taken = GridObstacleMap(2), GridObstacleMap(2)
+        for m in (asked, taken):
+            m.set_stub_proximity_batch(prices)
+        asked.set_endpoint_exempt(ends, r)
+        taken.set_endpoint_exempt([(0, 0)], 40)             # (what an earlier search left there)
+        _price_vias_off_ends(taken, prices, ends, r)
+        read = [[m.get_stub_proximity_cost(x, y) for x in range(-30, w + 30) for y in range(-30, w + 30)] for m in (asked, taken)]
+        off += sum(prices[:, 2]) - sum(read[1])
+        if read[0] != read[1]:
+            wrong.append((k, r, len(ends)))
+    check('3c. off the map near the ends: the price every look had read there, on thirty maps at random', not wrong and off > 0, wrong[:3] or '')
 
 
 def ask(walls, lifted, y=12.0):
@@ -217,6 +245,7 @@ def remedy():
 def main():
     map_checks()
     counted()
+    off_the_ends()
     length, hit = ask([], {n: [(9.0 + n, 9.5, 9.0 + n, 14.0)] for n in (3, 4, 5)})
     check('4. a way round three lifted nets for less than a via\'s worth: it takes none', length is not None
           and hit == [], f'way {length and round(length, 1)} mm, across {hit}')

@@ -3918,11 +3918,34 @@ def route_net_with_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteCo
         return _with_tap_copper(res, taps)
 
 
+def _price_vias_off_ends(obstacles, prices, ends, r):
+    """THE PRICE OF A VIA OVER GROUND THAT IS ONLY PRICED (`prices`, rows (x, y, price), all the stub proximity on the map)
+    taken off within `r` cells of one of `ends`. Left on the map (set_endpoint_exempt), each look at a priced cell asks
+    one end after the other whether it is near, and the rest of a pour has an end on every bit of its fill: with 48,000 of
+    them a step of the search cost forty times what it does."""
+    near = np.arange(-r, r + 1)
+    near = np.argwhere(near[:, None] ** 2 + near ** 2 <= r * r)
+    at = np.array(sorted(set(ends)), dtype=np.int64)
+    x0, y0 = at.min(axis=0) - r
+    w, h = at.max(axis=0) + r + 1 - (x0, y0)
+    free = np.zeros((w, h), dtype=bool)
+    for i, j in near.tolist():
+        free[at[:, 0] - r - x0 + i, at[:, 1] - r - y0 + j] = True
+    x, y = prices[:, 0] - x0, prices[:, 1] - y0
+    inside = (x >= 0) & (x < w) & (y >= 0) & (y < h)
+    keep = ~inside
+    keep[inside] = ~free[x[inside], y[inside]]
+    obstacles.clear_stub_proximity()
+    obstacles.set_stub_proximity_batch(prices[keep])
+    obstacles.clear_endpoint_exempt()
+
+
 def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
                               obstacles: GridObstacleMap,
                               bounds: Optional[Tuple[int, int, int, int]] = None,
                               sources_override: Optional[List[Tuple]] = None,
-                              targets_override: Optional[List[Tuple]] = None) -> Optional[dict]:
+                              targets_override: Optional[List[Tuple]] = None,
+                              via_prices=None) -> Optional[dict]:
     """Route a single net using pre-built obstacles (for incremental routing).
 
     Args:
@@ -3943,6 +3966,8 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
                 window crop severs copper, and the standard largest-two-groups
                 derivation then aims at two fragments of the same trunk while
                 the rescued island is dropped entirely.
+        via_prices: what a via pays over ground that is only priced, as
+                net_rescue._price_lifted has put it on the map.
     """
     # #530 decision 4: this net's own via geometry + legality rung.
     config = _per_net_via_config(config, pcb_data, net_id)
@@ -4011,9 +4036,11 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
     # cells; exempt a one-track disk around each endpoint, mirroring the
     # diff-pair caller. Cleared per net in prepare/restore_obstacles_inplace.
     _exempt_r = coord.to_grid_dist(config.track_width + config.clearance)
-    obstacles.set_endpoint_exempt(
-        [(s0[0], s0[1]) for s0 in sources] + [(t0[0], t0[1]) for t0 in targets],
-        _exempt_r)
+    _ends = [(s0[0], s0[1]) for s0 in sources] + [(t0[0], t0[1]) for t0 in targets]
+    if via_prices is None:
+        obstacles.set_endpoint_exempt(_ends, _exempt_r)
+    else:
+        _price_vias_off_ends(obstacles, via_prices, _ends, _exempt_r)
     layer_names = config.layers
 
     sources_grid = [(s[0], s[1], s[2]) for s in sources]

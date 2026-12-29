@@ -1481,8 +1481,9 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         stamp_keep_away(obstacles, cfg, pcb_data, net_id,
                         window=window.board_info.board_bounds,
                         near=window if cfg.grid_step > config.grid_step - 1e-9 else None)
+        prices = None
         if lifted:
-            cfg = _price_lifted(obstacles, cfg, net_id, lifted, window, pcb_data.__dict__.setdefault('_lifted_ground', _Kept()))
+            cfg, prices = _price_lifted(obstacles, cfg, net_id, lifted, window, pcb_data.__dict__.setdefault('_lifted_ground', _Kept()))
         # (each seed row's cell as the search's helpers will read it, before
         # the search marks its own terminals: _repeats_search)
         try:
@@ -1498,7 +1499,7 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         result = route_net_with_obstacles(window, net_id, asks,
                                           obstacles, bounds=bounds,
                                           sources_override=src_over,
-                                          targets_override=tgt_over)
+                                          targets_override=tgt_over, via_prices=prices)
         _tally_search(stats, result)
         if not ahead:
             searched = (cfg, src_over, tgt_over, blocked_rows, result)
@@ -1657,7 +1658,7 @@ def _lifted_ground(nid, copper, bare, cfg, margins, box, kept, asked):
 
 
 def _price_lifted(obstacles, cfg, net_id, lifted, window, kept=None):
-    """THE GROUND OF COPPER TAKEN OFF THE BOARD FOR A SEARCH, PRICED -> the search's config.
+    """THE GROUND OF COPPER TAKEN OFF THE BOARD FOR A SEARCH, PRICED -> (the search's config, what a via pays where: rows (x, y, price)).
 
     `lifted`: [(net id, its tracks and vias)], routes of other nets and supply pads' vias off the board (`window`, the
     part of it the search sees) while a gap of `net_id` is asked: its way may take their ground, and each it takes is
@@ -1685,7 +1686,7 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window, kept=None):
     asked = _config_key(stamp_cfg), tuple(margins) if hasattr(margins, '__len__') else margins
     grounds = [(_lifted_ground(nid, copper, bare, stamp_cfg, margins, box, kept, asked), dearer[0] if dearer else 1)
                for nid, copper, *dearer in lifted]
-    grounds = [g for g in grounds if len(g[0][1]) or len(g[0][2])]
+    grounds, prices = [g for g in grounds if len(g[0][1]) or len(g[0][2])], np.zeros((0, 3), dtype=np.int32)
     if grounds:
         i0, i1, j0, j1 = (f(g[0][k] for g, _times in grounds) for k, f in enumerate((min, max, min, max)))
         track = np.zeros((len(cfg.layers), i1 - i0 + 1, j1 - j0 + 1), dtype=np.int64)
@@ -1701,10 +1702,10 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window, kept=None):
                 [rows[:, 0], rows[:, 1] + i0, rows[:, 2] + j0, track[tuple(rows.T)]]).astype(np.int32))
         via = np.cumsum(ends, axis=1)[:, :-1]
         rows = np.argwhere(via > 0)
-        obstacles.set_stub_proximity_batch(np.column_stack(
-            [rows[:, 0] + i0, rows[:, 1] + j0, via[tuple(rows.T)]]).astype(np.int32))
+        prices = np.column_stack([rows[:, 0] + i0, rows[:, 1] + j0, via[tuple(rows.T)]]).astype(np.int32)
+        obstacles.set_stub_proximity_batch(prices)
     return replace(cfg, priced_ground=True, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
-                   stub_proximity_cost=0)
+                   stub_proximity_cost=0), prices
 
 
 def _tie_band_rejects(pcb_data, net_id, cfg, result, what):

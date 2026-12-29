@@ -111,7 +111,7 @@ def main():
 
     def ask(cfg, window, lifted):
         got, was = Rows(), store.made
-        assert R._price_lifted(got, cfg, 1, lifted, window, store).heuristic_weight == 1.0
+        assert R._price_lifted(got, cfg, 1, lifted, window, store)[0].heuristic_weight == 1.0
         return got, store.made - was
     windows = [(15, 15, 16), (15, 15, 14)] + [(*at(), rnd.uniform(3, 12), rnd.uniform(3, 12)) for _ in range(8)]
     with contextlib.redirect_stdout(io.StringIO()):
