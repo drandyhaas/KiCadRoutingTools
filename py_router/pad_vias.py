@@ -216,5 +216,6 @@ def more_vias(path, size, drill):
         stamps, _record = via_protection_stamps(laid, [], pcb)
         apply_stamps_in_memory(stamps)
         add_tracks_and_vias_to_pcb(path, path, tracks=[], vias=[{
-            'x': v.x, 'y': v.y, 'size': v.size, 'drill': v.drill, 'net_id': v.net_id, 'layers': v.layers, 'free': True, 'tenting_attrs': v.tenting_attrs} for v in laid])
+            'x': v.x, 'y': v.y, 'size': v.size, 'drill': v.drill, 'net_id': v.net_id, 'layers': v.layers, 'via_type': v.via_type, 'free': True,
+            'tenting_attrs': v.tenting_attrs} for v in laid])
     return said
