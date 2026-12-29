@@ -101,6 +101,7 @@ def main():
                                         'no pour asked': ['a pad of it asks for no pour, or for spokes'], 'locked': ['some copper of its net is locked or held'], 'on record as none': []}, f'{why}')
         cap = T._fp('C1', 125, 120, [T._pad('1', 'OUT', -1, 0, 1, 1, SMD), T._pad('2', 'GND', 1, 0, 1, 1, SMD)], name='Capacitor_SMD:C_0805')
         check('1. a coil whose net a capacitor holds is no switch: a patch', len(run(U1 + coil + cap)[0]) == 1)
+        check('1. nor is a supply behind a coil or a bead', len(run(regulator('U1', 112, 115, '+5V') + coil.replace('"OUT"', '"+5V"'))[0]) == 1)
 
         thin = T._fp('U1', 112, 115, [T._pad(str(i), n, (i - 2) * 1.5, 3, 0.4, 0.6, SMD) for i, n in ((1, 'GND'), (2, 'OUT'), (3, 'VIN'))] + [T._pad('4', 'OUT', 0, 0, 3.0, 0.9, SMD)], name='Test:Tab')
         zones, said, _pcb = run(thin)

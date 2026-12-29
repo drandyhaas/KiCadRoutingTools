@@ -35,7 +35,7 @@ def tabs(pcb):
     import converters
     from geometry_utils import pad_copper_shape, shape_geom
     from kicad_parser import is_immutable_copper, pour_zones
-    from list_nets import board_grounds
+    from list_nets import board_grounds, net_roles
     from paste_apertures import pad_on_copper_side
     grounds, faces, out, left = board_grounds(pcb), (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1]), {}, {}
     hot = {}
@@ -45,7 +45,8 @@ def tabs(pcb):
             hot.setdefault((p.net_id, layer, f'{p.component_ref}.{p.pad_number}'), []).append(p)
     if not hot:
         return out, left
-    noisy = {n['net'] for n in converters.nodes(pcb)} | _at_a_winding(pcb)
+    roles = net_roles(pcb)
+    noisy = {n['net'] for n in converters.nodes(pcb)} | {n for n in _at_a_winding(pcb) if roles.get(n, ('',))[0] != 'supply'}
     held = {c.net_id for c in [*pcb.segments, *pcb.vias] if is_immutable_copper(c)}
     drawn = [(s.net_id, s.layer, Polygon(s.graphic_ring).buffer(0) if s.graphic_ring and len(s.graphic_ring) > 2 else LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)]))
              for s in pcb.segments if s.graphic and s.net_id]
@@ -66,7 +67,7 @@ def tabs(pcb):
 
 
 def _at_a_winding(pcb):
-    """The nets that a coil or a transformer stands on and no capacitor holds to ground: what is switched there"""
+    """The nets that a coil or a transformer stands on and no capacitor holds to ground: what is switched there, unless it is a supply behind a filter"""
     from placement.emc_roles import _Board
     b = _Board(pcb)
     winding = lambda ref: b.inductor(ref) or 'transform' in (b.role[ref]['role'] or '') or 'transform' in (b.fps[ref].footprint_name or '').lower()      # noqa: E731
