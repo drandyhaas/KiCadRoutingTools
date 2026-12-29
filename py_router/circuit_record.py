@@ -6,7 +6,7 @@ WHERE IT IS KNOWN FROM. An agent finds it out, from the circuit and from the dat
 find-high-speed-nets and analyze-power-nets. A name, a reference or a footprint shows it where to look and proves nothing: an antenna can hang on a net called
 Net-(C7-Pad1). A kind is recorded WHOLE: all there are on the board, each with why; or that there is none; or that it could not be told.
 
-WHO READS IT. Every step, by one function for each kind (antennas and crystals here; those of the other kinds stand with the steps they are for). Each asks the
+WHO READS IT. Every step, by one function for each kind (antennas and crystals in crystals_and_antennas; those of the other kinds stand with the steps they are for). Each asks the
 record first (on_record). A kind on record is what the record says it is, and no name is asked. Only where nothing is recorded, as when autoroute.py runs by itself, or
 where the record says "not known", does the function go by what the board file says: a net class, a pin's type, a reference, a library's name, the circuit. What
 it returns says which of the two it was (Found.recorded, Found.by).

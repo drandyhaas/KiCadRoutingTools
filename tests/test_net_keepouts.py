@@ -118,8 +118,8 @@ def _install(dru, areas=AREAS, routing=True):
     with contextlib.redirect_stdout(buf):
         install_layer_clearances(cfg, None, path, pcb, net_keepouts=routing)
     # (the rules' regions alone: the board has a converter, whose ways a route
-    # step holds beside them; tests/test_converter_ways.py)
-    cfg.rules.net_keepouts = [k for k in cfg.rules.net_keepouts if not k.get('converter_way')]
+    # step holds beside them; tests/test_converter_ways.py, tests/test_quiet_areas.py)
+    cfg.rules.net_keepouts = [k for k in cfg.rules.net_keepouts if not k.get('converter_way') and not k.get('wish')]
     return pcb, cfg.rules, buf.getvalue()
 
 

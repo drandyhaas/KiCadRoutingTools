@@ -45,14 +45,14 @@ def part(ref, x, y, pads, value='', lib='lib:part'):
             f'\t\t(property "Value" "{value}" (at 0 0 0) (layer "F.Fab"))\n' + ''.join(pads) + '\t)\n')
 
 
-def board(td, name, parts, project=True):
-    """a two-layer board 30 x 20 mm with PARTS"""
+def board(td, name, parts, project=True, size=(30, 20)):
+    """a two-layer board of SIZE mm with PARTS"""
     path = os.path.join(td, name + '.kicad_pcb')
     with open(path, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write('(kicad_pcb\n\t(version 20260206)\n\t(generator "pcbnew")\n\t(generator_version "10.0")\n\t(general (thickness 1.6))\n\t(paper "A4")\n'
                  '\t(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (5 "F.SilkS" user) (25 "Edge.Cuts" user) (31 "F.Fab" user))\n'
                  '\t(setup (pad_to_mask_clearance 0))\n' + ''.join(parts)
-                 + '\t(gr_rect (start 0 0) (end 30 20) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts"))\n)\n')
+                 + f'\t(gr_rect (start 0 0) (end {size[0]} {size[1]}) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts"))\n)\n')
     if project:
         with open(path[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as fh:
             json.dump({'board': {'design_settings': {'rules': {}}}, 'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.2, 'track_width': 0.25,

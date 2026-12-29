@@ -44,7 +44,9 @@ the layers without the pad it stands in (`derive_hole_rings`), the openings draw
 the solder mask, each for its own pads' nets (`derive_mask_openings`), and the
 straight ways between a converter and its coil (`derive_converter_ways`), which are
 a wish and no rule: the runs that finish what a route run left open do not hold
-them (`handed_on`), and no report blames copper found in one (`graded`).
+them (`handed_on`), and no report blames copper found in one (`graded`). So is the
+ground between the pads of a crystal, a coil or a filter
+(crystals_and_antennas.quiet_areas).
 
 A region is stamped into the obstacle map only while a net it binds routes:
 `stamp()` wraps the single-ended and diff-pair route entries, adds the cells
@@ -2244,8 +2246,9 @@ def _site_rasters(pcb_data, kos, via_size: float, via_drill: Optional[float], vl
 
 def handed_on(pcb_data) -> List[dict]:
     """The regions a run hands to the runs that finish what it left open: all
-    but the ways held free to a converter's coil."""
-    return [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if not ko.get('converter_way')]
+    but its own wishes, the ways held free to a converter's coil and the ground
+    between the pads of a crystal, a coil or a filter (`wish`)."""
+    return [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if not ko.get('converter_way') and not ko.get('wish')]
 
 
 def graded(pcb_data) -> List[dict]:

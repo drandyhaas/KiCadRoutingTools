@@ -811,6 +811,7 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 | [Rust Router](rust_router/README.md) | Building and using the Rust A* module |
 | [Power Net Analysis](docs/power-nets.md) | Which nets are supplies, their track widths, what the tools do with power and ground on a whole board, AI analysis |
 | [What the Parts Are, on Record](docs/circuit-record.md) | What an agent found out of the board's parts and nets (antennas, crystals, switch nodes, hot pads ..), recorded so that every step reads it instead of a name |
+| [Crystals, Antennas and Quiet Ground](docs/crystals-and-antennas.md) | What the routing steps do by themselves for crystals, antennas, coils and filters, and why |
 | [Claude Skills](docs/claude-skills.md) | All eleven AI skills: placement and routing end to end, routing plans, power/high-speed/diff-pair analysis, stackup, plane mappings, failure diagnosis, board review, the 3D movie |
 | [Placement](py_placer/placement/README.md) | Placement by function: groups, one annealed objective, legality, the floorplan intent's grade |
 | [Integration Tests](tests/README.md) | Test scripts and performance benchmarks |
@@ -839,6 +840,8 @@ KiCadRoutingTools/
 │   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid
 │   ├── plan_together.py          # Whole routes for all nets of a run, before one is laid
 │   ├── mirror_pads.py            # Shared vias for chips back to back on both faces
+│   ├── circuit_record.py         # What an agent found out of the parts and nets, on record
+│   ├── crystals_and_antennas.py  # The crystals and antennas, and the ground other nets keep out of
 │   ├── add_rule_area.py          # Write a copper keep-out rule area onto a board
 │   ├── plane_io.py               # Plane I/O utilities (zone extraction, output writing)
 │   ├── plane_obstacle_builder.py # Obstacle map building for plane via placement
