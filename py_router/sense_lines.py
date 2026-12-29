@@ -316,42 +316,11 @@ class _Line:
 
 
 def _stub(pcb, pad):
-    """([segments], [vias], [the other pads]) of the copper of the pad's net that hangs on PAD"""
-    from geometry_utils import via_on_layer
-    from sense_branch import _in_pad
-    point_in_pad = lambda x, y, p: _in_pad(p, x, y, 0.01)                                       # noqa: E731
-    net = pad.net_id
-    segs = [s for s in pcb.segments if s.net_id == net and not getattr(s, 'graphic', False)]
-    vias = [v for v in pcb.vias if v.net_id == net]
-    pads = [p for p in pcb.pads_by_net.get(net, ()) if p is not pad]
-    on = lambda p, l: l in p.layers or '*.Cu' in p.layers or bool(p.drill)                      # noqa: E731
-    got_s, got_v, got_p, new = [], [], [], [('pad', pad)]
-    left_s, left_v = {id(s): s for s in segs}, {id(v): v for v in vias}
-
-    def meets(kind, a, s):
-        if kind == 'pad':
-            return on(a, s.layer) and (point_in_pad(s.start_x, s.start_y, a) or point_in_pad(s.end_x, s.end_y, a))
-        if kind == 'via':
-            return via_on_layer(a, s.layer) and min(math.hypot(s.start_x - a.x, s.start_y - a.y), math.hypot(s.end_x - a.x, s.end_y - a.y)) <= a.size / 2
-        return a.layer == s.layer and min(_off(s.start_x, s.start_y, a), _off(s.end_x, s.end_y, a),
-                                          _off(a.start_x, a.start_y, s), _off(a.end_x, a.end_y, s)) <= max(a.width, s.width) / 2
-    while new:
-        kind, a = new.pop()
-        for i in [i for i, s in left_s.items() if meets(kind, a, s)]:
-            got_s.append(left_s.pop(i))
-            new.append(('seg', got_s[-1]))
-        for i, v in list(left_v.items()):
-            if (kind == 'pad' and any(on(a, l) and via_on_layer(v, l) for l in pcb.board_info.copper_layers) and point_in_pad(v.x, v.y, a)
-                    or kind == 'seg' and via_on_layer(v, a.layer) and _off(v.x, v.y, a) <= v.size / 2):
-                got_v.append(left_v.pop(i))
-                new.append(('via', got_v[-1]))
-        for p in list(pads):
-            if (kind == 'seg' and on(p, a.layer) and (point_in_pad(a.start_x, a.start_y, p) or point_in_pad(a.end_x, a.end_y, p))
-                    or kind == 'via' and point_in_pad(a.x, a.y, p) and any(on(p, l) and via_on_layer(a, l) for l in pcb.board_info.copper_layers)):
-                pads.remove(p)
-                got_p.append(p)
-                new.append(('pad', p))
-    return got_s, got_v, got_p
+    """([segments], [vias], [the other pads]) of the copper of the pad's net that hangs on PAD, as the checker joins it; its pours and what is drawn left out"""
+    from list_nets import net_islands
+    piece = next(its for its in net_islands(pcb, pad.net_id) if any(o is pad for _kind, o, _at in its))
+    of = lambda kind: [o for k, o, _at in piece if k == kind and o is not pad]                    # noqa: E731
+    return [s for s in of('seg') if not getattr(s, 'graphic', False)], of('via'), of('pad')
 
 
 def _board(pcb, **other):
