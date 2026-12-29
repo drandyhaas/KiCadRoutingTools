@@ -880,7 +880,7 @@ def _route_chain(state, pair, pair_name, terminals, route=route_multipoint_diff_
     # #530: the multipoint router reads state.config / state.diff_pair_extra_clearance /
     # state.diff_pair_base_obstacles / state.base_obstacles, not the per-pair values, so a pair
     # whose gap was raised to its class clearance (or set by its class, #435) was chained at the
-    # GLOBAL gap: ghoul's D+/D- (class 0.2, --diff-pair-gap 0.13) announced 0.2 and shipped
+    # GLOBAL gap: a USB pair (class 0.2, --diff-pair-gap 0.13) announced 0.2 and shipped
     # 0.13 -> 222 KiCad clearance items. Hand it the pair's geometry for the duration of the call.
     saved = state.config, state.diff_pair_base_obstacles, state.diff_pair_extra_clearance, state.base_obstacles
     config, *_maps = frame = pair_frame(state, pair)
