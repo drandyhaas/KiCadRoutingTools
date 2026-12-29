@@ -33,6 +33,7 @@ import lane_ways  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 import one_buses as OB  # noqa: E402
 import one_search as OS  # noqa: E402
+from one_parties import Pad  # noqa: E402
 
 BAD, NCHK = [], [0]
 NEXT = ((0, 0),)
@@ -65,6 +66,10 @@ class Straight:
 
     def way(self, L, a, b, round_=False):
         return np.array([self.p[a], self.q[b]], float)
+
+    def gaps(self, L):
+        S = np.array([(x, lo, x, hi) for x, lo, hi in self.gate], float).reshape(-1, 4)
+        return {(L, g): (n, room, S) for n, (g, room) in enumerate(self.gate.items())}
 
     def inside(self, a, b):
         return tuple(np.array([v[i]], float) for v, i in zip(self.at, (a, b)))
@@ -328,9 +333,12 @@ FL.restore(R, kept)
 check('7. ...the source array takes them along in its state', R.kept_apart == {'a'}, R.kept_apart)
 
 # ---- 8
-def least(self, L, met):
+def least(self, L, met, off=()):
     """Passing.least on straight ways"""
     out = np.zeros((len(self.p), len(self.q)))
+    for w, things in off:
+        for a, p in enumerate(self.p):
+            out[a] += w * np.any([hit(it)(np.repeat([p], len(self.q), 0).astype(float), np.array(self.q, float)) for _j, it, hit in things], 0)
     for _j, line, w in met:
         for a, p in enumerate(self.p):
             hit = OB.across(np.repeat([p], len(self.q), 0).astype(float), np.array(self.q, float), line).any(1)
@@ -367,6 +375,42 @@ OS.Choice.ASKS = asks
 check('8. what a lane pays for the other bus\'s at the least is never more than the way costs once asked', not high, high[:4])
 check('8. ...the same way is found, at the same price', all(x[:3] == y[:3] for x, y in got), got)
 check('8. ...and hardly one of the ways asked before is asked', sum(y[3] for _x, y in got) * 5 < sum(x[3] for x, _y in got), [(x[3], y[3]) for x, y in got])
+# (two parts and one bus; a pad's track across most of a's ways, a via beside others -- of one pad, that both do is put off once --, and a passage that b fills)
+got, high, exact, OS.Choice.ASKS = [], [], [], 2
+for pen in (True, False):
+    found = []
+    for bound in (False, True):
+        Q = two(-8.0, gate={(6.0, -4.0, 1.37): 1.0})
+        for g in Q.gap_of.values():
+            g.front = lambda lane, f=g.front: [{L: np.where(v >= OS.NONE, 0.37 * np.arange(len(v)) % 1.1, v) for L, v in e.items()} for e in f(lane)] if lane.key == 'a' else f(lane)
+            if bound:
+                g.passing.least = types.MethodType(least, g.passing)
+        Q.pen, Q.cu, Q.off_grid, Q.pres = pen, {}, {}, 2.5
+        Q.set_('b', Q.ask('b'))
+        for o, net, p in (('p', 9, 3.0), ('r', 9, 4.0), ('mine', Q.lanes['a'].net, 50.0)):
+            Q.others[o], Q.p[o] = object.__new__(Pad), p
+            Q.others[o].net = net
+        Q.lines['F']['p'], Q.lines['F']['mine'] = (9, [((4.5, -0.5), (4.5, 3.6)), ((4.5, 3.6), (5.0, 3.9))]), (Q.lanes['a'].net, [((3.0, -9.0), (3.0, 9.0))])
+        Q.off_vias = {'p': [((8.0, 2.0), 0.3)], 'r': [((8.0, 0.2), 0.3)], 'mine': [((8.0, 1.0), 9.0)]}
+        g, asked = Q.gap_of['a'], []
+        was = g.passes
+        g.passes = lambda L, a, b, *r: (asked.append((L, a, b)), was(L, a, b, *r))[1]
+        if bound:
+            for L in ('F', 'B'):
+                n = np.ones(g.run[L].shape, bool)
+                low = Q.at_least('a')(L, n, g.dive[0])
+                for a in range(n.shape[0]):
+                    for b in range(n.shape[1]):
+                        x = g.passing.ask(L, a, b, lambda sh, at, line: Q.beside(sh, [], 'a', at, line) + Q.meeting('a', line), (g.dive[0], False))[0]
+                        high += [(L, a, b, low[a, b], x)] if low[a, b] > x + 1e-9 else []
+                        exact.append(abs(low[a, b] - x) < 1e-9 and x)
+        w = Q.ask('a')
+        found.append((round(w[0], 9), w[1], w[4], len(asked)))
+    got.append(found)
+OS.Choice.ASKS = asks
+check('8. ...with the pads whose tracks lie across its ways or whose vias stand in them, and the lanes in a passage it finds no room in: never more than the way costs, and here just that',
+      not high and all(x is not False for x in exact) and len({x for x in exact}) > 5, (high[:4], sorted({round(float(x), 3) for x in exact})))
+check('8. ...the same way at the same price, for a third of the asking at the most', all(x[:3] == y[:3] and y[3] * 3 <= x[3] for x, y in got), got)
 
 # ---- 9
 down, got = OB.pieces([(0.0, -4.0), (0.0, 8.0)]), []
@@ -398,7 +442,7 @@ for b_y in (8.0, -8.0):
         Q = two(b_y, free=free, inside=True)
         g = Q.gap_of['a']
         for v in Q.gap_of.values():
-            v.passing.least = lambda L, met, p=v.passing: sum((np.where([[lane_ways.change_sides(np.concatenate([i_, [a_, b_], o_]), np.concatenate([line[:1, :2], line[:, 2:]]), True) for q, b_ in enumerate(p.q)
+            v.passing.least = lambda L, met, off=(), p=v.passing: sum((np.where([[lane_ways.change_sides(np.concatenate([i_, [a_, b_], o_]), np.concatenate([line[:1, :2], line[:, 2:]]), True) for q, b_ in enumerate(p.q)
                                                                for i_, o_ in (p.inside(n, q),)] for n, a_ in enumerate(p.p)], w_, 0.0) for _j, line, w_ in met), np.zeros((len(p.p), len(p.q))))
         Q.pen, Q.cu, Q.off_grid = True, {}, {}
         Q.set_('b', Q.ask('b'))

@@ -599,6 +599,18 @@ class Between:
             got[0] ^= met(self.inside[0], self.P)[0, :-1, None] ^ met(self.Q, self.inside[1])[0, None, :-1]
         return (by >= 0) & (got[0] | got[1])
 
+    def meets(self, L, hit, round_=False):
+        """[p, q]: does a straight piece of the way there on layer L, from edge to edge, answer yes to `hit` ([n, 2], [n, 2]) -> [n] (lies_across, runs_beside): asked of each
+        of the pieces that all the ways are made of once. None: no way does"""
+        legs, leg, come, deeper, ends, stand, by = self._tree(L, round_)
+        turns, last = np.append(hit(legs[:, :2], legs[:, 2:]), False), np.append(hit(ends[:, :2], ends[:, 2:]), False)
+        if not turns.any() and not last.any():
+            return None
+        there = turns[np.append(leg, len(legs))]
+        for k in deeper:
+            there[k] |= there[come[k]]
+        return last[by] | there[stand]
+
     def crosses(self, L, pts):
         """the passages on layer L a way by the turns `pts` goes through -- and, where it goes round a thing, that one of the thing's on whose
         side its straight line there passes the thing's middle: by that the lanes' route takes the side, and with the thing right on
@@ -674,6 +686,30 @@ class Between:
             for m in range(min(60, M - m0)):
                 out[p, q] += ((v >> m) & 1).astype(np.int16)
         return out
+
+
+def lies_across(S):
+    """`hit` of Between.meets: one of the segments S [m, 4] crosses the straight (across)"""
+    lo, hi = np.minimum(S[:, :2], S[:, 2:]).min(0) - 1e-3, np.maximum(S[:, :2], S[:, 2:]).max(0) + 1e-3
+
+    def hit(a, b):
+        got, near = np.zeros(len(a), bool), np.flatnonzero((np.maximum(a, b) >= lo).all(1) & (np.minimum(a, b) <= hi).all(1))
+        got[near] = across(a[near], b[near], S).any(1)
+        return got
+    return hit
+
+
+def runs_beside(at, r):
+    """the same: it passes a point of `at` [m, 2] nearer than its `r` [m]"""
+    lo, hi = (at - r[:, None]).min(0), (at + r[:, None]).max(0)
+
+    def hit(a, b):
+        got, near = np.zeros(len(a), bool), np.flatnonzero((np.maximum(a, b) >= lo).all(1) & (np.minimum(a, b) <= hi).all(1))
+        p, d = a[near, None], (b - a)[near, None]
+        t = np.clip(((at - p) * d).sum(2) / np.maximum((d * d).sum(2), 1e-18), 0.0, 1.0)
+        got[near] = (np.sqrt(((at - p - t[..., None] * d) ** 2).sum(2)) < r).any(1)
+        return got
+    return hit
 
 
 def pairwise(A, B, b, e=0.0):

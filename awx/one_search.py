@@ -1306,21 +1306,18 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
     def full(self, at, but):
         """the lanes that must be put off for lane `but` to go through the passages `at` {(layer, passage): how many lanes wide it is}, a pair
         as wide as it is: of those in one with no room left the ones that cost least. (A strip before a part's edge, (layer, strip, True), from `relieve` on)"""
-        out = set()
-        if at:
-            for g, room in at.items():
-                if len(g) > 2 and not self.strips:
-                    continue
-                there = [j for j in self.through().get(g, ()) if j != but]
-                if sum(self.lanes[j].width for j in there) + self.lanes[but].width - room <= 1e-6:
-                    continue
-                there.sort(key=lambda j: (self.p[j], str(j)))
-                need = sum(self.lanes[j].width for j in there) + self.lanes[but].width - room
-                for j in there:
-                    if need <= 1e-6:
-                        break
-                    out.add(j)
-                    need -= self.lanes[j].width
+        return {j for g, room in at.items() if len(g) == 2 or self.strips for j in self.too_many(g, room, but)} if at else set()
+
+    def too_many(self, g, room, but):
+        """...of those in the passage `g`, `room` lanes wide"""
+        there = [j for j in self.through().get(g, ()) if j != but]
+        need = sum(self.lanes[j].width for j in there) + self.lanes[but].width - room
+        out = []
+        for j in sorted(there, key=lambda j: (self.p[j], str(j))) if need > 1e-6 else ():
+            if need <= 1e-6:
+                break
+            out.append(j)
+            need -= self.lanes[j].width
         return out
 
     def meets(self, pieces, but):

@@ -946,7 +946,7 @@ class Passing:
         # (`cols` [q]: the places in W's row of the points asked for. A planned lane's bar off a via on every layer: round_room.Beside's. `before` (the source's, the part's): right_before)
         self.cols, self.before = cols, before
         self.W, self.sides, self._named = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], getattr(W.W, 'named', {})
-        self._cast, self._at, self._hits = OS.Held(OS.CASTS, OS.CAST), OS.Held(OS.CASTS, OS.CAST), {}
+        self._cast, self._at, self._hits, self._gaps = OS.Held(OS.CASTS, OS.CAST), OS.Held(OS.CASTS, OS.CAST), {}, {}
 
     def casts(self, L, p, q):
         def ask():
@@ -989,13 +989,31 @@ class Passing:
         """([n, 2], [n, 2]) where a lane stands a step inside its one part before the edge point p of a way, and inside the other after q; none of a way that begins at no edge (Over)"""
         return tuple(v[i:i + 1] for v, i in zip(self.W.inside, (p, q if self.cols is None else self.cols[q]))) if self.W.inside is not None else (np.zeros((0, 2)),) * 2
 
-    def least(self, L, met):
-        """[p, q]: what the way there on layer L costs beyond its length at the very least, of the two ways the cheaper, by the lanes it crosses alone: `met` [(whose, its
-        pieces [m, 4], [p, q] or one: what crossing it costs)]. Asked of all the ways at once: asked of one after the other as each came to be the cheapest, twenty thousand
-        ways of one lane were asked what the lanes of another bus across it cost, for the one that was taken"""
+    def gaps(self, L):
+        """{the passage's one name: (which of layer L's it is, how many lanes wide, the straights across them all [m, 4])}"""
+        if L not in self._gaps:
+            S = self.W.W.passages(self.W.W.like[L])[0]
+            self._gaps[L] = {name: (g, wide, S) for g, (name, wide) in enumerate(self.names(L))}
+        return self._gaps[L]
+
+    def least(self, L, met, off=()):
+        """[p, q]: what the way there on layer L costs beyond its length at the very least, of the two ways the cheaper, by the lanes it crosses and those it puts off: `met`
+        [(whose, its pieces [m, 4], [p, q] or one: what crossing it costs)], `off` [(what one costs that is put off, [(which, the thing of its that does it, (thing) ->
+        Between.meets' `hit`)])], once whichever of them does. Asked of all the ways at once: asked of one after the other as each came to be the cheapest, twenty thousand
+        ways of one lane were asked what the lanes of another bus across it cost, for the one that was taken; and as many what the pads' tracks across them did"""
         W, best = self.W, None
         for round_ in (False, True):
             its, c = self._hits.setdefault((L, round_), {}), None
+            for w, things in off:
+                on = None
+                for j, thing, hit in things:
+                    if its.get(j, (None,))[0] is not thing:
+                        got = W.meets(L, hit(thing), round_)
+                        its[j] = thing, None if got is None else lane_ways.packed(got)
+                    if its[j][1] is not None:
+                        on = lane_ways.bits(its[j][1]) if on is None else on | lane_ways.bits(its[j][1])
+                if on is not None:
+                    c = (0.0 if c is None else c) + np.where(on, w, 0.0)
             for j, line, w in met:
                 if its.get(j, (None,))[0] is not line:
                     hit = W.cross(L, line, round_)

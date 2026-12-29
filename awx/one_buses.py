@@ -27,7 +27,7 @@ import collections
 
 import numpy as np
 
-from lane_ways import across, as_they_stand, gone_over, over
+from lane_ways import across, as_they_stand, gone_over, lies_across, over, runs_beside
 from one_parties import Hang, Pad, seg_near
 from whole_joint import STRETCH
 
@@ -321,9 +321,27 @@ class Buses:
         return out
 
     def at_least(self, k):
-        """`least` of a Choice for lane k: what the lanes of the other buses across it cost, of all its ways at once; None where nobody stands across"""
-        least = getattr(self.gap_of[k].passing, 'least', None)
-        return (lambda L, free, dive: least(L, self.in_between(k, L, free, dive))) if self.several and least is not None else None
+        """`least` of a Choice for lane k: what the lanes of the other buses across it cost and those it puts off (in_the_way), of all its ways at once"""
+        g = self.gap_of[k].passing
+        return (lambda L, free, dive: g.least(L, self.in_between(k, L, free, dive) if self.several else (), self.in_the_way(k, L))) if getattr(g, 'least', None) is not None else None
+
+    def in_the_way(self, k, L):
+        """Passing.least's `off`: THOSE THAT A WAY OF LANE k ON LAYER L PUTS OFF, whichever it is: the pads of other nets whose track lies across it (tracks_over) or one of whose vias
+        on no lattice stands in it (posts), and of the lanes in a passage with no room left the ones that cost least (full)"""
+        nets, got = self.nets(k), collections.defaultdict(list)
+        for o, its in self.lines[L].items():
+            if its[1] and its[0] not in nets and isinstance(self.others.get(o), Pad):
+                got[o].append((('track', o), its, lambda its: lies_across(np.array([(*a, *b) for a, b in its[1]], float))))
+        for o, vs in self.off_vias.items():
+            if vs and self.net(o) not in nets:
+                got[o].append((('via', o), vs, lambda vs: runs_beside(np.array([at for at, _r in vs], float), np.array([r for _at, r in vs]) - 1e-6)))
+        gaps = self.gap_of[k].passing.gaps(L)
+        for name in self.through():
+            if name in gaps:
+                g, room, S = gaps[name]
+                for j in self.too_many(name, room, k):
+                    got[j].append((('gap', g), S, lambda S, g=g: lies_across(S[g:g + 1])))
+        return [(self.p[o] if self.pen else self.pres, things) for o, things in got.items()]
 
     def in_between(self, k, L, free, dive):
         """[(agent of another bus, the pieces [m, 4] of its way on layer L, [a, b] what a way of lane k that meets it pays at the least)], as `meeting` asks it: `dive` what lane k's

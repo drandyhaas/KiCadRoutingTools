@@ -293,6 +293,21 @@ for L in LAYERS:
                         bad.append((L, round_, p, q))
 check('16. which ways cross a line, asked of all at once: as each by itself', not bad and seen > 100 and bent > 100, (bad[:4], seen, bent))
 check('16. ...no line, no way', not wm.cross('F.Cu', np.zeros((0, 4))).any())
+bad, seen, off = [], [0, 0], lambda at, a, b: float(np.hypot(*(at - a - np.clip(np.dot(at - a, b - a) / max(np.dot(b - a, b - a), 1e-18), 0.0, 1.0) * (b - a))))
+for L in LAYERS:
+    for round_ in (False, True):
+        for n in range(6):
+            lines, at, r = rnd.uniform((0, 4, 0, 4), (10, 10, 10, 10), (n + 1, 4)), rnd.uniform((0, 4), (10, 10), (n + 1, 2)), rnd.uniform(0.1, 0.6, n + 1)
+            hits = [np.zeros((13, 11), bool) if v is None else v for v in (wm.meets(L, LW.lies_across(lines), round_), wm.meets(L, LW.runs_beside(at, r), round_))]
+            for p in range(13):
+                for q in range(11):
+                    pts = wm.points(L, p, q, round_)
+                    want = [False, False] if pts is None else [bool(LW.across(pts[:-1], pts[1:], lines).any()), any(off(o, a, b) < r_ for o, r_ in zip(at, r) for a, b in zip(pts, pts[1:]))]
+                    seen = [i + j for i, j in zip(seen, want)]
+                    if [bool(v[p, q]) for v in hits] != want:
+                        bad.append((L, round_, p, q, want))
+check('16. ...and which ways a track lies across, and which pass a via nearer than they may', not bad and min(seen) > 100, (bad[:4], seen))
+check('16. ...none where none does', wm.meets('F.Cu', LW.lies_across(np.array([[20.0, 20.0, 21.0, 20.0]]))) is None)
 PA, QA = [(x, 4.0) for x in np.linspace(0.5, 9.5, 13)], [(x, 10.0) for x in np.linspace(0.5, 9.5, 11)]
 wm = Wm.between('A', PA, 'B', QA, inside=([(x, y - 0.4) for x, y in PA], [(x, y + 0.4) for x, y in QA]))
 bad, seen = [], []
