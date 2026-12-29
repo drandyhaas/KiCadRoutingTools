@@ -2961,7 +2961,8 @@ only the fanout can move.
   audit and the snap then read its lanes, and its via cuts and its breaches'
   layer cuts are the round's.
 - **Nothing asked twice** within a run: a stage asked again on the same inputs is
-  answered from its first run (`stage_memo.py`), and so is an LP (`lp_memo.py`).
+  answered from its first run (`stage_memo.py`), and so is an LP (`lp_memo.py`,
+  each kind of them kept by itself).
   Both live in one process, so only `--inproc` has them.
 - **The stage cache** (`stage_cache.py`) is a harness's: with `STAGE_CACHE=1` a
   stage whose script, arguments, environment and every file it read are unchanged

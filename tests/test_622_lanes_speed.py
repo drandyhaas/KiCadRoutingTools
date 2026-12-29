@@ -502,6 +502,12 @@ def test_lp_memo():
     b = lp_memo.solved(lp_memo.key('highs_dual', c.copy(), A.copy(), kw['b_ub'].copy(), None), lambda: None)
     check('an answer of arrays in a tuple: a hit, the same arrays', lp_memo.STATS['hits'] == h1 + 1 and b is not None
           and np.array_equal(a[0], b[0]) and np.array_equal(a[2][0], b[2][0]))
+    # (the many small ones of the stages after it drive none of another kind out)
+    lp_memo.solved('dear', lambda: 7, 'lp_lazy')
+    for i in range(2 * lp_memo.MAX):
+        lp_memo.linprog(np.array([1.0 + i, 1.0]), A_ub=np.array([[-1.0, -1.0]]), b_ub=[-1.0], bounds=[(0, None)] * 2, method='highs')
+    check(f'an answer of one kind stands after {2 * lp_memo.MAX} of another', lp_memo.held('dear', 'lp_lazy') and lp_memo.solved('dear', None, 'lp_lazy') == 7 and not lp_memo.held('dear')
+          and len(lp_memo._MEMO[None]) == lp_memo.MAX)
 
 def _part(text):
     i, _, n = text.partition('/')

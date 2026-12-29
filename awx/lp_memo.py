@@ -10,7 +10,8 @@ buses' lanes the first pass does not read. A memory bus's loop asked its first-p
 Same LP, judged by the very arrays the solver is handed -- every value bit for bit, in their dtype, shape and sparse
 format, the method and its options, a warm basis -- so the answer is the one the solver gives them: HiGHS on the same
 input is deterministic. Kept in this process only (the whole route's stages run in it: whole_route INPROC), the last
-MAX answers, each handed back as a copy."""
+MAX answers of EACH KIND (FEW of the geometry's, which are megabytes each), each handed back as a copy: in one queue the forty small LPs that a round's embedding asks drove
+out the geometry's, and a 69-lane bus's loop solved its first pass of 100 s again."""
 import collections
 import copy
 import hashlib
@@ -18,7 +19,8 @@ import hashlib
 import numpy as np
 
 MAX = 64
-_MEMO = collections.OrderedDict()
+FEW = {'lp_lazy': 16, 'highs_dual': 16}
+_MEMO = collections.defaultdict(collections.OrderedDict)
 STATS = {'hits': 0, 'misses': 0}
 
 
@@ -72,22 +74,23 @@ def key(*parts):
     return h.digest()
 
 
-def held(k):
-    """whether an answer of key `k` is kept"""
-    return k in _MEMO
+def held(k, kind=None):
+    """whether an answer of key `k`, of that kind, is kept"""
+    return k in _MEMO[kind]
 
 
-def solved(k, solve):
+def solved(k, solve, kind=None):
     """solve() -- or, where an LP of key `k` was solved before in this process, its answer again (a copy)"""
-    if k in _MEMO:
-        _MEMO.move_to_end(k)
+    memo = _MEMO[kind]
+    if k in memo:
+        memo.move_to_end(k)
         STATS['hits'] += 1
-        return copy.deepcopy(_MEMO[k])
+        return copy.deepcopy(memo[k])
     STATS['misses'] += 1
     out = solve()
-    _MEMO[k] = copy.deepcopy(out)
-    while len(_MEMO) > MAX:
-        _MEMO.popitem(last=False)
+    memo[k] = copy.deepcopy(out)
+    while len(memo) > FEW.get(kind, MAX):
+        memo.popitem(last=False)
     return out
 
 

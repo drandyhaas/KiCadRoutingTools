@@ -1070,10 +1070,10 @@ def lp_lazy(c, A, b, bnd, lz, nv, xo):
     k = lp_memo.key('lp_lazy', IPM_ITERS, LAZY_NEAR, LAZY_TOL, np.asarray(c, float), A, np.asarray(b, float),
                     np.array([-np.inf if l_ is None else l_ for l_, _h in bnd], float),
                     np.array([np.inf if h_ is None else h_ for _l, h_ in bnd], float), np.asarray(lz, bool), int(nv))
-    if lp_memo.held(k):
-        return lp_memo.solved(k, None)
+    if lp_memo.held(k, 'lp_lazy'):
+        return lp_memo.solved(k, None, 'lp_lazy')
     out = _lp_lazy(c, A, b, bnd, lz, nv, xo)
-    return lp_memo.solved(k, lambda: out) if out[0].status == 0 else out
+    return lp_memo.solved(k, lambda: out, 'lp_lazy') if out[0].status == 0 else out
 
 
 def _lp_lazy(c, A, b, bnd, lz, nv, xo):
@@ -1129,7 +1129,7 @@ def _highs_dual(cd, Aub, bub, Aeq, beq, warm=None):
     A = vstack([Aub, Aeq]).tocsc()
     return lp_memo.solved(lp_memo.key('highs_dual', IPM_ITERS, np.asarray(cd, float), A, bub, beq, Aub.shape[0],
                                       None if warm is None else tuple(warm)),
-                          lambda: _highs_dual_run(cd, Aub, bub, Aeq, beq, A, warm))
+                          lambda: _highs_dual_run(cd, Aub, bub, Aeq, beq, A, warm), 'highs_dual')
 
 
 def _highs_dual_run(cd, Aub, bub, Aeq, beq, A, warm):
@@ -1167,7 +1167,7 @@ def _highs_dual_run(cd, Aub, bub, Aeq, beq, A, warm):
     y = np.asarray(h.getSolution().row_dual)
     b_ = h.getBasis()
     return (y[:Aub.shape[0]], y[Aub.shape[0]:],
-            (np.array([int(s) for s in b_.col_status]), np.array([int(s) for s in b_.row_status])))
+            (np.array([int(s) for s in b_.col_status], np.int8), np.array([int(s) for s in b_.row_status], np.int8)))
 
 
 def lp_by_dual(c, A, b, bnd, warm=None):
