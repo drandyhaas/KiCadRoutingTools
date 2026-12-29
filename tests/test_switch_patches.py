@@ -13,8 +13,8 @@ a bootstrap capacitor from the node back to U1. One thing is changed at a time.
 4. pins with names, none of them a switch node's: none, whatever else stands there;
 5. a ferrite bead for the coil, by its reference or its value: none, though the pin is named SW;
 6. a transistor for the chip: its drain with a diode on the node, or a half bridge: taken; alone, as a load switch is: none;
-26. a pin called OUT, told by what stands round the coil: the far end comes back to the chip; a diode from ground stands on the node; both of
-   the coil's ends are the chip's: taken. None where a capacitor ties the node to ground, as every linear regulator's output is, a coil of
+26. a pin called OUT, told by what stands round the coil: the far end comes back to the chip, or through the two resistors that set its voltage; a
+   diode from ground stands on the node; both of the coil's ends are the chip's: taken, and of a chip called IC1 as well. None where a capacitor ties the node to ground, as every linear regulator's output is, a coil of
    12 nH, a second coil, a connector, a capacitor that leads on, or a pin that takes a supply.
 
 THE PATCH. The same buck on a routed board, 40 x 30 mm, a track of 0.1 mm from the chip to the coil.
@@ -182,6 +182,10 @@ def main():
         got = [nodes(pins=back), nodes(pins=named('OUT'), more=diode), nodes(pins=two_ends, coil_to='LX2'), nodes(pins=named('OUT'))]
         check("26. the coil's far end comes back; a diode from ground; both ends the chip's; with none of these: no node",
               got == [{'LX': ['L1', 'U1']}, {'LX': ['D1', 'L1', 'U1']}, {'LX': ['L1', 'U1'], 'LX2': ['L1', 'U1']}, {}], f'{got}')
+        sense = [('5', 'LX', 'OUT') if p[0] == '5' else ('3', 'MID', '') if p[0] == '3' else p for p in BUCK]
+        upper, lower = two('R8', 'Resistor_SMD:R_0402', '450k', 18, 20, 'VOUT', 'MID', 0.5, 1.0), two('R9', 'Resistor_SMD:R_0402', '100k', 18, 22, 'MID', 'GND', 0.5, 1.0)
+        got = [nodes(pins=sense, more=upper + lower), nodes(pins=sense, more=upper + lower, chip='IC1'), nodes(pins=sense, more=upper), nodes(pins=sense, more=lower)]
+        check('26. the far end comes back through a divider; by one resistor alone it does not', got == [{'LX': ['L1', 'U1']}, {'LX': ['IC1', 'L1']}, {}, {}], f'{got}')
         wrong = {
             'a capacitor to ground': dict(more=two('C9', 'Capacitor_SMD:C_0402', '1u', 14, 14, 'LX', 'GND', 0.5, 1.0)),
             'a coil of 12 nH': dict(coil=('L1', 'Inductor_SMD:L_0805', '12nH')),

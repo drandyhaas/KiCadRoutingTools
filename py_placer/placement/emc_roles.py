@@ -818,11 +818,12 @@ def _bead_value(value) -> bool:
 def _by_the_circuit(b: _Board, at: set) -> List[Dict]:
     """The switch nodes whose pin says nothing of it, told by what stands round a power coil none of whose nets is one of AT: a
     step-down chip that calls the pin OUT, a controller's own core regulator, the two ends of a coil that steps up and down.
-    No sign but these three, each of a net NO CAPACITOR TIES TO GROUND (any supply has one, a linear regulator's output
+    No sign but these, each of a net NO CAPACITOR TIES TO GROUND (any supply has one, a linear regulator's output
     too), with one coil and no connector on it, and no capacitor that leads on to a net the chip is not on (a radio's output):
 
     * the coil's BOTH ENDS stand on one chip so;
-    * the far end is held by a capacitor and COMES BACK to the chip, which senses there what it makes;
+    * the far end is held by a capacitor and COMES BACK to the chip, which senses there what it makes, or through a divider: a
+      resistor to a pin of the chip that another one ties to ground;
     * a two-terminal DIODE stands on it from ground or to a held net: it carries the coil's current once the switch is off.
 
     Never at a pin that takes a supply, which a coil may feed with no capacitor behind it."""
@@ -833,6 +834,18 @@ def _by_the_circuit(b: _Board, at: set) -> List[Dict]:
     def takes(p):
         fn = pin_function_name(p)
         return 'power_in' in (getattr(p, 'pintype', '') or '') or bool(fn) and 'OUT' not in fn and is_supply_pinfunction(fn)
+
+    def other_end(r, n):
+        return {q.net_id for q in b.copper[r]} - {n} if role(r) == 'resistor' and len(b.copper[r]) == 2 else set()
+
+    def divider(far, part):
+        """the resistor by which PART senses the net FAR: to a net of PART and resistors alone, one of which goes to ground"""
+        for r in sorted(b.net_parts.get(far, ()), key=_nkey):
+            for n in other_end(r, far):
+                on = b.net_parts.get(n, set())
+                if part in on and all(role(s) in ('resistor', 'capacitor') for s in on - {part}) and any(b.ground(g) for s in on - {r} for g in other_end(s, n)):
+                    return r
+        return None
     for coil in sorted(b.fps, key=_nkey):
         if not b.inductor(coil) or role(coil) == 'ferrite bead' or _bead_value(b.value(coil)):
             continue
@@ -843,7 +856,8 @@ def _by_the_circuit(b: _Board, at: set) -> List[Dict]:
         ends = {}
         for p in pads:
             n, on = p.net_id, b.net_parts.get(p.net_id, set())
-            chips = [r for r in sorted(on - {coil}, key=_nkey) if role(r) in ('integrated circuit', 'regulator')]
+            # (a reference IC3 is a chip too, though no reading of roles says so)
+            chips = [r for r in sorted(on - {coil}, key=_nkey) if role(r) in ('integrated circuit', 'regulator') or role(r) == 'unknown' and re.match(r'IC\d', r)]
             chip = {q.net_id for r in chips for q in b.copper[r]}
             if (len(chips) == 1 and not b.ground(n) and not b.decoupled(n) and sum(b.inductor(r) for r in on) == 1
                     and not any(b.connector(r) for r in on) and not any(takes(q) for q in b.copper[chips[0]] if q.net_id == n)
@@ -860,6 +874,8 @@ def _by_the_circuit(b: _Board, at: set) -> List[Dict]:
                 why = f"both ends of {coil} stand on {part}, and no cap ties either to ground"
             elif b.decoupled(far) and not b.ground(far) and part in b.net_parts.get(far, ()):
                 why = f"{part} drives {coil} from {b.net(n)}, which no cap ties to ground, and senses {b.net(far)} behind it"
+            elif b.decoupled(far) and not b.ground(far) and divider(far, part):
+                why = f"{part} drives {coil} from {b.net(n)}, which no cap ties to ground, and senses {b.net(far)} behind it through {divider(far, part)}"
             elif diode:
                 why = f"{part} and the diode {diode} stand on {b.net(n)}, which {coil} carries and no cap ties to ground"
             else:
