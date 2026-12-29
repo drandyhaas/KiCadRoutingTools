@@ -1,37 +1,41 @@
 #!/usr/bin/env python3
-"""Normalize + strip routing for ONE set-2 board, in a single pcbnew process.
+"""Normalize + strip routing for ONE board, in a single pcbnew process: the board
+as its designer left it, less its tracks, vias and pours.
 
 pcbnew segfaults if you process several boards in one process, so this script
-takes exactly one (src, dst) pair as argv and is invoked once per board by
-prep_set2.sh. It LoadBoard()s the raw GitHub file (normalizing format on save),
-strips tracks/vias/copper pours, rebuilds Edge.Cuts as chained segments, drops
-non-copper/non-edge graphics, and sets all copper layers to 'signal' so
-kicad_parser sees them. Mirrors tests/stress/strip_routing.py.
+takes exactly one board as argv and is invoked once per board by every
+prep_setN.sh. It LoadBoard()s the raw file (normalizing format on save), writes
+the routed reference, takes the routing off and writes the unrouted board.
 
---as-drawn (prep_setN.sh passes it for every set from set35 on): the board as it is,
-less its tracks, vias and pours. It keeps the outline as drawn (arcs, circles,
+WHAT STAYS is all a router has to know: the outline as drawn (arcs, circles,
 rounded corners, beziers, several outlines, the ones inside footprints) wherever
 KiCad reads it as closed, the drawings on Margin (KiCad holds copper off them as off
-the edge), the openings drawn in mask and paste, as shapes or as zones, what stands
-on User.1 and User.2 (the guide lines and keep-out areas our tools read), the
-copper layers' types, and the holes drawn as vias: one of 1 mm drill and more is no
-way from layer to layer but a screw's or a wire's place, and stays, locked. Only what
-a person reads goes: silk, fabrication, notes, dimensions, pictures on the board itself.
-Without it, as in the sets before set35, whose recorded runs hang on it: the outline
-is redrawn as straight chains to 0.2 mm, and a ring that fills 98% of its rectangle
-as that rectangle, so a rounded corner comes out square, a notch or a slot is filled
-in, and copper laid there lies off the real board; of what is drawn on the board
-itself only copper stays; every via goes, a screw's hole with them; every copper
-layer is typed 'signal'. So a set prepared one way is not compared with one prepared
-the other as if the boards were alike.
+the edge), rule areas, copper graphics, the openings drawn in mask and paste, as
+shapes or as zones, what stands on User.1 and User.2 (the guide lines and keep-out
+areas our tools read), and the copper layers' types.
+
+AND WHAT IS DRAWN AS ROUTING AND IS NONE, locked: a via of 1 mm drill and more, a
+screw's or a wire's place (`is_screw_hole`), and a net that is a winding
+(`wound_nets`), the coil that steers a satellite.
+
+Only what a person reads goes: silk, fabrication, notes, dimensions, pictures on the
+board itself.
+
+Up to round 71 the sets before set35 were prepared otherwise: the outline redrawn as
+straight chains to 0.2 mm, a ring that filled 98% of its rectangle as that rectangle
+(a rounded corner square, a notch or a slot filled in), nothing kept of what was drawn
+on the board itself but copper, no hole drawn as a via, every copper layer typed
+'signal'. A run on a board of that time is not compared with one on a board of now.
 
 Run with KiCad's bundled Python:
-  /Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3 prep_set2.py <src.kicad_pcb> <routed_dst.kicad_pcb> <stripped_dst.kicad_pcb> [--as-drawn]
+  /Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3 prep_set2.py <src.kicad_pcb> <routed_dst.kicad_pcb> <stripped_dst.kicad_pcb>
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import pcbnew
 from pathlib import Path
 
@@ -40,42 +44,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'py_router'))
 from swig_compat import patch_swig_iterators  # noqa: E402
 patch_swig_iterators()
-
-
-def rdp(points, eps):
-    if len(points) < 3:
-        return list(points)
-    keep = [False] * len(points)
-    keep[0] = keep[-1] = True
-    stack = [(0, len(points) - 1)]
-    while stack:
-        i0, i1 = stack.pop()
-        ax, ay = points[i0]
-        bx, by = points[i1]
-        dx, dy = bx - ax, by - ay
-        norm = (dx * dx + dy * dy) ** 0.5
-        dmax, imax = -1.0, -1
-        for i in range(i0 + 1, i1):
-            px, py = points[i]
-            if norm < 1e-9:
-                d = ((px - ax) ** 2 + (py - ay) ** 2) ** 0.5
-            else:
-                d = abs(dx * (ay - py) - dy * (ax - px)) / norm
-            if d > dmax:
-                dmax, imax = d, i
-        if dmax > eps:
-            keep[imax] = True
-            stack.append((i0, imax))
-            stack.append((imax, i1))
-    return [p for p, k in zip(points, keep) if k]
-
-
-def simplify_closed(points, eps):
-    if len(points) < 8:
-        return list(points)
-    closed = list(points) + [points[0]]
-    out = rdp(closed, eps)
-    return out[:-1] if len(out) > 3 else list(points)
 
 
 def strip_zero_length_edge_cuts(path):
@@ -141,11 +109,33 @@ def strip_zero_length_edge_cuts(path):
 #: From this drill on a via is a hole of the board (nm): no fab's via of a route is so wide.
 SCREW_DRILL = 1_000_000
 
+#: A net whose tracks are this many times as long as half the way round the box they fill, and that has no more pads
+#: than a winding has ends, is wound, not led. Of 659 boards one has such a net, at 80 times and with 4 pads; a ground
+#: hatched with tracks comes to 62, with 96 pads, and of the nets with few pads the next lies at 12.
+WOUND, ENDS = 20, 8
+
 
 def is_screw_hole(track):
     if track.Type() != pcbnew.PCB_VIA_T:
         return False
     return (track.Cast() if hasattr(track, 'Cast') else track).GetDrillValue() >= SCREW_DRILL
+
+
+def wound_nets(board, tracks):
+    """The codes of the nets whose tracks are a winding: a coil, a heater. A part of the board, though drawn as tracks."""
+    mm, box, pads = {}, {}, {}
+    for p in board.GetPads():
+        pads[p.GetNetCode()] = pads.get(p.GetNetCode(), 0) + 1
+    for t in tracks:
+        n = t.GetNetCode()
+        if not n or t.Type() == pcbnew.PCB_VIA_T:
+            continue
+        a, b = t.GetStart(), t.GetEnd()
+        x0, y0, x1, y1 = box.get(n, (a.x, a.y, a.x, a.y))
+        box[n] = min(x0, a.x, b.x), min(y0, a.y, b.y), max(x1, a.x, b.x), max(y1, a.y, b.y)
+        mm[n] = mm.get(n, 0) + t.GetLength()
+    return {n for n, long in mm.items()
+            if long >= WOUND * max(1, box[n][2] - box[n][0] + box[n][3] - box[n][1]) and pads.get(n, 0) <= ENDS}
 
 
 def outline_read_back(path):
@@ -160,74 +150,26 @@ def outline_read_back(path):
     return (m.group(1) == '1', float(m.group(2)), int(m.group(3))) if m else (False, 0.0, 0)
 
 
-def main():
-    # argv: <src> <routed_dst> <stripped_dst> [--as-drawn]
-    # Loads once, writes a NORMALIZED-but-routed reference (routed_dst, mirrors
-    # set-1 boards/ for compare_to_original + measure_routing), then strips and
-    # writes the unrouted board (stripped_dst).
-    src, routed_dst, dst, *options = sys.argv[1:]
-    if options not in ([], ['--as-drawn']):
-        sys.exit(f"unknown option: {' '.join(options)}")
-    as_drawn = bool(options)
-    # Strip null-length Edge.Cuts primitives from a COPY of the source, then load
-    # that -- so both outputs are clean AND the outline rebuild below actually
-    # runs. On pinci the degenerate segments make GetBoardPolygonOutlines() fail
-    # outright ("outline left as-is"), so the unrouted board kept the malformed
-    # outline it was supposed to be normalizing.
-    import shutil
-    import tempfile
-    _clean_src = os.path.join(tempfile.mkdtemp(prefix='prep_clean_'),
-                              os.path.basename(src))
-    shutil.copy(src, _clean_src)
-    _pro = os.path.splitext(src)[0] + '.kicad_pro'
-    if os.path.exists(_pro):   # keep the DRC floor beside it (#441)
-        shutil.copy(_pro, os.path.splitext(_clean_src)[0] + '.kicad_pro')
-    _zl = strip_zero_length_edge_cuts(_clean_src)
-    if _zl:
-        print(f"  outline: removed {_zl} zero-length Edge.Cuts primitive(s)")
+def copy_siblings(src, dst):
+    """The board's project and custom rules, beside the copy: the DRC floor (#441) and the per-layer rules (#498)."""
+    for ext in ('.kicad_pro', '.kicad_dru'):
+        sib = os.path.splitext(src)[0] + ext
+        if os.path.exists(sib):
+            shutil.copy(sib, os.path.splitext(dst)[0] + ext)
 
-    board = pcbnew.LoadBoard(_clean_src)
-    # aSkipSettings: the implicit settings save SIGABRTs on KiCad-9-saved
-    # projects (PR #613); the DRC floor travels as explicit sibling copies.
-    pcbnew.SaveBoard(routed_dst, board, aSkipSettings=True)  # normalized, routing intact
-    for _ext in ('.kicad_pro', '.kicad_dru'):
-        _sib = os.path.splitext(src)[0] + _ext
-        if os.path.exists(_sib):
-            shutil.copy(_sib, os.path.splitext(routed_dst)[0] + _ext)
 
+def strip(board, dst):
+    """BOARD (loaded) without its routing, saved to DST: what stays and what goes, the module's text says."""
     copper_ids = [lid for lid in board.GetEnabledLayers().CuStack()]
     openings = {pcbnew.F_Mask, pcbnew.B_Mask, pcbnew.F_Paste, pcbnew.B_Paste}
-    kept_layers = {pcbnew.Edge_Cuts, *copper_ids}   # of the drawings on the board itself
-    if as_drawn:
-        kept_layers |= openings | {pcbnew.Margin, pcbnew.User_1, pcbnew.User_2}
+    kept_layers = {pcbnew.Edge_Cuts, pcbnew.Margin, pcbnew.User_1, pcbnew.User_2, *copper_ids, *openings}   # (of the drawings on the board itself)
 
-    outline_paths = []
-    exact_paths = []      # the same rings point for point, as KiCad reads them
+    rings = []            # the outline point for point, as KiCad reads it
     outlines = pcbnew.SHAPE_POLY_SET()
     if board.GetBoardPolygonOutlines(outlines, True):
         for i in range(outlines.OutlineCount()):
-            paths = [outlines.Outline(i)] + [outlines.Hole(i, h)
-                                             for h in range(outlines.HoleCount(i))]
-            for path in paths:
-                pts = [(path.CPoint(k).x, path.CPoint(k).y)
-                       for k in range(path.PointCount())]
-                exact_paths.append(pts)
-                pts = simplify_closed(pts, eps=200000)
-                xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
-
-                def _area(poly):
-                    s = 0
-                    for j in range(len(poly)):
-                        x1, y1 = poly[j]; x2, y2 = poly[(j + 1) % len(poly)]
-                        s += x1 * y2 - x2 * y1
-                    return abs(s) / 2
-                bbox = (max(xs) - min(xs)) * (max(ys) - min(ys))
-                if bbox > 0 and _area(pts) >= 0.98 * bbox:
-                    pts = [(min(xs), min(ys)), (max(xs), min(ys)),
-                           (max(xs), max(ys)), (min(xs), max(ys))]
-                outline_paths.append(pts)
-    else:
-        print(f"  WARN: GetBoardPolygonOutlines failed, outline left as-is")
+            for path in [outlines.Outline(i)] + [outlines.Hole(i, h) for h in range(outlines.HoleCount(i))]:
+                rings.append([(path.CPoint(k).x, path.CPoint(k).y) for k in range(path.PointCount())])
 
     tracks = list(board.GetTracks())
     zones = list(board.Zones())
@@ -242,16 +184,17 @@ def main():
     # RemoveNative, never Remove: outside a running KiCad action plugin
     # pcbnew's Remove() sets item.thisown=1 on PCB_TRACK/PCB_VIA, which have no
     # SWIG destructor, and freeing one corrupts the pcbnew type registry
-    # PROCESS-WIDE. This script loops over boards and rebinds `tracks` each
-    # iteration, so the previous board's proxies are freed at the top of the
-    # next one -- the first board WITH copper poisons every board after it
+    # PROCESS-WIDE: whatever is asked of the board after that fails
     # ("'swig_runtime_data5.SwigPyObject' object has no attribute 'GetTracks'").
-    screw_holes = [t for t in tracks if as_drawn and is_screw_hole(t)]
-    for t in screw_holes:
-        t.SetLocked(True)
-    tracks = [t for t in tracks if not any(t is h for h in screw_holes)]
+    wound, holes, winding = wound_nets(board, tracks), 0, 0
     for t in tracks:
-        board.RemoveNative(t)
+        hole = is_screw_hole(t)
+        if hole or t.GetNetCode() in wound:
+            t.SetLocked(True)
+            holes += hole
+            winding += not hole
+        else:
+            board.RemoveNative(t)
 
     removed_zones = kept_zones = kept_openings = 0
     for z in zones:
@@ -259,31 +202,11 @@ def main():
             kept_zones += 1
             continue
         # a zone on a mask or paste layer is an opening, no pour
-        if as_drawn and any(z.IsOnLayer(lid) for lid in openings) and not any(
-                z.IsOnLayer(lid) for lid in copper_ids):
+        if any(z.IsOnLayer(lid) for lid in openings) and not any(z.IsOnLayer(lid) for lid in copper_ids):
             kept_openings += 1
             continue
         board.RemoveNative(z)
         removed_zones += 1
-
-    def redraw_outline(paths):
-        for d in board_edge_drawings:
-            board.RemoveNative(d)
-        for fp, d in fp_edge_items:
-            fp.RemoveNative(d)
-        for pts in paths:
-            n = len(pts)
-            for k in range(n):
-                (ax, ay), (bx, by) = pts[k], pts[(k + 1) % n]
-                seg = pcbnew.PCB_SHAPE(board, pcbnew.SHAPE_T_SEGMENT)
-                seg.SetStart(pcbnew.VECTOR2I(ax, ay))
-                seg.SetEnd(pcbnew.VECTOR2I(bx, by))
-                seg.SetLayer(pcbnew.Edge_Cuts)
-                seg.SetWidth(int(0.05 * 1e6))
-                board.Add(seg)
-
-    if outline_paths and not as_drawn:
-        redraw_outline(outline_paths)
 
     removed_gfx = 0
     for d in list(board.GetDrawings()):
@@ -294,40 +217,70 @@ def main():
         board.RemoveNative(d)
         removed_gfx += 1
 
-    if not as_drawn:
-        for lid in copper_ids:
-            board.SetLayerType(lid, pcbnew.LT_SIGNAL)
-
-    pcbnew.SaveBoard(dst, board, aSkipSettings=True)  # see routed_dst above
-    if as_drawn and exact_paths:
+    # aSkipSettings: the implicit settings save SIGABRTs on KiCad-9-saved
+    # projects (PR #613); the DRC floor travels as explicit sibling copies.
+    pcbnew.SaveBoard(dst, board, aSkipSettings=True)
+    if not rings:
+        print('  WARN: KiCad does not read the outline as closed; it stays as drawn')
+    else:
         # What is shipped must read as it did before the strip; where it does
         # not, the rings are redrawn point for point (KiCad's own 5 um), never
         # simplified.
-        want = (outlines.Area() / 1e12, len(exact_paths))
-        closed, area, rings = outline_read_back(dst)
-        if closed and rings == want[1] and abs(area - want[0]) <= 1e-5 * want[0]:
-            print(f"  as drawn: outline {len(board_edge_drawings)} shape(s) on the board, "
-                  f"{len(fp_edge_items)} in footprints, {rings} ring(s); {kept_openings} opening(s) in mask or paste; "
-                  f"{len(screw_holes)} hole(s) drawn as vias")
+        area = outlines.Area() / 1e12
+        closed, got, n = outline_read_back(dst)
+        if closed and n == len(rings) and abs(got - area) <= 1e-5 * area:
+            print(f"  outline {len(board_edge_drawings)} shape(s) on the board, {len(fp_edge_items)} in footprints, {n} ring(s); "
+                  f"{kept_openings} opening(s) in mask or paste; {holes} hole(s) drawn as vias; "
+                  f"{winding} track(s) and via(s) of a winding")
         else:
-            redraw_outline(exact_paths)
+            for d in board_edge_drawings:
+                board.RemoveNative(d)
+            for fp, d in fp_edge_items:
+                fp.RemoveNative(d)
+            for pts in rings:
+                for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]):
+                    seg = pcbnew.PCB_SHAPE(board, pcbnew.SHAPE_T_SEGMENT)
+                    seg.SetStart(pcbnew.VECTOR2I(ax, ay))
+                    seg.SetEnd(pcbnew.VECTOR2I(bx, by))
+                    seg.SetLayer(pcbnew.Edge_Cuts)
+                    seg.SetWidth(int(0.05 * 1e6))
+                    board.Add(seg)
             pcbnew.SaveBoard(dst, board, aSkipSettings=True)
             back = outline_read_back(dst)
-            print(f"  WARN: outline as drawn reads closed={closed}, {rings} ring(s), {area:.3f} mm2 "
-                  f"once saved (before: {want[1]}, {want[0]:.3f}); redrawn point for point, now "
+            print(f"  WARN: the outline as drawn reads closed={closed}, {n} ring(s), {got:.3f} mm2 "
+                  f"once saved (before: {len(rings)}, {area:.3f}); redrawn point for point, now "
                   f"closed={back[0]}, {back[2]} ring(s), {back[1]:.3f} mm2")
-    elif as_drawn:
-        print('  WARN: KiCad does not read the outline as closed; it stays as drawn')
-    for _ext in ('.kicad_pro', '.kicad_dru'):
-        _sib = os.path.splitext(src)[0] + _ext
-        if os.path.exists(_sib):
-            shutil.copy(_sib, os.path.splitext(dst)[0] + _ext)
-    print(f"  OK removed {len(tracks)} tracks, {removed_zones} zones "
+    print(f"  OK removed {len(tracks) - holes - winding} tracks, {removed_zones} zones "
           f"(kept {kept_zones} rule areas, {removed_gfx} gfx), {len(copper_ids)} cu layers")
 
 
+def main():
+    # argv: <src> <routed_dst> <stripped_dst>
+    # Loads once, writes a NORMALIZED-but-routed reference (routed_dst, mirrors
+    # set-1 boards/ for compare_to_original + measure_routing), then strips and
+    # writes the unrouted board (stripped_dst).
+    if len(sys.argv) != 4:
+        sys.exit('usage: prep_set2.py <src.kicad_pcb> <routed_dst.kicad_pcb> <stripped_dst.kicad_pcb>')
+    src, routed_dst, dst = sys.argv[1:]
+    # Strip null-length Edge.Cuts primitives from a COPY of the source, then load
+    # that -- so both outputs are clean AND KiCad reads the outline as closed. On
+    # pinci the degenerate segments make GetBoardPolygonOutlines() fail outright.
+    clean_src = os.path.join(tempfile.mkdtemp(prefix='prep_clean_'), os.path.basename(src))
+    shutil.copy(src, clean_src)
+    if os.path.exists(os.path.splitext(src)[0] + '.kicad_pro'):   # keep the DRC floor beside it (#441)
+        shutil.copy(os.path.splitext(src)[0] + '.kicad_pro', os.path.splitext(clean_src)[0] + '.kicad_pro')
+    zero = strip_zero_length_edge_cuts(clean_src)
+    if zero:
+        print(f"  outline: removed {zero} zero-length Edge.Cuts primitive(s)")
+
+    board = pcbnew.LoadBoard(clean_src)
+    pcbnew.SaveBoard(routed_dst, board, aSkipSettings=True)  # normalized, routing intact
+    copy_siblings(src, routed_dst)
+    strip(board, dst)
+    copy_siblings(src, dst)
+
+
 if __name__ == "__main__":
-    import os
     try:
         main()
     except Exception:

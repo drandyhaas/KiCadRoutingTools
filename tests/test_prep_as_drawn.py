@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""tests/stress/prep_set2.py --as-drawn leaves a board as it is but for its
-tracks, vias and pours; without the option it prepares as it always did.
+"""tests/stress/prep_set2.py leaves a board as it is but for its tracks, vias and
+pours, and every corpus set is prepared with it.
 
-Every corpus set from set35 on is prepared with it. The old way redraws the
-outline (a rounded corner comes out square), drops what is drawn on the board
-itself in mask and paste, and types every copper layer 'signal'; the recorded
-runs of the older sets hang on that, so it may not change either.
+Up to round 71 it redrew the outline (a rounded corner came out square, a notch was
+filled in), dropped what is drawn on the board itself in mask and paste, and typed
+every copper layer 'signal'; a screw's hole drawn as a via and a coil drawn as tracks
+went with the routing.
 
-One small board, written here, goes through both ways in KiCad's python:
+One small board, written here, goes through it in KiCad's python:
 
-  A. with the option its track, via and pour are gone and the outline, its arcs
-     and its round hole stand as drawn, of the area they enclose by hand;
+  A. its track, via, pour and a line drawn out to a length are gone, and the outline,
+     its arcs and its round hole stand as drawn, of the area they enclose by hand;
   B. what a router has to know stays: the margin line, an opening drawn in mask
      and one in paste, an opening that is a zone, the keep-out on User.2, the
-     rule area, the inner layer's type 'power', a screw's hole drawn as a via,
-     locked; what a person reads goes;
-  C. without it the same board comes out as before: a square outline, no
-     opening, no margin, no via at all, every copper layer 'signal';
-  D. the prep scripts of the sets from set35 on pass the option, no other does;
-  E. a mistyped option is refused, not passed over for the old way.
+     rule area, the inner layer's type 'power'; what a person reads goes;
+  C. what is drawn as routing and is none stays, locked: a screw's hole drawn as a
+     via, a coil of twenty turns -- but no net of many pads, a ground hatched with
+     tracks as long;
+  D. every set's prep script calls it, none with an option; it takes none;
+  E. strip_routing.py, for a reference that is in place, makes the same board.
 
 Exits 77 (SKIP) only when KiCad's bundled python cannot be found; D runs first.
 
@@ -42,7 +42,8 @@ from kicad_exact_fill import find_kicad_python  # noqa: E402
 
 RUN_ALL_TIMEOUT = 300
 SKIP_EXIT = 77
-PREP = ROOT / 'tests' / 'stress' / 'prep_set2.py'
+STRESS = ROOT / 'tests' / 'stress'
+PREP = STRESS / 'prep_set2.py'
 FAILS = []
 
 LINE = '(gr_line (start {} {}) (end {} {}) (stroke (width 0.1) (type default)) (layer "{}"))'
@@ -52,6 +53,17 @@ FILL = '(stroke (width 0) (type solid)) (fill yes)'
 PAD = '(pad "{0}" smd rect (at {1} 0) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste") (net 1 "A"))'
 ZONE = '(zone (net {0}) (net_name "{1}") (layer "{2}") (hatch edge 0.5) {3} (min_thickness 0.25) (fill yes) (polygon (pts {4})))'
 BOX = '(xy {0} {1}) (xy {2} {1}) (xy {2} {3}) (xy {0} {3})'
+TRACK = '(segment (start {} {}) (end {} {}) (width 0.1) (layer "In2.Cu") (net {}))'
+
+
+def run_of(points, net):
+    """the tracks from point to point on the third layer"""
+    return '\n'.join(TRACK.format(round(a, 3), round(b, 3), round(c, 3), round(d, 3), net) for (a, b), (c, d) in zip(points, points[1:]))
+
+
+#: twenty turns within 8 x 8 mm (336 mm, 21 times half the way round), and a line of ten strokes (104 mm, 7 times)
+COIL = [(54 + a * (4 - 0.2 * k), 15 + b * (4 - 0.2 * k)) for k in range(20) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+LONG = [(20 + 10 * ((k + 1) // 2 % 2), 30 + 0.4 * (k // 2)) for k in range(20)]
 
 BOARD = '\n'.join([
     '(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")',
@@ -59,7 +71,7 @@ BOARD = '\n'.join([
     '(layers (0 "F.Cu" signal) (4 "In1.Cu" power) (6 "In2.Cu" signal) (2 "B.Cu" signal)',
     ' (13 "F.Paste" user) (15 "B.Paste" user) (5 "F.SilkS" user) (1 "F.Mask" user) (3 "B.Mask" user)',
     ' (17 "Dwgs.User" user) (25 "Edge.Cuts" user) (27 "Margin" user) (41 "User.2" user))',
-    '(setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "A")',
+    '(setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "A") (net 2 "COIL") (net 3 "LONG") (net 4 "HATCH")',
     '(footprint "two" (layer "F.Cu") (at 20 20) (property "Reference" "R1" (at 0 -2 0) (layer "F.SilkS")',
     ' (effects (font (size 1 1) (thickness 0.15)))) ' + PAD.format(1, -5) + PAD.format(2, 5) + ')',
     # 60 x 40 with corners of radius 5, a round hole of radius 2
@@ -74,7 +86,9 @@ BOARD = '\n'.join([
     '(gr_rect (start 40 10) (end 45 14) ' + FILL + ' (layer "User.2"))',
     '(gr_text "note" (at 30 35) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))',
     '(segment (start 15 20) (end 25 20) (width 0.25) (layer "F.Cu") (net 1))',
-    '(via (at 20 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))',
+    '(via (at 20 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))', run_of(COIL, 2), run_of(LONG, 3), run_of([(x - 42, y - 3) for x, y in COIL], 4),
+    '(footprint "many" (layer "F.Cu") (at 20 36) (property "Reference" "J1" (at 0 -2 0) (layer "F.SilkS")',
+    ' (effects (font (size 1 1) (thickness 0.15)))) ' + ''.join(PAD.format(k, 2 * k - 12).replace('(net 1 "A")', '(net 4 "HATCH")') for k in range(1, 13)) + ')',
     '(via (at 35 30) (size 3.5) (drill 3.2) (layers "F.Cu" "B.Cu") (net 1))',
     ZONE.format(1, 'A', 'B.Cu', '(connect_pads (clearance 0.2))', BOX.format(8, 8, 30, 30)),
     ZONE.format(0, '', 'F.Mask', '(connect_pads (clearance 0))', BOX.format(8, 25, 14, 30)),
@@ -97,65 +111,68 @@ def drawn(text, layer):
                   if re.search(rf'\(layers? "{re.escape(layer)}"\)', m.group(2)))
 
 
-def prepare(kpy, tmp, *option):
-    src, out = tmp / 'board.kicad_pcb', tmp / ('new' if option else 'old')
-    out.mkdir()
-    src.write_text(BOARD, encoding='utf-8')
-    r = subprocess.run([kpy, str(PREP), str(src), str(out / 'routed.kicad_pcb'), str(out / 'b.kicad_pcb'), *option],
-                       capture_output=True, text=True, timeout=200)
-    if r.returncode or f'OK removed {2 if option else 3} tracks' not in r.stdout:
-        raise SystemExit(f'BROKEN TEST: prep_set2.py {option} said {r.returncode}: {r.stdout}{r.stderr[-800:]}')
-    text = Path(evidence(str(out / 'b.kicad_pcb'))).read_text(encoding='utf-8')
-    a = subprocess.run([kpy, '-c', AREA, str(out / 'b.kicad_pcb')], capture_output=True, text=True, timeout=200)
-    m = re.search(r'^AREA (\d) (\S+)', a.stdout, re.M)
-    if not m:
-        raise SystemExit(f'BROKEN TEST: KiCad does not read the prepared board: {a.stderr[-800:]}')
-    want(f'{option} the outline reads as closed', m.group(1), '1')
-    left = re.findall(r'\n\t\((segment|via|arc)\b(.*?)\n\t\)', text, re.S)
-    want(f'{option} copper left', [(k, '(drill 3.2)' in b, '(locked yes)' in b) for k, b in left], [('via', True, True)] if option else [])
-    return text, float(m.group(2))
+def prepared(kpy, *cmd):
+    r = subprocess.run([kpy, *map(str, cmd)], capture_output=True, text=True, timeout=200)
+    taken = re.search(r'OK removed (\d+) tracks', r.stdout)
+    if r.returncode or not taken:
+        raise SystemExit(f'BROKEN TEST: {cmd[0]} said {r.returncode}: {r.stdout}{r.stderr[-800:]}')
+    want('A. tracks and vias taken', int(taken.group(1)), len(LONG) + len(COIL))
+    return Path(evidence(str(cmd[-1])))
 
 
-def test_scripts_pass_it():
-    preps = sorted((ROOT / 'tests' / 'stress').glob('prep_set*.sh'))
+def test_scripts():
+    preps = sorted(p for p in STRESS.glob('prep_set*.sh'))
     if len(preps) < 30:
         raise SystemExit(f'BROKEN TEST: {len(preps)} prep scripts found')
     for p in preps:
-        n = re.fullmatch(r'prep_set(\d+)\.sh', p.name)
-        want(f'D. {p.name} passes --as-drawn', '--as-drawn' in p.read_text(encoding='utf-8'), bool(n) and int(n.group(1)) >= 35)
+        call = re.search(r'^ *"\$KPY" "\$PREP" (.*(?:\\\n.*)?)$', p.read_text(encoding='utf-8'), re.M)
+        want(f'D. {p.name} calls it', bool(call), True)
+        want(f'D. {p.name} calls it without an option', bool(call) and '--' in call.group(1), False)
 
 
-def test_both_ways(kpy, tmp):
-    hole = math.pi * 4
-    text, area = prepare(kpy, tmp, '--as-drawn')
+def test_board(kpy, tmp):
+    src = tmp / 'board.kicad_pcb'
+    src.write_text(BOARD, encoding='utf-8')
+    b = prepared(kpy, PREP, src, tmp / 'routed.kicad_pcb', tmp / 'b.kicad_pcb')
+    text = b.read_text(encoding='utf-8')
+    a = subprocess.run([kpy, '-c', AREA, str(b)], capture_output=True, text=True, timeout=200)
+    m = re.search(r'^AREA (\d) (\S+)', a.stdout, re.M)
+    if not m:
+        raise SystemExit(f'BROKEN TEST: KiCad does not read the prepared board: {a.stderr[-800:]}')
+    want('A. the outline reads as closed', m.group(1), '1')
     want('A. the outline as drawn', drawn(text, 'Edge.Cuts'), ['gr_arc'] * 4 + ['gr_circle'] + ['gr_line'] * 4)
-    if abs(area - (2400 - (4 - math.pi) * 25 - hole)) > 0.05:
-        FAILS.append(f'A. its area: {area}')
+    if abs(float(m.group(2)) - (2400 - (4 - math.pi) * 25 - math.pi * 4)) > 0.05:
+        FAILS.append(f'A. its area: {m.group(2)}')
     want('A. pours left', drawn(text, 'B.Cu'), [])
     for layer, kinds in (('Margin', ['gr_line']), ('F.Mask', ['gr_rect', 'zone']), ('B.Paste', ['gr_circle']), ('User.2', ['gr_rect']),
                          ('F.Cu', ['zone']), ('F.SilkS', []), ('Dwgs.User', [])):
         want(f'B. on {layer}', drawn(text, layer), kinds)
     want('B. the rule area', text.count('(keepout'), 1)
     want('B. types of the copper layers', re.findall(r'\(\d+ "\w+\.Cu" (\w+)', text), ['signal', 'power', 'signal', 'signal'])
-    text, area = prepare(kpy, tmp)
-    want('C. the outline redrawn', set(drawn(text, 'Edge.Cuts')), {'gr_line'})
-    if not 2400 - hole - 0.5 < area < 2400 - hole + 1:
-        FAILS.append(f'C. its area, square corners: {area}')
-    for layer in ('Margin', 'F.Mask', 'B.Paste', 'User.2', 'F.SilkS'):
-        want(f'C. on {layer}', drawn(text, layer), [])
-    want('C. the rule area', text.count('(keepout'), 1)
-    want('C. types of the copper layers', re.findall(r'\(\d+ "\w+\.Cu" (\w+)', text), ['signal'] * 4)
-    r = subprocess.run([kpy, str(PREP), 'src', 'routed', 'stripped', '--as-drwan'], capture_output=True, text=True, timeout=200)
-    want('E. a mistyped option', (r.returncode, r.stderr.strip()), (1, 'unknown option: --as-drwan'))
+    left = re.findall(r'\n\t\((segment|via|arc)\b(.*?)\n\t\)', text, re.S)
+    want('C. copper left', sorted({(k, '(drill 3.2)' in s, '(net "COIL")' in s, '(locked yes)' in s) for k, s in left}),
+         [('segment', False, True, True), ('via', True, False, True)])
+    want('C. the whole coil', sum(k == 'segment' for k, _s in left), len(COIL) - 1)
+    r = subprocess.run([kpy, str(PREP), 'src', 'routed', 'stripped', '--other'], capture_output=True, text=True, timeout=200)
+    want('D. an option', (r.returncode, r.stderr.strip()), (1, 'usage: prep_set2.py <src.kicad_pcb> <routed_dst.kicad_pcb> <stripped_dst.kicad_pcb>'))
+
+    (tmp / 'boards_set1').mkdir()
+    shutil.copy(tmp / 'routed.kicad_pcb', tmp / 'boards_set1' / 'b.kicad_pcb')
+    r = subprocess.run([kpy, str(STRESS / 'strip_routing.py'), 'b'], capture_output=True, text=True, timeout=200, env=dict(os.environ, STRESS_DIR=str(tmp)))
+    other = tmp / 'boards_unrouted_set1' / 'b.kicad_pcb'
+    if r.returncode or not other.exists():
+        raise SystemExit(f'BROKEN TEST: strip_routing.py said {r.returncode}: {r.stdout}{r.stderr[-800:]}')
+    lines = lambda s: sorted(re.sub(r'\(uuid "[^"]*"\)', '', s).split('\n'))                                    # noqa: E731
+    want('E. strip_routing.py makes the same board', lines(other.read_text(encoding='utf-8')) == lines(text), True)
 
 
 def main():
-    test_scripts_pass_it()
+    test_scripts()
     kpy = find_kicad_python()
     if kpy:
         tmp = Path(tempfile.mkdtemp(prefix='prep_as_drawn_'))
         try:
-            test_both_ways(kpy, tmp)
+            test_board(kpy, tmp)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     for f in FAILS:
@@ -165,7 +182,7 @@ def main():
     if not kpy:
         print('SKIP: no KiCad python; D alone was checked, and holds')
         return SKIP_EXIT
-    print('PASS: --as-drawn keeps the board as it is, the old way is as it was')
+    print('PASS: the board as it is, less its tracks, vias and pours')
     return 0
 
 

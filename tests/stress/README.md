@@ -20,12 +20,8 @@ python3 fetch_setN.py                        # -> $STRESS_DIR/sources/github_set
 
 # 2. Normalize + strip routing, one pcbnew process per board (pcbnew segfaults
 #    on a second board in one process), with KiCad's bundled python. prep_set2.py
-#    removes tracks/vias/pour zones (keeps rule areas), regenerates Edge.Cuts
-#    as plain chained lines, drops non-copper board graphics, and retypes all
-#    copper layers as 'signal' (the last three work around kicad_parser
-#    limitations, see "Parser workarounds" below). From set35 on it is run with
-#    --as-drawn: the board as it is, less tracks, vias and pours (a screw's hole
-#    drawn as a via stays).
+#    leaves the board as it is, less its tracks, vias and pours (a screw's hole
+#    drawn as a via and a coil drawn as tracks stay), and what only a person reads.
 bash prep_setN.sh                            # -> boards_setN/ + boards_unrouted_setN/
 ```
 
@@ -453,36 +449,14 @@ board: prep it the same way into `boards_set1/` + `boards_unrouted_set1/`. ulx3s
 classes anywhere, so derive its params via `measure_routing.py` on its routed
 reference.
 
-## Parser workarounds baked into strip_routing.py
+## Boards prepared before the end of 2026
 
-These masked real kicad_parser issues found during corpus preparation. The
-parser issues are fixed now (each item says how), but the prep scripts of the
-sets before set35 still apply the normalizations, because their recorded runs
-hang on them. From set35 on (`prep_set2.py --as-drawn`) only the third is left:
-
-1. `power`-type copper layers were dropped from `copper_layers` (the parser
-   accepted only `signal`) — boards commonly type their plane layers `power`.
-   Workaround: retype every copper layer `signal`. Fixed by #76: any `.Cu`
-   layer of a copper use-type counts.
-2. Edge.Cuts regexes cross-matched through other `gr_*` elements (lazy
-   `.*?(layer "Edge.Cuts")`), corrupting outline and bounds when silk/fab
-   board graphics preceded edge lines in the file. Workaround: regenerate
-   Edge.Cuts as plain chained lines and drop non-copper board graphics. Fixed by
-   #77 (a bounded element gap).
-3. KiCad 6/7 files storing the reference as `(fp_text reference ...)` parsed
-   with all footprints collapsed onto one dict key. Workaround: normalize to
-   KiCad 10 format. Fixed by #78 (the `fp_text` fallback).
-4. Mixed net-reference styles: `bga_fanout`/`qfn_fanout` wrote numeric
-   `(net N)` refs into KiCad 10 boards, and `extract_segments()`/`extract_vias()`
-   used an either/or regex fallback that silently dropped ALL name-style
-   elements when any numeric ones existed — blinding every downstream tool.
-   Fixed by #79/#80 (name-style refs written, both styles read additively);
-   `fix_mixed_net_refs.py` still runs on every fanout output as a regression
-   check (RUNBOOK rule 5).
-5. Board-edge obstacle memory blowup: `_add_polygon_edge_obstacles`
-   (obstacle_map.py) allocated O(grid_cells × outline_vertices) float64
-   broadcast arrays — a 432-vertex keyboard outline on a 222×90 mm board
-   wanted ~7 GB and OOMed the machine. Workaround: strip_routing.py
-   Douglas-Peucker-simplifies regenerated outlines to ≤0.025 mm tolerance,
-   keeping vertex counts low. Fixed by #81 (the broadcasts are chunked; that
-   outline now peaks at ~0.7 GB).
+Up to round 71 the prep scripts worked round limits of the parser that are gone since
+(#76, #77, #78, #81). They typed every copper layer `signal`, redrew the outline as straight
+chains to 0.2 mm, a ring that filled 98 % of its box as that box, and kept of what is
+drawn on the board itself only the copper. So a rounded corner came out square and a
+notch or a slot in the edge was filled in, and the openings drawn in mask and paste, the
+screw holes drawn as vias and a coil drawn as tracks were gone. **A run on such a board is
+not compared with one on a board of now**, prepared as its designer drew it: build the
+corpus anew and run both arms on it. The recorded chains name nets, parts and layers,
+which are the same on both, so they replay on either.

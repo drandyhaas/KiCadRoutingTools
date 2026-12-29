@@ -13,11 +13,10 @@ compares poses and never opens copper).
     python3 -X utf8 tests/stress/strip_copper_only.py SRC.kicad_pcb DST.kicad_pcb
 
 Why this exists instead of `tests/stress/strip_routing.py` / `prep_set2.py`:
-those are corpus NORMALIZERS and they rewrite `Edge.Cuts` (RDP-simplify the
-outline, rebuild it as chained segments, drop graphics). The routing skill
-forbids them for exactly that reason -- the outline is a mechanical decision.
-For a recovery run the outline must stay bit-identical, because the final board
-is compared against a human reference that has the ORIGINAL outline.
+those make a corpus board: KiCad saves it anew, the pours go, and silk, notes
+and dimensions drawn on the board itself. For a recovery run all of that must
+stay bit-identical, because the final board is compared against a human
+reference that has it.
 
 So this removes, and removes nothing else:
   * top-level `(segment ...)`  -- straight track copper

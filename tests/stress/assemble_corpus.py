@@ -329,10 +329,7 @@ SET_BLURB = {
         "another script. Within that the seed 20261228 chose.\n"
         "\n"
         "The boards are as their designers left them, less tracks, vias and pours\n"
-        "(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,\n"
-        "the margin, guide lines and keep-out areas, the copper layers' types, and screw\n"
-        "holes drawn as vias (1 mm drill and more, locked). The sets before set35 were\n"
-        "prepared otherwise: never compare the two as if they were alike."
+        "(prep_set2.py says what stays)."
     ),
     "set36": (
         "set36 is a RESERVE for the blind test, NOT ROUTED YET (drawn 2026-12-28): 36\n"
@@ -353,10 +350,7 @@ SET_BLURB = {
         "another script. Within that the seed 20261228 chose.\n"
         "\n"
         "The boards are as their designers left them, less tracks, vias and pours\n"
-        "(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,\n"
-        "the margin, guide lines and keep-out areas, the copper layers' types, and screw\n"
-        "holes drawn as vias (1 mm drill and more, locked). The sets before set35 were\n"
-        "prepared otherwise: never compare the two as if they were alike."
+        "(prep_set2.py says what stays)."
     ),
     "set37": (
         "set37 is a RESERVE for the blind test, NOT ROUTED YET (drawn 2026-12-28): 36\n"
@@ -377,10 +371,7 @@ SET_BLURB = {
         "another script. Within that the seed 20261228 chose.\n"
         "\n"
         "The boards are as their designers left them, less tracks, vias and pours\n"
-        "(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,\n"
-        "the margin, guide lines and keep-out areas, the copper layers' types, and screw\n"
-        "holes drawn as vias (1 mm drill and more, locked). The sets before set35 were\n"
-        "prepared otherwise: never compare the two as if they were alike."
+        "(prep_set2.py says what stays)."
     ),
     "set38": (
         "set38 is a RESERVE for the blind test, NOT ROUTED YET (drawn 2026-12-28): 36\n"
@@ -401,10 +392,7 @@ SET_BLURB = {
         "another script. Within that the seed 20261228 chose.\n"
         "\n"
         "The boards are as their designers left them, less tracks, vias and pours\n"
-        "(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,\n"
-        "the margin, guide lines and keep-out areas, the copper layers' types, and screw\n"
-        "holes drawn as vias (1 mm drill and more, locked). The sets before set35 were\n"
-        "prepared otherwise: never compare the two as if they were alike."
+        "(prep_set2.py says what stays)."
     ),
     "set39": (
         "set39 is a RESERVE for the blind test, NOT ROUTED YET (drawn 2026-12-28): 36\n"
@@ -425,20 +413,9 @@ SET_BLURB = {
         "another script. Within that the seed 20261228 chose.\n"
         "\n"
         "The boards are as their designers left them, less tracks, vias and pours\n"
-        "(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,\n"
-        "the margin, guide lines and keep-out areas, the copper layers' types, and screw\n"
-        "holes drawn as vias (1 mm drill and more, locked). The sets before set35 were\n"
-        "prepared otherwise: never compare the two as if they were alike."
+        "(prep_set2.py says what stays)."
     ),
 }
-
-def as_drawn(s):
-    """From set35 on prep_setN.sh leaves a board as it is but for tracks, vias and pours
-    (prep_set2.py --as-drawn). The sets before keep the old way, their recorded runs
-    hang on it."""
-    m = re.fullmatch(r"set(\d+)", s)
-    return " --as-drawn" if m and int(m.group(1)) >= 35 else ""
-
 
 def fetch_pro(raw_url, dest):
     """Fetch the board's sibling project files from the repo beside the board.
@@ -580,7 +557,7 @@ for entry in "${{MAP[@]}}"; do
   if [ -z "$srcfile" ]; then echo "MISS $name (frag '$frag')"; continue; fi
   echo "== $name <- $(basename "$srcfile")"
   "$KPY" "$PREP" "$srcfile" "$STRESS/boards_{s}/$name.kicad_pcb" \\
-         "$STRESS/boards_unrouted_{s}/$name.kicad_pcb"{as_drawn(s)} 2>/dev/null || echo "  FAIL $name"
+         "$STRESS/boards_unrouted_{s}/$name.kicad_pcb" 2>/dev/null || echo "  FAIL $name"
   profile="${{srcfile%.kicad_pcb}}.kicad_pro"
   [ -f "$profile" ] && cp "$profile" "$STRESS/boards_{s}/$name.kicad_pro"
 done

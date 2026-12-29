@@ -19,10 +19,7 @@ more, a round, long or flexible outline, blind or filled vias, ball arrays of
 another script. Within that the seed 20261228 chose.
 
 The boards are as their designers left them, less tracks, vias and pours
-(prep_set2.py --as-drawn): the true outline, the openings drawn in mask and paste,
-the margin, guide lines and keep-out areas, the copper layers' types, and screw
-holes drawn as vias (1 mm drill and more, locked). The sets before set35 were
-prepared otherwise: never compare the two as if they were alike.
+(prep_set2.py says what stays).
 
 Downloads each board and its sibling project files -- the .kicad_pro (DRC floor,
 #441) and the .kicad_dru (per-layer clearance rules, #498) --

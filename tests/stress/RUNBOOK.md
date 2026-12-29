@@ -184,21 +184,19 @@ input) corpora are created from open-hardware GitHub repos. All tooling lives in
 4. **Prep** (needs KiCad's bundled python): `bash prep_setN.sh` runs
    `prep_set2.py <src> <routed_dst> <stripped_dst>` once per board (pcbnew segfaults
    if you batch several in one process). It normalizes the routed board →
-   `boards_setN/<name>.kicad_pcb`, strips tracks/vias/zones + rebuilds Edge.Cuts →
+   `boards_setN/<name>.kicad_pcb`, strips tracks/vias/pours →
    `boards_unrouted_setN/<name>.kicad_pcb`, and copies the sibling `.kicad_pro`.
    Every board needs a `.kicad_pro` (netclass); download it alongside the `.pcb`
    or generate a default.
-   **From set35 on the prep scripts pass `--as-drawn`: the board stays as it is but
-   for its tracks, vias and pours** -- the true outline (arcs, rounded corners,
-   several outlines) wherever KiCad reads it as closed, the margin, rule areas,
-   copper graphics, the openings drawn in mask and paste, what stands on User.1 and
-   User.2 (the guide lines and keep-out areas our tools read), the copper layers'
-   types, and vias of 1 mm drill and more, which are screw holes (locked); silk,
-   fabrication, notes and dimensions on the board itself go. In the sets before it a
-   rounded corner is square, a notch in the edge is filled in, the openings drawn on
-   the board itself and the screw holes drawn as vias are gone, and every copper layer
-   is typed `signal`: an old and a new set are not compared as if they were prepared
-   alike.
+   **The board stays as it is but for its tracks, vias and pours** -- the true outline
+   (arcs, rounded corners, several outlines) wherever KiCad reads it as closed, the
+   margin, rule areas, copper graphics, the openings drawn in mask and paste, what
+   stands on User.1 and User.2 (the guide lines and keep-out areas our tools read) and
+   the copper layers' types. What is drawn as routing and is none stays too, locked:
+   vias of 1 mm drill and more, which are screw holes, and a net that is a winding, a
+   coil. Silk, fabrication, notes and dimensions on the board itself go. Boards of the
+   corpus prepared before the end of 2026 were not left so (README, "Boards prepared
+   before the end of 2026").
 5. **`assemble_corpus.py`** wires steps 2–4 together from
    `sources/candidates/curation.json` (`{name, set, slug, src, repo, raw_url,
    ...}`; `set` is the set's name, so `set26` and `set3monster` both work):
@@ -1450,9 +1448,10 @@ sat within 5 um of their own track endpoint). Strip it first:
 python3 -X utf8 tests/stress/strip_copper_only.py <routed>.kicad_pcb <unrouted>.kicad_pcb
 ```
 
-**Do NOT use `strip_routing.py` or `prep_set2.py` for this.** They are corpus
-normalizers and they rewrite `Edge.Cuts`, so the twin would no longer share an
-outline with the original it is compared against. `strip_copper_only.py`
+**Do NOT use `strip_routing.py` or `prep_set2.py` for this.** They make a corpus
+board: KiCad saves it anew, and silk, notes and dimensions drawn on the board itself
+go, so the twin would differ from the original it is compared against by more than
+its routing. `strip_copper_only.py`
 drops routing output and nothing else: top-level `segment`, `arc` and `via`,
 `filled_polygon` inside zones, TEARDROP zones (`(attr (teardrop ...))`, which
 KiCad generates on every pad or via a track meets), `generated` forms (length-

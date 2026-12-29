@@ -58,7 +58,7 @@ for entry in "${MAP[@]}"; do
   if [ -z "$srcfile" ]; then echo "MISS $name (frag '$frag')"; continue; fi
   echo "== $name <- $(basename "$srcfile")"
   "$KPY" "$PREP" "$srcfile" "$STRESS/boards_set39/$name.kicad_pcb" \
-         "$STRESS/boards_unrouted_set39/$name.kicad_pcb" --as-drawn 2>/dev/null || echo "  FAIL $name"
+         "$STRESS/boards_unrouted_set39/$name.kicad_pcb" 2>/dev/null || echo "  FAIL $name"
   profile="${srcfile%.kicad_pcb}.kicad_pro"
   [ -f "$profile" ] && cp "$profile" "$STRESS/boards_set39/$name.kicad_pro"
 done
