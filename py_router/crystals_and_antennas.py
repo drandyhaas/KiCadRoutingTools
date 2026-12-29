@@ -13,6 +13,8 @@ A RADIO LINE begins or ends at an antenna (a reference AE or ANT, the word in it
 fast a coaxial line is: the same socket takes a photodiode's voltage or a trigger. IT IS AS WIDE AS ITS OHMS ASK (feed_widths, ask_feed_widths), as its designers draw it, and laid before
 the pins of its chip are led out, as a crystal's lines are (lines_first).
 
+AN ANTENNA HAS A GROUND OF ITS OWN (antenna_areas): nothing of another net under it, or between it and the board's edge.
+
 NOTHING FOREIGN GOES THROUGH A PART THAT RESONATES, FILTERS OR HOLDS A FIELD: a crystal, an oscillator, a coil, a filter, a balun or a transformer (quiet_areas). A track
 between its pads takes up the clock or the field, and gives its own edges to them. The ground there is its own nets' and the ground's. On 578 boards the designers have a track
 between the pads of 2 % of 335 crystals and oscillators and of 4 % of 965 coils; the router had one in 24 and in 20 %. A part on more than two legs is left out: the can of an
@@ -20,6 +22,7 @@ oscillator as wide as a chip, where 8 of 13 designers lead a bus through. Throug
 through the part.
 """
 import copy
+import os
 import re
 
 import _placer_path  # noqa: F401  (placement lives in py_placer/)
@@ -357,6 +360,157 @@ def narrow_feeds(pcb):
     return dict(sorted(out.items(), key=lambda t: -t[1]['under_mm']))
 
 
+#: What says that a part is a radio module: a word of its footprint's name, value, description or tags, or the name of one of the families in wide use (module_ends)
+RADIO = re.compile(r'antenna|wi-?fi|bluetooth|\bble\b|zigbee|\blora(?:wan)?\b|\bpcb ant\b|\besp-?(?:32|8266|wroom|wrover|\d\d(?!\d))|\bmdbt\d|\bnrf24|\bnice nano\b', re.I)
+#: (mm) How far beside an antenna, and before it on the board's side, no pour stands (antenna_areas). Of 21 antennas on their designers' boards half have ground nearer than 0.6 mm
+#: before them; beside them it begins within 1 mm at three, at 1 to 2 mm at three, and at nine there is none for 5 mm; between them and the board's edge there is none
+ANTENNA_BESIDE, ANTENNA_BEFORE = 2.0, 0.5
+#: (mm) The least side of a patch antenna, which is fed from below and stands on the ground it needs
+PATCH_MM = 10.0
+
+
+def module_ends(pcb, text=None):
+    """[(ref, the free end of its body as a shape, mm deep)] of the radio modules: a part whose own words say radio (RADIO), of eight pads and more, whose body reaches 3 mm and more past
+    them on one side. That end holds the antenna. TEXT: the board's file (PCB's own, where none is given)"""
+    from kicad_parser import _footprint_blocks_by_key, find_matching_paren, local_to_global
+    from shapely.geometry import Polygon
+    if text is None:
+        path = getattr(pcb, 'source_path', '') or ''
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            text = fh.read()
+    out = []
+    for start, end, ref in _footprint_blocks_by_key(text):
+        fp, block = pcb.footprints.get(ref), text[start:end]
+        pads = [p for p in fp.pads if p.pad_type != 'np_thru_hole'] if fp else []
+        words = re.findall(r'\((?:descr|tags|property "(?:Description|ki_description|ki_keywords)") "([^"]*)"', block)
+        if len(pads) < 8 or not RADIO.search(' '.join([fp.footprint_name, fp.value or '', *words]).replace('_', ' ')) or a_coax_socket(ref, fp):
+            continue
+        drawn = [(float(x), float(y)) for m in re.finditer(r'\(fp_(?:line|rect|poly)\b', block)
+                 for g in (block[m.start():find_matching_paren(block, m.start())],) if re.search(r'\(layer "[FB]\.(?:Fab|CrtYd|SilkS)"', g)
+                 for x, y in re.findall(r'\((?:start|end|xy) ([-\d.]+) ([-\d.]+)\)', g)]
+        if not drawn:
+            continue
+        (x0, x1), (y0, y1) = ((min(v), max(v)) for v in zip(*drawn))
+        px, py = ([getattr(p, k) for p in pads] for k in ('local_x', 'local_y'))
+        sides = ((x0, y0, min(px) - 0.8, y1), (max(px) + 0.8, y0, x1, y1), (x0, y0, x1, min(py) - 0.8), (x0, max(py) + 0.8, x1, y1))
+        a, b, c, d = max(sides, key=lambda s: min(s[2] - s[0], s[3] - s[1]))
+        deep = min(c - a, d - b)
+        if deep >= 3.0:
+            out.append((ref, Polygon([local_to_global(fp.x, fp.y, fp.rotation or 0.0, x, y) for x, y in ((a, b), (c, b), (c, d), (a, d))]), deep))
+    return out
+
+
+def _bodies(pcb):
+    """{ref: its body as drawn} (placement.body.board_bodies), read from the board's file once: a body stands in its part's own frame"""
+    if getattr(pcb, '_drawn_bodies', None) is None:
+        from placement.body import board_bodies
+        pcb._drawn_bodies = board_bodies(pcb)
+    return pcb._drawn_bodies
+
+
+def _covers(pcb, ref, bodies):
+    """what the part takes on the board, as a shape: the hull of its pads, of its drawn body and of the copper it draws"""
+    import shapely
+    from kicad_parser import local_to_global
+    from net_keepouts import _pad_copper_rings
+    fp, b = pcb.footprints[ref], bodies.get(ref)
+    its = [shapely.Polygon(r).buffer(0) for p in copper_pads(fp) for r in _pad_copper_rings(p) if len(r) > 2]
+    if b is not None and b.drawn_local is not None:
+        x0, y0, x1, y1 = b.drawn_local
+        its.append(shapely.Polygon([local_to_global(fp.x, fp.y, fp.rotation or 0.0, x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]))
+    its += [shapely.LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)]).buffer(max(s.width, 0.02) / 2) for s in pcb.segments if s.graphic and s.owner_ref == ref]
+    return shapely.union_all(its).convex_hull if its else None
+
+
+def _to_the_edge(pcb, shape, away=None, beside=0.0, before=0.0):
+    """SHAPE with all of the board that lies between it and the edge it stands at, BESIDE mm round it and BEFORE mm before it on the board's side. That edge is the nearest one, or lies in
+    the direction AWAY (dx, dy) from what the antenna belongs to"""
+    import math
+    import shapely
+    from shapely.affinity import translate
+    ring = getattr(pcb.board_info, 'board_outline', None) or []
+    board = shapely.Polygon(ring).buffer(0) if len(ring) > 2 else shapely.box(*pcb.board_info.board_bounds)
+    board = max(getattr(board, 'geoms', [board]), key=lambda g: g.area)
+    c, round_it = shape.centroid, shape.buffer(beside)
+    if away is None:
+        at = shapely.shortest_line(c, board.exterior).coords[-1]
+        away = (at[0] - c.x, at[1] - c.y) if board.covers(c) else (c.x - at[0], c.y - at[1])     # (its middle may stand past the edge)
+    long = math.hypot(*away)
+    if long < 1e-6:
+        return round_it.intersection(board)
+    ux, uy = away[0] / long, away[1] / long
+    along = lambda ring: [(x - c.x) * ux + (y - c.y) * uy for x, y in ring.coords]                        # noqa: E731
+    back, front, past = min(along(shape.exterior)), max(along(shape.exterior)), max(along(board.exterior)) + 1
+    ahead = shapely.LineString([(c.x, c.y), (c.x + ux * past, c.y + uy * past)]).intersection(board.exterior) if past > 0 else shapely.Point()
+    far = c.distance(ahead) if board.covers(c) and not ahead.is_empty else 0.0
+    if front < far < front + max(front - back, 2 * ANTENNA_BESIDE):       # (no farther off than the antenna is deep, or a strip of ground of no use to anything)
+        round_it = shapely.union_all([shape, translate(shape, ux * (far - back), uy * (far - back))]).convex_hull.buffer(beside)
+    # (cut off square, BEFORE mm off on the side the ground lies)
+    size, d = math.dist(round_it.bounds[:2], round_it.bounds[2:]), back - before
+    corner = lambda a, b: (c.x + ux * a - uy * b, c.y + uy * a + ux * b)                                  # noqa: E731
+    return round_it.intersection(shapely.Polygon([corner(d, size), corner(d, -size), corner(d + 2 * size, -size), corner(d + 2 * size, size)])).intersection(board)
+
+
+def _fed_from_below(pcb, ref, bodies):
+    """the lesser side (mm) of the body of an antenna whose pads all stand in the middle of it, no nearer its rim than a quarter of its side; 0 of any other"""
+    fp, b = pcb.footprints[ref], bodies.get(ref)
+    pads = copper_pads(fp)
+    if b is None or b.drawn_local is None or not pads:
+        return 0.0
+    x0, y0, x1, y1 = b.drawn_local
+    w, h = (x1 - x0) / 4, (y1 - y0) / 4
+    return 4 * min(w, h) if all(x0 + w <= p.local_x <= x1 - w and y0 + h <= p.local_y <= y1 - h for p in pads) else 0.0
+
+
+def antenna_areas(pcb):
+    """THE GROUND OF EACH ANTENNA, where nothing of another net belongs: [{'part': the antenna's or None, 'area': the shape no pour goes on, 'pour': on these layers, 'under': the shape no
+    other net's track goes through, 'track': on these layers, 'vias': whether a via may stand there, 'nets': its own nets by name, 'why'}].
+
+    As recorded (circuit_record: a row's `area`, as it is given), else from the antenna itself: a part, copper that a part draws (pour_last.printed_antennas), the free end of a radio module
+    (module_ends). `under` is the antenna with what lies between it and the board's edge, `area` that and ANTENNA_BESIDE and ANTENNA_BEFORE round it. On a layer where the board's designer drew a rule
+    area over it, that says how far the pours keep off. Under the end of a module tracks may go: designers lead as many through as the router does. An antenna fed from below its middle is a
+    patch, which stands on ground: only its own face is closed, to tracks alone, for its designer comes up through that ground to the other layers wherever he likes; or, a small one, the pad
+    of a wire, and has no ground of its own at all"""
+    import shapely
+    from pour_last import printed_antennas
+    said, out, layers = on_record(pcb, 'antenna'), [], list(pcb.board_info.copper_layers or ())
+    rows = said if said is not None else [{'part': ref, 'why': an_antenna(ref, fp)} for ref, fp in sorted(pcb.footprints.items()) if an_antenna(ref, fp)]
+    rows = [r for r in rows if r.get('area') or r.get('part') in pcb.footprints and not a_coax_socket(r['part'], pcb.footprints[r['part']]) and not PLUG_REF.match(_plain_ref(r['part']))]
+    ends = {ref: shape for ref, shape, _deep in module_ends(pcb)} if said is None or any(not r.get('area') for r in rows) else {}
+    bodies = _bodies(pcb) if any(not r.get('area') for r in rows) else {}
+    ruled = [(k['layers'], shapely.Polygon(k['polygon']).buffer(0)) for k in pcb.board_info.keepouts if not k.get('copper_pour_allowed', True) and len(k['polygon']) > 2]
+
+    def add(ref, shape, why, pour=layers, track=layers, away=None, vias=False):
+        out.append({'part': ref, 'area': _to_the_edge(pcb, shape, away, ANTENNA_BESIDE, ANTENNA_BEFORE), 'under': _to_the_edge(pcb, shape, away),
+                    'pour': [l for l in pour if not any(l in on and k.intersection(shape).area > shape.area / 2 for on, k in ruled)], 'track': list(track), 'vias': vias,
+                    'nets': {p.net_name for p in pcb.footprints[ref].pads if p.net_name} if ref else set(), 'why': why})
+
+    def module(ref, why):
+        shape, pads = ends.pop(ref), copper_pads(pcb.footprints[ref])
+        away = [v - sum(getattr(p, k) for p in pads) / len(pads) for v, k in ((shape.centroid.x, 'global_x'), (shape.centroid.y, 'global_y'))]
+        add(ref, shape, why, track=(), away=max(((away[0], 0), (0, away[1])), key=lambda q: abs(sum(q))))
+    for row in rows:
+        ref = row.get('part')
+        if row.get('area'):
+            shape = shapely.Polygon(row['area']).buffer(0)
+            out.append({'part': ref, 'area': shape, 'under': shape, 'pour': layers, 'track': layers, 'vias': False, 'nets': set(row.get('nets') or ()), 'why': row['why']})
+        elif ref in ends:
+            module(ref, row['why'])
+        else:
+            shape, side = _covers(pcb, ref, bodies), _fed_from_below(pcb, ref, bodies)
+            if shape is not None and shape.geom_type == 'Polygon' and (side == 0 or side >= PATCH_MM):
+                add(ref, shape, row['why'], **(dict(pour=(), track=[pcb.footprints[ref].layer], vias=True) if side else {}))
+    if said is None:
+        for ref in sorted(ends):
+            module(ref, 'a radio module by its name or description: the free end of its body')
+        for hull in printed_antennas(pcb):
+            if not any(a['under'].intersection(hull).area > hull.area / 2 for a in out):
+                add(None, hull, 'copper drawn as an antenna is')
+    return out
+
+
 #: The parts beside crystals and oscillators that nothing foreign goes through: what the table of roles (placement.roles) calls a coil, and what names itself a filter, a
 #: choke, a balun or a transformer
 _FILTER_REF = re.compile(r'(?:FL|FLT|CMC|BPF|LPF|HPF|SAW|TR?|XFMR)_?\d', re.I)
@@ -377,8 +531,9 @@ def _holds_a_field(ref, fp):
 
 def quiet_areas(pcb):
     """THE GROUND THAT OTHER NETS KEEP OUT OF, as regions of the routing steps (net_keepouts): the gap between the pads of each part that resonates, filters or holds a field, or that a radio line
-    goes through, on the face it stands on, as far as the pads' copper reaches, so that it asks no distance of its own. Closed to the tracks and the vias of
-    every net but the part's own and the grounds. A net that has a pad of its own in there keeps its way in.
+    goes through, on the face it stands on, as far as the pads' copper reaches, so that it asks no distance of its own; and the ground under each antenna (antenna_areas), on every layer. Closed to the tracks and the vias of
+    every net but the part's own; between the pads of a part the grounds go as well, and under a patch antenna, but no other antenna works over ground. A net that has a pad of its own in there
+    keeps its way in.
 
     A wish of the router, as the short ways of a converter are (net_keepouts.derive_converter_ways), and no rule of the board: what a route run leaves open for it is
     finished through it (net_keepouts.handed_on), and no report names copper found there"""
@@ -388,6 +543,8 @@ def quiet_areas(pcb):
     clocks, in_line = {r['part'] for r in crystals(pcb) if r.get('part')}, {ref for r in antennas(pcb) for ref in r.get('series') or ()}
     parts = {ref: 'clock' if ref in clocks else _holds_a_field(ref, fp) or ('radio line' if ref in in_line else '') for ref, fp in sorted(pcb.footprints.items())}
     parts, areas = {ref: kind for ref, kind in parts.items() if kind}, []
+    names = {i: n.name for i, n in pcb.nets.items() if i and n.name}
+    ground = {names[i] for i in roles_of(pcb)[0] if i in names}
     for ref, kind in parts.items():
         fp = pcb.footprints[ref]
         face, pads = fp.layer, copper_pads(fp)
@@ -396,18 +553,20 @@ def quiet_areas(pcb):
         copper = [shapely.Polygon(r).buffer(0) for p in pads if pad_on_copper_side(p, face) for r in _pad_copper_rings(p) if len(r) > 2]
         area = shapely.union_all(copper).convex_hull if len(copper) > 1 else None
         if area is not None and area.geom_type == 'Polygon' and not area.is_empty:
-            areas.append((f'the ground between the pads of {ref}', area, [face], {p.net_name for p in pads if p.net_name}, (ref, kind)))
+            areas.append((f'the ground between the pads of {ref}', area, [face], {p.net_name for p in pads if p.net_name} | ground, (ref, kind), False))
+    for a in antenna_areas(pcb):
+        what = a['part'] or 'an antenna drawn in copper'
+        areas += [(f'the ground under {what}', g, a['track'], a['nets'] | (ground if a['vias'] else set()), (what, 'antenna'), a['vias']) for g in getattr(a['under'], 'geoms', [a['under']]) if a['track'] and g.geom_type == 'Polygon' and not g.is_empty]
     if not areas:
         return []
-    names, out = {i: n.name for i, n in pcb.nets.items() if i and n.name}, []
-    ground = {names[i] for i in roles_of(pcb)[0] if i in names}
-    for name, area, layers, own, quiet in areas:
+    out = []
+    for name, area, layers, own, quiet, vias in areas:
         (x0, y0, x1, y1), inside = area.bounds, set()
         for i, its in pcb.pads_by_net.items():
-            if i in names and names[i] not in own | ground and any(
+            if i in names and names[i] not in own and any(
                     p.component_ref != quiet[0] and x0 <= p.global_x <= x1 and y0 <= p.global_y <= y1 and any(pad_on_copper_side(p, l) for l in layers) and area.covers(shapely.Point(p.global_x, p.global_y))
                     for p in its):
                 inside.add(names[i])
         out.append({'name': name, 'rule': None, 'polygon': list(area.exterior.coords)[:-1], 'holes': [list(r.coords)[:-1] for r in area.interiors], 'layers': set(layers), 'tracks_allowed': False,
-                    'vias_allowed': False, 'nets': frozenset(names.values()) - own - ground - inside, 'clearance': 0.0, 'wish': True, 'quiet': quiet})
+                    'vias_allowed': vias, 'nets': frozenset(names.values()) - own - inside, 'clearance': 0.0, 'wish': True, 'quiet': quiet})
     return out

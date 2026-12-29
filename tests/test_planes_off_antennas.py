@@ -4,12 +4,13 @@
   python3 tests/test_planes_off_antennas.py
 
 A plane under a printed antenna detunes it and no check sees it. The antenna is told from the board alone
-(pour_last.printed_antennas); the pour step draws a pour-only rule area round it on the layers it pours.
+(pour_last.printed_antennas); the pour step draws a pour-only rule area over its ground on the layers it pours
+(crystals_and_antennas.antenna_areas).
 
 The board: 60 x 40 mm, four copper layers; a meander a part draws on the front, V's old pour on the second inner layer.
 
-1. GND poured on the first inner layer and the back: one area on those two layers alone, 2 mm round the hull, tracks and
-   vias free;
+1. GND poured on the first inner layer and the back: one area on those two layers alone, 2 mm round the hull and half a
+   millimetre before it on the board's side, tracks and vias free;
 2. poured again on the front as well: the front gets its area, the others keep the one they have;
 3. a rule area of the designer's over the antenna: none is added;
 4. a tab as long as the antenna in its place: none.
@@ -63,8 +64,9 @@ def main():
         board(f('a'), meander)
         got = areas(f('a'), f('b'), ['In1.Cu', 'B.Cu'])
         hull = meander.convex_hull
-        check('1. one area on the two layers poured', len(got) == 1 and got[0][0] == ['B.Cu', 'In1.Cu'] and got[0][2] and got[0][1].covers(hull.buffer(1.97))
-              and got[0][1].area < hull.buffer(2.05).area, f'{[(l, [round(c, 1) for c in g.bounds]) for l, g, _t in got]}')
+        x0, y0, x1, y1 = hull.bounds
+        check('1. one area on the two layers poured', len(got) == 1 and got[0][0] == ['B.Cu', 'In1.Cu'] and got[0][2] and all(
+            abs(a - b) < 0.02 for a, b in zip(got[0][1].bounds, (x0 - 2, y0 - 2, x1 + 2, y1 + 0.5))), f'{[(l, [round(c, 2) for c in g.bounds]) for l, g, _t in got]}')
         got = areas(f('b'), f('c'), ['In1.Cu', 'B.Cu', 'F.Cu'])
         check('2. the front too, once each', sorted(l for ls, _g, _t in got for l in ls) == ['B.Cu', 'F.Cu', 'In1.Cu'], f'{[ls for ls, _g, _t in got]}')
         his = generate_keepout_zone_sexpr(['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], [(8, 8), (23, 8), (23, 16), (8, 16)], 'antenna') + '\n'

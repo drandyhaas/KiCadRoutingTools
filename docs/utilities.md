@@ -3699,12 +3699,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    ([A pour ends where the board is to be broken](route-plane.md#a-pour-ends-where-the-board-is-to-be-broken)),
    on its own side of an isolation barrier (the ground of the other side is poured there the same way:
    [A pour stays on its side of a barrier](route-plane.md#a-pour-stays-on-its-side-of-a-barrier))
-   and, on every layer, 2 mm away from a printed antenna: copper a part draws that reaches 8 mm
-   and more from its pads and fills half of its hull at most (the pour's
-   clearance, or a cut-out of the zone). It cannot tell the antenna end of a
-   radio module without a rule area from any other part's free end: it names the
-   module (`NOTE: U1 is a radio by its description; ...`), and you draw a rule area
-   there. **Above it a patch round each tab that leads heat out and lies on another net**
+   and, on every layer, out of [the ground of an
+   antenna](crystals-and-antennas.md#the-ground-of-an-antenna) (the pour's
+   clearance, or a cut-out of the zone). **Above it a patch round each tab that leads heat out and lies on another net**
    (`tab_patches.py`): a linear regulator's, a power transistor's, a rectifier's. A route
    step joins such a tab by a track, and it keeps no more copper than itself. The patch
    grows out from the tab on its own face into the room there is, up to 2 cm² joined to

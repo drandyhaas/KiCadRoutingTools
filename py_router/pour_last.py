@@ -17,7 +17,7 @@ layers here, on the board to ship. Nothing of the board changes but the order of
 - it keeps off the tracks of a net with a declared impedance (protected_nets' net_impedance records, which route.py
   --impedance writes): by the coplanar gap they were sized for, else by IMPEDANCE_WIDTHS of their own width, where ground
   beside a track no longer lowers it;
-- it stays ANTENNA_CLEAR away, on every layer, from the hull of a printed antenna (printed_antennas): ground beside or
+- it stays out of the ground of every antenna, on every layer (crystals_and_antennas.antenna_areas): ground beside or
   beneath it detunes it, and no check sees that;
 - on an outer layer it stays out of the field of a card edge's contact fingers, from their inner ends to the board's edge, as
   designers' pours do (finger_strips): the edge there is bevelled, which lays copper bare just where the socket's springs pass;
@@ -56,11 +56,6 @@ MASK_RAISE = 0.1
 #: rest nothing reaches past 4.1 mm but touch pads, which fill 0.6, and shield frames, which are ground.)
 ANTENNA_REACH, ANTENNA_FILLS = 8.0, 0.5
 
-#: mm between its hull and a pour: designers' ground begins 1 to 2 mm outside it
-ANTENNA_CLEAR = 2.0
-
-#: Words of a footprint's name, description or tags that say it is a radio with an antenna of its own (radio_ends)
-RADIO = re.compile(r'antenna|wi-?fi|bluetooth|\bble\b|zigbee|\blora(?:wan)?\b|\bpcb ant\b', re.I)
 
 #: How many of its own widths a pour stays from a track whose impedance was declared without a coplanar gap
 IMPEDANCE_WIDTHS = 3.0
@@ -234,38 +229,6 @@ def printed_antennas(pcb):
             and g.hausdorff_distance(start) >= ANTENNA_REACH]
 
 
-def radio_ends(pcb, text, zones):
-    """[(ref, mm deep)] of the radio modules whose antenna end lies over copper of ZONES with no rule area drawn there. The
-    board does not tell that end from a connector's or a display's: a part whose own words say radio (RADIO), of eight
-    pads and more, whose body reaches 3 mm and more past them on one side. TEXT: the board's file. For a note, no more"""
-    from kicad_parser import _footprint_blocks_by_key, find_matching_paren, local_to_global
-    from shapely.geometry import Polygon
-    out = []
-    for start, end, ref in _footprint_blocks_by_key(text):
-        fp, block = pcb.footprints.get(ref), text[start:end]
-        pads = [p for p in fp.pads if p.pad_type != 'np_thru_hole'] if fp else []
-        words = re.findall(r'\((?:descr|tags|property "(?:Description|ki_description|ki_keywords)") "([^"]*)"', block)
-        if len(pads) < 8 or not RADIO.search(' '.join([fp.footprint_name.replace('_', ' '), *words])):
-            continue
-        drawn = [(float(x), float(y)) for m in re.finditer(r'\(fp_(?:line|rect|poly)\b', block)
-                 for g in (block[m.start():find_matching_paren(block, m.start())],) if re.search(r'\(layer "[FB]\.(?:Fab|CrtYd|SilkS)"', g)
-                 for x, y in re.findall(r'\((?:start|end|xy) ([-\d.]+) ([-\d.]+)\)', g)]
-        if not drawn:
-            continue
-        (x0, x1), (y0, y1) = ((min(v), max(v)) for v in zip(*drawn))
-        px, py = ([getattr(p, k) for p in pads] for k in ('local_x', 'local_y'))
-        sides = ((x0, y0, min(px) - 0.8, y1), (max(px) + 0.8, y0, x1, y1), (x0, y0, x1, min(py) - 0.8), (x0, max(py) + 0.8, x1, y1))
-        a, b, c, d = max(sides, key=lambda s: min(s[2] - s[0], s[3] - s[1]))
-        deep = min(c - a, d - b)
-        if deep < 3.0:
-            continue
-        free = Polygon([local_to_global(fp.x, fp.y, fp.rotation or 0.0, x, y) for x, y in ((a, b), (c, b), (c, d), (a, d))])
-        kept = [Polygon(k['polygon']) for k in pcb.board_info.keepouts if not k.get('copper_pour_allowed', True)]
-        if sum(k.intersection(free).area for k in kept) < free.area / 2 and any(Polygon(z.polygon, z.holes).intersection(free).area > free.area / 2 for z in zones):
-            out.append((ref, round(deep, 1)))
-    return out
-
-
 def beside_impedance(pcb, layer, board):
     """[shape] a pour on LAYER leaves round the tracks whose impedance is declared, and round the lines of antennas, whose width is made
     for a gap as well (crystals_and_antennas.FEED_GAP). BOARD: the file the records lie by"""
@@ -341,13 +304,14 @@ class KeepOff:
         from shapely.geometry import Polygon
         from domains import domains
         from fix_kicad_drc_settings import read_project_mask_clearance
+        from crystals_and_antennas import antenna_areas
         from kicad_writer import npth_slot_keepout_polygons
         self.pcb, self.board, self.bared, self.edge, self.torn = pcb, board, {}, edge, {}
         self.to_mask = read_project_mask_clearance(board) if board else 0.0
         self.fingers = finger_strips(pcb)
         self.sides, self.shut = domains(pcb, board or None), {}
-        self.everywhere = [Polygon(p).buffer(0) for _ref, p in npth_slot_keepout_polygons(pcb, edge)] \
-            + [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb)]
+        self.everywhere = [Polygon(p).buffer(0) for _ref, p in npth_slot_keepout_polygons(pcb, edge)]
+        self.antennas = antenna_areas(pcb)
 
     def other_side(self, net_id):
         """[the shape no pour of NET_ID lies in, for another side of the board's barriers has it]; [] on a board of one side"""
@@ -361,7 +325,7 @@ class KeepOff:
         from break_lines import shut
         if net_id not in self.torn:
             self.torn[net_id] = shut(self.pcb, net_id, self.edge)
-        keep, off = clearance, self.everywhere + self.torn[net_id]
+        keep, off = clearance, self.everywhere + self.torn[net_id] + [a['area'] for a in self.antennas if layer in a['pour']]
         if layer in ('F.Cu', 'B.Cu'):
             keep, opened = mask_needs(self.pcb, layer, net_id, clearance, self.to_mask)
             off += mask_cutouts(opened)
@@ -485,9 +449,6 @@ def main():
         f.write(text[:end].rstrip() + add + '\n' + text[end:])
     if os.path.abspath(args.output) != os.path.abspath(args.input):
         copy_siblings(args.input, args.output)
-    for ref, deep in radio_ends(pcb, text, zones):
-        print(f"  NOTE: {ref} is a radio by its description; the free end of its body, {deep:g} mm deep, lies over this ground and no "
-              f"rule area is drawn there: draw one if its antenna is in that end")
     for t in tabs['patches']:
         print(f"  {t['tab']} ({t['net']}): {t['mm2']} mm2 of copper on {t['layer']} to lead its heat into, it had {t['was_mm2']}")
     for tab, why in tabs['left'].items():

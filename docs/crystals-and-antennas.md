@@ -54,3 +54,18 @@ A radio line is made for an impedance, mostly 50 ohm, and its width follows from
 The two lines of a balanced antenna are a [differential pair](differential-pairs.md), with a width of their own. A strip of many micro coaxes, a camera's or a display's, is no radio line.
 
 It is drawn that wide up to its pads, and narrower only where there is no room: beside other copper, and in the gap to the other pads of a part, to which it comes no nearer than its own pad does, or than a track as wide as its narrowest pad has to. So it does not fill the gap under a small capacitor, nor the one between two pins. No net stays open for a width. The autorouter says at its end which lines have a neck that puts them 10 % and more off their ohms, which is what a fab promises to hold, and how long it is (`narrow_feeds` in `AUTOROUTE_SUMMARY`). A board of four layers and more that declares no stackup gives no width: there the line stays at the run's track.
+
+## The ground of an antenna
+
+An antenna works against the ground beside it and dies over it. The ground step poured the whole board, and with it the ground under chip antennas, under antennas drawn in copper and under the antenna end of radio modules, on every layer. No checker sees that.
+
+So nothing of another net goes under an antenna, or between it and the board's edge, on any layer: no pour, and no track or via as long as it has another way (a wish, as above). The ground's own tracks and vias are no exception, unless the antenna has a pad of it. The pours keep a little more off: 2 mm on either side of it, and half a millimetre before it, where the ground it works against begins. These numbers are the designers'. Of 21 antennas none has copper of another net between it and the edge; half have ground within 0.6 mm before them; beside them it begins 1 to 2 mm off or not at all.
+
+| What | How it is told | What is kept off |
+|---|---|---|
+| A chip antenna, an antenna drawn in copper | the record; else its reference (`AE1`, `ANT1`), the word in its name, or copper that a part draws far past its pads | pours, tracks and vias, on every layer |
+| The antenna end of a radio module | the record; else a part of eight pads and more with a free end, whose name or description says radio (`Wi-Fi`, `ESP32-..`, `MDBT..`) | pours, on every layer. Tracks may go there: designers lead as many through as the router does |
+| A patch antenna, fed from below its middle | a body of 10 mm and more with its pins inside | tracks on its own face. It stands on ground and needs it, and a via may come up through that ground |
+| A coaxial socket, the pad for a wire | | nothing |
+
+Where the board has a rule area over the antenna, most often in its footprint, that area says how far the pours keep off on its layers. A record with an `area`, the clear area of the part's datasheet, is taken as it is given, for pours and tracks.

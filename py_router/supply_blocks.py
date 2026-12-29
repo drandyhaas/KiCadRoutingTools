@@ -91,9 +91,9 @@ class Raster:
 
     def __init__(self, pcb, layers, clearance, width, edge, without=(), own=None):
         import shapely
+        from crystals_and_antennas import antenna_areas
         from kicad_parser import pad_drill_capsule
         from plane_fill_model import kicad_fill_hole_clearance
-        from pour_last import ANTENNA_CLEAR, printed_antennas
         from route_planes import _layer_geometry
         from scipy import ndimage
         x0, y0, x1, y1 = pcb.board_info.board_bounds
@@ -106,7 +106,7 @@ class Raster:
         without = self.without = {*without, own}
         bare = copy.copy(pcb)
         bare.vias = [v for v in pcb.vias if v.net_id not in without or v.sense]         # (a sensing line stays, whose net's copper ever goes)
-        antennas = [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb)]
+        antennas = antenna_areas(pcb)
         self.centre, off = {}, None
         # (the hole clearance of the board, which KiCad keeps from the hole itself: round a via with a narrow ring it reaches past the copper's)
         self.hole = kicad_fill_hole_clearance(pcb)
@@ -126,7 +126,7 @@ class Raster:
             for kind, shape in shapes:
                 w, on = self.cells(kind, shape)
                 taken[w[0]:w[1], w[2]:w[3]] |= on
-            areas = antennas + [shapely.Polygon(k['polygon'], k.get('holes') or None).buffer(0) for k in pcb.board_info.keepouts
+            areas = [a['area'] for a in antennas if l in a['pour']] + [shapely.Polygon(k['polygon'], k.get('holes') or None).buffer(0) for k in pcb.board_info.keepouts
                                 if not k.get('copper_pour_allowed', True) and l in k['layers']]
             for poly in areas:
                 w = self.window(*poly.bounds)
