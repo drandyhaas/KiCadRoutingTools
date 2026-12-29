@@ -1373,6 +1373,11 @@ def names_a_signal(name):
     return any(_signal_word(w) for w in _leaf_words(name)[1])
 
 
+#: The name KiCad makes of one of two pins that are measured against each other: Net-(U12-VIN+), Net-(U20A-VINA-), Net-(U3-INP). It says
+#: what the pin is called and no more: of 22 such nets on 642 boards not one is a supply, of those called after a pin VIN every second is.
+_MEASURED_PIN_RE = re.compile(r'Net-\(.+-(?:[+-]V?IN\w?|V?IN[A-H1-8]?_?[+-]|V?IN_?[PN])(?:-Pad\w+)?\)', re.I)
+
+
 def power_name_kind(name):
     """'gnd', 'vcc' or None: what a net NAME alone says it is (#1835).
 
@@ -1384,8 +1389,9 @@ def power_name_kind(name):
     `VBAT_SENSE`, `PG_+3.3VA`, `GND_SCL`, `VBUSDET`): such a net is a line
     about a supply, not the supply. Matching is by chunk, never across the
     whole name, so `/DRIVING_LED` holds no VIN and `/VBUS_SWITCH/SET` is
-    read as `SET`."""
-    if not name:
+    read as `SET`. A name made of a measuring input's pin
+    (`Net-(U12-VIN+)`) says nothing."""
+    if not name or _MEASURED_PIN_RE.fullmatch(name):
         return None
     up = name.rsplit('/', 1)[-1].upper()
     chunks, words = _leaf_words(name)
