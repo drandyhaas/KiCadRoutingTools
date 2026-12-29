@@ -1526,15 +1526,14 @@ def generate_underpad_escape(footprint: Footprint,
     from obstacle_map import resolve_hole_clearance
     from check_drc import (npth_via_clearance, npth_track_clearance,
                            check_via_hole_overlap)
-    from kicad_parser import pad_drill_capsule
+    from kicad_parser import hole_ring_on, pad_drill_capsule
     _hole_clr = resolve_hole_clearance(pcb_data, None)
 
     def _npth_seg_hit(pad, x1, y1, x2, y2, hw):
         (h1x, h1y), (h2x, h2y), hr = pad_drill_capsule(pad)
         d = (_pt_seg_dist(h1x, h1y, x1, y1, x2, y2) if (h1x, h1y) == (h2x, h2y)
              else segment_to_segment_distance(x1, y1, x2, y2, h1x, h1y, h2x, h2y))
-        return d < hr + hw + npth_track_clearance(
-            getattr(pad, 'local_clearance', 0.0) or 0.0, clearance, _hole_clr) - 1e-6
+        return d < hr + hw + npth_track_clearance(hole_ring_on(pad), clearance, _hole_clr) - 1e-6
 
     exact_pads = [(p2.global_x, p2.global_y,
                    _pad_reach(p2) + _pad_extra(p2),
@@ -1712,8 +1711,7 @@ def generate_underpad_escape(footprint: Footprint,
             # requirement (the NPTH fab floor, the board's declared floor,
             # the pad's override), not at the copper clearance.
             p_keep = max(p_keep, p.drill / 2.0 + track_width / 2 + margin
-                         + npth_track_clearance(getattr(p, 'local_clearance', 0.0) or 0.0,
-                                                clearance, _hole_clr))
+                         + npth_track_clearance(hole_ring_on(p), clearance, _hole_clr))
         if p.drill and p.drill > 0:
             occ.block_all(p.global_x, p.global_y, p_keep)
             carve_disks.append((p.global_x, p.global_y, p_keep, None, p.net_id))
@@ -2043,8 +2041,7 @@ def generate_underpad_escape(footprint: Footprint,
                 return "via ring vs a foreign pad"
             if not has_cu and pdr and pnid != net_id and check_via_hole_overlap(
                     x, y, 2 * vr, pad_drill_capsule(pad), npth_via_clearance(
-                        getattr(pad, 'local_clearance', 0.0) or 0.0,
-                        clearance, _hole_clr), 0.0)[0]:
+                        hole_ring_on(pad), clearance, _hole_clr), 0.0)[0]:
                 return "via ring vs an NPTH hole"
         for (x1, y1, x2, y2, half_w, snid, _li) in ctx['segs']:
             dx, dy = x2 - x1, y2 - y1

@@ -38,9 +38,10 @@ An `edge_clearance` rule that binds some nets harder than others (#1678,
 `derive_edge_bands`) takes the same stamp: the board's static edge band is the
 lowest floor over the nets, and a net above it gets the rest while it routes.
 
-Three kinds come from the board itself, with no rule to name them: a card edge's
-finger strip (#1116, #2022, `derive_mating_keepouts`), the openings drawn in the
-solder mask, each for its own pads' nets (`derive_mask_openings`), and the
+Four kinds come from the board itself, with no rule to name them: a card edge's
+finger strip (#1116, #2022, `derive_mating_keepouts`), the room round a bare hole on
+the layers without the pad it stands in (`derive_hole_rings`), the openings drawn in
+the solder mask, each for its own pads' nets (`derive_mask_openings`), and the
 straight ways between a converter and its coil (`derive_converter_ways`), which are
 a wish and no rule: the runs that finish what a route run left open do not hold
 them (`handed_on`), and no report blames copper found in one (`graded`).
@@ -1340,6 +1341,24 @@ def derive_mating_keepouts(pcb_data) -> List[dict]:
     file's keep-outs and so welded GND through the strip and dropped a via in
     two fingers at once."""
     return derive_contact_fingers(pcb_data) + derive_finger_bands(pcb_data)
+
+
+def derive_hole_rings(pcb_data) -> List[dict]:
+    """One region per bare hole in the middle of a pad of its part whose own
+    clearance that pad asks for it (kicad_parser.rings_go_to_their_pads): on
+    the layers where no such pad has copper there is nobody to ask it, and
+    KiCad holds every net off the hole by it (hole_clearance)."""
+    from kicad_parser import hole_ring_on, pad_drill_capsule
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or ('F.Cu', 'B.Cu'))
+    names = frozenset(n.name for nid, n in pcb_data.nets.items() if nid and n.name)
+    out: List[dict] = []
+    for ref, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()):
+        for h in fp.pads:
+            layers = {l for l in copper if getattr(h, 'ring_in_pad', 0.0) and hole_ring_on(h, l) > (h.local_clearance or 0.0)}
+            if layers:
+                out.append({'name': f"the room round the hole of {ref}", 'rule': None, 'polygon': _capsule_ring(*pad_drill_capsule(h)), 'holes': [],
+                            'layers': layers, 'tracks_allowed': False, 'vias_allowed': False, 'clearance': h.ring_in_pad, 'nets': names})
+    return out
 
 
 def derive_mask_openings(pcb_data) -> List[dict]:

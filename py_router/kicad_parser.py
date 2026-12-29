@@ -540,6 +540,8 @@ class Pad:
     # What a bare hole in the middle of a pad of its own part asked round itself, where that ring covers the
     # pad: the pad asks it now (rings_go_to_their_pads). 0.0 on every other pad. Set by BOTH parse paths.
     ring_in_pad: float = 0.0
+    # The layers on which those pads have copper. On the others the ring is the hole's own still (hole_ring_on).
+    ring_pad_layers: tuple = ()
 
 
 def pad_on_layer(pad, layer=None, joins=False):
@@ -2698,20 +2700,38 @@ def rings_go_to_their_pads(footprints) -> None:
     """A BARE HOLE IN THE MIDDLE OF A PAD of its own part, with a clearance of its own whose ring covers the whole pad (the feed of a patch antenna): KiCad holds the ring
     against the pad's own net as well, so that no copper at all may come to the pad, and whoever joins it accepts that finding. The ring is there to keep others away: the PAD
     asks it of every other net from here on, and the hole nothing of its own, so that the pad's net comes in. `Pad.ring_in_pad` keeps what the hole asked (check_drc names the
-    contact). Both parse paths call it"""
+    contact), and `Pad.ring_pad_layers` where the pads are: on the other layers there is no pad to ask it, and the hole asks it of every net as before (`hole_ring_on`,
+    net_keepouts.derive_hole_rings). Both parse paths call it"""
     for fp in footprints.values():
         for h in fp.pads:
-            lc = h.local_clearance or 0.0
-            if h.pad_type != 'np_thru_hole' or lc <= 0.0 or not h.drill:
-                continue
-            (ax, ay), (bx, by), r = pad_drill_capsule(h)
-            x, y, ring = (ax + bx) / 2, (ay + by) / 2, math.hypot(bx - ax, by - ay) / 2 + r + lc
-            for q in fp.pads:
-                off, half = math.hypot(q.global_x - x, q.global_y - y), min(q.size_x, q.size_y) / 2
-                far = off + (half if q.shape == 'circle' else math.hypot(q.size_x, q.size_y) / 2)
-                if q is not h and q.net_id and q.pad_type != 'np_thru_hole' and off + ring - lc < half and far <= ring + 1e-6:
-                    q.local_clearance = max(q.local_clearance or 0.0, ring + off - half)
-                    h.ring_in_pad, h.local_clearance = lc, 0.0
+            lc, on = h.local_clearance or 0.0, set()
+            for q, room in pads_in_ring(fp, h, lc):
+                q.local_clearance = max(q.local_clearance or 0.0, room)
+                on |= {'*.Cu'} if pad_is_plated_through(q) else {l for l in q.layers if l.endswith('.Cu')}
+            if on:
+                h.ring_in_pad, h.local_clearance, h.ring_pad_layers = lc, 0.0, tuple(sorted(on))
+
+
+def hole_ring_on(pad, layer=None) -> float:
+    """The clearance that the bare hole PAD asks for itself on LAYER, of a via (None) on any: its own, that whose ring went to a pad it stands in as well where no such pad
+    has copper"""
+    over = getattr(pad, 'ring_pad_layers', ())
+    free = over and '*.Cu' not in over and (layer is None or layer not in over)
+    return max(getattr(pad, 'local_clearance', 0.0) or 0.0, pad.ring_in_pad if free else 0.0)
+
+
+def pads_in_ring(fp, h, lc: float) -> list:
+    """[(a pad of the part FP that the bare hole H stands in, whole inside the ring LC wide round the hole; what it asks of others for the hole)]"""
+    if h.pad_type != 'np_thru_hole' or lc <= 0.0 or not h.drill:
+        return []
+    (ax, ay), (bx, by), r = pad_drill_capsule(h)
+    x, y, ring, out = (ax + bx) / 2, (ay + by) / 2, math.hypot(bx - ax, by - ay) / 2 + r + lc, []
+    for q in fp.pads:
+        off, half = math.hypot(q.global_x - x, q.global_y - y), min(q.size_x, q.size_y) / 2
+        far = off + (half if q.shape == 'circle' else math.hypot(q.size_x, q.size_y) / 2)
+        if q is not h and q.net_id and q.pad_type != 'np_thru_hole' and off + ring - lc < half and far <= ring + 1e-6:
+            out.append((q, ring + off - half))
+    return out
 
 
 def pad_is_bare_hole(pad) -> bool:
@@ -12389,6 +12409,8 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 if not close(bp.ring_in_pad, fp.ring_in_pad):
                     diffs.append(f"Pad {ref}:{bp.pad_number} ring_in_pad: board={bp.ring_in_pad:.3f} "
                                  f"file={fp.ring_in_pad:.3f}")
+                if bp.ring_pad_layers != fp.ring_pad_layers:
+                    diffs.append(f"Pad {ref}:{bp.pad_number} ring_pad_layers: board={bp.ring_pad_layers} file={fp.ring_pad_layers}")
                 bfb = getattr(bp, 'fab_property', ''); ffb = getattr(fp, 'fab_property', '')
                 if bfb != ffb:
                     diffs.append(f"Pad {ref}:{bp.pad_number} fab_property: board={bfb!r} file={ffb!r}")

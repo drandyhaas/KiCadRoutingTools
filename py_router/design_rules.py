@@ -5447,6 +5447,12 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
         except Exception as e:                                 # noqa: BLE001
             rules.notes.append(f"edge-connector keep-outs not derived ({e})")
         try:
+            # nor nearer to a hole with a clearance of its own, where the pad round it has no copper
+            from net_keepouts import derive_hole_rings
+            rules.net_keepouts = list(rules.net_keepouts) + derive_hole_rings(pcb_data)
+        except Exception as e:                                 # noqa: BLE001
+            rules.notes.append(f"the room round a hole in a pad not kept free ({e})")
+        try:
             # and no other net in an opening drawn in the solder mask round pads
             from net_keepouts import derive_mask_openings
             rules.net_keepouts = list(rules.net_keepouts) + derive_mask_openings(pcb_data)

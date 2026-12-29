@@ -3795,7 +3795,7 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
     Returns (rows, unread): unread maps a rule whose condition is not read
     here, and that may bind a pair close enough to be flagged, to why. A pair
     such a rule may bind is graded at the board minimum (None: not graded)."""
-    from kicad_parser import pad_drill_capsule, plated_drill_exposed, flush_drill_peg
+    from kicad_parser import flush_drill_peg, hole_ring_on, pad_drill_capsule, plated_drill_exposed
     from design_rules import override_clearance
     binder = HoleRuleBinder(dr, area_board if area_board is not None else pcb_data)
     grading = board_min is not None
@@ -4038,7 +4038,8 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
             ring = getattr(hobj, 'ring_in_pad', 0.0) if id(hobj) in rings else 0.0
             if ring and ckind == 'pad' and any(q.net_id == cobj.net_id for q in rings[id(hobj)]):
                 continue
-            to_pad = [q for q in rings[id(hobj)] if q.net_id == cobj.net_id] if ring else ()
+            # (on a layer where no such pad has copper nothing comes to one: the ring is the hole's own there, against that net too)
+            to_pad = [q for q in rings[id(hobj)] if q.net_id == cobj.net_id] if ring and not any(hole_ring_on(hobj, l) for l in shared) else ()
             # a track on the pad that one of its net's own lies on as the board
             # is given: the copper grade names that contact, this hole with it
             if ckind == 'track' and hkind == 'pad' and id(hobj) in getattr(

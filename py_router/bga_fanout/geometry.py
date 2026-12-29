@@ -166,14 +166,14 @@ def via_clears_pad_rects(x: float, y: float, v_half: float, clearance: float,
     clearance by their pad, as the route steps hold them (#1217)."""
     from check_drc import (point_to_pad_distance, _pad_has_no_copper,
                            npth_via_clearance, check_via_hole_overlap)
-    from kicad_parser import pad_drill_capsule
+    from kicad_parser import hole_ring_on, pad_drill_capsule
     for p in pads:
         lc = getattr(p, 'local_clearance', 0.0) or 0.0
         cls = net_clearances.get(p.net_id, 0.0) if net_clearances else 0.0
         if _pad_has_no_copper(p):
             if (p.drill or 0) > 0 and check_via_hole_overlap(
                     x, y, 2 * v_half, pad_drill_capsule(p),
-                    npth_via_clearance(lc, max(clearance, cls), hole_clearance),
+                    npth_via_clearance(hole_ring_on(p), max(clearance, cls), hole_clearance),
                     0.0)[0]:
                 return False
             continue

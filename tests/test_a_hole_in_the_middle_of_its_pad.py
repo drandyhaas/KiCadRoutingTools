@@ -9,7 +9,10 @@ excluded the findings; our router left the net open.
 
 1. both nets are routed: the antenna's to its pad, with what KiCad reports of it (one hole_clearance a track) accepted, counted and named;
 2. another net keeps the ring from the hole, though the pad declares no clearance: with the ring gone from the hole, the pad asks for it;
-3. the parser hands the ring to the pad there alone: not where the pad is wider than the ring, nor where the hole stands beside the pad.
+3. the parser hands the ring to the pad there alone: not where the pad is wider than the ring, nor where the hole stands beside the pad;
+4. BY LAYER: the pad is on B.Cu alone, so on F.Cu the ring is the hole's own still. Net B, its pads on F.Cu 1 mm beside the hole's middle, bows
+   round it there as it does on B.Cu, and KiCad finds nothing of it on either layer; a track of the feed itself in the ring is a finding on
+   F.Cu, KiCad's and ours, and an accepted contact on B.Cu; a fan-out's via and stub ask the hole for the ring too.
 """
 import math
 import os
@@ -94,6 +97,40 @@ with tempfile.TemporaryDirectory() as tmp:
     for what, args in (('a pad wider than the ring', dict(pad=3.2)), ('a hole beside the pad', dict(hole='2.4 0'))):
         h, q, _ = hole_and_pad(board(tmp, 'other', **args))
         check(f'3. {what}: both as they were', (h.ring_in_pad, h.local_clearance, q.local_clearance) == (0.0, 0.9, 0.0), (h.ring_in_pad, h.local_clearance, q.local_clearance))
+
+    for layer in ('F.Cu', 'B.Cu'):
+        text = BOARD % ('0 0', 2.5, 2.5)
+        for x in (3, 17):
+            text = text.replace(f'(at {x} 12)', f'(at {x} 11)')
+        head, tail = text.split('(footprint "t:R1"')
+        path, done = os.path.join(tmp, layer[0] + '_in.kicad_pcb'), os.path.join(tmp, layer[0] + '_out.kicad_pcb')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(head + '(footprint "t:R1"' + tail.replace('"B.Cu" "B.Mask"', f'"{layer}" "{layer[0]}.Mask"'))
+        rc, log = run('route.py', path, done, '--nets', 'B', '--layers', layer, '--clearance', '0.15', '--track-width', '0.2')
+        pcb = parse_kicad_pcb(evidence(done))
+        its = [s for s in pcb.segments if pcb.nets[s.net_id].name == 'B']
+        check(f'4. {layer}: net B is joined and keeps the ring', its and gap('B') >= 0.9 - 1e-3 and run('check_drc.py', done, '--clearance', '0.15')[0] == 0,
+              (gap('B') if its else 'open', log[-500:]))
+        feed = os.path.join(tmp, layer[0] + '_feed.kicad_pcb')
+        with open(path, encoding='utf-8') as f:
+            text = f.read().rstrip()
+        with open(feed, 'w', encoding='utf-8') as f:
+            f.write(text[:-1] + f'(segment (start 6 10.9) (end 14 10.9) (width 0.2) (layer "{layer}") (net 1) (uuid "00000000-0000-0000-0000-000000000001")))')
+        rc, said = run('check_drc.py', feed, '--clearance', '0.15')
+        check(f"4. {layer}: the feed's own track in the ring is {'a finding' if layer == 'F.Cu' else 'an accepted contact'}",
+              (rc != 0 and 'A HOLE IN THE PAD: ' not in said) if layer == 'F.Cu' else (rc == 0 and 'A HOLE IN THE PAD: ' in said), said[-700:])
+        if cli:
+            found = []
+            for board_ in (done, feed):
+                subprocess.run([cli, 'pcb', 'drc', '--severity-error', '--format', 'json', '-o', j, board_], capture_output=True)
+                found.append(sum(x['type'] == 'hole_clearance' for x in json.load(open(evidence(j)))['violations']))
+            check(f'4. {layer}: KiCad finds nothing of net B at the hole, and the track of the feed', found == [0, 1], found)
+    from bga_fanout.geometry import via_clears_pad_rects
+    from kicad_parser import hole_ring_on
+    h, q, _ = hole_and_pad(src)
+    check('4. the hole asks its ring on F.Cu and of a via, not on B.Cu', (hole_ring_on(h, 'F.Cu'), hole_ring_on(h), hole_ring_on(h, 'B.Cu')) == (0.9, 0.9, 0.0),
+          (hole_ring_on(h, 'F.Cu'), hole_ring_on(h), hole_ring_on(h, 'B.Cu')))
+    check("4. a fan-out's via keeps it", [via_clears_pad_rects(10 + 0.6 + d + 0.25, 10, 0.25, 0.15, [h]) for d in (0.88, 0.92)] == [False, True])
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

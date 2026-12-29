@@ -1481,7 +1481,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     # KiCad and check_drc hold a via's copper off.
     from bga_fanout.geometry import pad_reach
     from check_drc import npth_via_clearance, check_via_hole_overlap
-    from kicad_parser import pad_drill_capsule
+    from kicad_parser import hole_ring_on, pad_drill_capsule
     _pad_discs = [(p, p.global_x, p.global_y, pad_reach(p),
                    (pad_drill_capsule(p) if _pad_has_no_copper(p)
                     and (p.drill or 0) > 0 else None))
@@ -1699,8 +1699,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                 # copper clearance, as the route steps hold them (#1217).
                 if hole is not None and check_via_hole_overlap(
                         vx, vy, via_size, hole, npth_via_clearance(
-                            getattr(pad, 'local_clearance', 0.0) or 0.0,
-                            _pc(net_id, pad.net_id), _hole_clr), 0.0)[0]:
+                            hole_ring_on(pad), _pc(net_id, pad.net_id), _hole_clr), 0.0)[0]:
                     return _refused(why, f"hole {_pad_label(pad)}")
                 continue
             # #1568: CALL the grader, as the stub half does (#619). A box grown
