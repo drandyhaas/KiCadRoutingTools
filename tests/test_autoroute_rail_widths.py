@@ -20,8 +20,9 @@ said: a 1.5 mm rail a route step had been asked for, a power class drawing
    (--finish), is told the supplies that no route step of that chain had a width
    for, and no other; on the run's own board, whose steps were told every one,
    it is told none;
-5. wide_class_nets: a net of a class whose track is wider than the Default class's is named with that width; none of a class
-   as wide as Default's or narrower, none of one pad, and none where Default says no width. In the plan of a board such nets
+5. wide_class_nets: a net of a class whose track is wider than the Default class's is named with that width, also where most of the
+   nets are in it; none of a class as wide as Default's, less than a tenth wider or narrower, none of one pad, and none where
+   Default says no width. In the plan of a board such nets
    are asked for at their class's width like the supplies, but for a differential pair's and one whose width is an
    impedance's, on record, and under --board-rules, where every class has its own, none. And no pin on such a net leaves its
    branch narrow for drawing no current (power_paths.pads_without_current).
@@ -143,6 +144,10 @@ def test_wide_classes(tmp):
         return wide_class_nets(pcb, board)
     got = classes({'track_width': 0.5})
     expect(got == {'/REL-COM': ('High', 2.0)}, f"wider than Default's 0.5: {got}")
+    got = classes({'track_width': 0.46})
+    expect(got == {'/REL-COM': ('High', 2.0)}, f"none less than a tenth wider, 0.5 for 0.46: {got}")
+    got = classes({'track_width': 0.1})
+    expect(got == {'/REL-COM': ('High', 2.0), '/ESD-A': ('Esd', 0.5), '/FINE-A': ('Fine', 0.15)}, f"three of four nets in such classes: {got}")
     got = classes({})
     expect(got == {}, f"nothing where Default has no width: {got}")
 

@@ -529,16 +529,18 @@ def ordinary_clearance(proj, asked=()):
 MORE = 1.1
 
 
-def asks_more(clearance, ordinary):
-    """Whether a net class of ``clearance`` asks MORE (`MORE`) than the board does
-    of its ordinary nets (`ordinary_clearance`). That is a wish, and boards are routed
+def asks_more(value, ordinary):
+    """Whether a net class of that ``value``, a clearance or a width, asks MORE
+    (`MORE`) than the board does of its ordinary nets: the one place that says
+    which net classes count, a width beside the Default class's, a clearance
+    beside `ordinary_clearance`. That is a wish, and boards are routed
     below it, their designers' own too. A class that asks more is a statement about
     its nets, a high voltage, a power input, an antenna feed:
     ``--clearance-ceiling`` does not cap it, and no writeback lowers it. (Counted
     over designers' own routed boards: they keep 83 of 114 classes that hold less
     than a quarter of a board's nets, and of the four boards that ask it of most
     of their nets one does, a sparse one.)"""
-    return ordinary is not None and clearance is not None and float(clearance) > MORE * float(ordinary) + 1e-6
+    return ordinary is not None and value is not None and float(value) > MORE * float(ordinary) + 1e-6
 
 
 def graded_default_clearance(min_clearance, default_class_clearance):

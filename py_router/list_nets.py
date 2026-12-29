@@ -891,18 +891,30 @@ def board_ordinary_clearance(pcb_path, nets=None):
     return ordinary_clearance(proj, [by.get(i, own) for i in nets])
 
 
-def classes_that_ask_more(pcb_path, nets):
-    """{class: {'clearance': mm, 'nets': [names]}}: of ``nets`` ({net_id: net
-    name}, those to be routed) the ones whose net class asks more clearance than
-    the board does of its ordinary nets (``fab_tiers.asks_more``), each with the
-    class that sets it."""
+def classes_that_ask_more(pcb_path, nets, of='clearance'):
+    """{class: {OF: mm, 'nets': [names]}}: of ``nets`` ({net_id: net name}, those
+    to be routed) the ones whose net class asks more than the board does of its
+    ordinary nets (``fab_tiers.asks_more``), each with the class that sets it. OF:
+    what the class sets, its 'clearance', or its 'track_width' or another of its
+    sizes, which are those of the one class a net is assigned to. A size is held
+    against the Default class's alone: designers draw a wider class at its width
+    where most of a board's nets are in it as well, and do not so keep a
+    clearance (`board_ordinary_clearance`)."""
     from fab_tiers import _class_names_for, asks_more
-    ordinary = board_ordinary_clearance(pcb_path, nets)
-    of = {i: c for i, c in net_clearance_map_by_id(pcb_path, nets).items() if asks_more(c, ordinary)}
+    if of == 'clearance':
+        least = board_ordinary_clearance(pcb_path, nets)
+        asked = {i: c for i, c in net_clearance_map_by_id(pcb_path, nets).items() if asks_more(c, least)}
+        named = _class_names_for(list(asked), nets, pcb_path)
+    else:
+        rules = read_design_rules(pcb_path)
+        sets = {c: float(v[of]) for c, v in (rules.get('classes') or {}).items() if isinstance(v.get(of), (int, float))}
+        wide = {c for c, v in sets.items() if c != 'Default' and sets.get('Default') and asks_more(v, sets['Default'])}
+        named = {i: c for i, c in ((i, resolve_net_class(n, rules)) for i, n in nets.items()) if c in wide} if wide else {}
+        asked = {i: sets[c] for i, c in named.items()}
     out = {}
-    for i, name in _class_names_for(list(of), nets, pcb_path).items():
-        row = out.setdefault(name, {'clearance': of[i], 'nets': []})
-        row['clearance'] = max(row['clearance'], of[i])
+    for i, name in named.items():
+        row = out.setdefault(name, {of: asked[i], 'nets': []})
+        row[of] = max(row[of], asked[i])
         row['nets'].append(nets[i])
     return {c: {**r, 'nets': sorted(r['nets'])} for c, r in sorted(out.items())}
 
@@ -990,16 +1002,11 @@ def resolve_net_class(net_name, rules):
 
 def wide_class_nets(pcb, board):
     """{net name: (its class, mm)} of the nets the board itself asks to be wider than a signal: those of a net class whose
-    track is wider than the Default class's. A class only as wide as that says nothing of the net, and what a class asks is
-    otherwise more than the chain lays (its first rung is narrower than most Default classes), so only this one reads."""
-    rules = read_design_rules(board)
-    width = lambda c: (rules.get('classes') or {}).get(c, {}).get('track_width')                      # noqa: E731
-    out = {}
-    for n in pcb.nets.values():
-        cls = resolve_net_class(n.name, rules) if n.name and len(n.pads) > 1 and width('Default') else 'Default'
-        if cls != 'Default' and (width(cls) or 0) > width('Default') + 1e-6:
-            out[n.name] = cls, float(width(cls))
-    return out
+    track is wider than the Default class's (classes_that_ask_more). A class only as wide as that says nothing of the net, and
+    what a class asks is otherwise more than the chain lays (its first rung is narrower than most Default classes), so only
+    this one reads."""
+    nets = {i: n.name for i, n in pcb.nets.items() if n.name and len(n.pads) > 1}
+    return {n: (c, r['track_width']) for c, r in classes_that_ask_more(board, nets, 'track_width').items() for n in r['nets']}
 
 
 def net_clearance_map(pcb_path, net_names, rules=None):
