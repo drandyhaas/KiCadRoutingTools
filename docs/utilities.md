@@ -2802,7 +2802,8 @@ Options:
   --fab-overrides FILE  Fab-floor override file overlaying the selected --fab-tier
   --escalation {off,board,fab}, --clearance-ceiling MM, --strict-sizes
                       As on the routing CLIs (see [Fab Tier Options](configuration.md#fab-tier-options));
-                      the ceiling caps --clearance and every net class
+                      the ceiling caps --clearance and every net class that asks
+                      no more than the board's ordinary nets
   --no-fix-drc-settings, --relax-drc-severities, --keep-thermal, --enable-used-layers
                       The post-run DRC-settings writeback, as on the routing CLIs
                       (see [DRC Settings Fixer](#drc-settings-fixer-fix_kicad_drc_settingspy))
@@ -3040,7 +3041,8 @@ still replay.
   pair, so the part counts as unresolved and the pair is named on the
   `BELOW min_hole_to_hole` line (result key `below_hole_floor`, #1686).
 - **Clearance.** Given, `--clearance` is a ceiling: every net class is priced
-  at `min(class, value)` and the output project is clamped to it. Omitted,
+  at `min(class, value)` and the output project is clamped to it, but for a class that
+  asks more than the board's ordinary nets, which keeps its clearance. Omitted,
   each pair is priced at its own net-class clearance and the classes are kept.
   A value below the physical fab floor is pinned up to it with a warning, as on
   the routing CLIs: the advanced rung for the board's layer count (0.1 mm on 2
@@ -3139,9 +3141,11 @@ Work on all of them is under way (#2310 to #2320).
   `--keep-placement` holds every part where it is.
 - **It routes at a fab's standard limits**, not at your net classes: every class above
   them is capped, in the output project too, and a net that cannot complete goes on down
-  to the fab's floor. The last lines say which rules were relaxed and how far, and what
-  KiCad finds by the rules your board came with. `--board-rules` keeps your board's own
-  rules and its project as they are.
+  to the fab's floor. But a net class that asks more clearance than the board's ordinary
+  nets, for a high voltage or a power input, keeps it, and the last lines name each net
+  that did not close at that distance, how near it comes and beside what. They say too which
+  rules were relaxed and how far, and what KiCad finds by the rules your board came with.
+  `--board-rules` keeps your board's own rules and its project as they are.
 - **It pours copper**: ground and the largest supply on inner layers before it routes
   (ground on the back of a 2-layer board), further supplies and ground on every other
   layer after.
@@ -3251,7 +3255,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    aspirational rules (#2021): a ladder of size rungs, each strictly narrower
    than the one before -- the standard fab tier, then the fab floor (the
    deepest tier: 0.09 mm clearance on 4+ layers, 0.10 on 2). A net class above
-   them is taken as aspirational, as the skill takes a stock class;
+   them is taken as aspirational, as the skill takes a stock class, unless it asks
+   more clearance than the board's ordinary nets, a tenth more at least: that is a
+   statement about its nets, a high voltage or a power input, and it keeps its clearance
+   in every step, the pours included, and in the project that ships (`fab_tiers.asks_more`);
    `--board-rules` [keeps the board's own rules](configuration.md#the-boards-own-rules---escalation-board)
    instead: its first rung is what the Default class draws with, and where Board Setup
    allows a thinner track or a smaller via than that a second, `least`, is those, at the
@@ -3465,7 +3472,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (`autoroute.GROUND_AFTER_BUS_COST`), but for those of the
    narrower sizes. While nets stay open, and a board with a bus has been through 14.,
    each narrower size rung has its turn
-   (`route_floor`, or `route_least` with `--board-rules`). It begins with a pass
+   (`route_floor`, or `route_least` with `--board-rules`), and on a board with a net
+   class that asks more than the board's ordinary nets one after them all, `route_classes`: the
+   finest sizes again, the nets of such classes no farther off than any other
+   (`--net-clearances`). What closes only there is named in the last lines, how near it
+   comes and beside what (`nearer_than_class` in the summary). Each begins with a pass
    from the best board so far (`route_floor_on`), where one of the nets still open has
    a way there at these sizes (`ways_on.ways_from`, asked in seconds): the pass joins it
    in the time of a second pass, and every other net keeps the wider sizes. After one
@@ -5093,7 +5104,7 @@ flag is identical everywhere). The defaults live in `routing_defaults.py`
   0.15 drill, 0.0762–0.10 mm track, 0.09–0.10 mm clearance). A **hard** floor.
 - **`--escalation off|board|fab`** (default `fab`) — how far below a
   *requested* size a failing net may be retried; `--clearance-ceiling` caps
-  every net class; `--strict-sizes` turns any delivery below the requested size
+  every net class that asks no more than the board's ordinary nets; `--strict-sizes` turns any delivery below the requested size
   into exit code 3. See [Fab Tier Options](configuration.md#fab-tier-options).
 
 `--fab-overrides FILE` overlays the selected tier with a plain, human-editable

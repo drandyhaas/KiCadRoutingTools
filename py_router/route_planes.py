@@ -3733,8 +3733,9 @@ def create_plane(
         except Exception as _e:
             print(f"  Warning: could not auto-read netclass clearances ({_e}).")
             net_clearances = None
-        # #439/#530: --clearance-ceiling GIVEN -> cap every class at min(class,
-        # ceiling). When not clamping (no ceiling), honor the classes
+        # #439/#530: --clearance-ceiling GIVEN -> cap the classes at min(class,
+        # ceiling), but those that ask more than the board's ordinary nets
+        # (fab_tiers.asks_more). When not clamping (no ceiling), honor the classes
         # in full. Only the auto-read map is capped: a map the caller passes
         # (the --net-clearances file, or the GUI's own class map, already
         # capped there) is used as given, as batch_route does.
@@ -4648,7 +4649,7 @@ Examples:
     parser.add_argument("--via-size", type=float, default=None, help="Via outer diameter in mm (default: the board Default net-class via, else 0.5) for the vias this step places: thermal arrays, --stitch-vias, the edge fence and --add-gnd-vias. The pour places no pad taps (#562); the route step's finalize does, at its own --via-size")
     parser.add_argument("--via-drill", type=float, default=None, help="Via drill size in mm (default: the board Default net-class via drill, else 0.3)")
     parser.add_argument("--track-width", type=float, default=None, help="Track width in mm (default: the board Default net-class width, else 0.3). The pour draws no via-to-pad traces (#562); the width sizes the spines a shared plane layer is split around, any soft-joint bridge, and the output project's min_track_width floor")
-    parser.add_argument("--clearance", type=float, default=None, help="Copper clearance of the DEFAULT net class for this run, in mm; other classes are honoured at their own clearance (pairwise max). When OMITTED, the board's Default class, else 0.25. --clearance-ceiling caps every class (the old #439 behaviour) and the writeback clamps.")
+    parser.add_argument("--clearance", type=float, default=None, help="Copper clearance of the DEFAULT net class for this run, in mm; other classes are honoured at their own clearance (pairwise max). When OMITTED, the board's Default class, else 0.25. --clearance-ceiling caps every class that asks no more than the board's ordinary nets and the writeback clamps.")
     parser.add_argument("--net-clearances", metavar="JSON", default=None,
                         help="JSON file mapping net NAME -> clearance mm (the file route.py and "
                              "route_diff.py take): replaces the auto-read netclass map for plane "
@@ -4822,12 +4823,12 @@ Examples:
               f"clearance {args.clearance}mm.")
     else:
         print(f"--clearance {args.clearance}: the Default net class at it this run; other "
-              f"classes honoured (pass --clearance-ceiling to cap every class).")
+              f"classes honoured (pass --clearance-ceiling to cap those that ask no more than the board's ordinary nets).")
     if _ceiling is not None:
         args.clearance = min(args.clearance, _ceiling)
         if env_knobs.CLEARANCE_LEGACY_CEILING and _dflt_clr is not None:
             args.clearance = min(_dflt_clr, _ceiling)   # pre-#530: run = min(Default, ceiling)
-        print(f"--clearance-ceiling {_ceiling}: every net class is capped at it (#439).")
+        print(f"--clearance-ceiling {_ceiling}: the Default net class and every class that asks no more are capped at it (#439).")
     # Shared resolver (list_nets.resolve_cli_floor). Planes keep their larger
     # edge keep-out (PLANE_EDGE_CLEARANCE) only when the board declares no edge
     # rule of its own -- and a DECLARED 0.0 is exactly that case, KiCad's "not

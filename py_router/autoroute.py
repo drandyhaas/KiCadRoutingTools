@@ -11,7 +11,8 @@ runs the chain, so routing without an agent gets the steps that remove most
 congestion before the router starts:
 
   1. design rules  the standard fab tier first, every net class capped at
-                   it, with each step's own escalation narrowing a net that
+                   it but those that ask more than the board's ordinary nets,
+                   with each step's own escalation narrowing a net that
                    cannot complete; the working via (fine via for fine-pitch
                    escapes); then the fab floor below it, which the fanouts
                    and the route step step down to as the plan skill does
@@ -1320,7 +1321,7 @@ def join_by_kicad(ch, a, board, grade):
 
 def bus_clearance(board, pcb, clearance, board_rules, parts):
     """(the clearance the bus step routes at, why) -- the chain's CLEARANCE,
-    a ceiling every net class is clamped to in the project the step ships;
+    a ceiling the net classes are clamped to in the project the step ships;
     with BOARD_RULES, where every class keeps its own, the widest clearance a
     class declares for a net with a pad on PARTS (the ball arrays: the nets
     whose pads the step's lattice and lanes stand among), when it is above
@@ -1849,7 +1850,15 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     lines = with_no_fanout(pcb, [ref for ref, _t, _p in parts]) if pairs and not finish else {}
     lines = {ref: nets for ref, nets in lines.items() if all(_selects_exactly(_glob(n), n, names) for n in nets)}
 
-    return dict(layers=layers, clearance=clearance, track=track, via=via,
+    # A NET CLASS THAT ASKS MORE CLEARANCE THAN THE ORDINARY NETS KEEPS IT, as every step reads it (fab_tiers.asks_more), and only what
+    # does not close so is routed without it at last (route_rungs' `classes`)
+    from list_nets import classes_that_ask_more
+    apart = {} if board_rules else {c: r for c, r in classes_that_ask_more(
+        board, {i: n.name for i, n in pcb.nets.items() if n.name and len(n.pads) > 1}).items() if r['clearance'] > clearance + 1e-9}
+    if apart:
+        print("AUTOROUTE: net classes that ask more clearance than the board's ordinary nets keep it: "
+              + ', '.join(f"{c} {r['clearance']:g} mm ({len(r['nets'])} net(s))" for c, r in apart.items()), flush=True)
+    return dict(layers=layers, clearance=clearance, track=track, via=via, classes_apart=apart,
                 drill=drill, fine_via=fine_via, fine_drill=fine_drill,
                 pair_gap=pair_gap, pair_width=pair_width, board_rules=bool(board_rules),
                 floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
@@ -2668,7 +2677,8 @@ class Chain(ChainEvents):
 
 def _rules_args(a, clearance=None):
     """How a routing step is told its clearance (CLEARANCE, else the chain's
-    first size rung's). By default the ceiling: every net class capped at it,
+    first size rung's). By default the ceiling: every net class capped at it
+    but those that ask more than the board's ordinary nets (fab_tiers.asks_more),
     and the tool's own escalation (route.py's --fab-tier auto --escalation fab)
     narrowing a net that cannot complete there (#2021); --floor-first starts
     at the fab floor (#1522). With --board-rules the board's own Default class
@@ -2678,7 +2688,49 @@ def _rules_args(a, clearance=None):
     c = a['clearance'] if clearance is None else clearance
     if a.get('board_rules'):
         return ['--clearance', str(c), '--escalation', 'board']
-    return ['--clearance-ceiling', str(c)]
+    return ['--clearance-ceiling', str(c)] + (['--net-clearances', a['classes_cut']] if a.get('classes_cut') else [])
+
+
+def cut_classes(a, clearance, work):
+    """The file (--net-clearances) that has the nets of A's 'classes_apart' routed at CLEARANCE, no farther off than any other: for
+    what would not close at the distance their classes ask. The project keeps the classes, so KiCad shows each place"""
+    path = os.path.join(work, f'classes_at_{clearance:g}.json')
+    with open(path, 'w', encoding='utf-8') as fh:
+        json.dump({n: clearance for r in a['classes_apart'].values() for n in r['nets']}, fh, indent=1)
+    return path
+
+
+def nearer_than_class(d, apart):
+    """[{'class', 'asks_mm', 'net', 'nearest_mm', 'beside', 'at', 'places'}], the nearest first: the nets of the classes APART (A's
+    'classes_apart') whose tracks and vias stand nearer to others, or others' to theirs, than the class asks, off check_drc's report D
+    of the board that ships. (Two pads are the parts' own.)"""
+    of, out = {n: (c, r['clearance']) for c, r in (apart or {}).items() for n in r['nets']}, {}
+    for it in (d or {}).get('items') or ():
+        asked, over = it.get('required_mm'), it.get('overlap_mm')
+        if it.get('accepted') or it.get('type') == 'pad-pad' or not isinstance(asked, (int, float)) or not isinstance(over, (int, float)):
+            continue
+        for n, beside in ((it.get('net1'), it.get('net2')), (it.get('net2'), it.get('net1'))):
+            if n in of and abs(of[n][1] - asked) < 1e-6:
+                row = out.setdefault(n, {'class': of[n][0], 'asks_mm': asked, 'net': n, 'nearest_mm': math.inf, 'places': 0})
+                row['places'] += 1
+                if asked - over < row['nearest_mm']:
+                    row.update(nearest_mm=round(asked - over, 3), beside=beside,
+                               at=[round(v, 2) for v in it.get('closest_pt') or it.get('closest_pt1') or it.get('pad_loc') or it.get('via_loc') or ()][:2])
+                break
+    return sorted(out.values(), key=lambda r: (r['nearest_mm'] / r['asks_mm'], r['net']))
+
+
+def said_of_classes(apart, near, most=6):
+    """[a line for each class of APART: that its nets keep what it asks, or which do not (NEAR: nearer_than_class) and how near they come]"""
+    out = []
+    for c, r in (apart or {}).items():
+        its, k = [q for q in near or () if q['class'] == c], len(r['nets'])
+        head = f"net class {c} asks {r['clearance']:g} mm, more than the board's ordinary nets: "
+        out.append(head + (f"its {k} net(s) keep it" if not its else (
+            f"{len(its)} of its {k} net(s) did not close at that and stand nearer, " + ', '.join(
+                f"{q['net']} {q['nearest_mm']:g} mm beside {q['beside'] or 'a pad of no net'}" + (f" at ({q['at'][0]:g}, {q['at'][1]:g})" if q.get('at') else '')
+                for q in its[:most]) + (f', {len(its) - most} more' if len(its) > most else '') + '; the project keeps the class, so KiCad shows each place')))
+    return out
 
 
 def rung_repeats(board, prev, rung, a):
@@ -2928,10 +2980,11 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, by_itse
                           if a.get('board_rules') else
                           ('the fab floor for every step (--floor-first): a net class '
                            'above it is aspirational, so the route steps cap every '
-                           'class at it; read from ' + src)
+                           "class at it but one that asks more than the board's ordinary nets; read from " + src)
                           if a.get('floor_first') else
                           ('the standard fab tier first, every net class capped at '
-                           'it (a class above it is aspirational); a net '
+                           'it (a class above it is aspirational, but for one that '
+                           "asks more than the board's ordinary nets, which keeps its clearance); a net "
                            'that cannot complete is narrowed by the step itself '
                            '(--fab-tier auto --escalation fab), a fanout that drops '
                            'balls retries at the fab floor, and while nets stay open '
@@ -4155,7 +4208,8 @@ def route_rungs(a):
     # (the plan is written before the bus step runs: it takes a step it means to run as kept)
     bus = a.get('bus') or {}
     after = a.get('after_bus', bool(bus.get('buses') and not bus.get('missing')) and any(float(c) < 0 for c in a.get('layer_costs') or ()))
-    return [dict(sizes[0], priced=True), *sizes[1:]] if after or a.get('supply_layers') else sizes
+    rungs = [dict(sizes[0], priced=True), *sizes[1:]] if after or a.get('supply_layers') else sizes
+    return [*rungs, dict(rungs[-1], name='classes', cut=True)] if a.get('classes_apart') else rungs
 
 
 def rung_costs(a, rung, layers, costs):
@@ -4168,7 +4222,8 @@ def rung_costs(a, rung, layers, costs):
 
 def rung_text(r):
     """A rung's sizes as the plan and the log say them"""
-    return f"{r['clearance']:g} mm clearance, {r['track']:g} mm track" + (f", via {r['via']:g}/{r['drill']:g}" if r.get('via') else '')
+    return f"{r['clearance']:g} mm clearance, {r['track']:g} mm track" + (f", via {r['via']:g}/{r['drill']:g}" if r.get('via') else '') + (
+        ", the net classes that ask more than the board's ordinary nets at that clearance too" if r.get('cut') else '')
 
 
 def route_tags(a):
@@ -4323,7 +4378,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     def base_for(r, alone=()):
         b = ['{IN}', '{OUT}', '--nets', '*', '--no-bga-zones',
-             *_rules_args(a, r['clearance']),
+             *_rules_args({**a, 'classes_cut': cut_classes(a, r['clearance'], ch.work)} if r.get('cut') else a, r['clearance']),
              '--track-width', str(r['track']),
              '--via-size', str(r.get('via', a['via'])), '--via-drill', str(r.get('drill', a['drill'])),
              '--grid-step', str(a['grid'])]
@@ -4502,6 +4557,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             return False
         if best is None or best[0] is None or _improves(g, best[0]):
             best = (g, out)
+            if a.get('classes_apart') and (tag.startswith('route_classes') or tag.startswith((*LAST_PASSES, UNPAIRED))):
+                a['classes_cut'] = cut_classes(a, rungs[-1]['clearance'], ch.work)       # (every step after it too: the board has copper inside)
             ch.accept(out)
             ch.end_step(result=f"{g['open']} open, {g['drc']} DRC: best so far",
                         grade=g, kept=True)
@@ -4579,7 +4636,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     def key_of(r, board, without=()):
         """... for a pass from BOARD at R's sizes, those stretches of pairs taken up as well"""
-        return lambda ground: (board, r['track'], r['clearance'], r.get('via'), json.dumps([list(without), ground]))
+        return lambda ground: (board, r['track'], r['clearance'], r.get('via'), bool(r.get('cut')), json.dumps([list(without), ground]))
 
     def row_tag(row):
         """(the tag of the next pass under the planned ROW, the row it is shown under where that is not its own)"""
@@ -5409,6 +5466,9 @@ def main():
         print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step after it is left to keep off them",
               flush=True)
     summary.update(of_the_shipped(out, a, ch.given, ch.timing, ch.given_up.get(ch.ships_from, ())))
+    if a.get('classes_apart'):
+        summary['classes_apart'] = a['classes_apart']
+        summary['nearer_than_class'] = nearer_than_class(ch.check_drc(out), a['classes_apart'])
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
     summary['closing'] = ch.closing_grade(out)
@@ -5419,7 +5479,7 @@ def main():
               + (f", {summary['odd_angle_tracks']} track(s) at no multiple of 45 degrees "
                  f"(py_tools/check_orthonormal.py --grid-step 0 lists them)" if summary['odd_angle_tracks'] else ''),
               flush=True)
-    for line in given_up_said(summary.get('given_up', ())):
+    for line in [*said_of_classes(a.get('classes_apart'), summary.get('nearer_than_class')), *given_up_said(summary.get('given_up', ()))]:
         print('AUTOROUTE: ' + line, flush=True)
     from closing_grade import said as closing_said
     for line in closing_said(summary['closing'], "routed to a fab's limits, not to the board's own stricter rules "

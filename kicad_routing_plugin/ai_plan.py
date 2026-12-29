@@ -770,7 +770,7 @@ def apply_step_params(step, dialog):
             return True
         if name == 'clearance_ceiling':
             # #530: --clearance-ceiling X == Min Clearance X with the class-
-            # ceiling box checked (both fronts cap every class at X).
+            # ceiling box checked (both fronts cap the classes at X alike).
             spin = getattr(dialog, 'clearance', None)
             chk = getattr(dialog, 'clearance_check', None)
             ceil = getattr(dialog, 'clearance_ceiling_check', None)

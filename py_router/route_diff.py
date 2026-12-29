@@ -673,8 +673,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 # --via-size, the GUI's unticked override), so the run's via
                 # starts at the board's own .kicad_dru via rules.
                 via_from_class: bool = False,
-                # #530: cap every auto-read net class at this clearance (the
-                # explicit --clearance-ceiling). None = honour the classes.
+                # #530: cap the auto-read net classes at this clearance (the
+                # explicit --clearance-ceiling), but those that ask more than
+                # the board's ordinary nets. None = honour the classes.
                 clearance_ceiling: Optional[float] = None,
                 layer_costs: Optional[List[float]] = None,
                 # #498: {layer: mm} per-layer clearance. None (both fronts) ->
@@ -4057,7 +4058,7 @@ Examples:
                         help="Copper clearance of the DEFAULT net class for this run, in mm; "
                              "other classes route at their own clearance (pairwise max). When "
                              f"OMITTED, the board's Default class, else {defaults.CLEARANCE}. "
-                             "--clearance-ceiling caps every class (the old #439 behaviour). "
+                             "--clearance-ceiling caps every class that asks no more than the board's ordinary nets. "
                              "Use --net-clearances <json> for explicit per-net values.")
     parser.add_argument("--net-clearances", metavar="JSON", default=None,
                         help="Explicit override for the cross-class clearance map: a JSON object "
@@ -4437,8 +4438,8 @@ Examples:
         print(f"--diff-pair-gap not given; using {_dp_source('diff_pair_gap', _dflt_g)} "
               f"{args.diff_pair_gap}mm.")
     # #530 (decision 2): --clearance sets the Default class for the run; the
-    # cap-every-class behaviour (#439) is the explicit --clearance-ceiling: base =
-    # min(Default class, ceiling), non-Default capped at the ceiling. Ceiling
+    # capping (#439) is the explicit --clearance-ceiling: base = min(Default
+    # class, ceiling), a non-Default class that asks no more capped at it. Ceiling
     # omitted -> each net routes at its own class (base = the --clearance given,
     # else the board Default class).
     if env_knobs.CLEARANCE_LEGACY_CEILING and args.clearance is not None \
@@ -4459,12 +4460,12 @@ Examples:
               f"clearance {args.clearance}mm.")
     else:
         print(f"--clearance {args.clearance}: the Default net class routes at it this run; "
-              f"other classes are honoured (pass --clearance-ceiling to cap every class).")
+              f"other classes are honoured (pass --clearance-ceiling to cap those that ask no more than the board's ordinary nets).")
     if _ceiling is not None:
         args.clearance = min(args.clearance, _ceiling)
         if env_knobs.CLEARANCE_LEGACY_CEILING and _dflt_clr is not None:
             args.clearance = min(_dflt_clr, _ceiling)   # pre-#530: run = min(Default, ceiling)
-        print(f"--clearance-ceiling {_ceiling}: every net class is capped at it (#439).")
+        print(f"--clearance-ceiling {_ceiling}: the Default net class and every class that asks no more are capped at it (#439).")
     # #441: a diff-pair coupling gap below clearance is graded as a clearance
     # violation by KiCad (P<->N are different nets). Raise the gap to the clearance
     # floor now that both are resolved, for the post-route .kicad_pro writeback, so

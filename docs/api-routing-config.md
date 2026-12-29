@@ -749,7 +749,8 @@ assert config.obstacle_clearance(some_default_net) == 0.15  # not in the map -> 
   `--net-clearances` there: the Route, Differential and Planes tabs then use the
   file's map instead, read through the same `list_nets.load_net_clearances`.
 - **`--clearance-ceiling` is a ceiling on the map (#439; its own flag since #530).** When
-  `--clearance-ceiling` is GIVEN, each auto-read class is capped at it
+  `--clearance-ceiling` is GIVEN, each auto-read class that asks no more than the board's
+  ordinary nets (`fab_tiers.asks_more`) is capped at it
   (`net_clearances[nid] = min(class, ceiling)`) before it is installed — a class
   *tighter* than the ceiling survives; a *looser* one is capped, because stock net
   classes are largely aspirational (real boards, and even the human-routed references,

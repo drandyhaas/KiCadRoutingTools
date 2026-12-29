@@ -852,6 +852,61 @@ def net_clearance_map_by_name(nets, name_to_clr):
             if net.name in name_to_clr}
 
 
+_ORDINARY = {}      # board_ordinary_clearance of a file whose nets were read for it
+
+
+def board_ordinary_clearance(pcb_path, nets=None):
+    """`fab_tiers.ordinary_clearance` of a board file (mm), None where its project
+    declares none. ``nets``: {net_id: net name} of its nets to be routed, two pads
+    and more; else read from the file, once, and only where a class asks more than
+    the Default class and no step has noted the value yet."""
+    from fab_tiers import noted_ordinary_clearance, ordinary_clearance
+    from fix_kicad_drc_settings import find_project
+    import tool_records
+    pro = find_project(pcb_path)
+    try:
+        proj = tool_records.load_project(pro)
+    except (OSError, ValueError):
+        return None
+    own = ordinary_clearance(proj)
+    more = [c for c in (proj.get('net_settings') or {}).get('classes') or () if isinstance(c, dict)
+            and isinstance(c.get('clearance'), (int, float)) and c['clearance'] > (own or 0) + 1e-6]
+    if own is None or not more or noted_ordinary_clearance(proj.get('kicad_routing_tools')) is not None:
+        return own
+    key = None
+    if nets is None:
+        try:
+            key = tuple((f, os.path.getmtime(f)) for f in (os.path.abspath(pcb_path), pro))
+            if key not in _ORDINARY:
+                import contextlib
+                import io
+                from kicad_parser import parse_kicad_pcb
+                with contextlib.redirect_stdout(io.StringIO()):     # (the step says of the board what there is to say)
+                    pcb = parse_kicad_pcb(pcb_path)
+                _ORDINARY[key] = {i: n.name for i, n in pcb.nets.items() if n.name and len(n.pads) > 1}
+        except (OSError, ValueError):
+            return own
+        nets = _ORDINARY[key]
+    by = net_clearance_map_by_id(pcb_path, nets)
+    return ordinary_clearance(proj, [by.get(i, own) for i in nets])
+
+
+def classes_that_ask_more(pcb_path, nets):
+    """{class: {'clearance': mm, 'nets': [names]}}: of ``nets`` ({net_id: net
+    name}, those to be routed) the ones whose net class asks more clearance than
+    the board does of its ordinary nets (``fab_tiers.asks_more``), each with the
+    class that sets it."""
+    from fab_tiers import _class_names_for, asks_more
+    ordinary = board_ordinary_clearance(pcb_path, nets)
+    of = {i: c for i, c in net_clearance_map_by_id(pcb_path, nets).items() if asks_more(c, ordinary)}
+    out = {}
+    for i, name in _class_names_for(list(of), nets, pcb_path).items():
+        row = out.setdefault(name, {'clearance': of[i], 'nets': []})
+        row['clearance'] = max(row['clearance'], of[i])
+        row['nets'].append(nets[i])
+    return {c: {**r, 'nets': sorted(r['nets'])} for c, r in sorted(out.items())}
+
+
 def net_class_memberships(pcb_path, nets, design_rules=None):
     """{net_id: set of net-class names} from the sibling .kicad_pro: the
     explicit ``netclass_assignments`` entry UNION every matching

@@ -1042,7 +1042,7 @@ class DifferentialTab(wx.Panel):
             _diff_clearance = config.get('clearance', defaults.CLEARANCE)
             net_clearances = {}
             try:
-                from .fanout_gui import _get_net_classes_from_board
+                from .fanout_gui import _ordinary_clearance, _get_net_classes_from_board
                 from .swig_gui import _get_netclass_parameters
                 all_net_to_class, all_class_names = _get_net_classes_from_board()
                 class_clearance_cache = {}
@@ -1065,7 +1065,7 @@ class DifferentialTab(wx.Panel):
                     net_clearances = cap_net_clearances(
                         net_clearances, config['clearance_ceiling'],
                         net_names={n.net_id: n.name for n in self.pcb_data.nets.values()},
-                        class_of=all_net_to_class)
+                        class_of=all_net_to_class, ordinary=_ordinary_clearance())
             except Exception as e:
                 print(f"Warning: Could not get net class clearances: {e}")
                 net_clearances = None

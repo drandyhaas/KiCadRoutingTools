@@ -19,8 +19,9 @@ Checks (bga_fanout.py runs on a 0.8 mm-pitch BGA, graded by check_drc.py):
      15: 159 class rows).
   2. the default writeback KEEPS the 0.16 class (was lowered to 0.1), and a
      0.4 class on nets with no pad on the part stays 0.4 (was lowered too).
-  3. --clearance-ceiling 0.1: each class is written at min(class, ceiling) =
-     0.1, as route.py's ceiling writes it, every ball escapes.
+  3. --clearance-ceiling 0.1: each class that asks no more than the board's
+     ordinary nets is written at min(class, ceiling) = 0.1, as route.py's ceiling
+     writes it; one that asks more keeps its own; every ball escapes.
   4. --clearance-ceiling 0.1 --no-fix-drc-settings: the copper is spaced at
      the ceiling while the project keeps its 0.16 class, and the step's own
      drc_grazes counts the class rows check_drc finds (it counted none).
@@ -87,10 +88,17 @@ def set_classes(board, default_mm, specs):
         json.dump(proj, f, indent=2)
 
 
-def stage(dst, specs):
+def stage(dst, specs, ordinary=None):
+    """ORDINARY: what the board asked of its ordinary nets before a step lowered its Default class to 0.1 (fab_tiers.asks_more)"""
     with contextlib.redirect_stdout(io.StringIO()):
         copy_board(BOARD, dst)
     set_classes(dst, 0.1, specs)
+    if ordinary:
+        with open(pro_path(dst), encoding='utf-8') as f:
+            proj = json.load(f)
+        proj.setdefault('kicad_routing_tools', {})['ordinary_clearance'] = ordinary
+        with open(pro_path(dst), 'w', encoding='utf-8') as f:
+            json.dump(proj, f, indent=2)
     return dst
 
 
@@ -219,16 +227,17 @@ def main():
         added, rows = class_rows(out, tmp)
         check("...and the output's grade has no class row", added == 0, f"{added}")
 
-        print("3. --clearance-ceiling 0.1 writes min(class, ceiling)")
+        print("3. --clearance-ceiling 0.1 writes min(class, ceiling), of a class that asks no more than the board's ordinary nets")
         out = os.path.join(tmp, 'fan_ceil.kicad_pcb')
-        js = fan(src, out, '--clearance-ceiling', '0.1')
+        even = stage(os.path.join(tmp, 'even.kicad_pcb'), [('IO', 0.16, IO), ('Far', 0.4, FAR)], ordinary=0.16)
+        js = fan(even, out, '--clearance-ceiling', '0.1')
         cl = classes(out)
-        check("every class at 0.1", all(abs(v - 0.1) < 1e-9 for v in cl.values()), f"{cl}")
+        check("the class of the lanes at 0.1, the one that asks more as it was", abs(cl.get('IO', 0) - 0.1) < 1e-9 and abs(cl.get('Far', 0) - 0.4) < 1e-9, f"{cl}")
         check("every ball escaped", js.get('failed') == 0, f"failed={js.get('failed')}")
 
         print("4. drc_grazes reads the written project's classes")
         out = os.path.join(tmp, 'fan_ceil_nofix.kicad_pcb')
-        js = fan(src, out, '--clearance-ceiling', '0.1', '--no-fix-drc-settings')
+        js = fan(even, out, '--clearance-ceiling', '0.1', '--no-fix-drc-settings')
         added, rows = class_rows(out, tmp)
         g = js.get('drc_grazes') or {}
         mine = sum(g.get(k, 0) for k in ('segment_segment', 'via_segment',

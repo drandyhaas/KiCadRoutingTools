@@ -1085,6 +1085,9 @@ class AutorouteTab(wx.Panel):
             lines.append(f"No order of routing closes {net}: {why}.")
         for net, why in (s.get('unjudged') or {}).items():
             lines.append(f"Whether {net} is joined could not be judged: no fill model of its pour on {why}, and no KiCad to ask.")
+        if s.get('classes_apart'):           # (the net classes that ask more clearance than the rest: kept, or whose nets came nearer, how near and beside what)
+            from autoroute import said_of_classes
+            lines += [line[0].upper() + line[1:] + '.' for line in said_of_classes(s['classes_apart'], s.get('nearer_than_class'))]
         # (of a DDR memory: whether each byte runs on one layer with its strobe, and every net arrives in time)
         lines += (s.get('memory') or {}).get('said') or []
         if s.get('chains'):

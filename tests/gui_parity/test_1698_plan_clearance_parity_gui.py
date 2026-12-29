@@ -6,7 +6,9 @@
 Needs KiCad's python (re-execs into it); exits 2 without it. On a board with a
 wider second class, the same flags go through the CLI and through the real dialog
 and plan executor, and the gate compares what the engine was handed, the project
-written, the live board and the copper:
+written, the live board and the copper. (Most nets are in that wider class, so that
+what it asks is the board's ordinary clearance, which a ceiling caps; one net is in
+a class that asks more, and that one keeps its clearance: fab_tiers.asks_more.)
 
   A. `clearance` alone: the other class stays as declared. The end-of-plan write
      used to read the Min Clearance box, which a bare `clearance` also ticks, and
@@ -76,6 +78,16 @@ def stage(path, pair=False):
     from copy_board import copy_board
     os.makedirs(os.path.dirname(path), exist_ok=True)
     copy_board(BOARD, path)
+    pro = os.path.splitext(path)[0] + '.kicad_pro'
+    with open(pro, encoding='utf-8') as f:
+        doc = json.load(f)
+    ns = doc['net_settings']
+    wide = next(c for c in ns['classes'] if c['name'] == 'Wide')
+    wide['priority'] = 1
+    ns['classes'].append(dict(wide, name='Apart', clearance=0.5, priority=0))
+    ns['netclass_patterns'] += [{'netclass': 'Wide', 'pattern': 'Net-(*'}, {'netclass': 'Apart', 'pattern': 'VPP-MCLR'}]
+    with open(pro, 'w', encoding='utf-8') as f:
+        json.dump(doc, f, indent=2)
     if pair:
         # Two nets the board's `V*` pattern puts in the wider class, named as a pair
         with open(path, encoding='utf-8') as f:
@@ -201,34 +213,34 @@ def main():
         print('A. `clearance` alone: the other class stays as declared')
         cli = cli_chain(td, 'a_cli', ('route.py', *nets, *ROUTE_FLAGS, '--clearance', '0.15'))
         check('precondition: the CLI keeps Wide and lowers Default',
-              project(cli[0])[0] == {'Default': 0.15, 'Wide': 0.4}, f'{project(cli[0])[0]}')
-        same('clearance', *cli, *plan(td, 'a', [route_step({'clearance': 0.15})]), map_values=[0.4])
+              project(cli[0])[0] == {'Default': 0.15, 'Wide': 0.4, 'Apart': 0.5}, f'{project(cli[0])[0]}')
+        same('clearance', *cli, *plan(td, 'a', [route_step({'clearance': 0.15})]), map_values=[0.4, 0.5])
 
         print('B. a ceiling alone: the project is written')
         cli = cli_chain(td, 'b_cli', ('route.py', *nets, *ROUTE_FLAGS, '--clearance-ceiling', '0.15'))
-        check('precondition: the CLI writes both at the ceiling',
-              project(cli[0])[0] == {'Default': 0.15, 'Wide': 0.15}, f'{project(cli[0])[0]}')
+        check('precondition: the CLI writes both at the ceiling, and leaves the class that asks more',
+              project(cli[0])[0] == {'Default': 0.15, 'Wide': 0.15, 'Apart': 0.5}, f'{project(cli[0])[0]}')
         check('precondition: the CLI holds the copper-to-hole floor above that',
               project(cli[0])[1].get('min_hole_clearance', 0) > 0.15, f"{project(cli[0])[1].get('min_hole_clearance')}")
         same('ceiling below Default', *cli, *plan(td, 'b', [route_step({'clearance_ceiling': 0.15})]),
-             map_values=[0.15])
+             map_values=[0.15, 0.5])
 
         print('C. a ceiling above the Default class: the map caps at the ceiling')
         cli = cli_chain(td, 'c_cli', ('route.py', *nets, *ROUTE_FLAGS, '--clearance-ceiling', '0.3'))
         check('precondition: the CLI writes Wide at the ceiling, Default as it was',
-              project(cli[0])[0] == {'Default': 0.2, 'Wide': 0.3}, f'{project(cli[0])[0]}')
+              project(cli[0])[0] == {'Default': 0.2, 'Wide': 0.3, 'Apart': 0.5}, f'{project(cli[0])[0]}')
         same('ceiling above Default', *cli, *plan(td, 'c', [route_step({'clearance_ceiling': 0.3})]),
-             map_values=[0.3])
+             map_values=[0.3, 0.5])
 
         print('D. the differential and planes tabs')
         cli = cli_chain(td, 'd_cli', ('route_diff.py', '--nets', 'VD_*', *PAIR_FLAGS, '--clearance-ceiling', '0.3'),
                         pair=True)
         step = {'action': 'route_diff', 'pairs': ['VD'], 'params': {**PAIR, 'clearance_ceiling': 0.3}}
-        same('differential', *cli, *plan(td, 'd', [step], pair=True), map_values=[0.3])
+        same('differential', *cli, *plan(td, 'd', [step], pair=True), map_values=[0.3, 0.5])
         step['params'] = {**PAIR, 'clearance': 0.15}
         cli = cli_chain(td, 'd2_cli', ('route_diff.py', '--nets', 'VD_*', *PAIR_FLAGS, '--clearance', '0.15'),
                         pair=True)
-        same('differential, `clearance` alone', *cli, *plan(td, 'd2', [step], pair=True), map_values=[0.4])
+        same('differential, `clearance` alone', *cli, *plan(td, 'd2', [step], pair=True), map_values=[0.4, 0.5])
 
         cli = cli_chain(td, 'e_cli', ('route_planes.py', '--nets', 'GND', '--plane-layers', 'B.Cu', *VIA_FLAGS,
                                       '--clearance-ceiling', '0.3'))
@@ -239,7 +251,7 @@ def main():
         check('planes: the CLI engine got the ceiling [precondition]', cli[1] and cli[1][0][1] == 0.3, f'{cli[1][:1]}')
         check('planes: the plan engine got the same ceiling', gui[1] and gui[1][0][1] == 0.3, f'{gui[1][:1]}')
         check('planes: and the map its taps and GND vias read caps there',
-              gui[1] and gui[1][0][0] == [0.3], f'{gui[1][:1]}')
+              gui[1] and gui[1][0][0] == [0.3, 0.5], f'{gui[1][:1]}')
         same('planes', *cli, *gui)
 
         print('E. the steps that ran decide')
@@ -249,13 +261,13 @@ def main():
         steps = [route_step({'clearance_ceiling': 0.3}, first), route_step({}, second)]
         path, _ = plan(td, 'f', steps)
         check('a ceiling on an earlier step holds in the project when the last step has none',
-              project(path)[0] == project(cli[0])[0] == {'Default': 0.2, 'Wide': 0.3},
+              project(path)[0] == project(cli[0])[0] == {'Default': 0.2, 'Wide': 0.3, 'Apart': 0.5},
               f'cli {project(cli[0])[0]} plan {project(path)[0]}')
 
         steps = [route_step({'clearance_ceiling': 0.3}, first), route_step({'clearance_ceiling': 0.25}, second)]
         path, _ = plan(td, 'g', steps, indices=[0])
         check('a step the run did not reach writes nothing',
-              project(path)[0] == {'Default': 0.2, 'Wide': 0.3}, f'{project(path)[0]}')
+              project(path)[0] == {'Default': 0.2, 'Wide': 0.3, 'Apart': 0.5}, f'{project(path)[0]}')
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print()

@@ -84,7 +84,7 @@ When specifying multiple nets, each net is paired with its corresponding plane l
 | `--via-size` | board Default class, else 0.5 | Via outer diameter in mm (thermal arrays, stitching, GND return vias) |
 | `--via-drill` | board Default class, else 0.3 | Via drill size in mm |
 | `--track-width` | board Default class, else 0.3 | Track width in mm (the DRC-floor writeback and GND-via config; the pour itself draws no traces) |
-| `--clearance` | board Default class, else 0.25 | Copper clearance of the **Default** net class for this run; other classes are honoured at their own clearance (pairwise max). `--clearance-ceiling` caps every class instead (see [Configuration](configuration.md#fab-tier-options)) |
+| `--clearance` | board Default class, else 0.25 | Copper clearance of the **Default** net class for this run; other classes are honoured at their own clearance (pairwise max). `--clearance-ceiling` caps those that ask no more as well (see [Configuration](configuration.md#fab-tier-options)) |
 | `--net-clearances` | - | JSON file mapping net name -> clearance in mm (the file `route.py` / `route_diff.py` take). It REPLACES the per-net map auto-read from the board's net classes for plane taps, the pour's fill model and `--add-gnd-vias` return vias, used as given (not capped by `--clearance-ceiling`); a net it does not name routes at the run's clearance. GUI: the Advanced tab's **Net Clearances File** |
 
 ### Zone Options
@@ -864,7 +864,7 @@ python3 py_router/repair_planes.py input.kicad_pcb --max-iterations 500000
 | `--max-track-width` | 2.0 | Maximum track width for connections (mm) |
 | `--min-track-width` | 0.2 | Minimum track width for connections (mm) |
 | `--track-width` | board Default class, else 0.3 | Default track width for routing config (mm) |
-| `--clearance` | board Default class, else 0.25 | Trace-to-trace clearance of the Default net class this run (mm); other classes are honoured. `--clearance-ceiling` caps every class |
+| `--clearance` | board Default class, else 0.25 | Trace-to-trace clearance of the Default net class this run (mm); other classes are honoured. `--clearance-ceiling` caps those that ask no more as well |
 | `--zone-clearance` | 0.2 | Zone fill clearance around obstacles (mm) |
 | `--track-via-clearance` | 0.8 | Clearance from tracks to other nets' vias (mm) |
 | `--hole-to-hole-clearance` | board `min_hole_to_hole`, else 0.2 | Minimum clearance between drill holes (mm, fab floor) |

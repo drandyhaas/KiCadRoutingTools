@@ -5,12 +5,14 @@ every class down to. A descent on a class's OWN net lowers that class, is
 recorded per class (`class_clearance_relaxed_classes`) and named by
 check_complete --authored-from.
 
-  1. the project writer: Default 0.2 / Wide 0.4 / Low 0.15, ceiling 0.3 ->
-     Wide 0.3, Low 0.15, Default 0.2; no ceiling (a fanout front) -> the
-     routed value, as before; a Wide-net descent to 0.25 lowers Wide alone
-     and is returned to be recorded.
-  2. a bare GND pour on flat_hierarchy (Default 0.2, Wide 0.4) under
-     --clearance-ceiling 0.3 writes Wide 0.3 (it wrote 0.2).
+  1. the project writer: Default 0.4 / Wide 0.4 / Low 0.15 routed at 0.2,
+     ceiling 0.3 -> Wide 0.3, Low 0.15, Default 0.2; no ceiling (a fanout
+     front) -> the routed value, as before; a Wide-net descent to 0.25 lowers
+     Wide alone and is returned to be recorded. And with a Default class of 0.2,
+     than which Wide asks more (fab_tiers.asks_more): Wide 0.4 through all of
+     it, and still when a later step finds the Default class lowered.
+  2. a bare GND pour on flat_hierarchy (Wide 0.4, its Default class raised to
+     0.4 here) under --clearance-ceiling 0.3 writes Wide 0.3.
   3. nondefault_class_descents maps a ledger row to its net's class.
   4. check_complete --authored-from names a class the record lowered.
 
@@ -55,7 +57,7 @@ def cls(p):
 
 def writer():
     print('1. the project writer')
-    base = proj([('Default', 0.2), ('Wide', 0.4), ('Low', 0.15)])
+    base = proj([('Default', 0.4), ('Wide', 0.4), ('Low', 0.15)])
     t = fk.compute_targets(clearance=0.2)
     p = copy.deepcopy(base)
     fk.apply_targets_to_project(p, t, {}, clamp_nondefault_netclasses=True, class_ceiling=0.3)
@@ -84,6 +86,16 @@ def writer():
           rec == {'Wide': {'from': 0.3, 'to': 0.25, 'nets': ['/V1']}}, json.dumps(rec))
     check('the run prints it', any('NET CLASS Wide CLEARANCE LOWERED BY A DESCENT' in ln
                                    for ln in fk.nondefault_class_descent_disclosure(low)))
+    p, low = proj([('Default', 0.2), ('Wide', 0.4), ('Low', 0.15)]), {}
+    for routed in (0.18, 0.1):
+        fk.apply_targets_to_project(p, fk.compute_targets(clearance=routed), {}, clamp_nondefault_netclasses=True, class_ceiling=routed,
+                                    class_descents={'Wide': (0.09, ['/V1'])}, lowered_classes=low)
+    check('a class that asks more than Default: never lowered, by no ceiling and no descent, in a later step as in the first',
+          cls(p) == {'Default': 0.1, 'Wide': 0.4, 'Low': 0.1} and not low, json.dumps(cls(p)))
+    p = proj([('Default', 0.2), ('Even', 0.2)])
+    fk.apply_targets_to_project(p, fk.compute_targets(clearance=0.1), {}, clamp_nondefault_netclasses=False)
+    fk.apply_targets_to_project(p, fk.compute_targets(clearance=0.1), {}, clamp_nondefault_netclasses=True, class_ceiling=0.1)
+    check('a class that asked no more than Default, which a step has lowered since: capped with it', cls(p) == {'Default': 0.1, 'Even': 0.1}, json.dumps(cls(p)))
 
 
 def pour(td):
@@ -94,14 +106,20 @@ def pour(td):
                     os.path.join('kicad_files', 'flat_hierarchy.kicad_pcb'), src],
                    capture_output=True, cwd=REPO)
     run_utils.evidence(src)
+    pro = os.path.splitext(src)[0] + '.kicad_pro'
+    d = json.load(open(pro))
+    for c in d['net_settings']['classes']:
+        if c['name'] == 'Default':
+            c['clearance'] = 0.4
+    json.dump(d, open(pro, 'w'))
     subprocess.run([sys.executable, '-X', 'utf8', os.path.join('py_router', 'route_planes.py'),
                     src, out, '--nets', 'GND', '--plane-layers', 'B.Cu',
                     '--clearance-ceiling', '0.3'], capture_output=True, cwd=REPO)
     pro = os.path.splitext(out)[0] + '.kicad_pro'
     run_utils.evidence(pro)
     got = cls(json.load(open(pro)))
-    check('Wide written at 0.3 = min(0.4, 0.3), Default kept at 0.2',
-          got.get('Wide') == 0.3 and got.get('Default') == 0.2, json.dumps(got))
+    check('Wide written at 0.3 = min(0.4, 0.3), Default too',
+          got.get('Wide') == 0.3 == got.get('Default'), json.dumps(got))
     return src
 
 

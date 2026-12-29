@@ -210,10 +210,13 @@ def test_output_keeps_netclasses():
     check("Default clearance still equalized to routed 0.15", default_c["clearance"], 0.15)
 
     # Opt-in clamp still works when explicitly requested (narrow-fallback path).
-    p2 = proj()
-    apply_targets_to_project(p2, targets, plan, clamp_nondefault_netclasses=True)
-    hs2 = next(c for c in p2["net_settings"]["classes"] if c["name"] == "HighSpeed")
-    check("clamp=True clamps HighSpeed down to 0.15", hs2["clearance"], 0.15)
+    # It lowers no class that asks more than the board's ordinary nets (0.2 here).
+    for ordinary, left in ((0.25, 0.15), (0.2, 0.25)):
+        p2 = proj()
+        p2["net_settings"]["classes"][0]["clearance"] = ordinary
+        apply_targets_to_project(p2, targets, plan, clamp_nondefault_netclasses=True)
+        hs2 = next(c for c in p2["net_settings"]["classes"] if c["name"] == "HighSpeed")
+        check(f"clamp=True, a Default class of {ordinary}: HighSpeed at {left}", hs2["clearance"], left)
 
 
 def run():

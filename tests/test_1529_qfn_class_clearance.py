@@ -168,9 +168,10 @@ def main():
               f"{cl}")
         check("...and the output grades clean at them", drc(out)[1] == 0, f"{drc(out)}")
 
-        print("3. --clearance-ceiling 0.1 writes min(class, ceiling)")
+        print("3. --clearance-ceiling 0.1 writes min(class, ceiling), of a class that asks no more than the board's ordinary nets")
         out = os.path.join(tmp, 'fan_ceil.kicad_pcb')
-        js = fan(fine, out, 'U2', *args, '--clearance-ceiling', '0.1')
+        even = stage(FINE, os.path.join(tmp, 'even.kicad_pcb'), 0.2, specs(0.2))
+        js = fan(even, out, 'U2', *args, '--clearance-ceiling', '0.1')
         cl = classes(out)
         check("every class at 0.1", all(abs(v - 0.1) < 1e-9 for v in cl.values()), f"{cl}")
         check("every pad escaped", js.get('failed') == 0, f"failed={js.get('failed')}")
@@ -178,7 +179,7 @@ def main():
 
         print("4. drc_grazes reads the written project's classes")
         out = os.path.join(tmp, 'fan_ceil_nofix.kicad_pcb')
-        wide = stage(FINE, os.path.join(tmp, 'wide.kicad_pcb'), 0.1, specs(0.3))
+        wide = stage(FINE, os.path.join(tmp, 'wide.kicad_pcb'), 0.3, specs(0.3))
         js = fan(wide, out, 'U2', *args, '--clearance-ceiling', '0.1',
                  '--no-fix-drc-settings')
         ss, total = drc(out)
@@ -188,6 +189,12 @@ def main():
         check("...and the step's own drc_grazes counts the same rows (was 0)",
               g.get('segment_segment') == ss and g.get('total') == total,
               f"drc_grazes {g} vs check_drc segment-segment {ss}, total {total}")
+
+        out = os.path.join(tmp, 'fan_more.kicad_pcb')
+        js = fan(fine, out, 'U2', *args, '--clearance-ceiling', '0.1')
+        cl = classes(out)
+        check("classes that ask more than the board's ordinary nets keep their 0.2 under the ceiling, every pad escaped, clean at them",
+              all(abs(cl.get(n, 0) - 0.2) < 1e-9 for n in ('DATA', 'CTRL', 'GPIO')) and js.get('failed') == 0 and drc(out)[1] == 0, f"{cl} {js.get('failed')} {drc(out)}")
 
         print("5. a class the part never touches is not lowered")
         sparse = stage(SPARSE, os.path.join(tmp, 'sp.kicad_pcb'), 0.2,

@@ -1081,7 +1081,17 @@ Use the printed flags as-is:
   `route.py` / `route_diff.py` / the plane scripts auto-read every net's class
   clearance from the `.kicad_pro` and price each pair at `max(classA, classB)`,
   as KiCad grades it (`--net-clearances FILE` replaces the map with a JSON file's values,
-  `--clearance-ceiling` caps every class). Widths: with `--track-width` omitted
+  `--clearance-ceiling` caps the Default class and those that ask no more). **A class
+  that asks MORE clearance than the board's ordinary nets keeps it through the whole
+  chain**, ceiling or not: a high voltage, a power input, an antenna feed. (What the
+  ordinary nets are asked is the Default class's clearance, or what more than half of the
+  nets to be routed are asked by their classes, where that is more; from a tenth over it
+  on a class asks more.) Every step
+  names it, the pours stand off by it, and the project keeps it. A net that stays open
+  at that distance is routed once more without it, after every finer size has failed:
+  the same `route.py` step with `--net-clearances FILE`, a JSON map of that class's nets
+  to the step's own clearance (what `autoroute.py` does as its last rung, `classes`), and
+  is then named in your report with how near it comes and beside what. Widths: with `--track-width` omitted
   each net routes at its own class width, but an explicit `--track-width`
   applies to every net, so carry a class that needs a wider track (current,
   impedance) through `--power-nets`/`--power-nets-widths` or `--impedance`.
@@ -1113,8 +1123,9 @@ See Step 6.
 **`check_drc.py -c` is NOT `route.py --clearance`.** On route.py the flag is the
 **Default net class's clearance for the run** (#530): nets in other classes route
 at their own class clearance, pairwise `max` as KiCad's DRC does, and the old
-cap-every-class reading (`min(its class, --clearance)`, clamping the project's
-classes down too) is the explicit `--clearance-ceiling`. On `check_drc` it is only the **global fallback**, and a netclass
+capping reading (`min(its class, --clearance)`, clamping the project's
+classes down too) is the explicit `--clearance-ceiling`, for the classes that ask no
+more than the board's ordinary nets. On `check_drc` it is only the **global fallback**, and a netclass
 override still wins — the tool prints `Required clearance: 0.1600mm
 (local/netclass override; global 0.1500mm)` and grades at 0.16 no matter what
 `-c` says. Measured on one board: 7 violations at `-c 0.16`, the same 7 at
@@ -2413,7 +2424,8 @@ board — after the LAST fanout, **before** signal routing. Use the
 **same `--clearance`** you gave the fanout / your DRC floor — that's the only
 setting that matters (it reads each via's real size from the board). Here
 `--clearance` is a CEILING (#768): every net class is priced at
-`min(class, value)` and the output project's classes are clamped down to it.
+`min(class, value)` and the output project's classes are clamped down to it, but for a
+class that asks more than the board's ordinary nets (Step 4), which keeps its clearance.
 On the user's own rules (Step 4, "Whose rules") omit it, so each pair is priced
 at its own class, and pass `--no-fix-drc-settings`.
 
@@ -2450,7 +2462,7 @@ of these grade clean and some are real. By default (`--cap-prefix C,R,FB`) it mo
 **caps, resistors and ferrite beads** near a BGA (RN-style arrays auto-excluded since only
 2-copper-pad parts move); it never overlaps parts, and moves nothing when
 nothing collides. That zero-move run still WRITES the output project (#769):
-given `--clearance`, every net class is clamped down to it, and the size
+given `--clearance`, the net classes are clamped down to it, and the size
 floors follow only the copper the pass laid or moved (a #313 via nudge), so a
 run that moved nothing lowers no size floor (#1578). `--no-fix-drc-settings`
 writes none of it and carries the input's project through as it was. Feed `board_step1c.kicad_pcb`
@@ -2656,8 +2668,8 @@ fanout or escape is contested; on trivially-open boards the defaults are
 fine. That 62 → 23 is the BUNDLE's figure, not any one item's, and the
 bundle as screened also carried `--direction-preference-cost 5`, which has
 since been reverted (item 2). It was screened when a bare `--clearance` capped
-every net class, which is what `--clearance-ceiling` does now (#530), so item 1
-spells it that way.
+every net class, which is what `--clearance-ceiling` does now (#530) but for a class
+that asks more than the board's ordinary nets, so item 1 spells it that way.
 
 1. **Strict small features** (the single biggest lever on packed boards —
    lane pitch is quantized by track+clearance, and a 0.1 grid cannot
@@ -3443,8 +3455,8 @@ fine-pitch edge where the surface fan has no room, add `--escape-method underpad
 **Clearance (#1328, #1529).** Omitted, `--clearance` is the board's Default
 net-class clearance, as on `route.py`, and the other net classes are honoured
 pairwise and kept; in a chain pass `--clearance-ceiling <floor>` and it caps
-the run clearance and every class at `min(class, floor)`, exactly as the route
-step's ceiling does. A pad whose
+the run clearance and every class that asks no more than the board's ordinary nets at
+`min(class, floor)`, exactly as the route step's ceiling does. A pad whose
 straight escape cannot clear at it is retried at lower clearances (under the
 default `--escalation fab`; `off` drops it instead) and keeps the first that
 clears: the run prints `Clearance escalation (#1328): N stub(s) ...`, the
@@ -3724,7 +3736,7 @@ Manufacturing constraints (set to match your fab's requirements):
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `--clearance-ceiling 0.1` | - | **Use this in a chain.** Every net class (Default included) is capped at the value for the run and the project's classes are clamped down to it — the floor the whole chain routes to; on a project an earlier step already lowered, the run stays at that lower value. (#530) |
+| `--clearance-ceiling 0.1` | - | **Use this in a chain.** The Default net class and every class that asks no more are capped at the value for the run and the project's classes are clamped down to it — the floor the whole chain routes to; on a project an earlier step already lowered, the run stays at that lower value. A class that asks more than the board's ordinary nets keeps its own. (#530) |
 | `--clearance 0.25` | board's Default class, else 0.25 | The Default net class's clearance for this run, exactly; other classes keep their own (pairwise, as KiCad grades). Use it only when you mean that exact value — on a lowered project it routes WIDER than the earlier steps did. |
 | `--board-edge-clearance 0.5` | board's `min_copper_edge_clearance`, else 0 (= use the copper clearance) | Min distance from board edge (mm) |
 | `--hole-to-hole-clearance 0.2` | board's `min_hole_to_hole`, else 0.2 | Min drill-to-drill spacing (mm). An explicit value is used as given, so pass the board's own (Step 2c item 1) |

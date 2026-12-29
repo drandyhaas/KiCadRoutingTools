@@ -3686,8 +3686,9 @@ def _drop_widening_rip_candidates(config, pcb_data, routed_ids, candidates,
 @_art_terminals_scoped
 def batch_route(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
-                # #530: cap every auto-read net class at this clearance (the
-                # explicit --clearance-ceiling). None = honour the classes.
+                # #530: cap the auto-read net classes at this clearance (the
+                # explicit --clearance-ceiling), but those that ask more than
+                # the board's ordinary nets. None = honour the classes.
                 clearance_ceiling: Optional[float] = None,
                 # #530 decision 4: --via-size/--via-drill omitted -> each net's
                 # via is its own class / rule draw size (config.net_via_sizes).
@@ -13252,12 +13253,12 @@ For differential pair routing, use route_diff.py:
               f"clearance {args.clearance}mm.")
     else:
         print(f"--clearance {args.clearance}: the Default net class routes at it this run; "
-              f"other classes are honoured (pass --clearance-ceiling to cap every class).")
+              f"other classes are honoured (pass --clearance-ceiling to cap those that ask no more than the board's ordinary nets).")
     if _ceiling is not None:
         # min(Default class, ceiling) so Default is capped like every other class.
         args.clearance = min(args.clearance, _ceiling)
-        print(f"--clearance-ceiling {_ceiling}: every net class is capped at it and the "
-              f"output project's classes are clamped down to it (#439).")
+        print(f"--clearance-ceiling {_ceiling}: the Default net class and every class that asks "
+              f"no more are capped at it, and the output project's clamped down to it (#439).")
         if env_knobs.CLEARANCE_LEGACY_CEILING and _dflt_clr is not None:
             # the pre-#530 reading in full: the RUN clearance was
             # min(Default class, ceiling) too, so a late chain step saying 0.2

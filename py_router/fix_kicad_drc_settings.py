@@ -1142,6 +1142,49 @@ def _live_default_class_clearance(board):
         return None
 
 
+def live_ordinary_clearance(board):
+    """`fab_tiers.ordinary_clearance` for the live board: what is noted in its
+    records, else what its net classes ask of its nets to be routed."""
+    from fab_tiers import noted_ordinary_clearance, ordinary_clearance
+    try:
+        import tool_records
+        noted = noted_ordinary_clearance(tool_records.live_namespace(board))
+        if noted is not None:
+            return noted
+    except Exception:                                           # noqa: BLE001
+        pass
+    own, asked = _live_default_class_clearance(board), []
+    try:
+        ns = board.GetDesignSettings().m_NetSettings
+        if own is not None and any(nc.GetClearance() / 1e6 > own + 1e-6 for _name, nc in ns.GetNetclasses().items()):
+            from collections import Counter
+            pads = Counter(str(p.GetNetname()) for p in board.GetPads())
+            asked = [ns.GetEffectiveNetClass(n).GetClearance() / 1e6 for n, k in pads.items() if n and k > 1]
+    except Exception:                                           # noqa: BLE001
+        asked = []
+    return ordinary_clearance({'net_settings': {'classes': [{'name': 'Default', 'clearance': own}]}}, asked)
+
+
+def note_live_ordinary_clearance(board) -> None:
+    """Before a live writer lowers a net class: the board's ordinary clearance
+    noted in its records, as `apply_targets_to_project` notes it in the project."""
+    from fab_tiers import ORDINARY_KEY
+    was = live_ordinary_clearance(board)
+    if was is None:
+        return
+    try:
+        import tool_records
+
+        def _record(n):
+            if ORDINARY_KEY in n:
+                return False
+            n[ORDINARY_KEY] = round(was, 6)
+            return True
+        tool_records.update_live_namespace(board, _record)
+    except Exception:                                           # noqa: BLE001
+        pass
+
+
 def record_live_class_clearance_descent(board) -> list:
     """At a GUI step's end: :func:`record_class_clearance_descent` for the live
     board -- the step's automatic descents lowered its Default class below what
@@ -1912,10 +1955,12 @@ def apply_targets_to_project(proj: dict, targets: dict, sev_plan: dict,
                              diff_pair_gap=None, diff_pair_width=None,
                              clamp_nondefault_netclasses=False,
                              class_ceiling=None, class_descents=None,
-                             lowered_classes=None):
+                             lowered_classes=None, ordinary=None):
     """Apply the floors + severity plan to a parsed ``.kicad_pro`` dict, only
     ever loosening (lowering a constraint / lowering a severity rank), never
     tightening. Returns a list of human-readable change strings.
+    ``ordinary``: `list_nets.board_ordinary_clearance` of the board, for a writer
+    that has one (the project alone tells the Default class's).
 
     ``diff_pair_gap`` / ``diff_pair_width`` are accepted for signature
     compatibility and IGNORED (#842): they are net-class draw defaults, and a
@@ -1935,7 +1980,16 @@ def apply_targets_to_project(proj: dict, targets: dict, sev_plan: dict,
     rules.min_clearance write below is UNRELATED to this flag and stays: it records
     the actual ROUTING clearance (the router's config.clearance), only-lowering so a
     board routed tighter than its stock Default class does not storm."""
+    from fab_tiers import ORDINARY_KEY, asks_more, ordinary_clearance
     EPS = 1e-9
+    if ordinary is None:
+        ordinary = ordinary_clearance(proj)
+
+    def note_ordinary():
+        """Before a class is lowered: what the board asked of its ordinary nets,
+        by which every later step tells a class that asks more"""
+        if ordinary is not None:
+            proj.setdefault("kicad_routing_tools", {}).setdefault(ORDINARY_KEY, round(ordinary, 6))
     ds = proj.setdefault("board", {}).setdefault("design_settings", {})
     rules = ds.setdefault("rules", {})
     sev = ds.setdefault("rule_severities", {})
@@ -2055,6 +2109,8 @@ def apply_targets_to_project(proj: dict, targets: dict, sev_plan: dict,
                 cur = None
             if cur is None or cur > target + EPS:
                 changes.append(f"net_class[Default].{field}: {cur} -> {target} mm")
+                if cur is not None:
+                    note_ordinary()
                 default_cls[field] = target
     # NON-Default classes (#295 follow-up; ON by default since #439): stock net
     # classes are largely aspirational, so copper routed at the real fab floor
@@ -2069,7 +2125,7 @@ def apply_targets_to_project(proj: dict, targets: dict, sev_plan: dict,
     # further, and is returned in `lowered_classes` to be recorded.
     if clamp_nondefault_netclasses:
         for cls in classes:
-            if cls is default_cls or not isinstance(cls, dict):
+            if cls is default_cls or not isinstance(cls, dict) or asks_more(cls.get("clearance"), ordinary):
                 continue
             cname = cls.get("name", "?")
             for field, routed in nc_map.items():
@@ -2083,6 +2139,7 @@ def apply_targets_to_project(proj: dict, targets: dict, sev_plan: dict,
                 cur = cls.get(field)
                 if cur is not None and cur > target + EPS:
                     changes.append(f"net_class[{cname}].{field}: {cur} -> {target} mm")
+                    note_ordinary()
                     d = (class_descents or {}).get(cname)
                     if lowered_classes is not None and d is not None \
                             and target <= d[0] + EPS:
@@ -2621,9 +2678,11 @@ def apply_routed_floors(board_pcb: str, clearance=None, hole_clearance=None,
         edge_clearance=edge_clearance,
         fab_edge=(fab_edge_floor(board_pcb) if edge_clearance is not None
                   else None))
+    from list_nets import board_ordinary_clearance
     changes = apply_targets_to_project(
         proj, targets, {},
-        clamp_nondefault_netclasses=clamp_nondefault_netclasses)
+        clamp_nondefault_netclasses=clamp_nondefault_netclasses,
+        ordinary=board_ordinary_clearance(board_pcb))
     if not changes:
         return []
     _origin, _origin_seeded = seed_fab_floor_origin(proj, _rules_before)
@@ -3687,6 +3746,7 @@ def fix_project_for_output(output_pcb: str, input_pcb=None, *, clearance=None,
     # #1492: non-Default classes at the step's CEILING (min(class, ceiling)),
     # each lowered further only by a descent on one of its own nets
     _lowered_classes = {}
+    from list_nets import board_ordinary_clearance
     changes = apply_targets_to_project(proj, targets, plan,
                                        diff_pair_gap=diff_pair_gap,
                                        diff_pair_width=diff_pair_width,
@@ -3695,7 +3755,8 @@ def fix_project_for_output(output_pcb: str, input_pcb=None, *, clearance=None,
                                        class_descents=(nondefault_class_descents(output_pcb)
                                                        if clamp_nondefault_netclasses
                                                        else None),
-                                       lowered_classes=_lowered_classes)
+                                       lowered_classes=_lowered_classes,
+                                       ordinary=board_ordinary_clearance(output_pcb))
     # Machine-readable record of what this call wrote (LAST_PROJECT_WRITES:
     # nothing publishes it yet). Replaced per call, never appended.
     LAST_PROJECT_WRITES[:] = list(changes)
@@ -3877,10 +3938,17 @@ def clamp_nondefault_netclasses_on_board(board, targets, *, class_ceiling=None,
                 break
         except Exception:
             pass
+    from fab_tiers import asks_more
+    ordinary = live_ordinary_clearance(board)
     for cname, nc in (other or {}).items():
         if nc is None or (default_nc is not None and nc is default_nc) \
                 or cname == "Default":
             continue
+        try:
+            if asks_more(nc.GetClearance() / MM, ordinary):
+                continue                # a statement of its own, never lowered
+        except Exception:                                      # noqa: BLE001
+            pass
         for setter, routed in nd_map.items():
             # #1492: the ceiling (min(class, ceiling)), not the routed Default
             # value; a descent on the class's own net lowers it further
@@ -3897,6 +3965,7 @@ def clamp_nondefault_netclasses_on_board(board, targets, *, class_ceiling=None,
                 except Exception:
                     pass
             try:
+                note_live_ordinary_clearance(board)
                 getattr(nc, setter)(round(float(target) * MM))
                 changes.append(f"net_class[{cname}].{setter} -> {target:.4g} mm")
             except Exception:
@@ -4095,6 +4164,7 @@ def apply_targets_to_board(board, targets: dict, sev_plan: dict,
                 except Exception:
                     pass
             try:
+                note_live_ordinary_clearance(board)
                 getattr(default_nc, setter)(round(float(target) * MM))
                 note_live_declared(board, (DEFAULT_CLASS_CLEARANCE_KEY,))
                 changes.append(f"net_class[Default].{setter} -> {target:.4g} mm")
@@ -4250,6 +4320,7 @@ def main():
     add_fab_tier_args(ap)
     args = ap.parse_args()
     set_default_fab_tier(*fab_tier_from_args(args))
+    from list_nets import board_ordinary_clearance
 
     pro = find_project(args.board)
     if not os.path.isfile(pro):
@@ -4310,7 +4381,8 @@ def main():
                                        ignore_current_warnings=args.ignore_warnings,
                                        diff_pair_gap=args.diff_pair_gap,
                                        diff_pair_width=args.diff_pair_width,
-                                       clamp_nondefault_netclasses=True)  # #439: clamp to the routed floor
+                                       clamp_nondefault_netclasses=True,  # #439: clamp to the routed floor
+                                       ordinary=board_ordinary_clearance(pcb_path))
 
     if not changes:
         print(f"{pro}: already consistent, nothing to change.")

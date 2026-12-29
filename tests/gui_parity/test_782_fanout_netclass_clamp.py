@@ -51,6 +51,7 @@ the weaker instrument, since the arm it replaced there had been green throughout
 the period the defect existed.
 """
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -153,7 +154,14 @@ def main():
         shutil.copyfile(board_path, dst)
         pro = os.path.splitext(board_path)[0] + '.kicad_pro'
         if os.path.isfile(pro):
-            shutil.copyfile(pro, os.path.splitext(dst)[0] + '.kicad_pro')
+            # (as a board whose Default class an earlier step lowered from 0.4: a
+            # class that asks more than the board's ordinary nets is never
+            # lowered, fab_tiers.asks_more)
+            with open(pro, encoding='utf-8') as fh:
+                doc = json.load(fh)
+            doc.setdefault('kicad_routing_tools', {})['ordinary_clearance'] = WIDE_DECLARED
+            with open(os.path.splitext(dst)[0] + '.kicad_pro', 'w', encoding='utf-8') as fh:
+                json.dump(doc, fh)
         return _pcbnew.LoadBoard(dst)
 
     def classes_of(board):

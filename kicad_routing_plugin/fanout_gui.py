@@ -52,6 +52,14 @@ from .gui_utils import (CANCELLING, WorkerReports, apply_status, discard_run,
 CAP_DEFAULT_VIA_SIZE = 0.3
 
 
+def _ordinary_clearance():
+    """The clearance (mm) the open board asks of its ordinary nets: a net class
+    that asks more keeps its own under the Clearance ceiling (fab_tiers.asks_more)."""
+    import pcbnew
+    from fix_kicad_drc_settings import live_ordinary_clearance
+    return live_ordinary_clearance(pcbnew.GetBoard())
+
+
 def _get_net_classes_from_board():
     """Get net class mapping from pcbnew.
 

@@ -37,9 +37,12 @@ testing the text parser instead.
 ORDERING: 0.0508 (the override) < 0.15 (the routed clearance) < 0.2 (Default)
 < 0.4 (Wide). Every class is above the routed value and the routed value is
 above the override, so a class landing on 0.0508 and a class landing on 0.15 are
-distinguishable, and so is a class that was not written at all.
+distinguishable, and so is a class that was not written at all. (The board stands
+as one whose Default class an earlier step lowered from 0.4: a class that asks more
+than the board's ordinary nets is never lowered, fab_tiers.asks_more.)
 """
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -134,6 +137,12 @@ def main():
         s = os.path.splitext(src)[0] + ext
         if os.path.isfile(s):
             shutil.copyfile(s, os.path.splitext(dst)[0] + ext)
+    pro = os.path.splitext(dst)[0] + '.kicad_pro'
+    with open(pro, encoding='utf-8') as fh:
+        doc = json.load(fh)
+    doc.setdefault('kicad_routing_tools', {})['ordinary_clearance'] = WIDE_DECLARED
+    with open(pro, 'w', encoding='utf-8') as fh:
+        json.dump(doc, fh)
 
     board = pcbnew.LoadBoard(dst)
     bds = board.GetDesignSettings()

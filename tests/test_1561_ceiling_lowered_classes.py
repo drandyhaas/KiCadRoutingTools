@@ -1,6 +1,6 @@
 """#1561: `--clearance-ceiling` lowering a net class by more than 2x is named.
 
-The ceiling caps every net class at min(class, ceiling) and the writeback
+The ceiling caps the net classes at min(class, ceiling) and the writeback
 clamps the project to it (the #530 contract, kept). A class far above the
 ceiling -- a 0.6 mm high-voltage class under a 0.1 ceiling -- used to be
 lowered with one generic "capped at" line. Every class the cap lowers by more
@@ -8,6 +8,11 @@ than `fab_tiers.CEILING_LOWER_RATIO` is now named on the console and in
 JSON_SUMMARY.design_rules.ceiling_lowered_classes (class, clearance, capped
 value, nets), from `fab_tiers.cap_net_clearances`, the one function every
 front caps the class map through. Disclosure only: the map is unchanged.
+
+Since a class that asks more than the board's ordinary nets keeps its clearance
+under a ceiling (fab_tiers.asks_more), the classes here stand on a board whose
+Default class asks as much as the widest of them; 3. is the same board with a
+Default class of 0.15, where both ask more, and are named as kept.
 
     python3 tests/test_1561_ceiling_lowered_classes.py
 """
@@ -41,7 +46,8 @@ def check(label, ok, detail=''):
 
 # nets A (1) and B (2) in class HV (0.6); C (3) in class MID (0.2, exactly 2x
 # a 0.1 ceiling, so not named)
-CLASSES = [{'name': 'HV', 'clearance': 0.6, 'track_width': 0.2, 'priority': 0},
+CLASSES = [{'name': 'Default', 'clearance': 0.6, 'track_width': 0.2, 'priority': 2147483647},
+           {'name': 'HV', 'clearance': 0.6, 'track_width': 0.2, 'priority': 0},
            {'name': 'MID', 'clearance': 0.2, 'track_width': 0.2, 'priority': 1}]
 PATTERNS = [('A', 'HV'), ('B', 'HV'), ('C', 'MID')]
 
@@ -113,10 +119,28 @@ def routed(td):
             check(f'{label}: nothing is named', not named and not rows, json.dumps(rows))
 
 
+def kept(td):
+    print("3. classes that ask more than the board's ordinary nets")
+    import fab_tiers
+    b = os.path.join(td, 'k.kicad_pcb')
+    write_board(b, classes=[dict(CLASSES[0], clearance=0.15), *CLASSES[1:]], patterns=PATTERNS)
+    fab_tiers.reset_ledger()
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        got = [fab_tiers.cap_net_clearances({1: 0.6, 2: 0.6, 3: 0.2, 4: 0.12}, 0.1, net_names={1: 'A', 2: 'B', 3: 'C', 4: 'D'}, board_path=b),
+               fab_tiers.cap_net_clearances({1: 0.6, 4: 0.12}, 0.1, net_names={1: 'A', 4: 'D'}, class_of={'A': 'HV', 'D': 'LOW'}, ordinary=0.15)]
+    check('they keep their clearance, a class that asks less is capped as before',
+          got == [{1: 0.6, 2: 0.6, 3: 0.2, 4: 0.1}, {1: 0.6, 4: 0.1}], f'{got}')
+    said = fab_tiers.escalation_summary()
+    check('design_rules names none as lowered', 'ceiling_lowered_classes' not in said, json.dumps(said))
+    check('the console names each once', out.getvalue().count('NET CLASS HV asks more') == 1 == out.getvalue().count('NET CLASS MID asks more'), out.getvalue())
+    fab_tiers.reset_ledger()
+
+
 def main():
     td = tempfile.mkdtemp(prefix='krt1561c_')
     try:
-        for t in (unit, routed):
+        for t in (unit, routed, kept):
             t(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)

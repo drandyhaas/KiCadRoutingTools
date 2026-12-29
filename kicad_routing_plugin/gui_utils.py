@@ -1716,7 +1716,7 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
         from fix_kicad_drc_settings import (
             LIVE_RULE_ATTR, DEFAULT_CLASS_CLEARANCE_KEY, live_declared_rules,
             live_declares_default_class, note_live_declared,
-            note_live_session_rule)
+            note_live_ordinary_clearance, note_live_session_rule)
         _rule_of = {a: k for k, a in LIVE_RULE_ATTR.items()}
         # What the board DECLARES before this writer touches it. A rule it does
         # not declare is a MISSING key to the file writer, which writes the
@@ -1826,6 +1826,7 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
                     # declared one: the file writer creates the class at the
                     # routed clearance there.
                     if get() > iu or not _class_declared:
+                        note_live_ordinary_clearance(board)
                         set_(iu)
                     note_live_declared(board, (DEFAULT_CLASS_CLEARANCE_KEY,))
                 # Clearance only: the class track/via/drill are DRAW defaults
