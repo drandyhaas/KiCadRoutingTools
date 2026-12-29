@@ -3846,9 +3846,13 @@ not on the board you gave it is the route's.
 
 ```
 AUTOROUTE: shipped step12_ground.kicad_pcb: 0 open, 0 DRC by the project it ships with
-AUTOROUTE: routed to a fab's limits, not to the board's own stricter rules (--board-rules keeps those): clearance 0.1 mm where they ask 0.2, copper to hole 0.225 where 0.25
+AUTOROUTE: routed to a fab's limits, not to the board's own stricter rules (--board-rules keeps those): clearance 0.1 mm where they ask 0.2, via 0.3 where 0.5, hole 0.2 where 0.3, copper to hole 0.225 where 0.25 (its project still allows less: via 0.25, hole 0.15)
 AUTOROUTE: by the rules the board came with KiCad 10.0.6 counts 146 errors for that: clearance 134, hole clearance 12
 ```
+
+The track, the via, its ring and the hole in that line are the finest there are on the board, what whoever has it
+made needs to know. A step that lays a finer one writes the project down for it, and nothing raises that floor again when
+the via is drawn larger later: what stands behind is what the project still allows.
 
 With no KiCad to ask our own check answers, under the same project, and the line says
 that it was ours. Under `--board-rules` no rule is relaxed, and the last line is to read
@@ -3858,7 +3862,8 @@ counts 199 or 499 errors of a kind and no more; the line says where it stopped.)
 The nets left open are named with the rules that held them: `AUTOROUTE: left open, no way
 found within the board's rules (clearance 0.2 mm of net class Default, via 0.5 mm): /CLK_N`.
 In the summary: `closing` (`{by, errors, or_more, worst, came_with, lowered}`) and `held_open`
-(`{net: [{rule, kind, min}]}`).
+(`{net: [{rule, kind, min}]}`). A row of `lowered` is `{rule, net_class, from, to}`, `to` the project's floor, and has
+`laid`, the least there is of it on the board, where that is more.
 
 ### What a net is: a ground, a supply, a reference
 

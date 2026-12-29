@@ -38,6 +38,9 @@ RULES = {'min_clearance': 'least clearance', 'min_track_width': 'least track', '
          'solder_mask_to_copper_clearance': 'mask to copper'}
 CLASS_VALUES = {'clearance': 'clearance', 'track_width': 'track', 'via_diameter': 'via', 'via_drill': 'via hole',
                 'diff_pair_gap': 'pair gap', 'diff_pair_width': 'pair track'}
+#: ...those of them that are the size of a thing on the board, by the name fix_kicad_drc_settings.board_size_values reads it under
+SIZES = {'least track': 'min_track_width', 'track': 'min_track_width', 'least via': 'min_via_diameter', 'via': 'min_via_diameter', 'via hole': 'min_via_drill',
+         'least hole': 'min_through_hole_diameter', 'least ring': 'min_via_annular_width'}
 
 
 #: KiCad counts so many errors of one kind and no more
@@ -56,7 +59,8 @@ def _project(board):
 def lowered(given, board):
     """[{rule, net_class (None: Board Setup's), from, to}]: what the project of BOARD holds below the project of GIVEN, the
     net classes first; and for a net with a rule of its own nearer to the board's edge (edge_descent) its 'net' beside. A rule
-    GIVEN's project leaves out is none it came with"""
+    GIVEN's project leaves out is none it came with. Of a size (SIZES) also `laid`, the least there is on BOARD (None: none), where
+    that is more than its project allows: a floor is only ever lowered, and the thing may have been drawn larger since"""
     was, now = _project(given), _project(board)
     mine = {c.get('name'): c for c in ((now.get('net_settings') or {}).get('classes') or ())}
     pairs = [(word, c.get('name'), c.get(key), (mine.get(c.get('name')) or {}).get(key))
@@ -66,21 +70,51 @@ def lowered(given, board):
     less = lambda x, y: isinstance(x, (int, float)) and isinstance(y, (int, float)) and y < x - 1e-6        # noqa: E731
     from edge_descent import rules_beside
     edge, came = a.get('min_copper_edge_clearance'), rules_beside(given)
-    return ([{'rule': word, 'net_class': name, 'from': x, 'to': y} for word, name, x, y in pairs if less(x, y)]
-            + [{'rule': RULES['min_copper_edge_clearance'], 'net_class': None, 'net': n, 'from': edge, 'to': mm}
-               for n, mm in sorted(rules_beside(board).items()) if less(came.get(n, edge), mm)])
+    return _with_the_sizes([{'rule': word, 'net_class': name, 'from': x, 'to': y} for word, name, x, y in pairs if less(x, y)], board) + [
+        {'rule': RULES['min_copper_edge_clearance'], 'net_class': None, 'net': n, 'from': edge, 'to': mm}
+        for n, mm in sorted(rules_beside(board).items()) if less(came.get(n, edge), mm)]
+
+
+def _with_the_sizes(rows, board):
+    """ROWS of `lowered`, those of a size with their `laid`"""
+    if any(r['rule'] in SIZES for r in rows):
+        import contextlib
+        import io
+        from fix_kicad_drc_settings import board_size_values
+        from kicad_parser import parse_kicad_pcb
+        with contextlib.redirect_stdout(io.StringIO()):
+            on = board_size_values(parse_kicad_pcb(board))
+        for r in rows:
+            least = min(on.get(SIZES.get(r['rule'])) or (), default=None)
+            if r['rule'] in SIZES and (least is None or least > r['to'] + 1e-6):
+                r['laid'] = least and round(least, 6)
+    return rows
 
 
 def finer_words(rows):
     """'clearance 0.1 mm where they ask 0.15 to 0.2, copper to hole 0.2 where 0.25': what the route was held to and what the
-    board's rules ask, net classes and Board Setup together, and the nets that alone were held to less"""
+    board's rules ask, net classes and Board Setup together, and the nets that alone were held to less. A size is the least there is on the
+    board, for whoever has it made reads this; one that is as large as asked for is left out"""
     at = {}
     for r in rows:
+        mm = r.get('laid', r['to'])
+        if mm is None or mm > r['from'] - 1e-6:
+            continue
         lo, hi = at.setdefault(r['rule'].removeprefix('least ') if not r.get('net') else f"{r['net']} to edge", ([], []))
-        lo.append(r['to'])
+        lo.append(mm)
         hi.append(r['from'])
     span = lambda v: f'{min(v):g}' + f' to {max(v):g}' * (max(v) > min(v) + 1e-6)                    # noqa: E731
     return ', '.join(f"{rule} {span(lo)} {'where' if n else 'mm where they ask'} {span(hi)}" for n, (rule, (lo, hi)) in enumerate(at.items()))
+
+
+def allows_words(rows):
+    """'via 0.25, hole 0.15': the sizes that the board's project still allows and no thing on it has any more; '' where there are none"""
+    less = {}
+    for r in rows:
+        if 'laid' in r:
+            word = r['rule'].removeprefix('least ')
+            less[word] = min(less.get(word, r['to']), r['to'])
+    return ', '.join(f'{word} {mm:g}' for word, mm in less.items())
 
 
 def _beside(board, given, where):
@@ -208,8 +242,8 @@ def said(g, held_to="routed finer than the board's rules ask"):
     """[the lines] of a closing_grade, two at most: what the route was held to where that is finer than the board's rules -- `held_to`,
     the caller's word for it, says why --, and how many errors of each kind KiCad counts for it by those rules"""
     own, more = f" (and {g['came_with']} the board came with)" if g.get('came_with') else '', g.get('or_more') or ()
-    finer, unseen = bool(g['lowered']), [k for k in more if k not in g['errors']]
-    out = [f"{held_to}: {finer_words(g['lowered'])}"] if finer else []
+    finer, less, unseen = finer_words(g['lowered']), allows_words(g['lowered']), [k for k in more if k not in g['errors']]
+    out = [f"{held_to}: {finer}" + (f" (its project still allows less: {less})" if less else '')] if finer else []
     if g['by'] is None:
         return out + ['by the rules the board came with: not known, no check gave an answer']
     n = sum(g['errors'].values())
