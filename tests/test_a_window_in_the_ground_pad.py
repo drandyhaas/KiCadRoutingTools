@@ -13,7 +13,7 @@ lays, that ring covered every pin's middle, and not one of 54 lanes came out.
    for one that bares nothing;
 3. -1.0 mm and tracks 0.1 mm wide, by which KiCad asks 0.9 mm and the pins' middles stand inside of it by 0.025: the last look (pull_straight.py)
    lets each track end as far out in its pin as it takes. KiCad finds nothing in the mask then, every track is in its pin still, and a second
-   look moves none;
+   look moves none. On the other side of the board nothing is asked: a track that ends in a part's pad beneath the ground pad stays in its middle;
 4. -1.5 mm, tracks 0.1 mm wide and fiducials with twice the margin, so that KiCad looks as far as it asks: a pin lies in that whole, and its track
    ends in its middle as everywhere.
 """
@@ -80,6 +80,22 @@ def fanned(td, margin, width=0.2, corners=0.5):
     return path.get('out'), path.get('lanes'), mask_findings(out)
 
 
+def with_a_part_beneath(board):
+    """BOARD with a pad of the net of pin 1 on the other side, beneath the ground pad's rim, and a track that comes from outside and ends in its middle"""
+    with open(board, encoding='utf-8') as f:
+        text = f.read()
+    net = re.search(r'\(pad "1" smd .*?(\(net [^)]*\))', text, re.S)[1]
+    own = re.search(r'\(segment\b.*?(\(net [^)]*\))', text, re.S)[1]           # (a track names its net as the others of the file do, by its number or its name)
+    of_1 = re.sub(r'\(net \d+ ', '(net ', net) if '"' in own else f"(net {re.search('[0-9]+', net)[0]})"
+    with open(board, 'w', encoding='utf-8') as f:
+        f.write(text.rstrip()[:-1] + f'''  (footprint "t:Part" (layer "B.Cu") (at 30 33.4) (attr smd) (uuid "00000000-0000-4000-9000-000000000031")
+    (property "Reference" "C99" (at 0 0 0) (layer "B.Fab") (uuid "00000000-0000-4000-9000-000000000032"))
+    (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "B.Cu" "B.Mask") {net} (uuid "00000000-0000-4000-9000-000000000033")))
+  (segment (start 30 36.4) (end 30 33.4) (width 0.1) (layer "B.Cu") {of_1} (uuid "00000000-0000-4000-9000-000000000034"))
+)
+''')
+
+
 def looked_at(td, name, n):
     """the last look at the board NAME, whose tracks are the run's: the board that comes, the file"""
     out = os.path.join(td, f'look{n}.kicad_pcb')
@@ -110,12 +126,15 @@ with tempfile.TemporaryDirectory(prefix='window_') as tmp:
     got = fanned(tmp, -1.5)
     check("2. one that KiCad holds past the pins' middles: every lane comes out all the same", got[0] == got[1] and got[0], got)
     got = fanned(tmp, -1.0, 0.1)
+    with_a_part_beneath(os.path.join(tmp, 'out.kicad_pcb'))
     was, once = in_pins(os.path.join(tmp, 'out.kicad_pcb')), looked_at(tmp, 'out.kicad_pcb', 1)
     now, found = in_pins(once), mask_findings(once)
     # (0.026 straight out of the pin, more for one that leaves it aside, less at the ground pad's corners)
     check('3. tracks 0.1 mm wide: they end in their pins, no farther off the middle than it takes', len(now) == len(was) >= got[1] and 0.005 < min(now) and max(now) < 0.05,
           f'{len(was)} -> {len(now)} pins with a track in them, {min(now):.3f} to {max(now):.3f} off')
     check('3. ...and KiCad finds nothing in the mask' + ('' if found is not None else ' (no kicad-cli here: not asked)'), not found, f'{got[2]} -> {found}')
+    beneath = [s for s in tracks(once)[0].segments if s.layer == 'B.Cu' and (30, 33.4) in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+    check("3. ...and a track on the other side ends in the middle of its pad beneath the ground pad", len(beneath) == 1, f'{len(beneath)} track(s) end there')
     check('3. ...and a second look moves none', tracks(looked_at(tmp, 'look1.kicad_pcb', 2))[1] == tracks(once)[1])
     fanned(tmp, -1.5, 0.1, 1.0)
     was, now = in_pins(os.path.join(tmp, 'out.kicad_pcb')), in_pins(looked_at(tmp, 'out.kicad_pcb', 3))

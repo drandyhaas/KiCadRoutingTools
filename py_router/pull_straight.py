@@ -253,7 +253,12 @@ def beside_windows(pcb):
     windows = [p for ps in pcb.pads_by_net.values() for p in ps if getattr(p, 'mask_window', None)]
     if not windows:
         return None
-    return lambda at, s: max((keep(p, s.layer, s.width, by_kicad=True) + s.width / 2 - point_to_pad_distance(*at, p) for p in windows if p.net_id != s.net_id), default=0.0)
+
+    def short(at, s):
+        # (a pad asks for nothing on the side its mask is not on, nor of copper wider than its margin)
+        asked = [(p, keep(p, s.layer, s.width, by_kicad=True)) for p in windows if p.net_id != s.net_id]
+        return max((ring + s.width / 2 - point_to_pad_distance(*at, p) for p, ring in asked if ring > 0), default=0.0)
+    return short
 
 
 def out_of_windows(pcb, nets, free):
