@@ -2255,6 +2255,10 @@ K=.. lanes=../.. vias=.. ... | on the board: ... connected=1 drc=..`. A step tha
 laid a group again, from the next best of its plans, at finer sizes or because its
 lanes had shut a pad in, has
 such lines for each time: the last ones count.
+A line `group ends: START .. ENDED BY AN ERROR` is a fault of the step itself, not of
+the board: the best of its other starts is laid, or nothing where every start fell
+over. Say so in the report, with the error's words (`autoroute.py` has them in the
+step's one line).
 `<out stem>.bus/summary.json` names every bus, and each `buses[].summary` every net
 routed and every one refused, with why. It exits 0 whenever
 it writes OUT (#1738): the bus handed on routed, connected and clean, or OUT

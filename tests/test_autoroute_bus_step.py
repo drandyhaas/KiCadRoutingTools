@@ -556,6 +556,13 @@ def test_summary():
     d, res = AP.step_summary('bus', '', {'exit': 0, 'buses': [
         {'src': 'U3', 'dest': 'U4', 'exit': 0, 'grade': line, 'group': group + '.gone'}]}, None)
     expect('walled' not in res and d['walled'] == [], f"a group whose summary is gone names none ({res})")
+    log_ = ("  group ends: START 0 (by name) ENDED BY AN ERROR (1), the best of the others is taken: AttributeError: 'Over' object has no attribute 'meets' -- starts/0.log\n"
+            "  group ends: START 1 (by rivers) ENDED BY AN ERROR (1), the best of the others is taken: AttributeError: 'Over' object has no attribute 'meets' -- starts/1.log\n"
+            "route_bus: the group's ends ended 1 (group.log) -- nothing routed\n")
+    d, res = AP.step_summary('bus', log_, {'exit': 1, 'buses': [{'src': 'U1', 'dest': 'U2', 'exit': 1, 'grade': None}]}, None)
+    expect(d['starts_fell_over'] == 2 and res == "0/1 bus(es) handed on routed, U1->U2 lanes ?; 2 START(S) ENDED BY AN ERROR: AttributeError: 'Over' object has no attribute 'meets'",
+           f'a step whose starts fell over says so in its one line: {res}')
+    expect(AP.step_summary('bus', '  group ends: the best of 4 starts is START 2\n', {'exit': 0, 'buses': []}, None)[0]['starts_fell_over'] == 0, '...and one whose starts all ended does not')
     expect(AP.step_summary('bus', '', None, None)[1] == 'no bus summary written',
            "no summary: said so")
 

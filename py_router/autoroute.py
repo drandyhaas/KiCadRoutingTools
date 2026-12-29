@@ -2076,6 +2076,10 @@ def _had_their_way(d):
     return f" ({n} of them had their way already)" if n else ''
 
 
+#: what route_bus says of each start of its ends' search that fell over (lattice_group's `START .. ENDED BY AN ERROR`): the error's own words
+_START_FELL_OVER = re.compile(r'^\s*group ends: START \d+ .*?ENDED BY AN ERROR \([^)]*\), the best of the others is taken: (.*?)(?: -- \S+/\d+\.log)?$', re.M)
+
+
 def step_summary(kind, text, summary, summary_min):
     """(summary dict, one-line result) for a finished step of tool KIND, from
     its log TEXT and the JSON_SUMMARY / JSON_SUMMARY_MIN it printed: the
@@ -2095,17 +2099,21 @@ def step_summary(kind, text, summary, summary_min):
                       **bus_grade_fields(b.get('grade')))
                  for b in s.get('buses') or ()]
         d = {'exit': s.get('exit'), 'buses': buses}
+        # (a start of the ends' search that fell over: the best of the others is laid, or nothing where all did, and the step ends well either way)
+        fell = _START_FELL_OVER.findall(text or '')
+        d['starts_fell_over'] = len(fell)
+        fell = f"; {len(fell)} START(S) ENDED BY AN ERROR: {fell[0].strip()}" if fell else ''
         if not s:
-            return d, 'no bus summary written'
+            return d, 'no bus summary written' + fell
         if not buses:
-            return d, 'no bus routed: the board handed on as it came'
+            return d, 'no bus routed: the board handed on as it came' + fell
         walled = bus_walled(s)
         d['walled'] = walled
         return d, (f"{sum(b['exit'] == 0 for b in buses)}/{len(buses)} bus(es) handed on "
                    f"routed, " + ', '.join(f"{b['bus']} lanes {b.get('lanes', '?')}"
                                            for b in buses)
                    + (f", {len(walled)} ball(s) walled in: {', '.join(walled[:6])}{', ..' if len(walled) > 6 else ''}"
-                      if walled else ''))
+                      if walled else '') + fell)
     if kind == 'planes':
         zones = [f"{z.get('net')} on {z.get('layer')}" for z in s.get('plane_zones') or ()]
         d = {'zones': zones, 'status': s.get('status')}
