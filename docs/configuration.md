@@ -1084,7 +1084,11 @@ The value is the last rule in the file whose condition and `(layer ...)` clause
 match the pair, read either way round, as KiCad decides it, for the copper as it
 is (a track, a new via, a pad); a hole's own net is exempt. One obstacle map serves
 every net a step routes, so a hole is held at the largest value the rules give any
-other net against it. A rule of severity `ignore` binds nothing, and a rule whose
+other net against it -- of the hole's own side, where an isolation barrier parts the
+board: a rule that keeps the mains' nets 5 mm from everything else would close 5 mm
+round every hole to every net. The two sides keep apart as their tracks do
+(`net_keepouts.derive_other_sides`), and the step names what stands nearer than the
+rule. A rule of severity `ignore` binds nothing, and a rule whose
 condition the tools do not read binds nothing either -- the rules before it still
 do -- and is named `NOT honoured` and left to the grade. A condition that names
 nets one by one costs build time: each named net is read on its own (a rule ORing

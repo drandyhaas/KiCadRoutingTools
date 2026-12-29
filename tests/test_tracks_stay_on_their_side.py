@@ -12,7 +12,9 @@ way between those the parts of GND2, behind an optocoupler, its rows 5.4 mm apar
      draws a track anew is closed out of what is too near;
   5. what the other side has laid closes its own layer alone; a net that was led through that ground is closed out of what lies nearer still; the plan of a run is made one side after the
      other, but a run asked for its plan's verdict alone answers for the nets of both;
-  6. where a track comes nearer than the distance, the line that names the side says how near, and where.
+  6. where a track comes nearer than the distance, the line that names the side says how near, and where;
+  7. a rule of the board that keeps the other side's nets 5 mm from all others' holes closes nothing to the nets of one side beside their own side's holes; where the
+     rows of the part between the two are 1.5 mm apart there is no barrier, and the rule holds for every net.
 
     python3 tests/test_tracks_stay_on_their_side.py
 """
@@ -31,7 +33,7 @@ TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), TESTS_DIR]
 from run_utils import evidence, tool                                     # noqa: E402
-from test_circuit_record import parse                                    # noqa: E402
+from test_circuit_record import pad, parse, part                          # noqa: E402
 from test_pours_stay_on_their_side import board, chip, rows, two         # noqa: E402
 
 FAILS = []
@@ -49,9 +51,18 @@ OTHER = [rows('U3', 22, 6, ['D1', 'GND'], ['T1', 'GND2'], 6), chip('U2', 32, 14,
 ACROSS = [two(f'C{10 + k}', 32, 1.5 + 4 * k, '+5VP', 'GND2') for k in range(10)]
 
 
-def routed(td, name, parts):
+#: a ground pin with a hole at each end, 2 mm from the pins of A1 and A2
+HOLES = [part(f'H{x}', x, 15.5, [pad(1, 0, 0, 'GND', (1.6, 1.6)).replace('smd rect', 'thru_hole circle').replace(') (layers "F.Cu" "F.Mask" "F.Paste")', ') (drill 0.8) (layers "*.Cu" "*.Mask")')])
+         for x in (6, 54)]
+RULE = '(version 1)\n(rule "isolation barrier, holes" (constraint hole_clearance (min 5mm)) (condition "({}) && !({})"))\n'.format(
+    *(' || '.join(f"{i}.NetName == '{n}'" for n in ('GND2', '+5VP', 'T1', 'T2')) for i in 'AB'))
+
+
+def routed(td, name, parts, rule=''):
     """(the board with A1 and A2 routed, what check_connected says of them)"""
     src, out = board(td, name, parts), os.path.join(td, name + '_out.kicad_pcb')
+    if rule:
+        open(src[:-len('pcb')] + 'dru', 'w', encoding='utf-8').write(rule)
     r = subprocess.run([sys.executable, tool('route.py'), src, out, '--nets', 'A1', 'A2', '--clearance', '0.2', '--track-width', '0.25', '--via-size', '0.6', '--via-drill', '0.3'],
                        capture_output=True, text=True, encoding='utf-8', errors='replace')
     ok(f'{name}: the route step ends well', r.returncode == 0, (r.stdout + r.stderr)[-500:])
@@ -162,6 +173,22 @@ def main():
         ok('how near, on which layer and where', near.closest(0, 1)[:2] == (0.75, 'F.Cu') and 20 <= near.closest(0, 1)[2] <= 44 and near.closest(0, 1)[3] in (30.12, 30.13, 30.87, 30.88), near.closest(0, 1))
         ok('in the line that names the side', len(near.said('GND')) == 1 and 'LOOK' in near.said('GND')[0] and '0.75 mm, on F.Cu at (' in near.said('GND')[0], near.said('GND'))
         ok('nothing where they keep the distance', clear.closest(0, 1)[0] > 5.4 and 'LOOK' not in clear.said('GND')[0], (clear.closest(0, 1), clear.said('GND')))
+        print('7. a rule on the holes of the barrier\'s nets')
+        from check_drc import board_design_rules
+        from hole_rule_routing import RoutedHoleRules
+
+        def kept(name, parts):
+            """mm the map every net shares keeps from the pin of H6, and from a new via; mm between the pins of U3 when that part alone is fanned out"""
+            path = board(td, name, parts)
+            open(path[:-len('pcb')] + 'dru', 'w', encoding='utf-8').write(RULE)
+            pcb = parse(path)
+            holes = RoutedHoleRules(board_design_rules(pcb), pcb)
+            return holes.pad_value(pcb.footprints['H6'].pads[0], 'F.Cu'), holes.new_via_value(), holes.new_via_value(among={p.net_id for p in pcb.footprints['U3'].pads})
+        got = kept('barrier', ENDS + OTHER + HOLES), kept('no_barrier', ENDS + [rows('U3', 22, 6, ['D1', 'GND'], ['T1', 'GND2'], 1.5)] + OTHER[1:] + HOLES)
+        ok('nothing on the board with a barrier, 5 mm on the one without; on both among the pins of the part between the sides', got == ((None, None, 5.0), (5.0, 5.0, 5.0)), got)
+        got, whole = routed(td, 'holes', ENDS + OTHER + HOLES, RULE)
+        ok('both lines are joined beside the ground\'s holes', all(whole.values()), whole)
+        ok('and as far from the other side as without the rule', nearest(got) >= 5.35, round(nearest(got), 2))
     print(f"\n{len(FAILS)} failed" if FAILS else '\nall ok')
     return 1 if FAILS else 0
 

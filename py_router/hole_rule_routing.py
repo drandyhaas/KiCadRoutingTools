@@ -122,6 +122,10 @@ class RoutedHoleRules:
             self._blind['groups'] = frozenset()
         if not reads & {'memberofsheet', 'memberofsheetorchildren'}:
             self._blind['sheet_name'] = None
+        # (the sides of the board's isolation barriers, {net: side}: `_others`)
+        from domains import domains
+        sides = domains(pcb_data) if self.walk and getattr(pcb_data, 'footprints', None) else ()
+        self._side = sides.at if len(sides) > 1 else {}
         self._net_key: Dict[int, tuple] = {}
         groups: Dict[tuple, list] = {}
         for nid, net in sorted((getattr(pcb_data, 'nets', None) or {}).items()):
@@ -131,7 +135,7 @@ class RoutedHoleRules:
             it = dr.item_for_net(int(nid), 'track')
             key = (dr.memberships.get(nid, frozenset()), dr.effective_class(nid),
                    tuple(_eval3(n, it, it, None, self.ctx) for n in atoms),
-                   match_dp_suffix(name)[::2] if coupled else None)
+                   match_dp_suffix(name)[::2] if coupled else None, self._side.get(nid))
             self._net_key[int(nid)] = key
             g = groups.setdefault(key, [])
             if len(g) < 2:
@@ -164,11 +168,16 @@ class RoutedHoleRules:
 
     def _others(self, own: int, groups=None):
         """One net of each group other than ``own``: a group reads alike to
-        the rules, and two different nets never compare equal by net."""
-        for g in (self.groups if groups is None else groups).values():
-            nid = g[0] if g[0] != own else (g[1] if len(g) > 1 else None)
-            if nid is not None:
-                yield nid
+        the rules, and two different nets never compare equal by net. NONE OF
+        ANOTHER SIDE of an isolation barrier where its own side has another
+        (what stands on no side counts to the first, the largest): a rule that
+        keeps the mains' ten nets 5 mm off all others would close 5 mm round
+        every hole to every net, on one map for them all. The sides are kept
+        apart as their copper is, by `net_keepouts.derive_other_sides`. Not so
+        among the nets of one part (``groups``): the fan-out of an isolator lays
+        both sides at once and has nothing else that keeps them apart."""
+        every = [g[0] if g[0] != own else g[1] for g in (self.groups if groups is None else groups).values() if g[0] != own or len(g) > 1]
+        return [n for n in every if groups is not None or self._side.get(n, 0) == self._side.get(own, 0)] or every
 
     def _decide(self, a, b, layer):
         from design_rules import rule_may_match
@@ -289,9 +298,9 @@ class RoutedHoleRules:
         mk = ('new', kind, None if among is None else frozenset(among))
         if mk in self._memo:
             return self._memo[mk]
-        groups = self.groups
+        groups, part = self.groups, None
         if among is not None:
-            groups = {}
+            groups = part = {}
             for nid in sorted(among):
                 if nid in self._net_key:
                     groups.setdefault(self._net_key[nid], []).append(nid)
@@ -302,7 +311,7 @@ class RoutedHoleRules:
             for layer in self.layers:
                 if layer not in self._new_via_reps():
                     continue
-                for b in self._others(a, groups):
+                for b in self._others(a, part):
                     got = self._decide(self._copper(b, layer, kind), hole, layer)
                     if got is not None and (best is None or got > best):
                         best = got
@@ -467,7 +476,8 @@ def mark_honoured(rules, pcb_data) -> None:
                 or r.honoured or 'unknown' in str(ast)):
             continue
         r.honoured = (f"hole_clearance min {mn:g} mm: routed tracks and vias are kept "
-                      f"that far from the holes of other nets' vias and pads")
+                      f"that far from the holes of other nets' vias and pads"
+                      + (" on their side of the isolation barrier" if got._side else ''))
         if id(r) in got.positional:
             r.honoured += (", where its rule area binds them: by where each hole "
                            "stands, and wherever the copper a step lays may be in "
