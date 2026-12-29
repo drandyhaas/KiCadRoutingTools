@@ -19,8 +19,8 @@ layers here, on the board to ship. Nothing of the board changes but the order of
   beside a track no longer lowers it;
 - it stays ANTENNA_CLEAR away, on every layer, from the hull of a printed antenna (printed_antennas): ground beside or
   beneath it detunes it, and no check sees that;
-- on an outer layer it stays out of the field of an edge connector's contact fingers, as designers' pours do: the plated
-  strip there is bevelled and wiped by the socket;
+- on an outer layer it stays out of the field of a card edge's contact fingers, from their inner ends to the board's edge, as
+  designers' pours do (finger_strips): the edge there is bevelled, which lays copper bare just where the socket's springs pass;
 - it stays on its own side of the board's barriers (domains): a ground poured under an isolator and up to the other side's pins
   takes away the distance the isolator was bought for. The ground of each other side is poured there the same way; over a side
   that has none, a relay's contacts, the mains, nothing is;
@@ -155,11 +155,27 @@ def mask_cutouts(opened):
     return [shape_geom(*grow_shape(*pad_copper_shape(p), m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m))) for p, m in opened]
 
 
+def finger_strips(pcb):
+    """{outer layer: the field of its contact fingers, one shape}: what no pour lies in, of any net, on the face the fingers
+    stand on: from their inner ends to past the board's edge, the gaps between them too (net_keepouts.derive_finger_bands;
+    derive_contact_fingers for a plug whose fingers stand askew), and FINGER_RIM round it. Which parts are a card's edge says
+    the board's record, or their own pads and names. The inner layers are left as they are: designers run their planes on them
+    past most fingers (997 of 1570), and pour in front of 18 of 1776 on their own face"""
+    from shapely import union_all
+    from shapely.geometry import Polygon
+    from net_keepouts import derive_contact_fingers, derive_finger_bands
+    its = {}
+    for ko in [*derive_contact_fingers(pcb), *(k for k in derive_finger_bands(pcb) if k.get('finger_band') == 'column')]:
+        for layer in {'F.Cu', 'B.Cu'} & set(ko['layers']):
+            its.setdefault(layer, []).append(Polygon(ko['polygon']).buffer(FINGER_RIM, join_style=2))
+    return {layer: union_all(shapes) for layer, shapes in its.items()}
+
+
 def clear_of_openings(pcb, layer, net_id, outline, clearance, to_mask=0.0, holes=()):
     """([(outline, [cut-out])], the clearance it keeps): the pour OUTLINE of NET_ID, with the cut-outs HOLES, that stands on the outer LAYER while the
     board is routed, kept out of the openings of other nets' pads in the solder mask by the rule a pour laid last keeps
-    (mask_needs), and out of the drawn ones that such a pad stands in and the bare holes' (bared_drawings). OUTLINE itself
-    where nothing is cut. The gap between two cut-outs stays pour: it is a way of the net. Where they part the outline, each piece
+    (mask_needs), out of the drawn ones that such a pad stands in and the bare holes' (bared_drawings), and out of the field of
+    contact fingers (finger_strips). OUTLINE itself where nothing is cut. The gap between two cut-outs stays pour: it is a way of the net. Where they part the outline, each piece
     with a pad of the net in it, or, with a pad in none, the largest"""
     from shapely.geometry import MultiPoint, Polygon
     from shapely.ops import unary_union
@@ -168,6 +184,7 @@ def clear_of_openings(pcb, layer, net_id, outline, clearance, to_mask=0.0, holes
     keep, opened = mask_needs(pcb, layer, net_id, clearance, to_mask) if layer in ('F.Cu', 'B.Cu') else (clearance, [])
     off = mask_cutouts(opened) + [o.shape.buffer(_rim(pcb, o.grown, to_mask)) for o in board_drawn_openings(pcb)
                                   if o.layer == layer and (o.kind == 'land' or o.nets - {net_id})]
+    off += [g for on, g in finger_strips(pcb).items() if on == layer]
     if not off:
         return [(outline, list(holes))], keep
     left = Polygon(outline, [h for h in holes if len(h) > 2]).buffer(0).difference(unary_union(off))
@@ -316,10 +333,9 @@ class KeepOff:
         from domains import domains
         from fix_kicad_drc_settings import read_project_mask_clearance
         from kicad_writer import npth_slot_keepout_polygons
-        from net_keepouts import derive_contact_fingers
         self.pcb, self.board, self.bared = pcb, board, {}
         self.to_mask = read_project_mask_clearance(board) if board else 0.0
-        self.fingers = derive_contact_fingers(pcb)
+        self.fingers = finger_strips(pcb)
         self.sides, self.shut = domains(pcb, board or None), {}
         self.everywhere = [Polygon(p).buffer(0) for _ref, p in npth_slot_keepout_polygons(pcb, edge)] \
             + [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb)]
@@ -333,7 +349,6 @@ class KeepOff:
     def on(self, layer, net_id, clearance):
         """(the clearance a pour of NET_ID on LAYER keeps, CLEARANCE its own, [shape] it stays out of, [shape] that no cut-out
         beside it is run together with: round the tracks of declared impedance, and the other sides of the board's barriers)"""
-        from shapely.geometry import Polygon
         keep, off = clearance, list(self.everywhere)
         if layer in ('F.Cu', 'B.Cu'):
             keep, opened = mask_needs(self.pcb, layer, net_id, clearance, self.to_mask)
@@ -341,7 +356,7 @@ class KeepOff:
             if layer not in self.bared:
                 self.bared[layer] = bared_drawings(self.pcb, layer)
             off += [d for d, nets in self.bared[layer] if nets - {net_id}]
-            off += [Polygon(k['polygon']).buffer(FINGER_RIM, join_style=2) for k in self.fingers if layer in k['layers']]
+            off += [self.fingers[layer]] if layer in self.fingers else []
         return keep, off, beside_impedance(self.pcb, layer, self.board) + self.other_side(net_id)
 
 

@@ -1455,6 +1455,11 @@ it as well, for the way down beside a finger and in at its middle is no longer. 
 reached no other way, the last passes of a route step, which join what is still open, go there all
 the same, and nothing is reported.
 
+**No pour lies in that strip** on the fingers' own face, nor within half a millimetre of it: the one laid
+before the routing and those laid after it keep out (`pour_last.finger_strips`). Copper before a finger's
+tip is laid bare by the slant just where the spring comes over it. Of the 1776 fingers of 19 boards, their
+designers poured in front of 18. The inner layers keep their planes there, as designers' do.
+
 **The pads a spring pin presses on**, the target of a programming cable, are contacts too, wherever on
 the board they lie: no via of any net stands in one or on its rim, for its hole is just where the pin
 lands. KiCad has the pad type `connect` for them. The land round a screw's hole has the same type and
