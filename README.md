@@ -245,6 +245,11 @@ of a net no order of routing can close what walls it in. See
 plugin's **Auto › Autorouter** tab runs the same script on the open board. **Before you order a
 board it routed**, read [what it does not know](docs/utilities.md#deterministic-plan-router-autoroutepy):
 currents, isolated parts, high voltages and antennas are not told by the board file.
+Vias in pads are allowed by default: they are marked filled and capped in a KiCad 10 file and
+listed in a `FAB NOTE`, and the board must be ordered with that process. To order without it, pass
+`--same-net-pad-clearance 0.1` (mm), which keeps the vias a run places off the SMD pads of their
+own net, and check that no `FAB NOTE` is left. In the plugin, untick **Allow via-in-pad** for the
+steps you run tab by tab; the Autorouter tab does not read that box.
 
 **Option D: A hand-built chain (the manual / expert path)**
 

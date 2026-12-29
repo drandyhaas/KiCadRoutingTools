@@ -3233,6 +3233,13 @@ Options:
                      Leave out the step that matches the nets of a length rule
                      and of a DDR memory, and the two lines of a fast pair, on
                      the finished board (9.)
+  --same-net-pad-clearance MM
+                     Every step keeps its vias this far (edge to edge) from
+                     same-net SMD pads and paste openings: > 0 is no
+                     via-in-pad, -1 allows it even where the board has a
+                     clearance recorded. Without it the recorded value holds,
+                     and with none via-in-pad is allowed. The value is recorded
+                     with the output, never in the input's project (#581).
   --write-fill       Write the shipped board with its zones filled by KiCad's
                      own ZONE_FILLER (needs KiCad's python), so it reads no
                      phantom plane opens when opened or graded before a
