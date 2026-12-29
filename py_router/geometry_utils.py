@@ -701,6 +701,20 @@ def pad_copper(pad, grow=0.0, quad_segs=16):
     return g.buffer(r + grow, quad_segs=quad_segs) if r + grow > 0 else g
 
 
+def pad_in_eight(pad, grow=0.0):
+    """The eight-sided shape round a pad's copper and all within GROW mm of it, its sides at 45 degrees to one another and turned with the pad: on its straight sides no wider,
+    0.08 of the rounding at the corners. For the outline of a pour: drawn as round as the pads are, two pours cut out round a hundred pads each had 6,000 corners, and
+    KiCad, which goes through them pair by pair, took 37 s for every fill. A pad with an outline of its own keeps it, its arcs in few pieces"""
+    from shapely.geometry import Polygon
+    polys, r = pad_copper_core(pad)
+    if getattr(pad, 'polygons', None) or not polys:
+        return pad_copper(pad, 1.01 * grow + 0.005, quad_segs=6).simplify(0.005)
+    at = [math.radians((pad.rect_rotation or 0.0) + 45.0 * k) for k in range(9)]
+    far = [max(x * math.cos(a) + y * math.sin(a) for x, y in polys[0]) + r + grow for a in at]
+    return Polygon([((far[k] * math.sin(at[k + 1]) - far[k + 1] * math.sin(at[k])) * math.sqrt(2.0), (far[k + 1] * math.cos(at[k]) - far[k] * math.cos(at[k + 1])) * math.sqrt(2.0))
+                    for k in range(8)])
+
+
 # ...and as the rasters of the planes step take shapes, boxes, discs and capsules, a pad's copper and whatever lies beside it in its box.
 
 def pad_copper_shape(pad):

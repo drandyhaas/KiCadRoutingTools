@@ -149,11 +149,16 @@ def mask_needs(pcb, layer, net_id, clearance, to_mask=0.0):
     return kept, cut + alike_on_one_spot(pcb, layer, net_id, kept)
 
 
+def in_few_corners(shape, mm=0.005):
+    """SHAPE and no more than 2 x MM round it, in the few corners that takes: what a pour is cut out by. (A round opening is drawn with two hundred corners and more. KiCad
+    goes through the outlines of two pours of one layer pair by pair of their corners each time it fills them: with 6,000 each that was 37 s, and a chain fills twenty times)"""
+    return shape.buffer(mm, join_style=2).simplify(mm)
+
+
 def mask_cutouts(opened):
     """[shape] of the cut-outs round the pads OPENED (mask_needs')"""
-    from geometry_utils import pad_copper
-    # (0.5 % more than the opening: a circle is cut out as a polygon of 32 sides, its corners on the circle)
-    return [pad_copper(p, m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m), quad_segs=8) for p, m in opened]
+    from geometry_utils import pad_in_eight
+    return [pad_in_eight(p, m + 0.01) for p, m in opened]
 
 
 def finger_strips(pcb):
@@ -190,7 +195,7 @@ def clear_of_openings(pcb, layer, net_id, outline, clearance, to_mask=0.0, holes
     off += [g for on, g in finger_strips(pcb).items() if on == layer] + shut(pcb, net_id, edge)
     if not off:
         return [(outline, list(holes))], keep
-    left = Polygon(outline, [h for h in holes if len(h) > 2]).buffer(0).difference(unary_union(off))
+    left = Polygon(outline, [h for h in holes if len(h) > 2]).buffer(0).difference(in_few_corners(unary_union(off)))
     # (on an inner layer a net of flat pads stands nowhere yet: its vias come where its pads are)
     stands, anywhere = (MultiPoint([(p.global_x, p.global_y) for p in pcb.pads_by_net.get(net_id, ()) if every or pad_on_copper_side(p, layer)])
                         for every in (False, True))
@@ -404,7 +409,7 @@ def ground_zones(pcb, net_name, board='', keep_off=None):
         keep, off, beside = keep_off.on(layer, net_id, clearance)
         cut = unary_union(off + [pad_copper(p, SPOKE_REACH, quad_segs=8) for p in spokes])
         # (the ground between two such tracks is what a coplanar one is sized for: their cut-outs are not run together)
-        left = sheet.difference(unary_union([cut, cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2), *beside]))
+        left = sheet.difference(unary_union([in_few_corners(unary_union([cut, cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2)])), *beside]))
         for part in getattr(left, 'geoms', [left]):
             # (a pour that touches nothing of its net KiCad keeps whole, floating)
             if part.intersects(stands):

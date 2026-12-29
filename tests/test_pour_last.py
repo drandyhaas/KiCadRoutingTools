@@ -28,7 +28,9 @@ copper. Three blocks drawn in the mask of the front, one over S's track, one 0.3
 10. out of the free end of a part whose description says radio, its body 6 mm past its pads on one side; not where the board has
    a rule area there, which says how much, and not without the words;
 11. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
-   step fails, the board as it was.
+   step fails, the board as it was;
+12. what it is cut out by has few corners, for KiCad goes through the outlines of two pours pair by pair of them: eight round a
+   pad, those that 5 um asks for round a drawn opening, and never less than the opening.
 """
 import contextlib
 import io
@@ -232,6 +234,19 @@ def main():
                              grade=lambda board, before=None, grade=grade: grade, end_step=lambda **kw: ended.append(kw))
         got = AP.pour_ground(ch, {'grounds': ['GND'], 'via': 0.45, 'drill': 0.2}, 'old', was)
         check(f'11. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
+    from geometry_utils import pad_copper, pad_in_eight
+    from pour_last import in_few_corners
+    pad = lambda **kw: SimpleNamespace(**{**dict(global_x=3.0, global_y=4.0, size_x=1.6, size_y=0.9, shape='roundrect', roundrect_rratio=0.25, rect_rotation=0.0, polygons=None,  # noqa: E731
+                                                 pad_type='smd', drill=0.0), **kw})
+    its = {'round-cornered': pad(), 'turned': pad(rect_rotation=30.0), 'oval': pad(shape='oval'), 'round': pad(shape='circle', size_x=0.9), 'square': pad(shape='rect')}
+    got = {k: (pad_in_eight(p, 0.1), pad_copper(p, 0.1, quad_segs=64)) for k, p in its.items()}
+    check("12. a pad's cut-out has eight corners, on its straight sides no wider than it is for, and all of that inside",
+          all(len(a.exterior.coords) == 9 and g.difference(a).area < 1e-9 for a, g in got.values()) and all(max(abs(u - v) for u, v in zip(a.bounds, g.bounds)) < 1e-6
+              for k, (a, g) in got.items() if k != 'turned') and got['round'][0].area < 1.06 * got['round'][1].area, f"{ {k: (len(a.exterior.coords) - 1, round(a.area / g.area, 3)) for k, (a, g) in got.items()} }")
+    many = shapely.union_all([shapely.Point(x, 0).buffer(2, quad_segs=64) for x in (0, 3, 9)])
+    few = in_few_corners(many)
+    check('12. ...and one round drawings few, never nearer to them and no more than 10 um off', few.contains(many) and many.buffer(0.0102).contains(few)
+          and shapely.get_num_coordinates(few) * 4 < shapely.get_num_coordinates(many), f'{shapely.get_num_coordinates(many)} corners, now {shapely.get_num_coordinates(few)}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
