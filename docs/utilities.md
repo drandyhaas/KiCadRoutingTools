@@ -3688,8 +3688,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    filled again by every step that asks what it joins; laid when the last track
    is there it is filled once. No track, via or pour changes. It keeps out of the
    openings of other nets' pads in the solder mask, off milled slots, off tracks
-   of declared impedance and off the lines of antennas, out of a card edge's contact fingers, on
-   its own side of an isolation barrier (the ground of the other side is poured there the same way:
+   of declared impedance and off the lines of antennas, out of a card edge's contact fingers, before
+   the rows of holes the board is to be broken along
+   ([A pour ends where the board is to be broken](route-plane.md#a-pour-ends-where-the-board-is-to-be-broken)),
+   on its own side of an isolation barrier (the ground of the other side is poured there the same way:
    [A pour stays on its side of a barrier](route-plane.md#a-pour-stays-on-its-side-of-a-barrier))
    and, on every layer, 2 mm away from a printed antenna: copper a part draws that reaches 8 mm
    and more from its pads and fills half of its hull at most (the pour's

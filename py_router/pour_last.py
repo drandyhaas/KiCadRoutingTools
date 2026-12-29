@@ -21,6 +21,8 @@ layers here, on the board to ship. Nothing of the board changes but the order of
   beneath it detunes it, and no check sees that;
 - on an outer layer it stays out of the field of a card edge's contact fingers, from their inner ends to the board's edge, as
   designers' pours do (finger_strips): the edge there is bevelled, which lays copper bare just where the socket's springs pass;
+- it ends at the rows of holes the board is to be broken along (break_lines), but for a net with something beyond them: what lies
+  across is torn there and stands bare on the broken edge, layer over layer;
 - it stays on its own side of the board's barriers (domains): a ground poured under an isolator and up to the other side's pins
   takes away the distance the isolator was bought for. The ground of each other side is poured there the same way; over a side
   that has none, a relay's contacts, the mains, nothing is;
@@ -174,28 +176,32 @@ def finger_strips(pcb):
     return {layer: union_all(shapes) for layer, shapes in its.items()}
 
 
-def clear_of_openings(pcb, layer, net_id, outline, clearance, to_mask=0.0, holes=()):
-    """([(outline, [cut-out])], the clearance it keeps): the pour OUTLINE of NET_ID, with the cut-outs HOLES, that stands on the outer LAYER while the
-    board is routed, kept out of the openings of other nets' pads in the solder mask by the rule a pour laid last keeps
-    (mask_needs), out of the drawn ones that such a pad stands in and the bare holes' (bared_drawings), and out of the field of
-    contact fingers (finger_strips). OUTLINE itself where nothing is cut. The gap between two cut-outs stays pour: it is a way of the net. Where they part the outline, each piece
-    with a pad of the net in it, or, with a pad in none, the largest"""
+def clear_of_openings(pcb, layer, net_id, outline, clearance, to_mask=0.0, holes=(), edge=0.0):
+    """([(outline, [cut-out])], the clearance it keeps): the pour OUTLINE of NET_ID, with the cut-outs HOLES, that stands on LAYER while the
+    board is routed. On an outer one it is kept out of the openings of other nets' pads in the solder mask by the rule a pour laid
+    last keeps (mask_needs), out of the drawn ones that such a pad stands in and the bare holes' (bared_drawings), and out of the
+    field of contact fingers (finger_strips); on every layer it ends where the board is to be broken (break_lines), by EDGE, the
+    board-edge clearance. OUTLINE itself where nothing is cut. The gap between two cut-outs stays pour: it is a way of the net. Where
+    they part the outline, each piece with a pad of the net in it, or, with a pad in none, the largest"""
     from shapely.geometry import MultiPoint, Polygon
     from shapely.ops import unary_union
+    from break_lines import shut
     from mask_artwork import board_drawn_openings
     from paste_apertures import pad_on_copper_side
     keep, opened = mask_needs(pcb, layer, net_id, clearance, to_mask) if layer in ('F.Cu', 'B.Cu') else (clearance, [])
     off = mask_cutouts(opened) + [o.shape.buffer(_rim(pcb, o.grown, to_mask)) for o in board_drawn_openings(pcb)
                                   if o.layer == layer and (o.kind == 'land' or o.nets - {net_id})]
-    off += [g for on, g in finger_strips(pcb).items() if on == layer]
+    off += [g for on, g in finger_strips(pcb).items() if on == layer] + shut(pcb, net_id, edge)
     if not off:
         return [(outline, list(holes))], keep
     left = Polygon(outline, [h for h in holes if len(h) > 2]).buffer(0).difference(unary_union(off))
-    stands = MultiPoint([(p.global_x, p.global_y) for p in pcb.pads_by_net.get(net_id, ()) if pad_on_copper_side(p, layer)])
+    # (on an inner layer a net of flat pads stands nowhere yet: its vias come where its pads are)
+    stands, anywhere = (MultiPoint([(p.global_x, p.global_y) for p in pcb.pads_by_net.get(net_id, ()) if every or pad_on_copper_side(p, layer)])
+                        for every in (False, True))
     parts = [g for g in getattr(left, 'geoms', [left]) if not g.is_empty]
     ring = lambda r: [(round(x, 4), round(y, 4)) for x, y in list(r.coords)[:-1]]        # noqa: E731
-    return [(ring(g.exterior), [ring(r) for r in g.interiors])
-            for g in [g for g in parts if g.intersects(stands)] or [max(parts, key=lambda g: g.area)]], keep
+    with_pads = [g for g in parts if g.intersects(stands)] or [g for g in parts if g.intersects(anywhere)]
+    return [(ring(g.exterior), [ring(r) for r in g.interiors]) for g in with_pads or [max(parts, key=lambda g: g.area)]], keep
 
 
 def printed_antennas(pcb):
@@ -336,7 +342,7 @@ class KeepOff:
         from domains import domains
         from fix_kicad_drc_settings import read_project_mask_clearance
         from kicad_writer import npth_slot_keepout_polygons
-        self.pcb, self.board, self.bared = pcb, board, {}
+        self.pcb, self.board, self.bared, self.edge, self.torn = pcb, board, {}, edge, {}
         self.to_mask = read_project_mask_clearance(board) if board else 0.0
         self.fingers = finger_strips(pcb)
         self.sides, self.shut = domains(pcb, board or None), {}
@@ -352,7 +358,10 @@ class KeepOff:
     def on(self, layer, net_id, clearance):
         """(the clearance a pour of NET_ID on LAYER keeps, CLEARANCE its own, [shape] it stays out of, [shape] that no cut-out
         beside it is run together with: round the tracks of declared impedance, and the other sides of the board's barriers)"""
-        keep, off = clearance, list(self.everywhere)
+        from break_lines import shut
+        if net_id not in self.torn:
+            self.torn[net_id] = shut(self.pcb, net_id, self.edge)
+        keep, off = clearance, self.everywhere + self.torn[net_id]
         if layer in ('F.Cu', 'B.Cu'):
             keep, opened = mask_needs(self.pcb, layer, net_id, clearance, self.to_mask)
             off += mask_cutouts(opened)

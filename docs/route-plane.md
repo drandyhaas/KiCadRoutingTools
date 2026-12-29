@@ -395,6 +395,18 @@ have their way back on their own side.
 
 The tracks are not kept apart by it. On a board with a barrier, look at them.
 
+#### A pour ends where the board is to be broken
+
+Tabs hold a board in its panel, or two parts of it together, and a row of small holes across each says where
+it breaks. Copper across the row is torn there and stands bare on the broken edge: a supply beside the
+ground, layer over layer. So every pour that is laid here, before the routing or after it, ends at the row by
+the board-edge clearance, on every layer, if its net has nothing beyond. A net with pads on both sides keeps
+its way over the tabs: it would stand open otherwise, and many such parts are never broken off.
+
+No setting tells it, the holes do (`break_lines.py`): unplated ones, or circles cut out of the board, at most
+1 mm wide, that lead in a line from one edge of the board to another with no bridge between longer than two of
+them are wide. Tracks are not kept off the row.
+
 #### Sharing a layer with another net's pour
 
 A pour belonging to a **different net** on the target layer used to abort the run
