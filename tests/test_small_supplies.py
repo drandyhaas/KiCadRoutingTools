@@ -148,6 +148,9 @@ def rows():
         ('CHOSEN', True, 'three ways to three supplies and nothing else', bridge('D', 'CHOSEN', '+3V3') + bridge('D', 'CHOSEN', 'V1P8_A') + bridge('SW', 'CHOSEN', 'CORE')),
         ('POSTED', True, 'a terminal by the reference X, and a jumper', bridge('X', 'POSTED', 'GND') + bridge('JP', 'POSTED', '+3V3')),
         ('OPTION', False, 'a terminal behind 0 ohms', bridge('J', 'OPTION', 'GND') + res('+3V3', 'OPTION', '0R')),
+        ('SENSE1_P', True, 'behind 0.01 ohm over which a chip reads the current, with a name of a signal', bridge('L', 'CHOPPED', 'SENSE1_P', '10u') + res('SENSE1_P', '+3V3', 'R010')
+         + chip(('SENSE1_P', 'IN+', 'input'), ('+3V3', 'IN-', 'input'))),
+        ('UNLOADED', False, "the same with nothing on it but the chip's pin", res('UNLOADED', '+3V3', 'R010') + chip(('UNLOADED', 'IN+', 'input'), ('+3V3', 'IN-', 'input'))),
         ('STRAP', False, "an option's strap", bridge('JP', 'STRAP', '+3V3') + chip(('STRAP', 'CFG0', 'input'))),
         ('BUTTON', False, 'a push button on a connector', bridge('SW', 'BUTTON', '+3V3') + bridge('J', 'BUTTON', 'SDA')),
         ('LAMP', False, 'a diode behind a resistor', bridge('D', 'LAMP', '+3V3') + res('LAMP', 'LIT', '330')),
@@ -182,6 +185,10 @@ def rows():
         ('CONTACT', 'output', "a relay's contact and a terminal", bridge('J', 'CONTACT', 'GND') + part(ref('K'), 'Relay_THT:synth', 'synth', 20, 15, [
             (str(k + 1), n, '', k, 0, 1.0, 1.0) for k, n in enumerate(('CONTACT', 'COMMON', 'OPEN'))])),
         ('ISENSE', 'output', "a chip's pin and 0.1 ohm to ground", chip(('ISENSE', 'ISENA', 'input')) + res('ISENSE', 'GND', '0R1')),
+        ('BRIDGE_B', 'output', "a driver's pin and 0.05 ohm to ground, read over a filter", chip(('BRIDGE_B', 'BRB', 'output'), ('FILTERED', 'SRB', 'input')) + res('BRIDGE_B', 'GND', '0R050 0.5W')
+         + res('BRIDGE_B', 'FILTERED', '100') + cap('FILTERED')),
+        ('TAPPED', False, 'the same with 1k to ground: a divider', chip(('TAPPED', 'REFB', 'output'), ('DIVIDED', 'SRB', 'input')) + res('TAPPED', 'GND', '1k') + res('TAPPED', 'DIVIDED', '100') + cap('DIVIDED')),
+        ('GLOWS', 'output', "an LED's current, read over 0.2 ohm to ground", bridge('D', 'GLOWS', '+3V3', 'LED') + chip(('GLOWS', 'FB', 'input')) + res('GLOWS', 'GND', '0R2')),
         ('MOT_1', 'output', "a plug without a ground, all of it one chip's outputs", chip(('MOT_1', 'U', 'output'), ('MOT_2', 'V', 'output')) + bridge('J', 'MOT_1', 'MOT_2')),
         ('MOT_2', 'output', 'its other line', ''),
         ('RS485_A', False, "the same, a field bus's by its name", chip(('RS485_A', '', ''), ('RS485_A', '', ''), ('RS485_B', '', ''), ('RS485_B', '', '')) + bridge('J', 'RS485_A', 'RS485_B')),
@@ -244,7 +251,7 @@ def main():
         said = 'output' if net in a['outputs'] else net in a['supplies']
         ok(f"1. {net}: {what}{'' if yes else ': none'}", said == yes, a['outputs'].get(net) or a['supplies'].get(net, ''))
     ok('1. in series: the lines of that kind and no other', {n for n in signs.feeds if n != 'JACK'} == {
-        'FRONT', 'OUTSIDE', 'INSIDE', 'SUNNY', 'GUARDED', 'METERED', 'GAUGED', 'CHOSEN', 'POSTED', 'WIRED', 'MAINS1', 'MAINS2'}, str(signs.feeds))
+        'FRONT', 'OUTSIDE', 'INSIDE', 'SUNNY', 'GUARDED', 'METERED', 'GAUGED', 'CHOSEN', 'POSTED', 'WIRED', 'MAINS1', 'MAINS2', 'SENSE1_P'}, str(signs.feeds))
     ok('1. not sure, and named with what speaks against it', set(signs.unsure) >= {'EITHER'} and re.fullmatch(
         r'D\d+ leads to \+3V3, but U\d+ stands on it', signs.unsure['EITHER']), str(signs.unsure))
     supplies, outputs = ({n for n, yes, _w, _p in table if yes == kind} for kind in (True, 'output'))

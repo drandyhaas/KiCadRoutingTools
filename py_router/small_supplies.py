@@ -30,7 +30,10 @@ the supplies outwards, part by part, whatever number of pads the net has:
     brings the current, a connector, a battery or the next part in series, and NOTHING A SIGNAL HAS: no chip's pin but a
     supply's, no gate, no larger resistor, no LED, no row of such parts as a keyboard's. One that has both is left as it was,
     and named: `NetSigns.unsure`.
-  * no RESISTOR, one of 0 ohms neither: it stands before an option as often as before a load.
+  * no RESISTOR, one of 0 ohms neither: it stands before an option as often as before a load. But ONE THAT A CHIP READS A CURRENT
+    OVER (`_read`: sense_lines, by its value and the chip's two pins on it, or the board's record): what comes in at its one end
+    goes out at the other, whatever the two nets are called, a load's current as well as a supply's. (Of 24 nets on 10 boards
+    that nothing else told designers pour 22 and draw one wide; the last has nothing but the chip's pin on it.)
 
 WHAT ONE PART OR THE NAME GIVES AWAY (`_sources`): a battery's pole; a plug's supply pin with something on the net that takes it
 or passes it on; a capacitor of BULK_FARADS and more to a ground behind what brings a current, with nothing of a signal's
@@ -355,6 +358,30 @@ def _feeds(pcb, supplies, leave, stands, says, gives, named):
     return out, unsure
 
 
+def _read(pcb, stands):
+    """{resistor: (the chip, {net id: the parts there that bring the current or take it})} of those a chip reads a current over (sense_lines.over_resistors). One with an end where
+    nothing does but the pins that read and what stands beside them is left out: no current runs through it"""
+    from sense_lines import over_resistors
+    out = {}
+    for row in over_resistors(pcb, stands.ground):
+        part, reads = row['part'], {row['part'], *(row.get('series') or ()), *((row['chip'], str(n)) for n in row['pins'])}
+        on = {i: sorted({p.component_ref for p in pcb.pads_by_net.get(i, ()) if not {p.component_ref, (p.component_ref, str(p.pad_number))} & reads
+                         and (stands.carries(p) or stands.role.get(p.component_ref) == 'led')}) for i in stands.nets_of.get(part, ())}
+        if len(on) == 2 and all(on.values()):
+            out[part] = row['chip'], on
+    return out
+
+
+def _beyond(read, known, but):
+    """{net id: (the resistor, its chip, the net it comes from)} of the nets that the resistors READ (_read) join to those KNOWN (net ids), one after the other; BUT: none of these"""
+    out, new = {}, True
+    while new:
+        new = {i: (ref, chip, j) for ref, (chip, on) in read.items() for i in on for j in on
+               if j != i and (j in known or j in out) and i not in known and i not in out and i not in but}
+        out.update(new)
+    return out
+
+
 def _outputs(pcb, supplies, leave, legs, stands):
     """{net id: why} of the nets that carry A LOAD'S CURRENT and are no supply, because a power switch drives them. SUPPLIES (net ids),
     LEAVE, STANDS: as _feeds has them; LEGS: the names of the nets taken for a leg of a differential pair"""
@@ -546,9 +573,25 @@ def small_supplies(pcb, signs, roles, legs=frozenset()):
     known = {i for i, n in pcb.nets.items() if n.name in out or roles.get(n.name, ('',))[0] == 'supply'}
     sources = _sources(pcb, known, leave, legs, stands, says, signal, lines is None)
     known |= sources.keys()
-    feeds, unsure = _feeds(pcb, known, leave, stands, says, gives, named) if lines is None else (
-        {i: why for i, why in by_record(lines).items() if i not in known}, {})
+    read, reads = _read(pcb, stands), {}
+    left, name = {i for i, n in pcb.nets.items() if n.name in leave} | ground, lambda i: pcb.nets[i].name
+    while True:
+        feeds, unsure = _feeds(pcb, known, leave, stands, says, gives, named) if lines is None else (
+            {i: why for i, why in by_record(lines).items() if i not in known}, {})
+        more = _beyond(read, known | feeds.keys(), left) if lines is None else {}
+        if not more:
+            break
+        known |= more.keys()
+        reads.update({i: f'in series with {name(j)} through {ref}, over which {chip} reads the current' for i, (ref, chip, j) in more.items()})
+    feeds.update(reads)
     outputs = _outputs(pcb, known | feeds.keys(), leave, legs, stands) if stages is None else by_record(stages)
+    if stages is None:
+        # (from a ground or another output through such a resistor, and what has neither at its other end)
+        rest = known | feeds.keys() | left - ground
+        for i, (ref, chip, j) in _beyond(read, outputs.keys() | ground, rest).items():
+            outputs[i] = f'the current of {read[ref][1][i][0]} runs on through {ref}, over which {chip} reads it'
+        outputs.update({i: f'the current of {on[i][0]} runs on through {ref}, over which {chip} reads it' for ref, (chip, on) in read.items() for i in on
+                        if i not in outputs and i not in rest | ground})
     signs.sources, signs.feeds, signs.unsure, signs.outputs = (
         {pcb.nets[i].name: why for i, why in found.items()} for found in (sources, feeds, {i: why for i, why in unsure.items() if i not in outputs}, outputs))
     signs.recorded = {kind: found.by for kind, found in (('supply_line', lines), ('power_output', stages)) if found is not None}
@@ -559,5 +602,5 @@ def small_supplies(pcb, signs, roles, legs=frozenset()):
     carry = lambda i: [kind for _ref, kind, _far, _here in stands.on(i) if kind != 'signal']                                        # noqa: E731
     signs.carried = {n.name for i, n in pcb.nets.items() if i and n.name and len(pcb.pads_by_net.get(i, ())) == 2 and len(carry(i)) == 2}
     signs.lines = {pcb.nets[i].name for i in {*sources, *feeds} for kinds in [carry(i)] if len(kinds) == 2 or len(kinds) > 1 and 'chip' not in kinds} | {
-        pcb.nets[i].name for i in outputs}
+        pcb.nets[i].name for i in {*outputs, *reads}}
     return out

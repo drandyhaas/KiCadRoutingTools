@@ -1540,6 +1540,7 @@ class NetSigns:
 
     def __init__(self, pcb_data):
         from kicad_parser import non_aperture_pads
+        from small_supplies import passes_on
         self.grounds = board_grounds(pcb_data)
         self.caps, self.resistors, self.coils, self.chips = {}, {}, {}, set()
         self.sources, self.feeds, self.unsure, self.outputs, self.recorded, self.carried, self.lines = {}, {}, {}, {}, {}, set(), set()
@@ -1556,7 +1557,8 @@ class NetSigns:
             for a, b in (sorted(nets), sorted(nets, reverse=True)):
                 if re.match(r'C\d', ref) and b in self.grounds and a not in self.grounds:
                     self.caps[a] = self.caps.get(a, 0) + 1
-                elif re.match(r'R\d', ref):
+                # (no divider has one that a current is measured by)
+                elif re.match(r'R\d', ref) and not passes_on(fp):
                     self.resistors.setdefault(a, set()).add(b)
 
     def reference(self, net):

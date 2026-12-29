@@ -3902,7 +3902,9 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
   one (never a resistor), where a connector, a battery or the next such part
   brings the current and nothing on it is a signal's (a chip's pin, a gate, a
   larger resistor, an LED, a keyboard's row). One that has both stays at a
-  signal's width, and `autoroute.py` names it. And one part, or the name, can
+  signal's width, and `autoroute.py` names it. The one resistor that does join
+  two nets is one a chip [reads a current over](current-sense-lines.md): both
+  carry that current, whatever they are called. And one part, or the name, can
   give a supply away from 2 pads on: a battery's pole, a rectifier's `+`; a
   socket's supply pin (`VBUS`) with something that takes it; a capacitor of 4.7
   uF and more to a ground behind a terminal or a part in series, with nothing of
@@ -3917,8 +3919,8 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
   is a net with a load on it -- a plug, a coil, a part of two nets of no known
   kind -- that a transistor switches to a supply or a ground, that several
   output pins of one chip drive, or one called `OUT`, or whose current runs on
-  through a resistor of one ohm at most; a relay's coil or contact; the net
-  behind a driver's coil; two transistors back to back; and the lines of a plug
+  through a resistor of one ohm at most, or is read over one; a relay's coil or
+  contact; the net behind a driver's coil; two transistors back to back; and the lines of a plug
   that has neither a ground nor a supply and is driven by one chip's outputs
   alone. No gate stands on it, a signal's pin only beside such a resistor or in
   a half bridge, and no small capacitor leads from it to another part: that
@@ -3932,8 +3934,9 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
   they are told by the circuit, as above, and `autoroute.py` says so in a line
   of its own.
 - **A reference** (`VREF`), by its parts, never by its name: a divider feeds it
-  (a resistor to a ground, one to a net with a capacitor, no other and no
-  coil), or half its pins on chips are reference pins by their function. It
+  (a resistor to a ground, one to a net with a capacitor, both of more than an
+  ohm, no other and no coil), or half its pins on chips are reference pins by
+  their function. It
   carries no current: it is no power net and gets neither a pour nor a supply's
   width.
 
