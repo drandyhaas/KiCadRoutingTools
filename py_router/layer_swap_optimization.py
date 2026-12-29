@@ -10,6 +10,7 @@ The goal is to minimize the number of vias needed by swapping stubs to compatibl
 """
 from __future__ import annotations
 
+import math
 from typing import List, Dict, Set, Tuple, Optional
 from dataclasses import dataclass
 
@@ -368,6 +369,331 @@ def _validate_single_ended_swap(
     return True
 
 
+def _end_of(info, end: str) -> Tuple:
+    """(its layer, the other end's layer, its endpoints, the pair) for one end,
+    'source' or 'target', of a pair's (src_layer, tgt_layer, sources, targets, pair)."""
+    src_layer, tgt_layer, sources, targets, pair = info
+    if end == 'source':
+        return src_layer, tgt_layer, sources, pair
+    return tgt_layer, src_layer, targets, pair
+
+
+def _pad_vias_said(vias) -> str:
+    return f", added {len(vias)} pad via(s)" if vias else ""
+
+
+class _PairSwaps:
+    """The stubs of the diff pairs while they are moved from layer to layer.
+
+    Every way of moving them is written once, for the source end and the target
+    end alike: against another pair's stubs (`trade`), alone (`solo`), alone once
+    a single-ended net has made room (`after_a_blocker`), and from a bare target
+    pad (`bare_pads`). Each returns whether the pair was moved, and keeps the
+    board, the two books of what stands on which layer, and the lists of what
+    was laid.
+    """
+
+    def __init__(self, pcb_data, config, can_swap_to_top_layer, stubs_by_layer,
+                 endpoints_by_layer, modifications, vias, segments, probe_obstacles,
+                 bare_pad_swaps):
+        self.pcb_data = pcb_data
+        self.config = config
+        self.can_swap_to_top_layer = can_swap_to_top_layer
+        self.stubs_by_layer = stubs_by_layer
+        self.endpoints_by_layer = endpoints_by_layer
+        self.modifications = modifications
+        self.vias = vias
+        self.segments = segments
+        self.probe_obstacles = probe_obstacles
+        self.bare_pad_swaps = bare_pad_swaps
+        self.done = set()       # the pairs moved so far
+
+    def stubs_at(self, pair, ends, layer) -> Tuple:
+        """The pair's P and N stub at one end; None for one there is none of."""
+        end = ends[0]
+        return (get_stub_info(self.pcb_data, pair.p_net_id, end[5], end[6], layer),
+                get_stub_info(self.pcb_data, pair.n_net_id, end[7], end[8], layer))
+
+    def may_go(self, stubs, layer) -> bool:
+        """Not onto F.Cu where the run keeps it free, but for stubs at the edge
+        of a BGA."""
+        return (self.can_swap_to_top_layer or layer != 'F.Cu'
+                or any(is_edge_stub(s.pad_x, s.pad_y, self.config.bga_exclusion_zones)
+                       for s in stubs))
+
+    def valid(self, stubs, layer, partner=None, partner_nets=()) -> Tuple[bool, str]:
+        return validate_swap(
+            stubs[0], stubs[1], layer, self.stubs_by_layer, self.pcb_data, self.config,
+            swap_partner_name=partner, swap_partner_net_ids=set(partner_nets),
+            stub_endpoints_by_layer=self.endpoints_by_layer)
+
+    def lay(self, moves, first=None) -> Optional[List]:
+        """Lay each (stub, layer) of `moves`. Returns the pad vias that took, or
+        None with everything taken back where they do not fit beside each other
+        even at the fab's floor (#277, #299). `first`: the (vias, modifications)
+        of a net already moved out of the way, kept or taken back with the rest
+        -- recorded before that, the via of a move taken back again shipped as a
+        duplicate (#221)."""
+        first_vias, first_mods = first or ([], [])
+        vias, mods = [], []
+        for stub, layer in moves:
+            new_vias, new_mods = apply_stub_layer_switch(self.pcb_data, stub, layer,
+                                                         self.config, debug=False)
+            vias += new_vias
+            mods += new_mods
+        if not _swap_vias_fit_or_shrink(self.pcb_data, first_vias + vias, self.config):
+            revert_stub_layer_switch(self.pcb_data, mods, vias)
+            if first:
+                revert_stub_layer_switch(self.pcb_data, first_mods, first_vias)
+            return None
+        self.modifications.extend(first_mods + mods)
+        self.vias.extend(first_vias + vias)
+        return vias
+
+    def moved(self, name, stubs, old, new) -> None:
+        """Note the pair as done and its stubs on their new layer."""
+        for book, what in ((self.stubs_by_layer, stubs[0].segments + stubs[1].segments),
+                           (self.endpoints_by_layer, [(s.x, s.y) for s in stubs])):
+            if old in book:
+                book[old] = [entry for entry in book[old] if entry[0] != name]
+            book.setdefault(new, []).append((name, what))
+        self.done.add(name)
+
+    def trade(self, name, info, other, other_info, end) -> Optional[bool]:
+        """Two pairs change layers at one end. None where that may not be, False
+        where it may but the pad vias do not fit."""
+        here, there, ends, pair = _end_of(info, end)
+        _, _, other_ends, other_pair = _end_of(other_info, end)
+        ours = self.stubs_at(pair, ends, here)
+        theirs = self.stubs_at(other_pair, other_ends, there)
+        if not all(ours + theirs):
+            return None
+        if not self.may_go(ours, there) or not self.may_go(theirs, here):
+            return None
+        what = f"{end.capitalize()} swap"
+        valid, reason = self.valid(ours, there, other,
+                                   (other_pair.p_net_id, other_pair.n_net_id))
+        if valid:
+            valid, reason = self.valid(theirs, here, name, (pair.p_net_id, pair.n_net_id))
+        if not valid:
+            print(f"    {what} validation failed for {name}: {reason}")
+            return None
+        vias = self.lay([(ours[0], there), (ours[1], there), (theirs[0], here), (theirs[1], here)])
+        if vias is None:
+            print(f"    {what} skipped for {name}: pad vias overlap, can't shrink to fab floor")
+            return False
+        self.moved(name, ours, here, there)
+        self.moved(other, theirs, there, here)
+        print(f"  {what}: {name} ({here}->{there}) <-> {other} ({there}->{here})"
+              f"{_pad_vias_said(vias)}")
+        return True
+
+    def partner(self, name, info, all_info, end) -> Optional[str]:
+        """The pair whose stubs at the same end lie on the other end's layer, over
+        ours, and that needs a via itself: one that needs none would after it."""
+        here, there, ends, pair = _end_of(info, end)
+        stubs = self.stubs_at(pair, ends, here)
+        if not all(stubs):
+            return None
+        # (no pair's nets left out: every net with a track over ours there)
+        nets = set(_find_blocking_single_ended_nets(*stubs, there, self.pcb_data, set()))
+        for other, other_info in all_info.items():
+            other_here, other_there, other_ends, other_pair = _end_of(other_info, end)
+            if (other != name and other_here == there != other_there
+                    and nets & {other_pair.p_net_id, other_pair.n_net_id}
+                    and all(self.stubs_at(other_pair, other_ends, there))):
+                return other
+        return None
+
+    def solo(self, name, info, end, again="") -> bool:
+        """The pair's stubs at one end go to the other end's layer. `again` names
+        the round of a later try, which says only what it moves."""
+        here, there, ends, pair = _end_of(info, end)
+        what = f"Solo {end} switch{again}"
+        stubs = self.stubs_at(pair, ends, here)
+        if not all(stubs):
+            return end == 'target' and not again and self.bare_pads(name, info, stubs)
+        if not self.may_go(stubs, there):
+            reason = "would move to F.Cu (top layer)"
+        else:
+            valid, reason = self.valid(stubs, there)
+            if valid:
+                vias = self.lay([(stub, there) for stub in stubs])
+                if vias is not None:
+                    self.moved(name, stubs, here, there)
+                    print(f"  {what}: {name} ({here}->{there}){_pad_vias_said(vias)}")
+                    return True
+                reason = "pad vias overlap, can't shrink to fab floor"
+        if not again:
+            print(f"    {what} skipped for {name}: {reason}")
+        return False
+
+    def after_a_blocker(self, name, info, end, pair_net_ids) -> bool:
+        """The pair's stubs at one end go to the other end's layer once a
+        single-ended net in their way there has gone to a third one."""
+        here, there, ends, pair = _end_of(info, end)
+        pcb_data, config = self.pcb_data, self.config
+        stubs = self.stubs_at(pair, ends, here)
+        if not all(stubs):
+            return False
+        for net_id in _find_blocking_single_ended_nets(*stubs, there, pcb_data, pair_net_ids):
+            blocker = _get_single_ended_stub_on_layer(pcb_data, net_id, there, config)
+            if not blocker:
+                continue
+            for layer in config.routable_layers():
+                if layer in (here, there) or not self.may_go([blocker], layer):
+                    continue
+                if not _validate_single_ended_swap(blocker, layer, pcb_data, config,
+                                                   {pair.p_net_id, pair.n_net_id}):
+                    continue
+                # On the board first: the pair's check has to see it moved.
+                first = apply_stub_layer_switch(pcb_data, blocker, layer, config, debug=False)
+                if not self.valid(stubs, there)[0]:
+                    revert_stub_layer_switch(pcb_data, first[1], first[0])
+                    continue
+                vias = self.lay([(stub, there) for stub in stubs], first)
+                if vias is None:
+                    print(f"    Solo {end} switch (blocker move) skipped for {name}: "
+                          f"pad vias overlap")
+                    continue
+                self.moved(name, stubs, here, there)
+                net = pcb_data.nets.get(net_id)
+                print(f"  Solo {end} switch: {name} ({here}->{there}) after moving "
+                      f"{net.name if net else f'net {net_id}'} to {layer}{_pad_vias_said(vias)}")
+                return True
+        return False
+
+    def bare_pads(self, name, info, stubs) -> bool:
+        """The target is two bare outer-layer pads (e.g. connector pins on F.Cu or
+        B.Cu), the pair's source on another layer: drop a through-via on each pad
+        and grow a short stub on that layer, which the router can land on."""
+        src_layer, tgt_layer, sources, targets, pair = info
+        pcb_data, config = self.pcb_data, self.config
+        if tgt_layer not in ('F.Cu', 'B.Cu'):
+            missing = '+'.join(half for half, stub in zip('PN', stubs) if not stub)
+            print(f"    Solo target switch skipped for {name}: can't find {missing} stub at target "
+                  f"({targets[0][5]:.2f}, {targets[0][6]:.2f}) on {tgt_layer}")
+            return False
+        p_tgt_x, p_tgt_y = targets[0][5], targets[0][6]
+        n_tgt_x, n_tgt_y = targets[0][7], targets[0][8]
+        # Aim the stubs toward the pair's source so the free ends open the
+        # right way for the launcher.
+        src_cx = (sources[0][5] + sources[0][7]) / 2
+        src_cy = (sources[0][6] + sources[0][8]) / 2
+        tgt_cx, tgt_cy = (p_tgt_x + n_tgt_x) / 2, (p_tgt_y + n_tgt_y) / 2
+        # Fan onto the layer the pair comes on, or where it is shut round
+        # the target (a connector's wall of pads, with inner layers open:
+        # issue #121) onto the most open one, a plane's last.
+        fan_layer = src_layer
+        if self.probe_obstacles is not None:
+            from layer_swap_fallback import rank_fallback_layers
+            ranked = rank_fallback_layers(
+                config, pcb_data, self.probe_obstacles, tgt_cx, tgt_cy, tgt_layer, comes_on=src_layer)
+            if ranked:
+                fan_layer = ranked[0]
+                if fan_layer != src_layer:
+                    print(f"    Bare-pad target launch layer: {fan_layer} "
+                          f"(most open; src is {src_layer})")
+
+        def skipped(why):
+            print(f"    Bare-pad target swap skipped for {name}: {why}")
+            return False
+        # src_layer is the source stub's CURRENT layer, which may be a
+        # forbidden one (a --layers subset run); with no routable
+        # layer ranked, the fan would lay its stubs there.
+        if fan_layer not in config.routable_layers():
+            return skipped(f"{fan_layer} is a forbidden layer")
+        # The fan-out drops a through-via on each pad; don't let either
+        # barrel punch through another net's under-pad copper (issue #123).
+        # Check EACH via against the PARTNER pair-net too: a through-via
+        # for one half can land inside the other half's pad copper (a big
+        # connector pad on a different net) -- a real P-to-N short, which
+        # leaving the partner out of the check let happen (#90/#130).
+        # via_barrel_clear_of_foreign_copper adds the via's own net to the
+        # exclude internally, so pass empty: the P via is checked vs N +
+        # all others, the N via vs P + all others.
+        from stub_layer_switching import via_barrel_clear_of_foreign_copper
+        for x, y, net_id in ((p_tgt_x, p_tgt_y, pair.p_net_id), (n_tgt_x, n_tgt_y, pair.n_net_id)):
+            clear, reason = via_barrel_clear_of_foreign_copper(x, y, net_id, pcb_data, config, set())
+            if not clear:
+                return skipped(reason)
+        # #581: the fan drops a via ON each pad -- forbidden while an
+        # active (> 0) same-net pad via clearance is in force.
+        if getattr(config, 'same_net_pad_clearance', -1.0) > 0:
+            return skipped("pad vias forbidden by same-net pad clearance (#581)")
+
+        # Candidate stub directions (issue #357): aiming BOTH stubs at
+        # the pair's source center converges them -- from fine-pitch
+        # pads the two connectors end up sub-gap to each other and one
+        # sweeps the PARTNER's pad via. Try the aimed geometry first, then
+        # a parallel escape perpendicular to the pad-pair axis (toward the
+        # source half-plane), which keeps the stubs a full pad pitch apart.
+        ax, ay = n_tgt_x - p_tgt_x, n_tgt_y - p_tgt_y
+        length = math.hypot(ax, ay) or 1.0
+        px, py = -ay / length, ax / length
+        if px * (src_cx - tgt_cx) + py * (src_cy - tgt_cy) < 0:
+            px, py = -px, -py
+        for toward_p, toward_n in (((src_cx, src_cy), (src_cx, src_cy)),
+                                   ((p_tgt_x + px, p_tgt_y + py), (n_tgt_x + px, n_tgt_y + py))):
+            via_p, stub_p = apply_bare_pad_target_via(
+                pcb_data, pair.p_net_id, p_tgt_x, p_tgt_y, fan_layer,
+                toward_p[0], toward_p[1], config)
+            via_n, stub_n = apply_bare_pad_target_via(
+                pcb_data, pair.n_net_id, n_tgt_x, n_tgt_y, fan_layer,
+                toward_n[0], toward_n[1], config)
+            # via_p/via_n are None when an existing same-net via-in-pad
+            # was reused (#282): no new hole, nothing to validate or
+            # undo for it.
+            new_vias = [v for v in (via_p, via_n) if v is not None]
+            # Issue #241: the two pad vias can't fit at a tight connector
+            # pad pitch (0.5mm) - they collide with each other / graze
+            # neighbouring pads below clearance. Validate at check_drc's
+            # clearance and, if they don't fit, undo the swap so the pair
+            # routes to the bare pads instead (the right treatment for a
+            # dense connector fan-out).
+            fit, why = _bare_pad_pair_vias_fit(pcb_data, new_vias, config)
+            # The synthesized stubs are geometric copper: validate them
+            # against foreign pads AND routed tracks/vias on the fan layer
+            # (#282: a stub anchored at a reused ball via runs straight at
+            # the neighbouring BGA ball's pad). Same validators the solo
+            # switch path uses.
+            if fit:
+                why = bare_pad_stubs_refusal(stub_p, stub_n, via_p, via_n, pcb_data, config)
+                fit = not why
+            if fit:
+                break
+            # undo this candidate before trying the next
+            for via in new_vias:
+                if via in pcb_data.vias:
+                    pcb_data.vias.remove(via)
+            for stub in (stub_p, stub_n):
+                if stub in pcb_data.segments:
+                    pcb_data.segments.remove(stub)
+        else:
+            return skipped(f"{why} (pair routes to the bare pads instead)")
+        if len(new_vias) < 2:
+            print(f"    Bare-pad target swap: reused {2 - len(new_vias)} existing via(s) at the pad "
+                  f"(no new hole, #282)")
+        self.vias.extend(new_vias)
+        self.segments.extend([stub_p, stub_n])
+
+        # Register the new stubs (on fan_layer) so later swap validation sees them.
+        self.stubs_by_layer.setdefault(fan_layer, []).append((name, [stub_p, stub_n]))
+        self.endpoints_by_layer.setdefault(fan_layer, []).append(
+            (name, [(stub_p.end_x, stub_p.end_y), (stub_n.end_x, stub_n.end_y)]))
+        self.done.add(name)
+        # Record the synthesized copper so the caller can UNDO this swap
+        # if the pair later fails to route: the bare-pad target stub can
+        # pin the pair into a forced P/N crossing, yet the same pair
+        # routes cleanly to the bare pads with a plain via (issue #142).
+        if self.bare_pad_swaps is not None:
+            # Only NEW vias are undo-removable; a reused fanout via
+            # pre-exists this swap and must never be dropped (#282).
+            self.bare_pad_swaps[name] = {'vias': new_vias, 'stubs': [stub_p, stub_n]}
+        print(f"  Bare-pad target swap: {name} ({tgt_layer} pad -> {fan_layer} stub), "
+              f"added {len(new_vias)} pad via(s)")
+        return True
+
 def apply_diff_pair_layer_swaps(
     pcb_data: PCBData,
     config: GridRouteConfig,
@@ -384,6 +710,12 @@ def apply_diff_pair_layer_swaps(
     """
     Apply upfront layer swap optimization for diff pairs.
 
+    A pair whose two ends lie on different layers needs a via. At its source end,
+    then at its target end, its stubs change layers with another pair's that lie
+    over them, or alone; then alone once more while that frees anything, then with
+    any other pair that needs a via the other way round, and last once a
+    single-ended net has made room.
+
     Args:
         pcb_data: PCB data structure (modified in place)
         config: Routing configuration
@@ -397,1263 +729,85 @@ def apply_diff_pair_layer_swaps(
     Returns:
         (total_layer_swaps, all_stubs_by_layer, stub_endpoints_by_layer)
     """
-    if all_swap_segments is None:
-        all_swap_segments = []
-
     print(f"\nAnalyzing layer swaps for {len(diff_pair_ids_to_route_set)} diff pair(s)...")
 
-    # Collect layer info for pairs we're routing
-    pair_layer_info = {}  # pair_name -> (src_layer, tgt_layer, sources, targets, pair)
-    for pair_name, pair in diff_pair_ids_to_route_set:
-        sources, targets, error = get_diff_pair_endpoints(pcb_data, pair.p_net_id, pair.n_net_id, config)
-        if error or not sources or not targets:
-            continue
-        src_layer = config.layers[sources[0][4]]
-        tgt_layer = config.layers[targets[0][4]]
-        pair_layer_info[pair_name] = (src_layer, tgt_layer, sources, targets, pair)
+    def layer_info(pairs):
+        """pair_name -> (src_layer, tgt_layer, sources, targets, pair)"""
+        found = {}
+        for name, pair in pairs:
+            sources, targets, error = get_diff_pair_endpoints(pcb_data, pair.p_net_id, pair.n_net_id, config)
+            if not error and sources and targets:
+                found[name] = (config.layers[sources[0][4]], config.layers[targets[0][4]],
+                               sources, targets, pair)
+        return found
 
-    # Build layer info for ALL diff pairs (for finding swap partners)
-    all_pair_layer_info = {}  # pair_name -> (src_layer, tgt_layer, sources, targets, pair)
-    for pair_name, pair in diff_pairs.items():
-        sources, targets, error = get_diff_pair_endpoints(pcb_data, pair.p_net_id, pair.n_net_id, config)
-        if error or not sources or not targets:
-            continue
-        src_layer = config.layers[sources[0][4]]
-        tgt_layer = config.layers[targets[0][4]]
-        all_pair_layer_info[pair_name] = (src_layer, tgt_layer, sources, targets, pair)
+    # The pairs that need a via, of those we route; ALL diff pairs, for finding
+    # swap partners and for what stands on each layer.
+    need_via = [(name, info) for name, info in layer_info(diff_pair_ids_to_route_set).items()
+                if info[0] != info[1]]
+    all_info = layer_info(diff_pairs.items())
+    all_stubs_by_layer = collect_stubs_by_layer(pcb_data, all_info, config)
+    stub_endpoints_by_layer = collect_stub_endpoints_by_layer(pcb_data, all_info, config)
+    swaps = _PairSwaps(pcb_data, config, can_swap_to_top_layer, all_stubs_by_layer,
+                       stub_endpoints_by_layer, all_segment_modifications, all_swap_vias,
+                       [] if all_swap_segments is None else all_swap_segments,
+                       probe_obstacles, bare_pad_swaps)
 
-    # Pre-collect all stub segments by layer for validation
-    all_stubs_by_layer = collect_stubs_by_layer(pcb_data, all_pair_layer_info, config)
-    # Pre-collect all stub endpoints by layer for proximity checking
-    stub_endpoints_by_layer = collect_stub_endpoints_by_layer(pcb_data, all_pair_layer_info, config)
+    def left():
+        """Those not moved yet, asked anew at each step."""
+        return ((name, info) for name, info in need_via if name not in swaps.done)
 
-    # Find pairs that need layer switches (src != tgt layer)
-    pairs_needing_via = [(name, info) for name, info in pair_layer_info.items()
-                        if info[0] != info[1]]
+    total = alone = 0
+    for end in ('source', 'target'):
+        traded = 0
+        for name, info in left():
+            other = swaps.partner(name, info, all_info, end)
+            if other and swaps.trade(name, info, other, all_info[other], end):
+                traded += 1
+        if traded:
+            print(f"Applied {traded} {end} layer swap(s)")
+        moved = sum(swaps.solo(name, info, end) for name, info in left())
+        if moved:
+            print(f"Applied {moved} solo {end} layer switch(es)")
+        total += traded + moved
+        alone += moved
 
-    # Try to find swap partners for pairs needing via
-    applied_swaps = set()
-    swap_count = 0
-    total_layer_swaps = 0
+    # A layer set free may let another pair go.
+    rounds = 1
+    while alone:
+        rounds += 1
+        alone = sum(swaps.solo(name, info, end, f" (round {rounds})")
+                    for end in ('source', 'target') for name, info in left())
+        if alone:
+            print(f"Applied {alone} additional solo switch(es) in round {rounds}")
+        total += alone
 
-    # Phase 1: Source segment overlap swaps
-    for pair_name, (src_layer, tgt_layer, sources, targets, pair) in pairs_needing_via:
-        if pair_name in applied_swaps:
-            continue
-
-        # Get our source stub info
-        src_p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                   sources[0][5], sources[0][6], src_layer)
-        src_n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                   sources[0][7], sources[0][8], src_layer)
-
-        if not src_p_stub or not src_n_stub:
-            continue
-
-        swap_partner = None
-        swap_partner_stubs = None
-
-        # Find which nets on target layer actually overlap with our stub segments
-        overlapping_nets = set()
-        our_stubs = src_p_stub.segments + src_n_stub.segments
-        for stub_seg in our_stubs:
-            stub_y_min = min(stub_seg.start_y, stub_seg.end_y) - STUB_OVERLAP_Y_TOLERANCE
-            stub_y_max = max(stub_seg.start_y, stub_seg.end_y) + STUB_OVERLAP_Y_TOLERANCE
-            stub_x_min = min(stub_seg.start_x, stub_seg.end_x)
-            stub_x_max = max(stub_seg.start_x, stub_seg.end_x)
-
-            for seg in pcb_data.segments:
-                if seg.layer != tgt_layer:
-                    continue
-                seg_y_min = min(seg.start_y, seg.end_y)
-                seg_y_max = max(seg.start_y, seg.end_y)
-                seg_x_min = min(seg.start_x, seg.end_x)
-                seg_x_max = max(seg.start_x, seg.end_x)
-
-                # Check Y and X overlap
-                if seg_y_max >= stub_y_min and seg_y_min <= stub_y_max:
-                    if seg_x_max >= stub_x_min and seg_x_min <= stub_x_max:
-                        overlapping_nets.add(seg.net_id)
-
-        # Find which diff pair the overlapping nets belong to
-        for other_name, other_info in all_pair_layer_info.items():
-            if other_name == pair_name:
+    # Two pairs that each need a via, the one the other way round.
+    traded = 0
+    for name, info in left():
+        for other, other_info in left():
+            if other == name or other_info[:2] != (info[1], info[0]):
                 continue
-            other_src_layer, other_tgt_layer, other_sources, other_targets, other_pair = other_info
-
-            # Check if their source is on our target layer and overlaps
-            if other_src_layer != tgt_layer:
-                continue
-            if other_pair.p_net_id not in overlapping_nets and other_pair.n_net_id not in overlapping_nets:
-                continue
-
-            # IMPORTANT: Don't break a pair that was already OK!
-            # After swap, partner's source will be on our src_layer.
-            # Partner is OK if: their new source (src_layer) == their target (other_tgt_layer)
-            # OR if they already needed a via (can't make it worse)
-            partner_already_needs_via = (other_src_layer != other_tgt_layer)
-            partner_would_be_ok_after = (src_layer == other_tgt_layer)
-            if not partner_already_needs_via and not partner_would_be_ok_after:
-                # Partner was OK but swap would break them - skip
-                continue
-
-            # Get their source stub info
-            other_src_p_stub = get_stub_info(pcb_data, other_pair.p_net_id,
-                                             other_sources[0][5], other_sources[0][6], other_src_layer)
-            other_src_n_stub = get_stub_info(pcb_data, other_pair.n_net_id,
-                                             other_sources[0][7], other_sources[0][8], other_src_layer)
-
-            if other_src_p_stub and other_src_n_stub:
-                swap_partner = other_name
-                swap_partner_stubs = (other_src_p_stub, other_src_n_stub, other_src_layer)
+            swapped = swaps.trade(name, info, other, other_info, 'source')
+            if swapped is None:
+                swapped = swaps.trade(name, info, other, other_info, 'target')
+            if swapped:
+                traded += 1
                 break
-
-        if swap_partner and swap_partner_stubs:
-            # Found a swap partner! Swap source layers
-            other_src_p_stub, other_src_n_stub, other_src_layer = swap_partner_stubs
-            _, _, _, _, other_pair = all_pair_layer_info[swap_partner]
-
-            # Validate swap before applying
-            our_valid, our_reason = validate_swap(
-                src_p_stub, src_n_stub, tgt_layer, all_stubs_by_layer,
-                pcb_data, config, swap_partner_name=swap_partner,
-                swap_partner_net_ids={other_pair.p_net_id, other_pair.n_net_id},
-                stub_endpoints_by_layer=stub_endpoints_by_layer
-            )
-            partner_valid, partner_reason = validate_swap(
-                other_src_p_stub, other_src_n_stub, src_layer, all_stubs_by_layer,
-                pcb_data, config, swap_partner_name=pair_name,
-                swap_partner_net_ids={pair.p_net_id, pair.n_net_id},
-                stub_endpoints_by_layer=stub_endpoints_by_layer
-            )
-
-            if not our_valid or not partner_valid:
-                reason = our_reason if not our_valid else partner_reason
-                print(f"    Source swap validation failed for {pair_name}: {reason}")
-                continue  # Try target swap later
-
-            # Check if swap would move stubs to F.Cu (top layer)
-            # Skip if can_swap_to_top_layer is False and either destination is F.Cu
-            # Exception: allow edge stubs (on BGA boundary) to swap to F.Cu
-            if not can_swap_to_top_layer and (tgt_layer == 'F.Cu' or src_layer == 'F.Cu'):
-                # Check if stubs moving to F.Cu are edge stubs
-                allow_swap = True
-                if tgt_layer == 'F.Cu':
-                    # Our stubs would move to F.Cu - check if they're edge stubs
-                    if not (is_edge_stub(src_p_stub.pad_x, src_p_stub.pad_y, config.bga_exclusion_zones) or
-                            is_edge_stub(src_n_stub.pad_x, src_n_stub.pad_y, config.bga_exclusion_zones)):
-                        allow_swap = False
-                if src_layer == 'F.Cu' and allow_swap:
-                    # Their stubs would move to F.Cu - check if they're edge stubs
-                    if not (is_edge_stub(other_src_p_stub.pad_x, other_src_p_stub.pad_y, config.bga_exclusion_zones) or
-                            is_edge_stub(other_src_n_stub.pad_x, other_src_n_stub.pad_y, config.bga_exclusion_zones)):
-                        allow_swap = False
-                if not allow_swap:
-                    continue
-
-            # Our source: src_layer -> tgt_layer
-            # Their source: other_src_layer (=tgt_layer) -> src_layer
-            vias1, mods1 = apply_stub_layer_switch(pcb_data, src_p_stub, tgt_layer, config, debug=False)
-            vias2, mods2 = apply_stub_layer_switch(pcb_data, src_n_stub, tgt_layer, config, debug=False)
-            vias3, mods3 = apply_stub_layer_switch(pcb_data, other_src_p_stub, src_layer, config, debug=False)
-            vias4, mods4 = apply_stub_layer_switch(pcb_data, other_src_n_stub, src_layer, config, debug=False)
-            all_vias = vias1 + vias2 + vias3 + vias4
-            # #277/#299 audit: the four pad vias can collide at a tight pad
-            # pitch; shrink to the fab floor or revert the whole paired swap.
-            if not _swap_vias_fit_or_shrink(pcb_data, all_vias, config):
-                revert_stub_layer_switch(pcb_data, mods1 + mods2 + mods3 + mods4, all_vias)
-                print(f"    Paired source swap skipped for {pair_name}: pad vias overlap, can't shrink to fab floor")
-                continue
-            all_segment_modifications.extend(mods1 + mods2 + mods3 + mods4)
-            all_swap_vias.extend(all_vias)
-
-            # Update all_stubs_by_layer to reflect the layer changes
-            # pair_name: src_layer -> tgt_layer
-            if src_layer in all_stubs_by_layer:
-                all_stubs_by_layer[src_layer] = [
-                    s for s in all_stubs_by_layer[src_layer] if s[0] != pair_name
-                ]
-            if tgt_layer not in all_stubs_by_layer:
-                all_stubs_by_layer[tgt_layer] = []
-            all_stubs_by_layer[tgt_layer].append(
-                (pair_name, src_p_stub.segments + src_n_stub.segments)
-            )
-            # swap_partner: other_src_layer -> src_layer
-            if other_src_layer in all_stubs_by_layer:
-                all_stubs_by_layer[other_src_layer] = [
-                    s for s in all_stubs_by_layer[other_src_layer] if s[0] != swap_partner
-                ]
-            if src_layer not in all_stubs_by_layer:
-                all_stubs_by_layer[src_layer] = []
-            all_stubs_by_layer[src_layer].append(
-                (swap_partner, other_src_p_stub.segments + other_src_n_stub.segments)
-            )
-
-            # Update stub_endpoints_by_layer to reflect the layer changes
-            if src_layer in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[src_layer] = [
-                    e for e in stub_endpoints_by_layer[src_layer] if e[0] != pair_name
-                ]
-            if tgt_layer not in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[tgt_layer] = []
-            stub_endpoints_by_layer[tgt_layer].append(
-                (pair_name, [(src_p_stub.x, src_p_stub.y), (src_n_stub.x, src_n_stub.y)])
-            )
-            if other_src_layer in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[other_src_layer] = [
-                    e for e in stub_endpoints_by_layer[other_src_layer] if e[0] != swap_partner
-                ]
-            if src_layer not in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[src_layer] = []
-            stub_endpoints_by_layer[src_layer].append(
-                (swap_partner, [(other_src_p_stub.x, other_src_p_stub.y), (other_src_n_stub.x, other_src_n_stub.y)])
-            )
-
-            applied_swaps.add(pair_name)
-            applied_swaps.add(swap_partner)
-            swap_count += 1
-            total_layer_swaps += 1
-            via_msg = f", added {len(all_vias)} pad via(s)" if all_vias else ""
-            print(f"  Source swap: {pair_name} ({src_layer}->{tgt_layer}) <-> {swap_partner} ({other_src_layer}->{src_layer}){via_msg}")
-
-    if swap_count > 0:
-        print(f"Applied {swap_count} source layer swap(s)")
-
-    # Phase 2: Solo source layer switches (no partner needed)
-    solo_src_count = 0
-    for pair_name, (src_layer, tgt_layer, sources, targets, pair) in pairs_needing_via:
-        if pair_name in applied_swaps:
-            continue
-
-        # Check if we can move source stubs to target layer without a partner
-        src_p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                   sources[0][5], sources[0][6], src_layer)
-        src_n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                   sources[0][7], sources[0][8], src_layer)
-
-        if not src_p_stub or not src_n_stub:
-            continue
-
-        # Check if swap would move stubs to F.Cu (top layer)
-        # Exception: allow edge stubs to swap to F.Cu
-        if not can_swap_to_top_layer and tgt_layer == 'F.Cu':
-            if not (is_edge_stub(src_p_stub.pad_x, src_p_stub.pad_y, config.bga_exclusion_zones) or
-                    is_edge_stub(src_n_stub.pad_x, src_n_stub.pad_y, config.bga_exclusion_zones)):
-                continue
-
-        # Validate solo switch: source stubs move to target layer
-        valid, reason = validate_swap(
-            src_p_stub, src_n_stub, tgt_layer, all_stubs_by_layer,
-            pcb_data, config, swap_partner_name=None,
-            swap_partner_net_ids=set(),
-            stub_endpoints_by_layer=stub_endpoints_by_layer
-        )
-
-        if valid:
-            # Apply solo source switch
-            vias1, mods1 = apply_stub_layer_switch(pcb_data, src_p_stub, tgt_layer, config, debug=False)
-            vias2, mods2 = apply_stub_layer_switch(pcb_data, src_n_stub, tgt_layer, config, debug=False)
-            all_vias = vias1 + vias2
-            # #277: the two pad vias can collide at a tight pad pitch. Shrink them to
-            # the fab via floor to fit; if even the floor via overlaps, revert the
-            # swap (the pair routes to the pads instead) rather than emit a via short.
-            if not _swap_vias_fit_or_shrink(pcb_data, all_vias, config):
-                revert_stub_layer_switch(pcb_data, mods1 + mods2, all_vias)
-                print(f"    Solo source switch skipped for {pair_name}: pad vias overlap, can't shrink to fab floor")
-                continue
-            all_segment_modifications.extend(mods1 + mods2)
-            all_swap_vias.extend(all_vias)
-
-            # Update all_stubs_by_layer to reflect the layer change
-            # Structure is (pair_name, segments) tuples
-            # Remove from old layer and add to new layer
-            if src_layer in all_stubs_by_layer:
-                all_stubs_by_layer[src_layer] = [
-                    s for s in all_stubs_by_layer[src_layer]
-                    if s[0] != pair_name  # s[0] is pair_name
-                ]
-            if tgt_layer not in all_stubs_by_layer:
-                all_stubs_by_layer[tgt_layer] = []
-            # Add combined segments for this pair on new layer
-            combined_segments = src_p_stub.segments + src_n_stub.segments
-            all_stubs_by_layer[tgt_layer].append((pair_name, combined_segments))
-
-            # Update stub_endpoints_by_layer
-            if src_layer in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[src_layer] = [
-                    e for e in stub_endpoints_by_layer[src_layer] if e[0] != pair_name
-                ]
-            if tgt_layer not in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[tgt_layer] = []
-            stub_endpoints_by_layer[tgt_layer].append(
-                (pair_name, [(src_p_stub.x, src_p_stub.y), (src_n_stub.x, src_n_stub.y)])
-            )
-
-            applied_swaps.add(pair_name)
-            solo_src_count += 1
-            total_layer_swaps += 1
-            via_msg = f", added {len(all_vias)} pad via(s)" if all_vias else ""
-            print(f"  Solo source switch: {pair_name} ({src_layer}->{tgt_layer}){via_msg}")
-        else:
-            print(f"    Solo source switch validation failed for {pair_name}: {reason}")
-
-    if solo_src_count > 0:
-        print(f"Applied {solo_src_count} solo source layer switch(es)")
-
-    # Phase 3: Target-side segment overlap swaps
-    target_swap_count = 0
-    for pair_name, (src_layer, tgt_layer, sources, targets, pair) in pairs_needing_via:
-        if pair_name in applied_swaps:
-            continue
-
-        # Get our target stub info
-        tgt_p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                   targets[0][5], targets[0][6], tgt_layer)
-        tgt_n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                   targets[0][7], targets[0][8], tgt_layer)
-
-        if not tgt_p_stub or not tgt_n_stub:
-            continue
-
-        swap_partner = None
-        swap_partner_stubs = None
-
-        # Find which nets on source layer actually overlap with our target stub segments
-        overlapping_nets = set()
-        our_stubs = tgt_p_stub.segments + tgt_n_stub.segments
-        for stub_seg in our_stubs:
-            stub_y_min = min(stub_seg.start_y, stub_seg.end_y) - STUB_OVERLAP_Y_TOLERANCE
-            stub_y_max = max(stub_seg.start_y, stub_seg.end_y) + STUB_OVERLAP_Y_TOLERANCE
-            stub_x_min = min(stub_seg.start_x, stub_seg.end_x)
-            stub_x_max = max(stub_seg.start_x, stub_seg.end_x)
-
-            for seg in pcb_data.segments:
-                if seg.layer != src_layer:
-                    continue
-                seg_y_min = min(seg.start_y, seg.end_y)
-                seg_y_max = max(seg.start_y, seg.end_y)
-                seg_x_min = min(seg.start_x, seg.end_x)
-                seg_x_max = max(seg.start_x, seg.end_x)
-
-                # Check Y and X overlap
-                if seg_y_max >= stub_y_min and seg_y_min <= stub_y_max:
-                    if seg_x_max >= stub_x_min and seg_x_min <= stub_x_max:
-                        overlapping_nets.add(seg.net_id)
-
-        # Find which diff pair the overlapping nets belong to
-        for other_name, other_info in all_pair_layer_info.items():
-            if other_name == pair_name:
-                continue
-            other_src_layer, other_tgt_layer, other_sources, other_targets, other_pair = other_info
-
-            # Check if their target is on our source layer and overlaps
-            if other_tgt_layer != src_layer:
-                continue
-            if other_pair.p_net_id not in overlapping_nets and other_pair.n_net_id not in overlapping_nets:
-                continue
-
-            # IMPORTANT: Don't break a pair that was already OK!
-            # After swap, partner's target will be on our tgt_layer.
-            # Partner is OK if: their source (other_src_layer) == their new target (tgt_layer)
-            # OR if they already needed a via (can't make it worse)
-            partner_already_needs_via = (other_src_layer != other_tgt_layer)
-            partner_would_be_ok_after = (other_src_layer == tgt_layer)
-            if not partner_already_needs_via and not partner_would_be_ok_after:
-                # Partner was OK but swap would break them - skip
-                continue
-
-            # Get their target stub info
-            other_tgt_p_stub = get_stub_info(pcb_data, other_pair.p_net_id,
-                                             other_targets[0][5], other_targets[0][6], other_tgt_layer)
-            other_tgt_n_stub = get_stub_info(pcb_data, other_pair.n_net_id,
-                                             other_targets[0][7], other_targets[0][8], other_tgt_layer)
-
-            if other_tgt_p_stub and other_tgt_n_stub:
-                swap_partner = other_name
-                swap_partner_stubs = (other_tgt_p_stub, other_tgt_n_stub, other_tgt_layer)
-                break
-
-        if swap_partner and swap_partner_stubs:
-            # Found a swap partner! Swap target layers
-            other_tgt_p_stub, other_tgt_n_stub, other_tgt_layer = swap_partner_stubs
-            _, _, _, _, other_pair = all_pair_layer_info[swap_partner]
-
-            # Validate swap before applying
-            our_valid, our_reason = validate_swap(
-                tgt_p_stub, tgt_n_stub, src_layer, all_stubs_by_layer,
-                pcb_data, config, swap_partner_name=swap_partner,
-                swap_partner_net_ids={other_pair.p_net_id, other_pair.n_net_id},
-                stub_endpoints_by_layer=stub_endpoints_by_layer
-            )
-            partner_valid, partner_reason = validate_swap(
-                other_tgt_p_stub, other_tgt_n_stub, tgt_layer, all_stubs_by_layer,
-                pcb_data, config, swap_partner_name=pair_name,
-                swap_partner_net_ids={pair.p_net_id, pair.n_net_id},
-                stub_endpoints_by_layer=stub_endpoints_by_layer
-            )
-
-            if not our_valid or not partner_valid:
-                reason = our_reason if not our_valid else partner_reason
-                print(f"    Target swap validation failed for {pair_name}: {reason}")
-                continue
-
-            # Check if swap would move stubs to F.Cu (top layer)
-            # Skip if can_swap_to_top_layer is False and either destination is F.Cu
-            # Exception: allow edge stubs to swap to F.Cu
-            if not can_swap_to_top_layer and (src_layer == 'F.Cu' or tgt_layer == 'F.Cu'):
-                # Check if stubs moving to F.Cu are edge stubs
-                allow_swap = True
-                if src_layer == 'F.Cu':
-                    # Our stubs would move to F.Cu - check if they're edge stubs
-                    if not (is_edge_stub(tgt_p_stub.pad_x, tgt_p_stub.pad_y, config.bga_exclusion_zones) or
-                            is_edge_stub(tgt_n_stub.pad_x, tgt_n_stub.pad_y, config.bga_exclusion_zones)):
-                        allow_swap = False
-                if tgt_layer == 'F.Cu' and allow_swap:
-                    # Their stubs would move to F.Cu - check if they're edge stubs
-                    if not (is_edge_stub(other_tgt_p_stub.pad_x, other_tgt_p_stub.pad_y, config.bga_exclusion_zones) or
-                            is_edge_stub(other_tgt_n_stub.pad_x, other_tgt_n_stub.pad_y, config.bga_exclusion_zones)):
-                        allow_swap = False
-                if not allow_swap:
-                    continue
-
-            # Our target: tgt_layer -> src_layer
-            # Their target: other_tgt_layer (=src_layer) -> tgt_layer
-            vias1, mods1 = apply_stub_layer_switch(pcb_data, tgt_p_stub, src_layer, config, debug=False)
-            vias2, mods2 = apply_stub_layer_switch(pcb_data, tgt_n_stub, src_layer, config, debug=False)
-            vias3, mods3 = apply_stub_layer_switch(pcb_data, other_tgt_p_stub, tgt_layer, config, debug=False)
-            vias4, mods4 = apply_stub_layer_switch(pcb_data, other_tgt_n_stub, tgt_layer, config, debug=False)
-            all_vias = vias1 + vias2 + vias3 + vias4
-            # #277/#299 audit: shrink colliding pad vias or revert the paired swap.
-            if not _swap_vias_fit_or_shrink(pcb_data, all_vias, config):
-                revert_stub_layer_switch(pcb_data, mods1 + mods2 + mods3 + mods4, all_vias)
-                print(f"    Paired target swap skipped for {pair_name}: pad vias overlap, can't shrink to fab floor")
-                continue
-            all_segment_modifications.extend(mods1 + mods2 + mods3 + mods4)
-            all_swap_vias.extend(all_vias)
-
-            # Update stub_endpoints_by_layer for both pairs
-            # Our targets move from tgt_layer to src_layer
-            if tgt_layer in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[tgt_layer] = [
-                    e for e in stub_endpoints_by_layer[tgt_layer] if e[0] != pair_name
-                ]
-            if src_layer not in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[src_layer] = []
-            stub_endpoints_by_layer[src_layer].append(
-                (pair_name, [(tgt_p_stub.x, tgt_p_stub.y), (tgt_n_stub.x, tgt_n_stub.y)])
-            )
-            # Their targets move from other_tgt_layer to tgt_layer
-            if other_tgt_layer in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[other_tgt_layer] = [
-                    e for e in stub_endpoints_by_layer[other_tgt_layer] if e[0] != swap_partner
-                ]
-            if tgt_layer not in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[tgt_layer] = []
-            stub_endpoints_by_layer[tgt_layer].append(
-                (swap_partner, [(other_tgt_p_stub.x, other_tgt_p_stub.y), (other_tgt_n_stub.x, other_tgt_n_stub.y)])
-            )
-
-            applied_swaps.add(pair_name)
-            applied_swaps.add(swap_partner)
-            target_swap_count += 1
-            total_layer_swaps += 1
-            via_msg = f", added {len(all_vias)} pad via(s)" if all_vias else ""
-            print(f"  Target swap: {pair_name} ({tgt_layer}->{src_layer}) <-> {swap_partner} ({other_tgt_layer}->{tgt_layer}){via_msg}")
-
-    if target_swap_count > 0:
-        print(f"Applied {target_swap_count} target layer swap(s)")
-
-    # Phase 4: Solo target layer switches (no partner needed)
-    solo_switch_count = 0
-    for pair_name, (src_layer, tgt_layer, sources, targets, pair) in pairs_needing_via:
-        if pair_name in applied_swaps:
-            continue
-
-        # Check if we can move target stubs to source layer without a partner
-        tgt_p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                   targets[0][5], targets[0][6], tgt_layer)
-        tgt_n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                   targets[0][7], targets[0][8], tgt_layer)
-
-        if not tgt_p_stub or not tgt_n_stub:
-            # No stub at the target. If the target is a bare outer-layer pad (e.g.
-            # a connector pin on F.Cu or B.Cu) and the pair's source is on a
-            # different layer, fan the pad out onto the source layer: drop a
-            # through-via on each pad and grow a short stub on src_layer, turning
-            # the bare pad into a stub the router can land on (the through-via
-            # carries the connection back to the pad's outer layer). This is the
-            # bare-pad target layer swap.
-            if (tgt_layer in ('F.Cu', 'B.Cu') and src_layer != tgt_layer):
-                p_tgt_x, p_tgt_y = targets[0][5], targets[0][6]
-                n_tgt_x, n_tgt_y = targets[0][7], targets[0][8]
-                # Aim the stubs toward the pair's source so the free ends open the
-                # right way for the launcher.
-                src_cx = (sources[0][5] + sources[0][7]) / 2
-                src_cy = (sources[0][6] + sources[0][8]) / 2
-                # Fan onto the layer the pair comes on, or where it is shut round
-                # the target (a connector's wall of pads, with inner layers open:
-                # issue #121) onto the most open one, a plane's last.
-                fan_layer = src_layer
-                if probe_obstacles is not None:
-                    from layer_swap_fallback import rank_fallback_layers
-                    tgt_cx = (p_tgt_x + n_tgt_x) / 2
-                    tgt_cy = (p_tgt_y + n_tgt_y) / 2
-                    ranked = rank_fallback_layers(
-                        config, pcb_data, probe_obstacles, tgt_cx, tgt_cy, tgt_layer, comes_on=src_layer)
-                    if ranked:
-                        fan_layer = ranked[0]
-                        if fan_layer != src_layer:
-                            print(f"    Bare-pad target launch layer: {fan_layer} "
-                                  f"(most open; src is {src_layer})")
-                # src_layer is the source stub's CURRENT layer, which may be a
-                # forbidden one (a --layers subset run); with no routable
-                # layer ranked, the fan would lay its stubs there.
-                if fan_layer not in config.routable_layers():
-                    print(f"    Bare-pad target swap skipped for {pair_name}: "
-                          f"{fan_layer} is a forbidden layer")
-                    continue
-                # The fan-out drops a through-via on each pad; don't let either
-                # barrel punch through another net's under-pad copper (issue #123).
-                # Check EACH via against the PARTNER pair-net too: a through-via
-                # for one half can land inside the other half's pad copper (a big
-                # connector pad on a different net) -- a real P-to-N short.
-                # Excluding the partner (the old {p,n}) defeated the pad check and
-                # let castor_pollux /MCU/CONN_D drop the N via inside D+'s 4x1.5mm
-                # J11 pad (#90/#130). via_barrel_clear_of_foreign_copper adds the
-                # via's own net to the exclude internally, so pass empty: the P
-                # via is checked vs N + all others, the N via vs P + all others.
-                from stub_layer_switching import via_barrel_clear_of_foreign_copper
-                p_clear, p_reason = via_barrel_clear_of_foreign_copper(
-                    p_tgt_x, p_tgt_y, pair.p_net_id, pcb_data, config, set())
-                n_clear, n_reason = via_barrel_clear_of_foreign_copper(
-                    n_tgt_x, n_tgt_y, pair.n_net_id, pcb_data, config, set())
-                if not p_clear or not n_clear:
-                    print(f"    Bare-pad target swap skipped for {pair_name}: "
-                          f"{p_reason if not p_clear else n_reason}")
-                    continue
-                # #581: the fan drops a via ON each pad -- forbidden while an
-                # active (> 0) same-net pad via clearance is in force.
-                if getattr(config, 'same_net_pad_clearance', -1.0) > 0:
-                    print(f"    Bare-pad target swap skipped for {pair_name}: "
-                          f"pad vias forbidden by same-net pad clearance (#581)")
-                    continue
-
-                # Candidate stub directions (issue #357): aiming BOTH stubs at
-                # the pair's source center converges them -- from fine-pitch
-                # pads the two connectors end up sub-gap to each other and one
-                # sweeps the PARTNER's pad via (ulx5m ETH1_N 0.001mm from
-                # ETH1_P's via). Try the aimed geometry first, then a parallel
-                # escape perpendicular to the pad-pair axis (toward the source
-                # half-plane), which keeps the stubs a full pad pitch apart.
-                import math as _math
-                _axx, _axy = n_tgt_x - p_tgt_x, n_tgt_y - p_tgt_y
-                _axn = _math.hypot(_axx, _axy) or 1.0
-                _px, _py = -_axy / _axn, _axx / _axn
-                _midx, _midy = (p_tgt_x + n_tgt_x) / 2, (p_tgt_y + n_tgt_y) / 2
-                if _px * (src_cx - _midx) + _py * (src_cy - _midy) < 0:
-                    _px, _py = -_px, -_py
-                candidates = [
-                    ((src_cx, src_cy), (src_cx, src_cy)),
-                    ((p_tgt_x + _px, p_tgt_y + _py), (n_tgt_x + _px, n_tgt_y + _py)),
-                ]
-                fit, why = False, ""
-                via_p = via_n = stub_p = stub_n = None
-                new_pad_vias = []
-                for toward_p, toward_n in candidates:
-                    via_p, stub_p = apply_bare_pad_target_via(
-                        pcb_data, pair.p_net_id, p_tgt_x, p_tgt_y, fan_layer,
-                        toward_p[0], toward_p[1], config)
-                    via_n, stub_n = apply_bare_pad_target_via(
-                        pcb_data, pair.n_net_id, n_tgt_x, n_tgt_y, fan_layer,
-                        toward_n[0], toward_n[1], config)
-                    # via_p/via_n are None when an existing same-net via-in-pad
-                    # was reused (#282): no new hole, nothing to validate or
-                    # undo for it.
-                    new_pad_vias = [v for v in (via_p, via_n) if v is not None]
-                    # Issue #241: the two pad vias can't fit at a tight connector
-                    # pad pitch (0.5mm) - they collide with each other / graze
-                    # neighbouring pads below clearance. Validate at check_drc's
-                    # clearance and, if they don't fit, undo the swap so the pair
-                    # routes to the bare pads instead (the right treatment for a
-                    # dense connector fan-out).
-                    fit, why = _bare_pad_pair_vias_fit(
-                        pcb_data, new_pad_vias, config)
-                    # The synthesized stubs are geometric copper: validate them
-                    # against foreign pads AND routed tracks/vias on the fan layer
-                    # (#282: a stub anchored at a reused ball via runs straight at
-                    # the neighbouring BGA ball's pad). Same validators the solo
-                    # switch path uses.
-                    if fit:
-                        why = bare_pad_stubs_refusal(stub_p, stub_n, via_p, via_n, pcb_data, config)
-                        fit = not why
-                    if fit:
-                        break
-                    # undo this candidate before trying the next
-                    for _v in new_pad_vias:
-                        if _v in pcb_data.vias:
-                            pcb_data.vias.remove(_v)
-                    for _s in (stub_p, stub_n):
-                        if _s in pcb_data.segments:
-                            pcb_data.segments.remove(_s)
-                if not fit:
-                    print(f"    Bare-pad target swap skipped for {pair_name}: {why} "
-                          f"(pair routes to the bare pads instead)")
-                    continue
-                if len(new_pad_vias) < 2:
-                    print(f"    Bare-pad target swap: reused "
-                          f"{2 - len(new_pad_vias)} existing via(s) at the pad "
-                          f"(no new hole, #282)")
-                all_swap_vias.extend(new_pad_vias)
-                all_swap_segments.extend([stub_p, stub_n])
-
-                # Register the new stubs (on fan_layer) so later swap validation sees them.
-                if fan_layer not in all_stubs_by_layer:
-                    all_stubs_by_layer[fan_layer] = []
-                all_stubs_by_layer[fan_layer].append((pair_name, [stub_p, stub_n]))
-                if fan_layer not in stub_endpoints_by_layer:
-                    stub_endpoints_by_layer[fan_layer] = []
-                stub_endpoints_by_layer[fan_layer].append(
-                    (pair_name, [(stub_p.end_x, stub_p.end_y), (stub_n.end_x, stub_n.end_y)])
-                )
-
-                applied_swaps.add(pair_name)
-                solo_switch_count += 1
-                total_layer_swaps += 1
-                # Record the synthesized copper so the caller can UNDO this swap
-                # if the pair later fails to route: the bare-pad target stub can
-                # pin the pair into a forced P/N crossing, yet the same pair
-                # routes cleanly to the bare pads with a plain via (issue #142).
-                if bare_pad_swaps is not None:
-                    # Only NEW vias are undo-removable; a reused fanout via
-                    # pre-exists this swap and must never be dropped (#282).
-                    bare_pad_swaps[pair_name] = {
-                        'vias': new_pad_vias,
-                        'stubs': [stub_p, stub_n],
-                    }
-                print(f"  Bare-pad target swap: {pair_name} ({tgt_layer} pad -> {fan_layer} stub), "
-                      f"added {len(new_pad_vias)} pad via(s)")
-                continue
-
-            missing = []
-            if not tgt_p_stub:
-                missing.append("P")
-            if not tgt_n_stub:
-                missing.append("N")
-            print(f"    Solo target switch skipped for {pair_name}: can't find {'+'.join(missing)} stub at target ({targets[0][5]:.2f}, {targets[0][6]:.2f}) on {tgt_layer}")
-            continue
-
-        # Check if swap would move stubs to F.Cu (top layer)
-        # Exception: allow edge stubs to swap to F.Cu
-        if not can_swap_to_top_layer and src_layer == 'F.Cu':
-            if not (is_edge_stub(tgt_p_stub.pad_x, tgt_p_stub.pad_y, config.bga_exclusion_zones) or
-                    is_edge_stub(tgt_n_stub.pad_x, tgt_n_stub.pad_y, config.bga_exclusion_zones)):
-                print(f"    Solo target switch skipped for {pair_name}: would move to F.Cu (top layer)")
-                continue
-
-        # Validate solo switch: target stubs move to source layer
-        valid, reason = validate_swap(
-            tgt_p_stub, tgt_n_stub, src_layer, all_stubs_by_layer,
-            pcb_data, config, swap_partner_name=None,
-            swap_partner_net_ids=set(),
-            stub_endpoints_by_layer=stub_endpoints_by_layer
-        )
-
-        if valid:
-            # Apply solo target switch
-            vias1, mods1 = apply_stub_layer_switch(pcb_data, tgt_p_stub, src_layer, config, debug=False)
-            vias2, mods2 = apply_stub_layer_switch(pcb_data, tgt_n_stub, src_layer, config, debug=False)
-            all_vias = vias1 + vias2
-            # #277: shrink the pad vias to fit a tight pad pitch; revert if even the
-            # fab-floor via still overlaps (via short otherwise).
-            if not _swap_vias_fit_or_shrink(pcb_data, all_vias, config):
-                revert_stub_layer_switch(pcb_data, mods1 + mods2, all_vias)
-                print(f"    Solo target switch skipped for {pair_name}: pad vias overlap, can't shrink to fab floor")
-                continue
-            all_segment_modifications.extend(mods1 + mods2)
-            all_swap_vias.extend(all_vias)
-
-            # Update all_stubs_by_layer to reflect the layer change
-            # Structure is (pair_name, segments) tuples
-            if tgt_layer in all_stubs_by_layer:
-                all_stubs_by_layer[tgt_layer] = [
-                    s for s in all_stubs_by_layer[tgt_layer]
-                    if s[0] != pair_name
-                ]
-            if src_layer not in all_stubs_by_layer:
-                all_stubs_by_layer[src_layer] = []
-            combined_segments = tgt_p_stub.segments + tgt_n_stub.segments
-            all_stubs_by_layer[src_layer].append((pair_name, combined_segments))
-
-            # Update stub_endpoints_by_layer
-            if tgt_layer in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[tgt_layer] = [
-                    e for e in stub_endpoints_by_layer[tgt_layer] if e[0] != pair_name
-                ]
-            if src_layer not in stub_endpoints_by_layer:
-                stub_endpoints_by_layer[src_layer] = []
-            stub_endpoints_by_layer[src_layer].append(
-                (pair_name, [(tgt_p_stub.x, tgt_p_stub.y), (tgt_n_stub.x, tgt_n_stub.y)])
-            )
-
-            applied_swaps.add(pair_name)
-            solo_switch_count += 1
-            total_layer_swaps += 1
-            via_msg = f", added {len(all_vias)} pad via(s)" if all_vias else ""
-            print(f"  Solo target switch: {pair_name} ({tgt_layer}->{src_layer}){via_msg}")
-        else:
-            print(f"    Solo target switch validation failed for {pair_name}: {reason}")
-
-    if solo_switch_count > 0:
-        print(f"Applied {solo_switch_count} solo target layer switch(es)")
-
-    # Phase 5: Retry solo switches if any progress was made (newly freed layers may allow more switches)
-    if solo_src_count > 0 or solo_switch_count > 0:
-        retry_round = 1
-        while True:
-            retry_round += 1
-            retry_src_count = 0
-            retry_tgt_count = 0
-
-            # Retry solo source switches
-            for pair_name, (src_layer, tgt_layer, sources, targets, pair) in pairs_needing_via:
-                if pair_name in applied_swaps:
-                    continue
-                src_p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                           sources[0][5], sources[0][6], src_layer)
-                src_n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                           sources[0][7], sources[0][8], src_layer)
-                if not src_p_stub or not src_n_stub:
-                    continue
-                if not can_swap_to_top_layer and tgt_layer == 'F.Cu':
-                    if not (is_edge_stub(src_p_stub.pad_x, src_p_stub.pad_y, config.bga_exclusion_zones) or
-                            is_edge_stub(src_n_stub.pad_x, src_n_stub.pad_y, config.bga_exclusion_zones)):
-                        continue
-                valid, reason = validate_swap(
-                    src_p_stub, src_n_stub, tgt_layer, all_stubs_by_layer,
-                    pcb_data, config, swap_partner_name=None,
-                    swap_partner_net_ids=set(),
-                    stub_endpoints_by_layer=stub_endpoints_by_layer
-                )
-                if valid:
-                    vias1, mods1 = apply_stub_layer_switch(pcb_data, src_p_stub, tgt_layer, config, debug=False)
-                    vias2, mods2 = apply_stub_layer_switch(pcb_data, src_n_stub, tgt_layer, config, debug=False)
-                    all_vias = vias1 + vias2
-                    # #277/#299 audit: same guard as the first-round solo switch
-                    # (the retry round had omitted it).
-                    if not _swap_vias_fit_or_shrink(pcb_data, all_vias, config):
-                        revert_stub_layer_switch(pcb_data, mods1 + mods2, all_vias)
-                        print(f"    Solo source switch (round {retry_round}) skipped for {pair_name}: pad vias overlap")
-                        continue
-                    all_segment_modifications.extend(mods1 + mods2)
-                    all_swap_vias.extend(all_vias)
-                    if src_layer in all_stubs_by_layer:
-                        all_stubs_by_layer[src_layer] = [s for s in all_stubs_by_layer[src_layer] if s[0] != pair_name]
-                    if tgt_layer not in all_stubs_by_layer:
-                        all_stubs_by_layer[tgt_layer] = []
-                    all_stubs_by_layer[tgt_layer].append((pair_name, src_p_stub.segments + src_n_stub.segments))
-                    if src_layer in stub_endpoints_by_layer:
-                        stub_endpoints_by_layer[src_layer] = [e for e in stub_endpoints_by_layer[src_layer] if e[0] != pair_name]
-                    if tgt_layer not in stub_endpoints_by_layer:
-                        stub_endpoints_by_layer[tgt_layer] = []
-                    stub_endpoints_by_layer[tgt_layer].append((pair_name, [(src_p_stub.x, src_p_stub.y), (src_n_stub.x, src_n_stub.y)]))
-                    applied_swaps.add(pair_name)
-                    retry_src_count += 1
-                    total_layer_swaps += 1
-                    via_msg = f", added {len(all_vias)} pad via(s)" if all_vias else ""
-                    print(f"  Solo source switch (round {retry_round}): {pair_name} ({src_layer}->{tgt_layer}){via_msg}")
-
-            # Retry solo target switches
-            for pair_name, (src_layer, tgt_layer, sources, targets, pair) in pairs_needing_via:
-                if pair_name in applied_swaps:
-                    continue
-                tgt_p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                           targets[0][5], targets[0][6], tgt_layer)
-                tgt_n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                           targets[0][7], targets[0][8], tgt_layer)
-                if not tgt_p_stub or not tgt_n_stub:
-                    continue
-                if not can_swap_to_top_layer and src_layer == 'F.Cu':
-                    if not (is_edge_stub(tgt_p_stub.pad_x, tgt_p_stub.pad_y, config.bga_exclusion_zones) or
-                            is_edge_stub(tgt_n_stub.pad_x, tgt_n_stub.pad_y, config.bga_exclusion_zones)):
-                        continue
-                valid, reason = validate_swap(
-                    tgt_p_stub, tgt_n_stub, src_layer, all_stubs_by_layer,
-                    pcb_data, config, swap_partner_name=None,
-                    swap_partner_net_ids=set(),
-                    stub_endpoints_by_layer=stub_endpoints_by_layer
-                )
-                if valid:
-                    vias1, mods1 = apply_stub_layer_switch(pcb_data, tgt_p_stub, src_layer, config, debug=False)
-                    vias2, mods2 = apply_stub_layer_switch(pcb_data, tgt_n_stub, src_layer, config, debug=False)
-                    all_vias = vias1 + vias2
-                    # #277/#299 audit: same guard as the first-round solo switch.
-                    if not _swap_vias_fit_or_shrink(pcb_data, all_vias, config):
-                        revert_stub_layer_switch(pcb_data, mods1 + mods2, all_vias)
-                        print(f"    Solo target switch (round {retry_round}) skipped for {pair_name}: pad vias overlap")
-                        continue
-                    all_segment_modifications.extend(mods1 + mods2)
-                    all_swap_vias.extend(all_vias)
-                    if tgt_layer in all_stubs_by_layer:
-                        all_stubs_by_layer[tgt_layer] = [s for s in all_stubs_by_layer[tgt_layer] if s[0] != pair_name]
-                    if src_layer not in all_stubs_by_layer:
-                        all_stubs_by_layer[src_layer] = []
-                    all_stubs_by_layer[src_layer].append((pair_name, tgt_p_stub.segments + tgt_n_stub.segments))
-                    if tgt_layer in stub_endpoints_by_layer:
-                        stub_endpoints_by_layer[tgt_layer] = [e for e in stub_endpoints_by_layer[tgt_layer] if e[0] != pair_name]
-                    if src_layer not in stub_endpoints_by_layer:
-                        stub_endpoints_by_layer[src_layer] = []
-                    stub_endpoints_by_layer[src_layer].append((pair_name, [(tgt_p_stub.x, tgt_p_stub.y), (tgt_n_stub.x, tgt_n_stub.y)]))
-                    applied_swaps.add(pair_name)
-                    retry_tgt_count += 1
-                    total_layer_swaps += 1
-                    via_msg = f", added {len(all_vias)} pad via(s)" if all_vias else ""
-                    print(f"  Solo target switch (round {retry_round}): {pair_name} ({tgt_layer}->{src_layer}){via_msg}")
-
-            if retry_src_count == 0 and retry_tgt_count == 0:
-                break  # No more progress
-            print(f"Applied {retry_src_count + retry_tgt_count} additional solo switch(es) in round {retry_round}")
-
-    # Phase 6: Two-pair swaps for remaining pairs that weren't handled
-    for pair_name, (src_layer, tgt_layer, sources, targets, pair) in pairs_needing_via:
-        if pair_name in applied_swaps:
-            continue
-
-        # Look for another pair that also needs a via to swap with
-        # Option 1: Swap sources - we want our source to become tgt_layer
-        # Option 2: Swap targets - we want our target to become src_layer
-        for other_name, other_info in pairs_needing_via:
-            if other_name in applied_swaps or other_name == pair_name:
-                continue
-            other_src, other_tgt, other_sources, other_targets, other_pair = other_info
-
-            swap_type = None
-            our_stubs = None
-            their_stubs = None
-            our_new_layer = None
-            their_new_layer = None
-
-            # Option 1: Swap sources
-            # Their source is on our target layer, our source is on their target layer
-            if other_src == tgt_layer and src_layer == other_tgt:
-                swap_type = "source"
-                our_new_layer = tgt_layer
-                their_new_layer = src_layer
-                # Our source stubs
-                p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                      sources[0][5], sources[0][6], src_layer)
-                n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                      sources[0][7], sources[0][8], src_layer)
-                # Their source stubs
-                other_p_stub = get_stub_info(pcb_data, other_pair.p_net_id,
-                                            other_sources[0][5], other_sources[0][6], other_src)
-                other_n_stub = get_stub_info(pcb_data, other_pair.n_net_id,
-                                            other_sources[0][7], other_sources[0][8], other_src)
-                our_stubs = (p_stub, n_stub)
-                their_stubs = (other_p_stub, other_n_stub)
-
-            # Option 2: Swap targets
-            # Their target is on our source layer, our target is on their source layer
-            elif other_tgt == src_layer and tgt_layer == other_src:
-                swap_type = "target"
-                our_new_layer = src_layer
-                their_new_layer = tgt_layer
-                # Our target stubs
-                p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                      targets[0][5], targets[0][6], tgt_layer)
-                n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                      targets[0][7], targets[0][8], tgt_layer)
-                # Their target stubs
-                other_p_stub = get_stub_info(pcb_data, other_pair.p_net_id,
-                                            other_targets[0][5], other_targets[0][6], other_tgt)
-                other_n_stub = get_stub_info(pcb_data, other_pair.n_net_id,
-                                            other_targets[0][7], other_targets[0][8], other_tgt)
-                our_stubs = (p_stub, n_stub)
-                their_stubs = (other_p_stub, other_n_stub)
-
-            # Try swap if we have valid stubs, otherwise try the other side
-            if swap_type and our_stubs[0] and our_stubs[1] and their_stubs[0] and their_stubs[1]:
-                # Check if swap would move stubs to F.Cu (top layer)
-                # Exception: allow edge stubs to swap to F.Cu
-                allow_swap = True
-                if not can_swap_to_top_layer and (our_new_layer == 'F.Cu' or their_new_layer == 'F.Cu'):
-                    if our_new_layer == 'F.Cu':
-                        if not (is_edge_stub(our_stubs[0].pad_x, our_stubs[0].pad_y, config.bga_exclusion_zones) or
-                                is_edge_stub(our_stubs[1].pad_x, our_stubs[1].pad_y, config.bga_exclusion_zones)):
-                            allow_swap = False
-                    if their_new_layer == 'F.Cu' and allow_swap:
-                        if not (is_edge_stub(their_stubs[0].pad_x, their_stubs[0].pad_y, config.bga_exclusion_zones) or
-                                is_edge_stub(their_stubs[1].pad_x, their_stubs[1].pad_y, config.bga_exclusion_zones)):
-                            allow_swap = False
-                if not allow_swap:
-                    pass  # Skip this swap - would move non-edge stubs to top layer
-                else:
-                    # Validate swap before applying
-                    our_valid, our_reason = validate_swap(
-                        our_stubs[0], our_stubs[1], our_new_layer, all_stubs_by_layer,
-                        pcb_data, config, swap_partner_name=other_name,
-                        swap_partner_net_ids={other_pair.p_net_id, other_pair.n_net_id},
-                        stub_endpoints_by_layer=stub_endpoints_by_layer
-                    )
-                    their_valid, their_reason = validate_swap(
-                        their_stubs[0], their_stubs[1], their_new_layer, all_stubs_by_layer,
-                        pcb_data, config, swap_partner_name=pair_name,
-                        swap_partner_net_ids={pair.p_net_id, pair.n_net_id},
-                        stub_endpoints_by_layer=stub_endpoints_by_layer
-                    )
-
-                    if not our_valid or not their_valid:
-                        reason = our_reason if not our_valid else their_reason
-                        print(f"    Two-pair {swap_type} swap validation failed for {pair_name}: {reason}")
-                        # Don't break - continue to try fallback target swap
-                    else:
-                        # Apply swaps. Vias were previously DISCARDED here (never
-                        # fit-checked or added to all_swap_vias even though apply
-                        # puts them on the board) -- #299 audit.
-                        vias1, mods1 = apply_stub_layer_switch(pcb_data, our_stubs[0], our_new_layer, config, debug=False)
-                        vias2, mods2 = apply_stub_layer_switch(pcb_data, our_stubs[1], our_new_layer, config, debug=False)
-                        vias3, mods3 = apply_stub_layer_switch(pcb_data, their_stubs[0], their_new_layer, config, debug=False)
-                        vias4, mods4 = apply_stub_layer_switch(pcb_data, their_stubs[1], their_new_layer, config, debug=False)
-                        all_vias = vias1 + vias2 + vias3 + vias4
-                        if not _swap_vias_fit_or_shrink(pcb_data, all_vias, config):
-                            revert_stub_layer_switch(pcb_data, mods1 + mods2 + mods3 + mods4, all_vias)
-                            print(f"    Two-pair {swap_type} swap skipped for {pair_name}: pad vias overlap, can't shrink to fab floor")
-                            continue  # next partner; later solo/retry phases can still swap this pair
-                        all_swap_vias.extend(all_vias)
-                        all_segment_modifications.extend(mods1 + mods2 + mods3 + mods4)
-
-                        # Update stub_endpoints_by_layer for both pairs
-                        # Our pair moves to our_new_layer
-                        our_orig_layer = src_layer if swap_type == "source" else tgt_layer
-                        if our_orig_layer in stub_endpoints_by_layer:
-                            stub_endpoints_by_layer[our_orig_layer] = [
-                                e for e in stub_endpoints_by_layer[our_orig_layer] if e[0] != pair_name
-                            ]
-                        if our_new_layer not in stub_endpoints_by_layer:
-                            stub_endpoints_by_layer[our_new_layer] = []
-                        stub_endpoints_by_layer[our_new_layer].append(
-                            (pair_name, [(our_stubs[0].x, our_stubs[0].y), (our_stubs[1].x, our_stubs[1].y)])
-                        )
-                        # Their pair moves to their_new_layer
-                        their_orig_layer = other_src if swap_type == "source" else other_tgt
-                        if their_orig_layer in stub_endpoints_by_layer:
-                            stub_endpoints_by_layer[their_orig_layer] = [
-                                e for e in stub_endpoints_by_layer[their_orig_layer] if e[0] != other_name
-                            ]
-                        if their_new_layer not in stub_endpoints_by_layer:
-                            stub_endpoints_by_layer[their_new_layer] = []
-                        stub_endpoints_by_layer[their_new_layer].append(
-                            (other_name, [(their_stubs[0].x, their_stubs[0].y), (their_stubs[1].x, their_stubs[1].y)])
-                        )
-
-                        applied_swaps.add(pair_name)
-                        applied_swaps.add(other_name)
-                        swap_count += 1
-                        total_layer_swaps += 1
-                        print(f"  Swap {swap_type}s: {pair_name} <-> {other_name}")
-                        break
-            if swap_type == "source":
-                # Source swap failed, try target swap with same pair
-                if other_tgt == src_layer and tgt_layer == other_src:
-                    # Our target stubs
-                    p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                          targets[0][5], targets[0][6], tgt_layer)
-                    n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                          targets[0][7], targets[0][8], tgt_layer)
-                    # Their target stubs
-                    other_p_stub = get_stub_info(pcb_data, other_pair.p_net_id,
-                                                other_targets[0][5], other_targets[0][6], other_tgt)
-                    other_n_stub = get_stub_info(pcb_data, other_pair.n_net_id,
-                                                other_targets[0][7], other_targets[0][8], other_tgt)
-
-                    if p_stub and n_stub and other_p_stub and other_n_stub:
-                        # Check if swap would move stubs to F.Cu (top layer)
-                        # Exception: allow edge stubs to swap to F.Cu
-                        allow_swap = True
-                        if not can_swap_to_top_layer and (src_layer == 'F.Cu' or tgt_layer == 'F.Cu'):
-                            if src_layer == 'F.Cu':
-                                if not (is_edge_stub(p_stub.pad_x, p_stub.pad_y, config.bga_exclusion_zones) or
-                                        is_edge_stub(n_stub.pad_x, n_stub.pad_y, config.bga_exclusion_zones)):
-                                    allow_swap = False
-                            if tgt_layer == 'F.Cu' and allow_swap:
-                                if not (is_edge_stub(other_p_stub.pad_x, other_p_stub.pad_y, config.bga_exclusion_zones) or
-                                        is_edge_stub(other_n_stub.pad_x, other_n_stub.pad_y, config.bga_exclusion_zones)):
-                                    allow_swap = False
-                        if not allow_swap:
-                            pass  # Skip this swap - would move non-edge stubs to top layer
-                        else:
-                            # Validate fallback target swap before applying
-                            our_valid, our_reason = validate_swap(
-                                p_stub, n_stub, src_layer, all_stubs_by_layer,
-                                pcb_data, config, swap_partner_name=other_name,
-                                swap_partner_net_ids={other_pair.p_net_id, other_pair.n_net_id},
-                                stub_endpoints_by_layer=stub_endpoints_by_layer
-                            )
-                            their_valid, their_reason = validate_swap(
-                                other_p_stub, other_n_stub, tgt_layer, all_stubs_by_layer,
-                                pcb_data, config, swap_partner_name=pair_name,
-                                swap_partner_net_ids={pair.p_net_id, pair.n_net_id},
-                                stub_endpoints_by_layer=stub_endpoints_by_layer
-                            )
-
-                            if not our_valid or not their_valid:
-                                reason = our_reason if not our_valid else their_reason
-                                print(f"    Fallback target swap validation failed for {pair_name}: {reason}")
-                            else:
-                                # Vias were previously discarded/untracked here (#299 audit).
-                                vias1, mods1 = apply_stub_layer_switch(pcb_data, p_stub, src_layer, config, debug=False)
-                                vias2, mods2 = apply_stub_layer_switch(pcb_data, n_stub, src_layer, config, debug=False)
-                                vias3, mods3 = apply_stub_layer_switch(pcb_data, other_p_stub, tgt_layer, config, debug=False)
-                                vias4, mods4 = apply_stub_layer_switch(pcb_data, other_n_stub, tgt_layer, config, debug=False)
-                                all_vias = vias1 + vias2 + vias3 + vias4
-                                if not _swap_vias_fit_or_shrink(pcb_data, all_vias, config):
-                                    revert_stub_layer_switch(pcb_data, mods1 + mods2 + mods3 + mods4, all_vias)
-                                    print(f"    Fallback target swap skipped for {pair_name}: pad vias overlap, can't shrink to fab floor")
-                                    continue  # next partner; later phases can still swap this pair
-                                all_swap_vias.extend(all_vias)
-                                all_segment_modifications.extend(mods1 + mods2 + mods3 + mods4)
-
-                                # Update stub_endpoints_by_layer for both pairs
-                                # Our targets move from tgt_layer to src_layer
-                                if tgt_layer in stub_endpoints_by_layer:
-                                    stub_endpoints_by_layer[tgt_layer] = [
-                                        e for e in stub_endpoints_by_layer[tgt_layer] if e[0] != pair_name
-                                    ]
-                                if src_layer not in stub_endpoints_by_layer:
-                                    stub_endpoints_by_layer[src_layer] = []
-                                stub_endpoints_by_layer[src_layer].append(
-                                    (pair_name, [(p_stub.x, p_stub.y), (n_stub.x, n_stub.y)])
-                                )
-                                # Their targets move from other_tgt to tgt_layer
-                                if other_tgt in stub_endpoints_by_layer:
-                                    stub_endpoints_by_layer[other_tgt] = [
-                                        e for e in stub_endpoints_by_layer[other_tgt] if e[0] != other_name
-                                    ]
-                                if tgt_layer not in stub_endpoints_by_layer:
-                                    stub_endpoints_by_layer[tgt_layer] = []
-                                stub_endpoints_by_layer[tgt_layer].append(
-                                    (other_name, [(other_p_stub.x, other_p_stub.y), (other_n_stub.x, other_n_stub.y)])
-                                )
-
-                                applied_swaps.add(pair_name)
-                                applied_swaps.add(other_name)
-                                swap_count += 1
-                                total_layer_swaps += 1
-                                print(f"  Swap targets: {pair_name} <-> {other_name}")
-                                break
-
-    if swap_count > 0:
-        print(f"Applied {swap_count} layer swap(s)")
-
-    # Phase 7: Try single-ended swaps to make room for diff pairs that still need vias
-    # Build set of all diff pair net IDs for exclusion
-    diff_pair_net_ids = set()
-    for pair_name, pair in diff_pairs.items():
-        diff_pair_net_ids.add(pair.p_net_id)
-        diff_pair_net_ids.add(pair.n_net_id)
-
-    single_ended_swap_count = 0
-    for pair_name, (src_layer, tgt_layer, sources, targets, pair) in pairs_needing_via:
-        if pair_name in applied_swaps:
-            continue
-
-        # Try source-side swap: move source stubs to target layer
-        src_p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                   sources[0][5], sources[0][6], src_layer)
-        src_n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                   sources[0][7], sources[0][8], src_layer)
-
-        if src_p_stub and src_n_stub:
-            # Find blocking single-ended nets on target layer
-            blocking_nets = _find_blocking_single_ended_nets(
-                src_p_stub, src_n_stub, tgt_layer, pcb_data, diff_pair_net_ids
-            )
-
-            for blocking_net_id in blocking_nets:
-                # Try to find an alternative layer for this single-ended net
-                se_stub = _get_single_ended_stub_on_layer(
-                    pcb_data, blocking_net_id, tgt_layer, config
-                )
-                if not se_stub:
-                    continue
-
-                # Try each available layer except source and target
-                for alt_layer in config.routable_layers():
-                    if alt_layer == tgt_layer or alt_layer == src_layer:
-                        continue
-                    # Don't swap to F.Cu unless it's an edge stub
-                    if not can_swap_to_top_layer and alt_layer == 'F.Cu':
-                        if not is_edge_stub(se_stub.pad_x, se_stub.pad_y, config.bga_exclusion_zones):
-                            continue
-
-                    # Check if single-ended stub can move to alt_layer without conflicts
-                    se_valid = _validate_single_ended_swap(
-                        se_stub, alt_layer, pcb_data, config, {pair.p_net_id, pair.n_net_id}
-                    )
-                    if not se_valid:
-                        continue
-
-                    # Apply the single-ended swap (mutates pcb_data so the
-                    # diff-pair validate_swap below sees the moved blocker). Do
-                    # NOT record its via/segment mods in the output aggregates
-                    # yet -- only commit them once the diff-pair swap it enables
-                    # is confirmed valid. Recording them up-front leaked the via
-                    # of every reverted attempt into the output (the revert only
-                    # undoes pcb_data, not all_swap_vias), producing duplicate
-                    # stacked vias and the bulk of issue #221's VIA-DRILL-HOLE.
-                    se_vias, se_mods = apply_stub_layer_switch(
-                        pcb_data, se_stub, alt_layer, config, debug=False
-                    )
-
-                    # Now retry the diff pair source switch
-                    valid, reason = validate_swap(
-                        src_p_stub, src_n_stub, tgt_layer, all_stubs_by_layer,
-                        pcb_data, config, swap_partner_name=None,
-                        swap_partner_net_ids=set(),
-                        stub_endpoints_by_layer=stub_endpoints_by_layer
-                    )
-
-                    if valid:
-                        # Apply diff pair source switch
-                        vias1, mods1 = apply_stub_layer_switch(pcb_data, src_p_stub, tgt_layer, config, debug=False)
-                        vias2, mods2 = apply_stub_layer_switch(pcb_data, src_n_stub, tgt_layer, config, debug=False)
-                        # #299 audit: fit-check the moved blocker's via and the
-                        # pair's pad vias together; on failure undo BOTH swaps.
-                        if not _swap_vias_fit_or_shrink(pcb_data, se_vias + vias1 + vias2, config):
-                            revert_stub_layer_switch(pcb_data, mods1 + mods2, vias1 + vias2)
-                            revert_stub_layer_switch(pcb_data, se_mods, se_vias)
-                            print(f"    Solo source switch (blocker move) skipped for {pair_name}: pad vias overlap")
-                            continue
-                        # Commit the single-ended blocker move now that it stuck
-                        all_segment_modifications.extend(se_mods)
-                        all_swap_vias.extend(se_vias)
-                        all_segment_modifications.extend(mods1 + mods2)
-                        all_swap_vias.extend(vias1 + vias2)
-
-                        # Update tracking structures
-                        if src_layer in all_stubs_by_layer:
-                            all_stubs_by_layer[src_layer] = [s for s in all_stubs_by_layer[src_layer] if s[0] != pair_name]
-                        if tgt_layer not in all_stubs_by_layer:
-                            all_stubs_by_layer[tgt_layer] = []
-                        all_stubs_by_layer[tgt_layer].append((pair_name, src_p_stub.segments + src_n_stub.segments))
-                        if src_layer in stub_endpoints_by_layer:
-                            stub_endpoints_by_layer[src_layer] = [e for e in stub_endpoints_by_layer[src_layer] if e[0] != pair_name]
-                        if tgt_layer not in stub_endpoints_by_layer:
-                            stub_endpoints_by_layer[tgt_layer] = []
-                        stub_endpoints_by_layer[tgt_layer].append((pair_name, [(src_p_stub.x, src_p_stub.y), (src_n_stub.x, src_n_stub.y)]))
-
-                        applied_swaps.add(pair_name)
-                        single_ended_swap_count += 1
-                        total_layer_swaps += 1
-
-                        net = pcb_data.nets.get(blocking_net_id)
-                        blocking_name = net.name if net else f"net {blocking_net_id}"
-                        via_msg = f", added {len(vias1) + len(vias2)} pad via(s)" if vias1 or vias2 else ""
-                        print(f"  Solo source switch: {pair_name} ({src_layer}->{tgt_layer}) after moving {blocking_name} to {alt_layer}{via_msg}")
-                        break
-                    else:
-                        # Undo the single-ended swap since diff pair still can't swap
-                        revert_stub_layer_switch(pcb_data, se_mods, se_vias)
-
-                if pair_name in applied_swaps:
-                    break
-
-        # If source side didn't work, try target side
-        if pair_name not in applied_swaps:
-            tgt_p_stub = get_stub_info(pcb_data, pair.p_net_id,
-                                       targets[0][5], targets[0][6], tgt_layer)
-            tgt_n_stub = get_stub_info(pcb_data, pair.n_net_id,
-                                       targets[0][7], targets[0][8], tgt_layer)
-
-            if tgt_p_stub and tgt_n_stub:
-                # Find blocking single-ended nets on source layer
-                blocking_nets = _find_blocking_single_ended_nets(
-                    tgt_p_stub, tgt_n_stub, src_layer, pcb_data, diff_pair_net_ids
-                )
-
-                for blocking_net_id in blocking_nets:
-                    se_stub = _get_single_ended_stub_on_layer(
-                        pcb_data, blocking_net_id, src_layer, config
-                    )
-                    if not se_stub:
-                        continue
-
-                    for alt_layer in config.routable_layers():
-                        if alt_layer == src_layer or alt_layer == tgt_layer:
-                            continue
-                        if not can_swap_to_top_layer and alt_layer == 'F.Cu':
-                            if not is_edge_stub(se_stub.pad_x, se_stub.pad_y, config.bga_exclusion_zones):
-                                continue
-
-                        se_valid = _validate_single_ended_swap(
-                            se_stub, alt_layer, pcb_data, config, {pair.p_net_id, pair.n_net_id}
-                        )
-                        if not se_valid:
-                            continue
-
-                        # See the source-side note above: defer recording the
-                        # single-ended blocker's via/segment mods until the
-                        # diff-pair swap is confirmed, so a reverted attempt
-                        # cannot leak a duplicate via into the output (#221).
-                        se_vias, se_mods = apply_stub_layer_switch(
-                            pcb_data, se_stub, alt_layer, config, debug=False
-                        )
-
-                        valid, reason = validate_swap(
-                            tgt_p_stub, tgt_n_stub, src_layer, all_stubs_by_layer,
-                            pcb_data, config, swap_partner_name=None,
-                            swap_partner_net_ids=set(),
-                            stub_endpoints_by_layer=stub_endpoints_by_layer
-                        )
-
-                        if valid:
-                            vias1, mods1 = apply_stub_layer_switch(pcb_data, tgt_p_stub, src_layer, config, debug=False)
-                            vias2, mods2 = apply_stub_layer_switch(pcb_data, tgt_n_stub, src_layer, config, debug=False)
-                            # #299 audit: fit-check blocker + pair vias together.
-                            if not _swap_vias_fit_or_shrink(pcb_data, se_vias + vias1 + vias2, config):
-                                revert_stub_layer_switch(pcb_data, mods1 + mods2, vias1 + vias2)
-                                revert_stub_layer_switch(pcb_data, se_mods, se_vias)
-                                print(f"    Solo target switch (blocker move) skipped for {pair_name}: pad vias overlap")
-                                continue
-                            all_segment_modifications.extend(se_mods)
-                            all_swap_vias.extend(se_vias)
-                            all_segment_modifications.extend(mods1 + mods2)
-                            all_swap_vias.extend(vias1 + vias2)
-
-                            if tgt_layer in all_stubs_by_layer:
-                                all_stubs_by_layer[tgt_layer] = [s for s in all_stubs_by_layer[tgt_layer] if s[0] != pair_name]
-                            if src_layer not in all_stubs_by_layer:
-                                all_stubs_by_layer[src_layer] = []
-                            all_stubs_by_layer[src_layer].append((pair_name, tgt_p_stub.segments + tgt_n_stub.segments))
-                            if tgt_layer in stub_endpoints_by_layer:
-                                stub_endpoints_by_layer[tgt_layer] = [e for e in stub_endpoints_by_layer[tgt_layer] if e[0] != pair_name]
-                            if src_layer not in stub_endpoints_by_layer:
-                                stub_endpoints_by_layer[src_layer] = []
-                            stub_endpoints_by_layer[src_layer].append((pair_name, [(tgt_p_stub.x, tgt_p_stub.y), (tgt_n_stub.x, tgt_n_stub.y)]))
-
-                            applied_swaps.add(pair_name)
-                            single_ended_swap_count += 1
-                            total_layer_swaps += 1
-
-                            net = pcb_data.nets.get(blocking_net_id)
-                            blocking_name = net.name if net else f"net {blocking_net_id}"
-                            via_msg = f", added {len(vias1) + len(vias2)} pad via(s)" if vias1 or vias2 else ""
-                            print(f"  Solo target switch: {pair_name} ({tgt_layer}->{src_layer}) after moving {blocking_name} to {alt_layer}{via_msg}")
-                            break
-                        else:
-                            revert_stub_layer_switch(pcb_data, se_mods, se_vias)
-
-                    if pair_name in applied_swaps:
-                        break
-
-    if single_ended_swap_count > 0:
-        print(f"Applied {single_ended_swap_count} single-ended swap(s) to enable diff pair switches")
-
-    # Report pairs that need vias but couldn't be swapped
-    for pair_name, (src_layer, tgt_layer, sources, targets, pair) in pairs_needing_via:
-        if pair_name not in applied_swaps:
-            print(f"  No swap found: {pair_name} ({src_layer}->{tgt_layer}) - will need via")
-
-    return total_layer_swaps, all_stubs_by_layer, stub_endpoints_by_layer
+    if traded:
+        print(f"Applied {traded} layer swap(s) between pairs that both needed a via")
+
+    # Single-ended nets make room for the pairs that still need a via.
+    pair_net_ids = {net_id for pair in diff_pairs.values() for net_id in (pair.p_net_id, pair.n_net_id)}
+    cleared = sum(any(swaps.after_a_blocker(name, info, end, pair_net_ids) for end in ('source', 'target'))
+                  for name, info in left())
+    if cleared:
+        print(f"Applied {cleared} single-ended swap(s) to enable diff pair switches")
+
+    for name, info in left():
+        print(f"  No swap found: {name} ({info[0]}->{info[1]}) - will need via")
+
+    return total + traded + cleared, all_stubs_by_layer, stub_endpoints_by_layer
 
 
 def _net_connected_pad_locs(pcb_data: PCBData, net_id: int, tolerance: float) -> set:
@@ -2244,70 +1398,42 @@ def apply_single_ended_layer_swaps(
                     continue  # No valid option found, try next partner
                 break  # Found a valid option, exit inner loop
 
-    # PHASE 2: Try remaining solo switches (swap pair candidates that failed)
+    # PHASE 2: Try remaining solo switches (swap pair candidates that failed):
+    # source -> target layer first, target -> source layer as fallback
     for net_name, (src_layer, tgt_layer, sources, targets, net_id) in single_net_layer_info.items():
         if net_name in applied_single_swaps:
             continue
-
-        # Try source -> target layer switch first
-        src_stub = get_stub_info(pcb_data, net_id, sources[0][3], sources[0][4], src_layer)
-
-        # Check can_swap_to_top_layer restriction. Don't relayer an already-routed
-        # stub whose free end lands on other copper (would move committed copper).
-        if (src_stub and _stub_free_end_is_open(pcb_data, src_stub, STUB_POSITION_TOLERANCE, _conn_pads(net_id))
-                and (can_swap_to_top_layer or tgt_layer != 'F.Cu')):
-            valid, reason = validate_single_swap(
-                src_stub, tgt_layer, combined_stubs_by_layer, pcb_data, config
-            )
-            if valid:
-                vias, mods = apply_stub_layer_switch(pcb_data, src_stub, tgt_layer, config, debug=False,
-                                                      new_segments_out=all_swap_segments)
-                # via-fit funnel at EVERY apply site (#315/#340) -- twin of the
-                # solo target switch below.
-                if vias and not _swap_vias_fit_or_shrink(pcb_data, vias, config):
-                    revert_stub_layer_switch(pcb_data, mods, vias)
-                    if verbose:
-                        print(f"  Solo source switch REJECTED (via does not fit): {net_name}")
-                else:
-                    all_swap_vias.extend(vias)
-                    all_segment_modifications.extend(mods)
-                    applied_single_swaps.add(net_name)
-                    solo_switch_count += 1
-                    total_layer_swaps += 1
-                    print(f"  Solo source switch: {net_name} ({src_layer}->{tgt_layer})")
-                    continue
-
-        # Try target -> source layer switch as fallback
-        tgt_stub = get_stub_info(pcb_data, net_id, targets[0][3], targets[0][4], tgt_layer)
-        if (tgt_stub and _stub_free_end_is_open(pcb_data, tgt_stub, STUB_POSITION_TOLERANCE, _conn_pads(net_id))
-                and (can_swap_to_top_layer or src_layer != 'F.Cu')):
-            valid, reason = validate_single_swap(
-                tgt_stub, src_layer, combined_stubs_by_layer, pcb_data, config
-            )
-            if valid:
-                vias, mods = apply_stub_layer_switch(pcb_data, tgt_stub, src_layer, config, debug=False,
-                                                      new_segments_out=all_swap_segments)
-                # via-fit funnel at EVERY apply_stub_layer_switch site (#315):
-                # validate_single_swap checks stub geometry only, so this solo
-                # path shipped a swap via whose DRILL overlapped the same net's
-                # plane via by 27um (cparti SPIm_SCK/MOSI, #340). Reject-and-
-                # revert keeps the net on its original layer -- honest.
-                if vias and not _swap_vias_fit_or_shrink(pcb_data, vias, config):
-                    revert_stub_layer_switch(pcb_data, mods, vias)
-                    if verbose:
-                        print(f"  Solo target switch REJECTED (via does not fit): {net_name}")
-                else:
-                    all_swap_vias.extend(vias)
-                    all_segment_modifications.extend(mods)
-                    applied_single_swaps.add(net_name)
-                    solo_switch_count += 1
-                    total_layer_swaps += 1
-                    print(f"  Solo target switch: {net_name} ({tgt_layer}->{src_layer})")
-                    continue
-
-        # Report if no swap found
-        if verbose:
-            print(f"  No swap found: {net_name} ({src_layer}->{tgt_layer}) - will need via")
+        for end, here, there, ends in (('source', src_layer, tgt_layer, sources),
+                                       ('target', tgt_layer, src_layer, targets)):
+            stub = get_stub_info(pcb_data, net_id, ends[0][3], ends[0][4], here)
+            # Check can_swap_to_top_layer restriction. Don't relayer an already-routed
+            # stub whose free end lands on other copper (would move committed copper).
+            if (not stub or not _stub_free_end_is_open(pcb_data, stub, STUB_POSITION_TOLERANCE, _conn_pads(net_id))
+                    or (there == 'F.Cu' and not can_swap_to_top_layer)
+                    or not validate_single_swap(stub, there, combined_stubs_by_layer, pcb_data, config)[0]):
+                continue
+            vias, mods = apply_stub_layer_switch(pcb_data, stub, there, config, debug=False,
+                                                 new_segments_out=all_swap_segments)
+            # via-fit funnel at EVERY apply_stub_layer_switch site (#315):
+            # validate_single_swap checks stub geometry only, so this solo
+            # path shipped a swap via whose DRILL overlapped the same net's
+            # plane via by 27um (cparti SPIm_SCK/MOSI, #340). Reject-and-
+            # revert keeps the net on its original layer -- honest.
+            if vias and not _swap_vias_fit_or_shrink(pcb_data, vias, config):
+                revert_stub_layer_switch(pcb_data, mods, vias)
+                if verbose:
+                    print(f"  Solo {end} switch REJECTED (via does not fit): {net_name}")
+                continue
+            all_swap_vias.extend(vias)
+            all_segment_modifications.extend(mods)
+            applied_single_swaps.add(net_name)
+            solo_switch_count += 1
+            total_layer_swaps += 1
+            print(f"  Solo {end} switch: {net_name} ({here}->{there})")
+            break
+        else:
+            if verbose:
+                print(f"  No swap found: {net_name} ({src_layer}->{tgt_layer}) - will need via")
 
     # PHASE 3 (#265): multi-point nets whose endpoints span several layers.
     # Runs AFTER the two-point phases so validation (which reads live
