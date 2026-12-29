@@ -2517,7 +2517,7 @@ still lacks is in the
   where they were, the via's run began on their wrong side, and the two stood
   across it on one layer in every round after
   (`tests/test_622_lanes_round_via.py`).
-- **One LP a round** (HiGHS, the interior point first) places every via and
+- **One LP a round** (HiGHS, the dual simplex) places every via and
   every lane's points together: the shortest and straightest lanes -- length
   as the snap will lay it, on the router's eight headings, and a price on a
   point off the line through its neighbours -- with every two lanes of a

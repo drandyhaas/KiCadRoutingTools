@@ -1894,10 +1894,12 @@ class LP:
         return sl
 
     def _run(self, A):
+        """solved by the dual simplex: a round's program is one of small steps, most of its rows far from binding, and it is there in 0.2 to 0.3 steps for each row and column, in a half to a quarter of the interior
+        point's time. Past 5 for each (it goes round in circles) the interior point is asked"""
         res = None
-        for meth in ('highs-ipm', 'highs-ds'):   # (interior point: a third of the dual simplex's time on the largest)
+        for meth, most in (('highs-ds', {'maxiter': 5 * (len(self.c) + len(self.b))}), ('highs-ipm', {})):
             res = lp_memo.linprog(self.c, A_ub=A, b_ub=self.b if self.b else None, bounds=list(zip(self.lo, self.hi)),
-                                  method=meth)
+                                  method=meth, options=most)
             if res.status == 0:
                 break
         return res
