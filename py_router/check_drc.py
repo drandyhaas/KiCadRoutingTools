@@ -10247,8 +10247,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                 for pad2, pad2_net in spatial_idx.get_nearby_pads_for_pad(pad1, layer):
                     if pad2 is pad1:
                         continue
-                    if pad2_net == pad_net:
-                        continue  # Same net -- allowed to touch
+                    if pad2_net == pad_net and pad_net != 0:
+                        continue  # Same net -- allowed to touch. Net 0 is no net (#2327)
                     if _pad_land_is_clear(pad2):
                         continue  # bare hole: no copper to short/graze
                     # Pads of ONE footprint are graded by the own-pad census
@@ -10282,6 +10282,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                             # A pad with no net cannot electrically short a net;
                             # keep the clearance violation but not the SHORT tag.
                             'no_net': pad_net == 0 or pad2_net == 0,
+                            'parts': [_b1, _pad_block.get(id(pad2))],
                             'layer': layer,
                             'overlap_mm': overlap,
                             'pad_ref': f"{pad1.component_ref}.{pad1.pad_number}",
@@ -10645,20 +10646,43 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                     else (baseline or None))
     _baseline_poses = _baseline_footprint_poses(_baseline_pd)
 
+    def _pose_kept(owner):
+        """True if the part stands as on the --baseline board, False if it
+        was moved, None where that can't be told (no baseline, no such part)."""
+        if _baseline_poses is None or not owner:
+            return None
+        fp = pcb_data.footprints.get(owner)
+        old = _baseline_poses.get(owner)
+        if fp is None or old is None:
+            return None
+        dr = (((fp.rotation or 0.0) - old[2]) + 180.0) % 360.0 - 180.0
+        return (abs(fp.x - old[0]) < 1e-6 and abs(fp.y - old[1]) < 1e-6
+                and abs(dr) < 1e-6 and fp.layer == old[3])
+
     def _graphic_origin(owner):
         """Did a part move put this graze there? It takes a baseline to say."""
         if not owner:
             return 'board-level'
-        if _baseline_poses is None:
+        same = _pose_kept(owner)
+        if same is None:
             return 'unverified'
-        fp = pcb_data.footprints.get(owner)
-        old = _baseline_poses.get(owner)
-        if fp is None or old is None:
-            return 'unverified'
-        dr = (((fp.rotation or 0.0) - old[2]) + 180.0) % 360.0 - 180.0
-        same = (abs(fp.x - old[0]) < 1e-6 and abs(fp.y - old[1]) < 1e-6
-                and abs(dr) < 1e-6 and fp.layer == old[3])
         return 'inherited' if same else 'placement'
+
+    # #2327: two parts' pads too close, both parts standing as they do on the
+    # --baseline board: copper the board came with, which no routing step
+    # changes. Accepted, as the other rows the board came with are. A pair a
+    # moved part brought nearer stays a violation, and so does every pair
+    # without --baseline.
+    if _baseline_poses is not None:
+        _kept_rows = []
+        for _v in violations:
+            if (_v.get('type') == 'pad-pad' and not _v.get('own_footprint')
+                    and _v.get('parts') and all(_pose_kept(k) for k in _v['parts'])):
+                _v['accepted'] = 'inherited-pad-pad'
+                _accepted_edge.append(_v)
+            else:
+                _kept_rows.append(_v)
+        violations[:] = _kept_rows
     _graphic_placement_grazes = {}
     if board_bounds and effective_board_edge_clearance > 0 and edge_ignored and not quiet:
         print("Skipping board edge clearances "
