@@ -1,7 +1,11 @@
 """The hot-loop rewrites in check_connected's SpatialIndex/SegmentIndex,
 geometry_utils.point_to_segment_distance and rip_up_reroute's collider
 prefilter answer exactly what the loops they replace answered: the same items,
-in the same order, and the same floats."""
+in the same order, and the same floats. A slanted track stands in the cells its
+line goes through and not in all of the box round it: what does not come near
+the point asked about is left out of an answer, and of a net's connectivity the
+joints, their order and the names of the parts stay what they were."""
+import functools
 import math
 import os
 import random
@@ -11,6 +15,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'py_router'))
 
+import check_connected  # noqa: E402
 from check_connected import SegmentIndex, SpatialIndex  # noqa: E402
 from geometry_utils import point_to_segment_distance  # noqa: E402
 import rip_up_reroute  # noqa: E402
@@ -120,20 +125,54 @@ def test_spatial_index_same_points_same_order():
 
 
 def test_segment_index_same_cells_same_order():
-    r = random.Random(13)
+    r, left_out = random.Random(13), 0
     for cs in (0.5, 1.0, 2.5):
         segs = _segs(r, 300)
-        new, ref = SegmentIndex(cs), _RefSegIdx(cs)
+        new, boxed, ref = SegmentIndex(cs), SegmentIndex(cs, boxes=True), _RefSegIdx(cs)
         for i, s in enumerate(segs):
-            new.add(s, i)
-            ref.add(s, i)
-        assert dict(new.grid) == dict(ref.grid)
-        for _ in range(500):
+            for index in (new, boxed, ref):
+                index.add(s, i)
+        assert dict(boxed.grid) == dict(ref.grid)
+        assert sum(map(len, new.grid.values())) < sum(map(len, ref.grid.values())) and new.slanted
+        for _ in range(1500):
             x, y, layer = _coord(r), _coord(r), r.choice(['F.Cu', 'B.Cu', 'In1.Cu'])
             rad = r.choice([None, 0.3, 1.0, 2.6, 5.0])
-            assert new.query_near(x, y, layer, rad) == ref.query_near(x, y, layer, rad)
-            assert new.query_at(x, y, layer) == ref.grid.get(
-                (int(x // cs), int(y // cs), layer), [])
+            assert boxed.query_near(x, y, layer, rad) == ref.query_near(x, y, layer, rad)
+            got, was = new.query_near(x, y, layer, rad), ref.query_near(x, y, layer, rad)
+            kept = [item for item in was if item in got]
+            assert got == kept, (cs, x, y, rad)
+            far = [item for item in was if item not in got]
+            assert all(point_to_segment_distance(x, y, s.start_x, s.start_y, s.end_x, s.end_y) >= max(cs, rad or 0) - 1e-9
+                       for s, _i in far), (cs, x, y, rad)
+            left_out += len(far)
+            at = ref.grid.get((int(x // cs), int(y // cs), layer), [])
+            assert [item for item in at if item in new.query_at(x, y, layer)] == new.query_at(x, y, layer)
+    assert left_out > 1000, left_out
+
+
+def test_connectivity_the_same_joints_in_the_same_order():
+    """nets of short and long tracks, some that cross in the middle, some that end on another"""
+    from kicad_parser import Segment
+    r, crossed = random.Random(19), 0
+    try:
+        for _ in range(250):
+            segs, at = [], (r.uniform(0, 30), r.uniform(0, 30))
+            for _k in range(r.randrange(2, 25)):
+                a, mm = r.randrange(8) * math.pi / 4 + r.choice((0, 0, .2)), r.choice((.4, 3, 25))
+                b = at[0] + mm * math.cos(a), at[1] + mm * math.sin(a)
+                segs.append(Segment(*at, *b, r.choice((.15, .5)), r.choice(('F.Cu', 'F.Cu', 'B.Cu')), 1))
+                t = r.random()
+                at = r.choice((b, (r.uniform(0, 30), r.uniform(0, 30)), (at[0] + t * (b[0] - at[0]), at[1] + t * (b[1] - at[1]))))
+            both = []
+            for index in (SegmentIndex, functools.partial(SegmentIndex, boxes=True)):
+                check_connected.SegmentIndex = index
+                got = check_connected.check_net_connectivity(1, segs, [], [], [], return_graph=True)
+                both.append(got['graph']['edges'])
+            assert both[0] == both[1]
+            crossed += len(both[0]) > 0
+    finally:
+        check_connected.SegmentIndex = SegmentIndex
+    assert crossed > 100, crossed
 
 
 def _ref_colliders(saved, pcb, own, clearance):
@@ -172,6 +211,7 @@ def main():
     tests = [test_point_to_segment_distance_matches_clamp,
              test_spatial_index_same_points_same_order,
              test_segment_index_same_cells_same_order,
+             test_connectivity_the_same_joints_in_the_same_order,
              test_saved_route_colliders_prefilter_keeps_every_collider]
     for t in tests:
         t()
