@@ -17,7 +17,9 @@ its live board to a temp file (batch_route's stage_board_fn in-run;
 gui_utils.run_kicad_oracle_on_live_board post-run) -- kicad-cli's exact fill
 needs a real file either way.
 """
+import atexit
 import env_knobs
+import functools
 import hashlib
 import json
 import math
@@ -329,6 +331,26 @@ def _spelled_names(board_text: bytes) -> Dict[str, str]:
     return {n.replace('{slash}', '/'): n for n in names}
 
 
+@functools.lru_cache(maxsize=None)
+def _no_settings() -> str:
+    """an empty folder for a KiCad's settings, gone with this process"""
+    folder = tempfile.mkdtemp(prefix='kicad_settings_')
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return folder
+
+
+def check_env() -> Dict[str, str]:
+    """The environment of a kicad-cli that checks or fills a board: this
+    process's, but KiCad finds no settings of the user's. From KiCad 10 on it
+    loads every footprint library of the user's list beside each check, on all
+    processors: 3.7 of the 4.6 processor seconds, and half a second of the 1.3,
+    of a question about a small board, of which a chain asks eight and more.
+    What a board is checked and filled by is in its project. Without a list only
+    the checks against the libraries say something else (lib_footprint_issues,
+    lib_footprint_mismatch), and nothing here reads those."""
+    return dict(os.environ, KICAD_CONFIG_HOME=_no_settings())
+
+
 #: kicad-cli binaries whose check cannot fill the pours itself: KiCad 9's.
 _CHECKS_AS_FILLED: set = set()
 
@@ -348,7 +370,7 @@ def refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool
     argv = [cli, 'pcb', 'drc', board, '--format', 'json',
             '-o', out, f'--severity-{severity}'] + ['--all-track-errors'] * every_track
     if cli not in _CHECKS_AS_FILLED:
-        r = run_child(argv + ['--refill-zones'] + ['--save-board'] * save, timeout=timeout)
+        r = run_child(argv + ['--refill-zones'] + ['--save-board'] * save, timeout=timeout, env=check_env())
         if 'Unknown argument: --refill-zones' not in \
                 (r.stdout or '') + (r.stderr or ''):
             return r
@@ -361,7 +383,7 @@ def refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool
         # (beside the project and the rules it was filled with)
         argv[3] = os.path.join(d, os.path.basename(board))
         os.replace(filled, argv[3])
-        r = run_child(argv, timeout=timeout)
+        r = run_child(argv, timeout=timeout, env=check_env())
         if save:
             shutil.copyfile(argv[3], board)
         return r
