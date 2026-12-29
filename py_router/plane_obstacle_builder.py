@@ -12,7 +12,7 @@ from typing import List, Dict, Tuple, Optional
 
 import numpy as np
 
-from kicad_parser import PCBData, Pad, Segment
+from kicad_parser import PCBData, Pad, Segment, pad_is_aperture_only
 from area_clearance import composed_builder as _area_composed_builder
 from area_clearance import composed as _area_composed
 from routing_config import GridRouteConfig, GridCoord
@@ -545,6 +545,11 @@ def build_via_obstacle_map(
             continue
         pad_clearance = same_net_pad_clearance if is_target_net else None
         for pad in pads:
+            # (a window in the paste or the mask alone is no copper. A library draws the paste of an
+            # exposed pad as such windows, pads of no net: read as another net's copper they shut the whole
+            # pad they lie on to its own vias)
+            if pad_is_aperture_only(pad):
+                continue
             _add_pad_via_obstacle(obstacles, pad, coord, config, clearance_override=pad_clearance)
             pad_count += 1
     # #962: the target net's solder-paste OPENINGS, at the same clearance its
