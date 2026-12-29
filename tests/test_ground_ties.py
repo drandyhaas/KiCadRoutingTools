@@ -160,7 +160,7 @@ def main():
         json.dump(d, open(pro, 'w', encoding='utf-8'))
         with contextlib.redirect_stdout(io.StringIO()):
             pcb = parse(beside)
-            may = ground_ties.Places(pcb, beside, 0.5, 0.3)
+            may = ground_ties.ViaPlaces.of_board(pcb, beside, 0.5, 0.3)
             gnd = next(i for i, n in pcb.nets.items() if n.name == 'GND')
             got = [may.open(gnd, 25.0, y) for y in (20.4, 20.5, 20.6)]
         ok('none whose hole comes nearer to a track than the board\'s rule', got == [False, False, True], got)

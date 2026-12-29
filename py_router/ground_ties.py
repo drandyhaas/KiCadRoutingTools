@@ -43,6 +43,7 @@ import numpy as np
 
 from progress_stages import a_run, line_callback, ticking
 import routing_defaults as RD
+from via_places import ViaPlaces
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
@@ -375,80 +376,6 @@ class Square:
         return dijkstra(self.bare, directed=True, indices=src, min_only=True, limit=limit)
 
 
-class Places:
-    """Where a through via of SIZE and DRILL may stand on the finished board PCB, its rules kept, and what it would part"""
-
-    def __init__(self, pcb, board, size, drill):
-        from fab_tiers import own_rule_floor
-        from fix_kicad_drc_settings import connection_width_floor, fab_edge_floor, read_project_edge_clearance
-        from keep_away import ViaBandGate, resolve_keep_away
-        from kicad_dru import install_layer_clearances
-        from list_nets import board_default_netclass_clearance, net_clearance_map_by_id, resolve_cli_floor
-        from net_keepouts import attach
-        from obstacle_map import declared_hole_clearance
-        from plane_fill_model import KICAD_FACTORY_HOLE_CLEARANCE
-        from pour_guard import PourSplitCheck
-        from protected_nets import read_snpc_for_pcb_data
-        from routing_config import GridCoord, GridRouteConfig
-        self.pcb, self.board, self.size, self.drill = pcb, board, size, drill
-        edge = max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board), own_rule_floor('board_edge') or 0.0)
-        # (as far from other copper as the board has holes stand, KiCad's own number where it says none: with a narrow ring that is farther than the clearance)
-        hole = declared_hole_clearance(pcb, board)[0] or KICAD_FACTORY_HOLE_CLEARANCE
-        ring = min([(size - drill) / 2, *((v.size - v.drill) / 2 for v in pcb.vias if v.drill)])
-        self.config = c = GridRouteConfig(
-            clearance=max(own_rule_floor('clearance') or board_default_netclass_clearance(board) or RD.CLEARANCE, hole - ring), via_size=size, via_drill=drill, grid_step=RD.GRID_STEP,
-            layers=list(pcb.board_info.copper_layers), board_edge_clearance=edge,
-            hole_to_hole_clearance=resolve_cli_floor(board, 'hole_to_hole', None, RD.HOLE_TO_HOLE_CLEARANCE, '--hole-to-hole-clearance'))
-        install_layer_clearances(c, None, board, pcb, net_keepouts=True)
-        attach(pcb, getattr(getattr(c, 'rules', None), 'net_keepouts', None))
-        self.off_pads = max(read_snpc_for_pcb_data(pcb, board), c.clearance)
-        self.classes = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name})
-        self.pours = PourSplitCheck(pcb, lambda n, l: c.layer_clearance(l, c.obstacle_clearance(n)), web=connection_width_floor(pcb))
-        self.coord, self.maps, self.allowed = GridCoord(c.grid_step), {}, {}
-        # (the brief's nets to keep away from, as the lattice of --stitch-vias reads them)
-        away = resolve_keep_away(None, board, pcb)
-        self.bands, self.away = ViaBandGate(pcb, away, c.layers, c.keep_away_free) if away else None, {}
-
-    def _map(self, net_id):
-        import rules_said
-        from kicad_dru import install_track_clearances
-        from net_keepouts import via_site_filter
-        from plane_obstacle_builder import build_via_obstacle_map
-        if net_id not in self.maps:
-            if self.classes:
-                self.config.set_net_clearances(self.classes, [net_id])
-            with rules_said.quietly():
-                install_track_clearances(self.config, None, self.board, self.pcb, routed_net_ids=[net_id])
-            self.maps[net_id] = build_via_obstacle_map(self.pcb, self.config, net_id, verbose=False, same_net_pad_clearance=self.off_pads, keepout_track_cells=False)
-            self.allowed[net_id] = via_site_filter(self.pcb, net_id, self.size, grid_step=self.config.grid_step, via_drill=self.drill)
-        return self.maps[net_id]
-
-    def open(self, net_id, x, y):
-        """may a via of NET_ID stand at the point (X, Y) of the grid"""
-        if self._map(net_id).is_via_blocked(*self.coord.to_grid(x, y)) or not (self.allowed[net_id] is None or self.allowed[net_id](x, y)):
-            return False
-        if self.bands and net_id not in self.away:
-            self.away[net_id] = self.bands.for_net(net_id)
-        in_band = self.away.get(net_id)
-        return in_band is None or not in_band(x, y, self.size / 2)
-
-    def leaves_whole(self, net_id, x, y, layers):
-        """whether no pour of another net on LAYERS is parted by a via here, or left on a thread; one that may stand is there for the next"""
-        from kicad_parser import Segment
-        dots = [Segment(x, y, x, y, self.size, l, net_id) for l in layers]
-        if any(self.pours.squeezed(net_id, d.layer, self.size, [], [d]) for d in dots):
-            return False
-        for d in dots:
-            self.pours.commit(net_id, [], [d])
-        return True
-
-    def take(self, x, y):
-        """a via stands at (X, Y) now"""
-        from plane_obstacle_builder import block_via_position
-        for m in self.maps.values():
-            block_via_position(m, x, y, self.coord, self.config.hole_to_hole_clearance, self.drill, self.size, self.config.clearance)
-
-
 class Ground:
     """The ties of one board, square by square"""
 
@@ -543,7 +470,7 @@ class Ground:
                 if (i // 2, j // 2) in seen:
                     continue
                 x, y = (round((c + (k + 0.5) * cu.g) / step) * step for c, k in ((cu.x0, i), (cu.y0, j)))
-                if self.places.open(g, x, y):
+                if self.places.open(g, x, y) and not self.places.in_band(g, x, y):
                     seen.add((i // 2, j // 2))
                     out.append((x, y, g, [(l, i, j) for l in on if self.deep[g, l][i, j]]))
         return out
@@ -551,7 +478,7 @@ class Ground:
     def via(self, x, y, net, joins, why):
         """a via of NET at (X, Y) that joins the layers JOINS, where one may stand and parts no other net's pour; whether it is laid"""
         from kicad_parser import Via
-        if not self.places.open(net, x, y):
+        if not self.places.open(net, x, y) or self.places.in_band(net, x, y):
             return False
         # (every pour that would draw back from it, not only one that lies under its middle)
         r = self.places.size / 2 + self.places.config.clearance
@@ -690,7 +617,7 @@ def ties(pcb, board, size, drill, pitch=RD.STITCH_PITCH, progress_callback=None)
     ids = {n.name: i for i, n in pcb.nets.items() if n.name}
     roles = {n: r[0] for n, r in net_roles(pcb).items()}
     signals = {i for i, n in pcb.nets.items() if n.name and roles.get(n.name) not in ('ground', 'supply') and i not in cu.poured}
-    ground = Ground(pcb, cu, Places(pcb, board, size, drill), {ids[n] for n in grounds if n in ids})
+    ground = Ground(pcb, cu, ViaPlaces.of_board(pcb, board, size, drill), {ids[n] for n in grounds if n in ids})
     ground.fields()
     broken = breaks(pcb, cu, signals)
     cell = lambda b: (int((b.at[0] - cu.x0) / cu.g), int((b.at[1] - cu.y0) / cu.g))                         # noqa: E731

@@ -26,7 +26,7 @@ import sys
 import os
 import argparse
 from typing import List, Optional, Tuple, Dict, Set, Union
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # Run startup checks first (validates numpy, scipy, shapely are installed)
 from startup_checks import exit_on_error_if_main
@@ -2593,27 +2593,6 @@ def _thermal_array_paste_reason(pad, pcb_data, net_id, coord, config, via_size,
             f"vias keep clear under --same-net-pad-clearance, #962")
 
 
-def _stitch_pitch_from_freq(pcb_data: PCBData, max_freq_mhz: float,
-                            floor_mm: float = 1.0):
-    """lambda/20 stitching pitch for a maximum frequency of interest (#485).
-
-    Uses the LARGEST dielectric epsilon_r in the board's stackup
-    (conservative: the highest permittivity gives the shortest in-material
-    wavelength, hence the tightest pitch); FR-4's 4.5 when the board has no
-    stackup section. Floored at ``floor_mm`` -- below that the via-via
-    spacing floors reject most sites anyway and the lattice loop cost
-    explodes.
-
-    Returns (pitch_mm, epsilon_r, epsilon_from_stackup, lambda_mm).
-    """
-    import math
-    ers = [sl.epsilon_r for sl in (pcb_data.board_info.stackup or [])
-           if sl.layer_type in ('core', 'prepreg') and sl.epsilon_r]
-    er = max(ers) if ers else 4.5
-    lam_mm = 299792.458 / (max_freq_mhz * math.sqrt(er))  # c = 299792.458 mm*MHz
-    return max(lam_mm / 20.0, floor_mm), er, bool(ers), lam_mm
-
-
 def _fence_ring_points(pcb_data: PCBData, inset: float,
                        pitch: float) -> List[Tuple[float, float]]:
     """Candidate sites for a board-edge via fence (#485): the board outline(s)
@@ -2791,10 +2770,12 @@ def _stitch_plane_area_vias(
       min_thickness ring must lie inside the MAIN fill component on >= 2 of
       the net's layers -- so a stitch never necks the pour below
       min_thickness locally and never taps a fill island.
-    - The same via obstacle map pad taps use (foreign copper at cross-class
-      clearance, drills at hole-to-hole, board edge, per-layer .kicad_dru),
-      plus block_via_position between batch placements -- so the lattice
-      cannot reintroduce the #274/#125/#271 same-net via-spacing class.
+    - The via's place (via_places.ViaPlaces, which the ties of the finished
+      board ask too): the via obstacle map pad taps use (foreign copper at
+      cross-class clearance, drills at hole-to-hole, board edge, per-layer
+      .kicad_dru), the keep-outs that bind this net, and each via of the
+      batch taken at once -- so the lattice cannot reintroduce the
+      #274/#125/#271 same-net via-spacing class.
 
     A site already within pitch/2 of a same-net via or plated barrel is
     coverage-satisfied and skipped (the via-reuse rule); a blocked site is
@@ -2885,8 +2866,8 @@ def _stitch_plane_area_vias(
             r += nudge_step
 
     from net_keepouts import via_ban_rule
-    from single_ended_routing import _keepout_gate
-    shut = _keepout_gate(pcb_data)          # (the map holds no keep-out that binds some nets only)
+    from via_places import ViaPlaces
+    places = ViaPlaces(pcb_data, replace(config, hole_to_hole_clearance=hole_to_hole_clearance), via_size, via_drill, same_net_pad_clearance, keep_away_gate)
 
     new_via_dicts: List[Dict] = []
     for net_id in stitch_net_ids:
@@ -3052,13 +3033,6 @@ def _stitch_plane_area_vias(
             return min((math.hypot(x - bx, y - by) for bx, by in bonds),
                        default=float('inf'))
 
-        obstacles = build_via_obstacle_map(
-            pcb_data, config, net_id, verbose=False,
-            same_net_pad_clearance=same_net_pad_clearance)
-        # Vias stitched for earlier nets in this pass are already in
-        # pcb_data.vias (appended below), so the map above blocks them.
-        # The keep-away band reads them the same way (#2066).
-        in_band = keep_away_gate.for_net(net_id) if keep_away_gate else None
         band_moved = [0]
 
         def _try_site(cx, cy, pitch_local, max_nudge):
@@ -3076,16 +3050,13 @@ def _stitch_plane_area_vias(
                 return 'covered', d0
             banded = False
             for x, y in _candidates(cx, cy, max_nudge):
-                if not via_place_open(obstacles, x, y, coord):
-                    continue
-                if shut is not None and shut(vias=[Via(x=x, y=y, size=via_size, drill=via_drill,
-                                                       layers=['F.Cu', 'B.Cu'], net_id=net_id)]):
+                if not places.open(net_id, x, y):
                     continue
                 if _fill_layers_ok(x, y) < 2:
                     continue
                 if _exact_layers_ok(x, y) < 2:
                     continue
-                if in_band is not None and in_band(x, y, via_size / 2):
+                if places.in_band(net_id, x, y):
                     banded = True
                     continue
                 if banded:
@@ -3103,9 +3074,7 @@ def _stitch_plane_area_vias(
                                          drill=via_drill,
                                          layers=['F.Cu', 'B.Cu'],
                                          net_id=net_id, free=True))
-                block_via_position(obstacles, x, y, coord,
-                                   hole_to_hole_clearance, via_drill,
-                                   via_size, config.clearance)
+                places.take(x, y)
                 bonds.append((x, y))
                 return 'placed', d0
             return ('keep_away' if banded else 'blocked'), d0
@@ -3113,7 +3082,7 @@ def _stitch_plane_area_vias(
         def _band_clause(n_band):
             """The summary's keep-away count; '' when no rule concerns the
             net, so a board without one prints what it always did."""
-            if in_band is None:
+            if places.band(net_id) is None:
                 return ''
             moved = band_moved[0]
             band_moved[0] = 0
@@ -4287,8 +4256,8 @@ def create_plane(
         # --stitch-pitch (the more specific intent wins); the fence pitch
         # follows unless --stitch-fence-pitch is explicit.
         if stitch_max_freq:
-            _p, _er, _from_stackup, _lam = _stitch_pitch_from_freq(
-                pcb_data, stitch_max_freq)
+            from via_places import pitch_at
+            _p, _er, _from_stackup, _lam = pitch_at(pcb_data, stitch_max_freq)
             _src = "board stackup" if _from_stackup else "FR-4 default"
             print(f"\nStitch pitch from max frequency {stitch_max_freq:g} "
                   f"MHz: lambda = {_lam:.1f}mm (epsilon_r {_er:g}, {_src}) "

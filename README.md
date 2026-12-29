@@ -841,6 +841,7 @@ KiCadRoutingTools/
 │   ├── rail_pours.py             # A pour of its own beside a supply's tracks that stayed narrow
 │   ├── pad_vias.py               # More vias in hot pads and a supply's large ones, into the pours
 │   ├── ground_ties.py            # Last steps: vias that tie the ground of the layers, each where it gains something
+│   ├── via_places.py             # Where a via may stand, and how far apart those that tie a pour's layers together
 │   ├── ground_finish.py          # Last steps: the ground as far off the other nets as leaves it whole, its pins by spokes
 │   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid
 │   ├── plan_together.py          # Whole routes for all nets of a run, before one is laid
