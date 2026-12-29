@@ -427,6 +427,12 @@ def steps(td):
     import test_1742_pair_narrowed_to_fit as t1742
     t1742._board(td)
     path = os.path.join(td, 'cc.kicad_pcb')
+    with open(path, encoding='utf-8') as fh:      # (a ground, for whose vias beside a pair's own room is kept: without one the pair fits at the rule's width)
+        text = fh.read().rstrip()
+    x0, y0, x1, y1 = parse_kicad_pcb(path).board_info.board_bounds
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text[:-1] + f'(footprint "t:G1" (layer "B.Cu") (at {x1 - 1} {y1 - 1}) (property "Reference" "G1" (at 0 -2) (layer "B.SilkS"))\n'
+                 f' (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "B.Cu" "B.Mask") (net "GND")))\n)\n')
     nets = {i for i, n in parse_kicad_pcb(path).nets.items() if n.name.startswith('DPA')}
     for what, rule, low_, more in (('a pair narrowed to fit', LAYER, 0.3, ('--escalation', 'board')),
                                    ('a pair whose impedance asks for less than the rule', LAYER, 0.45, ())):
