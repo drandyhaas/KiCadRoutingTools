@@ -54,11 +54,12 @@ class Found(list):
         super().__init__(rows)
         self.recorded, self.by, self.none = recorded, by, none
 
-    def said(self, what):
-        """who says what, in a line for a run's log: WHAT names a row"""
+    def said(self, what, most=6):
+        """who says what, in a line for a run's log, MOST rows of it by name: WHAT names a row"""
         if not self:
             return f'none on this board, says {self.by}: {self.none}' if self.recorded else 'none that the board tells'
-        return '; '.join(f"{what(r)}: {r.get('why', '')}" for r in self) + (f' (recorded by {self.by})' if self.recorded else ' (by the board alone: nothing is recorded)')
+        return '; '.join(f"{what(r)}: {r.get('why', '')}" for r in self[:most]) + (f'; {len(self) - most} more' if len(self) > most else '') + (
+            f' (recorded by {self.by})' if self.recorded else ' (by the board alone: nothing is recorded)')
 
 
 def _wrong(pcb, kind, row):

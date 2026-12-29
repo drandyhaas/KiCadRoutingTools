@@ -2371,6 +2371,22 @@ to Step 2 once `failed == 0` (or the remaining `unescaped_nets` are understood a
 accepted). In a chain spell that floor `--clearance-ceiling` (#1529): a bare
 `--clearance` does not lower a net class the dropped balls sit in.
 
+**On a board with differential pairs, also the crystals of the chips you do NOT fan out.** A
+fan-out lays the lines of its chip's crystal, and the line of a radio pin, whole before it leads
+out the first pin. The lines of a chip that needs none (Step 3) are laid by the route step, first of
+all its nets, but after the pairs of Step 2a -- and a pair went between the crystal and its chip, so
+that the crystal's lines dived under it. So ask the fan-out of such a chip for those nets alone,
+here, with the others and before the caps:
+
+python3 -X utf8 py_router/qfn_fanout.py board_step1b.kicad_pcb --component U3 \
+    --nets "XIN" "XOUT" --width <track> --clearance-ceiling <floor> \
+    --output board_step1b_u3.kicad_pcb
+
+`lines_first.with_no_fanout(pcb, [every part you fan out])` lists the chips and their nets by the
+record. Go on from its board where `whole_lines` in its
+`JSON_SUMMARY` names every net you asked for; where it names only some, run it again from the same
+board with those; where none, leave it out. (`autoroute.py` does the same.)
+
 ### Step 1c: Optimize Decoupling-Cap Placement (on a board with a BGA/PGA: run ONCE after ALL fanouts — issue #130)
 Nudges decoupling caps near the BGA off the foreign-net fanout vias (the
 `PAD-VIA` violations #130) and pulls each pad toward its nearest same-net
@@ -4131,7 +4147,9 @@ ended, what stands at its output is the best board so far without the last steps
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
 its `AUTOROUTE_SUMMARY` names the supplies left in tracks thinner than asked of
 them (`thin_supplies`) and where (`places`: how long, how narrow, at which pad): one
-tight spot, or a pour that wants a second layer; say so in the summary. On a board with a DDR its last lines say
+tight spot, or a pour that wants a second layer; say so in the summary. Under `narrow_feeds` it names each radio line
+with a stretch so narrow that it is 10 % and more off its ohms (`under_mm` of `length_mm`, `narrowest_mm`): a neck there is
+a fault, laid only where there was no room, so report it with the parts beside it. On a board with a DDR its last lines say
 `DDR memory: SUCCESS`, or `WARNING` with each byte that does not run on one layer with its strobe (which nets, on
 which layers, through how many vias) and each net out of time, with the speeds of a DDR3 that AMD's published
 limits allow with that (`memory` in the summary; `python3 -X utf8 py_tools/check_memory.py BOARD`

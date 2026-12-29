@@ -53,6 +53,10 @@ narrow as a pad only as near it as the pad is wide; and IT IS DRAWN EVEN (`_even
 forks, the width changes only where that saves `CHANGE` squares of copper. Drawn as wide as its room is everywhere it looks like
 beads on a string, and a short wide piece between two narrow ones takes next to nothing off the drop.
 
+THE LINE TO AN ANTENNA (config.feed_nets) IS AS WIDE AS ITS OHMS ASK UP TO THE PAD, whatever that pad measures: a neck in it is a fault, so it is as short as can be. It is cut into
+pieces of a quarter of its width, and only a wide piece shorter than it is wide is an island. But it comes NO NEARER TO ANY OTHER PAD OF A PART THAN ITS OWN PAD THERE STANDS TO
+ITS NEIGHBOUR (`_own_gaps`): it does not fill the gap under a capacitor of 0402, nor that between two pins. As wide as its own narrowest pad it may be all the same.
+
 A NECK IS ONE TIGHT SPOT, so every other track is widened piece by piece, and three rules keep it from becoming a saw:
   - no track is cut finer than the width asked for: what is shorter lies under the round ends of its neighbours (one wider than
     the search's taper is long, `neckdown_taper_length`, no finer than that);
@@ -194,6 +198,20 @@ def _finer(want, asked):
     out = [want]
     while out[-1] / 1.2 > asked:
         out.append(round(out[-1] / 1.2, 6))
+    return out
+
+
+def _own_gaps(board, nid):
+    """[(another net's pad as a shape, how far the pad of the net `nid` on that part stands from its nearest neighbour)] of every part the net has a pad on"""
+    import shapely
+    from net_keepouts import _pad_copper_rings
+    shape = lambda p: shapely.union_all([shapely.Polygon(r).buffer(0) for r in _pad_copper_rings(p) if len(r) > 2])      # noqa: E731
+    out = []
+    for ref in sorted({p.component_ref for p in board.pads_by_net.get(nid, ())} & set(board.footprints)):
+        mine, others = ([shape(p) for p in board.footprints[ref].pads if (p.net_id == nid) == own and p.pad_type != 'np_thru_hole'] for own in (True, False))
+        others = [q for q in others if not q.is_empty]
+        near = min((p.distance(q) for p in mine for q in others), default=0.0)
+        out += [(q, near) for q in others]
     return out
 
 
@@ -642,6 +660,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
     copper to a via's hole the board ships with, where the caller writes none (None: the one a routing step writes,
     obstacle_map.shipped_hole_rule). `useful` ({id(track): mm}, useful_widths): a track in it up to that where it is more than
     the net's width, the net that can use the widest first"""
+    from shapely.geometry import LineString
     from area_clearance import split_segment
     from fix_kicad_drc_settings import connection_width_floor
     from kicad_parser import is_immutable_copper
@@ -674,11 +693,15 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
         thin = [s for s in own if id(s) in may and _length(s) > 1e-6 and all(id(m) in may for m in one.get(id(s), ()))]
         if not thin:
             continue
-        pad_at = _pad_nodes(board, nid, own)
-        caps = _pad_reach(own, pad_at, reach)
+        pad_at, feed = _pad_nodes(board, nid, own), nid in (getattr(config, 'feed_nets', None) or ())
+        caps, gaps = {} if feed else _pad_reach(own, pad_at, reach), _own_gaps(board, nid) if feed else ()
+        slim = min((min(p.size_x, p.size_y) for p in board.pads_by_net.get(nid, ())), default=0.0) if feed else 0.0
         room.of(nid)
 
         def widest(piece, cap, want):
+            if gaps:
+                at_ = LineString([(piece.start_x, piece.start_y), (piece.end_x + 1e-9, piece.end_y)])
+                cap = min(cap, max(slim, min(2 * (at_.distance(q) - gap) for q, gap in gaps)))
             return room.widest(piece, cap, want, lambda: steps(want, piece), _bulge(one[id(piece)]) if getattr(piece, 'arc', 0) else 0.0)
 
         def drawn_at(track, ws):
@@ -702,7 +725,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
                     if w > s.width + 1e-9:
                         drawn[id(s)] = [[at_width(s, w), s.width]]
                     continue
-                n, cuts, fine = max(1, int(ln / want)), 0, min(want, floor / 2.0 or want)
+                n, cuts, fine = max(1, int(ln / want)), 0, want / 4 if feed else min(want, floor / 2.0 or want)
                 # (a track wider than the taper is long is halved where it does not fit whole, down to parts of that length)
                 while ln / (n << (cuts + 1)) >= fine:
                     cuts += 1
@@ -728,7 +751,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
                 its = [(q, s) for s in own if s.layer == L for q in drawn.get(id(s), [[s, s.width]])]
                 if useful:
                     _even([q for q, _s in its], [useful.get(id(s), 0.0) / (most[nid] or 1.0) for _q, s in its])
-                _no_islands([q for q, _s in its], {n for l_, n in stops if l_ == L} | vias, floor, config.rule_width_bounds(nid, L, 0.0))
+                _no_islands([q for q, _s in its], {n for l_, n in stops if l_ == L} | vias, config.get_net_track_width(nid, L) if feed else floor, config.rule_width_bounds(nid, L, 0.0))
             if not _one_width(drawn, items, at_width):
                 break
         swap, seen = {}, set()

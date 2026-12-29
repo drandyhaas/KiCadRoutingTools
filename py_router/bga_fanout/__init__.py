@@ -5582,8 +5582,10 @@ def _bga_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type
     """`generate_bga_fanout` without its report: the array spaced for the widest
     minimum a custom rule sets one of its nets, where a track of that width
     passes between two of its balls (`design_rules.fanout_at_rule_width`)."""
+    import glob
     import inspect
     from design_rules import fanout_at_rule_width
+    from lines_first import with_them
     bound = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
     bound.apply_defaults()
     every = {k: v for k, v in bound.arguments.items() if k not in ('footprint', 'pcb_data')}
@@ -5596,7 +5598,14 @@ def _bga_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type
     def lay(width):
         laid_at(pcb_data, width)
         its = (args, kwargs) if width == every['track_width'] else ((), dict(every, track_width=width))
-        return _bga_fanout_held(footprint, pcb_data, *its, via_span, via_span_type)
+
+        def fan(board, nets):
+            # (a crystal's lines lie before the balls are led out, and theirs get no way of their own: lines_first)
+            if nets:
+                left_out = ['!' + glob.escape(pcb_data.nets[n].name) for n in sorted(nets)]
+                its_ = (), dict(every, track_width=width, net_filter=list(every['net_filter'] or ['*']) + left_out)
+            return _bga_fanout_held(footprint, board, *(its_ if nets else its), via_span, via_span_type)
+        return with_them(footprint, pcb_data, dict(every, track_width=width, via_span=via_span), fan)
     return fanout_at_rule_width(pcb_data, footprint, every['net_filter'], every['track_width'],
                                 lay, passes, tool='bga_fanout')
 
@@ -6591,9 +6600,12 @@ def main():
     _drop_names = set((LAST_PLANE_DROP_REPORT.get('nets') or {}).keys())
     _drop_ids = {nid for nid, net in pcb_data.nets.items()
                  if net.name in _drop_names}
+    # (nor a net of a radio line that begins at the part and goes on behind
+    # its matching parts: lines_first)
+    from lines_first import LAID
     escaped_net_ids = {t['net_id'] for t in tracks
                        if t.get('net_id') is not None
-                       and t['net_id'] not in _drop_ids}
+                       and t['net_id'] not in _drop_ids} & {p.net_id for p in footprint.pads}
     unescaped = sorted(set(_failed_nets))
     # a net with a bare ball is unescaped, not also escaped: requested counts
     # each net once
@@ -6711,6 +6723,8 @@ def main():
     summary = {
         'component': args.component,
         'requested': requested,
+        # the lines of a crystal or a radio laid whole before the balls were led out
+        'whole_lines': LAID.get(args.component, []),
         'escaped': escaped,
         'failed': len(unescaped),
         'unescaped_nets': unescaped,

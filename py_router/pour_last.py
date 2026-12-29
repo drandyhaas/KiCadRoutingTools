@@ -241,10 +241,13 @@ def radio_ends(pcb, text, zones):
 
 
 def beside_impedance(pcb, layer, board):
-    """[shape] a pour on LAYER leaves round the tracks whose impedance is declared. BOARD: the file the records lie by"""
+    """[shape] a pour on LAYER leaves round the tracks whose impedance is declared, and round the lines of antennas, whose width is made
+    for a gap as well (crystals_and_antennas.FEED_GAP). BOARD: the file the records lie by"""
     from shapely.geometry import LineString
+    from crystals_and_antennas import FEED_GAP, antenna_lines
     from protected_nets import impedance_graded, read_impedance_for_pcb_data
-    specs = {n: s for n, s in read_impedance_for_pcb_data(pcb, board or None).items() if impedance_graded(s)}
+    specs = {**{n: {'coplanar_gap': FEED_GAP} for n in antenna_lines(pcb)},
+             **{n: s for n, s in read_impedance_for_pcb_data(pcb, board or None).items() if impedance_graded(s)}}
     ids = {i: specs[n.name] for i, n in pcb.nets.items() if n.name in specs}
     return [LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(
         s.width / 2 + (ids[s.net_id].get('coplanar_gap') or IMPEDANCE_WIDTHS * s.width))

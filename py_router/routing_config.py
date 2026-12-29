@@ -492,6 +492,9 @@ class GridRouteConfig:
     # be SMALLER than the global track_width (a narrower class), floored at the fab
     # minimum by the caller. Lower priority than a manual power_net_widths override.
     net_track_widths: Dict[int, float] = field(default_factory=dict)  # net_id -> width in mm
+    # The lines of antennas among them (crystals_and_antennas.ask_feed_widths): drawn that wide up to their pads, where the
+    # copper beside them allows it (rail_widths.widen_rails); no pad caps them, as one does a supply's track
+    feed_nets: frozenset = frozenset()
     # Netclass-declared widths as ESCALATION FLOORS only (2026-08-06): loaded
     # even when an explicit --track-width suppresses net_track_widths, so the
     # rescue/terminal ladders may march to min(nominal, fab_track, netclass

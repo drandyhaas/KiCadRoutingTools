@@ -183,6 +183,10 @@ plane to go by, and a strip as wide as their pads is kept free along them for th
 [record](circuit-record.md) where an agent looked them up, and is read off the circuit
 otherwise.
 
+The lines of crystals and antennas are held the same way, and before the capacitors, each
+as a whole net ([why](crystals-and-antennas.md#the-lines-of-a-crystal-and-of-a-radio-come-first)):
+those that no fan-out has laid already.
+
 ## Chips on both faces
 
 A memory module often has the same chip twice at one place, on the front and on the

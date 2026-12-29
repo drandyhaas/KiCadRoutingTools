@@ -4,7 +4,7 @@
 The gap between the pads of such a part was ground like any other to the router: chip selects, bus lines and supplies ran straight through crystals, coils and filters, where
 designers have none.
 
-1. which parts: a crystal and an oscillator by word and circuit, a coil, a filter; none of an oscillator's can on four legs, a bead, a resistor, a capacitor, a transformer's name on a test point; what the
+1. which parts: a crystal and an oscillator by word and circuit, a coil, a filter, a part in the line to an antenna; none of an oscillator's can on four legs, a bead, a resistor, a capacitor, a transformer's name on a test point; what the
    board's record says comes before any name, and a crystal it does not know is none;
 2. the area: between the pads, on the part's own face, closed to every net but the part's own, the ground's and that of a pad which lies in it;
 3. a net whose straight way leads through goes round, by the plan of all nets and by the router alone; through a resistor in the crystal's place it goes straight on;
@@ -72,6 +72,11 @@ def which_parts(td):
     ok('a crystal, an oscillator, a coil, a filter; no can on four legs, bead, resistor, capacitor, connector or test point', got == {'Y1': 'clock', 'X1': 'clock', 'L1': 'coil', 'FL1': 'filter'}
        or got == {'Y1': 'clock', 'X1': 'clock', 'L1': 'coil', 'FL1': 'saw'}, got)
     ok("the crystal's lines and its chip, the oscillator's output alone", {r['part']: (set(r['nets']), r.get('chip')) for r in rows} == {'Y1': ({'XI', 'XO'}, 'U1'), 'X1': ({'CK'}, 'U2'), 'X3': ({'S'}, 'U1')}, rows)
+    line = board(td, 'line', [part('U1', 15, 4, [pad(n, n, 0, net) for n, net in enumerate(('R', 'S', 'GND'))], lib='Package_SO:chip'), two('C7', 15, 10, 'R', 'F', '100p', 'Capacitor_SMD:C_0402'),
+                              two('C8', 22, 10, 'S', 'GND', '100n', 'Capacitor_SMD:C_0402'), part('AE1', 15, 15, [pad(1, 0, 0, 'F')], '2450AT18A100', 'RF_Antenna:synth')])
+    with contextlib.redirect_stdout(io.StringIO()):
+        got = {k['quiet'][0]: k['quiet'][1] for k in quiet_areas(parse(line)) if k['quiet'][1] != 'antenna'}
+    ok('the capacitor in the line to an antenna, and no other', got == {'C7': 'radio line'}, got)
     save(path, {'crystal': [{'part': 'X2', 'nets': ['A', 'B'], 'why': 'a resonator, by its data sheet'}]})
     with contextlib.redirect_stdout(io.StringIO()):
         got = {k['quiet'][0] for k in quiet_areas(parse(path))}

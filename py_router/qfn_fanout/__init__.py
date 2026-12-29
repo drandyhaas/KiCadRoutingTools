@@ -2516,6 +2516,7 @@ def _qfn_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type
     minimum a custom rule sets one of its nets (`design_rules.fanout_at_rule_width`)."""
     import inspect
     from design_rules import fanout_at_rule_width
+    from lines_first import with_them
     bound = inspect.signature(_generate_qfn_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
     bound.apply_defaults()
     every = {k: v for k, v in bound.arguments.items() if k not in ('footprint', 'pcb_data')}
@@ -2523,7 +2524,9 @@ def _qfn_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type
     def lay(width):
         laid_at(pcb_data, width)
         its = (args, kwargs) if width == every['track_width'] else ((), dict(every, track_width=width))
-        return _qfn_fanout_by_method(footprint, pcb_data, *its, via_span, via_span_type, method)
+        # (a crystal's lines lie before the pins are led out, and those keep off them: lines_first)
+        return with_them(footprint, pcb_data, dict(every, track_width=width, via_span=via_span),
+                         lambda board, _nets: _qfn_fanout_by_method(footprint, board, *its, via_span, via_span_type, method))
     return fanout_at_rule_width(pcb_data, footprint, every['net_filter'], every['track_width'],
                                 lay, tool='qfn_fanout')
 
@@ -4105,8 +4108,11 @@ def main():
     eff_clearance = _ledger.effective(args.clearance)
     # A stub-less via-in-pad escape emits a via but no track, so vias count as
     # escapes too -- tracks alone undercounts and grades those pads as failed.
+    # (of the part's own nets: a radio line that begins at it goes on behind its
+    # matching parts, lines_first)
+    from lines_first import LAID
     laid_net_ids = ({t['net_id'] for t in tracks if t.get('net_id') is not None}
-                    | {v['net_id'] for v in vias if v.get('net_id') is not None})
+                    | {v['net_id'] for v in vias if v.get('net_id') is not None}) & {p.net_id for p in footprint.pads}
     # #1804/#1834: and a net whose selected pads already had their escape
     # (the via-drop or the surface fan left them out), so a re-run counts the
     # same nets as the first
@@ -4245,6 +4251,8 @@ def main():
         # ...of them, the nets this run laid nothing for: their pins had their
         # way on the board already
         'had_their_way': escaped - len(laid_net_ids - {nid for nid, net in pcb_data.nets.items() if net.name in _un}),
+        # the lines of a crystal or a radio laid whole before the pins were led out
+        'whole_lines': LAID.get(args.component, []),
         'failed': len(unescaped),
         'unescaped_nets': unescaped,
         'flagged_escaped_nets': flagged_escaped,

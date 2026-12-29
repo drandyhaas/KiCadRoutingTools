@@ -73,10 +73,11 @@ def main():
         fails.append(f"{len(grazes)} own-pad graze(s) in clean fanout: {grazes[:3]}")
 
     # --- 2. injected own pad in the escape path is respected ---
-    # U3 pad 2 (Net-(C23-Pad1)) sits at (44.55, 57.15) on the left side, so its
+    # U3 pad 6 (Net-(R6-Pad2)) sits at (44.55, 59.15) on the left side, so its
     # stub escapes in -x and fans out. Park a same-footprint GND pad on the
     # middle of that fan, so a scan blind to own pads runs straight through it.
-    victim_net = "Net-(C23-Pad1)"
+    # (Not pad 2: a crystal's line is laid whole, before the stubs.)
+    victim_net = "Net-(R6-Pad2)"
 
     def victim_fanout(blocker=None):
         pcb_v = parse_kicad_pcb(BOARD)

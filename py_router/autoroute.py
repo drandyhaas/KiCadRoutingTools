@@ -72,7 +72,10 @@ congestion before the router starts:
                    balls of a differential pair the step neither routes nor
                    leads out side by side, fanned out again as pairs first
                    (refan_served_pairs), and
-                   every fanout leaves out the nets it handed on protected
+                   every fanout leaves out the nets it handed on protected;
+                   on a board with differential pairs a chip that needs none
+                   is asked for the lines of its crystal alone, which a pair
+                   else goes between (fan_out_lines)
   4. decaps        place_fanout_clearance once, after the fanouts, not under --keep-placement (after a
                    kept bus step only by the ball arrays the chain fanned out:
                    the parts by an array the bus step served stand where its
@@ -1797,9 +1800,12 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     pairs = [n for i in range(0, len(pairs) - 1, 2) for n in pairs[i:i + 2]
              if pairs[i] in globs and pairs[i + 1] in globs]
     # A NET ITS CLASS ASKS TO BE WIDE is routed as wide as that says, as a rail is at its own width: narrower where there is no
-    # room, and drawn up to it at the end. (Not one whose width is its impedance: by a tuning profile, or on record)
+    # room, and drawn up to it at the end. (Not one whose width is its impedance: by a tuning profile, or on record; nor the line of
+    # an antenna, which the route step gives its class's width by itself, and that up to its pads)
+    from crystals_and_antennas import antenna_lines, told
+    from lines_first import with_no_fanout
     from protected_nets import pro_path_for_board, read_impedance_specs
-    ohms = {*(pcb.nets[i].name for i in profiled), *read_impedance_specs(pro_path_for_board(board))}
+    ohms = {*(pcb.nets[i].name for i in profiled), *read_impedance_specs(pro_path_for_board(board)), *antenna_lines(pcb)}
     by_class, outputs = ({n: q for n, q in nets.items() if n in globs and n not in ohms} for nets in (by_class, outputs))
     if by_class:
         from collections import Counter
@@ -1823,6 +1829,11 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     if guessed:
         print(f"AUTOROUTE: {len(guessed)} net(s) carry a supply's or a load's current by what stands on them, nothing on record: "
               + '; '.join(f'{n} ({why})' for n, why in guessed[:4]) + (' ..' if len(guessed) > 4 else ''), flush=True)
+    for line in told(pcb):
+        print(f'AUTOROUTE: {line}', flush=True)
+    # (only a pair is laid before the route step, which holds the ground of such a line first of all by itself: held_first)
+    lines = with_no_fanout(pcb, [ref for ref, _t, _p in parts]) if pairs and not finish else {}
+    lines = {ref: nets for ref, nets in lines.items() if all(_selects_exactly(_glob(n), n, names) for n in nets)}
 
     return dict(layers=layers, clearance=clearance, track=track, via=via,
                 drill=drill, fine_via=fine_via, fine_drill=fine_drill,
@@ -1840,7 +1851,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 lattice_parts=lattice_parts,
                 moves=posed(moves),
                 fine_why=fine_why,
-                congested=congested, n_nets=n_nets, pair_nets=pairs,
+                congested=congested, n_nets=n_nets, pair_nets=pairs, lines=lines,
                 globs=globs,
                 # a .kicad_dru rule keeping groups of nets apart: each route
                 # pass routes them in these steps, in this order ([] = one call)
@@ -1909,10 +1920,12 @@ def of_the_shipped(board, a, given, timing=(), given_up=()):
     no multiple of 45 degrees, however short, those of the board GIVEN to the run left out;
     'thin_supplies': its supplies with no pour, and the nets their class asks to be wide, in tracks narrower than asked of
     them (rail_widths.thin_supplies);
+    'narrow_feeds': its radio lines in tracks narrower than their ohms ask (crystals_and_antennas.narrow_feeds);
     'memory', where it has a DDR: {'good': whether each byte runs on one layer with its strobe and every net arrives in time,
     'said': that in words, 'groups': net by net} (memory_report);
     'given_up', where pairs were (GIVEN_UP, [(P, N)]: route_passes, unpaired): [{'pair': [P, N], 'mm', 'side_by_side_mm'}]}.
     TIMING: memory_timing's, before and after the lengths were matched"""
+    from crystals_and_antennas import narrow_feeds
     from geometry_utils import odd_angle_tracks
     from kicad_parser import parse_kicad_pcb
     from memory_report import read, verdict
@@ -1925,7 +1938,7 @@ def of_the_shipped(board, a, given, timing=(), given_up=()):
         groups = read(pcb, board, before={t['group']: t['farthest_ps'][0] for t in timing or ()})
         good, said = verdict(groups)
         return {'odd_angle_tracks': len(odd_angle_tracks(pcb, 0.0, before=parse_kicad_pcb(given))),
-                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board, {*(a.get('class_nets') or ()), *(a.get('outputs') or ())}),
+                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board, {*(a.get('class_nets') or ()), *(a.get('outputs') or ())}), 'narrow_feeds': narrow_feeds(pcb),
                 **({'memory': {'good': good, 'said': said, 'groups': groups}} if groups else {}),
                 **({'given_up': [{'pair': list(p), 'mm': round(max(c['length_p_mm'], c['length_n_mm']), 1),
                                   'side_by_side_mm': round(c['coupled_mm'], 1)} for p, c in rows]} if rows else {})}
@@ -2757,6 +2770,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, by_itse
                    + ('; else the balls of its differential pairs the step does not route, '
                       'fanned out again as pairs' if tool == 'bga' else '')
                    if ref in by_bus else ''), optional=ref in by_bus)
+        for ref, nets in (a.get('lines') or {}).items():
+            row(f'fanout_{ref}', 'qfn', f"lay the lines of the crystal at {ref} whole: its fan-out for those nets alone, {', '.join(nets)}",
+                'it needs no fan-out, but a differential pair, laid before the other nets, went between the crystal and its chip, and the crystal\'s lines dived under it', optional=True)
         if a['parts'] and keep_placement:
             row('decap', 'decap', 'not run: --keep-placement',
                 'no step moves a part, so the decoupling caps stay where they are',
@@ -3656,6 +3672,9 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                       'no rung produced a board; the route step routes the part '
                       'from its pads')
 
+    # 3a2. the lines of the crystals at the chips that need no fanout, before the pairs of step 5 can shut them in
+    fan_out_lines(ch, a, fans)
+
     # 3b. the grid the board routes on: the coarse one when every fine-pitch
     # part's escapes end on it, else the fine one -- read off the board each
     # fanout wrote (fanout_tips_off_grid), whatever its method, and off what
@@ -3743,6 +3762,28 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
     return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute, pairs=laid)
 
 
+def fan_out_lines(ch, a, fans):
+    """The lines of the crystals at the chips that need no fan-out (a['lines']: lines_first.with_no_fanout), each chip's laid by its fan-out asked for those nets alone, before the
+    pairs. Kept with the lines it laid whole and nothing else: where one has no way on its own side it is run again without that one"""
+    for ref, nets in (a.get('lines') or {}).items():
+        def asked(nets):
+            return ['{IN}', '--output', '{OUT}', '--component', ref, '--nets', *map(_glob, nets), '--width', str(a['track']), '--grid-step', str(a['grid']), *_fanout_rules_args(a)]
+        fan = {'ref': ref, 'tool': 'qfn', 'ladder': [asked(nets)], 'input': ch.cur, 'rung_names': ['its lines alone']}
+        best = fan_ladder(ch, fan)
+        whole = [n for n in nets if n in best['whole_lines']] if best else []
+        if 0 < len(whole) < len(nets):
+            fan['ladder'].append(asked(whole))
+            fan['rung_names'].append('those of them that have a way')
+            best = fan_ladder(ch, fan, rungs=[1])
+            whole = whole if best and set(whole) <= set(best['whole_lines']) else []
+        if whole:
+            fan['best'] = best
+            fans.append(fan)
+            ch.accept(best['out'])
+        ch.decide(f'fanout_{ref}', bool(whole), f"{len(whole)} of {len(nets)} line(s) laid whole on {ref}'s own side with no via" if whole else
+                  'no line of it has a way on its own side: the route step lays them', board=best['out'] if whole else ch.cur)
+
+
 def fanout_tips_off_grid(before, after, refs, grid):
     """THE TIPS A FANOUT LEFT OFF THE GRID, read off the board it wrote: each
     end of a track the step laid on AFTER (its copper less BEFORE's) that no
@@ -3795,7 +3836,8 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
     every ball and leaves no graze; returns the rung that escaped most, then
     grazed least (#1685), the earliest of equals, as {'escaped', 'failed',
     'grazes', 'out', 'rung', 'had_their_way' (the escaped nets it laid nothing
-    for), 'unescaped' (the nets of its balls it did not escape), 'laid' (the
+    for), 'unescaped' (the nets of its balls it did not escape), 'whole_lines'
+    (the lines of a crystal or a radio it laid whole, lines_first), 'laid' (the
     rungs run)}, or None when no rung produced a board. HOLD names the parts
     the fanout keeps off as if locked (bga_fanout --immovable-refs)."""
     ref = fan['ref']
@@ -3816,6 +3858,7 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
                     'out': out, 'rung': i,
                     'had_their_way': int((s or {}).get('had_their_way') or 0),
                     'unescaped': list((s or {}).get('unescaped_nets') or ()),
+                    'whole_lines': list((s or {}).get('whole_lines') or ()),
                     # the escapes off --grid-step, or None when the run did
                     # not say (a via-drop, a grid array)
                     'off_grid': (s or {}).get('off_grid_ends')}
@@ -5373,6 +5416,10 @@ def main():
         if places:
             from rail_widths import said_places
             print("AUTOROUTE: ...for longer than a pad's neck, the worst first: " + said_places(places), flush=True)
+    if summary['narrow_feeds']:
+        print("AUTOROUTE: radio lines narrower than their ohms ask, no room there: " + ', '.join(
+            f"{n} {r['under_mm']:g} of {r['length_mm']:g} mm under {r['asked_mm']:g} mm, {r['narrowest_mm']:g} the narrowest"
+            for n, r in summary['narrow_feeds'].items()), flush=True)
     if a.get('lengths') or a.get('equal_pairs'):
         # (None: the step did not end, or its board graded worse and is not the one that ships)
         summary['lengths_left'], summary['memory_timing'] = ch.lengths, ch.timing

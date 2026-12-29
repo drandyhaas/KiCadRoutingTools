@@ -416,6 +416,12 @@ python3 py_router/bga_fanout.py board.kicad_pcb -c U1 -o out.kicad_pcb \
     --escape-method underpad --via-size 0.35 --track-width 0.12 --clearance 0.1
 ```
 
+## The lines of a crystal and of a radio before all
+
+A crystal's two lines, and the line from a radio's ball through its matching parts to the antenna, are laid whole before any
+ball is led out, on the part's own side and with no via, where they have such a way (`lines_first.py`,
+[why](../../docs/crystals-and-antennas.md#the-lines-of-a-crystal-and-of-a-radio-come-first)). Their balls get no other way out.
+
 ## Differential pairs first
 
 A pair is to run as one from the array on. Led out ball by ball, its two nets mostly leave on

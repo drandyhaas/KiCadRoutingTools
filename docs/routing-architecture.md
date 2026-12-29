@@ -109,8 +109,9 @@ The other `py_router/` modules are documented in the README's [Module Overview](
 | Module | Purpose |
 |--------|---------|
 | `plan_together.py` | Whole routes for all nets of a run found together, before one is laid ([how](planning-together.md)) |
-| `held_first.py` | The short pieces of nets that the plan holds before any route: a capacitor and its pin ([why](planning-together.md#a-capacitor-and-its-pin)) |
-| `crystals_and_antennas.py` | Which parts are crystals and antennas, their lines, and the ground that other nets keep out of ([how](crystals-and-antennas.md)) |
+| `held_first.py` | The short pieces of nets that the plan holds before any route: a capacitor and its pin ([why](planning-together.md#a-capacitor-and-its-pin)), the lines of crystals and antennas |
+| `lines_first.py` | The lines of a crystal and of a radio, laid before the pins of their chip are led out ([why](crystals-and-antennas.md#the-lines-of-a-crystal-and-of-a-radio-come-first)) |
+| `crystals_and_antennas.py` | Which parts are crystals and antennas, their lines, how wide a radio line is, and the ground other nets keep out of ([how](crystals-and-antennas.md)) |
 | `mirror_pads.py` | One via for each bus line that two chips back to back share, laid for the plan to start from ([how](planning-together.md#chips-on-both-faces)) |
 | `net_ordering.py` | Net order: MPS (default, crossing-aware), inside-out, or original |
 | `layer_swap_optimization.py` | Analyzes and performs layer swaps before routing starts |

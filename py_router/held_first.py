@@ -11,6 +11,11 @@ one. The plan finds each before any other route, in the order given, as if the b
 stands in its way: on the layer of its pads with no via, or with one where the two lie on different sides. From then on its ground costs every other net HOLD times what a
 signal's does. IT IS GROUND THAT IS KEPT, NOT COPPER: a net with no other way crosses it, so no net stays open for one. Its own net
 pays nothing for it, and takes it when its turn comes, there being no shorter way.
+
+WHO LAYS WHAT. The route step asks here, of the nets it has to route. A line of a crystal or a radio that begins at a chip with a fan-out is laid by that fan-out
+before the pins are led out (lines_first): the route step finds it joined, so it is none of its nets, and nobody asks for it here. What is asked for here is what no
+fan-out laid: the line of a chip that is not fanned out, and one that had no way on its own side then. (Differential pairs are laid before this step: on a board with some
+the chain asks that chip's fan-out for its lines alone, autoroute.fan_out_lines.)
 """
 import math
 from dataclasses import dataclass
@@ -60,14 +65,43 @@ def capacitor_legs(pcb, config, net_ids) -> List[HeldLeg]:
     return [leg for _d, _r, leg in sorted(out, key=lambda t: t[:2])]
 
 
+def crystal_lines(pcb, config, net_ids) -> List[HeldLeg]:
+    """The lines of each crystal (crystals_and_antennas.swinging: the board's record first), whole nets, the shortest first. A crystal swings on a few picofarads: its two
+    lines are the most easily disturbed of the board, and the router laid them with all others, so that they gave way as any did. On 62 of 578 boards one had a via where
+    its designer has none. (An oscillator's clock is not held: it goes all over the board, and held first it was a wall to all others)"""
+    from crystals_and_antennas import swinging
+    asked, ids, out = set(net_ids), {n.name: i for i, n in pcb.nets.items() if n.name}, []
+    for row in swinging(pcb):
+        for net in (ids[n] for n in row.get('nets') or () if ids.get(n) in asked):
+            pads = pcb.pads_by_net.get(net, ())
+            if len(pads) > 1:
+                far = max(math.dist((p.global_x, p.global_y), (q.global_x, q.global_y)) for p in pads for q in pads)
+                out.append((far, net, HeldLeg(net, why=f"{row.get('part')}'s line {pcb.nets[net].name}")))
+    return [leg for _d, _n, leg in sorted(out, key=lambda t: t[:2])]
+
+
+def feed_lines(pcb, config, net_ids) -> List[HeldLeg]:
+    """The lines to an antenna, a coaxial connector or a chip's radio pin (crystals_and_antennas.antennas: the board's record first), whole nets, the shortest first, the others kept off them as
+    from a track as wide as the run draws them. Their designers lay them first, straight and on one side: of 354 nets at a chip's radio pin 7 vias, the router's 31"""
+    from crystals_and_antennas import antenna_lines
+    asked, lines, out = set(net_ids), antenna_lines(pcb), []
+    for net in (i for i, n in pcb.nets.items() if n.name in lines and i in asked):
+        pads = pcb.pads_by_net.get(net, ())
+        if len(pads) > 1:
+            far = max(math.dist((p.global_x, p.global_y), (q.global_x, q.global_y)) for p in pads for q in pads)
+            wide = max(config.get_net_track_width(net, layer) for layer in config.layers)
+            out.append((far, net, HeldLeg(net, why=f'the line {pcb.nets[net].name}', width=wide if wide > config.track_width + 1e-9 else 0.0)))
+    return [leg for _d, _n, leg in sorted(out, key=lambda t: t[:2])]
+
+
 def converter_legs(pcb, config, net_ids) -> List[HeldLeg]:
     """The short ways of a switching converter's current, from its switch to the coil and on to what the coil feeds"""
     from converters import held_legs
     return held_legs(pcb, config, net_ids)
 
 
-#: Who names such legs, in the order in which the plan finds them: a converter's have no other way, and a capacitor's may go round them
-GIVERS = (converter_legs, capacitor_legs)
+#: Who names such legs, in the order in which the plan finds them: a radio's and a crystal's lines whole; a converter's, which have no other way; and a capacitor's, which may go round them
+GIVERS = (feed_lines, crystal_lines, converter_legs, capacitor_legs)
 
 
 def legs(pcb, config, net_ids) -> List[HeldLeg]:

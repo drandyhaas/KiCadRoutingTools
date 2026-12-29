@@ -23,4 +23,34 @@ On 49 boards that had such crossings, all but one of the 54 are gone, but for th
 
 - The layers below are left alone. Designers have as many tracks there as the router had: on 39 boards and on 42.
 - An oscillator's can on more than two legs is left alone too. It is as wide as a chip, and 8 of 13 designers lead lines through between its legs.
-- So are resistors, capacitors and beads: a track between the pads of one is often the only way, and designers use it.
+- So are resistors, capacitors and beads: a track between the pads of one is often the only way, and designers use it. The parts that [a radio line](#how-wide-the-line-to-an-antenna-is) goes through are an exception: nothing foreign goes between their pads either.
+
+## The lines of a crystal and of a radio come first
+
+A crystal swings on a few picofarads, so its two lines want to be short, on one side of the board, without a via, and nothing should make them go round. The same holds for the line from a radio's pin through its matching parts to the antenna.
+
+An oscillator, which has a supply of its own, drives its line, often all over the board: that one is a net like any other.
+
+Most of these lines begin at a chip whose pins are led out before anything is routed, and that step decided their fate. It leads all lanes to a boundary round the chip, and a crystal stands inside that boundary. The two lanes ran past the crystal, and the router brought them back across one another: of 92 crystal lines that had a via where the designer needs none, 81 began at a chip with a fan-out.
+
+So a fan-out (`qfn_fanout.py`, `bga_fanout.py`, the plugin's Fanout tab) now lays these lines before it leads out a pin: each line whole, on the chip's side, with no via. It keeps the ground straight ahead of the chip's other pins free for them. A line that has no such way, or only one much farther round, is left to the route step. That step holds the ground of the lines it finds unrouted before it looks for any other route ([how](planning-together.md#a-capacitor-and-its-pin)).
+
+Many a chip with a crystal needs no fan-out, and only differential pairs come before the route step. A pair went between the crystal and its chip, and the crystal's lines dived under it. So on a board with pairs `autoroute.py`, and the plan of `/plan-pcb-routing`, ask such a chip's fan-out for these lines alone. The pair then goes round. The log names the lines:
+
+```
+  5 of 5 line(s) of a crystal or a radio laid before the pins are led out, on F.Cu and with no via: ...
+```
+
+## How wide the line to an antenna is
+
+A radio line is made for an impedance, mostly 50 ohm, and its width follows from the board's stackup. The router drew it at the width of its signals, 0.1 mm, which is 100 ohm and more. On 91 boards with such a line the designers' width is 1.05 times what 50 ohm asks for, as the middle of all, on two, four and six layers alike.
+
+`route.py` now asks that width for each net of such a line:
+
+1. what is asked for that net by `--power-nets-widths` or by a [declared impedance](api-impedance.md) stays as it is;
+2. else the width of its net class, where that is wider than the Default class;
+3. else the width for its ohms: what the record says, or 50, over the next plane and with ground 0.2 mm beside it. The ground that the last step pours keeps that gap from the line.
+
+The two lines of a balanced antenna are a [differential pair](differential-pairs.md), with a width of their own. A strip of many micro coaxes, a camera's or a display's, is no radio line.
+
+It is drawn that wide up to its pads, and narrower only where there is no room: beside other copper, and in the gap to the other pads of a part, to which it comes no nearer than its own pad does, or than a track as wide as its narrowest pad has to. So it does not fill the gap under a small capacitor, nor the one between two pins. No net stays open for a width. The autorouter says at its end which lines have a neck that puts them 10 % and more off their ohms, which is what a fab promises to hold, and how long it is (`narrow_feeds` in `AUTOROUTE_SUMMARY`). A board of four layers and more that declares no stackup gives no width: there the line stays at the run's track.

@@ -330,6 +330,12 @@ left out, and a group that cannot be laid leaves the part laid alone. A
 through-hole part is never a partner (its pins stand on every layer), nor are
 parts sharing a bus with a third.
 
+**The lines of a crystal and of a radio come before all**, by either method: the crystal's two lines, and the line from a
+radio's pin through its matching parts to the antenna, are laid whole on the part's own side with no via, clear of the ground
+straight ahead of the other pins, and every lane keeps off them (`lines_first.py`,
+[why](../../docs/crystals-and-antennas.md#the-lines-of-a-crystal-and-of-a-radio-come-first)). A pin with such a line has its way
+out and gets no lane.
+
 **Stacked twins are joined inside the body.** A *stacked twin* is a part on the
 board's other outer side whose pads lie over this part's -- an alternate
 footprint of the same chip at the same place (`lattice_array.stacked_twins`).

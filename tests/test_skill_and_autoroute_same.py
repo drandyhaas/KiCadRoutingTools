@@ -11,7 +11,8 @@
    started with, and one mark, KICAD_CHAIN_STEP: a later step does what is done once at the end. A route step of a chain run by
    hand is told the same by --defer-audits, and the skill says so there (test_last_look_once: the two do the same);
 4. a board with a bus is routed once more with the bus step, in both ways, and the better of the two boards ships by the same
-   order: before finer sizes are tried where the first ones leave a net open, else when the first chain is done.
+   order: before finer sizes are tried where the first ones leave a net open, else when the first chain is done;
+5. on a board with differential pairs the lines of a crystal at a chip that needs no fan-out lie before the pairs, in both ways.
 """
 import os
 import sys
@@ -65,5 +66,12 @@ expect('run Step 1a on every bus of the list' in told and 'BEFORE you try finer 
 expect('and now every net is joined, with no violation, that board ships, and the first chain ends. Else go on with the first chain, if it is not finished, at the finer sizes' in told, '4. ...and what follows')
 expect('fewer nets open, then fewer violations, then fewer joins lacking; where all three are the same, less copper, a via counted as '
        f'{AP.routing_defaults.VIA_COST * AP.routing_defaults.GRID_STEP:g} mm of track' in told, '4. ...and which of the two boards ships')
+
+tags = [r['tag'] for r in AP.plan_steps(dict(a, pair_nets=['P', 'N'], lines={'U3': ['XIN', 'XOUT']}))['steps']]
+told = ' '.join(SKILL[SKILL.index('also the crystals of the chips you do NOT fan out'):][:1700].split())
+expect(tags.index('fanout_U3') < tags.index('diffpairs'), "5. a chip's fan-out for its crystal's lines alone comes before the pairs in the autorouter's plan")
+expect('ask the fan-out of such a chip for those nets alone' in told and 'qfn_fanout.py' in told and 'before the caps' in told and '`whole_lines`' in told and '`lines_first.with_no_fanout' in told,
+       '5. ...and the skill says the same')
+
 print(f'FAILED: {len(FAILS)}' if FAILS else 'PASS: the two ways do the same')
 sys.exit(1 if FAILS else 0)

@@ -3207,7 +3207,9 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             **config.power_net_widths, **{n: rails[nm] for nm, n in asked.items()}},
             track_width=min([config.track_width, *rails.values(),
                              *(s.width for s in _own)]))
-        skip = _power_branch_ids(board, board.segments, sorted(asked),
+        # (an antenna's line has no such branch: every bit of it is the line)
+        skip = _power_branch_ids(board, board.segments,
+                                 sorted(nm for nm, n in asked.items() if n not in config.feed_nets),
                                  input_file, memo=branch_memo)
 
         def _len(s):
@@ -3250,10 +3252,11 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
                                  'rail_widths', 'rail widths')
         if not dry_run:
             # A WIDE TRACK CHANGES LAYER THROUGH AS MANY VIAS AS BEAR WHAT IT BEARS, each beside the one that stands there
-            # (`board` holds the pieces: widen_rails left them there)
+            # (`board` holds the pieces: widen_rails left them there; an antenna's line is wide by its ohms, no current heats
+            # its via)
             from change_vias import lay as _change_vias
             vias, ways, rec['change_vias'] = _change_vias(
-                board, config, _ids, input_file, skip=lambda s: id(s) in skip,
+                board, config, _ids - config.feed_nets, input_file, skip=lambda s: id(s) in skip,
                 via_hole=board_constraint(input_file, 'min_hole_clearance'))
             _ship_added(pcb_data, output_file, rd, ways, vias, 'change_vias')
             _left = {nm: narrow_places(
@@ -3320,7 +3323,8 @@ def _finish_rails(pcb_data, config, net_ids, input_file, output_file,
 
     The widths: --power-nets / --power-nets-widths, and for every other net
     the width its route step was given, as the board's records hold it
-    (protected_nets.POWER_WIDTHS_KEY). Returns batch_route's return value."""
+    (protected_nets.POWER_WIDTHS_KEY); an antenna's line at the width its ohms
+    ask. Returns batch_route's return value."""
     from kicad_dru import install_layer_clearances, install_track_clearances
     from net_keepouts import attach as _nk_attach
     from protected_nets import read_power_widths_for_pcb_data
@@ -3333,8 +3337,13 @@ def _finish_rails(pcb_data, config, net_ids, input_file, output_file,
                              scoped_rules=scoped_rules)
     _nk_attach(pcb_data, getattr(getattr(config, 'rules', None),
                                  'net_keepouts', None))
-    rails = {n: float(w) for n, w in
-             read_power_widths_for_pcb_data(pcb_data, input_file).items()}
+    # (the lines of antennas as well: what a search laid of one is as narrow as its signals)
+    from crystals_and_antennas import feed_widths
+    feeds = {i: w for i, w in feed_widths(pcb_data, sorted(ids)).items() if w > config.track_width and i not in (config.power_net_widths or ())}
+    config.feed_nets = frozenset(feeds)
+    rails = {pcb_data.nets[i].name: w for i, w in feeds.items()}
+    rails.update({n: float(w) for n, w in
+                  read_power_widths_for_pcb_data(pcb_data, input_file).items()})
     rails.update({pcb_data.nets[n].name: float(w) for n, w in
                   (config.power_net_widths or {}).items() if n in pcb_data.nets})
     rails = {n: w for n, w in rails.items()
@@ -5023,6 +5032,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     sweep_scope_ids = ({nid for nid, net in pcb_data.nets.items()
                         if net.name in _scope_names}
                        | {nid for _name, nid in net_ids})
+    if not rails_only:
+        from crystals_and_antennas import ask_feed_widths
+        ask_feed_widths(pcb_data, config, [nid for _name, nid in net_ids])
     if rails_only and net_ids:
         return _finish_rails(
             pcb_data, config, net_ids, input_file, output_file, return_results,
