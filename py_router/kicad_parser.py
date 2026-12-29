@@ -1292,6 +1292,9 @@ class BoardInfo:
     # The board's `(setup (solder_mask_min_width X))`: the least web of mask
     # that check asks for between two openings. 0 = none asked.
     mask_min_web: float = 0.0
+    # The largest silk clearance (mm) of the project and its rules: that check
+    # looks as far round an opening (mask_openings.kicad_looks). 0 = none.
+    silk_clearance: float = 0.0
 
 
 @dataclass
@@ -9260,8 +9263,9 @@ def _with_the_projects_mask(pcb: PCBData, filepath: str) -> PCBData:
     """What the pads' mask openings keep other copper off, once the project's
     own mask-to-copper distance is known. Apart from the parse, whose cache
     knows the board's bytes alone."""
-    from fix_kicad_drc_settings import read_project_mask_clearance
+    from fix_kicad_drc_settings import read_project_mask_clearance, read_silk_clearance
     pcb.board_info.mask_to_copper_clearance = read_project_mask_clearance(filepath)
+    pcb.board_info.silk_clearance = read_silk_clearance(filepath)
     set_mask_reach(pcb.footprints, pcb.board_info)
     rings_go_to_their_pads(pcb.footprints)
     return pcb
@@ -11567,6 +11571,8 @@ def _pcbnew_paste_setup(board, board_info, to_mm) -> None:
         board_info.pad_to_mask_clearance = to_mm(_ds962.m_SolderMaskExpansion)
         board_info.mask_to_copper_clearance = to_mm(_ds962.m_SolderMaskToCopperClearance)
         board_info.mask_min_web = to_mm(_ds962.m_SolderMaskMinWidth)
+        from fix_kicad_drc_settings import read_silk_clearance
+        board_info.silk_clearance = max(to_mm(_ds962.m_SilkClearance), read_silk_clearance(board.GetFileName()))
         board_info.pad_to_paste_clearance = to_mm(_ds962.m_SolderPasteMargin)
         board_info.pad_to_paste_clearance_ratio = float(_ds962.m_SolderPasteMarginRatio)
         board_info.via_protection_setup = via_protection_setup_from_design_settings(_ds962)
@@ -12760,6 +12766,8 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                      f"file={bi_f.mask_to_copper_clearance}")
     if not close(bi_b.mask_min_web, bi_f.mask_min_web):
         diffs.append(f"Board mask web: board={bi_b.mask_min_web} file={bi_f.mask_min_web}")
+    if not close(bi_b.silk_clearance, bi_f.silk_clearance):
+        diffs.append(f"Board silk clearance: board={bi_b.silk_clearance} file={bi_f.silk_clearance}")
     if bi_b.via_protection_setup != bi_f.via_protection_setup:
         diffs.append(f"Via protection setup: board={bi_b.via_protection_setup} "
                      f"file={bi_f.via_protection_setup}")

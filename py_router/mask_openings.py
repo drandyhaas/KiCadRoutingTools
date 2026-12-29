@@ -39,6 +39,15 @@ _NARROW = 0.07
 _SIDES = {'F.Cu': ('F.Mask', '*.Mask', 'F&B.Mask'), 'B.Cu': ('B.Mask', '*.Mask', 'F&B.Mask')}
 
 
+def kicad_looks(margins, board_info) -> float:
+    """How far (mm) round an opening KiCad's check looks for other copper: twice the largest expansion and the least web of mask, or the
+    project's mask-to-copper distance or the largest silk clearance, where one of those is more. MARGINS: the pads'. The board's own counts
+    among them though every pad has another, for each track is asked with it"""
+    own = float(getattr(board_info, 'pad_to_mask_clearance', 0.0) or 0.0)
+    return max(2.0 * max(0.0, own, max(margins, default=0.0)) + float(getattr(board_info, 'mask_min_web', 0.0) or 0.0),
+               float(getattr(board_info, 'mask_to_copper_clearance', 0.0) or 0.0), float(getattr(board_info, 'silk_clearance', 0.0) or 0.0))
+
+
 def set_reach(footprints, board_info) -> None:
     """`Pad.mask_reach` of every pad: its resolved mask expansion and the project's mask-to-copper distance. 0 for a pad
     without copper, one no opening lies on, those of a footprint that allows such bridges (KiCad's check leaves its openings
@@ -46,15 +55,15 @@ def set_reach(footprints, board_info) -> None:
 
     An opening SMALLER than its pad (a margin below 0: the window in the ground pad under a package) lays nothing bare beside
     it. KiCad's check names the copper there all the same: it compares squares, so a margin of -2 mm is as one of 2 to it, less
-    the item's own width, for whatever it finds near the pad: up to twice the board's largest margin and its web away (probed,
-    10.0.6). `Pad.mask_window` is that: (the margin without its sign, how far KiCad looks, how far off the middle of the part's
+    the item's own width, for whatever it finds near the pad, as far as it looks (`kicad_looks`; probed, 10.0.6).
+    `Pad.mask_window` is that: (the margin without its sign, how far KiCad looks, how far off the middle of the part's
     nearest pin is and how far off a pin's outer end, the width the run lays its tracks at); what a piece keeps by it depends on how wide
     it is (`keep`)"""
     from paste_apertures import pad_has_copper, resolve_mask_margin
     to_copper = float(getattr(board_info, 'mask_to_copper_clearance', 0.0) or 0.0)
     off = getattr(board_info, 'mask_keepouts', None) is False
     margins = {id(p): resolve_mask_margin(p, fp, board_info) for fp in footprints.values() for p in fp.pads if pad_has_copper(p)}
-    looks = 2.0 * max(0.0, max(margins.values(), default=0.0)) + float(getattr(board_info, 'mask_min_web', 0.0) or 0.0)
+    looks = kicad_looks(margins.values(), board_info)
     laid = board_info.mask_laid = getattr(board_info, 'mask_laid', None) or [_NARROW]
     for fp in footprints.values():
         allows = off or 'allow_soldermask_bridges' in (getattr(fp, 'attrs', None) or ())

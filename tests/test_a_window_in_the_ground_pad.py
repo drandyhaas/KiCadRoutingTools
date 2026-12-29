@@ -19,7 +19,10 @@ lays, that ring covered every pin's middle, and not one of 54 lanes came out.
 5. who keeps how much there: a track of a fan-out, which begins in the middle of its pin, less than that middle is off; every other one as much as
    leaves the pin's outer end free; a via, which is bound to no pin, all that KiCad asks;
 6. the whole chain (autoroute.py) at -1.5 mm: no net is open and KiCad finds nothing in the mask. The route step's own tracks left the pins by their
-   sides, inside of what KiCad asks, while they kept no more than a fan-out's.
+   sides, inside of what KiCad asks, while they kept no more than a fan-out's;
+7. how far KiCad looks (mask_openings.kicad_looks): twice the largest margin and the web between two openings, or the project's mask-to-copper
+   distance or a silk clearance, its own or a rule's, where that is more; and the board's own margin counts though every pad has another. A track
+   0.03 mm nearer than `keep` says is named by KiCad, one 0.03 mm farther is not.
 """
 import collections
 import contextlib
@@ -39,6 +42,7 @@ from kicad_oracle import find_kicad_cli                                 # noqa: 
 from kicad_parser import parse_kicad_pcb                                # noqa: E402
 from mask_openings import keep                                          # noqa: E402
 from run_utils import evidence, tool                                    # noqa: E402
+from synth import RoutingBoard                                          # noqa: E402
 
 BAD, N = [], [0]
 FIDUCIAL = '''  (footprint "t:Fiducial" (layer "F.Cu") (at %s %s) (attr smd) (uuid "00000000-0000-4000-9000-00000000000%s")
@@ -110,6 +114,40 @@ def looked_at(td, name, n):
     return out
 
 
+def beside_a_window(td, own=0.0, others=0.0, web=0.0, to_copper=0.0, silk=0.0, rule=0.0, window=-2.0):
+    """(what `keep` asks beside a pad with that WINDOW, whether KiCad names a track 0.03 mm nearer, and one 0.03 mm farther; None without KiCad). OWN: the
+    board's margin, OTHERS: that of its other pads, every pad having one of its own"""
+    path = os.path.join(td, 'beside.kicad_pcb')
+
+    def written(gaps):
+        b = RoutingBoard(w=40, h=20)
+        for k, gap in enumerate(gaps):
+            b.pad(f'U{k}', 10 + 20 * k, 12, f'B{k}', sx=6, sy=6)
+            b.pad(f'P{k}', 10 + 20 * k, 17, f'P{k}', sx=1, sy=1)
+            b.seg(7 + 20 * k, round(8.9 - gap, 4), 13 + 20 * k, round(8.9 - gap, 4), f'A{k}', w=0.2)
+        text = b.text().replace('(pad_to_mask_clearance 0)', f'(pad_to_mask_clearance {own}) (solder_mask_min_width {web})')
+        parts = re.split(r'(?=  \(footprint )', text)
+        parts = [re.sub(r'(\(pad "1" [^\n]*)\)\n', lambda m: f'{m[1]} (solder_mask_margin {window if chr(34) + "U" in p else others}))\n', p, count=1) for p in parts]
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(''.join(parts))
+        with open(path[:-10] + '.kicad_pro', 'w', encoding='utf-8') as f:
+            json.dump({'board': {'design_settings': {'rules': {'min_silk_clearance': silk, 'solder_mask_to_copper_clearance': to_copper}}},
+                       'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.02, 'track_width': 0.2}]}, 'meta': {'version': 1}}, f)
+        with open(path[:-10] + '.kicad_dru', 'w', encoding='utf-8') as f:
+            f.write('(version 1)\n' + (f'(rule s (constraint silk_clearance (min {rule}mm)))\n' if rule else ''))
+    written((1.0, 1.0))
+    pcb = tracks(path)[0]
+    asked = keep(pcb.footprints['U0'].pads[0], 'F.Cu', 0.2)
+    written((max(asked - 0.03, 0.03), asked + 0.03))
+    cli = find_kicad_cli(warn=False)
+    if not cli:
+        return round(asked, 3), None, None
+    subprocess.run([cli, 'pcb', 'drc', '--severity-all', '--format', 'json', '-o', path + '.json', evidence(path)], capture_output=True)
+    with open(evidence(path + '.json'), encoding='utf-8') as f:
+        named = ' '.join(i['description'] for v in json.load(f)['violations'] if v['type'] == 'solder_mask_bridge' for i in v['items'])
+    return round(asked, 3), '[A0]' in named, '[A1]' in named
+
+
 def tracks(board):
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(evidence(board))
@@ -156,6 +194,12 @@ with tempfile.TemporaryDirectory(prefix='window_') as tmp:
     found, open_ = mask_findings(evidence(out)), json.loads(said[1])['open']
     check('6. the whole chain: no net open', open_ == 0, open_)
     check('6. ...and KiCad finds nothing in the mask' + ('' if found is not None else ' (no kicad-cli here: not asked)'), not found, found)
+    for what, asks, given in (("the largest margin of a pad, twice", 0.3, dict(others=0.15)), ("the board's own margin, though every pad has another", 0.3, dict(own=0.15)),
+                              ('the web between two openings', 0.2, dict(web=0.2)), ("the project's mask-to-copper distance", 0.35, dict(to_copper=0.35, others=0.1)),
+                              ("the project's silk clearance", 0.45, dict(silk=0.45, others=0.15)), ('a rule for silk', 0.55, dict(rule=0.55, silk=0.2)),
+                              ("no more than the window's own margin, less the track", 0.2, dict(silk=0.45, window=-0.4))):
+        got = beside_a_window(tmp, **given)
+        check(f'7. {what}: {asks} mm', got[0] == asks and got[1] in (True, None) and not got[2], got)
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
