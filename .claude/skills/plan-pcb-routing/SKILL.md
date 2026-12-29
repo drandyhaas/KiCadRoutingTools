@@ -341,7 +341,7 @@ step, confirm the geometry actually has that problem:
    <board> /tmp/dry.kicad_pcb --dry-run` names in its `AUTOROUTE_PLAN` line the parts it
    fans out (`parts`) and the larger ones it does not, each with why (`not_fanned`). It
    takes a ball array deeper than two rows, or at 0.5 mm and finer, but none at 2 mm and
-   wider; a four-sided part at 0.5 mm and finer, or with more than 40 pads at 0.8 mm and
+   wider, nor one that fills its board to the edge; a four-sided part at 0.5 mm and finer, or with more than 40 pads at 0.8 mm and
    finer; a mezzanine of 200 pads and more at 0.4 mm; and no other connector, socket or
    two-row part. The predicate above also flags USB sockets, DFN/SON parts and modules:
    what you add to that list, or leave out of it, is your decision, and wants the
@@ -357,6 +357,7 @@ step, confirm the geometry actually has that problem:
 | QFN/QFP/DFN (perimeter SMD) | `qfn_fanout.py` | Quad/dual no-lead and flat packages. Its default `--method auto` lays the part's lattice on a board with inner copper layers and the stub fanout on a two-layer board; leave it unset (`--method stubs` / `--method lattice` force one) |
 | **AQFN / staggered multi-row no-lead** | `qfn_fanout.py` **`--escape-method underpad --allow-via-in-pad`** | Inner rows the surface fan cannot reach - see below. **Never `bga_fanout.py`** |
 | DIP/SOIC (through-hole/SMD rows) | None needed | Standard routing handles these |
+| An array that fills its board, less than two rows from the edge on every side (the contacts of a module that is soldered onto another board, an interposer) | None needed | There is no ground round it to escape to: what is laid ends at the edge of the board. Routed from its pads |
 | PLCC (SMD J-lead or THT socket) | None needed | Perimeter part; the THT socket's pins reach every layer. Never a BGA (#513 item 16) |
 | Sockets / headers / backplane connectors (THT) | None needed | All-layer reachable; pad count alone is not a fanout signal |
 | 2-row SMD connector or socket at <=0.65 mm | `qfn_fanout.py`, compared (rule 3 above) | Step 3's predicate flags it above 40 pads; route with and without |

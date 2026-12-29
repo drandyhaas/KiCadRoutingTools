@@ -101,7 +101,7 @@ def test_glob():
 
 
 def _pad(x, y, w=0.25, h=0.8, drill=0.0, layers=None, num='', net_id=1):
-    return SimpleNamespace(local_x=x, local_y=y, size_x=w, size_y=h, drill=drill, pad_number=num,
+    return SimpleNamespace(local_x=x, local_y=y, global_x=x, global_y=y, size_x=w, size_y=h, drill=drill, pad_number=num,
                            pad_type='thru_hole' if drill else 'smd', net_id=net_id,
                            layers=layers or (['*.Cu'] if drill else ['F.Cu']))
 
@@ -238,6 +238,12 @@ def test_fanout_parts():
                    ('U20', 'a two-row part whose pins are each drawn as two lands'),
                    ('J4', 'one line of pads, which qfn_fanout refuses')):
         expect(r not in got, f"{r} not fanned out: {why}")
+    # An array that fills its board, 1.25 mm from the edge all round, is the board's own contacts; with room on one side it is a part like any other.
+    field = [_pad(p.local_x + 1.25, p.local_y + 1.25, 0.7, 0.7) for p in _grid(12, 12, 1.25, 1.25)]
+    for x1, tool in ((16.25, None), (24.0, 'bga')):
+        board = SimpleNamespace(footprints={'U1': _fp('lib:Module-side', field)}, board_info=SimpleNamespace(board_bounds=(0.0, 0.0, x1, 16.25)))
+        ref = AP.fanout_census(board)['U1']
+        expect(ref[0] == tool and ('fills the board to its edge' in ref[2]) == (not tool), f"a field of 13.75 mm on a board of {x1:g} x 16.25 mm: {ref}")
 
 
 def test_analyze():

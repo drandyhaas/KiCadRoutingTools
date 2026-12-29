@@ -529,6 +529,18 @@ def mezzanine_pitch(fp):
     return None
 
 
+def fills_its_board(pcb, fp, pitch):
+    """Whether the outline of the board ends less than two rows past the pads of FP on every side. An array like that is the board's own set of
+    contacts, by which a module is soldered onto another board. An escape leads a ball out of its array, to where its net can go on: here there is no
+    such ground, and what is laid runs to the edge of the board and ends there"""
+    at = getattr(getattr(pcb, 'board_info', None), 'board_bounds', None)
+    on = [(p.global_x, p.global_y) for p in fp.pads if p.pad_type != 'np_thru_hole'] if at else ()
+    if not on:
+        return False
+    xs, ys = zip(*on)
+    return max(min(xs) - at[0], min(ys) - at[1], at[2] - max(xs), at[3] - max(ys)) < 2 * pitch
+
+
 def fanout_census(pcb):
     """{ref: (tool or None, pitch or None, why)} for every footprint: the
     decision fanout_parts takes on it and the reason, in words."""
@@ -566,6 +578,9 @@ def fanout_census(pcb):
             else:
                 out[ref] = (None, pitch, f'a grid array at {pitch:g} mm pitch only '
                                          f'{depth} rows deep: routed from its pads')
+            if out[ref][0] and fills_its_board(pcb, fp, pitch):
+                out[ref] = (None, pitch, f'a grid array at {pitch:g} mm pitch that fills the board to its edge, its contacts to '
+                                         f'another one: no ground to escape to, routed from its pads')
         elif pitch < 1.27 and (pitch <= 0.5 or (len(pads) > 40 and pitch <= 0.8)):
             out[ref] = ('qfn', pitch, f'a four-sided package at {pitch:g} mm pitch')
         else:

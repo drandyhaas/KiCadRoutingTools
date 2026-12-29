@@ -3375,7 +3375,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    pad, such as a BGA's corner outline pads). A grid array (no exposed pad, at least three
    rows and three columns of three or more pads, each axis on a regular
    lattice, the two pitches within 2x of each other, with interior pads) gets
-   `bga_fanout.py` when it is more than two rows deep or at 0.5 mm or finer;
+   `bga_fanout.py` when it is more than two rows deep or at 0.5 mm or finer, but not
+   where it fills the board to its edge, less than two rows from it on every side: those
+   are the contacts by which a module is soldered onto another board, there is no ground
+   round them to escape to, and they are routed from their pads;
    a four-sided perimeter package (pads on all four edges, any others within
    1.5 pitches of an edge: an aQFN's second ring, corner pads set in) gets
    `qfn_fanout.py` at 0.5 mm or finer, or above 40 pads at 0.8 mm or finer.
