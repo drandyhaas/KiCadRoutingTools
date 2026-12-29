@@ -728,6 +728,34 @@ def protected_branches(pcb_data, net_id: Optional[int] = None) -> List[SenseBran
             if b.protected and (net_id is None or b.net_id == net_id)]
 
 
+def held_elsewhere(pcb_data) -> Set[int]:
+    """The nets with copper no pass may touch that is NOT a protected branch's: locked, or held by a group that says less than it means (a refused branch). A pour of any
+    other net may be laid beside its branches (`pour_cut`)."""
+    from kicad_parser import is_immutable_copper
+    mine = {id(it) for b in protected_branches(pcb_data) for it in b.segments + b.vias}
+    return {c.net_id for c in [*pcb_data.segments, *pcb_data.vias] if is_immutable_copper(c) and id(c) not in mine}
+
+
+def pour_cut(pcb_data, net_id: int, layer: str, gap: float):
+    """The ground a pour of NET_ID on LAYER has to stay out of, or None: the copper of the net's own protected branches and their sense pads, GAP mm (its clearance) round
+    them, but for the join pads themselves. KiCad's fill floods over copper of its own net: a pour drawn over a branch joins it wherever the two meet, and the chip reads
+    the pour. Cut out like this it meets the net at the join pad alone. A shapely geometry."""
+    from geometry_utils import pad_copper_shape, shape_geom, via_on_layer
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+    shape = lambda p: shape_geom(*pad_copper_shape(p))                                    # noqa: E731
+    off, joins = [], []
+    for b in protected_branches(pcb_data, net_id):
+        off += [LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2 + gap) for s in b.segments if s.layer == layer]
+        off += [Point(v.x, v.y).buffer(v.size / 2 + gap) for v in b.vias if via_on_layer(v, layer)]
+        off += [shape(p).buffer(gap) for p in b.sense_pads if _pad_on(p, layer)]
+        if _pad_on(b.join, layer):
+            joins.append(shape(b.join))
+    if not off:
+        return None
+    return unary_union(off).difference(unary_union(joins)) if joins else unary_union(off)
+
+
 def report(pcb_data) -> None:
     """Print one line per declared branch: protected, or why not."""
     branches = getattr(pcb_data, 'sense_branches', None) or []

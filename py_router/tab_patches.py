@@ -34,9 +34,10 @@ def tabs(pcb):
     from shapely.ops import unary_union
     import converters
     from geometry_utils import pad_copper_shape, shape_geom
-    from kicad_parser import is_immutable_copper, pour_zones
+    from kicad_parser import pour_zones
     from list_nets import board_grounds, net_roles
     from paste_apertures import pad_on_copper_side
+    from sense_branch import held_elsewhere
     grounds, faces, out, left = board_grounds(pcb), (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1]), {}, {}
     hot = {}
     for p in converters.hot_pads(pcb, 0.0):
@@ -47,7 +48,7 @@ def tabs(pcb):
         return out, left
     roles = net_roles(pcb)
     noisy = {n['net'] for n in converters.nodes(pcb)} | {n for n in _at_a_winding(pcb) if roles.get(n, ('',))[0] != 'supply'}
-    held = {c.net_id for c in [*pcb.segments, *pcb.vias] if is_immutable_copper(c)}
+    held = held_elsewhere(pcb)
     drawn = [(s.net_id, s.layer, Polygon(s.graphic_ring).buffer(0) if s.graphic_ring and len(s.graphic_ring) > 2 else LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)]))
              for s in pcb.segments if s.graphic and s.net_id]
     pours = [(z.net_id, z.layer, Polygon(z.polygon).buffer(0)) for z in pour_zones(pcb.zones) if z.net_id and len(z.polygon) > 2]

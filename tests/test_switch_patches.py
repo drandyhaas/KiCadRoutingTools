@@ -35,7 +35,8 @@ THE COIL'S OTHER SIDE (outputs), VOUT, with a second capacitor and a load farthe
 13. one patch from the coil to both capacitors, not to the load 6 mm away, below the node's in priority, its vias counted;
     one plain hull, unless another net's pad stands in that;
 14. another net's track parts the coil from the second capacitor: that pad is left out; from both: none, and why; so is
-    a pad the node's own patch parts from it, one that asks for no pour, and the ball of an array, not a round pad;
+    a pad the node's own patch parts from it, one that asks for no pour, and the ball of an array, not a round pad. The line by which a chip
+    senses the output, held in a `sense:` group, keeps no patch out: it goes round the line, and meets it at the line's first pad alone;
 15. none where the coil's far side is ground, another switch node (a buck-boost), poured or drawn on that face, locked,
     or alone;
 16. a bead behind the output takes no patch of its own.
@@ -144,7 +145,7 @@ def pour(net, layer, pts, priority=0):
 def main():
     from kicad_parser import parse_kicad_pcb
     from placement.emc_roles import power_switch_nodes
-    from shapely.geometry import MultiPoint, Point, Polygon, box
+    from shapely.geometry import LineString, MultiPoint, Point, Polygon, box
     plain = [(n, net, '') for n, net, _f in BUCK]
     with tempfile.TemporaryDirectory(prefix='switch_patches_') as td:
         def nodes(name='n', **kw):
@@ -265,6 +266,15 @@ def main():
         h = Polygon(out(pcb)[0].polygon) if out(pcb) else Polygon()
         check("13. one plain hull, unless another net's pad stands in that", g.area > 0.999 * g.convex_hull.area > 0 and g.covers(Point(19.7, 11.7)) and not h.covers(Point(19.7, 11.7))
               and said['outputs'][0]['pads'] == 3 and h.area < g.area, f'{g.area:.2f} {h.area:.2f}')
+        # (a chip senses the output at the first capacitor by a line of its own, held in a `sense:` group, that leaves the pad at its corner towards the coil)
+        its = [str(uuid.uuid4()) for _ in range(2)]
+        line = ''.join(f'\t(segment (start 21 {a}) (end {x} {b}) (width 0.15) (layer "F.Cu") (net "VOUT") (uuid "{u}"))\n' for (a, x, b), u in zip(((10, 20.4, 9.4), (9.4, 20.4, 5)), its)).replace('(start 21 9.4)', '(start 20.4 9.4)')
+        line += f'\t(group "sense:C3.1" {ID()} (members "{its[0]}" "{its[1]}"))\n' + part('U9', 'Package_TO_SOT_SMD:synth', 'synth', 20.4, 5, [('1', 'VOUT', 'VOS', 0, 0, 0.5, 0.5)])
+        _w, _n, pcb, said = run('sensed', more=line)
+        z, told, b = out(pcb), (said['outputs'] or [{}])[0], pcb.sense_branches[0]
+        g = Polygon(z[0].polygon, z[0].holes) if z else Polygon()
+        check('14. an output that a chip senses by a line of its own gets its patch, which goes round the line', len(z) == 1 and told['pads'] == 2 and b.reason is None and g.covers(Point(21, 10))
+              and g.difference(box(20.6, 9.6, 21.4, 10.4).buffer(1e-3)).distance(LineString([(21, 10), (20.4, 9.4), (20.4, 5)]).buffer(0.075)) > 0.19, f"{told}, {said['left']}, {b.reason}")
         _w, _n, pcb, said = run('parted', more=cap2 + load, tracks=[('S', 19.5, 11.2, 23, 11.2, 0.2)])
         z, told = out(pcb), (said['outputs'] or [{}])[0]
         check('14. a pad behind another net is left out', len(z) == 1 and told['pads'] == 2 and told['of'] == 3 and Polygon(z[0].polygon).distance(Point(21, 12.4)) > 0.4, f'{told}')

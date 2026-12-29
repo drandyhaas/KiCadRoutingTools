@@ -9,7 +9,8 @@ it: a chain lays it as a signal, a tenth of a millimetre wide, where a designer 
 copper of the board, so the patch is no larger than its pads ask for.
 
 WHICH: the nets on record as a converter's, else those the board proves to be such (converters.nodes; the signs that keep a
-radio's coils out: placement.emc_roles.power_switch_nodes). Not one with a pour of its own or copper drawn for it, nor one with copper that is locked or held.
+radio's coils out: placement.emc_roles.power_switch_nodes). Not one with a pour of its own or copper drawn for it, nor one with copper that is locked or held; only
+the line by which a chip senses the net (a `sense:` group, sense_branch) may be there, and the patch goes round it.
 
 THE PATCH, on the one face where the coil and the chip (or the transistor) both have pads, with no via: the convex hull of
 each part's pads of the net, and of the two nearest of two parts, along the least tree that joins the parts that carry the
@@ -338,12 +339,14 @@ class _Patches:
     def room(self, whole, net_id, layer, ends):
         """(the piece of WHOLE a pour of NET_ID may be drawn on on LAYER that touches one of each group of shapes in ENDS,
         what the other nets' copper leaves of it, the clearance it keeps); (None, ..) where there is no such piece"""
+        from sense_branch import pour_cut
         from shapely.geometry import Polygon
         from shapely.ops import unary_union
         keep, off, beside = self.keeps(net_id, layer)
+        line = pour_cut(self.pcb, net_id, layer, keep)      # (the one a chip senses this net by: the fill would flood over it)
         rules = [Polygon(k['polygon'], k.get('holes') or None).buffer(0) for k in self.pcb.board_info.keepouts
                  if not k.get('copper_pour_allowed', True) and layer in k['layers']]
-        field = whole.intersection(self.inside).difference(unary_union(off + beside + rules))
+        field = whole.intersection(self.inside).difference(unary_union(off + beside + rules + ([line] if line is not None else [])))
         piece = next((p for p in getattr(field, 'geoms', [field]) if all(any(p.intersects(s) for s in e) for e in ends)), None)
         if piece is None:
             return None, None, keep
@@ -503,10 +506,11 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
     from shapely.geometry import Point
     from shapely.ops import unary_union
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
-    from kicad_parser import is_immutable_copper, pour_zones
+    from kicad_parser import pour_zones
     from list_nets import board_grounds
     from paste_apertures import pad_on_copper_side
     from geometry_utils import pad_copper_shape, shape_geom
+    from sense_branch import held_elsewhere
     import converters
     said = {'patches': [], 'inputs': [], 'outputs': [], 'left': {}}
     if progress_callback:
@@ -518,12 +522,12 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
     grounds = board_grounds(pcb)
     pours = [z for z in pour_zones(pcb.zones) if z.net_id]
     drawn = {(s.net_id, s.layer) for s in pcb.segments if s.graphic}
-    held = {c.net_id for c in [*pcb.segments, *pcb.vias] if is_immutable_copper(c)}
+    held = held_elsewhere(pcb)
     faces = (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1])
     shape = lambda p: shape_geom(*pad_copper_shape(p))                                     # noqa: E731
     shapes = lambda pads: [shape(p) for p in pads]                                           # noqa: E731
     hulls = lambda parts: outline([g for ps in parts if ps for g in _sides(shapes(ps))])     # noqa: E731
-    plain = lambda pads: not any(p.zone_connection in ('none', 'thermal') for p in pads)     # noqa: E731
+    plain = lambda pads: not any(p.zone_connection in ('none', 'thermal') or p.sense for p in pads)     # noqa: E731  (a pin that senses hangs on its own line)
     done, todo, rows = _Patches(pcb, board), [], []
     vias = _Vias(pcb, board, *via, done) if via else None
     for node in ticking(nodes):
@@ -531,7 +535,7 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
         if any(z.net_id == net_id for z in pours) or any(n == net_id for n, _l in drawn) or net_id in held:
             left[name] = 'some of its copper is locked or held' if net_id in held else 'it has a pour or drawn copper of its own'
             continue
-        pads = {r: [p for p in pcb.footprints[r].pads if p.net_id == net_id and p.pad_type != 'np_thru_hole'] for r in node['parts']}
+        pads = {r: [p for p in pcb.footprints[r].pads if p.net_id == net_id and p.pad_type != 'np_thru_hole' and not p.sense] for r in node['parts']}
         layer = next((l for l in faces if all(any(pad_on_copper_side(p, l) for p in pads[r]) for r in (node['part'], node['inductor']))), None)
         if layer is None:
             left[name] = 'the coil and the chip stand on different faces'

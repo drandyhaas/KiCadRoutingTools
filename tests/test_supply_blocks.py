@@ -49,7 +49,9 @@ signal on the front.
 19. two supplies a rule keeps 3 mm apart: the block laid second stays that far from the first;
 20. a gap between the ends of two tracks, the one way from side to side for two supplies, at the rim of the ground the pads of the first span:
    its corridor fills the gap, and the pads the step counts at the other's body are those that stand on one piece of its fill;
-21. a supply that stays in its tracks, one of them across the other's straight way: the other's corridor goes round its end.
+21. a supply that stays in its tracks, one of them across the other's straight way: the other's corridor goes round its end;
+22. a chip senses R by a line of its own, held in a `sense:` group, that crosses the way between two groups on the block's layer: R gets its
+    block all the same, the line is there as it was, and the pour meets it at its first pad alone.
 """
 import collections
 import contextlib
@@ -80,7 +82,11 @@ def cap(ref, x, y, ids):
             f' (layer "F.SilkS") (uuid "{uuid.uuid4()}") (effects (font (size 0.5 0.5) (thickness 0.08))))\n' + pad(1, 0, 'R') + pad(2, 1, 'GND') + '\t)\n')
 
 
-def board(path, wall=(), sheet_vias=None, ground='In1.Cu', small=(), lock=False, more_pads=(), own=(('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3)), vias=((30, 9), (30, 32)), far=()):
+#: the line a chip senses R by: from the capacitor at (50, 9) up and along the edge, then down the second inner layer, between the first group and the others, to a pin at (18, 36.5)
+SENSE = (('F.Cu', 50, 9, 50, 3), ('F.Cu', 50, 3, 20, 3), ('In2.Cu', 20, 3, 20, 36.5), ('F.Cu', 20, 36.5, 18, 36.5))
+
+
+def board(path, wall=(), sheet_vias=None, ground='In1.Cu', small=(), lock=False, sense=False, more_pads=(), own=(('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3)), vias=((30, 9), (30, 32)), far=()):
     box = [(0.5, 0.5), (59.5, 0.5), (59.5, 39.5), (0.5, 39.5)]
     pads = [(f'U{i}{k}', x + 1.2 * k, y + 2.5, 'R', 'F.Cu', 0.6, 0.6) for i, (x, y) in enumerate(GROUPS) for k in range(3)]
     at = sheet_vias if sheet_vias is not None else [(x, y) for x in range(4, 58, 9) for y in (4, 20, 37)]
@@ -94,6 +100,11 @@ def board(path, wall=(), sheet_vias=None, ground='In1.Cu', small=(), lock=False,
     more += ''.join(f'\t(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net {ids["R"]}) (uuid "{uuid.uuid4()}"))\n' for x, y in vias)
     if lock:
         more += f'\t(segment (start 8 8) (end 8 10.5) (width 0.3) (locked yes) (layer "F.Cu") (net {ids["R"]} "R") (uuid "{uuid.uuid4()}"))\n'
+    if sense:
+        its = [str(uuid.uuid4()) for _ in range(6)]
+        more += ''.join(f'\t(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.15) (layer "{l}") (net {ids["R"]} "R") (uuid "{u}"))\n' for (l, x1, y1, x2, y2), u in zip(SENSE, its))
+        more += ''.join(f'\t(via (at 20 {y}) (size 0.5) (drill 0.25) (layers "F.Cu" "B.Cu") (net {ids["R"]}) (uuid "{u}"))\n' for y, u in zip((3, 36.5), its[4:]))
+        more += f'\t(group "sense:C10.1" (uuid "{uuid.uuid4()}") (members {" ".join(chr(34) + u + chr(34) for u in its)}))\n'
     end = t.rindex(')')
     open(path, 'w', encoding='utf-8').write(t[:end] + more + t[end:])
 
@@ -101,7 +112,7 @@ def board(path, wall=(), sheet_vias=None, ground='In1.Cu', small=(), lock=False,
 def main():
     from kicad_writer import generate_zone_sexpr
     from plane_fill_model import get_zone_model
-    from shapely.geometry import Point, Polygon, box
+    from shapely.geometry import LineString, Point, Polygon, box
 
     def run(td, name, rules='', hole=None, own_clearance=None, bare=False, **kw):
         a, b = os.path.join(td, f'{name}.kicad_pcb'), os.path.join(td, f'{name}_out.kicad_pcb')
@@ -176,6 +187,14 @@ def main():
                   and Polygon(z.polygon, z.holes).intersects(box(23.5, 29, 24.5, 39)) == longer, f"{got}, {said['said'][-1]}")
         was, now, pcb, said = run(td, 'locked', lock=True)
         check('6. a locked track: left', now == was and any('locked' in s for s in said['said']), f"{said['said']}")
+        was, now, pcb, said = run(td, 'sensed', sense=True, more_pads=[('Q1', 18, 36.5, 'R', 'F.Cu', 0.6, 0.6)])
+        g = next((Polygon(z.polygon, z.holes) for z in pcb.zones if z.net_name == 'R'), None)
+        check('22. a supply a chip senses by a line of its own gets its block', g is not None and said['rails'] == ['R'], f"{said['said']}")
+        line = LineString([(20, 3), (20, 36.5)]).buffer(0.075).union(Point(20, 3).buffer(0.25)).union(Point(20, 36.5).buffer(0.25))
+        check('22. ...which goes round the end of the line', g is not None and 0.34 < g.distance(line) < 1 and '17 of 17 pads' in said['said'][-1], f"{None if g is None else g.distance(line)} mm off, {said['said'][-1]}")
+        b = pcb.sense_branches[0] if pcb.sense_branches else None
+        check('22. ...and the line is there as it was, on its first pad alone', b is not None and b.reason is None and len(b.segments) == 4 and len(b.vias) == 2 and [p.component_ref for p in b.sense_pads] == ['Q1'],
+              f"{b and (b.reason, len(b.segments), len(b.vias), [p.component_ref for p in b.sense_pads])}")
     import numpy as np
     import supply_blocks as SB
     r = object.__new__(SB.Raster)

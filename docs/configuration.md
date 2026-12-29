@@ -1752,7 +1752,10 @@ see topology, so check the written board.
 `route_planes.py` and the Planes tab print a WARNING naming each protected
 branch a pour they create covers, and `route_planes.py` records the layers as
 `poured_over` in its `JSON_SUMMARY.sense_branches`; `repair_planes.py` reports
-the branches judged on the board it wrote.
+the branches judged on the board it wrote. The last steps of a whole-board route
+pour such a net all the same: an area for a supply (`supply_blocks.py`), a patch
+at a converter (`switch_patches.py`) or round a hot tab is cut out round the
+branch, and meets it at the join pad alone.
 
 ### Differential Pair Options (route_diff.py only)
 
