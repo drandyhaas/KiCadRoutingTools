@@ -102,7 +102,8 @@ def reroute_with_switch(new_len):
                                 Segment(0.0, y, 10.0, y, 0.15, 'B.Cu', nid),
                                 Segment(10.0, y, 10.0, 0.0, 0.15, 'B.Cu',
                                         nid)],
-               'new_vias': [], 'is_multipoint': True, 'tap_edges_routed': 2,
+               'new_vias': [Via(10.0, 0.0, 0.25, 0.15, ['F.Cu', 'B.Cu'], nid)],
+               'is_multipoint': True, 'tap_edges_routed': 2,
                'path': [(0, 0)]}
         add_route_to_pcb_data(pcb, new)
         routed_results[nid] = new

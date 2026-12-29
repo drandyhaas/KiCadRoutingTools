@@ -176,6 +176,12 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
     net (the other end stays joined to the rest), and it exposes the next
     segment of a spur chain, so this iterates to a fixpoint.
 
+    A PIECE WHOSE TWO ENDS LIE IN THE RING OF ONE AND THE SAME VIA joins
+    nothing either, though each of its ends lands on a via: the tip of an
+    escape whose lane went another way, from the via's middle to its rim on
+    the layer the lane would have taken. Read as anchored it kept the via, and
+    the via the whole line from the pad.
+
     This is the whole-net post-route dead-end trim (#84): it removes dead ends of
     any length and unwinds whole spurs (the per-commit ``collapse_appendices``
     short-spur pass it superseded was removed as redundant in #148).
@@ -211,6 +217,12 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
 
     from collections import defaultdict
     _CELL = 1.0
+    ring_most = max((v[2] for v in via_pts), default=0.0)
+    vias_at = defaultdict(list)                     # (the vias whose ring may reach into a cell)
+    for v in via_pts:
+        for cx in range(int((v[0] - v[2]) // _CELL), int((v[0] + v[2]) // _CELL) + 1):
+            for cy in range(int((v[1] - v[2]) // _CELL), int((v[1] + v[2]) // _CELL) + 1):
+                vias_at[cx, cy].append(v)
     kept = list(prunable)
     removed = []
     changed = True
@@ -230,8 +242,32 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
                 for cy in range(lo_y, hi_y + 1):
                     seg_index[(s.layer, cx, cy)].append(s)
 
+        def in_its_own_via(s):
+            """whether both ends of S lie on one via of the net, and neither leads anywhere else. What ends at the same point lies on
+            that via itself, where the point is a quarter of the track's width inside its copper. What leads another track on to the
+            via's very middle is none: the last look draws it, and KiCad measures a length by it"""
+            half = (s.width or 0.0) / 2.0
+            if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) > ring_most + 2 * half:
+                return False
+            ends = [(x, y, key(x, y, s.layer)) for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+            for v in vias_at.get((int(s.start_x // _CELL), int(s.start_y // _CELL)), ()):
+                if any(math.hypot(x - v[0], y - v[1]) >= v[2] / 2.0 + half for x, y, _k in ends):
+                    continue
+                if any(math.hypot(a[0] - v[0], a[1] - v[1]) <= VIA_CENTRE_TOL and degree[b[2]] > 1 for a, b in (ends, ends[::-1])):
+                    continue
+                others = [w for w in via_pts if w is not v]
+                if not any(degree[k] > 1 and math.hypot(x - v[0], y - v[1]) > v[2] / 2.0 - half / 2.0
+                           or _point_anchored(x, y, s.layer, others, pad_pts, seg_index, _CELL, s, tol, fills=fills)
+                           or fill_anchor is not None and fill_anchor(x, y, s.layer) for x, y, k in ends):
+                    return True
+            return False
+
         survivors = []
         for s in kept:
+            if in_its_own_via(s):
+                removed.append(s)
+                changed = True
+                continue
             sk = key(s.start_x, s.start_y, s.layer)
             ek = key(s.end_x, s.end_y, s.layer)
             start_free = (degree[sk] == 1 and
@@ -282,7 +318,7 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
 # is deliberately asymmetric (measure reality physically; refuse to ship
 # fragility). See issue #322 (smartknob +5V: mid-chain removals each passed
 # the overlap gate until 5 pads were genuinely disconnected).
-from connectivity import (COINCIDENCE_TOL, endpoint_reaches_pad,
+from connectivity import (COINCIDENCE_TOL, VIA_CENTRE_TOL, endpoint_reaches_pad,
                           endpoint_reaches_via, lands_on_interior,
                           off_centre_via_ends, span_endpoint_degree)
 _STRICT_GATE_WIDTH = COINCIDENCE_TOL  # one constant (#320): strict twin gate width
