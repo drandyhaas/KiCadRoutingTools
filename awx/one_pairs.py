@@ -435,30 +435,29 @@ class Pairs:
             if best is None:
                 return None
             (x, kind, a, b, dive, mid), hs = best
-            # (the two legs of each end, laid together: asked where the choice falls, and never cheaper than each by itself)
-            ends, places, single, more = ([], []), [], 0.0, False
-            for e, i in ((0, a), (1, b)):
-                r = sides[e].row[kind[e]]
-                key = e, r, i, hs[e]
-                if key not in seen:
-                    seen.add(key)
-                    if key not in done:
-                        if got is None:
-                            got, told, _rims = walks()
-                        done[key] = self.together(sides[e], P.walk[e], got[0][e], got[1][e], told[e], r, i, hs[e], kept[e])
-                    if done[key][0] > 1e-9:
-                        for h in hands:
-                            if h[e] == hs[e]:
-                                C.dearer(hands[h], e, r, i, done[key][0])
-                                got_.pop(h, None)
-                        more = True
-                ends[0].append(done[key][1])
-                ends[1].append(done[key][2])
-                single += done[key][3]
-                places.append(int(P.walk[e].rim[hs[e]][1][i]))
-            if not more:
-                return x, kind[:2], list(ends[0]), (float(g.oa[a]), float(g.ob[kind[1]][b])), (a, b), \
-                    {'via': {}, 'tip': kind[2], 'on': kind[3], 'dive': dive, 'thru': None, 'mid': mid, 'leg': (list(ends[1]), tuple(places), hs, single)}
+            # (the two legs of each end, laid together: asked where the choice falls, and never cheaper than each by itself. The end on the smaller lattice first: where it turns out dearer the
+            # choice falls anew, and the end on the larger one, a question of some milliseconds on a long row of pins, need not be asked)
+            its = [(e, sides[e].row[kind[e]], i, hs[e]) for e, i in ((0, a), (1, b))]
+            for e, r, i, h_ in sorted(its, key=lambda t: sides[t[0]].n):
+                key = e, r, i, h_
+                if key in seen:
+                    continue
+                seen.add(key)
+                if key not in done:
+                    if got is None:
+                        got, told, _rims = walks()
+                    done[key] = self.together(sides[e], P.walk[e], got[0][e], got[1][e], told[e], r, i, h_, kept[e])
+                if done[key][0] > 1e-9:
+                    for h in hands:
+                        if h[e] == h_:
+                            C.dearer(hands[h], e, r, i, done[key][0])
+                            got_.pop(h, None)
+                    break
+            else:
+                found = [done[key] for key in its]
+                return x, kind[:2], [f[1] for f in found], (float(g.oa[a]), float(g.ob[kind[1]][b])), (a, b), \
+                    {'via': {}, 'tip': kind[2], 'on': kind[3], 'dive': dive, 'thru': None, 'mid': mid,
+                     'leg': ([f[2] for f in found], tuple(int(P.walk[e].rim[h_][1][i]) for e, _r, i, h_ in its), hs, sum(f[3] for f in found))}
 
     def both(self, s, W, one, two, told, r, i, h):
         """(P's end, N's end, how many of their points each runs alone, what they pay for walking together too far apart) as found, P out at edge
