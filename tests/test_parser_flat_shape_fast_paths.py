@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The parser's and the writer's fast paths over footprint drawings give what the plain walks give.
 
-find_matching_paren matches a flat fp_* shape whole (one regex) instead of walking its parens; _iter_zone_spans finds
+find_matching_paren matches a flat fp_* shape whole (one regex) instead of walking its parens, and the points of an
+outline or a fill by the hundreds; _iter_zone_spans finds
 the zone headers from each '(zone' instead of trying its pattern at every line break; the footprint copper pass skips
 a shape with no quoted name ending .Cu; strip_zero_length_edge_cuts leaves unwalked a line with no "Edge.Cuts" within
 its reach. Each is held here to the walk it replaces, on text made to trip it."""
@@ -56,6 +57,8 @@ CASES = {
     'an escaped quote inside a string': '(fp_line (start 0 0) (end 1 1) (stroke (width 0.1) (type solid)) (layer "a\\"b)") (uuid "x"))',
     'a text, atoms before its children': '(fp_text user "REF(1" (at 0 0) (layer "F.SilkS") (uuid "t"))',
     'an unclosed shape': '(fp_line (start 0 0) (end 1 1) (layer "F.Cu")',
+    'a fill of 1300 points': '(zone (net_name "A(1)") (filled_polygon (layer "F.Cu") (pts\n' + '\t(xy 1.5 -2) (xy 0 3)\n' * 650 + ')) (uuid "z"))',
+    'points of another kind among them': '(polygon (pts (xy 1 2) (xy 3 4) (arc (start 0 0) (mid 1 1) (end 2 0)) (xy 5 6) (xy "7)" 8) (xy 9 9)))',
     'a shape with a bare child atom': '(fp_rect (start 0 0) (end 1 1) locked (layer "F.Cu") (uuid "r"))',
 }
 for name, blk in CASES.items():

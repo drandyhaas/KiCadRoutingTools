@@ -357,25 +357,9 @@ def live_fill_islands(board):
 def _balanced_block(text: str, start: int) -> Tuple[str, int]:
     """The parenthesized block starting at text[start] == '(' and the index
     one past its closing paren. Quote-aware (net names may hold parens)."""
-    depth = 0
-    i = start
-    n = len(text)
-    in_str = False
-    while i < n:
-        c = text[i]
-        if in_str:
-            if c == '"' and text[i - 1] != '\\':
-                in_str = False
-        elif c == '"':
-            in_str = True
-        elif c == '(':
-            depth += 1
-        elif c == ')':
-            depth -= 1
-            if depth == 0:
-                return text[start:i + 1], i + 1
-        i += 1
-    return text[start:], n
+    from kicad_parser import find_matching_paren
+    end = find_matching_paren(text, start)
+    return text[start:end], end
 
 
 _XY_RE = re.compile(r'\(xy\s+([-\d.]+)\s+([-\d.]+)\)')

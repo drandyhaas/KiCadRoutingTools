@@ -162,6 +162,19 @@ def main():
         check(f'r={r}mm (chord {2 * r * math.sin(math.pi / 64):.4f}mm): '
               f'closes in every order', bad == 0, f'{bad}/20 orders dropped it')
 
+    # A chain that is open at one place is walked from its loose ends, looked
+    # for in the buckets round each endpoint: wherever the chain lies, across
+    # the middle of the plane too, where a bucket is twice as wide.
+    bad = 0
+    for _ in range(200):
+        x, y, r, n = rng.uniform(-3, 3), rng.uniform(-3, 3), rng.choice((0.7, 1.0, 2.5)), rng.randrange(20, 60)
+        at = [(round(x + r * math.cos(6.0 * i / n), 6), round(y + r * math.sin(6.0 * i / n), 6)) for i in range(n + 1)]
+        s = [(b, a) if rng.random() < 0.5 else (a, b) for a, b in zip(at, at[1:])]
+        rng.shuffle(s)
+        got = K._chain_segments_into_contours(s)
+        bad += len(got) != 1 or list(got[0]) not in (at, at[::-1])
+    check('an open chain is walked from one loose end to the other', bad == 0, f'{bad}/200 were not')
+
     print('=' * 60)
     if _fails:
         print(f'{len(_fails)} failure(s)')

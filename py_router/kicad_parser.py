@@ -3132,6 +3132,9 @@ _FLAT_CHILD = r'\(\w+(?:\s+' + _FLAT_ATOM + r')*\s*\)'
 _FLAT_FP_SHAPE = re.compile(
     r'\(fp_\w+(?:\s+(?:' + _FLAT_CHILD + r'|\(\w+(?:\s+' + _FLAT_CHILD + r')+\s*\)))+\s*\)')
 
+#: The points of an outline or a fill, taken by the hundreds as one: they are balanced too.
+_POINTS = re.compile(r'(?:\(xy [-\d.]+ [-\d.]+\)\s*){1,500}')
+
 
 def find_matching_paren(content: str, open_idx: int) -> int:
     """Return the index just past the ``)`` matching the ``(`` at ``open_idx``.
@@ -3168,6 +3171,11 @@ def find_matching_paren(content: str, open_idx: int) -> int:
                 if ms is not None:
                     if depth == 0:
                         return ms.end()
+                    i = ms.end()
+                    continue
+            elif depth and content.startswith('(xy ', j):
+                ms = _POINTS.match(content, j)
+                if ms is not None:
                     i = ms.end()
                     continue
             depth += 1
@@ -5199,12 +5207,16 @@ def _chain_segments_into_contours(segments: List[Tuple[Tuple[float, float], Tupl
         # group); the self-intersection guard below then mirrors pcbnew's
         # normalization dropping sliver rings whose closure crosses their
         # own chain (the same board's panel-frame strips).
-        endpoints = []
-        for seg in group_segs:
-            endpoints.append(seg[0])
-            endpoints.append(seg[1])
+        # (asked of the buckets round it: of every endpoint against every
+        # other, an outline of 2000 chords took a second of each parse)
+        endpoints = [p for seg in group_segs for p in seg]
+        near = defaultdict(list)
+        for p in endpoints:
+            near[int(p[0] / bucket_size), int(p[1] / bucket_size)].append(p)
         loose = [p for p in endpoints
-                 if sum(1 for q in endpoints if approx_equal(p, q)) == 1]
+                 if sum(approx_equal(p, q) for dbx in (-1, 0, 1) for dby in (-1, 0, 1)
+                        for q in near.get((int(p[0] / bucket_size) + dbx,
+                                           int(p[1] / bucket_size) + dby), ())) == 1]
         start_idx, start_flip = 0, False
         if len(loose) == 2:
             for i, seg in enumerate(group_segs):
