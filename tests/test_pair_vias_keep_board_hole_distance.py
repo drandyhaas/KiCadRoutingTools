@@ -5,9 +5,9 @@ The obstacle maps hold a route off other nets' holes at that distance
 (#1853/#1914), but the copper one pair route lays (P, N and the GND vias
 beside them) is in no map while it is placed. Its spacing was the via ring
 plus the net clearance alone, so where the board asks more from a hole than
-ring + clearance, every layer change broke the hole rule: on
-rp2350-pico2-bb48 (via 0.7/0.4, clearance 0.1524, hole distance 0.3048) the
-USB pair stood 0.3024 from its partner's via holes, 8 hole_clearance errors.
+ring + clearance, every layer change broke the hole rule: with a via of
+0.7/0.4, clearance 0.1524 and hole distance 0.3048 a USB pair stood 0.3024
+from its partner's via holes, 8 hole_clearance errors on one board.
 
 The board is #1207's: a pair from an F.Cu part to a B.Cu part, so it must
 change layers, with a GND pad. Via 0.45/0.3 (ring 0.075), clearance 0.13.
