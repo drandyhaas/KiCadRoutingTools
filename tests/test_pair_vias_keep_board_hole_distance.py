@@ -33,6 +33,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,6 +44,7 @@ from kicad_parser import Segment, Via, parse_kicad_pcb         # noqa: E402
 
 BASE, VIA, DRILL, TRACK, GAP = 0.13, 0.45, 0.3, 0.12, 0.154
 failures = []
+quiet = threading.Lock()     # redirect_stdout swaps the whole process's stdout
 
 
 def check(label, ok, detail=''):
@@ -87,7 +89,7 @@ def route(hole, rules=''):
         log = r.stdout + r.stderr
         if 'Diff pairs:    1/1 routed' not in log or not os.path.isfile(out):
             return None, 0.0, 0.0, log[-500:]
-        with contextlib.redirect_stdout(io.StringIO()):
+        with quiet, contextlib.redirect_stdout(io.StringIO()):
             pcb = parse_kicad_pcb(out)
     near = min([point_to_segment_distance_seg(v.x, v.y, s) - v.drill / 2 - s.width / 2
                 for v in pcb.vias for s in pcb.segments if s.net_id != v.net_id]
