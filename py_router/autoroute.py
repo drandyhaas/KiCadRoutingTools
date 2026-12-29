@@ -1056,8 +1056,16 @@ def lay_supplies(ch, a, board, grade, nth='', leave=()):
                                               't': round(time.time(), 3), 'reason': 'no supply was poured'}))
         return board, grade
     ch.cur = out
-    out = _route_supplies(ch, a, rails + poured, 0, f'route_supplies{nth}', planned('route_supplies'))
+    out = _route_supplies(ch, dict(a, classes_cut=None), rails + poured, 0, f'route_supplies{nth}', planned('route_supplies'))
     got = ch.grade(out, before=grade) if out else None
+    left = [n for n in rails + poured if n in got['open_nets']] if got and a.get('classes_cut') else []
+    if left:
+        # (a net that one gap of the board let nearer than its class asks keeps the distance at every pad that has a way at it: laid nearer at once,
+        # a supply of 36 V came nearer in 26 places, and in none but one had it no other way)
+        ch.end_step(result=f"{', '.join(left)} finds no way at the distance its net class asks", grade=got, kept=True)
+        ch.cur = out
+        out = _route_supplies(ch, a, left, 0, f'route_supplies{nth}_nearer', 'route_supplies')
+        got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
         return board, grade
@@ -2791,18 +2799,23 @@ def _rules_args(a, clearance=None):
     c = a['clearance'] if clearance is None else clearance
     if a.get('board_rules'):
         return ['--clearance', str(c), '--escalation', 'board']
-    return ['--clearance-ceiling', str(c)] + (['--net-clearances', a['classes_cut']] if a.get('classes_cut') else [])
+    return ['--clearance-ceiling', str(c)] + (a.get('classes_cut') or [])
 
 
 def cut_classes(a, clearance, work, nets=True):
-    """The file (--net-clearances) that has NETS (True: every one) of A's 'classes_apart' routed at CLEARANCE, no farther off than any other, and the
-    rest of them at their class's: for what would not close at the distance their classes ask. The project keeps the classes, so KiCad shows each place"""
+    """What has a route step lay NETS (True: every one) of A's 'classes_apart' at CLEARANCE, no farther off than any other, and the rest of them at their
+    class's, for what would not close at the distance their classes ask: the file (--net-clearances), and with it the class's distance as a price
+    (--keep-away). Without the price the step came nearer all along: one net's one gap brought it, and the tracks of 47 others that were only drawn
+    straighter, to a quarter of what a 36 V net asks, in 42 places; with it in 15, each at that gap. The project keeps the classes, so KiCad shows each place"""
     at = {n: clearance if nets is True or n in nets else r['clearance'] for r in a['classes_apart'].values() for n in r['nets']}
+    near = [(r['clearance'], [n for n in r['nets'] if at[n] < r['clearance'] - 1e-9]) for r in a['classes_apart'].values()]
     named = '' if nets is True else '_' + hashlib.sha1('\n'.join(sorted(nets)).encode()).hexdigest()[:8]
     path = os.path.join(work, f'classes_at_{clearance:g}{named}.json')
     with open(path, 'w', encoding='utf-8') as fh:
         json.dump(at, fh, indent=1)
-    return path
+    # (a rule's names stand between commas and colons: `?` for one that is in a name)
+    price = [f"{','.join(re.sub('[ ,:;]', '?', _glob(n)) for n in its)}:*:{mm:g}" for mm, its in near if its]
+    return ['--net-clearances', path] + (['--keep-away', *price] if price else [])
 
 
 def nearer_than_class(d, apart):

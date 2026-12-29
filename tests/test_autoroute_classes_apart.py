@@ -11,13 +11,14 @@ said a word. Such a class is a statement about its nets (fab_tiers.asks_more), a
    is more. A class with most of the nets in it is capped as the Default class is, one that asks more than it is not; and a later step, which finds
    both lowered, reads the value the first one noted. What asks less than a tenth more (mils rounded) asks no more.
 1. The passes of the route step: one rung more, after every finer size, which has the nets of such classes no farther off than any other
-   (--net-clearances); none on a board without such a class, nor under --board-rules.
+   (--net-clearances), what their classes ask a price for them (--keep-away); none on a board without such a class, nor under --board-rules.
 2. What the shipped board says of them: which net stands nearer than its class asks, how near, beside what, the nearest first; two pads
    are the parts' own; a class whose nets all keep it is said to be kept.
 3. The chain on a board with a slot between two walls. Wide enough: the net goes through at its class's 0.8 mm. Too narrow for that: it
    goes through all the same, nothing is open, the last lines name it, and the project keeps the class, so that KiCad shows the places.
    A FEW PLACES DO NOT COST A WHOLE RUNG: that net alone comes nearer, in one pass at the first sizes (route_nearer); another net of the class
-   that has its room keeps the distance, and no finer size is tried.
+   that has its room keeps the distance, and no finer size is tried. AND IT COMES NEARER IN THE SLOT ALONE: a net beside its straight way, with
+   room to pass it at 0.8 mm, is passed so.
 4. Whose distance closes an open net's way (ways_on.whose_distance): its own; that of a net beside its way, and of two such the one it passes;
    none where it has its way all the same, or none with every class near.
 """
@@ -101,13 +102,17 @@ def rungs():
     check('1. one rung more, at the finest sizes, without those classes', apart[:2] == plain and apart[2:] == [dict(plain[-1], name='classes', cut=True)], apart)
     check('1. its passes have rows of their own', A.route_tags(dict(SIZES, classes_apart=HV))[-1][0] == 'route_classes' and len(A.route_tags(SIZES)) == 2)
     with tempfile.TemporaryDirectory() as td:
-        path = A.cut_classes(dict(SIZES, classes_apart=HV), 0.1, td)
-        with open(path) as fh:
-            named = json.load(fh)
-        args = [A._rules_args(dict(SIZES, **more), 0.1) for more in ({}, {'classes_cut': path}, {'classes_cut': path, 'board_rules': True})]
+        cut, one = (A.cut_classes(dict(SIZES, classes_apart=HV), 0.1, td, nets) for nets in (True, ['HV2']))
+        named = []
+        for its in (cut, one):
+            with open(its[1]) as fh:
+                named.append(json.load(fh))
+        args = [A._rules_args(dict(SIZES, **more), 0.1) for more in ({}, {'classes_cut': cut}, {'classes_cut': cut, 'board_rules': True})]
     check('1. its nets at the clearance of the pass, by name; the ceiling with it, and none of it under the board\'s own rules',
-          named == {'HV1': 0.1, 'HV2': 0.1} and args[0] == ['--clearance-ceiling', '0.1'] and args[1] == [*args[0], '--net-clearances', path]
+          named[0] == {'HV1': 0.1, 'HV2': 0.1} and args[0] == ['--clearance-ceiling', '0.1'] and args[1] == [*args[0], *cut] and cut[0] == '--net-clearances'
           and args[2] == ['--clearance', '0.1', '--escalation', 'board'], (named, args))
+    check('1. ...with the class\'s distance as a price for the nets that come nearer, and for those alone',
+          cut[2:] == ['--keep-away', 'HV[1/],HV[2/]:*:0.8'] and named[1] == {'HV1': 0.8, 'HV2': 0.1} and one[2:] == ['--keep-away', 'HV[2/]:*:0.8'], (cut, one, named))
 
 
 def words():
@@ -122,14 +127,16 @@ def words():
     check('2. a class that is kept: said so', len(kept) == 1 and 'its 2 net(s) keep it' in kept[0] and A.said_of_classes({}, []) == [], kept)
 
 
-def board(path, slot):
-    """two walls of locked track with SLOT mm between them on both layers; HV1, of a class at 0.8 mm, has a pad on either side, HV2 of that class and the others both on one"""
+def board(path, slot, beside=False):
+    """two walls of locked track with SLOT mm between them on both layers; HV1, of a class at 0.8 mm, has a pad on either side, HV2 of that class and the others both on one.
+    BESIDE: a net N4 too, 0.4 mm off the straight way of HV1 to the slot, which has 0.8 mm on the other side"""
     walls = [(0.6, 4.0 - slot / 2 - 0.1, 2), (4.0 + slot / 2 + 0.1, 7.4, 3)]
     pads = [('R1', 3, 4, 1, 'HV1'), ('R2', 17, 4, 1, 'HV1'), ('R3', 3, 2, 4, 'N1'), ('R4', 7, 2, 4, 'N1'), ('R5', 13, 6.5, 5, 'HV2'), ('R6', 18, 6.5, 5, 'HV2'),
             ('R7', 13, 1, 6, 'N2'), ('R8', 18, 1, 6, 'N2'), ('R9', 3, 6.5, 7, 'N3'), ('R10', 7, 6.5, 7, 'N3')]
+    pads += [('R11', 5.2, 4.8, 8, 'N4'), ('R12', 7.5, 4.8, 8, 'N4')] if beside else []
     out = ['(kicad_pcb (version 20241229) (generator "t") (general (thickness 1.6)) (paper "A4")',
            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (1 "F.Mask" user) (3 "B.Mask" user) (25 "Edge.Cuts" user))',
-           '(setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "HV1") (net 2 "W1") (net 3 "W2") (net 4 "N1") (net 5 "HV2") (net 6 "N2") (net 7 "N3")',
+           '(setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "HV1") (net 2 "W1") (net 3 "W2") (net 4 "N1") (net 5 "HV2") (net 6 "N2") (net 7 "N3") (net 8 "N4")',
            '(gr_rect (start 0 0) (end 20 8) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))']
     out += [f'(footprint "p:{r}" (layer "F.Cu") (at {x} {y}) (property "Reference" "{r}" (at 0 0) (layer "F.SilkS"))'
             f' (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask") (net {i} "{n}")))' for r, x, y, i, n in pads]
@@ -143,10 +150,10 @@ def board(path, slot):
                                     'meta': {'version': 4}, 'netclass_patterns': [{'netclass': 'HV', 'pattern': 'HV*'}]}}, fh)
 
 
-def chain(td, name, slot):
+def chain(td, name, slot, beside=False):
     """(the run's summary, its lines, the classes of the project it ships)"""
     src, out = os.path.join(td, name + '.kicad_pcb'), os.path.join(td, name + '_out.kicad_pcb')
-    board(src, slot)
+    board(src, slot, beside)
     r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'autoroute.py'), src, out], capture_output=True, text=True, cwd=ROOT)
     said = re.findall(r'^AUTOROUTE_SUMMARY: (\{.*\})$', r.stdout, re.M)
     if not said or not os.path.exists(out):
@@ -163,11 +170,12 @@ def runs():
         s, lines, project = chain(td, 'wide', 2.0)
         check('3. a slot wide enough: nothing open, the class kept and said to be', s['open'] == 0 and s['nearer_than_class'] == [] and len(lines) == 1
               and 'keep it' in lines[0] and project['HV'] == 0.8 and project['Default'] < 0.2, (s['open'], s.get('nearer_than_class'), lines, project))
-        s, lines, project = chain(td, 'narrow', 1.0)
+        s, lines, project = chain(td, 'narrow', 1.0, beside=True)
         near = s.get('nearer_than_class') or [{}]
         check('3. too narrow: nothing open either, the net named with how near it stands, the project keeps the class',
               s['open'] == 0 and [q.get('net') for q in near] == ['HV1'] and 0.1 <= near[0]['nearest_mm'] < 0.8 and len(lines) == 1 and 'HV1' in lines[0]
               and project['HV'] == 0.8, (s['open'], near, lines, project))
+        check('3. ...in the slot alone: a net beside its straight way there is passed at the class\'s distance', near[0].get('places') == 2, near)
         check('3. ...in one pass for that net alone, no finer size tried', 'route_nearer' in s['passes'] and not [q for q in s['passes'] if q.startswith(('route_floor', 'route_classes'))], s['passes'])
 
 

@@ -1099,8 +1099,13 @@ Use the printed flags as-is:
   rung. After the passes at the first sizes, in this order, each from the best board so far:
   one pass at the next finer size, the class kept; one pass at the board's own sizes with
   those nets alone nearer, `route.py` with `--net-clearances FILE`, a JSON map of them to the
-  step's own clearance and of every other net of such a class to its class's; the finer size
-  for the whole board; and last every net of such a class at the step's clearance.
+  step's own clearance and of every other net of such a class to its class's, and with
+  `--keep-away 'NET:*:MM'` for each of them, MM what its class asks: without that price the
+  step comes nearer all along its way, and draws other nets' tracks nearer too, where one
+  gap needed it; the finer size
+  for the whole board; and last every net of such a class at the step's clearance, priced alike.
+  Supplies laid into their pours after such a pass keep the classes' distance, and only one
+  that finds no way so comes nearer.
   `autoroute.py` does it so (`route_nearer`, `route_classes`; `ways_on.whose_distance` names
   the nets), and with `--finish` it does so on a board you have routed yourself. Name each
   such net in your report with how near it comes and beside what. Widths: with `--track-width` omitted

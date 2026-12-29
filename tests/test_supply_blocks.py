@@ -366,14 +366,14 @@ def main():
     check('7. ...and so on; not where none would be left, nor where a net it did not pour is the open one',
           got == (('lap3', [[], ['T'], ['T', 'R']]), ('old', [[]]), ('old', [[]])), got)
 
-    def once_more(*grades, was=G('R', 'S')):
+    def once_more(*grades, was=G('R', 'S'), a=a):
         """(what ships, what it grades, [(its nets, --max-ripup, tag, the planned step it belongs to)] of each route step) of a board graded WAS, its steps GRADES"""
         ran = []
 
         def step(kind, args, tag, hold=False, parent=None):
             if kind == 'supply_blocks':
                 return 'blocks', {'rails': ['R'], 'poured': ['V']}, None
-            ran.append((args[args.index('--nets') + 1:args.index('--no-bga-zones')], args[args.index('--max-ripup') + 1], tag, parent))
+            ran.append((args[args.index('--nets') + 1:args.index('--no-bga-zones')], args[args.index('--max-ripup') + 1], tag, parent, *(['nearer'] if 'NEARER' in args else [])))
             return f'route{len(ran)}', None, None
         after = iter(grades)
         ch = SimpleNamespace(cur=None, run=step, grade=lambda b, before=None: next(after), end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
@@ -382,6 +382,11 @@ def main():
     got = once_more(G('R', 'S'), G('S'))
     check('7. a supply open still is asked for once more, alone, what lies in its way moved', got == ('route2', G('S'), [
         (['[R/]', '[V/]'], '0', 'route_supplies', None), (['[R/]'], '5', 'route_supplies_open', 'route_supplies')]), got)
+    near = dict(a, classes_cut=['NEARER'])
+    got = once_more(G('S', 'V'), G('S'), was=G('S'), a=near), once_more(G('S'), was=G('S'), a=near)
+    check('7. on a board that let a net nearer than its class asks: the supplies at the distance their classes ask, and nearer only what finds no way so', got == (
+        ('route2', G('S'), [(['[R/]', '[V/]'], '0', 'route_supplies', None), (['[V/]'], '0', 'route_supplies_nearer', 'route_supplies', 'nearer')]),
+        ('route1', G('S'), [(['[R/]', '[V/]'], '0', 'route_supplies', None)])), got)
     got = [once_more(G('R', 'S'), g)[0] for g in (G('R', 'S'), G('S', drc=1), G('S', 'Q'), None)] + [once_more(G('S'))[0], len(once_more(G('S'))[2])]
     check('7. ...and stays where that joins none, costs a violation or another net, or cannot be graded; a signal open is not asked for',
           got == ['route1'] * 5 + [1], got)
