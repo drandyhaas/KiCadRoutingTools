@@ -65,6 +65,7 @@ field, not a dru token) and ``via_drill`` as an alias of ``hole_size``.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import math
 import os
@@ -2060,6 +2061,25 @@ def net_settings_for_patterns(project: dict) -> dict:
     return ns
 
 
+class _PatternsRead:
+    """A project's (pattern, class) pairs as asked net by net. Each name is matched once: a step reads its rules a dozen times
+    over, and a project may have several hundred patterns for more than a thousand nets."""
+
+    def __init__(self, pairs):
+        self.doubtful = [p for p, _cls in pairs if netclass_pattern_problem(p)]
+        self.classes = functools.lru_cache(maxsize=None)(       # (of the net NAME, in the patterns' order)
+            lambda name: tuple(cls for p, cls in pairs if netclass_pattern_matches(p, name)))
+
+
+@functools.lru_cache(maxsize=8)
+def _patterns_read(pairs):
+    return _PatternsRead(pairs)
+
+
+def patterns_read(pairs) -> _PatternsRead:
+    return _patterns_read(tuple(pairs))
+
+
 def project_class_membership(net_settings) -> Tuple[Dict[str, List[str]],
                                                       List[Tuple[str, str]]]:
     """Net-class MEMBERSHIP from a .kicad_pro ``net_settings`` dict, in every
@@ -2564,15 +2584,13 @@ class DesignRules:
         # memberships: explicit assignment UNION every matching pattern (KiCad
         # merges), the same rule list_nets.net_class_memberships applies, read
         # as KiCad reads a pattern (#2102: a regular expression or a wildcard).
-        for pat, _cname in patterns:
+        read = patterns_read(patterns)
+        for pat in read.doubtful:
             note = netclass_pattern_problem(pat)
-            if note and note not in self.notes:
+            if note not in self.notes:
                 self.notes.append(note)
         for nid, name in self.net_names.items():
-            cand = set(assignments.get(name, []))
-            for pat, cname in patterns:
-                if netclass_pattern_matches(pat, name):
-                    cand.add(cname)
+            cand = {*assignments.get(name, ()), *read.classes(name)}
             cand = {c for c in cand if c in self.classes or c == 'Default'}
             if cand:
                 self.memberships[nid] = frozenset(cand)

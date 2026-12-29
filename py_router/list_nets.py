@@ -942,25 +942,20 @@ def net_class_memberships(pcb_path, nets, design_rules=None):
     ``*``/``?`` wildcard (``design_rules.netclass_pattern_matches``, #2102); a
     pattern whose regular-expression reading cannot be evaluated here is named
     on the console."""
-    from design_rules import netclass_pattern_matches, warn_netclass_pattern
+    from design_rules import patterns_read, warn_netclass_pattern
     dr = design_rules if design_rules is not None else read_design_rules(pcb_path)
     assignments = dr.get('assignments') or {}
-    patterns = dr.get('patterns') or []
-    for pat, _cname in patterns:
+    read = patterns_read(dr.get('patterns') or ())
+    for pat in read.doubtful:
         warn_netclass_pattern(pat)
     out = {}
     for nid, name in nets.items():
         if not name:
             continue
-        cand = set()
+        cand = set(read.classes(name))      # (an empty pattern, the Default catch-all, takes none)
         a = assignments.get(name)
         if a:
             cand.add(a)
-        for pat, cname in patterns:
-            if not pat:
-                continue  # empty pattern = the Default catch-all
-            if netclass_pattern_matches(pat, name):
-                cand.add(cname)
         if cand:
             out[nid] = cand
     return out
@@ -1000,15 +995,14 @@ def resolve_net_class(net_name, rules):
     explicit assignment wins, else the first matching pattern (KiCad 8+
     netclass_patterns, matched as KiCad matches them: a regular expression or
     a wildcard, #2102), else 'Default'."""
-    from design_rules import netclass_pattern_matches, warn_netclass_pattern
+    from design_rules import patterns_read, warn_netclass_pattern
     cls = rules.get('assignments', {}).get(net_name)
     if cls:
         return cls
-    for pattern, pcls in rules.get('patterns', []):
+    read = patterns_read(rules.get('patterns', ()))
+    for pattern in read.doubtful:
         warn_netclass_pattern(pattern)
-        if netclass_pattern_matches(pattern, net_name):
-            return pcls
-    return 'Default'
+    return next(iter(read.classes(net_name)), 'Default')
 
 
 def wide_class_nets(pcb, board):
