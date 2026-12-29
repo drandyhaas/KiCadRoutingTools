@@ -1190,14 +1190,13 @@ def print_design_rules(pcb_path):
           f"--board-edge-clearance {eff['drc_edge_clearance']}")
 
 
-def net_islands(pcb, net_id, tol=0.05):
-    """The net's copper as ISLANDS: union-find over coincident points.
+def net_islands(pcb, net_id):
+    """The net's copper as ISLANDS, as the checker joins it
+    (check_connected.check_net_connectivity): copper that touches on a layer
+    both have. Its pours are left out: what they join is in pieces here.
 
     Returns a list of components, largest first; each component is a list of
-    `(kind, obj, points)` where kind is 'seg' | 'via' | 'pad'. Two items join
-    when a point of one lies within `max(tol, radius_a, radius_b)` of a point
-    of the other -- a pad's radius is half its larger dimension, a via's half
-    its diameter, a track endpoint's a 60 um nub.
+    `(kind, obj, points)` where kind is 'seg' | 'via' | 'pad'.
 
     Lives HERE, not in a py_tools CLI, because two front-ends need it:
     `net_forensics` (which is where it was written) and `check_reachability`'s
@@ -1206,66 +1205,25 @@ def net_islands(pcb, net_id, tol=0.05):
     import `net_forensics._components` -- a sibling CLI's private name, from a
     directory `_path` does not put on `sys.path`, so the ImportError would have
     escaped as exit **1**, which in that tool is the CAGED geometry verdict.
-
-    The pair scan is bucketed by a uniform grid at the largest join radius, so
-    a net with thousands of endpoints does not pay the O(P^2) all-pairs walk
-    the first version did. The join rule is unchanged.
     """
-    items = []
-    for s in pcb.segments:
-        if s.net_id == net_id:
-            items.append(('seg', s, [(s.start_x, s.start_y),
-                                     (s.end_x, s.end_y)]))
-    for v in pcb.vias:
-        if v.net_id == net_id:
-            items.append(('via', v, [(v.x, v.y)]))
-    for fp in pcb.footprints.values():
-        for p in fp.pads:
-            if p.net_id == net_id:
-                items.append(('pad', p, [(p.global_x, p.global_y)]))
-    parent = list(range(len(items)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    pts = []
-    for idx, (_, obj, ps) in enumerate(items):
-        r = (max(obj.size_x, obj.size_y) / 2 if hasattr(obj, 'size_x')
-             else getattr(obj, 'size', 0) / 2 or 0.06)
-        for (x, y) in ps:
-            pts.append((x, y, idx, r))
-    # Bucket at the largest join radius: two points can only join if they are
-    # within it, so only the 3x3 neighbourhood of a point's cell can hold a
-    # partner. Same answer as the all-pairs scan, without the P^2.
-    # `or tol` was not a guard: with tol=0 and every radius 0 (a caller
-    # asking for exact coincidence only) the fallback is 0 too, and the
-    # bucket index divides by it. Any positive cell is correct here -- the
-    # 3x3 neighbourhood still contains every point within `cell`.
-    cell = max([tol] + [p[3] for p in pts]) or 1e-6
-    buckets = defaultdict(list)
-    for i, (x, y, _a, _r) in enumerate(pts):
-        buckets[(int(math.floor(x / cell)), int(math.floor(y / cell)))].append(i)
-    for i, (x1, y1, a, r1) in enumerate(pts):
-        cx, cy = int(math.floor(x1 / cell)), int(math.floor(y1 / cell))
-        for gx in (cx - 1, cx, cx + 1):
-            for gy in (cy - 1, cy, cy + 1):
-                for j in buckets.get((gx, gy), ()):
-                    if j <= i:
-                        continue
-                    x2, y2, b, r2 = pts[j]
-                    if a != b and math.hypot(x1 - x2, y1 - y2) <= max(tol, r1, r2):
-                        union(a, b)
+    from check_connected import check_net_connectivity
+    from geometry_utils import UnionFind
+    segs = [s for s in pcb.segments if s.net_id == net_id]
+    vias = [v for v in pcb.vias if v.net_id == net_id]
+    pads = [p for fp in pcb.footprints.values() for p in fp.pads if p.net_id == net_id]
+    graph = check_net_connectivity(net_id, segs, vias, pads, [], return_graph=True, pcb_data=pcb).get('graph') or {}
+    joined = UnionFind()
+    for a, b in graph.get('edges') or ():
+        joined.union(a, b)
+    # (a track is there as its first end; a pad without copper, and one alone, by itself)
+    at_via, at_pad = graph.get('via_index_repr') or {}, graph.get('pad_index_repr') or {}
     comps = defaultdict(list)
-    for idx in range(len(items)):
-        comps[find(idx)].append(items[idx])
+    for i, s in enumerate(segs):
+        comps[joined.find(2 * i)].append(('seg', s, [(s.start_x, s.start_y), (s.end_x, s.end_y)]))
+    for i, v in enumerate(vias):
+        comps[joined.find(at_via[i]) if i in at_via else ('via', i)].append(('via', v, [(v.x, v.y)]))
+    for i, p in enumerate(pads):
+        comps[joined.find(at_pad[i]) if i in at_pad else ('pad', i)].append(('pad', p, [(p.global_x, p.global_y)]))
     return sorted(comps.values(), key=len, reverse=True)
 
 
