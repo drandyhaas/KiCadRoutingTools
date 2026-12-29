@@ -3240,28 +3240,34 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
                'tracks': 0, 'pieces': 0, 'mm': 0.0, 'nets': [], 'shortest_mm': None}
         # (this step carries the project's rules along: a via's hole is held at the one that stands there now)
         from list_nets import board_constraint
-        pairs = widen_rails(board, config, _ids, skip=lambda s: id(s) in skip,
-                            stats=rec, pours=not dry_run, via_hole=board_constraint(input_file, 'min_hole_clearance'))
-        # AND WIDER THAN ASKED, once each net has what it was asked for: a supply's tracks up to what the pads on both their
-        # sides can take
-        wide_of, more_, held_ = {}, [], rec.get('pour_held', 0)
-        beyond = set() if dry_run else beyond_asked(board, _ids, input_file)
-        if beyond:
-            more_ = widen_rails(board, config, beyond, skip=lambda s: id(s) in skip, stats=rec,
-                                via_hole=board_constraint(input_file, 'min_hole_clearance'),
-                                useful=useful_widths(board, beyond, input_file, {n: config.power_net_widths[n] for n in beyond}))
-            rec['pour_held'] = rec.get('pour_held', 0) + held_
-            pairs = one_after_the_other(pairs, more_)
-        if pairs and not dry_run:
-            pairs = without_needless_ends(board, pairs)
-            if timed:
-                had = {h.net_id for h, _ps in pairs}
-                pairs = timed.kept(pairs)
-                had -= {h.net_id for h, _ps in pairs}
-                if had:
-                    print("  Rail widths: as narrow as they were, for drawn wide they would leave the limits they were "
-                          "matched to: " + ', '.join(sorted(name_of[n] for n in had)))
-        for h, ps in pairs if more_ else ():
+        hole_, wide_of, pairs, held_ = board_constraint(input_file, 'min_hole_clearance'), {}, [], 0
+        beyond, todo = set() if dry_run else beyond_asked(board, _ids, input_file), set(_ids)
+        # A NET WHOSE TRACKS CHANGED IS ASKED AGAIN, till none does: how even they are drawn goes by the lines they make and by
+        # what each can be of use, and both come out otherwise once they are wide and their needless ends are gone. Else a board
+        # finished again would find them so
+        while todo:
+            got = widen_rails(board, config, todo, skip=lambda s: id(s) in skip, stats=rec, pours=not dry_run, via_hole=hole_)
+            held = rec.get('pour_held', 0)
+            # AND WIDER THAN ASKED, once each net has what it was asked for: a supply's tracks up to what the pads on both their
+            # sides can take
+            its = beyond & todo
+            if its:
+                got = one_after_the_other(got, widen_rails(
+                    board, config, its, skip=lambda s: id(s) in skip, stats=rec, via_hole=hole_,
+                    useful=useful_widths(board, its, input_file, {n: config.power_net_widths[n] for n in its})))
+                held += rec.get('pour_held', 0)
+            if got and not dry_run:
+                got = without_needless_ends(board, got)
+            pairs, held_, todo = one_after_the_other(pairs, got), max(held, held_), {h.net_id for h, _ps in got} if not dry_run else ()
+        rec['pour_held'] = held_
+        if pairs and timed:
+            had = {h.net_id for h, _ps in pairs}
+            pairs = timed.kept(pairs)
+            had -= {h.net_id for h, _ps in pairs}
+            if had:
+                print("  Rail widths: as narrow as they were, for drawn wide they would leave the limits they were "
+                      "matched to: " + ', '.join(sorted(name_of[n] for n in had)))
+        for h, ps in pairs if beyond else ():
             for p in ps:
                 if p.width > config.power_net_widths[h.net_id] + 1e-3:
                     w0, mm0 = wide_of.get(name_of[h.net_id], (0.0, 0.0))
@@ -3395,7 +3401,8 @@ def _finish_rails(pcb_data, config, net_ids, input_file, output_file,
         rec = {'under_mm_before': 0.0, 'under_mm': 0.0, 'tracks': 0,
                'pieces': 0, 'mm': 0.0, 'nets': [], 'shortest_mm': None,
                'pour_held': 0}
-    if rails:
+    if rails and not env_knobs.CHAIN_STEP:
+        # (asked by hand alone: KiCad fills the board once more for it, and in a chain the last pours are still to come)
         rec['narrowest_strap'] = _rail_strap(
             None if return_results else output_file, input_file, set(rails))
     print('JSON_SUMMARY: ' + json.dumps({'rails_only': True, 'rail_widths': rec}))

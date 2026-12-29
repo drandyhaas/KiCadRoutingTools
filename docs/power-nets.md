@@ -172,7 +172,8 @@ as it fits where it lies, up to the width asked for (`rail_widths.widen_rails`),
 supplies [wider than that](#wider-than-asked). Where a wide one changes its layer it gets [vias to
 match](#vias-where-a-wide-track-changes-layer). No track moves, and the project is carried through
 as it is. One thing goes: the bit of a widened track that lies wholly on a pad or via of its net and
-joins nothing any more, because the wide track ends well inside the pad without it. The widths are
+joins nothing any more, because the wide track ends well inside the pad without it; what leads the
+track on to the middle of the pad stays. The widths are
 the ones the route steps were given, as the board's records hold them (`power_widths`), and of a net
 with a recorded current that current's; `--power-nets` / `--power-nets-widths` add to them.
 
@@ -292,7 +293,7 @@ of those tracks under the width asked for; `tracks`, `pieces`, `mm` widened, `sh
 `narrowest_strap`, the piece of a cut pour with three loads or more that hangs by the narrowest
 track (`net`, `width_mm`, `loads`, `area_mm2`), read on KiCad's own fill of the written board. That
 one is a track with one tight spot, or a pour that wants a second layer: widening in place does not
-cure it. An ordinary route step carries `rail_widths` as `under_mm` and `room_mm`.
+cure it. A chain does not ask for it, for its last pours come after this step. An ordinary route step carries `rail_widths` as `under_mm` and `room_mm`.
 
 ## Trunk First: Pads That Carry No Current
 

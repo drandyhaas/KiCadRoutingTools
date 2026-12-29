@@ -34,9 +34,10 @@ and such a joint reads as one and is none (check_drc's segment-endpoint-gap). NO
 copper of its net, a pad's corner beside it, by less than the narrowest web the board is graded at (KiCad's
 connection_width). The tracks that would make one stay as they are.
 
-NOTHING IS LEFT IN A PAD THAT THE JOINT NO LONGER NEEDS (`without_needless_ends`): a thin track may meet its pad well only
-where it runs on to the pad's middle, and a wide one where it enters it. The bit from there on then joins nothing, and
-check_weird names such copper on the board that ships. Where the track would end on the pad's rim without it, it stays.
+NOTHING IS LEFT IN A PAD THAT THE JOINT NO LONGER NEEDS (`without_needless_ends`): a wide track meets its pad well where it
+enters it, a thin one maybe only farther in. The bit from there on then joins nothing, and check_weird names such copper on the
+board that ships. Where the track would end on the pad's rim without it, it stays, and so does what leads it on to the middle of
+the pad, where the last look has it end.
 
 WHAT STAYS AS IT IS: locked and held copper; what the caller skips (a branch to pads that carry no current); a track in a
 rule region with a track_width rule of its own (area_clearance's pass drew it by that rule); and within `neckdown_length`
@@ -55,7 +56,8 @@ beads on a string, and a short wide piece between two narrow ones takes next to 
 
 A FINISHED BOARD STAYS AS IT IS WHEN IT IS FINISHED AGAIN. What a net asks for is read off its tracks as they were routed, not as
 wide as they were drawn, and without the pours laid since (`pour_last.before`); and a line drawn before is drawn anew only where
-that saves more than a change of width, for its forks and ends may lie elsewhere now.
+that saves more than a change of width, for its forks and ends may lie elsewhere now. What is left of that, a bit of 0.1 mm that a
+wide neighbour's end lies over, say, is settled at once: a net whose tracks changed is asked again, till none does (route.py).
 
 THE LINE TO AN ANTENNA (config.feed_nets) IS AS WIDE AS ITS OHMS ASK UP TO THE PAD, whatever that pad measures: a neck in it is a fault, so it is as short as can be. It is cut into
 pieces of a quarter of its width, and only a wide piece shorter than it is wide is an island. But it comes NO NEARER TO ANY OTHER PAD OF A PART THAN ITS OWN PAD THERE STANDS TO
@@ -736,9 +738,10 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
                     if w > s.width + 1e-9:
                         drawn[id(s)] = [[at_width(s, w), s.width]]
                     continue
-                n, cuts, fine = max(1, int(ln / want)), 0, want / 4 if feed else min(want, floor / 2.0 or want)
+                # (its ends as the file will have them: a length of seven widths is seven, read back or not)
+                n, cuts, fine = max(1, int(ln / want + 10 * NM)), 0, want / 4 if feed else min(want, floor / 2.0 or want)
                 # (a track wider than the taper is long is halved where it does not fit whole, down to parts of that length)
-                while ln / (n << (cuts + 1)) >= fine:
+                while ln / (n << (cuts + 1)) >= fine - NM:
                     cuts += 1
                 parts = split_segment(s, [j / (n << cuts) for j in range(1, n << cuts)])
 
@@ -852,12 +855,13 @@ def without_needless_ends(board, pairs):
     """PAIRS (widen_rails'), and `board.segments` with them, without the pieces that lie on one pad or via of their net from
     end to end and join nothing now that the tracks are wide: a track left without a piece has none in its pair. Asked of
     StrictRemovalModel, which check_weird names such copper by: no pad, joint or web is lost for it. No other piece is
-    asked, so a way round of the net's own stays; nor a chord of an arc or a track with exposed copper, one item each."""
+    asked, so a way round of the net's own stays; nor a chord of an arc or a track with exposed copper, one item each. What
+    leads a track on to the middle of its pad or via stays, as wherever copper is cleaned up: the last look laid it."""
     from check_drc import pad_copper_layers, point_to_pad_distance
     from connectivity import COINCIDENCE_TOL
     from geometry_utils import via_on_layer
     from kicad_parser import pad_on_layer
-    from pcb_modification import collapse_strict_redundant
+    from pcb_modification import MIDDLE_NEAR, collapse_strict_redundant
     vias = collections.defaultdict(list)
     for v in board.vias:
         vias[v.net_id].append(v)
@@ -873,7 +877,7 @@ def without_needless_ends(board, pairs):
             for p in ps if on_one(p)]
     if not ends:
         return pairs
-    collapse_strict_redundant([{'new_segments': ends}], board, {p.net_id for p in ends}, keep_input_copper=True)
+    collapse_strict_redundant([{'new_segments': ends}], board, {p.net_id for p in ends}, keep_input_copper=True, keep_middles=MIDDLE_NEAR)
     gone = {id(p) for p in ends} - {id(s) for s in board.segments}
     if not gone:
         return pairs

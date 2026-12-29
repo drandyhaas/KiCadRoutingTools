@@ -776,10 +776,15 @@ def test_run():
         expect([s['tag'] for s in fplan['steps']] == ['input', 'vias', 'straight', 'rails', 'rings', 'ground', 'ground_finish'],
                f"--finish on a fully connected board grades it and runs no route pass, and the last steps ({fplan['steps']})")
 
-        with open(fin, encoding='utf-8') as f, open(out, encoding='utf-8') as g:
-            expect(f.read() == g.read(), "...and leaves the board as it is, to the letter: a finished board stays so when it is finished again")
-        # the board the route step left, finished as an agent's chain is: the last steps are the chain's own, so is the copper
+        def whole(path):
+            with open(path, encoding='utf-8') as f:
+                return f.read()
+        expect(whole(fin) == whole(out), "...and leaves the board as it is, to the letter: a finished board stays so when it is finished again")
+        # (told the board the chain started from, every track and pour of the run may change: none does)
         again = os.path.join(tmp, 'again.kicad_pcb')
+        r = _autoroute(out, again, '--finish', '--given', BOARD)
+        expect(r.returncode == 0 and whole(evidence(again, 'the board finished once more')) == whole(out), "...and with --given too")
+        # the board the route step left, finished as an agent's chain is: the last steps are the chain's own, so is the copper
         r = _autoroute(evidence(os.path.join(out + '.autoroute', [s for s in plan['steps'] if s['tag'] == 'route'][0]['log'][:-len('.log')]
                                              + '.kicad_pcb'), 'the route step\'s board'), again, '--finish', '--given', BOARD)
         expect(r.returncode == 0 and laid(again) == laid(out), "--finish --given the board the chain started from: the whole chain's copper")

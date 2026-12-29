@@ -35,9 +35,12 @@ before it was drawn at the run's track, with room for the whole width beside it,
 13. nor is a track made to graze copper of its own net beside it. CONTROLS: a hair clear of it, and well into it;
 14. a pad whose solder-mask opening reaches farther than the clearance: no track is widened into it. CONTROLS: a pad with
     no margin, a pad of the net's own, a pad without an opening on that side;
-15. the bit of a track that lies in its pad from end to end goes where the wide track ends well inside the pad without it,
-    and stays where that would end on the pad's rim: the board that ships has nothing loose either way, on both fronts.
-    CONTROL: a way round of the net's own, which is no bit in a pad, stays.
+15. the bit of a track that lies in its pad from end to end and leads nowhere goes where the wide track ends well inside the
+    pad without it. One that leads the track on to the pad's middle stays, as the last look laid it, and so does one without
+    which the track would end on the pad's rim: the board that ships has nothing loose any way, on both fronts. CONTROL: a
+    way round of the net's own, which is no bit in a pad, stays;
+16. a board finished again stays as it is: how even a line is drawn goes by what each track can be of use, and that reads
+    otherwise once the tracks beside it are wide. So a net whose tracks changed is asked again, till none does.
 """
 import contextlib
 import copy
@@ -433,13 +436,13 @@ ok(2 * 0.10 <= got[0] <= 2 * 0.13 and got[1:] == [WANT] * 3,
    f'14. beside a mask opening 0.13 mm off the centre line {got[0]:g}; without one {got[1:]}')
 
 # ---- 15
-def to_the_middle(name, at, way_round=False):
-    """a rail that enters its pads, 1 mm across, `at` mm off their middle both ways, a bit of it going on to the middle of
-    each: its tracks as the command line and as the dialog ship them, and the board of the first"""
+def to_the_middle(name, at, way_round=False, to=0.0):
+    """a rail that enters its pads, 1 mm across, `at` mm off their middle both ways, a bit of it going on to `to` mm off the
+    middle of each: its tracks as the command line and as the dialog ship them, and the board of the first"""
     b = RoutingBoard()
     for ref, x in (('J1', 5), ('U1', 15)):
         b.pad(ref, x, 10, 'RAIL', sx=1.0, sy=1.0)
-    for x0, y0, x1, y1 in ((5, 10, 5 + at, 10 - at), (5 + at, 10 - at, 15 - at, 10 - at), (15 - at, 10 - at, 15, 10)):
+    for x0, y0, x1, y1 in ((5 + to, 10 - to, 5 + at, 10 - at), (5 + at, 10 - at, 15 - at, 10 - at), (15 - at, 10 - at, 15 - to, 10 - to)):
         b.seg(x0, y0, x1, y1, 'RAIL', w=THIN)
     if way_round:
         for a, c in zip([(5, 10), (5, 13), (15, 13)], [(5, 13), (15, 13), (15, 10)]):
@@ -472,8 +475,12 @@ def to_the_middle(name, at, way_round=False):
 
 
 WEIRD = os.path.join(ROOT, 'py_router', 'check_weird.py')
-cli, gui, out = to_the_middle('ends_in', 0.4)
-ok(cli == gui == [((5.4, 9.6), (14.6, 9.6), WANT)], f'15. it ends 0.1 mm inside its pads: the bits go: {cli} {gui}')
+cli, gui, out = to_the_middle('ends_in', 0.4, to=0.2)
+ok(cli == gui == [((5.4, 9.6), (14.6, 9.6), WANT)], f'15. it ends 0.1 mm inside its pads: the bits that lead nowhere go: {cli} {gui}')
+check(PY + [WEIRD, out], accept=True)
+cli, gui, out = to_the_middle('ends_middle', 0.4)
+ok(cli == gui == [((5.0, 10.0), (5.4, 9.6), WANT), ((5.4, 9.6), (14.6, 9.6), WANT), ((14.6, 9.6), (15.0, 10.0), WANT)],
+   f'15. ...those that lead to the middle stay: {cli} {gui}')
 check(PY + [WEIRD, out], accept=True)
 cli, gui, out = to_the_middle('ends_rim', 0.5)
 ok(cli == gui == [((5.0, 10.0), (5.5, 9.5), WANT), ((5.5, 9.5), (14.5, 9.5), WANT), ((14.5, 9.5), (15.0, 10.0), WANT)],
@@ -482,6 +489,29 @@ check(PY + [WEIRD, out], accept=True)
 cli, gui, _out = to_the_middle('ends_round', 0.4, way_round=True)
 ok(cli == gui and ((5.0, 13.0), (15.0, 13.0), WANT) in cli and ((5.4, 9.6), (14.6, 9.6), WANT) in cli,
    f'15. ...and a way round of its own stays: {cli} {gui}')
+
+# ---- 16
+b = RoutingBoard()
+for ref, x, y, sx, sy in (('J1', 4, 10, 2.0, 2.0), ('U1', 16, 10, 2.0, 2.0), ('C1', 8.6, 4.6, 1.2, 1.4)):
+    b.pad(ref, x, y, '+3V3', sx=sx, sy=sy)
+for x0, y0, x1, y1, w in ((4, 10, 5.7, 10, 0.3), (5.7, 10, 7.7, 12, 0.127), (7.7, 12, 9.7, 10, 0.127), (9.7, 10, 16, 10, 0.2), (7.7, 12, 7.8, 11.9, 0.3), (7.8, 11.9, 8.6, 11.1, 0.3),
+                          (8.6, 11.1, 8.6, 4.6, 0.3)):
+    b.seg(x0, y0, x1, y1, '+3V3', w=w)
+b.seg(7.9, 12.3, 10.4, 12.3, 'OTHER', w=0.2)
+at = [os.path.join(td, f'rest{k}.kicad_pcb') for k in range(3)]
+with open(at[0], 'w', encoding='utf-8') as f:
+    f.write(b.text())
+with open(at[0][:-10] + '.kicad_pro', 'w', encoding='utf-8') as f:
+    json.dump({'board': {'design_settings': {'rules': {'min_clearance': 0.127, 'min_connection': 0.1}}},
+               'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.127}]}, 'kicad_routing_tools': {'power_widths': {'+3V3': 0.3}}}, f)
+for src, out in zip(at, at[1:]):
+    check(PY + [ROUTE, src, out, '--rails-only'], accept=True)
+with open(evidence(at[1]), encoding='utf-8') as f, open(evidence(at[2]), encoding='utf-8') as g:
+    once, twice = f.read(), g.read()
+with contextlib.redirect_stdout(io.StringIO()):
+    wide = [(s.start_x, s.start_y, s.end_x, s.end_y, round(s.width, 3)) for s in parse_kicad_pcb(at[1]).segments]
+ok((8.6, 11.1, 8.6, 4.6, 1.2) in wide, f"16. the branch to the capacitor is as wide as its pad when the first look ends: {wide}")
+ok(once == twice, '16. ...and the second look leaves the board as it is, to the letter')
 
 td_.cleanup()
 print(f'FAILED: {len(fails)}' if fails else 'PASSED')
