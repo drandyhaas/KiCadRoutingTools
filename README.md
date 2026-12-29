@@ -99,7 +99,7 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 
 **Cleanup & verification** — see [Utilities](docs/utilities.md)
 - Post-route copper cleanup reconciled against the connectivity model (no orphaned or ripped-and-not-restored copper), with gap-snap connectors
-- Every track at 0, 45 or 90 degrees, however short, and at the end the little stairs pulled out of them, of single tracks and of both tracks of a pair, square corners cut where there is room, lines moved off soldered pins they pass, and each track ended in the middle of its pad or via (`pull_straight.py`; a `route.py` run by hand ends with the same)
+- Every track at 0, 45 or 90 degrees, however short, and at the end the little stairs pulled out of them, of single tracks and of both tracks of a pair, square corners cut where there is room, lines moved off soldered pins they pass, pins left by their ends and not into the gap to the next one, and each track ended in the middle of its pad or via (`pull_straight.py`; a `route.py` run by hand ends with the same)
 - **KiCad-oracle reconnect** — routes the exact links KiCad's own DRC reports as unconnected
 - Checkers for DRC, connectivity, orphan stubs, copper hygiene (`check_weird.py`), and pad geometry
 

@@ -1239,6 +1239,7 @@ def pull_straight(ch, a, board, grade):
     pulled = '{} -> {} corners, {} ends taken to the middle of their pads and vias, {:g} mm {} track; '.format(
         *said['corners'], said['ends'], abs(said['saved_mm']), 'less' if said['saved_mm'] >= 0 else 'more') if said else ''
     pulled = pulled[:-2] + f", {said['off_pins'][0]} lines moved off soldered pins; " if said and said.get('off_pins', [0])[0] else pulled
+    pulled = pulled[:-2] + f", {said['short_side'][0]} led out over the end of their pin; " if said and said.get('short_side', [0])[0] else pulled
     graded = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
     kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
     ch.end_step(result=pulled + graded + (': kept' if kept else ': not kept'), grade=got, kept=kept)

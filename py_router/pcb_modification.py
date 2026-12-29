@@ -7663,6 +7663,66 @@ def corners_on_the_way_in(tracks_at, pads):
     return out
 
 
+#: How far (mm) a track goes on along a slender pin before it turns: past the end of the gap between two pins, where solder creeps along it.
+PAST_THE_PIN = 0.2
+#: ...and what (mm) it has to have on either side of it to run in that gap: as far as a line stands off a pin that is soldered in (pull_straight.STAND_OFF)
+IN_THE_GAP = 0.3
+
+
+def slender_pin(pcb, pad):
+    """(the direction of its long side, half its length, half its width, [how wide the gap beside either long side is to the next pad of its part, the one to the right of the
+    direction first, inf where none is beside it no farther off than the pin is long]) of a surface pad twice as long as wide, or longer, that has one beside it and whose
+    long side runs in one of the eight directions; None for any other. Of the tracks on such pins designers lead 3 of a hundred into the gap to the next one, at a pitch of
+    0.4 mm as at 1.5, for there solder creeps along them; over a long side with nobody beside it, at the end of a row or on a resistor, every second one"""
+    if pad.drill or not pad.size_x or not pad.size_y or getattr(pad, 'polygons', None) or pad.shape not in ('rect', 'roundrect', 'oval', 'chamfered_rect'):
+        return None
+    long, short = max(pad.size_x, pad.size_y) / 2.0, min(pad.size_x, pad.size_y) / 2.0
+    turn = getattr(pad, 'rect_rotation', 0.0) or 0.0
+    if long < 2 * short - 1e-6 or abs(turn / 45.0 - round(turn / 45.0)) > 1e-3:
+        return None
+    # (asked of each net on each layer, over and over: kept for as long as the pad stands where it is)
+    known, at = pcb.__dict__.setdefault('_slender_pins', {}), (pad.global_x, pad.global_y, pad.size_x, pad.size_y, turn)
+    if known.get(id(pad), (None,))[0] != at:
+        a = math.radians(turn if pad.size_x >= pad.size_y else 90.0 + turn)
+        u, gaps = (math.cos(a), math.sin(a)), [math.inf, math.inf]
+        part = pcb.footprints.get(pad.component_ref)
+        for q in part.pads if part is not None else ():
+            if q is pad or not q.size_x or not q.size_y or not set(q.layers) & set(pad.layers) and not q.drill:
+                continue
+            dx, dy, t = q.global_x - pad.global_x, q.global_y - pad.global_y, math.radians(getattr(q, 'rect_rotation', 0.0) or 0.0) - a
+            along, across = dx * u[0] + dy * u[1], dy * u[0] - dx * u[1]
+            reach = [q.size_x / 2 * abs(math.cos(t)) + q.size_y / 2 * abs(math.sin(t)), q.size_x / 2 * abs(math.sin(t)) + q.size_y / 2 * abs(math.cos(t))]
+            gap = abs(across) - short - reach[1]
+            if abs(along) < long + reach[0] - 1e-3 and -1e-3 < gap <= 2 * long:
+                gaps[across > 0] = min(gaps[across > 0], gap)
+        known[id(pad)] = at, (u, long, short, gaps) if min(gaps) < math.inf else None
+    return known[id(pad)][1]
+
+
+def pin_ports(pcb, tracks_at, pads):
+    """{corner: (how far (mm) past the pin's end, the point the track comes from)} of the corners at which a track that leaves a slender one of PADS (slender_pin) by its end
+    turns first, PAST_THE_PIN from it or nearer, where the gap beside the pin is too narrow for it (IN_THE_GAP). TRACKS_AT {corner: [the tracks with an end there]}, a corner being a point rounded to a micron.
+    The last look leads tracks out so, cuts such a corner no deeper than to the pin's end, and pulls none back into the gap. (The track may begin at the pin's middle or run
+    through it from end to end: two in one line are one in the file, and a board is to be found as it was left)"""
+    slender = [(p, got) for p in pads for got in [slender_pin(pcb, p)] if got]
+    out, cells = {}, {}
+    for q in tracks_at if slender else ():
+        cells.setdefault((int(q[0] // 0.2), int(q[1] // 0.2)), []).append(q)
+    for pad, (u, long, _short, gaps) in slender:
+        x, y = pad.global_x, pad.global_y
+        for sign in (1.0, -1.0):
+            ex, ey = x + sign * (long + PAST_THE_PIN / 2) * u[0], y + sign * (long + PAST_THE_PIN / 2) * u[1]
+            for q in (q for i in (-1, 0, 1) for j in (-1, 0, 1) for q in cells.get((int(ex // 0.2) + i, int(ey // 0.2) + j), ())):
+                far, aside = sign * ((q[0] - x) * u[0] + (q[1] - y) * u[1]), (q[1] - y) * u[0] - (q[0] - x) * u[1]
+                if long - 1e-3 <= far <= long + PAST_THE_PIN + 1e-3 and abs(aside) <= MIDDLE_NEAR:
+                    for s in tracks_at[q]:
+                        a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
+                        e = b if (round(a[0], 3), round(a[1], 3)) == q else a
+                        if abs((e[1] - q[1]) * u[0] - (e[0] - q[0]) * u[1]) <= 2e-3 and sign * ((e[0] - x) * u[0] + (e[1] - y) * u[1]) <= MIDDLE_NEAR and min(gaps) < s.width + 2 * IN_THE_GAP:
+                            out[q] = max(far - long, 0.0), e
+    return out
+
+
 def _sharp_corners(points) -> int:
     """How many corners of more than 45 degrees the line through POINTS has,
     None among them left out."""
@@ -8122,6 +8182,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                     gadj[vk(s.end_x, s.end_y)].append(s)
                 way_in = corners_on_the_way_in(
                     ends_on[layer], [p for p in net_pads if pad_on_layer(p, layer)]) if last else {}
+                ports = pin_ports(pcb_data, ends_on[layer], [p for p in net_pads if pad_on_layer(p, layer)]) if last else {}
 
                 def pad_anchored(x, y):
                     for pad in net_pads:
@@ -8137,7 +8198,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                 def interior(v):
                     return (len(gadj[v]) == 2
                             and (len(ends_on[layer][v]) if last else inc[v]) == 2
-                            and v not in via_pts
+                            and v not in via_pts and v not in ports
                             and not pad_anchored(v[0], v[1]))
 
                 anchors = [v for v in gadj if not interior(v)]
@@ -8409,15 +8470,26 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         def outside_rooms(pts):
                             return not any(_seg_hits_box(*a, *b, room) for a, b in zip(pts, pts[1:]) for room in _rooms)
 
+                        # (where it ends at the first turn of a track out of a slender pin, the way into that pin counts beside it, and no turn there gets square)
+                        beyond = [ports[v][1] if v in ports else None for v in (start_key, cur_key)]
+
+                        def squares(poly, i, j, pts):
+                            for b, at_end, was, now in ((beyond[0], i == 0, poly[i:i + 2], pts[:2]), (beyond[1], j == len(poly) - 1, poly[j - 1:j + 1][::-1], pts[-2:][::-1])):
+                                if b is not None and at_end:
+                                    old, new = ((p[0] - b[0]) * (q[0] - p[0]) + (p[1] - b[1]) * (q[1] - p[1]) for p, q in (was, now))
+                                    if new < 1e-9 <= old:
+                                        return True
+                            return False
+
                         def lies(poly, i, j, pts):
-                            if any(_lies_on(e, poly[i:j + 1]) and not _lies_on(e, pts) for e in joined):
+                            if any(_lies_on(e, poly[i:j + 1]) and not _lies_on(e, pts) for e in joined) or squares(poly, i, j, pts):
                                 return False
                             if any(min(segment_to_segment_distance(*a, *b, *what) if isinstance(what, tuple) else segment_to_pad_copper_distance(*a, *b, what)
                                        for a, b in zip(pts, pts[1:])) > near + near_tol for what, near in owed):
                                 return False
                             return clears_in_place(clears_m, config, pts, poly[i:j + 1], layer, net_id, w) and band_kept(poly, i, j, pts)
 
-                        spans = octolinear_ways(vpts, lies, held, outside_rooms if _rooms else outside_fields if _dense_boxes else None, min_gain, to_the_nm)
+                        spans = octolinear_ways(vpts, lies, held, outside_rooms if _rooms else outside_fields if _dense_boxes else None, min_gain, to_the_nm, beyond)
                         if not spans:
                             continue
 

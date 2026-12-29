@@ -224,6 +224,11 @@ the routing pipeline applies both so the model and the output file agree.
 > otherwise (`pull_straight.odd_bits`); `odd_left` are those with no clear way. A corner
 > that is square still, the whole way across not being free, is cut at 45 degrees as far
 > from it as is clear (`pull_straight.cut_corners`), the two tracks of a pair together.
+> A track that leaves a pin at least twice as long as wide into the gap to the next pin of
+> its part, where that is narrower than the track with 0.3 mm on either side, is led out over
+> the pin's end and 0.2 mm on, where such a way is clear and no longer than once round the
+> pin (`pull_straight.by_the_short_side`; two neighbours of one net are joined outside, round
+> their ends); `short_side` says how many and the mm it took.
 > Last, a line that passes a plated pad of another net nearer than 0.3 mm is moved
 > aside where it has the room (`pull_straight.off_the_pins`); `off_pins` says how many
 > tracks were moved and the mm it took.
