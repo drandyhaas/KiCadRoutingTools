@@ -3,6 +3,7 @@ Configuration classes and coordinate utilities for PCB routing.
 """
 from __future__ import annotations
 
+import copy
 import math
 from typing import List, Optional, Tuple, Dict, FrozenSet
 from dataclasses import dataclass, field
@@ -535,14 +536,18 @@ class GridRouteConfig:
     # maps price every foreign/in-run obstacle at obstacle_clearance() below.
     # Auto-read from the .kicad_pro netclasses by route.py/route_diff.py (or
     # supplied via --net-clearances); the GUI derives it from the live board.
-    # net_clearance_floor is the routing-side floor (max clearance among the nets
-    # being routed in THIS call, >= config.clearance); set at run start. An empty
+    # net_clearance_floor is the routing-side floor, >= config.clearance, set at
+    # run start: the max clearance among the nets being routed in THIS call, or,
+    # classes_net_by_net, the least: the maps the nets of the call share hold what
+    # each of them keeps, and a net whose class asks more has the rest closed to it
+    # while it routes (net_keepouts.block, obstacle_cache.class_rest). An empty
     # map + None floor reproduces plain config.clearance behaviour exactly.
     # This also subsumes #326 B5: a net's OWN copper is stamped at
     # obstacle_clearance() = max(floor, its class), so every same-run sibling keeps
     # at least the class spacing to it (get_net_clearance() is the #326-only view).
     net_clearances: Dict[int, float] = field(default_factory=dict)
     net_clearance_floor: Optional[float] = None
+    classes_net_by_net: bool = False
     # The pairs other nets are timed to, a memory's strobes and clocks: {either net: (how many others, mm of the longest straight way in
     # the group)}, match_lengths.timed_pairs. route_diff_pair_with_obstacles weighs such a pair's way with what it makes of the others.
     timed_pairs: Dict[int, Tuple[int, float]] = field(default_factory=dict)
@@ -1028,19 +1033,35 @@ class GridRouteConfig:
             return default
         return self.scoped_stamp(nid, getattr(pad, 'pad_type', None) or 'smd', default)
 
-    def set_net_clearances(self, net_clearances, routed_net_ids) -> None:
+    def set_net_clearances(self, net_clearances, routed_net_ids, net_by_net: bool = False) -> None:
         """Install the cross-class clearance map and compute the routing-side
         floor over the nets being routed in this call. Inert (floor == clearance)
         when the map is empty. Restricting the floor to the ROUTED nets keeps a
         foreign class from inflating it (which would over-block every routed
-        net)."""
+        net). ``net_by_net``: the call routes every net through the entries that
+        close to it what its own class asks more (net_keepouts.stamp), so its
+        shared maps hold the least of them. At the most, one net of a class of
+        0.75 mm in the call kept every other 0.75 mm from all copper."""
         self.net_clearances = dict(net_clearances) if net_clearances else {}
-        if self.net_clearances and routed_net_ids:
-            routed = [self.net_clearances[nid] for nid in routed_net_ids
-                      if nid in self.net_clearances]
-            self.net_clearance_floor = max([self.clearance] + routed)
-        else:
-            self.net_clearance_floor = self.clearance
+        self.classes_net_by_net = net_by_net
+        self.net_clearance_floor = self.clearance if not self.net_clearances else self.routed_floor(routed_net_ids, self.net_clearances)
+
+    def routed_floor(self, net_ids, net_clearances) -> float:
+        """The clearance a map for the nets ``net_ids`` holds round other copper:
+        the most their classes ask, or (`classes_net_by_net`) the least."""
+        own = [max(self.clearance, net_clearances.get(nid, self.clearance)) for nid in net_ids]
+        return (min if self.classes_net_by_net else max)(own, default=self.clearance)
+
+    def for_nets(self, net_ids) -> 'GridRouteConfig':
+        """These settings as the nets ``net_ids`` are routed by, priced at what
+        their own classes ask: a copy, or the settings themselves where the
+        maps the run shares hold that already."""
+        own = max((self.net_clearances.get(nid, self.clearance) for nid in net_ids), default=self.clearance)
+        if own <= (self.clearance if self.net_clearance_floor is None else self.net_clearance_floor) + 1e-9:
+            return self
+        cfg = copy.copy(self)
+        cfg.net_clearance_floor, cfg.run_config = own, self.run_config or self
+        return cfg
 
     # ---- KiCad's pairwise clearance, for admit/refuse verdicts (#1136) -----
     #

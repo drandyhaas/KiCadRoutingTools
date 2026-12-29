@@ -691,7 +691,8 @@ on the corpus.
 | `pour_barriers` | `[]` | #1260: the fill islands of out-of-scope zone nets this run could only cut, `[{net, layer, polygons, clearance}]`, installed by `pour_guard.install_pour_barriers` and stamped by `build_base_obstacle_map` as track and via keep-outs (see "Pour guard (#1260)" above). Engine-computed and inherited by nested sub-runs; no CLI flag and no GUI control (`KICAD_POUR_GUARD=0` reverts). Empty = inert |
 | `same_net_pad_clearance` | `-1.0` | #581: edge-to-edge clearance between **every placed via** and **same-net SMD pads**. `> 0` forbids via-in-pad globally (routing/tap/rescue via placement blocks same-net SMD pads at this clearance; pad-centre swap vias are declined; the #189 in-pad rescue is disabled; the sub-grid via nudge honors it; BGA under-pad escapes run dog-bone, QFN refuses via-in-pad). #962: `> 0` also keeps vias out of the net's solder-paste OPENINGS at the same clearance -- graphic and paste-only openings, and pad openings larger than their pad -- in the routing, plane-via, nudge and seal-hint paths (the fanouts keep their own via-in-pad rules). #2063: the plane step's thermal via array under an exposed pad is exempt from that one pad's keep-out, not from its paste openings or any other pad's keep-out. `-1` **and** `0` preserve pre-#581 behavior exactly (0 keeps only its legacy meaning where `route_planes` passes it explicitly into its stitching via maps). Set from `--same-net-pad-clearance` (planes/route/route_diff/fanout/repair) or auto-read from the persisted `.kicad_pro` record (`kicad_routing_tools.same_net_pad_clearance`); an active flag value is persisted so later chain steps inherit it |
 | `net_clearances` | `{}` | `{net_id: class_clearance_mm}` — per-net **net-class** clearance for KiCad's cross-class rule (see below) |
-| `net_clearance_floor` | `None` | Routing-side floor (max class clearance among the nets being routed this call); set by `set_net_clearances()` |
+| `net_clearance_floor` | `None` | Routing-side floor over the nets being routed this call: the most their classes ask, or the least where `classes_net_by_net`; set by `set_net_clearances()` |
+| `classes_net_by_net` | `False` | The maps the routed nets share hold what each of them keeps, and a net whose class asks more has the rest closed to it while it routes (`batch_route` and `batch_route_diff_pairs` set it) |
 | `timed_pairs` | `{}` | `{net_id: (n, mm)}` — the pairs that other nets are timed to, a memory's strobes and clocks: under either net of one, how many others there are and how long the longest straight way in the group is. The pair step fills it (`match_lengths.timed_pairs`) and weighs [such a pair's way](differential-pairs.md#a-memorys-strobe-or-clock) with what it makes of the others |
 | `layer_clearances` | `{}` | `{layer_name: mm}` — per-layer clearance from the board's `.kicad_dru` custom rules (#498). **Replacement** semantics, mirroring KiCad's precedence: on a ruled layer the value replaces the net/class-resolved pair clearance for every pair there (it may tighten *or* relax); unruled layers keep the normal resolution. Auto-read engine-side from the sibling `.kicad_dru` by **every routing step** — `batch_route`/`batch_route_diff_pairs`, plane create/repair, BGA/QFN fanout, oracle sub-routes (`kicad_dru.install_layer_clearances`, fab-floor pinned; path discovery via `PCBData.source_path` where the engine signature has no `input_file`) — there is deliberately **no CLI flag and no GUI control**; the rules file is the single source of truth and `check_drc`/staged kicad-cli grade from the same file. Resolve via `layer_clearance(layer, fallback)`; stack-spanning pairs (via barrels) use `stack_clearance(fallback)` = max over the rules and the fallback. Empty map = byte-identical to no rules |
 | `board_copper_layers` | `[]` | The BOARD's copper layer list the `layer_clearances` map was expanded over, recorded by `kicad_dru.install_layer_clearances`. `pad_pair_clearance` resolves a `*.Cu` pad's shared layers over it, as `check_drc` does (a pad on an unrouted, unruled inner layer keeps its class value); `layers` stands in when it is empty |
@@ -722,10 +723,15 @@ assert config.obstacle_clearance(power_hi_net_id) == 0.25   # max(floor 0.15, cl
 assert config.obstacle_clearance(some_default_net) == 0.15  # not in the map -> config.clearance
 ```
 
-- `set_net_clearances(net_clearances, routed_net_ids)` installs the map and computes
-  `net_clearance_floor` (over the routed nets only, so a foreign class cannot inflate
-  the floor and over-block every routed net). `batch_route` / `batch_route_diff_pairs`
-  call it once per run.
+- `set_net_clearances(net_clearances, routed_net_ids, net_by_net=False)` installs the map
+  and computes `net_clearance_floor` (over the routed nets only, so a foreign class cannot
+  inflate the floor and over-block every routed net). `batch_route` /
+  `batch_route_diff_pairs` call it once per run, with `net_by_net=True`: the floor is then
+  the least that a routed net's class asks, which every routed net keeps, and what a net of
+  a wider class keeps beyond it is closed to that net alone while it routes
+  (`net_keepouts.stamp`, `obstacle_cache.class_rest`). So two nets are kept apart by the
+  larger of their two classes, as KiCad has it, and one net of a class of 0.75 mm leaves the
+  others their own gaps. `for_nets(net_ids)` gives the settings such nets are routed by.
 - `obstacle_clearance(net_id)` is the single accessor the base-map builder **and** every
   incremental obstacle stamper read, so ADD and REMOVE derive an identical per-obstacle
   clearance (ref-count symmetry).
@@ -769,8 +775,8 @@ assert config.obstacle_clearance(some_default_net) == 0.15  # not in the map -> 
 
 #### Pair clearance for admit/refuse verdicts (#1136)
 
-`obstacle_clearance` is the value a foreign obstacle is **stamped** at, floored at the
-widest class routed in the call so ADD and REMOVE stay symmetric. A **verdict** about two
+`obstacle_clearance` is the value a foreign obstacle is **stamped** at, floored at
+`net_clearance_floor` so ADD and REMOVE stay symmetric. A **verdict** about two
 specific nets (may this stub sit here, may this via go there, does this P pinch its N)
 is graded by `check_drc` at the pair's own value instead, and these methods return it:
 

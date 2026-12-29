@@ -620,13 +620,12 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
 
     # Cross-class clearance (KiCad semantics): the required spacing between two nets of
     # different net classes is max(classA, classB). effective_clearance is the routing-side
-    # (classA) floor: the largest clearance among the nets being routed in THIS call. Obstacles
-    # of OTHER classes must not inflate that floor (it would over-block every routed net), so the
-    # max is taken over the ROUTED nets only; per obstacle we then raise it to that obstacle net's
+    # (classA) floor: the largest clearance among the nets being routed in THIS call, or the least
+    # where each net is closed the rest while it routes (config.routed_floor). Obstacles
+    # of OTHER classes must not inflate that floor (it would over-block every routed net), so it
+    # is taken over the ROUTED nets only; per obstacle we then raise it to that obstacle net's
     # own class clearance via _obstacle_clearance() below.
-    _routed_clearances = [net_clearances[nid] for nid in nets_to_route_set if nid in net_clearances]
-    max_net_clearance = max(_routed_clearances) if _routed_clearances else config.clearance
-    effective_clearance = max(config.clearance, max_net_clearance)
+    effective_clearance = config.routed_floor(nets_to_route_set, net_clearances)
     if _clearance_floor is not None:
         effective_clearance = _clearance_floor
     _only = frozenset(_only_nets) if _only_nets is not None else None

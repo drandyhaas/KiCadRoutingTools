@@ -2096,8 +2096,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # Cross-class clearance (PR392): install the per-net class map + routing-side
     # floor on config so BOTH the base obstacle maps and every incremental in-run
     # stamper (partner-leg segs/vias, phase-3 taps) price foreign copper at KiCad's
-    # pairwise max(classA, classB). Floor is over the ROUTED nets. Inert when empty.
-    config.set_net_clearances(net_clearances, [nid for _, nid in net_ids])
+    # pairwise max(classA, classB). Floor is over the ROUTED nets, the least of
+    # their classes', the rest closed to each pair while it routes. Inert when empty.
+    config.set_net_clearances(net_clearances, [nid for _, nid in net_ids], net_by_net=True)
     # #498: per-layer .kicad_dru clearance rules, installed engine-side so the
     # GUI inherits them with no wiring (see kicad_dru.install_layer_clearances).
     from kicad_dru import install_layer_clearances, install_track_clearances

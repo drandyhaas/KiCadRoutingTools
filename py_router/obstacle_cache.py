@@ -9,10 +9,13 @@ from __future__ import annotations
 from typing import List, Tuple, Dict, Set, Optional
 from dataclasses import dataclass, field
 import copy
+import functools
 import math
+from collections import OrderedDict
+from operator import attrgetter
 import numpy as np
 
-from kicad_parser import PCBData
+from kicad_parser import PCBData, pad_is_bare_hole
 from routing_config import GridRouteConfig, GridCoord, extra_on_layer
 import routing_defaults as defaults
 from routing_utils import build_layer_map, iter_pad_blocked_cells, \
@@ -1604,6 +1607,119 @@ def build_working_obstacle_map(base_obstacles: GridObstacleMap,
     for net_id, cache_data in net_obstacles_cache.items():
         add_net_obstacles_from_cache(working, cache_data)
     return working
+
+
+#: how many cells `class_rest` keeps for a board (12 bytes each at most)
+_REST_KEPT = 16_000_000
+_VIA_AT = attrgetter('x', 'y', 'size', 'drill', 'layers')
+_SEG_AT = attrgetter('start_x', 'start_y', 'end_x', 'end_y', 'width', 'layer')
+
+
+#: [(map, nets)]: the maps `class_rest` is closed in at the moment
+_CLOSED = []
+
+
+def block_class_rest(obstacles, pcb_data: PCBData, net_ids, config: GridRouteConfig) -> list:
+    """`class_rest` closed in `obstacles`: the calls that take each off again,
+    none where a route that holds these nets has closed it in this map already
+    (a pair's, round its legs'). A map of another via size that holds nothing
+    yet is left alone: the search then reads the run's own, and with this in it
+    alone it would read nothing else (#1070, populated_via_rungs)."""
+    nets = frozenset(net_ids)
+    if any(m is obstacles and nets <= held for m, held in _CLOSED):
+        return []
+    back = []
+    for data in class_rest(pcb_data, nets, config):
+        if not back:
+            from obstacle_map import populated_via_rungs
+            on = set(populated_via_rungs(obstacles))
+            _CLOSED.append((obstacles, nets))
+            back.append(_CLOSED.pop)
+        if not on.issuperset(data.blocked_vias_rungs):
+            data = copy.copy(data)
+            data.blocked_vias_rungs = {r: v for r, v in data.blocked_vias_rungs.items() if r in on}
+            if 1 not in on:
+                data.blocked_vias_small = data.blocked_vias[:0]
+        add_net_obstacles_from_cache(obstacles, data)
+        back.append(functools.partial(remove_net_obstacles_from_cache, obstacles, data))
+    return back
+
+
+def class_rest(pcb_data: PCBData, net_ids, config: GridRouteConfig) -> List[NetObstacleData]:
+    """WHAT NETS WHOSE CLASS ASKS MORE KEEP FROM OTHER NETS BEYOND THE SHARED
+    MAP, while they route: the copper of every other net at their own clearance,
+    as `add_net_obstacles_from_cache` takes it. [] for nets that ask no more than
+    the map holds already (`GridRouteConfig.classes_net_by_net`), which is every
+    net on a board of one class.
+
+    KiCad keeps two nets apart by the larger of their classes' clearances. The
+    shared map holds what every routed net keeps, and each net's copper at its
+    own class; so a net at a high voltage sees all others at its distance, they
+    see it at that, and two others nothing of it.
+
+    The copper is the board's as it stands at this call, that in flight
+    included. Left at the shared value: a pad the board ties to these nets or
+    lays theirs on (PCBData.net_tie_exempt_pad_ids, overlaid_pads), and a drawn
+    shape that is open to them (check_drc.graphic_open_nets) -- the map opens
+    those to the net by what it stamped for them; and a hole with no copper
+    round it, which is kept off by the hole's distance (#2304). What one net's
+    copper closes is kept by that copper itself, for the board and the windows
+    cut from it ask of the same tracks again and again."""
+    mine = {int(n) for n in net_ids if n}
+    if not getattr(config, 'classes_net_by_net', False) or not mine:
+        return []
+    # (a centreline map's settings, net_keepouts.centerline_config: the pair's reach is no clearance)
+    extra = getattr(config, 'edge_extra_clearance', 0.0) or 0.0
+    plain = config
+    if extra:
+        plain = copy.copy(config)
+        plain.clearance, plain.edge_extra_clearance = config.clearance - float(extra), 0.0
+    # (what the maps hold is what the run's own settings say, not those of a route already under way for these nets: `for_nets`)
+    own = max(plain.net_clearances.get(n, plain.clearance) for n in mine)
+    if own <= plain.shared_config().net_clearance_floor + 1e-9:
+        return []
+    cfg, given = copy.copy(plain), set()
+    cfg.net_clearance_floor = own
+    for n in mine:
+        given |= set(pcb_data.net_tie_exempt_pad_ids(n) or ())
+        given |= {id(theirs) for _ours, theirs in (pcb_data.overlaid_pads(n) or {}).values()}
+    items = _index_net_items(pcb_data)
+    for segs, vias in getattr(pcb_data, '_inflight_copper', None) or ():
+        for s in segs:
+            items.setdefault(s.net_id, _NetItems()).segments.append(s)
+        for v in vias:
+            items.setdefault(v.net_id, _NetItems()).vias.append(v)
+    from check_drc import graphic_open_nets
+    opened = graphic_open_nets(pcb_data)
+    kept = pcb_data.__dict__.setdefault('_class_rest_kept', OrderedDict())
+    geometry = (own, float(extra), tuple(sorted((getattr(extra, 'by_layer', None) or {}).items())), cfg.clearance, cfg.grid_step, cfg.via_size,
+                cfg.via_drill, tuple(cfg.layers), tuple(cfg.route_reserve_width(l) for l in cfg.layers), tuple(via_rungs(cfg, pcb_data)),
+                id(cfg.scoped_clearance), id(getattr(cfg, 'hole_rules', None)), id(getattr(cfg, 'area_clearance', None)))
+    out = []
+    for o in sorted({0, *pcb_data.nets, *items}):
+        if o in mine or cfg.net_clearances.get(o, cfg.clearance) >= own - 1e-9:
+            continue
+        its = items.get(o) or _NetItems()
+        segs = [s for s in its.segments if not (getattr(s, 'graphic', False) and mine & set(opened.get(id(s), ())))]
+        pads = [p for p in pcb_data.pads_by_net.get(o, ()) if id(p) not in given and not pad_is_bare_hole(p)]
+        if not (segs or its.vias or pads):
+            continue
+        key = geometry, o, tuple(map(_SEG_AT, segs)), tuple((*_VIA_AT(v)[:4], *(v.layers or ())) for v in its.vias), tuple(map(id, pads))
+        data = kept.pop(key, None)
+        if data is None:
+            view, some = copy.copy(pcb_data), _NetItems()
+            view.pads_by_net, some.segments, some.vias, some.filled = {o: pads}, segs, its.vias, [
+                sh for sh in its.filled if not any(mine & set(opened.get(id(g), ())) for g in sh.members)]
+            data = precompute_net_obstacles(view, o, cfg, extra, _items=some)
+            data.held = [pads, sum(len(a) for a in (data.blocked_cells, data.blocked_vias, data.blocked_cell_spans, data.blocked_via_spans))]
+            size = kept.setdefault('cells', 0)
+            kept['cells'] = size + data.held[1]
+        kept[key] = data
+        out.append(data)
+    while kept.get('cells', 0) > _REST_KEPT and len(kept) > len(out) + 1:      # (the longest unasked first)
+        old = next(k for k in kept if k != 'cells')
+        kept['cells'] -= kept.pop(old).held[1]
+    return out
 
 
 def update_net_obstacles_after_routing(pcb_data, net_id: int, result: Dict,

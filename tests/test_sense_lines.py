@@ -7,7 +7,7 @@ ends on 21 routed boards 27 read more than a tenth too much, 12 more than twice 
   1. which lines they are, by the circuit: two pins of a chip beside one another on the two ends of a resistor of 0.2 ohm and less, straight or behind a filter resistor; one pin
      where the other end is ground; two net ties that lead to two such pins. Not a jumper, not a resistor between two supply pins, no pull-up. What is on record goes first.
   2. a route step lays them first: with the copper in the resistor's pad taken away, the chip's pin hangs on no other pad of its net, and the two lines run together. Where a
-     rule of the board gives the net a width of its own, its line is left to the routing.
+     rule of the board gives the net a width of its own, its line is left to the routing. A line whose net class asks more clearance than the other's keeps that.
   3. the file holds each in a `sense:` group, so that a later step joins the net at the resistor's pad alone.
   4. a pair that begins at two net ties standing on the resistor's pads is laid the same way (the pair step gives such a pair up).
   5. an open net is never the price: where a line stands in its only way, the line gives way, and is still a line of its own from the resistor's pad to the chip's.
@@ -241,6 +241,18 @@ def steps(td):
     other, said = routed(ruled, os.path.join(td, 'ruled_routed.kicad_pcb'), ['*'])
     ok("2. a rule for the load's tracks holds for its line too: that one is the route step's, and the step says why", sorted(the_lines(other)) == ['R1.1']
        and 'no line from R1.2 to U1.2 by the rules for its net: a width of their own for its tracks' in said, f'{the_lines(other)}; {[s for s in said.splitlines() if " at U1" in s]}')
+    beside = [part(f'TP{i}', x, y, [pad(1, 0, 0, 'GND', (1.0, 1.0), '', 'passive')], 'TP', 'TestPoint:TestPoint_Pad_D1.0mm') for i, (x, y) in enumerate(((15, 8), (15, 10.6), (18, 6.2), (18, 9)))]
+    path = board(td, 'classed', READING + beside)
+    with open(path[:-len('.kicad_pcb')] + '.kicad_pro', encoding='utf-8') as fh:
+        proj = json.load(fh)
+    proj['net_settings'].update(classes=proj['net_settings']['classes'] + [dict(proj['net_settings']['classes'][0], name='Far', clearance=0.45, priority=0)],
+                                netclass_patterns=[{'netclass': 'Far', 'pattern': 'VIN'}], meta={'version': 4})
+    with open(path[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as fh:
+        json.dump(proj, fh)
+    out_ = os.path.join(td, 'classed_routed.kicad_pcb')
+    other, _said = routed(path, out_, ['*'])
+    clean, words = says('check_drc.py', out_)
+    ok('2. where one of the two nets is in a class that asks more, both are laid, and at its distance', clean and sorted(the_lines(other)) == ['R1.1', 'R1.2'], f'{the_lines(other)}; {words}')
 
     print('3. they stay so')
     held = the_lines(pcb)

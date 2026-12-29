@@ -1425,7 +1425,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         if len(off_own[nid]):
             tables.add_blocked_vias_batch(off_own[nid])
         try:
-            with nk_stamp(tables, pcb, (nid,), config) if bound_here else contextlib.nullcontext():
+            with nk_stamp(tables, pcb, (nid,), config, classes=False) if bound_here else contextlib.nullcontext():
                 yield
         finally:
             if len(off_own[nid]):

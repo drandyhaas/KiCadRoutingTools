@@ -888,7 +888,11 @@ def config_for_nets(pcb_data, net_ids: Iterable[int], config):
     """`config` for routing `net_ids` under the board's track bans
     (`derive_layer_bans`): a shallow copy whose `layer_costs` FORBID every
     layer a ban binding any of the nets names, or `config` itself when none
-    binds them (every board without such a rule: one getattr)."""
+    binds them (every board without such a rule: one getattr). And at the
+    clearance their own class asks (`GridRouteConfig.for_nets`)."""
+    net_ids = tuple(net_ids)
+    if getattr(config, 'classes_net_by_net', False):
+        config = config.for_nets(net_ids)
     banned = banned_layers(pcb_data, net_ids)
     if not banned:
         return config
@@ -1948,7 +1952,7 @@ def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.n
     return cache[key]
 
 
-def block(obstacles, pcb_data, net_ids: Iterable[int], config):
+def block(obstacles, pcb_data, net_ids: Iterable[int], config, classes: bool = True):
     """Block the keep-outs binding any of `net_ids` in `obstacles`; returns
     the call that removes exactly what was added (`stamp`). A map built for
     those nets alone (the plane finalize's base map) keeps them for good.
@@ -1958,7 +1962,28 @@ def block(obstacles, pcb_data, net_ids: Iterable[int], config):
     for the smaller fab via) when the map populates it, and each #530 per-net rung at its OWN via
     (#1226 `_stamp_rungs_at_own_via`, whose remove twin re-derives the same
     rows), so a search at any rung sees the region."""
-    if obstacles is None or not getattr(pcb_data, '_net_keepouts', None):
+    if obstacles is None:
+        return lambda: None
+    from obstacle_cache import block_class_rest
+    # (what these nets' classes ask of other copper beyond the map every net shares)
+    back = block_class_rest(obstacles, pcb_data, net_ids, config) if classes else []
+    back.append(_block_bound(obstacles, pcb_data, net_ids, config))
+
+    def reopen():
+        for undo in reversed(back):
+            undo()
+    return reopen
+
+
+def may_bind(pcb_data, config) -> bool:
+    """Whether `block` may have anything to stamp, for some net of the board."""
+    return bool(getattr(pcb_data, '_net_keepouts', None)) or getattr(config, 'classes_net_by_net', False) and max(
+        config.net_clearances.values(), default=0.0) > config.shared_config().net_clearance_floor + 1e-9
+
+
+def _block_bound(obstacles, pcb_data, net_ids: Iterable[int], config):
+    """`block` for the keep-outs of the board that bind some nets."""
+    if not getattr(pcb_data, '_net_keepouts', None):
         return lambda: None
     # (a map of centrelines is a pair's: centerline_config)
     idx = _binding(pcb_data, net_ids, pair=bool(getattr(config, 'edge_extra_clearance', 0.0)))
@@ -2047,10 +2072,11 @@ def _block_regions(obstacles, pcb_data, idx: Tuple[int, ...], config):
 
 
 @contextlib.contextmanager
-def stamp(obstacles, pcb_data, net_ids: Iterable[int], config):
+def stamp(obstacles, pcb_data, net_ids: Iterable[int], config, classes: bool = True):
     """The keep-outs binding any of `net_ids`, blocked in `obstacles` for the
-    duration of the block (`block`)."""
-    remove = block(obstacles, pcb_data, net_ids, config)
+    duration of the block (`block`). ``classes`` False: for tables that hold
+    each net's own class already (plan_together)."""
+    remove = block(obstacles, pcb_data, net_ids, config, classes)
     try:
         yield
     finally:
@@ -2094,10 +2120,10 @@ def stamping(net_ids_of, maps_of, centerline: bool = False):
         @functools.wraps(fn)
         def run(*args, **kwargs):
             pcb_data = args[0] if args else kwargs.get('pcb_data')
-            if not getattr(pcb_data, '_net_keepouts', None):
-                return run.__wrapped__(*args, **kwargs)
             bound = sig.bind(*args, **kwargs)
             a = bound.arguments
+            if not may_bind(pcb_data, a['config']):
+                return run.__wrapped__(*args, **kwargs)
             nets, seen = tuple(net_ids_of(a)), []
             cfg = centerline_config(a['config']) if centerline else a['config']
             # #1527: the nets' track bans, as forbidden layers of the

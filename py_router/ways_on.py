@@ -471,7 +471,10 @@ class WaysOn:
         self.pcb, self.cache, self.stays = pcb_data, cache, stays
         track, via, drill, clearance = later_sizes(pcb_data, config.track_width, config.via_size, config.via_drill, config.clearance)
         clearance = config.clearance if now else clearance
-        self.config = replace(config, track_width=track, via_size=via, via_drill=drill, clearance=clearance, net_clearances={}, layer_widths={}, net_layer_widths={}, net_track_widths={},
+        # (a net class that asks more than the run keeps it in the later steps too: such a net's ways are asked at its distance, others' round its copper)
+        apart = {n: c for n, c in config.net_clearances.items() if c > config.clearance + 1e-9}
+        self.config = replace(config, track_width=track, via_size=via, via_drill=drill, clearance=clearance, net_clearances=apart, classes_net_by_net=True, net_clearance_floor=clearance,
+                              run_config=None, layer_widths={}, net_layer_widths={}, net_track_widths={},
                               power_net_widths={}, coplanar_net_ids=set(), coplanar_layer_widths={}, reserve_layer_widths=False, net_via_sizes={}, bga_exclusion_zones=[], pour_barriers=[],
                               layer_costs=[], via_span=None, via_span_type=None)
         self.coord, self.layers = GridCoord(config.grid_step), {name: i for i, name in enumerate(config.layers)}

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """#1618: a net fenced out of a legal gap by a wider rule of another routed net.
 
-A routing call prices every foreign obstacle at the widest requirement over
-its routed nets: the class floor and the class/type-scoped `.kicad_dru`
-stamps. The board: net SIG (Default, 0.2 mm) has one path, a 0.9 mm gap
+A routing call prices every foreign obstacle at the widest requirement a
+class/type-scoped `.kicad_dru` rule makes of its routed nets (and once at the
+widest of their classes: now a net keeps its own, test_classes_net_by_net).
+The board: net SIG (Default, 0.2 mm) has one path, a 0.9 mm gap
 between a GND pad and a +3V3 pad. HV and HV2 are held at 0.5 mm -- by a rule
 (`A.NetClass == 'HV'`) or, in the class arm, by their net class. HV routes
 freely, far from that gap. HV2's only path is a second 0.9 mm gap that its
@@ -20,8 +21,8 @@ Checks:
   2. Rule arm, CLI: `--nets SIG HV HV2` -- the retry recovers SIG at full
      width, HV2 stays unrouted, and check_drc passes the board with the rule.
   3. Class arm, CLI: the same with HV in a 0.5 mm class and no rule -- SIG
-     routes at full width, not narrowed: in the plan of all nets, which keeps
-     each net's class; and without a plan by the retry.
+     routes at full width, not narrowed and with no retry: in the plan of all
+     nets, and without a plan, for both keep each net's class.
   4. Rule arm, GUI leg (batch_route in memory): the change-set carries SIG's
      copper and none of HV2's.
   5. Inert: with HV at the Default clearance and no rule there is no
@@ -153,8 +154,7 @@ def main():
         for how, env in (('the plan', {}), ('net by net', {'KICAD_PLAN_TOGETHER': '0'})):
             out = os.path.join(tmp, 'cls', f'all_{len(env)}.kicad_pcb')
             log = route(cls, out, ['SIG', 'HV', 'HV2'], **env)
-            check(f"{how}: SIG is " + ('recovered by the own-requirement retry' if env else 'routed with no retry'),
-                  (RETRY in log) == bool(env))
+            check(f"{how}: SIG is routed with no retry", 'wn-requirement retry' not in log)
             check(f"{how}: SIG ships at full width, not narrowed", net_widths(out, 'SIG') == [WIDTH],
                   str(net_widths(out, 'SIG')))
             check(f"{how}: check_drc passes it at the classes", drc_clean(out))

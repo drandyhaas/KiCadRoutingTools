@@ -4049,6 +4049,8 @@ _LEGS_UNATTACHED = "terminal legs could not attach to the coupled middle"
 
 
 @_nk_stamping(lambda a: (a['diff_pair'].p_net_id, a['diff_pair'].n_net_id),
+              lambda a: () if a.get('leg_obstacles') is a['obstacles'] else (a.get('leg_obstacles'),))
+@_nk_stamping(lambda a: (a['diff_pair'].p_net_id, a['diff_pair'].n_net_id),
               lambda a: (a['obstacles'],), centerline=True)
 def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_names,
                                  leg_obstacles=None, endpoints=None, terminal_pads=None,
@@ -6301,10 +6303,10 @@ def _route_diff_pair_bound(pcb_data: PCBData, diff_pair: DiffPairNet,
     into `base_obstacles`, the map the terminal connectors are checked
     against (_try_route_direction), at the plain one: a connector is one
     member's track."""
-    if not getattr(pcb_data, '_net_keepouts', None):
+    from net_keepouts import stamp as _nk_stamp, centerline_config, config_for_nets, may_bind
+    if not may_bind(pcb_data, config):
         return _route_diff_pair_with_obstacles_impl(pcb_data, diff_pair, config, obstacles,
                                                     *args, **kwargs)
-    from net_keepouts import stamp as _nk_stamp, centerline_config, config_for_nets
     pair = (diff_pair.p_net_id, diff_pair.n_net_id)
     base = args[0] if args else kwargs.get('base_obstacles')
     with _nk_stamp(obstacles, pcb_data, pair, centerline_config(config)), \

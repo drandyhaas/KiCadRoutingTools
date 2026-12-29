@@ -5869,8 +5869,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # config so BOTH the base map and every incremental in-run obstacle stamper
     # price foreign copper at KiCad's pairwise max(classA, classB). The floor is
     # computed over the ROUTED nets (== base map's nets_to_route) so the base map
-    # and the incremental stampers agree. Inert when net_clearances is empty.
-    config.set_net_clearances(net_clearances, base_map_exclusions)
+    # and the incremental stampers agree: the least of their classes', the rest
+    # closed to each net while it routes. Inert when net_clearances is empty.
+    config.set_net_clearances(net_clearances, base_map_exclusions, net_by_net=True)
     # Track-scoped .kicad_dru rules (#735), re-installed over the full routed
     # set (raise-only on seg-vs-seg stamps; the layer rules went in before
     # the swap passes, above).
