@@ -56,6 +56,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix='krt435_') as td:
         board, out = os.path.join(td, 'b.kicad_pcb'), os.path.join(td, 'o.kicad_pcb')
         shutil.copy(run_utils.evidence(FIXTURE), board)
+        # (a ground, as every board has one: beside a pair room is kept for its vias, and so the six stand in each other's way as they did)
+        x1, y1 = parse(board).board_info.board_bounds[2:]
+        with open(board, encoding='utf-8') as fh:
+            text = fh.read().rstrip()
+        with open(board, 'w', encoding='utf-8') as fh:
+            fh.write(text[:-1] + f'(footprint "t:G1" (layer "B.Cu") (at {x1 - 1} {y1 - 1}) (property "Reference" "G1" (at 0 -2) (layer "B.SilkS"))\n'
+                     ' (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "B.Cu" "B.Mask") (net "GND")))\n)\n')
         given = parse(board)
         pairs = find_differential_pairs(given, ['*'])
         nets = {n: k for k, p in pairs.items() for n in (p.p_net_name, p.n_net_name)}
