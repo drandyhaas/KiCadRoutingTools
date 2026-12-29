@@ -5800,11 +5800,19 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
     own pad (check_drc.net_tie_contact_point, the grader's own question): a
     graze along the partner's side away from the own pad is not waived (#1728).
 
-    That is the whole rule. A second one kept a cell shut wherever the track's
-    disc reached partner copper off the own pad: it held back nothing KiCad
-    reports, and a pad no wider than the track had no way out (2640 tied pads,
-    nine shapes turned and shifted against the grid: 52 shut in for it, now 2,
-    and of the ways laid out of them KiCad reports as many with it as without).
+    That is the whole rule at a rectangle or a polygon. A second one kept a cell
+    shut wherever the track's disc reached partner copper off the own pad: it
+    held back nothing KiCad reports, and a pad no wider than the track had no way
+    out (2640 tied pads, nine shapes turned and shifted against the grid: 52 shut
+    in for it, now 2).
+
+    BESIDE, NOT TOUCHING. At a circle, an oval and a rounded rectangle KiCad asks
+    where the track's centre line comes nearest to the partner, which no cell can
+    say: it hangs on where the track goes. So past such a partner a cell is open
+    where it lies on the own pad itself, and a track either touches there or keeps
+    its clearance. Open by the partner's outline too, a cell beside the own pad
+    let a track pass by at 0.056 mm that never touched the tie. Those cells stay
+    open for a pad that has no other way out of its own tie (`_tie_way_out`).
 
     A tie of three pads (one side of it drawn as a circle and a rectangle) has
     two partners for the third, and a cell that is right by the far one may lie
@@ -5837,6 +5845,8 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                           if hasattr(config, 'get_net_track_width')
                           else config.track_width / 2)
                 entry = corridors.setdefault(own.net_id, {})
+                pads_of_net = [p for p in members if p.net_id == own.net_id]
+                found, shut = [], set()         # [(partner, the cells open past it, those beside the own pad)], the cells kept shut
                 for partner in partners:
                     pex = partner.size_x / 2 + partner.size_y / 2
                     x0, x1 = partner.global_x - pex, partner.global_x + pex
@@ -5865,6 +5875,7 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                         _pcl = config.clearance
                     _near_idx = np.flatnonzero(_pad_dist_le_batch(
                         cxm, cym, partner, half_w + _pcl + coord.grid_step))
+                    beside = np.zeros(cxm.shape, dtype=bool)
                     if _near_idx.size and pad_copper_gap(own, partner) > NET_TIE_CONTACT_EPS:
                         ok[_near_idx] = False       # (no point of the partner lies on the own pad)
                     elif _near_idx.size:
@@ -5874,11 +5885,38 @@ def _compute_net_tie_corridors_impl(pcb_data, config, coord):
                         # shapes it asks where the track goes on to: net_tie_contacts)
                         ok[_near_idx[~_pad_dist_le_batch(_cp[:, 0], _cp[:, 1], own, KICAD_DRC_EPSILON_MM if tie_contact_on_edge(partner)
                                                          else NET_TIE_CONTACT_EPS)]] = False
-                    if not ok.any():
-                        continue
-                    entry.setdefault(id(partner), set()).update(
-                        zip(GX.ravel()[ok].tolist(), GY.ravel()[ok].tolist()))
+                        if not tie_contact_on_edge(partner):
+                            _on = np.zeros(_near_idx.shape, dtype=bool)
+                            for p in pads_of_net:
+                                _on |= _pad_dist_le_batch(cxm[_near_idx], cym[_near_idx], p, KICAD_DRC_EPSILON_MM)
+                            beside[_near_idx[~_on]] = True
+                    cells = lambda which: set(zip(GX.ravel()[which].tolist(), GY.ravel()[which].tolist()))      # noqa: E731,B023
+                    found.append((partner, cells(ok & ~beside), cells(ok & beside)))
+                    shut |= cells(_near_idx) - found[-1][1]
+                boxed_in = not _tie_way_out(coord.to_grid(own.global_x, own.global_y), shut)
+                for partner, at, beside in found:
+                    if boxed_in:
+                        at |= beside
+                    if at:
+                        entry.setdefault(id(partner), set()).update(at)
     return {n: e for n, e in corridors.items() if e}
+
+
+def _tie_way_out(start, shut) -> bool:
+    """Whether a search begun at the cell START gets past the last of the cells its tie keeps SHUT"""
+    if not shut:
+        return True
+    (x0, x1), (y0, y1) = ((min(c[k] for c in shut), max(c[k] for c in shut)) for k in (0, 1))
+    seen, todo = {start}, [start] if start not in shut else []
+    while todo:
+        x, y = todo.pop()
+        if not (x0 <= x <= x1 and y0 <= y <= y1):
+            return True
+        for c in ((x + i, y + j) for i in (-1, 0, 1) for j in (-1, 0, 1)):
+            if c not in seen and c not in shut:
+                seen.add(c)
+                todo.append(c)
+    return False
 
 
 def _assemble_net_tie_lifts(corridors, recorded, layer_map):

@@ -20,6 +20,11 @@ KiCad.
      copper, not the contact, came to lie off the own pad, and the net stayed open.
   3. So at every tie: eight shapes that boards carry, turned, and shifted against
      the grid: a search of each net, begun where the search begins, gets out.
+  4. Beside, not touching: a track that passes a round partner 0.056 mm off it and
+     never touches the tie is an ordinary clearance to KiCad (rows in 1). KiCad
+     asks where the whole track comes nearest to such a pad, which no cell of the
+     map can say, so past it a cell is open on the net's own pad only: the track
+     touches there, or keeps its clearance.
 
     python3 tests/test_net_tie_contact.py
 """
@@ -64,6 +69,11 @@ ROWS += [('rect', EDGE, ((0.72, -3), (0.72, 3)), 'past the partner', 'reported')
          ('rect', INNER, ((3, 0), (-3, 0)), 'right across', 'reported'), ('rect', INNER, ((-0.2, 0.05), (0.1, 0)), 'begins in the partner, off the own pad', 'reported'),
          ('rect', EDGE, ((3, 0), (0, 0)), 'over the own pad and on into the partner', 'reported'),
          ('roundrect', EDGE, ((3, 0), (0, 0)), 'over the own pad and on into the partner', 'reported')]
+# (beside the partner, 0.056 off its edge)
+HALF = {'circle': 0.5, 'oval': 0.3, 'roundrect': 0.5, 'rect': 0.5}
+ROWS += [(s, EDGE, ((-3, -h - 0.106), (3, -h - 0.106)), 'beside it, not touching', 'reported') for s, h in HALF.items()]
+ROWS += [(s, EDGE, ((0.606, -3), (0.606, 3)), 'beside it, not touching, over the own pad', said)
+         for s, said in (('circle', 'passes'), ('oval', 'passes'), ('roundrect', 'reported'), ('rect', 'reported'))]
 
 
 def side(*pads):
@@ -81,11 +91,8 @@ TIES = {'two rectangles apart': (side(('rect', -0.65, 1, 1.5)), side(('rect', 0.
         'three pads, 0.4': (side(('circle', -0.4, 0.4, 0.4), ('rect', 0, 0.8, 0.4)), side(('circle', 0.4, 0.4, 0.4)))}
 
 
-def shut_in(path, one, two):
-    """[(net side, the tie's turn and shift, grid, track)]: the tied pads a search does not get out of, and how many were asked"""
-    from obstacle_map import build_base_obstacle_map
-    from routing_config import GridCoord, GridRouteConfig
-    from single_ended_routing import _augment_blocked_pad_terminals
+def ties(path, one, two):
+    """(the tie of ONE and TWO in twenty places, turned and shifted against the grid: the board; [(turn, dx, dy)])"""
     at = [(turn, dx, dy) for turn in (0, 90) for dx in (0, 0.013, 0.025, 0.04, 0.05) for dy in (0, 0.025)]
     nets, out = [''], []
     for i, (turn, dx, dy) in enumerate(at):
@@ -100,7 +107,37 @@ def shut_in(path, one, two):
                  + ''.join(f' (net {i} "{n}")\n' for i, n in enumerate(nets)) + '\n'.join(out)
                  + '\n (gr_rect (start 0 0) (end 90 30) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "e")))\n')
     with contextlib.redirect_stdout(io.StringIO()):
-        pcb = parse_kicad_pcb(path)
+        return parse_kicad_pcb(path), at
+
+
+def beside(path, one, two):
+    """the cells open to the first side's net within its clearance of the second's round pad and off its own pads, and how many it asked"""
+    from obstacle_map import build_base_obstacle_map
+    from routing_config import GridCoord, GridRouteConfig
+    pcb, at = ties(path, one, two)
+    bad, asked = [], 0
+    for grid, width in ((0.1, 0.1), (0.1, 0.2), (0.05, 0.2)):
+        cfg, coord = GridRouteConfig(grid_step=grid, clearance=0.1, track_width=width, via_size=0.45, via_drill=0.2, layers=['F.Cu', 'B.Cu']), GridCoord(grid)
+        for i, tie in enumerate(at):
+            own, partner = pcb.pads_by_net[2 * i + 1], pcb.pads_by_net[2 * i + 2][0]
+            with contextlib.redirect_stdout(io.StringIO()):
+                m = build_base_obstacle_map(pcb, cfg, [2 * i + 1])
+            gx, gy = coord.to_grid(partner.global_x, partner.global_y)
+            for c in ((gx + a, gy + b) for a in range(-12, 13) for b in range(-12, 13)):
+                q = coord.to_float(*c)
+                if D.point_to_pad_distance(*q, partner) < width / 2 + 0.1 - 1e-3:
+                    asked += 1
+                    if not m.is_blocked(*c, 0) and min(D.point_to_pad_distance(*q, p) for p in own) > 1e-3:
+                        bad.append((tie, grid, width, q))
+    return bad, asked
+
+
+def shut_in(path, one, two):
+    """[(net side, the tie's turn and shift, grid, track)]: the tied pads a search does not get out of, and how many were asked"""
+    from obstacle_map import build_base_obstacle_map
+    from routing_config import GridCoord, GridRouteConfig
+    from single_ended_routing import _augment_blocked_pad_terminals
+    pcb, at = ties(path, one, two)
     bad, asked = [], 0
     for grid, width in ((0.1, 0.1), (0.1, 0.2), (0.05, 0.2)):
         cfg, coord = GridRouteConfig(grid_step=grid, clearance=0.1, track_width=width, via_size=0.45, via_drill=0.2, layers=['F.Cu', 'B.Cu']), GridCoord(grid)
@@ -201,6 +238,11 @@ def main():
             # Mutation: as above -- the touching circles, the sense pad, and the three pads of 0.2 are shut in.
             bad, asked = shut_in(os.path.join(td, 'ties.kicad_pcb'), one, two)
             check(f'{name}: all {asked}', not bad, f'{len(bad)} shut in, {bad[:2]}')
+        print('4. past a round partner a cell is open on the own pad only')
+        for name in ('two circles apart', 'three pads, 0.2', 'three pads, 0.3', 'three pads, 0.4'):
+            # Mutation: open by the partner's outline (before this) -- cells beside each of the three pads.
+            bad, asked = beside(os.path.join(td, 'ties.kicad_pcb'), *TIES[name])
+            check(f'{name}: none of {asked}', asked and not bad, f'{len(bad)} open, {bad[:2]}')
     print('FAILED ' + '; '.join(FAILS) if FAILS else 'ALL PASS')
     return 1 if FAILS else 0
 
