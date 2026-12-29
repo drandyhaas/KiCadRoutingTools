@@ -7272,13 +7272,18 @@ def bare_openings(pcb_data):
     from paste_apertures import pad_has_copper, resolve_mask_margin
     from pour_guard import _pad_shape
     off, areas = getattr(pcb_data.board_info, 'mask_to_copper_clearance', 0.0) or 0.0, []
+
+    def reaches(q, x, y):
+        # (what lies on a pad has its middle on it: most pads of a part are too far off, and their outlines need not be drawn)
+        return getattr(q, 'polygons', None) or math.hypot(q.global_x - x, q.global_y - y) <= q.size_x + q.size_y
     for fp in pcb_data.footprints.values():
         for pad in fp.pads:
             sides = {side + '.Cu' for side in 'FB' if side + '.Mask' in pad.layers or '*.Mask' in pad.layers or 'F&B.Mask' in pad.layers}
             if sides and pad.size_x and pad.size_y and not pad_has_copper(pad):
                 ring = _pad_shape(pad)
-                sides = {L for L in sides if not any(pad_has_copper(q) and (L in q.layers or '*.Cu' in q.layers)
-                                                     and _pad_shape(q).buffer(AT_BOUND).contains(ring) for q in fp.pads if q is not pad)}
+                x0, y0, x1, y1 = ring.bounds
+                on = [q for q in fp.pads if q is not pad and reaches(q, (x0 + x1) / 2.0, (y0 + y1) / 2.0) and pad_has_copper(q)]
+                sides = {L for L in sides if not any((L in q.layers or '*.Cu' in q.layers) and _pad_shape(q).buffer(AT_BOUND).contains(ring) for q in on)}
                 if sides:
                     areas.append(([list(g.exterior.coords)[:-1] for g in getattr(ring, 'geoms', [ring])], ring.bounds, sides, None,
                                   max(0.0, resolve_mask_margin(pad, fp, pcb_data.board_info) + off)))

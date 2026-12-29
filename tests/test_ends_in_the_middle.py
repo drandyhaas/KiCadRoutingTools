@@ -347,6 +347,15 @@ def hole_and_part(td):
         pads_[1:] = [ring] if size else []
         found.append(len(bare_openings(pcb)))
     check("8. an opening on the copper of a pad of its part is that pad's own", found == [1, 1, 0], f'{found}')
+    import pour_guard
+    ring.global_x, (drawn, shape) = ring.global_x + 6, ([], pour_guard._pad_shape)
+    pads_[1:] = [ring]
+    pour_guard._pad_shape = lambda q, *more: drawn.append(q) or shape(q, *more)
+    try:
+        found = bare_openings(pcb)
+    finally:
+        pour_guard._pad_shape = shape
+    check('8. of a pad of the part too far off to hold it no outline is drawn', len(found) == 1 and len(drawn) == 1 and drawn[0] is pads_[0], f'{len(found)} {len(drawn)}')
     # PART: a way past the mouth of a pocket, whose via hangs on another net's pour through that mouth alone; steps of 0.05 mm before and after it
     jogs = lambda x, n: [(round(x + 0.5 * k + d, 4), 29.5 + 0.05 * ((k + (d > 0)) % 2)) for k in range(n) for d in (0, 0.45)]       # noqa: E731
     pts = [(5, 29.5), *jogs(6, 24), (25, 29.5), (26, 28.5), (34, 28.5), (35, 29.5), *jogs(38, 24), (55, 29.5)]
