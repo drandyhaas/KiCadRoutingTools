@@ -1672,13 +1672,13 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
 OTHER_SIDES = ((None, 4.0), (1.0, 12.0), (1 / 3, 48.0), (1 / 9, 192.0))
 
 
-def derive_other_sides(pcb_data, sides=None) -> List[dict]:
+def derive_other_sides(pcb_data, sides=None, only=None) -> List[dict]:
     """For the nets of each side of the board's isolation barriers the ground that is too near to the copper of the others (domains.beside), so that a mains track does not
     run through the low-voltage side beside a signal, the distance gone that the isolator was bought for. NO SEARCH IS CLOSED OUT OF IT: it pays for each mm there, the
     more the nearer (`dearer`), and a little in all of the other sides' ground, so that each side leaves the others their ways. So a net goes round where that is
     worth it, passes a narrow place where it has to, and is never left open for this. A pass that draws a track anew, or ties a pour, stays out of what is too near:
     `nets` are those with no track in it, so that none comes nearer than it was led. A wish of the router, as the converter's ways are. SIDES: the board's domains,
-    where they are at hand"""
+    where they are at hand. ONLY: the sides asked for, by their numbers there (default: all)"""
     from domains import domains
     from shapely import LineString, box, dwithin, prepare
     sides, out = domains(pcb_data) if sides is None else sides, []
@@ -1690,6 +1690,8 @@ def derive_other_sides(pcb_data, sides=None) -> List[dict]:
         (x0, y0, x1, y1), x = g.bounds, g.interiors[0].centroid.x
         return whole(g.intersection(box(x0, y0, x, y1))) + whole(g.intersection(box(x, y0, x1, y1)))
     for k, side in enumerate(sides if len(sides) > 1 else ()):
+        if only is not None and k not in only:
+            continue
         names, free = frozenset(pcb_data.nets[n].name for n in side['nets']), set(side['nets'])
         laid = [(s, LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)])) for s in pcb_data.segments if s.net_id in free and not s.graphic]
         for share, price in OTHER_SIDES:
