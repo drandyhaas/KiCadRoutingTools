@@ -18,7 +18,7 @@ import numpy as np
 
 import ends_kernels
 import one_matched as OM
-from held import Held, trim
+from held import Held, fixed, trim
 from lane_ways import distinct
 from one_buses import Buses
 from one_layer import Layered
@@ -95,6 +95,7 @@ class Side:
         self.by_row = {}            # {another row than the balls' that a track comes to a via on, a far face's pad's: the same two for it} (from_row)
         self._in, self._entered = np.zeros(self.na * self.n, bool), {}
         self._via_shuts = {}        # {a via's place: what it shuts, to a track and to a via (shadow)}
+        self._xy = None             # (points)
         self.Ot, self.Ov = collections.defaultdict(set), collections.defaultdict(set)
         self.at_via = collections.defaultdict(dict)         # place -> {agent: its net}
         self.out = set()            # the pins' own points at which a track sticks out of its pad: copper of its way's, not the pad's (bare)
@@ -123,13 +124,19 @@ class Side:
         # A VIA STANDS `via_bar` mm OFF ONE THAT LEAVES THERE: the lane goes on from that point at its own width, more perhaps than the track
         # inside, by which the lattice says what clears what
         self.rim_v, self.v_rim, self._via_shuts = {}, collections.defaultdict(list), {}
-        at = np.array([self.xy(c) for c in range(self.n)], float) if via_bar else None
+        at = self.points()
         for c in self.edge.tolist() if via_bar else ():
             near = np.flatnonzero(np.hypot(*(at - at[c]).T) < via_bar - 1e-6)
             if len(near) > 1:
                 self.rim_v[c] = near
                 for v in near.tolist():
                     self.v_rim[v].append(c)
+
+    def points(self):
+        """[c] (x, y) of every point, worked out once"""
+        if self._xy is None:
+            self._xy, = fixed(np.array([self.xy(c) for c in range(self.n)], float))
+        return self._xy
 
     def steps_out(self):
         """([edge point, 2], [edge point, 2]) where a track comes from that leaves by each edge point, and the edge points themselves"""

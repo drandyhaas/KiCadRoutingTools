@@ -234,7 +234,7 @@ def to_pour(S, net):
         on = np.array([c for c in np.flatnonzero(ok) if R.on_plane(divmod(int(c), nj), net)], np.int64)
         left = np.zeros(S.n)
         if len(on) < ok.sum():
-            xy = np.array([S.xy(c) for c in range(S.n)])
+            xy = S.points()
             # (off the lattice altogether: as far as its nearest outline is)
             far, near = np.array(S.outline(net) if not len(on) else xy[on]), np.full(S.n, np.inf)
             for a, b in far:            # (one after another: from each of thousands of places to every point at once was a gigabyte)
@@ -342,7 +342,7 @@ def walks(x, S, a, copper):
         if r >= s.nl:
             continue
         ok, left = s.place(a.net), to_pour(s, a.net)
-        xy = np.array([s.xy(c) for c in range(s.n)])
+        xy = s.points()
         d = np.hypot(*(xy - a.at).T)
         step = s.pitch
         cand = np.flatnonzero((d < out + 6 * max(step, x.rules['clearance'])) & (s.go[:, r].reshape(4, -1).min(0) < OS.NONE))
@@ -1312,7 +1312,7 @@ def gap_across(x, S, P, Q, bus, nets, every_side, copper):
     ax = max((0, 1), key=lambda k: max(p[k] - q[k + 2], q[k] - p[k + 2]))
     lo, hi = max(bp[1 - ax], bq[1 - ax]), min(bp[3 - ax], bq[3 - ax])
     a, b = sorted((p, q), key=lambda v: v[ax])
-    xy, got = [np.array([s.xy(c) for c in range(s.n)]) for s in sides], {}
+    xy, got = [s.points() for s in sides], {}
     for L in x.layers:
         if not all(L in s.row and s.row[L] < s.nl for s in sides):
             continue

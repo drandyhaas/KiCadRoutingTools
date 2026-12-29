@@ -448,7 +448,7 @@ class Parties:
             # (...one on the side's edge too: no step leads in there, so `reach` has it on no other layer)
             e = np.concatenate((D[1:s.nl], np.full((1, s.n), SHUT)))
             e[-1, s.edge] = np.minimum(D[0][s.edge] + V[s.edge], SHUT)
-            e += self.join_later(t, near, np.array([s.xy(c) for c in range(s.n)], float))
+            e += self.join_later(t, near, s.points())
             r, c = divmod(int(e.argmin()), s.n)
             x = float(e[r, c])
             if x < (NONE if best is None else best[0] - 1e-12) and x + self.to_put_off(self.waits_bare(k, hung)) < (NONE if best is None else best[0] - 1e-12):
