@@ -13,7 +13,9 @@ were laid again singly from end to end: of the 16 mm of a memory's clock pair on
    The board's own distance between holes counts: a via that it forbids is no way.
 3. IN THE FILE (autoroute.take_up_laid): the stretch goes, what is left of its tracks and every other copper stays, and that is said.
 4. THE LAST PASS (autoroute.route_passes): with every pass done and a net open that has a way only without such a stretch, one more goes on from
-   the best board without it; it ships with fewer nets open, not with as many. Without such a pair there is none.
+   the best board without it; it ships with fewer nets open, not with as many. Without such a pair there is none. A net that no order of routing
+   closes past the pairs, but one without such a stretch does, is no reason to end after the first pass: a pad between the two lines of a pair of
+   another chip shipped open so, every later pass left out.
 5. WHOLE, WHEN THAT DID NOT DO: with a net still open after all of them, a pair is taken up whole and its nets routed as single ones, one last time: the one
    without which the plan of that pass leaves the fewest nets open, and fewer than are (autoroute.Chain.plan_leaves, asked in seconds). A pair takes room
    along its whole way: on a small module with five nets open that closed three, where the stretch round their pads closed none. It ships with fewer nets
@@ -211,6 +213,15 @@ check('4. ...at the arguments of a second pass, with leave to rip no pair', args
 for what, grade, ships in (('fewer nets open: it ships', g(), 'route_last'), ('as many: the pair stays whole', g('T'), 'route_p2'), ('as many, one violation less: the pair stays whole', g('T', drc=0), 'route_p2')):
     got = passes({**done, 'route_p2': g('S', drc=1), 'route_last': grade}, {'route_p2': walled})
     check(f'4. {what}', got[0] == ships and got[1][-1][0] == 'route_last', got[:2])
+stuck = 'no order of routing closes what is open: S'
+for what, start, runs_ in (('that one a pair of the pair step\'s walls in goes on to the pass that takes its stretch up', walled, ['route', 'route_p2', 'route_last']),
+                           ('one that has no way without the pairs either: one pass', {'way': [], 'without': []}, ['route'])):
+    Scripted.no_way = lambda self, board, nets, sizes: {n: 'walled in' for n in nets if board == 'start'}
+    try:
+        got = passes(done, {'route_p2': walled, 'start': start})
+    finally:
+        del Scripted.no_way
+    check(f'4. no order of routing closes the open net: {what}', [r[0] for r in got[1]] == runs_ and got[0] == runs_[-1] and (stuck in got[4].skipped.get('route_last', '')) == (len(runs_) == 1), (got[:2], got[4].skipped))
 for what, ways, laid in (('no net left open has a way', {}, (('A_P', 'A_N'),)), ('one has it with the pairs as they are: the second pass went on from there', {'route_p2': {'way': ['S'], 'without': []}}, (('A_P', 'A_N'),)),
                          ('there is no pair step', {}, None)):
     got = passes(done, ways, laid=laid)

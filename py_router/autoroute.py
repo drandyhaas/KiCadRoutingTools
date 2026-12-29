@@ -4559,8 +4559,13 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     def nothing_to_close(board, g):
         """Why no pass from BOARD, the one the step starts from, can better the open nets of grade G: none has a way past what no
-        pass moves, whatever is routed first (Chain.no_way). '' while one has."""
+        pass moves, whatever is routed first (Chain.no_way). '' while one has -- one that the pair step's own pairs alone wall in has: a later
+        pass takes up the stretch round its pad (goes_on)."""
         shut = ch.no_way(board, g['open_nets'], finest)
+        laid = [p for p in (pairs or {}).get('laid') or () if not finish]
+        if shut and laid:
+            free = ch.ways_from(board, sorted(shut), laid, finest, True, since)['way']
+            shut = {n: why for n, why in shut.items() if n not in free}
         for n in sorted(set(shut) - told):
             print(f"  no order of routing closes {n}: {shut[n]}", flush=True)
         told.update(shut)
