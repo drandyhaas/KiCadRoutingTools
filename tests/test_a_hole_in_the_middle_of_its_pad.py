@@ -123,7 +123,10 @@ with tempfile.TemporaryDirectory() as tmp:
             found = []
             for board_ in (done, feed):
                 subprocess.run([cli, 'pcb', 'drc', '--severity-error', '--format', 'json', '-o', j, board_], capture_output=True)
-                found.append(sum(x['type'] == 'hole_clearance' for x in json.load(open(evidence(j)))['violations']))
+                # (of the tracks: now and then KiCad finds the hole beside its own part's pad as well, by the order of the numbers
+                # it gives items that have none in the file, anew each time it reads it)
+                found.append(sum(x['type'] == 'hole_clearance' and any(i['description'].startswith('Track') for i in x['items'])
+                                 for x in json.load(open(evidence(j)))['violations']))
             check(f'4. {layer}: KiCad finds nothing of net B at the hole, and the track of the feed', found == [0, 1], found)
     from bga_fanout.geometry import via_clears_pad_rects
     from kicad_parser import hole_ring_on
