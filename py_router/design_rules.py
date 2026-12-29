@@ -2043,6 +2043,22 @@ def _names_nothing(node) -> bool:
 KICAD6_MEMBERS_MAX_SCHEMA = 2
 
 
+def net_settings_for_patterns(project: dict) -> dict:
+    """The net settings of ``project`` at a schema whose ``netclass_patterns``
+    KiCad reads, for a writer that adds one: 3 is the first (measured), and at 0
+    to 2 it drops them without a word. The nets an older file lists in its
+    classes become patterns of their own, as KiCad's migration makes them."""
+    ns = project.setdefault('net_settings', {})
+    version = ns.setdefault('meta', {}).get('version')
+    if not isinstance(version, int) or version <= KICAD6_MEMBERS_MAX_SCHEMA:
+        patterns = ns.setdefault('netclass_patterns', [])
+        for c in ns.get('classes') or []:
+            if isinstance(c, dict):
+                patterns += [{'netclass': c.get('name'), 'pattern': exact_net_pattern(net)} for net in c.pop('nets', None) or []]
+        ns['meta']['version'] = KICAD6_MEMBERS_MAX_SCHEMA + 1
+    return ns
+
+
 def project_class_membership(net_settings) -> Tuple[Dict[str, List[str]],
                                                       List[Tuple[str, str]]]:
     """Net-class MEMBERSHIP from a .kicad_pro ``net_settings`` dict, in every
@@ -2247,6 +2263,12 @@ def netclass_pattern_matches(pattern: str, name: str) -> bool:
     regex, wildcard, _problem = _compile_netclass_pattern(pattern)
     return (wildcard.match(name) is not None
             or (regex is not None and regex.match(name) is not None))
+
+
+def exact_net_pattern(name: str) -> str:
+    """A ``netclass_patterns`` pattern that puts the net ``name`` alone in its
+    class: its regular-expression reading, every special character escaped."""
+    return ''.join('\\' + ch if ch in '\\^$.|?*+()[]{}' else ch for ch in name)
 
 
 def netclass_pattern_problem(pattern: str) -> Optional[str]:

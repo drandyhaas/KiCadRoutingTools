@@ -143,6 +143,11 @@ REFUSED_TOOLS = {
         'writes a copper keep-out rule area that every later route step obeys '
         '(#1200); the plan format has no step for it. Run it on the CLI and '
         'start the plan from its output'),
+    'high_voltage.py': (
+        'gives the nets at a high voltage a net class in the project of the '
+        'board a chain starts from, and a rule for the pours beside it; the '
+        'plan format has no step for it. Run it on the CLI and start the plan '
+        'from that board'),
     # A pure check_join is a check and never reaches this table; with
     # --keep-staged it is a copper step a chain continues from (#1637).
     'check_join.py': (

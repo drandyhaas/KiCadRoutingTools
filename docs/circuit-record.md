@@ -29,6 +29,7 @@ Every row says `why`: what tells it, and where that is written.
 - A part is named by its reference, a net by its full name.
 - `pins`, `ground_pins`, `pad` and `sides` are pad numbers of the row's `chip` or `part`. `senses` names pads of any part, as `U3.7`.
 - `nets` of an antenna are the whole line from the chip's pin to the antenna, in that order, and `series` the parts between them. A module with an antenna of its own has no such line: name the module as the `part`.
+- `volts` is what a net has against the nets beside it, the peak of an alternating voltage. The chain [gives such a net a class](power-nets.md#a-high-voltage) that keeps it off all others.
 - With rows of the kind `pair` on record, exactly those are the board's differential pairs, whatever the nets are called ([what tells a pair](differential-pairs.md#identifying-differential-pairs)).
 - `area` is a list of corners `[x, y]` in mm: the ground the thing takes, where its part does not show it (one end of a module, a drawing without a part).
 

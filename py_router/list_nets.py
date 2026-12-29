@@ -903,8 +903,8 @@ def classes_that_ask_more(pcb_path, nets, of='clearance'):
     from fab_tiers import _class_names_for, asks_more
     if of == 'clearance':
         least = board_ordinary_clearance(pcb_path, nets)
-        asked = {i: c for i, c in net_clearance_map_by_id(pcb_path, nets).items() if asks_more(c, least)}
-        named = _class_names_for(list(asked), nets, pcb_path)
+        asked = net_clearance_map_by_id(pcb_path, nets)
+        named = {i: c for i, c in _class_names_for(list(asked), nets, pcb_path).items() if asks_more(asked[i], least, c)}
     else:
         rules = read_design_rules(pcb_path)
         sets = {c: float(v[of]) for c, v in (rules.get('classes') or {}).items() if isinstance(v.get(of), (int, float))}

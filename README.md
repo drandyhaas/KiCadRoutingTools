@@ -852,6 +852,7 @@ KiCadRoutingTools/
 │   ├── mirror_pads.py            # Shared vias for chips back to back on both faces
 │   ├── sense_lines.py            # The lines by which a chip reads a current, laid first and held
 │   ├── circuit_record.py         # What an agent found out of the parts and nets, on record
+│   ├── high_voltage.py           # A net at a high voltage: its class, and how far the pours keep from it
 │   ├── crystals_and_antennas.py  # The crystals and antennas, and the ground other nets keep out of
 │   ├── add_rule_area.py          # Write a copper keep-out rule area onto a board
 │   ├── plane_io.py               # Plane I/O utilities (zone extraction, output writing)
@@ -1174,6 +1175,7 @@ for `GridRouteConfig` fields. The tool-specific guides go deeper on their area:
 | `make_plan.py` / `run_plan.py` | Build a GUI routing plan from a recorded chain / run one headless | [Plans from the CLI](docs/claude-skills.md#plans-from-the-command-line) |
 | `autoroute.py` | Route a board end to end with no agent: a plane, fanout, decap, diff-pair and route chain built from the board itself; `--finish`: its last steps on a board routed another way | [Utilities](docs/utilities.md#deterministic-plan-router-autoroutepy) |
 | `supply_blocks.py`, `pull_straight.py`, `match_lengths.py`, `switch_patches.py`, `route.py --rails-only`, `pour_last.py`, `ground_ties.py`, `ground_finish.py` | Those last steps one by one | [Utilities](docs/utilities.md#its-last-steps-by-themselves), [Power and Ground](docs/power-nets.md#power-and-ground-on-a-whole-board), [Matched Lengths](docs/matched-lengths.md) |
+| `high_voltage.py` | Gives a net at a high voltage a net class with the distance its voltage asks (`autoroute.py` does it by itself) | [Power and Ground](docs/power-nets.md#a-high-voltage) |
 
 ```bash
 # Full option list for any tool

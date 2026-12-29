@@ -28,7 +28,10 @@ and the result does not, goes. Item by item:
                     the result project puts nets in through its own
                     netclass_patterns -- the QFN lattice's escalation declares
                     `lattice_rung` so -- created on the live board with the
-                    result's sizes, or set to them, and its patterns added
+                    result's sizes, or set to them, and its patterns added.
+                    The class a chain gives a net at a high voltage
+                    (high_voltage.py) comes with every result, and with it the
+                    rule by which KiCad fills the pours round it
 
 Every function takes the live BOARD and pcbnew; nothing here builds UI. The
 caller lists the plan (`plan_apply`) in its confirmation box, then calls
@@ -529,6 +532,8 @@ def apply_rules(board, result_path, fix_drc=True):
         # (the rules file is the project's, not the board's: the rules a run
         # keeps for single nets there go into the open board's)
         from edge_descent import carry_rules
+        import high_voltage
+        high_voltage.carry_rules(result_path, board.GetFileName())
         changes += [f"edge rule of {n}: " + (f"{mm:g} mm" if mm else "taken out") for n, mm in carry_rules(result_path, board.GetFileName())]
     try:
         import tool_records
@@ -579,7 +584,8 @@ def result_classes(result_path):
             continue
         out.append({'name': name, 'patterns': pats[name],
                     'sizes': {k: float(nc[k]) for k, _s in _CLASS_SETTERS
-                              if isinstance(nc.get(k), (int, float))}})
+                              if isinstance(nc.get(k), (int, float))},
+                    **({'priority': nc['priority']} if isinstance(nc.get('priority'), int) else {})})
     return out
 
 
@@ -647,6 +653,8 @@ def apply_classes(board, rows, pcbnew):
                 if key in row['sizes'] and hasattr(nc, setter):
                     getattr(nc, setter)(mm_to_iu(row['sizes'][key]))
             if not ns.HasNetclass(name):
+                if 'priority' in row:
+                    nc.SetPriority(row['priority'])
                 ns.SetNetclass(name, nc)
                 _CREATED.append(nc)     # (the board's settings hold it from here)
             for pat in row['patterns']:
@@ -846,7 +854,8 @@ def plan_apply(board, result_path, pcbnew, *, copper=True, zones=True, rules=Tru
     """An ApplyPlan for making BOARD match the result at RESULT_PATH. FIX_DRC
     is the dialog's "Fix DRC settings after routing" box (apply_rules), which
     also gates DECLARE_CLASSES: the result project's own classes with their
-    patterns (class_plan), off unless a caller asks for it."""
+    patterns (class_plan), off unless a caller asks for it, but for those a
+    net's voltage asks (high_voltage)."""
     from kicad_parser import parse_kicad_pcb
     result_pcb = parse_kicad_pcb(result_path)
     moves, outline_skipped, unreachable = pose_moves(board, result_pcb, pcbnew)
@@ -855,7 +864,8 @@ def plan_apply(board, result_path, pcbnew, *, copper=True, zones=True, rules=Tru
     result_board = pcbnew.LoadBoard(result_path) if zones else None
     zp = zone_plan(board, result_board) if zones else None
     has_rules = rules and any(result_rules(result_path))
-    classes = class_plan(board, result_path) if declare_classes else []
+    from fab_tiers import STATED
+    classes = [r for r in class_plan(board, result_path) if declare_classes or r[0]['name'].startswith(STATED)]
     return ApplyPlan(result_path, result_pcb, result_board, moves, outline_skipped,
                      unreachable, locks, cop, zp, has_rules, fix_drc=fix_drc,
                      classes=classes)

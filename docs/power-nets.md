@@ -363,6 +363,40 @@ Two rules keep it from opening what the plane finalize joined:
   joined, a multipoint net's pads short -- since a later step routes it
   across the pour. The log says which nets held it back.
 
+## A High Voltage
+
+A chain routes at a fine clearance, 0.1 mm or so. A net at 170 V needs more, and nothing in its shape says so. A designer gives it a net class
+with a clearance of its own, and [such a class keeps it](configuration.md#geometry-options) through the whole chain. Where the board has none,
+`autoroute.py` writes one before its first step, into the project of the chain's own copy:
+
+- **which nets**: those that the [record of the circuit](circuit-record.md) has as `high_voltage`. Where nobody has looked, those whose own name
+  says a voltage over 30 V, as `+45V` or `/PSU/120VAC_HOT` does (of an alternating one, its peak). A name such as `HV_IN` says that a voltage is high and
+  not how high: the run names it, and routes it as any other net;
+- **how far**, by IPC-2221, table 6-1, for outer layers under a coating:
+
+| Between two nets | Tracks and vias | Pours |
+|---|---|---|
+| 31 to 100 V | 0.13 mm | 0.3 mm |
+| 101 to 300 V | 0.4 mm | 0.8 mm |
+| 301 to 500 V | 0.8 mm | 1.6 mm |
+| each volt more | 0.00305 mm more | 0.0061 mm more |
+
+The column for tracks and vias is revision B's. The one for pours is revision C's (2023), since a pour that stands off costs no way; it was read off one
+copy, the table of an open-source calculator, and not checked against the standard itself. A distance on record (`mm`) goes before the table. All this is
+what the copper needs to work. What a hand may touch beside mains asks for millimetres more, and that is the record's `barrier`.
+
+The class (`high voltage 0.4 mm`) stands over every other class of the net, unless that one already asks more, and KiCad's own check reads it. The pours'
+distance is a rule in the [board's `.kicad_dru`](configuration.md#the-boards-custom-rules-kicad_dru), before all rules of your own. A net that does not close at its distance is routed
+nearer at last, and the run's last lines name it, how near it comes and beside what.
+
+To do the same before steps of your own, once and on the board they start from:
+
+```bash
+python3 py_router/high_voltage.py board.kicad_pcb
+```
+
+With `--board-rules` the board's own classes are kept as they are, and none is added.
+
 ## AI-Powered Power Net Analysis
 
 Use the `/analyze-power-nets` Claude Code skill for AI-powered datasheet lookup and component analysis. This is the recommended approach as it catches mislabeled power pins and provides current-based track width recommendations.

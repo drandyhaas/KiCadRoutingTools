@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""A net at a high voltage keeps the distance its voltage asks (high_voltage.py).
+
+1. the table (IPC-2221, table 6-1): 0.13 mm for tracks and vias from 31 V, 0.4 from 101 V, 0.8 from 301 V, more a volt over 500; a pour more;
+2. the names that say a voltage by themselves, and those that say high voltage and not how high, which are named and given nothing;
+3. what the board's record says comes before any name, its own distance before the table, and `none` there is none;
+4. the class it makes: written into the project, over every class there is, and no net put into it that a class of its own holds farther off;
+   KiCad names a track at 0.3 mm from the net, and a ceiling does not cap the class though it asks less than a wide Default class;
+5. the pours: the rule that KiCad fills them by, and the pour model reads it (the ground 0.8 mm off, by KiCad's fill and by the model);
+6. autoroute.py on a board with one such net writes the class into its own project and leaves the given one alone, keeps the distance, and says
+   it; with --board-rules it writes none.
+
+    python3 tests/test_high_voltage.py
+"""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
+
+import high_voltage as H                                                     # noqa: E402
+from kicad_parser import parse_kicad_pcb                                     # noqa: E402
+from synth import RoutingBoard                                               # noqa: E402
+
+FAILS = []
+CLASS = 'high voltage 0.4 mm'
+
+
+def ok(cond, what):
+    print(f"  [{'ok' if cond else 'FAIL'}] {what}")
+    if not cond:
+        FAILS.append(what)
+
+
+def write(folder, name, b, more='', classes=(), patterns=()):
+    path = os.path.join(folder, name + '.kicad_pcb')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(b.text().rstrip()[:-1] + more + ')\n')
+    with open(path[:-3] + 'pro', 'w', encoding='utf-8') as f:
+        json.dump({'board': {'design_settings': {'rules': {'min_copper_edge_clearance': 0.2, 'min_clearance': 0.1, 'min_track_width': 0.1}}},
+                   'net_settings': {'meta': {'version': 5}, 'classes': [
+                       {'name': 'Default', 'clearance': 0.2, 'track_width': 0.2, 'via_diameter': 0.6, 'via_drill': 0.3, 'priority': 2147483647,
+                        'tuning_profile': ''}, *classes], 'netclass_patterns': list(patterns)}}, f)
+    return path
+
+
+def crossing(folder, name, net, **kw):
+    """The net across a ground pour, and another beside it at 0.3 mm"""
+    b = RoutingBoard(30, 20)
+    b.pad('J1', 3, 10, net)
+    b.pad('J2', 27, 10, net)
+    b.seg(3, 10, 27, 10, net, w=0.3)
+    for k, (x, y) in enumerate(((3, 3), (27, 3), (3, 17), (27, 17))):
+        b.pad(f'G{k}', x, y, 'GND')
+    b.pad('S1', 8, 3, 'SIG')
+    b.pad('S2', 22, 3, 'SIG')
+    b.seg(8, 3, 8, 9.45, 'SIG', w=0.2)
+    b.seg(8, 9.45, 22, 9.45, 'SIG', w=0.2)
+    b.seg(22, 9.45, 22, 3, 'SIG', w=0.2)
+    pour = f'''  (zone (net {b.net('GND')}) (net_name "GND") (layer "F.Cu") (uuid "pour") (hatch edge 0.5) (connect_pads yes (clearance 0.2)) (min_thickness 0.2)
+    (fill yes (thermal_gap 0.2) (thermal_bridge_width 0.3)) (polygon (pts (xy 0.5 0.5) (xy 29.5 0.5) (xy 29.5 19.5) (xy 0.5 19.5))))\n'''
+    return write(folder, name, b, pour, **kw)
+
+
+def classes_of(path):
+    pcb = parse_kicad_pcb(path)
+    rows, unsaid = H.of_board(pcb, path)
+    return H.classes_of(rows, H.kept_anyway(pcb, path)), unsaid
+
+
+def by_kicad(path, fill=False):
+    """[what KiCad finds of clearance], None where there is no KiCad to ask, or it cannot fill"""
+    from kicad_oracle import find_kicad_cli
+    cli = os.environ.get('KICAD_CLI') or find_kicad_cli(warn=False)
+    if not cli:
+        return None
+    with tempfile.TemporaryDirectory() as d:
+        r = subprocess.run([cli, 'pcb', 'drc', *(['--refill-zones', '--save-board'] if fill else []), '--format', 'json', '-o', os.path.join(d, 'r.json'), path],
+                           capture_output=True)
+        if r.returncode:
+            return None
+        with open(os.path.join(d, 'r.json'), encoding='utf-8') as f:
+            return [v['description'] for v in json.load(f)['violations'] if v['type'] == 'clearance' and not any('Zone' in i['description'] for i in v['items'])]
+
+
+def quietly(f, *a, **kw):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        r = f(*a, **kw)
+    return r, out.getvalue()
+
+
+def main():
+    print('1. the table')
+    ok([H.asks(v) for v in (24, 30, 31, 100, 101, 300, 301, 500)] == [(0, 0), (0, 0), (0.13, 0.3), (0.13, 0.3), (0.4, 0.8), (0.4, 0.8), (0.8, 1.6), (0.8, 1.6)],
+       'by the volts, tracks and pours')
+    ok(H.asks(-170) == (0.4, 0.8) and H.asks(1000) == (2.33, 4.65), f'below ground as above it; at 1000 V 0.8 and 0.00305 for each of 500 more: {H.asks(1000)}')
+
+    print('2. the names')
+    said = {n: round(H.said_by_name(n) or 0, 1) for n in ('+45V', '/PSU/+36V_SW', '-48V', '33V3', '120VAC_HOT', '1.5kV', '+3V3', '/in_48V/SENSE', 'HV_IN', 'NET48', 'IO45V6A', '5V_USB', '+48V_EN')}
+    ok(said == {'+45V': 45, '/PSU/+36V_SW': 36, '-48V': 48, '33V3': 33.3, '120VAC_HOT': 169.7, '1.5kV': 1500, '+3V3': 3.3, '/in_48V/SENSE': 0, 'HV_IN': 0, 'NET48': 0, 'IO45V6A': 0,
+                '5V_USB': 5, '+48V_EN': 0}, f"by the net's own name, not its sheet's, and not by a signal about it: {said}")
+    with tempfile.TemporaryDirectory() as d:
+        got, unsaid = classes_of(crossing(d, 'hv', 'HV_IN'))
+        ok(got == {} and unsaid == ['HV_IN'], 'a name that says high voltage and not how high: named, and given nothing')
+        ok('nothing says how high' in ' '.join(H.said(got, unsaid)), 'in one line')
+
+        print('3. the record')
+        from circuit_record import save_circuit
+        path = crossing(d, 'rec', '+45V')
+        ok(classes_of(path)[0]['high voltage 0.13 mm']['nets'] == ['+45V'], 'nobody has looked: by its name')
+        quietly(save_circuit, path, {'high_voltage': [{'nets': ['SIG'], 'volts': 325, 'mm': 1.2, 'why': 'the rectified mains (datasheet)'}]}, by='test')
+        got = classes_of(path)[0]
+        ok(list(got) == ['high voltage 1.2 mm'] and got['high voltage 1.2 mm']['nets'] == ['SIG'] and got['high voltage 1.2 mm']['pour'] == 1.6, f'on record: that net alone, at the distance the record gives: {got}')
+        quietly(save_circuit, path, {'high_voltage': {'none': 'the 45 V are a name'}}, by='test')
+        ok(classes_of(path) == ({}, []), 'on record that there is none: none')
+
+        print('4. the class')
+        path = crossing(d, 'v170', '+170V')
+        H.declare(path, classes_of(path)[0])
+        H.declare(path, classes_of(path)[0])
+        with open(path[:-3] + 'pro', encoding='utf-8') as f:
+            ns = json.load(f)['net_settings']
+        mine = [c for c in ns['classes'] if c['name'] == CLASS]
+        ok(len(mine) == 1 and mine[0]['clearance'] == 0.4 and mine[0]['priority'] < 0 and ns['netclass_patterns'] == [{'netclass': CLASS, 'pattern': '\\+170V'}],
+           f'in the project once, over every other: {mine}')
+        found = by_kicad(path)
+        ok(found is None or found and all('0.4000 mm; actual 0.3000' in x for x in found), f'KiCad names the track beside it: {found}')
+        wide = {'name': 'Wide', 'clearance': 0.6, 'priority': 0, 'tuning_profile': ''}
+        got = classes_of(crossing(d, 'wide', '+170V', classes=[wide], patterns=[{'netclass': 'Wide', 'pattern': '+170V'}]))[0]
+        ok(got == {}, 'a net whose own class keeps it farther off stays in that')
+        path = crossing(d, 'v45', '+45V')
+        H.declare(path, classes_of(path)[0])
+        from fab_tiers import cap_net_clearances
+        from list_nets import net_clearance_map_by_id
+        names = {i: n.name for i, n in parse_kicad_pcb(path).nets.items()}
+        capped, said = quietly(cap_net_clearances, net_clearance_map_by_id(path, names), 0.1, net_names=names, board_path=path)
+        ok(list(capped.values()) == [0.13] and 'high voltage 0.13 mm asks 0.13 mm: its 1 net(s) keep it under the ceiling of 0.1' in said, f'a ceiling leaves it, less than the Default class as it asks: {capped}')
+        from fix_kicad_drc_settings import fix_project_for_output
+        quietly(fix_project_for_output, path, path, clearance=0.1, class_ceiling=0.1)
+        with open(path[:-3] + 'pro', encoding='utf-8') as f:
+            now = {c['name']: c['clearance'] for c in json.load(f)['net_settings']['classes']}
+        ok(now == {'Default': 0.1, 'high voltage 0.13 mm': 0.13}, f'and so does the writeback: {now}')
+
+        print('5. the pours')
+        from plane_fill_model import get_zone_model
+        path = os.path.join(d, 'v170.kicad_pcb')
+        for declared, asks in ((True, 0.8), (False, 0.2)):
+            if not declared:
+                path = crossing(d, 'plain', '+170V')
+            pcb = parse_kicad_pcb(path)
+            m = get_zone_model(pcb, pcb.zones[0])
+            off = next(k * 0.01 for k in range(1, 300) if m.query_component(15.0, 10.15 + k * 0.01))
+            ok(abs(off - asks) < 0.06, f"by the pour model the ground stands {off:.2f} mm off the net {'with' if declared else 'without'} the class")
+            if by_kicad(path, fill=True) is None:
+                print('  this KiCad fills no pour from the command line')
+                continue
+            import re
+            from shapely.geometry import LineString, Polygon
+            with open(path, encoding='utf-8') as f:
+                fill = [Polygon([(float(x), float(y)) for x, y in re.findall(r'\(xy ([-0-9.]+) ([-0-9.]+)\)', part)]).buffer(0) for part in f.read().split('(filled_polygon')[1:]]
+            off = min(p.distance(LineString([(4, 10), (26, 10)]).buffer(0.15)) for p in fill)
+            ok(abs(off - asks) < 0.01, f'{off:.3f} by KiCad')
+
+        print('6. the chain')
+        b = RoutingBoard(40, 24)
+        for k, n in enumerate(('+170V', 'A', 'B', 'C', 'D', 'E')):
+            b.pad(f'J{k}', 4, 4 + 2.5 * k, n, sx=1.2, sy=1.0)
+            b.pad(f'K{k}', 36, 4 + 2.5 * [3, 0, 5, 1, 4, 2][k], n, sx=1.2, sy=1.0)
+        for k, (x, y) in enumerate(((10, 2), (30, 2), (10, 22), (30, 22), (20, 12), (20, 20))):
+            b.pad(f'G{k}', x, y, 'GND')
+        given = write(d, 'chain', b)
+        for more in ((), ('--board-rules',)):
+            out = os.path.join(d, f'chain{len(more)}.kicad_pcb')
+            r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'autoroute.py'), given, out, *more], capture_output=True, text=True, encoding='utf-8', timeout=900)
+            s = json.loads([l for l in r.stdout.splitlines() if l.startswith('AUTOROUTE_SUMMARY: ')][-1][19:])
+            with open(out[:-3] + 'pro', encoding='utf-8') as f:
+                has = [c['name'] for c in json.load(f)['net_settings']['classes']]
+            if more:
+                ok(has == ['Default'] and s['open'] == 0, f'--board-rules: the classes stay the board\'s own: {has}')
+                continue
+            ok(s['open'] == 0 and s['drc'] == 0 and has == ['Default', CLASS] and s['nearer_than_class'] == [], f"routed, the class in the project, every distance kept: {s['open']} open, {s['drc']} DRC")
+            ok(f"net class '{CLASS}', IPC-2221" in r.stdout and f'net class {CLASS} asks 0.4 mm: its 1 net(s) keep it' in r.stdout, 'said at the start and at the end')
+        with open(given[:-3] + 'pro', encoding='utf-8') as f:
+            left = [c['name'] for c in json.load(f)['net_settings']['classes']]
+        ok(left == ['Default'] and not os.path.exists(given[:-3] + 'dru'), 'the project given is as it was')
+    print(f'\nFAIL ({len(FAILS)}): {"; ".join(FAILS)}' if FAILS else '\nPASS: a high voltage is kept off, by its name or by the record')
+    return 1 if FAILS else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -319,16 +319,6 @@ def written_sizes(tracks, vias, track_width, via_size, via_drill):
 
 
 # --------------------------------------------------------------------------- a kept rung's net class
-_REGEX_SPECIAL = set('\\^$.|?*+()[]{}')
-
-
-def exact_net_pattern(name):
-    """a netclass pattern that puts the net `name` alone in its class: its regular-expression reading, every special
-    character escaped -- KiCad reads a pattern as a wildcard and as an anchored regular expression
-    (design_rules.netclass_pattern_matches reads it the same way)"""
-    return ''.join('\\' + ch if ch in _REGEX_SPECIAL else ch for ch in name)
-
-
 def _prio(c):
     v = (c or {}).get('priority')
     return v if isinstance(v, (int, float)) else 2 ** 31
@@ -344,6 +334,7 @@ def plan_rung_classes(classes, members, rungs):
     reader -- this repo's take the largest of a net's classes, KiCad the highest priority -- so its rung class keeps
     the class's clearance, and the two agree. Returns {'classes': [class dicts], 'patterns': [(pattern, class)],
     'floors': {rule: mm}, 'names': {ref: [class names]}}"""
+    from design_rules import exact_net_pattern
     nxt = int(min([_prio(c) for n, c in classes.items() if n != 'Default'] + [0])) - 1
     made, pats, names = {}, [], {}
     d0 = classes.get('Default') or {}
@@ -386,20 +377,10 @@ def declare_rung_classes(pro_path, rungs, verbose=True):
     if not rungs or not pro_path or not os.path.isfile(pro_path):
         return {}
     import json
-    from design_rules import netclass_pattern_matches
+    from design_rules import net_settings_for_patterns, netclass_pattern_matches
     with open(pro_path, encoding='utf-8') as fh:
         proj = json.load(fh)
-    ns = proj.setdefault('net_settings', {})
-    meta = ns.setdefault('meta', {})
-    if not isinstance(meta.get('version'), int) or meta['version'] < 3:
-        # (KiCad reads netclass_patterns from the net settings' version 3 on -- before it, a class lists its nets
-        # itself, and a pattern is not read at all (measured, KiCad 10): those lists become patterns of their own nets)
-        pl = ns.setdefault('netclass_patterns', [])
-        for c in ns.get('classes') or []:
-            if isinstance(c, dict):
-                for net in c.pop('nets', None) or []:
-                    pl.append({'netclass': c.get('name'), 'pattern': exact_net_pattern(net)})
-        meta['version'] = 3
+    ns = net_settings_for_patterns(proj)
     cls_list = [c for c in ns.get('classes') or [] if isinstance(c, dict) and c.get('name')]
     classes = {c['name']: c for c in cls_list}
     pats = [(p.get('pattern'), p.get('netclass')) for p in ns.get('netclass_patterns') or []

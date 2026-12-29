@@ -1859,7 +1859,14 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     if apart:
         print("AUTOROUTE: net classes that ask more clearance than the board's ordinary nets keep it: "
               + ', '.join(f"{c} {r['clearance']:g} mm ({len(r['nets'])} net(s))" for c, r in apart.items()), flush=True)
-    return dict(layers=layers, clearance=clearance, track=track, via=via, classes_apart=apart,
+    # ...and a net at a high voltage of which the board's classes do not say so gets one, in the chain's own project (main)
+    import high_voltage
+    volts, unsaid = ([], []) if board_rules else high_voltage.of_board(pcb, board)
+    volts = high_voltage.classes_of(volts, high_voltage.kept_anyway(pcb, board))
+    for line in high_voltage.said(volts, unsaid):
+        print('AUTOROUTE: ' + line, flush=True)
+    apart.update({c: {'clearance': r['clearance'], 'nets': r['nets']} for c, r in volts.items()})
+    return dict(layers=layers, clearance=clearance, track=track, via=via, classes_apart=apart, high_voltage=volts,
                 drill=drill, fine_via=fine_via, fine_drill=fine_drill,
                 pair_gap=pair_gap, pair_width=pair_width, board_rules=bool(board_rules),
                 floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
@@ -2738,7 +2745,7 @@ def said_of_classes(apart, near, most=6):
     out = []
     for c, r in (apart or {}).items():
         its, k = [q for q in near or () if q['class'] == c], len(r['nets'])
-        head = f"net class {c} asks {r['clearance']:g} mm, more than the board's ordinary nets: "
+        head = f"net class {c} asks {r['clearance']:g} mm: "
         out.append(head + (f"its {k} net(s) keep it" if not its else (
             f"{len(its)} of its {k} net(s) did not close at that and stand nearer, " + ', '.join(
                 f"{q['net']} {q['nearest_mm']:g} mm beside {q['beside'] or 'a pad of no net'}" + (f" at ({q['at'][0]:g}, {q['at'][1]:g})" if q.get('at') else '')
@@ -5459,6 +5466,9 @@ def main():
         os.makedirs(work)
         src = os.path.join(work, 'input.kicad_pcb')
         copy_board(staged, src)
+        if a['high_voltage']:
+            import high_voltage
+            high_voltage.declare(src, a['high_voltage'])
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     stands = Output(out)

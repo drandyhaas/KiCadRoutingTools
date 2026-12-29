@@ -2125,7 +2125,7 @@ def apply_targets_to_project(proj: dict, targets: dict, sev_plan: dict,
     # further, and is returned in `lowered_classes` to be recorded.
     if clamp_nondefault_netclasses:
         for cls in classes:
-            if cls is default_cls or not isinstance(cls, dict) or asks_more(cls.get("clearance"), ordinary):
+            if cls is default_cls or not isinstance(cls, dict) or asks_more(cls.get("clearance"), ordinary, cls.get("name")):
                 continue
             cname = cls.get("name", "?")
             for field, routed in nc_map.items():
@@ -3343,13 +3343,15 @@ def merge_micro_via_rule(pcb_path: str, floors: dict):
     return want
 
 
-def put_rule(pcb_path: str, name: str, condition, floors: dict):
+def put_rule(pcb_path: str, name: str, condition, floors: dict, before_all=None):
     """Write the rule ``name`` into the `.kicad_dru` beside ``pcb_path``, with
     a minimum for each kind of ``floors`` ({constraint kind: mm}): in the place
     of the one it replaces, else after all others, which KiCad reads last and
-    so lets win. The board's own rules file is kept, and created with
-    `(version 1)` when the board has none. ``condition`` None takes the rule
-    out, and the file with it when it held nothing else."""
+    so lets win; or before them, so that each of them wins over it, where
+    ``before_all`` is given, the comment to put over it. The board's own rules
+    file is kept, and created with `(version 1)` when the board has none.
+    ``condition`` None takes the rule out, and the file with it when it held
+    nothing else."""
     dru = os.path.splitext(pcb_path)[0] + '.kicad_dru'
     try:
         with open(dru, encoding='utf-8', newline='') as fh:
@@ -3368,8 +3370,14 @@ def put_rule(pcb_path: str, name: str, condition, floors: dict):
     else:
         block = nl.join([f'(rule "{name}"', f'\t{condition}']
                         + [f'\t(constraint {k} (min {mm:g}mm))' for k, mm in floors.items()]) + ')'
+        head = re.search(r'^[ \t]*\(version\s+\d+\)', text, re.M)
+        if before_all and not span:
+            block = f'# {before_all}{nl}{block}'
         if span:
             text = text[:span[0]] + block + text[span[1]:]
+        elif before_all and head:
+            rest = text[head.end():].lstrip()
+            text = text[:head.end()] + nl + nl + block + nl + (nl + rest if rest else '')
         elif text.strip():
             text = text.rstrip() + nl + nl + block + nl
         else:
@@ -3945,7 +3953,7 @@ def clamp_nondefault_netclasses_on_board(board, targets, *, class_ceiling=None,
                 or cname == "Default":
             continue
         try:
-            if asks_more(nc.GetClearance() / MM, ordinary):
+            if asks_more(nc.GetClearance() / MM, ordinary, cname):
                 continue                # a statement of its own, never lowered
         except Exception:                                      # noqa: BLE001
             pass

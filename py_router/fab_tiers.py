@@ -527,9 +527,12 @@ def ordinary_clearance(proj, asked=()):
 #: rounded (0.1524 for 0.15, 0.127 for 0.125) or a hair finer than a gap is etched
 #: to, and holding 64 lanes to it cost a board a third more vias.
 MORE = 1.1
+#: How the name of a class begins that is a statement whatever its number: the
+#: one a net's voltage asks (high_voltage.py).
+STATED = 'high voltage '
 
 
-def asks_more(value, ordinary):
+def asks_more(value, ordinary, name=''):
     """Whether a net class of that ``value``, a clearance or a width, asks MORE
     (`MORE`) than the board does of its ordinary nets: the one place that says
     which net classes count, a width beside the Default class's, a clearance
@@ -539,8 +542,10 @@ def asks_more(value, ordinary):
     ``--clearance-ceiling`` does not cap it, and no writeback lowers it. (Counted
     over designers' own routed boards: they keep 83 of 114 classes that hold less
     than a quarter of a board's nets, and of the four boards that ask it of most
-    of their nets one does, a sparse one.)"""
-    return ordinary is not None and value is not None and float(value) > MORE * float(ordinary) + 1e-6
+    of their nets one does, a sparse one.) A class whose ``name`` says a high
+    voltage is one too where it asks less than the ordinary nets do: 0.13 mm are
+    asked of 45 V, whatever the wish."""
+    return value is not None and (str(name).startswith(STATED) or ordinary is not None and float(value) > MORE * float(ordinary) + 1e-6)
 
 
 def graded_default_clearance(min_clearance, default_class_clearance):
@@ -1810,7 +1815,8 @@ def cap_net_clearances(net_clearances, ceiling, *, net_names=None, class_of=None
     if ordinary is None and board_path:
         from list_nets import board_ordinary_clearance
         ordinary = board_ordinary_clearance(board_path)
-    kept = {nid for nid, c in net_clearances.items() if c > ceiling + 1e-9 and asks_more(c, ordinary)}
+    names = _classes_of(net_clearances, dict(net_names or {}), class_of, board_path) if _any_stated(class_of, board_path) else {}
+    kept = {nid for nid, c in net_clearances.items() if c > ceiling + 1e-9 and asks_more(c, ordinary, names.get(nid) or '')}
     capped = {nid: c if nid in kept else min(c, ceiling) for nid, c in net_clearances.items()}
     low = [nid for nid, c in net_clearances.items()
            if ceiling > 0 and nid not in kept and c / ceiling > CEILING_LOWER_RATIO + 1e-9]
@@ -1864,18 +1870,37 @@ def cap_net_clearances(net_clearances, ceiling, *, net_names=None, class_of=None
     return capped
 
 
+def _classes_of(net_ids, names, class_of, board_path):
+    """{net_id: its net class} by CLASS_OF (net_id or name -> class), else by the board's project"""
+    cls = {nid: (class_of or {}).get(nid, (class_of or {}).get(names.get(nid))) for nid in net_ids}
+    cls.update(_class_names_for([nid for nid, c in cls.items() if c is None], names, board_path))
+    return cls
+
+
+def _any_stated(class_of, board_path):
+    """Is there a net class whose name says a high voltage (`STATED`)?"""
+    if any(str(c).startswith(STATED) for c in (class_of or {}).values()):
+        return True
+    if not board_path:
+        return False
+    try:
+        from list_nets import read_design_rules
+        return any(str(c).startswith(STATED) for c in read_design_rules(board_path).get('classes') or ())
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
 def _say_kept(kept, ordinary, ceiling, names, class_of, board_path, tool):
     """Name each class that keeps its clearance under a ceiling (`asks_more`), once a run."""
-    cls = {nid: (class_of or {}).get(nid, (class_of or {}).get(names.get(nid))) for nid in kept}
-    cls.update(_class_names_for([nid for nid, c in cls.items() if c is None], names, board_path))
+    cls = _classes_of(kept, names, class_of, board_path)
     groups = {}
     for nid, c in kept.items():
         groups.setdefault((cls.get(nid) or '?', round(float(c), 6)), []).append(names.get(nid) or str(nid))
     for (cname, value), nets in sorted(groups.items()):
         if (cname, value) not in _LEDGER['classes_kept']:
             _LEDGER['classes_kept'].add((cname, value))
-            print(f"  {tool + ': ' if tool else ''}NET CLASS {cname} asks more than the board does of its ordinary nets ({value:g} mm for {ordinary:g}): "
-                  f"its {len(nets)} net(s) keep it under the ceiling of {ceiling:g} mm")
+            print(f"  {tool + ': ' if tool else ''}NET CLASS {cname} " + (f"asks more than the board does of its ordinary nets ({value:g} mm for {ordinary:g})"
+                  if asks_more(value, ordinary) else f"asks {value:g} mm") + f": its {len(nets)} net(s) keep it under the ceiling of {ceiling:g} mm")
 
 
 def ceiling_lowered_classes():
