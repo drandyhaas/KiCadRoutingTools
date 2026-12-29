@@ -1,3 +1,23 @@
+c79ecb7b0f1966c9b52bf06bff98ad9d4a8fd4c5 2026-12-29 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through c79ecb7b0: cc73545f6..HEAD is, for every board: a board with a bus is routed a second time with the bus step and the better board ships; a net that every pass of a route step leaves open is asked
+  once more together with the routes in its way; round a pad's corner and round a via the maps close what a step and a clearance need and no more; copper kept out of openings of the solder mask in the cases that were
+  left (a shared opening, a window smaller than its pad, a text, a logo, strokes round a pad); net ties let pass where KiCad lets them; the last look without square corners, loose vias, dead ways and overruns; a ground
+  pour that stays on its own side of an isolation barrier; what the parts and nets of a board are on one record.
+(A) Flags: none new. `--bus-step`'s third answer ("said nothing") means more than before: it was "where a net stays open", now every board with a bus gets the second chain; the tab's choice of the same three says so
+  (BUS_STEP_CHOICES), and the plan-pcb-routing skill does it too.
+(B) Engine parameters: none new. The question about open nets sits in batch_route (route._ask_open_nets), where the Route tab and route.py both pass; what it changes on the live board is route.py's change-set, piece for
+  piece (gate test_open_nets_gui, which hands both fronts the board as KiCad saved it: KiCad orders parts by uuid). The pair of several terminals and the return vias of every ground in batch_route_diff_pairs; the
+  measures of corners and vias in routing_utils / obstacle_map / plane_obstacle_builder; the mask's windows, texts and logos in mask_openings / mask_artwork; net ties in the obstacle builders; the lattice's pitch, rules
+  and drawn pads in qfn_fanout, the array's search in bga_fanout.
+(C) The isolation barrier (py_router/domains.py) is asked in create_plane and in the last ground pour, so by the Planes tab as by route_planes.py and route.py's finalize; its lines say what was kept off and why.
+(D) After the engine: nothing new in a main(). The last look (pull_straight) runs inside batch_route's end and as the tab's last step on the same function.
+(E) Parsers: Pad.mask_reach of a pad whose opening is smaller than its copper, the layers of a pad with a bare hole in its middle, copper drawn by a pad-less footprint on an inner layer and the box of a text on the mask are
+  read alike by the text parser and build_pcb_data_from_board (tests pin both).
+(F) Records: circuit_record.py keeps what an agent found out about parts and nets (antenna, crystal, barrier, domain ..) in the kicad_routing_tools namespace, through tool_records like all others: file and board copy.
+GATES: all 123 window gates on the code two commits before this tip (what came after: an earth is on neither side of a barrier, and a way over between two lattices in the bus step; neither touches a window) in KiCad 10.0.6 on macOS, 121 pass, the two that ask
+  git run and passed in this checkout; the same on Linux, and in 10.0.0 106 so far, four commits before this tip, with the one failure 10.0.0 has always had (test_714_mirror_pcbnew_parity); the rest of 10.0.0 and 10.0.9 run on and belong to the release. Suite on Macs
+  with KiCad: 2147 pass, the 18 that ask git in a checkout. The autorouter on all 650 corpus boards: 643 come to an end within the hour, 640 of them with every net joined that the designer joined, three nets open on three boards, each cut off at the hour; KiCad's findings
+  as the round before. A blind draw of 40 boards nobody here had routed: 38 whole (v0.25.3: 35).
 cc73545f6edbdcee672df855124f0b4b76f70756 2026-12-28 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through cc73545f6: 34fbdcba8..HEAD is, for every board: the autorouter turns to the bus step by itself where a net stays open, before the finer sizes, and keeps the best board so far at its
   output; a pin beside its part's thermal pad tied to that; copper kept out of every opening of the solder mask (drawn, round a bare hole, round an open via) and off the copper a part draws without a
