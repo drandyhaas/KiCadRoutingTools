@@ -89,9 +89,10 @@ def keep(pad, layer=None, width=None, by_kicad=False) -> float:
     if window is not None:
         margin, looks, pin, laid = window
         own = laid[0] if width is None else width
-        reach = max(0.0, min(margin - own, looks))
-        if reach > pin - own / 2 and not by_kicad:
-            reach = max(0.0, pin - own)
+        ring = min(margin - own, looks)
+        if ring > pin - own / 2 and not by_kicad:
+            ring = pin - own
+        reach = max(reach, ring)
     if reach <= 0.0 or layer is None:
         return reach
     return reach if any(n in pad.layers for n in _SIDES.get(layer, ())) else 0.0
@@ -203,11 +204,14 @@ def pad_rows(pcb_data, layer, width=None):
     store = getattr(pcb_data, '_foreign_pad_arr_cache', None)
     if layer not in _SIDES or not store:
         return None
-    if not any(getattr(p, 'mask_window', None) for ps in pcb_data.pads_by_net.values() for p in ps):
+    rows = store[1]
+    if 'mask windows' not in rows:
+        rows['mask windows'] = any(getattr(p, 'mask_window', None) for ps in pcb_data.pads_by_net.values() for p in ps)
+    if not rows['mask windows']:
         width = 0.0                     # (nothing here asks how wide it is)
     elif width is None:
         width = pcb_data.board_info.mask_laid[0]
-    rows, key = store[1], ('mask opening', layer, round(width, 4))
+    key = ('mask opening', layer, round(width, 4))
     if key not in rows:
         import numpy as np
         from net_queries import expand_pad_layers

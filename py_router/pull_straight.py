@@ -13,7 +13,8 @@ still waits for its copper may need the room for a via (#958). Here every net is
   every corner that lies in a pad, and the end-of-run clean-up takes the piece from there to the middle for superfluous, so that
   the tracks stop beside it, three of four by more than 5 um, one of three by more than 0.1 mm (of designers' one of seven, and one of
   fourteen). An end in a via is taken to its very middle, as KiCad's own check asks (track_not_centered_on_via, ignored unless
-  a project asks for it). A track that goes on past a pad is held by it once, at its corner nearest to the middle;
+  a project asks for it). A track that goes on past a pad is held by it once, at its corner nearest to the middle. Where KiCad's check
+  would name it there, by the window in the mask of a ground pad, it ends as far out in its pad as that takes (out_of_windows);
 - every track is asked, again and again until none moves: the outermost lane of a bus has room first, then the next. Only a pad
   with no copper of its net yet keeps the room round it, for one via with a track beside it (the distance of #2294): where this
   is not the last step after all, a later one needs it there;
@@ -244,6 +245,53 @@ def left_alone(pcb, board):
     return out
 
 
+def beside_windows(pcb):
+    """short(point, track): how far (mm, 0 or less: not at all) copper as wide as the track stands, at the point on its layer, inside of what KiCad's check asks by a window in
+    the mask of another net's pad (mask_openings.set_reach). Nothing lies bare there, and the router leaves the ring open where a pin needs it. None on a board without one"""
+    from check_drc import point_to_pad_distance
+    from mask_openings import keep
+    windows = [p for ps in pcb.pads_by_net.values() for p in ps if getattr(p, 'mask_window', None)]
+    if not windows:
+        return None
+    return lambda at, s: max((keep(p, s.layer, s.width, by_kicad=True) + s.width / 2 - point_to_pad_distance(*at, p) for p in windows if p.net_id != s.net_id), default=0.0)
+
+
+def out_of_windows(pcb, nets, free):
+    """AN END STAYS OUTSIDE OF WHAT KICAD ASKS BY A WINDOW IN THE MASK where its pin reaches so far: the middle of a pin beside a ground pad may stand inside of it. A track of FREE
+    {id: the track}, of one of the NETS, that comes from outside and ends there in the copper of its pad ends at the ring, in the pad still; one that ends in a via too stays, and
+    so does one whose pad lies in the ring whole. How many; FREE is kept in step"""
+    from check_drc import point_depth_in_pad
+    from geometry_utils import via_on_layer
+    from kicad_parser import Segment, pad_has_copper
+    from pcb_modification import AT_BOUND
+    short, vias, n = beside_windows(pcb), {}, 0
+    if short is None:
+        return 0
+    for v in pcb.vias:
+        vias.setdefault(v.net_id, []).append(v)
+    for i, s in enumerate(pcb.segments):
+        if id(s) not in free or s.net_id not in nets:
+            continue
+        a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
+        far, e = (a, b) if short(b, s) > AT_BOUND else (b, a)
+        if short(e, s) <= AT_BOUND or short(far, s) > -AT_BOUND:
+            continue
+        lo, hi = 0.0, 1.0                           # (from outside to its end: it comes nearer to the pad all the way, whose copper has no hollow)
+        while (hi - lo) * math.dist(far, e) > AT_BOUND:
+            t = (lo + hi) / 2
+            lo, hi = (t, hi) if short((far[0] + (e[0] - far[0]) * t, far[1] + (e[1] - far[1]) * t), s) < -SAME else (lo, t)
+        p = tuple(round(u + (v - u) * lo, 6) for u, v in zip(far, e))
+        if any(math.dist(p, (v.x, v.y)) <= v.size / 2 + s.width / 2 and via_on_layer(v, s.layer) for v in vias.get(s.net_id, ())) or not any(
+                pad_has_copper(q) and s.layer in q.layers and min(point_depth_in_pad(*e, q), point_depth_in_pad(*p, q)) > AT_BOUND for q in pcb.pads_by_net.get(s.net_id, ())):
+            continue
+        del free[id(s)]
+        pcb.segments[i] = t = Segment(*far, *p, s.width, s.layer, s.net_id)
+        t.locked, free[id(t)], n = s.locked, t, n + 1
+    if n:
+        pcb._foreign_seg_arr_cache = None
+    return n
+
+
 def to_middles(pcb, config, nets, free, least=0.0, over=True):
     """EACH TRACK ENDS IN THE MIDDLE of the pad or the via it goes to. An end of a track of FREE {id: the track}, of one of the NETS, that stands in the copper of
     a pad or a via of its net beside its middle is taken there, the first way that is clear: the track itself drawn on (or cut back) where it runs at the middle; the
@@ -252,7 +300,7 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
     track's branch, and stays, and so does one within LEAST mm of the middle; for one within MIDDLE_NEAR of it no piece is led on. In a via, whose very middle KiCad
     asks for, every end is taken there, and the corner of a track that only passes gets a piece to it. Not OVER: no track is moved over (one of a pair, whose
     distance from the other it would change), and none where that would cut a pour in two. What other copper of the net touches a track that goes, it touches the one
-    that comes, and a net less joined than it was keeps its tracks."""
+    that comes, and a net less joined than it was keeps its tracks. No end goes to a pad's middle that stands in the ring of a window (out_of_windows)."""
     import eight_ways
     from check_connected import check_net_connectivity
     from check_drc import point_depth_in_pad, point_to_pad_distance, segment_to_pad_copper_distance
@@ -263,6 +311,7 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
     from pour_guard import PourSplitCheck
     in_it = ASIDE + AT_BOUND                        # (how near to a pad's middle an end is as good as in it)
     clears, base = track_clears_fn(pcb, config, config.clearance, config.net_clearances, config.board_edge_clearance, AT_BOUND)
+    short = beside_windows(pcb)
     pours, tracks = PourSplitCheck(pcb, base, by_layer=True), lambda way, s: [Segment(*a, *b, s.width, s.layer, s.net_id) for a, b in zip(way, way[1:])]  # noqa: E731
     key = lambda x, y: (round(x, 3), round(y, 3))                                                           # noqa: E731
     ends = lambda s: ((s.start_x, s.start_y), (s.end_x, s.end_y))                                            # noqa: E731
@@ -323,6 +372,8 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
                 if not on or any(math.dist(e, c) <= max(in_it, least) for _out, c in on):
                     return None
                 c, near = min(on)[1], in_it
+                if short is not None and short(c, s) > AT_BOUND:
+                    return None
             for t in before(s, e):
                 s, e = t, beyond(t, e)
                 if math.dist(e, c) <= (near or AT_BOUND):
@@ -1346,6 +1397,7 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
         beside = {id(s): s for s in pcb.segments if s.net_id in paired and its(s)}
         asked, near = by_what_moved(had, pcb.segments)
         asked &= every
+    out_of_windows(pcb, every, {id(s): s for s in drawn()})
     pulled_ |= {s.net_id for s in pcb.segments if id(s) not in old}
     if pulled_:
         cut_tails(pcb, pulled_, {id(s): s for s in drawn()})
