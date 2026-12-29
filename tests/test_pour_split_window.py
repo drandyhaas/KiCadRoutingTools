@@ -61,7 +61,11 @@ What must hold:
  14. KiCad itself (where kicad-cli is installed), least width 0.1 and 0.2, a
      short neck at a track's round end and one 4 mm long, 8 um and 3 um below
      the least width and 12 above it: asked layer by layer the check passes no
-     neck that KiCad's fill has not, and those 12 um above it both have.
+     neck that KiCad's fill has not, and those 12 um above it both have;
+ 15. a custom pad whose outline crosses itself -- a power transistor's drain
+     tab, by some um where the outline runs into a round corner -- is read
+     whole, with its second shape. The union of the two as drawn is refused by
+     the geometry library, and the route pass ended with nothing laid.
 Check 1 fails on a check without the wider read (it answers no split).
 
     python3 tests/test_pour_split_window.py
@@ -269,7 +273,19 @@ def main():
         print('     (no kicad-cli here: KiCad is not asked)')
     check("14. by layer the check passes no neck that KiCad's fill has not, and both have one 12 um above the least width",
           all(k or not we for we, k in said.values()) and all(v == (True, True) for q, v in said.items() if q[2] > 0), f"(the check, KiCad): {said}")
-    print(f"{19 - len(fails)}/19 checks passed")
+    from pour_guard import _pad_shape
+    tab, dot = _pad('Q1', (0.0, 0.0)), [(0.0025, 0.0), (0.0, 0.0025), (-0.0025, 0.0), (0.0, -0.0025)]
+    tab.shape, tab.size_x, tab.size_y, tab.drill, tab.pad_type = 'custom', 10.2, 8.05, 0.0, 'smd'
+    tab.polygons = [[(5.05, 2.68), (5.1, 2.68), (5.1, 4.0), (-5.1, 4.0), (-5.1, 2.55), (-4.2, 2.55), (-4.2, -0.25), (-4.9, -0.25), (-4.9, -4.05), (4.9, -4.05), (4.9, -0.25),
+                     (4.2, -0.25), (4.2, 2.55), (5.05, 2.55), (5.0962, 2.5807), (5.1, 2.6), (5.1, 2.58), (5.05, 2.68), (5.0147, 2.6652), (5.0, 2.63), (5.0147, 2.5945), (5.05, 2.58)], dot]
+    try:
+        got = _pad_shape(tab)
+        said = f"{got.area:.2f} mm2, {'valid' if got.is_valid else 'not valid'}"
+    except Exception as e:                                                       # noqa: BLE001  (what ended the route pass)
+        got, said = None, f"{type(e).__name__}: {e}"
+    # (10.2 x 1.45 of the tab's head, 8.4 x 2.8 of its neck, 9.8 x 3.8 of its foot)
+    check("15. a pad whose outline crosses itself is read whole", got is not None and got.is_valid and abs(got.area - 75.55) < 0.1, said)
+    print(f"{20 - len(fails)}/20 checks passed")
     return 1 if fails else 0
 
 

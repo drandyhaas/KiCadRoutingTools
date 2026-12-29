@@ -4676,17 +4676,21 @@ def _pad_copper_geometry(pad):
     ``shape`` grown by ``radius``. (None, 0.0) for a pad with no shape."""
     from shapely.geometry import LineString, Point, Polygon
     from shapely.ops import unary_union
+    from shapely.validation import make_valid
     from check_drc import _pad_copper_core
+    from geometry_utils import areal_parts
     polys, r = _pad_copper_core(pad)
     parts = []
     for poly in polys:
         pts = list(dict.fromkeys((float(x), float(y)) for x, y in poly))
         if len(pts) == 1:
             parts.append(Point(pts[0]))
-        elif len(pts) == 2 or Polygon(pts).area <= 1e-12:
+        elif len(pts) == 2 or Polygon(pts).convex_hull.area <= 1e-12:
             parts.append(LineString(pts))
         else:
-            parts.append(Polygon(pts))
+            shape = Polygon(pts)
+            # (a custom pad's outline may cross itself: all of it is copper, as KiCad fills it, and a union of such a shape fails)
+            parts += [shape] if shape.is_valid else areal_parts(make_valid(shape))
     if not parts:
         return None, 0.0
     return (parts[0] if len(parts) == 1 else unary_union(parts)), r
