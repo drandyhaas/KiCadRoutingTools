@@ -490,26 +490,14 @@ def _back_for_the_pours(board, before, pairs):
 
 def _takes(board, net_ids, input_file=None):
     """{net id: {the index of a pad in the net's: mm}}: the pads of NET_IDS a current runs through, and the widest track each takes, its
-    short side: no capacitor's, no larger resistor's, LED's or test point's, nor one of a pin that draws none
+    short side: where the part can carry one (small_supplies' reading of the circuit: `carries`), but no pin's that draws none
     (power_paths.pads_without_current)"""
-    import _placer_path  # noqa: F401  (placement lives in py_placer/)
-    from placement.groups import is_decoupling_cap
-    from placement.roles import infer_role
     from power_paths import pads_without_current
-    from small_supplies import LINK_OHMS, ohms
-    names, carries = [board.nets[i].name for i in sorted(net_ids)], {}
+    from small_supplies import stands_on
+    names, stands = [board.nets[i].name for i in sorted(net_ids)], stands_on(board)
     none = pads_without_current(board, names, names, input_file=input_file) if names else {}
-
-    def carrying(ref):
-        if ref not in carries:
-            fp = board.footprints.get(ref)
-            role = infer_role(fp, ref, None)['role'] if fp else None
-            r = ohms(fp.value) if role == 'resistor' else 0.0
-            carries[ref] = bool(role) and not is_decoupling_cap(fp, ref) and role not in (
-                'led', 'test point', 'crystal') and r is not None and r <= LINK_OHMS
-        return carries[ref]
     return {i: {k: min(p.size_x, p.size_y) for k, p in enumerate(board.pads_by_net.get(i) or ())
-                if carrying(p.component_ref) and (p.component_ref, p.pad_number) not in none.get(board.nets[i].name, {})} for i in net_ids}
+                if stands.carries(p) and (p.component_ref, p.pad_number) not in none.get(board.nets[i].name, {})} for i in net_ids}
 
 
 def one_part_brings(board, net_ids, input_file=None, takes=None):

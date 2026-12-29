@@ -10,7 +10,9 @@ at it, or at a signal's.
 1. HOW WIDE A TRACK CAN BE OF USE (rail_widths.useful_widths): what the pads on the side that takes less take, each its short
    side, up to the 3 mm where the table of widths ends. The trunk before a fork takes both branches, but no more than one part
    can bring in; a capacitor's and a pull-up's pad take none, so the way to one alone is of no use; a pour takes any, and a
-   track inside one of its net is left out;
+   track inside one of its net is left out. WHO CARRIES A CURRENT is told by the circuit and not by the first letter of a
+   reference: a fuse called R11, plugs called X4, CN1 and CON1, a net tie, the resistor a current is measured by, a pin PVIN
+   typed as an input; and no capacitor array called CN3, no gate of a transistor whose source does;
 2. such a line is drawn that wide, though 0.3 was asked, a supply's of a wide class too, and no signal's is; a load's line of
    a wide class keeps to that, and a net whose current is on record, but one of 5 A and more, where the table of widths ends;
 3. where a signal ends beside it, it is narrow for that spot and wide on both sides of it, and check_drc finds nothing.
@@ -111,9 +113,30 @@ def useful(b, td, name='u'):
     return {(p.nets[s.net_id].name, round(min(s.start_x, s.end_x), 1), round(min(s.start_y, s.end_y), 1)): round(use[id(s)], 3) if id(s) in use else None for s in p.segments}
 
 
+def brought(td, ref, value, far, pins=None):
+    """mm one part brings to VBUS, which joins a plug's pad of 3 mm to a part of pads of 2: REF, VALUE, its other pad on FAR; PINS: {pad: (name, type)}"""
+    b = RoutingBoard(w=40, h=30)
+    b.pad('J1', 5, 15, 'VBUS', sx=3.0, sy=3.0)
+    two(b, ref, 25, 15, 'VBUS', far, value, size=2.0, apart=4.0)
+    for number, (name, kind) in (pins or {}).items():
+        old = f'(pad "{number}" smd rect'
+        i = b.items[-1].index(old)
+        j = b.items[-1].index('(net ', i)
+        b.items[-1] = b.items[-1][:j] + f'(pinfunction "{name}") (pintype "{kind}") ' + b.items[-1][j:]
+    p = parsed(written(b, td, 'who'))
+    return round(rw.one_part_brings(p, [i for i, n in p.nets.items() if n.name == 'VBUS']).popitem()[1], 3)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='wider_') as td:
         # 1
+        for ref, value, far, pins, mm in (('R11', '30A FUSE', 'BAT', None, 2.0), ('X4', 'DS1023-2x14', 'GND', None, 2.0), ('CN1', 'XT60PW-M', 'GND', None, 2.0),
+                                          ('CON1', 'POWER JACK', 'GND', None, 2.0), ('NT1', 'Net-Tie_2', 'VOUT', None, 2.0), ('R7', '0R01', 'SENSE', None, 2.0),
+                                          ('Q1', 'FET', 'LOAD', {1: ('S', 'passive'), 2: ('D', 'passive')}, 2.0), ('U1', 'BUCK', 'EN', {1: ('PVIN', 'input'), 2: ('EN', 'input')}, 2.0),
+                                          ('Q1', 'FET', 'LOAD', {1: ('G', 'input'), 2: ('D', 'passive')}, 0.0), ('CN3', '0.1uF', 'GND', None, 0.0),
+                                          ('R3', '10k', 'EN', None, 0.0), ('R4', 'R330', 'LED', None, 0.0), ('U1', 'BUCK', 'OUT', {1: ('EN', 'input'), 2: ('VOUT', 'power_out')}, 0.0)):
+            got = brought(td, ref, value, far, pins)
+            ok(got == mm, f"1. {ref} {value}{' by its pin ' + pins[1][0] if pins else ''} {'takes a track of 2 mm' if mm else 'takes none'} -- {got}")
         got = useful(line(), td)
         ok(got == {('VBUS', 5.0, 15.0): 2.0}, f'1. between pads 2 and 3 mm across: 2 -- {got}')
         got = useful(line(left=5.0, right=8.0), td)

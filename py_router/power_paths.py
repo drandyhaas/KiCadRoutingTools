@@ -18,6 +18,7 @@ current.
 
 from __future__ import annotations
 
+import re
 import warnings
 from dataclasses import dataclass
 from typing import Dict, List, Set, Optional, Tuple
@@ -128,9 +129,11 @@ def _auto_classify_component(ref: str, fp: Footprint, pcb_data: PCBData) -> Comp
                 return ComponentRole.SHUNT
         return ComponentRole.UNKNOWN  # Could be series cap, needs analysis
 
-    # Resistors - usually shunts (pull-ups) unless in series power path
+    # Resistors - usually shunts (pull-ups), unless it is a fuse or one a
+    # current is measured by
     if ref_upper.startswith('R') and len(ref) > 1 and ref[1].isdigit():
-        return ComponentRole.SHUNT  # Default to shunt, AI can override
+        from small_supplies import passes_on
+        return ComponentRole.PASS_THROUGH if passes_on(fp) else ComponentRole.SHUNT  # AI can override
 
     # Inductors - pass-through in power path
     if ref_upper.startswith('L') and len(ref) > 1 and ref[1].isdigit():
@@ -728,6 +731,14 @@ def get_power_net_recommendations(pcb_data: PCBData,
 SIGNAL_PINTYPES = frozenset({'input', 'output', 'bidirectional', 'tri_state',
                              'open_collector', 'open_emitter'})
 _TERMINAL_FUNCTIONS = ('IN', 'VIN', 'INPUT', 'OUT', 'VOUT', 'OUTPUT')
+_FED_BY = re.compile(r'(?:[PAS]?VIN|VI|VS|VM|VPP|V?BAT)\d?|V[+-]')
+
+
+def fed_by(pinfunction: str) -> bool:
+    """Is it the pin a chip, a driver or an amplifier is fed by (PVIN, VS, V+,
+    BAT), whatever type its symbol gives it? KiCad's number behind the name is
+    not read (VIN_3)."""
+    return bool(_FED_BY.fullmatch(re.sub(r'_\d+$', '', (pinfunction or '').strip().upper())))
 
 
 def pad_is_signal_pin(pinfunction: str, pintype: str) -> bool:
@@ -742,7 +753,8 @@ def pad_is_signal_pin(pinfunction: str, pintype: str) -> bool:
     fn = (pinfunction or '').strip().upper()
     return not (_is_supply_pad(pinfunction, pintype)
                 or fn.startswith(_GROUND_PIN_PREFIXES)
-                or fn in _TERMINAL_FUNCTIONS)
+                or fn in _TERMINAL_FUNCTIONS
+                or fed_by(fn))
 
 
 def nets_that_may_carry_current(components: Dict[str, ComponentInfo],

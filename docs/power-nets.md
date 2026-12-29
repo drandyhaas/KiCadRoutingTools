@@ -233,12 +233,14 @@ as wide as its short side, so a track is never wider than the side that takes le
 pads of the one part that brings the current, nor than 3 mm, where [the table of
 widths](#track-width-guidelines-ipc-2221) ends and a pour is the copper for it
 (`rail_widths.useful_widths`). A capacitor's pad takes none, nor a pull-up's, an LED's, a test
-point's, or a pin that [carries no current](#trunk-first-pads-that-carry-no-current); a pour of the
-net takes any. So the line from a power socket to its fuse becomes as wide as the socket's pin, and
-the one to a sensor's supply pin stays at that pin's width. Along a line of tracks the width changes
-only where that saves at least four squares of copper, 2 mV at one ampere: drawn as wide as its room
-is everywhere it would look like beads on a string, and a short wide piece between two narrow ones
-takes next to nothing off the drop.
+point's, a transistor's gate, or a pin that [carries no
+current](#trunk-first-pads-that-carry-no-current); a pour of the net takes any. What a part is the
+circuit says, not the first letter of its reference: a plug may be called X4 or CN1. So the line
+from a power socket to its fuse becomes as wide as the socket's pin, and the one to a sensor's
+supply pin stays at that pin's width. Along a line of tracks the width changes only where that saves
+at least four squares of copper, 2 mV at one ampere: drawn as wide as its room is everywhere it
+would look like beads on a string, and a short wide piece between two narrow ones takes next to
+nothing off the drop.
 
 Two kinds keep to the width the board gives them: a load's line of a net class wider than the
 Default class, and a net whose current is on record, up to 5 A, where the table ends. A supply's
@@ -309,15 +311,17 @@ re-exports -- one source, no second heuristic):
 When unsure, a pad carries current. A pad carries none only when the analysis
 says so: a SHUNT part (a resistor, a filter cap) whose other nets carry no
 current; a pin the board types as a signal pin (an `input`, `output`,
-`bidirectional` ... pintype whose pin function names no supply or ground); or a
-pad of a part the agent classified whose named nets leave it out. A pad with no
-pin metadata, a pass-through or an unknown part always carries current, and so
-does a pull-up to such a pad. On a board with no pin metadata the automatic
-classification therefore decides little; the skill's classification decides
-the rest: its last step records it in the board's records (`power_roles` and
-`net_current_ma` in `kicad_routing_tools`, carried down a chain by the
-project copy), and every route step reads it. Each judged pad is named in the
-log: `Power trunk first: N pad(s) carry no current ...`.
+`bidirectional` ... pintype whose pin function names no supply or ground: PVIN,
+VS, V+ and BAT do); or a pad of a part the agent classified whose named nets
+leave it out. A pad with no pin metadata, a pass-through (a fuse called R11
+too, and the resistor of an ohm and less a current is measured by) or an
+unknown part always carries current, and so does a pull-up to such a pad. On a
+board with no pin metadata the automatic classification therefore decides
+little; the skill's classification decides the rest: its last step records it
+in the board's records (`power_roles` and `net_current_ma` in
+`kicad_routing_tools`, carried down a chain by the project copy), and every
+route step reads it. Each judged pad is named in the log: `Power trunk first: N
+pad(s) carry no current ...`.
 
 ## No Tracks Beside a Pour
 

@@ -82,6 +82,12 @@ def ohms(value):
     return plain
 
 
+def passes_on(fp):
+    """is FP, whose reference calls it a resistor, a fuse (`30A FUSE`), or one a current is measured by: of LINK_OHMS and less, but not the 0 ohms
+    of an option? What comes in at the one end then goes out at the other. (R330 alone says nothing: a third of an ohm to one, an LED's 330 to the next)"""
+    return 'fuse' in f'{fp.value} {fp.footprint_name}'.lower() or 0 < (ohms(fp.value) or 0) <= LINK_OHMS and not re.fullmatch(r'R[1-9]\d\d', str(fp.value).strip())
+
+
 def farads(value):
     """The capacitance a part's value names, in farads (`4u7`, `10uF/25V`, `0.1 uF`, `T47u`), or None"""
     v = re.sub('[µμ]', 'u', str(value or '').replace(',', '.'))
@@ -94,6 +100,8 @@ _SERIES = re.compile(r'(?:F|FU|FB|L)\d')
 #: What is a battery, by its reference or by its value and package, and what is a relay.
 _BATTERY = re.compile(r'(?:BT|BAT)\d'), re.compile(r'batter|18650|26650|14500|li-?po|\bcr20\d\d|\bcr123|coin.?cell', re.I)
 _RELAY = re.compile(r'K\d'), re.compile('relay', re.I)
+#: A bridge rectifier by its value or its package, where its pins do not say + and -.
+_BRIDGE = re.compile(r'diode.?bridge|bridge.?rect|(?<![A-Za-z\d])(?:MB\d{1,2}[SMF]|DF\d{2,3}S?\d?|KBP\d+|GBU\d+|ABS\d+)(?![A-Za-z])', re.I)
 
 #: What is a plug by its reference, where nothing else tells it, and the name of a line at radio frequency or of a field bus.
 _PLUG = re.compile(r'(?:P|CN|CON|CONN|TB)\d')
@@ -131,6 +139,7 @@ class _Stands:
       'series'  a fuse, a bead, a coil, a current sensor by its pins (IP+ and IP-, or IN+ and IN- with two pads and more each)
       'link'    a diode, a jumper, a switch, a resistor of LINK_OHMS and less, a plug of two nets neither of which is a ground (what
                 enters at one leaves at the other: a switch on wires, a fuse in its holder)
+      'bridge'  a bridge rectifier, between all four of its nets; + and -, where its pins have those names, are a 'battery's poles
       'relay'   its coil or its contacts
       'load'    any other part of two nets at most: a motor, a buzzer
       'chip'    any other
@@ -161,6 +170,21 @@ class _Stands:
             kind = 'battery'
         return kind, far, here
 
+    def carries(self, pad):
+        """can a supply's or a load's current run through PAD of its part? Not through a capacitor's, a larger resistor's, an LED's, a test point's, nor a
+        transistor's gate; through a net tie's it does, though the tie stands beside the net for all that tells one by its parts"""
+        from placement.roles import pin_function_name
+        ref = pad.component_ref
+        if ref not in self.role or self.role[ref] == 'capacitor':
+            return False
+        part, kind = self._part(ref), self.way(ref, pad.net_id)[0]
+        if part.tie:
+            return True
+        if kind == 'gate':
+            name = pin_function_name(pad)
+            return name[0] not in 'BG' if name[:1].isalpha() else len(part.pads) > 3 or str(pad.pad_number) != '1'
+        return kind not in (None, 'signal')
+
     def _part(self, ref):
         """what is the same on every net of part REF"""
         from types import SimpleNamespace
@@ -170,7 +194,8 @@ class _Stands:
         from placement.roles import pin_function_name
         if ref not in self.parts:
             fp, role, on, by_name = self.pcb.footprints[ref], self.role[ref], {}, {}
-            pads, words, fuse = copper_pads(fp.pads), f'{fp.value} {fp.footprint_name}', 'fuse' in str(fp.value).lower()
+            pads, words = copper_pads(fp.pads), f'{fp.value} {fp.footprint_name}'
+            fuse, tie = 'fuse' in words.lower(), bool(_TIE.search(f'{ref} {words}'))
             for p in pads:
                 on.setdefault(p.net_id, []).append(p)
                 by_name.setdefault(pin_function_name(p), []).append(p)
@@ -178,10 +203,13 @@ class _Stands:
             through = [q for name, q in by_name.items() if name in ('IP+', 'IP-') or name in ('IN+', 'IN-') and min(len(by_name.get(n, ())) for n in ('IN+', 'IN-')) > 1]
             r = ohms(fp.value) if role == 'resistor' and not fuse else 0.0
             self.parts[ref] = SimpleNamespace(
-                pads=pads, on=on, words=words, fuse=fuse, jumper=_JUMPER.match(ref) or 'jumper' in words.lower(),
-                beside=role == 'test point' or is_decoupling_cap(fp, ref) or r is not None and r > PULL_OHMS or bool(_TIE.search(f'{ref} {words}')),
-                signal=r is None or r > LINK_OHMS or role == 'led' or role == 'crystal' and called_a_clock(ref, fp) or an_antenna(ref, fp) or a_coax_socket(ref, fp),
+                pads=pads, on=on, words=words, fuse=fuse, tie=tie, jumper=_JUMPER.match(ref) or 'jumper' in words.lower(),
+                beside=role == 'test point' or is_decoupling_cap(fp, ref) or r is not None and r > PULL_OHMS or tie,
+                signal=r is None or r > LINK_OHMS or role == 'led' or role == 'crystal' and called_a_clock(ref, fp) or an_antenna(ref, fp)
+                or len(self.nets_of[ref]) < 3 and a_coax_socket(ref, fp),
                 kinds={pin_function_name(p).rstrip('0123456789') for p in fp.pads} - {''}, through={p.net_id for q in through for p in q})
+            it = self.parts[ref]
+            it.bridge = role == 'diode' and len(self.nets_of[ref]) == 4 and ({'+', '-'} <= it.kinds or bool(_BRIDGE.search(words)))
         return self.parts[ref]
 
     def _by_the_board(self, ref, i):
@@ -192,6 +220,8 @@ class _Stands:
             return None, far, here
         if part.signal:
             return 'signal', far, here
+        if part.bridge:
+            return 'battery' if pin_function_name(here[0]) in ('+', '-') else 'bridge', far, here
         if len(far) <= 2 and (_BATTERY[0].match(ref) or _BATTERY[1].search(words)):
             return 'battery', far, here
         # (an X that nothing calls a crystal is a terminal, as the standard of references has it)
@@ -211,6 +241,15 @@ class _Stands:
         if len(far) <= 1 and (role in ('diode', 'resistor') or kinds == {'A', 'K'}) or len(far) <= 2 and (role == 'switch' or jumper):
             return 'link', far, here
         return ('chip' if len(far) > 1 else 'load'), far, here
+
+
+def stands_on(pcb, grounds=None):
+    """_Stands of PCB, whose GROUNDS (net names) are the board's where the caller does not know them"""
+    import _placer_path  # noqa: F401  (placement lives in py_placer/)
+    from list_nets import board_grounds
+    from placement.roles import infer_role
+    grounds = set(board_grounds(pcb) if grounds is None else grounds)
+    return _Stands(pcb, {ref: infer_role(fp, ref, None)['role'] for ref, fp in pcb.footprints.items()}, {i for i, n in pcb.nets.items() if n.name in grounds})
 
 
 def _sources(pcb, supplies, leave, legs, stands, says, signal, lines=True):
@@ -275,8 +314,8 @@ def _feeds(pcb, supplies, leave, stands, says, gives, named):
                 said = {says(p) for p in here}
                 told |= True in said or kind == 'battery' or bool(far) and role[ref] == 'unknown'
                 (against if False in said and kind == 'plug' else brings).append(ref)
-            elif kind == 'series':
-                sure += [(ref, j) for j in far - ground] if len(far) == 1 else []
+            elif kind in ('series', 'bridge'):
+                sure += [(ref, j) for j in sorted(far - ground)] if len(far) == 1 or kind == 'bridge' else []
             elif kind in ('channel', 'link') and role[ref] != 'resistor':
                 (sure if stands.recorded.get(ref) == 'pass_through' else maybe).extend((ref, j) for j in sorted(far - ground))
             elif kind == 'chip':
@@ -419,8 +458,8 @@ def small_supplies(pcb, signs, roles, legs=frozenset()):
     from net_queries import is_power_net_name, is_supply_pinfunction, is_supply_pintype
     from placement.grouping import CONNECTOR_ROLES, _NOT_RAIL, _RAIL_WORDS, owns_decaps, reads_as_rail
     from placement.groups import chip_refs, is_decoupling_cap, regulator_owners
-    from placement.roles import _TRANSISTOR_PINS, infer_role, pin_function_name
-    from power_paths import _is_supply_pad
+    from placement.roles import _TRANSISTOR_PINS, pin_function_name
+    from power_paths import _is_supply_pad, fed_by
 
     def fn(p):
         return re.sub(r'[~{}]', '', pin_function_name(p))
@@ -446,15 +485,17 @@ def small_supplies(pcb, signs, roles, legs=frozenset()):
     def gives(p):
         return 'power_out' in (p.pintype or '').split('+') or bool(says(p)) and 'OUT' in fn(p)
     out, taken, leave = {}, {}, {*roles, *(n['net'] for n in converters.nodes(pcb))}
-    ground = {i for i, n in pcb.nets.items() if n.name in signs.grounds}
-    role = {ref: infer_role(fp, ref, None)['role'] for ref, fp in pcb.footprints.items()}
+    stands = stands_on(pcb, signs.grounds)
+    ground, role = stands.ground, stands.role
     # (the pins placement.floorplan.supply_pins names, one sign for all of a chip: that module alone would add 5 MB to a process
     # that then waits for its steps)
     regulators, on_caps = regulator_owners(pcb), {p.net_id for ref, fp in pcb.footprints.items() if is_decoupling_cap(fp, ref) for p in fp.pads}
     for ref in sorted(chip_refs(pcb)):
         pins = [p for p in copper_pads(pcb.footprints[ref].pads) if p.net_id > 0 and p.net_name not in signs.grounds] if owns_decaps(pcb, ref) else []
         by_name = [p for p in pins if is_power_net_name(p.net_name) and p.net_id in on_caps]
-        pins = pins if ref in regulators else [p for p in pins if is_supply_pintype(p.pintype)] or [
+        # (a chip none of whose pins is typed as what feeds it is fed by the pin whose name says so: a regulator with its VIN typed as an input)
+        fed = [] if any('power_in' in (p.pintype or '') for p in pins) else [p for p in pins if fed_by(p.pinfunction)]
+        pins = pins if ref in regulators else [p for p in pins if is_supply_pintype(p.pintype) or p in fed] or [
             p for p in pins if is_supply_pinfunction(p.pinfunction)] or by_name
         for p in pins:
             if says(p) or says(p) is None and (named(pcb.nets[p.net_id]) if pins is by_name else not (fn(p) or p.pintype)):
@@ -501,7 +542,7 @@ def small_supplies(pcb, signs, roles, legs=frozenset()):
     # WHAT THE BOARD'S RECORD SAYS OF THEM GOES FIRST (circuit_record: an agent found it out), and then nothing is read off the parts
     lines, stages = (on_record(pcb, kind) for kind in ('supply_line', 'power_output'))
     by_record = lambda rows: {i: row['why'] for row in rows for i, n in pcb.nets.items() if n.name in row['nets'] and i not in ground}      # noqa: E731
-    stands, known = _Stands(pcb, role, ground), {i for i, n in pcb.nets.items() if n.name in out or roles.get(n.name, ('',))[0] == 'supply'}
+    known = {i for i, n in pcb.nets.items() if n.name in out or roles.get(n.name, ('',))[0] == 'supply'}
     sources = _sources(pcb, known, leave, legs, stands, says, signal, lines is None)
     known |= sources.keys()
     feeds, unsure = _feeds(pcb, known, leave, stands, says, gives, named) if lines is None else (

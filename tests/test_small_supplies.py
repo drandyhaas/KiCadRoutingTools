@@ -83,6 +83,10 @@ def fet(gate, source, drain):
         ('1', gate, 'G', 0, 0, 0.5, 0.5), ('2', source, 'S', 1, 0, 0.5, 0.5), ('3', drain, 'D', 2, 0, 0.5, 0.5)])
 
 
+def rectifier(value, plus, minus, one, two_, names=('', '', '', '')):
+    return part(ref('D'), 'Package_SO:synth', value, 20, 15, [(str(k + 1), net, name, k % 2, k // 2, 0.5, 0.5) for k, (net, name) in enumerate(zip((plus, minus, one, two_), names))])
+
+
 def rows():
     """[(net, whether it is a supply or an 'output', what stands on it, its parts)]; +3V3, held by a capacitor, feeds what is fed"""
     vdd = lambda net, *more: chip((net, 'VDDA', 'power_in'), *more)     # noqa: E731
@@ -95,6 +99,14 @@ def rows():
         ('PULLS', True, 'a pin, a capacitor, and a resistor that leads out to a signal', vdd('PULLS') + cap('PULLS') + res('PULLS', 'SDA', '4k7')
          + chip(('SDA', 'SDA', 'bidirectional'))),
         ('SENSED', False, 'a pin typed as power, a capacitor, a resistor to ground', chip(('SENSED', 'IPROPI', 'power_in')) + cap('SENSED') + res('SENSED', 'GND', '560R')),
+        ('TANK', True, 'behind a coil, the VIN of a regulator typed as an input', chip(('TANK', 'VIN', 'input'), ('VREGD', 'VOUT', 'power_out'), ('TANK', 'SHDN', 'input'))
+         + cap('TANK') + bridge('L', '+3V3', 'TANK', '10u')),
+        ('MAINS1', True, 'the alternating side of a rectifier in front of a supply, told by its value', rectifier('MB10S', '+3V3', 'GND', 'MAINS1', 'MAINS2')
+         + bridge('J', 'MAINS1', 'MAINS2')),
+        ('MAINS2', True, 'and the other wire of the two', ''),
+        ('RIPPLE', True, 'what a rectifier with a pin + feeds', rectifier('synth', 'RIPPLE', 'GND', 'WIND1', 'WIND2', '+-~~') + cap('RIPPLE')
+         + chip(('RIPPLE', '', ''))),
+        ('LINES1', False, 'the lines at a protection diode of four nets', rectifier('USBLC6', '+3V3', 'GND', 'LINES1', 'LINES2') + cap('LINES1', 'LINES2', '10n')),
         ('CORE', True, "a chip's own supply", chip(('CORE', 'VREG_VOUT', 'power_out'), ('CORE', 'DVDD', 'power_in'), ('CORE', 'DVDD')) + cap('CORE')),
         ('INPUT', False, 'a gate\'s input typed as power, with nothing to bring it any', chip(('INPUT', '2A', 'power_in')) + chip(('INPUT', 'PWML0', 'input'))
          + two(ref('TP'), 'TestPoint:synth', 'TP', 20, 15, 'INPUT', 'INPUT')),
@@ -232,7 +244,7 @@ def main():
         said = 'output' if net in a['outputs'] else net in a['supplies']
         ok(f"1. {net}: {what}{'' if yes else ': none'}", said == yes, a['outputs'].get(net) or a['supplies'].get(net, ''))
     ok('1. in series: the lines of that kind and no other', {n for n in signs.feeds if n != 'JACK'} == {
-        'FRONT', 'OUTSIDE', 'INSIDE', 'SUNNY', 'GUARDED', 'METERED', 'GAUGED', 'CHOSEN', 'POSTED', 'WIRED'}, str(signs.feeds))
+        'FRONT', 'OUTSIDE', 'INSIDE', 'SUNNY', 'GUARDED', 'METERED', 'GAUGED', 'CHOSEN', 'POSTED', 'WIRED', 'MAINS1', 'MAINS2'}, str(signs.feeds))
     ok('1. not sure, and named with what speaks against it', set(signs.unsure) >= {'EITHER'} and re.fullmatch(
         r'D\d+ leads to \+3V3, but U\d+ stands on it', signs.unsure['EITHER']), str(signs.unsure))
     supplies, outputs = ({n for n, yes, _w, _p in table if yes == kind} for kind in (True, 'output'))

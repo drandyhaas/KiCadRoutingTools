@@ -532,9 +532,18 @@ def is_decoupling_cap(fp, ref: str) -> bool:
     twins `C3` .. `C16` were the board's decaps.
     """
     from .part_class import unqualified_ref
-    if fp is None or unqualified_ref(ref)[:1].upper() != 'C':
+    ref = unqualified_ref(ref)
+    if fp is None or ref[:1].upper() != 'C' or not _CAPACITOR_REF.match(ref) and not (
+            _FARADS.search(str(fp.value or '')) or _CAPACITOR_LAND.search(fp.footprint_name or '')):
         return False
     return len({p.net_id for p in fp.pads if p.net_id > 0}) == 2
+
+
+#: C and a number, or a name that says it. A C and other letters is a plug's as often (CN1, CON1, CONN2, CAN1, CH4): of such a part the value or
+#: the land pattern has to say that it is a capacitor.
+_CAPACITOR_REF = re.compile(r'C(?:AP[A-Za-z]*)?(?:[\d_,.]|$)|CAP', re.I)
+_FARADS = re.compile(r'(?<![\w.])\d*[.,]?\d+\s?[pnuµμ]F?(?![A-Za-z])')
+_CAPACITOR_LAND = re.compile(r'(?:^|[:_\-])CP?_|(?:^|[:_\-])CAP|capacitor', re.I)
 
 
 def decap_population(pcb_data) -> Dict[str, Tuple[Tuple[int, ...], List[str]]]:

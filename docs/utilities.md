@@ -3885,30 +3885,31 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
 - **A supply**, by its name (`+3V3`, `VDD_CORE`; not `VBUS_EN`), by power pins
   (`power_in`/`power_out`) of two or more parts, or by its parts: from 6 pads
   on, a capacitor to a ground and one sign more. The sign is a supply pin, by
-  its type or its function; three more capacitors, or one more where no pin is
-  a signal's; a coil or a ferrite bead to another net; or as many pads as
-  designers pour a supply from (17 on four layers, 10 on six, 6 on eight),
-  below ten of them three on one part. A smaller net, from 3 pads on, is one
-  when a supply's current runs through it (`small_supplies.py`): when something
-  brings it -- a coil, a bead, a fuse, a diode, a jumper, a switch, a
-  transistor, a connector, a chip's output, a resistor of one ohm at most --
-  and a chip's supply pin takes it, or two capacitors hold it and another such
-  part passes it on. A larger resistor brings none: what is behind it is a
-  filtered or measured signal, or takes next to nothing. So is the line in
-  front of a supply, from 2 pads on: a net a fuse, a bead, a coil or a current
-  sensor joins to one, and a net a diode, a jumper, a switch or a transistor
-  joins to one (never a resistor), where a connector, a battery or the next
-  such part brings the current and nothing on it is a signal's (a chip's pin, a
-  gate, a larger resistor, an LED, a keyboard's row). One that has both stays
-  at a signal's width, and `autoroute.py` names it. And one part, or the name,
-  can give a supply away from 2 pads on: a battery's pole; a socket's supply
-  pin (`VBUS`) with something that takes it; a capacitor of 4.7 uF and more to
-  a ground behind a terminal or a part in series, with nothing of a signal's on
-  the net; a name that begins with a `+` or a voltage (`5V0_SYS`, `3V3_FFC`;
-  `A15_5V` is a signal at that level), or that is a supply's as a whole
-  (`VSYS`, `SERVO_PWR`) between two parts that carry a current. A net with a
-  signal's name of its own is none (`CORE_EN`; `Net-(U1-EN)` is a name KiCad
-  makes of a pin), nor is a leg of a differential pair.
+  its type or its function; three more capacitors, or one more where no pin is a
+  signal's; a coil or a ferrite bead to another net; or as many pads as
+  designers pour a supply from (17 on four layers, 10 on six, 6 on eight), below
+  ten of them three on one part. A smaller net, from 3 pads on, is one when a
+  supply's current runs through it (`small_supplies.py`): when something brings
+  it -- a coil, a bead, a fuse, a diode, a jumper, a switch, a transistor, a
+  connector, a chip's output, a resistor of one ohm at most -- and a chip's
+  supply pin takes it, or two capacitors hold it and another such part passes it
+  on. A larger resistor brings none: what is behind it is a filtered or measured
+  signal, or takes next to nothing. So is the line in front of a supply, from 2
+  pads on: a net a fuse, a bead, a coil, a current sensor or a bridge rectifier
+  joins to one, and a net a diode, a jumper, a switch or a transistor joins to
+  one (never a resistor), where a connector, a battery or the next such part
+  brings the current and nothing on it is a signal's (a chip's pin, a gate, a
+  larger resistor, an LED, a keyboard's row). One that has both stays at a
+  signal's width, and `autoroute.py` names it. And one part, or the name, can
+  give a supply away from 2 pads on: a battery's pole, a rectifier's `+`; a
+  socket's supply pin (`VBUS`) with something that takes it; a capacitor of 4.7
+  uF and more to a ground behind a terminal or a part in series, with nothing of
+  a signal's on the net; a name that begins with a `+` or a voltage (`5V0_SYS`,
+  `3V3_FFC`; `A15_5V` is a signal at that level), or that is a supply's as a
+  whole (`VSYS`, `SERVO_PWR`) between two parts that carry a current. A net with
+  a signal's name of its own is none (`CORE_EN`; `Net-(U1-EN)` is a name KiCad
+  makes of a pin, and `Net-(U12-VIN+)`, after one of a measuring amplifier's two
+  inputs, says nothing at all), nor is a leg of a differential pair.
 - **The output of a power stage** (`outputs`; no supply: it gets a supply's
   width and no pour): a motor's phase, a heater's line, a relay's contact. It
   is a net with a load on it -- a plug, a coil, a part of two nets of no known
