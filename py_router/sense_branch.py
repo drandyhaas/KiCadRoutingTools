@@ -276,14 +276,17 @@ def _touch(a, b, join) -> bool:
     overhang (_overhang_allowance; the contact slack otherwise). Judging an
     end instead flagged a 1 mm track that ends 0.025 mm past a 0.8 mm join pad
     and meets the member on the pad as a tap (and the run as tapped_by_run).
+    On a layer the join pad is not on, nothing is on the pad: a via in the pad
+    of a part on one face, and the tracks that leave it on the other, meet
+    under it and not on it.
     Items are ('pad', Pad) | ('seg', Segment) | ('via', Via)."""
     order = {'seg': 0, 'via': 1, 'pad': 2}
     if order[a[0]] > order[b[0]]:
         a, b = b, a
     (ka, ia), (kb, ib) = a, b
 
-    def off(x, y, half):
-        return not _in_pad(join, x, y, _overhang_allowance(join, half))
+    def off(x, y, half, layer=None):
+        return layer is not None and not _pad_on(join, layer) or not _in_pad(join, x, y, _overhang_allowance(join, half))
 
     if ka == 'seg' and kb == 'seg':
         if ia.layer != ib.layer:
@@ -297,7 +300,7 @@ def _touch(a, b, join) -> bool:
         # Two tracks crossing in an X have no end near the other, and KiCad
         # joins them all the same (its connectivity collides the shapes).
         half = max(ia.width, ib.width) / 2
-        return any(off(x, y, half) for x, y in zip(*_seg_seg_contacts(ia, ib)))
+        return any(off(x, y, half, ia.layer) for x, y in zip(*_seg_seg_contacts(ia, ib)))
     # A via has copper on its span only: a blind F.Cu-In1.Cu via never meets
     # B.Cu copper above or below it.
     if ka == 'via' and kb == 'via':
@@ -315,13 +318,13 @@ def _touch(a, b, join) -> bool:
         if math.hypot(px - ib.x, py - ib.y) > rv + rs + _EPS:
             return False
         k = rv / (rv + rs) if rv + rs > 0 else 0.5
-        return off(ib.x + (px - ib.x) * k, ib.y + (py - ib.y) * k, max(rv, rs))
+        return off(ib.x + (px - ib.x) * k, ib.y + (py - ib.y) * k, max(rv, rs), ia.layer)
     if ka == 'seg' and kb == 'pad':
         # Anywhere along the track, not only at its ends or the pad's centre:
         # a sense trace running across a same-net pad off-centre is joined to
         # it (KiCad's connectivity collides the shapes).
         hit, pt = _seg_meets_pad(ia, ib)
-        return hit and off(*pt, ia.width / 2)
+        return hit and off(*pt, ia.width / 2, ia.layer)
     if ka == 'via' and kb == 'pad':
         return off(ia.x, ia.y, ia.size / 2) and _via_meets_pad(ia, ib)
     return False
@@ -754,6 +757,7 @@ def pour_cut(pcb_data, net_id: int, layer: str, gap: float):
     if not off:
         return None
     return unary_union(off).difference(unary_union(joins)) if joins else unary_union(off)
+
 
 
 def report(pcb_data) -> None:
