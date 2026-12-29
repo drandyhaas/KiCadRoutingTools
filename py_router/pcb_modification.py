@@ -7325,14 +7325,17 @@ def keepout_clears_fn(pcb_data, config=None, clearance: float = 0.1, hair: float
     area that keeps it out (`track_keepouts`), by the run's clearance or the
     area's own? ``hair``: as `track_clears_fn` has it."""
     areas = track_keepouts(pcb_data, config) + (bare_openings(pcb_data) if hair else [])
+    lines, at_it = {}, 2e-5             # ({an area's number: its rings, prepared}; mm: a point this near to the margin is measured edge by edge)
 
     def keepout_clears(x1, y1, x2, y2, layer, w, net_id=None):
         if not areas:
             return True
+        import numpy as np
+        import shapely
         from obstacle_map import point_in_polygon, point_to_polygon_edge_distance
         from net_keepouts import binds as _nk_binds
         _nname = getattr(pcb_data.nets.get(net_id), 'name', '') if net_id is not None else ''
-        for rings, (kx0, ky0, kx1, ky1), kls, nko, kclr in areas:
+        for k, (rings, (kx0, ky0, kx1, ky1), kls, nko, kclr) in enumerate(areas):
             if not keepout_on_layer(kls, layer):
                 continue
             margin = (clearance if kclr is None else kclr) + w / 2.0 - hair
@@ -7341,20 +7344,25 @@ def keepout_clears_fn(pcb_data, config=None, clearance: float = 0.1, hair: float
             if (max(x1, x2) < kx0 - margin or min(x1, x2) > kx1 + margin or
                     max(y1, y2) < ky0 - margin or min(y1, y2) > ky1 + margin):
                 continue
+            if k not in lines:
+                lines[k] = shapely.multilinestrings([shapely.linestrings([*r, r[0]]) for r in rings])
+                shapely.prepare(lines[k])
+            # a point each 0.1 mm of the track; all on one side where none is near an edge
             n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.1) + 1)
-            for q in range(n + 1):
-                t = q / n
-                px, py = x1 + t * (x2 - x1), y1 + t * (y2 - y1)
-                if px < kx0 - margin or px > kx1 + margin or py < ky0 - margin or py > ky1 + margin:
-                    continue                # (as far from all of it as it asks)
-                inside = False
-                for ring in rings:          # even-odd: holes un-block
-                    if point_in_polygon(px, py, ring):
-                        inside = not inside
-                if inside:
+            t = np.arange(n + 1) / n
+            px, py = x1 + t * (x2 - x1), y1 + t * (y2 - y1)
+            one_side = True
+            if shapely.dwithin(lines[k], shapely.linestrings([[x1, y1], [x2, y2]]), margin + at_it):
+                points = shapely.points(px, py)
+                near = shapely.dwithin(lines[k], points, margin + at_it)
+                if shapely.dwithin(lines[k], points[near], margin - at_it).any() or any(
+                        point_to_polygon_edge_distance(x, y, ring) < margin
+                        for x, y in zip(px[near].tolist(), py[near].tolist()) for ring in rings):
                     return False
-                if any(point_to_polygon_edge_distance(px, py, ring) < margin
-                       for ring in rings):
+                one_side = margin > 0.06
+            for x, y in list(zip(px.tolist(), py.tolist()))[:1 if one_side else None]:
+                # even-odd: holes un-block
+                if sum(point_in_polygon(x, y, ring) for ring in rings) % 2:
                     return False
         return True
     return keepout_clears
