@@ -12,6 +12,7 @@ disagree about one board).
   planned through a slot beside its part was found to have no way only when it was laid.
 - standing_holes: how far a NEW via's centre keeps from the holes already on the board, where that is more than the copper
   round them asks: the one bar the polish places a plan's vias by and the audit holds them to.
+- hold_classes: the nets whose net class keeps them farther off than the step's one clearance, and their copper read so.
 - fan_via_at: the via the escape fanout lays under a part, stepped down the fab ladder where its plane pours could not
   pass between two of them."""
 import contextlib
@@ -57,6 +58,26 @@ def pad_more(p, clr):
     """how much more than the clearance `clr` pad p keeps another net's copper off (pad_ask). 0 for a pad that asks for
     no more than `clr`"""
     return max(0.0, pad_ask(p) - clr)
+
+
+def hold_classes(pcb, lanes, copper=False):
+    """{net id: mm} THE NETS WHOSE CLASS KEEPS THEM FARTHER OFF THAN THE STEP'S ONE CLEARANCE, `lanes` (net ids) left out: of the classes that count
+    (list_nets.classes_that_ask_more: they ask more than the board does of its ordinary nets) those that ask more than the run's. The step lays all its copper at one
+    clearance, its lanes' (autoroute.lanes_ask). What such a net asks beyond it its pads ask from here on, on the board as read, as their own clearance, which every
+    stage reads (pad_ask, and the router's own map); `copper`: and its tracks and vias stand wider by what they lack, for the stages that lay lanes past them"""
+    from list_nets import classes_that_ask_more
+    src, clr = getattr(pcb, 'source_path', None), _rules.active().clearance
+    nets = {i: n.name for i, n in pcb.nets.items() if n.name and len(n.pads) > 1}
+    of = {n: r['clearance'] for r in (classes_that_ask_more(src, nets) if src else {}).values() if r['clearance'] > clr + 1e-9 for n in r['nets']}
+    out = {i: of[n] for i, n in nets.items() if n in of and i not in lanes}
+    for i, mm in out.items():
+        for p in pcb.nets[i].pads:
+            p.local_clearance = max(p.local_clearance or 0.0, mm)
+    for its, wide in ((pcb.segments, 'width'), (pcb.vias, 'size')) if copper and out else ():
+        for x in its:
+            if x.net_id in out:
+                setattr(x, wide, getattr(x, wide) + 2 * (out[x.net_id] - clr))
+    return out
 
 
 def pad_off(pcb, p, clr):

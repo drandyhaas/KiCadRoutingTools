@@ -30,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+import board_rules  # noqa: E402
 import bus_events  # noqa: E402
 import eight_ways  # noqa: E402
 import held  # noqa: E402
@@ -38,6 +39,7 @@ import lattice_ends as FL  # noqa: E402
 import one_buses  # noqa: E402
 import one_layer  # noqa: E402
 import part_rows as PT  # noqa: E402
+import rules as rules_  # noqa: E402
 from lattice_ends import ORTH  # noqa: E402
 
 ALIGN_MM = 0.2      # JUDGEMENT: a lane leaving away from its target round the array, a via's worth every 5 mm
@@ -240,6 +242,44 @@ def told_whose(field, whose, names):
     import group_ends
     group_ends.lock(field, {u for its in told.values() for u, of in its.items() if len(of) > 1})
     return told
+
+
+def held_off(field, pcb, tracks, vias, held, keep):
+    """(tracks, vias, {net name: pieces gone}) THE DRAWN COPPER (`tracks`, `vias`, as it went to the board file `field`) LESS WHAT STANDS NEARER THAN A NET CLASS ASKS:
+    `held` {net id: mm}, the nets whose class asks more than the field's one clearance (board_rules.hold_classes), by the check the step is graded by. Of two pieces of
+    copper the one whose net asks more goes, of a piece beside a pad that piece: whole, from its pin on. The pin is left to the fan-out of its part and the route step,
+    which hold each net at its class. Nothing of a net of `keep` goes (net ids: the lanes', a pair's, a poured net's, whose drops are the step's to lay). Where the
+    check gives no verdict nothing goes: the grade of the lanes' board has the last word"""
+    import subprocess
+    import field_ties
+    import whole_route as wr
+    from coherent_nets import net_patterns
+    said, clr = field[:-len('.kicad_pcb')] + '.classes.json', rules_.active().clearance
+    if os.path.exists(said):
+        os.remove(said)             # (a round before this one's)
+    subprocess.run([sys.executable, os.path.join(HERE, '..', 'py_router', 'check_drc.py'), field, *wr.DRC_TOL, '--max-print', '0', '--json', said,
+                    '--nets', *net_patterns([pcb.nets[i].name for i in sorted(held)])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        with open(said, encoding='utf-8') as fh:
+            rows = [r for r in json.load(fh).get('items') or () if not r.get('accepted') and (r.get('required_mm') or 0.0) > clr + 1e-6]
+    except (OSError, ValueError):
+        print('  whether the field keeps the net classes was not told: check_drc gave nothing to read', flush=True)
+        return tracks, vias, {}
+    at = lambda *qs: frozenset((round(x, 3), round(y, 3)) for x, y in qs)       # noqa: E731
+    by = collections.defaultdict(list)          # {(net, its ends): [(a track or a via, its piece)]}
+    for piece in field_ties.pieces_of(tracks, vias):
+        for o in piece if piece[0]['net_id'] not in keep else ():
+            by[pcb.nets[o['net_id']].name, at((o['x'], o['y'])) if 'x' in o else at(o['start'], o['end'])].append((o, piece))
+    gone, told = set(), collections.Counter()
+    for r in rows:
+        locs = [at(*zip(v[::2], v[1::2])) for v in (r.get(k) or () for k in ('seg_loc', 'via_loc', 'loc1', 'loc2'))]
+        its = [t for n in (r.get('net1'), r.get('net2')) for q in locs for t in by.get((n, q), ())]
+        if not its or any(id(o) in gone for o, _p in its):
+            continue
+        o, piece = max(its, key=lambda t: (held.get(t[0]['net_id'], 0.0), t[0]['net_id']))
+        gone.update(id(x) for x in piece)
+        told[pcb.nets[o['net_id']].name] += 1
+    return [t for t in tracks if id(t) not in gone], [v for v in vias if id(v) not in gone], dict(told)
 
 
 def rows_shown(pcb, caps):
@@ -781,6 +821,9 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
     sref = ge.source_of(caps)
     caps = dict(sorted(caps.items(), key=lambda t: t[1]['st']['sref'] != sref))
     src_of = {bus: cap['st']['sref'] for bus, cap in caps.items()}
+    # (THE NETS OF A CLASS THAT ASKS MORE THAN THE FIELD'S ONE CLEARANCE: their pads ask it, and what is drawn of them nearer goes again, held_off)
+    lane_nets = {cap['st']['byname'][n_][1].name for cap in caps.values() for n_ in cap['st']['launch'] if n_ in cap['st']['byname']}
+    held_ = board_rules.hold_classes(Bp, {i_ for i_, n_ in Bp.nets.items() if n_.name in lane_nets})
     # (A ROW OF SMALL PARTS IS ONE PART HERE, in this model alone: whatever is handed on names the real ones)
     B0 = Bp
     Bp, caps, part_rows = rows_shown(Bp, caps)
@@ -1214,6 +1257,13 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
     if len(vias_) < n_was:
         print(f'  vias the board already carries at their sites, not laid again: {n_was - len(vias_)}')
     add_tracks_and_vias_to_pcb(bare2, fld, tracks, vias_, [], net_id_to_name={i: n.name for i, n in Bp.nets.items()})
+    if held_:
+        shutil.copyfile(bare2[:-10] + '.kicad_pro', fld[:-10] + '.kicad_pro')         # (the classes it is asked by)
+        tracks, vias_, off_c = held_off(fld, Bp, tracks, vias_, held_, {*nid.values(), *nid2.values(), *(z_.net_id for z_ in Bp.zones or ())})
+        if off_c:
+            print(f'  nearer than its net class asks, taken off the field, its pin left to the fan-out of its part and the route step: '
+                  + ', '.join(f'{n_} ({k_} piece{"s" * (k_ > 1)})' for n_, k_ in sorted(off_c.items())), flush=True)
+            add_tracks_and_vias_to_pcb(bare2, fld, tracks, vias_, [], net_id_to_name={i: n.name for i, n in Bp.nets.items()})
     if whose:
         out_g['whose'] = told_whose(fld, whose, {nid[k]: k[1] for k in lanes})
     # (against the vias the board carries: one laid on the site of a tie's stand-in is this step's, not the board's)

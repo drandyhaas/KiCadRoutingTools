@@ -53,6 +53,7 @@ from flow_frame import dest_refs  # noqa: E402  DEST naming one part or several 
 from coherent_nets import block_net_name  # noqa: E402  a block's net name as the parser names it
 
 import rules as _rules  # noqa: E402  ONE source for every design rule
+import board_rules  # noqa: E402
 
 # ONE SOURCE: rules.py. A stage installs them (rules.install_defaults);
 # they start as rules.active()'s -- a run's supplied rules, else the
@@ -1469,6 +1470,8 @@ def setup(board, names, dest, log, plan=None, pairs=False):
             bn[_b] = bn[_pn]
     _standin(byname)
     kids = {byname[nm][0] for nm in names} | {byname[n][0] for pr in _pairs_here.values() for n in pr}
+    # (what a net of a class that asks more than the lanes' one clearance is kept off by)
+    board_rules.hold_classes(pcb, kids, copper=True)
     if plan is None:
         _pj = os.path.splitext(board)[0] + '.plan.json'
         if os.path.exists(_pj):

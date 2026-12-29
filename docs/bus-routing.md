@@ -69,6 +69,8 @@ These are the bus nets not joined, the violations the step made, and the balls a
 
 **The lanes are as wide as the step's track**, all of them, also those of a net class that asks for more. Theirs is drawn at the end, where there is room: once every net is laid and the lengths are matched, by [the finishing step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit). Sooner it would take the ground that later nets and the meanders need.
 
+**The lanes keep one distance**, the step's clearance. Another net of the chips they end at may stand in a net class that asks more, a supply or a gate drive: the lanes stay that far off its pins, and a pin with no way out at that distance is left bare. The fan-out of its chip and `route.py`, which know every net's class, lead it out.
+
 **The lanes are locked** in KiCad and recorded as protected (#521), so that no later step moves them. `autoroute.py` and `chain_after_bus.py` take the locks off when all is routed. After steps of your own, `autoroute.py LAST.kicad_pcb OUT.kicad_pcb --finish --given BOARD.kicad_pcb` does (BOARD: the one you started from); or unlock them in KiCad. Do not fan out a bus's ball arrays again: every ball of them is served, and the field is full. A QFN or connector a bus ends on is not done: the step lays the bus's pins alone, and the others are fanned out as usual.
 
 ### When something is left undone

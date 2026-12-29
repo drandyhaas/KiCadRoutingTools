@@ -3500,6 +3500,18 @@ all (`region_sizes` returns the very sizes before it parses anything, and
 `rule_widths` the very tracks), so it is routed exactly as before
 (`tests/test_622_bus_board_rules.py`).
 
+**A net that is no lane keeps its net class** (`board_rules.hold_classes`). A chip
+at the end of a bus has other pins beside the lanes', and a supply's or a gate
+drive's may stand in a class that asks more than the step's one clearance. Its
+pads then ask it as their own clearance, on the board as every stage reads it, so
+that lanes, vias and the ways of other pins stay that far off. The search of the
+ends still lays its own way out at the one clearance; what of the field stands
+nearer than a class asks, by the check the step is graded by, goes off it again
+before a lane is laid (`lattice_group.held_off`), never a lane's, a pair's led out
+before them or a poured net's. Its pin is left to the fan-out of its part and the
+route step, which hold each net at its class
+(`tests/test_622_net_class_of_other_nets.py`).
+
 **A rule that asks two KINDS of nets apart is held pair by pair**
 (`pair_rules.py`). A rules file may keep one net class's tracks a larger
 distance off the other classes' tracks; the group's one clearance at that
@@ -3711,10 +3723,10 @@ the Bus tab. It does not run from the start by default
    keep the lanes inside the board's bounding box
    (`whole_passages.window`); only the ends' search, the polish and the router
    read the outline itself.
-3. **Net classes.** A group is laid at one clearance. A bus net whose class asks
-   more is held to that one, graded at its class, and given back where it comes
-   too near (`autoroute.py --board-rules` gives the step the widest class on its
-   arrays instead).
+3. **Net classes pair by pair.** A group is laid at one clearance, the widest a
+   net class of its lanes asks (`autoroute.lanes_ask`), where KiCad asks each two
+   nets for theirs: the search of the ends has one table of distances for every
+   lane.
 4. **Multi-drop nets.** Of a net with pads on other parts only the run between
    the bus's two parts is a lane, each other pad a stub left to the chain
    (`pulled_nets`), and a net with more than one pad on either part is no lane.
