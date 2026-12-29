@@ -1016,6 +1016,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self.stuck = False                              # (the queue went back to its best state: as many placings as parties with never fewer waiting)
         self.leans = collections.defaultdict(set)       # agent -> those whose copper hangs on its via
         self.lines = collections.defaultdict(dict)      # layer -> {party: (its net, [(a, b)] its lines on no lattice)} as they stand
+        self._boxes = {}            # (...and their boxes: lines_near)
         self.bar = min((a.cast[0][1][0] for a in pads if isinstance(a, Pad)), default=0.0)        # (mm between two such lines)
         self.set_matched()
         self.set_bytes()

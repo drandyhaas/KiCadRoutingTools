@@ -8,7 +8,9 @@ copper of their own net.
    for two pins or three, and who holds it, put off, takes along whoever hangs on it; the holes of two vias of one net keep apart all the
    same; two nets share nothing;
 2. a pin starts at either end of its pad: the track inside it costs nothing;
-3. a search that goes on from the ways another left (go_on) lays a party again whose way is none of those it may choose from any more, and leaves the rest.
+3. a search that goes on from the ways another left (go_on) lays a party again whose way is none of those it may choose from any more, and leaves the rest;
+4. what a pad's track comes too near among the lines that stand on no lattice is asked of those near it alone (lines_near), and is who it was asked of all, in the order they stand in,
+   whoever is laid or taken off between.
 """
 import os
 import sys
@@ -160,6 +162,34 @@ s2.better = lambda only=None: None                  # (what makes lanes cheaper:
 ok2 = s2.go_on(s.handed_on())
 check('3. a way no longer among a party\'s own is laid again, the others kept', ok and ok2 and first == {'a': at(3, 2), 'b': at(3, 6)}
       and {k: w[2] for k, w in s2.way.items()} == {'a': at(6, 2), 'b': at(3, 6)}, (first, {k: w and w[2] for k, w in s2.way.items()}))
+
+rng = np.random.default_rng(622)
+point = lambda: tuple(rng.uniform(0, 40, 2).tolist())           # noqa: E731
+
+
+def track(n):
+    """a line of n pieces from anywhere, each a millimetre or two"""
+    pts = [point()]
+    for d in rng.uniform(-1.5, 1.5, (n, 2)).tolist():
+        pts.append((pts[-1][0] + d[0], pts[-1][1] + d[1]))
+    return list(zip(pts, pts[1:]))
+
+
+s.bar, s.lines['F'] = 0.2, {f'p{i}': (i, track(3)) for i in range(400)}
+wrong, asked, all_, met = [], 0, 0, 0
+for i in range(300):
+    if i % 3 == 0:          # (one laid anew, one taken off, one laid again elsewhere by as many pieces)
+        s.lines['F'][f'q{i}'] = (1000 + i, track(1 + i % 4))
+        s.lines['F'].pop(f'p{i}', None)
+        s.lines['F'][f'p{i + 1}'] = (i + 1, track(3))
+    mine = track(1 + i % 2)
+    near = s.lines_near('F', mine)
+    of_all = [o for o, (n, ls) in s.lines['F'].items() if any(OS.seg_near(*u, *v, s.bar) for u in mine for v in ls)]
+    of_near = [o for o, n, ls in near if n == s.lines['F'][o][0] and any(OS.seg_near(*u, *v, s.bar) for u in mine for v in ls)]
+    wrong += [(i, of_all, of_near)] if of_all != of_near else []
+    asked, all_, met = asked + sum(len(ls) for _o, _n, ls in near), all_ + sum(len(ls) for _n, ls in s.lines['F'].values()), met + len(of_all)
+check(f'4. {met} met in 300 askings, the same by all {all_} lines and by the {asked} near', not wrong and met > 50 and asked < all_ / 50, (wrong[:2], met, asked, all_))
+check('4. ...and by none where nobody stands', s.lines_near('nowhere', track(2)) == [] and s.lines_near('F', []) == [])
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

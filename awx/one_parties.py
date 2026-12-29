@@ -500,9 +500,38 @@ class Parties:
         for L, mine in self.drawn(k, w):
             if pad:
                 out |= {o for o, vs in self.off_vias.items() if o != k and self.net(o) != net and any(seg_near(at, at, *u, r) for at, r in vs for u in mine)}
-            out |= {o for o, (n, ls) in self.lines[L].items() if o != k and n != self.net(k) and (pad or isinstance(self.others.get(o), Pad))
+            out |= {o for o, n, ls in self.lines_near(L, mine) if o != k and n != net and (pad or isinstance(self.others.get(o), Pad))
                     and any(seg_near(*u, *v, self.bar) for u in mine for v in ls)} | (self.ways_over(k, L, mine) if pad else set())
         return out
+
+    def lines_near(self, L, mine):
+        """[(party, its net, [those of its lines])]: the lines that stand on no lattice on layer L (drawn) whose boxes come nearer that of one of the lines `mine` than `bar`, the parties in the order
+        they stand in -- of all others seg_near would say no. A board with four hundred pads round its two parts has nine thousand such lines on a layer, and each pad asked every one of them
+        for every track it may have: that was more than half of the search"""
+        its = self.lines[L]
+        who, lines = list(its), [v[1] for v in its.values()]
+        had = self._boxes.get(L)
+        if had is None or had[0] != who or had[1] != lines:
+            of, was, rows = {}, had[2] if had is not None else {}, []
+            for k, ls in zip(who, lines):
+                b = was.get(k)
+                if b is None or b[0] is not ls:
+                    v = np.array(ls, float).reshape(-1, 2, 2)
+                    b = ls, np.concatenate([v.min(1), v.max(1)], 1).T
+                of[k] = b
+                rows.append(b[1])
+            n = [r.shape[1] for r in rows]
+            had = self._boxes[L] = who, lines, of, np.concatenate(rows, 1) if rows else np.zeros((4, 0)), np.repeat(np.arange(len(who)), n), np.concatenate([[0], np.cumsum(n, dtype=int)])
+        x0, y0, x1, y1 = had[3]
+        got, bar = [], self.bar
+        for a, b in mine:
+            at = np.flatnonzero((min(a[0], b[0]) - x1 < bar) & (x0 - max(a[0], b[0]) < bar))
+            got.append(at[(min(a[1], b[1]) - y1[at] < bar) & (y0[at] - max(a[1], b[1]) < bar)])
+        out = {}
+        for r in np.unique(np.concatenate(got)).tolist() if got else ():
+            i = int(had[4][r])
+            out.setdefault(i, []).append(lines[i][r - int(had[5][i])])
+        return [(who[i], its[who[i]][0], ls) for i, ls in out.items()]
 
     def vias(self, s, v, net):
         """the parties of `net` with a via on place v of side s (a lane's by the net its copper is marked with: a pair has two)"""
