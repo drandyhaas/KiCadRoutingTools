@@ -1956,6 +1956,8 @@ def _child_env():
     # (pull_straight). It says to route.py what --defer-audits says to a route
     # step of a chain run by hand: a later step does what is done once at the end.
     env['KICAD_CHAIN_STEP'] = '1'
+    from kicad_exact_fill import python_for_the_steps
+    env.update(python_for_the_steps())
     return env
 
 

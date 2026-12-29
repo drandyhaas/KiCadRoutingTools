@@ -253,6 +253,19 @@ def kicad_python_candidates() -> List[str]:
 
 _KICAD_PYTHON_MEMO: List[Optional[str]] = []
 
+#: What a run hands on to its steps in their environment: the python it has
+#: found to have pcbnew (`python_for_the_steps`). Not a KICAD_ name: those are
+#: the settings a step reports and its recorded command repeats.
+PYTHON_FOUND = 'PYTHON_WITH_PCBNEW_FOUND'
+
+
+def python_for_the_steps() -> Dict[str, str]:
+    """{name: value} for the environment of a run's steps: the python with
+    pcbnew, looked for once here and not by each step anew (a third of a
+    second apiece: pcbnew is started to see that it can be)."""
+    found = find_kicad_python()
+    return {PYTHON_FOUND: found} if found else {}
+
 
 def find_kicad_python() -> Optional[str]:
     """Path of a python that can import pcbnew, or None.
@@ -270,6 +283,10 @@ def find_kicad_python() -> Optional[str]:
     """
     if _KICAD_PYTHON_MEMO:
         return _KICAD_PYTHON_MEMO[0]
+    handed = os.environ.get(PYTHON_FOUND)
+    if handed and os.environ.get('KICAD_PYTHON') in (None, '', handed) and os.path.isfile(handed):
+        _KICAD_PYTHON_MEMO.append(handed)   # (the run this step belongs to has tried it)
+        return handed
     found = None
     for cand in kicad_python_candidates():
         # The free settle: this IS the running interpreter and pcbnew is

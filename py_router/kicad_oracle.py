@@ -123,6 +123,13 @@ _IGNORE_SEVERITIES = [
 _CLI_VERSION_CACHE = {}
 
 
+def version_read(cli: str, report: dict) -> None:
+    """KEEP which KiCad wrote REPORT, a check's of the kicad-cli CLI: `kicad_cli_version` then answers without a process."""
+    said = re.search(r'\d+\.\d+\.\d+', str(report.get('kicad_version') or ''))
+    if said:
+        _CLI_VERSION_CACHE.setdefault(cli, said.group(0))
+
+
 def kicad_cli_version(cli: Optional[str] = None) -> Optional[str]:
     """The version string `kicad-cli version` prints (e.g. '10.0.7'), or None
     when no kicad-cli is found or it does not answer. Cached per binary."""

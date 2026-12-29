@@ -97,7 +97,7 @@ def _beside(board, given, where):
 def _kicad_errors(board, given, cli):
     """KiCad's errors on BOARD under GIVEN's project, but for those of kinds that say nothing of the copper: its report's
     rows, or None where it gave no answer"""
-    from kicad_oracle import ORACLE_DRC_TIMEOUT, _refilled_drc
+    from kicad_oracle import ORACLE_DRC_TIMEOUT, _refilled_drc, version_read
     with tempfile.TemporaryDirectory(prefix='closing_') as d:
         staged, pro = _beside(board, given, d), os.path.join(d, 'board.kicad_pro')
         proj = _project(staged)
@@ -111,7 +111,9 @@ def _kicad_errors(board, given, cli):
             if _refilled_drc(cli, staged, out, ORACLE_DRC_TIMEOUT, every_track=True).returncode not in (0, 5):
                 return None
             with open(out, encoding='utf-8') as f:
-                return [v for v in json.load(f).get('violations') or () if v.get('severity') == 'error' and v.get('type') not in NOT_COPPER]
+                report = json.load(f)
+            version_read(cli, report)
+            return [v for v in report.get('violations') or () if v.get('severity') == 'error' and v.get('type') not in NOT_COPPER]
         except Exception:                                    # noqa: BLE001 -- a check that fails is no answer, never the end of a run
             return None
 

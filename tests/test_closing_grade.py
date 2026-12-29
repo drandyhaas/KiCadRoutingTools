@@ -12,6 +12,7 @@ under made-up projects:
   2. what KiCad finds between two things of the given board that stand as they
      came is the board's own: said, not counted as the route's -- also where the
      board has more of them than KiCad counts of a kind
+  3. which KiCad it is, is read from its report, and no process asks it for that
 
 Needs no KiCad: without one our own check answers, and the line says so.
 
@@ -112,10 +113,40 @@ def of_its_own(d):
     check('...a part the run has moved told from those that stand as they came', _moved(crowd, routed) == set(_UUID.findall(part)))
 
 
+def by_name(d):
+    print('3. which KiCad it is')
+    import subprocess
+    import kicad_oracle
+    from closing_grade import closing_grade
+    inp = stage(d, 'named', project())
+    was = kicad_oracle.find_kicad_cli, kicad_oracle.run_child, kicad_oracle.subprocess.run
+
+    def check_of(version):
+        def child(argv, **_k):
+            with open(argv[argv.index('-o') + 1], 'w') as f:
+                json.dump({'violations': [], 'unconnected_items': [], **version}, f)
+            return subprocess.CompletedProcess(argv, 0, '', '')
+        return child
+    try:
+        kicad_oracle.find_kicad_cli = lambda warn=True: 'A-CLI'
+        kicad_oracle.subprocess.run = lambda argv, **_k: asked.append(argv) or subprocess.CompletedProcess(argv, 0, '9.8.7\n', '')
+        for version, want in (({'kicad_version': '12.3.4'}, 'KiCad 12.3.4'), ({}, 'KiCad 9.8.7')):
+            asked = []
+            kicad_oracle._CLI_VERSION_CACHE.pop('A-CLI', None)
+            kicad_oracle.run_child = check_of(version)
+            g = closing_grade(inp, inp)
+            check(f'{want}: ' + ('its report says so' if version else 'a report that does not, and it is asked'),
+                  g['by'] == want and len(asked) == (not version), (g['by'], asked))
+    finally:
+        kicad_oracle.find_kicad_cli, kicad_oracle.run_child, kicad_oracle.subprocess.run = was
+        kicad_oracle._CLI_VERSION_CACHE.pop('A-CLI', None)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='closing_') as d:
         relaxed(d)
         of_its_own(d)
+        by_name(d)
     print(f"\n{len(FAILS)} FAILED: {'; '.join(FAILS)}" if FAILS else '\nALL PASS')
     return 1 if FAILS else 0
 
