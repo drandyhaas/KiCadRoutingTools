@@ -16,7 +16,8 @@ resistor of 0 ohm bridge the two grounds.
   6. what is on record goes first: "none on this board" (one pour over all), a distance (3 mm), a side that gets no pour, a barrier that the circuit does not show;
   7. on a board of one side nothing is asked twice and the pours are those of before;
   8. however the parts stand the shape is had: long pads with their corners on one circle (a quad flat chip), round pins whose surroundings only touch the border,
-     a shield whose frame, one pad of GND, goes round the other side's parts, a module on long pins with parts of its own side under it.
+     a shield whose frame, one pad of GND, goes round the other side's parts, a module on long pins with parts of its own side under it;
+  9. an earth, which stands on the mains switch and beside the ground on a connector, is on neither side and does not make one of the two.
 
     python3 tests/test_pours_stay_on_their_side.py
 """
@@ -263,6 +264,21 @@ def main():
                 except Exception as e:                                           # noqa: BLE001  (what it says is the result)
                     told.append(f'{type(e).__name__}: {e}'[:90])
             ok(f'{name}: the shape is had, off every pad of its own and over every other', told == [True, True], (grounds(x), told))
+        print('9. an earth, on both sides')
+        mains = [chip('J4', 4, 8, ['L', 'N', 'PE']), chip('SW1', 12, 8, ['L', 'N', 'L1', 'N1', 'PE']), rows('T1', 20, 7, ['L1', 'N1'], ['+5V', 'GND'], 8), two('C1', 36, 8, '+5V', 'GND'),
+                 chip('U2', 42, 14, ['+5V', 'GND', 'S1']), chip('J1', 50, 7, ['PE', 'GND', '+5V', 'S1'])]
+        hole = part('H1', 56, 34, [pad(1, 0, 0, 'PE', (5, 5))])
+        for name, more, want in (('an earth on the mains switch and beside the ground on a connector, with a screw hole of its own: on neither side, and the two are two', [hole], ['GND', 'none']),
+                                 ('nothing says that it is one: the two are one', [], ['GND']),
+                                 ('nor with a chip that is fed beside it', [hole, chip('U3', 30, 24, ['+5V', 'GND', 'PE'])], ['GND'])):
+            p, x = sides(board(td, 'earth', mains + more))
+            of = [sorted(p.nets[n].name for n in d['nets']) for d in x]
+            ok(name, grounds(x) == want and (len(want) < 2 or of[1] == ['L', 'L1', 'N', 'N1'] and 'PE' not in of[0] and set(x.parted[0, 1]) == {'T1'}), (grounds(x), of))
+        from circuit_record import save_circuit
+        told = board(td, 'earth_told', mains + [hole])
+        save_circuit(told, {'barrier': [{'part': 'T1', 'sides': [['1', '2'], ['3', '4']], 'mm': 6, 'why': 'mains'}]}, by='somebody')
+        _p, x = sides(told)
+        ok('with the barrier on record: the same, at the distance on record', grounds(x) == ['GND', 'none'] and x.apart(0, 1) == 6, (grounds(x), x.parted))
     print(f"\n{len(FAILS)} failed" if FAILS else '\nall ok')
     return 1 if FAILS else 0
 

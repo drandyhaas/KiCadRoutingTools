@@ -13,15 +13,18 @@ FROM THE CIRCUIT, where nobody did (`_sides`). Two nets are of one domain where 
 - a part joins its nets, but a capacitor only a supply to a ground, which is that supply's way back; and a part that stands on two grounds and
   nothing else joins nothing: it is where the designer ties them at one point, or a leak across the barrier;
 - a part of four nets and more joins the pads that stand near one another and no others: what a maker of isolators sells is the distance between
-  the two rows of pins, GAP_MM and more. Not one that conducts across by what it is: a coil of four nets (a choke), a network of resistors, a switch;
+  the two rows of pins, GAP_MM and more. Not one that conducts across by what it is: a coil of four nets (a choke), a network of resistors, a switch. (A
+  rectifier conducts too, but the whole voltage stands between its rows: it parts them);
 - a chip or a module has rows as far apart, and both are its own: on a part with a supply and a ground on one row the other row is a side of its
   own only with a ground in it, or as a loop of two nets (the diode of an optocoupler);
-- a connector joins nothing by itself, yet two of its pins nearer than that cannot be kept apart either.
+- a connector joins nothing by itself, yet two of its pins nearer than that cannot be kept apart either;
+- an EARTH, the net of a chassis or the mains' own, stands on both sides by its nature, on the mains switch and beside the ground of a connector: a net with a
+  screw hole, a tab or a shield to itself that feeds no chip. Where it alone would hold the two rows of a part together it joins nothing and is on neither side.
 
 What falls apart so is a domain where it has a ground that two parts stand on, and another net beside it: the ground of a mounting hole or a shield, tied
 to the circuit's by a capacitor, is none, and designers pour right up to it. Or, without a ground, where it leaves the board by a connector and hangs
 on a part that is none. (On 610 boards this names a barrier on 35: converters, optocouplers, relays, transformers, isolated transceivers, a mains
-entry; the same ones for every GAP_MM from 1.6 to 2.3.)
+entry; the same ones for every GAP_MM from 1.6 to 2.3. And a second board in the file on 10.)
 
 HOW FAR APART: the record's `mm`; else the least distance between the two rows of the parts that make the barrier, which is what the designer bought.
 What a net class or a rule of the board asks beyond that KiCad's fill keeps by itself.
@@ -262,6 +265,28 @@ def _steps(length, step):
     return [length * i / n for i in range(n + 1)]
 
 
+def _joined(joins, rows, earths):
+    """(the pieces that the lists of nets JOINS make, those of the nets EARTHS that join nothing: each that alone would hold two of the ROWS [[a net of each]] of a part
+    together)"""
+    off = set()
+
+    def made(without):
+        up = _Pieces()
+        for its in joins:
+            its = [n for n in its if n not in without]
+            for n in its:
+                up.join(n, its[0])
+        return up
+    up = made(off)
+    for n in sorted(earths):
+        two = [(a, b) for its in rows for a in its for b in its if a < b and n not in (a, b) and up.root(a) == up.root(b) == up.root(n)]
+        less_ = made(off | {n}) if two else None
+        if any(less_.root(a) != less_.root(b) for a, b in two):
+            off.add(n)
+            up = less_
+    return up, off
+
+
 def domains(pcb, input_file=None):
     """The Domains of the board PCB (the module's text); one row, or none, where nothing parts it"""
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
@@ -280,14 +305,20 @@ def domains(pcb, input_file=None):
             if p.net_id and not (p.net_name or '').startswith('unconnected-') and p.pad_type != 'np_thru_hole':
                 count[p.net_id] += 1
                 stand[p.net_id].add(ref)
-    up, split, connectors = _Pieces(), {}, set()
+    joins, split, connectors, alone, works = [], {}, set(), set(), set()
     for ref, f in pcb.footprints.items():
         pads = [p for p in non_aperture_pads(f) if count.get(p.net_id, 0) > 1 and p.pad_type != 'np_thru_hole']
         nets = sorted(_nets(pads))
-        for n in nets:
-            up.root(n)
-        connector = classify_part(f, ref).name in ('edge_receptacle', 'connector_affinity') or _prefix(unqualified_ref(ref)) in CONN_PREFIX_MED
+        joins += [[n] for n in nets]
+        kind = classify_part(f, ref).name
+        connector = kind in ('edge_receptacle', 'connector_affinity') or _prefix(unqualified_ref(ref)) in CONN_PREFIX_MED
         connectors |= {ref} if connector else set()
+        if len(nets) == 1 and kind != 'testpoint':
+            alone.add(nets[0])
+        if not connector and (len(nets) > 2 or len(nets) == 2 and is_decoupling_cap(f, ref)):
+            # (the nets that have both a ground and a supply beside them on a chip, or a supply across a capacitor)
+            fed = {'ground', 'supply'} if len(nets) > 2 else {'supply'}
+            works |= {n for n in nets if fed <= {role.get(m) for m in nets if m != n}}
         if len(nets) < 2:
             continue
         what = sorted(str(role.get(n)) for n in nets)
@@ -303,9 +334,9 @@ def domains(pcb, input_file=None):
             sides = _sides(ref, f, pads, role, connector)
         if len(sides) > 1:
             split[ref] = sides
-        for s in sides:
-            for p in s[1:]:
-                up.join(s[0].net_id, p.net_id)
+        joins += [[p.net_id for p in s] for s in sides]
+    up, both = _joined(joins, [[s[0].net_id for s in sides] for ref, sides in split.items() if ref not in connectors], alone - works)
+    split = {ref: [[p for p in s if p.net_id not in both] for s in sides] for ref, sides in split.items()}
     pieces = collections.defaultdict(set)
     for n in list(up):
         pieces[up.root(n)].add(n)
@@ -314,8 +345,8 @@ def domains(pcb, input_file=None):
     at = {n: k for k, s in enumerate(pieces) for n in s}
     between = collections.defaultdict(dict)                 # {(piece, piece): {part: mm}}
     for ref, sides in split.items():
-        for a in sides:
-            for b in sides:
+        for a in filter(None, sides):
+            for b in filter(None, sides):
                 i, j = at[a[0].net_id], at[b[0].net_id]
                 if i != j:
                     mm = barrier[ref].get('mm') if ref in barrier else None
