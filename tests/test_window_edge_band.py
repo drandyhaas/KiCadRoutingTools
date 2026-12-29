@@ -10,7 +10,9 @@ window is looked at. So, for windows anywhere on a board of two outlines, one an
 1. a cell is shut where its centre is off the board or nearer the outline than the clearance, and nowhere else: for each layer's tracks,
    and for vias;
 2. the cells left open are, of those a window can stamp, the ones on the copper of a pad that reaches into the band, on its layers and
-   on the board, asked pad by pad of all the board's.
+   on the board, asked pad by pad of all the board's;
+3. a map that takes whole columns is given columns, one that keeps cells cells: with the pads' cells left open, the outline's band and the
+   rim of a window shut the same cells on both, and the rim is what lies at its clearance from the window's four sides.
 """
 import os
 import random
@@ -24,6 +26,7 @@ import shapely                                                                  
 from types import SimpleNamespace                                                               # noqa: E402
 
 import obstacle_map as OM                                                                       # noqa: E402
+from grid_router import GridObstacleMap                                                         # noqa: E402
 from routing_config import GridCoord                                                            # noqa: E402
 from routing_utils import pad_blocked_cells_array                                               # noqa: E402
 from synth import make_pad                                                                      # noqa: E402
@@ -39,6 +42,12 @@ def check(what, ok, detail=''):
     if not ok:
         BAD.append(what)
     print(('ok   ' if ok else 'FAIL ') + what + (f' -- {detail}' if detail else ''))
+
+
+def rim(x, y, bounds, clear, tie):
+    """whether the cell (x, y) lies in the rim of the window: not farther in from one of its sides than the clearance, a cell just there for a track (TIE) alone"""
+    d = min(x * STEP - bounds[0], bounds[2] - x * STEP, y * STEP - bounds[1], bounds[3] - y * STEP) - clear
+    return d < 1e-9 if tie else d < -1e-9
 
 
 class Shut:
@@ -78,7 +87,7 @@ def main():
     for p in pads:
         p.rect_rotation = rnd.choice((0.0, 0.0, 30.0, 45.0))
     pcb = SimpleNamespace(footprints={p.component_ref: SimpleNamespace(pads=[p]) for p in pads})
-    wrong, open_wrong, kinds, near = [], [], {'inside': 0, 'mixed': 0, 'outside': 0}, 0
+    wrong, open_wrong, kinds, near, other, opened_there = [], [], {'inside': 0, 'mixed': 0, 'outside': 0}, 0, [], 0
     for k in range(120):
         w, h = rnd.uniform(1.5, 6.0), rnd.uniform(1.5, 6.0)
         x, y = rnd.uniform(-3, 46), rnd.uniform(-3, 25)
@@ -113,8 +122,23 @@ def main():
             near += int(want.sum())
             if (opened != want)[far > 1e-6].any():
                 open_wrong.append((k, layer))
+        real = GridObstacleMap(2)
+        for to in (real, both := Shut()):
+            OM._add_polygon_edge_obstacles(to, RINGS, coord, 2, TRACKS, VIA, *g0, *g1, max(coord.to_grid_dist(t) for t, _l in TRACKS), expand, layer_exempt=kept)
+            OM._add_rectangular_edge_obstacles(to, coord, 2, bounds, TRACKS[0][0], VIA, layer_exempt=kept)
+        cells = [mask(its, g0[0] - m, g0[1] - m, shape) for its in (both.cells[0], both.cells[1], both.vias)]
+        for i, j in zip(rnd.choices(range(shape[0]), k=400), rnd.choices(range(shape[1]), k=400)):
+            gx, gy = i + g0[0] - m, j + g0[1] - m
+            told = [real.is_blocked(gx, gy, 0), real.is_blocked(gx, gy, 1), real.is_via_blocked(gx, gy)]
+            if told != [bool(c[i, j]) for c in cells]:
+                other.append((k, gx, gy))
+            key = (gx << 32) + (gy & 0xFFFFFFFF)
+            if any(rim(gx, gy, bounds, c, tie) and not shut and key not in kept.get(li, ()) for li, c, tie, shut in ((0, TRACKS[0][0], True, told[0]), (1, TRACKS[0][0], True, told[1]), (2, VIA, False, told[2]))):
+                other.append((k, gx, gy, 'rim'))
+        opened_there += sum(map(len, kept.values()))
     check('1. off the board or too near its outline, and nowhere else, in 120 windows', not wrong and min(kinds.values()) >= 5, wrong[:4] or kinds)
     check('2. the cells of the pads in the band stay open, of all the board\'s pads', not open_wrong and near > 300, open_wrong[:4] or f'{near} cells')
+    check('3. by columns and by cells the same are shut, and the whole rim', not other and opened_there > 1000, other[:4] or f'{opened_there} cells left open')
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 

@@ -265,6 +265,7 @@ class _RungPassStampProxy:
 
     def add_blocked_via_spans_batch(self, spans):
         if self.parent_static is None:
+            self.offered[0] += len(spans)
             self._real.add_blocked_via_spans_batch(spans)
             return
         from obstacle_cache import expand_via_spans
@@ -302,7 +303,7 @@ class _RungPassStampProxy:
         pass
 
     def add_static_blocked_via_spans_batch(self, spans):
-        self._real.add_blocked_via_spans_batch(spans)
+        self.add_blocked_via_spans_batch(spans)
 
     def __getattr__(self, name):
         return getattr(self._real, name)
@@ -2817,6 +2818,41 @@ def _add_edge_contour_obstacles(obstacles: GridObstacleMap, contour: List[Tuple[
                 np.column_stack([gx_flat[band_via], gy_flat[band_via]]))
 
 
+def _columns_of_mask(mask, gx_lo: int, gy_lo: int) -> np.ndarray:
+    """(M, 3) int32 columns (x, y from, y to) of the cells that MASK holds, a row of it for each y from gy_lo on, a column for each x from gx_lo on"""
+    at = np.flatnonzero(mask.any(axis=0))
+    if not len(at):
+        return np.empty((0, 3), dtype=np.int32)
+    m = np.zeros((at[-1] - at[0] + 1, mask.shape[0] + 2), dtype=bool)
+    m[:, 1:-1] = mask[:, at[0]:at[-1] + 1].T
+    x, turn = np.nonzero(m[:, 1:] != m[:, :-1])                 # (in and out by turns)
+    return np.ascontiguousarray(np.column_stack([x[::2] + gx_lo + at[0], turn[::2] + gy_lo, turn[1::2] + gy_lo - 1]), dtype=np.int32)
+
+
+def _close_for_good(obstacles, columns, layers=(), exempt=None, vias: bool = False) -> None:
+    """The COLUMNS of cells (x, y from, y to) closed for good, as board geometry is (#422): to tracks on the LAYERS, less the cells that EXEMPT ({layer: the
+    packed cells}, #441) leaves open on one, and to VIAS. As columns to a map that takes them: the rim of a window is a thousand of them and a hundred
+    thousand cells on each layer. The static bitmaps are sets, so the order is immaterial."""
+    from obstacle_cache import expand_via_spans
+    if not len(columns):
+        return
+    if vias and hasattr(obstacles, 'add_static_blocked_via_spans_batch'):
+        obstacles.add_static_blocked_via_spans_batch(columns)
+    elif vias:
+        obstacles.add_static_blocked_vias_batch(expand_via_spans(columns))
+    for layer_idx in layers:
+        ex = (exempt or {}).get(layer_idx)
+        if not ex and hasattr(obstacles, 'add_static_blocked_cell_spans_batch'):
+            obstacles.add_static_blocked_cell_spans_batch(np.column_stack([columns, np.full(len(columns), layer_idx, dtype=np.int32)]))
+            continue
+        cells = expand_via_spans(columns)
+        if ex:
+            keys = (cells[:, 0].astype(np.int64) << 32) + (cells[:, 1].astype(np.int64) & 0xFFFFFFFF)
+            cells = cells[~np.isin(keys, np.fromiter(ex, dtype=np.int64, count=len(ex)))]
+        if len(cells):
+            obstacles.add_static_blocked_cells_batch(np.column_stack([cells, np.full(len(cells), layer_idx, dtype=np.int32)]))
+
+
 def _add_rectangular_edge_obstacles(obstacles: GridObstacleMap, coord: GridCoord, num_layers: int,
                                      bounds, track_edge_clearance: float,
                                      via_edge_clearance: float, layer_exempt=None,
@@ -2844,14 +2880,12 @@ def _add_rectangular_edge_obstacles(obstacles: GridObstacleMap, coord: GridCoord
     """
     if layer_idxs is None:
         layer_idxs = range(num_layers)
-    _le = layer_exempt or {}
     min_x, min_y, max_x, max_y = bounds
     gmin_x, gmin_y = coord.to_grid(min_x, min_y)
     gmax_x, gmax_y = coord.to_grid(max_x, max_y)
     track_expand = coord.to_grid_dist(track_edge_clearance)
     via_expand = coord.to_grid_dist_safe(via_edge_clearance)
-    edge_expand = max(track_expand, via_expand)
-    grid_margin = edge_expand + 5
+    margin = max(track_expand, via_expand) + 5
     # Band limits per axis: a cell is in the band iff g <= lo or g >= hi.
     # The track band also blocks a cell exactly at its reach, the via band
     # does not -- the tie rules the two bands have always had.
@@ -2859,63 +2893,18 @@ def _add_rectangular_edge_obstacles(obstacles: GridObstacleMap, coord: GridCoord
     t_lo_y, t_hi_y = coord.edge_band_limits(min_y, max_y, track_edge_clearance, False)
     v_lo_x, v_hi_x = coord.edge_band_limits(min_x, max_x, via_edge_clearance, True)
     v_lo_y, v_hi_y = coord.edge_band_limits(min_y, max_y, via_edge_clearance, True)
+    top, bottom = gmin_y - margin, gmax_y + margin
 
-    # Sweep item 8 (#625 follow-up): the four edge sweeps called
-    # add_static_blocked_cell/add_static_blocked_via once PER CELL per layer
-    # (~300k+ FFI calls per build on a bbox-outline board). The bands are
-    # rectangles, so each sweep is one meshgrid + the same per-axis masks,
-    # exempt keys filtered with packed-int np.isin (the exact key packing the
-    # scalar used, including the & 0xFFFFFFFF wrap), and two _batch calls.
-    # The static bitmaps are idempotent sets, so equal cell sets = equal
-    # state, regardless of add order.
-    _le_packed = {li: np.sort(np.fromiter(s, dtype=np.int64, count=len(s)))
-                  for li, s in _le.items() if s}
-
-    def _sweep(gx_lo, gx_hi, gy_lo, gy_hi, track_mask_fn, via_mask_fn, by_x):
-        xs = np.arange(gx_lo, gx_hi + 1, dtype=np.int64)
-        ys = np.arange(gy_lo, gy_hi + 1, dtype=np.int64)
-        if not len(xs) or not len(ys):
-            return
-        axis = xs if by_x else ys
-        tmask = track_mask_fn(axis)
-        vmask = via_mask_fn(axis)
-        GX, GY = np.meshgrid(xs, ys, indexing='ij')
-        gxf, gyf = GX.ravel(), GY.ravel()
-        cell_t = np.repeat(tmask, len(ys)) if by_x else np.tile(tmask, len(xs))
-        cell_v = np.repeat(vmask, len(ys)) if by_x else np.tile(vmask, len(xs))
-        if cell_t.any():
-            tx, ty = gxf[cell_t], gyf[cell_t]
-            keys = (tx << 32) + (ty & 0xFFFFFFFF)
-            for layer_idx in layer_idxs:
-                ex = _le_packed.get(layer_idx)
-                keep = ~np.isin(keys, ex) if ex is not None else slice(None)
-                kx, ky = tx[keep], ty[keep]
-                if len(kx):
-                    obstacles.add_static_blocked_cells_batch(np.column_stack(
-                        [kx, ky, np.full(len(kx), layer_idx, dtype=np.int64)]
-                    ).astype(np.int32))
-        if stamp_vias and cell_v.any():
-            obstacles.add_static_blocked_vias_batch(np.column_stack(
-                [gxf[cell_v], gyf[cell_v]]).astype(np.int32))
-
-    # Left edge (full height, so it also covers the via band at both left
-    # corners); right edge (full height); top/bottom middle spans.
-    _sweep(gmin_x - grid_margin, max(t_lo_x, v_lo_x),
-           gmin_y - grid_margin, gmax_y + grid_margin,
-           lambda gx: gx <= t_lo_x,
-           lambda gx: gx <= v_lo_x, True)
-    _sweep(min(t_hi_x, v_hi_x), gmax_x + grid_margin,
-           gmin_y - grid_margin, gmax_y + grid_margin,
-           lambda gx: gx >= t_hi_x,
-           lambda gx: gx >= v_hi_x, True)
-    _sweep(t_lo_x + 1, t_hi_x - 1,
-           gmin_y - grid_margin, max(t_lo_y, v_lo_y),
-           lambda gy: gy <= t_lo_y,
-           lambda gy: gy <= v_lo_y, False)
-    _sweep(t_lo_x + 1, t_hi_x - 1,
-           min(t_hi_y, v_hi_y), gmax_y + grid_margin,
-           lambda gy: gy >= t_hi_y,
-           lambda gy: gy >= v_hi_y, False)
+    def band(lo_x, hi_x, lo_y, hi_y):
+        """the columns of a band: whole at the left and the right, those between from the top and from the bottom"""
+        x = np.arange(gmin_x - margin, gmax_x + margin + 1)
+        side, between = x[(x <= lo_x) | (x >= hi_x)], x[(x > t_lo_x) & (x < t_hi_x)]
+        rows = np.concatenate([np.column_stack([its, np.full(len(its), a), np.full(len(its), b)])
+                               for its, a, b in ((side, top, bottom), (between, top, lo_y), (between, hi_y, bottom))])
+        return np.ascontiguousarray(rows[rows[:, 1] <= rows[:, 2]], dtype=np.int32)
+    _close_for_good(obstacles, band(t_lo_x, t_hi_x, t_lo_y, t_hi_y), layer_idxs, layer_exempt)
+    if stamp_vias:
+        _close_for_good(obstacles, band(v_lo_x, v_hi_x, v_lo_y, v_hi_y), vias=True)
 
 
 def _add_polygon_edge_obstacles(obstacles: GridObstacleMap, polygons,
@@ -2984,20 +2973,13 @@ def _add_polygon_edge_obstacles(obstacles: GridObstacleMap, polygons,
         if progress is not None:
             progress("board edge", _band_i, _n_bands)
         band_hi = min(band_lo + rows_per_band - 1, gy_hi)
-        gy_range = np.arange(band_lo, band_hi + 1, dtype=np.int32)
-        gx_grid, gy_grid = np.meshgrid(gx_range, gy_range)  # (nband, nx)
-        gx_flat = gx_grid.ravel()
-        gy_flat = gy_grid.ravel()
-        py_axis = gy_range.astype(np.float64) * coord.grid_step
+        py_axis = np.arange(band_lo, band_hi + 1, dtype=np.int32).astype(np.float64) * coord.grid_step
 
-        inside = None
+        inside = None                                           # (a row for each y of the band)
         for (rx1, ry1, rx2, ry2) in ring_edges:
             ins = _scanline_inside_rows(px_axis, py_axis,
-                                        rx1, ry1, rx2, ry2).ravel()
+                                        rx1, ry1, rx2, ry2)
             inside = ins if inside is None else (inside | ins)
-
-        outside_idx = np.where(~inside)[0]
-        inside_idx = np.where(inside)[0]
 
         # Block all outside (off-board) points (all layers + vias). #422: board
         # geometry is PERMANENT, so stamp it into the static keep-out bitmap
@@ -3005,54 +2987,23 @@ def _add_polygon_edge_obstacles(obstacles: GridObstacleMap, polygons,
         # measured net-negative -- computing each cell's edge distance to decide
         # band membership cost more than the stamping it saved, and it perturbed
         # a few routes -- so the full off-board fill is kept.)
-        if outside_idx.size > 0:
-            out_cells = np.column_stack([gx_flat[outside_idx], gy_flat[outside_idx]])
-            for layer_idx in range(num_layers):
-                layer_col = np.full((out_cells.shape[0], 1), layer_idx, dtype=np.int32)
-                obstacles.add_static_blocked_cells_batch(np.hstack([out_cells, layer_col]))
-            obstacles.add_static_blocked_vias_batch(out_cells)
+        _close_for_good(obstacles, _columns_of_mask(~inside, gx_lo, band_lo), range(num_layers), vias=True)
 
-        # Compute edge distances for inside points (#546: banded kernel --
+        # Edge distances for inside points (#546: banded kernel --
         # exact below _dist_thr, which caps both consumer clearances)
-        if inside_idx.size > 0:
+        if inside.any():
             min_dist = _banded_edge_distance_rows(
-                px_axis, py_axis, x1, y1, x2, y2,
-                _dist_thr).ravel()[inside_idx]
-            in_gx = gx_flat[inside_idx]
-            in_gy = gy_flat[inside_idx]
+                px_axis, py_axis, x1, y1, x2, y2, _dist_thr)
 
-            # Block tracks if too close to edge (one band per track reach)
+            # Block tracks if too close to edge (one band per track reach).
+            # #441: less a pad's own copper on its layer (see
+            # _edge_band_pad_layer_exemption).
             for track_edge_clearance, layer_idxs in track_groups:
-                track_mask = min_dist < track_edge_clearance
-                if not np.any(track_mask):
-                    continue
-                track_gx = in_gx[track_mask]
-                track_gy = in_gy[track_mask]
-                track_cells = np.column_stack([track_gx, track_gy])
-                # #441: keys for per-layer pad-own-copper exemption (see
-                # _edge_band_pad_layer_exemption). Only layers with an exempt set
-                # pay the filter; every other layer stamps the full band.
-                _le = layer_exempt or {}
-                track_keys = ((track_gx.astype(np.int64) << 32)
-                              + (track_gy.astype(np.int64) & 0xFFFFFFFF)) if _le else None
-                for layer_idx in layer_idxs:
-                    ex = _le.get(layer_idx)
-                    if ex:
-                        keep = ~np.isin(track_keys, np.fromiter(ex, dtype=np.int64, count=len(ex)))
-                        cells_L = track_cells[keep]
-                    else:
-                        cells_L = track_cells
-                    if cells_L.shape[0] == 0:
-                        continue
-                    layer_col = np.full((cells_L.shape[0], 1), layer_idx, dtype=np.int32)
-                    obstacles.add_static_blocked_cells_batch(np.hstack([cells_L, layer_col]))
+                _close_for_good(obstacles, _columns_of_mask(inside & (min_dist < track_edge_clearance), gx_lo, band_lo),
+                                layer_idxs, layer_exempt)
 
             # Block vias if too close to edge
-            via_mask = min_dist < via_edge_clearance
-            if np.any(via_mask):
-                via_gx = in_gx[via_mask]
-                via_gy = in_gy[via_mask]
-                obstacles.add_static_blocked_vias_batch(np.column_stack([via_gx, via_gy]))
+            _close_for_good(obstacles, _columns_of_mask(inside & (min_dist < via_edge_clearance), gx_lo, band_lo), vias=True)
 
 
 def block_via_cells_near_drills(obstacles: GridObstacleMap,
