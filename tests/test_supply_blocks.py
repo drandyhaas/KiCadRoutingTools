@@ -51,7 +51,10 @@ signal on the front.
    its corridor fills the gap, and the pads the step counts at the other's body are those that stand on one piece of its fill;
 21. a supply that stays in its tracks, one of them across the other's straight way: the other's corridor goes round its end;
 22. a chip senses R by a line of its own, held in a `sense:` group, that crosses the way between two groups on the block's layer: R gets its
-    block all the same, the line is there as it was, and the pour meets it at its first pad alone.
+    block all the same, the line is there as it was, and the pour meets it at its first pad alone;
+23. R's own plated pins are not in its block's way, for the fill floods them: a plug's pin with a pad 2.4 mm wide, whose middle is further
+    from all ground outside it than a via's reach, stands on the block, and the block goes through a row of such pins, not round its end.
+    Pins of another net's plug are in its way as before: it goes round their row.
 """
 import collections
 import contextlib
@@ -185,6 +188,15 @@ def main():
             z = next(z for z in pcb.zones if z.net_name == 'R')
             check(f'18. {hole} mm off a hole: ' + ('round the end of the row' if longer else 'through the row'), len(got) == 1 and 0 not in got
                   and Polygon(z.polygon, z.holes).intersects(box(23.5, 29, 24.5, 39)) == longer, f"{got}, {said['said'][-1]}")
+        pin = lambda net, *at: [(f'J{k}', x, y, net, 'th', 2.4, 2.4) for k, (x, y) in enumerate(at)]     # noqa: E731
+        was, now, pcb, said = run(td, "a plug's pin", more_pads=pin('R', (52, 31)))
+        on = {get_zone_model(pcb, z).query_component(x, y, size=0.6) for z in pcb.zones if z.net_name == 'R' for x, y in (*GROUPS, (52, 31))}
+        check("23. a plug's pin with a wide pad stands on the block", '18 of 18 pads at its body' in said['said'][-1] and len(on) == 1 and 0 not in on, f"{on}, {said['said'][-1]}")
+        for net, goes in (('R', 'through'), ('S', 'round')):
+            was, now, pcb, said = run(td, f'a row of pins of {net}', more_pads=pin(net, *((24, 1.8 + 2.6 * k) for k in range(12))))
+            g = next((Polygon(z.polygon, z.holes) for z in pcb.zones if z.net_name == 'R'), None)
+            check(f'23. {goes} a row of pins of {net}', g is not None and g.intersects(box(23.5, 5, 24.5, 20)) == (goes == 'through')
+                  and f"{'17 of 17' if net == 'S' else '29 of 29'} pads at its body" in said['said'][-1], f"{said['said'][-1]}")
         was, now, pcb, said = run(td, 'locked', lock=True)
         check('6. a locked track: left', now == was and any('locked' in s for s in said['said']), f"{said['said']}")
         was, now, pcb, said = run(td, 'sensed', sense=True, more_pads=[('Q1', 18, 36.5, 'R', 'F.Cu', 0.6, 0.6)])

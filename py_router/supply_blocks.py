@@ -14,7 +14,8 @@ copper of its own net and the chip would read the pour.
 WHERE. The board is read with those rails' tracks and vias out of it, on one raster a layer (CELL_MM): the room of a pour
 of the least width, clear of the copper there, the holes, the pours there, the board's edge and the printed antennas, as far off
 each as KiCad's filler will keep that rail's pour: by the board's own rules between the two nets too, and a pad's own clearance
-(Raster.asked), and on the supply's side of the board's barriers. So a block that is one piece here is one in KiCad. For each rail,
+(Raster.asked), and on the supply's side of the board's barriers. The rail's own plated pins are not in its way: the fill floods
+them, a plug's by which its current comes in as well (Raster.of). So a block that is one piece here is one in KiCad. For each rail,
 one after another, each inner layer that carries no ground pour is asked for the piece of room most of its pads
 reach (REACH_MM: a via of the pad's own). Its block is what a designer draws: an octagon round each group of those pads,
 corridors along the shortest ways through that piece between what hangs together inside the octagons: a group that the
@@ -87,12 +88,14 @@ def _disc(r):
 
 class Raster:
     """The board's inner layers on one grid. `centre[layer]`: where a pour of WIDTH can be centred, whatever its net, the
-    tracks and vias of the nets WITHOUT gone; a pour of OWN, where one is named: no copper of its own is in its way."""
+    tracks and vias of the nets WITHOUT gone; a pour of OWN, where one is named: no copper of its own is in its way. For a pour
+    of one of the nets WITHOUT, whose plated pins are in the way of all the others: `of`."""
 
     def __init__(self, pcb, layers, clearance, width, edge, without=(), own=None):
         import shapely
         from crystals_and_antennas import antenna_areas
-        from kicad_parser import pad_drill_capsule
+        from geometry_utils import pad_copper_shape
+        from kicad_parser import pad_drill_capsule, pad_is_plated_through
         from plane_fill_model import kicad_fill_hole_clearance
         from route_planes import _layer_geometry
         from scipy import ndimage
@@ -107,20 +110,25 @@ class Raster:
         bare = copy.copy(pcb)
         bare.vias = [v for v in pcb.vias if v.net_id not in without or v.sense]         # (a sensing line stays, whose net's copper ever goes)
         antennas = antenna_areas(pcb)
-        self.centre, off = {}, None
+        self.centre, self.fixed, self.pin, self.left, self.round, off = {}, {}, {}, {}, collections.defaultdict(set), None
         # (the hole clearance of the board, which KiCad keeps from the hole itself: round a via with a narrow ring it reaches past the copper's)
         self.hole = kicad_fill_hole_clearance(pcb)
-        more, holes = max(0.0, self.hole - clearance), []
+        more, holes, pins = max(0.0, self.hole - clearance), [], []
         for p in (p for part in pcb.footprints.values() for p in part.pads if p.drill and p.net_id != own):
             (ax, ay), (bx, by), r = pad_drill_capsule(p)
-            holes.append(('capsule', (ax, ay, bx, by, r + more)))
+            its = ('capsule', (ax, ay, bx, by, r + more))
+            if own is None and p.net_id in without and pad_is_plated_through(p) and not p.sense:
+                pins += [(p.net_id, *its), (p.net_id, *pad_copper_shape(p))]
+            else:
+                holes.append(its)
         holes += [('disc', (v.x, v.y, v.drill / 2 + more)) for v in bare.vias]
+        of_pin = {(n, k, tuple(q)) for n, k, q in pins}
         for l in layers:
             g = _layer_geometry(bare, l, 0.0, edge)
             if off is None:
                 off = ~self.inside(g['board'].buffer(-edge), self.whole)
             taken = off.copy()
-            shapes = [(k, s) for n, k, s in g['copper'] if n != own] + holes
+            shapes = [(k, s) for n, k, s in g['copper'] if n != own and (n, k, tuple(s)) not in of_pin] + holes
             shapes += [('capsule', (s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2)) for s in pcb.segments
                        if s.layer == l and (s.net_id not in without or s.sense)]
             for kind, shape in shapes:
@@ -132,7 +140,13 @@ class Raster:
                 w = self.window(*poly.bounds)
                 if w[0] < w[1] and w[2] < w[3]:
                     taken[w[0]:w[1], w[2]:w[3]] |= self.inside(poly, w)
-            self.centre[l] = ndimage.distance_transform_edt(~taken) * CELL_MM >= self.gap
+            pin = np.zeros(self.shape, np.int32)
+            for n, kind, shape in pins:
+                w, on = self.cells(kind, shape)
+                pin[w[0]:w[1], w[2]:w[3]][on] = n
+                self.round[n].add(w)
+            self.fixed[l], self.pin[l], self.left[l] = taken, pin, np.ones(self.shape, bool)
+            self.centre[l] = ndimage.distance_transform_edt(~taken & (pin == 0)) * CELL_MM >= self.gap
         if own is not None:
             self.centre = self.less({l: self.asked(pcb, own, l) for l in layers}).centre
 
@@ -176,6 +190,21 @@ class Raster:
         for n, outline in pours or ():
             off(outline, gap(n, 'zone') if n != net_id else 0.0)
         return shapely.union_all(shapes) if shapes else None
+
+    def of(self, net_id):
+        """This raster for a pour of NET_ID, one of the nets WITHOUT: its own plated pins are in its way no more, for KiCad's fill floods them"""
+        from scipy import ndimage
+        own, k = copy.copy(self), int(math.ceil(self.gap / CELL_MM)) + 1
+        own.centre = dict(self.centre)
+        for l in self.pin if self.round[net_id] else ():
+            own.centre[l] = self.centre[l].copy()
+            for i0, i1, j0, j1 in self.round[net_id]:
+                i0, i1, j0, j1 = max(0, i0 - k), min(self.shape[0], i1 + k), max(0, j0 - k), min(self.shape[1], j1 + k)
+                a0, b0 = max(0, i0 - k), max(0, j0 - k)
+                around = np.s_[a0:i1 + k, b0:j1 + k]
+                room = ndimage.distance_transform_edt(~self.fixed[l][around] & np.isin(self.pin[l][around], (0, net_id))) * CELL_MM >= self.gap
+                own.centre[l][i0:i1, j0:j1] = room[i0 - a0:i1 - a0, j0 - b0:j1 - b0] & self.left[l][i0:i1, j0:j1]
+        return own
 
     def less(self, shut):
         """This raster for a pour that may not lie in the ground SHUT {layer: a shape or None}"""
@@ -228,7 +257,9 @@ class Raster:
         a0, a1, b0, b1 = max(0, i0 - p), min(self.shape[0], i1 + p), max(0, j0 - p), min(self.shape[1], j1 + p)
         near = np.ones((a1 - a0, b1 - b0), bool)
         near[i0 - a0:i1 - a0, j0 - b0:j1 - b0] = ~mask
-        self.centre[layer][a0:a1, b0:b1] &= ndimage.distance_transform_edt(near) * CELL_MM >= gap
+        off = ndimage.distance_transform_edt(near) * CELL_MM >= gap
+        self.centre[layer][a0:a1, b0:b1] &= off
+        self.left[layer][a0:a1, b0:b1] &= off
 
     def pieces(self, mask, w, points, reach=REACH_MM):
         """(MASK, a mask of window W, by its pieces' numbers; [(a piece's number, [which of POINTS come within REACH of
@@ -555,18 +586,18 @@ def _plan(pcb, rails, clearance, width, edge, progress_callback=None):
     arrays = {ref for ref, part in pcb.footprints.items() if detect_package_type(part) in ('BGA', 'PGA')}
     balls = {n: sum(p.component_ref in arrays for p in pcb.pads_by_net[n]) for n in rails}
     mm = {n: sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in pcb.segments if s.net_id == n) for n in rails}
-    room, whole = raster.centre, {l: s.room.centre[l] for l, s in sheets.items()}
+    room, whole = (raster.centre, raster.left), {l: s.room.centre[l] for l, s in sheets.items()}
 
     def lay(order):
         """(the blocks, what is said, the track that is left to lay in mm) of the rails ORDER, one after another"""
         out, said, laid, to_lay = [], [], [], 0.0
-        raster.centre = {l: a.copy() for l, a in room.items()}
+        raster.centre, raster.left = ({l: a.copy() for l, a in q.items()} for q in room)
         for l, a in whole.items():
             sheets[l].cut(a.copy())
         for n in ticking(order):
             name, of, best, own = pcb.nets[n].name, len(points[n]), None, mm[n]
             closed = {l: joined([*shut[n, l], raster.asked(pcb, n, l, [(b[0], o) for b, (k, o) in zip(out, laid) if k == l])]) for l in layers}
-            mine = raster.less(closed)
+            mine = raster.of(n).less(closed)
             for l in layers:
                 b = _block(mine, l, points[n], width, sheets[l].at if l in sheets else (), joined([closed[l], older.get(l)]))
                 if not b:
