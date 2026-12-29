@@ -421,7 +421,7 @@ The `--gnd-via-distance` recommendation here applies to single-ended signal vias
 
 **How far apart the ground's layers are tied (this skill is the ONLY thing that tightens it).**
 The finishing command ties the ground of the layers with vias on every board
-(`ground_ties.py`), and leaves no ground farther than 20 mm from one. At high tier or
+(`ground_finish.py`), and leaves no ground farther than 20 mm from one. At high tier or
 above that is too far. So record the fast lines with the highest frequency of
 interest found above, and it takes a twentieth of that wave in this board instead (pass the
 frequency, not a distance):

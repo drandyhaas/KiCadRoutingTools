@@ -3237,7 +3237,7 @@ Options:
                      (--no-bus-step)
   --bus-step-too     EXPERIMENTAL: the chain runs without the bus step, and
                      on a board with a bus once more with it, the better
-                     board shipping (16.): about three times as long
+                     board shipping (15.): about three times as long
   --no-match-lengths
                      Leave out the step that matches the nets of a length rule
                      and of a DDR memory, and the two lines of a fast pair, on
@@ -3315,7 +3315,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    that only its parts tell gets its pour on the finished board (7.).
 
 2a. **Buses** (experimental, off by default; with `--bus-step`, the Autorouter tab's *Bus
-   step*: *From the start*, and in the second chain of 16.). On a board with a ball array,
+   step*: *From the start*, and in the second chain of 15.). On a board with a ball array,
    the buses that `awx/route_bus.py --find` prints at the chain's sizes are routed
    whole, in one call on the poured board, before any fanout. What a bus is, what
    the step needs and how long it takes: [Bus Routing](bus-routing.md).
@@ -3780,13 +3780,17 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (without a KiCad: none). Which pads get hot is read off the board's
    [record](circuit-record.md) where an agent looked it up. The step names each pad
    with what it had, got and should have.
-13. **The ground of the layers is tied** (`autoroute.tie_grounds`, `ground_ties.py`),
-   on a board with ground on two layers and more, where a KiCad is installed: vias,
-   no track and no pour. When the last pour is laid the layers' grounds are joined at
-   the pads alone, and each via has to earn its place:
-   [The Ground of the Layers, Tied](route-plane.md#the-ground-of-the-layers-tied).
+13. **The ground as it ships** (`autoroute.finish_ground`, `ground_finish.py`),
+   where a KiCad is installed: with all copper laid, the ground of the layers is tied
+   with vias, each of which has to earn its place
+   ([The Ground of the Layers, Tied](route-plane.md#the-ground-of-the-layers-tied)), the
+   pours the run made of it are set as far off the other nets as leaves it whole, 0.25 mm
+   at most, and its soldered pins are joined by spokes
+   ([The Ground on the Board to Ship](route-plane.md#the-ground-on-the-board-to-ship)). No
+   track and no other pour changes, and a pour the board came with stays as it is.
 14. **KiCad has the last word** (`autoroute.join_by_kicad`), where a KiCad is
-   installed. The grades above read a pour off a model of its fill. On a pour of
+   installed and has not just found every net joined in the step before. The grades above
+   read a pour off a model of its fill. On a pour of
    your own a net can be whole there and open in KiCad: the ring round a pad with
    thermal spokes cuts the pour in two, or two pours of one priority lie over one
    another. So KiCad's own check is asked about the finished board, and the nets it
@@ -3802,14 +3806,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    can mend the board where it is a mistake (`as_drawn` in the summary, `{nets: {net:
    {why, at}}, said}`).
 
-15. **The ground as it ships** (`autoroute.finish_ground`, `ground_finish.py`),
-   where a KiCad is installed: with all copper laid, the pours the run made of the
-   ground are set as far off the other nets as leaves it whole, 0.25 mm at most, and its
-   soldered pins are joined by spokes. No track, via or other pour changes, and a pour
-   the board came with stays as it is:
-   [The Ground on the Board to Ship](route-plane.md#the-ground-on-the-board-to-ship).
-
-16. **Once more with the buses** (only with `--bus-step-too`, the Autorouter tab's *Bus
+15. **Once more with the buses** (only with `--bus-step-too`, the Autorouter tab's *Bus
    step*: *A second time with it*; `autoroute.WithTheBuses`, the `with_bus` row;
    experimental). If the bus step finds a bus on the board and has what it needs
    (OR-Tools), the whole chain runs once more from the board as it came, now with 2a., and
@@ -4014,10 +4011,10 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 |------|------|-----------------|
 | `AUTOROUTE_ANALYSIS` | first | everything `analyze()` read off the board, including where the rules came from (`rules_source`), why each part is fanned out (`fanout_why`) and why the larger ones are not (`not_fanned`), and the grounds and rails it found |
 | `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it (a later route pass, or the fanout of an array the bus step serves). With `--bus-step`, on a board with a ball array, `bus`: `buses` and `not_taken` (`{src, dest, nets, why}` each), the `arrays` the step serves, its `via`/`drill`, and `missing` (what it lacks, with the install line) or `error` when it cannot run |
-| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A route pass that ended by its own plan is `done` with no `board`, and its `result` says why. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent`. A second chain (16.) is one row, `with_bus`: its start carries the `steps` that chain means to run, and the events of those are named `with_bus:<step>` |
+| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A route pass that ended by its own plan is `done` with no `board`, and its `result` says why. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent`. A second chain (15.) is one row, `with_bus`: its start carries the `steps` that chain means to run, and the events of those are named `with_bus:<step>` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
 | `AUTOROUTE_OUTPUT` | when the best board so far changes | that board now stands at the output path (`output`): the step that made it (`tag`), its `open` nets, `open_nets` and `drc`, and `finished`, true once one of the last steps has been at it. What a run that is stopped leaves |
-| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), the nets that do not count as open because no track can join them as the board is drawn (`as_drawn`), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`) and the nets left open for one of them (`held_open`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), the lines of antennas in tracks narrower than their ohms ask, outside their pads (`narrow_feeds`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm}}`, [why](crystals-and-antennas.md#how-wide-the-line-to-an-antenna-is)), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), a pair given up whole for a net that would have stayed open (`given_up`: `[{pair, mm, side_by_side_mm}]`), the vias the run laid with a hole finer than a fab's standard class drills (`fine_vias`: `[{net, at, size, drill}]`), the steps that ended with an error, so that the board has nothing of them (`failed`: `{tag: the last word of its log}`, also said in the run's last line: such a board can be whole and clean all the same, its pairs routed as single tracks), of a run with `--bus-step-too` (16.) what became of the second chain (`chains`: the nets then `open`, the grade, vias, mm and seconds of the chain `without` the bus step and of the one `with` it, which `ships` and `why`, or why there was no second one, `not_run`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
+| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), the nets that do not count as open because no track can join them as the board is drawn (`as_drawn`), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`) and the nets left open for one of them (`held_open`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), the lines of antennas in tracks narrower than their ohms ask, outside their pads (`narrow_feeds`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm}}`, [why](crystals-and-antennas.md#how-wide-the-line-to-an-antenna-is)), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), a pair given up whole for a net that would have stayed open (`given_up`: `[{pair, mm, side_by_side_mm}]`), the vias the run laid with a hole finer than a fab's standard class drills (`fine_vias`: `[{net, at, size, drill}]`), the steps that ended with an error, so that the board has nothing of them (`failed`: `{tag: the last word of its log}`, also said in the run's last line: such a board can be whole and clean all the same, its pairs routed as single tracks), of a run with `--bus-step-too` (15.) what became of the second chain (`chains`: the nets then `open`, the grade, vias, mm and seconds of the chain `without` the bus step and of the one `with` it, which `ships` and `why`, or why there was no second one, `not_run`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
 
 `KRT_AUTOROUTE_FAIL_STEPS` (step tags, comma separated) makes those steps run
 a stand-in that exits 3, so a test can drive the failure path on a real board.
@@ -4048,8 +4045,8 @@ number above.
 | 11. power tracks as wide as they fit | `py_router/route.py IN OUT --rails-only` | [The Finishing Step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
 | 11a. the copper round them | the same without `--holes-only` | without 7a. before it, both at once |
 | 12. ground on the other layers, patches round hot tabs, pours beside a supply's thin tracks, and the last vias | `py_router/pour_last.py IN OUT --net GND [--via-size MM --via-drill MM]` | `--net` (required): the ground net; `--via-size` and `--via-drill`: lay the last vias, of this size (default: none) |
-| 13. the ground of the layers tied | `py_router/ground_ties.py IN OUT --via-size MM --via-drill MM [--pitch MM]` | `--via-size`, `--via-drill` (required). `--pitch` (default 20, or a twentieth of the wave of the highest frequency on record of a fast line): no stretch of the ground farther than this from a tie; 0: no ties at loose ends |
-| 15. the ground as it ships | `py_router/ground_finish.py IN OUT [--given BOARD] [--net NAME ...]` | `--given`: a pour this board has too stays as it is; without it every pour of the ground is taken for the run's. `--net`: the pours of these nets (default: every ground of the board) |
+| 13. the ground as it ships | `py_router/ground_finish.py IN OUT [--given BOARD] [--net NAME ...] [--via-size MM --via-drill MM]` | `--given`: a pour this board has too stays as it is; without it every pour of the ground is taken for the run's. `--net`: the pours of these nets (default: every ground of the board). `--via-size` with `--via-drill`: tie the ground of the layers with vias of this size (default: no tie) |
+| the ties of 13. alone | `py_router/ground_ties.py IN OUT --via-size MM --via-drill MM [--pitch MM]` | `--via-size`, `--via-drill` (required). `--pitch` (default 20, or a twentieth of the wave of the highest frequency on record of a fast line): no stretch of the ground farther than this from a tie; 0: no ties at loose ends |
 | the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad finds on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |
 
 `supply_blocks.py` takes the tracks of the supplies it pours off the board, so it needs a

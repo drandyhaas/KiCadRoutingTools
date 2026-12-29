@@ -21,7 +21,7 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
 8. TWO GROUNDS, each on a face of its own: both are set off and joined by spokes, by the same fills;
 9. the command writes that board and nothing but the pours' own words and the solid holes' marks changes; it says what it did; the board stays
    as it is where no pour is the run's, and where there is no KiCad;
-10. in the chain (autoroute.finish_ground) its board ships only where it grades no worse;
+10. in the chain (autoroute.finish_ground) its board ships only where it grades no worse, and one that does with a tie is asked for without; how many links KiCad misses on it is said;
 11. A LINE MADE FOR A GAP, an antenna's or one of a recorded coplanar gap: on its layer the ground stands no farther off than that, on the other as far as ever;
 12. one KiCad at a time, and none after the answer is known: a face that goes to 0.2 mm is not asked for at 0.15;
 13. STACKED: two pads of another net on one place, one with a clearance of its own, 0.05 mm. KiCad's fill stands off that one alone, and 0.15 mm off is too near to the other
@@ -29,7 +29,10 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
 14. a fill whose corners taken out leave one hole in another is mended before anything is asked of it: no overlay with such a shape comes to an end;
 15. a board with a picture of areas that forbid pours stays as it is, KiCad unasked, and says why;
 16. ITS OWN SPOKES: a surface pad that asks for spokes by its own word, a track on either side of it, has one into the open and one into the strip between it and the
-    next pad. At 0.2 mm the strip is gone and the pad has too few by KiCad's check: that face goes to 0.15 mm, the other to 0.25."""
+    next pad. At 0.2 mm the strip is gone and the pad has too few by KiCad's check: that face goes to 0.15 mm, the other to 0.25;
+17. SLOT, with ties: a signal goes between two pads 4 mm wide that part the ground of its face. As near as a run pours it the ground passes there beside the line, 0.25 mm off it
+    does not, and the line's return current has a way of 30 mm round by the pins of both halves. So the ties are asked for once more when the pours have changed: one then, none before. The
+    board finished again stays as it is, to its pours' distances and spokes, and nobody asks about them."""
 import contextlib
 import io
 import os
@@ -278,17 +281,31 @@ def main():
         kicad_oracle.find_kicad_cli = real
         check('9. without a KiCad it stays too', did['left'] == 'no KiCad to fill it' and new == text, did)
         import autoroute as AP
-        was = {'open': 1, 'drc': 0}
-        for why, made, grade, want in (('as good', 'new', {'open': 1, 'drc': 0}, 'new'), ('a net more open', 'new', {'open': 2, 'drc': 0}, 'old'),
-                                       ('a violation more', 'new', {'open': 1, 'drc': 1}, 'old'), ('the step failed', None, None, 'old')):
-            told, asked_ = [], []
-            ch = SimpleNamespace(cur=None, given=None, run=lambda tool_, args, tag, hold=False, made=made: (asked_.append((tool_, args, tag)), (made, {'said': 'so', 'left': ''}, None))[1],
-                                 grade=lambda b, before=None, grade=grade: grade, end_step=lambda **kw: None, decide=lambda tag, kept, w: told.append((tag, kept, w)))
-            got = AP.finish_ground(ch, {'grounds': ['GND']}, 'old', was)
-            check(f'10. {why}: the {want} board ships', got == (want, grade if want == 'new' else was) and told == [('ground_finish', want == 'new', 'so')], (got, told))
-        ended = []
-        ch = SimpleNamespace(cur=None, given=None, run=lambda *a_, **k_: ('new', {'left': 'no pour of the run on a ground net'}, None), grade=None, end_step=lambda **kw: ended.append(kw), decide=None)
-        check('10. nothing to do: the board stays, ungraded, and that is said', AP.finish_ground(ch, {}, 'old', was) == ('old', was) and ended == [{'result': 'no pour of the run on a ground net'}], ended)
+        was, a = {'open': 1, 'drc': 0}, {'grounds': ['GND'], 'via': 0.6, 'drill': 0.3}
+        size, tie = ['--via-size', '0.6', '--via-drill', '0.3'], {'said': 'so', 'left': '', 'open': [1, 1], 'ties': [{'kind': 'gap'}]}
+
+        def chain(answers):
+            """(what finish_ground gives on a chain whose steps end so, [(the board, what the tool said, its grade)], what it asked for, what it told)"""
+            its, asked_, told, now = list(answers), [], [], []
+
+            def step(tool_, args, tag, parent=None, hold=False):
+                asked_.append((tool_, args, tag, parent))
+                now[:] = [its.pop(0)]
+                return now[0][0], now[0][1], None
+            ch = SimpleNamespace(cur=None, given=None, run=step, grade=lambda b, before=None: now[0][2], end_step=lambda **kw: told.append(kw), decide=lambda tag, kept, w: told.append((tag, kept, w)))
+            return AP.finish_ground(ch, a, 'old', was), asked_, told
+        plain = {**tie, 'ties': []}
+        for why, answers, want in (('as good', [('new', tie, {'open': 1, 'drc': 0})], ('new', {'open': 1, 'drc': 0}, 1)), ('a net more open, and no tie laid', [('new', plain, {'open': 2, 'drc': 0})], ('old', was, None)),
+                                   ('the step failed', [(None, None, None)], ('old', was, None)),
+                                   ('a violation more with its ties, none without', [('new', tie, {'open': 1, 'drc': 1}), ('bare', plain, {'open': 1, 'drc': 0})], ('bare', {'open': 1, 'drc': 0}, 1)),
+                                   ('a violation more both ways', [('new', tie, {'open': 1, 'drc': 1}), ('bare', plain, {'open': 1, 'drc': 1})], ('old', was, None))):
+            got, asked_, told = chain(answers)
+            rows = [('ground_finish', ['{IN}', '{OUT}', *size], 'ground_finish', None), ('ground_finish', ['{IN}', '{OUT}'], 'ground_finish_untied', 'ground_finish')][:len(answers)]
+            check(f'10. {why}: the {want[0]} board ships', got == want and asked_ == rows, (got, asked_, told))
+        got, _asked, told = chain([('new', {'left': 'no pour of the run on a ground net', 'ties': []}, None)])
+        check('10. nothing to do: the board stays, ungraded, and that is said', got == ('old', was, None) and told == [{'result': 'no pour of the run on a ground net'}], (got, told))
+        got, _asked, told = chain([('new', {'left': 'no pour of the run on a ground net', 'said': 'so', 'open': [], 'ties': [{'kind': 'gap'}]}, {'open': 1, 'drc': 0})])
+        check('10. a pour that stays may get its ties: that board is graded and ships', got == ('new', {'open': 1, 'drc': 0}, None) and told[-1] == ('ground_finish', True, 'so'), (got, told))
         ring = ' '.join(f'(xy {5 + 0.001 * k:g} {5 + k % 2})' for k in range(GF.PICTURE + 1))
         picture = (f'\t(zone (net 0) (net_name "") (layer "F.Cu") (uuid "synth-picture") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)\n'
                    f'\t\t(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n'
@@ -314,6 +331,26 @@ def main():
         few = [len(GF.Said(new.replace('(clearance 0.15)', f'(clearance {mm:g})'), path, ['GND']).starved) for mm in (0.15, 0.2)]
         check('16. a face stays as near as a pad with a word of its own needs for its spokes', said['distance'] == {'F.Cu': 0.15, 'B.Cu': 0.25} and new.count('(zone_connect 1)') == 1, said)
         check('16. ...where KiCad finds nothing, and would have at 0.2', few[0] == 0 and few[1] > 0, few)
+        def slot(b):
+            for ref, x, y in (('J1', 2, 10), ('J2', 18.7, 12.2)):
+                b.pad(ref, x, y, 'GND', 1.7, 1.7, tht=True)
+            for ref, y in (('W1', 4.85), ('W2', 15.15)):        # (0.7 mm from the line's middle to the copper on either side, over 4 mm)
+                b.pad(ref, 15, y, 'W', 4, 8.9)
+            b.seg(5, 10, 25, 10, 'T', w=0.25)
+        from ground_ties import ties as asked_once
+        path = written(at('slot'), slot)
+        before = asked_once(parse_kicad_pcb(path), path, 0.45, 0.2)[1]['ties']
+        out, again = at('slot_out'), at('slot_again')
+        did, said = run(path, out, '--via-size', '0.45', '--via-drill', '0.2')
+        ties = [(t['kind'], t['for'], t['net']) for t in did['ties']]
+        check('17. the ties are asked for once more when the ground stands farther off', before == [] and did['distance'] == {'F.Cu': 0.25, 'B.Cu': 0.25} and ties == [('gap', 'T', 'GND')]
+              and 9 < did['ties'][0]['x'] < 13 and '1 via(s) tie the ground of the layers: 1 where one crosses a cut in the ground' in said, (before, did))
+        did, _said = run(out, again, '--via-size', '0.45', '--via-drill', '0.2')
+        with open(evidence(again), encoding='utf-8') as f, open(out, encoding='utf-8') as g:
+            now, was = f.read(), g.read()
+        check('17. ...and the board finished again is the same, its pours not asked about', now == was and did['ties'] == [] and did['fills'] == 0 and did['left'], did)
+        r = subprocess.run([sys.executable, '-X', 'utf8', tool('ground_finish.py'), path, out, '--via-size', '0.45'], capture_output=True, text=True, encoding='utf-8', errors='replace')
+        check('17. a size without a drill is refused', r.returncode == 2 and '--via-size and --via-drill go together' in r.stderr, r.stderr[-300:])
         import shapely
         whole, inner, hole = ([(k, k), (10 - k, k), (10 - k, 10 - k), (k, 10 - k)] for k in (0, 2, 4))
         nested, fill = shapely.Polygon(whole, [inner, hole]), GF.Said.__new__(GF.Said)

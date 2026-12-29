@@ -230,7 +230,7 @@ def main():
             ('as good', 'new', {'open': 1, 'drc': 0}, 'new'), ('a net more open', 'new', {'open': 2, 'drc': 0}, 'old'),
             ('a violation more', 'new', {'open': 1, 'drc': 1}, 'old'), ('the step failed', None, None, 'old')):
         ended = []
-        ch = SimpleNamespace(cur=None, run=lambda kind, args, tag, hold=False, made=made: (made, None, None),
+        ch = SimpleNamespace(cur=None, run=lambda kind, args, tag, parent=None, hold=False, made=made: (made, None, None),
                              grade=lambda board, before=None, grade=grade: grade, end_step=lambda **kw: ended.append(kw))
         got = AP.pour_ground(ch, {'grounds': ['GND'], 'via': 0.45, 'drill': 0.2}, 'old', was)
         check(f'11. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')

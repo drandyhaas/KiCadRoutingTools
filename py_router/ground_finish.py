@@ -1,13 +1,13 @@
-"""HOW THE GROUND STANDS ON THE BOARD TO SHIP: as far from the other nets as leaves it whole, and joined to its soldered pins by spokes.
+"""HOW THE GROUND STANDS ON THE BOARD TO SHIP: its layers tied, as far from the other nets as leaves it whole, and joined to its soldered pins by spokes.
 
-    python3 py_router/ground_finish.py IN.kicad_pcb OUT.kicad_pcb [--net GND ..] [--given BOARD]
+    python3 py_router/ground_finish.py IN.kicad_pcb OUT.kicad_pcb [--net GND ..] [--given BOARD] [--via-size MM --via-drill MM]
 
 A pour that is routed beside stands as near to the tracks as they stand to one another, or it would not reach between them; on the
 board to ship nothing is left to route, and where it reaches without that it need not. Beside our pours stood twenty to a
 hundred times as much copper edge at the board's least distance as beside its tracks alone, each millimetre a place for a short when
 the board is etched; of 468 boards 23 designers pour as near. And a pin soldered into the ground of four layers takes the
 heat of the iron away before its far end melts. So the last step on a finished board, after all that lays copper, changes the pours of its
-grounds (--net: of these nets), those the board GIVEN has not. No track, no via and no other net's pour changes.
+grounds (--net: of these nets), those the board GIVEN has not. No track and no other net's pour changes, and with the size of a via the ground's layers are tied (`finish`).
 
 - DISTANCE: each stands DISTANCES off the other nets, the farthest at which KiCad's own fill leaves no net open that was joined, gives
   up no piece of the ground (lost): a finger between two lines, an area that hung on one neck, and stands nowhere nearer than it is to: of
@@ -19,7 +19,8 @@ grounds (--net: of these nets), those the board GIVEN has not. No track, no via 
   (zone_connect), stays a hole that would have fewer than two spokes on a layer; one that a piece of the ground hangs on; the vias under a
   chip's exposed pad and those round a screw's hole (in_one_pad), where nobody solders and the copper is to take the heat; and one on
   record as the way of a supply or of a power stage's output (carries_much).
-- WHAT A DESIGNER SAID holds: a pour of the board GIVEN stays as it is, and a hole that says itself how it is joined keeps its word.
+- WHAT A DESIGNER SAID holds: a pour of the board GIVEN stays as it is, and a hole that says itself how it is joined keeps its word. So does a pour that stands as this step sets them
+  (`own_pours`): a board is finished once.
 
 Four spokes of 0.2 mm carry 3 A on an outer layer of 35 um at 10 C more, 0.9 on an inner one of 17.5 um, by the usual formula for a long
 track (IPC-2221); a spoke is 0.5 mm long between two large pieces of copper, and carries more.
@@ -67,14 +68,16 @@ def name_of(head):
 
 
 def own_pours(text, nets, given_text=''):
-    """[(uuid, layer, clearance, the least width it is filled at)] of the pours of NETS in the board's text, those of the board GIVEN left out"""
+    """[(uuid, layer, clearance, the least width it is filled at)] of the pours of NETS in the board's text, those of the board GIVEN left out, and those that stand as this step sets
+    them: a pour is asked once how far it may stand off, or a board finished again would be asked with the ties it has now, and changed, and tied, and asked"""
     had, out = set(re.findall(r'\((?:uuid|tstamp) "?([0-9a-fA-F-]{36})"?\)', given_text)), []
     for a, b in blocks(text):
         z = text[a:b]
         head = z.split('(polygon', 1)[0]
         at, layer, off = re.search(r'\((?:uuid|tstamp) "?([0-9a-fA-F-]{36})"?\)', head), re.search(r'\(layer "([^"]+)"\)', head), re.search(r'\(clearance ([\d.]+)\)', head)
-        thin = re.search(r'\(min_thickness ([\d.]+)\)', head)
-        if '(keepout' not in head and name_of(head) in nets and at and layer and off and at[1] not in had:
+        thin, gap, wide = (re.search(rf'\({what} ([\d.]+)\)', head) for what in ('min_thickness', 'thermal_gap', 'thermal_bridge_width'))
+        done = '(connect_pads thru_hole_only' in head and gap and wide and float(gap[1]) in GAPS and float(wide[1]) == SPOKE
+        if '(keepout' not in head and name_of(head) in nets and at and layer and off and at[1] not in had and not done:
             out.append((at[1], layer[1], float(off[1]), float(thin[1]) if thin else 0.25))
     return out
 
@@ -382,16 +385,44 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
     return text_, did
 
 
+def finish(text, pcb, nets, board, given_text='', size=None, drill=None, progress_callback=None):
+    """(the board's TEXT as it ships, what was done: `settle`'s, with the ties). With the SIZE and DRILL of a via the ground of the layers is tied (ground_ties) before anybody asks how far
+    it may stand off, since a field, or a piece that hangs on a neck, is held by its tie at a distance that would lose it; and once more where the pours have changed, for a signal's return
+    current finds other gaps in a ground that stands farther off. So all is tied as it ships, and a board finished again gets none more"""
+    import ground_ties as GT
+
+    def tied(text, places=None):
+        """(TEXT with the ties it lacks, what is said of them, where a via may stand)"""
+        ground, why = GT.of_board(pcb, board, size, drill, text, places, progress_callback)
+        if ground is None:
+            return text, {**GT.NONE, 'left': why}, places
+        ground.fields()
+        vias, said = GT.all_ties(ground)
+        pcb.vias.extend(vias)
+        return GT.with_vias(text, pcb, vias), said, ground.places
+    if not size:
+        return settle(text, pcb, nets, board, given_text, progress_callback)
+    text, ties, places = tied(text)
+    new, did = settle(text, pcb, nets, board, given_text, progress_callback)
+    if new != text:
+        had = ties['ties']
+        new, ties, _places = tied(new, places)
+        ties['ties'] = had + ties['ties']
+    did.update({k: v for k, v in ties.items() if k != 'left'}, tied=GT.in_words(ties))
+    return new, did
+
+
 def in_words(did):
     """what was DONE, in one line"""
+    tied = '; ' + did['tied'] if did.get('ties') else ''
     if did['left']:
-        return 'as it was, ' + did['left']
+        return 'as it was, ' + did['left'] + tied
     far = {}
     for layer, mm in did['distance'].items():
         far.setdefault(mm, []).append(layer)
     kept = [sum(v[k] for v in did['mm2'].values()) for k in (0, 1)]
     return (', '.join(f"{'/'.join(ls)} {mm:g} mm" for mm, ls in sorted(far.items(), reverse=True)) + f" off the other nets, {100.0 * kept[1] / max(kept[0], 1):.0f} % of its area kept"
-            + (f"; {did['holes']} soldered pin(s) by spokes" if did['holes'] else '') + (f", {len(did['solid'])} hole(s) solid" if did['solid'] else ''))
+            + (f"; {did['holes']} soldered pin(s) by spokes" if did['holes'] else '') + (f", {len(did['solid'])} hole(s) solid" if did['solid'] else '') + tied)
 
 
 def main():
@@ -409,7 +440,11 @@ def main():
     p.add_argument('output')
     p.add_argument('--net', nargs='+', metavar='NAME', help='the nets whose pours change (default: every ground of the board)')
     p.add_argument('--given', metavar='BOARD', help='the board the run was given: a pour it has as well stays as it is')
+    p.add_argument('--via-size', type=float, help='tie the ground of the layers with vias of this size, in mm, where they gain something (ground_ties.py; default: no tie is laid)')
+    p.add_argument('--via-drill', type=float, help='their drill, in mm')
     args = p.parse_args()
+    if (args.via_size is None) != (args.via_drill is None):
+        p.error('--via-size and --via-drill go together')
     pcb = parse_kicad_pcb(args.input)
     unknown = [n for n in args.net or () if n not in {x.name for x in pcb.nets.values()}]
     if unknown:
@@ -420,7 +455,7 @@ def main():
     if args.given:
         with open(args.given, encoding='utf-8') as f:
             given = f.read()
-    new, did = settle(text, pcb, set(args.net or board_grounds(pcb)), args.input, given, progress_callback=line_callback())
+    new, did = finish(text, pcb, set(args.net or board_grounds(pcb)), args.input, given, args.via_size, args.via_drill, line_callback())
     with open(args.output, 'w', encoding='utf-8', newline='') as f:
         f.write(new)
     if os.path.abspath(args.output) != os.path.abspath(args.input):

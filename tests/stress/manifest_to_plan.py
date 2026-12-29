@@ -223,15 +223,15 @@ REFUSED_TOOLS = {
         'leaves'),
     'ground_ties.py': (
         'ties the ground of the layers of the finished board with vias '
-        '(autoroute\'s step after the last pour); the plan\'s `finish` step '
-        '(autoroute.py --finish) runs it. By itself: run it on the CLI over the '
-        'board the plan leaves'),
+        '(ground_finish.py does it in autoroute\'s last step on the ground); the '
+        'plan\'s `finish` step (autoroute.py --finish) runs that. By itself: run '
+        'it on the CLI over the board the plan leaves'),
     'ground_finish.py': (
-        'sets the ground of the finished board as far off the other nets as '
-        'leaves it whole and joins its soldered pins by spokes (autoroute\'s '
-        'last step of all); the plan\'s `finish` step (autoroute.py --finish) '
-        'runs it. By itself: run it on the CLI over the board the plan leaves, '
-        'with --given the board the plan started from'),
+        'ties the ground of the finished board from layer to layer, sets it as '
+        'far off the other nets as leaves it whole and joins its soldered pins '
+        'by spokes (autoroute\'s last step on the ground); the plan\'s `finish` '
+        'step (autoroute.py --finish) runs it. By itself: run it on the CLI over '
+        'the board the plan leaves, with --given the board the plan started from'),
     # The awx bus router's stages and benches. route_bus.py, the one that sits
     # in a board's chain (the bus step), converts to a `bus` step; these build
     # or replay research benches, or are a stage of it.

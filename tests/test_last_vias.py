@@ -166,7 +166,7 @@ def main():
         check('7. the ground step lays them into the ground it has just poured, and says it', {z.layer for z in pcb.zones} == {'F.Cu', 'B.Cu'} and len(pcb.vias) == 9
               and told['vias'] == [{'pad': 'U1.17', 'net': 'GND', 'had': 1, 'laid': 8, 'of': 9}] and '1 + 8 vias of the 9' in log.getvalue(), f'{told} {len(pcb.vias)}')
         asked = []
-        ch = SimpleNamespace(cur=None, run=lambda kind, args, tag, hold=False: (asked.append(args), ('new', None, None))[1], grade=lambda board, before=None: {'open': 0, 'drc': 0}, end_step=lambda **kw: None)
+        ch = SimpleNamespace(cur=None, run=lambda kind, args, tag, parent=None, hold=False: (asked.append(args), ('new', None, None))[1], grade=lambda board, before=None: {'open': 0, 'drc': 0}, end_step=lambda **kw: None)
         AP.pour_ground(ch, {'grounds': ['GND'], 'via': 0.45, 'drill': 0.2}, 'old', None)
         check("7. autoroute hands it the board's via", asked and asked[0][-4:] == ['--via-size', '0.45', '--via-drill', '0.2'], f'{asked}')
     finally:

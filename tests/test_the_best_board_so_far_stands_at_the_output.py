@@ -201,22 +201,33 @@ with tempfile.TemporaryDirectory() as TMP:
         check(f'4. {what}', ch.given == want, ch.given)
     ch = Passes([])
     ch.end_step = lambda *_a, **_k: None
-    names = ('run_plan', 'route_deaths', 'ship_by_supplies', 'grow_small_vias', 'pull_straight', 'match_lengths', 'finish_with_patches', 'grow_rings', 'pour_ground', 'tie_grounds', 'finish_ground', 'join_by_kicad')
-    was = {n: getattr(AP, n) for n in names}
-    try:
+    names = ('run_plan', 'route_deaths', 'ship_by_supplies', 'grow_small_vias', 'pull_straight', 'match_lengths', 'finish_with_patches', 'grow_rings', 'pour_ground', 'finish_ground', 'join_by_kicad')
+    was, last = {n: getattr(AP, n) for n in names}, names[2:-2]
+
+    def ended(links, joins):
+        """(the boards that stood at the output, the board that ships, what KiCad misses on it, the boards join_by_kicad was asked about) of a chain on whose finished ground KiCad misses LINKS, and
+        where join_by_kicad JOINS a net or finds nothing to route"""
+        ch.given, asked_ = [], []
         AP.run_plan, AP.route_deaths = lambda *_a, stands=None, **_k: (ch, 'routed', grade(1)), lambda _ch: {}
-        for n in names[2:-1]:
+        for n in last:
             setattr(AP, n, lambda _ch, _a, board, g, n=n: (f'{board}+{n}', g))
-        AP.join_by_kicad = lambda _ch, _a, board, g: (board, g, {})
+        AP.finish_ground = lambda _ch, _a, board, g, nth='': (f'{board}+finish_ground{nth}', g, links)
+        AP.join_by_kicad = lambda _ch, _a, board, g: (asked_.append(board), (board + '+routed', g, {}) if joins else (board, g, {'GND': 1}))[1]
         with contextlib.redirect_stdout(io.StringIO()):
-            AP.whole_chain(types.SimpleNamespace(finish=False, effort_factor=2.0, keep_placement=False, given=None), dict(layers=['F.Cu', 'In1.Cu', 'B.Cu'], lengths=[1], power_nets=['V'], switch_nodes=[], grounds=['GND']),
-                           {'steps': []}, given, None, TMP, stands=ch)
+            r = AP.whole_chain(types.SimpleNamespace(finish=False, effort_factor=2.0, keep_placement=False, given=None), dict(layers=['F.Cu', 'In1.Cu', 'B.Cu'], lengths=[1], power_nets=['V'], switch_nodes=[], grounds=['GND']),
+                               {'steps': []}, given, None, TMP, stands=ch)
+        return ch.given, r.final, r.links, asked_
+    try:
+        seen, ships, links, asked = ended(0, False)
+        more = [ended(1, False)[1:], ended(None, False)[1:], ended(1, True)[1:]]
     finally:
         for n, f in was.items():
             setattr(AP, n, f)
-    want = 'routed'
-    seen, ch.given = ch.given, []
-    check('4. ...and the board after each of the last steps, as a finished one', [b for _n, b, _f in seen] == [want := f'{want}+{n}' for n in names[2:-1]] and all(f for *_x, f in seen), seen)
+    poured, want = 'routed+' + '+'.join(last), 'routed'
+    check('4. ...and the board after each of the last steps, as a finished one', [b for _n, b, _f in seen] == [*(want := f'{want}+{n}' for n in last), poured + '+finish_ground'] and all(f for *_x, f in seen), seen)
+    check('4. where KiCad misses no link as the ground is finished it is not asked for them again', (ships, links, asked) == (poured + '+finish_ground', {}, []), (ships, links, asked))
+    check('4. ...where it misses one, or was not asked, it is, of the board before that; nothing to route: the finished ground ships', more[:2] == [(poured + '+finish_ground', {'GND': 1}, [poured])] * 2, more)
+    check('4. ...a net routed for it lies in the ground\'s way, which is finished once more', more[2] == (poured + '+routed+finish_ground_2', {}, [poured]), more[2])
 AP.emit = REAL
 
 # ---- 5

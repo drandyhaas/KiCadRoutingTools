@@ -257,7 +257,7 @@ are not fenced.
 
 A grid (above) puts a via everywhere, and one beside each signal via (below) asks only how near the
 next one is. The last steps of a full route (`autoroute.py`, and its `--finish` on a chain of your own) do
-neither. `ground_ties.py` runs after the last pour, when the board's copper is known, and a via has to earn its
+neither. `ground_ties.py` lays its vias after the last pour, when the board's copper is known, and a via has to earn its
 place in one of three ways:
 
 - **A field of the ground that holds no pad.** Where tracks ring a part of an outer layer and no ground pad
@@ -274,7 +274,9 @@ place in one of three ways:
   gets one, where 10 mm² and more of ground gain by it. With the frequency of a fast line on the board's record no
   farther than a twentieth of the wave of the highest.
 
-A board that has its ties gets none when it is finished again.
+They are asked for twice, both times by [the step below](#the-ground-on-the-board-to-ship): before it asks how far the ground
+may stand off, since a tie holds a field at a distance that would lose it, and once more when it does, since a signal's return current finds other
+gaps in a ground that stands farther off. So a board that has its ties gets none when it is finished again.
 
 No tie comes nearer to other copper than the board's rules allow, stands in a pad, parts another net's pour or comes
 into a [keep-away band](design-brief.md#keep_away-two-net-groups-apart) of the design brief. It needs KiCad, which fills
@@ -295,7 +297,7 @@ it is a place for a short when the board is etched. And a pin that sits solid in
 the soldering iron away before its far end melts.
 
 So the last step of a full route (`autoroute.py`, and its `--finish` on a chain of your own), after all that lays copper,
-is `ground_finish.py`. Of the ground's pours it changes two things and nothing else:
+is `ground_finish.py`. It [ties the layers of the ground](#the-ground-of-the-layers-tied), and of the ground's pours it changes two things and nothing else:
 
 - **The distance.** Each layer's ground stands 0.25 mm off the other nets, or 0.2, or 0.15, the farthest at which it stays
   whole: KiCad fills the board, and a distance at which a pad would lose its ground, or a piece of it would go (more than
@@ -308,7 +310,8 @@ is `ground_finish.py`. Of the ground's pours it changes two things and nothing e
   [record](circuit-record.md) names as the way in of a supply or the output of a power stage.
 
 **A pour the board came with stays as it is**, and so does a hole that says itself how it is joined (KiCad's *Pad
-connection*): to have one pin solid, or the whole ground, set it so on the board you route. It needs KiCad, five fills of it on
+connection*): to have one pin solid, or the whole ground, set it so on the board you route. A pour that this step has set stays as well
+when the board is finished again. It needs KiCad, five fills of it on
 most boards; without one the ground stays as it was, and the run says so. So it does on a board with a picture drawn in areas that forbid
 pours (more than 20,000 corners in all): KiCad's check then takes minutes for each question.
 

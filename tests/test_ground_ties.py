@@ -11,8 +11,7 @@ The boards: 60 x 40 mm, two layers, GND poured on both, a ground pad at the left
   3. a stretch of ground 40 mm long hangs loose at its end: a via no farther than the pitch from any of it; with --pitch 0 none;
   4. nothing is laid: on a pad, in another net's copper, where a via's hole would come too near to it, where a pour of another net on the third layer would be
      parted; on a board with the ground on one layer, which says so;
-  5. the board that comes out is the one that went in, with the vias;
-  6. in the chain: the board with the ties ships unless a net more is open or a violation more stands on it.
+  5. the board that comes out is the one that went in, with the vias. (In a chain they are laid by the ground's last step: test_the_ground_of_the_board_to_ship)
 
     python3 tests/test_ground_ties.py
 """
@@ -127,7 +126,7 @@ def main():
         ok('one via for it', len(at(said, 'field')) == 1 and len(vias) == len(said['ties']), said['ties'])
         ok('in the field, near its middle', all(abs(x - 25) < 3 and abs(y - 20) < 3 for x, y in at(said, 'field')), at(said, 'field'))
         ok('that says how much ground it keeps', all(330 < t['mm2'] < 400 and t['layer'] == 'F.Cu' for t in said['ties'] if t['kind'] == 'field'), said['ties'])
-        ok('and the run says so in words', 'keep' in said.get('said', '') and 'that the fill would drop' in said['said'], said.get('said'))
+        ok('and the run says so in words', 'keep' in ground_ties.in_words(said) and 'that the fill would drop' in ground_ties.in_words(said), ground_ties.in_words(said))
         print('2. where a signal changes its layer')
         src2 = board(td, 'turn', GROUND + TURN)
         vias, said = tied(src2, pitch=0)
@@ -214,10 +213,13 @@ def main():
             ground = ground_ties.Ground(pcb, cu, ground_ties.ViaPlaces.of_board(pcb, path, 0.6, 0.3), {gnd})
             ground.fields()
             on = lambda x, y: int(cu.at['F.Cu'][int((x - cu.x0) / cu.g), int((y - cu.y0) / cu.g)])                                                # noqa: E731
-            was, laid = on(44, 26), ground.via(43.5, 25.5, gnd, {'for': '', 'kind': 'turn'})
+            was, gone, back = on(44, 26), of(44, 26, 'F.Cu'), ground.back
+            laid = ground.via(43.5, 25.5, gnd, {'for': '', 'kind': 'turn'})
         ok('the hole of a tie in the supply under it is no cut in the supply, that of another via is one', hole == (five, five, 0), hole)
         ok('a field too small for a tie of its own that one goes through is ground again, and the tie is on every layer',
            (was, laid, on(44, 26)) == (0, True, gnd) and list(ground.barrels[-1][3]) == ['F.Cu', 'In1.Cu', 'B.Cu'], (was, laid, on(44, 26), ground.barrels[-1]))
+        ok('...in what is read of the fill too, and the breaks are read anew then: a second look would find it beside a signal', (gone, back, of(44, 26, 'F.Cu'), ground.back) == (0, False, gnd, True),
+           (gone, back, of(44, 26, 'F.Cu'), ground.back))
         print('5. the board that comes out')
         out = os.path.join(td, 'out.kicad_pcb')
         r = subprocess.run([sys.executable, tool('ground_ties.py'), src, out, '--via-size', '0.6', '--via-drill', '0.3'], capture_output=True, text=True, encoding='utf-8', errors='replace')
@@ -246,21 +248,6 @@ def main():
             ok('and finds nothing new', kept['out'][1] == kept['field'][1], kept)
         else:
             ok('without KiCad no via is laid, and that is said', not did['ties'] and did['left'].startswith('no KiCad'), did)
-        print('6. in the chain')
-        import autoroute as AP
-        was = {'open': 1, 'drc': 0}
-        for why, made, grade, want in (('as good', 'new', {'open': 1, 'drc': 0}, 'new'), ('a net more open', 'new', {'open': 2, 'drc': 0}, 'old'),
-                                       ('a violation more', 'new', {'open': 1, 'drc': 1}, 'old'), ('the step failed', None, None, 'old')):
-            told, asked = [], []
-            ch = SimpleNamespace(cur=None, run=lambda tool_, args, tag, hold=False, made=made: (asked.append((tool_, args, tag)), (made, {'said': '3 via(s)', 'ties': [1, 2, 3]}, None))[1],
-                                 grade=lambda b, before=None, grade=grade: grade, end_step=lambda **kw: None, decide=lambda tag, kept, w: told.append((tag, kept, w)))
-            got = AP.tie_grounds(ch, {'via': 0.6, 'drill': 0.3}, 'old', was)
-            ok(f'{why}: the {want} board ships', got == (want, grade if want == 'new' else was) and told == [('ties', want == 'new', '3 via(s)')], (got, told))
-        ended = []
-        ch = SimpleNamespace(cur=None, run=lambda *a_, **k_: ('new', {'ties': [], 'left': ''}, None), grade=None, end_step=lambda **kw: ended.append(kw), decide=None)
-        ok('no via worth its place: the board stays, ungraded, and that is said', AP.tie_grounds(ch, {'via': 0.6, 'drill': 0.3}, 'old', was) == ('old', was)
-           and ended == [{'result': 'no via is worth its place'}], ended)
-        ok('it is asked for vias of the chain\'s own size', asked == [('ground_ties', ['{IN}', '{OUT}', '--via-size', '0.6', '--via-drill', '0.3'], 'ties')], asked)
     print(f"\n{len(FAILS)} failed" if FAILS else '\nall ok')
     return 1 if FAILS else 0
 
