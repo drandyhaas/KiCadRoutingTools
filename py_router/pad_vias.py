@@ -87,8 +87,7 @@ def wanted(pcb, size, drill, hole_to_hole):
     def ask(net_id, layer, pads, name, most=None):
         if pours.get(net_id, set()) - {layer}:
             its = unary_union([pad_copper(p) for p in pads])
-            (x0, y0, x1, y1), room = its.bounds, its.buffer(-size / 2)
-            sites = array_sites((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0 - size, y1 - y0 - size, size, drill, hole_to_hole, most=most)
+            room, sites = its.buffer(-size / 2), array_sites(its, size, drill, hole_to_hole, most=most)
             # (the grid lies over the pad's box, and a pad that is round, cut at a corner or turned 45 degrees does not fill it: a place counts where a via can stand on the metal near it)
             out.append((net_id, layer, its, name, [q for q in sites if room.distance(Point(q)) <= least_apart(size, drill, hole_to_hole) / 2]))
     from shapely.geometry import Point

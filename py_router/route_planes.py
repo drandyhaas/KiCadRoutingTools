@@ -40,7 +40,7 @@ exit_on_error_if_main(__name__)
 # These imports are guaranteed to work after startup_checks passes
 import numpy as np
 
-from geometry_utils import grow_shape as _grow_shape, pad_copper_shape as _pad_copper_shape, pad_corner_radius, shape_geom as _shape_geom
+from geometry_utils import grow_shape as _grow_shape, pad_copper, pad_copper_shape as _pad_copper_shape, pad_corner_radius, shape_geom as _shape_geom
 from kicad_parser import parse_kicad_pcb, PCBData, Pad, Via, Segment, pcb_uses_name_nets, pad_is_plated_through, pad_is_aperture_only, non_aperture_pads
 from kicad_writer import (generate_zone_sexpr, generate_gr_line_sexpr,
                           zone_overlap_priorities)
@@ -2499,14 +2499,16 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
     return my_area >= max(copper) - 1e-9 and my_area >= 2.5 * median
 
 
-def array_sites(x: float, y: float, span_x: float, span_y: float, via_size: float, via_drill: float,
-                hole_to_hole_clearance: float, pitch: float = None, most: int = None) -> List[Tuple[float, float]]:
-    """The places of a via array round the middle (X, Y) of a pad whose copper holds the middle of a via over SPAN_X by SPAN_Y mm: a
-    grid, one via there where no second fits, none where not one does. At PITCH from via to via, by default THERMAL_VIA_PITCH_MM, or the
+def array_sites(metal, via_size: float, via_drill: float, hole_to_hole_clearance: float,
+                pitch: float = None, most: int = None) -> List[Tuple[float, float]]:
+    """The places of a via array in the middle of a pad's copper METAL (geometry_utils.pad_copper): a grid over the box about it, one via there
+    where no second fits, none where not one does; beside the metal too where it does not fill its box. At PITCH from via to via, by default THERMAL_VIA_PITCH_MM, or the
     least distance where that is more: 2 via diameters, or drill + hole-to-hole. As many as the pad holds and MOST at most (THERMAL_VIAS_MOST), those in
     the middle: the part's heat comes from its die, and the rim is left to the tracks of the other layers. A pad too narrow for two at PITCH has two side by
     side where the least distance fits, as far apart as it holds them: of designers who set vias in a pad of 1.6 mm the middle one sets four"""
-    if span_x < 0 or span_y < 0:
+    x0, y0, x1, y1 = metal.bounds
+    x, y, span_x, span_y = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0 - via_size, y1 - y0 - via_size
+    if min(span_x, span_y) < -1e-9:
         return []
     least = max(via_size * 2.0, via_drill + hole_to_hole_clearance)
     if pitch is None:
@@ -2535,16 +2537,15 @@ def compute_thermal_via_array(pad, obstacles, coord, config, via_size,
     blocks its hole-to-hole neighborhood). Returns world (x, y) sites,
     possibly empty -- the caller then falls through to the normal path.
     """
-    hw, hh = pad_rect_halfspan(pad)
-    inset = via_size / 2.0  # annulus fully on the pad copper
-    is_circle = getattr(pad, 'shape', '') == 'circle'
-    r_max = min(pad.size_x, pad.size_y) / 2.0 - inset
+    from shapely.geometry import Point
+    copper, is_circle = pad_copper(pad), getattr(pad, 'shape', '') == 'circle'
+    r_max = (min(pad.size_x, pad.size_y) - via_size) / 2.0  # annulus fully on the pad copper
     sites = []
-    for x, y in array_sites(pad.global_x, pad.global_y, 2 * (hw - inset), 2 * (hh - inset), via_size, via_drill, hole_to_hole_clearance, pitch):
+    for x, y in array_sites(copper, via_size, via_drill, hole_to_hole_clearance, pitch):
         if is_circle:
             if ((x - pad.global_x) ** 2 + (y - pad.global_y) ** 2) > r_max ** 2:
                 continue
-        elif getattr(pad, 'rect_rotation', 0.0) and not point_in_pad_rect(x, y, pad):
+        elif not copper.covers(Point(x, y)):
             continue
         if not via_place_open(obstacles, x, y, coord):
             continue

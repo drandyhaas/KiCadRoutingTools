@@ -6,7 +6,9 @@
 2. wider apart where two vias of the size ask for more; nearer together in a pad too narrow for two at 1.2 mm, down to two via diameters: 4 in a pad of
    1.6 mm, 2 in one of 1.0 by 1.6; one via where no second fits, none where not one does;
 3. a limit of its own: the fullest grid within it, its longer row along the pad's longer side;
-4. the planes step lays it: 16 in a pad of 5.6 mm, where a grid of 1.0 mm laid 36.
+4. the planes step lays it: 16 in a pad of 5.6 mm, where a grid of 1.0 mm laid 36;
+5. on the metal alone: in a pad with an outline of its own, L-shaped here, no via beside it; a turned pad and a round one keep theirs;
+6. over the metal and not round the pad's own point: a transistor's tab has it at one end, and a grid round that end left 4 of 16 on the metal.
 
     python3 tests/test_thermal_array_grid.py
 """
@@ -31,7 +33,8 @@ def check(name, cond, detail=''):
 
 def main():
     from route_planes import array_sites
-    sites = lambda w, h, via=0.45, drill=0.2, **kw: array_sites(0, 0, w - via, h - via, via, drill, 0.25, **kw)      # noqa: E731
+    from shapely.geometry import box
+    sites = lambda w, h, via=0.45, drill=0.2, **kw: array_sites(box(-w / 2, -h / 2, w / 2, h / 2), via, drill, 0.25, **kw)      # noqa: E731
     apart = lambda s: min(math.dist(a, b) for i, a in enumerate(s) for b in s[:i])                                   # noqa: E731
     got = {(w, h): len(sites(w, h)) for w, h in ((2.5, 2.5), (3.2, 3.2), (4.7, 3.8), (5.6, 5.6), (10.8, 9.4))}
     check('1. by the size of the pad', got == {(2.5, 2.5): 4, (3.2, 3.2): 9, (4.7, 3.8): 12, (5.6, 5.6): 16, (10.8, 9.4): 16}, f'{got}')
@@ -53,6 +56,20 @@ def main():
     finally:
         T.EP = ep
         shutil.rmtree(d, ignore_errors=True)
+    from obstacle_map import point_in_polygon
+    from route_planes import _OpenViaMap, compute_thermal_via_array
+    from routing_config import GridCoord, GridRouteConfig
+    from synth import make_pad, make_pcb
+    def grid(shape='rect', outline=None, turned=0.0, size=(5.6, 5.6)):
+        pad = make_pad(x=50, y=50, size_x=size[0], size_y=size[1], shape=shape, layers=('F.Cu',))
+        pad.polygons, pad.rect_rotation = outline or [], turned
+        return compute_thermal_via_array(pad, _OpenViaMap(), GridCoord(0.1), GridRouteConfig(), 0.45, 0.2, 0.25, make_pcb())
+    ell = [(47.2, 47.2), (52.8, 47.2), (52.8, 49.6), (49.6, 49.6), (49.6, 52.8), (47.2, 52.8)]
+    got = {'square': len(grid()), 'turned': len(grid(turned=30.0)), 'round': len(grid('circle')), 'L': grid('custom', [ell])}
+    check('5. on the metal alone', len(got['L']) == 12 and all(point_in_polygon(x, y, ell) for x, y in got['L']), f"{got['L']}")
+    check('5. ... and all of it', (got['square'], got['turned'], got['round']) == (16, 16, 16), f'{got}')
+    tab = grid('custom', [[(45.4, 45.0), (50.0, 45.0), (50.0, 50.0), (45.4, 50.0)]], size=(9.2, 10.0))      # (the box the parser gives it: as far to the other sides)
+    check('6. over the metal of a one-sided tab', len(tab) == 16 and all(45.6 < x < 49.8 and 45.2 < y < 49.8 for x, y in tab), f'{len(tab)}: {tab}')
     if FAILS:
         print(f'{len(FAILS)} FAILED')
         sys.exit(1)
