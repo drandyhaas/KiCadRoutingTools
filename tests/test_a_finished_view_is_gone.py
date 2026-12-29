@@ -8,7 +8,7 @@ Python's garbage collector alone, and that counts things, not bytes: with the ma
 crowded board of eight layers came to 12 GB. With the collector stopped, on two pads with a door in the wall between them and an area no copper may enter:
 
 1. the rescue has a way or none: no view it made is left;
-2. the gate is kept, a view's is not its board's, and each says what one made for it says; a keep-out added is seen;
+2. the gate is kept, a view with other keep-outs has one of its own, and each says what one made for it says, when its board is gone too; a keep-out added is seen;
 3. the last question (mask_openings.lifted): the maps it made are gone at its end, though somebody still holds a view, and the board has those it had.
 """
 import contextlib
@@ -99,7 +99,13 @@ def main():
     check('2. ...each as a gate made for it does', said(whole) == said(check_drc.copper_keepout_gate(pcb)) and said(part) == said(check_drc.copper_keepout_gate(view)))
     check('2. ...and is made once', SE._keepout_gate(pcb) is whole and SE._keepout_gate(view) is part)
     same = copy.copy(pcb)                                       # (with all its attributes, the gate too)
-    check("2. a copy of the board with the same keep-outs gets one of its own", SE._keepout_gate(same) is not whole and said(SE._keepout_gate(same)) == said(whole))
+    check('2. a copy of the board with the same keep-outs is told the same', said(SE._keepout_gate(same)) == said(whole))
+    same.nets = {A: make_net(A, 'other')}
+    check('2. ...one with other nets has a gate of its own', SE._keepout_gate(same) is not whole)
+    lone = board(True)
+    held, gate = weakref.ref(lone), SE._keepout_gate(lone)
+    del lone
+    check('2. a gate does not hold its board, and says the same without it', held() is None and said(gate) == said(whole), (held() is None, said(gate)))
     pcb.board_info.keepouts.append(area(30.0, 29.5))
     check('2. a keep-out added is seen', said(SE._keepout_gate(pcb)) == [True, False, True])
     free = board(True)

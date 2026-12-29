@@ -13,6 +13,7 @@ import math
 import fnmatch
 import os
 import re
+import types
 import numpy as np
 from collections import defaultdict, namedtuple
 from typing import List, Tuple, Set, Optional, Dict, Any
@@ -7220,6 +7221,10 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
              and (ko.get('layer_ban') or len(ko.get('polygon') or ()) >= 3)]
     if not plain and not netko:
         return None
+    # The gate holds what it reads of the board, not the board: one is kept on
+    # each board and each view of one (single_ended_routing._keepout_gate), and
+    # a view that held itself was freed by the garbage collector alone.
+    read = types.SimpleNamespace(board_info=bi, nets=getattr(pcb_data, 'nets', None))
     plain_boxes = [_ring_box(ko['polygon']) for ko in plain]
     # a part's clearance region (#2071) keeps copper its `clearance` off
     # the ring, as `audit_items` reads it
@@ -7257,14 +7262,14 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
             return np.flatnonzero(hit).tolist()
 
         if touched(plain_boxes):
-            why = keepout_refusal(pcb_data, segs, vias)
+            why = keepout_refusal(read, segs, vias)
             if why:
                 return why
         near = [netko[i] for i in touched(net_boxes)]
         if near:
             from net_keepouts import audit_items
-            for ko, kind, item in audit_items(pcb_data, segs, vias, near):
-                net = getattr(pcb_data.nets.get(item.net_id), 'name', item.net_id)
+            for ko, kind, item in audit_items(read, segs, vias, near):
+                net = getattr(read.nets.get(item.net_id), 'name', item.net_id)
                 if ko.get('via_ban'):
                     return f"rule '{ko['rule']}' allows {net} no via"
                 return (f"{kind} of {net} would enter net-filtered keep-out "
