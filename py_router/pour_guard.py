@@ -57,6 +57,7 @@ the plane-fragility field), else the zone outlines, which over-cover.
 """
 from __future__ import annotations
 
+import collections
 import math
 import os
 import struct
@@ -864,7 +865,8 @@ class PourSplitCheck:
     outside the window, so a change that divides a window piece reaching the
     edge or touching the net's copper (cuts a part off from the edge, or
     makes one edge-reaching part two) is read again in a window four times
-    as wide, until it divides none or the window holds the whole piece. The
+    as wide, until it divides none, the window shows whole what is cut off
+    (`_cut_off`) or it holds the whole piece. The
     change splits the pour when the net's pads fall into more groups after
     it than before.
 
@@ -919,6 +921,14 @@ class PourSplitCheck:
         self._around = None         # (the tracks asked about, {..: [(window, copper)]})
         self._asking = False
         self._bites = None          # [(fill before, fill after, the pour's least width)] of `squeezed`'s first question
+        self._joined: Dict[tuple, tuple] = {}   # {(zone net, layer, piece, half width): (its copper, {component: its group})} (_together)
+        # {a change asked about since the last one was laid (_change): {(zone net, layer, piece): the half widths at which it stays whole}, None
+        # where it was refused}
+        self._told: Dict[tuple, Optional[dict]] = {}
+        self._whole = {}            # ...the entry of the change that is asked about now
+        # {(zone net, layer, piece): how often it may be read whole ahead for a "yes" (_ahead): once, and once more for each change it refused}
+        self._ahead_left = collections.defaultdict(lambda: 1)
+        self._widest = 0.0          # half the width at which the pour is read with all of `squeezed`'s spare
         self._clr: Dict[tuple, float] = {}
         self._outline: Dict[tuple, object] = {}
         self._shapes: Dict[bytes, object] = {}
@@ -931,7 +941,7 @@ class PourSplitCheck:
         """Remember the state now, so that `rollback` can return to it: the
         smoothing straightens a whole net before it checks the net once."""
         self._undo = {'no_index': self._index is None, 'alive': [], 'extra': {},
-                      'pieces': None, 'nets': set(),
+                      'pieces': None, 'nets': set(), 'joined': dict(self._joined),
                       'gone': {L: (len(its), len(boxes)) for L, (its, boxes) in (self._gone or {}).items()}}
 
     def rollback(self):
@@ -956,6 +966,8 @@ class PourSplitCheck:
             self._copper.pop(n, None)
         self._around = None
         self._parted = set()
+        # (what was read of a pour's groups since is read with ground that is taken again now; what was read before stands)
+        self._joined, self._told = u['joined'], {}
 
     # -- the fill, and the copper standing on it now ------------------------
     def _fill(self):
@@ -1098,6 +1110,7 @@ class PourSplitCheck:
         """The chain was straightened: `removed` left the board, `added` is on
         it."""
         self._around = None
+        self._hold_together(removed, added)
         u = self._undo
         if self.follow and self._index is None:
             self._build_index()
@@ -1372,6 +1385,10 @@ class PourSplitCheck:
                 return None
             self.checked += 1
             self._parted = set()
+            asked = self._change(removed, added)
+            self._whole = self._told.setdefault(asked, {})
+            if self._whole is None:
+                self._whole = {}                # (refused at another width: what it is told now does not mend that)
             from routing_defaults import PLANE_MIN_THICKNESS
             pieces = self._fill()
             for zn in sorted(near):
@@ -1381,7 +1398,7 @@ class PourSplitCheck:
                 # spoke of that width does in KiCad's fill)
                 least = max((z.min_thickness if z.min_thickness is not None
                              else PLANE_MIN_THICKNESS) for z in zs)
-                half = (least + spare * plane_fill_model._PINCH_BAND) / 2.0 - 0.005
+                half, self._widest = ((least + s * plane_fill_model._PINCH_BAND) / 2.0 - 0.005 for s in (spare, 1.0))
                 reach = (max(zclr, self._clearance(net_id, layer),
                              self._clearance(zn, layer)) + width / 2.0)
                 for k, P in enumerate(pieces.get((zn, layer), [])):
@@ -1395,6 +1412,7 @@ class PourSplitCheck:
                                       web / 2.0 if web > least + 1e-6 else None,
                                       half + 0.01 if self.by_layer else None)
                     if hit:
+                        self._told[asked] = None
                         return hit
             return None
         finally:
@@ -1449,17 +1467,32 @@ class PourSplitCheck:
         px0, py0, px1, py1 = P.bounds
 
         def window(m):
-            """(the piece before the change and after it, less what it takes; the window; does it hold the whole piece), None
-            where there is nothing of it, with a margin of M mm"""
+            """(the piece before the change and after it, less what it takes; the window; does it hold the whole piece; what is read of the piece
+            before it: _parted_at), None where there is nothing of it, with a margin of M mm"""
             e = reach + widest + m
+            if self._asking:                # (for all widths and spares a track is asked at the same window, half a millimetre wider at the most)
+                e = math.ceil(2.0 * e) / 2.0
             win = (bx[0] - e, bx[1] - e, bx[2] + e, bx[3] + e)
             full = (win[0] <= px0 and win[1] <= py0 and win[2] >= px1
                     and win[3] >= py1)
             if full:
                 win = (min(win[0], px0 - 0.1), min(win[1], py0 - 0.1),
                        max(win[2], px1 + 0.1), max(win[3], py1 + 0.1))
-            g = widest + 0.05
+            g = 0.5 if self._asking else widest + 0.05
             wx = (win[0] - g, win[1] - g, win[2] + g, win[3] + g)
+            kept = self._around[1] if self._asking else {}
+            if ('fill', zn, layer, k, wx) not in kept:
+                kept['fill', zn, layer, k, wx] = without_it(wx)
+            if kept['fill', zn, layer, k, wx] is None:
+                return None
+            before, left, read = kept['fill', zn, layer, k, wx]
+            after = left.difference(legs_a)
+            if self._bites is not None:
+                self._bites.append((before, after, 2.0 * half + 0.01))
+            return before, after, box(*win), full, read
+
+        def without_it(wx):
+            """(the piece in the box WX as it stands; as it would stand without the tracks that go; {} for what is read of the first), None where it is empty"""
             base = _in_box(P, *wx)
             back = self._given_back(zn, layer, wx, zclr)
             if back is not None:
@@ -1468,46 +1501,160 @@ class PourSplitCheck:
                 return None
             ko = self._knockouts_kept(zn, layer, wx, zclr, skip)
             before = base.difference(legs_b)
-            after = _in_box(shapely.union(base, regrow), *wx)
+            left = _in_box(shapely.union(base, regrow), *wx)
             if ko is not None:
                 before = before.difference(ko)
-                after = after.difference(ko)
-            after = after.difference(legs_a)
-            if self._bites is not None:
-                self._bites.append((before, after, 2.0 * half + 0.01))
-            return before, after, box(*win), full
+                left = left.difference(ko)
+            return before, left, {}
         for least in (half,) if sure is None else (half, sure):
-            hit = self._parted_at(zn, layer, k, cu, window, windows, least, web)
+            hit = self._parted_at(zn, layer, k, cu, window, windows, least, web, zclr)
             if hit:
                 return hit
             web = None
         return None
 
-    def _parted_at(self, zn, layer, k, cu, window, windows, half, web):
+    def _together(self, zn, layer, k, cu, half, zclr):
+        """{component of the net's copper: its group}: what piece `k` of the fill on `layer` holds together at the half width HALF, read on all of
+        it once and kept while only changes follow that part nothing (`_hold_together`): what was joined then is joined now. None where it would
+        have to be read and none is left (`_ahead`)."""
+        import shapely
+        got = self._joined.get((zn, layer, k, half))
+        if got is not None and got[0] is cu:
+            return got[1]
+        if self._ahead_left[zn, layer, k] <= 0:
+            return None
+        self._ahead_left[zn, layer, k] -= 1
+        P = self._fill()[(zn, layer)][k]
+        x0, y0, x1, y1 = P.bounds
+        W = shapely.box(x0 - 0.1, y0 - 0.1, x1 + 0.1, y1 + 0.1)
+        ko, back = self._knockouts(zn, layer, W.bounds, zclr, ()), self._given_back(zn, layer, W.bounds, zclr)
+        left = P if back is None else shapely.union(P, back)
+        left = left if ko is None else left.difference(ko)
+        parts = [p for p in _eroded(left, half) if not p.is_empty]
+        find = self._groups(cu, layer, k, self._touched(cu, layer, parts, W, True, half), W, True, self.by_layer)
+        its = cu.links.get((layer, k), ()) if self.by_layer else cu.pad_comps
+        self._joined[zn, layer, k, half] = cu, {c: find(c) for c in its}
+        return self._joined[zn, layer, k, half][1]
+
+    def _ahead(self, zn, layer, k):
+        """Whether to look for a "yes" in a window that does not settle the change. It takes the piece read whole once (`_together`), which pays only
+        where a change is refused by it, and most pours are never parted: the first such reading is free, and each change refused there pays
+        for one more. It bounds the effort; the answer is the same either way."""
+        return self._ahead_left[zn, layer, k] > 0 or any(key[:3] == (zn, layer, k) for key in self._joined)
+
+    @staticmethod
+    def _change(removed, added):
+        """a change as one asked about before is known again: the tracks that go, and where and how wide those lie that come"""
+        return frozenset(map(id, removed)), frozenset((s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.layer) for s in added)
+
+    def _hold_together(self, removed, added):
+        """What `_together` has read stands after this change where the change was asked about and parted nothing of the piece at that half width;
+        the pieces it did not come to stand as they did."""
+        whole, on = self._told.get(self._change(removed, added)), {s.layer for s in [*removed, *added]}
+        for key in [key for key in self._joined if key[1] in on]:
+            if whole is None or key[3] not in whole.get(key[:3], (key[3],)):
+                del self._joined[key]
+        self._told = {}
+
+    def _cut_off(self, zn, layer, k, cu, before, tb, after, W, half, zclr):
+        """`cut`'s answer where a window that does not settle the change shows it all the same: what is left of the fill round a pad lies whole
+        inside the window, so nothing outside joins it, and the pad was joined to more. None: this window does not tell. A "yes" was
+        read on the whole pour before, 1.3 s of a large one each, and a pass that widens a board's supplies hears hundreds. BEFORE, AFTER: the
+        parts of the fill in the window W; TB: what each of the first joins."""
+        import shapely
+        here = set().union(*tb) - {'out'}
+        if self.follow or not here:
+            return None
+        ta = self._touched(cu, layer, after, W, False, half)
+        if not self.by_layer:
+            # (a pad cut off and another joined elsewhere come to as many groups as before, which `_parted_at` lets pass: not told here)
+            its = np.asarray(before, dtype=object)
+            for a, t in zip(after, ta):
+                shapely.prepare(a)
+                over = np.flatnonzero(shapely.intersects(a, its)).tolist()
+                over = over if len(over) < 2 else [i for i in over if shapely.intersection(a, its[i]).area > 1e-9]
+                if len(over) > 1 or not t <= set().union(*(tb[i] for i in over)):
+                    return None
+        # (all copper of the net that reaches out of the window counts as joined out there: more than is, never less)
+        find = self._groups(cu, layer, k, ta, W, False, self.by_layer, out_of=W)
+        at = {c: find(c) for c in here}
+        if all(find('out') == g for g in at.values()):
+            return None
+        # (joined at a wider reading is joined at each narrower one: `squeezed`, which asks at many, reads the whole once, at the widest)
+        for wide in ([self._widest] if self._asking and self._widest > half else []) + [half]:
+            joined = self._together(zn, layer, k, cu, wide, zclr)
+            if joined and any(g == joined[c] and find(o) != at[c] for c in here if c in joined and at[c] != find('out') for o, g in joined.items()):
+                return self._left_apart(zn, cu, joined, joined.get, find)
+        return None
+
+    def _left_apart(self, zn, cu, its, before, after):
+        """'<net> (<pad>)': the pads that the change leaves apart from the rest of their group, of the components ITS and their groups BEFORE and AFTER;
+        None where each group stays one"""
+        by = {}
+        for c in sorted(its, key=str):
+            by.setdefault(before(c), []).append(c)
+        for grp in by.values():
+            parts = {}
+            for c in grp:
+                parts.setdefault(after(c), []).append(c)
+            if len(parts) > 1:
+                keep = max(parts.values(), key=len)
+                lost = sorted(cu.pad_of.get(c, 'a via') for p in parts.values()
+                              if p is not keep for c in p)
+                name = getattr(self.pcb.nets.get(zn), 'name', '') or str(zn)
+                return f"{name} ({', '.join(lost[:3])})"
+        return None
+
+    def _parted_at(self, zn, layer, k, cu, window, windows, half, web, zclr):
         """`_split`'s answer at half the pour's least width HALF, in a WINDOW wide enough to settle it (kept in WINDOWS)"""
         import shapely
+
+        def parts(fill, W):
+            """the parts of a FILL in the window W that are as wide as the pour has to be"""
+            return [c for c in shapely.get_parts(shapely.intersection(_eroded(fill, half), W)) if not c.is_empty]
+
+        def stood(window, whole=None):
+            """those of the fill before the change; WHOLE given, what each of them joins, the window holding the whole piece or not. Kept with
+            the window: a track is asked about at several widths, over the same ground"""
+            before, _after, W, _full, read = window
+            if (half,) not in read:
+                read[half,] = parts(before, W)
+            if whole is not None and (half, whole) not in read:
+                read[half, whole] = self._touched(cu, layer, read[half,], W, whole, half)
+            return read[half,] if whole is None else read[half, whole]
         m = self.WINDOW_MM
         while True:
             if m not in windows:
                 windows[m] = window(m)
             if windows[m] is None:
                 return None
-            before, after, W, full = windows[m]
-            qb = shapely.intersection(_eroded(before, half), W)
-            qa = shapely.intersection(_eroded(after, half), W)
-            cb = [c for c in shapely.get_parts(qb) if not c.is_empty]
-            ca = [c for c in shapely.get_parts(qa) if not c.is_empty]
+            before, after, W, full = windows[m][:4]
+            cb, ca = stood(windows[m]), parts(after, W)
             if web is not None:
                 if self._new_web(before, after, half, web):
                     return f"{getattr(self.pcb.nets.get(zn), 'name', '') or zn} (a web)"
                 web = None
             if full or self._settled(cu, layer, cb, ca, W, half):
                 break
+            hit = self._ahead(zn, layer, k) and self._cut_off(zn, layer, k, cu, cb, stood(windows[m], False), ca, W, half, zclr)
+            # (...nor in one half as wide as the next, which is a quarter of its work)
+            between = m * self.WINDOW_GROWTH / 2.0
+            if not hit and m > self.WINDOW_MM and self._ahead(zn, layer, k):
+                if between not in windows:
+                    windows[between] = window(between)
+                _before, wide_after, wide, holds_all = windows[between][:4]
+                if not holds_all:
+                    hit = self._cut_off(zn, layer, k, cu, stood(windows[between]), stood(windows[between], False), parts(wide_after, wide), wide, half, zclr)
+            if hit:
+                self._ahead_left[zn, layer, k] += 1
+                return hit
             m *= self.WINDOW_GROWTH
-        tb, ta = (self._touched(cu, layer, c, W, full, half) for c in (cb, ca))
+        tb, ta = stood(windows[m], full), self._touched(cu, layer, ca, W, full, half)
         # (every part of the fill joins, in one part after the change, all it joined: nothing falls apart)
         if all(any(t <= u for u in ta) for t in tb if len(t) > 1):
+            self._whole.setdefault((zn, layer, k), set()).add(half)
             return None
+        self._whole.setdefault((zn, layer, k), set())
         fb = self._groups(cu, layer, k, tb, W, full, self.by_layer)
         fa = self._groups(cu, layer, k, ta, W, full, self.by_layer)
         its = cu.pad_comps if not self.by_layer else set().union(cu.links.get((layer, k), ()), *tb) - {'out'}
@@ -1517,21 +1664,12 @@ class PourSplitCheck:
             if self.follow:
                 self._parted.add((zn, layer, k))
             return None
-        # a pad the change leaves apart from the rest of its group
-        by = {}
-        for c in sorted(its, key=str):
-            by.setdefault(fb(c), []).append(c)
-        for grp in by.values():
-            parts = {}
-            for c in grp:
-                parts.setdefault(fa(c), []).append(c)
-            if len(parts) > 1:
-                keep = max(parts.values(), key=len)
-                lost = sorted(cu.pad_of.get(c, 'a via') for p in parts.values()
-                              if p is not keep for c in p)
-                name = getattr(self.pcb.nets.get(zn), 'name', '') or str(zn)
-                return f"{name} ({', '.join(lost[:3])})"
-        return None
+        hit = self._left_apart(zn, cu, its, fb, fa)
+        if hit:
+            self._ahead_left[zn, layer, k] += 1
+        else:
+            self._whole[zn, layer, k].add(half)
+        return hit
 
     @staticmethod
     def _settled(cu, layer, before, after, W, half):
@@ -1588,13 +1726,13 @@ class PourSplitCheck:
         return out
 
     @staticmethod
-    def _groups(cu, layer, k, joins, W, full, by_layer=False):
+    def _groups(cu, layer, k, joins, W, full, by_layer=False, out_of=None):
         """`find` over the net's copper components, joined by its fill: every
         piece but piece `k` on `layer` (BY_LAYER: every one on that layer) as
         filled, that piece as the window's
         pieces, `joins` what each of them joins (`_touched`), and (unless the
         window holds it all) one node, 'out', for the rest of it outside the
-        window."""
+        window. OUT_OF: of the net's copper on the layer all that reaches out of that window counts to 'out'."""
         import shapely
         find, union = _union_find()
         for key, cs in cu.links.items():
@@ -1605,7 +1743,7 @@ class PourSplitCheck:
         for j, cs in enumerate(joins):
             for c in cs:
                 union(c, ('q', j))
-        on = cu.touch.get((layer, k), ())
+        on = cu.touch.get((layer, k), ()) if out_of is None else range(len(cu.geoms.get(layer, ())))
         if not full and len(on):
             shapes = np.asarray([cu.geoms[layer][i] for i in on], dtype=object)
             for i, held in zip(on, shapely.contains(W, shapes).tolist()):
