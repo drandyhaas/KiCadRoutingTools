@@ -3349,7 +3349,9 @@ def _copper_block(content, uuid, kinds=('(segment', '(via', '(arc')):
     k = content.find(f'(uuid "{uuid}")')
     if k < 0:
         return None
-    a = max(content.rfind(kind, 0, k) for kind in kinds)
+    a = -1
+    for kind in kinds:              # (each no farther back than the last: a board without an arc was gone through for one, end to end, for each item)
+        a = max(a, content.rfind(kind, max(a, 0), k))
     if a < 0:
         return None
     e = _sexpr_block_end(content, a)
