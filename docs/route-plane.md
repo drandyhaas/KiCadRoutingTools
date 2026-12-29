@@ -291,6 +291,48 @@ count. `--gnd-via-net AGND` still pins everything to one net board-wide.
 Helpers: `net_queries.resolve_ground_domains`, `ground_domain_bridges`,
 `resolve_return_net_id`, `describe_ground_domains`.
 
+#### A pour stays on its side of a barrier
+
+An isolated interface, a relay's contacts, the mains side of a supply or the cable side of a
+transformer is a side of its own: no current passes between it and the rest, and it has a ground of
+its own or none. A ground poured over the whole outline goes under the isolator and up to the other
+side's pins. It takes away the distance the isolator was bought for, and neither the connectivity check
+nor DRC says a word. So every step that pours (`route_planes.py`, the Planes tab, the areas for supplies
+and the last ground pour of a full route) keeps a pour on its own side:
+
+- **How far**: the distance between the two rows of pins of the parts between the two sides, the least of
+  them. That is what the designer bought. At no pad more than the board's own pads leave there, so no
+  pad loses its pour.
+- **Under the parts between the sides** lies no pour of either. A module that stands on its pins like a
+  roof, with other parts of its side under it, is the exception: there the distance alone holds.
+- **Each side with a ground** gets it poured over its own parts, by the last pour of a full route. A side
+  without one gets no pour.
+- **A second board in the same file**, a panel's or a keyboard's other half, is a side too: its ground is
+  poured there, the other one is not, and 2 mm lie between the two, the width of the cutter that parts them.
+- **The ground of a mounting hole or a shield**, tied to the circuit's by a capacitor and with no other net
+  beside it, is no side: the board's ground is poured up to it.
+
+The step says what it kept off, and why:
+
+```
+GND1 kept off the area of GND, 16 part(s): 4.75 mm, the distance of the pads of U60, U53, U52, U51, U50
+```
+
+**Where the sides are known from.** The board's record comes first: the kinds `barrier` and `domain` of
+[What the Parts Are, on Record](circuit-record.md), with the distance to keep (`mm`) and which side gets no
+pour. Where nothing is recorded, the circuit tells (`domains.py`). Two nets are of one side where a part
+joins them. A capacitor joins only a supply to a ground, and what stands on two grounds and on nothing else
+(a link, a leak resistor) joins nothing. A part of four nets and more joins only the pads that stand nearer
+than 2 mm to one another, unless it is a choke, a resistor network or a switch, or a powered chip whose far
+row carries its own signals. On 610 boards that found a barrier on 34. To have none of it on a board, record
+that there is no barrier: `save_circuit('board.kicad_pcb', {'barrier': {'none': 'why'}}, by='me')`.
+
+Some designers pour right over the other side on purpose, where its voltage is low: 24 V inputs, a loop of
+an alarm panel. There this leaves out ground that they have. That harms nothing: the other side's lines
+have their way back on their own side.
+
+The tracks are not kept apart by it. On a board with a barrier, look at them.
+
 #### Sharing a layer with another net's pour
 
 A pour belonging to a **different net** on the target layer used to abort the run

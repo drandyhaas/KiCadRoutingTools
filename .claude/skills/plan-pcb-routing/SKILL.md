@@ -1846,6 +1846,53 @@ mechanically — do not eyeball it:
    and **never** leave it out (that leaves it unrouted). Give each its own `--nets`
    entry in the plane step, so it appears in BOTH lists in step 2 above.
 
+### Step 5c: Record the isolation (every board, before the first step)
+
+A ground poured over the whole outline goes under an isolator and up to the other
+side's pins, and the distance that part was bought for is gone. So every step that
+pours keeps each pour on its own side of the board's barriers, pours each side's
+ground over its own parts, and pours nothing over a side that has no ground. It has
+to know the barriers for that, and you tell it: look for them on every board.
+
+1. **Which parts isolate.** Go through the parts with two rows or two groups of
+   pins: optocouplers and digital isolators, isolated transceivers, converters and
+   gate drivers, transformers (Ethernet, a supply's, a battery monitor's), relays and
+   reed contacts, a mains entry. Read the datasheet for each one; a name, a reference
+   or a footprint is a reason to look, not an answer. A relay whose contacts switch a
+   line of the same circuit isolates nothing, nor does an optocoupler with one ground
+   on both sides. A choke, a ferrite and a 0 ohm link conduct.
+2. **What stands on each side**: which ground it is poured with, or that it has none
+   (mains, a relay's contacts, the cable side of a transformer).
+3. **How far apart**: the creepage the datasheet or the board's voltage asks for. Leave
+   `mm` out where you do not know it: the distance between the part's own two rows of
+   pins holds then.
+
+Record both kinds on the board the chain starts from
+([What the Parts Are, on Record](../../../docs/circuit-record.md)):
+
+```bash
+python3 -X utf8 - <<'PY'
+import sys; sys.path.insert(0, 'py_router')
+from circuit_record import save_circuit
+save_circuit('board.kicad_pcb', {
+    'barrier': [{'part': 'U9', 'sides': [['1', '2', '3', '4'], ['5', '6', '7', '8']], 'mm': 8,
+                 'why': 'isolated CAN transceiver, 5 kV, creepage 8 mm (datasheet, page 6)'}],
+    'domain': [{'ground': 'GND2', 'parts': ['U9', 'J4'], 'why': 'the bus side: U9 pins 5 to 8 and the connector'}],
+}, by='plan-pcb-routing')
+PY
+```
+
+A board without a barrier is recorded so too (`{'barrier': {'none': 'one supply, one
+ground, no part between'}}`): no step looks for one then. Where nothing is recorded, as
+when `autoroute.py` runs by itself, the steps read the barriers off the circuit
+([route-plane.md](../../../docs/route-plane.md#a-pour-stays-on-its-side-of-a-barrier)).
+
+Then read what the plane step and the last pour print, one line for each side: `GND kept
+off the area of GND2, 15 part(s): 8 mm, the distance of the pads of U9`. A side you
+recorded that is not named there, or one named that you did not record, is a mistake to
+find before you go on. The steps keep the POURS apart. Look at the tracks on the finished
+board yourself: none may run through the other side.
+
 ## Step 6 (analysis): Generate Routing Plan
 
 Based on the analysis, generate a step-by-step plan. The general order is:

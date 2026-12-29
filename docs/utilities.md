@@ -3640,8 +3640,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    filled again by every step that asks what it joins; laid when the last track
    is there it is filled once. No track, via or pour changes. It keeps out of the
    openings of other nets' pads in the solder mask, off milled slots, off tracks
-   of declared impedance, out of a card edge's contact fingers and, on every
-   layer, 2 mm away from a printed antenna: copper a part draws that reaches 8 mm
+   of declared impedance, out of a card edge's contact fingers, on its own side of an
+   isolation barrier (the ground of the other side is poured there the same way:
+   [A pour stays on its side of a barrier](route-plane.md#a-pour-stays-on-its-side-of-a-barrier))
+   and, on every layer, 2 mm away from a printed antenna: copper a part draws that reaches 8 mm
    and more from its pads and fills half of its hull at most (the pour's
    clearance, or a cut-out of the zone). It cannot tell the antenna end of a
    radio module without a rule area from any other part's free end: it names the
@@ -3875,7 +3877,8 @@ python3 py_router/route.py blocks.kicad_pcb supplied.kicad_pcb --nets VCORE +3V3
 Give that route step the sizes and `--layer-costs` of the chain's own. The other tools end
 in a line of their own too: `JSON_SUMMARY` with what was pulled straight, matched or patched (and
 each node left to its tracks, with why), `POUR_LAST` with the layers poured. `pour_last.py`
-also names a radio module whose antenna end lies over the new ground.
+also names a radio module whose antenna end lies over the new ground, and each side of an
+isolation barrier that the ground was kept off, with the distance.
 
 ## Build Script (`build_router.py`)
 

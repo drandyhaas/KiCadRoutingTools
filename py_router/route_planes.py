@@ -4366,6 +4366,29 @@ def create_plane(
     _pvpr962(_via_in_pad962, "plane stitching vias")
     create_plane.last_via_in_pad = _via_in_pad962
 
+    # A pour stays on its own side of the board's barriers (domains): under an isolator and up to the other side's pins it would take
+    # away the distance the isolator was bought for. Here, before the dry_run/write split, for both fronts.
+    if any(not zd.get('keepout') for zd in all_zone_data):
+        from domains import domains
+        _sides, _sexprs, _data, _told = domains(pcb_data, input_file or None), [], [], set()
+        for _sexpr, _zd in zip(all_zone_sexprs, all_zone_data) if len(_sides) > 1 else ():
+            _parts = None if _zd.get('keepout') else _sides.within(_zd['net_id'], _zd['polygon_points'], _zd.get('holes') or ())
+            if _parts is None:
+                _sexprs.append(_sexpr)
+                _data.append(_zd)
+                continue
+            for _line in _sides.said(_zd['net_name']) if _zd['net_name'] not in _told else ():
+                print(f'  {_line}')
+            _told.add(_zd['net_name'])
+            for _outline, _holes in _parts:
+                _data.append(dict(_zd, polygon_points=_outline, holes=_holes))
+                _sexprs.append(generate_zone_sexpr(
+                    net_id=_zd['net_id'], net_name=_zd['net_name'], layer=_zd['layer'], polygon_points=_outline, holes=_holes,
+                    clearance=_zd.get('clearance'), min_thickness=_zd['min_thickness'], direct_connect=not _zd.get('thermal_relief'),
+                    use_net_name=pcb_uses_name_nets(pcb_data), priority=_zd.get('priority') or 0))
+        if len(_sides) > 1:
+            all_zone_sexprs[:], all_zone_data[:] = _sexprs, _data
+
     # A pour inside the opening of another net's pad in the solder mask ships bare a bridge away from the pad (KiCad's
     # solder_mask_bridge), and KiCad's fill keeps the pour's clearance from the pad alone. Here, before the dry_run/write
     # split, for both fronts: the pours this run lays keep out of them as the one laid last does (pour_last).
@@ -4376,7 +4399,7 @@ def create_plane(
         for _sexpr, _zd in zip(all_zone_sexprs, all_zone_data):
             _parts, _keep = [(_zd['polygon_points'], [])], _zd.get('clearance')
             if not _zd.get('keepout'):
-                _parts, _keep = clear_of_openings(pcb_data, _zd['layer'], _zd['net_id'], _zd['polygon_points'], _keep, _to_mask)
+                _parts, _keep = clear_of_openings(pcb_data, _zd['layer'], _zd['net_id'], _zd['polygon_points'], _keep, _to_mask, _zd.get('holes') or ())
             # (cut out at its rim, a pour has no hole for it)
             if _keep == _zd.get('clearance') and _parts[0][0] is _zd['polygon_points']:
                 _sexprs.append(_sexpr)

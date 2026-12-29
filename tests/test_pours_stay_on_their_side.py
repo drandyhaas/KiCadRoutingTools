@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""A pour stays on its own side of the board's barriers (domains): a ground poured over the whole outline goes under the isolator and up to the other side's
+pins, and the distance the isolator was bought for is gone.
+
+The board: 60 x 40 mm, two layers. Left a chip on GND and +5V, right one on GND2 and +5VP; between them an optocoupler, its rows 7.4 mm apart, and an isolated
+transceiver, 5.4 mm; below a relay, its coil on the left, 9.4 mm away its contacts, which go to a terminal: a side without a ground. A capacitor and a
+resistor of 0 ohm bridge the two grounds.
+
+  1. the circuit tells the three sides and how far apart their parts are, and no name but the grounds' is asked;
+  2. no side is: a module whose far row carries the lines of a keyboard, a choke, a chip whose supply stands on its far row, a connector whose pins stand far apart,
+     a mounting hole's ground that a capacitor and a resistor tie to the circuit's;
+  3. the last pour: GND and GND2 each over its own parts, 5.4 mm and more between the two and from the other's pads, nothing under the parts between them and nothing by
+     the relay's contacts, every pad of a ground in its pour; with the reading switched off GND lies over all of it;
+  4. where two pads of the two sides stand nearer than that, the pour goes as near as its own pad: no pad loses its pour;
+  5. the plane step keeps its plane off the other sides as well, and says so;
+  6. what is on record goes first: "none on this board" (one pour over all), a distance (3 mm), a side that gets no pour, a barrier that the circuit does not show;
+  7. on a board of one side nothing is asked twice and the pours are those of before;
+  8. however the parts stand the shape is had: long pads with their corners on one circle (a quad flat chip), round pins whose surroundings only touch the border,
+     a shield whose frame, one pad of GND, goes round the other side's parts, a module on long pins with parts of its own side under it.
+
+    python3 tests/test_pours_stay_on_their_side.py
+"""
+import contextlib
+import io
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(TESTS_DIR)
+sys.path[:0] = [os.path.join(ROOT, 'py_router'), TESTS_DIR]
+from run_utils import evidence, tool                                     # noqa: E402
+from test_circuit_record import pad, parse, part                         # noqa: E402
+import test_circuit_record                                               # noqa: E402
+
+FAILS = []
+
+
+def ok(what, cond, detail=''):
+    print(('  ok   ' if cond else '  FAIL ') + what + ('' if cond else f' -- {detail}'))
+    if not cond:
+        FAILS.append(what)
+
+
+def board(td, name, parts):
+    """test_circuit_record's board, 60 x 40 mm"""
+    path = test_circuit_record.board(td, name, parts)
+    text = open(path, encoding='utf-8').read()
+    assert text.count('(end 30 20)') == 1
+    open(path, 'w', encoding='utf-8', newline='\n').write(text.replace('(end 30 20)', '(end 60 40)'))
+    return path
+
+
+def chip(ref, x, y, nets):
+    """a chip with its pins 1 mm apart in one row"""
+    return part(ref, x, y, [pad(k + 1, 0, k, n) for k, n in enumerate(nets)])
+
+
+def rows(ref, x, y, left, right, apart, pitch=1.27, value='', lib='lib:part'):
+    """a part with two rows of pins, their middles APART mm from each other"""
+    return part(ref, x, y, [pad(k + 1, 0, k * pitch, n) for k, n in enumerate(left)]
+                + [pad(len(left) + k + 1, apart, k * pitch, n) for k, n in enumerate(right)], value, lib)
+
+
+def quad(ref, x, y, nets):
+    """a quad flat chip of 32 long pins, 0.8 mm apart"""
+    pins = []
+    for k in range(8):
+        d = (k - 3.5) * 0.8
+        pins += [(-4.25, d, (1.6, 0.55)), (d, 4.25, (0.55, 1.6)), (4.25, -d, (1.6, 0.55)), (-d, -4.25, (0.55, 1.6))]
+    return part(ref, x, y, [pad(k + 1, a, b, nets[k % len(nets)], size) for k, (a, b, size) in enumerate(pins)])
+
+
+def round_pins(ref, x, y, apart, pitch):
+    """a transformer with four round pins"""
+    return part(ref, x, y, [pad(k + 1, a, b, n, (2.5, 2.5)) for k, (a, b, n) in enumerate(((0, 0, 'GND'), (0, pitch, 'D1'), (apart, 0, 'GND2'), (apart, pitch, 'V2')))]).replace('smd rect', 'smd circle')
+
+
+def frame(ref, x, y, net, half, wall=1.0):
+    """a shield: one pad, its copper a wall round a square of 2 * HALF with a door in it, the pad's own place on the wall"""
+    a, b = half, half - wall
+    ring = [(-a, -a), (a, -a), (a, a), (-a, a), (-a, 1), (-b, 1), (-b, b), (b, b), (b, -b), (-b, -b), (-b, -1), (-a, -1)]
+    return part(ref, x, y, [f'\t\t(pad "1" smd custom (at {-a + wall / 2} {-a + wall / 2}) (size 0.5 0.5) (layers "F.Cu" "F.Mask") (net "{net}")\n'
+                            '\t\t\t(options (clearance outline) (anchor rect))\n\t\t\t(primitives (gr_poly (pts '
+                            + ' '.join(f'(xy {u + a - wall / 2} {v + a - wall / 2})' for u, v in ring) + ') (width 0) (fill yes)))\n\t\t)\n'])
+
+
+def two(ref, x, y, a, b, apart=1.5, value=''):
+    return part(ref, x, y, [pad(1, 0, 0, a), pad(2, apart, 0, b)], value)
+
+
+LEFT = [chip('U1', 8, 8, ['+5V', 'GND', 'S1', 'S2', 'D1']), two('C1', 12, 6, '+5V', 'GND'), two('R1', 16, 10, 'S1', 'A1'), chip('J1', 4, 20, ['GND', '+5V', 'S2'])]
+RIGHT = [chip('U2', 50, 8, ['+5VP', 'GND2', 'T1', 'T2']), two('C2', 46, 6, '+5VP', 'GND2'), chip('J2', 56, 20, ['GND2', '+5VP', 'T2'])]
+BETWEEN = [rows('U3', 26, 6, ['A1', 'GND'], ['T1', 'GND2'], 8), rows('U4', 27, 14, ['+5V', 'D1', 'GND'], ['+5VP', 'T2', 'GND2'], 6)]
+RELAY = [rows('K1', 24, 30, ['+5V', 'S2'], ['M1', 'M2'], 10, 5), chip('J3', 44, 30, ['M1', 'M2'])]
+BRIDGES = [two('C9', 29.5, 22, 'GND', 'GND2', 3), two('R9', 29.5, 25, 'GND', 'GND2', 2, '0')]
+
+
+def sides(path):
+    from domains import domains
+    pcb = parse(path)
+    return pcb, domains(pcb, path)
+
+
+def grounds(d):
+    return [x['ground'] for x in d]
+
+
+def pour(src, dst, net='GND'):
+    r = subprocess.run([sys.executable, tool('pour_last.py'), src, dst, '--net', net], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    ok(f'the last pour ends well ({os.path.basename(dst)[:-10]})', r.returncode == 0, (r.stdout + r.stderr)[-600:])
+    return parse(evidence(dst, 'the poured board')), r.stdout
+
+
+def shapes(pcb, layer='F.Cu'):
+    """({net: what its pours cover on LAYER}, {net: [the shape of each of its pads]})"""
+    from collections import defaultdict
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+    pours, pads = defaultdict(list), defaultdict(list)
+    for z in pcb.zones:
+        if z.layer == layer:
+            pours[z.net_name].append(Polygon(z.polygon, z.holes))
+    for f in pcb.footprints.values():
+        for p in f.pads:
+            pads[p.net_name].append(box(p.global_x - p.size_x / 2, p.global_y - p.size_y / 2, p.global_x + p.size_x / 2, p.global_y + p.size_y / 2))
+    return {n: unary_union(g) for n, g in pours.items()}, pads
+
+
+def main():
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    import circuit_record
+    import domains as D
+    with tempfile.TemporaryDirectory(prefix='pours_sides_') as td:
+        print('1. three sides')
+        src = board(td, 'in', LEFT + RIGHT + BETWEEN + RELAY + BRIDGES)
+        pcb, d = sides(src)
+        ok('GND, GND2 and one without a ground', grounds(d) == ['GND', 'GND2', 'none'], grounds(d))
+        far = {(d[a]['ground'], d[b]['ground']): v for (a, b), v in d.parted.items()} if len(d) == 3 else {}
+        ok('the optocoupler and the transceiver part the two grounds, 7.4 and 5.4 mm', far.get(('GND', 'GND2')) == {'U3': 7.4, 'U4': 5.4}, far)
+        ok('the relay parts its contacts from the coil, 9.4 mm', far.get(('GND', 'none')) == {'K1': 9.4}, far)
+        ok('nothing was on record', d.recorded is False and d.by == 'the board itself')
+        print('2. what is no side')
+        keys = [two(f'D{k}', 40, 8 + 4 * k, f'ROW{k % 2}', f'COL{k}', 3) for k in range(4)]
+        module = rows('U7', 20, 8, ['+5V', 'GND', 'S1', 'S2'], ['ROW0', 'ROW1', 'COL0', 'COL1', 'COL2', 'COL3'], 15)
+        for name, more in (('a module with a keyboard on its far row, led on to a connector', [module, *keys, chip('J9', 50, 20, ['ROW0', 'COL0'])]),
+                           ('a choke between the supply and its terminal', [rows('L1', 20, 20, ['+5V', 'GND'], ['VIN', 'RET'], 8, 4), chip('J9', 40, 20, ['VIN', 'RET'])]),
+                           ('a chip whose supply stands on its far row', [rows('U7', 20, 20, ['S1', 'S2', 'GND'], ['+12V', 'O1', 'O2'], 5), two('C7', 40, 20, '+12V', 'GND'),
+                                                                          chip('J9', 40, 24, ['+12V', 'O1', 'O2'])]),
+                           ('a terminal whose poles stand 6 mm apart', [part('J9', 30, 20, [pad(1, 0, 0, 'S1'), pad(2, 0, 6, 'E1'), pad(3, 0, 12, 'GND')]), two('R7', 40, 20, 'E1', 'E2'),
+                                                                        chip('J8', 44, 20, ['E1', 'E2'])]),
+                           ('the ground of a mounting hole', [part('H1', 40, 20, [pad(1, 0, 0, 'GNDCASE', (5, 5))]), two('C7', 34, 20, 'GND', 'GNDCASE'), two('R7', 34, 24, 'GND', 'GNDCASE', value='1M')])):
+            _p, x = sides(board(td, 'one', LEFT + more))
+            ok(name, len(x) == 1, grounds(x))
+        print('3. the last pour')
+        got, said = pour(src, os.path.join(td, 'poured.kicad_pcb'))
+        over, pads = shapes(got)
+        ok('GND and GND2 are poured', {'GND', 'GND2'} <= set(over) and set(over) == {'GND', 'GND2'}, sorted(over))
+        if {'GND', 'GND2'} <= set(over):
+            left, right = over['GND'], over['GND2']
+            # (beside the capacitor and the resistor that bridge the two they come as near as those parts' own pads: looked at above them)
+            above = box(0, 0, 60, 18)
+            apart = left.intersection(above).distance(right.intersection(above))
+            ok('5.4 mm between the two', 5.35 <= apart <= 5.6, round(apart, 3))
+            ok('and by the parts that bridge them no nearer than their pads, 1.4 mm', 1.3 <= left.distance(right) <= 1.6, round(left.distance(right), 3))
+            theirs = [g for n in ('GND2', '+5VP', 'T1', 'T2') for g in pads[n]]
+            ours = [g for n in ('GND', '+5V', 'S1', 'S2', 'A1', 'D1') for g in pads[n]]
+            by_bridge = [g for g in pads['GND'] + pads['GND2'] if 28 < g.centroid.x < 34 and g.centroid.y > 21]
+            ok('and from the pads of the other', min(left.distance(g) for g in theirs if g not in by_bridge) >= 5.35 and min(right.distance(g) for g in ours if g not in by_bridge) >= 5.35,
+               [round(min(left.distance(g) for g in theirs), 2), round(min(right.distance(g) for g in ours), 2)])
+            ok('every pad of a ground in its pour', all(left.intersects(g) for g in pads['GND']) and all(right.intersects(g) for g in pads['GND2']))
+            rest = unary_union([left, right])
+            sided = [g for n in ('GND', 'GND2', '+5V', '+5VP', 'S1', 'S2', 'T1', 'T2', 'A1', 'D1') for g in pads[n]]
+            far = [(round(rest.distance(g), 2), min(9.4, round(min(g.distance(q) for q in sided), 2))) for n in ('M1', 'M2') for g in pads[n]]
+            ok('nothing by the relay\'s contacts, 9.4 mm round them or as far as the next pad of the others', all(a >= b - 0.05 for a, b in far) and max(b for _a, b in far) == 9.4, far)
+            ok('nothing under the parts between the sides', all(not rest.intersects(box(*b)) for b in ((26.4, 6, 33.6, 7.2), (27.4, 14, 32.6, 16.5), (24.4, 30, 33.6, 35))))
+        ok('the run says what it kept off, and why', 'GND kept off the area of GND2' in said and 'U4' in said and 'a side without a ground' in said, said[:400])
+        whole, _said = pour(board(td, 'alike', LEFT), os.path.join(td, 'alike_out.kicad_pcb'))
+        # (what it is without the reading)
+        import pour_last
+        was, pour_last_domains = D.domains, None                                 # noqa: F841
+        D.domains = lambda p, f=None: D.Domains(p)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                z = pour_last.ground_zones(pcb, 'GND', src)
+        finally:
+            D.domains = was
+        from shapely.geometry import Polygon
+        ok('(without the reading GND lies under and over the other sides)', any(Polygon(q.polygon, q.holes).distance(g) < 0.6 or Polygon(q.polygon, q.holes).covers(g)
+                                                                              for q in z for g in pads['T1'] + pads['M1']))
+        print('4. pads that stand nearer than the isolators part')
+        near = board(td, 'near', LEFT + RIGHT + BETWEEN + [two('C7', 40, 6, '+5V', 'GND'), chip('J7', 38, 6, ['+5V', 'GND'])])
+        got, _said = pour(near, os.path.join(td, 'near_out.kicad_pcb'))
+        over, pads = shapes(got)
+        ok('every pad of either ground still in its pour', 'GND' in over and all(over['GND'].intersects(g) for g in pads['GND']) and all(over['GND2'].intersects(g) for g in pads['GND2']),
+           [n for n in ('GND', 'GND2') for g in pads[n] if n not in over or not over[n].intersects(g)])
+        ok('and the two pours apart', 'GND2' in over and over['GND'].distance(over['GND2']) >= 0.5, round(over['GND'].distance(over['GND2']), 3) if 'GND2' in over else None)
+        print('5. the plane step')
+        out = os.path.join(td, 'planes.kicad_pcb')
+        r = subprocess.run([sys.executable, tool('route_planes.py'), src, out, '--nets', 'GND', '--plane-layers', 'B.Cu', '--clearance', '0.2'], capture_output=True, text=True,
+                           encoding='utf-8', errors='replace')
+        ok('it ends well', r.returncode == 0, (r.stdout + r.stderr)[-600:])
+        over, pads = shapes(parse(evidence(out, 'the board with its plane')), 'B.Cu')
+        ok('its plane 5.4 mm from the other side', set(over) == {'GND'} and min(over['GND'].distance(g) for g in pads['T1'] + pads['T2']) >= 5.35,
+           {n: round(min(p.distance(g) for g in pads['T1'] + pads['T2']), 2) for n, p in over.items()})
+        ok('and it says so', 'GND kept off the area of GND2' in r.stdout, re.findall(r'kept off[^\n]*', r.stdout)[:3])
+        print('6. the record')
+        copy = board(td, 'told', LEFT + RIGHT + BETWEEN + RELAY)
+        circuit_record.save_circuit(copy, {'barrier': {'none': 'a bench adapter: both sides hang on one supply outside'}}, by='a test')
+        _p, x = sides(copy)
+        ok('"none on this board": one side, and it was on record', len(x) == 1 and x.recorded and x.by == 'a test', (grounds(x), x.recorded))
+        got, _said = pour(copy, os.path.join(td, 'told_out.kicad_pcb'))
+        over, pads = shapes(got)
+        ok('GND over all of it then', min(over['GND'].distance(g) for g in pads['T1']) < 0.6, sorted(over))
+        circuit_record.save_circuit(copy, {'barrier': [{'part': r_, 'sides': [a, b], 'mm': 3, 'why': 'the data sheet'} for r_, a, b in (('U3', ['1', '2'], ['3', '4']),
+                                                                                                                            ('U4', ['1', '2', '3'], ['4', '5', '6']))]}, by='a test')
+        got, said = pour(copy, os.path.join(td, 'told3.kicad_pcb'))
+        over, pads = shapes(got)
+        ok('3 mm on record: 3 mm apart, and the relay, not on record, parts nothing', 2.95 <= over['GND'].distance(over['GND2']) <= 3.2 and min(over['GND'].distance(g) for g in pads['M1']) < 0.6,
+           round(over['GND'].distance(over['GND2']), 3))
+        ok('and the run says who said so', 'said by a test' in said, said[:300])
+        circuit_record.save_circuit(copy, {'domain': [{'ground': 'none', 'nets': ['T1'], 'why': 'mains: nothing is poured there'}]}, by='a test')
+        got, _said = pour(copy, os.path.join(td, 'told4.kicad_pcb'))
+        ok('a side that is to have no pour has none', set(shapes(got)[0]) == {'GND'}, sorted(shapes(got)[0]))
+        hidden = board(td, 'hidden', LEFT + [rows('U9', 20, 20, ['+5V', 'S1', 'GND'], ['X1', 'X2', 'X3'], 7), chip('J9', 40, 20, ['X1', 'X2', 'X3'])])
+        _p, x = sides(hidden)
+        ok('(three lines on the far row of a powered chip: the circuit shows no barrier)', len(x) == 1, grounds(x))
+        circuit_record.save_circuit(hidden, {'barrier': [{'part': 'U9', 'sides': [['1', '2', '3'], ['4', '5', '6']], 'why': 'an isolated driver, data sheet page 1'}]}, by='a test')
+        _p, x = sides(hidden)
+        ok('on record it is one', grounds(x) == ['GND', 'none'] and list(x.parted.values())[0] == {'U9': 6.4}, (grounds(x), x.parted))
+        print('7. a board of one side')
+        plain = board(td, 'plain', LEFT)
+        p1, x = sides(plain)
+        gnd = next(i for i, n in p1.nets.items() if n.name == 'GND')
+        ok('no shape is closed to it', len(x) == 1 and x.closed(gnd) is None and x.within(gnd, [(0, 0), (1, 0), (1, 1)]) is None and x.said('GND') == [])
+        z = [(q.layer, q.net_name) for q in whole.zones]
+        ok('one pour over the whole outline', z == [('F.Cu', 'GND')] and Polygon(whole.zones[0].polygon, whole.zones[0].holes).area > 0.9 * 60 * 40, z)
+        print('8. however the parts stand')
+        chips = [chip('J1', 4, 30, ['GND', '+5V', 'S2']), two('C1', 16, 4, '+5V', 'GND'), chip('J2', 56, 30, ['GND2', '+5VP', 'T2']), two('C2', 44, 4, '+5VP', 'GND2')]
+        coil = lambda a, b: [part(r_, x_, y_, [pad(1, 0, 0, n1, (2, 3.8)), pad(2, 0, 5, n2, (2, 1))]) for r_, (x_, y_), n1, n2 in (('Q1', a, 'D1', 'GND'), ('D2', b, 'V2', 'GND2'))] \
+            + [chip('U1', 4, 30, ['GND', 'D1']), chip('U2', 56, 30, ['GND2', 'V2'])]                                                                   # noqa: E731
+        for name, parts in (('quad flat chips on both sides', [*chips, quad('U1', 8.5, 12, ['+5V', 'GND', 'S1', 'S2']), quad('U2', 49, 12, ['+5VP', 'GND2', 'T1', 'T2']),
+                                                               rows('U3', 25, 12.5, ['S1', 'GND'], ['T1', 'GND2'], 8, 2.54), rows('U4', 27, 20, ['S2', 'GND'], ['T2', 'GND2'], 6)]),
+                            ('a transformer with round pins', [round_pins('T1', 20.435, 19.145, 10.16, 3.81), *coil((12.85, 18.81), (49.945, 7.34))]),
+                            ('a shield of GND round the parts of GND2', [chip('U1', 8, 8, ['+5V', 'GND', 'S1', 'S2']), chip('J1', 4, 20, ['GND', '+5V', 'S2']), frame('SH1', 44, 20, 'GND', 14),
+                                                                         rows('U3', 22, 18, ['S1', 'GND'], ['T1', 'GND2'], 16, 2.54), chip('U2', 46, 14, ['+5VP', 'GND2', 'T1', 'T2']),
+                                                                         chip('J2', 50, 22, ['GND2', '+5VP', 'T2'])]),
+                            ('a module on pins over parts of its own side', [chip('U1', 8, 8, ['+5V', 'GND', 'S1', 'S2']), chip('J1', 4, 20, ['GND', '+5V', 'S2']),
+                                                                             rows('PS1', 12, 20, ['+5V', 'GND'], ['+5VP', 'GND2'], 34, 5.08), chip('U3', 20, 20, ['S1', 'GND', '+5V']),
+                                                                             rows('U4', 30, 6, ['S1', 'GND'], ['T1', 'GND2'], 8, 2.54), chip('J2', 52, 22, ['GND2', '+5VP', 'T1'])]),
+                            ('and another', [round_pins('T1', 21.315, 11.085, 12.7, 5.08), *coil((8.49, 7.48), (49.485, 7.925))])):
+            q_, x = sides(board(td, 'stands', parts))
+            told = []
+            for k, side in enumerate(x):
+                n = next(i for i, m in q_.nets.items() if m.name == side['ground'])
+                try:
+                    shut = x.closed(n)
+                    at = [(x.at.get(p.net_id) == k, box(p.global_x - 0.1, p.global_y - 0.1, p.global_x + 0.1, p.global_y + 0.1)) for f in q_.footprints.values() for p in f.pads]
+                    told.append(shut.is_valid and all(shut.disjoint(g) if own else shut.covers(g) for own, g in at))
+                except Exception as e:                                           # noqa: BLE001  (what it says is the result)
+                    told.append(f'{type(e).__name__}: {e}'[:90])
+            ok(f'{name}: the shape is had, off every pad of its own and over every other', told == [True, True], (grounds(x), told))
+    print(f"\n{len(FAILS)} failed" if FAILS else '\nall ok')
+    return 1 if FAILS else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

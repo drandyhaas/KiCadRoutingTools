@@ -12,6 +12,8 @@ slot and over the antenna.
      the same file: the same rule areas (name, layers, corners, what each lets
      in), on a board saved and read back.
   2. gui_utils.bar_the_pour on a zone with either name of the switch alone.
+  3. Create + apply on a board with an isolation barrier (tests/test_pours_stay_on_their_side.py's), against the command line on the same file: a
+     plane is cut to its own side, to the same corners.
 
 Needs KiCad python (wx + pcbnew); re-execs into it like its siblings, and
 does not self-skip.
@@ -68,7 +70,14 @@ def rule_areas(path):
             for k in parse_kicad_pcb(path).board_info.keepouts}
 
 
-def from_the_tab(path, saved):
+def pours(path):
+    """The board file's pours: [(net, layer, corners, the corners of its cut-outs)]."""
+    from kicad_parser import parse_kicad_pcb
+    ring = lambda r: frozenset((round(x, 3), round(y, 3)) for x, y in r)          # noqa: E731
+    return sorted((z.net_name, z.layer, sorted(ring(z.polygon)), sorted(sorted(ring(h)) for h in z.holes or ())) for z in parse_kicad_pcb(path).zones)
+
+
+def from_the_tab(path, saved, read=None, layers=('F.Cu', 'B.Cu')):
     import pcbnew
     from kicad_parser import build_pcb_data_from_board
     from kicad_routing_plugin import swig_gui
@@ -78,23 +87,23 @@ def from_the_tab(path, saved):
     dialog = swig_gui.RoutingDialog(None, build_pcb_data_from_board(board), path)
     tab = dialog.planes_tab
     try:
-        tab._run_create_planes({'assignments': [(['GND'], ['F.Cu', 'B.Cu'])], 'via_size': 0.6, 'via_drill': 0.3,
+        tab._run_create_planes({'assignments': [(['GND'], list(layers))], 'via_size': 0.6, 'via_drill': 0.3,
                                 'clearance': 0.2, 'track_width': 0.2, 'grid_step': 0.1, 'add_gnd_vias': False})
         tab._apply_results_to_board_body()
     finally:
         dialog.Destroy()
     save_board(pcbnew.SaveBoard, saved, board)
-    return rule_areas(saved)
+    return (read or rule_areas)(saved)
 
 
-def from_the_command_line(path, out):
+def from_the_command_line(path, out, read=None, layers=('F.Cu', 'B.Cu')):
     r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(REPO, 'py_router', 'route_planes.py'), path, out,
-                        '--nets', 'GND', 'GND', '--plane-layers', 'F.Cu', 'B.Cu'],
+                        '--nets', *['GND'] * len(layers), '--plane-layers', *layers, '--clearance', '0.2'],
                        capture_output=True, text=True, cwd=REPO)
     if r.returncode != 0 or not os.path.isfile(out):
         print(r.stdout[-1500:] + r.stderr[-1500:])
         return {}
-    return rule_areas(out)
+    return (read or rule_areas)(out)
 
 
 class _Zone:
@@ -138,6 +147,15 @@ def main():
         gui = from_the_tab(path, os.path.join(d, 'gui.kicad_pcb'))
         check("the Planes tab draws the same one", gui == cli,
               ', '.join(f"{n} on {'+'.join(k[0])}, {len(k[1])} corners" for n, k in gui.items()) or 'none')
+        print("--- a board with an isolation barrier")
+        sys.path.insert(0, os.path.join(REPO, 'tests'))
+        import test_pours_stay_on_their_side as sided
+        path = sided.board(d, 'sides', sided.LEFT + sided.RIGHT + sided.BETWEEN + sided.RELAY)
+        cli = from_the_command_line(path, os.path.join(d, 'sides_cli.kicad_pcb'), pours, ['B.Cu'])
+        wide = max((x for _n, _l, ring, _h in cli for x, _y in ring), default=60)
+        check("route_planes cuts the plane to its own side", [c[:2] for c in cli] == [('GND', 'B.Cu')] and wide < 40, f"{[c[:2] for c in cli]}, it reaches x = {wide:g} of 60")
+        gui = from_the_tab(path, os.path.join(d, 'sides_gui.kicad_pcb'), pours, ['B.Cu'])
+        check("the Planes tab to the same corners", gui == cli and bool(cli), f"{[(c[:2], len(c[2])) for c in gui]} against {[(c[:2], len(c[2])) for c in cli]}")
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

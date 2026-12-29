@@ -1221,10 +1221,10 @@ def match_lengths(ch, a, board, grade):
 
 def pour_ground(ch, a, board, grade):
     """THE LAST STEP (pour_last.py): ground on every copper layer of BOARD, the board to ship, that has none, beneath the
-    pours there; no track, via or pour of the board changes. (the board to ship, its grade): with the ground, or BOARD
-    as it was where the step failed or its board grades worse"""
+    pours there, each ground on its own side of the board's barriers (domains); no track, via or pour of the board changes.
+    (the board to ship, its grade): with the ground, or BOARD as it was where the step failed or its board grades worse"""
     ch.cur = board
-    out, _, _ = ch.run('pour_last', ['{IN}', '{OUT}', *_exact_args('--net', a['grounds'][:1])], 'ground', hold=True)
+    out, did, _ = ch.run('pour_last', ['{IN}', '{OUT}', *_exact_args('--net', a['grounds'][:1])], 'ground', hold=True)
     got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
@@ -1232,6 +1232,8 @@ def pour_ground(ch, a, board, grade):
     said = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
     kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
     ch.end_step(result=said + (': kept' if kept else ': not kept'), grade=got, kept=kept)
+    if (did or {}).get('sides'):
+        ch.decide('ground', kept, '; '.join(did['sides']))
     return (out, got) if kept else (board, grade)
 
 

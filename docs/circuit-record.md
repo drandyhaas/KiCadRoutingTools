@@ -49,6 +49,8 @@ save_circuit('board.kicad_pcb', {
 
 It goes into the project beside the board (`circuit` in the `.kicad_pro`'s `kicad_routing_tools`), which every later step's output carries. Record it on the board that the chain starts from.
 
+`barrier` and `domain` are read by every step that pours: [a pour stays on its side of a barrier](route-plane.md#a-pour-stays-on-its-side-of-a-barrier).
+
 Three things keep records of their own: the roles of the parts in the power tree and the current of each net ([Power Net Analysis](power-nets.md)), [how equally long the lines of a link have to be](matched-lengths.md#what-a-datasheet-asks-for), and [which parts are a card's edge](configuration.md#edge-connector-fingers).
 
 ## Read it

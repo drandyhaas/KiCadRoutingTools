@@ -456,6 +456,9 @@ def plan(pcb, rails, clearance, width, edge, progress_callback=None):
         w = raster.window(*poly.bounds)
         for r in [raster] + [s.room for k, s in sheets.items() if k == l]:
             r.take(l, w, r.inside(poly, w))
+    from domains import domains
+    sides = domains(pcb)
+    shut = {n: sides.closed(n) for n in rails}              # (a block stays on its supply's side of the board's barriers)
     points = {n: sorted({(round(p.global_x, 3), round(p.global_y, 3)) for p in pcb.pads_by_net[n] if p.pad_type != 'np_thru_hole'}) for n in rails}
     arrays = {ref for ref, part in pcb.footprints.items() if detect_package_type(part) in ('BGA', 'PGA')}
     balls = {n: sum(p.component_ref in arrays for p in pcb.pads_by_net[n]) for n in rails}
@@ -471,7 +474,8 @@ def plan(pcb, rails, clearance, width, edge, progress_callback=None):
         for n in ticking(order):
             name, of, best, own = pcb.nets[n].name, len(points[n]), None, mm[n]
             for l in layers:
-                b = _block(raster, l, points[n], width, sheets[l].at if l in sheets else (), older.get(l))
+                b = _block(raster, l, points[n], width, sheets[l].at if l in sheets else (),
+                           older.get(l) if shut[n] is None else unary_union([shut[n], *([older[l]] if l in older else [])]))
                 if not b:
                     continue
                 taken = ndimage.binary_dilation(b[3], _disc(width / 2 + CELL_MM / 2))
