@@ -2855,10 +2855,12 @@ def pieces_to_middles(segs, vias, pads, copper_layers, within: float = MIDDLE_NE
     from a track on either side. Into a via one leads from its rim, too, from
     a corner where the track touches the via by its side alone: the removal
     test takes that for a joint, and without the piece it would be the only
-    one. A pad's middle is what lies no farther than
-    WITHIN from it: a track that ends there is left there. A bit from the
-    middle to nowhere, or between two points that are both as good as the
-    middle of a pad, leads nothing on. A node is _rk_node's."""
+    one. A pad's middle is what lies no farther than WITHIN from it, and the
+    middle of a via that covers it: a track that ends there is left there. A
+    bit from the middle to nowhere, or between two points that are both as good
+    as the middle of a pad, leads nothing on; one from the side of a track that
+    goes by does, and comes from that track's ends, and so does one from a pad
+    beside it. A node is _rk_node's."""
     from collections import defaultdict
     from check_drc import point_depth_in_pad
     ends_at, nodes, starts, near_by = defaultdict(list), [], defaultdict(list), defaultdict(list)
@@ -2885,7 +2887,8 @@ def pieces_to_middles(segs, vias, pads, copper_layers, within: float = MIDDLE_NE
                 a, b = nodes[i]
                 if min(off(a), off(b)) > max(near, good) and _pt_seg_dist(cx, cy, *a[1:], *b[1:]) <= good and inside(*a[1:], segs[i]) and inside(*b[1:], segs[i]):
                     out[i] = tuple(n for n in (a, b) if len(ends_at[n]) > 1)
-            middles = sorted((off(n), n) for g in around for n in near_by.get((layer, *g), ()) if off(n) <= good)
+            middles = sorted((off(n), n) for g in around for n in near_by.get((layer, *g), ()) if off(n) <= good or near and any(
+                math.hypot(v.x - n[1], v.y - n[2]) <= 0.75e-3 and off((0, v.x, v.y)) <= (getattr(v, 'size', 0.6) or 0.6) / 2.0 for v in vias))
             for middle, first in [(m, i) for _d, m in middles for i in ends_at[m]]:
                 at, i, way, seen = middle, first, [], set()
                 while len(way) < MIDDLE_PIECES and i not in seen:
@@ -2900,8 +2903,16 @@ def pieces_to_middles(segs, vias, pads, copper_layers, within: float = MIDDLE_NE
                     if len(on) != 1:
                         break
                     at, i = far, on[0]
-                if way and len(ends_at[way[-1][1]]) > 1 and off(way[-1][1]) > near:
+                if not way or off(way[-1][1]) <= near - 0.75e-3:
+                    continue                        # (as near as whoever leads it on asks, but for that rounding)
+                last, own = way[-1][1], {i for i, _far in way}
+                by = () if len(ends_at[last]) > 1 else [n for k, n in enumerate(nodes) if k not in own and n[0][0] == layer
+                                                       and _pt_seg_dist(*last[1:], *n[0][1:], *n[1][1:]) <= COINCIDENCE_TOL]
+                if by or len(ends_at[last]) > 1 or any((layer in p.layers or '*.Cu' in p.layers) and point_depth_in_pad(*last[1:], p) > AT_BOUND
+                                                       >= point_depth_in_pad(cx, cy, p) for p in pads):
                     out.update((i, (far,)) for i, far in way)
+                    if by:
+                        out[way[-1][0]] = tuple(q for n in by for q in n)
     return {i: ns for i, ns in out.items() if ns}
 
 

@@ -38,7 +38,8 @@ The board: 60 x 60 mm, two copper layers, 0.2 mm tracks 0.15 mm apart. A net for
    the plugin's do from the file's: the grid lays much exactly at a bound (half a width from a pad, a clearance from a keep-out). Asked of
    the boards of this test and of one with tracks here and there on a grid of 0.05 mm (GRID);
 11. BENDS: of two ways as long the one that turns less sharply into the track beside it. THROUGH: a piece that runs through a pad's middle from
-   a track on either side leads both to it, as two pieces that meet there do, and nothing calls it superfluous;
+   a track on either side leads both to it, as two pieces that meet there do, and nothing calls it superfluous. BY: nor two bits from the side of
+   a track that goes by a via to the via's middle, the corner between them in the via's copper: one pass laid the last of them, another took it;
 12. CLOSED: a net that a descent of the run closed nearer than the run's clearance (fab_tiers.closed_nearer) is pulled straight where its
     track stands so already, at the clearance it was closed at; where it stands as far off as the run asks, it stays there. Without the
     record neither moves;
@@ -422,6 +423,23 @@ def closed_nearer(td):
     check('11. a piece through the middle leads both tracks to it', {i: set(n[1:] for n in ns) for i, ns in lead.items()} == {1: {(9.6, 10.0), (10.4, 10)}}, f'{lead}')
     beside = [bool(pieces_to_middles(segs, [], [make_pad(1, 10, y, size_x=1.4, size_y=1.0)], ['F.Cu'], *w)) for y, w in ((10.05, ()), (10.05, (0.005,)), (10.15, ()))]
     check('11. ...and one that is as near to it as asked, no other', beside == [True, False, False], f'{beside}')
+    from pcb_modification import collapse_strict_redundant
+    from kicad_parser import BoardInfo, Net, PCBData, Via
+    way = [((8, 9.71), (12, 9.71)), ((9.96, 9.73), (10, 9.77)), ((10, 9.77), (10, 10)), ((10, 10), (12, 12))]
+    pcb = PCBData(footprints={}, nets={1: Net(1, 'BY')}, segments=[Segment(*a, *b, 0.1, layer, 1) for (a, b), layer in zip(way, ('F.Cu', 'F.Cu', 'F.Cu', 'B.Cu'))],
+                  vias=[Via(10, 10, 0.5, 0.2, ['F.Cu', 'B.Cu'], 1)], board_info=BoardInfo(layers={}, copper_layers=['F.Cu', 'B.Cu']),
+                  pads_by_net={1: [make_pad(1, x, y, size_x=0.4, size_y=0.4, layers=[layer]) for x, y, layer in ((8, 9.71, 'F.Cu'), (12, 9.71, 'F.Cu'), (12, 12, 'B.Cu'))]})
+    lead = pieces_to_middles(pcb.segments, pcb.vias, [], ['F.Cu', 'B.Cu'])
+    collapse_strict_redundant([{'new_segments': list(pcb.segments)}], pcb, {1}, keep_middles=0.005)
+    check("11. two bits from the side of a track that goes by lead it to a via's middle", {1, 2} <= set(lead) and len(pcb.segments) == 4, f'{lead}, {len(pcb.segments)} of 4 tracks left')
+    bit = [Segment(10.0354, 10.0354, 12, 10.0354, 0.1, 'F.Cu', 1), Segment(10, 10, 10.0354, 10.0354, 0.1, 'F.Cu', 1)]
+    check('11. ...and a bit from 0.05006 mm beside a pad\'s middle, 0.0495 to the micron', 1 in pieces_to_middles(bit, [], [make_pad(1, 10, 10)], ['F.Cu'], 0.005))
+    end = [Segment(9.4, 9, 9.4, 10, 0.1, 'F.Cu', 1), Segment(9.4, 10, 10.0125, 10, 0.1, 'F.Cu', 1)]
+    lead = [pieces_to_middles(end, [Via(10.0125, 10, 0.5, 0.2, ['F.Cu', 'B.Cu'], 1)] * k, [make_pad(1, 10, 10, size_x=1.4, size_y=0.6)], ['F.Cu'], 0.005) for k in (0, 1)]
+    check("11. ...and a bit to the middle of a via that stands 0.0125 mm beside its pad's", [1 in v for v in lead] == [False, True], f'{lead}')
+    link = [Segment(10, 10, 10.2, 10, 0.15, 'F.Cu', 1), Segment(10.2, 10, 10.3, 10.1, 0.15, 'F.Cu', 1)]
+    lead = [pieces_to_middles(link, [Via(10.3, 10.1, 0.5, 0.2, ['F.Cu', 'B.Cu'], 1)], [make_pad(1, x, 10, size_x=0.4, size_y=0.6)], ['F.Cu'], 0.005) for x in (9.95, 5)]
+    check('11. ...and the last bit of a track from a pad to the via beside it', [1 in v for v in lead] == [True, False], f'{lead}')
     near = [(15, 20.75), (18, 20.75), (18.05, 20.7), (19, 20.7), (19.05, 20.75), (20, 20.75), (20.05, 20.7), (21, 20.7), (21.05, 20.75), (25, 20.75)]
     bow = [(15, 30.7), (16.4, 30.7), (16.5, 30.8), (23.5, 30.8), (23.6, 30.7), (25, 30.7)]
     pads = [('O1', 20, 20, 'O', 'F.Cu', 6, 1), ('O2', 20, 30, 'O', 'F.Cu', 6, 1)]
