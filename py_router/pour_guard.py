@@ -898,6 +898,9 @@ class PourSplitCheck:
         # {layer: ([track or via], [its box])}: what the fill was knocked out
         # for and stands no longer, and those boxes as one array
         self._gone, self._gone_box = None, {}
+        # the ids of the tracks laid since the fill was made: it was knocked
+        # out for none of them, and gets nothing back where one goes again
+        self._late = set()
         self._copper: Dict[int, _NetCopper] = {}
         self._around = None         # (the tracks asked about, {..: [(window, copper)]})
         self._asking = False
@@ -1090,7 +1093,8 @@ class PourSplitCheck:
                     if L in self._index and L not in u['extra']:
                         u['extra'][L] = list(self._index[L]['extra'])
             for s in removed:
-                self._gives_back(s)
+                if id(s) not in self._late:
+                    self._gives_back(s)
                 row = self._index.get(s.layer)
                 if row is not None and id(s) in row['pos']:
                     i = row['pos'][id(s)]
@@ -1102,6 +1106,8 @@ class PourSplitCheck:
             for s in added:
                 if s.layer in self._index:
                     self._index[s.layer]['extra'].append(s)
+        if self._pieces is not None:
+            self._late.update(map(id, added))
         self._copper.pop(net_id, None)
         parted, self._parted = self._parted, set()
         if u is not None:
