@@ -41,7 +41,7 @@ exit_on_error_if_main(__name__)
 import numpy as np
 
 from geometry_utils import grow_shape as _grow_shape, pad_copper_shape as _pad_copper_shape, shape_geom as _shape_geom
-from kicad_parser import parse_kicad_pcb, PCBData, Pad, Via, Segment, pcb_uses_name_nets, pad_is_plated_through
+from kicad_parser import parse_kicad_pcb, PCBData, Pad, Via, Segment, pcb_uses_name_nets, pad_is_plated_through, pad_is_aperture_only, non_aperture_pads
 from kicad_writer import (generate_zone_sexpr, generate_gr_line_sexpr,
                           zone_overlap_priorities)
 from routing_config import GridRouteConfig, GridCoord
@@ -2470,7 +2470,7 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
     """
     if min_mm is None:
         min_mm = defaults.THERMAL_PAD_MIN_MM
-    if pad.drill != 0 or min(pad.size_x, pad.size_y) < min_mm:
+    if pad.drill != 0 or min(pad.size_x, pad.size_y) < min_mm or pad_is_aperture_only(pad):
         return False
     ref = pad.component_ref or ''
     m = re.match(r'([A-Za-z]+)', ref)
@@ -2482,7 +2482,8 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
     if _THERMAL_FP_TOKENS.search(getattr(fp, 'footprint_name', '') or ''):
         return (min(pad.size_x, pad.size_y) >= defaults.THERMAL_PAD_MIN_MM
                 or pad.pad_number in _exposed_pad_numbers(fp))
-    areas = sorted(p.size_x * p.size_y for p in fp.pads
+    # (its copper alone: a window in the mask or the paste is drawn as a pad too, and one round the tab is the larger)
+    areas = sorted(p.size_x * p.size_y for p in non_aperture_pads(fp)
                    if p.pad_type != 'np_thru_hole' and p.size_x and p.size_y)
     if len(areas) < 2:
         return False

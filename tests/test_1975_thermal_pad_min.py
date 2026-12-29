@@ -22,6 +22,8 @@ Checks, each through route_planes.py --nets GND --plane-layers B.Cu:
   E. is_thermal_pad under the default size, on footprints named for their
      exposed pad: every pane or other-side copy of the exposed pad's number,
      both pads of a -2EP, no pin; at the default size the name is enough
+  G. a window in the solder mask drawn as a pad round the tab, larger than it, as in the library's own footprint of a power transistor: the tab
+     is told all the same (on main: no pad of it)
   F. the plan converter carries the flag as the planes control's param
 
     python3 tests/test_1975_thermal_pad_min.py
@@ -61,7 +63,7 @@ def selected(name, pads, min_mm):
     from types import SimpleNamespace as NS
     from route_planes import is_thermal_pad
     objs = [NS(pad_number=n, size_x=w, size_y=h, drill=0, pad_type='smd',
-               component_ref='U1') for n, w, h in pads]
+               component_ref='U1', layers=on[0] if on else ['F.Cu', 'F.Mask']) for n, w, h, *on in pads]
     pcb = NS(footprints={'U1': NS(footprint_name=name, pads=objs)})
     return [i for i, p in enumerate(objs) if is_thermal_pad(p, pcb, min_mm)]
 
@@ -117,6 +119,13 @@ def main():
         check('both exposed pads of a -2EP', got == [1, 2], f'{got}')
         got = selected('TO-263-5_TabPin3', [('1', 2.2, 4.0), ('3', 10.8, 9.4)], None)
         check('the default size is unchanged', got == [0, 1], f'{got}')
+
+        print('G. windows drawn as pads')
+        pins, windows = [(str(i), 0.85, 0.5) for i in (1, 2, 3, 4)], [('', 5.35, 4.41, ['F.Mask'])] + [('', 1.5, 1.5, ['F.Paste'])] * 4
+        got = selected('TDSON-8-1', windows + pins + [('5', 4.55, 4.41)], None)
+        check('the tab under a larger window in the mask', got == [9], f'{got}')
+        got = selected('Two-pads', windows + [('1', 2.4, 2.4), ('2', 2.4, 2.4)], None)
+        check('no tab where the copper pads are alike', got == [], f'{got}')
 
         print('F. plan converter')
         import manifest_to_plan as m2p
