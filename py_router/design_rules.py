@@ -5473,6 +5473,12 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
             rules.net_keepouts = list(rules.net_keepouts) + quiet_areas(pcb_data)
         except Exception as e:                                 # noqa: BLE001
             rules.notes.append(f"the ground between the pads of crystals, coils and filters not kept free ({e})")
+        try:
+            # and no net of one side of an isolation barrier near the copper of another
+            from net_keepouts import derive_other_sides
+            rules.net_keepouts = list(rules.net_keepouts) + derive_other_sides(pcb_data)
+        except Exception as e:                                 # noqa: BLE001
+            rules.notes.append(f"the sides of the isolation barriers not kept apart ({e})")
     if net_keepouts and pcb_data is not None:
         # #1853: the hole_clearance rules the route steps read
         from hole_rule_routing import mark_honoured as _mark_holes

@@ -447,7 +447,23 @@ Some designers pour right over the other side on purpose, where its voltage is l
 an alarm panel. There this leaves out ground that they have. That harms nothing: the other side's lines
 have their way back on their own side.
 
-The tracks are not kept apart by it. On a board with a barrier, look at them.
+**The tracks and vias** of each side keep that distance from the other sides' copper as well, in every routing step,
+with no flag (`net_keepouts.derive_other_sides`). It is a price and no wall: a millimetre of track in another side's
+ground costs a search four more, nearer to its copper than that distance twelve, nearer than a third of it 48, nearer than
+a ninth 192. A net goes round where that is worth it, passes a narrow place where it has to, and is never left open for
+this. The route step plans the sides one after the other, that of the largest ground first; the next one keeps off what
+that has laid. Tracks and pours of another side count on their own layer alone: with the board between them two sides may
+cross. The passes that draw a track anew, straighter or wider, bring it no nearer.
+
+No rule of the board says so, and DRC does not know of it. So the line of the last pour names the place where a track
+comes nearer than that:
+
+```
+GND kept off the area of a side without a ground (..), 27 part(s): 5.4 mm, the distance of the pads of TR2, K2, K1,
+OK1, TR1. LOOK: a track or via comes to 0.99 mm, on F.Cu at (36.64, 107.64)
+```
+
+On a barrier that isolates mains or a person, look there yourself.
 
 #### A pour ends where the board is to be broken
 

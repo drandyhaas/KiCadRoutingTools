@@ -7203,7 +7203,7 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
       `net_keepouts` when given: a pass working on its own parse, as the
       oracle does, hands the run's list in), judged by
       `net_keepouts.audit_items`, the geometry the end-of-run audit and
-      KiCad's items_not_allowed read.
+      KiCad's items_not_allowed read. Not one a search pays for (`dearer`).
     Copper is the centreline grown by half its width (a via: its disk), as
     KiCad grades a rule area; no clearance is added, but for a part's
     clearance region (#2071), whose own `clearance` is the distance kept.
@@ -7220,7 +7220,7 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
     if net_keepouts is None:
         net_keepouts = getattr(pcb_data, '_net_keepouts', None)
     netko = [ko for ko in (net_keepouts or ())
-             if not ko.get('edge_band')
+             if not ko.get('edge_band') and not ko.get('dearer')
              and (ko.get('layer_ban') or len(ko.get('polygon') or ()) >= 3)]
     if not plain and not netko:
         return None

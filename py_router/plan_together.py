@@ -1426,6 +1426,21 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     drawn_in = copper_keepout_gate(pcb)
     joints = _idle_joints(pcb, config)
 
+    dear = {}                                     # {the ground that nets pay for: (how much dearer each step on it is, each via, what it was read from)}
+
+    def dearer(nid):
+        """two tables, how much dearer a step on each cell is to the net NID and a via at each place, for the ground it pays for
+        (net_keepouts.priced); None where there is none"""
+        from net_keepouts import priced
+        its = priced(pcb, (nid,), config) if bound_here else []
+        key = tuple(id(cells) for cells, _places, _price in its)
+        if key and key not in dear:
+            steps, vias_ = np.zeros(nL * N), np.zeros(N)
+            for cells, places, price in its:        # (the dearer last; a via is a mm of track there)
+                steps[tables._cells(cells, False)], vias_[tables._cells(places, True)] = price, price / via_mm
+            dear[key] = steps, vias_, its
+        return dear.get(key)
+
     off_own = {}                                  # {a net's id: the places of its vias --same-net-pad-clearance closes}
 
     @contextlib.contextmanager
@@ -2098,12 +2113,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     def search_leg_in(nid, pf, src, tgt, txy, win):
         """the leg within its window; `picked`: which of its vias are the floor's, where the net may have that (search_own)"""
-        way = search_leg_at(nid, pf, src, tgt, txy, win)
+        way, more = search_leg_at(nid, pf, src, tgt, txy, win), dearer(nid)
         for i_ in own_vias(way) if way else ():
             if fast is None:
                 its = VOWN_LIST[i_] not in (0, nid)
             elif VOWN_A is VOWN_SA:
-                v = VHIST_A[i_] + (VIA_NECK if VROOM_A is not None and VROOM_A[i_] > 0 else 0.0)
+                v = VHIST_A[i_] + (VIA_NECK if VROOM_A is not None and VROOM_A[i_] > 0 else 0.0) + (more[1][i_] if more else 0.0)
                 its = VOWN_RUN[i_] not in (0, nid) or (1.0 + v + SMALL) * (1.0 + pf * VUSE_SA[i_]) < (1.0 + v) * (1.0 + pf * VUSE_A[i_])
             else:
                 continue
@@ -2118,9 +2133,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         reach"""
         wi0, wj0, wi1, wj1 = win
         tick()
+        more = dearer(nid)
         if fast is not None:
             near_, theirs, _disc, r_ = tight[wide[nid]] if nid in wide else (None,) * 4
-            return fast(OWN_A, VOWN_A, USE_A, VUSE_A, HIST_A, VHIST_A, INZ_A, LC_TAP if nid in tapn else LC, W, nid, h, cmin, via_mm * cmin,
+            return fast(OWN_A, VOWN_A, USE_A, VUSE_A, HIST_A if more is None else HIST_A + more[0], VHIST_A if more is None else VHIST_A + more[1], INZ_A, LC_TAP if nid in tapn else LC, W, nid, h, cmin, via_mm * cmin,
                         pf, list(src), list(tgt), list(txy), [], win,
                         room=None if ROOM_A is None else (ROOM_A, NECK, VROOM_A, VIA_NECK),
                         tight=None if near_ is None else (near_.reshape(-1), theirs.reshape(-1), r_),
@@ -2158,7 +2174,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     a, b = OWN[u + o1], OWN[u + o2]
                     if (a != 0 and a != nid) or (b != 0 and b != nid):
                         continue
-                gv = gu + sl * lc * (1.0 + hist.get(v, 0.0)) * (1.0 + pf * USE[v])
+                gv = gu + sl * lc * (1.0 + hist.get(v, 0.0) + (more[0][v] if more else 0.0)) * (1.0 + pf * USE[v])
                 vi = idx + d
                 if not INZ[vi] or not (wi0 <= vi % W <= wi1 and wj0 <= vi // W <= wj1):
                     continue
@@ -2168,7 +2184,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     heapq.heappush(heap, (gv + hf(vi), gv, v))
             vo = VOWN[idx]
             if vo == 0 or vo == nid:
-                gv = gu + via_mm * cmin * (1.0 + hist.get(('v', idx), 0.0)) * (1.0 + pf * VUSE[idx])
+                gv = gu + via_mm * cmin * (1.0 + hist.get(('v', idx), 0.0) + (more[1][idx] if more else 0.0)) * (1.0 + pf * VUSE[idx])
                 hv = hf(idx)
                 for k in routable + shut if nid in tapn else routable:
                     v = k * N + idx
@@ -3753,6 +3769,33 @@ def _only_asked(pcb_data, ids, rep=None):
 
 
 def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progress=None, cancel_check=None):
+    """A route run's plan (`_plan_of`). THE SIDES OF AN ISOLATION BARRIER ARE PLANNED ONE AFTER THE OTHER, the largest ground's first, each with the routes of those before it laid,
+    from which it keeps off (net_keepouts.derive_other_sides): planned together, the mains and the low voltage ran side by side where both had to leave their own
+    ground. A run asked for its plan's verdict alone plans all at once"""
+    from domains import domains
+    from net_keepouts import attach, derive_other_sides
+    asked, by = dict(net_clearances=net_clearances, progress=progress, cancel_check=cancel_check), {}
+    board = domains(pcb_data) if any(ko.get('dearer') for ko in getattr(pcb_data, '_net_keepouts', None) or ()) and not env_knobs.PLAN_ONLY and env_knobs.PLAN_FEWER >= 0 else None
+    for nid in [nid for _name, nid in net_ids] + list(tap_ids) if board else ():
+        by.setdefault(board.at.get(nid), set()).add(nid)
+    if len(by) < 2:
+        return _plan_of(pcb_data, config, net_ids, tap_ids=tap_ids, **asked)
+    routes, taps, parts, boxed, view = {}, [], {}, [], pcb_data
+    for _side, its in sorted(by.items(), key=lambda t: (t[0] is None, t[0])):
+        config._planned_routes, config._planned_taps, config._planned_parts, config._plan_boxed = {}, [], {}, []
+        _plan_of(view, config, [(name, nid) for name, nid in net_ids if nid in its], tap_ids=[nid for nid in tap_ids if nid in its], **asked)
+        routes.update(config._planned_routes)
+        taps += config._planned_taps
+        parts.update(config._planned_parts)
+        boxed += config._plan_boxed
+        view = _with_the_plan(pcb_data, {**routes, **parts}, taps)
+        attach(view, [ko for ko in pcb_data._net_keepouts if not ko.get('dearer')] + derive_other_sides(view, board))
+    config._planned_routes, config._planned_taps, config._planned_parts, config._plan_boxed = routes, taps, parts, boxed
+    # (and what the search lays after it keeps off all of them)
+    attach(pcb_data, view._net_keepouts)
+
+
+def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progress=None, cancel_check=None):
     """A ROUTE RUN'S PLAN: whole routes for its nets `net_ids` [(name, id)], left on
     `config._planned_routes` for the run's loop to take (the module's text). Made on a base obstacle map of its own,
     built as the run's is and holding every net but those planned: call it once the run's rules stand (its

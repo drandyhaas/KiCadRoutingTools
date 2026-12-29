@@ -916,31 +916,41 @@ def keep_away_rows(config, pcb_data, net_ids, single_track=False,
 
 
 def stamp_keep_away(obstacles, config, pcb_data, net_ids,
-                    single_track=False, window=None) -> bool:
+                    single_track=False, window=None, near=None) -> bool:
     """Price the keep-away band on a map no proximity builder prepared: the
     per-attempt clones net_rescue's gap rescue and terminal escalation route
     on. A rescue rung that routes inside a window passes it as `window`
     (x0, y0, x1, y1 mm). Returns True when it stamped anything; on a map
     that outlives the route the caller clears it again with
     clear_layer_proximity(). Nothing is stamped without a rule, so a run
-    without one routes exactly as before."""
-    rows = keep_away_rows(config, pcb_data, net_ids, single_track, window)
-    if rows is None:
-        return False
-    obstacles.set_layer_proximity_batch(rows)
-    return True
+    without one routes exactly as before. `near`: the board, or the window of
+    it, whose `priced_ground` is stamped with it."""
+    band = keep_away_rows(config, pcb_data, net_ids, single_track, window)
+    rows = [r for r in (band, *(priced_ground(config, near, net_ids).values() if near is not None else ())) if r is not None]
+    for r in rows:
+        obstacles.set_layer_proximity_batch(r)
+    return bool(rows)
+
+
+def priced_ground(config, pcb_data, net_ids) -> dict:
+    """{key: [layer, gx, gy, cost] rows} of the ground near the other sides of
+    an isolation barrier, for the nets of one side (net_keepouts.priced)."""
+    from net_keepouts import priced
+    from routing_config import REFERENCE_GRID_STEP
+    ids = (net_ids,) if isinstance(net_ids, int) else net_ids
+    return {('sides', price): np.column_stack([cells[:, 2], cells[:, :2], np.full(len(cells), config.cell_cost(price * REFERENCE_GRID_STEP))]).astype(np.int32)
+            for cells, _vias, price in priced(pcb_data, ids, config) if len(cells)}
 
 
 def add_keepaway_source(ghosts, config, pcb_data, net_ids, single_track=False):
     """Fold the keep-away rows into a merge_track_proximity_costs ghost dict
     (the add_plan_source / add_history_source pattern; the key is the
-    ('keepaway',) tuple). Returns the input unchanged when nothing applies."""
-    rows = keep_away_rows(config, pcb_data, net_ids, single_track)
-    if rows is None:
-        return ghosts
-    merged = dict(ghosts) if ghosts else {}
-    merged[('keepaway',)] = rows
-    return merged
+    ('keepaway',) tuple), and the ground near the other sides of an isolation
+    barrier. Returns the input unchanged when nothing applies."""
+    rows, merged = keep_away_rows(config, pcb_data, net_ids, single_track), priced_ground(config, pcb_data, net_ids)
+    if rows is not None:
+        merged[('keepaway',)] = rows
+    return {**(ghosts or {}), **merged} if merged else ghosts
 
 
 # --------------------------------------------------------------------------

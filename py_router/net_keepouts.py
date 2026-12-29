@@ -38,7 +38,7 @@ An `edge_clearance` rule that binds some nets harder than others (#1678,
 `derive_edge_bands`) takes the same stamp: the board's static edge band is the
 lowest floor over the nets, and a net above it gets the rest while it routes.
 
-Four kinds come from the board itself, with no rule to name them: a card edge's
+Five kinds come from the board itself, with no rule to name them: a card edge's
 finger strip and the pads a spring pin presses on (#1116, #2022,
 `derive_mating_keepouts`), the room round a bare hole on
 the layers without the pad it stands in (`derive_hole_rings`), the openings drawn in
@@ -47,7 +47,9 @@ straight ways between a converter and its coil (`derive_converter_ways`), which 
 a wish and no rule: the runs that finish what a route run left open do not hold
 them (`handed_on`), and no report blames copper found in one (`graded`). So is the
 ground between the pads of a crystal, a coil or a filter
-(crystals_and_antennas.quiet_areas).
+(crystals_and_antennas.quiet_areas), and the ground near the other sides' copper for
+the nets of each side of an isolation barrier (`derive_other_sides`): that one a
+search is not closed out of, it pays for it (`priced`).
 
 A region is stamped into the obstacle map only while a net it binds routes:
 `stamp()` wraps the single-ended and diff-pair route entries, adds the cells
@@ -1665,6 +1667,53 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
     return [ko for ko in out if ko]
 
 
+#: What a mm of track costs more in the ground of the other sides of an isolation barrier (None), and nearer to their copper than the whole distance the barrier keeps,
+#: than a third and than a ninth of it. (A via is worth 7.5 mm of track)
+OTHER_SIDES = ((None, 4.0), (1.0, 12.0), (1 / 3, 48.0), (1 / 9, 192.0))
+
+
+def derive_other_sides(pcb_data, sides=None) -> List[dict]:
+    """For the nets of each side of the board's isolation barriers the ground that is too near to the copper of the others (domains.beside), so that a mains track does not
+    run through the low-voltage side beside a signal, the distance gone that the isolator was bought for. NO SEARCH IS CLOSED OUT OF IT: it pays for each mm there, the
+    more the nearer (`dearer`), and a little in all of the other sides' ground, so that each side leaves the others their ways. So a net goes round where that is
+    worth it, passes a narrow place where it has to, and is never left open for this. A pass that draws a track anew, or ties a pour, stays out of what is too near:
+    `nets` are those with no track in it, so that none comes nearer than it was led. A wish of the router, as the converter's ways are. SIDES: the board's domains,
+    where they are at hand"""
+    from domains import domains
+    from shapely import LineString, box, dwithin, prepare
+    sides, out = domains(pcb_data) if sides is None else sides, []
+
+    def whole(g):
+        """the polygon G in pieces without a hole in them"""
+        if g.geom_type != 'Polygon' or not g.interiors:
+            return [q for part in getattr(g, 'geoms', ()) for q in whole(part)] if hasattr(g, 'geoms') else [g] if g.geom_type == 'Polygon' and not g.is_empty else []
+        (x0, y0, x1, y1), x = g.bounds, g.interiors[0].centroid.x
+        return whole(g.intersection(box(x0, y0, x, y1))) + whole(g.intersection(box(x, y0, x1, y1)))
+    for k, side in enumerate(sides if len(sides) > 1 else ()):
+        names, free = frozenset(pcb_data.nets[n].name for n in side['nets']), set(side['nets'])
+        laid = [(s, LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)])) for s in pcb_data.segments if s.net_id in free and not s.graphic]
+        for share, price in OTHER_SIDES:
+            shapes = sides.beside(k, share, pcb_data)
+            for g in shapes.values():
+                prepare(g)
+            within = {s.net_id for s, line in laid if any(l in shapes and dwithin(shapes[l], line, s.width / 2 - 1e-3) for l in (None, s.layer))} if share else free
+            out += [{'name': f'the other sides of the barriers of {sides.name(k)}', 'rule': None, 'polygon': [(round(x, 4), round(y, 4)) for x, y in g.exterior.coords[:-1]],
+                     'holes': [], 'layers': set(pcb_data.board_info.copper_layers) if l is None else {l}, 'tracks_allowed': False, 'vias_allowed': False,
+                     'nets': frozenset(pcb_data.nets[n].name for n in free - within), 'clearance': 0.0, 'wish': True, 'side': names, 'dearer': price}
+                    for l, shape in shapes.items() for g in whole(shape)]
+            free &= within
+    return out
+
+
+def priced(pcb_data, net_ids: Iterable[int], config) -> List[Tuple[np.ndarray, np.ndarray, float]]:
+    """[(track cells, via cells, how much dearer a mm of track is there)]: the ground that the nets NET_IDS pay for (`derive_other_sides`), the dearer last"""
+    names, at = {getattr(pcb_data.nets.get(n), 'name', '') for n in net_ids if n}, {}
+    for i, ko in enumerate(getattr(pcb_data, '_net_keepouts', None) or ()):
+        if ko.get('dearer') and not names.isdisjoint(ko['side']):
+            at.setdefault(ko['dearer'], []).append(i)
+    return [(*_cells_for(pcb_data, tuple(its), config), price) for price, its in sorted(at.items())]
+
+
 def binds(ko: dict, net_name: str) -> bool:
     """True when keep-out `ko` forbids its items to net `net_name` (what only a pair keeps off, to no net alone)."""
     return net_name in ko.get('nets', ()) and ko.get('finger_band') != 'pair'
@@ -1746,9 +1795,10 @@ class _Recorder:
         self.vias.append(np.asarray(arr, dtype=np.int32))
 
 
-def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False) -> Tuple[int, ...]:
+def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False, search: bool = False) -> Tuple[int, ...]:
     """Indices of the keep-out REGIONS that bind any of `net_ids` (a layer
-    ban is no region: `config_for_nets` honours it).
+    ban is no region: `config_for_nets` honours it); of a `search` not those
+    it pays for (`priced`).
 
     What a contact finger keeps free it keeps for its own net's way in, and the
     two nets of a pair come to their two fingers side by side: so such a region
@@ -1767,7 +1817,7 @@ def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False) -> Tuple[int,
         if band == 'side':
             return len(names) == 1 and binds(ko, names[0])
         return (all if band in ('column', 'exit', 'place') or ko.get('mask_opening') else any)(binds(ko, n) for n in names)
-    return tuple(i for i, ko in enumerate(kos) if names and not ko.get('layer_ban') and bound(ko))
+    return tuple(i for i, ko in enumerate(kos) if names and not ko.get('layer_ban') and not (search and ko.get('dearer')) and bound(ko))
 
 
 def _stamper(pcb_data, idx: Tuple[int, ...], whole: bool = False):
@@ -1952,7 +2002,7 @@ def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.n
     return cache[key]
 
 
-def block(obstacles, pcb_data, net_ids: Iterable[int], config, classes: bool = True):
+def block(obstacles, pcb_data, net_ids: Iterable[int], config, classes: bool = True, search: bool = False):
     """Block the keep-outs binding any of `net_ids` in `obstacles`; returns
     the call that removes exactly what was added (`stamp`). A map built for
     those nets alone (the plane finalize's base map) keeps them for good.
@@ -1967,7 +2017,7 @@ def block(obstacles, pcb_data, net_ids: Iterable[int], config, classes: bool = T
     from obstacle_cache import block_class_rest
     # (what these nets' classes ask of other copper beyond the map every net shares)
     back = block_class_rest(obstacles, pcb_data, net_ids, config) if classes else []
-    back.append(_block_bound(obstacles, pcb_data, net_ids, config))
+    back.append(_block_bound(obstacles, pcb_data, net_ids, config, search))
 
     def reopen():
         for undo in reversed(back):
@@ -1981,12 +2031,12 @@ def may_bind(pcb_data, config) -> bool:
         config.net_clearances.values(), default=0.0) > config.shared_config().net_clearance_floor + 1e-9
 
 
-def _block_bound(obstacles, pcb_data, net_ids: Iterable[int], config):
+def _block_bound(obstacles, pcb_data, net_ids: Iterable[int], config, search: bool = False):
     """`block` for the keep-outs of the board that bind some nets."""
     if not getattr(pcb_data, '_net_keepouts', None):
         return lambda: None
     # (a map of centrelines is a pair's: centerline_config)
-    idx = _binding(pcb_data, net_ids, pair=bool(getattr(config, 'edge_extra_clearance', 0.0)))
+    idx = _binding(pcb_data, net_ids, pair=bool(getattr(config, 'edge_extra_clearance', 0.0)), search=search)
     if not idx:
         return lambda: None
     if any(pcb_data._net_keepouts[i].get('via_ban') for i in idx):
@@ -2074,9 +2124,9 @@ def _block_regions(obstacles, pcb_data, idx: Tuple[int, ...], config):
 @contextlib.contextmanager
 def stamp(obstacles, pcb_data, net_ids: Iterable[int], config, classes: bool = True):
     """The keep-outs binding any of `net_ids`, blocked in `obstacles` for the
-    duration of the block (`block`). ``classes`` False: for tables that hold
-    each net's own class already (plan_together)."""
-    remove = block(obstacles, pcb_data, net_ids, config, classes)
+    duration of the block (`block`), for a search. ``classes`` False: for tables
+    that hold each net's own class already (plan_together)."""
+    remove = block(obstacles, pcb_data, net_ids, config, classes, search=True)
     try:
         yield
     finally:
@@ -2331,8 +2381,9 @@ def _site_rasters(pcb_data, kos, via_size: float, via_drill: Optional[float], vl
 
 def handed_on(pcb_data) -> List[dict]:
     """The regions a run hands to the runs that finish what it left open: all
-    but its own wishes, the ways held free to a converter's coil and the ground
-    between the pads of a crystal, a coil or a filter (`wish`)."""
+    but its own wishes, the ways held free to a converter's coil and what is a
+    `wish`: the ground between the pads of a crystal, a coil or a filter, and that
+    near the other sides of an isolation barrier."""
     return [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if not ko.get('converter_way') and not ko.get('wish')]
 
 

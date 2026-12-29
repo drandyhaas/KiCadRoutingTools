@@ -1236,7 +1236,7 @@ def _asked_before(pcb_data, window, net_id, config, net_clearances, how):
     whole, keep = _tap_window_key(window, pcb_data)
     poured = any(z.net_id == net_id for z in getattr(pcb_data, 'zones', None) or ())
     name = getattr(pcb_data.nets.get(net_id), 'name', '')
-    barred = [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if binds(ko, name)]
+    barred = [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if binds(ko, name) or name in ko.get('side', ())]
     try:
         what = marshal.dumps((whole, _pads_digest(window.pads_by_net, keep), _pads_digest(pcb_data.pads_by_net.get(net_id), keep),
                               _value_digest(barred, keep),
@@ -1475,8 +1475,12 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         # where it reaches the window the rung routes in (the clone is per
         # attempt, so nothing needs clearing). The rung's grid is fine enough
         # that the board-wide band would cost about a minute per stamp.
+        # (And the ground near the other sides of an isolation barrier, at the
+        # run's own grid: at the finer one it is three million cells a window,
+        # two seconds a try, for a gap that nothing else closes.)
         stamp_keep_away(obstacles, cfg, pcb_data, net_id,
-                        window=window.board_info.board_bounds)
+                        window=window.board_info.board_bounds,
+                        near=window if cfg.grid_step > config.grid_step - 1e-9 else None)
         if lifted:
             cfg = _price_lifted(obstacles, cfg, net_id, lifted, window, pcb_data.__dict__.setdefault('_lifted_ground', _Kept()))
         # (each seed row's cell as the search's helpers will read it, before
@@ -4164,7 +4168,7 @@ def _attempt_net_at_geometry(pcb_data, net_id, cfg, net_clearances,
     add_same_net_via_clearance(obstacles, pcb_data, net_id, cfg)
     add_same_net_pad_drill_via_clearance(obstacles, pcb_data, net_id, cfg)
     # #1146: the keep-away band (a per-call clone; nothing to clear).
-    stamp_keep_away(obstacles, cfg, pcb_data, net_id)
+    stamp_keep_away(obstacles, cfg, pcb_data, net_id, near=pcb_data)
 
     edge_results = []
     failed_gaps = set()

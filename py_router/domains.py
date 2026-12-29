@@ -30,7 +30,8 @@ on a part that is none. (On 610 boards this names a barrier on 35: converters, o
 entry; the same ones for every GAP_MM from 1.6 to 2.3. And a second board in the file on 10.)
 
 HOW FAR APART: the record's `mm`; else the least distance between the two rows of the parts that make the barrier, which is what the designer bought.
-What a net class or a rule of the board asks beyond that KiCad's fill keeps by itself.
+What a net class or a rule of the board asks beyond that KiCad's fill keeps by itself. The TRACKS of a side are led as far from the other sides' copper too
+(`beside`, net_keepouts.derive_other_sides), where there is a way.
 """
 import collections
 import math
@@ -41,6 +42,8 @@ GAP_MM = 2.0
 #: mm two pours stay apart that no barrier parts: two boards in one file are cut apart between them, by a cutter 2 mm wide. (Designers keep 1.3 to 15 mm there,
 #: 2 and more at ten of the twelve such boards that were measured in six files)
 BESIDE_MM = 2.0
+#: mm round the pads of a side that its tracks are told of the other sides, and as far as it is wide where that is more
+REACH_MM = 10.0
 #: mm of the grid that shapes are put together on: corners nearer than that are one, so that no overlay breaks off at two borders that all but meet
 GRID_MM = 1e-4
 
@@ -150,6 +153,66 @@ class Domains(list):
         own = [min((mm for (i, _j), its in self.parted.items() if i == k for mm in its.values()), default=None) for k in (a, b)]
         return max(own) if None not in own else BESIDE_MM
 
+    def beside(self, mine, share, pcb=None):
+        """{layer, or None for every one: the shape nearer to the copper of the other domains than a SHARE of the distance the barrier keeps (`apart`)}, for the tracks of
+        the domain MINE: pads and vias on every layer; the tracks and pours that PCB, the same board with other tracks, has on a layer on that one alone, for with the
+        board between them two sides may cross. Nowhere more than the pads of MINE leave, and no farther from them than REACH_MM has it; no pour that lies over these.
+        SHARE None: the ground whose nearest pad is another domain's"""
+        import numpy as np
+        import shapely
+        pcb, ours, off = pcb or self.pcb, self._drawn()[mine][0], collections.defaultdict(list)
+        tree, (x0, y0, x1, y1) = shapely.STRtree(ours), shapely.total_bounds(ours).tolist()
+        reach = max(REACH_MM, x1 - x0, y1 - y0)
+        around = shapely.box(x0 - reach, y0 - reach, x1 + reach, y1 + reach)
+        if share is None:
+            return {None: shapely.intersection(_united(cell for k, (_g, _on, cell) in self._drawn().items() if k != mine), around, grid_size=GRID_MM)}
+        for k, (theirs, _on, _cell) in self._drawn().items():
+            if k == mine:
+                continue
+            its = {None: [(g, 0.0) for g in theirs] + [(shapely.Point(v.x, v.y), v.size / 2) for v in pcb.vias if self.at.get(v.net_id) == k]}
+            for s in pcb.segments:
+                if self.at.get(s.net_id) == k and not s.graphic:
+                    its.setdefault(s.layer, []).append((shapely.LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)]), s.width / 2))
+            for z in getattr(pcb, 'zones', None) or ():
+                if self.at.get(z.net_id) == k and len(z.polygon) > 2:
+                    its.setdefault(z.layer, []).append((shapely.make_valid(shapely.Polygon(z.polygon, [h for h in z.holes or () if len(h) > 2])), 0.0))
+            for layer, drawn in its.items():
+                shapes, half = np.array([g for g, _h in drawn], dtype=object), np.array([h for _g, h in drawn])
+                room = shapely.distance(shapes, np.array(ours, dtype=object)[tree.nearest(shapes)]) - half
+                far = half + np.minimum(self.apart(mine, k) * share, room)
+                off[layer] += [g for g in _octagons(shapes[room > 0], far[room > 0]) if g.intersects(around)]
+        own, out = _united(ours), {}
+        shapely.prepare(own)
+        for layer, gs in off.items():
+            # (the corners of an octagon reach a little farther than its flats; and a gap with no pad of MINE in it leads nowhere)
+            shape = shapely.intersection(shapely.difference(_united(gs), own, grid_size=GRID_MM), around, grid_size=GRID_MM)
+            out[layer] = _united(shapely.Polygon(g.exterior, [r for r in g.interiors if own.intersects(shapely.Polygon(r))]) for g in getattr(shape, 'geoms', [shape])
+                                 if g.geom_type == 'Polygon' and not g.is_empty)
+        return out
+
+    def closest(self, a, b):
+        """(mm, layer, x, y): how near a track or via of one of the domains A and B comes to the copper of the other, and where; None without any. Pads against pads
+        are the board's own"""
+        import numpy as np
+        import shapely
+        from check_drc import pad_copper_layers
+        from check_pads import _copper_geometry
+        from geometry_utils import via_on_layer
+        best, layers, on = None, self.pcb.board_info.copper_layers, lambda its: [(self.at[q.net_id], q) for q in its if self.at.get(q.net_id) in (a, b)]     # noqa: E731
+        lines = [(k, (s.layer,), shapely.LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)]).buffer(s.width / 2)) for k, s in on(self.pcb.segments) if not s.graphic]
+        lines += [(k, [l for l in layers if via_on_layer(v, l)], shapely.Point(v.x, v.y).buffer(v.size / 2)) for k, v in on(self.pcb.vias)]
+        stand = [(k, pad_copper_layers(p, layers), _copper_geometry(p)) for k, p in on(p for f in self.pcb.footprints.values() for p in f.pads)]
+        for layer in layers:
+            laid, pads = ({k: [g for m, at, g in its if m == k and layer in at] for k in (a, b)} for its in (lines, stand))
+            for k, o in ((a, b), (b, a)):
+                its, theirs = np.array(laid[k], dtype=object), np.array(pads[o] + laid[o], dtype=object)
+                if len(its) and len(theirs):
+                    near = theirs[shapely.STRtree(theirs).nearest(its)]
+                    n = int(shapely.distance(its, near).argmin())
+                    x, y = shapely.get_coordinates(shapely.shortest_line(its[n], near[n]))[0].tolist()
+                    best = min(filter(None, (best, (float(its[n].distance(near[n])), layer, round(x, 2), round(y, 2)))))
+        return best
+
     def name(self, k):
         """domain K in words: its ground, or that it has none and a few of its nets"""
         if self[k]['ground'] != 'none':
@@ -158,17 +221,19 @@ class Domains(list):
         return 'a side without a ground (' + ', '.join(names[:3]) + (', ..)' if len(names) > 3 else ')')
 
     def said(self, net):
-        """What a run says that keeps the pours of the board on their sides, a line for each domain the net NET, by its name, is none of; [] on a board of one"""
+        """What a run says that keeps the pours of the board on their sides, a line for each domain the net NET, by its name, is none of; [] on a board of one. With
+        the place where a track comes nearer than that, for no rule of the board says so"""
         mine = next((k for k, d in enumerate(self) if any(self.pcb.nets[n].name == net for n in d['nets'])), None)
         out = []
         for k, d in enumerate(self):
             if len(self) < 2 or mine is None or k == mine:
                 continue
-            by = self.parted.get((mine, k), {})
+            by, got = self.parted.get((mine, k), {}), self.closest(mine, k)
             out.append(f"{net} kept off the area of {self.name(k)}, {len(d['parts'])} part(s): "
                        + (f"{self.apart(mine, k):g} mm, the distance of the pads of {', '.join(list(by)[:6])}{', ..' if len(by) > 6 else ''}" if by
                           else 'another board in this file, or a side that nothing joins to it')
-                       + (f' (said by {self.by})' if self.recorded else ''))
+                       + (f' (said by {self.by})' if self.recorded else '')
+                       + (f'. LOOK: a track or via comes to {got[0]:.2f} mm, on {got[1]} at ({got[2]:g}, {got[3]:g})' if got and got[0] < self.apart(mine, k) - 0.05 else ''))
         return out
 
     def within(self, net_id, outline, holes=()):
@@ -266,6 +331,21 @@ def _united(shapes):
     """the shapely SHAPES as one"""
     import shapely
     return shapely.union_all(list(shapes), grid_size=GRID_MM)
+
+
+def _octagons(shapes, mm):
+    """[each of the array SHAPES with all within MM, an array too, of it, and a little more at eight corners]: its border at 0, 45 and 90 degrees, so that a track along it
+    runs straight. One with an angle or a hole in it with round corners"""
+    import numpy as np
+    import shapely
+    corner = math.radians(22.5) + np.arange(8) * math.pi / 4
+    eight = np.column_stack([np.cos(corner), np.sin(corner)]) / math.cos(math.pi / 8)
+    at, of = shapely.get_coordinates(shapes, return_index=True)
+    out = shapely.convex_hull(shapely.multipoints((at[:, None, :] + eight[None, :, :] * mm[of][:, None, None]).reshape(-1, 2), indices=np.repeat(of, 8)))
+    size = shapely.area(shapes)
+    bent = (size > 0) & (shapely.area(shapely.convex_hull(shapes)) > size * 1.01)
+    out[bent] = shapely.buffer(shapes[bent], mm[bent])
+    return out
 
 
 def _along(shape, step):

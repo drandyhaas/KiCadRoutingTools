@@ -1956,8 +1956,11 @@ when `autoroute.py` runs by itself, the steps read the barriers off the circuit
 Then read what the plane step and the last pour print, one line for each side: `GND kept
 off the area of GND2, 15 part(s): 8 mm, the distance of the pads of U9`. A side you
 recorded that is not named there, or one named that you did not record, is a mistake to
-find before you go on. The steps keep the POURS apart. Look at the tracks on the finished
-board yourself: none may run through the other side.
+find before you go on. The routing steps keep each side's tracks and vias at that distance too,
+as far as the way round is worth it: a net with no better way is led nearer. No check of the
+board reports it; the last pour's line does, `LOOK: a track or via comes to 0.99 mm, on F.Cu at
+(36.64, 107.64)`. On a barrier that isolates mains or a person, go to each such place and mend it
+(a part moved, a net routed again by hand), or tell the user.
 
 ## Step 6 (analysis): Generate Routing Plan
 
