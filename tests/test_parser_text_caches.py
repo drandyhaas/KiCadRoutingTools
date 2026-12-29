@@ -6,7 +6,7 @@
 ask each whole-file question once. Kept afterwards they hold the board's text
 and a masked copy -- 216 MB for ddr4_rdimm_tester's 54 MB file, twice that
 with `maxsize=2` -- so `parse_kicad_pcb` releases them as it returns, and so
-does the writer's own block scan (`kicad_writer._functional_footprint_spans`).
+does not a write (`kicad_writer.move_copper_graphics_to_silkscreen`) ask them.
 
 Within one parse the work is SHARED (`kicad_parser._PARSE_MEMO`): the
 footprint block ends, the masked copy's blocks (they are the original's), and
@@ -73,8 +73,8 @@ def main():
           f"(asked {asked[0]}, scanned {ran[0]})")
     check(held() == [0, 0, 0], f"no board text is held after a parse {held()}")
     text = K.read_board_text(BOARD)
-    kicad_writer._functional_footprint_spans(text)
-    check(held() == [0, 0, 0], f"none after the writer's block scan {held()}")
+    kicad_writer.move_copper_graphics_to_silkscreen(text)
+    check(held() == [0, 0, 0], f"none after the writer's pass over it {held()}")
 
     check(K._PARSE_MEMO is None, "the per-parse memo is gone after the parse")
     import hashlib

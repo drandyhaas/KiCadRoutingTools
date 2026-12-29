@@ -9061,8 +9061,7 @@ def release_text_caches() -> None:
     keyed on the board's whole text: kept past the parse they hold that text
     and a masked copy of it, 216 MB for a 54 MB board (ddr4_rdimm_tester,
     whose one non-ASCII character makes the text two bytes a character), and
-    with `maxsize=2` twice that. `parse_kicad_pcb` calls this as it returns;
-    a writer that scans a board's text calls it when done."""
+    with `maxsize=2` twice that. `parse_kicad_pcb` calls this as it returns."""
     _mask_pad_primitives.cache_clear()
     _footprint_blocks_by_key_cached.cache_clear()
     _footprint_edge_points_by_ref_cached.cache_clear()

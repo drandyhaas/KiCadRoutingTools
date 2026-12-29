@@ -130,14 +130,12 @@ def main():
           out == gr_tied and moved == 0, f'moved={moved}')
 
     # --- 7: byte spans must survive the pass's OWN rewrites ---------------
-    # Every relocation grows the text by 3 bytes (F.Cu -> F.SilkS), and the
-    # pass rewrites `content` once per TAG. Spans taken once from the original
-    # text drift, and past enough relocations a pad-bearing footprint's copper
-    # is relocated anyway -- silently, because the "Kept" line drifts with it.
-    # The kept shape is an fp_LINE on purpose: `_COPPER_GRAPHIC_TAGS` runs
-    # fp_poly FIRST, so a poly is always decided against un-rewritten text and
-    # could never show the drift. fp_line is reached only after gr_poly has
-    # already rewritten `content`, which is where a hoisted span goes stale.
+    # Every relocation grows the text by 3 bytes (F.Cu -> F.SilkS). A pass that
+    # rewrites `content` once per TAG, fp_poly first, and goes by spans taken
+    # from the original text, drifts: past enough relocations a pad-bearing
+    # footprint's copper is relocated anyway -- silently, because the "Kept"
+    # line drifts with it. The kept shape is an fp_LINE on purpose: it would be
+    # reached only after gr_poly has already rewritten `content`.
     kept_line = ('   (fp_line (start 0 0) (end 1 0)\n'
                  '     (stroke (width 0.2) (type solid))\n'
                  '     (layer "F.Cu") (uuid "aaa"))')

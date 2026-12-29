@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
 """`move_copper_graphics_to_silkscreen` gives the same text and the same
-report as before, while walking the footprint blocks far less often.
+report as the walk it replaced, while opening few footprint blocks.
 
-The pass loops over 12 graphic tags, and each loop re-took
-`_functional_footprint_spans` -- a balanced walk over every footprint block on
-the board -- even when no shape of that tag was a candidate and even when the
-previous loop had relocated nothing (so no offset had moved). On large boards
-that walk ran 12 times per output write. The spans are now taken only when a
-net-less copper `fp_*` shape asks for them, and taken again only after a loop
-has actually rewritten the text. The per-block paren walk is the same bare
-depth count (quoted parens included), done with a regex jump.
+The pass went over the text once for each of 12 graphic tags, opened every
+shape of each, and walked every footprint block on the board to ask which of
+them have pads: two seconds of every write on a board of 40 MB. It goes from
+one mention of an outer copper layer to the next now, and opens the shape that
+one stands in, and the footprint round it, alone.
 
 Invariants gated here:
   1. Randomised boards (logos, pad-bearing footprints with copper shapes,
      net-tied graphics, quoted parens, enough relocations to drift offsets):
      output text and printed report equal the reference implementation.
-  2. A board with no net-less copper `fp_*` shape never walks the footprints.
-  3. A board whose loops relocate nothing walks the footprints at most once.
-  4. Spans are retaken after a loop that relocated: 80 moved board logos
-     drift a pad-bearing footprint past its own length.
+  2. A board with no net-less copper `fp_*` shape opens no footprint.
+  3. A footprint with several copper shapes is opened once.
+  4. 80 moved board logos, which each make the text three bytes longer, do
+     not hide a pad-bearing footprint behind them.
 
 Run:
     python3 tests/test_2115_copper_graphics_lazy_spans.py
@@ -37,13 +34,29 @@ sys.path.insert(0, ROOT_DIR)
 sys.path.insert(0, os.path.join(ROOT_DIR, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT_DIR, 'py_tools'))
 
-import kicad_writer
+import kicad_parser
+from kicad_parser import (_footprint_blocks_by_key, footprint_pad_count,
+                          footprint_copper_is_functional)
 from kicad_writer import (move_copper_graphics_to_silkscreen,
-                          _COPPER_GRAPHIC_TAGS, _FP_MODELLED_TAGS,
-                          _functional_footprint_spans, _in_any_span)
+                          _FP_MODELLED_TAGS)
 
 #: Pure text in, text out; no routing, no subprocesses.
 RUN_ALL_FAST_OK = True
+
+
+_COPPER_GRAPHIC_TAGS = (
+    'fp_poly', 'gr_poly', 'fp_line', 'gr_line', 'fp_circle', 'gr_circle',
+    'fp_arc', 'gr_arc', 'fp_rect', 'gr_rect', 'fp_curve', 'gr_curve',
+)
+
+
+def _functional_footprint_spans(content):
+    return [(start, end) for start, end, _key in _footprint_blocks_by_key(content)
+            if footprint_copper_is_functional(footprint_pad_count(content[start:end]))]
+
+
+def _in_any_span(pos, spans):
+    return any(a <= pos < b for a, b in spans)
 
 
 def _reference(content):
@@ -161,18 +174,19 @@ def _random_board(rng):
             '%s\n)' % '\n'.join(parts))
 
 
-def _count_walks(text):
+def _count_opened(text):
+    """how many footprints the pass opens"""
     calls = [0]
-    real = kicad_writer._functional_footprint_spans
+    real = kicad_parser.find_matching_paren
 
-    def counting(content):
+    def counting(content, start):
         calls[0] += 1
-        return real(content)
-    kicad_writer._functional_footprint_spans = counting
+        return real(content, start)
+    kicad_parser.find_matching_paren = counting
     try:
         _run(move_copper_graphics_to_silkscreen, text)
     finally:
-        kicad_writer._functional_footprint_spans = real
+        kicad_parser.find_matching_paren = real
     return calls[0]
 
 
@@ -190,17 +204,17 @@ def test_matches_reference_on_random_boards():
     assert moved_any > 50 and kept_any > 50, (moved_any, kept_any)
 
 
-def test_no_candidate_never_walks():
+def test_no_candidate_opens_none():
     text = ('(kicad_pcb (version 20240108)\n'
             '(footprint "L:P" (layer "F.Cu") (at 0 0)\n'
             ' (property "Reference" "U1")\n'
             ' (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))\n'
             ' (fp_line (start 0 0) (end 1 1) (layer "F.SilkS")))\n'
             '(gr_line (start 0 0) (end 1 1) (layer "F.Cu") (net 1 "/N1"))\n)')
-    assert _count_walks(text) == 0
+    assert _count_opened(text) == 0
 
 
-def test_nothing_moved_walks_once():
+def test_each_part_opened_once():
     fp = ('(footprint "L:P" (layer "F.Cu") (at 0 0)\n'
           ' (property "Reference" "U%d")\n'
           ' (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))\n'
@@ -208,16 +222,15 @@ def test_nothing_moved_walks_once():
           ' (fp_line (start 0 0) (end 1 1) (layer "B.Cu"))\n'
           ' (fp_arc (start 0 0) (mid 1 1) (end 2 0) (layer "F.Cu")))')
     text = '(kicad_pcb\n%s\n)' % '\n'.join(fp % k for k in range(5))
-    assert _count_walks(text) == 1
+    assert _count_opened(text) == 5
     out, report = _run(move_copper_graphics_to_silkscreen, text)
     assert out == text and 'Kept 15' in report and 'Moved' not in report
 
 
 def test_drift_after_relocation():
     """Each relocation grows the text by 3 bytes. 80 net-less board logos
-    moved in the gr_poly loop shift a short pad-bearing footprint by 240
-    bytes, past its own length, before the fp_line loop asks; spans kept
-    from before that rewrite would relocate the part's own copper."""
+    moved before it shift a short pad-bearing footprint by 240 bytes, past
+    its own length: its copper is still told as the part's own."""
     logos = '\n'.join('(gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) '
                       '(layer "F.Cu"))' for _ in range(80))
     fp = ('(footprint "L:P" (at 0 0) (property "Reference" "U1")\n'
@@ -235,7 +248,7 @@ def test_drift_after_relocation():
 
 if __name__ == '__main__':
     test_matches_reference_on_random_boards()
-    test_no_candidate_never_walks()
-    test_nothing_moved_walks_once()
+    test_no_candidate_opens_none()
+    test_each_part_opened_once()
     test_drift_after_relocation()
     print('test_2115_copper_graphics_lazy_spans: PASS')

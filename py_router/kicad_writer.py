@@ -182,10 +182,9 @@ def move_copper_text_to_silkscreen(content: str) -> str:
 #: and reported to the user as successfully "kept". Keep the two lists in step.
 _FP_MODELLED_TAGS = ('fp_poly', 'fp_line', 'fp_arc', 'fp_rect', 'fp_circle')
 
-_COPPER_GRAPHIC_TAGS = (
-    'fp_poly', 'gr_poly', 'fp_line', 'gr_line', 'fp_circle', 'gr_circle',
-    'fp_arc', 'gr_arc', 'fp_rect', 'gr_rect', 'fp_curve', 'gr_curve',
-)
+_GRAPHIC = re.compile(r'\(((?:fp|gr)_(?:poly|line|circle|arc|rect|curve))(?!\w)')
+_ON_OUTER_COPPER = re.compile(r'\(layer\s+"([FB])\.Cu"\)')
+_FOOTPRINT = re.compile(r'\(footprint\s+"')
 
 
 def strip_zero_length_edge_cuts(content: str) -> str:
@@ -264,35 +263,22 @@ def strip_zero_length_edge_cuts(content: str) -> str:
     return ''.join(out)
 
 
-def _functional_footprint_spans(content: str):
-    """`[(start, end)]` of every footprint block whose copper this tool must
-    not relocate -- i.e. every footprint that has pads (#908).
-
-    Byte spans rather than references, because the caller works on raw text
-    offsets and a reference cannot say WHICH block on a board that spells one
-    reference twice.
-    """
-    if '(fp_' not in content:
-        return []
-    from kicad_parser import (_footprint_blocks_by_key, footprint_pad_count,
+def _on_a_part(content: str, at: int, told: Dict[int, bool]) -> bool:
+    """Is the shape that begins at `at` drawn by a part, i.e. by a footprint
+    with pads, whose copper this tool must not relocate (#908)? Asked of the
+    text it stands in rather than of a reference, which cannot say WHICH block
+    on a board that spells one reference twice. `told`: the answers so far, by
+    where the footprint begins."""
+    from kicad_parser import (find_matching_paren, footprint_pad_count,
                               footprint_copper_is_functional)
-    from kicad_parser import release_text_caches
-    spans = []
-    for start, end, _key in _footprint_blocks_by_key(content):
-        if footprint_copper_is_functional(
-                footprint_pad_count(content[start:end])):
-            spans.append((start, end))
-    release_text_caches()
-    return spans
-
-
-def _in_any_span(pos: int, spans) -> bool:
-    """Is `pos` inside one of `spans`? Linear; the list is one entry per
-    pad-bearing footprint and the caller asks once per graphic primitive."""
-    for a, b in spans:
-        if a <= pos < b:
-            return True
-    return False
+    start = content.rfind('(footprint', 0, at)
+    while start >= 0 and not _FOOTPRINT.match(content, start):
+        start = content.rfind('(footprint', 0, start)
+    if start >= 0 and start not in told:
+        end = find_matching_paren(content, start)
+        told[start] = at < end and footprint_copper_is_functional(
+            footprint_pad_count(content[start:end]))
+    return start >= 0 and told[start]
 
 
 _BARE_PAREN = re.compile(r'[()]')
@@ -347,76 +333,53 @@ def move_copper_graphics_to_silkscreen(content: str) -> str:
     """
     kept = 0
     count = 0
-    # Spans of `content` as it stands, or None when not yet taken for this
-    # text. Taken lazily -- only a net-less copper fp_* shape asks -- and
-    # dropped only when a pass actually rewrote the text; a pass that
-    # relocated nothing leaves every offset where it was.
-    _keep_spans = None
-    for tag in _COPPER_GRAPHIC_TAGS:
-        # RECOMPUTED per tag pass, not hoisted: this loop rewrites `content`
-        # at the end of every iteration and each relocation grows the text by
-        # 3 bytes (F.Cu -> F.SilkS), so spans taken once from the original
-        # text drift out of alignment from the second tag onward. Measured:
-        # past ~33 relocated board-level logos a pad-bearing footprint's own
-        # land-pattern copper was relocated anyway -- the exact deletion this
-        # gate exists to stop, and silently, because the "Kept ..." line
-        # drifts away with it.
-        moved_before = count
-        token = '(' + tag
-        tlen = len(token)
-        result_parts = []
-        last_end = 0
-        i = 0
-        while True:
-            start = content.find(token, i)
-            if start == -1:
-                break
-            # Require a token boundary so '(gr_line' doesn't match '(gr_linex'.
-            nxt = content[start + tlen: start + tlen + 1]
-            if nxt and (nxt.isalnum() or nxt == '_'):
-                i = start + tlen
-                continue
-            end = _bare_paren_end(content, start)
-            block = content[start:end]
-            layer_match = re.search(r'\(layer\s+"(F\.Cu|B\.Cu)"\)', block)
-            # #337: a NET-TIED copper graphic is FUNCTIONAL copper (the router
-            # models it as an immutable obstacle and check_drc treats it as
-            # copper) -- relocating it to silk would DELETE a real connection and
-            # re-expose the shorts #337 catches. Only net-less decoration (a
-            # copper logo, net 0 / no net) is safe to move off copper.
-            net_match = re.search(r'\(net\s+(\d+)(?:\s+"([^"]*)")?\)', block)
-            net_tied = net_match and (int(net_match.group(1)) != 0
-                                      or (net_match.group(2) or '') != '')
-            # #369 A6: KiCad 10 boards reference nets by NAME only -- the
-            # numeric-first regex missed (net "GND") entirely, classing real
-            # net-tied copper as decoration and deleting the connection the
-            # router still models (#337 immutable-copper class).
-            if not net_tied:
-                name_match = re.search(r'\(net\s+"((?:[^"\\]|\\.)*)"\)', block)
-                net_tied = bool(name_match and name_match.group(1) != '')
-            if (layer_match and not net_tied and tag in _FP_MODELLED_TAGS
-                    and _keep_spans is None):
-                _keep_spans = _functional_footprint_spans(content)
-            if (layer_match and not net_tied and tag in _FP_MODELLED_TAGS
-                    and _in_any_span(start, _keep_spans)):
-                # #908: this footprint has pads, so its copper is the part's
-                # own land pattern, not decoration. Leave it on copper -- the
-                # parser models it, so nothing routes over it any more.
-                kept += 1
-                layer_match = None
-            if layer_match and not net_tied:
-                layer = layer_match.group(1)
-                new_layer = 'F.SilkS' if layer == 'F.Cu' else 'B.SilkS'
-                block = block.replace(f'(layer "{layer}")', f'(layer "{new_layer}")')
-                count += 1
-            result_parts.append(content[last_end:start])
-            result_parts.append(block)
-            last_end = end
-            i = end
-        result_parts.append(content[last_end:])
-        content = ''.join(result_parts)
-        if count != moved_before:
-            _keep_spans = None
+    told: Dict[int, bool] = {}
+    result_parts = []
+    last_end = 0
+    # (from one mention of an outer copper layer to the next, and only the last
+    # shape begun between them can be the one it is said of: a board's
+    # footprints may hold a hundred thousand shapes on other layers)
+    seen = 0
+    for on in _ON_OUTER_COPPER.finditer(content):
+        if on.start() < seen:
+            continue
+        start = max(content.rfind('(fp_', seen, on.start()),
+                    content.rfind('(gr_', seen, on.start()))
+        seen = on.end()
+        shape = _GRAPHIC.match(content, start) if start >= 0 else None
+        end = _bare_paren_end(content, start) if shape else -1
+        if end < on.end():
+            continue
+        seen = end
+        block = content[start:end]
+        # #337: a NET-TIED copper graphic is FUNCTIONAL copper (the router
+        # models it as an immutable obstacle and check_drc treats it as
+        # copper) -- relocating it to silk would DELETE a real connection and
+        # re-expose the shorts #337 catches. Only net-less decoration (a
+        # copper logo, net 0 / no net) is safe to move off copper.
+        net_match = re.search(r'\(net\s+(\d+)(?:\s+"([^"]*)")?\)', block)
+        if net_match and (int(net_match.group(1)) != 0
+                          or (net_match.group(2) or '') != ''):
+            continue
+        # #369 A6: KiCad 10 boards reference nets by NAME only -- the
+        # numeric-first regex missed (net "GND") entirely, classing real
+        # net-tied copper as decoration and deleting the connection the
+        # router still models (#337 immutable-copper class).
+        name_match = re.search(r'\(net\s+"((?:[^"\\]|\\.)*)"\)', block)
+        if name_match and name_match.group(1) != '':
+            continue
+        if shape.group(1) in _FP_MODELLED_TAGS and _on_a_part(content, start, told):
+            # #908: this footprint has pads, so its copper is the part's
+            # own land pattern, not decoration. Leave it on copper -- the
+            # parser models it, so nothing routes over it any more.
+            kept += 1
+            continue
+        layer = f'(layer "{on.group(1)}.Cu")'
+        result_parts += content[last_end:start], block.replace(layer, layer.replace('.Cu', '.SilkS'))
+        last_end = end
+        count += 1
+    if count:
+        content = ''.join((*result_parts, content[last_end:]))
 
     if count > 0:
         print(f"  Moved {count} copper graphic(s)/logo(s) to silkscreen")
