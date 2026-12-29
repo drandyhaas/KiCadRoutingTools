@@ -2482,8 +2482,7 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
     if _THERMAL_FP_TOKENS.search(getattr(fp, 'footprint_name', '') or ''):
         return (min(pad.size_x, pad.size_y) >= defaults.THERMAL_PAD_MIN_MM
                 or pad.pad_number in _exposed_pad_numbers(fp))
-    # (its copper alone: a window in the mask or the paste is drawn as a pad too, and one round the tab is the larger)
-    areas = sorted(p.size_x * p.size_y for p in non_aperture_pads(fp)
+    areas = sorted(p.size_x * p.size_y for p in fp.pads
                    if p.pad_type != 'np_thru_hole' and p.size_x and p.size_y)
     if len(areas) < 2:
         return False
@@ -2492,7 +2491,10 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
     # 2.5x, not 3.0: corpus scan (406 boards) showed SOT-223 tabs at 2.9x
     # and multi-big-pad power packages just under 3x -- the heat-makers
     # this exists for -- while passives stay excluded by prefix anyway.
-    return my_area >= max(areas) - 1e-9 and my_area >= 2.5 * median
+    # The largest of its COPPER: a window in the solder mask is drawn as a
+    # pad too, and one round the tab is larger than the tab.
+    copper = [p.size_x * p.size_y for p in non_aperture_pads(fp) if p.pad_type != 'np_thru_hole']
+    return my_area >= max(copper) - 1e-9 and my_area >= 2.5 * median
 
 
 def array_sites(x: float, y: float, span_x: float, span_y: float, via_size: float, via_drill: float,

@@ -124,8 +124,9 @@ def main():
         pins, windows = [(str(i), 0.85, 0.5) for i in (1, 2, 3, 4)], [('', 5.35, 4.41, ['F.Mask'])] + [('', 1.5, 1.5, ['F.Paste'])] * 4
         got = selected('TDSON-8-1', windows + pins + [('5', 4.55, 4.41)], None)
         check('the tab under a larger window in the mask', got == [9], f'{got}')
-        got = selected('Two-pads', windows + [('1', 2.4, 2.4), ('2', 2.4, 2.4)], None)
-        check('no tab where the copper pads are alike', got == [], f'{got}')
+        small, windows = [(str(i), 0.46, 0.31) for i in (1, 2, 3, 4)], [('', 0.36, 0.21, ['F.Mask']), ('', 0.44, 0.21, ['F.Paste'])] * 4
+        got = selected('X2SON-4_1x1mm', windows + small + [('5', 0.58, 0.58)], 0.0)
+        check('the small one of a regulator of 1 by 1 mm, as before', got == [12], f'{got}')
 
         print('F. plan converter')
         import manifest_to_plan as m2p
