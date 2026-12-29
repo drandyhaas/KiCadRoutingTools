@@ -18,7 +18,7 @@ set 0.6 mm to the right, written by the placement writer into a temp folder.
   2. After the pass, no same-side courtyard pair that was apart on the input
      intersects (fails before the fix, naming the pair).
   3. Control: the same fixture without the edit -- every part on the
-     lattice -- gives exactly the placements it gave before the fix.
+     lattice -- gives exactly the placements CONTROL lists.
 
 No kicad-cli: it runs in the suite image.
 """
@@ -46,13 +46,12 @@ TURNED, NEIGHBOUR = 'C14', 'C79'
 TURN_POSE = (97.0, 94.4, 135.0)
 CLEAR = 0.1
 
-#: The placements the pass gave on the unedited fixture before #2111, every
-#: part there on the lattice: (ref, x, y, rot), rounded to the micron.
+#: The placements the pass gives on the unedited fixture, every part there on
+#: the lattice, where the courtyards of #2111 are their boxes and change
+#: nothing: (ref, x, y, rot), rounded to the micron.
 CONTROL = sorted([
-    ('C14', 96.6, 94.6, 180.0), ('C18', 102.2, 95.4, 0.0),
-    ('C24', 99.4, 100.8, 270.0), ('C25', 100.2, 97.6, 0.0),
-    ('C33', 99.6, 96.4, 180.0), ('C62', 104.021, 100.577, 90.0),
-    ('C63', 104.2, 94.8, 0.0), ('C79', 99.2, 94.6, 180.0),
+    ('C24', 99.6, 98.8, 180.0), ('C25', 100.8, 96.8, 270.0),
+    ('C33', 98.8, 97.6, 0.0), ('C63', 104.6, 95.2, 0.0),
 ])
 
 

@@ -18,8 +18,10 @@ What must hold:
   5. T itself goes from y = 7 into the gap: what it gives back joins the pour round it, though KiCad knocked it out a few
      micrometres wider than it is read here;
   6. no pour comes back where a rule area lets none in, or where another net's pour comes first: T gone, PX is cut off there;
-  7. a board read from its file keeps what it was read with.
-Checks 2 to 5 fail on the check without it.
+  7. a board read from its file keeps what it was read with;
+  8. a track laid since the fill was made and gone again gives nothing back: the pour was never knocked out for it. (A step that
+     tries hundreds of bumps on a track asked for the shapes of all of them at every question.)
+Checks 2 to 5 and 8 fail on the check without it.
 
     python3 tests/test_ground_given_back.py
 """
@@ -121,6 +123,16 @@ def main():
     got = parse_kicad_pcb(os.path.join(REPO, 'kicad_files', 'routed_output.kicad_pcb'))
     check("7. a board read from its file keeps what it was read with", len(got.copper_read) == len(got.segments) + len(got.vias) > 100
           and {id(x) for x in got.copper_read} == {id(x) for x in [*got.segments, *got.vias]}, f"{len(got.copper_read)} tracks and vias")
+    pcb, t = board()
+    told, everywhere = asks(pcb), (0.0, 0.0, 20.0, 10.0)
+    told.cut(1, 'F.Cu', W, [], SHUT)                            # (the fill is made)
+    bump = [track((1.0, 1.0), (7.0, 1.0), 4)]
+    told.commit(4, [], bump)
+    told.commit(4, bump, [])
+    since = told._given_back(2, 'F.Cu', everywhere, CLR)
+    told.commit(4, t, [])
+    back = told._given_back(2, 'F.Cu', everywhere, CLR)
+    check("8. a track laid since and gone again gives nothing back, one that was there does", since is None and back is not None and back.bounds[1] > HIGH - 2 * W, f"{since}, {back and back.bounds}")
     print(f"\n{'all checks passed' if not fails else str(len(fails)) + ' FAILED: ' + '; '.join(fails)}")
     return 1 if fails else 0
 

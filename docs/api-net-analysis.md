@@ -161,9 +161,14 @@ find_differential_pairs(pcb_data, patterns: List[str])
     -> Dict[str, DiffPairNet]
 ```
 
-Finds complete P/N pairs among nets matching the patterns, keyed by base
+The differential pairs of the board that match the patterns, keyed by base
 name (when two conventions share a base, the second pair is keyed
-`<base>(<style>)`). Recognized suffix conventions:
+`<base>(<style>)`). Which nets are pairs says `board_pairs.board_pairs(pcb_data)`,
+the one answer every step asks: `.pairs` and `.none`, each a tuple of `(p, n, base,
+why)`, the second the nets named as a pair that are none
+([what tells them](differential-pairs.md#identifying-differential-pairs)). One of
+those is selected only by a pattern that is the name of one of its nets.
+Recognized suffix conventions:
 
 | Style | Example pair |
 |-------|--------------|
@@ -220,8 +225,8 @@ The single-net helper is `extract_diff_pair_base(net_name)`, returning
 
 `near_miss_diff_pairs(pcb_data)` gives the pairs of a board that these conventions miss
 though two pins of one part say that they are pairs: `[{'p', 'n', 'at': (part, pin of p,
-pin of n), 'rename': {old: new}}]`, the renames being the ones that would pair
-([how it decides](differential-pairs.md#pairs-by-their-pins-but-not-by-their-names)).
+pin of n), 'rename': {old: new}}]`, the renames being the ones by which the names alone would tell
+([how it decides](differential-pairs.md#pairs-by-names-and-pins)); `board_pairs` takes them in.
 `near_miss_text(miss)` puts one into words. `kicad_only_pairs(pcb_data)` gives the
 `[(P net, N net)]` that KiCad's own router pairs by their names and `route_diff.py` does not.
 
@@ -229,8 +234,8 @@ A project can also declare its pairs by a net class. `board_class_pairs(pcb_path
 net_names)` gives those: `[{'p', 'n', 'class', 'width', 'gap'}]` for each class
 all of whose nets are legs of pairs, the P or N standing anywhere in the name
 (`IO_L10_P_35` and `IO_L10_N_35`), and for the named pairs of a class that sets a
-pair width and gap of its own. The bus step reads it; `find_differential_pairs`
-does not.
+pair width and gap of its own. `board_pairs` takes in the first of the two, the
+bus step the sizes as well.
 
 #### `find_single_ended_nets`
 
@@ -743,19 +748,27 @@ print(f"coupled {r['coupled_mm']} mm, uncoupled {r['uncoupled_mm']} mm, "
 
 ```python
 resolve_gnd_net_id(pcb_data, preferred_name=None) -> Tuple[Optional[int], Optional[str]]
+ground_net_ids(pcb_data) -> List[Tuple[int, str]]
 resolve_ground_domains(pcb_data) -> Dict[int, Set[str]]
 ground_domain_bridges(pcb_data) -> List[Dict]
+grounds_on_its_side(pcb_data, net_id) -> Optional[List[int]]
 resolve_return_net_id(pcb_data, net_id=None, preferred_name=None)
     -> Tuple[Optional[int], Optional[str]]
 describe_ground_domains(pcb_data, preferred_name=None) -> Optional[str]
 ```
 
-`resolve_gnd_net_id` gives the board-global ground (explicit name > exact `GND` >
-the GND family). Use `resolve_return_net_id` for **return-via placement**: it
+`ground_net_ids` are the board's grounds (`list_nets.board_grounds`).
+`resolve_gnd_net_id` gives the board-global one (explicit name > exact `GND` >
+the shortest name among them). Use `resolve_return_net_id` for **return-via placement**: it
 returns the ground net a given signal should return to, which on a split-ground
 board is its own domain rather than one arbitrary net (#489 §5).
 
-`resolve_ground_domains` maps each ground-family net to the components returning
+`grounds_on_its_side`: on a board that isolators or relays part in sides, the
+grounds on the net's own side, the largest first, `[]` where that side has none;
+`None` on a board of one side. A signal returns to no other, and
+`resolve_return_net_id` gives `(None, None)` where there is none.
+
+`resolve_ground_domains` maps each ground to the components returning
 to it. `ground_domain_bridges` finds the single-point ties between domains
 (populated 2-pad parts with one pad on each ground — ferrites, 0 Ω links, net
 ties), which are excluded from domain membership so it cannot leak across the
@@ -763,8 +776,9 @@ split. `describe_ground_domains` returns a one-shot warning string when a board
 has several domains and the caller has not disambiguated, else `None`.
 
 `resolve_return_net_id` is identical to `resolve_gnd_net_id` whenever the board
-has fewer than two ground domains or a `preferred_name` is given, and falls back
-to it for any signal whose domain is ambiguous.
+has one side and fewer than two ground domains, or a `preferred_name` is given, and
+falls back to it, or to the largest ground of its side, for any signal whose domain
+is ambiguous.
 
 ### `expand_pad_layers`
 

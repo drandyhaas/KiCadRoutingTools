@@ -38,13 +38,18 @@ An `edge_clearance` rule that binds some nets harder than others (#1678,
 `derive_edge_bands`) takes the same stamp: the board's static edge band is the
 lowest floor over the nets, and a net above it gets the rest while it routes.
 
-Four kinds come from the board itself, with no rule to name them: a card edge's
-finger strip (#1116, #2022, `derive_mating_keepouts`), the room round a bare hole on
+Five kinds come from the board itself, with no rule to name them: a card edge's
+finger strip and the pads a spring pin presses on (#1116, #2022,
+`derive_mating_keepouts`), the room round a bare hole on
 the layers without the pad it stands in (`derive_hole_rings`), the openings drawn in
 the solder mask, each for its own pads' nets (`derive_mask_openings`), and the
 straight ways between a converter and its coil (`derive_converter_ways`), which are
 a wish and no rule: the runs that finish what a route run left open do not hold
-them (`handed_on`), and no report blames copper found in one (`graded`).
+them (`handed_on`), and no report blames copper found in one (`graded`). So is the
+ground between the pads of a crystal, a coil or a filter
+(crystals_and_antennas.quiet_areas), and the ground near the other sides' copper for
+the nets of each side of an isolation barrier (`derive_other_sides`): that one a
+search is not closed out of, it pays for it (`priced`).
 
 A region is stamped into the obstacle map only while a net it binds routes:
 `stamp()` wraps the single-ended and diff-pair route entries, adds the cells
@@ -885,7 +890,11 @@ def config_for_nets(pcb_data, net_ids: Iterable[int], config):
     """`config` for routing `net_ids` under the board's track bans
     (`derive_layer_bans`): a shallow copy whose `layer_costs` FORBID every
     layer a ban binding any of the nets names, or `config` itself when none
-    binds them (every board without such a rule: one getattr)."""
+    binds them (every board without such a rule: one getattr). And at the
+    clearance their own class asks (`GridRouteConfig.for_nets`)."""
+    net_ids = tuple(net_ids)
+    if getattr(config, 'classes_net_by_net', False):
+        config = config.for_nets(net_ids)
     banned = banned_layers(pcb_data, net_ids)
     if not banned:
         return config
@@ -962,9 +971,10 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
     leave the finger. [] when the board has no such footprint.
 
     The outline and shape tests are what separate a mating edge from the
-    other unassembled pad footprints the two predicates accept -- a
-    Tag-Connect or pogo-pin target, touch pads, solder pads, an SMD header --
-    where human boards do drop vias. Distance alone cannot: over the corpus
+    other unassembled pad footprints the two predicates accept: touch pads,
+    solder pads, an SMD header, where human boards do drop vias, and the
+    target of a cable's spring pins, whose pads `derive_contact_pads` holds.
+    Distance alone cannot: over the corpus
     a real edge's fingers stand up to 1.0 mm from the outline (Zorro3) and a
     Tag-Connect at the edge stands 1.0 mm from it too. A finger is a strip
     (`_elongated_fingers`), a pogo target a dot."""
@@ -995,9 +1005,40 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
                 continue
             out.append({'name': f"contact finger {ref}.{p.pad_number}", 'rule': None,
                         'polygon': pad_outline_polygon(p), 'holes': [],
-                        'layers': {l for l in p.layers if l in copper} or set(copper),
+                        'layers': {l for l in p.layers if l in copper} or set(copper), 'ref': ref,
                         'tracks_allowed': True, 'vias_allowed': False, 'nets': names})
     return out
+
+
+def contact_pads(fp) -> list:
+    """The pads of a footprint that something presses on and nothing is soldered
+    to: KiCad has a pad type for them, `connect` -- the targets of a programming
+    cable's spring pins, a card's fingers. It draws the land round a screw's hole
+    with the same type: a pad with a hole of its own part in it is that."""
+    from check_pads import pad_outline_polygon
+    from obstacle_map import point_in_polygon
+    pads = [p for p in fp.pads if p.pad_type == 'connect' and not p.drill and not any('Paste' in l for l in p.layers)]
+    holes = [(p.global_x, p.global_y) if p.hole_x is None else (p.hole_x, p.hole_y) for p in fp.pads if p.drill] if pads else ()
+    return [p for p in pads if not any(point_in_polygon(x, y, pad_outline_polygon(p)) for x, y in holes)]
+
+
+def derive_contact_pads(pcb_data, fingers=None) -> List[dict]:
+    """One via-only region per contact pad (`contact_pads`) of a part that is no
+    card's edge, which `derive_contact_fingers` holds: a hole in the pad, or a
+    via's rim on it, is what the spring pin lands on. The router dropped its vias
+    there as in any pad: 32 on 16 of the 46 boards of the corpus with such pads,
+    where their designers have 2 on one. FINGERS: what derive_contact_fingers
+    gave, where it is at hand."""
+    from check_pads import pad_outline_polygon
+    held = {ko['ref'] for ko in (derive_contact_fingers(pcb_data) if fingers is None else fingers)}
+    names = frozenset(n.name for nid, n in pcb_data.nets.items() if nid and n.name)
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
+    return [{'name': f"contact pad {ref}.{p.pad_number}", 'rule': None,
+             'polygon': pad_outline_polygon(p), 'holes': [],
+             'layers': {l for l in p.layers if l in copper} or set(copper), 'ref': ref,
+             'tracks_allowed': True, 'vias_allowed': False, 'nets': names}
+            for ref, fp in sorted((getattr(pcb_data, 'footprints', None) or {}).items()) if ref not in held
+            for p in contact_pads(fp) if p.size_x > 0 and p.size_y > 0]
 
 
 def _strip_footprints(pcb_data):
@@ -1054,7 +1095,7 @@ FINGER_VIA_PLACE_MM = 0.6
 FINGER_WAY_MIN_COLUMN_MM = 0.45 + 0.1 + 3 * 0.1
 
 #: What of a finger strip's regions is the router's own wish and no rule KiCad grades: no report blames copper in one.
-FINGER_WISHES = ('exit', 'place', 'under', 'pair')
+FINGER_WISHES = ('exit', 'place', 'under', 'pair', 'side')
 
 
 def derive_finger_bands(pcb_data) -> List[dict]:
@@ -1074,6 +1115,13 @@ def derive_finger_bands(pcb_data) -> List[dict]:
     * and the finger's own strip past its outer end, which its own net may
       not enter either (`finger_band` 'tail'): a finger is entered from its
       inner end.
+    * ...nor by its long sides: the gap on either side of a finger, up to the
+      midpoints, is closed to its own net as well (`finger_band` 'side'; to a net
+      routed alone, for the two lines of a pair come down between their fingers).
+      To the router the way beside the finger and in at its middle is as long as
+      the one in at its end, and on 10 of 23 boards it lay 2 to 4 mm deep between
+      two fingers, where the socket wipes it; of their designers one does that. A
+      wish: the runs that finish what is open do not hold it (`handed_on`).
     * with KICAD_FINGER_EXITS on (the default; env_knobs FINGER_EXITS),
       each finger's EXIT (`finger_band` 'exit'): its column carried on from
       its inner end FINGER_EXIT_MM inward, that no OTHER net's via may enter,
@@ -1320,6 +1368,16 @@ def derive_finger_bands(pcb_data) -> List[dict]:
                                         'nets': names - {own}, 'clearance': 0.0,
                                         'finger_band': 'place', 'ref': ref,
                                         'pad': p.pad_number})
+                    for a, b in ((lefts[i], ext[i][0]), (ext[i][1], rights[i])) if own else ():
+                        if b - a > 1e-6:
+                            out.append({'name': f"beside finger {ref}.{p.pad_number} {layer}",
+                                        'rule': None,
+                                        'polygon': rect(a, b, inner[i], edge),
+                                        'holes': [], 'layers': {layer},
+                                        'tracks_allowed': False, 'vias_allowed': True,
+                                        'nets': frozenset({own}), 'clearance': 0.0, 'wish': True,
+                                        'finger_band': 'side', 'ref': ref,
+                                        'pad': p.pad_number})
                     if own:
                         out.append({'name': f"finger tail {ref}.{p.pad_number} {layer}",
                                     'rule': None,
@@ -1334,13 +1392,15 @@ def derive_finger_bands(pcb_data) -> List[dict]:
 
 def derive_mating_keepouts(pcb_data) -> List[dict]:
     """The keep-outs a mating edge connector's geometry makes, with no rule
-    to name them: no via in a contact finger (#1116) and no copper in the
+    to name them: no via in a contact finger (#1116) nor in a pad a spring pin
+    presses on (`derive_contact_pads`), and no copper in the
     finger strip but a finger's own entry (#2022). One list for every
     derivation site -- `design_rules.install_design_rules` and the KiCad
     oracle's own re-parse (kicad_oracle), which re-derived only the rules
     file's keep-outs and so welded GND through the strip and dropped a via in
     two fingers at once."""
-    return derive_contact_fingers(pcb_data) + derive_finger_bands(pcb_data)
+    fingers = derive_contact_fingers(pcb_data)
+    return fingers + derive_contact_pads(pcb_data, fingers) + derive_finger_bands(pcb_data)
 
 
 def derive_hole_rings(pcb_data) -> List[dict]:
@@ -1440,7 +1500,7 @@ def _round_pads_for_open_vias(pcb_data, names, least) -> List[dict]:
     return out
 
 
-def _way_round(one, other, stands, room: float, field):
+def way_round(one, other, stands, room: float, field):
     """The shortest line in the shape FIELD from the pad shape ONE to the pad
     shape OTHER that keeps ROOM from each of the shapes STANDS; None where there
     is none."""
@@ -1485,9 +1545,10 @@ def _way_round(one, other, stands, room: float, field):
 
 def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
     """The short ways a converter's current takes on the face its parts stand
-    on: from the capacitor at its input to its pins there, the first place at the
-    chip; from its switching pads (or a transistor's, and its diode's) to the
-    coil; and from the coil to the nearest pad of what it feeds. Each is closed
+    on: from its switching pads (or a transistor's, and its diode's) to the
+    coil; from the capacitor at its input to its pins there (of one that steps up,
+    from the capacitor at its output to the pad that feeds it); and from the coil to
+    the nearest pad of what it feeds. Each is closed
     to the tracks and vias of every other net and kept CLEARANCE from them. The
     whole current goes there, and a designer draws these before any signal
     (switch_patches lays its patches there last). A signal's track or a neighbour
@@ -1508,10 +1569,10 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
     from kicad_parser import pad_drill_capsule
     from list_nets import power_name_kind
     from paste_apertures import pad_on_copper_side
-    from placement.emc_roles import power_switch_nodes
-    from geometry_utils import pad_copper_shape, shape_geom
-    from switch_patches import input_pads, output_pads
-    shape = lambda p: shape_geom(*pad_copper_shape(p))                    # noqa: E731
+    import converters
+    from geometry_utils import pad_copper
+    from switch_patches import output_pads
+    shape = pad_copper
     line = lambda xa, ya, xb, yb, r: LineString([(xa, ya), (xb + 1e-6, yb)]).buffer(r)   # noqa: E731
     names = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
 
@@ -1564,7 +1625,7 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
         if any(room.intersects(o) for o in stands_in(room, nid, face)):
             half = CONVERTER_WAY_WIDTH_MM / 2
             field = a.union(b).convex_hull.buffer((CONVERTER_WAY_MM - far) / 2)
-            bent = _way_round(a, b, list(stands_in(field, nid, face)), half + clearance - 1e-3, field)
+            bent = way_round(a, b, list(stands_in(field, nid, face)), half + clearance - 1e-3, field)
             if bent is None or bent.length > CONVERTER_WAY_MM:
                 return None
             way = bent.buffer(half, cap_style=2, join_style=2)
@@ -1576,17 +1637,15 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
 
     out: List[Optional[dict]] = []
     ids = {name: nid for nid, name in names.items()}
-    nodes = power_switch_nodes(pcb_data)
+    nodes = converters.nodes(pcb_data)
 
     def on(ref, net, face):
         return [p for p in pcb_data.footprints[ref].pads if p.net_id == net and p.pad_type != 'np_thru_hole'
                 and pad_on_copper_side(p, face)]
-    for net, face, _chip, pins, cap in input_pads(pcb_data, nodes, shape):
-        out.append(between(net, face, [cap], pins))
+    # (the nodes first: where the input's way runs between a switching pin and its coil it is the input's that goes round, or
+    # by its pour, and the node has nothing else to go by)
     for node in nodes:
         nid, coil = ids[node['net']], node['inductor']
-        fed = {p.net_id for p in pcb_data.footprints[coil].pads if p.net_id in names
-               and power_name_kind(names[p.net_id]) != 'gnd'} - {ids[n['net']] for n in nodes}
         for face in ('F.Cu', 'B.Cu'):
             # (from the coil to the parts that carry its current, the chip, or the transistor and its diode, by the
             # least tree, as the patch joins them)
@@ -1596,10 +1655,65 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
                 _d, ref = min((shape(p).distance(shape(q)), ref) for ref, pads in rest.items() for p in pads for q in have)
                 out.append(between(nid, face, rest[ref], have))
                 have = have + rest.pop(ref)
-            for net in sorted(fed):
-                out.append(between(net, face, on(coil, net, face), [
-                    p for p in output_pads(pcb_data, coil, net, face, shape) if p.component_ref != coil]))
+    for net, face, _chip, pins, cap in converters.inputs(pcb_data, nodes):
+        out.append(between(net, face, [cap], pins))
+    for node in nodes:
+        coil = node['inductor']
+        fed = {p.net_id for p in pcb_data.footprints[coil].pads if p.net_id in names
+               and power_name_kind(names[p.net_id]) != 'gnd'} - {ids[n['net']] for n in nodes}
+        for face, net in ((f, n) for f in ('F.Cu', 'B.Cu') for n in sorted(fed)):
+            out.append(between(net, face, on(coil, net, face), [
+                p for p in output_pads(pcb_data, coil, net, face, shape) if p.component_ref != coil]))
     return [ko for ko in out if ko]
+
+
+#: What a mm of track costs more in the ground of the other sides of an isolation barrier (None), and nearer to their copper than the whole distance the barrier keeps,
+#: than a third and than a ninth of it. (A via is worth 7.5 mm of track)
+OTHER_SIDES = ((None, 4.0), (1.0, 12.0), (1 / 3, 48.0), (1 / 9, 192.0))
+
+
+def derive_other_sides(pcb_data, sides=None, only=None) -> List[dict]:
+    """For the nets of each side of the board's isolation barriers the ground that is too near to the copper of the others (domains.beside), so that a mains track does not
+    run through the low-voltage side beside a signal, the distance gone that the isolator was bought for. NO SEARCH IS CLOSED OUT OF IT: it pays for each mm there, the
+    more the nearer (`dearer`), and a little in all of the other sides' ground, so that each side leaves the others their ways. So a net goes round where that is
+    worth it, passes a narrow place where it has to, and is never left open for this. A pass that draws a track anew, or ties a pour, stays out of what is too near:
+    `nets` are those with no track in it, so that none comes nearer than it was led. A wish of the router, as the converter's ways are. SIDES: the board's domains,
+    where they are at hand. ONLY: the sides asked for, by their numbers there (default: all)"""
+    from domains import domains
+    from shapely import LineString, box, dwithin, prepare
+    sides, out = domains(pcb_data) if sides is None else sides, []
+
+    def whole(g):
+        """the polygon G in pieces without a hole in them"""
+        if g.geom_type != 'Polygon' or not g.interiors:
+            return [q for part in getattr(g, 'geoms', ()) for q in whole(part)] if hasattr(g, 'geoms') else [g] if g.geom_type == 'Polygon' and not g.is_empty else []
+        (x0, y0, x1, y1), x = g.bounds, g.interiors[0].centroid.x
+        return whole(g.intersection(box(x0, y0, x, y1))) + whole(g.intersection(box(x, y0, x1, y1)))
+    for k, side in enumerate(sides if len(sides) > 1 else ()):
+        if only is not None and k not in only:
+            continue
+        names, free = frozenset(pcb_data.nets[n].name for n in side['nets']), set(side['nets'])
+        laid = [(s, LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)])) for s in pcb_data.segments if s.net_id in free and not s.graphic]
+        for share, price in OTHER_SIDES:
+            shapes = sides.beside(k, share, pcb_data)
+            for g in shapes.values():
+                prepare(g)
+            within = {s.net_id for s, line in laid if any(l in shapes and dwithin(shapes[l], line, s.width / 2 - 1e-3) for l in (None, s.layer))} if share else free
+            out += [{'name': f'the other sides of the barriers of {sides.name(k)}', 'rule': None, 'polygon': [(round(x, 4), round(y, 4)) for x, y in g.exterior.coords[:-1]],
+                     'holes': [], 'layers': set(pcb_data.board_info.copper_layers) if l is None else {l}, 'tracks_allowed': False, 'vias_allowed': False,
+                     'nets': frozenset(pcb_data.nets[n].name for n in free - within), 'clearance': 0.0, 'wish': True, 'side': names, 'dearer': price}
+                    for l, shape in shapes.items() for g in whole(shape)]
+            free &= within
+    return out
+
+
+def priced(pcb_data, net_ids: Iterable[int], config) -> List[Tuple[np.ndarray, np.ndarray, float]]:
+    """[(track cells, via cells, how much dearer a mm of track is there)]: the ground that the nets NET_IDS pay for (`derive_other_sides`), the dearer last"""
+    names, at = {getattr(pcb_data.nets.get(n), 'name', '') for n in net_ids if n}, {}
+    for i, ko in enumerate(getattr(pcb_data, '_net_keepouts', None) or ()):
+        if ko.get('dearer') and not names.isdisjoint(ko['side']):
+            at.setdefault(ko['dearer'], []).append(i)
+    return [(*_cells_for(pcb_data, tuple(its), config), price) for price, its in sorted(at.items())]
 
 
 def binds(ko: dict, net_name: str) -> bool:
@@ -1683,9 +1797,10 @@ class _Recorder:
         self.vias.append(np.asarray(arr, dtype=np.int32))
 
 
-def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False) -> Tuple[int, ...]:
+def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False, search: bool = False) -> Tuple[int, ...]:
     """Indices of the keep-out REGIONS that bind any of `net_ids` (a layer
-    ban is no region: `config_for_nets` honours it).
+    ban is no region: `config_for_nets` honours it); of a `search` not those
+    it pays for (`priced`).
 
     What a contact finger keeps free it keeps for its own net's way in, and the
     two nets of a pair come to their two fingers side by side: so such a region
@@ -1701,8 +1816,10 @@ def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False) -> Tuple[int,
         band = ko.get('finger_band')
         if band == 'pair':
             return pair and ko['nets'].issuperset(names) and not ko['beside'].issuperset(names)
+        if band == 'side':
+            return len(names) == 1 and binds(ko, names[0])
         return (all if band in ('column', 'exit', 'place') or ko.get('mask_opening') else any)(binds(ko, n) for n in names)
-    return tuple(i for i, ko in enumerate(kos) if names and not ko.get('layer_ban') and bound(ko))
+    return tuple(i for i, ko in enumerate(kos) if names and not ko.get('layer_ban') and not (search and ko.get('dearer')) and bound(ko))
 
 
 def _stamper(pcb_data, idx: Tuple[int, ...], whole: bool = False):
@@ -1887,7 +2004,7 @@ def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.n
     return cache[key]
 
 
-def block(obstacles, pcb_data, net_ids: Iterable[int], config):
+def block(obstacles, pcb_data, net_ids: Iterable[int], config, classes: bool = True, search: bool = False):
     """Block the keep-outs binding any of `net_ids` in `obstacles`; returns
     the call that removes exactly what was added (`stamp`). A map built for
     those nets alone (the plane finalize's base map) keeps them for good.
@@ -1897,10 +2014,31 @@ def block(obstacles, pcb_data, net_ids: Iterable[int], config):
     for the smaller fab via) when the map populates it, and each #530 per-net rung at its OWN via
     (#1226 `_stamp_rungs_at_own_via`, whose remove twin re-derives the same
     rows), so a search at any rung sees the region."""
-    if obstacles is None or not getattr(pcb_data, '_net_keepouts', None):
+    if obstacles is None:
+        return lambda: None
+    from obstacle_cache import block_class_rest
+    # (what these nets' classes ask of other copper beyond the map every net shares)
+    back = block_class_rest(obstacles, pcb_data, net_ids, config) if classes else []
+    back.append(_block_bound(obstacles, pcb_data, net_ids, config, search))
+
+    def reopen():
+        for undo in reversed(back):
+            undo()
+    return reopen
+
+
+def may_bind(pcb_data, config) -> bool:
+    """Whether `block` may have anything to stamp, for some net of the board."""
+    return bool(getattr(pcb_data, '_net_keepouts', None)) or getattr(config, 'classes_net_by_net', False) and max(
+        config.net_clearances.values(), default=0.0) > config.shared_config().net_clearance_floor + 1e-9
+
+
+def _block_bound(obstacles, pcb_data, net_ids: Iterable[int], config, search: bool = False):
+    """`block` for the keep-outs of the board that bind some nets."""
+    if not getattr(pcb_data, '_net_keepouts', None):
         return lambda: None
     # (a map of centrelines is a pair's: centerline_config)
-    idx = _binding(pcb_data, net_ids, pair=bool(getattr(config, 'edge_extra_clearance', 0.0)))
+    idx = _binding(pcb_data, net_ids, pair=bool(getattr(config, 'edge_extra_clearance', 0.0)), search=search)
     if not idx:
         return lambda: None
     if any(pcb_data._net_keepouts[i].get('via_ban') for i in idx):
@@ -1986,10 +2124,11 @@ def _block_regions(obstacles, pcb_data, idx: Tuple[int, ...], config):
 
 
 @contextlib.contextmanager
-def stamp(obstacles, pcb_data, net_ids: Iterable[int], config):
+def stamp(obstacles, pcb_data, net_ids: Iterable[int], config, classes: bool = True):
     """The keep-outs binding any of `net_ids`, blocked in `obstacles` for the
-    duration of the block (`block`)."""
-    remove = block(obstacles, pcb_data, net_ids, config)
+    duration of the block (`block`), for a search. ``classes`` False: for tables
+    that hold each net's own class already (plan_together)."""
+    remove = block(obstacles, pcb_data, net_ids, config, classes, search=True)
     try:
         yield
     finally:
@@ -2033,10 +2172,10 @@ def stamping(net_ids_of, maps_of, centerline: bool = False):
         @functools.wraps(fn)
         def run(*args, **kwargs):
             pcb_data = args[0] if args else kwargs.get('pcb_data')
-            if not getattr(pcb_data, '_net_keepouts', None):
-                return run.__wrapped__(*args, **kwargs)
             bound = sig.bind(*args, **kwargs)
             a = bound.arguments
+            if not may_bind(pcb_data, a['config']):
+                return run.__wrapped__(*args, **kwargs)
             nets, seen = tuple(net_ids_of(a)), []
             cfg = centerline_config(a['config']) if centerline else a['config']
             # #1527: the nets' track bans, as forbidden layers of the
@@ -2244,8 +2383,10 @@ def _site_rasters(pcb_data, kos, via_size: float, via_drill: Optional[float], vl
 
 def handed_on(pcb_data) -> List[dict]:
     """The regions a run hands to the runs that finish what it left open: all
-    but the ways held free to a converter's coil."""
-    return [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if not ko.get('converter_way')]
+    but its own wishes, the ways held free to a converter's coil and what is a
+    `wish`: the ground between the pads of a crystal, a coil or a filter, and that
+    near the other sides of an isolation barrier."""
+    return [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if not ko.get('converter_way') and not ko.get('wish')]
 
 
 def graded(pcb_data) -> List[dict]:

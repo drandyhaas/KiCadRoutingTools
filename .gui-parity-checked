@@ -1,3 +1,25 @@
+b9564380e398e46c6482a85b00f474f45389134c 2026-12-29 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through b9564380e: 6312525fb..HEAD is the round after every finished board was looked at beside its designer's (#2310 to #2321): what carries a current is read from the circuit and drawn wide, with a pour
+  beside it, vias in hot pads and copper at hot tabs; net classes that ask more kept through a chain, a class for a high voltage; tracks and grounds on their own side of a barrier; crystals', radio and
+  measuring lines first; antennas' ground free; what a pair is; the ground tied, by spokes, farther off; the small vias grown at the end; one place for "may a via stand here" and eleven other merges.
+(A) Flags: no routing command has a new one and no default changed. New tools of the last steps, with options of their own: grow_vias.py, ground_ties.py, ground_finish.py, pour_last.py (--via-size,
+  --via-drill); and high_voltage.py without any. autoroute.py calls them, --finish too, so the Autorouter tab and a plan's `finish` step have them; the plan-pcb-routing skill names each as a command
+  (test_skill_and_autoroute_same). A plan has one new kind of step, `circuit`: it records what the parts are on the open board (gui_utils.record_circuit), as save_circuit does for the command line.
+(B) Engine parameters: none new in batch_route, batch_route_diff_pairs, create_plane, the fan-outs or the capacitors' step. Three config fields are set inside the engines (priced_ground, feed_nets,
+  classes_net_by_net). `--clearance-ceiling` / the Clearance ceiling box caps no class that asks over a tenth more than the ordinary nets: fab_tiers.asks_more, asked by fix_kicad_drc_settings on both
+  fronts, on the live board by live_ordinary_clearance (route, pair, fan-out and planes tabs), which notes that value in the project before a step lowers it.
+(C) After the engine: a sensing line is held in its KiCad group by sense_lines.declare in the file and by gui_utils.hold_sense_lines on the live board; the class and the rule of a high voltage come to
+  the live board with a chain's result (result_apply); new copper of an end-of-run pass goes through route._ship_added on both.
+(D) Parsers: the rounded corners of one drawn rectangle and the board's silk clearance are read alike by both (test_rounded_outline_parity, test_962_paste_parity). The text reader leaves the lines that
+  footprints draw on the user's own layers out of its own copy of the file: every field of 658 boards as before. A zone on a mask layer is one more drawn opening in mask_artwork, which both fronts ask.
+(E) Pairs: the Differential tab lists what board_pairs says, as route_diff.py expands its patterns, and names the couples that are no pair for all their names; its Ask AI button records the pairs, the
+  Planes tab's what the parts are. Return vias of the Planes tab stand where via_places says, and return to a ground of their own side.
+(F) Inside the engines, the same for both fronts: a kicad-cli that checks or fills a board finds no settings of the user's (kicad_oracle.check_env; the plugin's own KiCad keeps its); the pours are cut out in
+  few corners (pour_last.in_few_corners, geometry_utils.pad_in_eight); the plan of all nets lends each search its window of the tables that only some nets read (copper the same to the last digit).
+GATES: KiCad 10.0.6 on macOS: 125 of the 128 in tests/gui_parity in a plain copy of this tree, and in a checkout the two that ask git (test_962_paste_parity, test_manifest_plan_parity). test_skip_existing_zones_gui
+  wanted a round cut-out: corrected, it passes. test_gui_engine_parity: PARITY. The suite: 2208 passed, 18 units that ask git passed in a checkout, 3 skipped themselves. 130 random and finely poured boards by this tree, both
+  ways where they have a bus: whole. KiCad 10.0.9 and Linux: not run yet, before the release.
+
 c79ecb7b0f1966c9b52bf06bff98ad9d4a8fd4c5 2026-12-29 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through c79ecb7b0: cc73545f6..HEAD is, for every board: a board with a bus is routed a second time with the bus step and the better board ships; a net that every pass of a route step leaves open is asked
   once more together with the routes in its way; round a pad's corner and round a via the maps close what a step and a clearance need and no more; copper kept out of openings of the solder mask in the cases that were

@@ -24,7 +24,7 @@ LINKS = {
     "a memory's strobe or clock": (r'L?P?DDR\d*\w?|[LU]?R?DQS[LU]?\d*|WCK\d*', None),
 }
 #: What a pair of any fast link may be called, whichever it is; but not where a slow one is named beside it
-ANY = {'a clock': r'REFCLK\d*|SYSREF\d*|[A-Z]?CLK\d*|CK\d*', 'a serial link': r'SERDES\d*|GT[XPHYZ]E?\d*|MGT\w*|JESD\d*|SRIO\d*|LTPI|[TR]X[DC]?[PN]?\d*'}
+ANY = {'a clock': r'SYSREF\d*|\w*CLK\d*|CK\d*', 'a serial link': r'SERDES\d*|GT[XPHYZ]E?\d*|MGT\w*|JESD\d*|SRIO\d*|LTPI|[TR]X[DC]?[PN]?\d*'}
 SLOW = r'USB\d*|UART\d*|CAN(FD)?\d*|RS(232|422|485)|MODBUS|DMX\d*|DALI|I2S\d*|AUDIO|SPDIF'
 #: A pin that can be many things is named after what it could be, not after what it is: an FPGA's, one of a controller's port
 MANY = re.compile(r'^IO|^GPIO|^P[A-K]\d|^P[BLRT]\d+[A-D]\b|/')
@@ -59,13 +59,42 @@ def is_pair_pin(pin, unsigned):
 
 def link_of_nets(pcb, nets):
     """link_of the NETS {id} of one pair, or of one that runs on through parts in series, on the board PCB"""
+    return link_of(*called(pcb, nets))
+
+
+def called(pcb, nets):
+    """(the names of the NETS {id} of a pair, the functions of the pins they go to, the names and values of the parts these are of)"""
     from kicad_parser import non_aperture_pads
     pads = [q for n in nets for q in pcb.pads_by_net.get(n, ())]
     parts = {r: pcb.footprints[r] for r in {q.component_ref for q in pads} if r in pcb.footprints}
     # (a part of two pads is no end of a link, and its pins have no function)
     ends = {r for r, fp in parts.items() if len(non_aperture_pads(fp)) > 2}
     named = lambda r: ((parts[r].footprint_name or '').split(':')[-1], getattr(parts[r], 'value', '') or '')             # noqa: E731
-    return link_of([pcb.nets[n].name for n in nets], [q.pinfunction for q in pads if q.component_ref in ends], [w for r in sorted(ends) for w in named(r)])
+    return [pcb.nets[n].name for n in nets], [q.pinfunction for q in pads if q.component_ref in ends], [w for r in sorted(ends) for w in named(r)]
+
+
+def usb_at_any_speed(names, pins=(), connectors=()):
+    """whether a pair is a USB port's D+ and D- that nothing calls a full-speed one (USB_FS_DP, OTG_FS_DM: 12 Mb/s, which do without a partner): it may
+    then run at 480. Told by link_of's words"""
+    told = [words(n) for n in (*names, *pins, *connectors)]
+    has = lambda pattern: any(re.search(rf'(?<!\S)(?:{pattern})(?!\S)', w) for w in told)                              # noqa: E731
+    return has(r'USB\d*') and not has('FS|FULL ?SPEED')
+
+
+def fast_pairs(pcb, board, pairs):
+    """{(P, N): what it is} of the PAIRS [(name, name)] of the board PCB, read from the file BOARD, those that do their work only side by side: the strobe
+    or the clock that the nets of a memory are read by, told from its whole bus (match_lengths.timed_pairs), one of a link that is on record, one that
+    is fast by the names of its nets, by its pins or its connectors (link_of), and USB 2 where nothing says that it runs at full speed only"""
+    from match_lengths import timed_pairs
+    ids = {n.name: i for i, n in pcb.nets.items() if n.name}
+    timed, record, out = timed_pairs(pcb, board), {n: name for name, nets, *_more in recorded_groups(pcb, board) for n in nets}, {}
+    for p in map(tuple, pairs):
+        its = [ids[n] for n in p if n in ids]
+        what = "a memory's strobe or clock" if any(n in timed for n in its) else next((f'of the link {record[n]} on record' for n in its if n in record), None)
+        what = what or link_of(*called(pcb, its)) or ('USB 2, which nothing calls a full-speed one' if usb_at_any_speed(*called(pcb, its)) else None)
+        if what:
+            out[p] = what
+    return out
 
 
 def save_length_groups(board_path, groups):

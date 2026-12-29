@@ -195,6 +195,11 @@ def _stage(td, src, name, classes=None, hole_clearance=None, dru=None):
            .setdefault('rules', {})
         if classes is not None:
             doc.setdefault('net_settings', {})['classes'] = classes
+            # (as a board whose Default class an earlier step lowered to what it
+            # is here: a class that asks more than the board's ordinary nets
+            # is no ceiling's to cap, fab_tiers.asks_more)
+            doc.setdefault('kicad_routing_tools', {})['ordinary_clearance'] = \
+                max(c.get('clearance') or 0.0 for c in classes)
         if hole_clearance is not None:
             doc['board']['design_settings']['rules']['min_hole_clearance'] = \
                 hole_clearance
@@ -248,10 +253,21 @@ class TestTheCapIsAMinNotADrop(unittest.TestCase):
         if not os.path.exists(FLAT):
             raise unittest.SkipTest('flat_hierarchy fixture not present')
         cls.pcb = parse_kicad_pcb(FLAT)
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.board = _stage(cls.tmp.name, FLAT, 'flat', classes=_classes(FLAT_DEFAULT, FLAT_WIDE))
 
-    def _model(self, base, ceiling=None):
-        return PadClearanceModel.for_board(self.pcb, base, FLAT,
+    def _model(self, base, ceiling=None, board=None):
+        return PadClearanceModel.for_board(self.pcb, base, board or self.board,
                                            ceiling=ceiling)
+
+    def test_a_class_that_asks_more_than_the_boards_Default_is_not_capped(self):
+        """The board as it is, Default 0.2 and Wide 0.4: Wide is a statement of
+        its own, and no ceiling's."""
+        m, bare = self._model(0.1, ceiling=0.1, board=FLAT), self._model(FLAT_DEFAULT, board=FLAT)
+        self.assertEqual({k: round(v, 6) for k, v in m.net_floor.items()}, {k: FLAT_WIDE for k in bare.net_floor})
+        said = [n for n in m.notes if 'capped' in n]
+        self.assertTrue(len(said) == 1 and '0.2 -> 0.1' in said[0] and '0.4' not in said[0], said)
 
     def test_ON_THE_BRANCH_flat_hierarchy_declares_the_two_classes_this_file_assumes(self):
         """Assert the rig before asserting about it. Every number below is

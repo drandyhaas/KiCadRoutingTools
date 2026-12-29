@@ -1,13 +1,14 @@
 """
 Fanout-clearance placement repair (issue #130).
 
-Run this AFTER bga_fanout.py. It nudges decoupling caps near a BGA so their
-pads clear every foreign-net fanout via by `clearance`, and pulls each cap
-pad toward the nearest same-net ball (so a GND/power via dropped there later
-also lands on the cap pad). Caps move as little as possible (90-degree
-rotations allowed) and never overlap each other; a cap that can't clear
-foreign copper -- a via (#130), a track (#278) or a component pad (#275) --
-grows its displacement budget until it fits or is reported unresolved.
+Run this AFTER bga_fanout.py. It moves the decoupling caps near a BGA whose
+pads do not clear every foreign-net fanout via by `clearance`, each to the clear
+place that serves it best: the least way, near the pins its nets lead to, a pad
+on a via of its net or beneath a ball of it (a GND/power via dropped there later
+also lands on the cap pad). What stands clear stays where it is. Caps move as
+little as possible (any quarter turn) and never overlap each other; a cap that
+can't clear foreign copper -- a via (#130), a track (#278) or a component pad
+(#275) -- grows its displacement budget until it fits or is reported unresolved.
 
 The summary counts both mechanisms from ONE board state, at the end of the
 pass (#746): `resolved R/V initial violations` means "was grazing at the seed
@@ -117,8 +118,10 @@ Examples:
                              "the shared engine, so the GUI plugin gets the "
                              "same answer.")
     parser.add_argument("--capture-radius", type=float, default=2.0,
-                        help="Max distance over which a same-net ball attracts "
-                             "a cap pad in mm (default: 2.0)")
+                        help="What it is worth to a decoupling cap that a pad "
+                             "stands on a via of its net, or under a ball of it, "
+                             "and needs no via of its own: so many mm farther "
+                             "from the pin it serves (default: 2.0)")
     parser.add_argument("--default-via-size", type=float, default=DEFAULT_VIA_SIZE,
                         help=f"Fallback via outer diameter in mm for vias whose "
                              f"size can't be read (default: {DEFAULT_VIA_SIZE})")
@@ -308,7 +311,7 @@ Examples:
             # short to a pose that only grazes
             'shorted': list(result.get('shorted') or ()),
             'parted': list(result.get('parted') or ()),
-            # #1681: {cap: the mover moved to make room for it}
+            # #1681: {cap: the movers moved to make room for it, 'C1, C2'}
             'made_room': dict(result.get('made_room') or {}),
             # #1686: vias landed below the board's min_hole_to_hole
             'below_hole_floor': list(result.get('below_hole_floor') or ()),

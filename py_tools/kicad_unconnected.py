@@ -67,6 +67,7 @@ def kicad_unconnected(board_path: str, keep_json: str = None):
 
     count is None on failure (err says why). items are the raw
     ``unconnected_items`` dicts from the JSON report."""
+    from kicad_oracle import refilled_drc
     cli = find_kicad_cli()
     if cli is None:
         return None, [], 'kicad-cli not found (set KICAD_CLI)'
@@ -77,10 +78,7 @@ def kicad_unconnected(board_path: str, keep_json: str = None):
         out_path = tmp.name
         tmp.close()
     try:
-        r = subprocess.run(
-            [cli, 'pcb', 'drc', '--refill-zones', '--format', 'json',
-             '-o', out_path, board_path],
-            capture_output=True, text=True, timeout=600)
+        r = refilled_drc(cli, board_path, out_path, 600)
         if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
             return None, [], f'kicad-cli produced no report (rc={r.returncode}: ' \
                              f'{(r.stderr or r.stdout).strip()[:120]})'

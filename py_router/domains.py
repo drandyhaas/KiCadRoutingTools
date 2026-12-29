@@ -16,7 +16,10 @@ FROM THE CIRCUIT, where nobody did (`_sides`). Two nets are of one domain where 
   the two rows of pins, GAP_MM and more. Not one that conducts across by what it is: a coil of four nets (a choke), a network of resistors, a switch. (A
   rectifier conducts too, but the whole voltage stands between its rows: it parts them);
 - a chip or a module has rows as far apart, and both are its own: on a part with a supply and a ground on one row the other row is a side of its
-  own only with a ground in it, or as a loop of two nets (the diode of an optocoupler);
+  own only with a ground in it, or as a loop of two nets (the diode of an optocoupler). And on a part that a supply and its ground feed, a pin that
+  stands by itself has its way back on the pin next to it: the two mains pins of a converter are one side, and so are its two outputs. The two are of
+  one circuit where they stand on one row, or where the rest of the board joins them; a relay with its coil's ground on one side and a supply of the
+  other on its contact is fed by neither;
 - a connector joins nothing by itself, yet two of its pins nearer than that cannot be kept apart either;
 - an EARTH, the net of a chassis or the mains' own, stands on both sides by its nature, on the mains switch and beside the ground of a connector: a net with a
   screw hole, a tab or a shield to itself that feeds no chip. Where it alone would hold the two rows of a part together it joins nothing and is on neither side.
@@ -27,7 +30,8 @@ on a part that is none. (On 610 boards this names a barrier on 35: converters, o
 entry; the same ones for every GAP_MM from 1.6 to 2.3. And a second board in the file on 10.)
 
 HOW FAR APART: the record's `mm`; else the least distance between the two rows of the parts that make the barrier, which is what the designer bought.
-What a net class or a rule of the board asks beyond that KiCad's fill keeps by itself.
+What a net class or a rule of the board asks beyond that KiCad's fill keeps by itself. The TRACKS of a side are led as far from the other sides' copper too
+(`beside`, net_keepouts.derive_other_sides), where there is a way.
 """
 import collections
 import math
@@ -38,6 +42,8 @@ GAP_MM = 2.0
 #: mm two pours stay apart that no barrier parts: two boards in one file are cut apart between them, by a cutter 2 mm wide. (Designers keep 1.3 to 15 mm there,
 #: 2 and more at ten of the twelve such boards that were measured in six files)
 BESIDE_MM = 2.0
+#: mm round the pads of a side that its tracks are told of the other sides, and as far as it is wide where that is more
+REACH_MM = 10.0
 #: mm of the grid that shapes are put together on: corners nearer than that are one, so that no overlay breaks off at two borders that all but meet
 GRID_MM = 1e-4
 
@@ -90,8 +96,9 @@ def _nets(pads):
     return {p.net_id for p in pads}
 
 
-def _sides(ref, fp, pads, role, connector):
-    """[[pad]]: the PADS of the part FP in the groups that it joins, all in one where it parts nothing. ROLE {net id: ground, supply or none of them}"""
+def _sides(ref, fp, pads, role, connector, one=None):
+    """[[pad]]: the PADS of the part FP in the groups that it joins, all in one where it parts nothing. ROLE {net id: ground, supply or none of them}. ONE(a ground, a
+    supply): whether the rest of the board has the two in one circuit; without it None where that decides"""
     from placement.part_class import unqualified_ref
     few, name = len(_nets(pads)), unqualified_ref(ref)
     if not (connector and few > 2) and (few < 4 or few == 4 and re.match(r'(L|FL)\d', name) or re.match(r'(R|RN|RA|RP|SW|S)\d', name)):
@@ -102,7 +109,13 @@ def _sides(ref, fp, pads, role, connector):
         return rows
     of = lambda row: {role.get(n) for n in _nets(row)}                              # noqa: E731
     # (on a part that is fed here, a net that stands alone has its way back on another row)
-    while {'ground', 'supply'} <= of(pads) and len(rows) > 1:
+    fed = {'ground', 'supply'} <= of(pads)
+    if fed and len(rows) > 1 and not any({'ground', 'supply'} <= of(r) for r in rows):
+        if one is None:
+            return None
+        grounds, supplies = ([n for n in sorted(_nets(pads)) if role.get(n) == what] for what in ('ground', 'supply'))
+        fed = any(one(g, s) for g in grounds for s in supplies)
+    while fed and len(rows) > 1:
         alone = next((r for r in rows if len(_nets(r)) < 2), None)
         if alone is None:
             break
@@ -140,6 +153,66 @@ class Domains(list):
         own = [min((mm for (i, _j), its in self.parted.items() if i == k for mm in its.values()), default=None) for k in (a, b)]
         return max(own) if None not in own else BESIDE_MM
 
+    def beside(self, mine, share, pcb=None):
+        """{layer, or None for every one: the shape nearer to the copper of the other domains than a SHARE of the distance the barrier keeps (`apart`)}, for the tracks of
+        the domain MINE: pads and vias on every layer; the tracks and pours that PCB, the same board with other tracks, has on a layer on that one alone, for with the
+        board between them two sides may cross. Nowhere more than the pads of MINE leave, and no farther from them than REACH_MM has it; no pour that lies over these.
+        SHARE None: the ground whose nearest pad is another domain's"""
+        import numpy as np
+        import shapely
+        pcb, ours, off = pcb or self.pcb, self._drawn()[mine][0], collections.defaultdict(list)
+        tree, (x0, y0, x1, y1) = shapely.STRtree(ours), shapely.total_bounds(ours).tolist()
+        reach = max(REACH_MM, x1 - x0, y1 - y0)
+        around = shapely.box(x0 - reach, y0 - reach, x1 + reach, y1 + reach)
+        if share is None:
+            return {None: shapely.intersection(_united(cell for k, (_g, _on, cell) in self._drawn().items() if k != mine), around, grid_size=GRID_MM)}
+        for k, (theirs, _on, _cell) in self._drawn().items():
+            if k == mine:
+                continue
+            its = {None: [(g, 0.0) for g in theirs] + [(shapely.Point(v.x, v.y), v.size / 2) for v in pcb.vias if self.at.get(v.net_id) == k]}
+            for s in pcb.segments:
+                if self.at.get(s.net_id) == k and not s.graphic:
+                    its.setdefault(s.layer, []).append((shapely.LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)]), s.width / 2))
+            for z in getattr(pcb, 'zones', None) or ():
+                if self.at.get(z.net_id) == k and len(z.polygon) > 2:
+                    its.setdefault(z.layer, []).append((shapely.make_valid(shapely.Polygon(z.polygon, [h for h in z.holes or () if len(h) > 2])), 0.0))
+            for layer, drawn in its.items():
+                shapes, half = np.array([g for g, _h in drawn], dtype=object), np.array([h for _g, h in drawn])
+                room = shapely.distance(shapes, np.array(ours, dtype=object)[tree.nearest(shapes)]) - half
+                far = half + np.minimum(self.apart(mine, k) * share, room)
+                off[layer] += [g for g in _octagons(shapes[room > 0], far[room > 0]) if g.intersects(around)]
+        own, out = _united(ours), {}
+        shapely.prepare(own)
+        for layer, gs in off.items():
+            # (the corners of an octagon reach a little farther than its flats; and a gap with no pad of MINE in it leads nowhere)
+            shape = shapely.intersection(shapely.difference(_united(gs), own, grid_size=GRID_MM), around, grid_size=GRID_MM)
+            out[layer] = _united(shapely.Polygon(g.exterior, [r for r in g.interiors if own.intersects(shapely.Polygon(r))]) for g in getattr(shape, 'geoms', [shape])
+                                 if g.geom_type == 'Polygon' and not g.is_empty)
+        return out
+
+    def closest(self, a, b):
+        """(mm, layer, x, y): how near a track or via of one of the domains A and B comes to the copper of the other, and where; None without any. Pads against pads
+        are the board's own"""
+        import numpy as np
+        import shapely
+        from check_drc import pad_copper_layers
+        from check_pads import _copper_geometry
+        from geometry_utils import via_on_layer
+        best, layers, on = None, self.pcb.board_info.copper_layers, lambda its: [(self.at[q.net_id], q) for q in its if self.at.get(q.net_id) in (a, b)]     # noqa: E731
+        lines = [(k, (s.layer,), shapely.LineString([(s.start_x, s.start_y), (s.end_x + 1e-6, s.end_y)]).buffer(s.width / 2)) for k, s in on(self.pcb.segments) if not s.graphic]
+        lines += [(k, [l for l in layers if via_on_layer(v, l)], shapely.Point(v.x, v.y).buffer(v.size / 2)) for k, v in on(self.pcb.vias)]
+        stand = [(k, pad_copper_layers(p, layers), _copper_geometry(p)) for k, p in on(p for f in self.pcb.footprints.values() for p in f.pads)]
+        for layer in layers:
+            laid, pads = ({k: [g for m, at, g in its if m == k and layer in at] for k in (a, b)} for its in (lines, stand))
+            for k, o in ((a, b), (b, a)):
+                its, theirs = np.array(laid[k], dtype=object), np.array(pads[o] + laid[o], dtype=object)
+                if len(its) and len(theirs):
+                    near = theirs[shapely.STRtree(theirs).nearest(its)]
+                    n = int(shapely.distance(its, near).argmin())
+                    x, y = shapely.get_coordinates(shapely.shortest_line(its[n], near[n]))[0].tolist()
+                    best = min(filter(None, (best, (float(its[n].distance(near[n])), layer, round(x, 2), round(y, 2)))))
+        return best
+
     def name(self, k):
         """domain K in words: its ground, or that it has none and a few of its nets"""
         if self[k]['ground'] != 'none':
@@ -148,17 +221,19 @@ class Domains(list):
         return 'a side without a ground (' + ', '.join(names[:3]) + (', ..)' if len(names) > 3 else ')')
 
     def said(self, net):
-        """What a run says that keeps the pours of the board on their sides, a line for each domain the net NET, by its name, is none of; [] on a board of one"""
+        """What a run says that keeps the pours of the board on their sides, a line for each domain the net NET, by its name, is none of; [] on a board of one. With
+        the place where a track comes nearer than that, for no rule of the board says so"""
         mine = next((k for k, d in enumerate(self) if any(self.pcb.nets[n].name == net for n in d['nets'])), None)
         out = []
         for k, d in enumerate(self):
             if len(self) < 2 or mine is None or k == mine:
                 continue
-            by = self.parted.get((mine, k), {})
+            by, got = self.parted.get((mine, k), {}), self.closest(mine, k)
             out.append(f"{net} kept off the area of {self.name(k)}, {len(d['parts'])} part(s): "
                        + (f"{self.apart(mine, k):g} mm, the distance of the pads of {', '.join(list(by)[:6])}{', ..' if len(by) > 6 else ''}" if by
                           else 'another board in this file, or a side that nothing joins to it')
-                       + (f' (said by {self.by})' if self.recorded else ''))
+                       + (f' (said by {self.by})' if self.recorded else '')
+                       + (f'. LOOK: a track or via comes to {got[0]:.2f} mm, on {got[1]} at ({got[2]:g}, {got[3]:g})' if got and got[0] < self.apart(mine, k) - 0.05 else ''))
         return out
 
     def within(self, net_id, outline, holes=()):
@@ -238,10 +313,8 @@ class Domains(list):
                 by = _united(g.buffer(far / 2) for g in beside)
                 off.append(shapely.difference(line, by, grid_size=GRID_MM).buffer(far / 2))
                 pads, step = shapely.STRtree(beside), min(0.5, max(0.1, far / 8))
-                near = shapely.intersection(line, by, grid_size=GRID_MM)
-                for part in getattr(near, 'geoms', [near]):
-                    for q in (part.interpolate(d) for d in _steps(part.length, step)) if part.geom_type == 'LineString' else ():
-                        off.append(q.buffer(min(far / 2, q.distance(beside[int(pads.nearest(q))]))))
+                for q in _along(shapely.intersection(line, by, grid_size=GRID_MM), step):
+                    off.append(q.buffer(min(far / 2, q.distance(beside[int(pads.nearest(q))]))))
             for ref in self.parted.get((mine, k), ()):
                 a, b = ([g for g, r in zip(shapes, refs) if r == ref] for shapes, refs in ((ours, whose), (theirs, on)))
                 under = shapely.difference(_united(a + b).convex_hull, _united(a).convex_hull, grid_size=GRID_MM)
@@ -260,9 +333,29 @@ def _united(shapes):
     return shapely.union_all(list(shapes), grid_size=GRID_MM)
 
 
-def _steps(length, step):
-    n = max(1, int(math.ceil(length / step)))
-    return [length * i / n for i in range(n + 1)]
+def _octagons(shapes, mm):
+    """[each of the array SHAPES with all within MM, an array too, of it, and a little more at eight corners]: its border at 0, 45 and 90 degrees, so that a track along it
+    runs straight. One with an angle or a hole in it with round corners"""
+    import numpy as np
+    import shapely
+    corner = math.radians(22.5) + np.arange(8) * math.pi / 4
+    eight = np.column_stack([np.cos(corner), np.sin(corner)]) / math.cos(math.pi / 8)
+    at, of = shapely.get_coordinates(shapes, return_index=True)
+    out = shapely.convex_hull(shapely.multipoints((at[:, None, :] + eight[None, :, :] * mm[of][:, None, None]).reshape(-1, 2), indices=np.repeat(of, 8)))
+    size = shapely.area(shapes)
+    bent = (size > 0) & (shapely.area(shapely.convex_hull(shapes)) > size * 1.01)
+    out[bent] = shapely.buffer(shapes[bent], mm[bent])
+    return out
+
+
+def _along(shape, step):
+    """[a point each STEP mm along the lines of SHAPE]; none of an empty one (a round pad's distance is a polygon's, and may end just short of the line it is near)"""
+    out = []
+    for part in getattr(shape, 'geoms', [shape]):
+        if part.geom_type == 'LineString' and not part.is_empty:
+            n = max(1, int(math.ceil(part.length / step)))
+            out += [part.interpolate(part.length * i / n) for i in range(n + 1)]
+    return out
 
 
 def _joined(joins, rows, earths):
@@ -305,7 +398,7 @@ def domains(pcb, input_file=None):
             if p.net_id and not (p.net_name or '').startswith('unconnected-') and p.pad_type != 'np_thru_hole':
                 count[p.net_id] += 1
                 stand[p.net_id].add(ref)
-    joins, split, connectors, alone, works = [], {}, set(), set(), set()
+    joins, split, connectors, alone, works, later = [], {}, set(), set(), set(), []
     for ref, f in pcb.footprints.items():
         pads = [p for p in non_aperture_pads(f) if count.get(p.net_id, 0) > 1 and p.pad_type != 'np_thru_hole']
         nets = sorted(_nets(pads))
@@ -332,10 +425,23 @@ def domains(pcb, input_file=None):
             sides = [pads]
         else:
             sides = _sides(ref, f, pads, role, connector)
+            if sides is None:
+                later.append((ref, f, pads))
+                continue
         if len(sides) > 1:
             split[ref] = sides
         joins += [[p.net_id for p in s] for s in sides]
-    up, both = _joined(joins, [[s[0].net_id for s in sides] for ref, sides in split.items() if ref not in connectors], alone - works)
+    joined = lambda: _joined(joins, [[s[0].net_id for s in sides] for ref, sides in split.items() if ref not in connectors], alone - works)      # noqa: E731
+    up, both = joined()
+    if later:
+        # (a net that no other part joins to anything says nothing against it)
+        many = collections.Counter(map(up.root, list(up)))
+        for ref, f, pads in later:
+            sides = _sides(ref, f, pads, role, False, lambda g, s: up.root(g) == up.root(s) or min(many[up.root(g)], many[up.root(s)]) < 2)
+            if len(sides) > 1:
+                split[ref] = sides
+            joins += [[p.net_id for p in s] for s in sides]
+        up, both = joined()
     split = {ref: [[p for p in s if p.net_id not in both] for s in sides] for ref, sides in split.items()}
     pieces = collections.defaultdict(set)
     for n in list(up):

@@ -171,7 +171,7 @@ generate_zone_sexpr(net_id, net_name, layer, polygon_points,
                     clearance=0.2, min_thickness=0.1,
                     thermal_gap=0.2, thermal_bridge_width=0.2,
                     direct_connect=True, use_net_name=False,
-                    priority=0, holes=()) -> str   # holes: cut-out outlines
+                    priority=0, holes=(), name='') -> str   # holes: cut-out outlines
 generate_rule_area_sexpr(layers, polygon_points, name,
                          not_allowed=('tracks', 'vias', 'copperpour'),
                          use_net_name=False) -> str

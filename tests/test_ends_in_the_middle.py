@@ -43,7 +43,11 @@ The board: 60 x 60 mm, two copper layers, 0.2 mm tracks 0.15 mm apart. A net for
 12. CLOSED: a net that a descent of the run closed nearer than the run's clearance (fab_tiers.closed_nearer) is pulled straight where its
     track stands so already, at the clearance it was closed at; where it stands as far off as the run asks, it stays there. Without the
     record neither moves;
-13. ODD: a last bit at an odd angle that ends in a via beside its middle, where no other track of its layer ends, goes there at 45 degrees.
+13. ODD: a last bit at an odd angle that ends in a via beside its middle, where no other track of its layer ends, goes there at 45 degrees;
+14. LAID: what the look has laid to end a track in the middle it does not take away again as superfluous, whatever its shape: one from a corner
+   that lies just on the pad's edge, in a pad another track holds; and it comes to rest, in as many passes as change something. RIM BIT: a bit whose
+   two ends touch one via and that touches nothing else of its net goes, and is not led to that via's middle, a piece more each time; nor
+   does a pad on another layer, with that via in it, hold it.
 """
 import json
 import math
@@ -343,6 +347,15 @@ def hole_and_part(td):
         pads_[1:] = [ring] if size else []
         found.append(len(bare_openings(pcb)))
     check("8. an opening on the copper of a pad of its part is that pad's own", found == [1, 1, 0], f'{found}')
+    import pour_guard
+    ring.global_x, (drawn, shape) = ring.global_x + 6, ([], pour_guard._pad_shape)
+    pads_[1:] = [ring]
+    pour_guard._pad_shape = lambda q, *more: drawn.append(q) or shape(q, *more)
+    try:
+        found = bare_openings(pcb)
+    finally:
+        pour_guard._pad_shape = shape
+    check('8. of a pad of the part too far off to hold it no outline is drawn', len(found) == 1 and len(drawn) == 1 and drawn[0] is pads_[0], f'{len(found)} {len(drawn)}')
     # PART: a way past the mouth of a pocket, whose via hangs on another net's pour through that mouth alone; steps of 0.05 mm before and after it
     jogs = lambda x, n: [(round(x + 0.5 * k + d, 4), 29.5 + 0.05 * ((k + (d > 0)) % 2)) for k in range(n) for d in (0, 0.45)]       # noqa: E731
     pts = [(5, 29.5), *jogs(6, 24), (25, 29.5), (26, 28.5), (34, 28.5), (35, 29.5), *jogs(38, 24), (55, 29.5)]
@@ -476,6 +489,35 @@ def odd_bit_in_a_via(td):
           and all(abs(abs(b[0] - a[0]) - abs(b[1] - a[1])) < 1e-3 or min(abs(b[0] - a[0]), abs(b[1] - a[1])) < 1e-3 for _l, a, b in now), f'{now} {left}')
 
 
+def what_it_laid_stays(td):
+    import pull_straight as PS
+    # (two pins of one net 0.5 mm apart, joined beside each other; the way to the one, wider than the pin, turns square 0.5 mm outside of it, and the next pin
+    # lets the corner's cut go no farther than to its edge)
+    pads = [('E1', 10, 50, 'EDGE', 'F.Cu', 0.95, 0.25), ('E2', 10, 50.5, 'EDGE', 'F.Cu', 0.95, 0.25), ('E3', 10.975, 45, 'EDGE', 'F.Cu', 0.6, 0.6), ('E4', 10, 49.45, 'NEXT', 'F.Cu', 0.95, 0.25),
+            ('R1', 30, 30, 'RIM', 'F.Cu', 0.6, 0.6), ('R2', 36, 30, 'RIM', 'F.Cu', 0.6, 0.6), ('R3', 30, 36, 'IN', 'F.Cu', 1.0, 1.0), ('R4', 36, 36, 'IN', 'F.Cu', 0.6, 0.6), ('R5', 30, 42, 'BOTH', 'F.Cu', 0.6, 0.6), ('R6', 27, 42, 'BOTH', 'B.Cu', 0.6, 0.6)]
+    tracks = [('EDGE', 'F.Cu', 10.975, 45, 10.975, 50, 0.3), ('EDGE', 'F.Cu', 10.975, 50, 10, 50, 0.25), ('EDGE', 'F.Cu', 9.975, 50, 9.975, 50.5, 0.25),
+              ('RIM', 'F.Cu', 30, 30, 33, 30, W), ('RIM', 'F.Cu', 33, 30, 36, 30, W), ('RIM', 'B.Cu', 33.31, 30, 33.33, 30.02, W),
+              ('IN', 'F.Cu', 30, 36, 36, 36, W), ('IN', 'B.Cu', 30.31, 36, 30.33, 36.02, W),
+              ('BOTH', 'F.Cu', 30, 42, 33, 42, W), ('BOTH', 'B.Cu', 27, 42, 32.75, 42, W), ('BOTH', 'F.Cu', 33.31, 42, 33.33, 42.02, W)]
+    path = write(os.path.join(td, 'laid.kicad_pcb'), pads, tracks, [('RIM', 33, 30, 0.3), ('IN', 30, 36, 0.3), ('BOTH', 33, 42, 0.3)])
+    pcb, passes, real = read(path), [0], PS.to_middles
+
+    def counted(*a, **k):
+        passes[0] += k.get('over', True)
+        return real(*a, **k)
+    PS.to_middles = counted
+    try:
+        PS.pull(pcb, path)
+    finally:
+        PS.to_middles = real
+    now = tracks_of(pcb)
+    check('14. a piece from the edge of its pad to the middle stays', ends_at([t for t in now['EDGE'] if t[1][0] > 9.99 and t[2][0] > 9.99], 10, 50) == 1, f"{now['EDGE']}")
+    check('14. a bit at the rim of a via that joins nothing without it stays as it is', [t for t in now['RIM'] if t[0] == 'B.Cu'] == [('B.Cu', (33.31, 30.0), (33.33, 30.02))], f"{now['RIM']}")
+    check('14. ...also where a pad lies on the other side', [t for t in now['IN'] if t[0] == 'B.Cu'] == [('B.Cu', (30.31, 36.0), (30.33, 36.02))], f"{now['IN']}")
+    check('14. ...and where the via joins two layers it goes', sorted({l for l, _a, _b in now['BOTH']}) == ['B.Cu', 'F.Cu'] and ends_at(now['BOTH'], 33.33, 42.02) == 0, f"{now['BOTH']}")
+    check('14. ...and the look comes to rest', passes[0] <= 5, f'{passes[0]} passes of {PS.PASSES} each time')
+
+
 def in_any_order(td):
     pads, tracks = [], []
     for k in range(5):
@@ -499,6 +541,7 @@ def main():
         last_digit(td)
         closed_nearer(td)
         odd_bit_in_a_via(td)
+        what_it_laid_stays(td)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 

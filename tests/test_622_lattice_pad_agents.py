@@ -230,8 +230,11 @@ turned = [(a.at, v, q) for a in A.values() for _p, _s, q, _b, v in a.places]
 check('6. ...each by a diagonal run and a straight one, a place by both orders where both are clear', all(eight_ways.straight(u, w) for a_, v, q in turned for u, w in zip([a_, *([v] if v else [])], [*([v] if v else []), q]))
       and any(q == q2 and v != v2 for (_a, v, q), (_a2, v2, q2) in zip(turned, turned[1:])), turned[:3])
 cop = PA._Copper(pcb, RULES, (X0 - 1, Y0 - 1, X0 + N * P, Y0 + N * P))
-cop.segs = [(types.SimpleNamespace(net_id=nid['WALL'], layer='B.Cu', start_x=X0 + 1.1, start_y=Y0 + 2.3, end_x=X0 + 3.4, end_y=Y0 + 3.1), 0.06)]
+# (one long track, and sixty short ones round about, more than are asked of at a time)
 rnd = np.random.default_rng(3)
+from_, by_ = rnd.uniform((X0 - 1, Y0 - 1), (X0 + N * P, Y0 + N * P), (60, 2)), rnd.uniform(-0.3, 0.3, (60, 2))
+cop.segs = [(types.SimpleNamespace(net_id=nid['WALL'], layer=L_, start_x=x_, start_y=y_, end_x=x_ + dx_, end_y=y_ + dy_), 0.06)
+            for (x_, y_), (dx_, dy_), L_ in [((X0 + 1.1, Y0 + 2.3), (2.3, 0.8), 'B.Cu'), *zip(from_.tolist(), by_.tolist(), 30 * ['B.Cu', 'F.Cu'])]]
 aim = rnd.uniform((X0 - 1, Y0 - 1), (X0 + N * P, Y0 + N * P), (600, 2))
 same, open__ = True, 0
 for r in ('C1', 'C3', 'C4', 'C6', 'S2', 'W5'):

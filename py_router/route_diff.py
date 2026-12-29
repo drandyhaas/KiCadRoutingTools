@@ -64,8 +64,7 @@ from net_queries import (
     compute_mps_net_ordering, find_pad_nearest_to_position,
     expand_net_patterns, matches_diff_pair_patterns,
     resolve_gnd_net_id, gnd_candidate_names, filter_routable_nets,
-    literal_net_patterns, board_net_names,
-    near_miss_diff_pairs, near_miss_text
+    literal_net_patterns, board_net_names, expand_pair_patterns
 )
 from impedance import calculate_layer_widths_for_impedance, print_impedance_routing_plan
 from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
@@ -674,8 +673,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 # --via-size, the GUI's unticked override), so the run's via
                 # starts at the board's own .kicad_dru via rules.
                 via_from_class: bool = False,
-                # #530: cap every auto-read net class at this clearance (the
-                # explicit --clearance-ceiling). None = honour the classes.
+                # #530: cap the auto-read net classes at this clearance (the
+                # explicit --clearance-ceiling), but those that ask more than
+                # the board's ordinary nets. None = honour the classes.
                 clearance_ceiling: Optional[float] = None,
                 layer_costs: Optional[List[float]] = None,
                 # #498: {layer: mm} per-layer clearance. None (both fronts) ->
@@ -1793,11 +1793,6 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     diff_pairs: Dict[str, DiffPairNet] = find_differential_pairs(pcb_data, asked)
     diff_pair_net_ids = set()  # Net IDs that are part of differential pairs
 
-    # A pair by its pins that the rules above do not make by its names
-    for miss in near_miss_diff_pairs(pcb_data):
-        if any(matches_diff_pair_patterns(miss[k], miss[k], asked) for k in 'pn'):
-            print(f"WARNING: {near_miss_text(miss)}")
-
     # Detect AC-coupled XNets (#196): differential pairs split into two base-named
     # pairs by series DC-blocking caps, to be length-matched END-TO-END after
     # routing (see the AC-couple pass below). Pure read of pcb_data -- gathers a
@@ -1820,7 +1815,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         global _NO_PAIRS_MATCHED
         _NO_PAIRS_MATCHED = True
         print(f"Error: No differential pairs found matching the patterns!")
-        print("  Differential pairs must have _P/_N, -P/-N, P/N, or +/- suffixes.")
+        print("  A pair is told by the board's record (docs/circuit-record.md), by names that end in _P/_N, -P/-N, P/N or +/-, "
+              "or by names and pins that differ in one sign.")
         print(f"  Patterns provided: {net_names}")
         _write_json_out(json_out, _nothing_to_do_document('no_diff_pairs'))
         if return_results:
@@ -2101,8 +2097,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # Cross-class clearance (PR392): install the per-net class map + routing-side
     # floor on config so BOTH the base obstacle maps and every incremental in-run
     # stamper (partner-leg segs/vias, phase-3 taps) price foreign copper at KiCad's
-    # pairwise max(classA, classB). Floor is over the ROUTED nets. Inert when empty.
-    config.set_net_clearances(net_clearances, [nid for _, nid in net_ids])
+    # pairwise max(classA, classB). Floor is over the ROUTED nets, the least of
+    # their classes', the rest closed to each pair while it routes. Inert when empty.
+    config.set_net_clearances(net_clearances, [nid for _, nid in net_ids], net_by_net=True)
     # #498: per-layer .kicad_dru clearance rules, installed engine-side so the
     # GUI inherits them with no wiring (see kicad_dru.install_layer_clearances).
     from kicad_dru import install_layer_clearances, install_track_clearances
@@ -4061,7 +4058,7 @@ Examples:
                         help="Copper clearance of the DEFAULT net class for this run, in mm; "
                              "other classes route at their own clearance (pairwise max). When "
                              f"OMITTED, the board's Default class, else {defaults.CLEARANCE}. "
-                             "--clearance-ceiling caps every class (the old #439 behaviour). "
+                             "--clearance-ceiling caps every class that asks no more than the board's ordinary nets. "
                              "Use --net-clearances <json> for explicit per-net values.")
     parser.add_argument("--net-clearances", metavar="JSON", default=None,
                         help="Explicit override for the cross-class clearance map: a JSON object "
@@ -4441,8 +4438,8 @@ Examples:
         print(f"--diff-pair-gap not given; using {_dp_source('diff_pair_gap', _dflt_g)} "
               f"{args.diff_pair_gap}mm.")
     # #530 (decision 2): --clearance sets the Default class for the run; the
-    # cap-every-class behaviour (#439) is the explicit --clearance-ceiling: base =
-    # min(Default class, ceiling), non-Default capped at the ceiling. Ceiling
+    # capping (#439) is the explicit --clearance-ceiling: base = min(Default
+    # class, ceiling), a non-Default class that asks no more capped at it. Ceiling
     # omitted -> each net routes at its own class (base = the --clearance given,
     # else the board Default class).
     if env_knobs.CLEARANCE_LEGACY_CEILING and args.clearance is not None \
@@ -4463,12 +4460,12 @@ Examples:
               f"clearance {args.clearance}mm.")
     else:
         print(f"--clearance {args.clearance}: the Default net class routes at it this run; "
-              f"other classes are honoured (pass --clearance-ceiling to cap every class).")
+              f"other classes are honoured (pass --clearance-ceiling to cap those that ask no more than the board's ordinary nets).")
     if _ceiling is not None:
         args.clearance = min(args.clearance, _ceiling)
         if env_knobs.CLEARANCE_LEGACY_CEILING and _dflt_clr is not None:
             args.clearance = min(_dflt_clr, _ceiling)   # pre-#530: run = min(Default, ceiling)
-        print(f"--clearance-ceiling {_ceiling}: every net class is capped at it (#439).")
+        print(f"--clearance-ceiling {_ceiling}: the Default net class and every class that asks no more are capped at it (#439).")
     # #441: a diff-pair coupling gap below clearance is graded as a clearance
     # violation by KiCad (P<->N are different nets). Raise the gap to the clearance
     # floor now that both are resolved, for the post-route .kicad_pro writeback, so
@@ -4565,8 +4562,10 @@ Examples:
         if not any(nm in real_names for nm in expand_net_patterns(pcb_data, [pat])):
             print(f"WARNING: net pattern '{pat}' matched no net in this board.")
 
-    # Expand patterns to net names
-    net_names = expand_net_patterns(pcb_data, all_patterns)
+    # Expand patterns to net names, but for the couples that are no pair for all their names
+    net_names, none = expand_pair_patterns(pcb_data, all_patterns)
+    for couple in none:
+        print(f"No pair: {couple.p} / {couple.n}: {couple.why}. Name the two in --nets to lay them as one all the same")
 
     if not net_names:
         print("No nets matched the given patterns!")

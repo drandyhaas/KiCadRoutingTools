@@ -13,10 +13,11 @@
 7. ON THE ONE BUS'S BOARD THE OTHER'S LANE IS A STRANGER (joint_lanes.foreign): what it publishes and what is its alone on the field stand there as a net of their own, with no pad and
    no lane, so that every stage plans round them; a pair's two legs stay a pair; a bus publishes its own lane's copper alone;
 8. MERGED each bus gives what it laid and its own lane's end as it left it, the first of them what both stand on, once and free again (negotiated_buses.merge); a net one bus
-   alone lays comes as it always did.
+   alone lays comes as it always did. Of a line on through three chips the via at each ball comes from a bus that stands on it, whichever bus is first.
 """
 import contextlib
 import io
+import itertools
 import json
 import os
 import sys
@@ -284,6 +285,24 @@ for order in ('first', 'second'):
     got[order] = sorted(ids) == sorted(map(u, ('stub', 'via', 'in', 'laid1', 'on2', 'laid2', 'x', 'laidx'))), any(o.locked for o in (*p.segments, *p.vias)), bus_of
 check('8. merged: each bus\'s own lane and its end as that bus left it, what both stand on once and free again, whichever comes first',
       all(v[0] and not v[1] for v in got.values()) and got['first'][2] == {'A5': 'M', 'X': 'M'} and got['second'][2] == {'A5': 'M-N', 'X': 'M'}, got)
+# (the line goes on from N to P: at N's ball, (1, 9), the second and the third bus stand on one via; the first is not there)
+STUB2, VIA2, ON2 = seg('stub2', (1, 9), (2, 9)), via('via2', (2, 9)), seg('to3', (2, 9), (2, 12))
+field = board('field3.kicad_pcb', STUB, VIA, IN_, ON, STUB2, VIA2, ON2)
+told = LG.told_whose(field, {at((0, 0), (1, 0), layer='F.Cu'): ['M', 'M-N'], at((1, 0)): ['M', 'M-N'], at((-3, 0), (1, 0), layer='B.Cu'): ['M'], at((1, 0), (1, 5), layer='F.Cu'): ['M-N'],
+                             at((1, 9), (2, 9), layer='F.Cu'): ['M-N', 'N-P'], at((2, 9)): ['M-N', 'N-P'], at((2, 9), (2, 12), layer='F.Cu'): ['N-P']}, {1: 'A5'})
+json.dump({'buses': {b: {'plan': {'nets': ['A5']}} for b in ('M', 'M-N', 'N-P')}, 'whose': told}, open(os.path.join(group, 'group.json'), 'w'))
+LOCKED = open(field).read()
+body = LOCKED[LOCKED.index('\t(segment'):LOCKED.rstrip().rindex(')')]
+three = [(board('l1.kicad_pcb', body, seg('laid1', (-3, 0), (-9, 0), 'B.Cu')), summary('M', 'S', ['A5'])), (board('l2.kicad_pcb', body, seg('laid2', (1, 5), (1, 9))), summary('N', 'M', ['A5'])),
+         (board('l3.kicad_pcb', body, seg('laid3', (2, 12), (2, 20))), summary('P', 'N', ['A5']))]
+got, called = {}, {u(k): k for k in ('stub', 'via', 'in', 'on', 'stub2', 'via2', 'to3', 'laid1', 'laid2', 'laid3')}
+for order in itertools.permutations(range(3)):
+    with contextlib.redirect_stdout(io.StringIO()):
+        NB.merge(out, [three[k] for k in order], 'S', log=lambda *a, **k: None, field=field, group=group)
+    p = read(out)
+    got[order] = sorted(called[o.uuid] for o in (*p.segments, *p.vias)), any(o.locked for o in (*p.segments, *p.vias))
+check('8. ...a line on through three chips: what two of its lanes stand on at a ball is there once, whichever bus comes first and though the first is not on it',
+      all(v == (sorted(called.values()), False) for v in got.values()), got)
 tmp.cleanup()
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')

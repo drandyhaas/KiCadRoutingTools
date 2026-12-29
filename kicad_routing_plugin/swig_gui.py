@@ -497,7 +497,8 @@ class RoutingDialog(wx.Dialog):
              "Copper clearance of the DEFAULT net class for this run (checked = this value, "
              "unchecked = the board's Default class). Nets in other classes keep their own "
              "class clearance, pairwise as KiCad's DRC grades them; tick 'Clearance ceiling' "
-             "to cap every class at this value instead (the CLI's --clearance-ceiling)."),
+             "to cap those that ask no more than the board's ordinary nets at this value as well "
+             "(the CLI's --clearance-ceiling)."),
             ('via_size', 'Via Size (mm):', defaults.VIA_SIZE,
              "Via outer diameter. Checked = every net's vias are this size; unchecked = each "
              "net draws its own net-class / .kicad_dru via size (the Default class for "
@@ -540,20 +541,23 @@ class RoutingDialog(wx.Dialog):
         # optional override file overlays the selected tier (only the keys it lists)
         # and disables escalation. One shared control read by every tab.
         # #530 (decision 2): the class CEILING. Checked (with Min Clearance),
-        # every net class is capped at the Min Clearance value and the output
+        # every net class that asks no more than the board's ordinary nets
+        # (fab_tiers.asks_more) is capped at the Min Clearance value and the output
         # project's classes are clamped down to it -- the CLI's
         # --clearance-ceiling, which is what the Min Clearance override alone
         # used to mean (#439). Unchecked, Min Clearance is the Default class's
         # clearance for the run and the other classes are honoured, as KiCad does.
         grid.Add(wx.StaticText(parent, label="Clearance ceiling:"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.clearance_ceiling_check = wx.CheckBox(
-            parent, label="Cap every net class")
+            parent, label="Cap the net classes")
         self.clearance_ceiling_check.SetValue(False)
         self.clearance_ceiling_check.SetToolTip(
-            "With the Min Clearance override: cap EVERY net class (Default included) "
-            "at that value for the run and clamp the project's classes down to it -- "
-            "the 'stock net classes are aspirational' workflow, the CLI's "
-            "--clearance-ceiling. Unchecked (default), Min Clearance sets only the "
+            "With the Min Clearance override: cap the Default net class and every "
+            "class that asks no more at that value for the run and clamp the project's "
+            "classes down to it -- the 'stock net classes are aspirational' workflow, "
+            "the CLI's --clearance-ceiling. A class that asks more than the board's "
+            "ordinary nets (a high voltage, a power input) keeps its clearance. "
+            "Unchecked (default), Min Clearance sets only the "
             "Default class and the other classes route at their own clearance, as "
             "KiCad's own router does. No effect unless Min Clearance is checked.")
         grid.Add(self.clearance_ceiling_check, 0, wx.EXPAND)
@@ -711,7 +715,7 @@ class RoutingDialog(wx.Dialog):
         return floored
 
     def _class_ceiling(self):
-        """The ceiling every net class is capped at, or None with the box
+        """The ceiling the net classes are capped at, or None with the box
         unchecked (`_pinned_override`)."""
         return self._pinned_override() if self._ceiling_on() else None
 
@@ -1728,7 +1732,8 @@ class RoutingDialog(wx.Dialog):
             "The finishing step, once nothing is left to route: route no net, and "
             "draw the power nets' tracks as wide as they fit where they lie, up to "
             "the width asked for (Power Widths, else the widths the routing steps "
-            "were given). No track moves. Every net is looked at, whatever is "
+            "were given) and a supply's beyond it, with vias beside one that a wide "
+            "track goes through. No track moves. Every net is looked at, whatever is "
             "selected. A later routing step would find less room, so run it last")
         options_inner.Add(self.rails_only, 0, wx.ALL, 3)
 
@@ -4049,7 +4054,7 @@ class RoutingDialog(wx.Dialog):
             net_clearances = {}
             net_name_to_id = {net.name: net.net_id for net in self.pcb_data.nets.values()}
             try:
-                from .fanout_gui import _get_net_classes_from_board
+                from .fanout_gui import _ordinary_clearance, _get_net_classes_from_board
                 all_net_to_class, all_class_names = _get_net_classes_from_board()
                 # Cache class clearances
                 class_clearance_cache = {}
@@ -4078,7 +4083,7 @@ class RoutingDialog(wx.Dialog):
                     net_clearances = cap_net_clearances(
                         net_clearances, config['clearance_ceiling'],
                         net_names={n.net_id: n.name for n in self.pcb_data.nets.values()},
-                        class_of=all_net_to_class)
+                        class_of=all_net_to_class, ordinary=_ordinary_clearance())
             except Exception as e:
                 print(f"Warning: Could not get net class clearances: {e}")
                 # Fall back to using config clearance for all nets
@@ -4503,6 +4508,11 @@ class RoutingDialog(wx.Dialog):
             track.SetNetCode(seg.net_id)
             board.Add(track)
             tracks_added += 1
+
+        # The sensing lines the run laid are held by a KiCad group each, as the
+        # CLI's output file has them (sense_lines.declare)
+        from .gui_utils import hold_sense_lines
+        hold_sense_lines(board, results_data.get('sense_groups'))
 
         # Add debug visualization lines if enabled
         if config.get('debug_lines', False):

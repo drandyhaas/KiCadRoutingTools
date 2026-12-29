@@ -21,8 +21,9 @@ A. Every READ of a flat clearance in a swept function -- `config.clearance`
    no-config branch, is neither: those are the old floor, handed to the
    helper that prices the pair from it.
 B. Every swept function prices through a pair helper: `pair_clearance`,
-   `pad_pair_clearance(_before_override)`, `single_ended_routing._pair_floor`
-   or `length_matching._meander_pair_pricing`.
+   `pad_pair_clearance(_before_override)`, `single_ended_routing._pair_floor`,
+   `length_matching._meander_pair_pricing` or `diff_pair_routing._own_via_clearance`
+   (itself swept: `pair_clearance`, or what a rule on holes asks for more).
 C. The callers that thread the pricing in pass it: every call of
    `_restored_piece_collides` in repair_planes passes `config=`,
    `piece_net=` and `plane_net=`; every call of `_leg_clear` /
@@ -65,6 +66,7 @@ SITES = {
                                        '_gnd_via_offsets', '_create_gnd_vias',
                                        '_settle_gnd_via', '_gnd_via_pair_shortfall',
                                        '_gnd_via_ring_site',
+                                       '_own_via_clearance',
                                        '_min_via_center_distance',
                                        '_pair_via_offset', '_try_route_direction',
                                        '_route_direct_coupled_middle',
@@ -129,16 +131,16 @@ ALLOWED = {
             'partner has copper; with none there is nothing to graze'),
     # #1218: the P/N transition vias and their partner tracks.
     ('py_router/diff_pair_routing.py', '_min_via_center_distance',
-     "config.pair_clearance(net_a, net_b, kind='stack') if net_a is not None "
+     "_own_via_clearance(config, net_a, net_b) if net_a is not None "
      "and net_b is not None else config.clearance"):
         (1, 'no pair given: the values-in adapter test_700 drives with a bare '
             'config, at the run\'s base; every router caller passes the pair'),
     ('py_router/diff_pair_routing.py', '_pair_via_offset',
-     "config.pair_clearance(p_net, n_net, kind='stack') if p_net is not None "
+     "_own_via_clearance(config, p_net, n_net) if p_net is not None "
      "and n_net is not None else config.clearance"):
         (1, 'no pair given: the run\'s base; every caller passes P and N'),
     ('py_router/diff_pair_routing.py', '_process_via_positions',
-     "config.pair_clearance(p_net_id, n_net_id, kind='stack') if p_net_id is "
+     "_own_via_clearance(config, p_net_id, n_net_id) if p_net_id is "
      "not None and n_net_id is not None else config.clearance"):
         (1, 'no pair given: the run\'s base; both callers pass P and N'),
     ('py_router/diff_pair_routing.py', '_try_route_direction',
@@ -158,7 +160,7 @@ _FOLDS = ('max', 'min')
 _PRICERS = ('pair_clearance', 'pad_pair_clearance',
             'pad_pair_clearance_before_override')
 _PRICER_FUNCS = ('_pair_floor', '_meander_pair_pricing', '_gnd_via_offsets',
-                 '_gnd_via_pair_shortfall')
+                 '_gnd_via_pair_shortfall', '_own_via_clearance')
 
 
 def _cfgish(v, aliases=()):

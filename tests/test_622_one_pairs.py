@@ -404,7 +404,17 @@ def stores(whole, small):
     return init
 
 
-kept_init, settle, sizes = OP.Kept.__init__, OP.Walk.settle, []
+def by_one_hand(self, one, two, rows=None, hands=(1, -1)):
+    """settle: and where one hand alone is asked, is it what both asked together say of it"""
+    got = settle(self, one, two, rows, hands)
+    if len(hands) == 1:
+        told = self.told
+        both, self.told = settle(self, one, two, rows), told
+        alike.append(list(got) == list(told) == list(hands) and all(np.array_equal(a, b) for a, b in zip(got[hands[0]], both[hands[0]])))
+    return got
+
+
+kept_init, settle, sizes, alike = OP.Kept.__init__, OP.Walk.settle, [], []
 packed_ = OP.packed
 OP.packed = lambda r, legs, told, shut: (lambda q: sizes.append((HD.bytes_of([legs, {h: list(t[:4]) for h, t in told.items()}]), HD.bytes_of([q['legs'], [m[0] for m in q['marks'].values()]]))) or q)(
     packed_(r, legs, told, shut))
@@ -412,7 +422,7 @@ said, worked = {}, {}
 for how, room in (('whole', (1 << 40, 1)), ('packed', (1, 1 << 40)), ('neither', (1, 1))):
     OP.Kept.__init__ = stores(*room)
     count = []
-    OP.Walk.settle = lambda self, *a, **k: count.append(1) or settle(self, *a, **k)
+    OP.Walk.settle = lambda self, *a, **k: count.append(1) or by_one_hand(self, *a, **k)
     rng = np.random.default_rng(5)
     for t in range(40):
         shut = [{(int(L), int(c)) for L, c in zip(rng.integers(0, 3, 190), rng.integers(0, 192, 190))} - {(L, q) for L in range(3) for q in (5 * 16 + 8, 5 * 16 + 6, 6 * 16 + 8, 6 * 16 + 6)} for _ in 'AB']
@@ -425,6 +435,7 @@ OP.Kept.__init__, OP.Walk.settle, OP.packed = kept_init, settle, packed_
 check('15. a way traced back by the packed answer is the way by the whole one', said['packed'] == said['whole'] == said['neither'] and sum(w is not None for w in said['whole']) > 20,
       [(t, a, b) for t, (a, b) in enumerate(zip(said['whole'], said['packed'])) if a != b][:1])
 check('15. ...nothing is worked out twice, where without it the most is', worked['packed'] == worked['whole'] and worked['neither'] > worked['whole'], worked)
+check('15. ...and a question round one leg is asked by the hand its way was found by: what both hands asked together say of it', len(alike) > 100 and all(alike), (len(alike), alike.count(False)))
 import gc  # noqa: E402
 import weakref  # noqa: E402
 gc.disable()

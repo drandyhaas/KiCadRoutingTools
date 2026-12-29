@@ -17,7 +17,9 @@ its live board to a temp file (batch_route's stage_board_fn in-run;
 gui_utils.run_kicad_oracle_on_live_board post-run) -- kicad-cli's exact fill
 needs a real file either way.
 """
+import atexit
 import env_knobs
+import functools
 import hashlib
 import json
 import math
@@ -121,6 +123,13 @@ _IGNORE_SEVERITIES = [
 
 
 _CLI_VERSION_CACHE = {}
+
+
+def version_read(cli: str, report: dict) -> None:
+    """KEEP which KiCad wrote REPORT, a check's of the kicad-cli CLI: `kicad_cli_version` then answers without a process."""
+    said = re.search(r'\d+\.\d+\.\d+', str(report.get('kicad_version') or ''))
+    if said:
+        _CLI_VERSION_CACHE.setdefault(cli, said.group(0))
 
 
 def kicad_cli_version(cli: Optional[str] = None) -> Optional[str]:
@@ -263,11 +272,11 @@ def _fast_connectivity_project(board_file: str, project_from: Optional[str] = No
     staging fails (caller runs kicad-cli directly on the original board)."""
     tmpdir = None
     try:
-        from kicad_exact_fill import _effective_sibling
+        from kicad_exact_fill import _effective_sibling, stage_bare
         tmpdir = tempfile.mkdtemp(prefix='oracle_drc_')
         stem = os.path.splitext(os.path.basename(board_file))[0]
         staged_pcb = os.path.join(tmpdir, stem + '.kicad_pcb')
-        shutil.copyfile(board_file, staged_pcb)
+        stage_bare(board_file, staged_pcb)
         # #1494: the board's custom rules move the pour `--refill-zones`
         # makes, so they are staged too, or the opens are read off a fill
         # the board will not ship with
@@ -322,35 +331,62 @@ def _spelled_names(board_text: bytes) -> Dict[str, str]:
     return {n.replace('{slash}', '/'): n for n in names}
 
 
+@functools.lru_cache(maxsize=None)
+def _no_settings() -> str:
+    """an empty folder for a KiCad's settings, gone with this process"""
+    folder = tempfile.mkdtemp(prefix='kicad_settings_')
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return folder
+
+
+def check_env() -> Dict[str, str]:
+    """The environment of a kicad-cli that checks or fills a board: this
+    process's, but KiCad finds no settings of the user's. From KiCad 10 on it
+    loads every footprint library of the user's list beside each check, on all
+    processors: 3.7 of the 4.6 processor seconds, and half a second of the 1.3,
+    of a question about a small board, of which a chain asks eight and more.
+    What a board is checked and filled by is in its project. Without a list only
+    the checks against the libraries say something else (lib_footprint_issues,
+    lib_footprint_mismatch), and nothing here reads those."""
+    return dict(os.environ, KICAD_CONFIG_HOME=_no_settings())
+
+
 #: kicad-cli binaries whose check cannot fill the pours itself: KiCad 9's.
 _CHECKS_AS_FILLED: set = set()
 
 
-def _refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool = False):
+def refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool = False,
+                 severity: str = 'all', save: bool = False, project_from: Optional[str] = None):
     """`kicad-cli pcb drc` of BOARD into the report OUT, its pours filled by
-    KiCad first; the finished process. EVERY_TRACK: all the errors of each
+    KiCad first; the finished process. Whoever asks KiCad's check about a board
+    with pours asks here. EVERY_TRACK: all the errors of each
     track, not the first one KiCad comes to, which differs from one run to the
-    next (84 and 102 on one board). The check fills the pours itself
+    next (84 and 102 on one board). SEVERITY: 'all' or 'error'. SAVE: the file
+    BOARD keeps the fill. The check fills the pours itself
     (--refill-zones) from KiCad 10 on. KiCad 9's refuses the option, and every
     question put to KiCad came back unanswered there: it is given a copy
-    that pcbnew has filled."""
+    that pcbnew has filled (by the rules of PROJECT_FROM, where BOARD has none
+    beside it)."""
     argv = [cli, 'pcb', 'drc', board, '--format', 'json',
-            '-o', out, '--severity-all'] + ['--all-track-errors'] * every_track
+            '-o', out, f'--severity-{severity}'] + ['--all-track-errors'] * every_track
     if cli not in _CHECKS_AS_FILLED:
-        r = run_child(argv + ['--refill-zones'], timeout=timeout)
+        r = run_child(argv + ['--refill-zones'] + ['--save-board'] * save, timeout=timeout, env=check_env())
         if 'Unknown argument: --refill-zones' not in \
                 (r.stdout or '') + (r.stderr or ''):
             return r
         _CHECKS_AS_FILLED.add(cli)
     from kicad_exact_fill import _filled_copy
     with tempfile.TemporaryDirectory(prefix='oracle_fill_') as d:
-        filled, r = _filled_copy(board, d, timeout)
+        filled, r = _filled_copy(board, d, timeout, project_from)
         if filled is None:
             return subprocess.CompletedProcess(argv, 1, '', r.stderr if r else '')
         # (beside the project and the rules it was filled with)
         argv[3] = os.path.join(d, os.path.basename(board))
         os.replace(filled, argv[3])
-        return run_child(argv, timeout=timeout)
+        r = run_child(argv, timeout=timeout, env=check_env())
+        if save:
+            shutil.copyfile(argv[3], board)
+        return r
 
 
 # Content-keyed memo for kicad_unconnected (audit finding): one full
@@ -363,7 +399,8 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
                       timeout: int = ORACLE_DRC_TIMEOUT,
                       timed_out: Optional[set] = None,
                       again: bool = False,
-                      project_from: Optional[str] = None) -> Optional[List[Tuple]]:
+                      project_from: Optional[str] = None,
+                      count_first: bool = False) -> Optional[List[Tuple]]:
     """[(net, (x,y,layer|None), (x,y,layer|None)), ...] per kicad-cli DRC
     unconnected item, after a zone refill. None on tool failure.
 
@@ -384,7 +421,13 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     the project and rules its pours are filled by, so the moment
     the oracle rewrites the board between rounds the memo misses and a fresh
     DRC runs; there is no staleness window. refill_islands memoizes the same
-    way for the same reason. `again` asks KiCad anew whatever the memo holds."""
+    way for the same reason. `again` asks KiCad anew whatever the memo holds.
+
+    Where the process that filled the board's pours counted no link left
+    (kicad_exact_fill.links_left), there is nothing to list and no check runs:
+    the check fills them the same way, and takes many times as long as the
+    fill where a pour meets hundreds of keep-outs. `count_first`: for a caller
+    that has not had them filled, the fill is asked for that count first."""
     # `if timed_out and` -- truthiness, not `is not None`. The deleted
     # cross-call skip was criticised in this very change for evaluating
     # `_fill_cost_key` as its LEFT operand and parsing the whole board for a
@@ -396,11 +439,17 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
         print(f"  KiCad-oracle recheck: kicad-cli DRC already timed out on "
               f"this board earlier in THIS call; not re-paying {timeout}s")
         return None
+    from kicad_exact_fill import (_FILL_SIBLINGS, _effective_sibling, find_kicad_python,
+                                  links_left, refill_islands)
+    if not again:
+        if count_first and find_kicad_python():
+            refill_islands(board_file, project_from=project_from)
+        if links_left(board_file, project_from) == 0:
+            return []
     _memo_key, _text = None, b''
     try:
         with open(board_file, 'rb') as _bf:
             _text = _bf.read()
-        from kicad_exact_fill import _FILL_SIBLINGS, _effective_sibling
         _said = hashlib.sha1(_text)
         for _ext in _FILL_SIBLINGS:
             _sib = _effective_sibling(board_file, _ext, project_from)
@@ -417,7 +466,7 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     doing('KiCad checks what is joined')
     t0 = time.monotonic()
     try:
-        r = _refilled_drc(kicad_cli, staged, out, timeout)
+        r = refilled_drc(kicad_cli, staged, out, timeout)
         if r.returncode not in (0, 5):  # 5 = violations exist, still wrote json
             return None
         with open(out) as f:
@@ -2499,7 +2548,7 @@ def links_on_the_board(board_file: str) -> Optional[Dict[str, int]]:
     from kicad_exact_fill import refill_islands
     from kicad_parser import parse_kicad_pcb
     cli = find_kicad_cli()
-    links = kicad_unconnected(board_file, cli) if cli else None
+    links = kicad_unconnected(board_file, cli, count_first=True) if cli else None
     if not links:
         return links if links is None else {}
     pcb = parse_kicad_pcb(board_file)

@@ -28,7 +28,7 @@ except ImportError:
     HAS_SCIPY = False
 
 from kicad_parser import PCBData, Pad
-from routing_config import GridRouteConfig, GridCoord, DiffPairNet
+from routing_config import GridRouteConfig, GridCoord, DiffPairNet, REFERENCE_GRID_STEP
 from diff_pair_routing import (
     route_diff_pair_with_obstacles, get_pair_end_direction, _pn_tracks_cross,
     _routing_copper_layers, _seg_to_seglist_min_edge,
@@ -731,13 +731,17 @@ def _make_endpoint(terminal: Tuple[Pad, Pad], config: GridRouteConfig) -> Tuple:
 
 
 def _terminal_stub_endpoint(pcb_data: PCBData, terminal: Tuple[Pad, Pad],
-                            config: GridRouteConfig):
+                            config: GridRouteConfig, stood=None):
     """Endpoint at the terminal's fanout STUB free ends (clear of the BGA) instead
     of the pad midpoint (buried inside the BGA -> blocked on every layer, so a
     coupled middle can't even start there). For each polarity, flood-fill the net's
     copper from the pad and take the farthest free end of that component -- the
     escape tip the fanout already threaded out between the bus vias. Returns a
-    get_diff_pair_endpoints-format tuple, or None if either stub tip is missing."""
+    get_diff_pair_endpoints-format tuple, or None if either stub tip is missing.
+
+    `stood`: ids of the tracks that stood there before the chain laid its first
+    leg. The leg that comes to a part is no stub of it: followed to its far end,
+    the next one set out from the part before, a second line beside the first."""
     from connectivity import find_stub_free_ends
     coord = GridCoord(config.grid_step)
     pp, nn = terminal
@@ -747,7 +751,7 @@ def _terminal_stub_endpoint(pcb_data: PCBData, terminal: Tuple[Pad, Pad],
         return abs(ax - bx) < tol and abs(ay - by) < tol
 
     def tip(pad):
-        segs = [s for s in pcb_data.segments if s.net_id == pad.net_id]
+        segs = [s for s in pcb_data.segments if s.net_id == pad.net_id and (stood is None or id(s) in stood)]
         comp, used = [], [False] * len(segs)
         pts = [(pad.global_x, pad.global_y)]
         changed = True
@@ -782,7 +786,7 @@ def _terminal_stub_endpoint(pcb_data: PCBData, terminal: Tuple[Pad, Pad],
                 v = svias[0]
                 return [(v.x, v.y, li) for li in range(len(config.layers))]
             return None
-        ends = find_stub_free_ends(comp, [pad])
+        ends = find_stub_free_ends(comp, pcb_data.pads_by_net.get(pad.net_id) or [pad])
         return [(fx, fy, config.layers.index(flayer))
                 for fx, fy, flayer in ends if flayer in config.layers]
 
@@ -897,7 +901,7 @@ def route_multipoint_diff_pair(state, pair: DiffPairNet, pair_name: str,
     # widely-spaced terminal (e.g. a test point reached as a chain end) must not
     # be broken up needlessly (issue #121). Electrically short legs inside the
     # chain are deferred to single-ended and returned in `peeled`.
-    leg_results, merged, se = _route_terminal_set(state, pair, pair_name, terminals)
+    leg_results, merged, se = _route_terminal_set(state, pair, pair_name, terminals, but_a_leg=True)
     if leg_results is not None:
         return leg_results, merged, se
 
@@ -1060,10 +1064,34 @@ def two_single_lines_mm(terminals: List[Tuple[Pad, Pad]]) -> float:
                    for dx, dy in ((abs(a[0] - b[0]), abs(a[1] - b[1])) for a, b in zip(at, at[1:])))
 
 
+def _leg_asks(result, pair: DiffPairNet, term_a, term_b, config) -> Optional[Tuple[float, bool, str]]:
+    """How much too much a leg of the PAIR between two terminals asks for as RESULT has it, None where it does not. It does where it takes a long way round (match_lengths.ROUND,
+    for either line) by its track, a mm where its two lines run side by side counting once for both, against two single lines straight from pad to pad. (A single end of a hybrid
+    that found no place for its via beside its partner went 24 mm back along the leg before, dived there and came back, for a leg of 3.)
+    -> (mm more than the two lines, whether that is no more than one change of layer costs, a via a line, which single lines pay too where something stands in their way, in words)"""
+    from diff_pair_custody import COUPLED_GAP_FACTOR
+    from match_lengths import ROUND
+    from net_queries import diff_pair_coupling
+    p, n = ([s for s in result.get('new_segments') or () if s.net_id == i] for i in (pair.p_net_id, pair.n_net_id))
+    got = diff_pair_coupling(None, pair.p_net_id, pair.n_net_id, gap_max=COUPLED_GAP_FACTOR * config.diff_pair_gap, p_tracks=p, n_tracks=n, obstruction=False)
+    asked = got['length_p_mm'] + got['length_n_mm'] - got['coupled_mm']
+    lines = _two_lines_mm(term_a, term_b)
+    if asked <= max(ROUND[0] * lines, lines + 2 * ROUND[1]):
+        return None
+    return asked - lines, asked <= lines + 2 * config.via_cost * REFERENCE_GRID_STEP, f'asks for {asked:.1f} mm, two single lines for {lines:.1f}'
+
+
+def _two_lines_mm(term_a, term_b) -> float:
+    """mm of two single lines from the pads of one terminal straight to the other's, at 0, 45 and 90 degrees"""
+    return sum(max(dx, dy) + (math.sqrt(2) - 1) * min(dx, dy) for dx, dy in (
+        (abs(a.global_x - b.global_x), abs(a.global_y - b.global_y)) for a, b in zip(term_a, term_b)))
+
+
 def _route_terminal_set(state, pair: DiffPairNet, pair_name: str,
-                        terminals: List[Tuple[Pad, Pad]], orders: Optional[int] = None):
+                        terminals: List[Tuple[Pad, Pad]], orders: Optional[int] = None, but_a_leg: bool = False):
     """Route a fixed set of terminals as a coupled chain, trying alternative
-    chain orderings, the first ORDERS of them where given.
+    chain orderings, the first ORDERS of them where given; BUT_A_LEG: at last
+    without a leg that is shorter than what can be laid (`_route_chain_attempt`).
 
     Returns (leg_results, merged, se_terminals). On success leg_results is the
     (possibly empty) list of coupled legs, merged is their combined result (None
@@ -1075,17 +1103,24 @@ def _route_terminal_set(state, pair: DiffPairNet, pair_name: str,
     chains = candidate_terminal_chains(terminals)[:orders]
 
     def tries():
-        """the orders of the chain one by one, and where none is laid and a leg of one came too near a net still to come,
-        all once more on maps that hold those nets as the pair needs (_route_chain_attempt)"""
-        state.leg_refused = False
-        yield from ((chain, False) for chain in chains)
+        """the orders of the chain one by one; where none is laid and a leg of one came too near a net still to come,
+        all once more on maps that hold those nets as the pair needs (_route_chain_attempt); then those that ended at a leg
+        that asks for more than its due, the least of it first; and where none is laid whole, those that lacked a leg shorter
+        than what was laid of them, without that leg"""
+        state.leg_refused, state.all_but_a_leg, state.dear_orders = False, [], []
+        yield from ((chain, False, False, False) for chain in chains)
         if state.leg_refused:
-            yield from ((chain, True) for chain in chains)
-    for attempt, (chain, own_pitch) in enumerate(tries()):
+            yield from ((chain, True, False, False) for chain in chains)
+        yield from ((chain, own_pitch, True, False) for _more, chain, own_pitch in sorted(state.dear_orders, key=lambda q: q[0]))
+        if but_a_leg:
+            yield from ((chain, own_pitch, True, True) for chain, own_pitch in list(state.all_but_a_leg))
+    for attempt, (chain, own_pitch, dear, short) in enumerate(tries()):
         if attempt > 0:
-            print(f"  Trying alternative chain order ({attempt % len(chains) + 1}/{len(chains)}"
-                  f"{', further off the nets to come' if own_pitch else ''})...")
-        leg_results, se_terminals = _route_chain_attempt(state, pair, pair_name, chain, own_pitch)
+            print(f"  Trying alternative chain order ({chains.index(chain) + 1}/{len(chains)}"
+                  f"{', further off the nets to come' if own_pitch else ''}"
+                  f"{', a leg that asks for more than its due laid all the same' if dear and not short else ''}"
+                  f"{', a short leg without a coupled way left to single lines' if short else ''})...")
+        leg_results, se_terminals = _route_chain_attempt(state, pair, pair_name, chain, own_pitch, dear, short)
         if leg_results is not None:
             if not leg_results:
                 # Every leg was electrically short - nothing coupled to merge,
@@ -1147,18 +1182,28 @@ def _shut_in_at(result, config) -> list:
 
 
 def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
-                         chain: List[Tuple[Pad, Pad]], own_pitch: bool = False):
+                         chain: List[Tuple[Pad, Pad]], own_pitch: bool = False, dear: bool = False, but_a_leg: bool = False):
     """Route one chain ordering leg by leg.
 
     A leg is searched on a map that holds the pads and stubs of the nets still
     to come as for ONE track, half the pair's pitch nearer than the pair may
     come, and the gate its route passes sees exactly what is too near
     (`_connector_grazes_foreign_copper`). A leg refused there is asked for once
-    more on a map that holds them as the pair needs, with OWN_PITCH every leg is,
-    and the chain is laid only where it asks for no more than two single lines.
+    more on a map that holds them as the pair needs, with OWN_PITCH every leg is.
     Not on such maps from the first: their stamps are careful at a pad's
     corners, and with them alone the pairs of a crowded board ran side by side
     for 64 % of their way instead of 78.
+
+    A pair at any price is none: a leg that asks for much more track than two
+    single lines would is not laid (`_leg_asks`). (With the neighbours' ground kept
+    free one went 113 mm round for 55 straight, and its neighbour with it, where
+    two single lines took 60.) A leg without a way ends the attempt. Where it has
+    one that asks for no more than a change of layer over its due, the chain is
+    noted in `state.dear_orders`, to be laid so where no other order does better:
+    DEAR, such a leg takes the least dear of its ways. The chain is noted in
+    `state.all_but_a_leg` where what was laid of it is longer than the leg without
+    a way. BUT_A_LEG: such a leg is left to single lines, as one too short to
+    couple is, and the chain stays where more of it is laid than left.
 
     Returns (leg_results, se_terminals): leg_results is the list of coupled leg
     results (possibly empty if every leg was electrically short), se_terminals is
@@ -1170,6 +1215,7 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
     print("  Chain: " + " -> ".join(
         f"{t[0].component_ref}:{t[0].pad_number}/{t[1].pad_number}" for t in chain))
 
+    stood = {id(s) for s in pcb_data.segments if s.net_id in (pair.p_net_id, pair.n_net_id)}
     centers = [_terminal_center(t) for t in chain]
     leg_results = []
     se_terminals = []  # terminals whose leg is too short to couple -> single-ended
@@ -1177,6 +1223,7 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
     applied_swaps = []  # polarity pad swaps applied by this attempt's legs
     forced_dir_next = None  # forced source direction for the next leg (opposite
                             # side of the previous leg at the shared terminal)
+    laid_mm = left_mm = 0.0  # of two single lines each: the legs laid, and those without a way
 
     def rip_attempt():
         for committed in reversed(leg_results):
@@ -1218,7 +1265,7 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
         # swapped to B.Cu but the middle returned to the F.Cu pad). Fall back to the
         # pad only when a terminal has no stub (a bare pad).
         def _leg_endpoint(term):
-            stub_ep = _terminal_stub_endpoint(pcb_data, term, config)
+            stub_ep = _terminal_stub_endpoint(pcb_data, term, config, stood)
             return stub_ep if stub_ep is not None else _make_endpoint(term, config)
         endpoints = (_leg_endpoint(term_a), _leg_endpoint(term_b))
 
@@ -1285,6 +1332,16 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
             state.leg_refused |= bool(its)
             return bool(its)
 
+        least = None            # (the ways found of the leg that ask for too much, the least of them: how much, the way, whether a hybrid)
+
+        def asks(way, hybrid=False):
+            """why the leg is not laid by this WAY, which asks for too much; None where it does not"""
+            nonlocal least
+            over = _leg_asks(way, pair, term_a, term_b, config)
+            if over and over[1] and (least is None or over[0] < least[0]):
+                least = over[0], way, hybrid
+            return over and over[2]
+
         def why_none(result):
             """why the leg's route is none, None where it is one"""
             if not result or result.get('failed') or result.get('probe_blocked'):
@@ -1302,7 +1359,7 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                 # the partner's carried-through fanout stub (#215); no hybrid fallback
                 # here, so reject and let it go single-ended
                 return "P/N graze below clearance"
-            return "missing target direction" if result.get('target_base_dir') is None else None
+            return "missing target direction" if result.get('target_base_dir') is None else asks(result)
 
         def lay_leg(side):
             """(the leg's coupled route on a map built now, why it is none, that map), its ends turned as SIDE says"""
@@ -1331,8 +1388,8 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
             # can't launch a *coupled* pair from the pads (CK1's DDR3-bank escape),
             # but each net escapes individually and couples once clear; the coupled
             # middle shortens until reachable and the legs single-end the rest.
-            hyb_eps = (_terminal_stub_endpoint(pcb_data, term_a, config) or endpoints[0],
-                       _terminal_stub_endpoint(pcb_data, term_b, config) or endpoints[1])
+            hyb_eps = (_terminal_stub_endpoint(pcb_data, term_a, config, stood) or endpoints[0],
+                       _terminal_stub_endpoint(pcb_data, term_b, config, stood) or endpoints[1])
             # Only THIS leg's two terminals (term_a/term_b are (P pad, N pad)) must
             # connect -- the net's OTHER terminals are separate legs routed later, so
             # the hybrid's connectivity gate must not demand the whole net (#250).
@@ -1353,9 +1410,19 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                 if (hyb is not None and not hyb.get('failed') and
                         not _pn_tracks_cross(hyb.get('new_segments', []), pair.p_net_id, pair.n_net_id) and
                         not _crosses_committed_legs(hyb.get('new_segments', []), committed_segments)):
-                    return hyb
+                    too_much = asks(hyb, hybrid=True)
+                    if too_much:
+                        print(f"  Leg {i + 1} as a hybrid {too_much}: not laid")
+                    return None if too_much else hyb
                 return None
             hyb = hybrid_leg(obstacles)
+            if hyb is None and dear and least:
+                _more, way, hybrid = least
+                print(f"  Leg {i + 1} is laid all the same: {_leg_asks(way, pair, term_a, term_b, config)[2]}, and no order of the chain does better")
+                if hybrid:
+                    hyb = way
+                else:
+                    result, failed_reason = way, None
             if hyb is not None:
                 hyb = leave_ways_on(state, pair, config, hyb, lambda: hybrid_leg(leg_map()[0]))
                 print(f"  Leg {i + 1} via hybrid (coupled middle + single-ended escapes)")
@@ -1363,11 +1430,23 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                 add_route_to_pcb_data(pcb_data, hyb, debug_lines=config.debug_lines)
                 leg_results.append(hyb)
                 committed_segments.extend(hyb.get('new_segments', []))
+                laid_mm += _two_lines_mm(term_a, term_b)
+                forced_dir_next = None
+                continue
+        if failed_reason:
+            if but_a_leg:
+                print(f"  Leg {i + 1} left to single lines ({failed_reason})")
+                se_terminals.extend([chain[i], chain[i + 1]])
+                left_mm += _two_lines_mm(term_a, term_b)
                 forced_dir_next = None
                 continue
             print(f"  Leg {i + 1} FAILED ({failed_reason}) - "
                   f"ripping {len(leg_results)} committed leg(s)")
             rip_attempt()
+            if least:
+                state.dear_orders.append((least[0], chain, own_pitch))
+            if laid_mm > _two_lines_mm(term_a, term_b):
+                state.all_but_a_leg.append((chain, own_pitch))
             if state.chain_blocked is None:
                 cells = _shut_in_at(result, config)
                 state.chain_blocked = (cells, centers[i], centers[i + 1]) if cells else ()
@@ -1394,11 +1473,16 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
         add_route_to_pcb_data(pcb_data, result, debug_lines=config.debug_lines)
         leg_results.append(result)
         committed_segments.extend(result.get('new_segments', []))
+        laid_mm += _two_lines_mm(term_a, term_b)
 
         # Next leg must leave the shared terminal on the opposite side
         used_dir = result['target_base_dir']
         forced_dir_next = (-used_dir[0], -used_dir[1])
 
+    if left_mm > laid_mm:
+        print(f"  {left_mm:.1f} mm of the chain without a way, {laid_mm:.1f} with one - ripping {len(leg_results)} committed leg(s)")
+        rip_attempt()
+        return None, []
     if leg_results:
         # #444 chain-completion seam re-ask: every committed leg (pose,
         # hybrid, or relocated) gets the island-aware joint whole-
@@ -1428,13 +1512,6 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                   f"ripping {len(leg_results)} committed leg(s)")
             rip_attempt()
             return None, []
-    if own_pitch and leg_results:
-        # (a pair at any price is none: with the neighbours' ground kept free one went 113 mm round for 55 straight, and
-        # its neighbour with it, where two single lines took 60)
-        from diff_pair_custody import way_asked_mm
-        asked = way_asked_mm(state, pair_name, pair, dict.fromkeys((pair.p_net_id, pair.n_net_id), leg_results[-1]))
-        if asked > two_single_lines_mm(chain):
-            print(f"  The pair's way asks for {asked:.1f} mm, two single lines for {two_single_lines_mm(chain):.1f}: not laid")
-            rip_attempt()
-            return None, []
+        if left_mm:
+            leg_results[-1]['left_mm'] = left_mm        # (what `_room_for_chain` asks the whole chain for once more by)
     return leg_results, se_terminals

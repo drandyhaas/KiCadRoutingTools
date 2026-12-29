@@ -3453,12 +3453,10 @@ def is_ground_net_name(name: str) -> bool:
     """True if a net name is in the GND family (GND, /GND, GNDA, AGND, DGND,
     PGND, GND_D, GND1, ...); the sheet-path prefix is stripped first (#379).
 
-    KNOWN and deliberately not widened: this does NOT match `VSS`, while
-    `list_nets.find_power_nets` calls VSS ground. No tracked board names a net
-    `VSS*`, so the divergence is structurally untestable here -- and widening a
-    predicate five other call sites already depend on, to fix a case no fixture
-    can exercise, is how the "second copy drifts" lesson gets earned rather than
-    read. Consumers that care must say which spelling they mean.
+    A NAME alone, and not the answer to "is this net a ground of the board":
+    that is `list_nets.board_grounds`, which knows VSS, a ground that only the
+    parts' pins tell, and that `GND_DET` is a signal. This one knows none of the
+    three.
     """
     b = _gnd_base(name)
     return b.startswith('GND') or b in _GND_SUFFIX_NAMES
@@ -3568,9 +3566,10 @@ def resolve_gnd_net_id(pcb_data: PCBData,
 
     Returns ``(net_id, net_name)``, or ``(None, None)`` if no ground net is
     found. Priority: an explicit ``preferred_name`` (e.g. ``--gnd-via-net``: the
-    net of that name, else one ending in it, case ignored) > a 'GND' > the GND
-    family, picking the shortest family
-    name so a plain 'GND' beats 'GNDA'/'GNDD'. Among nets that end in one name
+    net of that name, else one ending in it, case ignored) > a 'GND' > the
+    shortest name of the board's grounds (`list_nets.board_grounds`, which every
+    step asks: VSS too, a ground told by the parts' pins where none is named one,
+    and no signal that only begins with GND). Among nets that end in one name
     the board's own is taken -- the least deep sheet path, then the most pads
     -- never a sheet's namesake by its net id: a sheet-local /Expansion/GND of
     two pads is a separate net, not the board's ground. net 0 (unconnected) is
@@ -3592,19 +3591,36 @@ def resolve_gnd_net_id(pcb_data: PCBData,
     exact = sorted(((nid, net) for nid, net in nets if _gnd_base(net.name) == 'GND'), key=rank)
     if exact:
         return exact[0][0], exact[0][1].name
-    fam = [(nid, net) for nid, net in nets if is_ground_net_name(net.name)]
+    fam = ground_net_ids(pcb_data)
     if fam:
-        fam.sort(key=lambda kv: (len(kv[1].name), kv[0]))
-        return fam[0][0], fam[0][1].name
+        return min(fam, key=lambda kv: (len(kv[1]), kv[0]))
     return None, None
 
 
-def _ground_family_net_ids(pcb_data: PCBData) -> List[Tuple[int, str]]:
-    """[(net_id, name)] of every ground-family net, deterministically ordered."""
+def ground_net_ids(pcb_data: PCBData) -> List[Tuple[int, str]]:
+    """[(net_id, name)] of the board's grounds (`list_nets.board_grounds`), deterministically ordered."""
+    from list_nets import board_grounds
+    names = board_grounds(pcb_data)
     fam = [(nid, net.name) for nid, net in pcb_data.nets.items()
-           if nid != 0 and net.name and is_ground_net_name(net.name)]
+           if nid != 0 and net.name in names]
     fam.sort(key=lambda kv: (len(kv[1]), kv[1], kv[0]))
     return fam
+
+
+def grounds_on_its_side(pcb_data: PCBData, net_id: int) -> Optional[List[int]]:
+    """The grounds a net may return to on a board whose barriers part it in
+    sides no current passes between (`domains`: an isolator, a relay, the mains
+    side of a supply): those of its own side, the largest first; [] for a side
+    that has none, and for a net that stands on no side (an earth's, the chassis').
+    None on a board of one side: any of its grounds."""
+    sides = getattr(pcb_data, '_board_sides', None)
+    if sides is None:
+        from domains import domains
+        sides = pcb_data._board_sides = domains(pcb_data)
+    if len(sides) < 2:
+        return None
+    k, ids = sides.at.get(net_id), {n.name: i for i, n in pcb_data.nets.items()}
+    return [] if k is None else [ids[g] for g in sides[k]['grounds'] if g in ids]
 
 
 def ground_domain_bridges(pcb_data: PCBData) -> List[Dict]:
@@ -3620,7 +3636,7 @@ def ground_domain_bridges(pcb_data: PCBData) -> List[Dict]:
     nets. Net ties are included via footprint.net_tie_groups. Returns
     [{'ref', 'net_ids'}].
     """
-    fam_ids = {nid for nid, _ in _ground_family_net_ids(pcb_data)}
+    fam_ids = {nid for nid, _ in ground_net_ids(pcb_data)}
     bridges = []
     for ref, fp in sorted(pcb_data.footprints.items()):
         if fp.dnp:
@@ -3643,7 +3659,7 @@ def resolve_ground_domains(pcb_data: PCBData) -> Dict[int, Set[str]]:
     designer built the split to separate, while connectivity and DRC both stay
     green.
 
-    Each ground-family net is a domain, seeded with the components that touch it.
+    Each ground of the board is a domain, seeded with the components that touch it.
     Bridge parts (see ground_domain_bridges) are excluded so a domain's membership
     does not leak across the split. A component touching two domains directly
     (not through a bridge) is left out of both -- it is genuinely ambiguous, and
@@ -3653,7 +3669,7 @@ def resolve_ground_domains(pcb_data: PCBData) -> Dict[int, Set[str]]:
     if cached is not None:
         return cached
 
-    fam = _ground_family_net_ids(pcb_data)
+    fam = ground_net_ids(pcb_data)
     bridge_refs = {b['ref'] for b in ground_domain_bridges(pcb_data)}
 
     touches: Dict[str, Set[int]] = {}
@@ -3681,29 +3697,34 @@ def resolve_return_net_id(pcb_data: PCBData, net_id: Optional[int] = None,
     has 0 or 1 ground domains (the overwhelmingly common case) or the caller
     passes `preferred_name` (--gnd-via-net still wins outright).
 
+    On a board that an isolator, a relay or the like parts in sides, only a
+    ground of the signal's own side: a return via of the other side's stands in
+    the gap the isolator was bought for. (None, None) where its side has none.
+
     With several ground domains, the signal's own endpoint components decide:
     the domain shared by the components its pads sit on. Ambiguous or unknown
-    falls back to the board-global answer, so behaviour never gets worse than
-    before -- it just stops being confidently wrong on the boards where grounding
-    matters most.
+    falls back to the board-global answer, or to the largest ground of its side.
     """
     if preferred_name:
         return resolve_gnd_net_id(pcb_data, preferred_name)
 
-    domains = resolve_ground_domains(pcb_data)
-    if net_id is None or len([d for d in domains if domains[d]]) < 2:
-        return resolve_gnd_net_id(pcb_data)
+    main, domains = resolve_gnd_net_id(pcb_data), resolve_ground_domains(pcb_data)
+    if net_id is None:
+        return main
+    named = lambda nid: (nid, pcb_data.nets[nid].name)   # noqa: E731
+    own = grounds_on_its_side(pcb_data, net_id)
+    if own is not None:
+        if not own:
+            return None, None
+        domains = {nid: refs for nid, refs in domains.items() if nid in own}
+        main = main if main[0] in own else named(own[0])
+    if len([d for d in domains if domains[d]]) < 2:
+        return main
 
     refs = {p.component_ref for p in pcb_data.pads_by_net.get(net_id, ()) or ()
             if p.component_ref}
-    if not refs:
-        return resolve_gnd_net_id(pcb_data)
-
     hits = [nid for nid, members in sorted(domains.items()) if refs & members]
-    if len(hits) == 1:
-        net = pcb_data.nets.get(hits[0])
-        return hits[0], (net.name if net else None)
-    return resolve_gnd_net_id(pcb_data)
+    return named(hits[0]) if len(hits) == 1 else main
 
 
 def return_net_ids(pcb_data: PCBData, gnd_net_id: Optional[int]) -> List[int]:
@@ -3741,8 +3762,8 @@ def describe_ground_domains(pcb_data: PCBData,
                       (", ..." if len(bridges) > 4 else "") + ".")
     return (f"NOTE: {len(domains)} ground domains found: {'; '.join(parts)}."
             f"{bridge_txt} Return vias are matched to each signal's own domain "
-            f"from its endpoint components; pass --gnd-via-net to force one net "
-            f"for the whole board.")
+            f"from its endpoint components, on its own side of the board's barriers; "
+            f"pass --gnd-via-net to force one net for the whole board.")
 
 
 def gnd_candidate_names(pcb_data: PCBData) -> List[str]:
@@ -4041,11 +4062,16 @@ def board_class_pairs(pcb_path: str, net_names: Iterable[str], design_rules=None
 
 def find_differential_pairs(pcb_data: PCBData, patterns: List[str]) -> Dict[str, DiffPairNet]:
     """
-    Find all differential pairs in the PCB matching the given glob patterns.
+    The differential pairs of the board (board_pairs.board_pairs) that match
+    the given glob patterns.
 
     A pair is selected when *either* half matches the patterns (see
     matches_diff_pair_patterns), so '*_P', '*_N', or an explicit base name all
     pull in the complete pair.
+
+    A couple of nets that is no pair for all its names (`board_pairs(..).none`:
+    the poles of a supply) is selected only where a pattern IS the name of one
+    of its nets or its base: whoever writes that wants the two laid as a pair.
 
     Args:
         pcb_data: PCB data with net information
@@ -4054,65 +4080,44 @@ def find_differential_pairs(pcb_data: PCBData, patterns: List[str]) -> Dict[str,
     Returns:
         Dict mapping base_name to DiffPair with complete P/N pairs
     """
-    # Key by (base_name, suffix style) so nets only pair within the same naming
-    # convention (e.g. /CLK+ pairs with /CLK-, never with an unrelated /CLK_N)
-    pairs: Dict[Tuple[str, str], DiffPairNet] = {}
-    matched_keys: Set[Tuple[str, str]] = set()
-
-    # Collect all diff-pair halves, regardless of pattern, so a pattern that
-    # only catches one half can still pull in its sibling below.
-    halves = []
+    from board_pairs import board_pairs
+    its = board_pairs(pcb_data)
+    ids: Dict[str, int] = {}
     for net_id, net in pcb_data.nets.items():
-        net_name = net.name
-        if not net_name or net_id == 0:
-            continue
-
-        # Try to extract diff pair info
-        result = extract_diff_pair_base(net_name)
-        if result is None:
-            continue
-
-        base_name, is_p, style = result
-        key = (base_name, style)
-
-        if key not in pairs:
-            pairs[key] = DiffPairNet(base_name=base_name)
-
-        if is_p:
-            pairs[key].p_net_id = net_id
-            pairs[key].p_net_name = net_name
-        else:
-            pairs[key].n_net_id = net_id
-            pairs[key].n_net_name = net_name
-        halves.append((net_name, base_name, key))
-
+        if net.name and net_id:
+            ids[net.name] = net_id
     # (a literal naming a net or a pair's base names that one: named_net)
     net_names = board_net_names(pcb_data)
-    bases = {k[0] for k in pairs}
-    for net_name, base_name, key in halves:
-        if matches_diff_pair_patterns(net_name, base_name, patterns, net_names, bases):
-            matched_keys.add(key)
+    bases = {q.base for q in (*its.pairs, *its.none)}
+    out: Dict[str, DiffPairNet] = {}
+    for q in (*its.pairs, *(q for q in its.none if names_its_nets(q, patterns))):
+        if any(matches_diff_pair_patterns(name, q.base, patterns, net_names, bases) for name in (q.p, q.n)):
+            # (the suffix style tells two apart in the unlikely case that two conventions share a base name)
+            name = q.base if q.base not in out else f"{q.base}({extract_diff_pair_base(q.p)[2]})"
+            out[name] = DiffPairNet(base_name=q.base, p_net_id=ids[q.p], n_net_id=ids[q.n], p_net_name=q.p, n_net_name=q.n)
+    return out
 
-    # Filter to only complete pairs whose key was matched, keyed by base name
-    # (disambiguate with the suffix style in the unlikely case two conventions
-    # share a base name)
-    complete_pairs: Dict[str, DiffPairNet] = {}
-    for key, pair in pairs.items():
-        if key not in matched_keys:
-            continue
-        if not pair.is_complete:
-            continue
-        base_name, style = key
-        name = base_name if base_name not in complete_pairs else f"{base_name}({style})"
-        complete_pairs[name] = pair
 
-    return complete_pairs
+def names_its_nets(couple, patterns: Iterable[str]) -> bool:
+    """whether one of PATTERNS is no glob but the name of a net of the COUPLE (a board_pairs.BoardPair), or its base, with its sheet's path or without"""
+    given = {_GLOB_ESCAPE.sub(r'\1', p) for p in patterns}
+    return any(name in given or name.rsplit('/', 1)[-1] in given for name in (couple.p, couple.n, couple.base))
+
+
+def expand_pair_patterns(pcb_data: PCBData, patterns: List[str]) -> Tuple[List[str], List]:
+    """(the nets that PATTERNS select for the pair step, the couples left out): expand_net_patterns's, less the two nets of each couple that is no pair for
+    all its names (board_pairs) and that no pattern names itself"""
+    from board_pairs import board_pairs
+    names = expand_net_patterns(pcb_data, list(patterns))
+    out = [q for q in board_pairs(pcb_data).none if {q.p, q.n} & set(names) and not names_its_nets(q, patterns)]
+    lines = {name for q in out for name in (q.p, q.n)}
+    return [name for name in names if name not in lines], out
 
 
 def diff_pairs_selected(pcb_data: PCBData, patterns: List[str]) -> Dict[str, DiffPairNet]:
     """The complete pairs a route_diff.py --nets list PATTERNS selects, as
     route_diff selects them: the patterns expanded to the board's nets
-    (expand_net_patterns, which passes a pair's base name through), each net
+    (expand_pair_patterns, which passes a pair's base name through), each net
     handed on as a literal (literal_net_pattern), and the pairs found from
     those (find_differential_pairs). So a literal that is one net's or one
     pair's own name selects that net's or that pair's alone (named_net). The
@@ -4121,7 +4126,7 @@ def diff_pairs_selected(pcb_data: PCBData, patterns: List[str]) -> Dict[str, Dif
     import contextlib
     import io as _io
     with contextlib.redirect_stdout(_io.StringIO()):
-        names = expand_net_patterns(pcb_data, list(patterns))
+        names, _none = expand_pair_patterns(pcb_data, list(patterns))
     return find_differential_pairs(pcb_data, [literal_net_pattern(n) for n in names])
 
 
@@ -4195,8 +4200,8 @@ def _pair_rename(p: str, n: str, start: int, end: int, taken) -> Tuple[str, ...]
 
 
 def near_miss_diff_pairs(pcb_data: PCBData) -> List[Dict]:
-    """The pairs of a board that route_diff does not make, because the names of
-    their nets follow none of its conventions (`extract_diff_pair_base`):
+    """The pairs of a board that their names and their pins tell together, the
+    names alone not (they follow no convention of `extract_diff_pair_base`):
     [{'p', 'n', 'at': (part, pin of p, pin of n), 'rename': {old: new}}], by
     name; 'rename' {} where no free name was found (`_pair_rename`).
 
@@ -4247,9 +4252,10 @@ def kicad_only_pairs(pcb_data: PCBData) -> List[Tuple[str, str]]:
     (`design_rules.match_dp_suffix`) and route_diff does not: a number right
     behind the sign ('GP12' / 'GN12', 'GPIO-P1' / 'GPIO-N1'). Nothing is said
     of whether they are pairs: of 128 on seven boards the designers drew 72 as
-    such. Those that `near_miss_diff_pairs` tells by their pins are left out."""
+    such. Those that something else tells (`board_pairs`) are left out."""
+    from board_pairs import board_pairs
     from design_rules import match_dp_suffix
-    told = {miss['p'] for miss in near_miss_diff_pairs(pcb_data)}
+    told = {q.p for q in board_pairs(pcb_data).pairs}
     names = {net.name for i, net in pcb_data.nets.items() if net.name and len(pcb_data.pads_by_net.get(i, ())) > 1}
     by_number = lambda name: [int(t) if t.isdigit() else t for t in re.split(r'([0-9]+)', name)]      # noqa: E731
     its = ((name, match_dp_suffix(name)[:2]) for name in sorted(names - told, key=by_number))
@@ -4257,15 +4263,15 @@ def kicad_only_pairs(pcb_data: PCBData) -> List[Tuple[str, str]]:
 
 
 def near_miss_text(miss: Dict) -> str:
-    """One near-miss pair in words: where it is, and the labels that would make it
-    one (a sheet's path is no part of a label)"""
+    """One near-miss pair in words: where it is, and the labels by which KiCad's own
+    router would see it too (a sheet's path is no part of a label)"""
     ref, *pins = miss['at']
-    text = (f"{miss['p']} and {miss['n']} go to the pins {pins[0]} and {pins[1]} of {ref}, but their "
-            f"names make no pair of them, so each is routed as a single line")
-    if not miss['rename']:
+    text = f"{miss['p']} and {miss['n']} go to the pins {pins[0]} and {pins[1]} of {ref}"
+    new = [miss['rename'].get(miss[k], miss[k]) for k in 'pn']
+    if _kicad_pairs(miss['p'], miss['n']) or not _kicad_pairs(*new):
         return text
-    labels = [miss['rename'].get(miss[k], miss[k]).rsplit('/', 1)[-1] for k in 'pn']
-    return f"{text}; labelled {labels[0]} and {labels[1]} in the schematic they are one"
+    labels = [name.rsplit('/', 1)[-1] for name in new]
+    return f"{text}; KiCad's own router does not see that they are a pair: labelled {labels[0]} and {labels[1]} in the schematic it would"
 
 
 def find_single_ended_nets(

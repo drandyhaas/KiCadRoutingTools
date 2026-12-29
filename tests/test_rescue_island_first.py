@@ -23,6 +23,10 @@ Rescue level (net_rescue.rescue_failed_nets on a pad walled in a corridor closed
 4. every rung's route call is island-first, the net is left unchanged as before, and the rescue's searches take
    fewer iterations than the same rescue with island_first off.
 
+5. a search over the ground of other routes that is only priced (GridRouteConfig.priced_ground, set by net_rescue._price_lifted) asks
+   the first side's whole search after the cheapest turns: in the scenes 1, 2 and 3 it gives the same answer; where there is a
+   way it takes fewer steps, and where there is none no search is run twice.
+
 Checks 1 and 4 fail on a tree without island_first, 1b on one that asks the side with fewer seeds for its whole budget
 first, and 3 on one whose island search aims at the other side's seeds alone; 2 and 3c are controls.
 """
@@ -77,8 +81,9 @@ def ring(obs, x0, y0, x1, y1, door=None):
                     obs.add_blocked_cell(x, y, L)
 
 
-def probe(obs, src, tgt, island_first, margin=0.0):
+def probe(obs, src, tgt, island_first, margin=0.0, priced=False):
     c = config(island_first)
+    c.priced_ground = priced
     router = GridRouter(via_cost=c.via_cost_units(), h_weight=c.heuristic_weight,
                         layer_costs=c.get_layer_costs())
     with contextlib.redirect_stdout(io.StringIO()):
@@ -138,6 +143,22 @@ def grid_checks():
           p is None and it < BUDGET, f'{it} iterations')
 
 
+def priced_checks():
+    room, small, door = GridObstacleMap(2), GridObstacleMap(2), GridObstacleMap(2)
+    for obs in (room, door):
+        ring(obs, -120, -120, 120, 120)
+    ring(room, 48, -12, 72, 12)
+    ring(door, 48, -12, 72, 12, door=(72, 0, 0))
+    ring(small, -24, -24, 24, 24)
+    small.add_blocked_cell(-17, 0, 0)
+    scenes = [('1', room, (-60, 0, 0), (60, 0, 0), 0.0), ('2', door, (-60, 0, 0), (60, 0, 0), 0.0), ('3', small, (-18, 0, 0), (18, 0, 0), [1.5, 1.5])]
+    for name, obs, a, b, m in scenes:
+        got = {k: probe(obs, [a], [b], True, m, priced=k) for k in (False, True)}
+        check(f'5. priced ground, scene {name}: the same answer', got[True][0] == got[False][0] and got[True][4] == got[False][4], [g[0] is not None for g in got.values()])
+        if name == '2':
+            check('5. ...in fewer steps where there is a way', got[True][0] is not None and got[True][1] < got[False][1], (got[True][1], got[False][1]))
+
+
 def rescue_checks():
     import test_rescue_fit_window as fw
     calls = []
@@ -173,6 +194,7 @@ def rescue_checks():
 
 def main():
     grid_checks()
+    priced_checks()
     rescue_checks()
     print(f"{N[0] - len(BAD)}/{N[0]} checks passed")
     return 1 if BAD else 0

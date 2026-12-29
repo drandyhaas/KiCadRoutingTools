@@ -123,12 +123,7 @@ try:
                              (0.005, False, 'b. a via with 0.005 mm to spare: FREE'),
                              (-0.005, True, 'c. a via 0.005 mm too wide: CAGED')):
         via = 2 * (ROOM - spare)
-        grid = rb._on_route_grid
-        rb._on_route_grid = lambda a_, b_, r_, t_, v_, caged, args: caged      # (the raster's verdict alone)
-        try:
-            got = bool(rb._far_caged(a, [ball], (TRACK, via, CLEAR), to)[0])
-        finally:
-            rb._on_route_grid = grid
+        got = bool(rb._far_caged(a, [ball], (TRACK, via, CLEAR), to, grid=False)[0])            # (the raster's verdict alone)
         check(f'1{why} (via {via:.4f})', got == want, got)
     rung = (TRACK, 2 * (ROOM - 0.018), CLEAR)
     pcb, ball, a, to = crop_of(CX + 0.05, CY + 0.05)

@@ -9,10 +9,13 @@ from __future__ import annotations
 from typing import List, Tuple, Dict, Set, Optional
 from dataclasses import dataclass, field
 import copy
+import functools
 import math
+from collections import OrderedDict
+from operator import attrgetter
 import numpy as np
 
-from kicad_parser import PCBData
+from kicad_parser import PCBData, pad_is_bare_hole
 from routing_config import GridRouteConfig, GridCoord, extra_on_layer
 import routing_defaults as defaults
 from routing_utils import build_layer_map, iter_pad_blocked_cells, \
@@ -595,19 +598,45 @@ def expand_via_spans(spans: "np.ndarray") -> "np.ndarray":
     return out
 
 
-def _unique_rows(arr: np.ndarray) -> np.ndarray:
-    """Row-deduplicate an int32 (N,2) or (N,3) cell array.
+#: Rows marked at a time, and rows a net's cells may come to before those there are marked (_Rows): both bound the memory, no cell hangs on either
+_ROWS_AT_A_TIME = 1 << 22
+_ROWS_BEFORE_MARKING = 1 << 24
+
+
+class _Rows(list):
+    """The arrays of cells a net blocks, as its copper's stamps come to them: put together to one each time they are many, for a
+    supply's pads lie side by side and block the same cells -- 90 million rows on one board where 17 million cells were left of them
+    (the pair step's peak 8.9 GB as they were put together at the end, 6.1 so)."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows, self.most = 0, _ROWS_BEFORE_MARKING
+
+    def append(self, arr):
+        super().append(arr)
+        self.rows += len(arr)
+        if self.rows > self.most:
+            self[:] = [_unique_rows(*self)]
+            self.rows = len(self[0])
+            self.most = max(_ROWS_BEFORE_MARKING, 2 * self.rows)
+
+
+def _unique_rows(*arrs: np.ndarray) -> np.ndarray:
+    """Row-deduplicate an int32 (N,2) or (N,3) cell array, or several together.
 
     Equivalent to np.unique(arr, axis=0) except for row order, which callers
     must not rely on (these are unordered cell sets). np.unique(axis=0) sorts
     rows as void records, which dominated routing time at fine grid steps;
     marking cells in a bounding-box bitmap dedupes without sorting at all.
+    Several arrays, and a long one piece by piece, are marked one after the
+    other: put together first they stood in memory four times over.
     """
-    mins = arr.min(axis=0)
-    rel = arr - mins  # stays int32; ravel_multi_index widens internally
-    dims = (rel.max(axis=0) + 1).astype(np.int64)
+    arrs = [a for a in arrs if len(a)] or arrs[:1]
+    mins = np.min([a.min(axis=0) for a in arrs], axis=0)
+    dims = (np.max([a.max(axis=0) for a in arrs], axis=0) - mins + 1).astype(np.int64)
     total = int(np.prod(dims))
     if total > _BITMAP_DEDUPE_MAX_CELLS:
+        arr = np.concatenate(arrs)
         # Sparse outlier (huge extent): pack rows into scalar int64 keys so
         # np.unique sorts scalars instead of void records.
         a = arr.astype(np.int64)
@@ -617,9 +646,11 @@ def _unique_rows(arr: np.ndarray) -> np.ndarray:
         _, idx = np.unique(key, return_index=True)
         return arr[idx]
     seen = np.zeros(total, dtype=bool)
-    seen[np.ravel_multi_index(rel.T, dims)] = True
+    for arr in arrs:
+        for k in range(0, len(arr), _ROWS_AT_A_TIME):
+            seen[np.ravel_multi_index((arr[k:k + _ROWS_AT_A_TIME] - mins).T, dims)] = True
     uniq = np.flatnonzero(seen)
-    out = np.empty((len(uniq), arr.shape[1]), dtype=arr.dtype)
+    out = np.empty((len(uniq), arrs[0].shape[1]), dtype=arrs[0].dtype)
     for i, col in enumerate(np.unravel_index(uniq, dims)):
         out[:, i] = col + mins[i]
     return out
@@ -938,8 +969,8 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
 
     # Collect cell arrays; deduplicated with np.unique at the end (same
     # unique-cell semantics as the per-cell sets this replaces)
-    blocked_cells_set: List["np.ndarray"] = []
-    blocked_vias_set: List["np.ndarray"] = []
+    blocked_cells_set: List["np.ndarray"] = _Rows()
+    blocked_vias_set: List["np.ndarray"] = _Rows()
     # #815: segment keep-outs accumulate here in SPAN form; pads and vias stay
     # in the cell lists above (they come from integer offset tables, not the
     # capsule memo, so spans buy nothing there).
@@ -1108,12 +1139,12 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
     # Concatenate and deduplicate (the Rust map refcounts batch adds, so
     # each cell must appear once per net - same as the old set semantics)
     if blocked_cells_set:
-        blocked_cells_arr = _unique_rows(np.concatenate(blocked_cells_set))
+        blocked_cells_arr = _unique_rows(*blocked_cells_set)
     else:
         blocked_cells_arr = np.empty((0, 3), dtype=np.int32)
 
     if blocked_vias_set:
-        blocked_vias_arr = _unique_rows(np.concatenate(blocked_vias_set))
+        blocked_vias_arr = _unique_rows(*blocked_vias_set)
     else:
         blocked_vias_arr = np.empty((0, 2), dtype=np.int32)
 
@@ -1158,7 +1189,7 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
             if len(_sd.blocked_via_spans):
                 _small_cells.append(expand_via_spans(_sd.blocked_via_spans))
             _small_cat = [a for a in _small_cells if len(a)]
-            data.blocked_vias_small = (_unique_rows(np.concatenate(_small_cat))
+            data.blocked_vias_small = (_unique_rows(*_small_cat)
                                        if _small_cat
                                        else np.empty((0, 2), dtype=np.int32))
         # #530 decision 4: one more pass per distinct per-net via geometry, so
@@ -1179,7 +1210,7 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
             if len(_rd.blocked_via_spans):
                 _cells.append(expand_via_spans(_rd.blocked_via_spans))
             _cat = [a for a in _cells if len(a)]
-            data.blocked_vias_rungs[_r] = (_unique_rows(np.concatenate(_cat)) if _cat
+            data.blocked_vias_rungs[_r] = (_unique_rows(*_cat) if _cat
                                            else np.empty((0, 2), dtype=np.int32))
     if not _small_pass:
         # A STABLE identity for every cache object, armed or not. id() cannot
@@ -1303,14 +1334,42 @@ def overlaid_cells(obstacles, pcb_data: PCBData, net_id: int, config: GridRouteC
     return [a for a in out if len(a)]
 
 
-def open_overlaid_cells(obstacles, rows: List["np.ndarray"]) -> None:
+def cells_about(cells: "np.ndarray", more: float) -> "np.ndarray":
+    """The cells [(x, y)] no farther than `more` cells from one of `cells`, with these; none where that is less than one cell."""
+    n = int(more + 1e-6)
+    if not n or not len(cells):
+        return np.empty((0, 2), dtype=np.int32)
+    at0 = cells.min(axis=0) - n
+    H, W = cells.max(axis=0) - at0 + n + 1
+    runs, near, col = np.zeros((H, W + 1), dtype=np.int32), np.zeros((H, W), dtype=bool), np.arange(W)
+    runs[cells[:, 0] - at0[0], cells[:, 1] - at0[1] + 1] = 1
+    runs = np.cumsum(runs, axis=1)
+    for d in range(-n, n + 1):              # (line by line: as far along it as the circle is wide there)
+        k = int(math.sqrt(max(more * more - d * d, 0.0)) + 1e-6)
+        wide = runs[:, np.minimum(col + k + 1, W)] > runs[:, np.maximum(col - k, 0)]
+        near[max(d, 0):H + min(d, 0)] |= wide[max(-d, 0):H - max(d, 0)]
+    return (np.argwhere(near) + at0).astype(np.int32)
+
+
+def open_overlaid_cells(obstacles, rows: List["np.ndarray"], margins=()) -> None:
     """Take `rows` (`overlaid_cells`) off the map, at the price that leads a
-    track out of the foreign pad the shortest way, not across it."""
+    track out of the foreign pad the shortest way, not across it.
+
+    `margins`: how much wider the net's track is than the one the pad is stamped
+    for, in cells on each layer (`config.track_margins_for_net`). A search keeps
+    such a net that far from what is shut, and with the pad off the map from
+    nothing: a line of 0.145 mm ran along the pad 0.022 mm too near, where one
+    of the run's 0.1 mm just clears it. So the cells that near cost the same."""
+    if not rows:
+        return
     for cells in rows:
         obstacles.remove_blocked_cells_batch(cells)
-        obstacles.set_layer_proximity_batch(np.column_stack(
-            [cells[:, 2], cells[:, 0], cells[:, 1],
-             np.full(len(cells), int(1000 * defaults.OVERLAID_PAD_COST))]).astype(np.int32))
+    dear = np.concatenate([np.asarray(a)[:, :3] for a in rows])
+    about = [cells_about(dear[dear[:, 2] == li, :2], more) for li, more in enumerate(margins)]
+    dear = np.concatenate([dear] + [np.column_stack([a, np.full(len(a), li)]) for li, a in enumerate(about)])
+    obstacles.set_layer_proximity_batch(np.column_stack(
+        [dear[:, 2], dear[:, 0], dear[:, 1],
+         np.full(len(dear), int(1000 * defaults.OVERLAID_PAD_COST))]).astype(np.int32))
 
 
 def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
@@ -1576,6 +1635,119 @@ def build_working_obstacle_map(base_obstacles: GridObstacleMap,
     for net_id, cache_data in net_obstacles_cache.items():
         add_net_obstacles_from_cache(working, cache_data)
     return working
+
+
+#: how many cells `class_rest` keeps for a board (12 bytes each at most)
+_REST_KEPT = 16_000_000
+_VIA_AT = attrgetter('x', 'y', 'size', 'drill', 'layers')
+_SEG_AT = attrgetter('start_x', 'start_y', 'end_x', 'end_y', 'width', 'layer')
+
+
+#: [(map, nets)]: the maps `class_rest` is closed in at the moment
+_CLOSED = []
+
+
+def block_class_rest(obstacles, pcb_data: PCBData, net_ids, config: GridRouteConfig) -> list:
+    """`class_rest` closed in `obstacles`: the calls that take each off again,
+    none where a route that holds these nets has closed it in this map already
+    (a pair's, round its legs'). A map of another via size that holds nothing
+    yet is left alone: the search then reads the run's own, and with this in it
+    alone it would read nothing else (#1070, populated_via_rungs)."""
+    nets = frozenset(net_ids)
+    if any(m is obstacles and nets <= held for m, held in _CLOSED):
+        return []
+    back = []
+    for data in class_rest(pcb_data, nets, config):
+        if not back:
+            from obstacle_map import populated_via_rungs
+            on = set(populated_via_rungs(obstacles))
+            _CLOSED.append((obstacles, nets))
+            back.append(_CLOSED.pop)
+        if not on.issuperset(data.blocked_vias_rungs):
+            data = copy.copy(data)
+            data.blocked_vias_rungs = {r: v for r, v in data.blocked_vias_rungs.items() if r in on}
+            if 1 not in on:
+                data.blocked_vias_small = data.blocked_vias[:0]
+        add_net_obstacles_from_cache(obstacles, data)
+        back.append(functools.partial(remove_net_obstacles_from_cache, obstacles, data))
+    return back
+
+
+def class_rest(pcb_data: PCBData, net_ids, config: GridRouteConfig) -> List[NetObstacleData]:
+    """WHAT NETS WHOSE CLASS ASKS MORE KEEP FROM OTHER NETS BEYOND THE SHARED
+    MAP, while they route: the copper of every other net at their own clearance,
+    as `add_net_obstacles_from_cache` takes it. [] for nets that ask no more than
+    the map holds already (`GridRouteConfig.classes_net_by_net`), which is every
+    net on a board of one class.
+
+    KiCad keeps two nets apart by the larger of their classes' clearances. The
+    shared map holds what every routed net keeps, and each net's copper at its
+    own class; so a net at a high voltage sees all others at its distance, they
+    see it at that, and two others nothing of it.
+
+    The copper is the board's as it stands at this call, that in flight
+    included. Left at the shared value: a pad the board ties to these nets or
+    lays theirs on (PCBData.net_tie_exempt_pad_ids, overlaid_pads), and a drawn
+    shape that is open to them (check_drc.graphic_open_nets) -- the map opens
+    those to the net by what it stamped for them; and a hole with no copper
+    round it, which is kept off by the hole's distance (#2304). What one net's
+    copper closes is kept by that copper itself, for the board and the windows
+    cut from it ask of the same tracks again and again."""
+    mine = {int(n) for n in net_ids if n}
+    if not getattr(config, 'classes_net_by_net', False) or not mine:
+        return []
+    # (a centreline map's settings, net_keepouts.centerline_config: the pair's reach is no clearance)
+    extra = getattr(config, 'edge_extra_clearance', 0.0) or 0.0
+    plain = config
+    if extra:
+        plain = copy.copy(config)
+        plain.clearance, plain.edge_extra_clearance = config.clearance - float(extra), 0.0
+    # (what the maps hold is what the run's own settings say, not those of a route already under way for these nets: `for_nets`)
+    own = max(plain.net_clearances.get(n, plain.clearance) for n in mine)
+    if own <= plain.shared_config().net_clearance_floor + 1e-9:
+        return []
+    cfg, given = copy.copy(plain), set()
+    cfg.net_clearance_floor = own
+    for n in mine:
+        given |= set(pcb_data.net_tie_exempt_pad_ids(n) or ())
+        given |= {id(theirs) for _ours, theirs in (pcb_data.overlaid_pads(n) or {}).values()}
+    items = _index_net_items(pcb_data)
+    for segs, vias in getattr(pcb_data, '_inflight_copper', None) or ():
+        for s in segs:
+            items.setdefault(s.net_id, _NetItems()).segments.append(s)
+        for v in vias:
+            items.setdefault(v.net_id, _NetItems()).vias.append(v)
+    from check_drc import graphic_open_nets
+    opened = graphic_open_nets(pcb_data)
+    kept = pcb_data.__dict__.setdefault('_class_rest_kept', OrderedDict())
+    geometry = (own, float(extra), tuple(sorted((getattr(extra, 'by_layer', None) or {}).items())), cfg.clearance, cfg.grid_step, cfg.via_size,
+                cfg.via_drill, tuple(cfg.layers), tuple(cfg.route_reserve_width(l) for l in cfg.layers), tuple(via_rungs(cfg, pcb_data)),
+                id(cfg.scoped_clearance), id(getattr(cfg, 'hole_rules', None)), id(getattr(cfg, 'area_clearance', None)))
+    out = []
+    for o in sorted({0, *pcb_data.nets, *items}):
+        if o in mine or cfg.net_clearances.get(o, cfg.clearance) >= own - 1e-9:
+            continue
+        its = items.get(o) or _NetItems()
+        segs = [s for s in its.segments if not (getattr(s, 'graphic', False) and mine & set(opened.get(id(s), ())))]
+        pads = [p for p in pcb_data.pads_by_net.get(o, ()) if id(p) not in given and not pad_is_bare_hole(p)]
+        if not (segs or its.vias or pads):
+            continue
+        key = geometry, o, tuple(map(_SEG_AT, segs)), tuple((*_VIA_AT(v)[:4], *(v.layers or ())) for v in its.vias), tuple(map(id, pads))
+        data = kept.pop(key, None)
+        if data is None:
+            view, some = copy.copy(pcb_data), _NetItems()
+            view.pads_by_net, some.segments, some.vias, some.filled = {o: pads}, segs, its.vias, [
+                sh for sh in its.filled if not any(mine & set(opened.get(id(g), ())) for g in sh.members)]
+            data = precompute_net_obstacles(view, o, cfg, extra, _items=some)
+            data.held = [pads, sum(len(a) for a in (data.blocked_cells, data.blocked_vias, data.blocked_cell_spans, data.blocked_via_spans))]
+            size = kept.setdefault('cells', 0)
+            kept['cells'] = size + data.held[1]
+        kept[key] = data
+        out.append(data)
+    while kept.get('cells', 0) > _REST_KEPT and len(kept) > len(out) + 1:      # (the longest unasked first)
+        old = next(k for k in kept if k != 'cells')
+        kept['cells'] -= kept.pop(old).held[1]
+    return out
 
 
 def update_net_obstacles_after_routing(pcb_data, net_id: int, result: Dict,

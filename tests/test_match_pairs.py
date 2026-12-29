@@ -77,6 +77,7 @@ def the_names(_td):
             ('PCIe', ['/PCIE_TX0_P', '/PCIE_TX0_N']), ('PCIe', ['/M.2/PERp1', '/M.2/PERn1']), ('PCIe', ['A', 'B'], ['PETp0', 'PETn0']), ('USB 3', ['/USB3_SSTX_P', '/USB3_SSTX_N']),
             ('USB 3', ['/SS_RX1+', '/SS_RX1-']), ('SATA', ['X1', 'X2'], (), ['SATA_7pin']), ('HDMI, DVI or DisplayPort', ['TMDS_D0+', 'TMDS_D0-']), ('MIPI', ['CSI0_CLK_P', 'CSI0_CLK_N']),
             ('LVDS', ['LVDS_TX1_P', 'LVDS_TX1_N']), ('Ethernet', ['/ETH_TXP', '/ETH_TXN']), ("a memory's strobe or clock", ['DDR_DQS0_P', 'DDR_DQS0_N']), ('a clock', ['REFCLK_P', 'REFCLK_N']),
+            ('a clock', ['/SPICLK_P', '/SPICLK_N']), (None, ['Net-(U1-GPIO20{slash}CLK_OUT1{slash}USB_D+)', 'Net-(U1-GPIO19{slash}CLK_OUT2{slash}USB_D-)']),
             (None, ['USB_D+', 'USB_D-']), (None, ['/SS0_D+', '/SS0_D-'], ['USB3-0-DP', 'USB3-0-DM']), ('USB 3', ['/USB_SS_RXP', '/USB_SS_RXN']), (None, ['/USB2_DP', '/USB2_DM']), (None, ['CANH', 'CANL']), (None, ['CAN_TX_P', 'CAN_TX_N']), (None, ['RS485_A', 'RS485_B']), (None, ['I2S_CLK_P', 'I2S_CLK_N']),
             (None, ['IN+', 'IN-']), (None, ['Net-(U1-IO12)', 'Net-(U1-IO13)'], ['IO12/MIPI_CLKP', 'GPIO13/PCIE_TXN'])):
         got = link_of(*its)

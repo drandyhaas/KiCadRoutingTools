@@ -85,7 +85,7 @@ check('5. the move is asked only of a run with a pitch of slack',
       'if passage_slack(e_[0], pk) < SHORTER:' in body and 'SHORTER = P_MIN' in SRC, True)
 check('5. ...of each end run of a passage, the copper it stands next to there',
       'for e_, rg_ in ((lst[0], pk[1]), (lst[-1], pk[2])):' in body
-      and 'jump_run(pk, e_, rg_, on, gain=SHORTER, x0=x0, now=now)' in body, True)
+      and 'jump_run(pk, e_, rg_, on, gain=SHORTER, stand=stand, now=now)' in body, True)
 i_j = SRC.index('def jump_run(')
 jump = SRC[i_j:SRC.index('def jump_edges():')]
 check('5. ...a way kept only where it leaves the run that much shorter',

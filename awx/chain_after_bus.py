@@ -103,7 +103,7 @@ def grade(board, out_json, baseline=None):
     kc_copper_preexisting) and left out of kc_copper -- the corpus grader's baseline subtraction: a pad placed
     inside the board's edge rule is no routing step's"""
     from check_connected import run_connectivity_check
-    from kicad_oracle import find_kicad_cli
+    from kicad_oracle import find_kicad_cli, refilled_drc
     from kicad_parser import parse_kicad_pcb
     d = os.path.dirname(os.path.abspath(out_json))
     g = {'board': board}
@@ -125,8 +125,7 @@ def grade(board, out_json, baseline=None):
     kc = find_kicad_cli(warn=False)
     if kc:
         kj_p = os.path.join(d, 'g_kc.json')
-        subprocess.run([kc, 'pcb', 'drc', '--refill-zones', '--severity-error', '--format', 'json',
-                        '--output', kj_p, board], capture_output=True)
+        refilled_drc(kc, board, kj_p, None, severity='error')
         try:
             with open(kj_p) as f:
                 kj = json.load(f)
@@ -141,8 +140,7 @@ def grade(board, out_json, baseline=None):
             old = []
             if baseline and os.path.isfile(baseline):
                 kb_p = os.path.join(d, 'g_kc_input.json')
-                subprocess.run([kc, 'pcb', 'drc', '--refill-zones', '--severity-error', '--format', 'json',
-                                '--output', kb_p, baseline], capture_output=True)
+                refilled_drc(kc, baseline, kb_p, None, severity='error')
                 with open(kb_p) as f:
                     viol, old = split_preexisting(viol, json.load(f).get('violations', []))
                 g['kc_preexisting'] = len(old)

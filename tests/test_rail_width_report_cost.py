@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory() as td:
 # ---- 4
 import test_rail_width_items as items  # noqa: E402
 P, got = pour_guard.PourSplitCheck, {}
-one_reading, squeezed = P._knockouts, P.squeezed
+one_reading, squeezed, cut = P._knockouts, P.squeezed, P.cut
 for anew in (False, True):
     said, windows = [], []
 
@@ -140,11 +140,13 @@ for anew in (False, True):
     def read_round(self, *a):
         windows.append(a)
         return one_reading(self, *a)
-    kept, P.squeezed, P._knockouts = P._knockouts_kept, told, read_round
-    if anew:
-        P._knockouts_kept = read_round
+
+    def forgetting(self, *a, **k):
+        self._around, self._joined = self._around and (self._around[0], {}), {}
+        return cut(self, *a, **k)
+    P.squeezed, P._knockouts, P.cut = told, read_round, forgetting if anew else cut
     widths = items.by_a_pour(False)
-    P._knockouts_kept, P.squeezed, P._knockouts = kept, squeezed, one_reading
+    P.squeezed, P._knockouts, P.cut = squeezed, one_reading, cut
     got[anew] = (widths, said, len(windows))
 ok(got[False][:2] == got[True][:2] and any(got[False][1]) and 10 * got[False][2] < got[True][2],
    f'4. {len(got[False][1])} questions round one track: the copper united {got[False][2]} times, anew each time '

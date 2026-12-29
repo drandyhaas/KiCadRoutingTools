@@ -1657,26 +1657,32 @@ def tidy(work):
 
 
 def class_pairs_setting(board, log=None):
-    """THE PAIRS BOARD'S PROJECT DECLARES BY NET CLASS (net_queries.board_class_pairs), and those of two nets spelled as a name and its complement between the
-    same two parts (pairs.marked), as the setting pairs.DECLARED: each named by its P net without the
+    """WHICH NETS OF BOARD ARE PAIRS, where the ends of their names do not say it (board_pairs), and the sizes that a net class gives its pairs
+    (net_queries.board_class_pairs), as the setting pairs.DECLARED: each named by its P net without the
     polarity, no other net's name, its nets by the whole route's name and by their full ones, and how far apart the class puts the two legs, centre
-    to centre, and how wide it draws them. '' where it declares none"""
+    to centre, and how wide it draws them; and the couples that are no pair for all their names. '' where there is nothing to say"""
+    from board_pairs import board_pairs
     from kicad_parser import parse_kicad_pcb
     from net_queries import board_class_pairs
     from coherent_nets import net_keys
-    from pairs import marked
+    from pairs import pair_names
     with contextlib.redirect_stdout(sys.stderr):
         pcb = parse_kicad_pcb(board)
     names = [n.name for n in pcb.nets.values() if n.name and n.pads]
-    got = board_class_pairs(board, names)
+    its = board_pairs(pcb)
+    none = {frozenset((q.p, q.n)) for q in its.none}
+    got = [g for g in board_class_pairs(board, names) if frozenset((g['p'], g['n'])) not in none]
     legs = {n for g in got for n in (g['p'], g['n'])}
-    more = [(p, n) for p, n in marked(pcb) if p not in legs and n not in legs]
-    if more and log is not None:
-        log('route_bus: pairs spelled as a name and its complement between the same two parts: ' + ', '.join(f'{p} / {n}' for p, n in more))
-    got += [{'p': p, 'n': n, 'class': None, 'width': None, 'gap': None} for p, n in more]
-    if not got:
+    ends = {frozenset(pr) for pr in pair_names(names).values()}
+    said = [q for q in its.pairs if q.p not in legs and q.n not in legs and frozenset((q.p, q.n)) not in ends]
+    if said and log is not None:
+        log('route_bus: pairs that the ends of their names do not tell: ' + '; '.join(f'{q.p} / {q.n} ({q.why})' for q in said))
+    got += [{'p': q.p, 'n': q.n, 'class': None, 'width': None, 'gap': None} for q in said]
+    if not got and not none:
         return ''
     keys, out, by = net_keys(pcb), [], collections.Counter()
+    for q in its.none:
+        out += [[None, p, n, None, None] for p, n in dict.fromkeys(((keys.get(q.p, q.p), keys.get(q.n, q.n)), (q.p, q.n)))]
     taken = set(names) | set(keys.values())
     for g in got:
         if g['class'] is not None:
@@ -5115,8 +5121,11 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
         b_out, refs, bus, [s for s in b_out.segments if s.net_id in ids_],
         [v for v in b_out.vias if v.net_id in ids_]).items()} if pads else {}
     reach = _cage_reach(b_out, bus)
-    now = _caged_on(b_out, asked, fixed_out, rung, reach=reach, sites=_array_sites(b_out, refs))
-    now_p = _caged_on(b_out, pads_, fixed_out, rung, reach=reach)
+    # (asked with `stands`, OF ALL COPPER FIRST: one with a way past all of it has a way past the part of it that no later step moves, and only the few with none are asked of that part. Each asked
+    # both ways the walls were a twentieth of all the time a bus step took)
+    in_all = [_caged_on(b_out, ks, {o.net_id for o in [*b_out.segments, *b_out.vias]} | fixed_out, rung, reach=reach) for ks in (asked, pads_)] if stands else None
+    now = _caged_on(b_out, _by_ref(in_all[0]) if stands else asked, fixed_out, rung, reach=reach, sites=_array_sites(b_out, refs))
+    now_p = _caged_on(b_out, _by_ref(in_all[1]) if stands else pads_, fixed_out, rung, reach=reach)
     walled, by_field, parsed = [], [], {}
 
     def on(path):
@@ -5204,9 +5213,8 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
     # takes up first -- another ball's escape beside it. COUNTED, but for a poured net's, which its pour's steps join)
     shut, by_all = [], []
     if stands:
-        all_ = {o.net_id for o in [*b_out.segments, *b_out.vias]} | fixed_out
         known = {*walled, *no_way, *now, *now_p}
-        shut = [k for k in _caged_on(b_out, asked, all_, rung, reach=reach) + _caged_on(b_out, pads_, all_, rung, reach=reach) if k not in known]
+        shut = [k for k in in_all[0] + in_all[1] if k not in known]
     if shut:
         b_in = on(board)
         was_a = set(_caged_on(b_in, _by_ref(shut), {o.net_id for o in [*b_in.segments, *b_in.vias]} | _fixed_nets(b_in, board, bus), rung, reach=reach))
@@ -6242,9 +6250,16 @@ def _far_caged(a, balls, rung, to, reach=None, grid=True):
             float(clearance), float(track), float(via), room, 2.0 * room + 1.0,
             [c for c, _m in px_], [c for c, _m in py_], [m for _c, m in px_], [m for _c, m in py_],
             0.0, np.array(tgt, dtype=np.int64).reshape(-1, 4), np.array(starts, dtype=np.int64).reshape(-1, 3)]
-    caged = [bool(c_) for c_ in far_cage_test(*args)]
-    # (...and each ball it reads free asked again on the route step's own grid -- not by a remedy's selection: `grid`)
-    return _on_route_grid(a, balls, rung, to, view, caged, args) if grid else caged
+    if not grid:                    # (a remedy's selection)
+        return [bool(c_) for c_ in far_cage_test(*args)]
+    # (first by the screen: one free with its margin is free without it, and on the route step's own grid)
+    out = [bool(c_) for c_ in _screened(a, balls, rung, view, args)]
+    left = [i for i, c_ in enumerate(out) if c_]
+    if left:
+        caged = far_cage_test(*args[:-1], args[-1][left])
+        for i, c_ in zip(left, _on_route_grid(a, [balls[i] for i in left], rung, to, view, [bool(c_) for c_ in caged])):
+            out[i] = c_
+    return out
 
 
 def _route_grid(pcb):
@@ -6333,9 +6348,37 @@ def _screen_edge_walls(a, box, band, t):
     return out
 
 
-def _on_route_grid(a, balls, rung, to, view, caged, args):
-    """THE FAR QUESTION ASKED OF THE ROUTE STEP'S OWN MAP: each of `balls` the far raster (far_cage_test, `args` its
-    arguments) reads free (`caged` False) asked again of the map the route step searches and by its own search --
+def _screened(a, balls, rung, view, args):
+    """[whether the far raster (far_cage_test, `args` its arguments) shuts in each of `balls`, pads of one net, with a margin on the clearance].
+    THE SCREEN: a ball the raster reads free with a margin m = (1/sqrt2 + 1/2) g + (1 + 1/sqrt2) s (g the route grid,
+    s the raster's cell) on the clearance -- another net's via grown by 2 g and each NPTH hole by 2 g, every rule area
+    and mask artwork a wall, and the board's edge (_screen_edge_walls) -- is free on the grid without the map. Along
+    its way each point x has the margin less s / 2 (a cell's centre to the next) and the raster's reading of a wall,
+    up to s / sqrt2 nearer or farther than it is; the grid point nearest x is g / sqrt2 from it; the map stamps a
+    track's copper exactly, a pad's corner and a via's disc farther by what a step cuts past a point (routing_utils.
+    step_reach: less than g / 2), a via as far off its hole as a rule of the board's may ask, and the board's edge at
+    the clearance and half the track, measured from the grid point. So every grid point nearest a point of the way is
+    free, and as x runs along the way they step from one to an 8-neighbour: a way the route step's search takes.
+    Where the way leaves the ball's copper, the grid point nearest is free on the same reading with s more (the
+    margin's second term). Only a ball free bare and caged under the margin is asked of the map, whose build is most
+    of the question's time."""
+    import numpy as np
+    from grid_router import far_cage_test
+    track, _via, clearance = rung
+    g, art, _edge = _grid_of(a)
+    step = float(args[3])
+    sc = list(args)
+    sc[9] = a.vias.copy()
+    sc[9][:, 2] += np.where(a.via_net != int(balls[0].net_id), 2.0 * g, 0.0)
+    sc[12] = a.holes + np.array([0.0, 0.0, 0.0, 0.0, 2.0 * g]) if len(a.holes) else a.holes
+    sc[17] = list(a.keepouts) + art + _screen_edge_walls(a, view, clearance + track / 2.0 + 2.0 * g, step)
+    sc[19] = float(clearance) + _screen_margin(g, step)
+    return far_cage_test(*sc)
+
+
+def _on_route_grid(a, balls, rung, to, view, caged):
+    """THE FAR QUESTION ASKED OF THE ROUTE STEP'S OWN MAP: each of `balls` (shut in by the screen, _screened) that the far
+    raster reads free (`caged` False) asked again of the map the route step searches and by its own search --
     build_base_obstacle_map for the ball's net at the route step's grid (_route_grid), the walls those of `a`
     (_CageCrop: its `keep`) and the net's own copper, over the far box `view` (grown past the fence a window's side
     gets, so the box is the search's room as it is the raster's); GridRouter's A* from the cell the ball's centre
@@ -6349,18 +6392,6 @@ def _on_route_grid(a, balls, rung, to, view, caged, args):
     held it. Started from the ball's pad alone, two balls whose fanout had laid their escape read boxed in, and the
     route step starts from that escape; asked on the coarse grid of a board with a fine-pitch part, a ball read boxed
     in that its route step reaches on the fine grid.
-    THE SCREEN: a ball the raster reads free with a margin m = (1/sqrt2 + 1/2) g + (1 + 1/sqrt2) s (g the route grid,
-    s the raster's cell) on the clearance -- another net's via grown by 2 g and each NPTH hole by 2 g, every rule area
-    and mask artwork a wall, and the board's edge (_screen_edge_walls) -- is free on the grid without the map. Along
-    its way each point x has the margin less s / 2 (a cell's centre to the next) and the raster's reading of a wall,
-    up to s / sqrt2 nearer or farther than it is; the grid point nearest x is g / sqrt2 from it; the map stamps a
-    track's copper exactly, a pad's corner and a via's disc farther by what a step cuts past a point (routing_utils.
-    step_reach: less than g / 2), a via as far off its hole as a rule of the board's may ask, and the board's edge at
-    the clearance and half the track, measured from the grid point. So every grid point nearest a point of the way is
-    free, and as x runs along the way they step from one to an 8-neighbour: a way the route step's search takes.
-    Where the way leaves the ball's copper, the grid point nearest is free on the same reading with s more (the
-    margin's second term). Only a ball free bare and caged under the margin is asked of the map, whose build is most
-    of the question's time.
     A BALL SHUT IN ON THAT GRID IS ASKED ONCE MORE AS THE ROUTE STEP'S RESCUE ASKS IT: on the rescue's finer grid, in the
     window it retries the gap in (net_rescue.gap_window, its own reading of both) and with its budget of steps, the gap
     from the ball's copper to the nearest of the far pads'. An exact fit no point of the route grid lies in may hold a point of that one: decoupling
@@ -6369,29 +6400,14 @@ def _on_route_grid(a, balls, rung, to, view, caged, args):
     free_ = [i for i, c_ in enumerate(caged) if not c_]
     if not free_:
         return caged
-    import numpy as np
-    from grid_router import far_cage_test
     from net_rescue import _closest_pair, _net_component_info, gap_window
     from routing_defaults import RESCUE_MAX_ITERATIONS
-    track, via, clearance = rung
-    g, art, _edge = _grid_of(a)
+    track, _via, clearance = rung
+    g = _grid_of(a)[0]
     fence = clearance + track / 2.0 + 2.0 * g
-    ask = free_
-    step = float(args[3])
-    m = _screen_margin(g, step)
-    sc = list(args)
-    sc[9] = a.vias.copy()
-    sc[9][:, 2] += np.where(a.via_net != int(balls[0].net_id), 2.0 * g, 0.0)
-    sc[12] = a.holes + np.array([0.0, 0.0, 0.0, 0.0, 2.0 * g]) if len(a.holes) else a.holes
-    sc[17] = list(a.keepouts) + art + _screen_edge_walls(a, view, fence, step)
-    sc[19] = float(clearance) + m
-    deep = far_cage_test(*sc)
-    ask = [i for i in free_ if deep[i]]
-    if not ask:
-        return caged
     box = (view[0] - fence, view[1] - fence, view[2] + fence, view[3] + fence)
     out = list(caged)
-    shut = _shut_on_grid(a, balls, rung, to, ask, g, box)
+    shut = _shut_on_grid(a, balls, rung, to, free_, g, box)
     if shut:
         cid_of, pts = {}, {}
         _n, pts, of = _net_component_info(a.pcb, balls[0].net_id)

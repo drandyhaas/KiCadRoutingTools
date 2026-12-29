@@ -733,7 +733,10 @@ class PlanesTab(wx.Panel):
             "(a bare number), and after it, for each part that is a card's "
             "edge (the skill's Step 8), ;<reference>=<what edge it is, "
             "without a semicolon>, e.g. RESULT=2.5 where the board has none, "
-            "or RESULT=2.5;J1=mini PCI Express card edge",
+            "or RESULT=2.5;J1=mini PCI Express card edge. Last on the same line "
+            "CIRCUIT=<compact JSON>: what the skill has you record with "
+            "save_circuit, as you would give it to that, e.g. "
+            'RESULT=2.5 CIRCUIT={"antenna": {"none": "no radio on the board"}}',
             intro=f"Running find-high-speed-nets on {os.path.basename(board)} ...\n"
                   "(datasheet lookups; typically a few minutes)",
             # Obey the backend/model/effort selected on the AI tab
@@ -799,6 +802,7 @@ class PlanesTab(wx.Panel):
 
     def _apply_gnd_via_recommendation(self, value):
         """Validate the AI's RESULT value and apply it to the GUI controls."""
+        value = self._record_circuit(value)
         value, _sep, edges = value.partition(';')
         self._record_card_edges(edges)
         try:
@@ -815,6 +819,20 @@ class PlanesTab(wx.Panel):
             note = "" if clamped == distance else f" (clamped from {distance})"
             self.append_log(f"AI recommended GND via distance: {clamped} mm{note}; "
                             "enabled 'Add GND vias near signal vias'\n")
+
+    def _record_circuit(self, value):
+        """Record on the open board what the skill's RESULT line says the parts
+        and nets are. -> the line without it. Nothing said: what is on record
+        stays."""
+        from circuit_record import split_result
+        from .gui_utils import record_circuit
+        value, kinds, wrong = split_result(value)
+        log = lambda said: self.append_log(f"AI: {said}\n") if self.append_log else None      # noqa: E731
+        if wrong:
+            log(f"what the parts are is not read: {wrong}")
+        if kinds:
+            record_circuit(self.board_filename, kinds, self.pcb_data, 'find-high-speed-nets', log)
+        return value
 
     def _record_card_edges(self, text):
         """Record the parts that the skill's RESULT line names as a card's
@@ -957,8 +975,7 @@ class PlanesTab(wx.Panel):
         clearance_ledger.reset()
         from route_planes import create_plane
         from add_gnd_vias import add_gnd_vias_to_existing_board
-        from routing_config import GridRouteConfig, GridCoord
-        from obstacle_map import build_base_obstacle_map
+        from routing_config import GridRouteConfig
 
         # Get assignments: each is (nets_list, layers_list)
         assignments = config['assignments']
@@ -1042,7 +1059,7 @@ class PlanesTab(wx.Panel):
         _plane_net_clearances = {}
         plane_error = None      # set if plane creation raises; surfaced to the dialog
         try:
-            from .fanout_gui import _get_net_classes_from_board
+            from .fanout_gui import _ordinary_clearance, _get_net_classes_from_board
             from .swig_gui import _get_netclass_parameters
             all_net_to_class, all_class_names = _get_net_classes_from_board()
             class_clearance_cache = {}
@@ -1065,7 +1082,7 @@ class PlanesTab(wx.Panel):
                 _plane_net_clearances = cap_net_clearances(
                     _plane_net_clearances, _plane_ceiling,
                     net_names={n.net_id: n.name for n in self.pcb_data.nets.values()},
-                    class_of=all_net_to_class)
+                    class_of=all_net_to_class, ordinary=_ordinary_clearance())
         except Exception as e:
             print(f"Warning: Could not get net class clearances: {e}")
             _plane_net_clearances = None
@@ -1234,11 +1251,9 @@ class PlanesTab(wx.Panel):
                         # enforces real drill spacing (issue #125), not the default.
                         hole_to_hole_clearance=config.get(
                             'hole_to_hole_clearance', defaults.HOLE_TO_HOLE_CLEARANCE),
-                        # CLI parity with route_planes main: copper-to-EDGE, so
-                        # build_base_obstacle_map populates the static off-board
-                        # keep-out (#422) and a return via cannot land outside the
-                        # outline. Left unset this carried the 0.0 default and a
-                        # GND via was placed 1.40mm beyond the board edge.
+                        # CLI parity with route_planes main: copper-to-EDGE. Left
+                        # unset this carried the 0.0 default and a GND via was
+                        # placed 1.40mm beyond the board edge.
                         # Read from the live board's design settings (nm -> mm),
                         # NOT cfg 'board_edge_clearance': that is the plane-zone
                         # inset, a pour aesthetic, not an enforced routing floor
@@ -1248,26 +1263,11 @@ class PlanesTab(wx.Panel):
                     # #498: the board's .kicad_dru per-layer clearance rules, read
                     # from the live board's own project file as create_plane does
                     # above -- CLI parity with route_planes main.
-                    from kicad_dru import (install_layer_clearances,
-                                           install_track_clearances)
-                    # (net_keepouts as the CLI: the return vias ask the keep-out
-                    # gate, so the rules report must not name those rules)
+                    from kicad_dru import install_layer_clearances
+                    # (net_keepouts as the CLI: the return vias keep out of the
+                    # areas closed to one net's vias)
                     install_layer_clearances(gnd_config, None, self.board_filename,
                                              self.pcb_data, net_keepouts=True)
-                    # #1602: and the track/scoped channels, as the CLI does
-                    install_track_clearances(
-                        gnd_config, None, self.board_filename, self.pcb_data,
-                        routed_net_ids=[nid for nid, n in self.pcb_data.nets.items()
-                                        if n.name == gnd_via_net] or None)
-                    coord = GridCoord(gnd_config.grid_step)
-
-                    # Build obstacle map from PCB data (excluding no nets since we want all obstacles)
-                    # CLI parity: price foreign copper at its net class
-                    # (the same clamped map the plane step used above).
-                    obstacles = build_base_obstacle_map(
-                        self.pcb_data, gnd_config, [],
-                        net_clearances=_plane_net_clearances,
-                        progress_callback=self._reports.progress)
 
                     # Add GND vias near existing signal vias. self.pcb_data does
                     # not hold this call's pours yet (the applier adds them), so
@@ -1277,9 +1277,8 @@ class PlanesTab(wx.Panel):
                         gnd_via_net,
                         gnd_via_distance,
                         gnd_config,
-                        obstacles,
-                        coord,
                         net_clearances=_plane_net_clearances,
+                        board_file=self.board_filename,
                         poured_now=new_zones,
                         warnings=gnd_via_warnings,
                         progress_callback=self._reports.progress,

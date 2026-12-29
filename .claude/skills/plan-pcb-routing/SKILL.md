@@ -139,6 +139,13 @@ Report to user:
 - Number of nets, components, existing routing
 - Whether this is a fresh board or partially routed
 
+**Let the steps share what they parse.** Each step reads the board the last one
+wrote, and the checks between them read it again. In the shell the chain runs
+in, before its first command: `export KRT_PARSE_STORE="$(mktemp -d)"`, and
+`rm -r "$KRT_PARSE_STORE"` after its last. Every text is then parsed once, by
+whoever reads it first; nothing else changes. (`autoroute.py` does so by
+itself.)
+
 ## Step 2: Identify Copper Layers
 
 Check the KiCad file directly for layer definitions:
@@ -334,7 +341,7 @@ step, confirm the geometry actually has that problem:
    <board> /tmp/dry.kicad_pcb --dry-run` names in its `AUTOROUTE_PLAN` line the parts it
    fans out (`parts`) and the larger ones it does not, each with why (`not_fanned`). It
    takes a ball array deeper than two rows, or at 0.5 mm and finer, but none at 2 mm and
-   wider; a four-sided part at 0.5 mm and finer, or with more than 40 pads at 0.8 mm and
+   wider, nor one that fills its board to the edge; a four-sided part at 0.5 mm and finer, or with more than 40 pads at 0.8 mm and
    finer; a mezzanine of 200 pads and more at 0.4 mm; and no other connector, socket or
    two-row part. The predicate above also flags USB sockets, DFN/SON parts and modules:
    what you add to that list, or leave out of it, is your decision, and wants the
@@ -350,6 +357,7 @@ step, confirm the geometry actually has that problem:
 | QFN/QFP/DFN (perimeter SMD) | `qfn_fanout.py` | Quad/dual no-lead and flat packages. Its default `--method auto` lays the part's lattice on a board with inner copper layers and the stub fanout on a two-layer board; leave it unset (`--method stubs` / `--method lattice` force one) |
 | **AQFN / staggered multi-row no-lead** | `qfn_fanout.py` **`--escape-method underpad --allow-via-in-pad`** | Inner rows the surface fan cannot reach - see below. **Never `bga_fanout.py`** |
 | DIP/SOIC (through-hole/SMD rows) | None needed | Standard routing handles these |
+| An array that fills its board, less than two rows from the edge on every side (the contacts of a module that is soldered onto another board, an interposer) | None needed | There is no ground round it to escape to: what is laid ends at the edge of the board. Routed from its pads |
 | PLCC (SMD J-lead or THT socket) | None needed | Perimeter part; the THT socket's pins reach every layer. Never a BGA (#513 item 16) |
 | Sockets / headers / backplane connectors (THT) | None needed | All-layer reachable; pad count alone is not a fanout signal |
 | 2-row SMD connector or socket at <=0.65 mm | `qfn_fanout.py`, compared (rule 3 above) | Step 3's predicate flags it above 40 pads; route with and without |
@@ -620,8 +628,9 @@ ONCE (#130).** A fanout drops vias near the ball field; where a foreign-net via
 lands under a decoupling cap placed at a ball, the via copper overlaps the
 cap pad → a real `PAD-VIA` DRC violation at the clearance floor. The fix is
 placement, so run `place_fanout_clearance.py` on the **fanned** board to
-nudge those caps clear (and pull each pad toward its nearest same-net ball so
-a power/GND via dropped there later shares the via). See "Step 1c" below for
+move those caps clear, each to the place that serves it best (near its pin, a pad
+on a via of its net or under a ball of it, so that they share the via); what grazes
+nothing stays. See "Step 1c" below for
 the command. It's cheap, only touches caps near a BGA, and is a no-op when
 nothing collides — but run it ONCE after ALL fanouts are done, before signal
 routing, never once per BGA: two passes compound the displacement (see Step 1c
@@ -657,11 +666,31 @@ board's connections, and recommends a width per net
 (`supplies`, each with what told it, and `power_widths`), those no name tells
 included, which `--power` does not list. The finishing command widens only what a
 route step asked a width for, so a supply left out of `--power-nets` ships at the
-signal track. Where a part has no part number or no datasheet answer, classify it and
+signal track. **So does a net whose net class asks for a wider track than the Default
+class** (a relay's contacts, a motor's windings, a memory's lines, those the bus step
+laid as well): the same plan
+names them too (`class_nets`, their widths in `power_widths`), and they go into
+`--power-nets` at their class's width. **And so does what no supply's name covers and
+carries its current all the same**: the line in front of a rail (terminal, fuse,
+jumper, protection transistor) and the outputs of power stages (a heater's line, a
+motor's phases). That plan lists what it can tell of them by the circuit and the
+names (`supplies` "in series with ..", `outputs`); you find out by the datasheets,
+name the load on each plug in `/analyze-power-nets`, and record both kinds
+(`supply_line`, `power_output`, that skill's Step 7): every step takes what is on
+record and asks no name. A net whose current is on record is routed at that current's
+width by every step without being named in the call. Where a part has no part number or no datasheet answer, classify it and
 estimate its current yourself, and say in the report which currents are estimates. A
 power net the analysis could not trace gets the width its IPC-2221 table gives
 for your estimate. Settle the widths here: changing them after the board is
 routed means routing it again.
+
+**The lines by which a chip reads a current** need nothing in the plan: every route
+step lays them before all others, from the pads of the resistor they read, the two side
+by side, and holds them in a `sense:` group, so that no load joins them later
+([Current-Sense Lines](../../../docs/current-sense-lines.md)). It has to know which they are:
+record them (`sensing`, Step 9 of `/analyze-power-nets`). Then read its lines, one a
+resistor: `R12 at U7.8, 1: R12.1 to U7.8 9 mm, 0 via(s); .., 96 % side by side`. A resistor
+that is not named there, or one with `no way from ..`, is a current read wrong: look why.
 
 With explicit source and load pads and a millivolt budget on solid pours,
 use `py_tools/trial_power_crossing.py --help` on the power-routed finalist
@@ -1055,10 +1084,30 @@ Use the printed flags as-is:
   `route.py` / `route_diff.py` / the plane scripts auto-read every net's class
   clearance from the `.kicad_pro` and price each pair at `max(classA, classB)`,
   as KiCad grades it (`--net-clearances FILE` replaces the map with a JSON file's values,
-  `--clearance-ceiling` caps every class). Widths: with `--track-width` omitted
+  `--clearance-ceiling` caps the Default class and those that ask no more). **A class
+  that asks MORE clearance than the board's ordinary nets keeps it through the whole
+  chain**, ceiling or not: a high voltage, a power input, an antenna feed. (What the
+  ordinary nets are asked is the Default class's clearance, or what more than half of the
+  nets to be routed are asked by their classes, where that is more; from a tenth over it
+  on a class asks more.) Every step
+  names it, the pours stand off by it, and the project keeps it. Where a net stays open for
+  that distance, its own or that of a net beside its way, a few places must not cost a whole
+  rung. After the passes at the first sizes, in this order, each from the best board so far:
+  one pass at the next finer size, the class kept; one pass at the board's own sizes with
+  those nets alone nearer, `route.py` with `--net-clearances FILE`, a JSON map of them to the
+  step's own clearance and of every other net of such a class to its class's; the finer size
+  for the whole board; and last every net of such a class at the step's clearance.
+  `autoroute.py` does it so (`route_nearer`, `route_classes`; `ways_on.whose_distance` names
+  the nets), and with `--finish` it does so on a board you have routed yourself. Name each
+  such net in your report with how near it comes and beside what. Widths: with `--track-width` omitted
   each net routes at its own class width, but an explicit `--track-width`
   applies to every net, so carry a class that needs a wider track (current,
   impedance) through `--power-nets`/`--power-nets-widths` or `--impedance`.
+- **A net at a high voltage** (over 30 V against the nets beside it) has to stand farther off than the floor. Where the board's classes
+  do not say so, put it on record from the datasheets (`high_voltage`, docs/circuit-record.md: `nets`, `volts`, or `none`), and before the first step run
+  `python3 py_router/high_voltage.py board.kicad_pcb` on the board the chain starts from: it writes the net class and the
+  pours' rule that every later step, the plugin and KiCad read (docs/power-nets.md, "A high voltage"). `autoroute.py` does the same by itself, by the
+  record or else by names such as `+45V`; `HV_IN` alone tells it nothing. The user's own product rules (`--escalation board`) keep their own classes: do not run it there.
 - **Diff pairs:** default `--track-width 0.1 --diff-pair-gap 0.1` for `route_diff.py`
   (NOT the wide net-class values), plus `--impedance` when the interface is
   impedance-controlled; shrink track/gap/via further toward the fab floor for any
@@ -1087,8 +1136,9 @@ See Step 6.
 **`check_drc.py -c` is NOT `route.py --clearance`.** On route.py the flag is the
 **Default net class's clearance for the run** (#530): nets in other classes route
 at their own class clearance, pairwise `max` as KiCad's DRC does, and the old
-cap-every-class reading (`min(its class, --clearance)`, clamping the project's
-classes down too) is the explicit `--clearance-ceiling`. On `check_drc` it is only the **global fallback**, and a netclass
+capping reading (`min(its class, --clearance)`, clamping the project's
+classes down too) is the explicit `--clearance-ceiling`, for the classes that ask no
+more than the board's ordinary nets. On `check_drc` it is only the **global fallback**, and a netclass
 override still wins — the tool prints `Required clearance: 0.1600mm
 (local/netclass override; global 0.1500mm)` and grades at 0.16 no matter what
 `-c` says. Measured on one board: 7 violations at `-c 0.16`, the same 7 at
@@ -1105,21 +1155,22 @@ Only fall back to tool defaults when neither net classes nor Constraints are fou
 (`--design-rules` then prints the JLCPCB fab floor for the board's layer count).
 
 This will output:
-- Differential pairs detected (P/N naming conventions)
+- Differential pairs detected (the board's record, names, names and pins)
 - Ground nets with pad counts
 - Power nets with pad counts
 
-If it lists **pairs by their pins, but not by their names**, tell the user which, with the
-labels it gives: until the schematic has them, `route_diff.py` leaves such a pair out and
-`route.py` lays two single lines (the autorouter does the same, and says so).
+If it lists nets that are **named as a pair, but none**, tell the user which and why: every
+step routes them as single lines (the autorouter does the same, and says so). To have two of
+them laid as a pair after all, name both in `route_diff.py --nets`, or put the board's pairs
+on record (`/identify-diff-pairs`).
 
 If differential pairs are found:
 - List each P/N pair
 - Note that `route_diff.py` should be used for these
 - Explain that diff pairs maintain consistent spacing and length matching
 - **If a pair's pads are on a BGA/PGA being fanned out, escape it with
-  `bga_fanout.py` too**: the step finds the part's pairs by the names of their
-  nets and leads P and N out side by side on one layer, the balls' own where the
+  `bga_fanout.py` too**: the step finds the part's pairs, as every step tells them,
+  and leads P and N out side by side on one layer, the balls' own where the
   gaps hold a track. Give it the pair step's gap (`--diff-pair-gap <gap>`), and what
   the pair step's tracks are wider than its own on top of that, as `autoroute.py` does; `--diff-pairs "<patterns>"` takes only some of them. Don't
   exclude the pair from fanout and hand it to `route_diff.py`: it can't launch from the
@@ -1129,10 +1180,12 @@ If differential pairs are found:
   B.Cu, so an inner-layer escaped stub is otherwise unreachable and the pair is
   silently dropped — issue #116). Pairs not on an array package don't need fanout.
 
-> **Tip:** Name-based detection misses pairs with unconventional names. For boards with
-> high-speed ICs (PHYs, SerDes, USB, FPGA transceivers), or when detection finds suspiciously
-> few pairs, run `/identify-diff-pairs` for datasheet-based detection by pin function and
-> per-interface gap/impedance recommendations.
+> **Which nets are pairs is yours to settle, not the names'.** Names miss pairs (the four of a
+> network plug called `SIG1` to `SIG8`) and take others for one (`OUT+` / `OUT-` of a motor's
+> driver, which then runs at a tenth of a millimetre). Go through the list against the circuit;
+> where it is wrong or short, and on every board with high-speed ICs (PHYs, SerDes, USB, FPGA
+> transceivers), run `/identify-diff-pairs`: it looks in the datasheets and puts the board's
+> pairs on record, and every step takes exactly those. The autorouter by itself has the names.
 
 **Polarity-swap policy (#279).** `route_diff.py` can resolve a P/N polarity mismatch by
 swapping the target pads' net assignments — but a swap physically cross-connects one
@@ -1282,10 +1335,20 @@ record and keeps vias and other nets' tracks out of the fingers, and `check_drc.
 there as `keepout`. (`autoroute.py` run by itself has no one to tell it: it knows the edges that
 KiCad's pad type marks and those on record.) Say in the report which parts were recorded.
 
-`/find-high-speed-nets` ALSO reports **controlled-impedance nets** (its Step 4.5):
-RF/antenna feeds (radio/PA/LNA -> SMA/U.FL/chip-antenna = **50 ohm single-ended**,
-or 100 ohm if balanced), DDR SSTL, and the impedance-controlled diff interfaces.
-Thread these into the plan:
+And it records **the antennas, the radio lines and the crystals** (its Step 4.5; `docs/circuit-record.md`).
+**Do this one on every board too, before the first command of the chain.** What is an antenna, and which net
+leads to it, you find from the circuit and the datasheets: the radio's pin, what stands in series from there,
+what the line ends at; a module with an antenna in its own end; copper drawn in turns. A name is a hint, no
+more. No command names the record; every step reads it: a crystal's lines and a radio line are laid before
+their chip is fanned out, on one side and without a via, the radio line as wide as its ohms ask; no pour, track
+or via goes into an antenna's area; nothing foreign goes between the pads of a crystal, a coil or a filter.
+(`autoroute.py` run by itself has no one to tell it. It goes by what the board file calls such parts, pins and
+net classes, and says in its log which it took by that alone.) Say in the report what was recorded, and what you
+could not settle.
+
+`/find-high-speed-nets` ALSO reports **controlled-impedance nets**: DDR SSTL, a line the designer asks
+an impedance for, balanced radio lines (100 ohm) and the other impedance-controlled diff interfaces. Thread
+these into the plan (a radio line of one conductor needs nothing here: it is on record):
 
 - **A net whose class names a KiCad 10 tuning profile is sized already** (#1936):
   `list_nets.py --design-rules` prints `[CLASS] follows KiCad's tuning profile
@@ -1296,18 +1359,16 @@ Thread these into the plan:
   of its copper that came out off the profile.
 - **Differential** impedance nets stay in the diff-pair step (Step 2) — just add
   `route_diff.py --impedance <ohms>`.
-- **Single-ended** impedance nets (RF 50, DDR SSTL 40) get a **dedicated
+- **Single-ended** impedance nets (DDR SSTL 40) get a **dedicated
   `route.py --impedance` pass placed AFTER diff pairs and BEFORE the general
   signal route** (Step 2b below). They must then be **excluded from the general
-  signal route** (`"*" "!RF"` — the plane nets stay IN that route, #562) and
+  signal route** (`"*" "!CLK50"` — the plane nets stay IN that route, #562) and
   counted in the Step 5b ledger as
   claimed by the impedance step — otherwise a later rip-up re-routes them at the
   wrong width.
 - Impedance width is computed from the **stackup**: if the board has only KiCad's
   default stackup, lead the report with that warning and run `/recommend-stackup`
-  first (an RF feed routed at a wrong width is electrically useless).
-- For an RF/antenna feed also recommend (in words) a `User.2` keepout around the
-  antenna region and `--keepout`, and route it short/direct on an outer layer.
+  first. The width of a radio line on record is made by the same stackup.
 
 If no controlled-impedance nets are found, omit Step 2b.
 
@@ -1342,7 +1403,7 @@ impedance too HIGH — the opposite error, equally wrong.
 ```bash
 # choose ONE gap G (the pour's clearance; near the fab floor, e.g. 0.2)
 # 1. route the impedance nets, declaring G
-python3 py_router/route.py in.kicad_pcb s2b.kicad_pcb --nets "RF*" \
+python3 py_router/route.py in.kicad_pcb s2b.kicad_pcb --nets "CLK50*" \
     --impedance 50 --coplanar-gap 0.2 --clearance 0.2
 
 # 2. pour GND on the SAME layer with a MATCHING zone clearance
@@ -1350,7 +1411,7 @@ python3 py_router/route_planes.py s2b.kicad_pcb s5.kicad_pcb \
     --nets GND GND --plane-layers F.Cu B.Cu --zone-clearance 0.2
 
 # 3. verify the declaration actually held
-python3 py_tools/check_impedance.py s5.kicad_pcb --coplanar-gap 0.2 --nets "RF*"
+python3 py_tools/check_impedance.py s5.kicad_pcb --coplanar-gap 0.2 --nets "CLK50*"
 ```
 
 - `--coplanar-nets "<patterns>"` narrows the declaration to some nets in a call;
@@ -1563,7 +1624,9 @@ python3 py_router/list_nets.py <board> --route-groups
 
 It prints `Route groups: none` on almost every board, and then the plan is
 unchanged. Otherwise it lists two or more groups, each with the `--nets` its
-step passes.
+step passes. Before them it may list the switch nodes of converters: a step holds
+the short way of such a net before any other route, but only of the nets it routes
+itself, so they get a small step of their own, the first.
 
 **Why:** a route.py call prices each obstacle ONCE, at the widest clearance any
 net it routes needs against it. In one `--nets '*'` call:
@@ -1797,8 +1860,8 @@ mechanically — do not eyeball it:
      takes `"*"`; plane pads weld into their pour via pour-launch and the
      in-run finalize taps whatever fill can't reach)
    - `diff-pair route` — detected pairs
-   - `impedance SE route (Step 2b)` — single-ended controlled-impedance nets (RF/antenna
-     50 ohm, DDR SSTL 40 ohm); the only nets the route step excludes for good
+   - `impedance SE route (Step 2b)` — single-ended controlled-impedance nets (DDR SSTL
+     40 ohm, a line of 50 ohm the designer asks for); the only nets the route step excludes for good
    - `pour` — nets the plane step pours; they are ALSO in the route step (see above).
      In Step 8's pour-last flow the signal step, which runs before that pour
      exists, may leave the poured net out (`--nets "*" "!GND"`), and the
@@ -1816,10 +1879,10 @@ mechanically — do not eyeball it:
      where the finalize's taps and welds get their width).
    ```python
    from fnmatch import fnmatchcase
-   route_steps  = [["*", "!RF"]]              # each route.py step's --nets, in plan order
+   route_steps  = [["*", "!CLK50"]]         # each route.py step's --nets, in plan order
    plane_nets   = {"GND", "+3V3"}             # the nets route_planes.py pours: a split
                                               # layer's "+3V3|+5V" is +3V3 and +5V
-   impedance_se = {"RF"}                      # nets routed in Step 2b (route.py --impedance)
+   impedance_se = {"CLK50"}                 # nets routed in Step 2b (route.py --impedance)
    power_nets   = {"GND", "+3V3"}             # the --power-nets on the route steps
    def claims(step, net):                     # the router's order: includes add, "!" removes
        return (not any(p[0] == "!" and fnmatchcase(net, p[1:]) for p in step)
@@ -1839,9 +1902,14 @@ mechanically — do not eyeball it:
 3. **Secondary grounds / split rails** (`AGND`, `GNDA`, `DGND`, `VREF`, or any rail
    tied to its parent through a single 0Ω resistor or ferrite bead — find the tie
    with `list_nets.py`: the part with one pad on each net). These are real,
-   separate nets. Pour each as **its own local region** (sharing an inner
-   layer with the main ground is fine) and let the single tie component join it to
-   the parent. **Never** merge it into the parent plane (that shorts the split and
+   separate nets. Pour each ground of many pads as **its own local region** on every
+   layer the main ground has (`--nets GND GNDA --plane-layers B.Cu B.Cu`: the plane step
+   divides the layer between the two, each has the ground nearer to its own pads) and let
+   the single tie component join it to the parent. Many is what designers pour a supply from
+   (`poured_supplies.py`): 17 pads on two and four layers, 10 on six, 6 on eight.
+   `autoroute.py` does the same, and the last pour of the finishing command gives it the
+   same part on the other layers. A ground of fewer pads is laid as tracks, as designers
+   mostly do, unless the datasheet of its part asks for a field of its own. **Never** merge it into the parent plane (that shorts the split and
    defeats its purpose — a green connectivity check then hides an electrical error)
    and **never** leave it out (that leaves it unrouted). Give each its own `--nets`
    entry in the plane step, so it appears in BOTH lists in step 2 above.
@@ -1890,8 +1958,11 @@ when `autoroute.py` runs by itself, the steps read the barriers off the circuit
 Then read what the plane step and the last pour print, one line for each side: `GND kept
 off the area of GND2, 15 part(s): 8 mm, the distance of the pads of U9`. A side you
 recorded that is not named there, or one named that you did not record, is a mistake to
-find before you go on. The steps keep the POURS apart. Look at the tracks on the finished
-board yourself: none may run through the other side.
+find before you go on. The routing steps keep each side's tracks and vias at that distance too,
+as far as the way round is worth it: a net with no better way is led nearer. No check of the
+board reports it; the last pour's line does, `LOOK: a track or via comes to 0.99 mm, on F.Cu at
+(36.64, 107.64)`. On a barrier that isolates mains or a person, go to each such place and mend it
+(a part moved, a net routed again by hand), or tell the user.
 
 ## Step 6 (analysis): Generate Routing Plan
 
@@ -1947,54 +2018,58 @@ Based on the analysis, generate a step-by-step plan. The general order is:
    them — pours never block the router; the fragility field only prices
    plane-severing paths.)
 2b. **Impedance-controlled single-ended nets** (only if `/find-high-speed-nets`
-   found any - RF/antenna feeds = 50 ohm, DDR SSTL = 40 ohm - whose net class
+   found any - DDR SSTL = 40 ohm, a line the designer asks an impedance for; no
+   radio line, which is on record - whose net class
    names no tuning profile: one that does is sized by it in every step). A dedicated
    `route.py --impedance <ohms>` pass, routed here - after diff pairs, before the
    bulk signal route - because they need a stackup-derived width and a short,
    direct path over a clean ground reference, so (like diff pairs) they must claim
-   their channel before the bulk signals fill the area. Route an RF feed on an
-   outer layer (`--layers F.Cu`); requires a real stackup (see Step 2 stackup
-   check). These nets are then EXCLUDED from step 3.
+   their channel before the bulk signals fill the area. Requires a real stackup
+   (see Step 2 stackup check). These nets are then EXCLUDED from step 3.
 3. **Route ALL nets (#562)** - `--nets "*"`, plane nets INCLUDED: their pads
    weld into the pours via pour-launch anchors (default on) instead of routing
    as track webs, and the run FINISHES with the in-run plane finalize (taps +
    region joins + cleanup + KiCad-oracle verify, stubborn links joining the
    final reconciliation). Pass the plane nets in `--power-nets` with widths.
-   Exclude only the single-ended impedance nets from step 2b (`"!RF"`) -
+   Exclude only the single-ended impedance nets from step 2b (`"!CLK50"`) -
    re-routing those would drop their controlled width. This step also finishes
    any diff-pair pads peeled off in step 2, so keep the diff-pair nets in its
    selection (the `"*"` covers them). The fragility field steers it away from
    severing the Step 1 pours.
 4. **Finalize planes (only at the tier Step 10 rule 10 names)** -
-   Re-run `route_planes` with the same nets/layers plus `--add-gnd-vias` (and
-   any `--stitch-*` flags): an existing same-net zone is REPLACED in place, and
-   the return/stitching vias now adapt around the finished signals — the #56
-   ordering concern lives here, not at the pour. This step cannot rip either --
-   the pour never taps, so there is no blocker to clear.
-   **Stitching is normal human practice, not an exotic add-on**: 58% of ~400
-   human corpus boards carry a free-standing GND stitch lattice. **But gate
-   it on the SPEED TIER, not on pour count**: recommend `--stitch-vias` only
-   when `/find-high-speed-nets` puts the board at high tier or above (RF,
-   TMDS/SerDes, DDR) — "GND pours on 2+ layers" alone is NOT sufficient.
-   Measured cost of stitching low-speed boards (15-board wave): the
-   re-pour + mandatory trailing route.py roughly double a small board's
-   wall time, and the stitch pass is the source of the recurring
-   8–21 µm via-segment micro-graze DRC class and occasional orphan stitch
-   vias — pure cost when nothing on the board needs the lattice. Leave
-   the PITCH at the tool default (20 mm); only `/find-high-speed-nets` output
-   tightens it (via `--stitch-max-freq`, which derives λ/20 and overrides the
-   pitch). Do not hand-pick a pitch from corpus statistics.
+   Re-run `route_planes` with the same nets/layers plus `--add-gnd-vias`: an existing
+   same-net zone is REPLACED in place, and the return vias now adapt around the finished
+   signals — the #56 ordering concern lives here, not at the pour. This step cannot rip
+   either -- the pour never taps, so there is no blocker to clear.
+   **No stitching grid (`--stitch-vias`) here, on any tier.** The layers of the ground are
+   tied by the finishing command (step 5, `ground_ties.py`), on every board and with every
+   track laid: a via where a field of ground would be dropped by the fill, where a signal's
+   return current has a long way round, where a stretch of ground hangs loose.
+   A board gets one of the two, and the ties do what a grid is laid for: on 67 finished
+   boards drawn at random 1,894 ties kept 51,330 mm² of
+   ground that the fill drops, on 47 boards, and gave 45 % of the layer changes a way back of 10 mm or less (28 %
+   without any); 2,021 vias of a grid at a twentieth of the wave of 1 GHz kept 3,352 mm² and gave
+   30 %.
+   What the speed tier adds is the DISTANCE: at high tier or above `/find-high-speed-nets`
+   records the frequency of the board's fast lines (`fast_line`, `mhz`), and the ties leave
+   no ground farther from one than a twentieth of the wave of the highest; without a record
+   20 mm. Do not hand-pick a pitch from corpus statistics.
+   `--stitch-vias` (with `--stitch-max-freq`, the same formula) is for a board that you
+   finish without the finishing command and for a supply poured on two layers;
+   `--stitch-edge-fence`, a row of vias along the board's edge, where the user asks for one
+   against radiation.
    **Do not recommend `--add-teardrops`** (7% of human boards use teardrops)
    and **do not set `--thermal-relief`** — leave the tool's default connection
-   style alone. The one exception is re-pouring a designer's thermal-relief
+   style alone: the finishing command (step 5, `ground_finish.py`) gives the ground's
+   soldered pins their spokes once all copper is laid. The one exception is re-pouring a designer's thermal-relief
    pour that should keep its relief (Step 3, "A pour the board already
    has"); `route_plan_check` R07 allows the flag only then, with `--board`.
 5. **Finish the board** - `autoroute.py <the last routed board> <the finished one>
    --finish --given <the board the chain started from>`, once, after every route step,
    retry and hand join: the last passes while a net is open, areas for the supplies
    that lie in tracks, the stairs taken out of the tracks, patches at the converters,
-   the power tracks as wide as they fit, ground on every layer ("Finish the board: the
-   chain's last command").
+   the power tracks as wide as they fit, ground on every layer, as far off the other nets as
+   leaves it whole and its soldered pins by spokes ("Finish the board: the chain's last command").
 6. **Verification** - DRC and connectivity checks, on the finished board (plane repair
    is inside step 3's finalize — there is no separate repair step, #562)
 
@@ -2190,6 +2265,10 @@ python3 -X utf8 awx/route_bus.py board_step1.kicad_pcb board_step1a.kicad_pcb \
   as everywhere in a chain, and the SAME `--hole-to-hole-clearance` the later steps pass: a bus
   routed at a looser drill floor than the chain grades at ships drill-to-drill
   violations the rest of the chain cannot fix.
+  **Where a net class of the lanes asks more clearance than the board's ordinary nets**
+  (a memory's own class; Step 4) pass it as `--clearance <that class's>` in place of
+  `--clearance-ceiling`: the step lays every lane at one clearance, and lanes nearer than
+  their class are violations. `autoroute.py` does the same.
   **Where one of the bus's arrays is at 0.65 mm pitch or finer** the step wants the
   finest via (0.25 mm, drill 0.15), and with it the clearance and track of the fab
   that drills it: `--clearance-ceiling 0.1 --track-width 0.1` on two layers,
@@ -2235,6 +2314,10 @@ K=.. lanes=../.. vias=.. ... | on the board: ... connected=1 drc=..`. A step tha
 laid a group again, from the next best of its plans, at finer sizes or because its
 lanes had shut a pad in, has
 such lines for each time: the last ones count.
+A line `group ends: START .. ENDED BY AN ERROR` is a fault of the step itself, not of
+the board: the best of its other starts is laid, or nothing where every start fell
+over. Say so in the report, with the error's words (`autoroute.py` has them in the
+step's one line).
 `<out stem>.bus/summary.json` names every bus, and each `buses[].summary` every net
 routed and every one refused, with why. It exits 0 whenever
 it writes OUT (#1738): the bus handed on routed, connected and clean, or OUT
@@ -2344,6 +2427,22 @@ to Step 2 once `failed == 0` (or the remaining `unescaped_nets` are understood a
 accepted). In a chain spell that floor `--clearance-ceiling` (#1529): a bare
 `--clearance` does not lower a net class the dropped balls sit in.
 
+**On a board with differential pairs, also the crystals of the chips you do NOT fan out.** A
+fan-out lays the lines of its chip's crystal, and the line of a radio pin, whole before it leads
+out the first pin. The lines of a chip that needs none (Step 3) are laid by the route step, first of
+all its nets, but after the pairs of Step 2a -- and a pair went between the crystal and its chip, so
+that the crystal's lines dived under it. So ask the fan-out of such a chip for those nets alone,
+here, with the others and before the caps:
+
+python3 -X utf8 py_router/qfn_fanout.py board_step1b.kicad_pcb --component U3 \
+    --nets "XIN" "XOUT" --width <track> --clearance-ceiling <floor> \
+    --output board_step1b_u3.kicad_pcb
+
+`lines_first.with_no_fanout(pcb, [every part you fan out])` lists the chips and their nets by the
+record (Step 4.5 of `/find-high-speed-nets`). Go on from its board where `whole_lines` in its
+`JSON_SUMMARY` names every net you asked for; where it names only some, run it again from the same
+board with those; where none, leave it out. (`autoroute.py` does the same.)
+
 ### Step 1c: Optimize Decoupling-Cap Placement (on a board with a BGA/PGA: run ONCE after ALL fanouts — issue #130)
 Nudges decoupling caps near the BGA off the foreign-net fanout vias (the
 `PAD-VIA` violations #130) and pulls each pad toward its nearest same-net
@@ -2353,7 +2452,8 @@ board — after the LAST fanout, **before** signal routing. Use the
 **same `--clearance`** you gave the fanout / your DRC floor — that's the only
 setting that matters (it reads each via's real size from the board). Here
 `--clearance` is a CEILING (#768): every net class is priced at
-`min(class, value)` and the output project's classes are clamped down to it.
+`min(class, value)` and the output project's classes are clamped down to it, but for a
+class that asks more than the board's ordinary nets (Step 4), which keeps its clearance.
 On the user's own rules (Step 4, "Whose rules") omit it, so each pair is priced
 at its own class, and pass `--no-fix-drc-settings`.
 
@@ -2390,14 +2490,14 @@ of these grade clean and some are real. By default (`--cap-prefix C,R,FB`) it mo
 **caps, resistors and ferrite beads** near a BGA (RN-style arrays auto-excluded since only
 2-copper-pad parts move); it never overlaps parts, and moves nothing when
 nothing collides. That zero-move run still WRITES the output project (#769):
-given `--clearance`, every net class is clamped down to it, and the size
+given `--clearance`, the net classes are clamped down to it, and the size
 floors follow only the copper the pass laid or moved (a #313 via nudge), so a
 run that moved nothing lowers no size floor (#1578). `--no-fix-drc-settings`
 writes none of it and carries the input's project through as it was. Feed `board_step1c.kicad_pcb`
 into the next step. **With multiple BGAs, run it ONCE after the LAST fanout,
 not after each.** The pass is board-global — it reads every via on the board
-(`for v in pcb_data.vias`) and every BGA footprint for the same-net ball
-attraction — so a single late run already sees every constraint at once. Per-BGA
+(`for v in pcb_data.vias`) and the balls of every BGA footprint that a cap's
+pads may share a via with — so a single late run already sees every constraint at once. Per-BGA
 runs are not equivalent, in two ways:
 - **Displacement compounds.** Each cap's seed is wherever it sits on the board
   it is handed (`seed_x, seed_y = fp.x, fp.y`), and the budget
@@ -2456,15 +2556,14 @@ straight into Step 2b / Step 2.)
 
 ### Step 2b: Impedance-Controlled Single-Ended Nets (only if any were found; runs before the Step 2 signal route)
 ONLY when `/find-high-speed-nets` reported single-ended controlled-impedance nets
-(RF/antenna feed = 50 ohm, DDR SSTL = 40 ohm). Route them in their own
+(DDR SSTL = 40 ohm, a line the designer asks an impedance for). Route them in their own
 `--impedance` pass, after diff pairs and BEFORE the general signal route, so they
 claim a clean, short, direct channel at the stackup-derived width. Requires a real
-stackup (run `/recommend-stackup` first if the board has KiCad's default). Route an
-RF feed on an outer layer over the GND plane; recommend a `User.2` keepout +
-`--keepout` around any antenna region (user draws it).
+stackup (run `/recommend-stackup` first if the board has KiCad's default). A radio
+line is none of them: it is on record, and every step lays it by that.
 
 python3 -X utf8 py_router/route.py board_diff.kicad_pcb board_step2b.kicad_pcb \
-    --nets RF --impedance 50 --layers F.Cu \
+    --nets CLK50 --impedance 50 --layers F.Cu \
     --clearance-ceiling <floor> --no-bga-zones \
     2>&1 | tee /tmp/step2b_impedance.txt
 
@@ -2478,7 +2577,7 @@ and the KiCad-oracle exact-fill verify/reconnect all run IN this step, with
 any stubborn oracle links joining the run's own final reconciliation. There
 is **no separate plane-repair step anymore** — `repair_planes.py`
 remains only for repairing a board outside this chain. Exclude only the
-single-ended impedance nets already routed in Step 2b (`"!RF"`), so the
+single-ended impedance nets already routed in Step 2b (`"!CLK50"`), so the
 bulk pass cannot re-route them off their controlled width. The pours don't
 block the router, and the fragility field makes plane-severing paths
 expensive, which is what keeps them intact through this step.
@@ -2579,7 +2678,7 @@ out; with as many it stays shut there. Yours may do the same where a net is open
 plans stand in their logs within seconds, and the pass whose plan is the worse one can
 be stopped.)
 
-(When Step 2b ran, exclude its impedance nets, e.g. `--nets "*" "!RF"`, and
+(When Step 2b ran, exclude its impedance nets, e.g. `--nets "*" "!CLK50"`, and
 route from `board_step2b.kicad_pcb`.)
 
 This produces the routed board, which the laps of Step 2d and the finishing command
@@ -2597,8 +2696,8 @@ fanout or escape is contested; on trivially-open boards the defaults are
 fine. That 62 → 23 is the BUNDLE's figure, not any one item's, and the
 bundle as screened also carried `--direction-preference-cost 5`, which has
 since been reverted (item 2). It was screened when a bare `--clearance` capped
-every net class, which is what `--clearance-ceiling` does now (#530), so item 1
-spells it that way.
+every net class, which is what `--clearance-ceiling` does now (#530) but for a class
+that asks more than the board's ordinary nets, so item 1 spells it that way.
 
 1. **Strict small features** (the single biggest lever on packed boards —
    lane pitch is quantized by track+clearance, and a 0.1 grid cannot
@@ -2772,7 +2871,7 @@ look at the tracks it laid: the stairs the smoothing left round a fine-pitch par
 each track ends in the middle of its pad or via, and none is left at an odd angle
 (`last_look` in `--json-out`; `odd_left` there are those with no clear way at 0, 45 and 90).
 
-### Step 3 of the example chain: Finalize Planes — GND Return Vias + Stitching (high speed tier or above)
+### Step 3 of the example chain: Finalize Planes — GND Return Vias (high speed tier or above)
 Step 10 rule 10 says when this step runs; below that tier the chain goes from
 the Step 2 route to the finishing command. When it runs, re-run `route_planes` with the SAME
 nets/layers as Step 1 plus the via flags: an existing same-net zone on the
@@ -3384,8 +3483,8 @@ fine-pitch edge where the surface fan has no room, add `--escape-method underpad
 **Clearance (#1328, #1529).** Omitted, `--clearance` is the board's Default
 net-class clearance, as on `route.py`, and the other net classes are honoured
 pairwise and kept; in a chain pass `--clearance-ceiling <floor>` and it caps
-the run clearance and every class at `min(class, floor)`, exactly as the route
-step's ceiling does. A pad whose
+the run clearance and every class that asks no more than the board's ordinary nets at
+`min(class, floor)`, exactly as the route step's ceiling does. A pad whose
 straight escape cannot clear at it is retried at lower clearances (under the
 default `--escalation fab`; `off` drops it instead) and keeps the first that
 clears: the run prints `Clearance escalation (#1328): N stub(s) ...`, the
@@ -3549,14 +3648,14 @@ fail or adds vias. See `docs/configuration.md` "Guide Corridor Options" for deta
 corridor would help ("a line on User.1 south of J3, between the mounting hole and C14") and
 let the user draw it; then incorporate `--guide-corridor` into the plan.
 
-### Keepout Zones (RF / analog exclusions)
+### Keepout Zones
 
-Check the board for components that warrant routing exclusions: antennas (footprint/value
-keywords ANT, ANTENNA, chip antenna parts), RF modules, and sensitive analog front-ends. If
-found, recommend the user draw closed polygon(s) on `User.2` around those regions and add
-`--keepout` to every routing step (`route.py`, `route_diff.py`) so tracks and vias stay out
-on all copper layers. Same scope rule as guide corridors: describe where the keepout should
-go; the user draws it.
+**An antenna needs none drawn.** Its area is on record (Step 4.5 of `/find-high-speed-nets`), and every step
+keeps its copper out of it; where the datasheet's clear area is larger than the part, that is the row's
+`area`. A keep-out is for ground that no record tells: a sensitive analog front end, the user's own reasons (a
+metal clip, a window in the case). Recommend closed polygon(s) on `User.2` there, and add `--keepout` to every routing step (`route.py`,
+`route_diff.py`) so tracks and vias stay out on all copper layers. Same scope rule as guide corridors:
+describe where the keepout should go; the user draws it.
 
 ### MPS Layer Swap (crossing conflicts)
 
@@ -3665,7 +3764,7 @@ Manufacturing constraints (set to match your fab's requirements):
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `--clearance-ceiling 0.1` | - | **Use this in a chain.** Every net class (Default included) is capped at the value for the run and the project's classes are clamped down to it — the floor the whole chain routes to; on a project an earlier step already lowered, the run stays at that lower value. (#530) |
+| `--clearance-ceiling 0.1` | - | **Use this in a chain.** The Default net class and every class that asks no more are capped at the value for the run and the project's classes are clamped down to it — the floor the whole chain routes to; on a project an earlier step already lowered, the run stays at that lower value. A class that asks more than the board's ordinary nets keeps its own. (#530) |
 | `--clearance 0.25` | board's Default class, else 0.25 | The Default net class's clearance for this run, exactly; other classes keep their own (pairwise, as KiCad grades). Use it only when you mean that exact value — on a lowered project it routes WIDER than the earlier steps did. |
 | `--board-edge-clearance 0.5` | board's `min_copper_edge_clearance`, else 0 (= use the copper clearance) | Min distance from board edge (mm) |
 | `--hole-to-hole-clearance 0.2` | board's `min_hole_to_hole`, else 0.2 | Min drill-to-drill spacing (mm). An explicit value is used as given, so pass the board's own (Step 2c item 1) |
@@ -4080,14 +4179,18 @@ step graded and kept only where no net more is open and no violation more stands
 
 | Step | What it does | Why now |
 |---|---|---|
-| `route.py`, a few passes | only while a net is open: every net once more at the standard sizes, then at the fab floor, there first from the best board; the tracks your chain laid within 2 mm of a pad they shut in are taken up and planned together with its net, those of a pair only where nothing else helps; with a net open even then, one pair is given up whole as the very last pass, the one without which the plan of `route.py` leaves the fewest nets open, its two nets laid as single tracks (never one of the user's own tracks, a locked or length-matched one, or one with an impedance): its last lines name that pair and how much of it still runs side by side, tell the user; ships only where it beats your board | the closing repair: several nets have to move at once round such a pad, and a pass of yours lifts one at a time |
+| `route.py`, a few passes | only while a net is open: every net once more at the standard sizes, then at the fab floor, there first from the best board; the tracks your chain laid within 2 mm of a pad they shut in are taken up and planned together with its net, those of a pair only where nothing else helps; with a net open even then, one pair is given up whole as the very last pass, the one without which the plan of `route.py` leaves the fewest nets open, its two nets laid as single tracks (never one of the user's own tracks, a locked or length-matched one, or one with an impedance, nor a fast one: a memory's strobe or clock, PCIe, USB (but at full speed only), MIPI, Ethernet and the like; a net stays open rather, and it says so. Do the same when you give up a pair yourself): its last lines name that pair and how much of it still runs side by side, tell the user; ships only where it beats your board | the closing repair: several nets have to move at once round such a pad, and a pass of yours lifts one at a time |
 | `supply_blocks.py`, then `route.py` on those nets | 4+ layers: each supply that still lies in tracks gets an area on an inner layer where the signals leave room, as designers draw it, and its pads their vias; one that is open still is routed once more, alone, with the signal in its way moved | poured earlier it would be filled again by every step and take the arrays' room |
-| `pull_straight.py` | the last look at the tracks: the stairs taken out, of both tracks of a pair too, square corners cut at 45 degrees where there is room, and each track ended in the middle of its pad or via | each lane was laid in the room there was, stepped where its neighbour stepped; round a fine-pitch part the stairs were left until every pin had its copper |
+| `grow_vias.py --holes-only` | each via that a step laid with a finer hole, for want of room, gets the 0.2 mm hole of a fab's standard class where there is room now, and steps aside by up to 0.3 mm for it where it has to, its tracks led on to it; a hole that the edge of a pad cuts steps into the pad or clear of it. One in a pad stays in its pad, the two of a pair go together or not at all, and the board's own vias stay, those of a matched net too | a fab prices the whole board by its finest hole, and what stood in the way is often gone by now; solder runs down a hole at the edge of its pad; the next step leads the tracks to the vias' middles and draws them close round the others |
+| `pull_straight.py` | the last look at the tracks: the stairs taken out, of both tracks of a pair too, square corners cut at 45 degrees where there is room, lines moved off the soldered pins they pass, and each track ended in the middle of its pad or via | each lane was laid in the room there was, stepped where its neighbour stepped; round a fine-pitch part the stairs were left until every pin had its copper |
 | `match_lengths.py`, only on a board with a length or skew rule of its own, a DDR, a fast pair or a record of what a datasheet asks for | the nets of each such rule drawn equally long, each DDR byte to arrive with its strobe (within 10 ps), the addresses with the clock (within 25), and the two lines of each fast pair to within 0.1 mm of each other, by meanders in the ground left beside them, single tracks of a memory stepping aside where one of its nets lacks it | how late the last is, and what room is left, is known only now |
 | `switch_patches.py` | a patch of copper at a converter's input, its switch node and behind its coil | the whole current runs there, and its net's name says nothing of it |
-| `route.py --rails-only` | the power tracks as wide as they fit | a step after it would find less room |
-| `pour_last.py` | ground on every copper layer that has none, clear of impedance tracks, antennas and connector fingers | what the tracks leave is known now |
+| `route.py --rails-only` | the power tracks as wide as they fit, with vias to match where a wide one changes layer; and the nets of a net class wider than the Default class, the bus step's lanes among them, at that width where there is room and the lengths stay matched | a step after it would find less room |
+| `grow_vias.py` once more | the copper round those holes as wide as there is room, up to the via asked for; a hole that found no place the first time is asked again | the power tracks need the room more; the neighbours have moved since |
+| `pour_last.py` | ground on every copper layer that has none, clear of impedance tracks, antennas and connector fingers; above it up to 2 cm² of copper round each tab that leads heat out and lies on another net (a regulator's, a transistor's), and a pour of its own beside each track of a supply that stayed narrower than it can be of use; then more vias in the pads that lead heat or a strong supply into a pour (a chip's exposed pad, a transistor's tab, a supply's pad of 3 mm and more), as many as their size asks for and places are left | what the tracks leave is known now, and a chip on the ground's own side has its pour only now |
+| `ground_ties.py` | vias that tie the ground of the layers: one in each field of it that holds no pad, which the fill would drop; where a signal changes its layer or crosses a cut in the ground and the current that comes back under it has a long way round; where a stretch of ground hangs loose | where the ground lies is known now, and a via is in nobody's way any more |
 | `route.py`, only where KiCad's own check finds a net unconnected that ours calls whole | those nets once more, alone, nothing ripped; it lays the links KiCad names | our check reads a pour off a model of its fill; KiCad has the last word |
+| `ground_finish.py` | the ground the chain poured set as far off the other nets as leaves it whole (0.25 mm at most, KiCad's own fill says so), and its soldered pins joined by spokes; holes that nobody solders, under a chip's cooling pad or round a screw, stay solid, and so do the pins of a part on record as the way in of a supply. A pour the board came with stays as it is, and so does a hole that says itself how it is joined | beside a pour at the least distance every millimetre is a place for a short when the board is etched, and a pin solid in the ground of every layer cannot be soldered by hand; a pour that is routed beside has to stand near, so it is the last step of all |
 
 **Run it once, as the last command that writes the board** -- after every route
 step, every retry and every hand join (`route_plan_check` R22, R23): a step after
@@ -4103,7 +4206,12 @@ ended, what stands at its output is the best board so far without the last steps
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
 its `AUTOROUTE_SUMMARY` names the supplies left in tracks thinner than asked of
 them (`thin_supplies`) and where (`places`: how long, how narrow, at which pad): one
-tight spot, or a pour that wants a second layer; say so in the summary. On a board with a DDR its last lines say
+tight spot, or a pour that wants a second layer; say so in the summary. Under `narrow_feeds` it names each radio line
+with a stretch so narrow that it is 10 % and more off its ohms (`under_mm` of `length_mm`, `narrowest_mm`): a neck there is
+a fault, laid only where there was no room, so report it with the parts beside it. `fine_vias` names
+each via with a hole finer than a fab's standard class drills (0.2 mm), its place and size:
+one alone puts the whole board into the dearer class, so report how many are left and where;
+where it is a few, a part or a track moved by a tenth of a millimetre there may spare it. On a board with a DDR its last lines say
 `DDR memory: SUCCESS`, or `WARNING` with each byte that does not run on one layer with its strobe (which nets, on
 which layers, through how many vias) and each net out of time, with the speeds of a DDR3 that AMD's published
 limits allow with that (`memory` in the summary; `python3 -X utf8 py_tools/check_memory.py BOARD`
@@ -4819,7 +4927,7 @@ Lessons from a dry-run audit (an agent following this skill end-to-end):
 9. **Never split more than six rails onto one plane layer** — prefer
    wide traces for the overflow (six measured: one fill island per rail,
    every BGA supply ball on its own rail's main island).
-10. **Stitch/GND-via tail only at high speed tier or above** (from
+10. **GND-via tail only at high speed tier or above** (from
    `/find-high-speed-nets`) — and when it runs, the chain still ends on
    `route.py` before the finishing command. Low-speed and medium-tier boards end at the Step 2 route (plus
    Step 2d iterations) and that command, with no re-pour tail: the medium tier's 5.0 mm row

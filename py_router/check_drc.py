@@ -13,13 +13,16 @@ import math
 import fnmatch
 import os
 import re
+import types
 import numpy as np
 from collections import defaultdict, namedtuple
 from typing import List, Tuple, Set, Optional, Dict, Any
-from kicad_parser import parse_kicad_pcb, pad_on_layer, Segment, Via, Pad, PCBData
+from kicad_parser import parse_kicad_pcb, pad_on_layer, pad_is_bare_hole, Segment, Via, Pad, PCBData
 from geometry_utils import (
     point_to_segment_distance,
     closest_point_on_segment,
+    pad_copper_core as _pad_copper_core,
+    pad_corner_radius,
     segment_to_segment_closest_points,
     segment_to_segment_distance as _seg_seg_dist_coords,
     segments_intersect as _segments_cross,
@@ -850,11 +853,15 @@ def segment_to_rect_distance(x1: float, y1: float, x2: float, y2: float,
         (distance, closest_point_on_segment)
     """
     # Sample points along the segment and find minimum distance to rectangle.
-    # point_to_rect_distance is inlined here (this is the DRC hotspot -- one call
-    # per sample, hundreds of thousands per board) with the corner-radius branch
-    # invariants hoisted out of the loop. The per-sample arithmetic is identical
-    # to point_to_rect_distance, so the result is unchanged.
-    min_dist = float('inf')
+    # point_to_rect_distance is inlined here (this is the DRC hotspot, hundreds
+    # of thousands of samples per board) with the corner-radius branch
+    # invariants hoisted out of the loop.
+    # NOT EVERY SAMPLE IS LOOKED AT. The one beside the rectangle's middle is
+    # first; then they are gone through in their order, and from one that
+    # stands d mm farther off than the nearest seen so far the next d mm of the
+    # segment are passed over: no place on them is as near. The sample kept is
+    # the first of the least distance, as if each had been looked at.
+    min_dist = nearest = float('inf')
     closest_pt = (x1, y1)
     dx_seg = x2 - x1
     dy_seg = y2 - y1
@@ -862,11 +869,15 @@ def segment_to_rect_distance(x1: float, y1: float, x2: float, y2: float,
     inner_half_x = half_x - corner_radius
     inner_half_y = half_y - corner_radius
     sqrt = math.sqrt
+    length2 = dx_seg * dx_seg + dy_seg * dy_seg
 
     # Check endpoints and intermediate points (keep the original expression form
     # verbatim so num_samples is bit-identical to before)
     num_samples = max(10, int(math.sqrt((x2-x1)**2 + (y2-y1)**2) / 0.05))  # Sample every ~0.05mm
-    for i in range(num_samples + 1):
+    per_mm = num_samples / sqrt(length2) if length2 > 0 else 0.0
+    i = round(min(1.0, max(0.0, ((cx - x1) * dx_seg + (cy - y1) * dy_seg) / length2)) * num_samples) if length2 > 0 else 0
+    looking = False                             # (the first is a look ahead)
+    while i <= num_samples:
         t = i / num_samples
         px = x1 + t * dx_seg
         py = y1 + t * dy_seg
@@ -880,9 +891,15 @@ def segment_to_rect_distance(x1: float, y1: float, x2: float, y2: float,
             ex = max(0, rel_x - half_x)
             ey = max(0, rel_y - half_y)
             dist = sqrt(ex * ex + ey * ey)
+        if dist < nearest:
+            nearest = dist
+        if not looking:
+            looking, i = True, 0
+            continue
         if dist < min_dist:
             min_dist = dist
             closest_pt = (px, py)
+        i += max(1, int((dist - nearest - 1e-9) * per_mm))
 
     return min_dist, closest_pt
 
@@ -2770,19 +2787,6 @@ def _graphic_pair_is_same_net(seg_a, seg_b, net_a, net_b, pad=False):
     return False
 
 
-def pad_corner_radius(pad) -> float:
-    """The corner radius of a pad's copper as every pad check here grades it:
-    half the short side for a circle or oval (a stadium), `roundrect_rratio`
-    times the short side for a roundrect, 0 for every other shape. The one
-    source of that number, so a caller pricing a pad elsewhere (the decap
-    step's clearance gate, #1520) measures the shape this module measures."""
-    if pad.shape in ('circle', 'oval'):
-        return min(pad.size_x, pad.size_y) / 2
-    if pad.shape == 'roundrect':
-        return pad.roundrect_rratio * min(pad.size_x, pad.size_y)
-    return 0.0
-
-
 def point_to_pad_distance(px: float, py: float, pad: Pad) -> float:
     """Edge-to-edge distance from a point to a pad's copper (0 if inside the
     copper). Handles custom-polygon pads, rounded/rect/circle/oval shapes, and
@@ -2875,28 +2879,6 @@ def _pad_perimeter_points(pad: Pad, n_per_side: int = 8) -> List[Tuple[float, fl
         c, s = math.cos(rad), math.sin(rad)
         return [(cx + lx * c - ly * s, cy + lx * s + ly * c) for lx, ly in local]
     return [(cx + lx, cy + ly) for lx, ly in local]
-
-
-def _pad_copper_core(pad: Pad):
-    """A pad's copper as ``(polygons, radius)``: every point within `radius`
-    of the polygons. A rect/roundrect/circle/oval pad is its inner (rotated)
-    rectangle -- a point for a circle, a segment for a stadium -- grown by its
-    corner radius, the shape point_to_pad_distance measures; a custom pad is
-    its real polygons with radius 0."""
-    pad_polys = getattr(pad, 'polygons', None)
-    if pad_polys:
-        return [p for p in pad_polys if p], 0.0
-    hx, hy = pad.size_x / 2, pad.size_y / 2
-    r = min(pad_corner_radius(pad), hx, hy)
-    ix, iy = hx - r, hy - r
-    local = ((-ix, -iy), (ix, -iy), (ix, iy), (-ix, iy))
-    cx, cy = pad.global_x, pad.global_y
-    if pad.rect_rotation:
-        rad = math.radians(pad.rect_rotation)
-        c, s = math.cos(rad), math.sin(rad)
-        return [[(cx + lx * c - ly * s, cy + lx * s + ly * c)
-                 for lx, ly in local]], r
-    return [[(cx + lx, cy + ly) for lx, ly in local]], r
 
 
 _PAD_GAP_CACHE: Dict[tuple, tuple] = {}
@@ -2994,6 +2976,19 @@ def _pad_has_no_copper(pad: Pad) -> bool:
     if getattr(pad, 'pad_type', '') == 'np_thru_hole':
         return True
     return not any(l == '*.Cu' or l.endswith('.Cu') for l in pad.layers)
+
+
+def _pad_land_is_clear(pad: Pad) -> bool:
+    """True when the copper passes (pad to track, pad to via, pad to pad) have
+    nothing of this pad to grade. `_pad_has_no_copper` takes every unplated
+    hole for a bare one; an unplated hole whose land is wider than its drill
+    has a copper ring, and KiCad holds other nets' tracks, vias and pads off it
+    by the copper clearance (asked of kicad-cli 10.0.6: a ring on both faces
+    or on one, a square land). `kicad_parser.pad_is_bare_hole` is the router's
+    test for it (#2304). The hole's own floors stay with `_pad_has_no_copper`."""
+    if getattr(pad, 'pad_type', '') == 'np_thru_hole':
+        return pad_is_bare_hole(pad)
+    return _pad_has_no_copper(pad)
 
 
 # Sweep item 5 (#625 follow-up): the pad-pad and pad-touch passes ran 64
@@ -5012,6 +5007,15 @@ def new_copper_refusal(segs, vias, pcb_data, config) -> str:
         from geometry_utils import segment_to_segment_distance
         return segment_to_segment_distance(x1, y1, x2, y2, c1x, c1y, c2x, c2y) - prad
 
+    # What run_drc waives at the pad a track begins at, a generator may lay: its net tie's other pad, touched where its own lies (KiCad's exemption); the one
+    # pad of another part that its own lies on as the board is given (PCBData.overlaid_pads); and the copper its own part draws round it
+    # (graphic_own_pad_nets, as the obstacle map lifts it).
+    drawn = graphic_own_pad_nets(pcb_data) if any(getattr(t, 'graphic', False) for t in b_segs) else {}
+
+    def at_its_pad(s, p):
+        return hasattr(pcb_data, 'net_tie_exempt_pad_ids') and (id(p) in pcb_data.overlaid_pads(s.net_id) or id(p) in pcb_data.net_tie_exempt_pad_ids(s.net_id)
+                                                                and _net_tie_span_waived(pcb_data, s, s.net_id, p, clr(s.net_id, p.net_id, s.layer)))
+
     # Plated barrels and plated pads are held at the copper clearance -- the
     # router's own rule (its run says "plated holes and vias: copper
     # clearance"; the via's ring and the DRC-floor writeback keep KiCad's
@@ -5024,7 +5028,7 @@ def new_copper_refusal(segs, vias, pcb_data, config) -> str:
         for t in b_segs:
             # (the overlap test measures from the tracks' ends: of two that cross
             # in the middle it knows only how far off the ends stand)
-            if t.net_id != s.net_id and t.layer == s.layer and (
+            if t.net_id != s.net_id and t.layer == s.layer and s.net_id not in drawn.get(id(t), ()) and (
                     segments_cross(s, t, touching=True)[0]
                     or check_segment_overlap(s, t, clr(s.net_id, t.net_id, s.layer), 0.0)[0]):
                 return f'track {s.layer} grazes net {t.net_id} track'
@@ -5039,7 +5043,7 @@ def new_copper_refusal(segs, vias, pcb_data, config) -> str:
                     return f'track {s.layer} within the NPTH floor of {p.component_ref}.{p.pad_number}'
                 continue
             if p.net_id != s.net_id and check_pad_segment_overlap(
-                    p, s, clr(s.net_id, p.net_id, s.layer), layers, 0.0)[0]:
+                    p, s, clr(s.net_id, p.net_id, s.layer), layers, 0.0)[0] and not at_its_pad(s, p):
                 return f'track {s.layer} grazes pad {p.component_ref}.{p.pad_number}'
     for v in vias:
         for t in b_segs:
@@ -7199,7 +7203,7 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
       `net_keepouts` when given: a pass working on its own parse, as the
       oracle does, hands the run's list in), judged by
       `net_keepouts.audit_items`, the geometry the end-of-run audit and
-      KiCad's items_not_allowed read.
+      KiCad's items_not_allowed read. Not one a search pays for (`dearer`).
     Copper is the centreline grown by half its width (a via: its disk), as
     KiCad grades a rule area; no clearance is added, but for a part's
     clearance region (#2071), whose own `clearance` is the distance kept.
@@ -7216,10 +7220,14 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
     if net_keepouts is None:
         net_keepouts = getattr(pcb_data, '_net_keepouts', None)
     netko = [ko for ko in (net_keepouts or ())
-             if not ko.get('edge_band')
+             if not ko.get('edge_band') and not ko.get('dearer')
              and (ko.get('layer_ban') or len(ko.get('polygon') or ()) >= 3)]
     if not plain and not netko:
         return None
+    # The gate holds what it reads of the board, not the board: one is kept on
+    # each board and each view of one (single_ended_routing._keepout_gate), and
+    # a view that held itself was freed by the garbage collector alone.
+    read = types.SimpleNamespace(board_info=bi, nets=getattr(pcb_data, 'nets', None))
     plain_boxes = [_ring_box(ko['polygon']) for ko in plain]
     # a part's clearance region (#2071) keeps copper its `clearance` off
     # the ring, as `audit_items` reads it
@@ -7257,14 +7265,14 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
             return np.flatnonzero(hit).tolist()
 
         if touched(plain_boxes):
-            why = keepout_refusal(pcb_data, segs, vias)
+            why = keepout_refusal(read, segs, vias)
             if why:
                 return why
         near = [netko[i] for i in touched(net_boxes)]
         if near:
             from net_keepouts import audit_items
-            for ko, kind, item in audit_items(pcb_data, segs, vias, near):
-                net = getattr(pcb_data.nets.get(item.net_id), 'name', item.net_id)
+            for ko, kind, item in audit_items(read, segs, vias, near):
+                net = getattr(read.nets.get(item.net_id), 'name', item.net_id)
                 if ko.get('via_ban'):
                     return f"rule '{ko['rule']}' allows {net} no via"
                 return (f"{kind} of {net} would enter net-filtered keep-out "
@@ -7393,13 +7401,15 @@ def _accept_inherited(rows, inherited, violations, accepted):
 
 def contact_finger_areas(pcb_data):
     """The via-only regions over an edge connector's contact fingers
-    (#1116), as `keepout_census` reads an area: the regions the router keeps
-    vias out of (`net_keepouts.derive_contact_fingers`), so the router and
-    this grade cannot disagree about which pad is a finger. [] when the board
-    has none."""
-    from net_keepouts import derive_contact_fingers
+    (#1116) and the pads a spring pin presses on, as `keepout_census` reads
+    an area: the regions the router keeps vias out of
+    (`net_keepouts.derive_contact_fingers`, `derive_contact_pads`), so the
+    router and this grade cannot disagree about which pad is one. [] when the
+    board has none."""
+    from net_keepouts import derive_contact_fingers, derive_contact_pads
+    fingers = derive_contact_fingers(pcb_data)
     return [dict(ko, in_footprint=True, contact_finger=True)
-            for ko in derive_contact_fingers(pcb_data)]
+            for ko in fingers + derive_contact_pads(pcb_data, fingers)]
 
 
 def finger_band_areas(pcb_data):
@@ -7470,8 +7480,10 @@ def _mask_opening_pass(pcb_data, matching_net_ids, baseline_pd, accepted, quiet)
     copper keeps its clearance, and a net with no other way goes through one.
     One the `--baseline` board had at the same place is
     `inherited-mask-opening`. An opening round an unplated hole and a pad of
-    mask alone are such openings too. KiCad's other bridges (a pour, two pads)
-    are not among them."""
+    mask alone are such openings too, and so is a zone on a mask layer, which
+    the fab opens and KiCad's check does not look at: its rows say `zone`, and
+    the line how many they are. KiCad's other bridges (a pour, two pads) are
+    not among them."""
     from mask_openings import rows_of, where
 
     def key(pcb, r):
@@ -7504,22 +7516,26 @@ def _mask_opening_pass(pcb_data, matching_net_ids, baseline_pd, accepted, quiet)
             'net1': key(pcb_data, r)[0],
             **({'net2': its[pad.net_id], 'pad_loc': (pad.global_x, pad.global_y)} if pad else
                {'net2': its[r['beside'].net_id], 'loc1': (r['beside'].x, r['beside'].y)} if 'beside' in r else
-               {'opening_nets': sorted(its.values()), 'opening_of': r['opening'].owner}),
+               {'opening_nets': sorted(its.values()), 'opening_of': r['opening'].owner,
+                **({'zone': True} if r['opening'].kind == 'zone' else {})}),
             'item': r['kind'], 'layer': r['layer'], 'pad_ref': where(r),
             **({'seg_loc': (it.start_x, it.start_y, it.end_x, it.end_y)} if r['kind'] == 'track'
                else {'via_loc': (it.x, it.y)}),
             'gap_mm': round(r['gap'], 4), 'required_mm': round(r['need'], 4),
             'depth_mm': round(r['need'] - r['gap'], 4)})
     if rows and not quiet:
+        zones = sum(1 for r in rows if 'opening' in r and r['opening'].kind == 'zone')
         print("Tracks and vias in a mask opening of other nets (KiCad: solder_mask_bridge): %d, "
               "%d inherited from --baseline (accepted, counted apart)"
-              % (counts['mask-opening'], counts['inherited-mask-opening']))
+              % (counts['mask-opening'], counts['inherited-mask-opening'])
+              + (f"; {zones} of them in a zone on the mask, which KiCad's check does not look at" if zones else ''))
 
 
 def _finger_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
                  violations, accepted, tol, quiet):
     """#1116: a via whose copper reaches into an edge connector's contact
-    finger, as a `keepout` row (`contact_finger` True) -- a drilled hole in
+    finger or a pad a spring pin presses on, as a `keepout` row
+    (`contact_finger` True) -- a drilled hole in
     the plating the socket wipes against. No net is exempt, its own
     included: KiCad sees a same-net via in a same-net pad as legal copper,
     so this is check_drc's own finding, on kicad_drc_compare's keep-out
@@ -7540,7 +7556,7 @@ def _finger_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
     n_viol, n_inh = _accept_inherited(rows, inherited, violations, accepted)
     if quiet or not rows:
         return
-    print("Vias in an edge connector's contact fingers: %d (violations), "
+    print("Vias in contact pads (an edge connector's fingers, a spring pin's targets): %d (violations), "
           "%d inherited from --baseline (accepted)%s" % (
               n_viol, n_inh,
               '; pass --baseline <input board> to accept the vias the board '
@@ -10091,8 +10107,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
         for pad, pad_net in spatial_idx.get_nearby_pads_for_segment(seg):
             if pad_net == seg_net:
                 continue  # Same net
-            if _pad_has_no_copper(pad):
-                continue  # NPTH hole: covered by the copper-to-hole check
+            if _pad_land_is_clear(pad):
+                continue  # bare hole: covered by the copper-to-hole check
             # Net-tie exemption (footprint net_tie_pad_groups): KiCad permits
             # the tied net's copper to contact the partner pad where the
             # collision point lies ON the tied net's own pad
@@ -10187,8 +10203,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             for pad, pad_net in spatial_idx.get_nearby_pads(via.x, via.y, layer):
                 if pad_net == via_net:
                     continue  # Same net
-                if _pad_has_no_copper(pad):
-                    continue  # NPTH hole: covered by the drill-to-drill check
+                if _pad_land_is_clear(pad):
+                    continue  # bare hole: covered by the drill-to-drill check
                 _pv_key = (id(pad), id(via))
                 if _pv_key in _pv_seen:
                     continue  # already tested on another layer (the check is layer-independent)
@@ -10236,8 +10252,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     for pad_net, pads in pads_by_net.items():
         net1_matches = matching_net_ids is None or pad_net in matching_net_ids
         for pad1 in pads:
-            if _pad_has_no_copper(pad1):
-                continue  # NPTH hole: no copper to short/graze
+            if _pad_land_is_clear(pad1):
+                continue  # bare hole: no copper to short/graze
             for layer in _expand_cu(pad1.layers, routing_layers):
                 if not layer.endswith('.Cu'):
                     continue
@@ -10246,8 +10262,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         continue
                     if pad2_net == pad_net:
                         continue  # Same net -- allowed to touch
-                    if _pad_has_no_copper(pad2):
-                        continue  # NPTH hole: no copper to short/graze
+                    if _pad_land_is_clear(pad2):
+                        continue  # bare hole: no copper to short/graze
                     # Pads of ONE footprint are graded by the own-pad census
                     # after the baseline is read (#1306), not here.
                     _b1 = _pad_block.get(id(pad1))
@@ -11764,7 +11780,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                             print(f"    Seg: ({v['seg_loc'][0]:.2f},{v['seg_loc'][1]:.2f})-({v['seg_loc'][2]:.2f},{v['seg_loc'][3]:.2f})")
                         elif v.get('contact_finger'):
                             print(f"  Via:{v['net1']} in {v['area']} "
-                                  f"(no via in an edge connector's mating copper)")
+                                  f"(no via in a pad that something is pressed on, not soldered to)")
                         else:
                             print(f"  Via:{v['net1']} in keep-out rule area {_an} "
                                   f"(vias not allowed)")

@@ -61,11 +61,23 @@ def project_classes(board):
         return {c['name']: c['clearance'] for c in json.load(f)['net_settings']['classes']}
 
 
-def cli_arm(td, name, value):
+def stage(path):
+    """the board at PATH, its project as after a step that lowered its Default class from 0.4: a class that asks more than the
+    board's own Default class keeps its clearance under a ceiling (fab_tiers.asks_more)"""
     from copy_board import copy_board
+    copy_board(BOARD, path)
+    pro = os.path.splitext(path)[0] + '.kicad_pro'
+    with open(pro, encoding='utf-8') as f:
+        doc = json.load(f)
+    doc.setdefault('kicad_routing_tools', {})['ordinary_clearance'] = 0.4
+    with open(pro, 'w', encoding='utf-8') as f:
+        json.dump(doc, f)
+
+
+def cli_arm(td, name, value):
     src = os.path.join(td, f'{name}_in.kicad_pcb')
     out = os.path.join(td, f'{name}_out.kicad_pcb')
-    copy_board(BOARD, src)
+    stage(src)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PYTHON')}
     r = subprocess.run([HOST_PYTHON, '-X', 'utf8', CLI, src, out, '--clearance', str(value)],
                        capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=REPO, env=env)
@@ -85,11 +97,10 @@ def live_classes(board):
 def plan_run(td, name, value):
     """One optimize_caps step through headless_plan, with a spy on the engine."""
     import pcbnew
-    from copy_board import copy_board
     from headless_plan import run_plan
     from placement import fanout_clearance as fc
     path = os.path.join(td, f'{name}.kicad_pcb')
-    copy_board(BOARD, path)
+    stage(path)
     seen = {}
     real = fc.repair_fanout_clearance
 

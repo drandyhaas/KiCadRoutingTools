@@ -52,6 +52,14 @@ from .gui_utils import (CANCELLING, WorkerReports, apply_status, discard_run,
 CAP_DEFAULT_VIA_SIZE = 0.3
 
 
+def _ordinary_clearance():
+    """The clearance (mm) the open board asks of its ordinary nets: a net class
+    that asks more keeps its own under the Clearance ceiling (fab_tiers.asks_more)."""
+    import pcbnew
+    from fix_kicad_drc_settings import live_ordinary_clearance
+    return live_ordinary_clearance(pcbnew.GetBoard())
+
+
 def _get_net_classes_from_board():
     """Get net class mapping from pcbnew.
 
@@ -209,10 +217,10 @@ def cap_optimization_summary(result):
     if far:
         summary += (f"; {len(far)} far from the supply pin they serve (no clear place nearer): "
                     + ', '.join(f"{r} {now:.2f} mm" for r, (now, _was) in sorted(far.items())))
-    # #1681: a mover moved so a stuck part could take a clear pose.
+    # #1681: movers moved so that a stuck part could take a clear pose.
     room = result.get('made_room') or {}
     if room:
-        summary += (f"; {len(room)} moved to make room: "
+        summary += (f"; {sum(len(o.split(', ')) for o in room.values())} moved to make room: "
                     + ', '.join(f"{o} for {r}" for r, o in sorted(room.items())))
     if below:
         summary += (f"; {len(below)} via(s) below the board's min_hole_to_hole "
@@ -605,6 +613,7 @@ class NetSelectionPanel(wx.Panel):
     def _populate_single_list(self, filtered_nets, hide_checked, hide_diff):
         """Populate the single CheckListBox."""
         self.net_list.Clear()
+        pair_lines = self._pair_lines() if hide_diff else ()
         for name, net_id in filtered_nets:
             # Check if should be hidden (connected)
             if hide_checked and self._check_fn and not self._suspend_check:
@@ -612,7 +621,7 @@ class NetSelectionPanel(wx.Panel):
                     continue
             # Check if should be hidden (differential) - but keep short pairs,
             # which are routed single-ended
-            if hide_diff and self._is_differential_net(name):
+            if name in pair_lines:
                 if net_id not in self._short_nets:
                     continue
             idx = self.net_list.Append(name)
@@ -628,6 +637,7 @@ class NetSelectionPanel(wx.Panel):
         """Populate the tabbed CheckListBoxes by net class."""
         # Group nets by class
         nets_by_class = {c: [] for c in self._netclass_names}
+        pair_lines = self._pair_lines() if hide_diff else ()
 
         for name, net_id in filtered_nets:
             # Check if should be hidden (connected)
@@ -636,7 +646,7 @@ class NetSelectionPanel(wx.Panel):
                     continue
             # Check if should be hidden (differential) - but keep short pairs,
             # which are routed single-ended
-            if hide_diff and self._is_differential_net(name):
+            if name in pair_lines:
                 if net_id not in self._short_nets:
                     continue
             class_name = self._net_to_class.get(name, 'Default')
@@ -745,10 +755,10 @@ class NetSelectionPanel(wx.Panel):
         """
         self._update_net_list(sync_from_visible=sync_from_visible)
 
-    def _is_differential_net(self, name):
-        """Check if a net name looks like a differential pair net."""
-        from net_queries import extract_diff_pair_base
-        return extract_diff_pair_base(name) is not None
+    def _pair_lines(self):
+        """The names of the nets that are a line of a differential pair."""
+        from board_pairs import board_pairs
+        return {name for q in board_pairs(self.pcb_data).pairs for name in (q.p, q.n)}
 
     def _on_separate_netclass_changed(self, event):
         """Handle the separate by net class checkbox toggle."""
@@ -1163,10 +1173,11 @@ class BGAOptionsPanel(wx.ScrolledWindow):
         self.optimize_caps = wx.CheckBox(self, label="Optimize decoupling cap placement")
         self.optimize_caps.SetValue(False)
         self.optimize_caps.SetToolTip(
-            "After fanout, nudge decoupling caps near the BGA so their pads "
-            "clear every foreign-net fanout via (and any foreign track on the "
-            "cap's side), and pull each pad toward the nearest same-net ball so "
-            "a power/GND via dropped there later also lands on the cap (#130). "
+            "After fanout, move the decoupling caps near the BGA whose pads "
+            "stand on a foreign-net fanout via (or a foreign track on the "
+            "cap's side) clear of it, near the pins they serve, a pad on a via "
+            "of its net or under a ball of it where that is near (#130). What "
+            "stands clear stays. "
             "Caps move as little as possible, never overlap each other, and a "
             "cap that can't clear is reported. Uses the Route tab's clearance/via "
             "settings. Off by default.")
@@ -1193,10 +1204,11 @@ class BGAOptionsPanel(wx.ScrolledWindow):
 
         self.cap_capture_radius = _cap_spin(
             "Capture radius (mm):", 2.0, 0.0, 20.0, 0.5, 2,
-            "How far from a BGA edge a cap is considered for nudging (--capture-radius)")
+            "What a pad on a via of its net, or under a ball of it, is worth to a "
+            "decoupling cap, in mm farther from the pin it serves (--capture-radius)")
         self.cap_near_margin = _cap_spin(
             "Near margin (mm):", 1.0, 0.0, 10.0, 0.25, 2,
-            "Extra slack pulling a cap pad toward its nearest same-net ball (--near-margin)")
+            "How far from a BGA's ball field a part is still one this step may move (--near-margin)")
         self.cap_step = _cap_spin(
             "Search step (mm):", 0.2, 0.05, 2.0, 0.05, 2,
             "Displacement search step (--step)")

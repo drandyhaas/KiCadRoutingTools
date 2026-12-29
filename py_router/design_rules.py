@@ -73,6 +73,7 @@ from dataclasses import dataclass, field, replace
 from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 import rules_said
+from geometry_utils import pad_copper_geometry
 
 __all__ = [
     'Constraint', 'RuleItem', 'Rule', 'DesignRules', 'Unsupported',
@@ -2043,6 +2044,22 @@ def _names_nothing(node) -> bool:
 KICAD6_MEMBERS_MAX_SCHEMA = 2
 
 
+def net_settings_for_patterns(project: dict) -> dict:
+    """The net settings of ``project`` at a schema whose ``netclass_patterns``
+    KiCad reads, for a writer that adds one: 3 is the first (measured), and at 0
+    to 2 it drops them without a word. The nets an older file lists in its
+    classes become patterns of their own, as KiCad's migration makes them."""
+    ns = project.setdefault('net_settings', {})
+    version = ns.setdefault('meta', {}).get('version')
+    if not isinstance(version, int) or version <= KICAD6_MEMBERS_MAX_SCHEMA:
+        patterns = ns.setdefault('netclass_patterns', [])
+        for c in ns.get('classes') or []:
+            if isinstance(c, dict):
+                patterns += [{'netclass': c.get('name'), 'pattern': exact_net_pattern(net)} for net in c.pop('nets', None) or []]
+        ns['meta']['version'] = KICAD6_MEMBERS_MAX_SCHEMA + 1
+    return ns
+
+
 def project_class_membership(net_settings) -> Tuple[Dict[str, List[str]],
                                                       List[Tuple[str, str]]]:
     """Net-class MEMBERSHIP from a .kicad_pro ``net_settings`` dict, in every
@@ -2247,6 +2264,12 @@ def netclass_pattern_matches(pattern: str, name: str) -> bool:
     regex, wildcard, _problem = _compile_netclass_pattern(pattern)
     return (wildcard.match(name) is not None
             or (regex is not None and regex.match(name) is not None))
+
+
+def exact_net_pattern(name: str) -> str:
+    """A ``netclass_patterns`` pattern that puts the net ``name`` alone in its
+    class: its regular-expression reading, every special character escaped."""
+    return ''.join('\\' + ch if ch in '\\^$.|?*+()[]{}' else ch for ch in name)
 
 
 def netclass_pattern_problem(pattern: str) -> Optional[str]:
@@ -4670,32 +4693,6 @@ def _courtyard_negated(node, odd: bool = False) -> bool:
     return any(_courtyard_negated(c, odd) for c in node[1:])
 
 
-def _pad_copper_geometry(pad):
-    """(shape, radius) of a pad's copper as check_drc measures it
-    (`_pad_copper_core`: custom polygons, round corners, tilt): the copper is
-    ``shape`` grown by ``radius``. (None, 0.0) for a pad with no shape."""
-    from shapely.geometry import LineString, Point, Polygon
-    from shapely.ops import unary_union
-    from shapely.validation import make_valid
-    from check_drc import _pad_copper_core
-    from geometry_utils import areal_parts
-    polys, r = _pad_copper_core(pad)
-    parts = []
-    for poly in polys:
-        pts = list(dict.fromkeys((float(x), float(y)) for x, y in poly))
-        if len(pts) == 1:
-            parts.append(Point(pts[0]))
-        elif len(pts) == 2 or Polygon(pts).convex_hull.area <= 1e-12:
-            parts.append(LineString(pts))
-        else:
-            shape = Polygon(pts)
-            # (a custom pad's outline may cross itself: all of it is copper, as KiCad fills it, and a union of such a shape fails)
-            parts += [shape] if shape.is_valid else areal_parts(make_valid(shape))
-    if not parts:
-        return None, 0.0
-    return (parts[0] if len(parts) == 1 else unary_union(parts)), r
-
-
 def _ast_area_names(node, out: set) -> set:
     """Every rule-area name an areas=True condition AST mentions."""
     if isinstance(node, tuple) and node:
@@ -4810,7 +4807,7 @@ class AreaIndex:
 
     def of_pad(self, pad, copper_layers):
         from check_drc import pad_copper_layers
-        geom, r = _pad_copper_geometry(pad)
+        geom, r = pad_copper_geometry(pad)
         if geom is None:
             return frozenset(), frozenset()
         return self._of(geom, r, pad_copper_layers(pad, list(copper_layers)))
@@ -4897,7 +4894,7 @@ class CourtyardIndex:
         check_drc measures it (`_pad_copper_core`: custom polygons, round
         corners, tilt). Measured on kicad-cli 10.0.6: a pad straddling the
         courtyard's edge binds."""
-        geom, r = _pad_copper_geometry(pad)
+        geom, r = pad_copper_geometry(pad)
         if geom is None:
             return frozenset()
         return self._of(geom, r)
@@ -5470,6 +5467,18 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
             rules.net_keepouts = list(rules.net_keepouts) + derive_converter_ways(pcb_data, config.clearance)
         except Exception as e:                                 # noqa: BLE001
             rules.notes.append(f"the ways from converters to their coils not held free ({e})")
+        try:
+            # and no other net through a crystal, a coil or a filter
+            from crystals_and_antennas import quiet_areas
+            rules.net_keepouts = list(rules.net_keepouts) + quiet_areas(pcb_data)
+        except Exception as e:                                 # noqa: BLE001
+            rules.notes.append(f"the ground between the pads of crystals, coils and filters not kept free ({e})")
+        try:
+            # and no net of one side of an isolation barrier near the copper of another
+            from net_keepouts import derive_other_sides
+            rules.net_keepouts = list(rules.net_keepouts) + derive_other_sides(pcb_data)
+        except Exception as e:                                 # noqa: BLE001
+            rules.notes.append(f"the sides of the isolation barriers not kept apart ({e})")
     if net_keepouts and pcb_data is not None:
         # #1853: the hole_clearance rules the route steps read
         from hole_rule_routing import mark_honoured as _mark_holes

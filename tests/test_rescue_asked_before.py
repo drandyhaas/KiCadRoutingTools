@@ -104,11 +104,16 @@ def main():
     got += (ask(pcb, c),)
     OM.resolve_hole_clearance = floor
     check('2. with another distance round holes, the config\'s or the project\'s', got[0][1] > 0 and got[1] == (False, 0, 1) and got[2][1] > 0, got)
+    def laid_anew():
+        """as a run says it of every change of its copper (pcb_modification.bump_copper_epoch): the rescue's maps are kept by it"""
+        pcb._copper_epoch = getattr(pcb, '_copper_epoch', 0) + 1
     door = pcb.segments.pop(1)
+    laid_anew()
     got = ask(pcb, c)
     check('2. with a door in the wall, and there is a way', got[0] and got[1] > 0, got)
     check('3. a way is searched for each time', ask(pcb, c)[1] > 0)
     pcb.segments.insert(1, door)
+    laid_anew()
     check('3. and the wall whole again is known', ask(pcb, c) == (False, 0, 1))
 
     poured = board(zones=[Zone(net_id=A, net_name='A', layer='F.Cu', polygon=[(70.0, 1.0), (79.0, 1.0), (79.0, 9.0), (70.0, 9.0)])])

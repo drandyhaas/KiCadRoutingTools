@@ -176,6 +176,12 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
     net (the other end stays joined to the rest), and it exposes the next
     segment of a spur chain, so this iterates to a fixpoint.
 
+    A PIECE WHOSE TWO ENDS LIE IN THE RING OF ONE AND THE SAME VIA joins
+    nothing either, though each of its ends lands on a via: the tip of an
+    escape whose lane went another way, from the via's middle to its rim on
+    the layer the lane would have taken. Read as anchored it kept the via, and
+    the via the whole line from the pad.
+
     This is the whole-net post-route dead-end trim (#84): it removes dead ends of
     any length and unwinds whole spurs (the per-commit ``collapse_appendices``
     short-spur pass it superseded was removed as redundant in #148).
@@ -211,6 +217,12 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
 
     from collections import defaultdict
     _CELL = 1.0
+    ring_most = max((v[2] for v in via_pts), default=0.0)
+    vias_at = defaultdict(list)                     # (the vias whose ring may reach into a cell)
+    for v in via_pts:
+        for cx in range(int((v[0] - v[2]) // _CELL), int((v[0] + v[2]) // _CELL) + 1):
+            for cy in range(int((v[1] - v[2]) // _CELL), int((v[1] + v[2]) // _CELL) + 1):
+                vias_at[cx, cy].append(v)
     kept = list(prunable)
     removed = []
     changed = True
@@ -230,8 +242,37 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
                 for cy in range(lo_y, hi_y + 1):
                     seg_index[(s.layer, cx, cy)].append(s)
 
+        def in_its_own_via(s):
+            """whether both ends of S lie on one via of the net, and neither leads anywhere else. A track that ends in the copper at
+            one of them lies on that via itself, where its end is a quarter of the width inside the via's. What leads another
+            track on to the via's very middle is none: the last look draws it, and KiCad measures a length by it"""
+            half = (s.width or 0.0) / 2.0
+            if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) > ring_most + 2 * half:
+                return False
+            ends = [(x, y, key(x, y, s.layer)) for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+            for v in vias_at.get((int(s.start_x // _CELL), int(s.start_y // _CELL)), ()):
+                if any(math.hypot(x - v[0], y - v[1]) >= v[2] / 2.0 + half for x, y, _k in ends):
+                    continue
+                if any(math.hypot(a[0] - v[0], a[1] - v[1]) <= VIA_CENTRE_TOL and degree[b[2]] > 1 for a, b in (ends, ends[::-1])):
+                    continue
+                others = [w for w in via_pts if w is not v]
+
+                def leads_on(x, y):
+                    return any(math.hypot(a - x, b - y) <= half + (o.width or 0.0) / 2.0 and math.hypot(a - v[0], b - v[1]) > v[2] / 2.0 - half / 2.0
+                               for cx in (-1, 0, 1) for cy in (-1, 0, 1) for o in seg_index.get((s.layer, int(x // _CELL) + cx, int(y // _CELL) + cy), ())
+                               if o is not s for a, b in ((o.start_x, o.start_y), (o.end_x, o.end_y)))
+                if not any(leads_on(x, y)
+                           or _point_anchored(x, y, s.layer, others, pad_pts, seg_index, _CELL, s, tol, fills=fills)
+                           or fill_anchor is not None and fill_anchor(x, y, s.layer) for x, y, k in ends):
+                    return True
+            return False
+
         survivors = []
         for s in kept:
+            if in_its_own_via(s):
+                removed.append(s)
+                changed = True
+                continue
             sk = key(s.start_x, s.start_y, s.layer)
             ek = key(s.end_x, s.end_y, s.layer)
             start_free = (degree[sk] == 1 and
@@ -282,7 +323,7 @@ def prune_dead_end_segments(prunable: List[Segment], anchor_segments: List[Segme
 # is deliberately asymmetric (measure reality physically; refuse to ship
 # fragility). See issue #322 (smartknob +5V: mid-chain removals each passed
 # the overlap gate until 5 pads were genuinely disconnected).
-from connectivity import (COINCIDENCE_TOL, endpoint_reaches_pad,
+from connectivity import (COINCIDENCE_TOL, VIA_CENTRE_TOL, endpoint_reaches_pad,
                           endpoint_reaches_via, lands_on_interior,
                           off_centre_via_ends, span_endpoint_degree)
 _STRICT_GATE_WIDTH = COINCIDENCE_TOL  # one constant (#320): strict twin gate width
@@ -2964,6 +3005,11 @@ class StrictRemovalModel:
         the pad edge to an off-grid pad centre (a 0.35 x 2 mm SO-DIMM finger)
         was removed whole and left the route ending exactly on the outline,
         0.1 mm off the centreline;
+      * no pad let go (_pad_let_go): one that what goes ran into is still
+        entered by the middle of a kept track, or by a via's. The strict graph
+        takes what comes within COINCIDENCE_TOL of a pad for joined: a track
+        that passed a pad's corner by 0.012 mm so let the one go that ended in
+        its middle, and 0.04 mm of overlap held the pin;
       * no NEW KiCad-dangling joint (check_weird.kicad_dangling_end, #1793):
         an end the no-dangle test credits because it lies on another track's
         body is still one KiCad's DRC reports dangling when that track counts
@@ -3360,6 +3406,29 @@ class StrictRemovalModel:
             best = short if best is None else (best and short)
         return bool(best)
 
+    def _pad_let_go(self, E, D, prev_E):
+        """Does removing E leave a pad that a track of it ran into without the middle of any kept track or via in its copper? A
+        pad narrower than the track is not graded, as in _shallow_terminal, and a bit that lies in the pad and touches nothing that stays
+        held it to nothing."""
+        from check_drc import point_depth_in_pad, segment_to_pad_copper_distance
+        from geometry_utils import point_to_segment_distance, segment_to_segment_distance, via_on_layer
+        line = lambda s: (s.start_x, s.start_y, s.end_x, s.end_y)                       # noqa: E731
+        led = lambda s, p: min(point_depth_in_pad(s.start_x, s.start_y, p), point_depth_in_pad(s.end_x, s.end_y, p)) < -1e-6 or any(     # noqa: E731
+            i not in E and o.layer == s.layer and segment_to_segment_distance(*line(s), *line(o)) < ((s.width or 0.0) + (o.width or 0.0)) / 2.0
+            for i, o in enumerate(self.segs)) or any(
+            j not in D and via_on_layer(v, s.layer) and point_to_segment_distance(v.x, v.y, *line(s)) < ((v.size or 0.0) + (s.width or 0.0)) / 2.0
+            for j, v in enumerate(self.vias))
+        on = lambda s, p: s.layer in p.layers or any('*' in L for L in p.layers)        # noqa: E731
+        for s in (self.segs[i] for i in E if i not in prev_E):
+            for p in self.pads:
+                if not p.size_x or not p.size_y or not on(s, p) or segment_to_pad_copper_distance(*line(s), p) > 1e-6 or \
+                        2.0 * point_depth_in_pad(p.global_x, p.global_y, p) < (s.width or 0.0) - 1e-6:
+                    continue
+                if not any(i not in E and on(o, p) and segment_to_pad_copper_distance(*line(o), p) <= 1e-6 for i, o in enumerate(self.segs)) and \
+                        not any(j not in D and point_depth_in_pad(v.x, v.y, p) >= -1e-6 for j, v in enumerate(self.vias)) and led(s, p):
+                    return True
+        return False
+
     def _dangle_ok(self, E, D, prev_E, prev_D):
         nodes = set()
         for i in E:
@@ -3441,7 +3510,7 @@ class StrictRemovalModel:
         kept_v = [v for j, v in enumerate(self.vias) if j not in D]
         if _soft_joint_pairs(kept, kept_v, self.pads) - self._soft_base:
             return False, prev_E, prev_D
-        if self._new_kicad_dangling(E, kept, kept_v):
+        if self._new_kicad_dangling(E, kept, kept_v) or self._pad_let_go(E, D, prev_E):
             return False, prev_E, prev_D
         return True, E, D
 
@@ -4019,12 +4088,27 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     return removed_s, removed_v
 
 
+def as_it_stands(settled, net_id, segs, vias, *more) -> bool:
+    """Whether the net stands as it did when SETTLED[net_id] was last written,
+    which is written anew: its tracks and vias themselves, and of each track
+    what may be changed on it; MORE is what else the caller's answer hangs on.
+    For a pass that goes over the nets again and again and found nothing to do
+    on one: it takes the entry out of the dict where it did something. The two
+    lists are held with it, so that no later track takes the place of one."""
+    now = ([(id(s), s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.layer) for s in segs], [id(v) for v in vias], more)
+    if net_id in settled and settled[net_id][0] == now:
+        return True
+    settled[net_id] = now, segs, vias
+    return False
+
+
 def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
                               keep_input_copper: bool = False,
                               protect_segment_ids=None,
                               stats: Optional[dict] = None,
                               length_net_ids=(),
                               keep_middles: float = 0.0,
+                              settled: Optional[dict] = None,
                               ) -> Tuple[int, List[Segment]]:
     """Remove copper that is redundant under the STRICT removability model
     (StrictRemovalModel; #217 classes 1-2, #1063): superseded parallel chains
@@ -4060,6 +4144,9 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
     stays, a pad's middle being what lies no farther than that (mm) from it:
     clean_angles.ASIDE for the last look, which leads each track there itself,
     MIDDLE_NEAR for whoever finds them led.
+    ``settled``: a dict that a caller who comes round again keeps from one call
+    to the next (as_it_stands): a net of which nothing was redundant and that
+    stands as it did is not looked at again.
     """
     from collections import defaultdict
 
@@ -4112,6 +4199,8 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
                     if id(s) in protect
                     or (keep_input_copper and id(s) not in seg_owner)}
         droppable = {id(v) for v in net_vias if id(v) in via_owner}
+        if settled is not None and as_it_stands(settled, net_id, net_segs, net_vias, readonly, droppable, web_floor, net_id in stub_ids, keep_middles):
+            continue
         model = StrictRemovalModel(net_id, net_segs, net_vias, pads,
                                    copper_layers, readonly_ids=readonly,
                                    droppable_via_ids=droppable,
@@ -4128,6 +4217,8 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
         E, D = model.greedy(debug_name=_dbg)
         if not E:
             continue
+        if settled is not None:
+            del settled[net_id]
         nets_touched += 1
         for i in sorted(E):
             s = net_segs[i]
@@ -7180,8 +7271,8 @@ def track_keepouts(pcb_data, config=None):
                       (min(p[0] for p in _poly), min(p[1] for p in _poly),
                        max(p[0] for p in _poly), max(p[1] for p in _poly)),
                       set(_ko.get('layers') or ()) or None, _ko,
-                      # (a part's clearance rule, #2071: its own distance)
-                      _ko.get('clearance') or None))
+                      # (its own distance: a part's clearance rule's, #2071, and the 0 of a finger strip's, which the route kept)
+                      _ko.get('clearance')))
     if getattr(config, 'keepout_enabled', False):
         for _kz in (getattr(pcb_data, 'keepout_zones', None) or []):
             if len(_kz.points) >= 3:
@@ -7203,13 +7294,18 @@ def bare_openings(pcb_data):
     from paste_apertures import pad_has_copper, resolve_mask_margin
     from pour_guard import _pad_shape
     off, areas = getattr(pcb_data.board_info, 'mask_to_copper_clearance', 0.0) or 0.0, []
+
+    def reaches(q, x, y):
+        # (what lies on a pad has its middle on it: most pads of a part are too far off, and their outlines need not be drawn)
+        return getattr(q, 'polygons', None) or math.hypot(q.global_x - x, q.global_y - y) <= q.size_x + q.size_y
     for fp in pcb_data.footprints.values():
         for pad in fp.pads:
             sides = {side + '.Cu' for side in 'FB' if side + '.Mask' in pad.layers or '*.Mask' in pad.layers or 'F&B.Mask' in pad.layers}
             if sides and pad.size_x and pad.size_y and not pad_has_copper(pad):
                 ring = _pad_shape(pad)
-                sides = {L for L in sides if not any(pad_has_copper(q) and (L in q.layers or '*.Cu' in q.layers)
-                                                     and _pad_shape(q).buffer(AT_BOUND).contains(ring) for q in fp.pads if q is not pad)}
+                x0, y0, x1, y1 = ring.bounds
+                on = [q for q in fp.pads if q is not pad and reaches(q, (x0 + x1) / 2.0, (y0 + y1) / 2.0) and pad_has_copper(q)]
+                sides = {L for L in sides if not any((L in q.layers or '*.Cu' in q.layers) and _pad_shape(q).buffer(AT_BOUND).contains(ring) for q in on)}
                 if sides:
                     areas.append(([list(g.exterior.coords)[:-1] for g in getattr(ring, 'geoms', [ring])], ring.bounds, sides, None,
                                   max(0.0, resolve_mask_margin(pad, fp, pcb_data.board_info) + off)))
@@ -7229,14 +7325,17 @@ def keepout_clears_fn(pcb_data, config=None, clearance: float = 0.1, hair: float
     area that keeps it out (`track_keepouts`), by the run's clearance or the
     area's own? ``hair``: as `track_clears_fn` has it."""
     areas = track_keepouts(pcb_data, config) + (bare_openings(pcb_data) if hair else [])
+    lines, at_it = {}, 2e-5             # ({an area's number: its rings, prepared}; mm: a point this near to the margin is measured edge by edge)
 
     def keepout_clears(x1, y1, x2, y2, layer, w, net_id=None):
         if not areas:
             return True
+        import numpy as np
+        import shapely
         from obstacle_map import point_in_polygon, point_to_polygon_edge_distance
         from net_keepouts import binds as _nk_binds
         _nname = getattr(pcb_data.nets.get(net_id), 'name', '') if net_id is not None else ''
-        for rings, (kx0, ky0, kx1, ky1), kls, nko, kclr in areas:
+        for k, (rings, (kx0, ky0, kx1, ky1), kls, nko, kclr) in enumerate(areas):
             if not keepout_on_layer(kls, layer):
                 continue
             margin = (clearance if kclr is None else kclr) + w / 2.0 - hair
@@ -7245,21 +7344,35 @@ def keepout_clears_fn(pcb_data, config=None, clearance: float = 0.1, hair: float
             if (max(x1, x2) < kx0 - margin or min(x1, x2) > kx1 + margin or
                     max(y1, y2) < ky0 - margin or min(y1, y2) > ky1 + margin):
                 continue
+            if k not in lines:
+                lines[k] = shapely.multilinestrings([shapely.linestrings([*r, r[0]]) for r in rings])
+                shapely.prepare(lines[k])
+            # a point each 0.1 mm of the track; all on one side where none is near an edge
             n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.1) + 1)
-            for q in range(n + 1):
-                t = q / n
-                px, py = x1 + t * (x2 - x1), y1 + t * (y2 - y1)
-                inside = False
-                for ring in rings:          # even-odd: holes un-block
-                    if point_in_polygon(px, py, ring):
-                        inside = not inside
-                if inside:
+            t = np.arange(n + 1) / n
+            px, py = x1 + t * (x2 - x1), y1 + t * (y2 - y1)
+            one_side = True
+            if shapely.dwithin(lines[k], shapely.linestrings([[x1, y1], [x2, y2]]), margin + at_it):
+                points = shapely.points(px, py)
+                near = shapely.dwithin(lines[k], points, margin + at_it)
+                if shapely.dwithin(lines[k], points[near], margin - at_it).any() or any(
+                        point_to_polygon_edge_distance(x, y, ring) < margin
+                        for x, y in zip(px[near].tolist(), py[near].tolist()) for ring in rings):
                     return False
-                if any(point_to_polygon_edge_distance(px, py, ring) < margin
-                       for ring in rings):
+                one_side = margin > 0.06
+            for x, y in list(zip(px.tolist(), py.tolist()))[:1 if one_side else None]:
+                # even-odd: holes un-block
+                if sum(point_in_polygon(x, y, ring) for ring in rings) % 2:
                     return False
         return True
     return keepout_clears
+
+
+#: Half the 0.02 mm at the most between the places at which single_ended_routing measures a track's distance to other copper, and a
+#: hair: a track whose middle line comes that much nearer to a pad or track than it may has a place at which it is seen to.
+SWEEP_HALF_STEP = 0.0101
+#: How many of the pads and tracks that said no last are asked first. It bounds the effort; no answer hangs on it.
+SAID_NO_KEPT = 8
 
 
 def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
@@ -7284,7 +7397,7 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
     keep-out than its margin counts as at it, for the grid lays many a track
     exactly there; and with it the bare openings of the mask are none to draw into.
     Foreign copper is read from ``pcb_data`` as it stands at each call."""
-    from single_ended_routing import (_seg_foreign_pad_dist, _seg_foreign_seg_dist,
+    from single_ended_routing import (_seg_foreign_pad_dist, _seg_foreign_seg_dist, _foreign_pad_arrays, _foreign_seg_arrays,
                                       _seg_foreign_via_dist, _seg_foreign_hole_dist)
     from routing_defaults import NPTH_TO_TRACK_CLEARANCE
     from check_drc import (FilledCopperGate, board_edge_geometry, _point_on_board,
@@ -7426,6 +7539,28 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
     # its neighbours stood closer than the clearance once it was widened.
     _area = getattr(config, 'area_clearance', None) if config is not None else None
 
+    # WHAT SAID NO LAST IS ASKED FIRST. The ways tried for a stretch run into the same few pads and tracks, and for one of those the answer is
+    # the distance between two lines, not a sweep over all that is near. {(net, layer, how far its middle line keeps off, ..): [(is it a pad;
+    # the array it was read from: it stands for nothing once that is read anew; a line in its copper; how near to that no such track comes)]}
+    _said_no = {}
+
+    def says_no_again(lately, x1, y1, x2, y2, layer, net_id):
+        # (whether the arrays are still those is asked of one that says no alone: for the tracks' that is a look at all copper of the board)
+        tracks, k = None, 0
+        while k < len(lately):
+            pad, of, line, far = lately[k]
+            if segment_to_segment_distance(x1, y1, x2, y2, *line) >= far:
+                k += 1
+                continue
+            if not pad and tracks is None:
+                tracks = _foreign_seg_arrays(pcb_data, layer, net_id)[1]
+            if of is (_foreign_pad_arrays(pcb_data, layer)[1] if pad else tracks):
+                if k:
+                    lately.insert(0, lately.pop(k))
+                return True
+            del lately[k]
+        return False
+
     def clears(x1, y1, x2, y2, layer, net_id, w, closed=False):
         eff = pair_base(net_id, layer, closed)
         if _area is not None:
@@ -7435,6 +7570,10 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
         # the first failure; the pad and segment helpers sweep only the copper that can decide `>= need` (value
         # exact below need). The decision is the old one bit for bit.
         need = eff + w / 2.0 - 1e-4
+        lately = _said_no.setdefault((net_id, layer, need, closed), []) if _area is None else None
+        if lately and says_no_again(lately, x1, y1, x2, y2, layer, net_id):
+            return False
+        near_to = None if lately is None else []
         if _seg_foreign_via_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                                  net_clearances=net_clearances, base_clearance=eff, config=config) < need:
             return False
@@ -7450,10 +7589,13 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
             return False
         pd = _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                                    base_clearance=eff, net_clearances=net_clearances,
-                                   config=config, need=None if _665trace else need)
+                                   config=config, need=None if _665trace else need, near_to=None if _665trace else near_to)
         if pd < need or _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                                               net_clearances=net_clearances, base_clearance=eff,
-                                              track_clearances=_trk_clr, config=config, need=need) < need:  # dru track rules
+                                              track_clearances=_trk_clr, config=config, need=need, near_to=near_to) < need:  # dru track rules
+            if near_to:
+                lately.insert(0, (pd < need, near_to[5], near_to[:4], near_to[4] + need - SWEEP_HALF_STEP))
+                del lately[SAID_NO_KEPT:]
             return False
         ok = (edge_clears(x1, y1, x2, y2, w) and keepout_clears(x1, y1, x2, y2, layer, w, net_id)
               and (_barrier_clear is None or _barrier_clear(x1, y1, x2, y2, layer, w)))
@@ -7772,7 +7914,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     added_segments, stats)."""
     from collections import defaultdict
     from check_connected import check_net_connectivity
-    from geometry_utils import segment_to_segment_closest_points, segments_intersect
+    from geometry_utils import segment_to_segment_closest_points, segment_to_segment_distance, segments_intersect
     from check_drc import point_to_pad_distance, segment_to_pad_copper_distance
     from connectivity import COINCIDENCE_TOL
     from keep_away import band_meter
@@ -7874,7 +8016,21 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     stats = {'nets': 0, 'nets_skipped_large': 0, 'chains': 0, 'spans': 0,
              'segs_removed': 0, 'segs_added': 0, 'saved_mm': 0.0,
              'chains_reverted': 0, 'chains_pour_kept': 0, 'pour_kept': [],
-             'kept_nets': set()}
+             'kept_nets': set(), 'nets_rechecked': 0}
+
+    # One check of the connections for the whole net, after all its chains
+    # are straightened, and a check per chain only for a net that one check
+    # finds worse: the net is taken back and straightened again, chain by
+    # chain (#2285). A check reads the whole net, so one per chain cost 14 s
+    # against 3.6 s on a ground of 1,611 track pieces.
+    _per_chain = set()          # nets straightened again with a check per chain
+    _again = []                 # a net taken back, to be straightened again
+
+    def _nets_in_turn(order):
+        for n in order:
+            yield n
+            while _again:
+                yield _again.pop()
 
     # This pass edits copper only by SPLICING pcb_data.segments, and drops
     # the foreign-segment cache at every splice below, so between its own
@@ -7887,11 +8043,21 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     try:
         # (the last look: by name, since the ids a board without numbers gets go
         # by the order of its file)
-        for net_id in ticking(sorted(segs_by_net, key=lambda n: (pcb_data.nets[n].name if last and n in pcb_data.nets else '', n))):
+        for net_id in _nets_in_turn(ticking(sorted(segs_by_net, key=lambda n: (pcb_data.nets[n].name if last and n in pcb_data.nets else '', n)))):
             # a cache pinned to the last net serves no other (see the splice)
             pcb_data._foreign_seg_arr_pin = None
             if net_id in skip_net_ids:
                 continue
+            whole_net = not dry_run and net_id not in _per_chain
+            if whole_net:
+                # what the net's commits change, to take them back (_again)
+                _undo = {'segments': pcb_data.segments, 'results': len(results),
+                         'original': len(original_to_remove), 'added': len(added_segments),
+                         'removed_ids': [], 'res': {},
+                         'stats': {k: v for k, v in stats.items() if not isinstance(v, (set, list))},
+                         'kept': net_id in stats['kept_nets'], 'pour_kept': len(stats['pour_kept'])}
+                if _pour_split is not None:
+                    _pour_split.mark()
             net_segs = segs_by_net[net_id]
             if len(net_segs) < 2:
                 continue
@@ -7906,7 +8072,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
 
             candidates = [s for s in net_segs
                           if not getattr(s, 'graphic', False)
-                          and (not keep_input_copper or id(s) in routed_seg_result)
+                          and not getattr(s, 'held_by', None)
+                          # (a caller that names its own tracks may name locked ones: the last look pulls the run's own lanes straight)
+                          and (id(s) in routed_seg_result if keep_input_copper else not getattr(s, 'locked', False))
                           and math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) > 1e-6]
             if len(candidates) < 2:
                 continue
@@ -8017,7 +8185,11 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
 
                         # Same-net copper touching the chain mid-body: each touch
                         # pins its span unless the touch sits at a kept endpoint.
-                        # (touch_x, touch_y, chain_seg_index, reach)
+                        # (touch_x, touch_y, chain_seg_index, reach, what touches: the
+                        # line along its middle and half its width. A kept end holds it
+                        # with its middle in that copper, or the way that comes runs into
+                        # it: an end that only reached it with its edge left a net hanging
+                        # by 0.01 mm, its corner in the via cut off)
                         chain_ids = {id(s) for s in chain}
                         _cxs = [p[0] for p in vpts]
                         _cys = [p[1] for p in vpts]
@@ -8028,7 +8200,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             for k in range(n):
                                 if _pt_seg_dist(v.x, v.y, vpts[k][0], vpts[k][1],
                                                 vpts[k + 1][0], vpts[k + 1][1]) < r:
-                                    touches.append((v.x, v.y, k, r))
+                                    touches.append((v.x, v.y, k, r, (v.x, v.y, v.x, v.y), getattr(v, 'size', 0.0) / 2.0))
                         pad_touches = []  # (pad, chain_seg_index)
                         for pad in net_pads:
                             if not pad_on_layer(pad, layer):
@@ -8054,6 +8226,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                     max(o.start_x, o.end_x) + r,
                                     max(o.start_y, o.end_y) + r)
                             joined += [e for e in ((o.start_x, o.start_y), (o.end_x, o.end_y)) if _lies_on(e, vpts)]
+                            line = (o.start_x, o.start_y, o.end_x, o.end_y)
                             for k in range(n):
                                 if (max(vpts[k][0], vpts[k + 1][0]) < _obb[0] or
                                         min(vpts[k][0], vpts[k + 1][0]) > _obb[2] or
@@ -8065,7 +8238,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                 # answers by the last digit where one only touches.)
                                 d, pt_on_chain = _nearest_by_ends(vpts[k], vpts[k + 1], o) if last else (None, None)
                                 if last and d <= AT_BOUND:
-                                    touches.append((*pt_on_chain, k, r))
+                                    touches.append((*pt_on_chain, k, r, line, o.width / 2.0))
                                     continue
                                 # Mid-body X-crossings connect copper too (#162
                                 # self-crossings exist) but have no close endpoint
@@ -8082,7 +8255,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                     if xp is None:
                                         xp = ((o.start_x + o.end_x) / 2.0,
                                               (o.start_y + o.end_y) / 2.0)
-                                    touches.append((xp[0], xp[1], k, r))
+                                    touches.append((xp[0], xp[1], k, r, line, o.width / 2.0))
                                     continue
                                 if not last:
                                     d, pt_on_chain, _pt2 = segment_to_segment_closest_points(
@@ -8090,7 +8263,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                                 end_x=vpts[k + 1][0], end_y=vpts[k + 1][1],
                                                 width=w, layer=layer, net_id=net_id), o)
                                 if d < r:
-                                    touches.append((pt_on_chain[0], pt_on_chain[1], k, r))
+                                    touches.append((pt_on_chain[0], pt_on_chain[1], k, r, line, o.width / 2.0))
 
                         # Same-net touches were found on the ORIGINAL legs. On a
                         # later polyline a touch pins the leg its original leg
@@ -8099,9 +8272,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         # touch phase 1 left at a kept endpoint pins the legs
                         # around that vertex in phase 2.
                         _tl = {}
-                        for tx, ty, k, r in touches:
-                            _tl.setdefault((tx, ty, r), set()).add(k)
-                        touch_list = [(tx, ty, r, ks) for (tx, ty, r), ks in _tl.items()]
+                        for tx, ty, k, *what in touches:
+                            _tl.setdefault((tx, ty, *what), set()).add(k)
+                        touch_list = [(*t, ks) for t, ks in _tl.items()]
                         _pl = {}
                         for pad, k in pad_touches:
                             _pl.setdefault(id(pad), (pad, set()))[1].add(k)
@@ -8110,13 +8283,13 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         def _legsets(poly, leg_pos):
                             m = len(poly) - 1
                             tl, pl = [], []
-                            for tx, ty, r, ks in touch_list:
+                            for tx, ty, r, line, half, ks in touch_list:
                                 legs = {leg_pos[k] for k in ks if leg_pos[k] is not None}
                                 for p in range(m):
                                     if _pt_seg_dist(tx, ty, poly[p][0], poly[p][1],
                                                     poly[p + 1][0], poly[p + 1][1]) < r:
                                         legs.add(p)
-                                tl.append((tx, ty, r, legs))
+                                tl.append((line, half, r, legs))
                             for pad, ks in pad_list:
                                 legs = {leg_pos[k] for k in ks if leg_pos[k] is not None}
                                 for p in range(m):
@@ -8165,17 +8338,27 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                                        poly[p + 1][0], poly[p + 1][1])
                                                 for p in range(i, j)) + 1e-9
 
+                        # [(a line or a pad, how near)]: what the stretch asked about last
+                        # holds and neither of its ends does, but by a graze. The way that
+                        # comes for it has to run into that as deep (`lies`).
+                        owed = []
+
                         def held(poly, leg_pos):
                             tl, pl = _legsets(poly, leg_pos)
 
                             def span_free(i, j):
                                 ax, ay = poly[i]
                                 bx, by = poly[j]
-                                for tx, ty, r, legs in tl:
+                                owed.clear()
+                                for line, half, r, legs in tl:
                                     if any(i <= p < j for p in legs):
-                                        if math.hypot(tx - ax, ty - ay) >= r and \
-                                           math.hypot(tx - bx, ty - by) >= r:
+                                        off = min(_pt_seg_dist(ax, ay, *line), _pt_seg_dist(bx, by, *line))
+                                        if off >= r:
                                             return False
+                                        near = off if off <= half + near_tol else min(
+                                            segment_to_segment_distance(*poly[p], *poly[p + 1], *line) for p in range(i, j))
+                                        if off > near + near_tol:
+                                            owed.append((line, max(half, near)))
                                 # Pad touches are exempt only when the pad EXACTLY
                                 # touches a kept endpoint's capsule end -- a bounding-
                                 # radius "near the endpoint" test waived mid-span pad
@@ -8183,9 +8366,13 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                 # stranded, masked in-pass by pour outline credit).
                                 for pad, legs in pl:
                                     if any(i <= p < j for p in legs):
-                                        if point_to_pad_distance(ax, ay, pad) > w / 2.0 + near_tol and \
-                                           point_to_pad_distance(bx, by, pad) > w / 2.0 + near_tol:
+                                        off = min(point_to_pad_distance(ax, ay, pad), point_to_pad_distance(bx, by, pad))
+                                        if off > w / 2.0 + near_tol:
                                             return False
+                                        near = off if off <= near_tol else min(
+                                            segment_to_pad_copper_distance(*poly[p], *poly[p + 1], pad) for p in range(i, j))
+                                        if off > near + near_tol:
+                                            owed.append((pad, near))
                                 return True
                             return span_free
 
@@ -8227,6 +8414,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         def lies(poly, i, j, pts):
                             if any(_lies_on(e, poly[i:j + 1]) and not _lies_on(e, pts) for e in joined):
                                 return False
+                            if any(min(segment_to_segment_distance(*a, *b, *what) if isinstance(what, tuple) else segment_to_pad_copper_distance(*a, *b, what)
+                                       for a, b in zip(pts, pts[1:])) > near + near_tol for what, near in owed):
+                                return False
                             return clears_in_place(clears_m, config, pts, poly[i:j + 1], layer, net_id, w) and band_kept(poly, i, j, pts)
 
                         spans = octolinear_ways(vpts, lies, held, outside_rooms if _rooms else outside_fields if _dense_boxes else None, min_gain, to_the_nm)
@@ -8263,15 +8453,15 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         # GNDA). Endpoints are preserved by construction, so
                         # requiring the track/via/pad graph alone not to degrade
                         # costs nothing on genuinely pour-served nets.
-                        if before is None:
+                        if before is None and not whole_net:
                             before = check_net_connectivity(net_id, net_segs, net_vias,
                                                             net_pads, [],
                                                             pcb_data=pcb_data)
                         _rm = {id(s) for s in removed_chain}
                         trial = [s for s in net_segs if id(s) not in _rm] + new_chain_segs
-                        if worse(before, check_net_connectivity(net_id, trial, net_vias,
-                                                                net_pads, [],
-                                                                pcb_data=pcb_data)):
+                        if not whole_net and worse(before, check_net_connectivity(net_id, trial, net_vias,
+                                                                                  net_pads, [],
+                                                                                  pcb_data=pcb_data)):
                             stats['chains_reverted'] += 1
                             stats['kept_nets'].add(net_id)
                             continue
@@ -8296,6 +8486,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         res = None
                         for s in removed_chain:
                             if id(s) in routed_seg_result:
+                                if whole_net and id(s) not in removed_ids:
+                                    _undo['removed_ids'].append(id(s))
                                 removed_ids.add(id(s))
                                 res = res or routed_seg_result[id(s)]
                             else:
@@ -8304,6 +8496,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             res = {'new_segments': [], 'new_vias': [],
                                    'cleanup': 'smooth_octolinear'}
                             results.append(res)
+                        elif whole_net and id(res) not in _undo['res']:
+                            _undo['res'][id(res)] = (res, 'new_segments' in res, res.get('new_segments'))
                         res['new_segments'] = list(res.get('new_segments') or []) + new_chain_segs
                         added_segments.extend(new_chain_segs)
                         # Splice pcb_data NOW, per commit (#508 finding 5): later
@@ -8323,6 +8517,36 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                                new_chain_segs)
                         net_segs = trial
                         net_changed = True
+            if whole_net and net_changed and worse(
+                    check_net_connectivity(net_id, segs_by_net[net_id], net_vias, net_pads, [],
+                                           pcb_data=pcb_data),
+                    check_net_connectivity(net_id, net_segs, net_vias, net_pads, [],
+                                           pcb_data=pcb_data)):
+                # the net is worse joined than before: take its commits back
+                # and straighten it again, each chain checked as it is kept
+                pcb_data.segments = _undo['segments']
+                del results[_undo['results']:]
+                del original_to_remove[_undo['original']:]
+                del added_segments[_undo['added']:]
+                removed_ids.difference_update(_undo['removed_ids'])
+                for res, had, old in _undo['res'].values():
+                    if had:
+                        res['new_segments'] = old
+                    else:
+                        res.pop('new_segments', None)
+                stats.update(_undo['stats'])
+                if not _undo['kept']:
+                    stats['kept_nets'].discard(net_id)
+                del stats['pour_kept'][_undo['pour_kept']:]
+                stats['nets_rechecked'] += 1
+                if _pour_split is not None:
+                    _pour_split.rollback()
+                pcb_data._foreign_seg_arr_pin = None
+                if hasattr(pcb_data, '_foreign_seg_arr_cache'):
+                    pcb_data._foreign_seg_arr_cache = None
+                _per_chain.add(net_id)
+                _again.append(net_id)
+                continue
             if net_changed:
                 nets_changed += 1
     finally:

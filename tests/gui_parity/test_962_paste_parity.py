@@ -353,6 +353,8 @@ def main():
                 bad_mask.append((k, a.mask_margin, b.mask_margin))
             bad_mask += [(k, pa.pad_number, pa.mask_margin, pb.mask_margin) for pa, pb in zip(a.pads, b.pads)
                          if not _near(pa.mask_margin, pb.mask_margin)]
+        # (...and how far KiCad's check looks round an opening goes by the silk clearance too, which the live board has of its own)
+        bad_mask += [] if _near(bf.silk_clearance, bg.silk_clearance) else ['silk', bf.silk_clearance, bg.silk_clearance]
         check(not bad_mask, '%s: solder-mask margins agree' % name, str(bad_mask[:3]))
 
         ka = [identity_key(a, f.nets) for a in f.paste_apertures]

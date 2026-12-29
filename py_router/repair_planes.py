@@ -1442,8 +1442,9 @@ def _repair_planes_all(
             print(f"Warning: could not auto-read netclass clearances ({_e}); "
                   f"repairing at the uniform clearance.")
             net_clearances = None
-        # #439/#530: --clearance-ceiling GIVEN -> cap every class at min(class,
-        # ceiling). When not clamping (no ceiling), honor the classes
+        # #439/#530: --clearance-ceiling GIVEN -> cap the classes at min(class,
+        # ceiling), but those that ask more than the board's ordinary nets
+        # (fab_tiers.asks_more). When not clamping (no ceiling), honor the classes
         # in full. Only the auto-read map is capped: a map the caller passes
         # (the #562 finalize's resolved map, a --net-clearances file) is used
         # as given, as batch_route and create_plane do. The map propagates to
@@ -4168,7 +4169,7 @@ Examples:
 
     # Clearance options
     parser.add_argument("--clearance", type=float, default=None,
-                        help="Trace-to-trace clearance of the DEFAULT net class for this run, in mm; other classes are honoured (pairwise max). When OMITTED, the board's Default class, else 0.25. --clearance-ceiling caps every class (the old #439 behaviour) and the writeback clamps.")
+                        help="Trace-to-trace clearance of the DEFAULT net class for this run, in mm; other classes are honoured (pairwise max). When OMITTED, the board's Default class, else 0.25. --clearance-ceiling caps every class that asks no more than the board's ordinary nets and the writeback clamps.")
     parser.add_argument("--zone-clearance", type=float, default=defaults.PLANE_ZONE_CLEARANCE,
                         help="Zone fill clearance around obstacles in mm (default: 0.2)")
     parser.add_argument("--track-via-clearance",
@@ -4313,12 +4314,12 @@ Examples:
               f"clearance {args.clearance}mm.")
     else:
         print(f"--clearance {args.clearance}: the Default net class at it this run; other "
-              f"classes honoured (pass --clearance-ceiling to cap every class).")
+              f"classes honoured (pass --clearance-ceiling to cap those that ask no more than the board's ordinary nets).")
     if _ceiling is not None:
         args.clearance = min(args.clearance, _ceiling)
         if env_knobs.CLEARANCE_LEGACY_CEILING and _dflt_clr is not None:
             args.clearance = min(_dflt_clr, _ceiling)   # pre-#530: run = min(Default, ceiling)
-        print(f"--clearance-ceiling {_ceiling}: every net class is capped at it (#439).")
+        print(f"--clearance-ceiling {_ceiling}: the Default net class and every class that asks no more are capped at it (#439).")
     # Shared resolver (list_nets.resolve_cli_floor); see route_planes.py -- a
     # DECLARED 0.0 is "no edge rule of its own", not a rule of zero, so the
     # plane inset stays PLANE_EDGE_CLEARANCE as the GUI's plane tab already had

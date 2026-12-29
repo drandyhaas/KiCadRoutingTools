@@ -6,7 +6,7 @@ WHERE IT IS KNOWN FROM. An agent finds it out, from the circuit and from the dat
 find-high-speed-nets and analyze-power-nets. A name, a reference or a footprint shows it where to look and proves nothing: an antenna can hang on a net called
 Net-(C7-Pad1). A kind is recorded WHOLE: all there are on the board, each with why; or that there is none; or that it could not be told.
 
-WHO READS IT. Every step, by one function for each kind (antennas and crystals here; those of the other kinds stand with the steps they are for). Each asks the
+WHO READS IT. Every step, by one function for each kind (antennas and crystals in crystals_and_antennas; those of the other kinds stand with the steps they are for). Each asks the
 record first (on_record). A kind on record is what the record says it is, and no name is asked. Only where nothing is recorded, as when autoroute.py runs by itself, or
 where the record says "not known", does the function go by what the board file says: a net class, a pin's type, a reference, a library's name, the circuit. What
 it returns says which of the two it was (Found.recorded, Found.by).
@@ -20,16 +20,18 @@ KINDS = {
     'antenna': ('what sends or receives, and the line to it', (), ('part', 'area', 'nets'), ('chip', 'pins', 'series', 'ohms', 'mhz')),
     'crystal': ('a crystal, a resonator or an oscillator, and its lines', ('part', 'nets'), (), ('chip', 'pins', 'mhz')),
     'switch_node': ("the net between a converter's switch and its coil", ('net', 'chip', 'coil'), (), ('parts',)),
-    'input_loop': ("a converter's supply pins and the capacitor that feeds them", ('chip', 'pins', 'cap'), (), ('ground_pins',)),
+    'input_loop': ("a converter's supply pins and the capacitor that feeds them; of one that steps up, the pad that gives its pulses on and the capacitor there", ('chip', 'pins', 'cap'), (), ('ground_pins',)),
     'feedback': ('the net by which a converter senses its output', ('net', 'chip'), (), ('pins', 'senses')),
     'power_output': ("the output of a power stage: a motor's phase, a loudspeaker's line, a heater", ('nets',), (), ('chip', 'parts')),
     'hot_pad': ('a pad that leads heat out of its part', ('part', 'pad'), (), ('heat',)),
     'supply_line': ('a net a supply comes in by, in front of its fuse, switch or filter', ('nets',), (), ('parts',)),
+    'sensing': ('the lines by which a chip reads a current over a resistor, or a voltage at a far place over net ties', ('chip', 'pins'), ('part', 'nets'), ('series', 'ohms')),
     'sensitive_input': ('a line whose few millivolts or nanoamperes count', ('nets',), (), ('chip', 'pins', 'parts')),
     'fast_line': ('a single line with steep edges', ('nets',), ('mhz', 'rise_ns'), ('chip',)),
     'barrier': ('a part that isolates: an optocoupler, a digital isolator, a transformer, a relay, a mains entry', ('part', 'sides'), (), ('mm',)),
     'domain': ('what stands on one side of the barriers, with the ground it is poured with', ('ground',), ('nets', 'parts'), ()),
     'high_voltage': ('a net whose voltage asks for more distance than the clearance', ('nets', 'volts'), (), ('mm',)),
+    'pair': ('the two lines of a differential pair, `nets` in this order: the positive one, the other', ('nets',), (), ('chip', 'pins', 'ohms')),
 }
 #: What the fields hold. A part is named by its reference, a net by its name, a pad by its number on the row's `chip` (or `part`), one of any part as 'U3.7'.
 #: `area`: the corners, in mm, of the ground the thing takes, where its part does not show it (one end of a module, a drawing without a part)
@@ -46,12 +48,19 @@ NONE, NOT_KNOWN = 'none', 'not known'
 
 
 class Found(list):
-    """The rows of one kind on one board. `recorded`: they are what the board's record says (and an empty list is "none on this board"), not what the board file
-    says by itself. `by`: who said so"""
+    """The rows of one kind on one board, each with its `why`. `recorded`: they are what the board's record says, not what the board file says by itself. `by`: who said
+    so. `none`: why the board has none of it, where the record says that (an empty list, and no name is asked)"""
 
-    def __init__(self, rows=(), recorded=False, by='the board itself'):
+    def __init__(self, rows=(), recorded=False, by='the board itself', none=''):
         super().__init__(rows)
-        self.recorded, self.by = recorded, by
+        self.recorded, self.by, self.none = recorded, by, none
+
+    def said(self, what, most=6):
+        """who says what, in a line for a run's log, MOST rows of it by name: WHAT names a row"""
+        if not self:
+            return f'none on this board, says {self.by}: {self.none}' if self.recorded else 'none that the board tells'
+        return '; '.join(f"{what(r)}: {r.get('why', '')}" for r in self[:most]) + (f'; {len(self) - most} more' if len(self) > most else '') + (
+            f' (recorded by {self.by})' if self.recorded else ' (by the board alone: nothing is recorded)')
 
 
 def _wrong(pcb, kind, row):
@@ -65,6 +74,10 @@ def _wrong(pcb, kind, row):
         out.append('it needs one of ' + ', '.join(one_of))
     if not isinstance(row.get('why'), str) or not row['why'].strip():
         out.append('say why: what tells it, and where that is written')
+    if kind == 'pair' and isinstance(row.get('nets'), (list, tuple)) and (len(row['nets']) != 2 or row['nets'][0] == row['nets'][1]):
+        out.append('nets: a pair has two, the positive line first')
+    if kind == 'sensing' and isinstance(row.get('pins'), (list, tuple)) and len(row['pins']) > 2:
+        out.append('pins: the one or two that read; another reading is another row')
     nets = {n.name for n in pcb.nets.values() if n.name}
     at = pcb.footprints.get(row.get('chip') or row.get('part'))
     has = {str(p.pad_number) for p in at.pads} if at is not None else ()
@@ -157,7 +170,7 @@ def on_record(pcb_data, kind, input_file=None):
         raise ValueError(f"{kind}: no such kind; there are {', '.join(KINDS)}")
     said = read_circuit_for_pcb_data(pcb_data, input_file).get(kind) or {}
     rows = [r for r in said.get('rows') or () if not _wrong(pcb_data, kind, r)]
-    return Found(rows, recorded=True, by=said.get('by') or 'the record') if rows or NONE in said else None
+    return Found(rows, recorded=True, by=said.get('by') or 'the record', none=said.get(NONE, '')) if rows or NONE in said else None
 
 
 def not_known(pcb_data, input_file=None):
@@ -166,14 +179,15 @@ def not_known(pcb_data, input_file=None):
     return {k: v[NOT_KNOWN] for k, v in read_circuit_for_pcb_data(pcb_data, input_file).items() if NOT_KNOWN in v}
 
 
-def from_result(text):
-    """({kind: what of it there is}, what is wrong or '') of the end of a skill's RESULT line, a JSON on one line (the plugin's button: a run that may write nothing says it
-    there)"""
+def split_result(value):
+    """(the RESULT line of a skill's run without it, {kind: what of it there is}, what is wrong with that or '') of a line that ends in CIRCUIT= and a JSON: a run that may
+    write nothing says there what the parts are, `RESULT=2.5 CIRCUIT={"antenna": {"none": "no radio on the board"}}` (the plugin's buttons)"""
     import json
-    if not (text or '').strip():
-        return {}, ''
+    rest, _mark, text = (value or '').partition('CIRCUIT=')
+    if not text.strip():
+        return rest.rstrip(' ;'), {}, ''
     try:
         kinds = json.loads(text)
     except ValueError as e:
-        return {}, f'no JSON: {e}'
-    return (kinds, '') if isinstance(kinds, dict) else ({}, 'no JSON object {kind: ..}')
+        return rest.rstrip(' ;'), {}, f'no JSON: {e}'
+    return (rest.rstrip(' ;'), kinds, '') if isinstance(kinds, dict) else (rest.rstrip(' ;'), {}, 'no JSON object {kind: ..}')

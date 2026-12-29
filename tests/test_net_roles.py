@@ -9,7 +9,8 @@ capacitor to ground. A supply only the second knew and could not pour lay in tra
 2. By its parts, from SUPPLY_PADS pads on: a capacitor to ground alone is none (a reset, a button); with a supply pin by
    its type or its function, with three more capacitors, with one more and no signal pin, behind a bead, or with the pads
    of a pour it is one. On fewer pads what brings its current and what takes it tell (test_small_supplies.py). A coil to
-   ground tells nothing. A given name that says enable is refused, a name KiCad makes of a pin is not.
+   ground tells nothing. A given name that says enable is refused, a name KiCad makes of a pin is not; but one it makes of
+   an amplifier's input (Net-(U3-VIN+)) says nothing.
 3. The pads of a pour go by the board's layers; below ten of them three have to stand on one part.
 4. One answer: the plan's power nets, the supplies' step and power_net_evidence hold the supplies and no reference.
 5. The run's last lines: a supply in tracks narrower than asked of it is named with its millimetres; not one with a pour,
@@ -105,6 +106,8 @@ def t_parts(tmp):
     Net(b, 'SHUNT').two('C').two('L').pin(typ='input', n=4)
     Net(b, 'CORE_EN').two('C').pin(typ='power_in').pin(n=4)
     Net(b, 'Net-(U1-EN)').two('C').pin(typ='power_in').pin(n=4)
+    for pin in ('VIN+', 'VINA-', 'INP', 'VIN', 'VDD'):
+        Net(b, f'Net-(U3-{pin})').two('C', 'S1').two('R', 'S2').pin(fn=pin, typ='input')
     got = roles(b, tmp)
     is_ = lambda *names: all(got.get(n) == 'supply' for n in names)
     none = lambda *names: not set(names) & set(got)
@@ -114,6 +117,8 @@ def t_parts(tmp):
     expect(is_('CAPS', 'TWO') and none('DRIVEN'), 'four capacitors; two where no pin is a signal\'s')
     expect(is_('BEAD') and none('SHUNT'), 'behind a bead, not with a coil to ground')
     expect(none('CORE_EN') and is_('Net-(U1-EN)'), 'a given name that says enable is refused, a name made of a pin is not')
+    expect(none('Net-(U3-VIN+)', 'Net-(U3-VINA-)', 'Net-(U3-INP)') and is_('Net-(U3-VIN)', 'Net-(U3-VDD)'),
+           "a name made of a measuring input's pin says nothing, one made of a supply's pin does")
 
 
 def t_pads(tmp):

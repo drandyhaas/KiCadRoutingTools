@@ -39,6 +39,15 @@ _NARROW = 0.07
 _SIDES = {'F.Cu': ('F.Mask', '*.Mask', 'F&B.Mask'), 'B.Cu': ('B.Mask', '*.Mask', 'F&B.Mask')}
 
 
+def kicad_looks(margins, board_info) -> float:
+    """How far (mm) round an opening KiCad's check looks for other copper: twice the largest expansion and the least web of mask, or the
+    project's mask-to-copper distance or the largest silk clearance, where one of those is more. MARGINS: the pads'. The board's own counts
+    among them though every pad has another, for each track is asked with it"""
+    own = float(getattr(board_info, 'pad_to_mask_clearance', 0.0) or 0.0)
+    return max(2.0 * max(0.0, own, max(margins, default=0.0)) + float(getattr(board_info, 'mask_min_web', 0.0) or 0.0),
+               float(getattr(board_info, 'mask_to_copper_clearance', 0.0) or 0.0), float(getattr(board_info, 'silk_clearance', 0.0) or 0.0))
+
+
 def set_reach(footprints, board_info) -> None:
     """`Pad.mask_reach` of every pad: its resolved mask expansion and the project's mask-to-copper distance. 0 for a pad
     without copper, one no opening lies on, those of a footprint that allows such bridges (KiCad's check leaves its openings
@@ -46,14 +55,15 @@ def set_reach(footprints, board_info) -> None:
 
     An opening SMALLER than its pad (a margin below 0: the window in the ground pad under a package) lays nothing bare beside
     it. KiCad's check names the copper there all the same: it compares squares, so a margin of -2 mm is as one of 2 to it, less
-    the item's own width, for whatever it finds near the pad: up to twice the board's largest margin and its web away (probed,
-    10.0.6). `Pad.mask_window` is that: (the margin without its sign, how far KiCad looks, how far off the middle of the part's
-    nearest pin is, the width the run lays its tracks at); what a piece keeps by it depends on how wide it is (`keep`)"""
+    the item's own width, for whatever it finds near the pad, as far as it looks (`kicad_looks`; probed, 10.0.6).
+    `Pad.mask_window` is that: (the margin without its sign, how far KiCad looks, how far off the middle of the part's
+    nearest pin is and how far off a pin's outer end, the width the run lays its tracks at); what a piece keeps by it depends on how wide
+    it is (`keep`)"""
     from paste_apertures import pad_has_copper, resolve_mask_margin
     to_copper = float(getattr(board_info, 'mask_to_copper_clearance', 0.0) or 0.0)
     off = getattr(board_info, 'mask_keepouts', None) is False
     margins = {id(p): resolve_mask_margin(p, fp, board_info) for fp in footprints.values() for p in fp.pads if pad_has_copper(p)}
-    looks = 2.0 * max(0.0, max(margins.values(), default=0.0)) + float(getattr(board_info, 'mask_min_web', 0.0) or 0.0)
+    looks = kicad_looks(margins.values(), board_info)
     laid = board_info.mask_laid = getattr(board_info, 'mask_laid', None) or [_NARROW]
     for fp in footprints.values():
         allows = off or 'allow_soldermask_bridges' in (getattr(fp, 'attrs', None) or ())
@@ -61,15 +71,17 @@ def set_reach(footprints, board_info) -> None:
             opens = not allows and id(pad) in margins and any(n.endswith('.Mask') for n in pad.layers or ())
             reach = margins[id(pad)] + to_copper if opens else 0.0
             pad.mask_reach = max(reach, 0.0)
-            pad.mask_window = (-reach, looks, _nearest_pin(pad, fp), laid) if reach < 0.0 < looks else None
+            pad.mask_window = (-reach, looks, *_nearest_pin(pad, fp), laid) if reach < 0.0 < looks else None
 
 
-def _nearest_pin(pad, fp) -> float:
-    """How far (mm) the copper of PAD is from the middle of the nearest pin of its part, another net's, on a side of its own: a
-    track that comes to that pin has to come so near"""
+def _nearest_pin(pad, fp) -> Tuple[float, float]:
+    """How far (mm) the copper of PAD is from the middle of the nearest pin of its part, another net's, on a side of its own, and how
+    far from the outer end of the one that ends nearest: a track that comes to that pin has to come so near"""
     from check_drc import point_to_pad_distance
-    return min((point_to_pad_distance(q.global_x, q.global_y, pad) for q in fp.pads
-                if q is not pad and q.net_id and q.net_id != pad.net_id and set(q.layers) & set(pad.layers)), default=math.inf)
+    pins = [q for q in fp.pads if q is not pad and q.net_id and q.net_id != pad.net_id and set(q.layers) & set(pad.layers)]
+    far = lambda q, x, y: point_to_pad_distance(q.global_x + x * q.size_x / 2, q.global_y + y * q.size_y / 2, pad)     # noqa: E731
+    return (min((far(q, 0, 0) for q in pins), default=math.inf),
+            min((max(far(q, *side) for side in ((1, 0), (-1, 0), (0, 1), (0, -1))) for q in pins), default=math.inf))
 
 
 def laid_at(pcb_data, width) -> None:
@@ -79,16 +91,17 @@ def laid_at(pcb_data, width) -> None:
         laid[0] = float(width)
 
 
-def keep(pad, layer=None, width=None, by_kicad=False) -> float:
+def keep(pad, layer=None, width=None, by_kicad=False, from_pin=False) -> float:
     """How far (mm) other nets' copper on `layer` keeps from the copper of `pad` because of its mask opening. No layer:
     the larger side's, for a via that reaches both. `width`: of the track or via that asks, the run's track where none is given;
     it counts beside an opening smaller than its pad alone (`set_reach`). Nothing lies bare there, so no pin is shut in for it:
-    where what KiCad asks would keep a track out of the middle of the part's nearest pin, it ends a track's width short of it,
-    but for who counts what KiCad names (BY_KICAD)"""
+    where what KiCad asks would cover a pin of the part whole, it ends a track's width short of the pin's outer end, by which the
+    pin is left then; and short of its middle for a track of a fan-out, which begins there (FROM_PIN; the last look takes that
+    end out again as far as it takes, pull_straight.out_of_windows). Who counts what KiCad names asks for all of it (BY_KICAD)"""
     reach, window = getattr(pad, 'mask_reach', 0.0) or 0.0, getattr(pad, 'mask_window', None)
     if window is not None:
-        margin, looks, pin, laid = window
-        own = laid[0] if width is None else width
+        margin, looks, middle, outer, laid = window
+        own, pin = laid[0] if width is None else width, middle if from_pin else outer
         ring = min(margin - own, looks)
         if ring > pin - own / 2 and not by_kicad:
             ring = pin - own
@@ -98,10 +111,10 @@ def keep(pad, layer=None, width=None, by_kicad=False) -> float:
     return reach if any(n in pad.layers for n in _SIDES.get(layer, ())) else 0.0
 
 
-def pad_asks(pad, layer=None, width=None) -> float:
+def pad_asks(pad, layer=None, width=None, from_pin=False) -> float:
     """What the pad itself asks of other nets' copper on `layer` (none named: of a via, or of copper on any side), WIDTH wide:
     its own clearance or its opening, the larger. For a step that holds a pad at max(the pair's clearance, this)"""
-    return max(getattr(pad, 'local_clearance', 0.0) or 0.0, keep(pad, layer, width))
+    return max(getattr(pad, 'local_clearance', 0.0) or 0.0, keep(pad, layer, width, from_pin=from_pin))
 
 
 @dataclass(frozen=True)

@@ -167,15 +167,15 @@ class Drawn:
         """the length of a way between the parts: `run` in vias, on the layers of `kind` (Gap.kinds)"""
         return run / self.step_mm * min(self.pace.track[L] for L in kind[3])
 
-    def least(self, run, kind, a=None, b=None):
-        """...and of all of it at the least: `run` [a, b] of every pair of edge points, or of one"""
+    def least(self, run, kind, a=slice(None), b=None):
+        """...and of all of it at the least: `run` [a, b] of the edge points `a` to every other, or of one pair"""
         (La, Lb), t, f = kind[:2], self.pace.track, self.pace.via
         x = self.mid(run, kind) + f(self.pads[0], La) + f(La, Lb) + f(Lb, self.pads[1])
-        return x + (t[La] * self.a[:, None] + t[Lb] * self.b[None] if a is None else t[La] * self.a[a] + t[Lb] * self.b[b])
+        return x + (t[La] * self.a[a][:, None] + t[Lb] * self.b[None] if b is None else t[La] * self.a[a] + t[Lb] * self.b[b])
 
-    def low(self, run, kind):
+    def low(self, run, kind, a=slice(None)):
         """[a, b] vias"""
-        return self.owes(self.least(run, kind), self.mid(run, kind))
+        return self.owes(self.least(run, kind, a), self.mid(run, kind))
 
     def end(self, e, L, i):
         """how long its way is inside its part at end e, out on layer L by edge point i"""

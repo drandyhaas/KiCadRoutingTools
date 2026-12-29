@@ -14,7 +14,10 @@ What each check pins:
   2. what the step was handed is not moved: W's tracks stand as they were, and with B's route handed too nothing is changed.
   3. what may move is read off two boards (laid_since): the copper the step laid, and of a net the step was given open its
      handed stubs as well; never a net with a locked track.
-  4. how often one piece, and all together, may ask is a bound, searches and plans.
+  4. how often one piece, and all together, may ask is a bound, searches and plans. Every open net is asked, however many
+     there are; where the questions do not reach for as many as one piece may have, each net gets the few first and those
+     left the more after that, and the nets not asked on are named. The box routes are laid again in is measured in the
+     run's tracks and in cells by the layer; a way too long for half the run's grid is planned at the run's own.
   5. nothing is kept that comes too near another net's copper: KiCad's list of links does not tell of a short. And each plan
      begins on the board as it was, whatever the one before it moved in place.
   6. a list of links that KiCad cut off is no answer.
@@ -52,23 +55,30 @@ def check(what, ok, detail=''):
     print(('ok   ' if ok else 'FAIL ') + what + (f' -- {detail}' if detail else ''))
 
 
-def build(path, routes=ROUTES, locked=''):
-    """the board with `routes`; those of the nets in `locked` locked"""
+def build(path, routes=ROUTES, locked='', times=1):
+    """the board with `routes`; those of the nets in `locked` locked. `times`: so many of it one below the other, a wall
+    between them, the nets of the k-th X.k, B.k and W.k"""
     u = lambda: str(uuid.uuid4())                                                                       # noqa: E731
     pad = lambda r, x, y: (                                                                             # noqa: E731
         f'\t(footprint "t:P" (layer "B.Cu") (uuid "{u()}") (at {x} {y})\n'
         f'\t\t(property "Reference" "{r}" (at 0 -1 0) (layer "B.SilkS") (hide yes) (uuid "{u()}")'
         f' (effects (font (size 1 1) (thickness 0.15)) (justify mirror)))\n'
-        f'\t\t(pad "1" smd circle (at 0 0) (size 0.4 0.4) (layers "B.Cu" "B.Mask") (net "{r[0]}") (uuid "{u()}")))\n')
-    seg = lambda n, a, b: (f'\t(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width {WIDTH}){" (locked yes)" if n in locked else ""}'  # noqa: E731
+        f'\t\t(pad "1" smd circle (at 0 0) (size 0.4 0.4) (layers "B.Cu" "B.Mask") (net "{r[0] + r[2:]}") (uuid "{u()}")))\n')
+    seg = lambda n, a, b: (f'\t(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width {WIDTH}){" (locked yes)" if n[0] in locked else ""}'  # noqa: E731
                            f' (layer "B.Cu") (net "{n}") (uuid "{u()}"))\n')
     layers = ('(0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (7 "B.SilkS" user) (1 "F.Mask" user) '
               '(3 "B.Mask" user) (25 "Edge.Cuts" user) (35 "F.Fab" user) (33 "B.Fab" user)')
+    pads = PADS
+    if times > 1:
+        down = lambda p, k: (p[0], p[1] + 14 * k)                                                       # noqa: E731
+        pads = {f'{r}.{k}': down(p, k) for k in range(times) for r, p in PADS.items()}
+        routes = {f'{n}.{k}': [[down(p, k) for p in pts] for pts in lines] for k in range(times) for n, lines in routes.items()}
+        routes.update({f'O.{k}': [[(0.35, 14 * k), (19.65, 14 * k)]] for k in range(1, times)})
     with open(path, 'w', encoding='utf-8') as f:
         f.write('(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")\n'
-                f'\t(general (thickness 1.6))\n\t(paper "A4")\n\t(layers {layers})\n\t(setup (pad_to_mask_clearance 0))\n'
-                f'\t(gr_rect (start 0 0) (end 20 14) (stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts") (uuid "{u()}"))\n'
-                + ''.join(pad(r, x, y) for r, (x, y) in PADS.items())
+                f'\t(general (thickness 1.6))\n\t(paper "A1")\n\t(layers {layers})\n\t(setup (pad_to_mask_clearance 0))\n'
+                f'\t(gr_rect (start 0 0) (end 20 {14 * times}) (stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts") (uuid "{u()}"))\n'
+                + ''.join(pad(r, x, y) for r, (x, y) in pads.items())
                 + ''.join(seg(n, a, b) for n, lines in routes.items() for pts in lines for a, b in zip(pts, pts[1:])) + ')\n')
 
 
@@ -93,14 +103,14 @@ def copper(pcb, name):
                   for s in pcb.segments if pcb.nets[s.net_id].name == name)
 
 
-def ask(board, movable, nets=None, **own):
-    """the repair on `board` for X -> (its answer, what it said); `own`: more of the config, its net numbers those of
-    `nets`"""
+def ask(board, movable, nets=None, open_=('X',), **own):
+    """the repair on `board` for the nets `open_` -> (its answer, what it said); `own`: more of the config, its net numbers
+    those of `nets`"""
     from pour_cut_exchange import by_name, repair_cut_pieces
     from routing_config import GridRouteConfig
     log, how = [], dict(layers=['B.Cu'], grid_step=0.1, clearance=0.2, track_width=WIDTH, via_size=0.6, via_drill=0.3)
     cfg, maps = by_name(GridRouteConfig(**{**how, **own}), nets or {})
-    return repair_cut_pieces(board, [('X',)], movable, cfg, project_from=board, net_widths_by_name=maps, log=log.append), log
+    return repair_cut_pieces(board, [(n,) for n in open_], movable, cfg, project_from=board, net_widths_by_name=maps, log=log.append), log
 
 
 def main():
@@ -148,23 +158,54 @@ def main():
         plans, again, ways = [], X._whole_again, X._way_over
         X._whole_again = lambda pcb, cfg, ncl, nets, *a: (plans.append('plan'), (sorted(nets), set()))[1]
         X._way_over = lambda *a, **k: (plans.append('way'), ways(*a, **k))[1]
-        bounds = X.ASKS, X.ASKS_ALL
+        bounds, join = (X.ASKS, X.ASKS_ALL), X._Search.join
         try:
             before = open(board, 'rb').read()
-            X.ASKS, X.ASKS_ALL = 5, 60
+            X.ASKS, X.ASKS_ALL = (5,), 60
             one, _log = ask(board, movable)
-            X.ASKS, X.ASKS_ALL = 24, 3
+            X.ASKS, X.ASKS_ALL = (24,), 3
             whole, _log = ask(board, movable)
+            told = list(plans)
+            # (three such nets, two questions each and then four, eleven in all)
+            many, was_given = os.path.join(tmp, 'many.kicad_pcb'), os.path.join(tmp, 'many_given.kicad_pcb')
+            build(was_given, {'W': ROUTES['W']}, times=3)
+            build(many, times=3)
+            three, turn = [f'X.{k}' for k in range(3)], []
+            X.ASKS, X.ASKS_ALL, join = (2, 4), 11, X._Search.join
+            X._Search.join = lambda self, name, *a: (join(self, name, *a), turn.append((name, self.asked)))[0]
+            few, log = ask(many, X.laid_since(parsed(many), parsed(was_given), {'X', 'B'}), open_=three)
         finally:
-            X._whole_again, X._way_over = again, ways
+            X._whole_again, X._way_over, X._Search.join = again, ways, join
             X.ASKS, X.ASKS_ALL = bounds
+        check('4b. ...few for each net first, more for those left after that, and the nets not asked on are named',
+              turn == [('X.0', 2), ('X.1', 2), ('X.2', 2), ('X.0', 4), ('X.1', 1)] and few['asked'] == 11
+              and 'still open: X.0, X.1, X.2' in log[-1], f'{turn}; {log}')
         check('4. what one piece may ask, and all together, is a bound: searches and plans', (one['asked'], whole['asked']) == (5, 3)
-              and len(plans) == 9 and {'plan', 'way'} <= set(plans[:5]) and open(board, 'rb').read() == before, str(plans))
+              and len(told) == 9 and {'plan', 'way'} <= set(told[:5]) and open(board, 'rb').read() == before, str(told))
+        build(was_given, {'W': ROUTES['W']}, times=9)
+        build(many, times=9)
+        nine = [f'X.{k}' for k in range(9)]
+        out, log = ask(many, X.laid_since(parsed(many), parsed(was_given), {*nine, *(n.replace('X', 'B') for n in nine)}), open_=nine)
+        check('4c. every open net is asked, however many there are: nine such, and all are joined',
+              sorted(out['whole']) == nine and not links(many), f"{out['whole']}; {links(many)}; {log[-2:]}")
+
+        from types import SimpleNamespace as NS
+        from kicad_parser import Segment
+        def box(long, layers=2, k=1.0):
+            cfg = NS(grid_step=0.05 * k, layers=['L'] * layers, track_width=0.1 * k, clearance=0.1 * k)
+            way = [Segment(0, 0, long * k, 0, 0.1 * k, 'L', 1)], []
+            got = X._Search.boxes(NS(board=NS(cfg=cfg)), way)
+            return got and (round(got[0] / k, 6), *(round(-b[0] / k, 2) for b in got[1]))
+        check('4d. the boxes are so many tracks past the way, at every size of them, and hold as many cells a layer on any stack; a '
+              "way too long for half the run's grid is planned at the run's own, and one too long for that is not asked",
+              box(2) == box(2, 12) == box(2, k=5.0) == (0.025, 4.8, 12.0) and box(50)[:2] == (0.025, 4.8)
+              and 4.8 <= box(50)[2] < 12 and box(250)[:2] == (0.05, 4.8) and box(300) is None,
+              f'{box(2)} {box(2, 12)} {box(2, k=5.0)} {box(50)} {box(250)} {box(300)}')
         # (who is in the way is one question: two searches where the net has no way over the others' ground)
 
         seen = []
 
-        def across(pcb, cfg, ncl, nets, box, goal, may, rungs):
+        def across(pcb, cfg, ncl, nets, *_a):
             """X laid straight over B's route, whose end is moved in place"""
             from kicad_parser import Segment
             b = next(s for s in pcb.segments if pcb.nets[s.net_id].name == 'B')
@@ -190,14 +231,18 @@ def main():
             kicad_oracle.kicad_unconnected = real
         check('6. a list of links that KiCad cut off is no answer', cut_off is None and X._links(board, board) == {'X': 1})
 
-        # (two layers: X goes under B's route. The run numbers its nets otherwise than the board, as a run from the GUI does)
+        # (two layers, and B's route may not move: X goes under it. Then it may, and is laid again. The run numbers its nets
+        # otherwise than the board, as a run from the GUI does)
         from types import SimpleNamespace
-        ids = {n: i for i, n in ((901, 'X'), (902, 'B'))}
-        out, log = ask(board, movable, nets={i: SimpleNamespace(name=n) for n, i in ids.items()}, layers=['F.Cu', 'B.Cu'],
-                       net_track_widths={ids['X']: 0.3, ids['B']: 0.3}, net_via_sizes={ids['X']: (0.5, 0.25), ids['B']: (0.5, 0.25)})
-        drawn = {(v.size, v.drill) for v in out['new_vias']}, {s.width for s in out['new_segments']}
-        check("7. what is laid has its own net's track width and via size, by the net's name",
-              out['whole'] == ['X'] and drawn == ({(0.5, 0.25)}, {0.3}), f'{drawn}; {log[-1:]}')
+        ids, drawn = {n: i for i, n in ((901, 'X'), (902, 'B'))}, []
+        for may_ in ({}, movable):
+            build(board)
+            out, log = ask(board, may_, nets={i: SimpleNamespace(name=n) for n, i in ids.items()}, layers=['F.Cu', 'B.Cu'],
+                           net_track_widths={ids['X']: 0.3, ids['B']: 0.3}, net_via_sizes={ids['X']: (0.5, 0.25), ids['B']: (0.5, 0.25)})
+            drawn.append((out['whole'], {(v.size, v.drill) for v in out['new_vias']}, {s.width for s in out['new_segments']}))
+        check("7. what is laid has its own net's track width, where it fits, and its via size, by the net's name",
+              drawn[0] == (['X'], {(0.5, 0.25)}, {0.3}) and drawn[1][0] == ['X'] and drawn[1][1] <= {(0.5, 0.25)}
+              and max(drawn[1][2]) == 0.3 and min(drawn[1][2]) >= WIDTH, f'{drawn}; {log[-1:]}')
 
         # (above B a wall from edge to edge with a gate in it, too narrow for a track of the run between its clearances, and
         # one from the edge to B's pad. B can go round X's pad below)
@@ -230,7 +275,7 @@ def main():
         import env_knobs
         from route import batch_route
         build(given, {'W': ROUTES['W']}, locked='W')
-        told, repair, most = [], X.repair_cut_pieces, X.OPEN_NETS
+        told, repair = [], X.repair_cut_pieces
 
         def noted(file, links_, movable, cfg, **how):
             told.append(([lk[0] for lk in links_], sorted(movable)))
@@ -245,13 +290,12 @@ def main():
             with contextlib.redirect_stdout(io.StringIO()):
                 return batch_route(given, out, ['X', 'B'], layers=['B.Cu'], track_width=WIDTH, clearance=0.2, via_size=0.6,
                                    via_drill=0.3, grid_step=0.1, **front)
-        X.repair_cut_pieces = noted
+        X.repair_cut_pieces = lambda *a, **k: dict(repaired=[], whole=[], asked=0, time=0.0)
         os.environ['KICAD_PLAN_TOGETHER'] = '0'
         env_knobs.refresh()
         try:
-            X.OPEN_NETS = 0
             without = step(os.path.join(tmp, 'without.kicad_pcb'))
-            X.OPEN_NETS = most
+            X.repair_cut_pieces = noted
             done = step(board)
             wanted = [(['X'], ['B'])], (2, 0)
             check('9. route.py asks at its end for the net it leaves open, what it laid free to move, and grades the board it ships',
@@ -262,7 +306,7 @@ def main():
         finally:
             del os.environ['KICAD_PLAN_TOGETHER']
             env_knobs.refresh()
-            X.repair_cut_pieces, X.OPEN_NETS = repair, most
+            X.repair_cut_pieces = repair
         one = copy.copy(parsed(given))
         off = {X._seg_key(s) for s in done[3].get('segments_to_remove') or ()}
         one.segments = [s for s in one.segments if X._seg_key(s) not in off] + [

@@ -143,6 +143,11 @@ REFUSED_TOOLS = {
         'writes a copper keep-out rule area that every later route step obeys '
         '(#1200); the plan format has no step for it. Run it on the CLI and '
         'start the plan from its output'),
+    'high_voltage.py': (
+        'gives the nets at a high voltage a net class in the project of the '
+        'board a chain starts from, and a rule for the pours beside it; the '
+        'plan format has no step for it. Run it on the CLI and start the plan '
+        'from that board'),
     # A pure check_join is a check and never reaches this table; with
     # --keep-staged it is a copper step a chain continues from (#1637).
     'check_join.py': (
@@ -191,6 +196,12 @@ REFUSED_TOOLS = {
         '(autoroute.py --finish) runs it and the route step it needs. By itself: '
         'run it on the CLI over the board the plan leaves, '
         'then route.py on the nets it names'),
+    'grow_vias.py': (
+        'gives the vias that were laid small on the finished board the hole of a '
+        'fab\'s standard class (--holes-only, autoroute\'s step before the tracks are '
+        'straightened), then more copper round it (once more, after the power tracks); '
+        'the plan\'s `finish` step (autoroute.py --finish) runs both. By itself: run it '
+        'on the CLI over the board the plan leaves, with --given the board the plan started from'),
     'switch_patches.py': (
         'lays a patch on each switch node of the finished board, one of '
         'autoroute\'s last steps; the plan\'s `finish` step (autoroute.py --finish) '
@@ -210,6 +221,17 @@ REFUSED_TOOLS = {
         '(autoroute\'s last step); the plan\'s `finish` step (autoroute.py '
         '--finish) runs it. By itself: run it on the CLI over the board the plan '
         'leaves'),
+    'ground_ties.py': (
+        'ties the ground of the layers of the finished board with vias '
+        '(autoroute\'s step after the last pour); the plan\'s `finish` step '
+        '(autoroute.py --finish) runs it. By itself: run it on the CLI over the '
+        'board the plan leaves'),
+    'ground_finish.py': (
+        'sets the ground of the finished board as far off the other nets as '
+        'leaves it whole and joins its soldered pins by spokes (autoroute\'s '
+        'last step of all); the plan\'s `finish` step (autoroute.py --finish) '
+        'runs it. By itself: run it on the CLI over the board the plan leaves, '
+        'with --given the board the plan started from'),
     # The awx bus router's stages and benches. route_bus.py, the one that sits
     # in a board's chain (the bus step), converts to a `bus` step; these build
     # or replay research benches, or are a stage of it.

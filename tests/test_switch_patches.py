@@ -12,15 +12,20 @@ a bootstrap capacitor from the node back to U1. One thing is changed at a time.
    pads of an 0402, a second coil, a connector on the node, a far end no capacitor holds, a part that is no chip: none;
 4. pins with names, none of them a switch node's: none, whatever else stands there;
 5. a ferrite bead for the coil, by its reference or its value: none, though the pin is named SW;
-6. a transistor for the chip: its drain with a diode on the node, or a half bridge: taken; alone, as a load switch is: none.
+6. a transistor for the chip: its drain with a diode on the node, or a half bridge: taken; alone, as a load switch is: none;
+26. a pin called OUT, told by what stands round the coil: the far end comes back to the chip, or through the two resistors that set its voltage; a
+   diode from ground stands on the node; both of the coil's ends are the chip's: taken, and of a chip called IC1 as well. None where a capacitor ties the node to ground, as every linear regulator's output is, a coil of
+   12 nH, a second coil, a connector, a capacitor that leads on, or a pin that takes a supply.
 
 THE PATCH. The same buck on a routed board, 40 x 30 mm, a track of 0.1 mm from the chip to the coil.
 
 7. one patch on the pads' face, no larger than the hull of the pads, above every pour, more than a millimetre at its neck,
    told with the 0.1 mm that was there; every line of the board but the new pour is as it was;
 8. without the track the patch alone joins the net (check_net_connectivity);
-9. another net's track between the chip and the coil: no patch, the reason said, OUT is IN; a wide track there already: none;
-   one that leaves the patch 0.3 mm at its neck: a patch, one that leaves it 0.2: none;
+9. another net's track all across between the chip and the coil: no patch, the reason said, OUT is IN; a wide track there already: none;
+   a pad that leaves the straight patch 0.3 mm at its neck: a straight patch;
+25. another part's pad across the straight way: the patch goes round it, clear of it, as wide as a power track at least and wider than the
+   track that goes round there now; where the way round is longer than the node's tracks are: none, and why;
 10. the coil on the other face; a pour of the node's own; copper drawn for it; a locked track: none, each said;
 11. a pad of another net open in the mask past the clearance: the patch is cut out round it;
 12. a radio's coil in the converter's place: nothing.
@@ -30,7 +35,8 @@ THE COIL'S OTHER SIDE (outputs), VOUT, with a second capacitor and a load farthe
 13. one patch from the coil to both capacitors, not to the load 6 mm away, below the node's in priority, its vias counted;
     one plain hull, unless another net's pad stands in that;
 14. another net's track parts the coil from the second capacitor: that pad is left out; from both: none, and why; so is
-    a pad the node's own patch parts from it, one that asks for no pour, and the ball of an array, not a round pad;
+    a pad the node's own patch parts from it, one that asks for no pour, and the ball of an array, not a round pad. The line by which a chip
+    senses the output, held in a `sense:` group, keeps no patch out: it goes round the line, and meets it at the line's first pad alone;
 15. none where the coil's far side is ground, another switch node (a buck-boost), poured or drawn on that face, locked,
     or alone;
 16. a bead behind the output takes no patch of its own.
@@ -39,6 +45,8 @@ THE INPUT, VIN, fed by a connector, with a capacitor at the chip's pin and anoth
 
 24. one patch from the pin to both, below the node's in priority and above the output's, no via; another net's track across:
     none, and why; none where VIN is poured on that face, nor where nothing feeds it.
+27. a converter that steps up, its coil fed from VIN: one from the diode on its node, or from its own output pin, to the capacitor there; one
+    from the upper of two transistors to the capacitor at its other end; none from a pin that senses the net behind the coil, to a capacitor more than 4 mm away, nor where the diode comes from ground.
 
 ITS VIAS (--via-size), on four layers, VOUT poured on one, ground on another; KiCad's fill is handed in, so that the
 checks run without a KiCad.
@@ -137,7 +145,7 @@ def pour(net, layer, pts, priority=0):
 def main():
     from kicad_parser import parse_kicad_pcb
     from placement.emc_roles import power_switch_nodes
-    from shapely.geometry import MultiPoint, Point, Polygon, box
+    from shapely.geometry import LineString, MultiPoint, Point, Polygon, box
     plain = [(n, net, '') for n, net, _f in BUCK]
     with tempfile.TemporaryDirectory(prefix='switch_patches_') as td:
         def nodes(name='n', **kw):
@@ -172,6 +180,25 @@ def main():
         got = [nodes(pins=fet, chip='Q1', more=diode), nodes(pins=fet, chip='Q1', more=high), nodes(pins=fet, chip='Q1')]
         check('6. a transistor needs what carries the current once it is off', got == [{'LX': ['D1', 'L1', 'Q1']}, {'LX': ['L1', 'Q1', 'Q2']}, {}], f'{got}')
 
+        back = [('5', 'LX', 'OUT') if p[0] == '5' else ('3', 'VOUT', 'FB') if p[0] == '3' else p for p in BUCK]
+        two_ends = [('5', 'LX', 'L1') if p[0] == '5' else p for p in BUCK] + [('6', 'LX2', 'L2')]
+        got = [nodes(pins=back), nodes(pins=named('OUT'), more=diode), nodes(pins=two_ends, coil_to='LX2'), nodes(pins=named('OUT'))]
+        check("26. the coil's far end comes back; a diode from ground; both ends the chip's; with none of these: no node",
+              got == [{'LX': ['L1', 'U1']}, {'LX': ['D1', 'L1', 'U1']}, {'LX': ['L1', 'U1'], 'LX2': ['L1', 'U1']}, {}], f'{got}')
+        sense = [('5', 'LX', 'OUT') if p[0] == '5' else ('3', 'MID', '') if p[0] == '3' else p for p in BUCK]
+        upper, lower = two('R8', 'Resistor_SMD:R_0402', '450k', 18, 20, 'VOUT', 'MID', 0.5, 1.0), two('R9', 'Resistor_SMD:R_0402', '100k', 18, 22, 'MID', 'GND', 0.5, 1.0)
+        got = [nodes(pins=sense, more=upper + lower), nodes(pins=sense, more=upper + lower, chip='IC1'), nodes(pins=sense, more=upper), nodes(pins=sense, more=lower)]
+        check('26. the far end comes back through a divider; by one resistor alone it does not', got == [{'LX': ['L1', 'U1']}, {'LX': ['IC1', 'L1']}, {}, {}], f'{got}')
+        wrong = {
+            'a capacitor to ground': dict(more=two('C9', 'Capacitor_SMD:C_0402', '1u', 14, 14, 'LX', 'GND', 0.5, 1.0)),
+            'a coil of 12 nH': dict(coil=('L1', 'Inductor_SMD:L_0805', '12nH')),
+            'a second coil': dict(more=two('L2', 'Inductor_SMD:L_1210', '2.2uH', 15, 14, 'LX', 'VIN', 1.6, 3.0)),
+            'a connector': dict(more=two('J1', 'Connector_Coaxial:SMA', 'SMA', 14, 15, 'LX', 'GND', 1.5, 3.0)),
+            'a capacitor that leads on': dict(more=two('C9', 'Capacitor_SMD:C_0402', '47p', 14, 14, 'LX', 'S', 0.5, 1.0)),
+            'a pin that takes a supply': dict(pins=[('5', 'LX', 'AVDD') if p[0] == '5' else p for p in back])}
+        got = {k: nodes(**{'pins': back, **kw}) for k, kw in wrong.items()}
+        check('26. and a sign of something else: none', not any(got.values()), f'{[(k, g) for k, g in got.items() if g]}')
+
         def run(name, **kw):
             a, b = os.path.join(td, f'{name}.kicad_pcb'), os.path.join(td, f'{name}_out.kicad_pcb')
             with open(a, 'w', encoding='utf-8') as f:
@@ -203,12 +230,21 @@ def main():
             was, now, pcb, said = run(name, **kw)
             check(f'{"9" if name in ("walled", "wide already") else "10"}. {name}: none, and why', sum(z.net_name == 'LX' for z in pcb.zones) == (name == 'a pour of its own')
                   and not said['patches'] and why in said['left'].get('LX', ''), f"{said['left']}")
-        got = {}
-        for tall in (2.05, 2.1):
-            # (a pad of another net over most of the way: the hull keeps 0.3 mm above it, and 0.25)
-            _w, _n, pcb, said = run(f'pad of {tall}', tie=False, more=part('U6', 'synth:P', 'synth', 13.3, 10.9, [('1', 'S', '', 0, 0, 0.3, tall)]))
-            got[tall] = [p['neck_mm'] for p in said['patches']] or said['left']
-        check('9. as wide as a power track: a patch, less: none', got[2.05] == [0.3] and '0.25 mm' in got[2.1].get('LX', ''), f'{got}')
+        # (a pad of another net over most of the way: the hull keeps 0.3 mm above it)
+        _w, _n, pcb, said = run('pad of 2.05', tie=False, more=part('U6', 'synth:P', 'synth', 13.3, 10.9, [('1', 'S', '', 0, 0, 0.3, 2.05)]))
+        check('9. as wide as a power track: a patch', [p['neck_mm'] for p in said['patches']] == [0.3], f'{said}')
+        # (3 mm of another net's pad all across it, and the node's track round that, 7.4 mm; without the track there are the 3 mm to the bootstrap capacitor)
+        across = part('U6', 'synth:P', 'synth', 13.3, 10, [('1', 'S', '', 0, 0, 0.5, 3.0)])
+        way = [('LX', 12, 10, 12, 12.2, 0.1), ('LX', 12, 12.2, 15, 12.2, 0.1), ('LX', 15, 12.2, 15, 10, 0.1)]
+        _w, _n, pcb, said = run('round a pad', tie=False, tracks=way, more=across)
+        z = [z for z in pcb.zones if z.net_name == 'LX']
+        left = Polygon(z[0].polygon).difference(box(13.05, 8.5, 13.55, 11.5).buffer(0.2)) if z else Polygon()
+        pin, coil = box(11.55, 9.65, 12.45, 10.35), box(14.2, 9.2, 15.8, 10.8)
+        check('25. round the pad of another part, clear of it, wider than the track there', len(z) == 1 and z[0].layer == 'F.Cu' and said['patches'][0]['was_mm'] == 0.1
+              and said['patches'][0]['neck_mm'] >= 0.3 and any(p.intersects(pin) and p.intersects(coil) for p in getattr(left, 'geoms', [left])), f'{said}')
+        check('25. and nothing of it past the pads it joins', bool(z) and Polygon(z[0].polygon).bounds[0] > 11 and Polygon(z[0].polygon).bounds[2] < 16.4, f'{Polygon(z[0].polygon).bounds if z else None}')
+        _w, _n, pcb, said = run('too far round', tie=False, more=across)
+        check('25. no longer than the tracks there: none, and why', not said['patches'] and 'the other nets leave it 0 mm' in said['left'].get('LX', ''), f'{said}')
         near, z = part('U5', 'synth:P', 'synth', 13.6, 11.3, [('1', 'S', '', 0, 0, 0.5, 0.5)]), {}
         for name, more in (('shut', near), ('open', opened(near, 'U5', 0.6))):
             _w, _n, pcb, said = run(name, more=more)
@@ -230,6 +266,15 @@ def main():
         h = Polygon(out(pcb)[0].polygon) if out(pcb) else Polygon()
         check("13. one plain hull, unless another net's pad stands in that", g.area > 0.999 * g.convex_hull.area > 0 and g.covers(Point(19.7, 11.7)) and not h.covers(Point(19.7, 11.7))
               and said['outputs'][0]['pads'] == 3 and h.area < g.area, f'{g.area:.2f} {h.area:.2f}')
+        # (a chip senses the output at the first capacitor by a line of its own, held in a `sense:` group, that leaves the pad at its corner towards the coil)
+        its = [str(uuid.uuid4()) for _ in range(2)]
+        line = ''.join(f'\t(segment (start 21 {a}) (end {x} {b}) (width 0.15) (layer "F.Cu") (net "VOUT") (uuid "{u}"))\n' for (a, x, b), u in zip(((10, 20.4, 9.4), (9.4, 20.4, 5)), its)).replace('(start 21 9.4)', '(start 20.4 9.4)')
+        line += f'\t(group "sense:C3.1" {ID()} (members "{its[0]}" "{its[1]}"))\n' + part('U9', 'Package_TO_SOT_SMD:synth', 'synth', 20.4, 5, [('1', 'VOUT', 'VOS', 0, 0, 0.5, 0.5)])
+        _w, _n, pcb, said = run('sensed', more=line)
+        z, told, b = out(pcb), (said['outputs'] or [{}])[0], pcb.sense_branches[0]
+        g = Polygon(z[0].polygon, z[0].holes) if z else Polygon()
+        check('14. an output that a chip senses by a line of its own gets its patch, which goes round the line', len(z) == 1 and told['pads'] == 2 and b.reason is None and g.covers(Point(21, 10))
+              and g.difference(box(20.6, 9.6, 21.4, 10.4).buffer(1e-3)).distance(LineString([(21, 10), (20.4, 9.4), (20.4, 5)]).buffer(0.075)) > 0.19, f"{told}, {said['left']}, {b.reason}")
         _w, _n, pcb, said = run('parted', more=cap2 + load, tracks=[('S', 19.5, 11.2, 23, 11.2, 0.2)])
         z, told = out(pcb), (said['outputs'] or [{}])[0]
         check('14. a pad behind another net is left out', len(z) == 1 and told['pads'] == 2 and told['of'] == 3 and Polygon(z[0].polygon).distance(Point(21, 12.4)) > 0.4, f'{told}')
@@ -271,6 +316,20 @@ def main():
                     g.covers(Point(*at)) for at in ((8, 9), (5.8, 8.6), (5, 10))) and z['LX'].priority > z['VIN'].priority > z['VOUT'].priority and g.distance(box(6.4, 9.6, 7.2, 10.4)) > 0.1, f'{got[name]}')
         check('24. none behind another net\'s track, nor where it is poured, nor of a net nothing feeds', got['a track across'][:2] == ([], 'the other nets part the chip from every other pad')
               and not got['a track across'][2] and got['poured'] == ([], None, True) and got['not fed'][0] == [] and not got['not fed'][2], f'{got}')
+        # (a boost: the coil comes from VIN, and the diode, or the chip's own pin, gives on to VOUT)
+        diode_out, cap6 = two('D1', 'Diode_SMD:D_SOD-123', 'SS14', 13, 13.5, 'LX', 'VOUT', 1.0, 3.0), lambda x, y: two('C6', 'Capacitor_SMD:C_0805', '10u', x, y, 'VOUT', 'GND', 0.8, 1.8)  # noqa: E731
+        own, got = [*BUCK, ('6', 'VOUT', 'VOUT')], {}
+        for name, kw in (('by a diode', dict(coil_to='VIN', more=diode_out + cap6(18.2, 13.5))), ("by the chip's pin", dict(coil_to='VIN', pins=own, more=cap6(12, 13.2))),
+                         ('a buck that senses there', dict(pins=own, more=cap6(12, 13.2))), ('no capacitor within 4 mm', dict(coil_to='VIN', more=diode_out + cap6(21.2, 13.5))),
+                         ('a diode from ground', dict(coil_to='VIN', more=diode_out.replace('"VOUT"', '"GND"') + cap6(18.2, 13.5)))):
+            _w, _n, pcb, said = run(f'steps up {name}', out_cap=False, **kw)
+            z = {z.net_name: z for z in pcb.zones}
+            got[name] = [(o['net'], o['chip'], o['pads'], o['of']) for o in said['inputs'] if o['net'] != 'VIN'], 'VOUT' in z and Polygon(z['VOUT'].polygon).area > 1.5
+        check('27. a converter that steps up gives its pulses to the capacitor at its output: that way gets the patch', got["by a diode"] == ([('VOUT', 'D1', 2, 2)], True)
+              and got["by the chip's pin"] == ([('VOUT', 'U1', 2, 2)], True), f'{got}')
+        check('27. none where the current is smooth: behind the coil, too far off, from ground', [got[k][0] for k in list(got)[2:]] == [[], [], []], f'{got}')
+        _w, _n, pcb, said = run('two transistors', pins=fet, chip='Q1', more=high + two('C7', 'Capacitor_SMD:C_0805', '10u', 8, 18.6, 'VIN', 'GND', 0.8, 1.8))
+        check('27. the upper of two transistors takes them from the capacitor at the input', [(o['net'], o['chip'], o['pads']) for o in said['inputs']] == [('VIN', 'Q2', 2)], f'{said}')
         import pour_guard
         import switch_patches as SP
         sheet, real = [(0.5, 0.5), (39.5, 0.5), (39.5, 29.5), (0.5, 29.5)], pour_guard.fill_islands
@@ -360,7 +419,9 @@ def main():
         got = {k: v['coil_outputs'] for k, v in seen.items()}
         n7 = seen['filter']
         check('21. the net behind the coil, and at the input, where the plan does not know it', got == {
-                  'node': ['VOUT'], 'none': [], 'filter': ['N7'], 'ground': [], 'supply': [], 'input': ['VOUT', 'N8']}
+                  'node': ['VOUT'], 'none': [], 'filter': ['N7'], 'ground': [], 'supply': [], 'input': ['VOUT']}
+              # (the input behind a bead is a supply by the 10 uF on it, small_supplies)
+              and 'N8' in seen['input']['power_nets']
               and AP.switch_node_nets(read(os.path.join(td, 'plan ground.kicad_pcb'))) == (['LX'], []) and '+3V3' in seen['supply']['power_nets'] and 'N7' not in n7['power_nets'] and n7['power_widths']['N7'] == AP.RAIL_WIDTH and n7['globs']['N7'] == AP._glob('N7'), f"{got} {a['power_nets']}")
         check('21. named in the plan, no power net of its route steps', a['switch_nodes'] == ['LX'] and 'LX' not in a['power_nets'] and a['power_widths']['LX'] == AP.RAIL_WIDTH
               and a['globs']['LX'] == AP._glob('LX') and b['switch_nodes'] == [], f"{a['switch_nodes']} {a['power_nets']} {a['power_widths']} {b['switch_nodes']}")
@@ -377,7 +438,7 @@ def main():
             asked.append(kind)
             told.append(args)
             return ('patched', {'patches': laid or [], 'outputs': [] if laid is not None else behind, 'left': {}}, None) if kind == 'switch_patches' else (f'done on {ch.cur}', None, None)
-        ch = SimpleNamespace(cur=None, finish=False, run=step, grade=lambda b, before=None: grades[b], end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
+        ch = SimpleNamespace(cur=None, finish=False, given=None, frame=None, unlocked=0, run=step, grade=lambda b, before=None: grades[b], end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
         with contextlib.redirect_stdout(io.StringIO()):
             got = AP.finish_with_patches(ch, {'switch_nodes': plan, 'coil_outputs': ['N7'] if plan else [], 'globs': {'LX': 'LX', 'N7': 'N7'}, 'power_widths': {'LX': 0.4}, 'via': 0.45, 'drill': 0.2}, 'old', was)
         check(f'22. {why}: {ship} ships', got == (ship, was) and asked == tools and all(t[-4:] == ['--via-size', '0.45', '--via-drill', '0.2'] for k, t in zip(asked, told) if k == 'switch_patches') and all(

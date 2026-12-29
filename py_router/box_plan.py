@@ -18,8 +18,6 @@ from dataclasses import replace
 
 import routing_defaults as defaults
 
-MARGIN_MM = 1.5          # what the plan sees round the box: the board's edge clearance and the copper cut at the border
-
 
 def outside_box(track, box):
     """the parts of a track outside `box` (x0, y0, x1, y1): None where none of it lies inside, else their list, each a
@@ -62,10 +60,16 @@ def draw_wide(pcb_data, config, nets, movable):
     pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
 
 
-def replan_in_box(pcb_data, config, nets, box, net_clearances, movable):
+def grids(config):
+    """the grids a box may be planned at, the finest first: half the run's, no finer than the rescue's, and the run's own"""
+    fine = max(min(config.grid_step, defaults.RESCUE_GRID_STEP), config.grid_step / 2)
+    return (fine, config.grid_step) if fine < config.grid_step - 1e-9 else (fine,)
+
+
+def replan_in_box(pcb_data, config, nets, box, net_clearances, movable, grid=None):
     """the copper of the nets `nets` that `movable` (an item -> whether it may be taken up) lets go, taken up inside
-    `box` (mm, on the run's grid) and planned again together there -> the plan's report. A route the plan does not find
-    is left out: the board holds what it found, and the caller joins the rest or undoes it all"""
+    `box` (mm, on the run's grid) and planned again together there, at `grid` or the finest of `grids` -> the plan's report. A
+    route the plan does not find is left out: the board holds what it found, and the caller joins the rest or undoes it all"""
     from net_rescue import _replan
     from plan_together import net_pieces
     from plane_pad_tap import make_local_window
@@ -78,12 +82,14 @@ def replan_in_box(pcb_data, config, nets, box, net_clearances, movable):
     pcb_data.vias[:] = [v for v in pcb_data.vias
                         if not (v.net_id in nets and x0 <= v.x <= x1 and y0 <= v.y <= y1 and movable(v))]
     pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
-    view = make_local_window(pcb_data, (x0 + x1) / 2, (y0 + y1) / 2,
-                             (x1 - x0) / 2 + MARGIN_MM, (y1 - y0) / 2 + MARGIN_MM)
+    # (the plan sees past the box what keeps it off the window's border, which it reads as a board's edge, and the room of a
+    # via beside that: the tracks cut at the box's border end there, and a way may start round one of them)
+    past = max(config.board_edge_clearance, config.clearance) + config.via_size + config.clearance
+    view = make_local_window(pcb_data, (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2 + past, (y1 - y0) / 2 + past)
     # (what a net's copper beyond the box joins is joined: net_pieces reads the part of the board the box holds)
     layers = list(config.layers)
     view._joined_beyond = {n: [seen for _pads, seen in net_pieces(
         pcb_data, n, layers, [s for s in pcb_data.segments if s.net_id == n],
         [v for v in pcb_data.vias if v.net_id == n])] for n in nets}
-    fine = max(min(config.grid_step, defaults.RESCUE_GRID_STEP), config.grid_step / 2)
-    return _replan(pcb_data, replace(config, grid_step=fine), sorted(nets), net_clearances, view=view, wide=False)
+    return _replan(pcb_data, replace(config, grid_step=grid or grids(config)[0]), sorted(nets), net_clearances, view=view,
+                   wide=False)

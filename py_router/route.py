@@ -1301,8 +1301,8 @@ def _ask_open_nets(names, given, pcb_data, output_file, results_data, config, in
     of the nets it routes were open on it (their stubs may move too). Both fronts, as _verified_pour_reaudit -> the
     repair's record, None where nothing was asked"""
     from kicad_oracle import oracle_net_ids_by_name
-    from pour_cut_exchange import OPEN_NETS, by_name, laid_since, repair_cut_pieces
-    if not 0 < len(names) <= OPEN_NETS:
+    from pour_cut_exchange import by_name, laid_since, repair_cut_pieces
+    if not names:
         return None
     gui = results_data is not None
     board, tmps = stage() if gui else (output_file, [])
@@ -1310,7 +1310,8 @@ def _ask_open_nets(names, given, pcb_data, output_file, results_data, config, in
         if not board:
             print(f"\nOpen nets: no staged board -- {', '.join(names)} not asked again")
             return None
-        print(f"\nOpen nets: asking for {', '.join(names)} together with the routes in the way")
+        print(f"\nOpen nets: asking for {', '.join(names[:12])}{f' and {len(names) - 12} more' if len(names) > 12 else ''}"
+              " together with the routes in the way")
         cfg, maps = by_name(config, pcb_data.nets)
         rec = repair_cut_pieces(
             board, [(n,) for n in names], laid_since(parse_kicad_pcb(board), *given()), cfg, project_from=input_file,
@@ -1318,6 +1319,10 @@ def _ask_open_nets(names, given, pcb_data, output_file, results_data, config, in
             net_ids_by_name=oracle_net_ids_by_name(pcb_data.nets))
         if gui and rec['repaired']:
             merge(rec, results_data)
+        if rec['repaired'] and getattr(pcb_data, '_laid_sense_groups', None):
+            from sense_lines import groups_on                   # (a sensing line that gave way is held where it now stands)
+            now = {g[0]: g for g in groups_on(parse_kicad_pcb(board))}
+            pcb_data._laid_sense_groups = [now.get(g[0], g) for g in pcb_data._laid_sense_groups]
     finally:
         drop(tmps)
     part = len([n for n in rec['repaired'] if n not in rec['whole']])
@@ -2536,6 +2541,23 @@ def _ship_pieces(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
         return [(h, ps) for h, ps in pairs if id(h) not in missed]
 
 
+def _ship_added(pcb_data, output_file, rd, segments, vias, cleanup):
+    """New copper of an end-of-run pass: into the written file on the CLI (``rd`` None), as a result of the run on the GUI"""
+    if not segments and not vias:
+        return
+    if rd is not None:
+        rd.setdefault('results', []).append({'new_segments': list(segments), 'new_vias': list(vias), 'cleanup': cleanup})
+        pcb_data.segments = list(pcb_data.segments) + list(segments)
+        pcb_data.vias = list(pcb_data.vias) + list(vias)
+        bump_copper_epoch(pcb_data)
+    else:
+        from kicad_writer import add_tracks_and_vias_to_pcb
+        add_tracks_and_vias_to_pcb(
+            output_file, output_file,
+            [{'start': (s.start_x, s.start_y), 'end': (s.end_x, s.end_y), 'width': s.width, 'layer': s.layer, 'net_id': s.net_id} for s in segments],
+            [{'x': v.x, 'y': v.y, 'size': v.size, 'drill': v.drill, 'layers': v.layers, 'net_id': v.net_id, 'via_type': v.via_type} for v in vias])
+
+
 def _ship_widths(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
     """_ship_pieces for a pass that changes widths. A track that takes ONE
     width whole keeps its place on the board and gets that width there (the
@@ -2875,11 +2897,12 @@ def _late_last_look(pcb_data, output_file, return_results, results_data,
         _ship_pieces(pcb_data, output_file, rd,
                      [(back[id(h)], [replace(p, net_id=back[id(h)].net_id) for p in ps])
                       for h, ps in pairs], name_of, 'last_look', 'Last look')
-        rec = {'corners': said['corners'], 'ends': said['ends'], 'saved_mm': said['saved_mm'], 'odd_left': said['odd_left'],
+        rec = {'corners': said['corners'], 'ends': said['ends'], 'saved_mm': said['saved_mm'], 'odd_left': said['odd_left'], 'off_pins': said['off_pins'],
                'nets': len({s.net_id for s in [*gone, *new]})}
         print(f"  Last look (end of run): {rec['nets']} net(s), corners {rec['corners'][0]} -> {rec['corners'][1]}, "
               f"{rec['ends']} end(s) taken to the middle of their pad or via, {abs(rec['saved_mm']):g} mm "
               f"{'less' if rec['saved_mm'] >= 0 else 'more'} track"
+              + (f", {rec['off_pins'][0]} line(s) moved off soldered pins" if rec['off_pins'][0] else '')
               + (f"; {rec['odd_left']} track(s) left at an odd angle, no clear way at 0, 45 and 90" if rec['odd_left'] else ''))
         return rec
     except Exception as _e:                                     # noqa: BLE001
@@ -3111,9 +3134,11 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     (GUI). No track moves; one is cut where its width changes.
 
     Left as they are: locked and sense-held copper, the branches to pads that
-    carry no current (_power_branch_ids), and every net recorded for its
-    geometry (a matched group, a routed pair: protected_nets.GEOMETRY_REASONS)
-    or drawn at an impedance width.
+    carry no current (_power_branch_ids), and every net drawn at an impedance
+    width or recorded for its geometry (a routed pair, a matched group:
+    protected_nets.GEOMETRY_REASONS) -- but a net matched in length, a single
+    track that the lengths step knows a limit for: its length stays, and it is
+    drawn wider where its signal keeps that limit then (match_lengths.Wider).
 
     ``dry_run``: nothing is changed: how many mm have room, for a route step
     to say. An estimate: no pour is filled for it, and joints that would only
@@ -3129,17 +3154,19 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     asked still} (rail_widths.narrow_places)}, or None where it did not run."""
     import copy as _copy
     import math as _math
-    from protected_nets import GEOMETRY_REASONS, read_for_pcb_data
-    from rail_widths import (narrow_places, said_places, widen_rails,
-                             without_needless_ends)
+    from fab_tiers import fab_floors
+    from match_lengths import Wider
+    from protected_nets import GEOMETRY_REASONS, MATCHED_REASONS, read_for_pcb_data
+    from rail_widths import (beyond_asked, narrow_places, one_after_the_other, said_places,
+                             useful_widths, widen_rails, without_needless_ends)
     _held = (set(getattr(config, 'net_layer_widths', None) or ())
              | set(getattr(config, 'coplanar_net_ids', None) or ()))
     try:
-        _prot = {n for n, why in read_for_pcb_data(pcb_data, input_file).items()
+        _prot = {n: why for n, why in read_for_pcb_data(pcb_data, input_file).items()
                  if why in GEOMETRY_REASONS}
         asked = {net.name: n for n, net in pcb_data.nets.items()
                  if net.name in rails and n not in _held
-                 and net.name not in _prot}
+                 and (net.name not in _prot or _prot[net.name] in MATCHED_REASONS)}
         if not asked:
             return None
         from dataclasses import replace as _replace
@@ -3179,16 +3206,25 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             print("  WARNING: rail widths: the written board numbers its nets "
                   "apart from the run; its rails are left as drawn")
             return None
+        # (a net matched in length: only where it can be told how late its signal may come)
+        matched = {n for nm, n in asked.items() if nm in _prot}
+        timed = Wider(board, input_file, matched) if matched else None
+        asked = {nm: n for nm, n in asked.items() if n not in matched or n in timed.nets}
+        if not asked:
+            return None
         # A track may be narrower than this run's own track width: the pass
-        # steps up from what is drawn, and the width asked for is the net's.
+        # steps up from the least a fab makes at no extra charge, not from the
+        # narrowest that lies there, which another look at the board finds wider.
         _ids = set(asked.values())
         _own = [s for s in board.segments if s.net_id in _ids
                 and not getattr(s, 'graphic', False)]
         config = _replace(config, power_net_widths={
             **config.power_net_widths, **{n: rails[nm] for nm, n in asked.items()}},
             track_width=min([config.track_width, *rails.values(),
-                             *(s.width for s in _own)]))
-        skip = _power_branch_ids(board, board.segments, sorted(asked),
+                             fab_floors(len(board.board_info.copper_layers))['track_width']]))
+        # (an antenna's line has no such branch: every bit of it is the line)
+        skip = _power_branch_ids(board, board.segments,
+                                 sorted(nm for nm, n in asked.items() if n not in config.feed_nets),
                                  input_file, memo=branch_memo)
 
         def _len(s):
@@ -3204,8 +3240,31 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
         from list_nets import board_constraint
         pairs = widen_rails(board, config, _ids, skip=lambda s: id(s) in skip,
                             stats=rec, pours=not dry_run, via_hole=board_constraint(input_file, 'min_hole_clearance'))
+        # AND WIDER THAN ASKED, once each net has what it was asked for: a supply's tracks up to what the pads on both their
+        # sides can take
+        wide_of, more_, held_ = {}, [], rec.get('pour_held', 0)
+        beyond = set() if dry_run else beyond_asked(board, _ids, input_file)
+        if beyond:
+            more_ = widen_rails(board, config, beyond, skip=lambda s: id(s) in skip, stats=rec,
+                                via_hole=board_constraint(input_file, 'min_hole_clearance'),
+                                useful=useful_widths(board, beyond, input_file, {n: config.power_net_widths[n] for n in beyond}))
+            rec['pour_held'] = rec.get('pour_held', 0) + held_
+            pairs = one_after_the_other(pairs, more_)
         if pairs and not dry_run:
             pairs = without_needless_ends(board, pairs)
+            if timed:
+                had = {h.net_id for h, _ps in pairs}
+                pairs = timed.kept(pairs)
+                had -= {h.net_id for h, _ps in pairs}
+                if had:
+                    print("  Rail widths: as narrow as they were, for drawn wide they would leave the limits they were "
+                          "matched to: " + ', '.join(sorted(name_of[n] for n in had)))
+        for h, ps in pairs if more_ else ():
+            for p in ps:
+                if p.width > config.power_net_widths[h.net_id] + 1e-3:
+                    w0, mm0 = wide_of.get(name_of[h.net_id], (0.0, 0.0))
+                    wide_of[name_of[h.net_id]] = max(w0, p.width), mm0 + _len(p)
+        rec['wider_than_asked'] = {nm: {'widest_mm': round(w, 3), 'mm': round(mm, 1)} for nm, (w, mm) in sorted(wide_of.items())}
         # (what each is worth, before its width may change where it stands)
         less = {id(h): _under(h) - sum(_under(p) for p in ps) for h, ps in pairs}
         wider = {id(h): sum(_len(p) for p in ps if p.width > h.width + 1e-9)
@@ -3214,7 +3273,14 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             pairs = _ship_widths(pcb_data, output_file, rd, pairs, name_of,
                                  'rail_widths', 'rail widths')
         if not dry_run:
-            # (`board` holds the pieces: widen_rails left them there)
+            # A WIDE TRACK CHANGES LAYER THROUGH AS MANY VIAS AS BEAR WHAT IT BEARS, each beside the one that stands there
+            # (`board` holds the pieces: widen_rails left them there; an antenna's line is wide by its ohms, no current heats
+            # its via)
+            from change_vias import lay as _change_vias
+            vias, ways, rec['change_vias'] = _change_vias(
+                board, config, _ids - config.feed_nets, input_file, skip=lambda s: id(s) in skip,
+                via_hole=board_constraint(input_file, 'min_hole_clearance'))
+            _ship_added(pcb_data, output_file, rd, ways, vias, 'change_vias')
             _left = {nm: narrow_places(
                 board, [s for s in board.segments if s.net_id == n
                         and not getattr(s, 'graphic', False)],
@@ -3222,12 +3288,21 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             rec['narrow_places'] = {nm: q for nm, q in _left.items() if q}
 
         def _say_places():
+            _rows = [(nm, q) for nm, qs in rec.get('change_vias', {}).items() for q in qs]
+            if _rows:
+                _lack = [(nm, q) for nm, q in _rows if q['has'] < q['of']]
+                print(f"  Rail widths: {sum(q['has'] - q['had'] for _nm, q in _rows)} via(s) laid beside {sum(q['has'] > q['had'] for _nm, q in _rows)} where a wide "
+                      "track changes layer, so that together they bear what it bears"
+                      + (f"; {len(_lack)} place(s) without the room for all: " + ', '.join(
+                          f"{nm} at ({q['at'][0]:g}, {q['at'][1]:g}) {q['has']} of {q['of']}" for nm, q in _lack[:5]) + (', ..' if len(_lack) > 5 else '')
+                         if _lack else ''))
             if rec.get('narrow_places'):
                 print("  Rail widths: narrow still for longer than a pad's "
                       "neck, the worst first: " + said_places(
                           [(nm, rails[nm], q) for nm, qs in
                            rec['narrow_places'].items() for q in qs]))
         if not pairs:
+            rec['nets'] = sorted(rec.get('change_vias') or ())
             _say_places()
             return rec
         rec.update(
@@ -3236,7 +3311,7 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             pieces=(sum(len(ps) for h, ps in pairs if not h.arc)
                     + len({h.arc for h, _ps in pairs if h.arc})),
             mm=round(sum(wider[id(h)] for h, _ps in pairs), 2),
-            nets=sorted({name_of[h.net_id] for h, _ps in pairs}),
+            nets=sorted({name_of[h.net_id] for h, _ps in pairs} | set(rec.get('change_vias') or ())),
             shortest_mm=(round(min(_len(p) for _h, ps in pairs
                                    if len(ps) > 1 for p in ps), 3)
                          if any(len(ps) > 1 for _h, ps in pairs) else None))
@@ -3247,6 +3322,11 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
                   f"under the width asked for"
                   + (f"; {rec['pour_held']} held narrower for another net's pour"
                      if rec['pour_held'] else ''))
+            if wide_of:
+                top = sorted(wide_of.items(), key=lambda q: (-q[1][0], q[0]))
+                print(f"  Rail widths: {sum(mm for _w, mm in wide_of.values()):.1f} mm on {len(top)} net(s) wider than asked, as "
+                      "wide as there is room and the pads on both sides can take: "
+                      + ', '.join(f'{nm} up to {w:g} mm' for nm, (w, _mm) in top[:6]) + (', ..' if len(top) > 6 else ''))
             _say_places()
         return rec
     except Exception as _e:                                     # noqa: BLE001
@@ -3265,7 +3345,8 @@ def _finish_rails(pcb_data, config, net_ids, input_file, output_file,
 
     The widths: --power-nets / --power-nets-widths, and for every other net
     the width its route step was given, as the board's records hold it
-    (protected_nets.POWER_WIDTHS_KEY). Returns batch_route's return value."""
+    (protected_nets.POWER_WIDTHS_KEY); an antenna's line at the width its ohms
+    ask. Returns batch_route's return value."""
     from kicad_dru import install_layer_clearances, install_track_clearances
     from net_keepouts import attach as _nk_attach
     from protected_nets import read_power_widths_for_pcb_data
@@ -3278,8 +3359,13 @@ def _finish_rails(pcb_data, config, net_ids, input_file, output_file,
                              scoped_rules=scoped_rules)
     _nk_attach(pcb_data, getattr(getattr(config, 'rules', None),
                                  'net_keepouts', None))
-    rails = {n: float(w) for n, w in
-             read_power_widths_for_pcb_data(pcb_data, input_file).items()}
+    # (the lines of antennas as well: what a search laid of one is as narrow as its signals)
+    from crystals_and_antennas import feed_widths
+    feeds = {i: w for i, w in feed_widths(pcb_data, sorted(ids)).items() if w > config.track_width and i not in (config.power_net_widths or ())}
+    config.feed_nets = frozenset(feeds)
+    rails = {pcb_data.nets[i].name: w for i, w in feeds.items()}
+    rails.update({n: float(w) for n, w in
+                  read_power_widths_for_pcb_data(pcb_data, input_file).items()})
     rails.update({pcb_data.nets[n].name: float(w) for n, w in
                   (config.power_net_widths or {}).items() if n in pcb_data.nets})
     rails = {n: w for n, w in rails.items()
@@ -3616,8 +3702,9 @@ def _drop_widening_rip_candidates(config, pcb_data, routed_ids, candidates,
 @_art_terminals_scoped
 def batch_route(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
-                # #530: cap every auto-read net class at this clearance (the
-                # explicit --clearance-ceiling). None = honour the classes.
+                # #530: cap the auto-read net classes at this clearance (the
+                # explicit --clearance-ceiling), but those that ask more than
+                # the board's ordinary nets. None = honour the classes.
                 clearance_ceiling: Optional[float] = None,
                 # #530 decision 4: --via-size/--via-drill omitted -> each net's
                 # via is its own class / rule draw size (config.net_via_sizes).
@@ -4887,10 +4974,18 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         print(f"WARNING: --power-nets given without --power-nets-widths: the "
               f"{len(power_nets)} power net pattern(s) get no width of their own "
               f"(pass one width per pattern).")
-    if power_nets and power_nets_widths:
-        if len(power_nets) != len(power_nets_widths):
-            raise ValueError(f"--power-nets ({len(power_nets)}) and --power-nets-widths ({len(power_nets_widths)}) must have same length")
-        power_net_widths = identify_power_nets(pcb_data, power_nets, power_nets_widths)
+    # (a net the call names no width for, and a recorded power analysis traced a current through: the width that current asks)
+    from power_paths import asked_widths
+    if power_nets and power_nets_widths and len(power_nets) != len(power_nets_widths):
+        raise ValueError(f"--power-nets ({len(power_nets)}) and --power-nets-widths ({len(power_nets_widths)}) must have same length")
+    power_net_widths = asked_widths(pcb_data, power_nets, power_nets_widths, input_file)
+    if power_net_widths:
+        _named = identify_power_nets(pcb_data, power_nets, power_nets_widths) if power_nets and power_nets_widths else {}
+        _traced = {_n: _w for _n, _w in power_net_widths.items() if _n not in _named}
+        if _traced:
+            print(f"{len(_traced)} net(s) at the width of the current the board's records give them (net_current_ma): "
+                  + ', '.join(f'{pcb_data.nets[_n].name} {_w:g} mm' for _n, _w in sorted(_traced.items(), key=lambda q: (-q[1], pcb_data.nets[q[0]].name))[:8])
+                  + (' ..' if len(_traced) > 8 else ''))
         if class_track_widths and power_net_widths and net_track_widths:
             # --class-track-widths: a power net that has a class width of
             # its own routes at the wider of it and its --power-nets-widths
@@ -4960,6 +5055,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     sweep_scope_ids = ({nid for nid, net in pcb_data.nets.items()
                         if net.name in _scope_names}
                        | {nid for _name, nid in net_ids})
+    if not rails_only:
+        from crystals_and_antennas import ask_feed_widths
+        ask_feed_widths(pcb_data, config, [nid for _name, nid in net_ids])
     if rails_only and net_ids:
         return _finish_rails(
             pcb_data, config, net_ids, input_file, output_file, return_results,
@@ -5549,7 +5647,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _keep = set(filter_rippable_names(
                     [pcb_data.nets[n].name for n in existing_rippable], _prot,
                     override_patterns=_rip_overrides,
-                    context="--rip-existing-nets"))
+                    context="--rip-existing-nets", known_names=_bn_rip))
                 existing_rippable = [n for n in existing_rippable
                                      if pcb_data.nets[n].name in _keep]
         existing_rippable = _drop_widening_rip_candidates(
@@ -5730,7 +5828,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     override_patterns=(list(rip_existing_nets or [])
                                        + _pe_caller_pats
                                        + sorted(rip_override_names(pcb_data))),
-                    context="pre-existing rip candidacy"))
+                    context="pre-existing rip candidacy",
+                    known_names=_pe_names))
                 _pe_auto = [n for n in _pe_auto
                             if pcb_data.nets[n].name in _pe_keep]
         if _pe_auto and net_clearances:
@@ -5787,8 +5886,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # config so BOTH the base map and every incremental in-run obstacle stamper
     # price foreign copper at KiCad's pairwise max(classA, classB). The floor is
     # computed over the ROUTED nets (== base map's nets_to_route) so the base map
-    # and the incremental stampers agree. Inert when net_clearances is empty.
-    config.set_net_clearances(net_clearances, base_map_exclusions)
+    # and the incremental stampers agree: the least of their classes', the rest
+    # closed to each net while it routes. Inert when net_clearances is empty.
+    config.set_net_clearances(net_clearances, base_map_exclusions, net_by_net=True)
     # Track-scoped .kicad_dru rules (#735), re-installed over the full routed
     # set (raise-only on seg-vs-seg stamps; the layer rules went in before
     # the swap passes, above).
@@ -5808,6 +5908,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         given=pour_barriers)
     _clk.mark("pour guard (KiCad zone refill + island scan)")
     _reconcile_kwargs['pour_barriers'] = list(config.pour_barriers)
+    # THE SENSING LINES FIRST (sense_lines): the ones by which a chip reads a current over a resistor of a few milliohms, or a voltage at a far place, leave
+    # from the resistor's or the net tie's own pad, the two side by side, before anything else takes that ground. Copper of the board from here on, outside
+    # any net's result, as a stub's layer-swap via is; one that shares its net with the load is held as a sensing branch (#1279).
+    _sensing = []
+    if final_reconcile and not skip_routing:
+        from sense_lines import lay as _lay_sensing
+        _sl_segs, _sl_vias, _sensing = _lay_sensing(pcb_data, config, all_net_ids_to_route, net_clearances)
+        all_swap_segments.extend(_sl_segs)
+        all_swap_vias.extend(_sl_vias)
+        if _sensing:
+            _clk.mark("sensing lines")
     # The run's nets planned together (plan_together): here, once the run's rules stand -- its
     # clearances above, its guarded pours just now -- since the plan is made on a base obstacle map built as the
     # run's own. Top-level runs only: a lap routes what the run left, on the board the plan's routes already stand on.
@@ -8811,6 +8922,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     _sense = _sense_entries(pcb_data)
     if _sense:
         summary['sense_branches'] = _sense
+    if _sensing:
+        summary['sensing_lines'] = _sensing
     # #1842: the step's via span, whether its plane finalize ran (its taps
     # are vias of the span) and how many pours lie outside the span -- a key,
     # so a chain reader need not grep the console line. Printed before the
@@ -11190,6 +11303,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         _via_in_pad962 = _ship_via_protection962(
             pcb_data, output_file, return_results, locals().get('results_data'),
             _input_vias962)
+    if return_results and locals().get('results_data') is not None and getattr(pcb_data, '_laid_sense_groups', None):
+        results_data['sense_groups'] = pcb_data._laid_sense_groups      # (the plugin's twin of sense_lines.declare)
 
     # ---- POWER WIDTHS (#1033) ---------------------------------------------
     # Disclosure, not a gate: per requested-width net, how much of the copper
@@ -12902,7 +13017,9 @@ For differential pair routing, use route_diff.py:
     parser.add_argument("--rails-only", action="store_true",
                         help="The finishing step of a chain: route nothing, "
                              "draw the power nets' tracks as wide as they fit "
-                             "where they lie, up to the width asked for. No "
+                             "where they lie, up to the width asked for and a "
+                             "supply's beyond it, with vias beside one that a "
+                             "wide track goes through. No "
                              "track moves. Run it once, after every step that "
                              "lays copper: a later step would find less room. "
                              "The widths are the ones the route steps were "
@@ -13152,12 +13269,12 @@ For differential pair routing, use route_diff.py:
               f"clearance {args.clearance}mm.")
     else:
         print(f"--clearance {args.clearance}: the Default net class routes at it this run; "
-              f"other classes are honoured (pass --clearance-ceiling to cap every class).")
+              f"other classes are honoured (pass --clearance-ceiling to cap those that ask no more than the board's ordinary nets).")
     if _ceiling is not None:
         # min(Default class, ceiling) so Default is capped like every other class.
         args.clearance = min(args.clearance, _ceiling)
-        print(f"--clearance-ceiling {_ceiling}: every net class is capped at it and the "
-              f"output project's classes are clamped down to it (#439).")
+        print(f"--clearance-ceiling {_ceiling}: the Default net class and every class that asks "
+              f"no more are capped at it, and the output project's clamped down to it (#439).")
         if env_knobs.CLEARANCE_LEGACY_CEILING and _dflt_clr is not None:
             # the pre-#530 reading in full: the RUN clearance was
             # min(Default class, ceiling) too, so a late chain step saying 0.2

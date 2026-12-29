@@ -3200,7 +3200,7 @@ def _lay_pairs_first(footprint, pcb_data, patterns, net_filter, layers, layer_co
     from bga_fanout.pair_ways import Room, pairs_first
     from kicad_dru import install_layer_clearances, install_pair_rule_channels
     names = own_pairs(footprint, pcb_data, net_filter, patterns)
-    pairs = {i: q for i, q in find_differential_pairs(footprint, names, board_net_names(pcb_data)).items()
+    pairs = {i: q for i, q in find_differential_pairs(footprint, names, pcb_data).items()
              if not (_direct_route_nets & {q.p_pad.net_name, q.n_pad.net_name})} if names else {}
     if pairs:
         had = _board_copper(pcb_data, {p.net_id for q in pairs.values() for p in (q.p_pad, q.n_pad)})
@@ -3617,7 +3617,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
     if (_pad_filter is None and not _single_pass
             and env_knobs.FANOUT_DIRECT):
         from bga_fanout.escape import direct_route_candidates
-        _dp_probe = (find_differential_pairs(footprint, diff_pair_patterns, _bnames)
+        _dp_probe = (find_differential_pairs(footprint, diff_pair_patterns, pcb_data)
                      if diff_pair_patterns else None)
         _names, _notes = direct_route_candidates(
             pcb_data, footprint, net_filter=net_filter,
@@ -3687,7 +3687,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
         _nc_ids = single_pad_net_ids(footprint, pcb_data)
         _pair_nets: Set[str] = set()
         if diff_pair_patterns:
-            for _pr in find_differential_pairs(footprint, diff_pair_patterns, _bnames).values():
+            for _pr in find_differential_pairs(footprint, diff_pair_patterns, pcb_data).values():
                 if _pr.p_pad and _pr.p_pad.net_name:
                     _pair_nets.add(_pr.p_pad.net_name)
                 if _pr.n_pad and _pr.n_pad.net_name:
@@ -4118,7 +4118,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
             net_filter_fn = lambda name: matches_net_filter(name, net_filter, _bnames)
         # Differential pairs (issue #182): escape each pair coupled so route_diff
         # can pick the two halves up (without this they go single-ended).
-        up_diff_pairs = (find_differential_pairs(footprint, diff_pair_patterns, _bnames)
+        up_diff_pairs = (find_differential_pairs(footprint, diff_pair_patterns, pcb_data)
                          if diff_pair_patterns else {})
         if _direct_route_nets:
             up_diff_pairs = {k: v for k, v in up_diff_pairs.items()
@@ -4239,7 +4239,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
     pair_escape_assignments: Dict[str, Tuple[Optional[Channel], str]] = {}
     _pair_toward: Dict[str, str] = {}  # #469 pair target-side preference
     if diff_pair_patterns:
-        diff_pairs = find_differential_pairs(footprint, diff_pair_patterns, _bnames)
+        diff_pairs = find_differential_pairs(footprint, diff_pair_patterns, pcb_data)
         if _direct_route_nets:
             diff_pairs = {k: v for k, v in diff_pairs.items()
                           if not ((v.p_pad and v.p_pad.net_name in _direct_route_nets)
@@ -5582,8 +5582,10 @@ def _bga_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type
     """`generate_bga_fanout` without its report: the array spaced for the widest
     minimum a custom rule sets one of its nets, where a track of that width
     passes between two of its balls (`design_rules.fanout_at_rule_width`)."""
+    import glob
     import inspect
     from design_rules import fanout_at_rule_width
+    from lines_first import with_them
     bound = inspect.signature(_generate_bga_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
     bound.apply_defaults()
     every = {k: v for k, v in bound.arguments.items() if k not in ('footprint', 'pcb_data')}
@@ -5596,7 +5598,14 @@ def _bga_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type
     def lay(width):
         laid_at(pcb_data, width)
         its = (args, kwargs) if width == every['track_width'] else ((), dict(every, track_width=width))
-        return _bga_fanout_held(footprint, pcb_data, *its, via_span, via_span_type)
+
+        def fan(board, nets):
+            # (a crystal's lines lie before the balls are led out, and theirs get no way of their own: lines_first)
+            if nets:
+                left_out = ['!' + glob.escape(pcb_data.nets[n].name) for n in sorted(nets)]
+                its_ = (), dict(every, track_width=width, net_filter=list(every['net_filter'] or ['*']) + left_out)
+            return _bga_fanout_held(footprint, board, *(its_ if nets else its), via_span, via_span_type)
+        return with_them(footprint, pcb_data, dict(every, track_width=width, via_span=via_span), fan)
     return fanout_at_rule_width(pcb_data, footprint, every['net_filter'], every['track_width'],
                                 lay, passes, tool='bga_fanout')
 
@@ -6591,9 +6600,12 @@ def main():
     _drop_names = set((LAST_PLANE_DROP_REPORT.get('nets') or {}).keys())
     _drop_ids = {nid for nid, net in pcb_data.nets.items()
                  if net.name in _drop_names}
+    # (nor a net of a radio line that begins at the part and goes on behind
+    # its matching parts: lines_first)
+    from lines_first import LAID
     escaped_net_ids = {t['net_id'] for t in tracks
                        if t.get('net_id') is not None
-                       and t['net_id'] not in _drop_ids}
+                       and t['net_id'] not in _drop_ids} & {p.net_id for p in footprint.pads}
     unescaped = sorted(set(_failed_nets))
     # a net with a bare ball is unescaped, not also escaped: requested counts
     # each net once
@@ -6711,6 +6723,8 @@ def main():
     summary = {
         'component': args.component,
         'requested': requested,
+        # the lines of a crystal or a radio laid whole before the balls were led out
+        'whole_lines': LAID.get(args.component, []),
         'escaped': escaped,
         'failed': len(unescaped),
         'unescaped_nets': unescaped,

@@ -1013,6 +1013,7 @@ class Zone:
     # outline drops it). The fill never enters a hole. Both parse paths fill
     # it; `polygon` stays the outline alone.
     holes: List[List[Tuple[float, float]]] = field(default_factory=list)
+    name: str = ""  # (name "..."): what the designer reads in KiCad's list of zones
 
 
 def pour_zones(zones):
@@ -1292,6 +1293,9 @@ class BoardInfo:
     # The board's `(setup (solder_mask_min_width X))`: the least web of mask
     # that check asks for between two openings. 0 = none asked.
     mask_min_web: float = 0.0
+    # The largest silk clearance (mm) of the project and its rules: that check
+    # looks as far round an opening (mask_openings.kicad_looks). 0 = none.
+    silk_clearance: float = 0.0
 
 
 @dataclass
@@ -1648,12 +1652,16 @@ _PTS_ARC_RE = (r'\((?:gr_)?arc\s+\(start\s+(-?[\d.]+)\s+(-?[\d.]+)\)\s+'
                r'\(end\s+(-?[\d.]+)\s+(-?[\d.]+)\)')
 
 
-def _rect_corner_radius(block: str, w: float, h: float) -> float:
-    """A rect primitive's KiCad 9 corner `(radius r)`, clamped (as KiCad
-    clamps it) just under half the shorter side; 0 when absent."""
+def _drawn_radius(block: str) -> float:
+    """A rectangle's corner `(radius r)` as its text says it; 0 when absent."""
     m = re.search(r'\(radius\s+(%s)\)' % r'-?[\d.]+(?:[eE][-+]?\d+)?', block)
-    r = float(m.group(1)) if m else 0.0
-    return max(0.0, min(r, min(abs(w), abs(h)) / 2.0 - 1e-6))
+    return float(m.group(1)) if m else 0.0
+
+
+def _rect_corner_radius(block: str, w: float, h: float) -> float:
+    """A rect primitive's corner radius, clamped (as KiCad clamps it) just
+    under half the shorter side."""
+    return max(0.0, min(_drawn_radius(block), min(abs(w), abs(h)) / 2.0 - 1e-6))
 
 
 def _custom_pad_primitive_points(pad_text: str):
@@ -4133,7 +4141,11 @@ def _footprint_edge_points_by_ref_uncached(
             if sm.group(1) == 'rect':
                 # all four corners: under rotation the rect tilts, and the
                 # two derived corners bound it where start/end alone don't
-                local += [(x1, y1), (x2, y2), (x1, y2), (x2, y1)]
+                # (rounded ones by their arcs: a tilted corner is not there)
+                rr = _drawn_radius(sm.group(0))
+                local += ([p for seg in _rect_to_segments(x1, y1, x2, y2, rr, chord_eps)
+                           for p in seg] if rr > 0
+                          else [(x1, y1), (x2, y2), (x1, y2), (x2, y1)])
             else:
                 local += [(x1, y1), (x2, y2)]
         for sm in re.finditer(
@@ -4655,6 +4667,42 @@ def _circle_to_segments(cx, cy, r, num_segments: int = 64,
     return list(zip(pts, pts[1:]))
 
 
+def _rect_to_segments(x1, y1, x2, y2, radius: float = 0.0,
+                      chord_eps: float = EDGE_CHORD_EPS):
+    """A rectangle of the outline -> its four sides; with a corner `radius`
+    (KiCad 10 draws a board with rounded corners as ONE rectangle, `(radius
+    r)`) the sides shortened by it and an arc at every corner, at the chord sag
+    of every other arc.
+
+    Read with square corners, the board reached 0.41 r past its real edge at
+    each of them: the router took the cut-off corner for board, and check_drc
+    passed copper there. A corner cut by less than the sag is a sharp one."""
+    c = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+    r = min(radius, abs(x2 - x1) / 2.0, abs(y2 - y1) / 2.0)
+    if r * (math.sqrt(2.0) - 1.0) <= chord_eps:
+        return [(c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[3], c[0])]
+
+    def on_side(p, q):
+        """The point `r` from the corner `p` on the side towards `q`."""
+        d = r / math.hypot(q[0] - p[0], q[1] - p[1])
+        return (p[0] + (q[0] - p[0]) * d, p[1] + (q[1] - p[1]) * d)
+
+    arcs = []
+    for k, p in enumerate(c):
+        a, b = on_side(p, c[k - 1]), on_side(p, c[(k + 1) % 4])
+        cx, cy = a[0] + b[0] - p[0], a[1] + b[1] - p[1]
+        mid = (cx + (p[0] - cx) / math.sqrt(2.0), cy + (p[1] - cy) / math.sqrt(2.0))
+        arcs.append(_arc_to_segments(a, mid, b, chord_eps=chord_eps))
+    segs = []
+    for k, arc in enumerate(arcs):
+        a, b = arc[-1][1], arcs[(k + 1) % 4][0][0]
+        # a side the two arcs leave nothing of is no line (the zero-length rule)
+        if abs(b[0] - a[0]) >= 0.001 or abs(b[1] - a[1]) >= 0.001:
+            segs.append((a, b))
+        segs.extend(arcs[(k + 1) % 4])
+    return segs
+
+
 def _collect_edge_cuts_segments(content: str) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
     """Parse all gr_line, gr_arc, and gr_rect segments on Edge.Cuts from file content."""
     content = _mask_pad_primitives(content)  # pad primitives are not board graphics
@@ -4679,14 +4727,12 @@ def _collect_edge_cuts_segments(content: str) -> List[Tuple[Tuple[float, float],
         segments.extend(_arc_to_segments((sx, sy), (mx, my), (ex, ey),
                                          chord_eps=EDGE_CHORD_EPS))
 
-    # gr_rect - expand to 4 line segments
+    # gr_rect - its sides, and the arcs of rounded corners
     rect_pattern = r'\(gr_rect\s+\(start\s+([\d.-]+)\s+([\d.-]+)\)\s+\(end\s+([\d.-]+)\s+([\d.-]+)\)' + _GR_ELEMENT_GAP + r'\(layer\s+"Edge\.Cuts"\)'
     for m in re.finditer(rect_pattern, content, re.DOTALL):
         x1, y1, x2, y2 = float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4))
-        segments.append(((x1, y1), (x2, y1)))
-        segments.append(((x2, y1), (x2, y2)))
-        segments.append(((x2, y2), (x1, y2)))
-        segments.append(((x1, y2), (x1, y1)))
+        segments.extend(_rect_to_segments(
+            x1, y1, x2, y2, _drawn_radius(m.group(0))))
 
     # gr_poly - closed polygon outline, expand to line segments. The points
     # are pcbnew's (`kicad_poly_shape_points`: `(arc ..)` vertices too, which
@@ -4771,8 +4817,8 @@ def _collect_footprint_edge_segments_by_ref(content: str):
         for m in re.finditer(r'\(fp_rect\s+\(start\s+([\d.-]+)\s+([\d.-]+)\)\s+\(end\s+([\d.-]+)\s+([\d.-]+)\)'
                              + gap + r'\(layer\s+"Edge\.Cuts"\)', block, re.DOTALL):
             x1, y1, x2, y2 = (float(v) for v in m.groups())
-            c = [to_g(x1, y1), to_g(x2, y1), to_g(x2, y2), to_g(x1, y2)]
-            out.extend([(c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[3], c[0])])
+            for p1, p2 in _rect_to_segments(x1, y1, x2, y2, _drawn_radius(m.group(0))):
+                out.append((to_g(*p1), to_g(*p2)))
         for m in re.finditer(r'\(fp_arc\s+\(start\s+([\d.-]+)\s+([\d.-]+)\)\s+\(mid\s+([\d.-]+)\s+([\d.-]+)\)\s+\(end\s+([\d.-]+)\s+([\d.-]+)\)'
                              + gap + r'\(layer\s+"Edge\.Cuts"\)', block, re.DOTALL):
             g = [float(v) for v in m.groups()]
@@ -6549,6 +6595,24 @@ def read_board_text(path: str, quiet: bool = False) -> str:
         print(f"NOTE: {os.path.basename(path)} is written on one line; read in "
               f"KiCad's multi-line layout.", file=sys.stderr)
     return content
+
+
+def without_user_lines(content: str) -> str:
+    """`content` without the lines (`fp_line`) that its footprints draw on the user's own layers, User.1 to User.45, in KiCad's layout of today.
+    No reader of a board asks for them, and the drawing of a part's body can be all but the whole file: on 65 of the 658 boards counted more than
+    four fifths of it, up to 70 of 75 MB in 389,000 lines, which every scan of the text went through."""
+    head, end = '\n\t\t(fp_line\n', '\n\t\t)'
+    if '(layer "User.' not in content:
+        return content
+    first, *rest = content.split(head)
+    out = [first]
+    for piece in rest:
+        i = piece.find(end)
+        if i > 0 and '\n\t\t\t(layer "User.' in piece[:i]:
+            out.append(piece[i + len(end):])
+        else:
+            out += head, piece
+    return ''.join(out)
 
 
 def _via_blocks(content: str) -> List[Tuple[int, str]]:
@@ -8698,6 +8762,7 @@ def extract_zones(content: str, name_to_id: Dict[str, int] = None) -> List[Zone]
         # island_removal_mode / island_area_min sit inside the (fill ...) block.
         # Absent tokens mean KiCad defaults: priority 0, mode 0 (always remove
         # isolated islands).
+        name_match = re.search(r'\(name\s+"((?:[^"\\]|\\.)*)"\)', zone_header)
         prio_match = re.search(r'\(priority\s+(\d+)\)', zone_header)
         priority = int(prio_match.group(1)) if prio_match else 0
         irm_match = re.search(r'\(island_removal_mode\s+(\d+)\)', zone_header)
@@ -8786,6 +8851,7 @@ def extract_zones(content: str, name_to_id: Dict[str, int] = None) -> List[Zone]
                 in_footprint=in_footprint,
                 teardrop=is_teardrop,
                 holes=holes,
+                name=_unescape_kicad_string(name_match.group(1)) if name_match else '',
             ))
 
     return zones
@@ -9024,6 +9090,8 @@ _PARSE_CACHE_LOCK = threading.Lock()
 # read back in 0.03 s.
 _PARSE_STORE = None
 PARSE_STORE = 'KRT_PARSE_STORE'
+#: ...the folder holds this much; the parses nobody asked for the longest go
+_PARSE_STORE_BYTES = 512 * 1024 * 1024
 
 
 @contextlib.contextmanager
@@ -9055,11 +9123,19 @@ def _stored_parse(key, value=None):
             with open(path, 'rb') as f:
                 got = pickle.load(f)
             pickle.loads(got[0])
+            os.utime(path)
             return got
         part = f'{path}.{os.getpid()}.{threading.get_ident()}'
         with open(part, 'wb') as f:
             pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(part, path)
+        its = sorted((s.st_mtime_ns, s.st_size, e.path) for e in os.scandir(folder) if e.name.endswith('.parse') for s in (e.stat(),))
+        over = sum(size for _t, size, _p in its) - _PARSE_STORE_BYTES
+        for _t, size, old in its:
+            if over <= 0 or old == path:
+                break
+            os.remove(old)
+            over -= size
     except Exception:
         pass
     return None
@@ -9190,8 +9266,9 @@ def _with_the_projects_mask(pcb: PCBData, filepath: str) -> PCBData:
     """What the pads' mask openings keep other copper off, once the project's
     own mask-to-copper distance is known. Apart from the parse, whose cache
     knows the board's bytes alone."""
-    from fix_kicad_drc_settings import read_project_mask_clearance
+    from fix_kicad_drc_settings import read_project_mask_clearance, read_silk_clearance
     pcb.board_info.mask_to_copper_clearance = read_project_mask_clearance(filepath)
+    pcb.board_info.silk_clearance = read_silk_clearance(filepath)
     set_mask_reach(pcb.footprints, pcb.board_info)
     rings_go_to_their_pads(pcb.footprints)
     return pcb
@@ -9211,7 +9288,7 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
             f"which reads the board through KiCad itself.")
     # A file from before 6.0's arc format: rewrite its center/angle arcs as
     # start/mid/end on this ANALYSIS copy, the form every reader below matches.
-    content = strip_bare_shape_locks(upgrade_legacy_arcs(content, kicad_version))
+    content = without_user_lines(strip_bare_shape_locks(upgrade_legacy_arcs(content, kicad_version)))
     if _PARSE_MEMO is not None:
         _PARSE_MEMO['live'][id(content)] = content
 
@@ -11497,6 +11574,8 @@ def _pcbnew_paste_setup(board, board_info, to_mm) -> None:
         board_info.pad_to_mask_clearance = to_mm(_ds962.m_SolderMaskExpansion)
         board_info.mask_to_copper_clearance = to_mm(_ds962.m_SolderMaskToCopperClearance)
         board_info.mask_min_web = to_mm(_ds962.m_SolderMaskMinWidth)
+        from fix_kicad_drc_settings import read_silk_clearance
+        board_info.silk_clearance = max(to_mm(_ds962.m_SilkClearance), read_silk_clearance(board.GetFileName()))
         board_info.pad_to_paste_clearance = to_mm(_ds962.m_SolderPasteMargin)
         board_info.pad_to_paste_clearance_ratio = float(_ds962.m_SolderPasteMarginRatio)
         board_info.via_protection_setup = via_protection_setup_from_design_settings(_ds962)
@@ -11652,7 +11731,7 @@ def _extract_board_contours_from_pcbnew(board, to_mm, include_footprints=True,
         """Segments for one Edge.Cuts PCB_SHAPE (line/rect/arc/circle/bezier)."""
         segs = []
         shape_type = drawing.GetShape()
-                # Line segment
+        # Line segment
         if shape_type == getattr(pcbnew, 'SHAPE_T_SEGMENT', getattr(pcbnew, 'S_SEGMENT', -1)):
             start = drawing.GetStart()
             end = drawing.GetEnd()
@@ -11668,10 +11747,9 @@ def _extract_board_contours_from_pcbnew(board, to_mm, include_footprints=True,
             end = drawing.GetEnd()
             x1, y1 = to_mm(start.x), to_mm(start.y)
             x2, y2 = to_mm(end.x), to_mm(end.y)
-            segs.append(((x1, y1), (x2, y1)))
-            segs.append(((x2, y1), (x2, y2)))
-            segs.append(((x2, y2), (x1, y2)))
-            segs.append(((x1, y2), (x1, y1)))
+            # (KiCad 9 knows no rounded rectangle and has no such call)
+            radius = getattr(drawing, 'GetCornerRadius', lambda: 0)()
+            segs.extend(_rect_to_segments(x1, y1, x2, y2, to_mm(radius)))
         elif shape_type == getattr(pcbnew, 'SHAPE_T_ARC', getattr(pcbnew, 'S_ARC', -1)):
             start = drawing.GetStart()
             mid = drawing.GetArcMid()
@@ -12069,6 +12147,7 @@ def _extract_zones_from_pcbnew(board, to_mm, get_layer_name):
                     in_footprint=_in_fp,
                     teardrop=_td,
                     holes=holes,
+                    name=str(zone.GetZoneName() or ''),
                 ))
     except Exception:
         pass
@@ -12602,7 +12681,8 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 tuple((_kiround(x * 1e6), _kiround(y * 1e6)) for x, y in z.polygon),
                 # #1279: the cut-outs, the same way.
                 tuple(tuple((_kiround(x * 1e6), _kiround(y * 1e6)) for x, y in h)
-                      for h in (getattr(z, 'holes', None) or ())))
+                      for h in (getattr(z, 'holes', None) or ())),
+                getattr(z, 'name', ''))
 
     def _zone_fmt(s):
         import zlib
@@ -12610,7 +12690,7 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 f"island_mode={s[3]}" + (f" island_area_min={s[4]}" if s[3] == 2 else '')
                 + f" outline=#{zlib.crc32(repr(s[5]).encode()):08x}"
                 + (f" holes={len(s[6])}#{zlib.crc32(repr(s[6]).encode()):08x}" if s[6] else '')
-                + "]")
+                + (f" name={s[7]!r}" if s[7] else '') + "]")
 
     from collections import Counter as _Counter
     _zb, _zf = {}, {}
@@ -12691,6 +12771,8 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                      f"file={bi_f.mask_to_copper_clearance}")
     if not close(bi_b.mask_min_web, bi_f.mask_min_web):
         diffs.append(f"Board mask web: board={bi_b.mask_min_web} file={bi_f.mask_min_web}")
+    if not close(bi_b.silk_clearance, bi_f.silk_clearance):
+        diffs.append(f"Board silk clearance: board={bi_b.silk_clearance} file={bi_f.silk_clearance}")
     if bi_b.via_protection_setup != bi_f.via_protection_setup:
         diffs.append(f"Via protection setup: board={bi_b.via_protection_setup} "
                      f"file={bi_f.via_protection_setup}")

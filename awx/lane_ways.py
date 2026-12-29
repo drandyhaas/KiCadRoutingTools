@@ -194,8 +194,8 @@ class Ways:
         """[(line, x, y)] of those from a on by d, each walked by what the field says is free at its point: the points it comes to whose reading leaves the answer
         open -- and (line, nan, nan) of one that something shuts"""
         if k not in self._flat:
-            self._flat[k] = np.ascontiguousarray(self.F[..., k]).ravel()
-        F, w, most, lo = self._flat[k], int(self.n[1]), self.n - 1.001, self.lo
+            self._flat[k] = np.ascontiguousarray(self.F[..., k]).ravel(), self.leaps(k).ravel()
+        (F, leap), w, most, lo = self._flat[k], int(self.n[1]), self.n - 1.001, self.lo
         n = np.hypot(*d.T)
         live, t, got = np.arange(len(a)), np.zeros(len(a)), []
         ax, ay, dx, dy, m, long_ = *a.T, *d.T, n, np.maximum(n, 1e-12)
@@ -217,8 +217,19 @@ class Ways:
             on = np.flatnonzero(~(bad | (t >= m - 1e-9)))
             if len(on) < len(live):
                 live, t, v, ax, ay, dx, dy, m, long_ = (z.take(on) for z in (live, t, v, ax, ay, dx, dy, m, long_))
-            t = np.minimum(t + np.maximum(v, 0.05), m)
+                o = o.take(on)
+            # (in the open a walk goes on by FAR at a time, for no more is known at a point: as many such steps at once as come to nothing on the way)
+            t = np.minimum(t + np.maximum(v, 0.05) * np.where(v >= FAR - 1e-6, leap.take(o), 1.0), m)
         return np.concatenate(got) if got else np.zeros((0, 3))
+
+    def leaps(self, k):
+        """[point] how many steps of FAR a straight walk on layer k may take from anywhere beside it and read nothing but FAR at each: all that is read on the way lies nearer to the point than
+        the nearest place where less is free"""
+        free = self.F[..., k] >= np.float32(FAR)
+        if free.all():
+            return np.full(free.shape, 1e3)
+        from scipy.ndimage import distance_transform_edt
+        return np.maximum((distance_transform_edt(free) * self.STEP - 3 * self.STEP) // (FAR + 1e-3), 1.0)
 
     # ---- where it passes between two things
     MOST = 6            # (a passage more lanes than this fit in is none)
@@ -332,6 +343,14 @@ class Ways:
         return Between(self, src, np.asarray(P, float).reshape(-1, 2), to, np.asarray(Q, float).reshape(-1, 2), marks, inside)
 
 
+def distinct(some, n):
+    """[c] the points, all below `n`, of the lists `some`, each once and in their order (np.unique of them all, by a table: five times as quick)"""
+    on = np.zeros(n if some else 0, bool)
+    for p in some:
+        on[p] = True
+    return np.flatnonzero(on)
+
+
 def packed(yes):
     """a table of yes and no kept a bit each, row by row: bits() gives it back"""
     return np.packbits(yes, 1), yes.shape[1]
@@ -344,13 +363,52 @@ def bits(kept):
 def across(A, B, S):
     """[i, s]: does the straight from A[i] to B[i] cross segment S[s] (x0, y0, x1, y1): a point on the other's line is on its left, so that a
     way that turns right on it crosses it once"""
-    some = max(1, (1 << 15) // max(1, len(S)))          # (a few of A at a time: tables near the processor, and none each call another size that the process goes on holding: held.give_back)
-    if len(A) > some:
-        return np.concatenate([across(A[i:i + some], B[i:i + some], S) for i in range(0, len(A), some)])
-    c, d = S[None, :, :2], S[None, :, 2:]
-    a, b = A[:, None], B[:, None]
-    left = lambda p, q, r: (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (r[..., 0] - p[..., 0]) >= -1e-9       # noqa: E731
-    return (left(a, b, c) != left(a, b, d)) & (left(c, d, a) != left(c, d, b))
+    out = np.zeros((len(A), len(S)), bool)
+    out[crossings(A, B, S)] = True
+    return out
+
+
+def crossings(A, B, S):
+    """(i, s) of `across` where it is so. ON WHICH SIDE OF A STRAIGHT EACH END OF THE SEGMENTS LIES is said first, once for two that meet there: those of lines hundreds of pieces long have next to
+    all both ends on one side, and only of the others is it asked on which side of the segment the straight's own two ends lie. Of many straights a run of segments at a time, for those whose box
+    comes near the run's. (All four sides of every pair, with a box test before it, were a third of the search on a board of 69 lanes)"""
+    U, c, d = B - A, S[:, :2], S[:, 2:]
+    left = lambda a, u, p: u[..., 0] * (p[..., 1] - a[..., 1]) - u[..., 1] * (p[..., 0] - a[..., 0]) >= -1e-9             # noqa: E731
+
+    def both(i, s):
+        w = d[s] - c[s]
+        on = left(c[s], w, A[i]) != left(c[s], w, B[i])
+        return i[on], s[on]
+    if len(A) <= RUN or not len(S):
+        a, u = A[:, None], U[:, None]
+        return both(*np.nonzero(left(a, u, c) != left(a, u, d)))
+    # (the ends in a row, each once: `at` where a segment's first stands, its other the next)
+    own = np.append((d[:-1] != c[1:]).any(1), True)
+    at = np.arange(len(S)) + np.cumsum(own) - own
+    P = np.empty((len(S) + int(own.sum()), 2))
+    P[at], P[at[own] + 1] = c, d[own]
+    first, (lo, hi), (s0, s1), got = np.arange(0, len(S), RUN), boxes(A, B), boxes(c, d), [(np.zeros(0, int),) * 2]
+    (ax, ay), (bx, by) = lo.T.copy(), hi.T.copy()
+    for f, (x0, y0), (x1, y1) in zip(first.tolist(), np.minimum.reduceat(s0, first).tolist(), np.maximum.reduceat(s1, first).tolist()):
+        near, k = np.flatnonzero((ax <= x1) & (bx >= x0) & (ay <= y1) & (by >= y0)), at[f:f + RUN]
+        p, k = P[k[0]:k[-1] + 2], k - k[0]
+        for g in range(0, len(near), 2048):         # (tables near the processor, and none each call another size that the process goes on holding: held.give_back)
+            i = near[g:g + 2048]
+            side = left(A[i][:, None], U[i][:, None], p)
+            i_, s = np.nonzero(side[:, :-1] != side[:, 1:] if len(p) == len(k) + 1 else side[:, k] != side[:, k + 1])
+            if len(i_):
+                got.append(both(i[i_], f + s))
+    return tuple(np.concatenate(v) for v in zip(*got))
+
+
+RUN = 64                # (segments told apart from the straights by the one box round them; no more straights than that and they are asked of all)
+
+
+def boxes(p, q):
+    """(the lesser corner, the greater) of the box of each straight p[i] -> q[i]: two whose boxes stand apart do not cross. One no longer than a hair has no direction its two sides could be
+    told by: its box is everywhere"""
+    off = np.where(np.abs(q - p).max(1) < 1e-6, 1e9, 0.01)[:, None]
+    return np.minimum(p, q) - off, np.maximum(p, q) + off
 
 
 MOVED = 1e-5 * np.array([math.cos(1.0), math.sin(1.0)])         # (mm, along no line a board has: by how much, and which way, one of two lines is moved (over))
@@ -383,7 +441,9 @@ def gone_over(A, B, S, inside=False):
     """([i], [i]) of the straights A[i] -> B[i] and the one line of the pieces S [m, 4], both of lines from `inside` their parts: do an odd number of its pieces cross that one (over);
     does one as they stand -- two lines that go over each other twice, round something between them, have an even number. Of lines from edge to edge both: does any cross it"""
     if not inside:
-        return (across(A, B, S).any(1),) * 2
+        on = np.zeros(len(A), bool)
+        on[crossings(A, B, S)[0]] = True
+        return on, on
     some, odd, stand = max(1, (1 << 15) // max(1, len(S))), np.zeros(len(A), bool), np.zeros(len(A), bool)         # (as in across)
     for at in range(0, len(A), some):
         i, s = np.nonzero(over(A[at:at + some], B[at:at + some], S, True))
@@ -618,7 +678,7 @@ class Between:
         S, _fit, things, _wide = self.W.passages(self.W.like[L])
         if not len(S):
             return frozenset()
-        got = set(np.nonzero(across(pts[:-1], pts[1:], S).any(0))[0].tolist())
+        got = set(crossings(pts[:-1], pts[1:], S)[1].tolist())
         if len(pts) > 2:
             near = self.W.beside.bar / math.cos(math.pi / 8) + 0.05
             for ring, mid, its in things:
@@ -694,7 +754,7 @@ def lies_across(S):
 
     def hit(a, b):
         got, near = np.zeros(len(a), bool), np.flatnonzero((np.maximum(a, b) >= lo).all(1) & (np.minimum(a, b) <= hi).all(1))
-        got[near] = across(a[near], b[near], S).any(1)
+        got[near[crossings(a[near], b[near], S)[0]]] = True
         return got
     return hit
 

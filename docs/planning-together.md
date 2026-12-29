@@ -160,6 +160,33 @@ Two pads of a net left to the search that stand within 2 mm of one another keep 
 straight way between them: the planned routes pay to cross it. A run whose nets all
 have a pour is planned for the vias of their pads alone.
 
+## A capacitor and its pin
+
+A decoupling capacitor works over the few millimetres between it and the supply pin it
+stands beside. To a plan that lets a supply give way to the signals, that piece is one
+like any other, and a signal may take its place: the capacitor then joins its supply
+farther off, where it is of little use to the pin.
+
+So these pieces come before everything else. For each decoupling capacitor within 3 mm of
+its pin, on either side of the board, the plan finds the short way between the two before
+it looks for any route, and the net's route begins with it. The other nets go round: that
+ground costs them four times what another signal's does. It is not closed to them, so a
+net that has no other way still gets through, and none stays open for it. Which capacitor
+serves which pin is what the [placer](floorplan-intent.md) goes by too. A supply with a
+pour has its pour for this.
+
+The same goes for the short ways of a voltage converter's current: from its switching pin,
+and from the diode or the second transistor beside it, to the coil, and from the coil to
+the nearest capacitor of what it feeds. They come before the capacitors, for they have no
+plane to go by, and a strip as wide as their pads is kept free along them for the
+[patch of copper](utilities.md#its-last-steps-by-themselves) that is laid there at the end. Which nets these are stands on the board's
+[record](circuit-record.md) where an agent looked them up, and is read off the circuit
+otherwise.
+
+The lines of crystals and antennas are held the same way, and before the capacitors, each
+as a whole net ([why](crystals-and-antennas.md#the-lines-of-a-crystal-and-of-a-radio-come-first)):
+those that no fan-out has laid already.
+
 ## Chips on both faces
 
 A memory module often has the same chip twice at one place, on the front and on the
@@ -215,6 +242,7 @@ Further lines:
 
 | Line | Meaning |
 |---|---|
+| `Plan: N short leg(s) held for their nets before any route (C9 at U1.1, ...)` | The capacitors whose way to their pin came first (above). `with no short way` names those whose pin has none |
 | `..., N of them a track to the large pad of its part` | Pins joined to the thermal pad beside them, with no via of their own |
 | `... left to the plane step: GND at C3.2` | The plan found no place for this pad's via. The plane finalize at the end of the run looks for one |
 | `Plan: pass 1 over the pads not joined with the plan's routes laid: ...` | Step 7: which pads the routes would have cut off their pour |
@@ -291,5 +319,6 @@ chain several.
   least way costs from both ends first, and finds the same way as the module's own
   search in Python; how, and why it is the same, stands at its top.
 - `py_router/net_rescue.py`: `route_boxed_first` (step 9), `plan_gives_way` (step 10).
+- `py_router/held_first.py`: the pieces that come first, and who names them.
 - `py_router/mirror_pads.py`: the shared vias of chips on both faces.
 - `tests/test_plan_*.py`: the tests of these rules.

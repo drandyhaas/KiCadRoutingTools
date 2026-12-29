@@ -174,7 +174,8 @@ def loose(path):
 
 
 def nothing_loose(td):
-    e, turn = pair('E', line(5, 20, 4), 0.3), line(18.1, 40.1, 4)
+    # (J: 0.14 mm from the wide track's middle to the way up, which bulges to the side farther on: the bulge is pulled out, the short piece stays)
+    e, turn = pair('E', line(5, 20, 4), 0.3), [(18.1, 40.1), (18.1, 42.2), (19.1, 43.2), (19.1, 44.2), (18.1, 45.2), (18.1, 46.2)]
     # (each pad of the pair from a little past the track's first corner to 2.6 mm beyond its end, so that the end stands short of the middle)
     pads = [(f'{n}{k}', (x0 + x1) / 2, pts[i][1], n, 'F.Cu', x1 - x0, 0.1) for n, pts in e.items()
             for k, i, x0, x1 in (('a', 0, pts[0][0] - 2.6, pts[1][0] + 0.04), ('b', -1, pts[-2][0] - 0.04, pts[-1][0] + 2.6))]

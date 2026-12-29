@@ -4433,7 +4433,10 @@ class PadClearanceModel:
                     # nothing above it. min() BEFORE the admission test below,
                     # so a class at or under the ceiling still raises normally
                     # and one above it collapses to the ceiling -- which is
-                    # `clearance` itself, so it never enters the map at all.
+                    # `clearance` itself, so it never enters the map at all. A
+                    # class that asks more than the board's ordinary nets
+                    # (fab_tiers.asks_more) keeps its own: the writeback leaves
+                    # it as well, so it is priced at what KiCad will enforce.
                     #
                     # Capped HERE and not in `pair_with_source` for two
                     # reasons. This map IS this pass's netclass tier, and it is
@@ -4444,9 +4447,15 @@ class PadClearanceModel:
                     # after it in `pair_with_source`, which is what keeps them
                     # outranking the ceiling -- they must, because the project
                     # writeback clamps neither.
+                    # #1561: which names every class it lowers more than 2x
+                    from fab_tiers import cap_net_clearances
+                    _own = by_name
+                    by_name = cap_net_clearances(
+                        by_name, ceiling, net_names={n: n for n in by_name},
+                        board_path=path)
                     _capped = {}
-                    for _v in by_name.values():
-                        if _v > ceiling + 1e-9:
+                    for _n, _v in _own.items():
+                        if by_name[_n] < _v - 1e-9:
                             _k = round(_v, 6)
                             _capped[_k] = _capped.get(_k, 0) + 1
                     if _capped:
@@ -4456,11 +4465,6 @@ class PadClearanceModel:
                                 '%g -> %g (%d net%s)'
                                 % (_v, ceiling, _c, '' if _c == 1 else 's')
                                 for _v, _c in sorted(_capped.items()))))
-                    # #1561: and name every class it lowers more than 2x
-                    from fab_tiers import cap_net_clearances
-                    by_name = cap_net_clearances(
-                        by_name, ceiling, net_names={n: n for n in by_name},
-                        board_path=path)
                 # Same admission rule as check_drc: a class at or below the
                 # board-wide floor cannot raise anything, so it never enters.
                 net_floor = {nid: by_name[n.name]

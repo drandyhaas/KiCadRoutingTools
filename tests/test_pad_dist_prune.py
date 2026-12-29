@@ -44,7 +44,7 @@ def brute(arr, net_id, x1, y1, x2, y2, base_clearance, net_clearances):
         exc = 0.0
         if base_clearance is not None:
             exc = max(plc[k] - base_clearance, 0.0)
-            if net_clearances:
+            if net_clearances and plc[k] <= 0:     # a pad's own clearance replaces its class's
                 exc = max(exc, max(0.0, net_clearances.get(int(nids[k]), base_clearance) - base_clearance))
         for i in range(n + 1):
             t = np.linspace(0.0, 1.0, n + 1)[i]
@@ -126,7 +126,7 @@ def test_outlined_pads_decide_like_asking_each(monkeypatch):
             n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.02) + 1)
             want = 1e9
             for nid, pad in rows:
-                asks = max(pad.local_clearance, nc.get(nid, 0.1) if nc else 0.1) - 0.1
+                asks = (max(pad.local_clearance, 0.1) if pad.local_clearance > 0 else nc.get(nid, 0.1) if nc else 0.1) - 0.1
                 for t in np.linspace(0.0, 1.0, n + 1) if nid != net else ():
                     x, y = x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
                     if abs(x - pad.global_x) <= 6.0 and abs(y - pad.global_y) <= 6.0:

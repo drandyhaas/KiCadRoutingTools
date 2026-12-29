@@ -8,8 +8,9 @@ The net between a converter and its coil carries the converter's whole current, 
 it: a chain lays it as a signal, a tenth of a millimetre wide, where a designer draws a patch. It is also the noisiest
 copper of the board, so the patch is no larger than its pads ask for.
 
-WHICH: the nets the board proves to be a converter's (placement.emc_roles.power_switch_nodes, which has the signs that keep
-a radio's coils out). Not one with a pour of its own or copper drawn for it, nor one with copper that is locked or held.
+WHICH: the nets on record as a converter's, else those the board proves to be such (converters.nodes; the signs that keep a
+radio's coils out: placement.emc_roles.power_switch_nodes). Not one with a pour of its own or copper drawn for it, nor one with copper that is locked or held; only
+the line by which a chip senses the net (a `sense:` group, sense_branch) may be there, and the patch goes round it.
 
 THE PATCH, on the one face where the coil and the chip (or the transistor) both have pads, with no via: the convex hull of
 each part's pads of the net, and of the two nearest of two parts, along the least tree that joins the parts that carry the
@@ -17,8 +18,9 @@ current. It lies above every other pour, with the clearance and the least width 
 the other nets' copper as any pour does; it stays out of what the ground poured last stays out of (pour_last.KeepOff).
 
 One is laid only where what the other nets leave of it joins the coil and the chip by --at-least, the width the finishing
-step gives a power track at best, and by more than the tracks there do already. Any other node keeps its tracks, which
-that step then widens.
+step gives a power track at best, and by more than the tracks there do already. Where another part's pad stands between the two
+(the bootstrap capacitor, a ground pad of the chip) it goes round that by the shortest way, as wide as the wider of the pads and
+no longer than the tracks that join them now. Any other node keeps its tracks, which that step then widens.
 
 THE COIL'S OTHER SIDE, the converter's output (a boost's input), gets one too: the coil's pad and the pads of its net on that
 face, each no farther than LINK_MM from another of them -- the capacitors that take the coil's ripple, the filter behind it --
@@ -32,6 +34,11 @@ chip's pads of the net beside it, that capacitor, and what else of the net stand
 capacitor gives the converter its current in pulses, and what of the loop is long or thin rings. (On 58 boards designers had
 joined 9 of 10 such pins to their capacitor on that face, half of them 0.3 mm wide and more, nearly all of those by a pour.)
 No vias of its own: the pulses are the capacitor's.
+
+SO DOES THE OTHER PAD THE PULSES PASS: a converter that steps up takes its current smoothly and gives it on in pulses, through the diode
+on its node or by a pin of its own, and of two transistors the upper one takes the input's. From that pad to the nearest
+capacitor to ground the patch is the same, told among the inputs by the part whose pad it is. (On 33 boards that way had
+6.7 mOhm in the middle without it, on their designers' 1.9.)
 
 WHERE ANOTHER NET IS POURED ON THAT FACE its pour gives way to the patch. One that would part a pad of that net from the
 rest of it (check_connected, on the fill model) is left out, and the others stay.
@@ -51,8 +58,11 @@ OUT is the board with the patches, everything else of it as it was; none: OUT is
 import json
 import math
 import os
+import re
 import sys
 
+from finish_rules import CLEARANCE_HELP, board_edge
+from pad_vias import GRID_MM, InPours
 from progress_stages import a_run, line_callback, ticking
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
@@ -69,8 +79,6 @@ BALLS = 60
 WIDEST_MM, STEP_MM = 3.0, 0.05
 #: A patch gets a via into the net's other pours for each of these mm2 of the pads it joins, and no more than so many
 PAD_PER_VIA_MM2, MOST_VIAS = 1.0, 8
-#: The grid the sites of its vias are read on (mm)
-GRID_MM = 0.05
 
 
 def _sides(shapes):
@@ -97,6 +105,15 @@ def outline(sides):
         have.append(b)
         rest.discard(b)
     return unary_union(out).buffer(0)
+
+
+def across(shapes):
+    """How wide (mm) SHAPES, the pads of one part, stand together: the shorter side of the least box round them"""
+    import numpy as np
+    from shapely.ops import unary_union
+    with np.errstate(all='ignore'):                         # (shapely divides by the height of a side that lies level, and says so)
+        x, y = unary_union(shapes).minimum_rotated_rectangle.exterior.coords.xy
+    return min(math.hypot(x[1] - x[0], y[1] - y[0]), math.hypot(x[2] - x[1], y[2] - y[1]))
 
 
 def neck(ground, one, other):
@@ -143,14 +160,13 @@ def width_now(pcb, net_id, one, other):
     return 0.0
 
 
-def _others(pcb, layer, net_id, window, clearance, classes):
-    """[shape] of what a pour of NET_ID keeps free on LAYER round the other nets' copper and the holes near WINDOW"""
+def _others(pcb, layer, net_id, window, clearance, classes, pads):
+    """[shape] of what a pour of NET_ID keeps free on LAYER round the other nets' copper and the holes near WINDOW. PADS [(pad, its copper)]: those on
+    LAYER that may be near"""
     from shapely.geometry import LineString, Point, Polygon
     from geometry_utils import via_on_layer
     from kicad_parser import pad_drill_capsule
     from mask_openings import pad_asks
-    from paste_apertures import pad_on_copper_side
-    from geometry_utils import pad_copper_shape, shape_geom
     own = classes.get(net_id, 0.0)
     gap = lambda n, more=0.0: max(clearance, own, classes.get(n, 0.0), more or 0.0)          # noqa: E731
     left, low, right, high = window.bounds
@@ -168,8 +184,9 @@ def _others(pcb, layer, net_id, window, clearance, classes):
                 (x1, y1), (x2, y2), r = pad_drill_capsule(p)
                 if r > 0:
                     take(LineString([(x1, y1), (x2 + 1e-6, y2)]).buffer(r), gap(0))
-            elif p.net_id != net_id and pad_on_copper_side(p, layer):
-                take(shape_geom(*pad_copper_shape(p)), gap(p.net_id, pad_asks(p, layer)))
+    for p, shape in pads:
+        if p.net_id != net_id and p.pad_type != 'np_thru_hole':
+            take(shape, gap(p.net_id, pad_asks(p, layer)))
     for v in pcb.vias:
         if v.net_id != net_id and via_on_layer(v, layer) and not far(v.x, v.y, v.x, v.y, v.size / 2 + gap(v.net_id)):
             take(Point(v.x, v.y).buffer(v.size / 2), gap(v.net_id))
@@ -244,6 +261,42 @@ def input_pads(pcb, nodes, shape):
     return list(out.values())
 
 
+def pulse_pads(pcb, nodes, shape):
+    """The same rows where a converter of NODES gives its current on in pulses, each once: one that steps up, or makes a negative
+    voltage, feeds its output only while its switch is open; one of two transistors takes its input's by the upper. What stands
+    on the node beside the coil and has no more than three nets (a diode, a transistor, a converter of three pins) has its other
+    end there, and else the chip, by a pin called OUT; from it to the nearest capacitor to ground on that face, no more than
+    REACH_MM away. Never a net that a coil of the chip leads to: behind the coil the current is smooth, and the pin there senses it"""
+    from list_nets import board_grounds
+    from paste_apertures import pad_on_copper_side
+    from placement.emc_roles import pin_function_name
+    from placement.groups import is_decoupling_cap
+    grounds, ids, caps, smooth, out = board_grounds(pcb), {n.name: i for i, n in pcb.nets.items()}, {}, {}, {}
+    ground = {i for i, n in pcb.nets.items() if n.name in grounds}
+    for ref, fp in sorted(pcb.footprints.items()):
+        if nodes and is_decoupling_cap(fp, ref) and any(p.net_id in ground for p in fp.pads):
+            for p in fp.pads:
+                caps.setdefault(p.net_id, []).append(p)
+    for node in nodes:
+        smooth.setdefault(node['part'], {0, *ground, *(ids[n['net']] for n in nodes)}).update(p.net_id for p in pcb.footprints[node['inductor']].pads)
+    for node in nodes:
+        chip, few, rows = node['part'], lambda ref: len({p.net_id for p in pcb.footprints[ref].pads if p.net_id}) <= 3, []    # noqa: E731
+        for ref in [*(r for r in node['parts'] if r != node['inductor'] and few(r)), chip]:
+            for p in pcb.footprints[ref].pads if not (ref == chip and rows) else ():
+                if p.net_id in smooth[chip] or p.net_id not in caps or p.pad_type == 'np_thru_hole' \
+                        or not (few(ref) or re.match(r'P?V?OUT\d*$', pin_function_name(p) or '')):
+                    continue
+                for face in (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1]):
+                    far = min(((round(shape(p).distance(shape(q)), 3), k) for k, q in enumerate(caps[p.net_id])
+                               if q.component_ref != ref and pad_on_copper_side(p, face) and pad_on_copper_side(q, face)), default=None)
+                    if far and far[0] <= REACH_MM:
+                        rows.append((far[0], p.net_id, face, ref, far[1]))
+        for _d, net_id, face, ref, k in sorted(rows)[:1]:
+            pins = [p for p in pcb.footprints[ref].pads if p.net_id == net_id and p.pad_type != 'np_thru_hole' and pad_on_copper_side(p, face)]
+            out.setdefault((net_id, face, ref), (net_id, face, ref, pins, caps[net_id][k]))
+    return list(out.values())
+
+
 class _Patches:
     """The patches laid on one board, each asked with those before it there. BOARD: the file, for what its project
     declares"""
@@ -251,34 +304,86 @@ class _Patches:
     def __init__(self, pcb, board):
         from shapely.geometry import Polygon, box
         from shapely.ops import unary_union
-        from fab_tiers import own_rule_floor
-        from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
         from list_nets import net_clearance_map_by_id
         from pour_last import KeepOff, like_the_largest
         info = pcb.board_info
         self.pcb, self.laid = pcb, []                       # [[net, layer, the patch, the clearance it keeps]]
         self.clearance, self.width, _like = like_the_largest(pcb)
-        edge = max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board), own_rule_floor('board_edge') or 0.0)
+        edge = board_edge(board)
         outlines = [Polygon(r).buffer(0) for r in info.board_outlines or () if len(r) > 2]
         inside = unary_union(outlines) if outlines else box(*info.board_bounds)
         self.inside = inside.difference(unary_union([Polygon(c).buffer(0) for c in info.board_cutouts or () if len(c) > 2])).buffer(-edge)
         self.edge, self.keep_off = edge, KeepOff(pcb, edge, board)
         self.classes = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name})
+        self.pads, self.kept, self.pieces = {}, {}, {}      # (what does not change from one patch to the next: near, keeps, lay)
+
+    def near(self, layer, window, keep):
+        """[(pad, its copper)] of the pads on LAYER that a pour in WINDOW with the clearance KEEP may come near"""
+        import shapely
+        from geometry_utils import pad_copper
+        from mask_openings import pad_asks
+        from paste_apertures import pad_on_copper_side
+        if layer not in self.pads:
+            its = [(p, pad_copper(p)) for fp in self.pcb.footprints.values() for p in fp.pads if pad_on_copper_side(p, layer)]
+            far = max([0.0, *self.classes.values(), *(pad_asks(p, layer) or 0.0 for p, _s in its)])
+            self.pads[layer] = its, shapely.STRtree([s for _p, s in its]), far
+        its, tree, far = self.pads[layer]
+        return [its[i] for i in sorted(tree.query(window.buffer(max(far, keep))))]
+
+    def keeps(self, net_id, layer):
+        """what the ground laid last keeps out of (KeepOff.on), for a patch of NET_ID on LAYER"""
+        key = net_id, layer, len(self.pcb.vias)
+        if key not in self.kept:
+            self.kept[key] = self.keep_off.on(layer, net_id, self.clearance)
+        return self.kept[key]
 
     def room(self, whole, net_id, layer, ends):
         """(the piece of WHOLE a pour of NET_ID may be drawn on on LAYER that touches one of each group of shapes in ENDS,
         what the other nets' copper leaves of it, the clearance it keeps); (None, ..) where there is no such piece"""
+        from sense_branch import pour_cut
         from shapely.geometry import Polygon
         from shapely.ops import unary_union
-        keep, off, beside = self.keep_off.on(layer, net_id, self.clearance)
+        keep, off, beside = self.keeps(net_id, layer)
+        line = pour_cut(self.pcb, net_id, layer, keep)      # (the one a chip senses this net by: the fill would flood over it)
         rules = [Polygon(k['polygon'], k.get('holes') or None).buffer(0) for k in self.pcb.board_info.keepouts
                  if not k.get('copper_pour_allowed', True) and layer in k['layers']]
-        field = whole.intersection(self.inside).difference(unary_union(off + beside + rules))
+        field = whole.intersection(self.inside).difference(unary_union(off + beside + rules + ([line] if line is not None else [])))
         piece = next((p for p in getattr(field, 'geoms', [field]) if all(any(p.intersects(s) for s in e) for e in ends)), None)
         if piece is None:
             return None, None, keep
-        return piece, piece.difference(unary_union(_others(self.pcb, layer, net_id, piece, keep, self.classes)
+        return piece, piece.difference(unary_union(_others(self.pcb, layer, net_id, piece, keep, self.classes, self.near(layer, piece, keep))
                                                    + [z.buffer(keep) for n, l, z, _c in self.laid if l == layer and n != net_id])), keep
+
+    def round_the_others(self, sides, net_id, layer, at_least, longest):
+        """The hulls of SIDES, groups of pad shapes of NET_ID on LAYER, joined along the least tree as `outline` joins them, but two that
+        a pad or a track of another net parts by the shortest way round what stands there that is AT_LEAST wide, no longer than LONGEST: as wide along it as
+        the wider of the two, for the fill to cut back to what the others leave"""
+        from shapely.geometry import LineString
+        from shapely.ops import unary_union
+        from net_keepouts import way_round
+        hulls = [unary_union(g).convex_hull for g in sides]
+        have, rest, out = [0], set(range(1, len(hulls))), list(hulls)
+        while rest:
+            far, a, b = min((hulls[a].distance(hulls[b]), a, b) for a in have for b in rest)
+            have.append(b)
+            rest.discard(b)
+            ends, straight = (sides[a], sides[b]), unary_union([hulls[a], hulls[b]]).convex_hull
+            piece, ground, _keep = self.room(straight, net_id, layer, ends)
+            if piece is not None and neck(ground, *ends) >= at_least - 1e-6:
+                out.append(straight)
+                continue
+            field = straight.buffer(max(0.0, longest - far) / 2)                    # (a line no longer than that leaves it nowhere)
+            piece, ground, _keep = self.room(field, net_id, layer, ends)
+            if piece is None:
+                continue
+            shut = field.difference(ground).buffer(0.005).simplify(0.005)
+            ways = [(p, w, q) for p in sides[a] for q in sides[b] for w in [way_round(p, q, [shut], at_least / 2, field)] if w is not None and w.length <= longest]
+            if ways:
+                # (from middle to middle and flat there: past the pads it would only be more of the board's noisiest copper)
+                p, line, q = min(ways, key=lambda t: t[1].length)
+                line = LineString([p.centroid, *line.coords, q.centroid])
+                out.append(line.buffer(max(across(sides[a]), across(sides[b]), at_least) / 2, cap_style=2, join_style=3))
+        return unary_union(out).buffer(0)
 
     def zones(self, above):
         """[Zone] of the patches, all over the fill priority ABOVE: each over the ones laid after it, which were asked with it
@@ -290,70 +395,22 @@ class _Patches:
                 for i, (n, layer, piece, keep) in enumerate(self.laid)]
 
 
-class _Vias:
-    """Through vias of one size from a patch into the pours its net has on other layers (the module's text). KiCad fills the
-    board once, for the first patch with a site for one"""
+class _Vias(InPours):
+    """Vias from a patch into the pours its net has on other layers (the module's text)"""
 
-    def __init__(self, pcb, board, size, drill, done):
-        from fab_tiers import own_rule_floor
-        from kicad_dru import install_layer_clearances
-        from list_nets import board_default_netclass_clearance, resolve_cli_floor
-        from net_keepouts import attach
-        from protected_nets import read_snpc_for_pcb_data
-        from routing_config import GridRouteConfig
-        import routing_defaults as RD
-        self.pcb, self.board, self.size, self.drill, self.done, self.laid, self.pours = pcb, board, size, drill, done, [], None
-        self.config = GridRouteConfig(
-            clearance=own_rule_floor('clearance') or board_default_netclass_clearance(board) or RD.CLEARANCE, via_size=size, via_drill=drill, grid_step=GRID_MM,
-            layers=list(pcb.board_info.copper_layers), board_edge_clearance=done.edge,
-            hole_to_hole_clearance=resolve_cli_floor(board, 'hole_to_hole', None, RD.HOLE_TO_HOLE_CLEARANCE, '--hole-to-hole-clearance'))
-        install_layer_clearances(self.config, None, board, pcb, net_keepouts=True)
-        attach(pcb, getattr(getattr(self.config, 'rules', None), 'net_keepouts', None))
-        self.off_pads = max(read_snpc_for_pcb_data(pcb, board), self.config.clearance)
-
-    def _poured(self, net_id, layers):
-        """what KiCad fills on LAYERS of the pours of NET_ID, where anything of the net stands on it; empty without KiCad"""
-        from shapely.geometry import MultiPoint, Polygon
-        from shapely.ops import unary_union
-        from fix_kicad_drc_settings import connection_width_floor
-        from geometry_utils import via_on_layer
-        from paste_apertures import pad_on_copper_side
-        from pour_guard import PourSplitCheck, fill_islands
-        name, out = self.pcb.nets[net_id].name, []
-        fills, source, _why = fill_islands(self.pcb, {(name, l): [] for l in layers})
-        if source != 'zone_outlines':
-            for (_n, l), polys in fills.items():
-                stands = MultiPoint([(v.x, v.y) for v in self.pcb.vias if v.net_id == net_id and via_on_layer(v, l)]
-                                    + [(p.global_x, p.global_y) for p in self.pcb.pads_by_net.get(net_id, ()) if pad_on_copper_side(p, l)])
-                out += [g for g in (Polygon(p).buffer(0) for p in polys if len(p) > 2) if g.intersects(stands)]
-            if self.pours is None:
-                c = self.config
-                self.pours = PourSplitCheck(self.pcb, lambda n, l: c.layer_clearance(l, c.obstacle_clearance(n)), web=connection_width_floor(self.pcb))
-        return unary_union(out)
-
-    def _leaves_whole(self, net_id, layer, x, y):
-        """may a via stand here for the other nets' pours on the layers but LAYER? One that may is there for the next"""
-        from kicad_parser import Segment
-        dots = [Segment(x, y, x, y, self.size, l, net_id) for l in self.config.layers if l != layer]
-        if any(self.pours.squeezed(net_id, d.layer, self.size, [], [d]) for d in dots):
-            return False
-        for d in dots:
-            self.pours.commit(net_id, [], [d])
-        return True
+    @classmethod
+    def on(cls, done, board, size, drill):
+        """for the patches DONE of the board in the file BOARD"""
+        its = cls.of_board(done.pcb, board, size, drill, GRID_MM)
+        its.done, its.laid = done, []
+        return its
 
     def beside(self, net_id, layer, pads):
         """([outline] that takes in the vias beside PADS, the shapes one patch of NET_ID on LAYER joins; how many of them are
         laid now): each at the pad with the most of its copper to a via, on the side nearest the middle of the patch"""
-        import numpy as np
-        import shapely
         from shapely.geometry import LineString, Point
         from shapely.ops import nearest_points, unary_union
-        import rules_said
-        from kicad_dru import install_track_clearances
-        from kicad_parser import Via, pour_zones
-        from net_keepouts import via_site_filter
-        from plane_obstacle_builder import build_via_obstacle_map
-        from routing_config import GridCoord
+        from kicad_parser import pour_zones
         layers = {z.layer for z in pour_zones(self.pcb.zones) if z.net_id == net_id}       # (none on LAYER: no patch then)
         done, size, out = self.done, self.size, []
         pitch = size + 2 * max(done.clearance, self.config.clearance, done.classes.get(net_id, 0.0)) + done.width
@@ -379,17 +436,8 @@ class _Vias:
         room = whole.buffer(pitch).intersection(ground.buffer(-size / 2))
         if want <= 0 or room.is_empty:
             return out, 0
-        if done.classes:
-            self.config.set_net_clearances(done.classes, [net_id])
-        with rules_said.quietly():
-            install_track_clearances(self.config, None, self.board, self.pcb, routed_net_ids=[net_id])
-        sites = build_via_obstacle_map(self.pcb, self.config, net_id, verbose=False, same_net_pad_clearance=self.off_pads, keepout_track_cells=False)
-        allowed, cell = via_site_filter(self.pcb, net_id, size, grid_step=GRID_MM, via_drill=self.drill), GridCoord(GRID_MM).to_grid
-        steps = lambda a, b: np.arange(round(a / GRID_MM), round(b / GRID_MM) + 1) * GRID_MM      # noqa: E731
-        x0, y0, x1, y1 = room.bounds
-        xs, ys = (v[shapely.contains_xy(room, *g)] for g in [np.meshgrid(steps(x0, x1), steps(y0, y1))] for v in g)
-        free = [(float(x), float(y)) for x, y in zip(xs, ys) if not sites.is_via_blocked(*cell(x, y)) and (allowed is None or allowed(x, y))]
-        poured = self._poured(net_id, layers).buffer(-size / 2) if free else room
+        free = self.free(net_id, room, self.off_pads)
+        poured = self.poured(net_id, layers).buffer(-size / 2) if free else room
         at_pad, middle = [[] for _p in pads], whole.envelope.centroid
         for x, y in free:
             at = Point(x, y)
@@ -403,13 +451,12 @@ class _Vias:
             if min((math.hypot(x - a, y - b) for a, b in vias), default=pitch) < pitch - 1e-6:
                 continue
             got = take(x, y, size / 2)
-            if got and self._leaves_whole(net_id, layer, x, y):
+            if got and self.leaves_whole(net_id, x, y, [l for l in self.config.layers if l != layer]):
                 has[k] += 1
                 laid += 1
                 out.append(got[1])
                 vias.append((x, y))
-                self.pcb.vias.append(Via(x=x, y=y, size=size, drill=self.drill, layers=['F.Cu', 'B.Cu'], net_id=net_id, free=True))
-                self.laid.append(self.pcb.vias[-1])
+                self.laid.append(self.lay(net_id, x, y))
         return out, laid
 
 
@@ -423,19 +470,31 @@ def _pieces(pcb, more, nets):
         [z for z in pcb.zones if z.net_id == n], pcb_data=with_them)['pad_components'].values())) for n in nets}
 
 
+def lay(pcb, done, pours, above, *rows):
+    """The patches ROWS laid on DONE, over the fill priority ABOVE of POURS: [] -- or none of them, where they would part a pad of another net from its
+    pour on that face: the names of those nets"""
+    from shapely.geometry import Polygon
+    shapes, was = [(z, Polygon(z.polygon).buffer(0)) for z in pours], done.pieces
+    beside = {z.net_id for z, shape in shapes if any(z.layer == row[1] and z.net_id != row[0] and shape.intersects(row[2]) for row in rows)}
+    was.update(_pieces(pcb, done.zones(above), beside - set(was)))
+    done.laid += rows
+    now = _pieces(pcb, done.zones(above), beside)
+    parts = sorted(pcb.nets[n].name for n in beside if now[n] > was[n])
+    if parts:
+        del done.laid[-len(rows):]
+    else:
+        was.update(now)
+    return parts
+
+
 def _leave_out_what_parts(pcb, done, pours, above, rows, vias):
     """The patches of DONE that part a pad of another net from its pour on their face, taken out again with their vias.
     ROWS [(a patch, the list and the entry that tell of it, the name to say it by, its vias)]"""
-    from shapely.geometry import Polygon
-    laid, done.laid, left = done.laid, [], {}
+    laid, done.laid, done.pieces, left = done.laid, [], {}, {}
     for row in laid:
-        beside = {z.net_id for z in pours if z.layer == row[1] and z.net_id != row[0] and Polygon(z.polygon).buffer(0).intersects(row[2])}
-        was = _pieces(pcb, done.zones(above), beside) if beside else {}
-        done.laid.append(row)
-        now = _pieces(pcb, done.zones(above), beside) if beside else {}
-        parts = sorted(pcb.nets[n].name for n in beside if now[n] > was[n])
+        parts = lay(pcb, done, pours, above, row)
         if parts:
-            done.laid.pop()
+            done.pieces = {}
             _row, told, entry, name, its = next(r for r in rows if r[0] is row)
             told.remove(entry)
             left[name] = f"a patch would part a pad of {', '.join(parts)} from its pour"
@@ -451,35 +510,36 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
     from shapely.geometry import Point
     from shapely.ops import unary_union
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
-    from kicad_parser import is_immutable_copper, pour_zones
+    from kicad_parser import pour_zones
     from list_nets import board_grounds
     from paste_apertures import pad_on_copper_side
-    from placement.emc_roles import power_switch_nodes
-    from geometry_utils import pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
+    from sense_branch import held_elsewhere
+    import converters
     said = {'patches': [], 'inputs': [], 'outputs': [], 'left': {}}
     if progress_callback:
         progress_callback(0, 0, 'Patches at the switching supplies...')
-    nodes = power_switch_nodes(pcb)
+    nodes = converters.nodes(pcb)
     if not nodes or not pcb.board_info.board_bounds:
         return [], [], said
     ids, left = {n.name: i for i, n in pcb.nets.items()}, said['left']
     grounds = board_grounds(pcb)
     pours = [z for z in pour_zones(pcb.zones) if z.net_id]
     drawn = {(s.net_id, s.layer) for s in pcb.segments if s.graphic}
-    held = {c.net_id for c in [*pcb.segments, *pcb.vias] if is_immutable_copper(c)}
+    held = held_elsewhere(pcb)
     faces = (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1])
-    shape = lambda p: shape_geom(*pad_copper_shape(p))                                     # noqa: E731
+    shape = pad_copper
     shapes = lambda pads: [shape(p) for p in pads]                                           # noqa: E731
     hulls = lambda parts: outline([g for ps in parts if ps for g in _sides(shapes(ps))])     # noqa: E731
-    plain = lambda pads: not any(p.zone_connection in ('none', 'thermal') for p in pads)     # noqa: E731
+    plain = lambda pads: not any(p.zone_connection in ('none', 'thermal') or p.sense for p in pads)     # noqa: E731  (a pin that senses hangs on its own line)
     done, todo, rows = _Patches(pcb, board), [], []
-    vias = _Vias(pcb, board, *via, done) if via else None
+    vias = _Vias.on(done, board, *via) if via else None
     for node in ticking(nodes):
         name, net_id = node['net'], ids[node['net']]
         if any(z.net_id == net_id for z in pours) or any(n == net_id for n, _l in drawn) or net_id in held:
             left[name] = 'some of its copper is locked or held' if net_id in held else 'it has a pour or drawn copper of its own'
             continue
-        pads = {r: [p for p in pcb.footprints[r].pads if p.net_id == net_id and p.pad_type != 'np_thru_hole'] for r in node['parts']}
+        pads = {r: [p for p in pcb.footprints[r].pads if p.net_id == net_id and p.pad_type != 'np_thru_hole' and not p.sense] for r in node['parts']}
         layer = next((l for l in faces if all(any(pad_on_copper_side(p, l) for p in pads[r]) for r in (node['part'], node['inductor']))), None)
         if layer is None:
             left[name] = 'the coil and the chip stand on different faces'
@@ -488,12 +548,18 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
         if not plain(here[node['part']] + here[node['inductor']]):
             left[name] = 'a pad of it asks for no pour, or for spokes'
             continue
-        todo.append((hulls(here.values()), name, net_id, layer, here[node['part']], here[node['inductor']]))
-    for whole, name, net_id, layer, chip, coil in sorted(todo, key=lambda t: (t[0].area, t[1])):
+        todo.append((hulls(here.values()), name, net_id, layer, here[node['part']], here[node['inductor']], [g for ps in here.values() if ps for g in _sides(shapes(ps))]))
+    for whole, name, net_id, layer, chip, coil, sides in sorted(todo, key=lambda t: (t[0].area, t[1])):
         ends = shapes(chip), shapes(coil)
         piece, ground, keep = done.room(whole, net_id, layer, ends)
         wide = 0.0 if piece is None else neck(ground, *ends)
         was = width_now(pcb, net_id, chip, coil)
+        if wide < at_least - 1e-6:
+            # (another part's pad between the two, or a track: round it, no longer than the tracks that join them now)
+            runs = sum(math.hypot(s.start_x - s.end_x, s.start_y - s.end_y) for s in pcb.segments if s.net_id == net_id)
+            bent = done.round_the_others(sides, net_id, layer, at_least, runs)
+            piece, ground, keep = done.room(bent, net_id, layer, ends)
+            wide = 0.0 if piece is None else neck(ground, *ends)
         if wide < at_least - 1e-6 or wide <= was + 1e-6:
             left[name] = (f'the other nets leave it {wide:g} mm between the coil and the chip' if wide < at_least - 1e-6
                           else f'its tracks are {was:g} mm wide already')
@@ -504,7 +570,7 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
     # (each after every node, which is the shorter and the noisier, and the inputs before the outputs)
     at_nodes, todo = {ids[n['net']] for n in nodes}, {}
     bare = lambda net_id, layer: not (net_id in held or (net_id, layer) in drawn or any(z.net_id == net_id and z.layer == layer for z in pours))  # noqa: E731
-    for net_id, layer, chip, pins, cap in input_pads(pcb, nodes, shape):
+    for net_id, layer, chip, pins, cap in converters.inputs(pcb, nodes):
         if bare(net_id, layer) and plain([*pins, cap]):
             todo[0, net_id, layer, chip, str(pins[0].pad_number)] = pins, [p for p in _linked(pcb, [*pins, cap], net_id, layer, shape) if plain([p])]
     for node in ticking(nodes):
@@ -573,7 +639,6 @@ def main():
     from fab_tiers import keep_board_rules
     from kicad_parser import detect_kicad_version, parse_kicad_pcb, pcb_uses_name_nets
     from kicad_writer import generate_via_sexpr, generate_zone_sexpr, via_net_name
-    from pull_straight import CLEARANCE_HELP
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('input')
     p.add_argument('output')

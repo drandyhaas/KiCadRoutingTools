@@ -50,7 +50,7 @@ def text_checks():
     check('no recipe spells the floor with a bare --clearance',
           '--clearance 0.0889' not in flat)
     check('the screen is tied to the ceiling',
-          'when a bare `--clearance` capped every net class, which is what `--clearance-ceiling` does now' in flat)
+          'when a bare `--clearance` capped every net class, which is what `--clearance-ceiling` does now (#530) but for a class that asks more' in flat)
     print('B. the via, said once')
     check('Step 4 keeps the default', 'the advanced via is escape-only, not a board-wide default' in flat)
     check("Step 4 says a route-wide via is a recipe's deliberate choice",
@@ -70,6 +70,14 @@ def flag_checks(td):
     subprocess.run([sys.executable, '-X', 'utf8', os.path.join('py_router', 'copy_board.py'), BOARD, src],
                    capture_output=True, cwd=ROOT)
     run_utils.evidence(src)
+    # (as a board whose Default class an earlier step lowered from 0.4: a class that asks more than the board's ordinary nets keeps
+    # its clearance under a ceiling, fab_tiers.asks_more)
+    pro = os.path.splitext(src)[0] + '.kicad_pro'
+    with open(pro, encoding='utf-8') as f:
+        doc = json.load(f)
+    doc.setdefault('kicad_routing_tools', {})['ordinary_clearance'] = 0.4
+    with open(pro, 'w', encoding='utf-8') as f:
+        json.dump(doc, f)
     got = {}
     for tag, flag in (('bare', '--clearance'), ('ceiling', '--clearance-ceiling')):
         out = os.path.join(td, f'{tag}.kicad_pcb')

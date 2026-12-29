@@ -85,6 +85,9 @@ Plan conversion and delivery:
 - `test_card_edges_gui.py` — the parts that a skill's run names as a card's edge
   (a plan's `card_edges` step, the Planes tab's Ask AI button) stand on the open
   board's records, and the route step after it lays no via in their fingers.
+- `test_circuit_record_gui.py` — what a skill's run says the parts and nets of the
+  board are (a plan's `circuit` step, the Planes tab's Ask AI button) stands on the
+  open board's records, where every later step reads it.
 - `test_plan_refused_step_stops.py` — a step that produces nothing stops the
   plan.
 - `test_plan_finish_step_gui.py` — a plan's `finish` step gives the live board
@@ -160,8 +163,9 @@ Engine parameters and defaults:
 - `test_1936_profile_pair_gui.py` — a pair step through the Differential tab
   takes a differential tuning profile's per-layer width and gap as
   `route_diff.py` does, and the tab's width override sizes the other pairs (#1936).
-- `test_2027_not_paired_by_name_gui.py` — the line under the Differential tab's
-  list names the pairs that their pins tell and their names do not (#2027).
+- `test_2027_not_paired_by_name_gui.py` — the Differential tab's list has the pairs
+  that every step takes for one, the line below it names those that are none for
+  all their names, and the Ask AI button puts its findings on record (#2027).
 - `test_1936_profile_width_constraint.py` — KiCad's own answer to "at what width
   would you draw this net on this layer" (`PCB_TRACK.GetWidthConstraint`), for
   tuning profiles, net classes and custom rules together, against
@@ -250,6 +254,8 @@ can be): `test_726_parse_path_parity.py` (duplicated references),
 `test_ref_label_pcbnew_parity.py` (reference labels, #481),
 `test_829_edge_cuts_owner_parity.py` (who owns the outline),
 `test_1700_arc_bounds_parity.py` (`board_bounds` off an Edge.Cuts arc),
+`test_rounded_outline_parity.py` (a rectangle with rounded corners as outline or
+window, against KiCad's own outline; a declared SKIP in KiCad 9),
 `test_751_via_protection_readback.py` (via protection on a SWIG without the
 enums), `test_via_type_parse_parity.py` (via spans, #1268),
 `test_962_paste_parity.py` and `test_962_native_graphic_overrun.py` (paste

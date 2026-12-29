@@ -192,7 +192,7 @@ python3 py_router/route_diff.py in.kicad_pcb out.kicad_pcb --nets "/DQS_P" "/DQS
 | `--coplanar-nets` | (every net) | `route.py` only: limit `--coplanar-gap` to the nets these patterns match; the rest stay microstrip |
 | `--clearance` | board's Default net-class clearance (else 0.25) | Copper clearance of the **Default net class** for this run, in mm; nets in other classes route at their own class clearance (pairwise `max`, as KiCad's DRC does). **Omitted** → the board's own Default class from the sibling `.kicad_pro`. Given below the board's Default class, the DRC writeback lowers the output project's Default class to it (it never raises a class). Since #530 this no longer caps the other classes; use `--net-clearances FILE` for explicit per-net values |
 | `--net-clearances FILE` | (auto-read) | Path to a UTF-8 JSON file mapping net name to that net's class clearance in mm. The file replaces the map auto-read from the sibling `.kicad_pro`'s non-Default classes. `route.py`, `route_diff.py`, `route_planes.py`. See [cross-class clearance](api-routing-config.md#cross-class-clearance-kicad-maxclassa-classb) |
-| `--clearance-ceiling` | - | Cap **every** net class (Default included) at this clearance for the run and clamp the output `.kicad_pro`'s classes down to it — the "stock net classes are aspirational" workflow that `--clearance` used to switch on implicitly (#439). **This is the flag for a chained run**: on a project an earlier step already lowered, the run stays at that lower floor instead of routing wider, which is what the recorded corpus chains and the routing skills use. GUI: the **Clearance ceiling** checkbox next to Min Clearance. A ceiling below the physical fab floor is pinned up to it with a WARNING, as `--clearance` is, so no class is lowered below that floor (#1691); a class the board itself declares below it stays as declared. A non-Default class the ceiling lowers by more than 2x (a 0.6 mm high-voltage class under 0.1) is named with a WARNING on the console and in `JSON_SUMMARY.design_rules.ceiling_lowered_classes` (class, clearance, capped value, nets); a clearance that must hold belongs in a `.kicad_dru` rule, which the ceiling never lowers (#1561) |
+| `--clearance-ceiling` | - | Cap the Default net class, and every class that asks no more than the board's ordinary nets, at this clearance for the run and clamp the output `.kicad_pro`'s classes down to it — the "stock net classes are aspirational" workflow that `--clearance` used to switch on implicitly (#439). **A class that asks MORE than the board's ordinary nets keeps its clearance**, in the route, in the pours and in the project: a high voltage, a power input, an antenna feed is a statement about its nets, not a wish (`fab_tiers.asks_more`). What the ordinary nets are asked is the Default class's own clearance, or what more than half of the nets to be routed are asked by their classes, where that is more; a class asks more than that from a tenth over it on. The value is noted in the project before a step lowers a class. The run names each such class; `python3 py_router/autoroute.py` routes a net that does not close at that distance without it at last, says which and how near, and leaves the class in the project, so that KiCad shows the places. **This is the flag for a chained run**: on a project an earlier step already lowered, the run stays at that lower floor instead of routing wider, which is what the recorded corpus chains and the routing skills use. GUI: the **Clearance ceiling** checkbox next to Min Clearance. A ceiling below the physical fab floor is pinned up to it with a WARNING, as `--clearance` is, so no class is lowered below that floor (#1691); a class the board itself declares below it stays as declared. A non-Default class the ceiling lowers by more than 2x is named with a WARNING on the console and in `JSON_SUMMARY.design_rules.ceiling_lowered_classes` (class, clearance, capped value, nets); a clearance that must hold belongs in a `.kicad_dru` rule, which the ceiling never lowers (#1561) |
 | `--via-size` | Default net-class via (else 0.5) | Via outer diameter in mm. **Given** → every net's vias are this size. **Omitted** → each net's vias are drawn at its **own** net class / `.kicad_dru` `via_diameter` (#530 decision 4): the router carries one via-legality map per distinct via geometry on the board (`grid_router` 0.22.0+; an older binary routes every net at the Default class size and says so) |
 | `--via-drill` | Default net-class drill (else 0.3) | Via drill diameter in mm; per-net exactly like `--via-size` |
 | `--via-span TOP BOTTOM` | none (through vias) | `route.py`: lay vias that join only this run of neighbouring copper layers, and route on those layers only. See [Via span](#via-span) |
@@ -234,8 +234,10 @@ The tier is a **floor ladder**:
   a plane tap or a last-resort via genuinely cannot fit at the standard floor. On a
   4+ layer board a 0.30 / 0.15 via is tried between the two. This completes the most
   nets, but a smaller via can make the board dearer to build, so every escalation is
-  counted and named (#857). Pass `standard` or `advanced` for a hard floor that never
-  escalates.
+  counted and named (#857). On a whole board the autorouter's last steps draw those vias
+  larger again where there is room by then (`grow_vias.py`,
+  [7a. of its steps](utilities.md#deterministic-plan-router-autoroutepy)). Pass `standard`
+  or `advanced` for a hard floor that never escalates.
 
 **Escalation policy** (`--escalation`, the same choice on the GUI's Route tab) is
 orthogonal to the tier and bounds every place the engine narrows a track, shrinks a
@@ -1082,7 +1084,11 @@ The value is the last rule in the file whose condition and `(layer ...)` clause
 match the pair, read either way round, as KiCad decides it, for the copper as it
 is (a track, a new via, a pad); a hole's own net is exempt. One obstacle map serves
 every net a step routes, so a hole is held at the largest value the rules give any
-other net against it. A rule of severity `ignore` binds nothing, and a rule whose
+other net against it -- of the hole's own side, where an isolation barrier parts the
+board: a rule that keeps the mains' nets 5 mm from everything else would close 5 mm
+round every hole to every net. The two sides keep apart as their tracks do
+(`net_keepouts.derive_other_sides`), and the step names what stands nearer than the
+rule. A rule of severity `ignore` binds nothing, and a rule whose
 condition the tools do not read binds nothing either -- the rules before it still
 do -- and is named `NOT honoured` and left to the grade. A condition that names
 nets one by one costs build time: each named net is read on its own (a rule ORing
@@ -1389,7 +1395,7 @@ See [Power Net Analysis](power-nets.md) for automatic detection, AI-powered anal
 | `--max-ripup` | 3 | Max blockers to rip up at once during rip-up and retry |
 | `--quick [LEVEL]` | 0 (off) | Route to judge, not to ship. `--quick` (level 1), a placement review's first round: the main pass only, without the net rescue, the terminal escalation, the plane finalize and the reconciliation laps; what stays open and what costs most names what to move (`py_tools/route_review.py`). `--quick 2`, the seed judge: also skips every pass that only polishes copper for shipping (the cleanup's graze, cycle and neck passes, smoothing, the seam re-asks, the plane-fragility field, the late collapse and sweeps, the final re-grade, the improvement gate, the via-protection stamp, the planned power nets drawn at their width), about half the time of level 1. `route_diff.py --quick 2` skips the cleanup polish, the seam re-asks and the plane-fragility field; level 1 changes nothing there. The board is a diagnosis, not one to ship, and `route.py`'s JSON_SUMMARY says so (`quick`: level and skipped stages) |
 | `--defer-audits` | off | `route.py`, for every route step of a chain but the last: skip the end-of-run passes that only report (the final re-grade, the pour-cut, pad-contact and keep-out audits, the tap-via census) and leave them to the next route step run without the flag, which runs them once over the whole board. The last look at the step's tracks (no stairs, each end in the middle of its pad or via) is left to a later step too. The other copper-changing passes and the improvement gate still run. See [deferred-audits.md](deferred-audits.md) |
-| `--rails-only` | off | `route.py`: the finishing step of a chain. Route nothing; draw the power nets' tracks as wide as they fit where they lie, up to the width their route steps were given. Run it once, after every step that lays copper. See [power-nets.md](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
+| `--rails-only` | off | `route.py`: the finishing step of a chain. Route nothing; draw the power nets' tracks as wide as they fit where they lie, up to the width their route steps were given and a supply's beyond it, with vias to match where a wide one changes layer. Run it once, after every step that lays copper. See [power-nets.md](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
 | `--ripup-abandon-metric` | `stranded` | `route.py`: keep-retry vs abandon rule for multipoint tap rip-ups (see [rip-up-reroute.md](rip-up-reroute.md#abandon-metrics)) |
 | `--ripup-blocker-select` | `count` | Which blocker the rip-up ladder rips first: `count`, `near-target`, `bidir`, `mincut` or `cost` (see [rip-up-reroute.md](rip-up-reroute.md#blocker-selection-algorithms)). `route.py`, `route_diff.py`, `route_planes.py`, `repair_planes.py` |
 | `--routing-clearance-margin` | 1.0 | Diff pairs only (a pair the run routes or restores): multiplier on the track-to-via distance that sets the P/N via offset and the centerline's via keep-out (1.0 = minimum DRC). Single-ended tracks and vias do not read it |
@@ -1450,7 +1456,21 @@ They are preferences of the router, not rules of the board: `check_drc` does not
 The strip of the fingers itself, from their inner ends to the board's edge, is closed whatever the
 settings: no via of any net in a finger or between two, no track of another net across one. The
 socket's springs wipe there, and the edge is ground off at a slant. `check_drc` reports what lies in
-it as `keepout`.
+it as `keepout`. A finger's own track comes in at its inner end: the gaps beside it are closed to
+it as well, for the way down beside a finger and in at its middle is no longer. Where a finger can be
+reached no other way, the last passes of a route step, which join what is still open, go there all
+the same, and nothing is reported.
+
+**No pour lies in that strip** on the fingers' own face, nor within half a millimetre of it: the one laid
+before the routing and those laid after it keep out (`pour_last.finger_strips`). Copper before a finger's
+tip is laid bare by the slant just where the spring comes over it. Of the 1776 fingers of 19 boards, their
+designers poured in front of 18. The inner layers keep their planes there, as designers' do.
+
+**The pads a spring pin presses on**, the target of a programming cable, are contacts too, wherever on
+the board they lie: no via of any net stands in one or on its rim, for its hole is just where the pin
+lands. KiCad has the pad type `connect` for them. The land round a screw's hole has the same type and
+may have vias, as designers put them there, and so may a pad that takes solder
+(`net_keepouts.derive_contact_pads`; `check_drc` reports a via in one as `keepout`).
 
 **Which parts are such an edge.** KiCad says it of its own footprints by the type of their pads
 (`connect`), and every step knows those. M.2, SODIMM and cartridge edges are mostly drawn with
@@ -1611,10 +1631,11 @@ Notes:
 
 ### Solder-Mask Artwork
 
-A graphic on `F.Mask` or `B.Mask` (a logo, a label, a window over an antenna or a shield frame)
-is a mask OPENING: copper under it ships bare. Routing keeps new tracks and vias of that side's
-copper out from under it, by default, with no setup: the board's own mask graphics and every
-footprint's mask shapes are read from the board file and stamped as keep-outs on `F.Cu` / `B.Cu`.
+A graphic on `F.Mask` or `B.Mask` (a logo, a label, a window over an antenna or a shield frame),
+or a zone there (over the contacts of a card's edge, over the copper a heat sink lies on), is a
+mask OPENING: copper under it ships bare. Routing keeps new tracks and vias of that side's
+copper out from under it, by default, with no setup: the board's own mask graphics and zones and
+every footprint's are read from the board file and stamped as keep-outs on `F.Cu` / `B.Cu`.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -1636,11 +1657,17 @@ Notes:
   alone, a screw's hole with a mask margin, where the screw's head comes to stand. A pad of mask
   alone is as a drawn shape where pads stand in it (a solder jumper, the windows over a thermal
   pad). One with no pad in it, a probe's spot on a track, keeps no track out, but every via.
+- **A zone on a mask layer** opens the mask as a shape drawn there does: by its fill, or by its
+  outline where the file has no fill yet. KiCad's check does not look at zones, so it names no
+  copper in one; `check_drc` counts it with the rest and says how much of it lies in a zone. Where
+  only a pour stands in it, tracks and vias of the pour's own net stay out as well.
 - The artwork is not copper, so copper keeps only 0.05 mm (mask registration) from it, not the
   copper clearance. From an opening with pads in it other nets keep the board's mask margin as
   well, which KiCad's check gives a shape drawn on the mask as it gives a pad's opening.
 - **A pour** on an outer layer is cut out of an opening that another net's copper stands in, a
-  pad, a track or another pour, and of the bare ring round an unplated hole.
+  pad, a track or another pour, and of the bare ring round an unplated hole. Copper stands in it
+  that comes nearer than the 0.05 mm a track keeps (more where the board has a mask margin): a
+  track that passes a shield's land leaves the land its ground.
 - Copper already on the board is left where it is; only the copper a run lays is kept out.
 - It reaches every engine that builds its map with the shared keep-out stamper: single-ended and
   differential-pair routing and the plane steps. The bus step does not read it, nor do the BGA/QFN fanouts, but
@@ -1691,7 +1718,9 @@ tracks, arcs and vias:
 (group "sense:C108.1" (uuid ...) (members "<track uuid>" "<via uuid>" ...))
 ```
 
-In KiCad: select the sense copper, Group it, and name the group. The sense pads
+A route step declares the ones it lays itself, the lines by which a chip reads a
+current over a resistor ([Current-sense lines](current-sense-lines.md)). For another
+one, in KiCad: select the sense copper, Group it, and name the group. The sense pads
 are the pads of the same net that member copper touches, the join pad excepted
 -- touching the way KiCad's connectivity does: a track across a pad off-centre
 touches it, so do two tracks crossing in an X, and a blind or buried via touches
@@ -1731,7 +1760,10 @@ see topology, so check the written board.
 `route_planes.py` and the Planes tab print a WARNING naming each protected
 branch a pour they create covers, and `route_planes.py` records the layers as
 `poured_over` in its `JSON_SUMMARY.sense_branches`; `repair_planes.py` reports
-the branches judged on the board it wrote.
+the branches judged on the board it wrote. The last steps of a whole-board route
+pour such a net all the same: an area for a supply (`supply_blocks.py`), a patch
+at a converter (`switch_patches.py`) or round a hot tab is cut out round the
+branch, and meets it at the join pad alone.
 
 ### Differential Pair Options (route_diff.py only)
 

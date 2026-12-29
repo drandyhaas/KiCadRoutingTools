@@ -12,6 +12,7 @@ under made-up projects:
   2. what KiCad finds between two things of the given board that stand as they
      came is the board's own: said, not counted as the route's -- also where the
      board has more of them than KiCad counts of a kind
+  3. which KiCad it is, is read from its report, and no process asks it for that
 
 Needs no KiCad: without one our own check answers, and the line says so.
 
@@ -19,6 +20,7 @@ Needs no KiCad: without one our own check answers, and the line says so.
 """
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -88,6 +90,30 @@ def relaxed(d):
     check('the classes together, and Board Setup with them', finer_words(
         [{'rule': r, 'net_class': n, 'from': x, 'to': y} for r, n, x, y in (('clearance', 'A', 0.2, 0.1), ('clearance', 'B', 0.7, 0.1), ('least hole', None, 0.3, 0.2))])
         == 'clearance 0.1 mm where they ask 0.2 to 0.7, hole 0.2 where 0.3')
+    # (the finest via and hole are read off the board, not off its project, whose floors are only ever lowered: the vias may have been drawn larger since)
+    from closing_grade import allows_words, lowered
+    from kicad_parser import parse_kicad_pcb
+    with open(out, encoding='utf-8') as f:
+        text = f.read()
+    with open(out, 'w', encoding='utf-8') as f:
+        f.write(re.sub(r'\(size 0\.[23]\d*\)(\s*)\(drill 0\.1\d*\)', r'(size 0.45)\1(drill 0.25)', text))
+    pcb = parse_kicad_pcb(out)
+    size, hole = min(v.size for v in pcb.vias), min([v.drill for v in pcb.vias] + [p.drill for f in pcb.footprints.values() for p in f.pads if p.drill])
+    with open(out[:-3] + 'pro', encoding='utf-8') as f:
+        proj = json.load(f)
+    proj['board']['design_settings']['rules'].update(min_via_diameter=0.25, min_through_hole_diameter=0.15, min_via_annular_width=0.05)
+    with open(out[:-3] + 'pro', 'w', encoding='utf-8') as f:
+        json.dump(proj, f)
+    asked = stage(d, 'asks_more', project(min_via_diameter=size + 0.1, min_through_hole_diameter=hole + 0.05, min_via_annular_width=0.075))
+    rows = lowered(asked, out)
+    mine = [r for r in rows if r['rule'] in ('least via', 'least hole', 'least ring')]
+    check('the least via and hole there are stand beside what the project allows', [(r['rule'], r['to'], r.get('laid') and r['laid'] > r['to']) for r in mine]
+          == [('least via', 0.25, True), ('least hole', 0.15, True), ('least ring', 0.05, True)] and mine[0]['laid'] == round(size, 6) and mine[1]['laid'] == round(hole, 6), mine)
+    check('the closing line names those, and beside them that the project allows less', f'via {size:g} mm where they ask {size + 0.1:g}, hole {hole:g} where {hole + 0.05:g}' == finer_words(mine)
+          and said(dict(g, lowered=mine))[0].endswith(' (its project still allows less: via 0.25, hole 0.15, ring 0.05)') and allows_words(mine) == 'via 0.25, hole 0.15, ring 0.05',
+          said(dict(g, lowered=mine)))
+    mine = [r for r in lowered(inp, out) if r['rule'] in ('least via', 'least hole')]
+    check('...and says nothing of a via and a hole as large as asked for', not finer_words(mine) and len(said(dict(g, lowered=mine))) == 1 and size >= 0.4 and hole >= 0.2, mine)
     check('no check at all is said as that', 'not known' in said({'by': None, 'errors': {}, 'worst': {}, 'lowered': []})[0])
 
 
@@ -112,10 +138,40 @@ def of_its_own(d):
     check('...a part the run has moved told from those that stand as they came', _moved(crowd, routed) == set(_UUID.findall(part)))
 
 
+def by_name(d):
+    print('3. which KiCad it is')
+    import subprocess
+    import kicad_oracle
+    from closing_grade import closing_grade
+    inp = stage(d, 'named', project())
+    was = kicad_oracle.find_kicad_cli, kicad_oracle.run_child, kicad_oracle.subprocess.run
+
+    def check_of(version):
+        def child(argv, **_k):
+            with open(argv[argv.index('-o') + 1], 'w') as f:
+                json.dump({'violations': [], 'unconnected_items': [], **version}, f)
+            return subprocess.CompletedProcess(argv, 0, '', '')
+        return child
+    try:
+        kicad_oracle.find_kicad_cli = lambda warn=True: 'A-CLI'
+        kicad_oracle.subprocess.run = lambda argv, **_k: asked.append(argv) or subprocess.CompletedProcess(argv, 0, '9.8.7\n', '')
+        for version, want in (({'kicad_version': '12.3.4'}, 'KiCad 12.3.4'), ({}, 'KiCad 9.8.7')):
+            asked = []
+            kicad_oracle._CLI_VERSION_CACHE.pop('A-CLI', None)
+            kicad_oracle.run_child = check_of(version)
+            g = closing_grade(inp, inp)
+            check(f'{want}: ' + ('its report says so' if version else 'a report that does not, and it is asked'),
+                  g['by'] == want and len(asked) == (not version), (g['by'], asked))
+    finally:
+        kicad_oracle.find_kicad_cli, kicad_oracle.run_child, kicad_oracle.subprocess.run = was
+        kicad_oracle._CLI_VERSION_CACHE.pop('A-CLI', None)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='closing_') as d:
         relaxed(d)
         of_its_own(d)
+        by_name(d)
     print(f"\n{len(FAILS)} FAILED: {'; '.join(FAILS)}" if FAILS else '\nALL PASS')
     return 1 if FAILS else 0
 

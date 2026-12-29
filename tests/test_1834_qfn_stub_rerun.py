@@ -11,8 +11,9 @@ pad and reaches outside the part's pad hull or a same-net via
 (`pad_has_stub_escape`) is left out before the fan is planned, and the
 per-pad keys #1804 added count it as `pads_already_served`.
 
-  1. tigard U3, lap 1 on the tracked board, lap 2 on lap 1's output with the
-     same arguments: lap 2 writes nothing, names all 48 pads served, still
+  1. tigard U3, lap 1 on the tracked board (each pad gets a stub, or the whole
+     line of the crystal, laid before them: lines_first), lap 2 on lap 1's
+     output with the same arguments: lap 2 writes nothing, names all 48 pads served, still
      counts the 32 nets escaped, and the board is lap 1's copper exactly.
   2. lap 2 with another --clearance: still nothing laid (no forked stub).
   3. controls, the skip never hides an unserved pad (in-process, on the
@@ -98,8 +99,8 @@ def laps(tmp):
     s1, _ = lap(b0, b1)
     c1 = part_copper(b1)
     check("lap 1 escapes every pad", s1.get('failed') == 0
-          and s1.get('pads_requested') == s1.get('pads_escaped') == 48
-          and s1.get('pads_already_served') == 0 and len(c1) >= 48,
+          and s1.get('pads_requested') == 48 == s1.get('pads_escaped') + s1.get('pads_already_served')
+          and s1.get('pads_already_served') in (1, 2) and len(c1) >= 48,
           f"{len(c1)} tracks, " + repr({k: s1.get(k) for k in (
               'failed', 'pads_requested', 'pads_escaped', 'pads_already_served')}))
     s2, log2 = lap(b1, b2)
@@ -144,8 +145,9 @@ def controls():
         return tracks, failed, qfn_fanout.stub_pad_counts(REF), pcb
 
     first, _f, c0, pcb = run([])
-    check("the first run escapes all 48 pads", c0.get('pads_escaped') == 48
-          and len(first) >= 48, repr(c0))
+    check("the first run escapes all 48 pads, one or two by the crystal's lines",
+          c0.get('pads_escaped') + c0.get('pads_already_served') == 48
+          and c0.get('pads_already_served') in (1, 2) and len(first) >= 48, repr(c0))
 
     def segs(ts):
         return [Segment(start_x=t['start'][0], start_y=t['start'][1],

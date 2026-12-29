@@ -26,13 +26,16 @@ small made-up board, a walled lane with a stub's end in it:
 10. AT THE END OF THE RUN a pair that still keeps a net from its only way for good gives way: with the stretch of it round the pads that
    stand shut in where that is enough, the rest of it staying, else it is taken up again, its own two nets left to the
    single-ended follow-up; one that leaves the net a way, or beside copper that a later step lays again, or whose own copper does not
-   give the way back, stays as it was laid;
+   give the way back, stays as it was laid; a net near several pairs is asked once as the board stands, for all of them;
 11. A PIN OF A NET WITH A POUR that no via hangs on yet has to come out of its pocket, or neither the pour nor a tap gets to it: a pair laid
    round it, too near for a via beside it, shuts it in for good, and is asked for another way and taken up for it like for any net. One with
    room for a via does not; nor is asked for a pin with a via of its net, one that what a later step takes up shuts in, or that stood shut in.
-   The way held for it is copper of its net, and the vias of that net a pair brings along are no wall to it.
+   The way held for it is copper of its net, and the vias of that net a pair brings along are no wall to it. However many of its pins are asked,
+   the copper of the net is taken off the map once for them: a ground net has the cells of thousands of pads;
+12. for a window of the board the cells of a net's piece are worked out on the pads that reach into it alone: a poured net has hundreds.
 """
 import os
+import random
 import re
 import sys
 import types
@@ -44,7 +47,7 @@ import ways_on as WO  # noqa: E402
 from kicad_parser import BoardInfo, Net, Pad, PCBData, Segment, Via, Zone  # noqa: E402
 from obstacle_cache import precompute_all_net_obstacles, refresh_net_obstacles  # noqa: E402
 from obstacle_map import build_base_obstacle_map  # noqa: E402
-from routing_config import DiffPairNet, GridRouteConfig  # noqa: E402
+from routing_config import DiffPairNet, GridCoord, GridRouteConfig  # noqa: E402
 from routing_context import build_diff_pair_obstacles  # noqa: E402
 
 BAD, N = [], [0]
@@ -339,11 +342,11 @@ import diff_pair_loop as DL  # noqa: E402
 from routing_state import RoutingState  # noqa: E402
 
 
-def at_the_end(segments, more=(), vias=(), walls_stay=True):
-    """(the pairs taken up, whether the copper is on the board, the state, what was said) at the end of a run whose one pair laid `segments`, with the copper `more`"""
+def at_the_end(segments, more=(), vias=(), walls_stay=True, names=('X',), second=()):
+    """(the pairs taken up, whether the copper is on the board, the state, what was said) at the end of a run whose one pair laid `segments`, with the copper `more`; a `second` one laid that"""
     b = board(segments=[*more], more=[pad(ref, x, y, net) for ref, x in (('U9', 7), ('J9', 12)) for y, net in ((8, 3), (9, 4))])
     b._protection_map_memo = {'WALL': 'bus'} if walls_stay else {}
-    b.segments += segments
+    b.segments += [*segments, *second]
     laid = {'new_segments': list(segments), 'new_vias': list(vias)}
     st = RoutingState(pcb_data=b, config=config())
     st.net_obstacles_cache = precompute_all_net_obstacles(b, [n for n, ps in b.pads_by_net.items() if len(ps) > 1], st.config, extra_clearance=0.0)
@@ -352,9 +355,11 @@ def at_the_end(segments, more=(), vias=(), walls_stay=True):
     st.routed_net_ids += [3, 4]
     st.routed_results.update({3: laid, 4: laid})
     st.diff_pair_by_net_id.update({n: ('X', PAIR) for n in (3, 4)})
+    if second:
+        st.routed_results.update(dict.fromkeys((7, 8), {'new_segments': list(second), 'new_vias': []}))
     was = [(s.layer, s.start_x, s.start_y, s.end_x, s.end_y, s.net_id) for s in b.segments]
     with contextlib.redirect_stdout(io.StringIO()) as said:
-        n = DL.give_way(st, [('X', PAIR)])
+        n = DL.give_way(st, [(name, PAIR) for name in names] + [('SECOND', DiffPairNet('SECOND', 7, 8, 'ROOMS', 'RING'))] * bool(second))
     return n, all(any(s is t for t in b.segments) for s in segments), st, said.getvalue(), was == [(s.layer, s.start_x, s.start_y, s.end_x, s.end_y, s.net_id) for s in b.segments]
 
 
@@ -367,6 +372,20 @@ check('10. ...one that leaves it a way stays', (n, there, same, said) == (0, Tru
 check('10. ...and one beside other copper that a later step lays again', at_the_end(CUTS['new_segments'], walls_stay=False)[:2] == (0, True))
 n, there, st, said, same = at_the_end(CUTS['new_segments'], more=[seg(6.5, 4.8, 6.5, 5.2, 2)])
 check('10. ...and one whose copper is not all that stands in the way, the board as it was', (n, there, same) == (0, True, True) and st.routed_results[3] is st.routed_results[4] and len(st.results) == 1, (n, there, same, said))
+
+asks, apart = [], WO.WaysOn.apart
+WO.WaysOn.apart = lambda self, net_id, *a, **k: (asks.append(self.called(net_id)), apart(self, net_id, *a, **k))[1]
+try:
+    clear, asked_clear = at_the_end(CLEAR['new_segments'], names=('X', 'Y', 'Z'))[:2], list(asks)
+    asks.clear()
+    given, asked_given = at_the_end(CUTS['new_segments'], names=('X', 'Y', 'Z'))[:2], list(asks)
+    asks.clear()
+    other, asked_other = at_the_end(CUTS['new_segments'], second=[seg(5, 9.6, 14, 9.6, 7), seg(5, 9.8, 14, 9.8, 8)])[:2], list(asks)
+finally:
+    WO.WaysOn.apart = apart
+check('10. a net near three pairs is asked once as the board stands, not once a pair', clear == (0, True) and len(asked_clear) == len(set(asked_clear)) > 0, (clear, asked_clear))
+check('10. ...and one shut in once more for each of them, without that one\'s copper', given == (1, False) and asked_given.count('STUB') == 1 + 3, (given, asked_given))
+check('10. ...and the nets whose own copper was taken up are asked anew', other == (1, False) and 'N' in asked_other[:5] and {'P', 'N'} <= set(asked_other[5:]) and 'WALL' not in asked_other[5:], (other, asked_other))
 
 # ---- 11: the pin R4.1 at (4, 14); its net has a pour on the other layer
 def round_(r, net=3):
@@ -396,6 +415,18 @@ gnd = [Via(4 + dx, 14 + dy, 0.45, 0.2, [F, B], 6) for dx, dy in ((0.9, 0), (-0.9
 check('11. the vias of its own net that a pair brings are no wall to it', Wz.cut_by(roomy, gnd) == [] and Wz.cut_by([], gnd) == [])
 
 
+both, off_ = ways(board(zones=[zone])), []
+off = WO.remove_net_obstacles_from_cache
+WO.remove_net_obstacles_from_cache = lambda on, entry: (off_.append((id(on), id(entry))), off(on, entry))[1]
+try:
+    got = both.cut_by(near, [])
+finally:
+    WO.remove_net_obstacles_from_cache = off
+grounds_ = [g for g in (both.stands, both.good) if 6 in g.laid]
+check('11. two of its pins asked: its copper is off each map once', len(both.near(near, [])) == 2 and grounds_ and all(off_.count((id(g.map), id(g.laid[6][1]))) <= 1 for g in grounds_) and any((id(g.map), id(g.laid[6][1])) in off_ for g in grounds_),
+      [off_.count((id(g.map), id(g.laid[6][1]))) for g in grounds_])
+
+
 def at_the_pin(segments):
     was, keep = board, globals()['board']
     globals()['board'] = lambda **kw: keep(zones=[zone], **kw)
@@ -420,6 +451,20 @@ check('11. ...its two nets go to the next route step as those of a pair with pad
       and 'the stretch of it round 1 pad(s)' in said and 'POURED at R4.1' in said, (st.diff_pair_single_ended_nets, st.pair_diagnostics, said))
 Wn = WO.WaysOn(st.pcb_data, st.config, st.net_obstacles_cache)
 check('11. ...and the pin has its way back, on the run\'s own maps too', Wn.cut_by([], []) == [] and all(len(Wn.apart(n_)) < 2 for n_ in Wn.pins if 'R4.1' in Wn.called(n_)))
+
+# ---- 12
+rnd = random.Random(5)
+pads_ = [(Pad(component_ref='P', pad_number=str(k), global_x=rnd.uniform(0, 30), global_y=rnd.uniform(0, 20), local_x=0, local_y=0, size_x=rnd.uniform(.2, 3), size_y=rnd.uniform(.2, 3),
+              shape=rnd.choice(('rect', 'circle', 'oval', 'roundrect')), layers=[F], net_id=1, net_name='', rect_rotation=rnd.choice((0, 0, 30))), [0]) for k in range(60)]
+many, same = types.SimpleNamespace(runs=[([(x / 2, 7.0) for x in range(60)], [0, 1])], pads=pads_), 0
+for step in (0.1, 0.05):
+    at = GridCoord(step)
+    for _ in range(12):
+        x, y, w_, h_ = rnd.uniform(-2, 30), rnd.uniform(-2, 20), rnd.uniform(.5, 9), rnd.uniform(.5, 9)
+        (i0, j0), (i1, j1) = at.to_grid(x, y), at.to_grid(x + w_, y + h_)
+        some, all_ = ([sorted(c for c in cs if i0 <= c[0] <= i1 and j0 <= c[1] <= j1) for cs in WO.WaysOn.cells(many, at, *box)] for box in (((x, y, x + w_, y + h_),), ()))
+        same += some == all_
+check('12. in a window of the board, the cells of a piece without the pads that do not reach into it: those of all its pads that lie there', same == 24, same)
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

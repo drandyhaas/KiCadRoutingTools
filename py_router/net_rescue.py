@@ -1236,7 +1236,7 @@ def _asked_before(pcb_data, window, net_id, config, net_clearances, how):
     whole, keep = _tap_window_key(window, pcb_data)
     poured = any(z.net_id == net_id for z in getattr(pcb_data, 'zones', None) or ())
     name = getattr(pcb_data.nets.get(net_id), 'name', '')
-    barred = [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if binds(ko, name)]
+    barred = [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if binds(ko, name) or name in ko.get('side', ())]
     try:
         what = marshal.dumps((whole, _pads_digest(window.pads_by_net, keep), _pads_digest(pcb_data.pads_by_net.get(net_id), keep),
                               _value_digest(barred, keep),
@@ -1247,6 +1247,13 @@ def _asked_before(pcb_data, window, net_id, config, net_clearances, how):
     except ValueError:              # (a value marshal cannot take)
         return None
     return hashlib.blake2b(what, digest_size=20).digest(), (keep, config)
+
+
+def _ran_out(result, cfg) -> bool:
+    """Whether a search found nothing because one side of it ran out of ground, not of steps: a search that comes to its budget from both sides has taken it
+    from either (single_ended_routing._probe_route_with_frontier_once). A way that was found and then refused is told as failed too, but with no cells
+    that closed it"""
+    return bool(result and result.get('failed') and (result.get('blocked_cells_forward') or result.get('blocked_cells_backward'))) and min(result.get(f'iterations_{side}', cfg.max_iterations) for side in ('forward', 'backward')) < cfg.max_iterations
 
 
 def _tally_search(stats, result):
@@ -1310,7 +1317,7 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     from obstacle_map import build_base_obstacle_map
     from plane_pad_tap import make_local_window
     from routing_config import GridCoord
-    from single_ended_routing import route_net_with_obstacles
+    from single_ended_routing import DYNAMIC_ITERATIONS_CEILING, route_net_with_obstacles
 
     d, ax, ay, bx, by = gap
     cx, cy, half, half_y, fine_grid = gap_window(gap, config, fit_gap)
@@ -1352,8 +1359,15 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     else:
         rungs = _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=fit_gap)
     searched = None     # the last rung whose search ran and kept nothing
-    for cfg in ticking(rungs):
-        if searched is not None and _repeats_search(searched, cfg, window, net_id):
+    # A GAP WITHOUT A WAY AT THE LAST RUNG'S SIZES HAS NONE AT ANY: each rung's track, clearance and via are no larger than those of the one before it, and
+    # in the same window on the same grid the last one's ground holds theirs. So it is asked right after the first, for as many steps as
+    # the window may have cells, to be told and not to end at a budget: where one side of its search ran out of ground, that is the
+    # answer. Else the others are asked in their order, and what it found stands last.
+    n, found = len(rungs), None
+    soon = n > 2 and len({r.grid_step for r in rungs}) == 1         # (a wide net's rungs may each have a grid of their own)
+    for i in ticking([0, n - 1, *range(1, n - 1)] if soon else range(n)):
+        cfg, ahead = rungs[i], soon and i == n - 1
+        if searched is not None and not ahead and _repeats_search(searched, cfg, window, net_id):
             continue    # (it would search the same graph to the same answer)
         # Rung 0 keeps the run's exact clearance semantics (incl. per-netclass
         # spacing). The neck-down rungs' whole point is spacing below nominal
@@ -1461,8 +1475,12 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         # where it reaches the window the rung routes in (the clone is per
         # attempt, so nothing needs clearing). The rung's grid is fine enough
         # that the board-wide band would cost about a minute per stamp.
+        # (And the ground near the other sides of an isolation barrier, at the
+        # run's own grid: at the finer one it is three million cells a window,
+        # two seconds a try, for a gap that nothing else closes.)
         stamp_keep_away(obstacles, cfg, pcb_data, net_id,
-                        window=window.board_info.board_bounds)
+                        window=window.board_info.board_bounds,
+                        near=window if cfg.grid_step > config.grid_step - 1e-9 else None)
         if lifted:
             cfg = _price_lifted(obstacles, cfg, net_id, lifted, window, pcb_data.__dict__.setdefault('_lifted_ground', _Kept()))
         # (each seed row's cell as the search's helpers will read it, before
@@ -1475,12 +1493,17 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
             blocked_rows = None
         # (island_first: only the path is read from a rung's search)
         tick()
-        result = route_net_with_obstacles(window, net_id, replace(cfg, island_first=True),
+        most = min(defaults.RESCUE_MAX_WINDOW_CELLS * len(cfg.layers), DYNAMIC_ITERATIONS_CEILING) if ahead else 0
+        asks = replace(cfg, island_first=True, max_iterations=max(cfg.max_iterations, most))
+        result = route_net_with_obstacles(window, net_id, asks,
                                           obstacles, bounds=bounds,
                                           sources_override=src_over,
                                           targets_override=tgt_over)
         _tally_search(stats, result)
-        searched = (cfg, src_over, tgt_over, blocked_rows, result)
+        if not ahead:
+            searched = (cfg, src_over, tgt_over, blocked_rows, result)
+        elif _ran_out(result, asks):
+            break
         if result and not result.get('failed'):
             if _result_escapes_window(result, window, cfg):
                 print(f"    rescue rung rejected: route escaped the window "
@@ -1488,7 +1511,12 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                 continue
             if _tie_band_rejects(pcb_data, net_id, cfg, result, 'rescue rung'):
                 continue
+            if ahead:
+                found = result, cfg
+                continue
             return result, cfg
+    if found:
+        return found
     if asked is not None and _held_against(pcb_data, net_id) == held:
         in_vain[asked[0]] = asked[1]
     return None, None
@@ -1675,7 +1703,7 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window, kept=None):
         rows = np.argwhere(via > 0)
         obstacles.set_stub_proximity_batch(np.column_stack(
             [rows[:, 0] + i0, rows[:, 1] + j0, via[tuple(rows.T)]]).astype(np.int32))
-    return replace(cfg, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
+    return replace(cfg, priced_ground=True, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
                    stub_proximity_cost=0)
 
 
@@ -4140,7 +4168,7 @@ def _attempt_net_at_geometry(pcb_data, net_id, cfg, net_clearances,
     add_same_net_via_clearance(obstacles, pcb_data, net_id, cfg)
     add_same_net_pad_drill_via_clearance(obstacles, pcb_data, net_id, cfg)
     # #1146: the keep-away band (a per-call clone; nothing to clear).
-    stamp_keep_away(obstacles, cfg, pcb_data, net_id)
+    stamp_keep_away(obstacles, cfg, pcb_data, net_id, near=pcb_data)
 
     edge_results = []
     failed_gaps = set()

@@ -102,8 +102,7 @@ def t_power_via_is_not_a_signal_via():
     assert return_via_coverage(b, 2.0, net_ids={g489.DSIG}).get('power_nets') == {}
 
     # The step: with the power via as the only via, it places nothing.
-    from routing_config import GridRouteConfig, GridCoord
-    from obstacle_map import build_base_obstacle_map
+    from routing_config import GridRouteConfig
     from add_gnd_vias import add_gnd_vias_to_existing_board
     e2e = _with_power_via(g489._board())
     e2e.zones = [Zone(net_id=nid, net_name=name, layer=lay,
@@ -113,9 +112,7 @@ def t_power_via_is_not_a_signal_via():
     cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], grid_step=0.1,
                           track_width=0.15, clearance=0.15, via_size=0.45,
                           via_drill=0.25, hole_to_hole_clearance=0.25)
-    placed = add_gnd_vias_to_existing_board(
-        e2e, '', 3.0, cfg, build_base_obstacle_map(e2e, cfg, []),
-        GridCoord(cfg.grid_step))
+    placed = add_gnd_vias_to_existing_board(e2e, '', 3.0, cfg)
     assert placed == [], f"a return via was placed for a power-rail via: {placed}"
     print("  PASS: a power-rail via is left out of the check, and the step places none for it")
 

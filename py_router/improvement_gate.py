@@ -239,6 +239,22 @@ def copper_item_key(item) -> tuple:
             tuple(item.layers or ()))
 
 
+def also_on(pcb, items, other, others) -> set:
+    """{id(item)} of ITEMS, tracks or vias of the board PCB, that are among OTHERS of the board OTHER as well (copper_item_key, the net by its
+    name): each of OTHERS stands for one. What a step on the finished board leaves as it is: the copper of the board the run was given."""
+    from collections import Counter
+
+    def key(board, item):
+        return board.nets[item.net_id].name if item.net_id in board.nets else '', copper_item_key(item)
+    left, out = Counter(key(other, i) for i in others), set()
+    for i in items:
+        k = key(pcb, i)
+        if left[k] > 0:
+            left[k] -= 1
+            out.add(id(i))
+    return out
+
+
 def tracks_along(segments, signature, net_name, tol: float = 0.001) -> set:
     """The ids of those `segments` that lie along a track of `signature` (a
     copper_signature) of their net and layer, for some length: that track's

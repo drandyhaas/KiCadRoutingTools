@@ -156,8 +156,7 @@ def run():
 
     # ------------------------------------ end-to-end: which net do vias land on?
     try:
-        from routing_config import GridRouteConfig, GridCoord
-        from obstacle_map import build_base_obstacle_map
+        from routing_config import GridRouteConfig
         from add_gnd_vias import add_gnd_vias_to_existing_board
     except Exception as e:                                   # pragma: no cover
         print(f"  (skipped placement check: {e})")
@@ -179,9 +178,7 @@ def run():
         cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], grid_step=0.1,
                               track_width=0.15, clearance=0.15, via_size=0.45,
                               via_drill=0.25, hole_to_hole_clearance=0.25)
-        coord = GridCoord(cfg.grid_step)
-        obstacles = build_base_obstacle_map(e2e, cfg, [])
-        placed = add_gnd_vias_to_existing_board(e2e, '', 3.0, cfg, obstacles, coord)
+        placed = add_gnd_vias_to_existing_board(e2e, '', 3.0, cfg)
         by_net = {}
         for v in placed:
             by_net.setdefault(v.net_id, 0)
@@ -195,8 +192,7 @@ def run():
         # Explicit pin: everything on GND, including the analog via.
         e2e2 = _poured(_board())
         e2e2.vias = list(e2e.vias)
-        pinned = add_gnd_vias_to_existing_board(
-            e2e2, 'GND', 3.0, cfg, build_base_obstacle_map(e2e2, cfg, []), coord)
+        pinned = add_gnd_vias_to_existing_board(e2e2, 'GND', 3.0, cfg)
         check(pinned and all(v.net_id == GND for v in pinned),
               f"an explicit net must pin every return via to it, got "
               f"{[v.net_id for v in pinned]}")

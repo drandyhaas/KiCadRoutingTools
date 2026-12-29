@@ -99,7 +99,7 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 
 **Cleanup & verification** — see [Utilities](docs/utilities.md)
 - Post-route copper cleanup reconciled against the connectivity model (no orphaned or ripped-and-not-restored copper), with gap-snap connectors
-- Every track at 0, 45 or 90 degrees, however short, and at the end the little stairs pulled out of them, of single tracks and of both tracks of a pair, square corners cut where there is room, and each track ended in the middle of its pad or via (`pull_straight.py`; a `route.py` run by hand ends with the same)
+- Every track at 0, 45 or 90 degrees, however short, and at the end the little stairs pulled out of them, of single tracks and of both tracks of a pair, square corners cut where there is room, lines moved off soldered pins they pass, and each track ended in the middle of its pad or via (`pull_straight.py`; a `route.py` run by hand ends with the same)
 - **KiCad-oracle reconnect** — routes the exact links KiCad's own DRC reports as unconnected
 - Checkers for DRC, connectivity, orphan stubs, copper hygiene (`check_weird.py`), and pad geometry
 
@@ -243,14 +243,10 @@ Every step it ran, with its log and board, is in `routed.kicad_pcb.autoroute/`
 of a net no order of routing can close what walls it in. See
 [`autoroute.py`](docs/utilities.md#deterministic-plan-router-autoroutepy). The
 plugin's **Auto › Autorouter** tab runs the same script on the open board. **Before you order a
-board it routed**, read [what it does not know](docs/utilities.md#deterministic-plan-router-autoroutepy):
-currents, isolated parts, high voltages and antennas are not told by the board file.
-Vias in pads are allowed by default. A `FAB NOTE` in the log lists them, and the board must be
-ordered with filled and capped vias. KRT sets that marking only on eligible new vias in a KiCad 10
-file. `--same-net-pad-clearance 0.1` (mm) asks the steps to keep vias off same-net SMD pads.
-[It has exceptions](docs/utilities.md#deterministic-plan-router-autoroutepy), so check the final
-copper and paste as well as the `FAB NOTE`s. In the plugin, untick **Allow via-in-pad** for the
-steps you run tab by tab; the Autorouter tab does not read that box.
+board it routed**, read [what to look at](docs/utilities.md#deterministic-plan-router-autoroutepy): how
+much current a line carries, and how high a voltage is, the board file seldom says.
+Vias in pads are allowed by default. `--same-net-pad-clearance 0.1` (mm) keeps them off same-net SMD pads,
+with [some exceptions](docs/utilities.md#deterministic-plan-router-autoroutepy).
 
 **Option D: A hand-built chain (the manual / expert path)**
 
@@ -452,7 +448,7 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
 **Fanout Tab:**
 - BGA fanout with exit margin, escape direction, differential pair support, and plane-net ball drops
 - Escape method: auto (channel router, under-pad retry), channel, under-pad for dense fully-populated BGAs (issue #122), or dog-bone — see [BGA Fanout](py_router/bga_fanout/README.md#escape-methods)
-- "Optimize decoupling cap placement" option (off by default) — after fanout, nudges decoupling caps off foreign-net fanout vias and toward same-net balls, each kept by the supply pin it serves — see [Decap Clearance Repair](docs/utilities.md#decap-clearance-repair-place_fanout_clearancepy)
+- "Optimize decoupling cap placement" option (off by default) — after fanout, moves the decoupling caps that stand on foreign fanout copper off it, each to the place that serves it best by the supply pin it serves; what stands clear stays — see [Decap Clearance Repair](docs/utilities.md#decap-clearance-repair-place_fanout_clearancepy)
 - QFN fanout with extension length, escape layer, and an under-pad (via-drop) escape; it fans the part out by `qfn_fanout`'s default method, `auto` -- the part's lattice on a board with inner copper layers, the stub fanout on one without (see [QFN Fanout](py_router/qfn_fanout/README.md#the-lattice-method---method-lattice))
 - **Lattice fanout** (experimental, off by default): ticked on the QFN panel, Fanout runs the [QFN lattice](awx/README.md#a-row-parts-lattice-qfn_latticepy-opt-in) (`awx/qfn_lattice.py`) for the selected part instead -- every lane of the part (the net selection is not used), with its *Partner parts* (a connector or another row part its nets go to, `--component` each), its own *Lattice escalation* (`off` by default, not the shared Escalation) and *Keep each decap's via room* (`--cap-room`), its sizes from the shared panel's override boxes (an unticked one is the board's Default net class). It runs as a **child process** on a snapshot of the open board with the CLI's own command line, so a GUI run and a terminal run of the same arguments are the same run (and, with `REDO_MANIFEST` set, the same `redo_commands.sh` line). It runs under KiCad's own Python, or the Bus tab's *Python* when that is set, probed first, and says why when that one cannot load it. When it ends the open board is made to match its output, as the Bus tab applies its step's: its tracks and vias (a via in solder declared Type VII), the net class `lattice_rung` its escalation declares, the design rules and records; the zones are refilled
 - Net selection for fanout operations
@@ -817,6 +813,8 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 | [Rust Router](rust_router/README.md) | Building and using the Rust A* module |
 | [Power Net Analysis](docs/power-nets.md) | Which nets are supplies, their track widths, what the tools do with power and ground on a whole board, AI analysis |
 | [What the Parts Are, on Record](docs/circuit-record.md) | What an agent found out of the board's parts and nets (antennas, crystals, switch nodes, hot pads ..), recorded so that every step reads it instead of a name |
+| [Crystals, Antennas and Quiet Ground](docs/crystals-and-antennas.md) | What the routing steps do by themselves for crystals, antennas, coils and filters, and why |
+| [Current-Sense Lines](docs/current-sense-lines.md) | How the lines by which a chip reads a current leave from the resistor's own pads, side by side, and stay apart from the load |
 | [Claude Skills](docs/claude-skills.md) | All eleven AI skills: placement and routing end to end, routing plans, power/high-speed/diff-pair analysis, stackup, plane mappings, failure diagnosis, board review, the 3D movie |
 | [Placement](py_placer/placement/README.md) | Placement by function: groups, one annealed objective, legality, the floorplan intent's grade |
 | [Integration Tests](tests/README.md) | Test scripts and performance benchmarks |
@@ -837,14 +835,28 @@ KiCadRoutingTools/
 │   ├── run_plan.py               # Run a GUI routing plan headless, through the real plugin dialog
 │   ├── autoroute.py              # Build a routing chain from the board itself and run it, no agent
 │   ├── supply_blocks.py          # Last steps: an area of an inner layer for each supply that lies in tracks
+│   ├── grow_vias.py              # Last steps: the small vias drawn as large as there is room, holes off the pads' edges
 │   ├── pull_straight.py          # Last steps: the stairs pulled out of the tracks, each end in the middle
 │   ├── match_lengths.py          # Last steps: the nets of a DDR memory, a fast pair or a length rule matched
 │   ├── switch_patches.py         # Last steps: patches of copper at a voltage converter and its coil
 │   ├── closing_grade.py          # The last word: what KiCad finds by the rules the board came with
-│   ├── pour_last.py              # Last steps: ground on every copper layer that has none
+│   ├── pour_last.py              # Last steps: ground on every copper layer that has none, and the next three
+│   ├── tab_patches.py            # Copper round each tab that leads heat out and lies on no ground
+│   ├── rail_pours.py             # A pour of its own beside a supply's tracks that stayed narrow
+│   ├── pad_vias.py               # More vias in hot pads and a supply's large ones, into the pours
+│   ├── ground_ties.py            # Last steps: vias that tie the ground of the layers, each where it gains something
+│   ├── via_places.py             # Where a via may stand, and how far apart those that tie a pour's layers together
+│   ├── finish_rules.py           # The rules a step on the finished board holds to, read off the board in one place
+│   ├── ground_finish.py          # Last steps: the ground as far off the other nets as leaves it whole, its pins by spokes
 │   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid
 │   ├── plan_together.py          # Whole routes for all nets of a run, before one is laid
+│   ├── held_first.py             # The short pieces of nets the plan holds first: a capacitor and its pin, a converter and its coil
+│   ├── converters.py             # Which nets, parts and pads are a converter's, and which pads get hot: the record first, else the circuit
 │   ├── mirror_pads.py            # Shared vias for chips back to back on both faces
+│   ├── sense_lines.py            # The lines by which a chip reads a current, laid first and held
+│   ├── circuit_record.py         # What an agent found out of the parts and nets, on record
+│   ├── high_voltage.py           # A net at a high voltage: its class, and how far the pours keep from it
+│   ├── crystals_and_antennas.py  # The crystals and antennas, and the ground other nets keep out of
 │   ├── add_rule_area.py          # Write a copper keep-out rule area onto a board
 │   ├── plane_io.py               # Plane I/O utilities (zone extraction, output writing)
 │   ├── plane_obstacle_builder.py # Obstacle map building for plane via placement
@@ -1165,7 +1177,8 @@ for `GridRouteConfig` fields. The tool-specific guides go deeper on their area:
 | `render_power.py` | A board's power components over its rails | [Utilities](docs/utilities.md#power-view-render_powerpy) |
 | `make_plan.py` / `run_plan.py` | Build a GUI routing plan from a recorded chain / run one headless | [Plans from the CLI](docs/claude-skills.md#plans-from-the-command-line) |
 | `autoroute.py` | Route a board end to end with no agent: a plane, fanout, decap, diff-pair and route chain built from the board itself; `--finish`: its last steps on a board routed another way | [Utilities](docs/utilities.md#deterministic-plan-router-autoroutepy) |
-| `supply_blocks.py`, `pull_straight.py`, `match_lengths.py`, `switch_patches.py`, `route.py --rails-only`, `pour_last.py` | Those last steps one by one | [Utilities](docs/utilities.md#its-last-steps-by-themselves), [Power and Ground](docs/power-nets.md#power-and-ground-on-a-whole-board), [Matched Lengths](docs/matched-lengths.md) |
+| `supply_blocks.py`, `grow_vias.py`, `pull_straight.py`, `match_lengths.py`, `switch_patches.py`, `route.py --rails-only`, `pour_last.py`, `ground_ties.py`, `ground_finish.py` | Those last steps one by one | [Utilities](docs/utilities.md#its-last-steps-by-themselves), [Power and Ground](docs/power-nets.md#power-and-ground-on-a-whole-board), [Matched Lengths](docs/matched-lengths.md) |
+| `high_voltage.py` | Gives a net at a high voltage a net class with the distance its voltage asks (`autoroute.py` does it by itself) | [Power and Ground](docs/power-nets.md#a-high-voltage) |
 
 ```bash
 # Full option list for any tool

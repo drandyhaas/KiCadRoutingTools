@@ -4,8 +4,8 @@
   python3 tests/test_622_pad_islands.py
 
 The whole route's geometry holds each lane to one side of every island. Pads -- of one part or of several -- closer on
-a shared layer than a lane can surely pass between (a track, a clearance and the router's corner buffer either side,
-and a grid step: 0.387 mm at a 0.127 track, 0.105 clearance and 0.025 grid) are one island; a part whole in an island
+a shared layer than a lane can surely pass between (a track, a clearance either side and a grid step: 0.362 mm at a
+0.127 track, 0.105 clearance and 0.025 grid) are one island; a part whole in an island
 is named by its reference, a part split between islands by its reference and its pads. On parts of its own this pins:
 
 1. an 0402 whose pads stand 0.42 mm apart is two islands ('C1:1', 'C1:2'); one whose pads stand 0.30 apart is one

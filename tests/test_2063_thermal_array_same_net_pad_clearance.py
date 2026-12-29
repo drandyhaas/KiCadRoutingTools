@@ -100,14 +100,14 @@ def _outline(pts):
                    for a, b in zip(pts, pts[1:] + pts[:1]))
 
 
-def board(paste, neighbour=False):
+def board(paste, neighbour=False, ep=EP):
     """U1: a GND exposed pad and one SIGB pin, with `paste` one of
     'none' (copper + mask only), 'panes' (four paste-only windowpanes that
     leave a cross of bare copper through the middle) or 'full' (the pad's
     own opening covers it). `neighbour` adds a second GND pad beside the
     exposed pad, inside reach of the array's edge column."""
     ep_layers = ['F.Cu', 'F.Mask'] + (['F.Paste'] if paste == 'full' else [])
-    pads = [_pad('17', 'GND', 0, 0, EP, EP, ep_layers),
+    pads = [_pad('17', 'GND', 0, 0, ep, ep, ep_layers),
             _pad('2', 'SIGB', 2.75, 1.5, 0.5, 0.5, ['F.Cu', 'F.Mask', 'F.Paste'])]
     if paste == 'panes':
         for sx in (-1, 1):
@@ -115,10 +115,10 @@ def board(paste, neighbour=False):
                 pads.append(_pad('', None, 1.05 * sx, 1.05 * sy, 0.9, 0.9,
                                  ['F.Paste']))
     if neighbour:
-        # 0.2 mm off the exposed pad's left edge: the array's left column
-        # sits a via radius inside that edge, so those vias would land 0.2 mm
-        # from the neighbour, inside its #581 keep-out.
-        pads.append(_pad('3', 'GND', -2.45, 0, 0.5, 0.5,
+        # 0.1 mm off the exposed pad's left edge: beside a pad of 3.2 mm the
+        # array's left column stands 1.2 mm from the middle, 0.2 mm from the
+        # neighbour, inside its #581 keep-out.
+        pads.append(_pad('3', 'GND', -ep / 2 - 0.35, 0, 0.5, 0.5,
                          ['F.Cu', 'F.Mask', 'F.Paste']))
     return (_HEAD
             + _fp('U1', UX, UY, pads, name='Package_DFN_QFN:QFN-16-1EP_4x4mm')
@@ -215,7 +215,8 @@ def main():
               'paste' in line, repr(line.strip()))
 
         print('D. the array still keeps off another same-net pad\'s keep-out')
-        on, _, pcb, gnd = plane(d, 'd_on', board('none', neighbour=True), SNPC)
+        n_a = len(plane(d, 'd_free', board('none', ep=3.2), SNPC)[0])
+        on, _, pcb, gnd = plane(d, 'd_on', board('none', neighbour=True, ep=3.2), SNPC)
         nb = next(p for p in pcb.footprints['U1'].pads if p.pad_number == '3')
         from check_drc import point_to_pad_distance
         near = [round(point_to_pad_distance(v.x, v.y, nb) - v.size / 2, 3)

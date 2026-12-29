@@ -269,6 +269,7 @@ def power_branch_ids(board, segments, power_names, input_file=None,
                 bool(getattr(x, 'graphic', False)))
     try:
         from power_paths import pads_without_current
+        from pour_last import before
         judged = pads_without_current(board, power_names, power_names,
                                       input_file=input_file)
         if not judged:
@@ -279,7 +280,7 @@ def power_branch_ids(board, segments, power_names, input_file=None,
             segs_by.setdefault(s.net_id, []).append(s)
         for v in board.vias:
             vias_by.setdefault(v.net_id, []).append(v)
-        for z in getattr(board, 'zones', None) or ():
+        for z in before(getattr(board, 'zones', None)):
             zones_by.setdefault(z.net_id, []).append(z)
         out = set()
         for name, nc in judged.items():
@@ -306,38 +307,16 @@ def power_branch_ids(board, segments, power_names, input_file=None,
         return set()
 
 
-def branch_segment_ids(net_id: int, segments, vias, pads, zones,
-                       noncurrent, copper_layers=None) -> Set[int]:
-    """id()s of the net's SEGMENTS that carry no current: copper whose every
-    path leads only to pads in ``noncurrent`` ({(ref, pad number)}, power_paths.
-    pads_without_current) -- the branch to a sense input, a divider, a pull-up.
-
-    The copper is read as a graph of where current can flow: a node where
-    track ends meet (on one layer, an end inside the other's end cap), at a
-    via (every layer it spans), at a pad (an end on its copper, a via barrel
-    on it, a pad overlapping it, or a track passing over it), and a track
-    that another track's end or a via meets mid-length is split there. A pour
-    joins the nodes where current enters or leaves it -- a via, a pad that
-    carries current, and a track's free end (a tap ending in the fill) --
-    inside its outline on its layer. It is credited by outline (a pour only
-    ever joins more), and never at a pad that carries no current nor where
-    one track simply continues into the next, so a branch laid across a pour
-    stays a branch.
-    Its bridges split it into 2-edge-connected pieces, which form a tree; a
-    piece holding a pad that carries current, or a pour, is an anchor, and
-    pieces that are no anchor and hang from the tree by at most one bridge are
-    pruned until none is left. A track whose every piece is pruned is a
-    branch. A loop is never pruned unless all of it leads nowhere, and copper
-    between two anchors never is.
-
-    Guard: the copper graph must join the pads at least as check_net_
-    connectivity's copper graph does. A join it missed would make the far
-    side look like a dead end, so otherwise nothing is called a branch."""
+def _current_tree(net_id, segments, vias, pads, zones, noncurrent, copper_layers=None):
+    """The graph branch_segment_ids describes, cut at its bridges: (the net's tracks, their edges [(node, node, track index)],
+    the piece a node is of (a function), the tree {piece: [(piece, edge index)]}, the pieces that are anchors, the piece of a
+    pad ('p', its index) or a pour ('z', its index), None where no track meets it) -- or None where the copper reads as
+    joining less than check_net_connectivity says"""
     import math as _math
     from collections import defaultdict
     segs = [s for s in segments if not getattr(s, 'graphic', False)]
-    if not segs or not noncurrent:
-        return set()
+    if not segs:
+        return None
     pads = list(pads)
     vias = list(vias)
     zones = [z for z in (zones or ()) if getattr(z, 'polygon', None)]
@@ -502,9 +481,9 @@ def branch_segment_ids(net_id: int, segments, vias, pads, zones,
         parent.clear()
         parent.update(tmp)
         if len(mine) > max(1, ref.get('num_components') or 1):
-            return set()
+            return None
     except Exception:                                            # noqa: BLE001
-        return set()
+        return None
     # Where a pour joins: vias, current pads, a track's free end
     incid = defaultdict(int)
     for a, b, _i in edges:
@@ -593,7 +572,46 @@ def branch_segment_ids(net_id: int, segments, vias, pads, zones,
         if bridge[k]:
             tree[pf(a)].append((pf(b), k))
             tree[pf(b)].append((pf(a), k))
-    pieces = {pf(a) for a in range(n)}
+
+    def at(key):
+        return pf(ids[find(key)]) if key in parent and find(key) in ids else None
+    return segs, E, pf, tree, anchors, at
+
+
+def branch_segment_ids(net_id: int, segments, vias, pads, zones,
+                       noncurrent, copper_layers=None) -> Set[int]:
+    """id()s of the net's SEGMENTS that carry no current: copper whose every
+    path leads only to pads in ``noncurrent`` ({(ref, pad number)}, power_paths.
+    pads_without_current) -- the branch to a sense input, a divider, a pull-up.
+
+    The copper is read as a graph of where current can flow: a node where
+    track ends meet (on one layer, an end inside the other's end cap), at a
+    via (every layer it spans), at a pad (an end on its copper, a via barrel
+    on it, a pad overlapping it, or a track passing over it), and a track
+    that another track's end or a via meets mid-length is split there. A pour
+    joins the nodes where current enters or leaves it -- a via, a pad that
+    carries current, and a track's free end (a tap ending in the fill) --
+    inside its outline on its layer. It is credited by outline (a pour only
+    ever joins more), and never at a pad that carries no current nor where
+    one track simply continues into the next, so a branch laid across a pour
+    stays a branch.
+    Its bridges split it into 2-edge-connected pieces, which form a tree; a
+    piece holding a pad that carries current, or a pour, is an anchor, and
+    pieces that are no anchor and hang from the tree by at most one bridge are
+    pruned until none is left. A track whose every piece is pruned is a
+    branch. A loop is never pruned unless all of it leads nowhere, and copper
+    between two anchors never is.
+
+    Guard: the copper graph must join the pads at least as check_net_
+    connectivity's copper graph does. A join it missed would make the far
+    side look like a dead end, so otherwise nothing is called a branch."""
+    if not noncurrent:
+        return set()
+    got = _current_tree(net_id, segments, vias, pads, zones, noncurrent, copper_layers)
+    if got is None:
+        return set()
+    segs, E, pf, tree, anchors, _at = got
+    pieces = {pf(a) for e in E for a in e[:2]}
     deg = {p_: len(tree.get(p_, ())) for p_ in pieces}
     pruned = set()
     dead = set()
@@ -625,6 +643,52 @@ def branch_segment_ids(net_id: int, segments, vias, pads, zones,
         if i not in spans and pf(a) not in pruned:
             live.add(i)
     return {id(segs[i]) for i in range(len(segs)) if i not in live}
+
+
+def segment_loads(net_id, segments, vias, pads, zones, takes, copper_layers=None):
+    """{id(track): mm}: HOW WIDE EACH TRACK OF A NET CAN BE OF USE. What comes along it enters the net by the pads on its one side
+    and leaves it by those on its other, so no more than the side that takes less. TAKES: {a pad's index in PADS: the mm it
+    takes}, one that is not in it takes none; a pour of the net takes any. A track of a ring has no two sides: there it is what
+    the widest way out of the ring takes, or all the others together where that is less. {} where the copper cannot be read"""
+    pads, zones = list(pads), [z for z in (zones or ()) if getattr(z, 'polygon', None)]
+    none = {(getattr(p, 'component_ref', None), getattr(p, 'pad_number', None)) for k, p in enumerate(pads) if k not in takes}
+    got = _current_tree(net_id, segments, vias, pads, zones, none, copper_layers)
+    if got is None:
+        return {}
+    segs, E, pf, tree, _anchors, at = got
+    here, any_ = {}, 1e6                            # {piece: what its own pads and pours take}
+    for key, mm in [(('p', k), mm) for k, mm in takes.items()] + [(('z', k), any_) for k in range(len(zones))]:
+        if at(key) is not None:
+            here.setdefault(at(key), []).append(mm)
+    up, order, below, whole = {}, [], {}, {}
+    for root in sorted({pf(a) for e in E for a in e[:2]}):
+        if root in up:
+            continue
+        up[root], start, todo = None, len(order), [root]
+        while todo:
+            p = todo.pop()
+            order.append(p)
+            for q, _k in tree.get(p, ()):
+                if q not in up:
+                    up[q] = p
+                    todo.append(q)
+        for p in reversed(order[start:]):
+            below[p] = sum(here.get(p, ())) + sum(below[q] for q, _k in tree.get(p, ()) if up[q] == p)
+        whole.update(dict.fromkeys(order[start:], below[root]))
+    out, inside = {}, {}
+    for a, b, i in E:
+        p, q = pf(a), pf(b)
+        if p != q:
+            child = q if up[q] == p else p
+            mm = min(below[child], whole[child] - below[child])
+        else:
+            ways = [*here.get(p, ()), *(below[c] for c, _k in tree.get(p, ()) if up[c] == p), whole[p] - below[p]]
+            mm = min(max(ways), whole[p] - max(ways))
+        # (a track that other copper meets on its way is as wide as its widest stretch asks. One that ends in the joint it begins
+        # in is no way: a neighbour's end lies over the first bit of the track. It speaks only where the track has no other)
+        into = inside if a == b else out
+        into[id(segs[i])] = max(into.get(id(segs[i]), 0.0), mm)
+    return {**inside, **out}
 
 
 def segment_identity(s, net_name):

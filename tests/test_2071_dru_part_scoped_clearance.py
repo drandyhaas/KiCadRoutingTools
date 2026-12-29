@@ -120,12 +120,12 @@ def summary(log):
 def copper_gap(board, part=PART):
     """The smallest copper-edge-to-pad-edge gap between NET's tracks and vias
     and `part`'s pads on a shared copper layer, measured on the board file."""
-    from design_rules import _pad_copper_geometry
+    from geometry_utils import pad_copper_geometry
     from net_queries import expand_pad_layers
     pcb = parse_kicad_pcb(run_utils.evidence(board, 'routed board'))
     nid = next(i for i, n in pcb.nets.items() if n.name == NET)
     copper = list(pcb.board_info.copper_layers)
-    pads = [(p, set(expand_pad_layers(list(p.layers), copper)), _pad_copper_geometry(p))
+    pads = [(p, set(expand_pad_layers(list(p.layers), copper)), pad_copper_geometry(p))
             for p in pcb.footprints[part].pads]
     best, n = float('inf'), 0
     for s in pcb.segments:

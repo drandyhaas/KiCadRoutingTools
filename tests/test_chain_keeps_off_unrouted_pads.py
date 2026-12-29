@@ -17,7 +17,8 @@ the straight way would pass 4.5 um too near.
      of a leg was refused at a net still to come, the shorter of the two maps'
      ways laid; not where the step does not route that net, which both maps
      hold alike; and where no order of the chain is laid, all of them once more
-     on the second map, laid where that asks for no more than two single lines.
+     on the second map. No leg is laid that asks for more than two single lines
+     and a change of layer do.
 
     python3 -X utf8 tests/test_chain_keeps_off_unrouted_pads.py
 """
@@ -93,11 +94,11 @@ def nearest(td, beside):
 
 def told(td, tag, answer, nets=NETS[1:], singly=None):
     """The step in this process, each search of a leg of CHAIN answered by ANSWER(the leg, whether the nets to come are held as the pair
-    needs, the way the search found), two single lines asking for SINGLY mm where given
+    needs, the way the search found), two single lines of a leg asking for SINGLY mm where given
     -> ([(leg, such a map)] in the order asked, CHAIN's outcome, mm of CHAIN's track)"""
     import diff_pair_multipoint as M
     real, asks, held = {n: getattr(M, n) for n in ('build_diff_pair_obstacles', 'route_diff_pair_with_obstacles', '_route_direct_coupled_middle',
-                                                   'two_single_lines_mm')}, [], []
+                                                   '_two_lines_mm')}, [], []
 
     def build(*a, **k):
         held.append(k.get('net_obstacles_cache') is None)
@@ -111,10 +112,10 @@ def told(td, tag, answer, nets=NETS[1:], singly=None):
     M.build_diff_pair_obstacles, M.route_diff_pair_with_obstacles, M._route_direct_coupled_middle = build, search, lambda *a, **k: None
     lines = []
 
-    def two(terminals):
-        lines.append(real['two_single_lines_mm'](terminals))
+    def two(term_a, term_b):
+        lines.append(real['_two_lines_mm'](term_a, term_b))
         return lines[-1] if singly is None else singly
-    M.two_single_lines_mm = two
+    M._two_lines_mm = two
     argv, out = asked(td, tag, 3.0, nets)
     was, sys.argv = sys.argv, argv
     said = io.StringIO()
@@ -168,10 +169,10 @@ def main():
         # Mutation: no second round of the orders -- the second leg asked on the first map alone, the pair deferred.
         check('where no order of the chain is laid, all once more on the second map', got[1] == 'coupled' and got[0][-2:] == [(first, True), (second, True)],
               f'{got[1]}, {got[0]}')
-        got = told(td, 'dear', on_the_second, singly=20.0)
-        # Mutation: a pair at any price -- 'coupled', its 26 mm where two single lines ask for 20.
-        check('...but not where the pair asks for more than two single lines', got[1] == 'deferred', got[1])
-        check('...which ask for twice the straight way, whatever the order tried', {round(mm, 6) for mm in got[3]} == {52.0}, got[3])
+        got = told(td, 'dear', on_the_second, singly=0.0)
+        # Mutation: a pair at any price -- 'coupled', its second leg's 16 mm where two single lines ask for none and a change of layer is 15.
+        check('...but not where a leg asks for more than two single lines and a change of layer', got[1] == 'deferred', got[1])
+        check('...which ask for the straight way from part to part', {round(mm, 6) for mm in got[3]} == {20.0, 32.0, 52.0}, got[3])
     print('FAILED ' + '; '.join(FAILS) if FAILS else 'ALL PASS')
     return 1 if FAILS else 0
 

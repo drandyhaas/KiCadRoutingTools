@@ -18,7 +18,17 @@ A pair is routed before the single nets, and no later step moves it. So the step
 
 ## Identifying Differential Pairs
 
-The router recognizes common differential pair naming conventions:
+Every step asks the same function which nets of a board are pairs: the pair step, the fan-outs, the bus step, the autorouter's plan, the checks and the plugin's tabs. What tells a pair, in this order:
+
+1. **The board's record.** The skill [`/identify-diff-pairs`](claude-skills.md#identify-diff-pairs) finds the pairs by the pins they go to, as the datasheets have them, and records them on the board ([the kind `pair`](circuit-record.md#the-kinds)). Then exactly those are pairs, whatever their nets are called.
+2. **Their names**, where nothing is recorded: the table below, less the nets that are [no pair for all their names](#no-pair-for-all-their-names).
+3. **A net class that holds nothing but pairs**, the P or N anywhere in the names (`IO_L10_P_35` and `IO_L10_N_35`): whoever made it has said so.
+4. **[Their names and their pins together](#pairs-by-names-and-pins)**, where the sign does not stand at the end of the names.
+5. **A clock or a strobe and its complement**: `CK` and `~{CK}`, or `CK0` and `CK#0`, between the same two parts.
+
+`python3 py_router/list_nets.py board.kicad_pcb --diff-pairs` shows what comes of it.
+
+The naming conventions:
 
 | Convention | Example P | Example N |
 |------------|-----------|-----------|
@@ -46,33 +56,27 @@ convention. For example `/CLK+` pairs with `/CLK-` but never with an unrelated
 boards that mix conventions (e.g. an LVDS input pair `CLK+`/`CLK-` alongside a
 single-ended inverted output `CLK_N`) from producing corrupted pairs.
 
-### Pairs by Their Pins, but Not by Their Names
+### Pairs by Names and Pins
 
-A pair whose names follow none of these conventions is routed as two single lines. Where
-the pins say that it is one, you are told, with labels that would make it one:
+`SSTXP1` and `SSTXN1`, `USBDP` and `USBDM`, or KiCad's own `Net-(J1-D+-PadA6)` and `Net-(J1-D--PadA7)` follow none of these conventions. They are a pair all the same where two pins of one part are called the two of a pair (`D+` / `D-`, `TXP` / `TXN`, a clock) and the names of the nets differ in one polarity sign. Names alone are no reason (`CMP_DP_1` and `CMP_DM_1` are the outputs of two comparators), nor are pins that can be many things, an FPGA's for instance. One with less than 3 mm to go is left out: it is too short to be laid as a pair.
 
-```
-WARNING: USBDP and USBDM go to the pins D+ and D- of J5, but their names make no pair of them, so each is routed as a single line; labelled USB_DP and USB_DN in the schematic they are one
-```
+KiCad's own router looks at the names alone. Where it does not see such a pair, `list_nets.py --diff-pairs` gives the labels by which it would.
 
-`route_diff.py` says it of the nets it is asked for, `list_nets.py --diff-pairs` and
-`autoroute.py` of the whole board. The plugin's Differential tab has a line for it under its
-list, **Not paired by name**, with the labels in the tooltip. Change the labels in the
-schematic, update the board from it, and the pair is routed like any other.
+KiCad's router also pairs `GP12` with `GN12` and `GPIO-P1` with `GPIO-N1`, where a number follows the sign directly. `list_nets.py --diff-pairs` lists such nets at its end, under "KiCad's own router pairs these by their names, route_diff.py does not". That is no statement about them: of 128 on seven boards the designers had drawn 72 as pairs. `/identify-diff-pairs` looks in the parts' datasheets which of them are, and for pairs that no name tells.
 
-A pair is named only where two pins of one part are called the two of a pair (`D+` / `D-`,
-`TXP` / `TXN`, a clock) and the names of their nets differ in one polarity sign. Names alone
-are no reason (`CMP_DP_1` and `CMP_DM_1` are the outputs of two comparators), nor are pins
-that can be many things, an FPGA's for instance. A pair with less than 3 mm to go is not named:
-it is too short to be laid as one.
+### No Pair, for All Their Names
 
-KiCad's own router reads names in another way: it also pairs `GP12` with `GN12` and
-`GPIO-P1` with `GPIO-N1`, where a number follows the sign directly. `list_nets.py
---diff-pairs` lists such nets at its end, under "KiCad's own router pairs these by their
-names, route_diff.py does not". That is no statement about them: of 128 on seven boards
-the designers had drawn 72 as pairs. The skill
-[`/identify-diff-pairs`](claude-skills.md#identify-diff-pairs) looks in the parts'
-datasheets which of them are, and for pairs that no name tells.
+A `+` and a `-` are how the poles of a supply are called as well. Laid as a pair, as narrow as a fast one and side by side, such lines carry their current badly or are held together for nothing. So two nets named as a pair are none where
+
+- a pin that is typed and called a supply's stands on them (`V+`, `VS-`, `VIN`),
+- a battery, a relay or a loudspeaker stands on them, or they are called a battery's (`BAT+`, `PACK-`, `CELL2+`),
+- they come from two numbered outputs of one driver (`OUT1` and `OUT2`): a motor's or a coil's winding; the driver of a pair names the side on its pins (`OUT+`, `TXP`),
+- a capacitor lies across the two and only one other part stands on them: a chip's own capacitor, of a charge pump for instance,
+- a resistor of an ohm and less joins the two: they are the two sides of one that a [current is measured by](current-sense-lines.md) (`IN+` and `IN-` of a supply),
+- their pins hold a level each: `VRP` / `VRN`, by which a bank of an FPGA calibrates its outputs, and `FBP` / `FBN`, by which a converter senses its own,
+- they are the two ends of a crystal.
+
+Each is named with its reason, by the lister, the pair step, the autorouter, and in the line below the list of the plugin's Differential tab. Its nets are routed as single lines, as wide as their class or their role asks. To have two such nets laid as a pair after all, name them (`--nets BAT+ BAT-`; a pattern such as `*` does not do), or put the board's pairs on record.
 
 ## Usage
 
@@ -100,7 +104,7 @@ python3 py_router/route_diff.py input.kicad_pcb output.kicad_pcb --nets "*lvds*"
     --layers F.Cu In1.Cu In2.Cu B.Cu
 ```
 
-Nets with _P/_N, -P/-N, P/N, or +/- suffixes will be paired automatically.
+The pairs among them are found [as above](#identifying-differential-pairs).
 
 A `--nets` (or positional) pattern token may list several patterns separated by
 commas, e.g. `--nets "/DVI_CK_P,/DVI_CK_N"`; the token is split so each pattern
@@ -208,7 +212,9 @@ routed as a **chain** of 2-point legs (`diff_pair_multipoint.py`):
    force a wrap-around leg).
 3. Legs are routed sequentially. A continuation leg leaves a shared terminal
    on the **opposite side** from the leg that arrived - the chain passes
-   "through" the pads. The forced side gets a connector corridor exemption in
+   "through" the pads. It sets out from the terminal's own pads, or from the end of
+   a fan-out stub that stood on them before the chain, never from copper the chain
+   has laid. The forced side gets a connector corridor exemption in
    the obstacle map (own pads AND the previous leg's tracks). So the leg that comes
    to a terminal in the middle is asked first for the side away from the next one,
    and where P and N would arrive the wrong way round there, from the other side of
@@ -227,10 +233,23 @@ routed as a **chain** of 2-point legs (`diff_pair_multipoint.py`):
    constraints depend on routing order, so a reversed chain can succeed
    where the forward one wraps itself into a corner. If none is laid and a way was
    refused as in 3, all are tried once more on the maps that hold the nets still to
-   come as the pair needs; such a chain is laid only where it asks for no more than
-   two single lines would (their straight way twice; of the pair's way a mm counts
-   twice where its lines do not run side by side).
-6. If no chain finds a way, not even after the stub switch below, and the
+   come as the pair needs. A leg that takes a long way round ends its order too: one that
+   asks for more than 1.25 times the track of two single lines straight from pad to
+   pad, and at least 3 mm more for either line, a mm where its two lines run side by
+   side counting once for both (the measure by which `match_lengths.py` names a line
+   that took a long way round). Where no order does better, the least dear of these ways
+   is laid all the same, unless it asks for more than a change of layer costs, a via a
+   line, on top of the two single lines: they pay that too where something stands in
+   their way.
+   If no order is laid whole, one that lacks a leg shorter than what was laid of it
+   is laid without it. The next route step joins that leg by single lines, as it does
+   one that is electrically short:
+
+   ```
+   Leg 2 as a hybrid asks for 52.3 mm, two single lines for 6.2: not laid
+   Leg 2 left to single lines (could not route)
+   ```
+6. If no chain finds a way, or none for one of its legs, not even after the stub switch below, and the
    failing leg is shut in (its search ended for want of room next to one of its
    ends, not of steps), the pair is asked for once more when every pair of the run
    has had its turn (`make_room`): as the board stands then, and if it is still
@@ -240,8 +259,9 @@ routed as a **chain** of 2-point legs (`diff_pair_multipoint.py`):
    turn). Laid again, it pays no price for ground that nets have contested: no
    other net of the exchange is to come. Both or
    neither: all is put back where one of them has no way, or where their ways
-   together ask for more than before, measured as in 5; the pair that would be
-   left counts as two single lines. Up to `--max-ripup` pairs are taken up
+   together ask for more than before, a mm counting twice where the lines do not run
+   side by side; the pair, or the leg, that would be left counts as two single
+   lines. Up to `--max-ripup` pairs are taken up
    for one:
 
    ```

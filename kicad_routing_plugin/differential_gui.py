@@ -41,7 +41,7 @@ def parse_diff_pairs_result(value):
       confirm: pair base names verified as differential by pin function
       reject:  base names that name-matching paired but are NOT differential
       custom:  P|N net-name pairs found by pin function that don't follow
-               P/N naming conventions (not yet representable in the GUI)
+               P/N naming conventions
     e.g. 'confirm:/CLK,/DATA;reject:/FOO;custom:/TXP|/TXN'
 
     Returns (dict with confirm/reject/custom lists, notes).
@@ -151,10 +151,10 @@ class DiffPairSelectionPanel(wx.Panel):
         self.pair_list.Bind(wx.EVT_KEY_DOWN, self._on_list_key)
         sizer.Add(self.pair_list, 1, wx.EXPAND | wx.ALL, 5)
 
-        # The pairs by their pins that the list does not have, for their names make none
-        self.near_miss_line = wx.StaticText(self, style=wx.ST_ELLIPSIZE_END)
-        self.near_miss_line.SetMinSize((1, -1))     # (the width is the list's)
-        sizer.Add(self.near_miss_line, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+        # The couples of nets that the list does not have, for they are no pair for all their names
+        self.no_pair_line = wx.StaticText(self, style=wx.ST_ELLIPSIZE_END)
+        self.no_pair_line.SetMinSize((1, -1))       # (the width is the list's)
+        sizer.Add(self.no_pair_line, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
 
         # Select/Unselect buttons
         btn_sizer = wx.BoxSizer(wx.HORIZONTAL)
@@ -180,15 +180,16 @@ class DiffPairSelectionPanel(wx.Panel):
 
     def _load_diff_pairs(self):
         """Load all differential pairs from PCB data."""
-        from net_queries import find_differential_pairs, near_miss_diff_pairs, near_miss_text
+        from board_pairs import board_pairs
+        from net_queries import find_differential_pairs
 
         # Find all differential pairs
         diff_pairs = find_differential_pairs(self.pcb_data, ['*'])
-        missed = near_miss_diff_pairs(self.pcb_data)
+        none = board_pairs(self.pcb_data).none
         leaf = lambda name: name.rsplit("/", 1)[-1]                              # noqa: E731
-        self.near_miss_line.SetLabelText("Not paired by name: " + ", ".join(f"{leaf(m['p'])} / {leaf(m['n'])}" for m in missed))
-        self.near_miss_line.SetToolTip("\n".join(map(near_miss_text, missed)))
-        self.near_miss_line.Show(bool(missed))
+        self.no_pair_line.SetLabelText("No pair, for all their names: " + ", ".join(f"{leaf(q.p)} / {leaf(q.n)}" for q in none))
+        self.no_pair_line.SetToolTip("\n".join(f"{q.p} / {q.n}: {q.why}" for q in none))
+        self.no_pair_line.Show(bool(none))
 
         self.all_pairs = []
         for base_name, pair in diff_pairs.items():
@@ -831,23 +832,26 @@ class DifferentialTab(wx.Panel):
             self._apply_diff_pairs_recommendation(value)
 
     def _apply_diff_pairs_recommendation(self, value):
-        """Check confirmed pairs, uncheck rejected ones, report the rest."""
+        """Put the board's pairs on record as the AI found them, check the
+        confirmed ones, uncheck the rejected ones, report the rest."""
         parsed, notes = parse_diff_pairs_result(value)
         for note in notes:
             if self.append_log:
                 self.append_log(f"AI: {note}\n")
+        before = {base for _display, base, _p, _n in self.pair_panel.all_pairs}
+        custom = self._record_pairs(parsed)
 
         display_by_base = {base: display for display, base, _p, _n
                            in self.pair_panel.all_pairs}
-        confirmed = [b for b in parsed["confirm"] if b in display_by_base]
-        rejected = [b for b in parsed["reject"] if b in display_by_base]
+        confirmed = [b for b in parsed["confirm"] + custom if b in display_by_base]
+        rejected = [b for b in parsed["reject"] if b in before]
         unknown = [b for b in parsed["confirm"] + parsed["reject"]
-                   if b not in display_by_base]
+                   if b not in before]
 
         for base in confirmed:
             self.pair_panel._checked_pairs.add(display_by_base[base])
         for base in rejected:
-            self.pair_panel._checked_pairs.discard(display_by_base[base])
+            self.pair_panel._checked_pairs.discard(f"{base}_P/N")
         if confirmed or rejected:
             self.pair_panel._update_pair_list(sync_from_visible=False)
 
@@ -855,20 +859,35 @@ class DifferentialTab(wx.Panel):
             if confirmed:
                 self.append_log(f"AI confirmed diff pairs: {', '.join(confirmed)}\n")
             if rejected:
-                self.append_log("AI flagged as NOT differential (unchecked): "
+                self.append_log("AI flagged as NOT differential: "
                                 f"{', '.join(rejected)}\n")
             if unknown:
                 self.append_log(f"AI named pairs not in the list (ignored): "
                                 f"{', '.join(unknown)}\n")
-            if parsed["custom"]:
-                pairs_str = ", ".join(f"{p}/{n}" for p, n in parsed["custom"])
-                self.append_log(
-                    f"AI found pairs with unconventional names: {pairs_str} - "
-                    "the GUI and router pair nets by P/N naming, so these can't be "
-                    "routed as pairs yet (rename the nets, or see the explicit-pair "
-                    "support issue)\n")
             if not any([confirmed, rejected, unknown, parsed["custom"]]):
                 self.append_log(f"AI: no usable diff-pair findings in {value!r}\n")
+
+    def _record_pairs(self, parsed):
+        """Record on the open board which of its nets are pairs: the list's,
+        less those the AI rejected, and those it found whose names make none
+        (PARSED["custom"]). Every step takes exactly these for the pairs then.
+        -> what those are called in the list, which is read anew"""
+        from circuit_record import NONE
+        from .gui_utils import record_circuit
+        if not (parsed["confirm"] or parsed["reject"] or parsed["custom"]):
+            return []
+        nets = self.pcb_data.nets
+        rows = {(nets[p].name, nets[n].name): "named as a pair" + (", and so are its pins" if base in parsed["confirm"] else "")
+                for _shown, base, p, n in self.pair_panel.all_pairs if base not in parsed["reject"]}
+        rows.update({two: "the pins they go to, by the datasheet" for two in parsed["custom"]})
+        kinds = {'pair': [{'nets': list(two), 'why': why} for two, why in sorted(rows.items())]
+                 or {NONE: 'none of the nets named as a pair is one by its pins'}}
+        log = lambda said: self.append_log(f"AI: {said}\n") if self.append_log else None      # noqa: E731
+        if not record_circuit(self.board_filename, kinds, self.pcb_data, 'identify-diff-pairs', log):
+            return []
+        self.pair_panel._load_diff_pairs()
+        ids = {two: tuple(next((i for i, net in nets.items() if net.name == name), None) for name in two) for two in parsed["custom"]}
+        return [base for _shown, base, p, n in self.pair_panel.all_pairs if (p, n) in ids.values()]
 
     def _on_cancel_or_close(self, event):
         """Handle cancel/close button - cancel if routing, otherwise close dialog."""
@@ -1023,7 +1042,7 @@ class DifferentialTab(wx.Panel):
             _diff_clearance = config.get('clearance', defaults.CLEARANCE)
             net_clearances = {}
             try:
-                from .fanout_gui import _get_net_classes_from_board
+                from .fanout_gui import _ordinary_clearance, _get_net_classes_from_board
                 from .swig_gui import _get_netclass_parameters
                 all_net_to_class, all_class_names = _get_net_classes_from_board()
                 class_clearance_cache = {}
@@ -1046,7 +1065,7 @@ class DifferentialTab(wx.Panel):
                     net_clearances = cap_net_clearances(
                         net_clearances, config['clearance_ceiling'],
                         net_names={n.net_id: n.name for n in self.pcb_data.nets.values()},
-                        class_of=all_net_to_class)
+                        class_of=all_net_to_class, ordinary=_ordinary_clearance())
             except Exception as e:
                 print(f"Warning: Could not get net class clearances: {e}")
                 net_clearances = None

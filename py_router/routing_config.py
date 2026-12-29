@@ -3,6 +3,7 @@ Configuration classes and coordinate utilities for PCB routing.
 """
 from __future__ import annotations
 
+import copy
 import math
 from typing import List, Optional, Tuple, Dict, FrozenSet
 from dataclasses import dataclass, field
@@ -229,6 +230,9 @@ class GridRouteConfig:
     # rescue on its rungs' route calls; never on a search whose frontier
     # feeds rip-up.
     island_first: bool = False
+    # ...a search over the ground of routes that is only priced (net_rescue._price_lifted): there is nearly always a way, so the
+    # whole search from the first side is asked after the cheapest turns, not after all of them once more.
+    priced_ground: bool = False
     turn_cost: int = 1000  # Penalty for direction changes (encourages straighter paths)
     # BGA exclusion zones (auto-detected from PCB) - vias blocked inside these areas
     bga_exclusion_zones: List[Tuple[float, float, float, float]] = field(default_factory=list)
@@ -489,6 +493,9 @@ class GridRouteConfig:
     # be SMALLER than the global track_width (a narrower class), floored at the fab
     # minimum by the caller. Lower priority than a manual power_net_widths override.
     net_track_widths: Dict[int, float] = field(default_factory=dict)  # net_id -> width in mm
+    # The lines of antennas among them (crystals_and_antennas.ask_feed_widths): drawn that wide up to their pads, where the
+    # copper beside them allows it (rail_widths.widen_rails); no pad caps them, as one does a supply's track
+    feed_nets: frozenset = frozenset()
     # Netclass-declared widths as ESCALATION FLOORS only (2026-08-06): loaded
     # even when an explicit --track-width suppresses net_track_widths, so the
     # rescue/terminal ladders may march to min(nominal, fab_track, netclass
@@ -529,14 +536,18 @@ class GridRouteConfig:
     # maps price every foreign/in-run obstacle at obstacle_clearance() below.
     # Auto-read from the .kicad_pro netclasses by route.py/route_diff.py (or
     # supplied via --net-clearances); the GUI derives it from the live board.
-    # net_clearance_floor is the routing-side floor (max clearance among the nets
-    # being routed in THIS call, >= config.clearance); set at run start. An empty
+    # net_clearance_floor is the routing-side floor, >= config.clearance, set at
+    # run start: the max clearance among the nets being routed in THIS call, or,
+    # classes_net_by_net, the least: the maps the nets of the call share hold what
+    # each of them keeps, and a net whose class asks more has the rest closed to it
+    # while it routes (net_keepouts.block, obstacle_cache.class_rest). An empty
     # map + None floor reproduces plain config.clearance behaviour exactly.
     # This also subsumes #326 B5: a net's OWN copper is stamped at
     # obstacle_clearance() = max(floor, its class), so every same-run sibling keeps
     # at least the class spacing to it (get_net_clearance() is the #326-only view).
     net_clearances: Dict[int, float] = field(default_factory=dict)
     net_clearance_floor: Optional[float] = None
+    classes_net_by_net: bool = False
     # The pairs other nets are timed to, a memory's strobes and clocks: {either net: (how many others, mm of the longest straight way in
     # the group)}, match_lengths.timed_pairs. route_diff_pair_with_obstacles weighs such a pair's way with what it makes of the others.
     timed_pairs: Dict[int, Tuple[int, float]] = field(default_factory=dict)
@@ -901,9 +912,20 @@ class GridRouteConfig:
         or ``other_via`` (an existing via, whose own hole the new via's copper
         is held off the same way) is given, each read as the item it is.
         0.0 with no such rule. And what two vias keep more than a via and a
-        track where the board leaves its vias open (mask_openings.OpenVias)."""
+        track where the board leaves its vias open (mask_openings.OpenVias).
+        And Board Setup's own copper-to-hole distance, where this copper is
+        graded at it as it stands (``via_hole_clearance``): the narrower of
+        the two rings in question leaves its hole that much too near."""
         asked = self.scoped_clearance.sc.open_vias if self.scoped_clearance is not None and other_via is not None else None
         extra = max(0.0, asked.via - clearance) if asked is not None else 0.0
+        if self.via_hole_clearance > 0.0:
+            ring = self.via_size - self.via_drill
+            its = getattr(other_via, 'drill', 0.0) or 0.0 if other_via is not None else 0.0
+            if its > 0.0:
+                ring = min(ring, (getattr(other_via, 'size', 0.0) or self.via_size) - its)
+            elif pad is not None and pad.drill and pad.pad_type != 'np_thru_hole':
+                ring = min(ring, max(0.0, min(pad.size_x, pad.size_y) - pad.drill))
+            extra = max(extra, self.via_hole_clearance - ring / 2.0 - clearance)
         if self.hole_rules is None:
             return extra
         from hole_rule_routing import via_hole_extra
@@ -1011,19 +1033,35 @@ class GridRouteConfig:
             return default
         return self.scoped_stamp(nid, getattr(pad, 'pad_type', None) or 'smd', default)
 
-    def set_net_clearances(self, net_clearances, routed_net_ids) -> None:
+    def set_net_clearances(self, net_clearances, routed_net_ids, net_by_net: bool = False) -> None:
         """Install the cross-class clearance map and compute the routing-side
         floor over the nets being routed in this call. Inert (floor == clearance)
         when the map is empty. Restricting the floor to the ROUTED nets keeps a
         foreign class from inflating it (which would over-block every routed
-        net)."""
+        net). ``net_by_net``: the call routes every net through the entries that
+        close to it what its own class asks more (net_keepouts.stamp), so its
+        shared maps hold the least of them. At the most, one net of a class of
+        0.75 mm in the call kept every other 0.75 mm from all copper."""
         self.net_clearances = dict(net_clearances) if net_clearances else {}
-        if self.net_clearances and routed_net_ids:
-            routed = [self.net_clearances[nid] for nid in routed_net_ids
-                      if nid in self.net_clearances]
-            self.net_clearance_floor = max([self.clearance] + routed)
-        else:
-            self.net_clearance_floor = self.clearance
+        self.classes_net_by_net = net_by_net
+        self.net_clearance_floor = self.clearance if not self.net_clearances else self.routed_floor(routed_net_ids, self.net_clearances)
+
+    def routed_floor(self, net_ids, net_clearances) -> float:
+        """The clearance a map for the nets ``net_ids`` holds round other copper:
+        the most their classes ask, or (`classes_net_by_net`) the least."""
+        own = [max(self.clearance, net_clearances.get(nid, self.clearance)) for nid in net_ids]
+        return (min if self.classes_net_by_net else max)(own, default=self.clearance)
+
+    def for_nets(self, net_ids) -> 'GridRouteConfig':
+        """These settings as the nets ``net_ids`` are routed by, priced at what
+        their own classes ask: a copy, or the settings themselves where the
+        maps the run shares hold that already."""
+        own = max((self.net_clearances.get(nid, self.clearance) for nid in net_ids), default=self.clearance)
+        if own <= (self.clearance if self.net_clearance_floor is None else self.net_clearance_floor) + 1e-9:
+            return self
+        cfg = copy.copy(self)
+        cfg.net_clearance_floor, cfg.run_config = own, self.run_config or self
+        return cfg
 
     # ---- KiCad's pairwise clearance, for admit/refuse verdicts (#1136) -----
     #

@@ -189,9 +189,14 @@ def main():
               f'{len(names)} stub(s)')
         # The same property read off the copper alone, whatever the run says:
         # a new segment whose copper reaches a same-net pad of ANOTHER part
-        # ends in contact with that pad (nothing runs on past it).
+        # ends in contact with that pad (nothing runs on past it). A crystal's
+        # line, laid whole before the stubs, goes from pad to pad of its net.
+        from lines_first import lines_of
+        whole = set(lines_of(pcb.footprints['U102'], pcb))
         past = []
         for s in new:
+            if s.net_id in whole:
+                continue
             for p in pcb.pads_by_net.get(s.net_id, []):
                 if p.component_ref == 'U102' or (
                         not (p.drill and p.drill > 0) and s.layer not in p.layers):

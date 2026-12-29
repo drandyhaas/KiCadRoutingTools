@@ -145,11 +145,21 @@ class SpatialIndex:
 
 
 class SegmentIndex:
-    """Grid-based spatial index for segments."""
+    """Grid-based spatial index for segments.
 
-    def __init__(self, cell_size: float = 1.0):
+    A SLANTED TRACK STANDS IN THE CELLS ITS LINE GOES THROUGH, not in all of
+    the box round it: one of 40 mm at 45 degrees was put into thousands, and a
+    net's index was the most of its connectivity check. What a point reaches
+    has a cell among those round the point's own, for its reach is less than a
+    cell's width. `boxes`: every cell of the box, for whoever asks in which
+    order the boxes come to share them."""
+
+    def __init__(self, cell_size: float = 1.0, boxes: bool = False):
         self.cell_size = cell_size
+        self.boxes = boxes
         self.grid = defaultdict(list)  # (gx, gy, layer) -> list of (seg, seg_start_id)
+        self.first = {}         # id(seg) -> the lowest cell of its box, and the how manieth it is
+        self.slanted = set()    # id(seg) of those that stand in the cells of their line alone
 
     def _cells_for_segment(self, seg) -> List[Tuple[int, int]]:
         """Return all grid cells that a segment passes through."""
@@ -170,11 +180,25 @@ class SegmentIndex:
             x1, x2 = x2, x1
         if y1 > y2:
             y1, y2 = y2, y1
+        gx1, gx2 = int(x1 // cs), int(x2 // cs) + 1
         gy1, gy2 = int(y1 // cs), int(y2 // cs) + 1
         layer = seg.layer
         grid = self.grid
         item = (seg, seg_start_id)
-        for gx in range(int(x1 // cs), int(x2 // cs) + 1):
+        self.first[id(seg)] = gx1, gy1, len(self.first)
+        if gx2 - gx1 > 3 and gy2 - gy1 > 3 and not self.boxes:
+            # (the line's cells column by column, a hundredth of a cell wider for the rounding)
+            self.slanted.add(id(seg))
+            up = (seg.end_y - seg.start_y) / (seg.end_x - seg.start_x)
+            for gx in range(gx1, gx2):
+                a = seg.start_y + ((gx - 0.01) * cs - seg.start_x) * up
+                b = seg.start_y + ((gx + 1.01) * cs - seg.start_x) * up
+                if a > b:
+                    a, b = b, a
+                for gy in range(max(gy1, int((a - 0.01 * cs) // cs)), min(gy2, int((b + 0.01 * cs) // cs) + 1)):
+                    grid[(gx, gy, layer)].append(item)
+            return
+        for gx in range(gx1, gx2):
             for gy in range(gy1, gy2):
                 grid[(gx, gy, layer)].append(item)
 
@@ -188,7 +212,8 @@ class SegmentIndex:
         proximity tests whose tolerance (a track width) can cross a cell
         edge. `radius` widens the ring: a big via's barrel credit reaches
         (via_size + track_width)/2, which exceeds one 1.0mm cell (the
-        silent-miss review finding)."""
+        silent-miss review finding). They come in the order in which their
+        boxes do, cell by cell: the first joint made names a part."""
         gx, gy = int(x // self.cell_size), int(y // self.cell_size)
         r = 1
         if radius is not None and radius > self.cell_size:
@@ -208,6 +233,11 @@ class SegmentIndex:
                     if k not in seen:
                         add(k)
                         app(item)
+        if self.slanted and len(out) > 1 and not self.slanted.isdisjoint(seen):
+            def place(item, first=self.first, x0=gx - r, y0=gy - r):
+                x1, y1, n = first[id(item[0])]
+                return x1 if x1 > x0 else x0, y1 if y1 > y0 else y0, n
+            out.sort(key=place)
         return out
 
 
@@ -1898,20 +1928,33 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     # one case left. A crossing point lies in a cell both tracks index, so
     # pairs sharing a cell suffice; a cell whose tracks already share one
     # component costs one find() per track.
-    for _cell_items in seg_index.grid.values():
-        if len(_cell_items) < 2:
-            continue
-        _roots = [uf.find(_sid) for _s, _sid in _cell_items]
-        if len(set(_roots)) < 2:
-            continue
-        for _i in range(len(_cell_items) - 1):
-            _sa, _ida = _cell_items[_i]
-            for _sb, _idb in _cell_items[_i + 1:]:
-                if uf.find(_ida) == uf.find(_idb):
-                    continue
-                if segments_intersect(_sa.start_x, _sa.start_y, _sa.end_x, _sa.end_y,
-                                      _sb.start_x, _sb.start_y, _sb.end_x, _sb.end_y):
-                    _union(_ida, _idb)
+    def _join_crossings(index, only_look):
+        for _cell_items in index.grid.values():
+            if len(_cell_items) < 2:
+                continue
+            _roots = [uf.find(_sid) for _s, _sid in _cell_items]
+            if len(set(_roots)) < 2:
+                continue
+            for _i in range(len(_cell_items) - 1):
+                _sa, _ida = _cell_items[_i]
+                for _sb, _idb in _cell_items[_i + 1:]:
+                    if uf.find(_ida) == uf.find(_idb):
+                        continue
+                    if segments_intersect(_sa.start_x, _sa.start_y, _sa.end_x, _sa.end_y,
+                                          _sb.start_x, _sb.start_y, _sb.end_x, _sb.end_y):
+                        if only_look:
+                            return True
+                        _union(_ida, _idb)
+        return False
+    if not seg_index.slanted:
+        _join_crossings(seg_index, only_look=False)
+    elif _join_crossings(seg_index, only_look=True):
+        # (some cross, which is rare: they are joined in the order in which the boxes round them share cells)
+        _boxed = SegmentIndex(cell_size=seg_index.cell_size, boxes=True)
+        for seg_idx, seg in enumerate(strokes):
+            if seg is not None:
+                _boxed.add(seg, seg_idx * 2)
+        _join_crossings(_boxed, only_look=False)
 
     # A FILLED board-level graphic conducts across its whole interior (KiCad
     # 10, `conducting_stroke`): a pad, via or track end inside it joins it
@@ -2860,7 +2903,7 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
         try:
             from kicad_oracle import find_kicad_cli, kicad_unconnected
             _cli = find_kicad_cli()
-            _links = kicad_unconnected(pcb_file, _cli) if _cli else None
+            _links = kicad_unconnected(pcb_file, _cli, count_first=True) if _cli else None
             if _links is None:
                 # kicad_unconnected() returns None for a missing CLI, a DRC
                 # timeout (ORACLE_DRC_TIMEOUT 240s), a bad return code, or

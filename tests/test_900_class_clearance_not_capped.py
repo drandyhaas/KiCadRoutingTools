@@ -49,7 +49,8 @@ SCRIPT = os.path.join(ROOT, 'py_router', 'fix_kicad_drc_settings.py')
 OVERRIDE = 0.0508        # the 2 mil OLIMEX library override from run 25
 ROUTED = 0.15            # what the brief asked for
 STOCK = 0.2              # the class / rule the board ships with
-WIDE = dict(DEFAULT_CLASS, name='Wide', clearance=0.4)
+# (it asks no more than the board's ordinary nets: a class that does is never clamped, fab_tiers.asks_more)
+WIDE = dict(DEFAULT_CLASS, name='Wide', clearance=STOCK)
 
 fails = []
 
@@ -113,7 +114,7 @@ def test_the_fixture_is_on_the_branch():
         check('the staged project starts at the stock floor/classes',
               near(rules.get('min_clearance'), STOCK)
               and near(classes['Default']['clearance'], STOCK)
-              and near(classes['Wide']['clearance'], 0.4))
+              and near(classes['Wide']['clearance'], STOCK))
         # A guard on this file's own constants, not on product code: it can
         # only fail if someone edits them, and it is here so that editing them
         # into a non-discriminating order is loud. Not evidence of anything.

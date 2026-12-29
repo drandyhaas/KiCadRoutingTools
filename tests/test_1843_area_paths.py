@@ -86,6 +86,8 @@ REGISTRY = {
     'obstacle_cache.py:open_overlaid_cells': ('exempt', 'takes off rows the build or precompute_net_obstacles composed'),
     'plane_pad_tap.py:SharedViaMaps._sync': ('exempt', 'rows from precompute_via_placement_obstacles, composed'),
     'plane_pad_tap.py:SharedViaMaps.get': ('exempt', 'rows from precompute_via_placement_obstacles, composed'),
+    'sense_lines.py:_lifted': ('exempt', 'own-pad lift of composed rows; the map is build_base_obstacle_map'),
+    'sense_lines.py:_closed': ('exempt', "the ground its own net is poured over, closed to a line: no clearance"),
     'obstacle_map.py:_StaticStampProxy.add_blocked_cell': ('exempt', 'proxy plumbing'),
     'obstacle_map.py:_StaticStampProxy.add_blocked_via': ('exempt', 'proxy plumbing'),
     'obstacle_map.py:_StaticStampProxy.add_blocked_cells_batch': ('exempt', 'proxy plumbing'),

@@ -141,8 +141,8 @@ Validate routed boards against the *real* spec, with the right checker — most
   drill/size, which is a fab question, not a bookkeeping one) is named in the
   summary rather than shipped silently.
 - **Net classes are RESPECTED (PR392); `--clearance` sets the DEFAULT class and
-  `--clearance-ceiling` caps every class (#530 decision 2, replacing #439's implicit
-  switch).** The router honors KiCad's pairwise `max(classA, classB)` between nets of
+  `--clearance-ceiling` caps every class that asks no more than the board's ordinary
+  nets (#530 decision 2, replacing #439's implicit switch).** The router honors KiCad's pairwise `max(classA, classB)` between nets of
   different classes — including copper routed earlier in the SAME call (in-run) —
   pricing each foreign obstacle at `config.obstacle_clearance(net_id)` (see
   `docs/api-routing-config.md`). `route.py` / `route_diff.py` / the plane scripts
@@ -157,7 +157,9 @@ Validate routed boards against the *real* spec, with the right checker — most
   - **`--clearance-ceiling X`** → every class (Default included) is capped at
     `min(its class, X)` in the map and the `.kicad_pro` writeback clamps every class
     DOWN to it, so KiCad grades exactly what was routed — the "stock classes are
-    aspirational" workflow. GUI: the **Clearance ceiling** checkbox with Min Clearance.
+    aspirational" workflow. **But a class that asks over a tenth more clearance than
+    the board's ordinary nets, a high voltage or a power input, keeps it** in the
+    route, the pours and the project (`fab_tiers.asks_more`). GUI: the **Clearance ceiling** checkbox with Min Clearance.
     X holds the PHYSICAL fab floor as `--clearance` does (`enforce_fab_floors`, the
     GUI's `_class_ceiling`, #1691), so it lowers no class below that floor; a class
     the board declares below it stays as declared, as the Default class does. A
@@ -167,7 +169,7 @@ Validate routed boards against the *real* spec, with the right checker — most
     `routing_defaults.CLEARANCE` 0.25; classes preserved.
   - **In a CHAIN, pass `--clearance-ceiling <floor>`, not `--clearance`.** The
     ceiling reading (`min(project's Default class, value)` for the run, every
-    class capped) is what a bare `--clearance` did before #530, and a late step
+    class capped but those that ask more) is what a bare `--clearance` did before #530, and a late step
     saying 0.2 on a project an earlier step lowered to 0.1 then keeps routing
     at 0.1. A bare `--clearance 0.2` now routes at 0.2 there, which is wider
     than the chain's own floor -- measured on the sets 1-5 corpus as +28 real
@@ -307,7 +309,7 @@ Validate routed boards against the *real* spec, with the right checker — most
   (`pad_contacts`, and `pad_grazes` for copper inside a pad's clearance, in
   JSON_SUMMARY_MIN and `--json-out`; `check_complete.py` names the shorts). The
   clearance step's own last rungs, in order: the stuck cap's search, one other
-  mover moved to a clear pose to make room (`made_room`, #1681), then the via
+  mover, or a chain of them, moved to clear poses to make room (`made_room`, #1681), then the via
   nudge, at the via's own size and then at the next smaller ones the board's via
   rules allow, whose landing below the board's `min_hole_to_hole` leaves the part
   unresolved and named (`below_hole_floor`, #1686; left where it stood, that via
@@ -456,7 +458,7 @@ Validate routed boards against the *real* spec, with the right checker — most
   Clearance / Via Size / Via Drill / Min Hole Clearance / Min Edge Clearance — unchecked =
   use the board's own value, checked = the entered value; a checked Min Clearance sets
   the Default class, the CLI's `--clearance`, and the separate **Clearance ceiling** box
-  caps every class, the CLI's `--clearance-ceiling`). The old `--clamp-netclasses` **and**
+  caps them likewise, the CLI's `--clearance-ceiling`). The old `--clamp-netclasses` **and**
   `--no-clamp-netclasses` flags were replaced by `--clearance-ceiling`.
   `--net-clearances FILE` gives explicit per-net control. Grade multi-class
   boards at the netclasses that survived (`kicad_drc_compare._staged_copy`).
@@ -618,7 +620,7 @@ The corpus itself is not redistributed: anyone builds it with
 `tests/stress/build_corpus.py`, from each set's pinned manifest and the
 recorded chains in `tests/stress/corpus_chains/` (RUNBOOK, "Building the
 corpus yourself").
-**Arc outlines barely run in those replays**: the ordinary prep rebuilds Edge.Cuts
+**Arc outlines barely run in the replays of the sets before set35**: their prep rebuilt Edge.Cuts
 as chained lines, so a change to how an arc outline is read needs boards of its
 own.
 **Per-net via sizes (#530) never run in those replays**: they are live only when
@@ -1004,7 +1006,8 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
   and the writer's silkscreen mover reads the same predicate** — a footprint
   with copper pads owns a land pattern (modelled, and NOT relocated to silk any
   more; it used to be, on every write, on both fronts), a pad-less one is a
-  logo (relocated, as #146 has always done, and therefore not modelled). NPTH
+  logo (relocated from the two outer layers, as #146 has always done, and therefore
+  not modelled there; on an inner layer it stays, and is modelled). NPTH
   pads do not count. The perimeter is the segments; a FILLED shape's interior
   (`segment.graphic_ring`, #1181) is stamped by the obstacle map and graded by
   check_drc (against the hole of its own part's pad as an accepted

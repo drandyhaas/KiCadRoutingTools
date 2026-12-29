@@ -99,7 +99,7 @@ GROW_TOWARD = 1
 # against any, a planned lane's off its layer, the room in front) is read on the rays to the destinations, as the
 # lanes go on from the boundary -- the place draws the exit alone. 0 off)
 PLAN_TARGETS = 0
-# (DIFF PAIRS LAID TOGETHER: a differential pair of the board's (list_nets.find_differential_pairs) whose two pins stand
+# (DIFF PAIRS LAID TOGETHER: a differential pair of the board's (pairs.on_board) whose two pins stand
 # side by side on one face is ONE unit: its two lanes laid together -- the first as a lane is, the second kept within the
 # pair's pitch of it (its TUBE: lay_pair), its via beside the first's where the two keep their order -- out on one
 # layer, side by side at the boundary, no other lane's exit between them, with the hand its legs arrive at their
@@ -754,15 +754,15 @@ class QfnLanes:
         return dict(width=round(w, 4), drawn=round(wd, 4), gap=round(g, 4), pitch=round(pitch, 4), near=round(2 * pitch + st, 4), source=src)
 
     def read_pairs(self, pcb, rules):
-        """the board's diff pairs (list_nets.find_differential_pairs) both of whose nets are lanes here: those whose pins
+        """the board's diff pairs (pairs.on_board) both of whose nets are lanes here: those whose pins
         stand side by side on one face are units (self.pairs, self.mate), each with its geometry (pair_geometry), the
         order round the boundary its destination asks (pair_sg: +1 its N after its P, -1 before, 0 undecided -- the hand
         its legs arrive with, arrival_hand, or the one `cross` asks) and whether its pins stand the other way round
         (pair_swap: its legs cross inside the lattice); the rest are reported (pair_why)"""
-        from list_nets import find_differential_pairs
+        from pairs import on_board
         R = self.R
         at_ = {p.pad_number: (f, i) for f, ps in R.geo['faces'].items() for i, p in enumerate(ps)}
-        for pn, nn in find_differential_pairs(pcb):
+        for pn, nn in on_board(pcb):
             if pn not in self.pad and nn not in self.pad:
                 continue
             nm_ = f'{pn}/{nn}'

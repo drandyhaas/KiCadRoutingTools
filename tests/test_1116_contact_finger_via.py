@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""No via is placed inside an edge connector's contact finger (#1116).
+"""No via is placed inside an edge connector's contact finger (#1116), nor in a
+pad that a spring pin presses on.
 
 A drilled hole in a contact finger damages the plating the socket wipes
 against, yet nothing kept a via out of one: check_drc is clean on a same-net
@@ -21,8 +22,9 @@ via in the finger.
      covering its pad; tracks allowed;
   2. control: the same footprint WITH a 3D model and SMD pads (an assembled
      part) derives nothing, and nor does the plug moved inside the board
-     (fingers away from the outline: a pogo or test-pad target), nor round
-     pads at the edge (a pogo target: a finger is a strip);
+     (fingers away from the outline: a test-pad target), nor round
+     pads at the edge (a finger is a strip); KiCad's type for them, `connect`,
+     still says that something is pressed on them, so no via stands in one;
   3. stamped while a net routes, a region reaches the #568 small via rung
      only on a map that populates it: a rescue clone carries no small rung,
      and one holding the region ALONE would hide every other via block from
@@ -31,7 +33,11 @@ via in the finger.
      touches a finger's copper;
   5. check_drc grades a via in a finger as a counted `keepout` row
      (`contact_finger`), accepted `inherited-keepout` only when the
-     `--baseline` board had it, and finds none on the routed board.
+     `--baseline` board had it, and finds none on the routed board;
+  6. the target of a programming cable's spring pins inside the board: round
+     `connect` pads, no strip, no edge. The router dropped its via into the pad
+     whose net it had to bring to the other face. The land round a screw's hole
+     has the same type and a pad that takes solder may: neither is held.
 
     python3 tests/test_1116_contact_finger_via.py
 """
@@ -178,7 +184,7 @@ def derive(tmp):
     ok('derives nothing', derive_contact_fingers(pcb) == [])
     print('2b. control: the same plug inside the board (a pogo or test-pad target)')
     pcb = parse(write_board(os.path.join(tmp, 'inside.kicad_pcb'), plug_at=(15.0, 9.0)))
-    ok('derives nothing', derive_contact_fingers(pcb) == [])
+    ok('no finger, four contact pads', derive_contact_fingers(pcb) == [] and _contacts(pcb) == ['1', '2', '3', '4'], str(_contacts(pcb)))
     print('2c. control: round pads at the edge (a pogo-pin target, not fingers)')
     # 0.25 mm from the bottom edge: fingers_at_outline accepts it, the shape does not
     path = write_board(os.path.join(tmp, 'round.kicad_pcb'), plug_at=(PLUG_AT[0], 19.0))
@@ -187,8 +193,59 @@ def derive(tmp):
     with open(path, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write(text.replace('roundrect\n', 'circle\n').replace('(size 6 1.5)', '(size 1.5 1.5)'))
     pcb = parse(run_utils.evidence(path, 'round-pad plug'))
-    ok('derives nothing', derive_contact_fingers(pcb) == [],
+    ok('no finger, four contact pads', derive_contact_fingers(pcb) == [] and _contacts(pcb) == ['1', '2', '3', '4'],
        repr([(p.shape, p.size_x, p.size_y) for p in pcb.footprints['J1'].pads]))
+
+
+def _contacts(pcb, ref='J1'):
+    try:
+        from net_keepouts import derive_contact_pads
+    except ImportError as e:
+        return str(e)
+    return [k['name'].split('.')[-1] for k in derive_contact_pads(pcb) if k['ref'] == ref and not k['vias_allowed'] and k['tracks_allowed']]
+
+
+def _target(at=(15.0, 9.0), extra=''):
+    """J2, the target of a cable's six spring pins: round pads of 0.787 mm, 1.27 mm apart, and the holes for the plug's guides"""
+    out = ['\t(footprint "Test:Target"\n\t\t(layer "F.Cu")\n\t\t(at %g %g)\n' % at, _ref('J2')]
+    for i in range(6):
+        out.append('\t\t(pad "%d" connect circle\n\t\t\t(at %g %g)\n\t\t\t(size 0.787 0.787)\n\t\t\t(layers "F.Cu" "F.Mask")\n%s\t\t)\n'
+                   % (i + 1, 1.27 * (i // 2 - 1), 1.27 * (i % 2) - 0.635, '\t\t\t(net "PIN")\n' if i == 2 else '\t\t\t(net "P%d")\n' % (i + 1)))
+    for x, y in ((-2.54, 0), (2.54, 1.016), (2.54, -1.016)):
+        out.append('\t\t(pad "" np_thru_hole circle\n\t\t\t(at %g %g)\n\t\t\t(size 0.991 0.991)\n\t\t\t(drill 0.991)\n\t\t\t(layers "*.Cu" "*.Mask")\n\t\t)\n' % (x, y))
+    return ''.join(out) + extra + '\t)\n'
+
+
+def spring_pins(tmp):
+    print('6. a pad a spring pin presses on')
+    src, out = os.path.join(tmp, 'target.kicad_pcb'), os.path.join(tmp, 'target_out.kicad_pcb')
+    land = ('\t\t(pad "S" thru_hole circle\n\t\t\t(at 8 0)\n\t\t\t(size 3.6 3.6)\n\t\t\t(drill 3.2)\n\t\t\t(layers "*.Cu" "*.Mask")\n\t\t)\n'
+            '\t\t(pad "S" connect circle\n\t\t\t(at 8 0)\n\t\t\t(size 6 6)\n\t\t\t(layers "F.Cu" "F.Mask")\n\t\t)\n'
+            '\t\t(pad "T" connect circle\n\t\t\t(at 8 5)\n\t\t\t(size 1 1)\n\t\t\t(layers "F.Cu" "F.Mask" "F.Paste")\n\t\t)\n')
+    write_board(src)
+    with open(src, encoding='utf-8') as fh:
+        text = fh.read()
+    with open(src, 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write(text[:text.rstrip().rfind(')')] + _target(extra=land) + _bottom_pad('U2', 15.0, 8.365, 'PIN') + ')\n')
+    pcb = parse(run_utils.evidence(src, "board with a cable's target"))
+    ok("the six pads are held, a screw's land and a pad that takes solder are not", _contacts(pcb, 'J2') == list('123456'), str(_contacts(pcb, 'J2')))
+    run_utils.check([sys.executable, '-B', '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route.py'), src, out, '--nets', 'PIN',
+                     '--track-width', '0.2', '--clearance', '0.2', '--via-size', '0.6', '--via-drill', '0.3'], accept=True)
+    pcb = parse(run_utils.evidence(out, 'routed target'))
+    run_utils.check([sys.executable, '-B', '-X', 'utf8', os.path.join(ROOT, 'py_router', 'check_connected.py'), out, '--nets', 'PIN'], accept=True)
+    pads = [p for p in pcb.footprints['J2'].pads if p.pad_type == 'connect' and p.pad_number in '123456']
+    pin = [v for v in pcb.vias if pcb.nets[v.net_id].name == 'PIN']
+    hits = [(round(v.x, 2), round(v.y, 2), p.pad_number) for v in pcb.vias for p in pads
+            if ((v.x - p.global_x) ** 2 + (v.y - p.global_y) ** 2) ** 0.5 < (v.size + p.size_x) / 2 - 1e-6]
+    ok('the net changes layer, and its via stands beside the pad', bool(pin) and not hits, f'{len(pin)} via(s), {hits}')
+    ok('check_drc finds nothing there', _finger_rows(out) == [], repr(_finger_rows(out)))
+    with open(src, encoding='utf-8') as fh:
+        text = fh.read()
+    bad = os.path.join(tmp, 'target_via.kicad_pcb')
+    with open(bad, 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write(text[:text.rstrip().rfind(')')] + '\t(via\n\t\t(at 15 8.365)\n\t\t(size 0.6)\n\t\t(drill 0.3)\n\t\t(layers "F.Cu" "B.Cu")\n\t\t(net "PIN")\n\t)\n)\n')
+    rows = _finger_rows(run_utils.evidence(bad, 'board with a via in a target pad'))
+    ok('... and names a via in one', [r['area'] for r in rows] == ['contact pad J2.3'], repr(rows))
 
 
 def rungs(tmp):
@@ -291,6 +348,7 @@ def main():
         derive(tmp)
         rungs(tmp)
         grade(tmp, route(tmp))
+        spring_pins(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if failures:

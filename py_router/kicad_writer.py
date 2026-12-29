@@ -1095,7 +1095,8 @@ def generate_zone_sexpr(
     direct_connect: bool = True,
     use_net_name: bool = False,
     priority: int = 0,
-    holes: List[List[Tuple[float, float]]] = ()
+    holes: List[List[Tuple[float, float]]] = (),
+    name: str = ''
 ) -> str:
     """Generate KiCad S-expression for a filled copper zone.
 
@@ -1120,6 +1121,7 @@ def generate_zone_sexpr(
             rolls. Overlapping zones must therefore be emitted at DISTINCT
             priorities -- see zone_overlap_priorities().
         holes: The zone's cut-outs, outlines the fill never enters (Zone.holes)
+        name: What the designer reads in KiCad's list of zones (Zone.name)
 
     Returns:
         S-expression string for the zone
@@ -1163,13 +1165,14 @@ def generate_zone_sexpr(
         extra_zone_props = '\n\t\t(filled_areas_thickness no)'
 
     priority_str = f'\n\t\t(priority {int(priority)})' if priority else ''
+    name_str = f'\n\t\t(name "{_escape_net_name(name)}")' if name else ''
     holes_str = ''.join('\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t' + ' '.join(f'(xy {x:.6f} {y:.6f})' for x, y in ring)
                         + '\n\t\t\t)\n\t\t)' for ring in holes)
 
     return f'''	(zone
 		{net_lines}
 		(layer "{layer}")
-		(uuid "{uuid.uuid4()}")
+		(uuid "{uuid.uuid4()}"){name_str}
 		(hatch edge 0.5){priority_str}
 		{connect_pads_str}
 		(min_thickness {min_thickness}){extra_zone_props}

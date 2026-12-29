@@ -50,7 +50,7 @@ def pad_ask(p, layer=None):
     track the step lays"""
     from mask_openings import pad_asks
     R = _rules.active()
-    return pad_asks(p, layer, min(R.track, R.fan_track)) if getattr(R, 'openings', 1) else getattr(p, 'local_clearance', 0.0) or 0.0
+    return pad_asks(p, layer, min(R.track, R.fan_track), from_pin=layer is not None) if getattr(R, 'openings', 1) else getattr(p, 'local_clearance', 0.0) or 0.0
 
 
 def pad_more(p, clr):

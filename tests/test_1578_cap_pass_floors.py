@@ -86,6 +86,9 @@ def stage_routed(td, name):
     doc['net_settings']['classes'].append(
         {'name': 'Wide', 'clearance': 0.4, 'track_width': 0.4,
          'via_diameter': 0.8, 'via_drill': 0.4, 'priority': 1})
+    # (as a board whose Default class an earlier step lowered from 0.4: a class that
+    # asks more than the board's ordinary nets is never lowered, fab_tiers.asks_more)
+    doc.setdefault('kicad_routing_tools', {})['ordinary_clearance'] = 0.4
     json.dump(doc, open(pro, 'w', encoding='utf-8'), indent=2)
     return src
 

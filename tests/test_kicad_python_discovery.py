@@ -20,6 +20,7 @@ route_planes.py silently route against a WRONG model of the pours:
 No pcbnew required: the platform layouts are simulated.
 """
 import os
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -186,11 +187,47 @@ def test_fragility_survives_unavailable_refill(capsys_print=None):
     assert isinstance(cells, np.ndarray) and len(cells) > 0
 
 
+def test_a_step_takes_the_python_its_run_has_found():
+    """The run looks once and hands the path on; a step starts no process to see it again, but where KICAD_PYTHON names another one."""
+    import autoroute
+    memo, env, run, asked = list(kef._KICAD_PYTHON_MEMO), dict(os.environ), subprocess.run, []
+
+    def child(argv, **_k):
+        asked.append(argv[0])
+        return subprocess.CompletedProcess(argv, 0, '', '')
+    here = os.path.abspath(__file__)            # (any file that is there)
+    try:
+        subprocess.run = child
+        for handed, named, taken in ((here, None, True), (here, here, True), (here, sys.executable, False), (here + '.gone', None, False)):
+            kef._KICAD_PYTHON_MEMO.clear()
+            del asked[:]
+            os.environ[kef.PYTHON_FOUND] = handed
+            os.environ.pop('KICAD_PYTHON', None)
+            if named:
+                os.environ['KICAD_PYTHON'] = named
+            got = kef.find_kicad_python()
+            if taken:
+                assert (got, asked) == (here, []), (handed, named, got, asked)
+            else:
+                assert got != handed and (asked or got is None), (handed, named, got, asked)
+        kef._KICAD_PYTHON_MEMO[:] = [here]
+        assert autoroute._child_env()[kef.PYTHON_FOUND] == here
+        kef._KICAD_PYTHON_MEMO[:] = [None]
+        os.environ.pop(kef.PYTHON_FOUND)
+        assert kef.PYTHON_FOUND not in autoroute._child_env()
+    finally:
+        subprocess.run = run
+        os.environ.clear()
+        os.environ.update(env)
+        kef._KICAD_PYTHON_MEMO[:] = memo
+
+
 def main():
     test_windows_versioned_layout_sorts_newest_first()
     test_candidates_cover_the_real_windows_install()
     test_gui_host_binary_is_never_a_candidate()
     test_finder_verifies_pcbnew_rather_than_file_existence()
+    test_a_step_takes_the_python_its_run_has_found()
     test_fragility_survives_unavailable_refill()
     print("PASS: KiCad-python discovery + exact-fill unavailable contract")
 

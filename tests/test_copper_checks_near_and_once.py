@@ -118,6 +118,7 @@ three = gate(pcb)
 attach(pcb, None)
 check('3. ... or those of some nets only', three is not two and gate(pcb) is not three)
 view = copy.copy(pcb)
+view.board_info = copy.copy(pcb.board_info)        # (as plane_pad_tap.make_local_window: its own bounds and keep-outs)
 check("4. a view's own, and the board's still its own", gate(view) is not None and gate(view) is not gate(pcb) and gate(pcb) is gate(pcb))
 
 print('ALL PASS' if not FAILS else f'{len(FAILS)} FAILED')

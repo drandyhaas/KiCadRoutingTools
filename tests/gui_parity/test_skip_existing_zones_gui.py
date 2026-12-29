@@ -233,8 +233,8 @@ ARMS = (
          what='the teardrop kept and the pour added beside it'),
     dict(name='mask', zones=[], skip=False, opening=0.5,
          want=lambda p: ([r[:5] for r in p] == [NEW] and len(p[0][6]) == 1
-                         and 5.3 < p[0][6][0] < 5.6),
-         what='the pour cut out round the opening of the pad (1.31 mm round)'),
+                         and 5.39 <= p[0][6][0] < 5.8),
+         what='the pour cut out round the opening of the pad (1.31 mm round, eight-sided: 5.39 to 5.7 mm2)'),
 )
 
 

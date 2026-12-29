@@ -42,6 +42,13 @@ def _off(c, a, Q):
     return np.hypot(u[..., 0] - t * d[:, 0], u[..., 1] - t * d[:, 1])
 
 
+def _from(c, a, q):
+    """[n]: how far each point c stands from its own segment a-q (one point, for all)"""
+    d, u = q - a, c - a
+    t = np.clip((u * d).sum(1) / np.maximum((d ** 2).sum(1), 1e-12), 0.0, 1.0)
+    return np.hypot(u[:, 0] - t * d[:, 0], u[:, 1] - t * d[:, 1])
+
+
 def ground(boxes):
     """THE GROUND THE SEARCH KNOWS, as convex outlines: its lattices' `boxes` [(x0, y0, x1, y1)], and what lies between each two of them (the hull of the two: the lanes run there)"""
     def hull(pts):
@@ -208,45 +215,43 @@ class _Copper:
         ok = np.zeros((2, len(Q)), bool)
         for k, on in enumerate((np.arange(len(Q)), np.flatnonzero(~one))):
             if len(on):
-                on = on[self.seen(a, T[k, on], net, layer)]
+                # (points of one row or column of a lattice turn at one place: its run from `a` is asked once)
+                its, whose = np.unique(T[k, on].view(complex)[:, 0], return_inverse=True)
+                on = on[self.seen(a, np.stack([its.real, its.imag], 1), net, layer)[whose]]
             if len(on):
                 ok[k, on[self.seen(T[k, on], Q[on], net, layer, near=a)]] = True
         return T, ok
 
     def stands(self, net, layer):
-        """what a track of `net` on `layer` must clear beside other tracks, one row a thing: its centre, the circle its copper is within, the one surely within its copper, what a track's
-        middle must keep off it, [the pad]: between the two circles the check's own distance answers. (Asked again and again for one net and layer: the last is kept)"""
+        """what a track of `net` on `layer` must clear: (beside other tracks, one row a thing: its centre, the circle its copper is within, the one surely within its copper, what a track's
+        middle must keep off it; [the pad]: between the two circles the check's own distance answers; the other tracks, one row each: its two ends, what a track's middle must keep off its own).
+        (Asked again and again for one net and layer: the last is kept)"""
         if self._stands[0] != (net, layer):
             bar = self.half + self.clr - 1e-6
             its = [(v.x, v.y, v.size / 2, v.size / 2, bar, None) for v in self.vias if v.net_id != net] \
                 + [(x, y, r, r, need, None) for x, y, r, need in self.holes] \
                 + [(p.global_x, p.global_y, r, -1.0 if getattr(p, 'polygons', None) else min(p.size_x, p.size_y) / 2 - 0.005, max(bar, self.half + pad_ask(p, layer) - 1e-6), p)
                    for p, r, ls in self.pads if p.net_id != net and layer in ls]
-            self._stands = (net, layer), (np.array([t[:5] for t in its], float).reshape(-1, 5), [t[5] for t in its])
+            tracks = [(s.start_x, s.start_y, s.end_x, s.end_y, bar + h) for s, h in self.segs if s.net_id != net and s.layer == layer]
+            self._stands = (net, layer), (np.array([t[:5] for t in its], float).reshape(-1, 5), [t[5] for t in its], np.array(tracks, float).reshape(-1, 5))
         return self._stands[1]
 
     def seen(self, a, Q, net, layer, near=None):
         """[q]: `clear` of each straight track a-q, all at once (`a` one point, or one a track): what stands nearest `a` first (`near`), a track it shuts asked no further"""
         Q = np.asarray(Q, float).reshape(-1, 2)
         A, near = np.broadcast_to(np.asarray(a, float), Q.shape), a if near is None else near
-        on, bar = np.arange(len(Q)), self.half + self.clr - 1e-6
-        for s, h in self.segs:
-            if s.net_id != net and s.layer == layer and len(on):
-                p, q, a_, ends = np.array([s.start_x, s.start_y]), np.array([s.end_x, s.end_y]), A[on], Q[on]
-                o = lambda u, v, w: (v[..., 0] - u[..., 0]) * (w[..., 1] - u[..., 1]) - (v[..., 1] - u[..., 1]) * (w[..., 0] - u[..., 0])        # noqa: E731
-                cross = (o(a_, ends, p) * o(a_, ends, q) < 0) & (o(p, q, a_) * o(p, q, ends) < 0)
-                gap = np.minimum(_off(np.array([p, q]), a_, ends).min(0), np.minimum(_off(a_, p, q[None])[:, 0], _off(ends, p, q[None])[:, 0]))
-                on = on[~cross & (gap >= bar + h)]
-        D, pads = self.stands(net, layer)
-        if len(on) and len(D):
-            # (those the box round the tracks comes near, the nearest first)
-            lo, hi, far = np.minimum(A[on], Q[on]).min(0), np.maximum(A[on], Q[on]).max(0), (D[:, 2] + D[:, 4])[:, None]
-            by = np.flatnonzero(((D[:, :2] + far >= lo) & (D[:, :2] - far <= hi)).all(1))
-            by = by[np.argsort(np.hypot(D[by, 0] - near[0], D[by, 1] - near[1]) - D[by, 2], kind='stable')]
-        for k in range(0, len(by) if len(on) and len(D) else 0, 24):
-            if not len(on):
-                break
-            some = by[k:k + 24]
+        on, (D, pads, S) = np.arange(len(Q)), self.stands(net, layer)
+
+        def beside(lo, hi, off, far, least=24):
+            """what the box round the tracks still asked comes near, `far` from its corners lo, hi; the nearest first (`off` from `near`), so many at a time, till no track is left"""
+            if len(on) and len(lo):
+                by = np.flatnonzero(((hi + far >= np.minimum(A[on], Q[on]).min(0)) & (lo - far <= np.maximum(A[on], Q[on]).max(0))).all(1))
+                by = by[np.argsort(off[by], kind='stable')]
+                for k in range(0, len(by), least):
+                    if not len(on):
+                        return
+                    yield by[k:k + least]
+        for some in beside(D[:, :2], D[:, :2], np.hypot(D[:, 0] - near[0], D[:, 1] - near[1]) - D[:, 2], (D[:, 2] + D[:, 4])[:, None]):
             c, out, into, need = D[some, :2], D[some, 2], D[some, 3], D[some, 4]
             off = _off(c, A[on], Q[on])
             shut = off - np.where(into < 0, -1e9, into)[:, None] < need[:, None]
@@ -258,6 +263,19 @@ class _Copper:
                 if len(j):
                     gone[j] = tracks_to_pad(A[on[j]], Q[on[j]], pads[some[i]]) < need[i]
             on = on[~gone]
+        # (the other tracks after what stands, which shuts most: asked first of every track, one after the other, they were half of what this costs)
+        ends = S[:, :2], S[:, 2:4]
+        for some in beside(np.minimum(*ends), np.maximum(*ends), _from(np.reshape(near, (1, 2)), *ends), S[:, 4:] + 1e-6):
+            p, q, need = S[some, :2], S[some, 2:4], S[some, 4]
+            lo, hi, far = np.minimum(p, q) - need[:, None] - 1e-6, np.maximum(p, q) + need[:, None] + 1e-6, on
+            i, j = np.nonzero(((np.minimum(A[far], Q[far]) <= hi[:, None]) & (np.maximum(A[far], Q[far]) >= lo[:, None])).all(2))          # (of those alone whose boxes come so near)
+            p, q, a_, q_ = p[i], q[i], A[far[j]], Q[far[j]]
+            o = lambda u, v, w: (v[:, 0] - u[:, 0]) * (w[:, 1] - u[:, 1]) - (v[:, 1] - u[:, 1]) * (w[:, 0] - u[:, 0])        # noqa: E731
+            shut = (o(a_, q_, p) * o(a_, q_, q) < 0) & (o(p, q, a_) * o(p, q, q_) < 0)
+            shut |= np.minimum(np.minimum(_from(p, a_, q_), _from(q, a_, q_)), np.minimum(_from(a_, p, q), _from(q_, p, q))) < need[i]
+            gone = np.zeros(len(far), bool)
+            gone[j[shut]] = True
+            on = far[~gone]
         got = np.zeros(len(Q), bool)
         got[on] = True
         if self.strip and got.any():

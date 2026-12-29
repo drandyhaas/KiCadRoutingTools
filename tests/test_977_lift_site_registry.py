@@ -100,6 +100,13 @@ REGISTRY = {
                         "stays closed to its own pad's net -- a way missed, "
                         'never a short'),
 
+    ('py_router/sense_lines.py', 'lay'): (
+        CONSUMER_LIFTS, 'the base map of the lines that read a current: never '
+                        'routed on, maps_for clones it for each'),
+    ('py_router/sense_lines.py', 'maps_for'): (
+        CONSUMER_LIFTS, 'a clone for each of those lines, whose own-pad rows '
+                        'sense_lines._lifted takes off before the search'),
+
     # --- no copper is laid from this map ----------------------------------
     ('py_router/obstacle_map.py', 'build_base_obstacle_map'): (
         NOT_ROUTED, 'the per-net via-rung sub-build: only its blocked-via '
@@ -171,8 +178,6 @@ REGISTRY = {
         NO_LIFT, "QFN fanout's stub map at an escalation rung, a power "
                  "net's width or a stub's net class (#1328, #1318, #1529); "
                  "built as generate_qfn_fanout's"),
-    ('py_router/route_planes.py', 'main'): (
-        NO_LIFT, 'plane base map (the standalone plane CLI)'),
     ('py_router/route_planes.py', 'route_plane_connection'): (
         NO_LIFT, 'plane region join'),
     ('py_router/plane_region_connector.py', 'route_plane_connection_wide'): (

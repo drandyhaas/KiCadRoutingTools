@@ -95,7 +95,9 @@ def main(argv=None) -> int:
               f"via(s) have no {rep['gnd_net']}-domain via or drilled pad "
               f"within {a.distance:g} mm"
               + (f" ({rep['power_vias']} power-rail via(s) left out)"
-                 if rep['power_vias'] else ''))
+                 if rep['power_vias'] else '')
+              + (f"; {rep['without_ground']} on a side of the board without a ground"
+                 if rep['without_ground'] else ''))
         rows = sorted(((n, r) for n, r in rep['by_net'].items()
                        if r['uncovered']),
                       key=lambda kv: (-kv[1]['uncovered'], kv[0]))

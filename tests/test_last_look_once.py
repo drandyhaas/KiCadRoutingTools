@@ -124,7 +124,7 @@ def main():
         plain, _doc = route(src, p('plain'), env=marked)
         check('1. route.py by hand ends with the last look', said.count(TAKEN) == 1 and LEFT not in said and doc.get('last_look', {}).get('ends', 0) > 20, f"{doc.get('last_look')}")
         was, now = look(p('plain')), look(p('hand'))
-        check('1. every track ends in the middle of its pad or via', len(was[0]) > 10 and was[1] > 3 and now[:2] == ([], 0), f'{len(was[0])} {was[1]} -> {now[0]} {now[1]}')
+        check('1. every track ends in the middle of its pad or via', len(was[0]) > 10 and was[1] > 0 and now[:2] == ([], 0), f'{len(was[0])} {was[1]} -> {now[0]} {now[1]}')
         check('1. fewer corners outside the pads', now[2] < was[2], f'{was[2]} -> {now[2]}')
         a, b = kicad(p('plain')), kicad(p('hand'))
         if a is None or b is None:

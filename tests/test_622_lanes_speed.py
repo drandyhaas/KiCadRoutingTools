@@ -438,25 +438,21 @@ def test_far_cage(wall_sets=None, one_call=True):
     walls = {'every net': set(pcb.nets), 'half the nets': {i for i in pcb.nets if i % 2 == 0}}
     rungs = [rb._cage_rung(pcb), (0.2, 0.6, 0.15), (0.4, 1.0, 0.25)]
     caged = free = 0
-    grid = rb._on_route_grid
-    rb._on_route_grid = lambda a, balls, rung, to, view, caged_, args: caged_   # (the raster's verdicts alone)
-    try:
-        for wn, fixed in walls.items():
-            if wall_sets is not None and wn not in wall_sets:
-                continue
-            whole = rb._CageCrop(pcb, lambda o, fixed=fixed: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))
-            for rung in rungs:
-                ref_, got = [], []
-                for q in asked:
-                    to = [o for o in pcb.nets[q.net_id].pads if o.component_ref != ref]
-                    ref_.append(far_caged_ref(pcb, q, fixed, rung, to))
-                    got.append(bool(rb._far_caged(whole, [q], rung, to)[0]))
-                check(f'far, {wn}, rung {rung}: {len(asked)} balls, {sum(ref_)} caged -- the compiled verdicts the '
-                      f'Python\'s', got == ref_, [q.pad_number for q, a, b in zip(asked, got, ref_) if a != b][:6])
-                caged += sum(ref_)
-                free += len(ref_) - sum(ref_)
-    finally:
-        rb._on_route_grid = grid
+    # (the raster's verdicts alone: `grid` False)
+    for wn, fixed in walls.items():
+        if wall_sets is not None and wn not in wall_sets:
+            continue
+        whole = rb._CageCrop(pcb, lambda o, fixed=fixed: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))
+        for rung in rungs:
+            ref_, got = [], []
+            for q in asked:
+                to = [o for o in pcb.nets[q.net_id].pads if o.component_ref != ref]
+                ref_.append(far_caged_ref(pcb, q, fixed, rung, to))
+                got.append(bool(rb._far_caged(whole, [q], rung, to, grid=False)[0]))
+            check(f'far, {wn}, rung {rung}: {len(asked)} balls, {sum(ref_)} caged -- the compiled verdicts the '
+                  f'Python\'s', got == ref_, [q.pad_number for q, a, b in zip(asked, got, ref_) if a != b][:6])
+            caged += sum(ref_)
+            free += len(ref_) - sum(ref_)
     # (the balls of one net and part in one call: each answered as alone)
     fixed = walls['half the nets']
     whole = rb._CageCrop(pcb, lambda o: o.net_id in fixed or is_immutable_copper(o) or rb._peer(o))

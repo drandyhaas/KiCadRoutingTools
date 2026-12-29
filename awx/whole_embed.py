@@ -444,10 +444,9 @@ DIVES = bool(prs) and '--no-dives' not in OPT
 HALF = PP / 2
 OFF = _pairs.dive_offset(_cfg, HALF) if prs else 0.0                 # a barrel off the pair's line
 _goff = lambda v: abs(v - round(v / GS) * GS)
-# (how far off its grid point a barrel can stand once the snap lays the dive on the grid, the worst of the headings,
-# twice: the router rings the point it rounds to)
-VX_OFF = 2 * max(math.hypot(_goff(OFF * -dy / math.hypot(dx, dy)), _goff(OFF * dx / math.hypot(dx, dy)))
-                 for dx, dy in OCT8I[:4]) if prs else 0.0
+# (how far off its grid point a barrel can stand once the snap lays the dive on the grid, the worst of the headings)
+VX_OFF = max(math.hypot(_goff(OFF * -dy / math.hypot(dx, dy)), _goff(OFF * dx / math.hypot(dx, dy)))
+             for dx, dy in OCT8I[:4]) if prs else 0.0
 RING, RING_PAIR = _pairs.via_ring(_cfg), _pairs.via_ring(_cfg, HALF)     # a via's reach into a track's grid cells
 DIVE_RUN = _pairs.via_straight(_cfg, OCT8[1]) + GS       # the straight run either side of the via: the longer
 #                                                          (diagonal) heading's -- the stretch the polish reads
@@ -1136,15 +1135,15 @@ def through_points(PL, segs, at, tree, same, eps=1e-6):
 
 
 def same_layer_crossings(PL):
-    """[(run, run, (x, y))]: where two runs of one layer, of two lanes, cross in the layout PL (never allowed): two
-    of their pieces across each other, or one run through a point of the other (through_points)"""
+    """[(run, run, (x, y))]: where two runs of one layer, of two lanes, cross in the layout PL (never allowed; some of
+    the runs, or all): two of their pieces across each other, or one run through a point of the other (through_points)"""
     # (array at a time: the pieces built in one call, the tree asked for every piece in one query -- shapely's query
     # of one piece is this query on a one-piece array, so each piece gets the same indices in the same order -- and
     # the crossings' places by the same intersection and centroid. The setup's loops count the crossings again after
     # every change they try, so this count is most of their time)
     keys_, at, ends_ = [], [], []
     for key in KEYS:
-        pts = PL[key]
+        pts = PL.get(key, ())
         for i in range(len(pts) - 1):
             if pts[i] != pts[i + 1]:
                 keys_.append(key)
@@ -1174,6 +1173,25 @@ def same_layer_crossings(PL):
             out.append(x_)
             near_.setdefault(w_, []).append(x_[2])
     return out
+
+
+class Standing:
+    """THE LAYOUT AS IT STANDS, for one run at a time to be tried another way in it: `PL`, and `xs` its same-layer crossings"""
+
+    def __init__(self):
+        self.PL, self.on = layout(), {}
+        self.xs = same_layer_crossings(self.PL)
+
+    def with_run(self, key, line):
+        """how many same-layer crossings there are with run `key` on `line`, every other run as it stands. Two runs cross or do not whatever a third does: those without it stay, and it is asked with
+        the runs its line comes to alone. (Every run with every other for each way tried was a sixth of the drawing of a bus of 69 lanes)"""
+        L_ = RUN[key]['L']
+        if L_ not in self.on:
+            its = [k_ for k_ in KEYS if RUN[k_]['L'] == L_]
+            self.on[L_] = its, shapely.STRtree([LineString(self.PL[k_]) for k_ in its])
+        its, tree = self.on[L_]
+        near = [its[j] for j in tree.query(LineString(line), predicate='dwithin', distance=1e-5).tolist() if its[j][0] != key[0]]
+        return sum(key not in c_[:2] for c_ in self.xs) + (sum(key in c_[:2] for c_ in same_layer_crossings({**{k_: self.PL[k_] for k_ in near}, key: line})) if near else 0)
 
 
 def twisted_vias(crossings, PL, VIA, VIA_REF):
@@ -1536,7 +1554,7 @@ def passages():
     runs that pass BETWEEN two pieces of fixed copper -- each crosses a cell edge from the one's bar to the other's. A
     passage's room is the two bars' distance apart, whatever the cell edges across it measure: between two vias a
     slanted edge of the mesh is twice the gap they leave"""
-    out = collections.defaultdict(dict)
+    out, its, at, to = collections.defaultdict(dict), {}, [], []
     for key in KEYS:
         L_ = RUN[key]['L']
         vr, rings = rings_of(L_)
@@ -1547,13 +1565,15 @@ def passages():
             ra, rb = vr[p['a']], vr[p['b']]
             if ra < 0 or rb < 0 or ra == rb:
                 continue
-            A, B = m.V[p['a']], m.V[p['b']]
-            q = Point(float(A[0] + (B[0] - A[0]) * p['t'] / p['len']), float(A[1] + (B[1] - A[1]) * p['t'] / p['len']))
             r1, r2 = min(ra, rb), max(ra, rb)
-            d1, d2 = q.distance(rings[r1]), q.distance(rings[r2])
-            f = d1 / (d1 + d2) if d1 + d2 > 0 else 0.5
-            if key not in out[(L_, r1, r2)]:
-                out[(L_, r1, r2)][key] = (key, p, f)
+            if (L_, r1, r2, key) not in its:            # (its first point there)
+                its[(L_, r1, r2, key)] = p
+                A, B = m.V[p['a']], m.V[p['b']]
+                at.append((float(A[0] + (B[0] - A[0]) * p['t'] / p['len']), float(A[1] + (B[1] - A[1]) * p['t'] / p['len'])))
+                to.append((rings[r1], rings[r2]))
+    d1, d2 = shapely.distance(shapely.points(np.array(at, float).reshape(-1, 2)), np.array(to, dtype=object).reshape(-1, 2).T)
+    for ((L_, r1, r2, key), p), a_, b_ in zip(its.items(), d1.tolist(), d2.tolist()):
+        out[(L_, r1, r2)][key] = (key, p, a_ / (a_ + b_) if a_ + b_ > 0 else 0.5)
     return {pk: sorted(v_.values(), key=lambda e_: (e_[2], e_[0])) for pk, v_ in out.items()}
 
 
@@ -1577,7 +1597,7 @@ def fixed_boxes(L_):
     return _FIXBOX[L_]
 
 
-def jump_run(pk, e_, ring, on, gain=None, x0=None, now=None):
+def jump_run(pk, e_, ring, on, gain=None, stand=None, now=None):
     """run e_ of the overfull passage `pk` taken ANOTHER WAY through the cells, round the far side of the copper
     `ring` it stands next to there: from a cell of its way before the passage to one after it (up to JUMP_BACK of
     its way either side), the shortest chain of cells through edges no other run of the layer stands on, or that
@@ -1586,7 +1606,7 @@ def jump_run(pk, e_, ring, on, gain=None, x0=None, now=None):
     side, goes through passages with JUMP_ROOM to spare, and is no more than JUMP_MAX longer.
     `gain`: the way is taken as the SHORTER one instead (shorten_edges) -- kept where it leaves the run that much
     shorter at the least, and looked for through passages that have room for the run with the runs they hold
-    (`now`: passages() as it stands, `x0` the layout's same-layer crossings counted)
+    (`now`: passages() as it stands, `stand` the layout: Standing)
     -> (the copper it now passes the other side of, or None; why each way tried was not taken, counted)"""
     L_, r1, r2 = pk
     key = e_[0]
@@ -1597,7 +1617,7 @@ def jump_run(pk, e_, ring, on, gain=None, x0=None, now=None):
     inp = [c for c, j in enumerate(Ps) if {vr[pts[j]['a']], vr[pts[j]['b']]} == {r1, r2}]
     if not inp:
         return None, collections.Counter()
-    x0 = len(same_layer_crossings(layout())) if x0 is None else x0
+    stand = stand or Standing()
     roomy = {}
 
     def has_room(ra, rb):
@@ -1667,9 +1687,10 @@ def jump_run(pk, e_, ring, on, gain=None, x0=None, now=None):
         keep = list(pts)
         items = [by_ring(u0, u1) for u0, u1 in zip(chain, chain[1:])]
         r['pts'] = pts[:lo] + items + pts[hi + 1:]
-        new = LineString(run_xy(key))
+        new_xy = run_xy(key)
+        new = LineString(new_xy)
         most = old.length + JUMP_MAX if gain is None else old.length - gain
-        ok = new.length <= most and len(same_layer_crossings(layout())) <= x0
+        ok = new.length <= most and stand.with_run(key, new_xy) <= len(stand.xs)
         if not ok:
             why[('too long' if gain is None else 'no shorter') if new.length > most else 'crosses a run'] += 1
         if ok:
@@ -1718,12 +1739,13 @@ def jump_edges():
     layers there. The worst passage first, its end runs alone (a run between two others would cross one).
     -> [(run, layer, the copper, how far short)]"""
     out, tried = [], set()
-    # (the crossings jump_run measures a way against, counted again only once a run was taken round: a way it does not
-    # take is put back, and the layout stands as it was)
-    x0_ = None
+    # (what a way is measured against, read again only once a run was taken round: a way jump_run does not take is put
+    # back, and the layout stands as it was)
+    now = on = stand = None
     for _n in range(4 * len(KEYS)):
         cand = []
-        for pk, lst in passages().items():
+        now = passages() if now is None else now
+        for pk, lst in now.items():
             if len({q_[0][0] for q_ in lst}) < 2:
                 continue
             short = passage_short(pk, lst)
@@ -1734,8 +1756,8 @@ def jump_edges():
             break
         short, pk, e_, rg_ = max(cand, key=lambda c_: (c_[0], c_[1], c_[2][0]))
         tried.add((pk, e_[0]))
-        x0_ = len(same_layer_crossings(layout())) if x0_ is None else x0_
-        over, why = jump_run(pk, e_, rg_, edge_lists(), x0=x0_)
+        on, stand = on or edge_lists(), stand or Standing()
+        over, why = jump_run(pk, e_, rg_, on, stand=stand)
         if '--show-why' in OPT:
             log(f'      a passage of {LNAME[pk[0]]} {short:.3f} short of the room its runs need: {e_[0][0]}.{e_[0][1]} '
                 + (f'no other way {dict(why)}' if over is None else 'round ' + ', '.join(over)))
@@ -1743,7 +1765,7 @@ def jump_edges():
             continue
         out.append((e_[0], pk[0], over, short))
         spread_edges()
-        x0_ = None
+        now = on = stand = None
     return out
 
 
@@ -1775,7 +1797,7 @@ def shorten_edges():
     with room. Only a run bent enough near the passage to gain that much is asked (passage_slack).
     -> [(run, layer, the copper, how much shorter)]"""
     out, tried = [], set()
-    x0 = len(same_layer_crossings(layout()))
+    stand = Standing()
     for _n in range(4 * len(KEYS)):
         now, on, took = passages(), None, None
         for pk, lst in sorted(now.items()):
@@ -1787,7 +1809,7 @@ def shorten_edges():
                     continue
                 on = edge_lists() if on is None else on
                 was = LineString(run_xy(e_[0])).length
-                over, why = jump_run(pk, e_, rg_, on, gain=SHORTER, x0=x0, now=now)
+                over, why = jump_run(pk, e_, rg_, on, gain=SHORTER, stand=stand, now=now)
                 if '--show-why' in OPT:
                     log(f'      a shorter way asked for {e_[0][0]}.{e_[0][1]} on {LNAME[pk[0]]}: '
                         + (f'none {dict(why)}' if over is None else 'round ' + ', '.join(over)))
@@ -1800,7 +1822,7 @@ def shorten_edges():
             break
         out.append(took)
         spread_edges()
-        x0 = len(same_layer_crossings(layout()))
+        stand = Standing()
     return out
 
 
@@ -1871,10 +1893,12 @@ class LP:
         return sl
 
     def _run(self, A):
+        """solved by the dual simplex: a round's program is one of small steps, most of its rows far from binding, and it is there in 0.2 to 0.3 steps for each row and column, in a half to a quarter of the interior
+        point's time. Past 5 for each (it goes round in circles) the interior point is asked"""
         res = None
-        for meth in ('highs-ipm', 'highs-ds'):   # (interior point: a third of the dual simplex's time on the largest)
+        for meth, most in (('highs-ds', {'maxiter': 5 * (len(self.c) + len(self.b))}), ('highs-ipm', {})):
             res = lp_memo.linprog(self.c, A_ub=A, b_ub=self.b if self.b else None, bounds=list(zip(self.lo, self.hi)),
-                                  method=meth)
+                                  method=meth, options=most)
             if res.status == 0:
                 break
         return res

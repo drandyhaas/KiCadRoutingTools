@@ -198,6 +198,7 @@ def main():
         check('7. nothing else changes', ways_of(read(hand)) == {n: (*w[:3], n in ('K', 'G'), w[4]) for n, w in now.items()})
         asked, real = [], AP.subprocess.run
         ch = AP.Chain(done, td)
+        ch.child_env()                      # (KiCad's python is looked for once, before the questions are counted)
         ch.check_drc = lambda board: {'violations': 0}
         clean = {'open_nets': []}
         for what, model, kicad, before, want, times in (

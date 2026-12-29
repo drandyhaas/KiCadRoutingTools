@@ -13,20 +13,18 @@ When this skill is invoked with a KiCad PCB file, find all differential pairs �
 python3 py_router/list_nets.py path/to/file.kicad_pcb --diff-pairs
 ```
 
-This catches pairs following P/N naming conventions. Record the result as the baseline.
-Below them it lists pairs that the pins tell but the names do not, with the labels that would
-make them pairs: these are confirmed, and belong in the report with their labels. Last come
-the nets that KiCad's own router pairs by their names and `route_diff.py` does not (`GP12` /
-`GN12`): about half of such nets are pairs, so look these up in the datasheets first, by the
-two pins they go to.
+This is what every step takes for a pair as long as the board has no record of its pairs
+(`docs/differential-pairs.md`, "Identifying Differential Pairs"). Read all of it:
+- the pairs, by their names (`_P`/`_N`, `P`/`N`, `_P0`/`_N0`, `+`/`-`, `DP`/`DM`/`DN`,
+  `DPLUS`/`DMINUS`, DDR `_t`/`_c`), and below them those that more than their names tells: two
+  pins of one part, a net class that holds nothing but pairs;
+- **"Named as a pair, but none"**: the poles of a supply or a battery, a charge pump's capacitor,
+  the two sides of a resistor a current is measured by, each with its reason. Check the reason against the circuit;
+- the nets that only KiCad's own router pairs by their names (`GP12` / `GN12`): about half of
+  such nets are pairs, so look these up in the datasheets first, by the two pins they go to.
 
-`route_diff.py` finds pairs with the same name matcher
-(`net_queries.extract_diff_pair_base`: `_P`/`_N`, `P`/`N`, `_P0`/`_N0`, `+`/`-`,
-`DP`/`DM`/`DN`, `DPLUS`/`DMINUS`, DDR `_t`/`_c`) and selects pairs only through
-it, so this baseline is the set it can route (`list_nets` also drops a P/N-named
-pair on a two-terminal crystal, #145). Naming the two nets of a pair whose
-names fit none of these conventions routes nothing as a pair ("No differential
-pairs found matching the patterns").
+The list is where to look, no proof. What a name says fails both ways: the lines of a motor or a
+loudspeaker are called `OUT+` / `OUT-`, and four pairs of a network plug `SIG1` to `SIG8`.
 
 ## Step 2: Datasheet-Based Detection by Pin Function
 
@@ -51,6 +49,23 @@ Differential pin functions usually pair as `..._P`/`..._N`, `TX+`/`TX-`, `D+`/`D
 3. **Trace through series passives**: if a differential pin connects to a 2-pad R/C/L, follow to the net on the component's other pad — the pair often gets its "real" net name on the far side of AC coupling caps or series resistors.
 
 A pair is **confirmed** when both nets trace back to a documented differential pin pair. Nets that look paired only by name or topology are **suspected** — list them separately for the user to confirm.
+
+4. **Look for what is no pair**: the outputs of a power stage (a motor's winding, a loudspeaker, a heater or cooler), the poles of a supply or a battery, a converter's feedback, a charge pump's capacitor. Such lines need width, not a mate at their side.
+
+5. **Record what you found**, on the board that the routing chain starts from, all of the board's pairs at once:
+
+```python
+import sys
+sys.path.insert(0, "py_router")
+from circuit_record import save_circuit
+save_circuit('path/to/file.kicad_pcb', {
+    'pair': [{'nets': ['USB_D+', 'USB_D-'], 'chip': 'U3', 'pins': ['14', '15'],
+              'why': "the controller's USB_DP and USB_DM (datasheet, table 5)"},
+             {'nets': ['SIG1', 'SIG2'], 'why': 'pins 1 and 2 of the network plug J2, over the transformer T1 to TD+ and TD- of U5'}],
+}, by='identify-diff-pairs')
+```
+
+`nets` is the positive line, then the other, by their full names; a pair that runs on through series parts is one row on each side of them. From then on **every step takes exactly these for pairs**, whatever they are called, and routes all other nets as single lines (`docs/circuit-record.md`). So the list has to be whole: the confirmed ones, and of the suspected ones those that you would lay as a pair. `{'none': why}` where the board has no pair; `{'not known': why}` where you could not tell, and the names count as before. Run Step 1 again to see that the board says what you mean. An analysis that may write nothing (the plugin's button) leaves this to the plugin.
 
 ## Step 3: Recommend Parameters per Interface
 
@@ -93,6 +108,4 @@ python3 -X utf8 py_router/route_diff.py board.kicad_pcb board_lvds.kicad_pcb \
 
 2. **Suspected pairs** with the evidence (matching pin functions but unverified part, name-only pairing), asking the user to confirm before routing them as pairs.
 
-   A confirmed pair whose net names fit no P/N convention (Step 1) gets no `route_diff.py` command: the router cannot see it as a pair. List it separately and recommend renaming its nets in the schematic to a P/N convention (e.g. `TX_P`/`TX_N`), then re-running from the updated board. Until then a record of its two nets (`/find-high-speed-nets`, Step 7) at least has them made equally long at the end.
-
-3. A note of any pairs found by Step 1 but *not* corroborated by pin function — possible false positives of name matching (e.g. unrelated nets that happen to end in P/N).
+3. A note of any pairs found by Step 1 but *not* corroborated by pin function: false positives of name matching, which the record leaves out.

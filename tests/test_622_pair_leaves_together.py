@@ -16,7 +16,8 @@
    apart, with an end too many, or with an end on another part's pad (that leg is joined) they are not;
 6. who stands between: the legs of a pair come together past their ends, so a ball let out flat between them on that layer puts them off, and a leg goes past
    his end last; not where he goes out through a via, nor where the legs leave on two layers; the search ends with nobody between, the pair giving way;
-   and so with two pairs, each with a leg between the other's.
+   and so with two pairs, each with a leg between the other's;
+7. who is laid again in an exchange waits for whom it hangs on: a way on whose own ball waits in the same queue had no way when asked before it, and all was undone.
 """
 import os
 import sys
@@ -284,6 +285,13 @@ for k in list(Q.way):
 ok = lay(Q)
 ends = {nm: Q.way_out(('U', nm)) for nm, _net, _j in turn}
 check('6. ...and the search ends with nobody shut in', ok and all(Q.parted(b) < OL.LAST for b in Q.boths) and None not in ends.values(), ends)
+
+# ---- 7
+S, Q = field(runs(P=far_east, N=far_east))
+ok = lay(Q)
+for k in (('on', P), P):
+    Q.off(k)
+check('7. a way on, and behind it in the queue the ball it goes on from: both are laid again', ok and Q.laid_again([('on', P), P], 16) and None not in (Q.way.get(P), Q.way.get(('on', P))) and Q.end_of(P) is not None)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

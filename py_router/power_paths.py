@@ -18,6 +18,7 @@ current.
 
 from __future__ import annotations
 
+import re
 import warnings
 from dataclasses import dataclass
 from typing import Dict, List, Set, Optional, Tuple
@@ -128,9 +129,11 @@ def _auto_classify_component(ref: str, fp: Footprint, pcb_data: PCBData) -> Comp
                 return ComponentRole.SHUNT
         return ComponentRole.UNKNOWN  # Could be series cap, needs analysis
 
-    # Resistors - usually shunts (pull-ups) unless in series power path
+    # Resistors - usually shunts (pull-ups), unless it is a fuse or one a
+    # current is measured by
     if ref_upper.startswith('R') and len(ref) > 1 and ref[1].isdigit():
-        return ComponentRole.SHUNT  # Default to shunt, AI can override
+        from small_supplies import passes_on
+        return ComponentRole.PASS_THROUGH if passes_on(fp) else ComponentRole.SHUNT  # AI can override
 
     # Inductors - pass-through in power path
     if ref_upper.startswith('L') and len(ref) > 1 and ref[1].isdigit():
@@ -447,6 +450,18 @@ def joined_input_warnings(components: Dict[str, ComponentInfo],
     return out
 
 
+def untraced_nets(pcb_data: PCBData, components: Dict[str, ComponentInfo],
+                  paths: List[PowerPath]) -> Dict[str, str]:
+    """{net name: why} of the nets that carry a supply's or a load's current by what stands on them (list_nets.net_roles and
+    the outputs it finds) and that no traced load charges: what takes their current is not classified yet. A heater, a motor
+    or a fan is no part of the board, so nothing but its plug can stand for it."""
+    from list_nets import NetSigns, net_roles
+    charged, signs = net_currents_ma(components, paths), NetSigns(pcb_data)
+    roles = net_roles(pcb_data, signs)
+    lines = {**{n: why for n, (role, why) in roles.items() if role == 'supply'}, **signs.outputs}
+    return {n: why for n, why in sorted(lines.items()) if not charged.get(n) and _is_connected(n)}
+
+
 def trace_power_paths(pcb_data: PCBData,
                       components: Dict[str, ComponentInfo]) -> List[PowerPath]:
     """
@@ -618,13 +633,44 @@ def current_to_width_mm(current_ma: float) -> float:
     elif current_ma < 5000:
         return 2.00   # IPC: 1.00 -> 2x = 2.00
     else:
-        return 3.00   # IPC: 1.50 -> 2x = 3.00; consider using planes
+        return WIDEST_BY_CURRENT   # IPC: 1.50 -> 2x = 3.00; consider using planes
+
+
+#: The current (mA) from which a net is a power net: below it a track of any width carries it.
+MIN_CURRENT_MA = 50.0
+#: The width at the open end of current_to_width_mm's table: what a net of 5 A and more needs AT LEAST, and from where on a
+#: pour is the copper for it: no step draws a track wider unasked (rail_widths.useful_widths).
+WIDEST_BY_CURRENT = 3.0
+
+
+def recorded_widths(pcb_data, input_file: Optional[str] = None) -> Dict[str, float]:
+    """{net name: mm}: the width each net asks for by the current that the recorded analysis traced through it
+    (``net_current_ma``, the analyze-power-nets skill's), by the one table. Nets of less than MIN_CURRENT_MA are left out,
+    as in the recommendations, and a ground that has a pour: its current runs there. {} on a board without such a record.
+    Every step that draws a net reads it here."""
+    from kicad_parser import pour_zones
+    from list_nets import board_grounds
+    _roles, currents = load_power_analysis(pcb_data, input_file)
+    if not currents:
+        return {}
+    poured = {pcb_data.nets[z.net_id].name for z in pour_zones(getattr(pcb_data, 'zones', None)) if z.net_id in pcb_data.nets and not z.in_footprint}
+    carried = poured & board_grounds(pcb_data).keys()
+    return {net: current_to_width_mm(ma) for net, ma in currents.items() if ma >= MIN_CURRENT_MA and net not in carried}
+
+
+def asked_widths(pcb_data, power_nets, power_nets_widths, input_file: Optional[str] = None) -> Dict[int, float]:
+    """{net id: mm}: the width a step that draws tracks is asked for each power net: what the call says of those it names
+    (--power-nets / --power-nets-widths), and of any other net the width of its current on record (recorded_widths)."""
+    from net_queries import identify_power_nets
+    named = identify_power_nets(pcb_data, list(power_nets), list(power_nets_widths)) if power_nets and power_nets_widths else {}
+    by_current = recorded_widths(pcb_data, input_file)
+    return {**{i: by_current[n.name] for i, n in pcb_data.nets.items() if n.name in by_current}, **named}
 
 
 def get_power_net_recommendations(pcb_data: PCBData,
                                   components: Dict[str, ComponentInfo],
                                   paths: List[PowerPath],
-                                  min_current_ma: float = 50.0) -> Dict[str, float]:
+                                  min_current_ma: float = MIN_CURRENT_MA) -> Dict[str, float]:
     """
     Get recommended track widths for power nets based on traced paths.
 
@@ -651,6 +697,14 @@ def get_power_net_recommendations(pcb_data: PCBData,
             f"classify_component(..., supply_nets=[...])", stacklevel=2)
     for line in root_regulator_warnings(components) + joined_input_warnings(components, paths):
         warnings.warn(line, stacklevel=2)
+    left = untraced_nets(pcb_data, components, paths) if getattr(pcb_data, 'footprints', None) else {}
+    if left:
+        warnings.warn(
+            f"no load is traced through {len(left)} net(s) that carry one by what stands on them: "
+            + '; '.join(f'{n} ({why})' for n, why in left.items())
+            + ". Classify what takes their current. A heater, a motor, a fan is its plug: classify_component(<plug>, "
+              "CURRENT_SINK, current_rating_ma=.., supply_nets=[all its nets on the plug]); a driver is a POWER_SOURCE from "
+              "input_nets to supply_nets, its outputs; a switch, a jumper or a diode in the way a PASS_THROUGH", stacklevel=2)
 
     from plane_resistance import assumed_inner_copper_note
     note = assumed_inner_copper_note(
@@ -677,6 +731,14 @@ def get_power_net_recommendations(pcb_data: PCBData,
 SIGNAL_PINTYPES = frozenset({'input', 'output', 'bidirectional', 'tri_state',
                              'open_collector', 'open_emitter'})
 _TERMINAL_FUNCTIONS = ('IN', 'VIN', 'INPUT', 'OUT', 'VOUT', 'OUTPUT')
+_FED_BY = re.compile(r'(?:[PAS]?VIN|VI|VS|VM|VPP|V?BAT)\d?|V[+-]')
+
+
+def fed_by(pinfunction: str) -> bool:
+    """Is it the pin a chip, a driver or an amplifier is fed by (PVIN, VS, V+,
+    BAT), whatever type its symbol gives it? KiCad's number behind the name is
+    not read (VIN_3)."""
+    return bool(_FED_BY.fullmatch(re.sub(r'_\d+$', '', (pinfunction or '').strip().upper())))
 
 
 def pad_is_signal_pin(pinfunction: str, pintype: str) -> bool:
@@ -691,7 +753,8 @@ def pad_is_signal_pin(pinfunction: str, pintype: str) -> bool:
     fn = (pinfunction or '').strip().upper()
     return not (_is_supply_pad(pinfunction, pintype)
                 or fn.startswith(_GROUND_PIN_PREFIXES)
-                or fn in _TERMINAL_FUNCTIONS)
+                or fn in _TERMINAL_FUNCTIONS
+                or fed_by(fn))
 
 
 def nets_that_may_carry_current(components: Dict[str, ComponentInfo],
@@ -865,8 +928,12 @@ def pads_without_current(pcb_data, net_names, asked=(),
     classification ``classified_components`` gives (the recorded one over the
     automatic one) and the nets ``nets_that_may_carry_current`` cannot rule
     out (``asked``: the run's width-asked power nets). A net absent from the
-    result has no such pad. Cached on ``pcb_data`` per (nets, asked): the
-    parts do not change during a route step."""
+    result has no such pad; nor has one of a net class wider than the Default
+    class (list_nets.wide_class_nets): the board asks that width of the whole
+    net, a memory's lines too, whatever its pins take. On the output of a power
+    stage (list_nets.net_roles) the pin that drives it, typed an output like any
+    signal's, carries the load's current. Cached on ``pcb_data`` per (nets,
+    asked): the parts do not change during a route step."""
     key = (frozenset(net_names), frozenset(asked or ()))
     cache = getattr(pcb_data, _CACHE_ATTR, None)
     if isinstance(cache, dict) and key in cache:
@@ -874,7 +941,11 @@ def pads_without_current(pcb_data, net_names, asked=(),
     components = classified_components(pcb_data, input_file)
     paths = trace_power_paths(pcb_data, components)
     may = nets_that_may_carry_current(components, paths, asked)
-    wanted = set(net_names)
+    from list_nets import NetSigns, net_roles, wide_class_nets
+    board = input_file or getattr(pcb_data, 'source_path', None)
+    wanted = set(net_names) - (wide_class_nets(pcb_data, board).keys() if board else set())
+    signs = NetSigns(pcb_data)
+    net_roles(pcb_data, signs)
     out: Dict[str, Dict[Tuple[str, str], str]] = {}
     for net in pcb_data.nets.values():
         if net.name not in wanted:
@@ -884,7 +955,7 @@ def pads_without_current(pcb_data, net_names, asked=(),
             if comp is None:
                 continue
             why = pad_current_reason(comp, pad.pad_number, net.name, may)
-            if why is not None:
+            if why is not None and not (net.name in signs.outputs and comp.role in (ComponentRole.CURRENT_SINK, ComponentRole.POWER_SOURCE)):
                 out.setdefault(net.name, {})[(pad.component_ref, pad.pad_number)] = why
     if not isinstance(cache, dict):
         cache = {}

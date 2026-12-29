@@ -852,6 +852,73 @@ def net_clearance_map_by_name(nets, name_to_clr):
             if net.name in name_to_clr}
 
 
+_ORDINARY = {}      # board_ordinary_clearance of a file whose nets were read for it
+
+
+def board_ordinary_clearance(pcb_path, nets=None):
+    """`fab_tiers.ordinary_clearance` of a board file (mm), None where its project
+    declares none. ``nets``: {net_id: net name} of its nets to be routed, two pads
+    and more; else read from the file, once, and only where a class asks more than
+    the Default class and no step has noted the value yet."""
+    from fab_tiers import noted_ordinary_clearance, ordinary_clearance
+    from fix_kicad_drc_settings import find_project
+    import tool_records
+    pro = find_project(pcb_path)
+    try:
+        proj = tool_records.load_project(pro)
+    except (OSError, ValueError):
+        return None
+    own = ordinary_clearance(proj)
+    more = [c for c in (proj.get('net_settings') or {}).get('classes') or () if isinstance(c, dict)
+            and isinstance(c.get('clearance'), (int, float)) and c['clearance'] > (own or 0) + 1e-6]
+    if own is None or not more or noted_ordinary_clearance(proj.get('kicad_routing_tools')) is not None:
+        return own
+    key = None
+    if nets is None:
+        try:
+            key = tuple((f, os.path.getmtime(f)) for f in (os.path.abspath(pcb_path), pro))
+            if key not in _ORDINARY:
+                import contextlib
+                import io
+                from kicad_parser import parse_kicad_pcb
+                with contextlib.redirect_stdout(io.StringIO()):     # (the step says of the board what there is to say)
+                    pcb = parse_kicad_pcb(pcb_path)
+                _ORDINARY[key] = {i: n.name for i, n in pcb.nets.items() if n.name and len(n.pads) > 1}
+        except (OSError, ValueError):
+            return own
+        nets = _ORDINARY[key]
+    by = net_clearance_map_by_id(pcb_path, nets)
+    return ordinary_clearance(proj, [by.get(i, own) for i in nets])
+
+
+def classes_that_ask_more(pcb_path, nets, of='clearance'):
+    """{class: {OF: mm, 'nets': [names]}}: of ``nets`` ({net_id: net name}, those
+    to be routed) the ones whose net class asks more than the board does of its
+    ordinary nets (``fab_tiers.asks_more``), each with the class that sets it. OF:
+    what the class sets, its 'clearance', or its 'track_width' or another of its
+    sizes, which are those of the one class a net is assigned to. A size is held
+    against the Default class's alone: designers draw a wider class at its width
+    where most of a board's nets are in it as well, and do not so keep a
+    clearance (`board_ordinary_clearance`)."""
+    from fab_tiers import _class_names_for, asks_more
+    if of == 'clearance':
+        least = board_ordinary_clearance(pcb_path, nets)
+        asked = net_clearance_map_by_id(pcb_path, nets)
+        named = {i: c for i, c in _class_names_for(list(asked), nets, pcb_path).items() if asks_more(asked[i], least, c)}
+    else:
+        rules = read_design_rules(pcb_path)
+        sets = {c: float(v[of]) for c, v in (rules.get('classes') or {}).items() if isinstance(v.get(of), (int, float))}
+        wide = {c for c, v in sets.items() if c != 'Default' and sets.get('Default') and asks_more(v, sets['Default'])}
+        named = {i: c for i, c in ((i, resolve_net_class(n, rules)) for i, n in nets.items()) if c in wide} if wide else {}
+        asked = {i: sets[c] for i, c in named.items()}
+    out = {}
+    for i, name in named.items():
+        row = out.setdefault(name, {of: asked[i], 'nets': []})
+        row[of] = max(row[of], asked[i])
+        row['nets'].append(nets[i])
+    return {c: {**r, 'nets': sorted(r['nets'])} for c, r in sorted(out.items())}
+
+
 def net_class_memberships(pcb_path, nets, design_rules=None):
     """{net_id: set of net-class names} from the sibling .kicad_pro: the
     explicit ``netclass_assignments`` entry UNION every matching
@@ -931,6 +998,15 @@ def resolve_net_class(net_name, rules):
         if netclass_pattern_matches(pattern, net_name):
             return pcls
     return 'Default'
+
+
+def wide_class_nets(pcb, board):
+    """{net name: (its class, mm)} of the nets the board itself asks to be wider than a signal: those of a net class whose
+    track is wider than the Default class's (classes_that_ask_more). A class only as wide as that says nothing of the net, and
+    what a class asks is otherwise more than the chain lays (its first rung is narrower than most Default classes), so only
+    this one reads."""
+    nets = {i: n.name for i, n in pcb.nets.items() if n.name and len(n.pads) > 1}
+    return {n: (c, r['track_width']) for c, r in classes_that_ask_more(board, nets, 'track_width').items() for n in r['nets']}
 
 
 def net_clearance_map(pcb_path, net_names, rules=None):
@@ -1176,14 +1252,13 @@ def print_design_rules(pcb_path):
           f"--board-edge-clearance {eff['drc_edge_clearance']}")
 
 
-def net_islands(pcb, net_id, tol=0.05):
-    """The net's copper as ISLANDS: union-find over coincident points.
+def net_islands(pcb, net_id):
+    """The net's copper as ISLANDS, as the checker joins it
+    (check_connected.check_net_connectivity): copper that touches on a layer
+    both have. Its pours are left out: what they join is in pieces here.
 
     Returns a list of components, largest first; each component is a list of
-    `(kind, obj, points)` where kind is 'seg' | 'via' | 'pad'. Two items join
-    when a point of one lies within `max(tol, radius_a, radius_b)` of a point
-    of the other -- a pad's radius is half its larger dimension, a via's half
-    its diameter, a track endpoint's a 60 um nub.
+    `(kind, obj, points)` where kind is 'seg' | 'via' | 'pad'.
 
     Lives HERE, not in a py_tools CLI, because two front-ends need it:
     `net_forensics` (which is where it was written) and `check_reachability`'s
@@ -1192,66 +1267,25 @@ def net_islands(pcb, net_id, tol=0.05):
     import `net_forensics._components` -- a sibling CLI's private name, from a
     directory `_path` does not put on `sys.path`, so the ImportError would have
     escaped as exit **1**, which in that tool is the CAGED geometry verdict.
-
-    The pair scan is bucketed by a uniform grid at the largest join radius, so
-    a net with thousands of endpoints does not pay the O(P^2) all-pairs walk
-    the first version did. The join rule is unchanged.
     """
-    items = []
-    for s in pcb.segments:
-        if s.net_id == net_id:
-            items.append(('seg', s, [(s.start_x, s.start_y),
-                                     (s.end_x, s.end_y)]))
-    for v in pcb.vias:
-        if v.net_id == net_id:
-            items.append(('via', v, [(v.x, v.y)]))
-    for fp in pcb.footprints.values():
-        for p in fp.pads:
-            if p.net_id == net_id:
-                items.append(('pad', p, [(p.global_x, p.global_y)]))
-    parent = list(range(len(items)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    pts = []
-    for idx, (_, obj, ps) in enumerate(items):
-        r = (max(obj.size_x, obj.size_y) / 2 if hasattr(obj, 'size_x')
-             else getattr(obj, 'size', 0) / 2 or 0.06)
-        for (x, y) in ps:
-            pts.append((x, y, idx, r))
-    # Bucket at the largest join radius: two points can only join if they are
-    # within it, so only the 3x3 neighbourhood of a point's cell can hold a
-    # partner. Same answer as the all-pairs scan, without the P^2.
-    # `or tol` was not a guard: with tol=0 and every radius 0 (a caller
-    # asking for exact coincidence only) the fallback is 0 too, and the
-    # bucket index divides by it. Any positive cell is correct here -- the
-    # 3x3 neighbourhood still contains every point within `cell`.
-    cell = max([tol] + [p[3] for p in pts]) or 1e-6
-    buckets = defaultdict(list)
-    for i, (x, y, _a, _r) in enumerate(pts):
-        buckets[(int(math.floor(x / cell)), int(math.floor(y / cell)))].append(i)
-    for i, (x1, y1, a, r1) in enumerate(pts):
-        cx, cy = int(math.floor(x1 / cell)), int(math.floor(y1 / cell))
-        for gx in (cx - 1, cx, cx + 1):
-            for gy in (cy - 1, cy, cy + 1):
-                for j in buckets.get((gx, gy), ()):
-                    if j <= i:
-                        continue
-                    x2, y2, b, r2 = pts[j]
-                    if a != b and math.hypot(x1 - x2, y1 - y2) <= max(tol, r1, r2):
-                        union(a, b)
+    from check_connected import check_net_connectivity
+    from geometry_utils import UnionFind
+    segs = [s for s in pcb.segments if s.net_id == net_id]
+    vias = [v for v in pcb.vias if v.net_id == net_id]
+    pads = [p for fp in pcb.footprints.values() for p in fp.pads if p.net_id == net_id]
+    graph = check_net_connectivity(net_id, segs, vias, pads, [], return_graph=True, pcb_data=pcb).get('graph') or {}
+    joined = UnionFind()
+    for a, b in graph.get('edges') or ():
+        joined.union(a, b)
+    # (a track is there as its first end; a pad without copper, and one alone, by itself)
+    at_via, at_pad = graph.get('via_index_repr') or {}, graph.get('pad_index_repr') or {}
     comps = defaultdict(list)
-    for idx in range(len(items)):
-        comps[find(idx)].append(items[idx])
+    for i, s in enumerate(segs):
+        comps[joined.find(2 * i)].append(('seg', s, [(s.start_x, s.start_y), (s.end_x, s.end_y)]))
+    for i, v in enumerate(vias):
+        comps[joined.find(at_via[i]) if i in at_via else ('via', i)].append(('via', v, [(v.x, v.y)]))
+    for i, p in enumerate(pads):
+        comps[joined.find(at_pad[i]) if i in at_pad else ('pad', i)].append(('pad', p, [(p.global_x, p.global_y)]))
     return sorted(comps.values(), key=len, reverse=True)
 
 
@@ -1275,37 +1309,11 @@ def island_gap(comp_a, comp_b):
 
 
 def find_differential_pairs(pcb_data):
-    """Find differential pairs based on common naming conventions.
-
-    Delegates to net_queries.extract_diff_pair_base so this report and the
-    route_diff/fanout engines recognize the exact same conventions (issue #91:
-    DDR _t/_c case + no-separator channels, USB DP/DM and DPLUS/DMINUS).
-    """
-    from net_queries import extract_diff_pair_base
-
-    net_names = [n.name for n in pcb_data.nets.values() if n.name]
-    name2net = {n.name: n for n in pcb_data.nets.values() if n.name}
-
-    # Key by (base, style) so a net only pairs within its own convention.
-    halves = {}  # (base, style) -> {True: pos_name, False: neg_name}
-    for name in net_names:
-        result = extract_diff_pair_base(name)
-        if result is None:
-            continue
-        base, is_pos, style = result
-        halves.setdefault((base, style), {})[is_pos] = name
-
-    found_pairs = []
-    for (base, style), sides in halves.items():
-        if True in sides and False in sides:
-            # Issue #145: a P/N name on a 2-terminal crystal/oscillator (e.g.
-            # watchy /32K_P+/32K_N on Y1) is not a differential signal - skip it.
-            if _is_two_terminal_resonator_pair(pcb_data, name2net, sides[True], sides[False]):
-                continue
-            found_pairs.append((sides[True], sides[False]))
-
-    found_pairs.sort()
-    return found_pairs
+    """[(positive net, negative net)], sorted: the differential pairs of the
+    board, as every step reads them (board_pairs.board_pairs says what tells
+    a pair, and which couples of nets are none for all their names)."""
+    from board_pairs import board_pairs
+    return sorted((q.p, q.n) for q in board_pairs(pcb_data).pairs)
 
 
 def _is_two_terminal_resonator_pair(pcb_data, name2net, pos_name, neg_name):
@@ -1427,6 +1435,11 @@ def names_a_signal(name):
     return any(_signal_word(w) for w in _leaf_words(name)[1])
 
 
+#: The name KiCad makes of one of two pins that are measured against each other: Net-(U12-VIN+), Net-(U20A-VINA-), Net-(U3-INP). It says
+#: what the pin is called and no more: of 22 such nets on 642 boards not one is a supply, of those called after a pin VIN every second is.
+_MEASURED_PIN_RE = re.compile(r'Net-\(.+-(?:[+-]V?IN\w?|V?IN[A-H1-8]?_?[+-]|V?IN_?[PN])(?:-Pad\w+)?\)', re.I)
+
+
 def power_name_kind(name):
     """'gnd', 'vcc' or None: what a net NAME alone says it is (#1835).
 
@@ -1438,8 +1451,9 @@ def power_name_kind(name):
     `VBAT_SENSE`, `PG_+3.3VA`, `GND_SCL`, `VBUSDET`): such a net is a line
     about a supply, not the supply. Matching is by chunk, never across the
     whole name, so `/DRIVING_LED` holds no VIN and `/VBUS_SWITCH/SET` is
-    read as `SET`."""
-    if not name:
+    read as `SET`. A name made of a measuring input's pin
+    (`Net-(U12-VIN+)`) says nothing."""
+    if not name or _MEASURED_PIN_RE.fullmatch(name):
         return None
     up = name.rsplit('/', 1)[-1].upper()
     chunks, words = _leaf_words(name)
@@ -1582,12 +1596,16 @@ class NetSigns:
     """What PCB_DATA's parts say of the nets they stand on: the capacitors to
     a ground (`caps`, {net: how many}), the nets on the far side of the
     resistors (`resistors`) and of the inductors and ferrite beads (`coils`),
-    and the parts of more than two pads (`chips`)."""
+    and the parts of more than two pads (`chips`). `net_roles` sets `feeds`,
+    {net: why} of the supplies in series in front of another
+    (small_supplies), and `unsure`, those that may be one or a signal."""
 
     def __init__(self, pcb_data):
         from kicad_parser import non_aperture_pads
+        from small_supplies import passes_on
         self.grounds = board_grounds(pcb_data)
         self.caps, self.resistors, self.coils, self.chips = {}, {}, {}, set()
+        self.sources, self.feeds, self.unsure, self.outputs, self.recorded, self.carried, self.lines = {}, {}, {}, {}, {}, set(), set()
         for ref, fp in pcb_data.footprints.items():
             pads = copper_pads(non_aperture_pads(fp))
             nets = {p.net_name for p in pads if p.net_name}
@@ -1601,7 +1619,8 @@ class NetSigns:
             for a, b in (sorted(nets), sorted(nets, reverse=True)):
                 if re.match(r'C\d', ref) and b in self.grounds and a not in self.grounds:
                     self.caps[a] = self.caps.get(a, 0) + 1
-                elif re.match(r'R\d', ref):
+                # (no divider has one that a current is measured by)
+                elif re.match(r'R\d', ref) and not passes_on(fp):
                     self.resistors.setdefault(a, set()).add(b)
 
     def reference(self, net):
@@ -1661,7 +1680,7 @@ class NetSigns:
         return None
 
 
-def net_roles(pcb_data, signs=None):
+def net_roles(pcb_data, signs=None, legs=None):
     """{net name: (role, why)}: WHAT EACH NET IS, the one answer every step
     asks -- the plan of a chain (autoroute.analyze), the step that pours the
     finished board's supplies (poured_supplies), the bus step and the via
@@ -1680,11 +1699,12 @@ def net_roles(pcb_data, signs=None):
       "Net-(U1-EN)", is not the net's own. A leg of a differential pair is
       none, whatever its pins say.
 
-    SIGNS: NetSigns(PCB_DATA), where the caller has read them already."""
+    SIGNS: NetSigns(PCB_DATA), where the caller has read them already. LEGS: the names of the legs of the differential pairs,
+    where find_differential_pairs itself asks (it would ask this)."""
     from poured_supplies import pour_bar
     from small_supplies import small_supplies
     signs = signs or NetSigns(pcb_data)
-    legs = {n for pair in find_differential_pairs(pcb_data) for n in pair}
+    legs = {n for pair in find_differential_pairs(pcb_data) for n in pair} if legs is None else set(legs)
     bar = pour_bar(len(pcb_data.board_info.copper_layers or ()))
     out = {}
     for net in pcb_data.nets.values():
@@ -1709,8 +1729,8 @@ def net_roles(pcb_data, signs=None):
             why = signs.supply(net, bar)
         if why:
             out[name] = ('supply', why)
-    small = small_supplies(pcb_data, signs, out)
-    out.update({n: ('supply', why) for n, why in small.items() if n not in legs})
+    small = small_supplies(pcb_data, signs, out, legs)
+    out.update({n: ('supply', why) for n, why in small.items()})
     return out
 
 
@@ -1746,15 +1766,16 @@ def find_high_connection_nets(pcb_data, top_n=10):
     return nets_by_count[:top_n]
 
 
-def route_group_nets_args(groups, i) -> List[str]:
+def route_group_nets_args(groups, i, but=()) -> List[str]:
     """The `--nets` patterns route.py step `i` of `groups`
     (kicad_dru.scoped_route_groups) passes: a group a rule binds by its nets'
     own names (a literal names its net alone, #2125); the nets no rule binds
-    as '*' less every bound net, so the step needs no list of hundreds."""
+    as '*' less every bound net, so the step needs no list of hundreds. BUT:
+    names a step before the groups' has (switch_nodes_first)."""
     g = groups[i]
     if g['bound']:
-        return list(g['names'])
-    return ['*'] + ['!' + n for h in groups if h['bound'] for n in h['names']]
+        return [n for n in g['names'] if n not in but]
+    return ['*'] + ['!' + n for h in groups for n in h['names'] if h['bound'] or n in but]
 
 
 def route_group_order(groups) -> List[int]:
@@ -1773,10 +1794,25 @@ def route_group_steps(pcb_data, pcb_path=None) -> List[List[str]]:
     """Every route.py step's `--nets` patterns for a board whose .kicad_dru
     keeps groups of nets apart (kicad_dru.scoped_route_groups), in the order
     they run; [] when one step serves every net. The plan skill prints them
-    (--route-groups) and autoroute routes each pass this way."""
+    (--route-groups) and autoroute routes each pass this way. Before the
+    groups goes a step of the `switch_nodes_first`, where there are any."""
     from kicad_dru import scoped_route_groups
     groups = scoped_route_groups(pcb_data, pcb_path)
-    return [route_group_nets_args(groups, i) for i in route_group_order(groups)]
+    first = switch_nodes_first(pcb_data, groups)
+    return [step for step in (first, *(route_group_nets_args(groups, i, first) for i in route_group_order(groups))) if step]
+
+
+def switch_nodes_first(pcb_data, groups) -> List[str]:
+    """The switch nodes of converters that are not among the nets of the first
+    of GROUPS to run. A step holds the short way of such a net before any other
+    route (held_first), but only of the nets it routes itself: the steps before
+    it took that way, and a converter's pulses went five times round. So these
+    nets go in a step of their own, before the groups'."""
+    if not groups:
+        return []
+    import converters
+    late = {n for i in route_group_order(groups)[1:] for n in groups[i]['names']}
+    return [n for n in dict.fromkeys(q['net'] for q in converters.nodes(pcb_data)) if n in late]
 
 
 def print_route_groups(pcb_data, pcb_path) -> None:
@@ -1794,13 +1830,17 @@ def print_route_groups(pcb_data, pcb_path) -> None:
           f"routes needs against it -- one call routing them all walls in nets the rule "
           f"does not bind. Route each group in its own route.py step, in this order "
           f"(every other flag as the plan's route step):")
-    for k, i in enumerate(route_group_order(groups), 1):
+    first = switch_nodes_first(pcb_data, groups)
+    if first:
+        print(f"  1. {len(first)} net(s), the switch nodes of converters, whose short ways the groups after would take:")
+        print(f"     --nets {' '.join(map(shlex.quote, first))}")
+    for k, i in enumerate((i for i in route_group_order(groups) if route_group_nets_args(groups, i, first)), 2 if first else 1):
         g = groups[i]
         what = (f"bound by {', '.join(repr(r) for r in g['rules'])}" if g['bound']
                 else "no scoped rule binds them")
         print(f"  {k}. {len(g['nets'])} net(s), {what}: e.g. {', '.join(g['names'][:6])}"
               + (' ...' if len(g['names']) > 6 else ''))
-        print(f"     --nets {' '.join(shlex.quote(a) for a in route_group_nets_args(groups, i))}")
+        print(f"     --nets {' '.join(shlex.quote(a) for a in route_group_nets_args(groups, i, first))}")
     print()
 
 
@@ -1874,12 +1914,19 @@ def main():
                       "first,\n  recorded by the skill find-high-speed-nets)")
         else:
             print("  None detected")
+        from board_pairs import board_pairs
         from net_queries import kicad_only_pairs, near_miss_diff_pairs, near_miss_text
-        missed = near_miss_diff_pairs(pcb_data)
-        if missed:
-            print(f"\nPairs by their pins, but not by their names ({len(missed)} found):")
-            for miss in missed:
-                print(f"  {near_miss_text(miss)}")
+        both = board_pairs(pcb_data)
+        others = [q for q in both.pairs if q.why != 'their names']
+        if others:
+            print(f"\nOf these, told by more than their names ({len(others)}):")
+            its = {(m['p'], m['n']): near_miss_text(m) for m in near_miss_diff_pairs(pcb_data)}
+            for q in sorted(others):
+                print(f"  {its.get((q.p, q.n)) or f'{q.p} and {q.n}: {q.why}'}")
+        if both.none:
+            print(f"\nNamed as a pair, but none: each is routed as a single line ({len(both.none)}):")
+            for q in sorted(both.none):
+                print(f"  {q.p}  /  {q.n}: {q.why}")
         only = kicad_only_pairs(pcb_data)
         if only:
             print(f"\nKiCad's own router pairs these by their names, route_diff.py does not ({len(only)}):")

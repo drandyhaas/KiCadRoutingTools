@@ -11,9 +11,8 @@ headless RoutingDialog, with the real create_plane (nothing mocked), and runs
 route_planes.py on the same files:
 
   class   HV sits in a 0.8 mm net class (Default 0.2): every return via must
-          clear the HV pad by 0.8 (#1030). Negative control: the obstacle map
-          and the return vias' exact copper check given no net_clearances,
-          i.e. the GUI before #1030.
+          clear the HV pad by 0.8 (#1030). Negative control: the return vias
+          given no net_clearances, i.e. the GUI before #1030.
   dru     no class; a .kicad_dru rule sets F.Cu clearance to 0.8 mm (#498).
           The GUI never installed the rules. The CLI did, but read them beside
           the OUTPUT board, which gets its copy only after the GND-via block,
@@ -203,20 +202,14 @@ _CLASSES_OFF = []
 
 
 class _ClassesOff:
-    """The class arm's control: no net classes reach the GND-via step --
-    neither its obstacle map nor its exact copper check."""
-
-    def __init__(self, patched):
-        self.patched = patched
+    """The class arm's control: no net classes reach the GND-via step."""
 
     def __enter__(self):
-        self.patched.__enter__()
         _CLASSES_OFF.append(True)
         return self
 
     def __exit__(self, *exc):
         _CLASSES_OFF.clear()
-        return self.patched.__exit__(*exc)
 
 
 class _Patched:
@@ -252,11 +245,11 @@ def _gui(board_path, off=None, ncl=None, pours=('F.Cu', 'B.Cu'), result=None):
     seen = {}
     real = add_gnd_vias.add_gnd_vias_to_existing_board
 
-    def spy(pcb_data, net, dist, config, obstacles, coord, **kw):
+    def spy(pcb_data, net, dist, config, **kw):
         seen['config'] = config
         if _CLASSES_OFF:
             kw.pop('net_clearances', None)
-        return real(pcb_data, net, dist, config, obstacles, coord, **kw)
+        return real(pcb_data, net, dist, config, **kw)
 
     config = {'assignments': [(['GND'], list(pours))],
               'via_size': VIA, 'via_drill': DRILL, 'clearance': BASE,
@@ -316,7 +309,6 @@ def main():
     for p in (REPO, os.path.join(REPO, 'py_router'), os.path.join(REPO, 'py_tools')):
         sys.path.insert(0, p)
     import kicad_dru
-    import obstacle_map
     from fix_kicad_drc_settings import fab_edge_floor
     from kicad_routing_plugin import swig_gui
 
@@ -324,15 +316,8 @@ def main():
     wx.Log.SetActiveTarget(wx.LogStderr())
     wx.MessageBox = lambda *a, **k: wx.OK
 
-    real_map = obstacle_map.build_base_obstacle_map
-
-    def map_without_classes(*a, **k):
-        k.pop('net_clearances', None)
-        return real_map(*a, **k)
-
     controls = {
-        'class': lambda: _ClassesOff(_Patched(obstacle_map, 'build_base_obstacle_map',
-                                              map_without_classes)),
+        'class': _ClassesOff,
         'dru': lambda: _Patched(kicad_dru, 'install_layer_clearances',
                                 lambda *a, **k: None),
         # The tab reads `from .swig_gui import explicit_net_clearances` at

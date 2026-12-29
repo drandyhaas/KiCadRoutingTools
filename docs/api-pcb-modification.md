@@ -224,6 +224,9 @@ the routing pipeline applies both so the model and the output file agree.
 > otherwise (`pull_straight.odd_bits`); `odd_left` are those with no clear way. A corner
 > that is square still, the whole way across not being free, is cut at 45 degrees as far
 > from it as is clear (`pull_straight.cut_corners`), the two tracks of a pair together.
+> Last, a line that passes a plated pad of another net nearer than 0.3 mm is moved
+> aside where it has the room (`pull_straight.off_the_pins`); `off_pins` says how many
+> tracks were moved and the mm it took.
 
 > **#1261 -- KiCad-locked copper is read-only to every cleanup pass.** A
 > `(locked yes)` segment or via, or copper a `sense:` group holds (#1279) --

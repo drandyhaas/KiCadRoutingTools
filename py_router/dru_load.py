@@ -268,6 +268,7 @@ def kicad_loads_dru(text: str, board_path: Optional[str] = None,
     if got and isinstance(got.get('loaded'), bool) and got.get('kicad_version') == version:
         _MEMO[key] = got
         return dict(got, cached=True)
+    from kicad_oracle import check_env
     name, rule = probe_rule(STUB_REF, rule_names(text))
     tmp = tempfile.mkdtemp(prefix='krt_dru_load.')
     try:
@@ -280,7 +281,7 @@ def kicad_loads_dru(text: str, board_path: Optional[str] = None,
         try:
             r = subprocess.run([cli, 'pcb', 'drc', '--format', 'json', '--units', 'mm',
                                 '--severity-all', '--output', out, board],
-                               capture_output=True, text=True, timeout=timeout)
+                               capture_output=True, text=True, timeout=timeout, env=check_env())
         except subprocess.TimeoutExpired:
             return {'loaded': None, 'why': f'kicad-cli timed out after {timeout:g} s'}
         report = _read_json(out)

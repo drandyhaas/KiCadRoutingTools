@@ -147,16 +147,7 @@ def counting(*a, **k):
 
 
 obstacle_map.build_base_obstacle_map = counting
-_raster = []
 _org = rb._on_route_grid
-
-
-def spy(a, balls, rung, to, view, caged, args):
-    _raster.append(list(caged))
-    return _org(a, balls, rung, to, view, caged, args)
-
-
-rb._on_route_grid = spy
 
 
 def ask(pcb, screen=True, walls=True, reach=None):
@@ -171,13 +162,13 @@ def ask(pcb, screen=True, walls=True, reach=None):
         rb._screen_edge_walls = lambda a_, b_, f_, t_: [((1 << len(a_.layers)) - 1, [
             (b_[0] - f_, b_[1] - f_), (b_[2] + f_, b_[1] - f_), (b_[2] + f_, b_[3] + f_),
             (b_[0] - f_, b_[3] + f_)], [])]
-    del _raster[:]
+    raster = rb._far_caged(a, [ball], (TRACK, VIA, CLEAR), to, reach, grid=False)
     MAPS[0] = 0
     try:
         got = rb._far_caged(a, [ball], (TRACK, VIA, CLEAR), to, reach)
     finally:
         rb._screen_edge_walls = keep
-    return bool(_raster[0][0]), bool(got[0]), MAPS[0]
+    return bool(raster[0]), bool(got[0]), MAPS[0]
 
 
 tmp = tempfile.mkdtemp()

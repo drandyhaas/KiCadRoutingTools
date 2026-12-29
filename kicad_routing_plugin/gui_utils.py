@@ -833,6 +833,39 @@ def bar_the_pour(zone):
     zone.SetDoNotAllowFootprints(False)
 
 
+def hold_sense_lines(board, groups):
+    """The command line's `sense_lines.declare` on the live board: the KiCad
+    group `sense:<REF>.<PAD>` of each sensing line a run laid, its tracks and
+    vias the members, found by net and place. `groups`: the run's
+    (`results_data['sense_groups']`) or those of a result board
+    (sense_lines.groups_on). A group the board has by that name takes in what
+    it lacks. The number of groups."""
+    if not groups:
+        return 0
+    import pcbnew
+    from kicad_parser import pcbnew_track_copper
+    from sense_lines import _place, group_members
+    from .result_apply import _set_uuid
+    owners = {}
+    segs, vias = pcbnew_track_copper(board, owners=owners)
+    at = {(owners[id(o)].GetNetname(), _place(o)): owners[id(o)] for o in (*segs, *vias)}
+    have = {str(g.GetName()): g for g in board.Groups()}
+    held = group_members(groups, at)
+    for name, own, items in held:
+        g = have.get(name)
+        if g is None:
+            g = pcbnew.PCB_GROUP(board)
+            g.SetName(name)
+            if own:
+                _set_uuid(g, own, pcbnew)
+            board.Add(g)
+        mine = {it.m_Uuid.AsString() for it in g.GetItems()}
+        for it in items:
+            if it.m_Uuid.AsString() not in mine:
+                g.AddItem(it)
+    return len(held)
+
+
 def order_net_ties(board):
     """The command line's `net_tie_order.put_first` on the live board: the
     tracks and vias at the pads of a net tie stand before those pads in the
@@ -1683,7 +1716,7 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
         from fix_kicad_drc_settings import (
             LIVE_RULE_ATTR, DEFAULT_CLASS_CLEARANCE_KEY, live_declared_rules,
             live_declares_default_class, note_live_declared,
-            note_live_session_rule)
+            note_live_ordinary_clearance, note_live_session_rule)
         _rule_of = {a: k for k, a in LIVE_RULE_ATTR.items()}
         # What the board DECLARES before this writer touches it. A rule it does
         # not declare is a MISSING key to the file writer, which writes the
@@ -1793,6 +1826,7 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
                     # declared one: the file writer creates the class at the
                     # routed clearance there.
                     if get() > iu or not _class_declared:
+                        note_live_ordinary_clearance(board)
                         set_(iu)
                     note_live_declared(board, (DEFAULT_CLASS_CLEARANCE_KEY,))
                 # Clearance only: the class track/via/drill are DRAW defaults
@@ -1877,6 +1911,23 @@ def record_card_edges(board_filename, parts, pcb_data, log):
         log(f"card edges not recorded: {e}")
         return False
     log(f"card edges {'recorded on the board' if new else 'on record already'}, no via goes into their fingers: {', '.join(sorted(parts))}")
+    return True
+
+
+def record_circuit(board_filename, kinds, pcb_data, by, log):
+    """Record on the open board what its parts and nets are, KINDS {kind: what
+    of it there is} as a skill found it out: every step asks there before it
+    goes by a name (circuit_record). BY: the skill. LOG(text) is told what came
+    of it. -> whether it is on record now"""
+    import pcbnew
+    from circuit_record import save_circuit
+    try:
+        new = save_circuit(board_filename, kinds, by=by, live=pcbnew.GetBoard(), pcb=pcb_data)
+    except ValueError as e:
+        log(f"what the parts are is not recorded: {e}")
+        return False
+    log(f"what the parts are {'is recorded on the board' if new else 'is on record already'}: "
+        + ', '.join(f"{k.replace('_', ' ')} {len(v) if isinstance(v, list) else next(iter(v or {'taken back': 0}))}" for k, v in kinds.items()))
     return True
 
 

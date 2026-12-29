@@ -276,14 +276,17 @@ def _touch(a, b, join) -> bool:
     overhang (_overhang_allowance; the contact slack otherwise). Judging an
     end instead flagged a 1 mm track that ends 0.025 mm past a 0.8 mm join pad
     and meets the member on the pad as a tap (and the run as tapped_by_run).
+    On a layer the join pad is not on, nothing is on the pad: a via in the pad
+    of a part on one face, and the tracks that leave it on the other, meet
+    under it and not on it.
     Items are ('pad', Pad) | ('seg', Segment) | ('via', Via)."""
     order = {'seg': 0, 'via': 1, 'pad': 2}
     if order[a[0]] > order[b[0]]:
         a, b = b, a
     (ka, ia), (kb, ib) = a, b
 
-    def off(x, y, half):
-        return not _in_pad(join, x, y, _overhang_allowance(join, half))
+    def off(x, y, half, layer=None):
+        return layer is not None and not _pad_on(join, layer) or not _in_pad(join, x, y, _overhang_allowance(join, half))
 
     if ka == 'seg' and kb == 'seg':
         if ia.layer != ib.layer:
@@ -297,7 +300,7 @@ def _touch(a, b, join) -> bool:
         # Two tracks crossing in an X have no end near the other, and KiCad
         # joins them all the same (its connectivity collides the shapes).
         half = max(ia.width, ib.width) / 2
-        return any(off(x, y, half) for x, y in zip(*_seg_seg_contacts(ia, ib)))
+        return any(off(x, y, half, ia.layer) for x, y in zip(*_seg_seg_contacts(ia, ib)))
     # A via has copper on its span only: a blind F.Cu-In1.Cu via never meets
     # B.Cu copper above or below it.
     if ka == 'via' and kb == 'via':
@@ -315,13 +318,13 @@ def _touch(a, b, join) -> bool:
         if math.hypot(px - ib.x, py - ib.y) > rv + rs + _EPS:
             return False
         k = rv / (rv + rs) if rv + rs > 0 else 0.5
-        return off(ib.x + (px - ib.x) * k, ib.y + (py - ib.y) * k, max(rv, rs))
+        return off(ib.x + (px - ib.x) * k, ib.y + (py - ib.y) * k, max(rv, rs), ia.layer)
     if ka == 'seg' and kb == 'pad':
         # Anywhere along the track, not only at its ends or the pad's centre:
         # a sense trace running across a same-net pad off-centre is joined to
         # it (KiCad's connectivity collides the shapes).
         hit, pt = _seg_meets_pad(ia, ib)
-        return hit and off(*pt, ia.width / 2)
+        return hit and off(*pt, ia.width / 2, ia.layer)
     if ka == 'via' and kb == 'pad':
         return off(ia.x, ia.y, ia.size / 2) and _via_meets_pad(ia, ib)
     return False
@@ -726,6 +729,108 @@ def protected_branches(pcb_data, net_id: Optional[int] = None) -> List[SenseBran
     """The board's protected branches (of `net_id` when given)."""
     return [b for b in (getattr(pcb_data, 'sense_branches', None) or ())
             if b.protected and (net_id is None or b.net_id == net_id)]
+
+
+def held_elsewhere(pcb_data) -> Set[int]:
+    """The nets with copper no pass may touch that is NOT a protected branch's: locked, or held by a group that says less than it means (a refused branch). A pour of any
+    other net may be laid beside its branches (`pour_cut`)."""
+    from kicad_parser import is_immutable_copper
+    mine = {id(it) for b in protected_branches(pcb_data) for it in b.segments + b.vias}
+    return {c.net_id for c in [*pcb_data.segments, *pcb_data.vias] if is_immutable_copper(c) and id(c) not in mine}
+
+
+def pour_cut(pcb_data, net_id: int, layer: str, gap: float):
+    """The ground a pour of NET_ID on LAYER has to stay out of, or None: the copper of the net's own protected branches and their sense pads, GAP mm (its clearance) round
+    them, but for the join pads themselves. KiCad's fill floods over copper of its own net: a pour drawn over a branch joins it wherever the two meet, and the chip reads
+    the pour. Cut out like this it meets the net at the join pad alone. A shapely geometry."""
+    from geometry_utils import pad_copper, via_on_layer
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+    shape = pad_copper
+    off, joins = [], []
+    for b in protected_branches(pcb_data, net_id):
+        off += [LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2 + gap) for s in b.segments if s.layer == layer]
+        off += [Point(v.x, v.y).buffer(v.size / 2 + gap) for v in b.vias if via_on_layer(v, layer)]
+        off += [shape(p).buffer(gap) for p in b.sense_pads if _pad_on(p, layer)]
+        if _pad_on(b.join, layer):
+            joins.append(shape(b.join))
+    if not off:
+        return None
+    return unary_union(off).difference(unary_union(joins)) if joins else unary_union(off)
+
+
+
+def on_their_own(pcb_data, which) -> Dict[int, SenseBranch]:
+    """Take the protected branches WHICH(branch) picks for routes like any other on the parsed board PCB_DATA, each as the net of its own it is between its join pad and its
+    sense pads -> {the net id it has from here on: the branch}. So it can be laid again in another place and still meet its net's other copper at the join pad alone. A
+    branch that is all of its net keeps the net's number and is held no more; one of a net that goes on gets a number of its own, and its start a pad of that number that
+    lies on the join pad, as a net tie's does (PCBData.overlaid_pads): a track of it may leave there, and nowhere else touch the net. (What the net's other tracks have in the
+    join pad is no obstacle to it: they are read from the pad's edge on.) The board is one to ask on, not to write."""
+    from dataclasses import replace
+    out, keep, short = {}, [], {}
+    for b in getattr(pcb_data, 'sense_branches', None) or ():
+        if not (b.protected and which(b)):
+            keep.append(b)
+            continue
+        real, mine = b.net_id, [b.join, *b.sense_pads]
+        rest = [p for p in pcb_data.pads_by_net.get(real, ()) if not any(p is q for q in mine)]
+        new = real
+        if rest:
+            pcb_data.overlaid_pads(real)                        # (read off the board as it is, before a pad is added)
+            new = max(pcb_data.nets) + 1
+            start = replace(b.join, net_id=new)
+            pcb_data.nets[new] = replace(pcb_data.nets[real], net_id=new, pads=[start, *b.sense_pads])
+            pcb_data.pads_by_net[new] = [start, *b.sense_pads]
+            pcb_data.nets[real] = replace(pcb_data.nets[real], pads=[b.join, *rest])
+            pcb_data.pads_by_net[real] = [b.join, *rest]
+            pcb_data._overlaid_pads.setdefault(new, {})[id(b.join)] = ([start], b.join)
+            pcb_data._overlaid_pads.setdefault(real, {})[id(start)] = ([b.join], start)
+            mine = {id(s) for s in b.segments}
+            for s in pcb_data.segments:
+                if s.net_id == real and id(s) not in mine and _pad_on(b.join, s.layer):
+                    s = short.get(id(s), s) or s
+                    short[id(s)] = _to_the_edge(s, b.join)
+        for o in b.segments + b.vias + b.sense_pads:
+            o.net_id, o.sense = new, ''
+        for o in b.segments + b.vias:
+            o.held_by = ''
+        out[new] = b
+    if any(v is not s for s in pcb_data.segments for v in (short.get(id(s), s),)):
+        pcb_data.segments[:] = [v for s in pcb_data.segments for v in (short.get(id(s), s),) if v is not None]
+    pcb_data.sense_branches = keep
+    return out
+
+
+def _to_the_edge(s, pad):
+    """the track S without its part in PAD's copper (its round end stands at the pad's edge); S itself where it has none there, None where nothing is left"""
+    from dataclasses import replace
+    ends = [_in_pad(pad, x, y, 0.0) for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+    if not any(ends):
+        return s
+    at = np.linspace(0.0, 1.0, 2 + int(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) / _EPS))
+    xs, ys = s.start_x + (s.end_x - s.start_x) * at, s.start_y + (s.end_y - s.start_y) * at
+    out = np.nonzero(_pad_sd(pad, xs, ys) >= s.width / 2)[0]
+    if not len(out):
+        return None
+    i, j = (out[0] if ends[0] else 0), (out[-1] if ends[1] else len(at) - 1)
+    return replace(s, start_x=float(xs[i]), start_y=float(ys[i]), end_x=float(xs[j]), end_y=float(ys[j])) if i < j else None
+
+
+def regrouped(content: str, name: str, gone, new) -> str:
+    """The board text CONTENT with the member uuids GONE taken off the group NAME, and NEW put to it."""
+    import re
+    from kicad_parser import find_matching_paren
+    m = re.search(r'\(group\s+"' + re.escape(name) + '"', content)
+    if m is None:
+        return content
+    end = find_matching_paren(content, m.start())
+    at = re.search(r'\(members\b', content[m.start():end])
+    if at is None:
+        return content
+    i = m.start() + at.start()
+    j, gone = find_matching_paren(content, i), {u.lower() for u in gone}
+    its = [u for u in re.findall(_UUID_RE, content[i:j]) if u.lower() not in gone] + list(new)
+    return content[:i] + '(members ' + ' '.join(f'"{u}"' for u in its) + ')' + content[j:]
 
 
 def report(pcb_data) -> None:

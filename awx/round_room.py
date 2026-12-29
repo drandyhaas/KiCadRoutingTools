@@ -141,13 +141,11 @@ class Beside:
         e = np.where(s == 0, h, (h - r) * c + (h[:, ::-1] - r) * s + r) + self.asks(slice(None))[:, None]
         return self.at[:, :2] - e, self.at[:, :2] + e
 
-    def far(self, k, x, y, grid=0.0):
-        """[point, thing]: how far the points x, y (n, 1) stand off the copper of the things at the places k as KiCad draws it, below nothing inside, and in a
-        pad's corner zone nearer by the router's buffer on that `grid` (0: none)"""
+    def far(self, k, x, y):
+        """[point, thing]: how far the points x, y (n, 1) stand off the copper of the things at the places k as KiCad draws it, below nothing inside"""
         x0, y0, hx, hy, c, s, cr = self.at[k].T
         u, v = (x - x0) * c + (y - y0) * s, (y - y0) * c - (x - x0) * s
-        d = pairs.pad_distance(u, v, hx, hy, cr)
-        return d - pairs.pad_corner_buffer(u, v, hx, hy, cr, grid) * (self.kind[k] == 'pad') if grid else d
+        return pairs.pad_distance(u, v, hx, hy, cr)
 
     def cores(self, k):
         """[(the middles of its corners in order round it, their radius, how far a lane's middle keeps off it, which way it lies)] of each thing on layer k's place: four for a
@@ -187,15 +185,15 @@ class Beside:
             take(lambda x, y: -self.rim.off(np.hstack([x, y]))[:, None] - self.rim_off, np.ones((1, len(self.layers)), bool), ['edge'])
         return best, who, names
 
-    def each(self, q, L=None, but=(), grid=0.0):
+    def each(self, q, L=None, but=()):
         """[(kind, name, its net, its layers, [point of q (n, 2)]: how far off its copper is, how much more than the clearance it asks)] of each thing near the
-        points q, but the copper of the nets `but`: what stands in a TRACK's way on layer L -- or, L None, in a VIA's, on whatever layer (`grid`: far). The kinds: pad,
+        points q, but the copper of the nets `but`: what stands in a TRACK's way on layer L -- or, L None, in a VIA's, on whatever layer. The kinds: pad,
         hole (no copper of its own), via, track, keepout, edge"""
         q = np.asarray(q, float).reshape(-1, 2)
         lo, hi = q.min(0), q.max(0)
         k = self.near(lo, hi, 0.5)
         k = k[(True if L is None else self.on[k, self.layers.index(L)]) & ~np.isin(self.net[k], list(but))]
-        d, more = self.far(k, q[:, :1], q[:, 1:], grid), self.asks(k, L=L)
+        d, more = self.far(k, q[:, :1], q[:, 1:]), self.asks(k, L=L)
         out = [(str(self.kind[i]), self.name[i], int(self.net[i]), self.on[i], d[:, j], more[j]) for j, i in enumerate(k.tolist())]
         for area, own, on, name in self.no_via if L is None else [(a, off - self.bar + self.clr, on, name) for a, off, on, name in self.areas if on[self.layers.index(L)]]:
             if (area.lo - 0.5 < hi).all() and (area.hi + 0.5 > lo).all():

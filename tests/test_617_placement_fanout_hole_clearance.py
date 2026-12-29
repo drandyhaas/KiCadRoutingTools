@@ -46,7 +46,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import obstacle_map
 from kicad_parser import BoardInfo, Pad, Segment, Via, parse_kicad_pcb
 from single_ended_routing import _seg_foreign_hole_dist
-from placement.fanout_clearance import (_Repair, nudge_vias_for_unresolved,
+from placement.fanout_clearance import (_Repair, _pad_point_dist,
+                                        nudge_vias_for_unresolved,
                                         repair_fanout_clearance)
 from synth import make_pad, make_pcb
 
@@ -101,14 +102,13 @@ def _add_mounting_hole(pcb, hole):
     return host
 
 
-def _wall_gap(rects, hole):
-    """Smallest hole-wall-to-pad-copper gap over a cap's pad rects."""
-    best = math.inf
-    for r in rects:
-        dx = max(r[0] - hole[0], 0.0, hole[0] - r[2])
-        dy = max(r[1] - hole[1], 0.0, hole[1] - r[3])
-        best = min(best, math.hypot(dx, dy) - HOLE_DRILL / 2.0)
-    return best
+def _wall_gap(cap, hole, *pose):
+    """Smallest hole-wall-to-pad-copper gap of a cap at a pose, each pad as the
+    rounded rectangle it is (#1520): a turned cap comes to the hole corner on."""
+    rects = cap.pad_rects(*pose)
+    frames = cap.pad_frames(*pose) or [None] * len(rects)
+    return min(_pad_point_dist(*hole, r[:4], f)
+               for r, f in zip(rects, frames)) - HOLE_DRILL / 2.0
 
 
 def run():
@@ -165,11 +165,11 @@ def _cap_repair(check, tmp):
                       set()).caps[cap_ref]
         if cap_ref in moved:
             m = moved[cap_ref]
-            rects = cap.pad_rects(m['new_x'], m['new_y'], m['new_rotation'])
+            pose = m['new_x'], m['new_y'], m['new_rotation']
             where = f"MOVED to ({m['new_x']:.4f}, {m['new_y']:.4f})"
         else:
-            rects, where = cap.pad_rects(), 'NOT moved'
-        gap = _wall_gap(rects, hole)
+            pose, where = (), 'NOT moved'
+        gap = _wall_gap(cap, hole, *pose)
         got[label] = (gap, len(res['unresolved']), len(res['placements']))
         print(f'        {label}: {cap_ref} {where}; pad-to-hole-wall gap '
               f'{gap:.4f}mm; {len(res["placements"])} cap(s) moved, '

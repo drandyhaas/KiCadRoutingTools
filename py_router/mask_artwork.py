@@ -36,6 +36,14 @@ generous bounding box (KiCad's stroke font: at most _TEXT_EM_PER_CHAR em per
 character, the lines where KiCad sets them, with the tails under a line and
 the accents over it, plus stroke and an italic slant allowance).
 
+A ZONE on a mask layer is such an opening too (`_zones`): over the contacts of
+a card's edge, over the copper a heat sink or a shield lies on. Filled, it is
+open in the fab's file like a rectangle drawn there, but KiCad's check does not
+look at it: two nets' copper in it is no solder_mask_bridge to KiCad, and only
+our own count names it. Whose it is the pads in it say, as with a drawn shape:
+one that bares a pour alone is closed to the tracks and vias of every net, the
+pour's own included.
+
 Pad openings: every netted pad on the side whose copper (its real, possibly
 rotated rectangle) meets the artwork is cut out of it grown by OWN_MARGIN, so
 a mask-defined pad or a test point keeps nothing out and a broad opening keeps
@@ -369,12 +377,13 @@ def board_mask_artwork(pcb_data) -> List[dict]:
     board_info.mask_artwork (None = not read yet), so a parse that never
     routes pays nothing. Footprint artwork takes the footprint's pose from
     pcb_data, so a part moved in memory carries its artwork along."""
+    from kicad_parser import without_user_lines
     bi = pcb_data.board_info
     if getattr(bi, 'mask_artwork', None) is None:
         path, drawn, art = getattr(pcb_data, 'source_path', '') or '', [], []
         if path and os.path.isfile(path):
             with open(path, 'r', encoding='utf-8') as f:
-                drawn = list(_graphics(f.read(), getattr(pcb_data, 'footprints', None)))
+                drawn = list(_drawings(without_user_lines(f.read()), getattr(pcb_data, 'footprints', None)))
         bare = list(_pads_without_copper(pcb_data))
         opened = _openings([*drawn, *bare], pcb_data)
         # (a pad of mask alone is closed to others where a net's pad stands in it, a jumper's bridge, a thermal pad's window.
@@ -440,7 +449,7 @@ def _pads_without_copper(pcb_data):
 class DrawnOpening:
     """One shape drawn on a mask layer, text apart: an opening of its own, as KiCad asks each by itself, those that touch
     included. Or what a pad without copper opens (`_pads_without_copper`)."""
-    kind: str                     # 'hole', 'land' or 'pad' (a pad's without copper), else how it is drawn, 'rect' ..
+    kind: str                     # 'hole', 'land' or 'pad' (a pad's without copper), else how it is drawn, 'rect' .. 'zone'
     owner: str                    # the footprint's key, '' where the board itself draws it
     layer: str                    # the copper layer it lays bare, 'F.Cu' | 'B.Cu'
     shape: object                 # (shapely, in board coordinates; of one no pad is near, it may stand a stroke's corner out)
@@ -448,7 +457,7 @@ class DrawnOpening:
     near: List[tuple]             # [(net id, its copper's shape)] of the pads in it and within 2 * OWN_MARGIN
     margin: float = 0.0           # mm copper keeps from it: what a reader asks for (as of a pad's, paste_apertures.MaskOpening)
     grown: float = 0.0            # mm KiCad's check takes it for larger: the board's mask margin, which it gives a drawn shape
-                                  # as it gives a pad's (the fab opens it as drawn)
+                                  # as it gives a pad's (the fab opens it as drawn), but not a zone, which it does not look at
 
     @property
     def centre(self) -> Point:
@@ -481,12 +490,14 @@ class DrawnOpening:
     def label(self) -> str:
         """'the opening U3 draws on F.Mask'"""
         who = self.owner or 'the board'
+        if self.kind == 'zone':
+            return f'the opening a zone of {who} makes on {self.layer[0]}.Mask'
         what = f'round a hole of {who}' if self.kind in ('hole', 'land') else f'{who} has' if self.kind == 'pad' else f'{who} draws'
         return f'the opening {what} on {self.layer[0]}.Mask'
 
 
 def _openings(drawn, pcb_data) -> List[DrawnOpening]:
-    """The shapes of `_graphics` as openings: text is none, nor is a shape of a footprint that allows bridges between its
+    """The shapes of `_drawings` as openings: text is none, nor is a shape of a footprint that allows bridges between its
     pads (KiCad's check leaves its openings out)."""
     from shapely import STRtree, box, total_bounds, union_all
     from shapely.geometry import Point as Dot, Polygon
@@ -499,7 +510,7 @@ def _openings(drawn, pcb_data) -> List[DrawnOpening]:
     for g, mask, kind, owner, make in drawn:
         if make is not None and 'allow_soldermask_bridges' not in (getattr(footprints.get(owner), 'attrs', None) or ()):
             out.append(DrawnOpening(kind, owner, _MASK_TO_CU[mask], g if kind in _DRAWN else make()[0], frozenset(), [],
-                                    grown=0.0 if kind in ('hole', 'land', 'pad') else margin))
+                                    grown=0.0 if kind in ('hole', 'land', 'pad', 'zone') else margin))
             exact[id(out[-1])] = make
     for cu in sorted({o.layer for o in out}):
         here = [o for o in out if o.layer == cu]
@@ -697,10 +708,59 @@ def _graphics(content: str, footprints):
                 yield g, lm.group(1), m.group(2), key, exact
 
 
+def _zones(content: str, footprints):
+    """What `_graphics` gives, per ZONE on a mask layer that is no rule area: its fill as the file has it, else its
+    outline, which KiCad fills before it plots. One of a part that has moved since the file was written goes with the part."""
+    from bisect import bisect_right
+    from shapely import union_all
+    from shapely.geometry import Polygon
+    from kicad_parser import (_footprint_blocks_by_key, _global_to_local, _iter_zone_spans, _zone_starts, find_matching_paren,
+                              footprint_pose, local_to_global, zone_outline_points)
+    # (what most boards end with: the zones' heads alone name no mask layer)
+    if not any('.Mask' in content[m.end():content.find('(polygon', m.end())] for m in _zone_starts(content)):
+        return
+    spans = None
+    for at, body, in_footprint in _iter_zone_spans(content):
+        head = body[:body.find('(polygon')]
+        its = re.search(r'\(layers?\s+([^)]+)\)', head)
+        its = set(its.group(1).replace('"', ' ').split()) if its and '(keepout' not in head else set()
+        masks = [m for m in _MASK_TO_CU if its & {m, '*.Mask', 'F&B.Mask'}]
+        if not masks:
+            continue
+        key, was, now = '', None, None
+        if in_footprint:
+            if spans is None:
+                spans = list(_footprint_blocks_by_key(content))
+            fs, fe, key = spans[bisect_right([s[0] for s in spans], at) - 1]
+            fp, was = (footprints or {}).get(key), footprint_pose(content[fs:fe])
+            now = (fp.x, fp.y, fp.rotation or 0.0) if fp is not None else was
+        for mask in masks:
+            rings = []
+            for m in re.finditer(r'\(filled_polygon\b', body):
+                fill = body[m.start():find_matching_paren(body, m.start())]
+                on = re.search(r'\(layer\s+"?([^")\s]+)"?\)', fill)
+                if on is None or on.group(1) == mask:
+                    rings.append([(float(x), float(y)) for x, y in re.findall(r'\(xy\s+(\S+)\s+([^\s)]+)\)', fill)])
+            if not rings and '(polygon' in body:
+                p = body.find('(polygon')
+                rings = [zone_outline_points(body[p:find_matching_paren(body, p)])]
+            if was is not None and now != tuple(was):
+                rings = [[local_to_global(*now, *_global_to_local(*was, x, y)) for x, y in r] for r in rings]
+            shape = union_all([Polygon(r).buffer(0) for r in rings if len(r) >= 3])
+            if not shape.is_empty:
+                yield shape, mask, 'zone', key, lambda shape=shape: [shape]
+
+
+def _drawings(content: str, footprints):
+    """All that is drawn on the mask layers of a board file: its graphics and its zones"""
+    yield from _graphics(content, footprints)
+    yield from _zones(content, footprints)
+
+
 def extract_mask_artwork(content: str, footprints=None, copper_graphics=None,
                          routed_nets=None) -> List[dict]:
     """Keep-out dicts for the F.Mask / B.Mask artwork of a board (see module
-    doc): the union of every graphic on a side, minus the pads' own openings,
+    doc): the union of every graphic and zone on a side, minus the pads' own openings,
     so a logo of many strokes is a few polygons rather than one per stroke.
     `footprints` (parse_kicad_pcb's) supply the pads whose own mask openings
     are exempt, and the footprints' poses; None exempts nothing.
@@ -708,11 +768,27 @@ def extract_mask_artwork(content: str, footprints=None, copper_graphics=None,
     way: an opening over a footprint's copper tab is that tab's opening.
     `routed_nets` are nets routed even with a single pad (a zone's net): their
     lone pad keeps its opening exempt too."""
-    return _keepouts(_graphics(content, footprints), footprints, copper_graphics, routed_nets)
+    return _keepouts(_drawings(content, footprints), footprints, copper_graphics, routed_nets)
+
+
+def drawn_pieces(content: str, cu: str) -> List[Tuple[object, list]]:
+    """[(a piece of what is drawn in the mask over the outer layer CU, [(shape, a call that gives [it as it is drawn], None for
+    text)] of the drawings it is made of)]: drawings that touch are one opening. A piece CONTAINS what it is made of, with square
+    corners where a stroke's are round (`_geoms`): whoever asks how near something comes asks the shapes as they are drawn"""
+    from shapely import STRtree, union_all
+    its = [(g, make) for g, mask, _kind, _key, make in _drawings(content, None) if _MASK_TO_CU[mask] == cu]
+    if not its:
+        return []
+    whole = union_all([g for g, _make in its])
+    pieces = [p for p in getattr(whole, 'geoms', [whole]) if p.geom_type == 'Polygon' and not p.is_empty]
+    out = [(p, []) for p in pieces]
+    for i, k in zip(*STRtree(pieces).query([g for g, _make in its], predicate='intersects')):
+        out[k][1].append(its[i])
+    return out
 
 
 def _keepouts(drawn, footprints, copper_graphics, routed_nets, clearance=MASK_REGISTRATION) -> List[dict]:
-    """`extract_mask_artwork` of the graphics `drawn` (`_graphics`)."""
+    """`extract_mask_artwork` of what is `drawn` (`_drawings`)."""
     from shapely import union_all
     found = {'F.Mask': [], 'B.Mask': []}
     for g, mask, *_more in drawn:

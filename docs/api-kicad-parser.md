@@ -59,7 +59,11 @@ Parse a `.kicad_pcb` file and return a fully populated [`PCBData`](#pcbdata).
   name, the same two layers) from memory, with an object of its own each time, so
   changing one leaves the next as the file has it. The last four boards are kept;
   `clear_parse_cache()` forgets them, `KRT_PARSE_CACHE=0` turns this off, and
-  `with shared_parses(folder):` shares them between the processes of one run
+  `with shared_parses(folder):` shares them between the processes of one run,
+  its children told of the folder by `KRT_PARSE_STORE`. `autoroute.py` and the
+  bus step do so by themselves; for a chain run by hand, set that variable to an
+  empty folder before the first step. The folder is bounded (512 MB; the parses
+  nobody asked for the longest go) and is the run's to remove
 - Keeps nothing of the board's text once it returns. Three whole-file
   questions (pad primitives masked, footprint blocks, footprint edge points)
   are memoised so one parse asks each once, and the memos are keyed on the
@@ -207,7 +211,7 @@ other), the pad stays shut and `check_pads.pads_shorted_as_drawn` names it.
 | `rect_rotation` | float | Residual rectangle tilt in the global frame, in (-90, 90]. `0` for axis-aligned pads (the common case); non-zero only for pads on non-orthogonal angles. |
 | `local_clearance` | float | The pad's **resolved** clearance override in mm (issue #326): its own `(clearance …)` token, else the footprint-level override, else `0` (= use the global/netclass clearance). KiCad enforces `max(the two items' clearances)` per pair; the router's obstacle stamps and `check_drc` honor this the same way. Negative (shrinking) overrides clamp to `0`. |
 | `mask_reach` | float | How far, in mm, other nets' copper keeps from this pad on the outer layers its solder-mask opening lies on: the pad's **resolved** mask margin (its own, else its footprint's, else the board's) plus the project's `solder_mask_to_copper_clearance`; `0` where nothing opens (no copper, no mask layer, a footprint with `allow_soldermask_bridges`). Beside `local_clearance`, not in it: an opening is no clearance rule, and two pads do not keep it from each other. Set by both parse paths; read it through `mask_openings.keep(pad, layer)`, or `mask_openings.pad_asks(pad, layer)` for the larger of the two. |
-| `mask_window` | tuple or None | On a pad whose mask opening is SMALLER than its copper (a margin below 0: the window in a ground pad). Nothing lies bare beside it, but KiCad's check names the copper there as far off as the margin, less that copper's own width, and up to twice the largest margin on the board (measured, 10.0.6). So what a track or via keeps depends on how wide it is: read it through `mask_openings.keep(pad, layer, width)`. It never keeps a track out of the middle of the part's nearest pin. |
+| `mask_window` | tuple or None | On a pad whose mask opening is SMALLER than its copper (a margin below 0: the window in a ground pad). Nothing lies bare beside it, but KiCad's check names the copper there as far off as the margin, less that copper's own width, and as far as it looks: twice the largest margin on the board, the board's own among them, and the least web of mask, or the mask-to-copper distance or the largest silk clearance where that is more (`mask_openings.kicad_looks`; measured, 10.0.6). So what a track or via keeps depends on how wide it is: read it through `mask_openings.keep(pad, layer, width)`. It never shuts a pin of the part in: where it would cover one whole, it ends short of that pin's outer end. |
 | `ring_in_pad` | float | On a bare hole (an unplated one) that stands in the middle of a pad of its own part and whose clearance override reaches past that whole pad, as at the feed of a patch antenna: what the hole asked, in mm; `0.0` on every other pad. KiCad holds such a ring against the pad's own net as well, so that no copper could come to the pad. Both parse paths hand the ring to the pad (`rings_go_to_their_pads`): its `local_clearance` is raised so that every other net keeps the ring, the hole's becomes `0`, and the pad's own net may come in. `check_drc` accepts that contact and counts it (`forced-contact`), and a route step names it (`forced_contacts`); KiCad reports it as `hole_clearance`. |
 | `ring_pad_layers` | tuple | On such a hole: the layers on which the pads it stands in have copper (`('*.Cu',)` for a plated one), `()` on every other pad. On the other layers there is no pad to ask the ring, so it is the hole's own still, against every net: `hole_ring_on(pad, layer)` says what a hole asks on a layer (of a via: on any), and `net_keepouts.derive_hole_rings` makes a keep-out of it for the search and all that follows it. |
 | `castellated` | bool | KiCad's `(property pad_prop_castellated)`: a deliberate half-hole pad **on** the board outline. Set by both parse paths. The routing mains run a castellated-landing retract post-pass that pulls track ends landing inside such a pad's edge-clearance zone back to the pad's inner reach (`pcb_modification.retract_castellated_landings`). |
@@ -406,6 +410,7 @@ question a gap is asked (`mask_openings.lifted`), so no net stays open for it.
 | `pad_connection` | str | How the pour joins its net's pads: `thermal` (KiCad's default, `(connect_pads (clearance X))`), `solid` (`connect_pads yes`), `none` (`no`) or `thru_hole_only`. Read by both parse paths (`zone_connection_settings` / pcbnew `GetPadConnection()`); route_planes uses it to say what replacing the pour changes (#1329). A pad's own or footprint's override outranks it: ask `pad_zone_connection(pad, zone)` (see `Pad.zone_connection`) |
 | `thermal_gap`, `thermal_bridge_width` | float | The `(fill ...)` block's thermal-relief gap and spoke width; `None` when the file has no token (the live board reports pcbnew's default instead) |
 | `in_footprint` | bool | Zone is owned by a footprint (nested in its `(footprint ...)` block); points are still board coordinates. Plane creation neither replaces nor aborts on these |
+| `name` | str | `(name "...")` (pcbnew `GetZoneName()`), what KiCad's list of zones shows; `''` without one. `pour_last.py` names each pour it lays (`poured last`, `round a hot tab`, [`beside its tracks`](power-nets.md#a-pour-beside-the-tracks)), and the finishing step reads a finished board without them (`pour_last.before`) |
 | `teardrop` | bool | KiCad's `(attr (teardrop ...))` (pcbnew `IsTeardropArea()`): a generated teardrop area where a track meets a pad or via. Routing output, so `assess_placement`'s `has_copper` counts it (#1164) |
 | `holes` | List[List[Tuple[float, float]]] | The outline's cut-outs: KiCad's file holds ONE outline per zone and every later `(polygon ...)` block of it is a hole in that outline (pcbnew loads it so, `Outline().HoleCount(0)`). The fill never enters one. Read the same way as `polygon`, by both parse paths; `[]` without cut-outs (#1279) |
 
@@ -430,7 +435,7 @@ layers only.
 | `layers` | Dict[int, str] | Layer ID → name for all layers |
 | `copper_layers` | List[str] | Copper layer names, top to bottom. Includes every `.Cu` layer regardless of declared use-type (`signal`, `power`, `mixed`, `jumper`) — KiCad often types plane layers `power`. |
 | `board_bounds` | Optional[Tuple] | `(min_x, min_y, max_x, max_y)` from Edge.Cuts (board-level graphics AND footprint-embedded outline shapes), or `None`. An arc is read off chords of 5 um sag (`BOUNDS_CHORD_EPS`) on both parse paths, coarser than the rings' 0.5 um (`EDGE_CHORD_EPS`), so a ring can stand up to 5 um past it (#1700). To ask whether a ring fits, read the bounds at the ring's sag, as `floorplan.outline_state` does |
-| `board_outline` | List[Tuple[float, float]] | Outline polygon for non-rectangular boards (empty if rectangular); the largest outer ring when there are several |
+| `board_outline` | List[Tuple[float, float]] | Outline polygon for non-rectangular boards (empty if rectangular; a rectangle drawn with rounded corners has its ring, the corners as arcs); the largest outer ring when there are several |
 | `board_outlines` | List[List[Tuple]] | EVERY outer ring (#304): split keyboards drawn as two halves, panels. Empty on a single-outline or rectangular board, which means "use `board_outline`" |
 | `board_cutouts` | List[List[Tuple]] | Interior cutout polygons |
 | `board_edge_contours` | List[List[Tuple]] | Inner Edge.Cuts contours that enclose pads (#505): not cutouts (that would put the pads off-board) but still milled edges, so copper keeps its edge clearance from them |
@@ -443,6 +448,7 @@ layers only.
 | `pad_to_mask_clearance` | float | The board-level solder-mask margin from `(setup ...)`, the last term of a pad's mask-margin resolution |
 | `mask_to_copper_clearance` | float | The project's `solder_mask_to_copper_clearance` (mm), what KiCad's `solder_mask_bridge` check asks for past a mask opening; `0` when the project declares none |
 | `mask_min_web` | float | The board's `(setup (solder_mask_min_width ...))` (mm), the least web of mask that check asks for between two openings; `0` = none asked |
+| `silk_clearance` | float | The largest silk clearance (mm) of the project (`min_silk_clearance`) and its `.kicad_dru` rules: that check looks as far round an opening (`mask_openings.kicad_looks`); `0` = none |
 | `mask_artwork`, `mask_keepouts` | Optional[List[dict]], Optional[bool] | Openings drawn on `F.Mask` / `B.Mask` (artwork that is to stay bare), as keep-out dicts of the shape of `keepouts`, read on first use by `mask_artwork.board_mask_artwork`; and whether routing keeps new copper out of them (`None` = the default, yes; `route.py --no-mask-keepouts` turns it off) |
 | `mask_drawn` | Optional[list] | The same shapes one by one, text apart, and what pads without copper open, each a `mask_artwork.DrawnOpening`: `kind` (`'rect'`, `'poly'`, ...; `'hole'` or `'land'` round an unplated hole, `'pad'` a pad of mask alone), `owner` (the footprint's key, `''` the board's own), `layer` (the copper layer it lays bare), `shape` (shapely), `nets` (the ids of the nets whose pads stand in it). Read with the artwork; ask `mask_artwork.board_drawn_openings(pcb_data)` |
 | `via_protection_setup` | Dict[str, str] | The board's via protection policy, `{token: inner}` for all five tokens (`tenting`, `covering`, `plugging`, `capping`, `filling`), canonicalised from KiCad 10's per-token form and the legacy `(tenting front back)` form; a token the board does not declare takes KiCad's factory value (#962) |
@@ -786,8 +792,8 @@ openings (paired within one signature by nearest bounds,
 `_pair_nearest_bounds`, never by a sort of float coordinates), the unmeasured
 graphic copper, and the sense branches.
 Zones are compared per (net, layer) as a multiset of the teardrop
-flag, the outline's and its cut-outs' vertices on the nm grid, the priority
-and the island-removal semantics, so a pour and the teardrops that share its net and
+flag, the outline's and its cut-outs' vertices on the nm grid, the priority,
+the name and the island-removal semantics, so a pour and the teardrops that share its net and
 layer cannot be paired with the wrong partner; a disagreement on the flag is
 named as a `teardrop count` line (#1164, pinned by
 `tests/gui_parity/test_1164_teardrop_parity.py`). Both fronts hold the

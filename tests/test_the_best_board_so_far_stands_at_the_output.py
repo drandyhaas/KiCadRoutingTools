@@ -201,7 +201,7 @@ with tempfile.TemporaryDirectory() as TMP:
         check(f'4. {what}', ch.given == want, ch.given)
     ch = Passes([])
     ch.end_step = lambda *_a, **_k: None
-    names = ('run_plan', 'route_deaths', 'ship_by_supplies', 'pull_straight', 'match_lengths', 'finish_with_patches', 'pour_ground', 'join_by_kicad')
+    names = ('run_plan', 'route_deaths', 'ship_by_supplies', 'grow_small_vias', 'pull_straight', 'match_lengths', 'finish_with_patches', 'grow_rings', 'pour_ground', 'tie_grounds', 'finish_ground', 'join_by_kicad')
     was = {n: getattr(AP, n) for n in names}
     try:
         AP.run_plan, AP.route_deaths = lambda *_a, stands=None, **_k: (ch, 'routed', grade(1)), lambda _ch: {}

@@ -26,7 +26,7 @@ import sys
 import os
 import argparse
 from typing import List, Optional, Tuple, Dict, Set, Union
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # Run startup checks first (validates numpy, scipy, shapely are installed)
 from startup_checks import exit_on_error_if_main
@@ -40,8 +40,8 @@ exit_on_error_if_main(__name__)
 # These imports are guaranteed to work after startup_checks passes
 import numpy as np
 
-from geometry_utils import grow_shape as _grow_shape, pad_copper_shape as _pad_copper_shape, shape_geom as _shape_geom
-from kicad_parser import parse_kicad_pcb, PCBData, Pad, Via, Segment, pcb_uses_name_nets, pad_is_plated_through
+from geometry_utils import grow_shape as _grow_shape, pad_copper_shape as _pad_copper_shape, pad_corner_radius, shape_geom as _shape_geom
+from kicad_parser import parse_kicad_pcb, PCBData, Pad, Via, Segment, pcb_uses_name_nets, pad_is_plated_through, pad_is_aperture_only, non_aperture_pads
 from kicad_writer import (generate_zone_sexpr, generate_gr_line_sexpr,
                           zone_overlap_priorities)
 from routing_config import GridRouteConfig, GridCoord
@@ -1232,12 +1232,15 @@ def _shape_grid_cells(kind, shp, coord):
 
 
 def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_thickness, name_of, geom,
-                     must_hold=True):
+                     must_hold=True, grounds=frozenset()):
     """The background rail (_background_net: board-wide reach x consumers) becomes the whole layer's sheet; every
     other net keeps its Voronoi share only within its REACH -- islands round its anchors (vias, virtual vias, pads:
     clusters SPLIT_LINK_MM apart, each the chamfered octagon round them grown SPLIT_INFLATE_MM) joined by its spines
     as corridors (1.5x the inflation wide) -- the rest going to the sheet beneath it: nearest-seed Voronoi otherwise
-    hands a reference net a plane. Every piece is held to invariant 3b (#662): the sheet, less the pieces each
+    hands a reference net a plane. But one of the GROUNDS beside another ground keeps its whole share, if the sheet stays
+    one region: designers divide the area between two grounds, so that what stands and runs there has its own beneath it
+    (on 9 boards with such a ground the share overlaps their part by 60 %, islands and corridors by 45 %). Every piece is
+    held to invariant 3b (#662): the sheet, less the pieces each
     widened by the fill's clearance band (carve_mm), stays one region -- an island that would sever it shrinks (half
     its inflation, then none) and else is left to the route step, a corridor that would is refused. The
     background's own cells inside another net's reach stay its pockets, so its balls there keep their plane (a
@@ -1293,7 +1296,11 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     region = {nid: [] for nid in others}
     shrunk = demoted = refused = 0
     import plane_split_raster as _psr
+    areas = {nid for nid in others if nid in grounds and dom in grounds and admit(share[nid])}
     for nid in others:
+        if nid in areas:
+            region[nid].append(share[nid])
+            continue
         for cl in _clusters(list(dict.fromkeys(anchors_by_net.get(nid, ()))), link=SPLIT_LINK_MM):
             for r in (SPLIT_INFLATE_MM, SPLIT_INFLATE_MM / 2.0, 0.0):
                 # (the cluster's octagon -- the chamfered rectangle a human draws round a group of parts; never
@@ -1308,7 +1315,7 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
                 demoted += 1
     half = 1.5 * SPLIT_INFLATE_MM / 2.0
     bands = {nid: [] for nid in others}
-    for nid, path in sorted(((n, p) for n, p in routes if n in region and len(p) >= 2),
+    for nid, path in sorted(((n, p) for n, p in routes if n in region and n not in areas and len(p) >= 2),
                             key=lambda t: LineString(t[1]).length):
         tube = _psr.mitred_band(path, half)
         have = unary_union(region[nid]) if region[nid] else None
@@ -1560,6 +1567,8 @@ def _generate_multinet_layer_zones(
             })
         return zone_sexprs, debug_line_sexprs, zone_data_list
 
+    from list_nets import board_grounds
+    _grounds = {net_name_to_id[n] for n in board_grounds(pcb_data) if n in net_name_to_id}
     # ONE model of what a fill keeps clear of, for the spines, the background check and the finishing
     _geom = _layer_geometry(pcb_data, layer, zone_clearance, board_edge_clearance)
     _pad_cells = _plane_pad_cells(_geom, min_thickness / 2.0, GridCoord(config.grid_step))
@@ -1815,7 +1824,7 @@ def _generate_multinet_layer_zones(
         [(nid, path) for nid, lyr, path in connection_routes if lyr == layer],
         zone_polygon, min_thickness,
         {nid: (pcb_data.nets[nid].name if nid in pcb_data.nets else str(nid)) for nid in augmented_vias_by_net},
-        _geom, must_hold=not _bg_elsewhere)
+        _geom, must_hold=not _bg_elsewhere, grounds=_grounds)
 
     # Voronoi cells are NOT guaranteed disjoint -- usp_obc_v7's In1.Cu came out
     # with the whole Net-(U5-GND) pour nested inside the GND cell. Overlapping
@@ -2039,13 +2048,6 @@ def _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
 
     def pad_on_layer(pad, layer):
         return '*.Cu' in pad.layers or layer in pad.layers
-
-    def pad_corner_radius(pad):
-        if pad.shape in ('circle', 'oval'):
-            return min(pad.size_x, pad.size_y) / 2
-        if pad.shape == 'roundrect':
-            return getattr(pad, 'roundrect_rratio', 0.25) * min(pad.size_x, pad.size_y)
-        return 0.0
 
     necked = 0
     for seg in all_new_segments:
@@ -2470,7 +2472,7 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
     """
     if min_mm is None:
         min_mm = defaults.THERMAL_PAD_MIN_MM
-    if pad.drill != 0 or min(pad.size_x, pad.size_y) < min_mm:
+    if pad.drill != 0 or min(pad.size_x, pad.size_y) < min_mm or pad_is_aperture_only(pad):
         return False
     ref = pad.component_ref or ''
     m = re.match(r'([A-Za-z]+)', ref)
@@ -2491,7 +2493,30 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
     # 2.5x, not 3.0: corpus scan (406 boards) showed SOT-223 tabs at 2.9x
     # and multi-big-pad power packages just under 3x -- the heat-makers
     # this exists for -- while passives stay excluded by prefix anyway.
-    return my_area >= max(areas) - 1e-9 and my_area >= 2.5 * median
+    # The largest of its COPPER: a window in the solder mask is drawn as a
+    # pad too, and one round the tab is larger than the tab.
+    copper = [p.size_x * p.size_y for p in non_aperture_pads(fp) if p.pad_type != 'np_thru_hole']
+    return my_area >= max(copper) - 1e-9 and my_area >= 2.5 * median
+
+
+def array_sites(x: float, y: float, span_x: float, span_y: float, via_size: float, via_drill: float,
+                hole_to_hole_clearance: float, pitch: float = None, most: int = None) -> List[Tuple[float, float]]:
+    """The places of a via array round the middle (X, Y) of a pad whose copper holds the middle of a via over SPAN_X by SPAN_Y mm: a
+    grid, one via there where no second fits, none where not one does. At PITCH from via to via, by default THERMAL_VIA_PITCH_MM, or the
+    least distance where that is more: 2 via diameters, or drill + hole-to-hole. As many as the pad holds and MOST at most (THERMAL_VIAS_MOST), those in
+    the middle: the part's heat comes from its die, and the rim is left to the tracks of the other layers. A pad too narrow for two at PITCH has two side by
+    side where the least distance fits, as far apart as it holds them: of designers who set vias in a pad of 1.6 mm the middle one sets four"""
+    if span_x < 0 or span_y < 0:
+        return []
+    least = max(via_size * 2.0, via_drill + hole_to_hole_clearance)
+    if pitch is None:
+        pitch = max(least, defaults.THERMAL_VIA_PITCH_MM)
+    fit = [int(span / pitch + 1e-9) + 1 if span >= pitch else 1 + (span >= least - 1e-9) for span in (span_x, span_y)]
+    dx, dy = (min(pitch, span) for span in (span_x, span_y))
+    # (the fullest grid, of as full ones the squarest, its longer row along the pad's longer side)
+    n = max(((i, j) for i in range(1, fit[0] + 1) for j in range(1, fit[1] + 1) if i * j <= (most or defaults.THERMAL_VIAS_MOST)),
+            key=lambda n: (n[0] * n[1], -abs(n[0] - n[1]), n[0] if fit[0] >= fit[1] else n[1]))
+    return [(x + (i - (n[0] - 1) / 2) * dx, y + (j - (n[1] - 1) / 2) * dy) for j in range(n[1]) for i in range(n[0])]
 
 
 def compute_thermal_via_array(pad, obstacles, coord, config, via_size,
@@ -2502,45 +2527,31 @@ def compute_thermal_via_array(pad, obstacles, coord, config, via_size,
     A 5x5mm QFN exposed pad used to get ONE via out of the reuse/strap logic
     ("share ONE via plus short pad-layer straps") -- electrically fine,
     thermally backwards: the exposed pad's whole job is to pump heat into the
-    plane through a via field. Grid the pad at ``pitch`` (default: the
-    largest of 2 via diameters, drill + hole-to-hole, and 1.0mm -- classic
-    thermal-via spacing that also guarantees lattice-internal drill
-    clearance), keep only sites whose annulus sits fully on the (rotated)
+    plane through a via field. Grid the pad (`array_sites`, at ``pitch`` where
+    one is given), keep only sites whose annulus sits fully on the (rotated)
     pad copper, and cull each through the SAME predicates single-via
     placement uses: obstacles.is_via_blocked + the board-edge clamp. The
     caller re-checks blocked-ness as it commits sites (each placed via
     blocks its hole-to-hole neighborhood). Returns world (x, y) sites,
     possibly empty -- the caller then falls through to the normal path.
     """
-    if pitch is None:
-        pitch = max(via_size * 2.0, via_drill + hole_to_hole_clearance, 1.0)
     hw, hh = pad_rect_halfspan(pad)
     inset = via_size / 2.0  # annulus fully on the pad copper
-    span_x, span_y = hw - inset, hh - inset
-    if span_x < 0 or span_y < 0:
-        return []
-    nx = max(1, int(span_x * 2 / pitch) + 1)
-    ny = max(1, int(span_y * 2 / pitch) + 1)
-    xs = ([pad.global_x] if nx == 1 else
-          [pad.global_x - span_x + i * (2 * span_x / (nx - 1)) for i in range(nx)])
-    ys = ([pad.global_y] if ny == 1 else
-          [pad.global_y - span_y + i * (2 * span_y / (ny - 1)) for i in range(ny)])
     is_circle = getattr(pad, 'shape', '') == 'circle'
     r_max = min(pad.size_x, pad.size_y) / 2.0 - inset
     sites = []
-    for y in ys:
-        for x in xs:
-            if is_circle:
-                if ((x - pad.global_x) ** 2 + (y - pad.global_y) ** 2) > r_max ** 2:
-                    continue
-            elif getattr(pad, 'rect_rotation', 0.0) and not point_in_pad_rect(x, y, pad):
+    for x, y in array_sites(pad.global_x, pad.global_y, 2 * (hw - inset), 2 * (hh - inset), via_size, via_drill, hole_to_hole_clearance, pitch):
+        if is_circle:
+            if ((x - pad.global_x) ** 2 + (y - pad.global_y) ** 2) > r_max ** 2:
                 continue
-            if not via_place_open(obstacles, x, y, coord):
-                continue
-            pos, _ = clamp_tap_via_to_edge((x, y), pad, pcb_data, config, via_size)
-            if abs(pos[0] - x) > pitch / 2 or abs(pos[1] - y) > pitch / 2:
-                continue  # clamp had to drag it off its lattice cell
-            sites.append(pos)
+        elif getattr(pad, 'rect_rotation', 0.0) and not point_in_pad_rect(x, y, pad):
+            continue
+        if not via_place_open(obstacles, x, y, coord):
+            continue
+        pos, _ = clamp_tap_via_to_edge((x, y), pad, pcb_data, config, via_size)
+        if abs(pos[0] - x) > via_size or abs(pos[1] - y) > via_size:
+            continue  # clamp had to drag it off its lattice cell
+        sites.append(pos)
     return sites
 
 
@@ -2582,27 +2593,6 @@ def _thermal_array_paste_reason(pad, pcb_data, net_id, coord, config, via_size,
     return (f"its solder-paste openings cover the pad: all {len(sites)} lattice "
             f"site(s) lie within {reach:g}mm of {len(hit)} opening(s), which "
             f"vias keep clear under --same-net-pad-clearance, #962")
-
-
-def _stitch_pitch_from_freq(pcb_data: PCBData, max_freq_mhz: float,
-                            floor_mm: float = 1.0):
-    """lambda/20 stitching pitch for a maximum frequency of interest (#485).
-
-    Uses the LARGEST dielectric epsilon_r in the board's stackup
-    (conservative: the highest permittivity gives the shortest in-material
-    wavelength, hence the tightest pitch); FR-4's 4.5 when the board has no
-    stackup section. Floored at ``floor_mm`` -- below that the via-via
-    spacing floors reject most sites anyway and the lattice loop cost
-    explodes.
-
-    Returns (pitch_mm, epsilon_r, epsilon_from_stackup, lambda_mm).
-    """
-    import math
-    ers = [sl.epsilon_r for sl in (pcb_data.board_info.stackup or [])
-           if sl.layer_type in ('core', 'prepreg') and sl.epsilon_r]
-    er = max(ers) if ers else 4.5
-    lam_mm = 299792.458 / (max_freq_mhz * math.sqrt(er))  # c = 299792.458 mm*MHz
-    return max(lam_mm / 20.0, floor_mm), er, bool(ers), lam_mm
 
 
 def _fence_ring_points(pcb_data: PCBData, inset: float,
@@ -2782,10 +2772,12 @@ def _stitch_plane_area_vias(
       min_thickness ring must lie inside the MAIN fill component on >= 2 of
       the net's layers -- so a stitch never necks the pour below
       min_thickness locally and never taps a fill island.
-    - The same via obstacle map pad taps use (foreign copper at cross-class
-      clearance, drills at hole-to-hole, board edge, per-layer .kicad_dru),
-      plus block_via_position between batch placements -- so the lattice
-      cannot reintroduce the #274/#125/#271 same-net via-spacing class.
+    - The via's place (via_places.ViaPlaces, which the ties of the finished
+      board ask too): the via obstacle map pad taps use (foreign copper at
+      cross-class clearance, drills at hole-to-hole, board edge, per-layer
+      .kicad_dru), the keep-outs that bind this net, and each via of the
+      batch taken at once -- so the lattice cannot reintroduce the
+      #274/#125/#271 same-net via-spacing class.
 
     A site already within pitch/2 of a same-net via or plated barrel is
     coverage-satisfied and skipped (the via-reuse rule); a blocked site is
@@ -2876,8 +2868,8 @@ def _stitch_plane_area_vias(
             r += nudge_step
 
     from net_keepouts import via_ban_rule
-    from single_ended_routing import _keepout_gate
-    shut = _keepout_gate(pcb_data)          # (the map holds no keep-out that binds some nets only)
+    from via_places import ViaPlaces
+    places = ViaPlaces(pcb_data, replace(config, hole_to_hole_clearance=hole_to_hole_clearance), via_size, via_drill, same_net_pad_clearance, keep_away_gate)
 
     new_via_dicts: List[Dict] = []
     for net_id in stitch_net_ids:
@@ -3043,13 +3035,6 @@ def _stitch_plane_area_vias(
             return min((math.hypot(x - bx, y - by) for bx, by in bonds),
                        default=float('inf'))
 
-        obstacles = build_via_obstacle_map(
-            pcb_data, config, net_id, verbose=False,
-            same_net_pad_clearance=same_net_pad_clearance)
-        # Vias stitched for earlier nets in this pass are already in
-        # pcb_data.vias (appended below), so the map above blocks them.
-        # The keep-away band reads them the same way (#2066).
-        in_band = keep_away_gate.for_net(net_id) if keep_away_gate else None
         band_moved = [0]
 
         def _try_site(cx, cy, pitch_local, max_nudge):
@@ -3067,16 +3052,13 @@ def _stitch_plane_area_vias(
                 return 'covered', d0
             banded = False
             for x, y in _candidates(cx, cy, max_nudge):
-                if not via_place_open(obstacles, x, y, coord):
-                    continue
-                if shut is not None and shut(vias=[Via(x=x, y=y, size=via_size, drill=via_drill,
-                                                       layers=['F.Cu', 'B.Cu'], net_id=net_id)]):
+                if not places.open(net_id, x, y):
                     continue
                 if _fill_layers_ok(x, y) < 2:
                     continue
                 if _exact_layers_ok(x, y) < 2:
                     continue
-                if in_band is not None and in_band(x, y, via_size / 2):
+                if places.in_band(net_id, x, y):
                     banded = True
                     continue
                 if banded:
@@ -3094,9 +3076,7 @@ def _stitch_plane_area_vias(
                                          drill=via_drill,
                                          layers=['F.Cu', 'B.Cu'],
                                          net_id=net_id, free=True))
-                block_via_position(obstacles, x, y, coord,
-                                   hole_to_hole_clearance, via_drill,
-                                   via_size, config.clearance)
+                places.take(x, y)
                 bonds.append((x, y))
                 return 'placed', d0
             return ('keep_away' if banded else 'blocked'), d0
@@ -3104,7 +3084,7 @@ def _stitch_plane_area_vias(
         def _band_clause(n_band):
             """The summary's keep-away count; '' when no rule concerns the
             net, so a board without one prints what it always did."""
-            if in_band is None:
+            if places.band(net_id) is None:
                 return ''
             moved = band_moved[0]
             band_moved[0] = 0
@@ -3755,8 +3735,9 @@ def create_plane(
         except Exception as _e:
             print(f"  Warning: could not auto-read netclass clearances ({_e}).")
             net_clearances = None
-        # #439/#530: --clearance-ceiling GIVEN -> cap every class at min(class,
-        # ceiling). When not clamping (no ceiling), honor the classes
+        # #439/#530: --clearance-ceiling GIVEN -> cap the classes at min(class,
+        # ceiling), but those that ask more than the board's ordinary nets
+        # (fab_tiers.asks_more). When not clamping (no ceiling), honor the classes
         # in full. Only the auto-read map is capped: a map the caller passes
         # (the --net-clearances file, or the GUI's own class map, already
         # capped there) is used as given, as batch_route does.
@@ -3845,12 +3826,16 @@ def create_plane(
         # the fill cannot reach in its in-run plane finalize. Exposed/thermal
         # pads are the ONE exception -- their via ARRAY (#487) stamps vias
         # without drawing traces and nothing else in the chain places one.
+        # (which pads: those on record, else those the board file tells, converters.hot_pads)
+        import converters
+        _hot = converters.hot_pads(pcb_data, thermal_pad_min) if thermal_vias else []
+        _at = {(p.component_ref, p.pad_number, p.global_x, p.global_y) for p in _hot}
         _therm = [pd for pd in target_pads
-                  if pd['type'] == 'via_needed' and thermal_vias
-                  and is_thermal_pad(pd['pad'], pcb_data, thermal_pad_min)]
+                  if pd['type'] == 'via_needed'
+                  and (pd['pad'].component_ref, pd['pad'].pad_number, pd['pad'].global_x, pd['pad'].global_y) in _at]
         _skip = [pd for pd in target_pads
                  if pd['type'] == 'via_needed' and pd not in _therm]
-        if thermal_vias:
+        if thermal_vias and not _hot.recorded:
             # #1975: name each exposed pad refused for its size alone, so a
             # small QFN/DFN pad does not vanish into the deferred count.
             for pd in _skip:
@@ -4274,8 +4259,8 @@ def create_plane(
         # --stitch-pitch (the more specific intent wins); the fence pitch
         # follows unless --stitch-fence-pitch is explicit.
         if stitch_max_freq:
-            _p, _er, _from_stackup, _lam = _stitch_pitch_from_freq(
-                pcb_data, stitch_max_freq)
+            from via_places import pitch_at
+            _p, _er, _from_stackup, _lam = pitch_at(pcb_data, stitch_max_freq)
             _src = "board stackup" if _from_stackup else "FR-4 default"
             print(f"\nStitch pitch from max frequency {stitch_max_freq:g} "
                   f"MHz: lambda = {_lam:.1f}mm (epsilon_r {_er:g}, {_src}) "
@@ -4390,23 +4375,25 @@ def create_plane(
             all_zone_sexprs[:], all_zone_data[:] = _sexprs, _data
 
     # A pour inside the opening of another net's pad in the solder mask ships bare a bridge away from the pad (KiCad's
-    # solder_mask_bridge), and KiCad's fill keeps the pour's clearance from the pad alone. Here, before the dry_run/write
+    # solder_mask_bridge), and KiCad's fill keeps the pour's clearance from the pad alone. In front of a card edge's fingers the
+    # bevel lays it bare, and across a row of holes the board is broken along it is torn. Here, before the dry_run/write
     # split, for both fronts: the pours this run lays keep out of them as the one laid last does (pour_last).
-    if any(not zd.get('keepout') and zd['layer'] in ('F.Cu', 'B.Cu') for zd in all_zone_data):
+    if any(not zd.get('keepout') for zd in all_zone_data):
         from fix_kicad_drc_settings import read_project_mask_clearance
         from pour_last import clear_of_openings
         _to_mask, _sexprs, _data = read_project_mask_clearance(input_file), [], []
         for _sexpr, _zd in zip(all_zone_sexprs, all_zone_data):
             _parts, _keep = [(_zd['polygon_points'], [])], _zd.get('clearance')
             if not _zd.get('keepout'):
-                _parts, _keep = clear_of_openings(pcb_data, _zd['layer'], _zd['net_id'], _zd['polygon_points'], _keep, _to_mask, _zd.get('holes') or ())
+                _parts, _keep = clear_of_openings(pcb_data, _zd['layer'], _zd['net_id'], _zd['polygon_points'], _keep, _to_mask, _zd.get('holes') or (),
+                                                  board_edge_clearance)
             # (cut out at its rim, a pour has no hole for it)
             if _keep == _zd.get('clearance') and _parts[0][0] is _zd['polygon_points']:
                 _sexprs.append(_sexpr)
                 _data.append(_zd)
                 continue
-            print(f"  {_zd['net_name']} on {_zd['layer']}: kept out of other nets' openings in the solder mask: "
-                  f"clearance {_keep:g} mm, {sum(len(_holes) for _o, _holes in _parts)} cut-out(s), {len(_parts)} piece(s)")
+            print(f"  {_zd['net_name']} on {_zd['layer']}: kept out of other nets' openings in the solder mask, contact fingers' strips and "
+                  f"break-off rows: clearance {_keep:g} mm, {sum(len(_holes) for _o, _holes in _parts)} cut-out(s), {len(_parts)} piece(s)")
             for _outline, _holes in _parts:
                 _data.append(dict(_zd, polygon_points=_outline, holes=_holes, clearance=_keep))
                 _sexprs.append(generate_zone_sexpr(
@@ -4464,27 +4451,24 @@ def create_plane(
         except Exception as _e:  # noqa: BLE001 -- keepouts are additive; never fail the run
             print(f"  (NPTH-slot keepouts skipped: {_e})")
 
-    # A printed antenna is detuned by a pour beside or beneath it, on any layer, and no check sees that. Where the board
-    # draws no rule area over one, a copper_pour-only area round its hull goes onto the layers this run pours (a pour the
-    # board came with, on another layer, stays as it is). Here, before the dry_run/write split, for both fronts.
+    # An antenna is detuned by a pour beside or beneath it, on any layer, and no check sees that. A copper_pour-only area
+    # over its ground (crystals_and_antennas.antenna_areas) goes onto the layers this run pours, but for those where the
+    # board's own rule area covers it. Here, before the dry_run/write split, for both fronts.
     _poured_on = {zd['layer'] for zd in all_zone_data if not zd.get('keepout') and zd.get('layer')}
     if _poured_on:
         from kicad_writer import generate_keepout_zone_sexpr
-        from pour_last import ANTENNA_CLEAR, printed_antennas
-        from shapely.geometry import Polygon
-        _kept = [(k['layers'], Polygon(k['polygon']).buffer(0)) for k in pcb_data.board_info.keepouts
-                 if not k.get('copper_pour_allowed', True)]
-        for _k, _hull in enumerate(printed_antennas(pcb_data)):
-            _on = [l for l in pcb_data.board_info.copper_layers if l in _poured_on
-                   and not any(l in _ls and _g.intersection(_hull).area >= 0.9 * _hull.area for _ls, _g in _kept)]
+        from crystals_and_antennas import antenna_areas
+        for _k, _its in enumerate(antenna_areas(pcb_data)):
+            _hull = _its['area']
+            _on = [l for l in _its['pour'] if l in _poured_on]
             if not _on:
                 continue
-            _pts = [(round(x, 4), round(y, 4)) for x, y in list(_hull.buffer(ANTENNA_CLEAR).exterior.coords)[:-1]]
+            _pts = [(round(x, 4), round(y, 4)) for x, y in list(_hull.exterior.coords)[:-1]]
             _kname = f"antenna-keepout-{_k + 1}-{'-'.join(l.split('.')[0] for l in _on)}"
             all_zone_sexprs.append(generate_keepout_zone_sexpr(_on, _pts, _kname, use_net_name=pcb_uses_name_nets(pcb_data)))
             all_zone_data.append({'thermal_relief': thermal_relief, 'keepout': True, 'name': _kname, 'layers': _on, 'polygon_points': _pts})
-            print(f"  A printed antenna at ({_hull.centroid.x:.1f}, {_hull.centroid.y:.1f}): no pour within "
-                  f"{ANTENNA_CLEAR:g} mm of it on {', '.join(_on)} (a rule area of its own)")
+            print(f"  An antenna{' (' + _its['part'] + ')' if _its['part'] else ''} at ({_hull.centroid.x:.1f}, {_hull.centroid.y:.1f}), {_its['why']}: no pour on its ground on "
+                  f"{', '.join(_on)} (a rule area of its own)")
 
     # #1279: a pour this run created over a protected sense branch taps it
     # (KiCad's fill floods same-net copper): name it here, before the
@@ -4667,7 +4651,7 @@ Examples:
     parser.add_argument("--via-size", type=float, default=None, help="Via outer diameter in mm (default: the board Default net-class via, else 0.5) for the vias this step places: thermal arrays, --stitch-vias, the edge fence and --add-gnd-vias. The pour places no pad taps (#562); the route step's finalize does, at its own --via-size")
     parser.add_argument("--via-drill", type=float, default=None, help="Via drill size in mm (default: the board Default net-class via drill, else 0.3)")
     parser.add_argument("--track-width", type=float, default=None, help="Track width in mm (default: the board Default net-class width, else 0.3). The pour draws no via-to-pad traces (#562); the width sizes the spines a shared plane layer is split around, any soft-joint bridge, and the output project's min_track_width floor")
-    parser.add_argument("--clearance", type=float, default=None, help="Copper clearance of the DEFAULT net class for this run, in mm; other classes are honoured at their own clearance (pairwise max). When OMITTED, the board's Default class, else 0.25. --clearance-ceiling caps every class (the old #439 behaviour) and the writeback clamps.")
+    parser.add_argument("--clearance", type=float, default=None, help="Copper clearance of the DEFAULT net class for this run, in mm; other classes are honoured at their own clearance (pairwise max). When OMITTED, the board's Default class, else 0.25. --clearance-ceiling caps every class that asks no more than the board's ordinary nets and the writeback clamps.")
     parser.add_argument("--net-clearances", metavar="JSON", default=None,
                         help="JSON file mapping net NAME -> clearance mm (the file route.py and "
                              "route_diff.py take): replaces the auto-read netclass map for plane "
@@ -4841,12 +4825,12 @@ Examples:
               f"clearance {args.clearance}mm.")
     else:
         print(f"--clearance {args.clearance}: the Default net class at it this run; other "
-              f"classes honoured (pass --clearance-ceiling to cap every class).")
+              f"classes honoured (pass --clearance-ceiling to cap those that ask no more than the board's ordinary nets).")
     if _ceiling is not None:
         args.clearance = min(args.clearance, _ceiling)
         if env_knobs.CLEARANCE_LEGACY_CEILING and _dflt_clr is not None:
             args.clearance = min(_dflt_clr, _ceiling)   # pre-#530: run = min(Default, ceiling)
-        print(f"--clearance-ceiling {_ceiling}: every net class is capped at it (#439).")
+        print(f"--clearance-ceiling {_ceiling}: the Default net class and every class that asks no more are capped at it (#439).")
     # Shared resolver (list_nets.resolve_cli_floor). Planes keep their larger
     # edge keep-out (PLANE_EDGE_CLEARANCE) only when the board declares no edge
     # rule of its own -- and a DECLARED 0.0 is exactly that case, KiCad's "not
@@ -5026,8 +5010,7 @@ Examples:
     # Add GND return vias if requested
     if args.add_gnd_vias and not args.dry_run and _wrote_output:
         from kicad_parser import parse_kicad_pcb
-        from routing_config import GridRouteConfig, GridCoord
-        from obstacle_map import build_base_obstacle_map
+        from routing_config import GridRouteConfig
         from add_gnd_vias import add_gnd_vias_to_existing_board
         from kicad_writer import add_tracks_and_vias_to_pcb
         from fix_kicad_drc_settings import effective_board_edge_clearance
@@ -5044,21 +5027,13 @@ Examples:
             track_width=args.track_width,
             clearance=args.clearance,
             grid_step=args.grid_step,
-            # A THROUGH via must clear copper on EVERY board layer, not just
-            # the configured routing layers: with --layers omitting an inner
-            # layer, stitching vias were placed straight through its tracks
-            # (0.3-0.46mm overlaps on In2 in the bitaxe repro).
+            # (a through via meets the copper of every layer)
             layers=list(pcb_data.board_info.copper_layers),
             # Thread the fab hole-to-hole minimum through so GND-via placement
             # enforces the real drill spacing (issue #125), not the 0.2mm default.
             hole_to_hole_clearance=args.hole_to_hole_clearance,
-            # Copper-to-EDGE, so build_base_obstacle_map populates the static
-            # off-board keep-out (#422) and a return via cannot land outside the
-            # outline. Without it this config carried the 0.0 default, the map had
-            # no edge keep-out at all, and add_gnd_vias -- which checks track and
-            # via-to-via clearance but never the outline -- placed a GND via
-            # 1.40mm BEYOND the board edge (test-board: (124.20, 82.40) against a
-            # y=81.0 edge), i.e. copper that is milled away at depanelization.
+            # Copper-to-EDGE: with the 0.0 default a GND via was placed 1.40mm
+            # BEYOND the board edge.
             #
             # NOT args.board_edge_clearance: that one is the plane-zone INSET
             # (see the note at the DRC writeback below), not the enforced
@@ -5074,20 +5049,6 @@ Examples:
         # a fresh output path, and return vias ignored every layer rule.
         install_layer_clearances(gnd_config, None, args.input_file, pcb_data,
                                  net_keepouts=True)
-        # And its net-filtered keep-outs, which the return-via gate reads off
-        # pcb_data: create_plane attached them to ITS board, and this block
-        # parsed the output afresh (the Planes tab's one PCBData has them).
-        from net_keepouts import attach as _nk_attach
-        _nk_attach(pcb_data, getattr(getattr(gnd_config, 'rules', None),
-                                     'net_keepouts', None))
-        # #1602: and the track/scoped channels (#1135/#1491), as create_plane
-        # installs them: a class/type-scoped rule binds a return via too.
-        from kicad_dru import install_track_clearances
-        install_track_clearances(
-            gnd_config, None, args.input_file, pcb_data,
-            routed_net_ids=[nid for nid, n in pcb_data.nets.items()
-                            if n.name == args.gnd_via_net] or None)
-        coord = GridCoord(gnd_config.grid_step)
 
         # Cross-class clearance (#434/#439), resolved exactly as create_plane
         # does: a return via must clear each foreign net at max(base, its class)
@@ -5107,19 +5068,14 @@ Examples:
                 net_names={nid: n.name for nid, n in pcb_data.nets.items()},
                 board_path=args.input_file)
 
-        # Build obstacle map
-        obstacles = build_base_obstacle_map(pcb_data, gnd_config, [],
-                                            net_clearances=gnd_net_clearances)
-
         # Add GND vias
         gnd_vias = add_gnd_vias_to_existing_board(
             pcb_data,
             args.gnd_via_net,
             args.gnd_via_distance,
             gnd_config,
-            obstacles,
-            coord,
-            net_clearances=gnd_net_clearances
+            net_clearances=gnd_net_clearances,
+            board_file=args.input_file
         )
 
         if gnd_vias:

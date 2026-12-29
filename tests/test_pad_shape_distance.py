@@ -20,7 +20,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py_tools'))  # #522
 
 from kicad_parser import Pad, Net, PCBData, BoardInfo
-from single_ended_routing import _pad_corner_radius, _seg_foreign_pad_dist, _pt_foreign_pad_dist
+from geometry_utils import pad_corner_radius
+from single_ended_routing import _seg_foreign_pad_dist, _pt_foreign_pad_dist
 
 
 def _pad(shape, x, y, sx, sy, net_id, rratio=0.0, rot=0.0):
@@ -46,12 +47,12 @@ def run():
         print(("  PASS " if cond else "  FAIL ") + name + (f"  {detail}" if detail else ""))
 
     # --- corner radius per shape ---
-    check("circle corner_r = radius", abs(_pad_corner_radius(_pad('circle', 0, 0, 0.4, 0.4, 2)) - 0.2) < 1e-9)
-    check("oval corner_r = min/2", abs(_pad_corner_radius(_pad('oval', 0, 0, 0.6, 0.4, 2)) - 0.2) < 1e-9)
-    check("roundrect corner_r = rratio*min", abs(_pad_corner_radius(_pad('roundrect', 0, 0, 0.5, 0.4, 2, rratio=0.25)) - 0.1) < 1e-9)
-    check("rect corner_r = 0", _pad_corner_radius(_pad('rect', 0, 0, 0.4, 0.4, 2)) == 0.0)
+    check("circle corner_r = radius", abs(pad_corner_radius(_pad('circle', 0, 0, 0.4, 0.4, 2)) - 0.2) < 1e-9)
+    check("oval corner_r = min/2", abs(pad_corner_radius(_pad('oval', 0, 0, 0.6, 0.4, 2)) - 0.2) < 1e-9)
+    check("roundrect corner_r = rratio*min", abs(pad_corner_radius(_pad('roundrect', 0, 0, 0.5, 0.4, 2, rratio=0.25)) - 0.1) < 1e-9)
+    check("rect corner_r = 0", pad_corner_radius(_pad('rect', 0, 0, 0.4, 0.4, 2)) == 0.0)
     check("rotated circle keeps its radius (local-frame SDF, #356)",
-          abs(_pad_corner_radius(_pad('circle', 0, 0, 0.4, 0.4, 2, rot=30.0)) - 0.2) < 1e-9)
+          abs(pad_corner_radius(_pad('circle', 0, 0, 0.4, 0.4, 2, rot=30.0)) - 0.2) < 1e-9)
 
     # --- circle pad: distance to a diagonal approach is the TRUE circle distance,
     #     NOT the bounding-rect corner (the #315 phantom). ---

@@ -14,7 +14,8 @@ still waits for its copper may need the room for a via (#958). Here every net is
   the tracks stop beside it, three of four by more than 5 um, one of three by more than 0.1 mm (of designers' one of seven, and one of
   fourteen). An end in a via is taken to its very middle, as KiCad's own check asks (track_not_centered_on_via, ignored unless
   a project asks for it). A track that goes on past a pad is held by it once, at its corner nearest to the middle. Where KiCad's check
-  would name it there, by the window in the mask of a ground pad, it ends as far out in its pad as that takes (out_of_windows);
+  would name it there, by the window in the mask of a ground pad, it ends as far out in its pad as that takes (out_of_windows). What was laid
+  to lead a track there is not asked again whether the net needs it (still_leads); a dead bit at a via's rim goes before (rim_bits);
 - every track is asked, again and again until none moves: the outermost lane of a bus has room first, then the next. Only a pad
   with no copper of its net yet keeps the room round it, for one via with a track beside it (the distance of #2294): where this
   is not the last step after all, a later one needs it there;
@@ -35,19 +36,22 @@ still waits for its copper may need the room for a via (#958). Here every net is
   would ever be taken for it (octolinear_ways); what no pull reaches is mended bit by bit (odd_bits), and what has no clear way is said;
 - no corner stays square that has room for a cut (cut_corners): where the whole way across is not free the two legs stayed at a right
   angle, 6 to 46 a board, where the boards that people draw have none to four;
+- a line stands 0.3 mm off a soldered pin that it passes, or as far as it has room on its other side (off_the_pins): pulled straight it leans on
+  what it goes round, at the least distance, and beside a pin that is soldered in by hand or on a wave that is where solder bridges;
 - vias, pads and joints stay where they are, and so does the copper whose shape was asked for: the tracks of the board the run
   was GIVEN, locked or held ones among them, matched groups and nets of a declared impedance (protected_nets), and a net that a
   length or skew rule of the board holds and that keeps to it now. So do tracks in their own net's pour, on its layer: what they
   join in passing no check here sees. A lock the GIVEN board has not is the run's own, on a lane the later steps are to leave
   where it is: the lane is pulled, and what comes for it is locked as it was. Without --given every lock is the user's, and so is
   every way that ends loose, an antenna drawn as a track, a line to measure at, a spur (loose_ways): it stays as it is drawn;
-- the same tracks in another order in the file, as KiCad saves them, come out the same.
+- the same tracks in another order in the file, as KiCad saves them, or each drawn the other way, come out the same.
 """
 import json
 import math
 import os
 import sys
 
+from finish_rules import CLEARANCE_HELP, rules_of  # noqa: F401  (match_lengths asks for both here)
 from progress_stages import a_run, line_callback, ticking
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
@@ -59,6 +63,10 @@ ROUNDS = 100
 #: Times the whole of it is done at most: the ends led, the tracks pulled, what joins nothing any more taken out, which may free a corner of its own net or the room of
 #: another's way. (Nothing was left to do after 2 to 4.)
 PASSES = 6
+#: (mm) how far a line is to stand off a soldered pin, the widest first: what designers keep, and what is still worth a move
+STAND_OFF = (0.3, 0.25, 0.2, 0.15)
+#: how often the lines beside pins are asked at most: one that moved makes room for the next. None moves back, so it ends by itself (after 3 to 6)
+ROUNDS_OFF = 20
 
 #: (mm) What moved farther than this from the box round a run is in none of its ways (by_what_moved)
 NEIGHBOURS = 4.0
@@ -69,9 +77,6 @@ WHOLE, PART = 100, 8
 #: Why protected_nets holds a net whose way is to be kept but whose shape nobody asked for: a lane of the bus step
 LANES = ('bus', 'router bus')
 
-#: What `--clearance` is to a step on the finished board (match_lengths.py too)
-CLEARANCE_HELP = ("the Default net class's clearance (default: the project's, which a step before that narrowed one net has written down to "
-                  "that net's): for a board that keeps its own rules, theirs, Board Setup's copper-to-hole distance with it")
 #: (mm between the middles) Two members of a pair farther apart than this do not go together
 BESIDE = 1.0
 #: (mm) By how much a pour's neck has to stay wider than its least width where NARROW asks (_Exchange)
@@ -85,37 +90,6 @@ ON_GRID = 0.1 + SAME
 KICAD_HAIR = 2.5e-3
 #: (mm along either track) How far from a square corner it is cut, the farthest that is clear of these where the whole way across is not. They bound the effort alone
 CUTS = (5.0, 3.0, 2.0, 1.5, 1.0, 0.8, 0.6, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1)
-
-
-def rules_of(pcb, board, clearance=None):
-    """The config that holds a track of PCB, read from the file BOARD, to all that the route step holds it to. CLEARANCE: the Default
-    class's, where the project may say less: a step before that narrowed one net has written it down for all (#1160). Given, the board
-    keeps its own rules, all of them (fab_tiers.keeps_board_rules)"""
-    import routing_defaults as RD
-    from fab_tiers import keep_board_rules, own_rule_floor
-    from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
-    from kicad_dru import install_layer_clearances, install_track_clearances
-    from keep_away import normalize_keep_away_specs, resolve_keep_away
-    from list_nets import board_default_netclass_clearance, net_clearance_map_by_id, read_design_rules
-    from net_keepouts import attach
-    from routing_config import GridRouteConfig
-    if clearance:
-        clearance = keep_board_rules(board, clearance)
-    config = GridRouteConfig(
-        clearance=clearance or board_default_netclass_clearance(board) or RD.CLEARANCE, layers=list(pcb.board_info.copper_layers),
-        board_edge_clearance=max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board), own_rule_floor('board_edge') or 0.0))
-    config.net_clearances = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name}) or {}
-    rules = read_design_rules(board) or {}
-    config.plated_hole_clearance = (rules.get('constraints') or {}).get('min_hole_clearance') or 0.0
-    # (what a way out of a pad that still waits takes)
-    stock = (rules.get('classes') or {}).get('Default') or {}
-    config.track_width, config.via_size = stock.get('track_width') or RD.TRACK_WIDTH, stock.get('via_diameter') or RD.VIA_SIZE
-    config.keep_away = normalize_keep_away_specs(resolve_keep_away(None, board, pcb, announce=False) or ())
-    config.keep_away_free, config.keep_away_cost = RD.KEEP_AWAY_FREE, RD.KEEP_AWAY_COST
-    install_layer_clearances(config, None, board, pcb, net_keepouts=True)
-    install_track_clearances(config, None, board, pcb)          # (and the rules between classes and kinds of copper)
-    attach(pcb, getattr(getattr(config, 'rules', None), 'net_keepouts', None))
-    return config
 
 
 def loose_ways(pcb):
@@ -195,6 +169,8 @@ def cut_tails(pcb, nets, free):
                         u = ((o.start_x - e[0]) * dy - (o.start_y - e[1]) * dx) / den
                         if AT_BOUND < t <= mm + AT_BOUND and -1e-6 <= u <= 1 + 1e-6:
                             at.append(t)
+                    # (and one that ends in its copper, a hair beside its middle: cut away past that, the two ends lay side by side)
+                    at += [foot(*p) for p in ((o.start_x, o.start_y), (o.end_x, o.end_y)) if point_to_segment_distance(*p, *e, *far) < half - 1e-3]
                 met = min(at, default=mm)
                 if met > mm - AT_BOUND:
                     if not at and not any(key(*far) in (key(o.start_x, o.start_y), key(o.end_x, o.end_y)) for o in others):
@@ -297,7 +273,7 @@ def out_of_windows(pcb, nets, free):
     return n
 
 
-def to_middles(pcb, config, nets, free, least=0.0, over=True):
+def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None, settled=None):
     """EACH TRACK ENDS IN THE MIDDLE of the pad or the via it goes to. An end of a track of FREE {id: the track}, of one of the NETS, that stands in the copper of
     a pad or a via of its net beside its middle is taken there, the first way that is clear: the track itself drawn on (or cut back) where it runs at the middle; the
     track moved over beside itself, its corner along the one before it (the way of #2296); a piece or two led on from its end, straight or by an elbow, of which the
@@ -305,14 +281,16 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
     track's branch, and stays, and so does one within LEAST mm of the middle; for one within MIDDLE_NEAR of it no piece is led on. In a via, whose very middle KiCad
     asks for, every end is taken there, and the corner of a track that only passes gets a piece to it. Not OVER: no track is moved over (one of a pair, whose
     distance from the other it would change), and none where that would cut a pour in two. What other copper of the net touches a track that goes, it touches the one
-    that comes, and a net less joined than it was keeps its tracks. No end goes to a pad's middle that stands in the ring of a window (out_of_windows)."""
+    that comes, and a net less joined than it was keeps its tracks. No end goes to a pad's middle that stands in the ring of a window (out_of_windows).
+    LAID {id: (a piece led on, the end it leads on from)} takes note of what comes so (still_leads).
+    SETTLED: a dict the caller keeps from lap to lap (as_it_stands): a net none of whose ends was to go anywhere and that stands as it did is passed over."""
     import eight_ways
     from check_connected import check_net_connectivity
     from check_drc import point_depth_in_pad, point_to_pad_distance, segment_to_pad_copper_distance
     from clean_angles import ASIDE, clean_ways
     from geometry_utils import point_to_segment_distance, segment_to_segment_distance_seg as segment_to_segment_distance, via_on_layer
     from kicad_parser import Segment, pad_has_copper, pad_is_plated_through
-    from pcb_modification import AT_BOUND, MIDDLE_NEAR, clears_in_place, track_clears_fn
+    from pcb_modification import AT_BOUND, MIDDLE_NEAR, as_it_stands, clears_in_place, track_clears_fn
     from pour_guard import PourSplitCheck
     in_it = ASIDE + AT_BOUND                        # (how near to a pad's middle an end is as good as in it)
     clears, base = track_clears_fn(pcb, config, config.clearance, config.net_clearances, config.board_edge_clearance, AT_BOUND)
@@ -327,6 +305,8 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
     for v in pcb.vias:
         vias.setdefault(v.net_id, []).append(v)
     for net_id in ticking(sorted(segs, key=lambda i: pcb.nets[i].name)):
+        if settled is not None and as_it_stands(settled, net_id, segs[net_id], vias.get(net_id, ()), [id(s) in free for s in segs[net_id]], least, over):
+            continue
         # (a piece that begins and ends in one micron is none, to all that reads tracks by their corners)
         its = [s for s in segs[net_id] if id(s) not in free or key(s.start_x, s.start_y) != key(s.end_x, s.end_y)]
         at, own_vias = {}, vias.get(net_id, ())
@@ -455,6 +435,8 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
                 across = on_a_track(s, e)
                 if near and across and not {id(o) for o in across} <= {id(o) for o in before(s, e)}:
                     continue
+                if settled is not None:
+                    settled.pop(net_id, None)       # (whether it can go there hangs on the copper of other nets too)
                 # (less than a micron beside a via's middle: every track of the joint itself ends there)
                 old, way = ([s], [beyond(s, e), c]) if not near and key(*e) == key(*c) else taken_to(s, e, c, near, len(here) == 1) or (None, None)
                 there = lambda p, q: any({key(*r) for r in ends(t)} == {key(*p), key(*q)} for t in at.get((s.layer, key(*p)), ()))  # noqa: E731
@@ -466,6 +448,8 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
                     for q in {key(*p) for p in ends(o)}:
                         at[s.layer, q] = [t for t in at[s.layer, q] if t is not o]
                 come = tracks(way, s)
+                if laid is not None and not old:
+                    laid.update((id(t), (t, way[0])) for t in come)
                 pours.commit(net_id, old, come)
                 for t in come:
                     new.append(t)
@@ -488,23 +472,73 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True):
     return led
 
 
-def crumbs(pcb, nets, free):
+def still_leads(pcb, laid):
+    """{id} of the pieces LAID (to_middles) that still lead a track on: they lie on the board, and a track that is none of them ends where their way began. Such a piece is not
+    asked again whether the net needs it: it was laid to end a track in the middle, and whoever knew it by its shape alone took it out, for the next pass to lay it once more"""
+    key, here, ends = lambda p: (round(p[0], 3), round(p[1], 3)), {id(s) for s in pcb.segments}, set()       # noqa: E731
+    for s in pcb.segments:
+        if id(s) not in laid:
+            ends |= {(s.net_id, s.layer, key((s.start_x, s.start_y))), (s.net_id, s.layer, key((s.end_x, s.end_y)))}
+    return {i for i, (t, e) in laid.items() if i in here and (t.net_id, t.layer, key(e)) in ends}
+
+
+def rim_bits(pcb, nets, free, idle):
+    """A BIT AT THE RIM OF A VIA JOINS NOTHING: a track of FREE whose two ends touch one and the same via, and that touches nothing else of its net, goes, where the via joins two
+    layers without it. Else the via would stand there idle, which is for the step that laid it to take out, with the line that leads to it: such a bit stays as it is, noted in
+    IDLE {id}, or it would be led to the via's middle, taken out and laid again. How many went"""
+    from geometry_utils import segment_to_segment_distance_seg as apart, via_on_layer
+    from check_drc import segment_to_pad_copper_distance
+    from check_weird import via_support_parts
+    from kicad_parser import pad_is_plated_through
+    from pcb_modification import AT_BOUND
+    vias, lies, gone = {}, {}, set()
+    for v in pcb.vias:
+        vias.setdefault(v.net_id, []).append(v)
+    for s in pcb.segments:
+        lies.setdefault((s.net_id, s.layer), []).append(s)
+    for s in pcb.segments:
+        a, b, half = (s.start_x, s.start_y), (s.end_x, s.end_y), s.width / 2
+        if s.net_id not in nets or id(s) not in free:
+            continue
+        on = [v for v in vias.get(s.net_id, ()) if via_on_layer(v, s.layer) and min(math.dist(a, (v.x, v.y)), math.dist(b, (v.x, v.y))) <= v.size / 2 + half + AT_BOUND]
+        if len(on) == 1 and max(math.dist(p, (on[0].x, on[0].y)) for p in (a, b)) <= on[0].size / 2 + half + AT_BOUND and not any(
+                o is not s and apart(s, o) <= half + o.width / 2 + AT_BOUND for o in lies[s.net_id, s.layer]) and not any(
+                (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and segment_to_pad_copper_distance(*a, *b, q) <= half + AT_BOUND
+                for q in pcb.pads_by_net.get(s.net_id, ())):
+            _span, fixed, by = via_support_parts(on[0], [o for ss in (t for (n, _l), t in lies.items() if n == s.net_id) for o in ss if o is not s and id(o) not in gone],
+                                                 pcb.pads_by_net.get(s.net_id, ()), [z for z in pcb.zones if z.net_id == s.net_id], pcb.board_info.copper_layers)
+            (gone if len({*fixed, *by.values()}) > 1 else idle).add(id(s))
+    if gone:
+        pcb.segments, pcb._foreign_seg_arr_cache = [s for s in pcb.segments if id(s) not in gone], None
+    return len(gone)
+
+
+def crumbs(pcb, nets, free, settled=None):
     """THE BITS THAT JOIN NOTHING, of the NETS with a pour, which the route step's clean-up leaves alone: a track of FREE that lies in one pad's copper whole, as whatever
     ends at its ends does too, is taken out, unless it leads another on to the middle; and one that lies on another from end to end, as two ways between the same two
-    points do once both are straight. How many"""
+    points do once both are straight. How many. SETTLED: as to_middles has it, of the nets that have none"""
     from check_drc import point_depth_in_pad
     from kicad_parser import pad_has_copper, pad_is_plated_through
     from clean_angles import ASIDE
-    from pcb_modification import AT_BOUND, pieces_to_middles
-    gone = set()
+    from pcb_modification import AT_BOUND, as_it_stands, pieces_to_middles
+    gone, tracks, barrels = set(), {}, {}
+    for s in pcb.segments:
+        if s.net_id in nets and not s.graphic:
+            tracks.setdefault(s.net_id, []).append(s)
+    for v in pcb.vias:
+        barrels.setdefault(v.net_id, []).append(v)
     for net_id in nets:
-        pads, vias = [q for q in pcb.pads_by_net.get(net_id, ()) if q.size_x and q.size_y and pad_has_copper(q)], [v for v in pcb.vias if v.net_id == net_id]
-        segs = [s for s in pcb.segments if s.net_id == net_id and not s.graphic]
+        segs, vias, had = tracks.get(net_id, []), barrels.get(net_id, []), len(gone)
+        if settled is not None and as_it_stands(settled, net_id, segs, vias, [id(s) in free for s in segs]):
+            continue
+        pads = [q for q in pcb.pads_by_net.get(net_id, ()) if q.size_x and q.size_y and pad_has_copper(q)]
+        # (what lies in a pad is no farther from its middle than the pad is long and wide)
+        within = [(q.global_x, q.global_y, q.size_x + q.size_y, q) for q in pads]
         while True:
             lead = pieces_to_middles(segs, vias, pads, pcb.board_info.copper_layers, ASIDE)
             its = {id(s) for i, s in enumerate(segs) if id(s) in free and i not in lead and any(
-                (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q))
-                and min(point_depth_in_pad(s.start_x, s.start_y, q), point_depth_in_pad(s.end_x, s.end_y, q)) >= s.width / 4 - AT_BOUND for q in pads)}
+                -r <= s.start_x - x <= r and -r <= s.start_y - y <= r and (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q))
+                and min(point_depth_in_pad(s.start_x, s.start_y, q), point_depth_in_pad(s.end_x, s.end_y, q)) >= s.width / 4 - AT_BOUND for x, y, r, q in within)}
             if not its:
                 break
             gone |= its
@@ -515,8 +549,141 @@ def crumbs(pcb, nets, free):
             if id(s) in free and wide.get(k, 0.0) >= s.width - 1e-6:
                 gone.add(id(s))
             wide[k] = max(wide.get(k, 0.0), s.width)
+        if settled is not None and len(gone) > had:
+            del settled[net_id]
     pcb.segments, pcb._foreign_seg_arr_cache = [s for s in pcb.segments if id(s) not in gone], None
     return len(gone)
+
+
+def off_the_pins(pcb, config, free):
+    """A LINE STANDS OFF A SOLDERED PIN WHERE IT HAS THE ROOM. Pulled straight, a line leans on what it goes round, at the least distance; beside a pin that is soldered in, by
+    hand or on a wave, that is where solder bridges, and designers pass one pin of twenty-five nearer than 0.2 mm where the pulled lines did every third. A track of FREE {id:
+    the track} between two corners of its own, nearer to a plated pad of another net than the first of STAND_OFF, is moved aside, square to itself, as far as it takes for the
+    largest of these distances at which it is clear of everything on both sides: the middle of its channel, as far as the widest of them. The tracks before and after it keep
+    their directions and grow or shrink at the corner, so no corner comes and none goes; one that ends in a pad or a via has none to move and stays. And no line closes
+    the gap a pour of its layer passes on the other side. FREE is kept in step.
+    (how many tracks were moved, the mm it took)"""
+    from check_drc import point_to_pad_distance, segment_to_pad_copper_distance
+    from geometry_utils import point_to_segment_distance, segment_to_segment_distance_seg, via_on_layer
+    from kicad_parser import Segment, pad_has_copper, pad_is_plated_through, pour_zones
+    from pcb_modification import AT_BOUND, clears_in_place, track_clears_fn
+    import eight_ways
+    key, ends = lambda p: (round(p[0], 3), round(p[1], 3)), lambda s: ((s.start_x, s.start_y), (s.end_x, s.end_y))   # noqa: E731
+    pins, at, tracks, vias, nets = {}, {}, {}, {}, {s.net_id for s in free.values()}
+    for p in (p for ps in pcb.pads_by_net.values() for p in ps if p.drill and pad_is_plated_through(p)):
+        r = max(p.size_x, p.size_y) / 2 + STAND_OFF[0] + 0.5
+        for i in range(int((p.global_x - r) // 2), int((p.global_x + r) // 2) + 1):
+            for j in range(int((p.global_y - r) // 2), int((p.global_y + r) // 2) + 1):
+                pins.setdefault((i, j), []).append(p)
+    if not pins:
+        return 0, 0.0
+    for s in pcb.segments:
+        if s.net_id in nets:
+            tracks.setdefault((s.net_id, s.layer), []).append(s)
+            for q in {key(e) for e in ends(s)}:
+                at.setdefault((s.net_id, s.layer, q), []).append(s)
+    for v in pcb.vias:
+        vias.setdefault(v.net_id, []).append(v)
+    pads = {n: [q for q in pcb.pads_by_net.get(n, ()) if q.size_x and q.size_y and pad_has_copper(q)] for n in nets}
+    side = lambda q, layer: layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)              # noqa: E731
+    clears, base = track_clears_fn(pcb, config, config.clearance, config.net_clearances, config.board_edge_clearance, AT_BOUND)
+    # (how far apart two things stand between which a pour of the layer passes)
+    passes = {}
+    for z in pour_zones(pcb.zones):
+        passes[z.layer] = max(passes.get(z.layer, 0.0), 2 * max(z.clearance or 0.0, config.clearance) + (z.min_thickness or 0.25))
+
+    def nearest(s):
+        """(how near the track comes to a plated pad of another net, that pad), None where none is within reach"""
+        (x0, x1), (y0, y1) = (sorted(v) for v in zip(*ends(s)))
+        near = {id(p): p for i in range(int(x0 // 2), int(x1 // 2) + 1) for j in range(int(y0 // 2), int(y1 // 2) + 1) for p in pins.get((i, j), ()) if p.net_id != s.net_id
+                and point_to_segment_distance(p.global_x, p.global_y, s.start_x, s.start_y, s.end_x, s.end_y) < math.hypot(p.size_x, p.size_y) / 2 + s.width / 2 + STAND_OFF[0]}
+        return min(((segment_to_pad_copper_distance(*ends(s)[0], *ends(s)[1], p) - s.width / 2, p.component_ref, str(p.pad_number), p) for p in near.values()),
+                   key=lambda t: t[:3], default=None)
+
+    def on_from(s, e):
+        """the one track that goes on from the end E of S, where nothing else of the net stands there"""
+        its = [o for o in at.get((s.net_id, s.layer, key(e)), ()) if o is not s]
+        if len(its) != 1 or id(its[0]) not in free or its[0].graphic or getattr(its[0], 'arc', 0) or abs(its[0].width - s.width) > 1e-6:
+            return None
+        if any(math.dist(e, (v.x, v.y)) <= v.size / 2 + s.width / 2 and via_on_layer(v, s.layer) for v in vias.get(s.net_id, ())) or any(
+                side(q, s.layer) and point_to_pad_distance(*e, q) <= s.width / 2 for q in pads[s.net_id]):
+            return None
+        return its[0]
+
+    def holds(old, new):
+        """whether all copper of the net that touches one of the tracks OLD touches one of NEW as well, no less near"""
+        net_id, layer, half = old[0].net_id, old[0].layer, old[0].width / 2
+        for off, reach in [(lambda *l, v=v: point_to_segment_distance(v.x, v.y, *l), v.size / 2) for v in vias.get(net_id, ()) if via_on_layer(v, layer)] + [
+                (lambda *l, q=q: segment_to_pad_copper_distance(*l, q), 0.0) for q in pads[net_id] if side(q, layer)] + [
+                (lambda *l, o=o: segment_to_segment_distance_seg(o, Segment(*l, 0.0, layer, net_id)), o.width / 2) for o in tracks[net_id, layer] if all(o is not s for s in old)]:
+            was, now = (min(off(*a, *b) for s in ss for a, b in (ends(s),)) for ss in (old, new))
+            if was < reach + half - AT_BOUND and now > max(was, 1e-3) + AT_BOUND:
+                return False
+        return True
+
+    def moved(s, beside, d, pin):
+        """S and the tracks BESIDE it, S moved D mm away from PIN; None where one of them would turn round or shrink to nothing"""
+        a, b = ends(s)
+        mm, new = math.dist(a, b), []
+        ux, uy = (b[0] - a[0]) / mm, (b[1] - a[1]) / mm
+        d = -d if uy * (a[0] - pin.global_x) - ux * (a[1] - pin.global_y) < 0 else d
+        for e, o in zip((a, b), beside):
+            far = ends(o)[0] if key(ends(o)[1]) == key(e) else ends(o)[1]
+            wx, wy = e[0] - far[0], e[1] - far[1]
+            across = wx * uy - wy * ux              # (how far the track beside it leads off the line of S)
+            if abs(across) < 1e-6 or d / across < -1 + 0.05 / math.hypot(wx, wy):
+                return None
+            new.append((far, (round(e[0] + wx * d / across, 6), round(e[1] + wy * d / across, 6))))
+        (pa, a2), (qb, b2) = new
+        if (b2[0] - a2[0]) * ux + (b2[1] - a2[1]) * uy < 0.05 or not eight_ways.straight(a2, b2, SAME):
+            return None
+        return [Segment(*x, *y, s.width, s.layer, s.net_id) for x, y in ((a2, b2), (pa, a2), (qb, b2))]
+    n_moved, took = 0, 0.0
+    pcb._foreign_seg_arr_cache, trusted, pcb._foreign_seg_arr_trust = None, getattr(pcb, '_foreign_seg_arr_trust', False), True      # (dropped below with each track that moves)
+    for _round in range(ROUNDS_OFF):
+        todo, done = [], 0
+        for s in list(free.values()):
+            found = None if s.graphic or getattr(s, 'arc', 0) or math.dist(*ends(s)) < 0.05 or not eight_ways.straight(*ends(s), SAME) else nearest(s)
+            if found and found[0] < STAND_OFF[0] - 5e-3:
+                todo.append((round(found[0], 4), pcb.nets[s.net_id].name, s.layer, key(ends(s)[0]), key(ends(s)[1]), s))
+        for *_order, s in sorted(todo, key=lambda t: t[:5]):
+            beside = [on_from(s, e) for e in ends(s)] if id(s) in free else [None]
+            if None in beside or beside[0] is beside[1]:
+                continue
+            (gap, _r, _p, pin), old = nearest(s), [s, *beside]
+            least, near = base(s.net_id, s.layer), [(nearest(o) or (9,))[0] for o in beside]
+            for c in STAND_OFF:
+                if c < gap + 0.02 or c < least + 1e-6:
+                    break
+                # (a hair more than C, so that nobody measures less; and clear of the rest by as much, asked as a wider track, 5 um less: a round pad stands there as a polygon.
+                # Those beside it, that grow, come no nearer to a pin than they stood, or than this one is to stand)
+                new, more = moved(s, beside, c - gap + 5e-5, pin), max(0.0, c - least - 5e-3)
+                if new is None or not all(clears_in_place(clears, config, ends(t), ends(o), s.layer, s.net_id, s.width + 2 * m) for o, t, m in zip(old, new, (more, 0.0, 0.0))) \
+                        or any((nearest(t) or (9,))[0] < min(was, c) - 1e-3 for t, was in zip(new[1:], near)) or not holds(old, new):
+                    continue
+                # (where a pour passes: the line stands as clear as much farther on as the pour needs besides, so nothing is there for it to close the gap to)
+                on = passes.get(s.layer, 0.0) - c
+                there = moved(s, beside, c - gap + on, pin) if on > 0 else None
+                if on > 0 and (there is None or not clears(*ends(there[0])[0], *ends(there[0])[1], s.layer, s.net_id, s.width + 2 * more)):
+                    continue
+                for ss, comes in ((old, False), (new, True)):
+                    for t in ss:
+                        for e in {key(e) for e in ends(t)}:
+                            at[t.net_id, t.layer, e] = [o for o in at.get((t.net_id, t.layer, e), ()) if o is not t] + [t] * comes
+                        if comes:
+                            t.locked, free[id(t)] = s.locked, t
+                        else:
+                            free.pop(id(t), None)
+                tracks[s.net_id, s.layer], pcb.segments = ([o for o in ss if all(o is not t for t in old)] + new for ss in (tracks[s.net_id, s.layer], pcb.segments))
+                pcb._foreign_seg_arr_cache = None
+                took += sum(math.dist(*ends(t)) for t in new) - sum(math.dist(*ends(t)) for t in old)
+                done += 1
+                break
+        n_moved += done
+        if not done:
+            break
+    pcb._foreign_seg_arr_trust = trusted
+    return n_moved, took
 
 
 def cut_corners(pcb, config, free, pairs=(), apart=None):
@@ -1269,18 +1436,9 @@ def _alone(run, beside, net_id, board, fits):
 def runs_own(pcb, given=None):
     """[the tracks of PCB that a last step may draw anew]: those the board GIVEN to the run has not; without it those that nobody has
     locked. No arc, and none that a group holds"""
-    from collections import Counter
-    from improvement_gate import copper_item_key
-    name = lambda b, s: b.nets[s.net_id].name if s.net_id in b.nets else ''                                 # noqa: E731
-    drawn = Counter((name(given, s), copper_item_key(s)) for s in given.segments) if given else Counter()
-    out = []
-    for s in pcb.segments:
-        key = name(pcb, s), copper_item_key(s)
-        if drawn[key] > 0:
-            drawn[key] -= 1
-        elif s.net_id and not s.graphic and not getattr(s, 'arc', 0) and not s.held_by and (given or not s.locked):
-            out.append(s)
-    return out
+    from improvement_gate import also_on
+    had = also_on(pcb, pcb.segments, given, given.segments) if given else ()
+    return [s for s in pcb.segments if id(s) not in had and s.net_id and not s.graphic and not getattr(s, 'arc', 0) and not s.held_by and (given or not s.locked)]
 
 
 @a_run
@@ -1303,6 +1461,12 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     at = lambda x, y: (round(x, 4), round(y, 4))                                                            # noqa: E731
     pcb.segments = sorted(pcb.segments, key=lambda s: (s.net_id in pcb.nets and pcb.nets[s.net_id].name or '', s.layer, round(s.width, 4),
                                                        *sorted((at(s.start_x, s.start_y), at(s.end_x, s.end_y)))))
+    # (and the same tracks drawn the other way: the passes walk a run from the start of its first track, so where two ways tie, the way it
+    # was drawn picked one. Each track now starts at the end that sorts first; the copper a part draws is no track and stays as it is:
+    # check_drc knows its pieces by their two ends)
+    for s in pcb.segments:
+        if not getattr(s, 'arc', 0) and not getattr(s, 'graphic', False) and at(s.end_x, s.end_y) < at(s.start_x, s.start_y):
+            s.start_x, s.start_y, s.end_x, s.end_y = s.end_x, s.end_y, s.start_x, s.start_y
     pcb._foreign_seg_arr_cache = None
     rules = read_design_rules(board) or {}
     classes = rules.get('classes') or {}
@@ -1336,21 +1500,27 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     spans, moved, legs, rounds, ends = 0, 0, 0, 0, 0
     rooms = waiting_pad_rooms(pcb, config, config.clearance)
     say = progress_callback or (lambda *_a: None)
-    its = lambda s: id(s) not in old or id(s) in ours                                                       # noqa: E731
+    idle = set()                                    # (bits at the rim of a via that joins nothing else, which stay as they are: rim_bits)
+    its = lambda s: (id(s) not in old or id(s) in ours) and id(s) not in idle                               # noqa: E731
     every = asked = {*nets, *paired}
     pulled_, near = set(), None                     # (NEAR: the tracks that are to be asked, None all of them)
     say(0, 0, 'Tracks cut back to what they join...')
     for ids, may_go in ((nets, known), (paired, beside)):
+        rim_bits(pcb, ids, may_go, idle)
+        for i in idle & set(may_go):
+            del may_go[i]
         cut_tails(pcb, ids, may_go)
     mine = {id(s) for s in own}
     drawn = lambda: [s for s in pcb.segments if id(s) in mine or id(s) not in old]                          # noqa: E731
-    odd, squares, uneven = [], 0, {}
+    odd, squares, uneven, led_on = [], 0, {}, {}
+    settled = {q: {} for q in ('crumbs', 'ends', 'pairs', 'doubled', 'crumbs left')}    # (each pass's own: what it need not look at again)
     for look in range(PASSES):                      # (a corner cut opens a straighter way beyond it: what the cuts moved is asked again, until none is cut)
         for again in range(PASSES * look, PASSES * (look + 1)):
             say(0, 0, 'Tracks led to the middle of their pads and vias...')
-            crumbs(pcb, nets & set(poured), known)
+            crumbs(pcb, nets & set(poured), known, settled['crumbs'])
             # (from the second time on the ends that what went has left beside their pads' middles)
-            led = {**to_middles(pcb, config, nets, known, again and MIDDLE_NEAR), **to_middles(pcb, config, paired, beside, again and MIDDLE_NEAR, over=False)}
+            led = {**to_middles(pcb, config, nets, known, again and MIDDLE_NEAR, laid=led_on, settled=settled['ends']),
+                   **to_middles(pcb, config, paired, beside, again and MIDDLE_NEAR, over=False, laid=led_on, settled=settled['pairs'])}
             asked = asked | set(led)
             if not asked:
                 break
@@ -1380,10 +1550,13 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
             # to its own copper, and check_weird names both on the board that ships)
             say(0, 0, 'Tracks pulled straight: what they no longer need...')
             pulled_, had = {s.net_id for s in pcb.segments if id(s) not in old}, pcb.segments
-            theirs = lambda: [s for s in pcb.segments if s.net_id in pulled_ and its(s)]                    # noqa: E731
             if pulled_:
-                collapse_strict_redundant([{'new_segments': theirs()}], pcb, pulled_, keep_input_copper=True, keep_middles=ASIDE)
-                crumbs(pcb, pulled_ & set(poured), {id(s): s for s in theirs()})
+                rim_bits(pcb, pulled_, {id(s): s for s in pcb.segments if its(s)}, idle)
+            stay = still_leads(pcb, led_on)
+            theirs = lambda: [s for s in pcb.segments if s.net_id in pulled_ and its(s) and id(s) not in stay]  # noqa: E731
+            if pulled_:
+                collapse_strict_redundant([{'new_segments': theirs()}], pcb, pulled_, keep_input_copper=True, keep_middles=ASIDE, settled=settled['doubled'])
+                crumbs(pcb, pulled_ & set(poured), {id(s): s for s in theirs()}, settled['crumbs left'])
                 cut_tails(pcb, pulled_, {id(s): s for s in theirs()})
             known = {id(s): s for s in pcb.segments if s.net_id in nets and its(s)}
             beside = {id(s): s for s in pcb.segments if s.net_id in paired and its(s)}
@@ -1402,6 +1575,8 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
         beside = {id(s): s for s in pcb.segments if s.net_id in paired and its(s)}
         asked, near = by_what_moved(had, pcb.segments)
         asked &= every
+    say(0, 0, 'Lines moved off soldered pins...')
+    off = off_the_pins(pcb, config, {id(s): s for s in drawn() if s.net_id in nets and s.layer not in poured.get(s.net_id, ())})
     out_of_windows(pcb, every, {id(s): s for s in drawn()})
     pulled_ |= {s.net_id for s in pcb.segments if id(s) not in old}
     if pulled_:
@@ -1416,7 +1591,7 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     mm = lambda ss: sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in ss)                   # noqa: E731
     return gone, new, {'nets': len({s.net_id for s in new} - paired), 'of': len(nets), 'corners': [before, corners(pcb.segments)], 'ends': ends,
                        'pairs': sum(any(s.net_id in ids for s in new) for ids in pairs), 'pairs_of': len(pairs), 'stretches': moved, 'legs': legs,
-                       'saved_mm': round(mm(gone) - mm(new), 2) + 0.0, 'rounds': rounds, 'spans': spans, 'cut': squares, 'odd_left': len(odd),
+                       'saved_mm': round(mm(gone) - mm(new), 2) + 0.0, 'rounds': rounds, 'spans': spans, 'cut': squares, 'odd_left': len(odd), 'off_pins': [off[0], round(off[1], 2)],
                        'left': dict(sorted(Counter(why for i, why in alone.items() if i not in paired).items()))}
 
 
@@ -1473,7 +1648,8 @@ def main():
         return 1
     a, b = said['corners']
     print(f"  Pulled straight: {said['nets']} of {said['of']} net(s), " + (f"{said['pairs']} of {said['pairs_of']} pair(s), " if said['pairs_of'] else '')
-          + f"corners {a} -> {b}, " + (f"{said['cut']} square one(s) cut, " if said['cut'] else '') + f"{said['ends']} end(s) taken to the middle of their pad or via, {abs(said['saved_mm']):g} mm "
+          + f"corners {a} -> {b}, " + (f"{said['cut']} square one(s) cut, " if said['cut'] else '')
+          + (f"{said['off_pins'][0]} line(s) moved off soldered pins, " if said['off_pins'][0] else '') + f"{said['ends']} end(s) taken to the middle of their pad or via, {abs(said['saved_mm']):g} mm "
           f"{'less' if said['saved_mm'] >= 0 else 'more'} track, in {said['rounds']} round(s)" + (f"; {said['odd_left']} track(s) left at an odd angle, no clear way at 0, 45 and 90" if said['odd_left'] else '') + ('; left alone: ' + ', '.join(f'{n} net(s) with {w}' for w, n in said['left'].items())
                                           if said['left'] else ''))
     print('JSON_SUMMARY: ' + json.dumps(said), flush=True)

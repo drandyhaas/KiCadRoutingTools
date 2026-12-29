@@ -931,7 +931,12 @@ def test_every_documented_flag_exists():
             # absorbs it either way. Naming the population turns an invisible
             # zero into a number somebody can argue with, which is the shape
             # #939 used for the 13 value-unchecked spans.
-            uncited.append(tool)
+            try:
+                can = bool(set(_flags_from_help(tool)) - {'-h', '--help'})
+            except Exception:
+                can = True
+            if can:                 # (one that has no option of its own is called in no other way)
+                uncited.append(tool)
             continue
         try:
             valid = _parser_for(tool)

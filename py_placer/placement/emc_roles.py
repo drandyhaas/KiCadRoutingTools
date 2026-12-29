@@ -815,6 +815,76 @@ def _bead_value(value) -> bool:
                 or (_nanohenry(v) is None and _OHMS.search(v)))
 
 
+def _by_the_circuit(b: _Board, at: set) -> List[Dict]:
+    """The switch nodes whose pin says nothing of it, told by what stands round a power coil none of whose nets is one of AT: a
+    step-down chip that calls the pin OUT, a controller's own core regulator, the two ends of a coil that steps up and down.
+    No sign but these, each of a net NO CAPACITOR TIES TO GROUND (any supply has one, a linear regulator's output
+    too), with one coil and no connector on it, and no capacitor that leads on to a net the chip is not on (a radio's output):
+
+    * the coil's BOTH ENDS stand on one chip so;
+    * the far end is held by a capacitor and COMES BACK to the chip, which senses there what it makes, or through a divider: a
+      resistor to a pin of the chip that another one ties to ground;
+    * a two-terminal DIODE stands on it from ground or to a held net: it carries the coil's current once the switch is off.
+
+    Never at a pin that takes a supply, which a coil may feed with no capacitor behind it."""
+    from net_queries import is_supply_pinfunction
+    role = lambda r: b.role[r]['role']                          # noqa: E731
+    out: List[Dict] = []
+
+    def takes(p):
+        fn = pin_function_name(p)
+        return 'power_in' in (getattr(p, 'pintype', '') or '') or bool(fn) and 'OUT' not in fn and is_supply_pinfunction(fn)
+
+    def other_end(r, n):
+        return {q.net_id for q in b.copper[r]} - {n} if role(r) == 'resistor' and len(b.copper[r]) == 2 else set()
+
+    def divider(far, part):
+        """the resistor by which PART senses the net FAR: to a net of PART and resistors alone, one of which goes to ground"""
+        for r in sorted(b.net_parts.get(far, ()), key=_nkey):
+            for n in other_end(r, far):
+                on = b.net_parts.get(n, set())
+                if part in on and all(role(s) in ('resistor', 'capacitor') for s in on - {part}) and any(b.ground(g) for s in on - {r} for g in other_end(s, n)):
+                    return r
+        return None
+    for coil in sorted(b.fps, key=_nkey):
+        if not b.inductor(coil) or role(coil) == 'ferrite bead' or _bead_value(b.value(coil)):
+            continue
+        nh, pads = _nanohenry(b.value(coil)), b.copper[coil]
+        if (nh is not None and nh < _POWER_COIL_NH or min(p.size_x * p.size_y for p in pads) < _POWER_COIL_MM2
+                or any(p.net_id <= 0 or b.net(p.net_id) in at for p in pads)):
+            continue
+        ends = {}
+        for p in pads:
+            n, on = p.net_id, b.net_parts.get(p.net_id, set())
+            # (a reference IC3 is a chip too, though no reading of roles says so)
+            chips = [r for r in sorted(on - {coil}, key=_nkey) if role(r) in ('integrated circuit', 'regulator') or role(r) == 'unknown' and re.match(r'IC\d', r)]
+            chip = {q.net_id for r in chips for q in b.copper[r]}
+            if (len(chips) == 1 and not b.ground(n) and not b.decoupled(n) and sum(b.inductor(r) for r in on) == 1
+                    and not any(b.connector(r) for r in on) and not any(takes(q) for q in b.copper[chips[0]] if q.net_id == n)
+                    and not any(role(r) == 'capacitor' and any(q.net_id not in chip and not b.ground(q.net_id) for q in b.copper[r]) for r in on)):
+                ends[n] = chips[0]
+        for p in pads:
+            n, far = p.net_id, next(q.net_id for q in pads if q is not p)
+            if n not in ends:
+                continue
+            part, on = ends[n], sorted(b.net_parts[n], key=_nkey)
+            diode = next((r for r in on if role(r) == 'diode' and len(b.copper[r]) == 2 and any(
+                q.net_id != n and (b.ground(q.net_id) or b.decoupled(q.net_id)) for q in b.copper[r])), None)
+            if ends.get(far) == part:
+                why = f"both ends of {coil} stand on {part}, and no cap ties either to ground"
+            elif b.decoupled(far) and not b.ground(far) and part in b.net_parts.get(far, ()):
+                why = f"{part} drives {coil} from {b.net(n)}, which no cap ties to ground, and senses {b.net(far)} behind it"
+            elif b.decoupled(far) and not b.ground(far) and divider(far, part):
+                why = f"{part} drives {coil} from {b.net(n)}, which no cap ties to ground, and senses {b.net(far)} behind it through {divider(far, part)}"
+            elif diode:
+                why = f"{part} and the diode {diode} stand on {b.net(n)}, which {coil} carries and no cap ties to ground"
+            else:
+                continue
+            out.append({'net': b.net(n), 'kind': 'switching converter', 'part': part, 'inductor': coil, 'read': 'circuit', 'evidence': why,
+                        'parts': [r for r in on if role(r) not in _NO_CURRENT]})
+    return out
+
+
 def power_switch_nodes(pcb_data) -> List[Dict]:
     """The switch nodes wide copper may be laid for: those of `_switch_nodes`
     the board PROVES to be a converter's, each with `parts`, the references on
@@ -837,8 +907,9 @@ def power_switch_nodes(pcb_data) -> List[Dict]:
       is ground, or comes back to the chip.
 
     A chip whose pins do carry functions, none of them a switch node's, is
-    left out whatever stands on the net: a linear regulator's output, a
-    converter's quiet ground and a compensation pin pass every sign above."""
+    left out here whatever stands on the net: a linear regulator's output, a
+    converter's quiet ground and a compensation pin pass every sign above. It
+    takes what only a converter has round its coil (`_by_the_circuit`)."""
     b = _Board(pcb_data)
     roles: List[Dict] = []
     _converters(b, roles)
@@ -884,7 +955,7 @@ def power_switch_nodes(pcb_data) -> List[Dict]:
                 continue
         out.append(dict(node, parts=[r for r in on if role(r) not in _NO_CURRENT
                                      and not b.connector(r)]))
-    return out
+    return out + _by_the_circuit(b, {n['net'] for n in out})
 
 
 def _clock_parts(b: _Board, roles: List[Dict], notes: List[str]

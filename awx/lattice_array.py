@@ -1726,8 +1726,8 @@ def _row_supply(pcb, geo):
 def _pair_net_names(pcb):
     memo = pcb.__dict__.setdefault('_twin_pair_names', {})
     if 'names' not in memo:
-        from list_nets import find_differential_pairs
-        memo['names'] = frozenset(n for pr in find_differential_pairs(pcb) for n in pr)
+        from pairs import on_board
+        memo['names'] = frozenset(n for pr in on_board(pcb) for n in pr)
     return memo['names']
 
 

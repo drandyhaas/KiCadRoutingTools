@@ -31,7 +31,7 @@ When creating a ground or power plane on an inner or bottom layer, SMD pads on o
 
 1. **Zone creation** - Creates a copper pour zone covering the board. Replaces an existing zone for the same net/layer with this run's settings, and lists each setting that changes (see [Replacing a same-net pour](#replacing-a-same-net-pour)); coexists with other nets' pours on that layer (warning + explicit fill priority)
 2. **Pad classification** - Identifies which pads need vias vs direct zone connection (the ones needing vias are handed to the route step; see the note above)
-3. **Thermal via arrays** (#487) - Exposed/thermal pads get a lattice of vias into the plane. Under `--same-net-pad-clearance` the lattice is exempt from its own pad's keep-out but not from that pad's solder-paste openings (#2063; see [Same-net pad clearance](#same-net-pad-clearance--via-in-pad))
+3. **Thermal via arrays** (#487) - Exposed/thermal pads get a grid of vias into the plane, 1.2 mm apart in the middle of the pad, as many as it holds and sixteen at most: 4 in a pad of 2.5 mm, 9 in one of 3.2, 16 from 4.1 mm on. The makers of such parts ask for 1.0 to 1.2 mm and say that more vias bring less and less. A pad too narrow for two at 1.2 mm has two side by side where two via diameters fit from one to the next: 4 in a pad of 1.6 mm, 2 in one of 1.0 by 1.6. (This step leaves pads under `--thermal-pad-min` to the route step's one via; the last step of a chain gives them theirs, see [Its Last Steps by Themselves](utilities.md#its-last-steps-by-themselves).) Under `--same-net-pad-clearance` the lattice is exempt from its own pad's keep-out but not from that pad's solder-paste openings (#2063; see [Same-net pad clearance](#same-net-pad-clearance--via-in-pad))
 4. **Area via stitching / edge fence / GND return vias** - Optional via features (`--stitch-vias`, `--stitch-edge-fence`, `--add-gnd-vias`)
 5. **Resistance analysis** - Calculates and displays plane resistance and max current capacity
 
@@ -84,7 +84,7 @@ When specifying multiple nets, each net is paired with its corresponding plane l
 | `--via-size` | board Default class, else 0.5 | Via outer diameter in mm (thermal arrays, stitching, GND return vias) |
 | `--via-drill` | board Default class, else 0.3 | Via drill size in mm |
 | `--track-width` | board Default class, else 0.3 | Track width in mm (the DRC-floor writeback and GND-via config; the pour itself draws no traces) |
-| `--clearance` | board Default class, else 0.25 | Copper clearance of the **Default** net class for this run; other classes are honoured at their own clearance (pairwise max). `--clearance-ceiling` caps every class instead (see [Configuration](configuration.md#fab-tier-options)) |
+| `--clearance` | board Default class, else 0.25 | Copper clearance of the **Default** net class for this run; other classes are honoured at their own clearance (pairwise max). `--clearance-ceiling` caps those that ask no more as well (see [Configuration](configuration.md#fab-tier-options)) |
 | `--net-clearances` | - | JSON file mapping net name -> clearance in mm (the file `route.py` / `route_diff.py` take). It REPLACES the per-net map auto-read from the board's net classes for plane taps, the pour's fill model and `--add-gnd-vias` return vias, used as given (not capped by `--clearance-ceiling`); a net it does not name routes at the run's clearance. GUI: the Advanced tab's **Net Clearances File** |
 
 ### Zone Options
@@ -94,7 +94,7 @@ When specifying multiple nets, each net is paired with its corresponding plane l
 | `--zone-clearance` | follows `--clearance` | Zone (pour) clearance from other copper in mm. When omitted it follows the routed clearance, stepping down toward the fab floor when the pour could not otherwise thread a BGA's via lattice (`plane_lattice.py`); the value used is recorded so the DRC floor drops with it. On an outer layer a pad of another net may be open in the solder mask farther than that, and the pour would lie bare in its opening: the clearance is then raised by a tenth at most, else the pour is cut out round such pads (`pour_last.clear_of_openings`) |
 | `--min-thickness` | 0.1 | Minimum zone copper thickness in mm |
 | `--board-edge-clearance` | board `min_copper_edge_clearance`, else 0.5 | Zone inset from the board edge in mm |
-| `--thermal-vias` / `--no-thermal-vias` | on | Via array over exposed/thermal pads (#487): an SMD plane-net pad at least `--thermal-pad-min` on both axes that is the exposed pad or tab of an active part (U/Q/D/T/VR/IC/PS/LED), not a large passive or connector pad |
+| `--thermal-vias` / `--no-thermal-vias` | on | Via array over exposed/thermal pads (#487): an SMD plane-net pad at least `--thermal-pad-min` on both axes that is the exposed pad or tab of an active part (U/Q/D/T/VR/IC/PS/LED), not a large passive or connector pad. Where an agent [recorded](circuit-record.md) which pads get hot, those and no others |
 | `--thermal-pad-min` | 2.0 | Smallest exposed pad (mm, both axes) that gets a thermal via array. An exposed pad below it is named in the output (`U1.33 (1.60x1.60mm) is an exposed pad under --thermal-pad-min 2mm: no via array, deferred to the route step`) and goes to the route step like any other plane pad (#1975) |
 | `--thermal-relief` | off | Connect pads to the pour with thermal-relief spokes instead of solid copper |
 | `--skip-existing-zones` | off | Keep an existing same-net zone on the target layer instead of replacing it (place stitching vias only). When off (the CLI default), an existing same-net zone on the target layer is replaced, and the run lists every setting the replacement changes (pad connection, clearance, width, outline, ...). Use it to keep a designer's pour as drawn. On a layer several nets share (`"A\|B"`) the keep holds per net too (#2065): a layer whose every net already has a pour there is not split again, so its pours stay as they are and `--stitch-vias` is laid on them; where only some do, only the others are poured, as regions of a split that counts the kept nets as peers, takes a kept net for its background, and fills above the kept pours. **Other nets' pours on the layer are tolerated either way** — see below |
@@ -175,6 +175,27 @@ step shares (`--fab-tier`, `--fab-overrides`, `--escalation`,
 `--enable-used-layers`); see [Configuration](configuration.md#fab-tier-options)
 and [Post-Route DRC Settings](configuration.md#post-route-drc-settings).
 
+### Vias That Tie the Layers Together: the Ties or the Grid
+
+A net poured on several layers is one piece of copper only where vias join them. Two steps lay such vias, and a
+board gets one of the two:
+
+- **The ties** ([below](#the-ground-of-the-layers-tied), `ground_ties.py`) on every board that is finished by the last
+  steps: `autoroute.py`, and its `--finish` on a chain of your own. A tie stands where the ground of the finished board
+  gains by it.
+- **The grid** (`--stitch-vias`, next) where you pour planes with `route_planes.py` or the Planes tab and finish the
+  board without those steps, and for a supply poured on two layers. It stands everywhere, at one distance.
+
+Both ask one test whether a via may stand at a place, and one formula how far apart they stand (`via_places.py`): 20 mm,
+or a twentieth of the wave that the highest frequency of interest has in this board. That is `--stitch-max-freq` for the
+grid; the ties take the highest frequency on the board's record of a [fast line](circuit-record.md).
+
+On 67 finished boards drawn at random from those with ground on two layers, 1,894 ties gave 45 % of the layer changes
+a way back of 10 mm or less (28 % without any) and kept 51,330 mm² of ground that the fill drops; 2,021 vias of a grid
+at a twentieth of the wave of 1 GHz gave 30 % and kept 3,352 mm². KiCad finds nothing new on any of them. A grid
+stands in the middle of the ground that is there: it cannot bring back a field that the fill has dropped, and where a
+signal changes its layer in a gap between the pours it finds no room near by.
+
 ### Area Via Stitching (#485)
 
 A deliberate, periodic lattice of vias bonding a plane net's pours across the
@@ -232,6 +253,69 @@ runs *before* the lattice, so fence vias count as existing bonds for the
 lattice's coverage rule and the rim is not stitched twice. Interior cutouts
 are not fenced.
 
+### The Ground of the Layers, Tied
+
+A grid (above) puts a via everywhere, and one beside each signal via (below) asks only how near the
+next one is. The last steps of a full route (`autoroute.py`, and its `--finish` on a chain of your own) do
+neither. `ground_ties.py` runs after the last pour, when the board's copper is known, and a via has to earn its
+place in one of three ways:
+
+- **A field of the ground that holds no pad.** Where tracks ring a part of an outer layer and no ground pad
+  stands in it, the fill drops it: a layer that is ground on paper is bare. One via to the ground of another
+  layer keeps it. Every field of 10 mm² and more gets one near its middle: from that size on designers keep more
+  such fields than they let go.
+- **A signal's return current with a long way round.** It comes back in the poured copper nearest to the track,
+  beside it on its own layer or on the next one, and in what is no more than twice as far. Where the signal
+  goes on to another layer, or another net has cut that copper, the current runs to the next place where the
+  pours are joined, and back. Each free place for a via is a short cut that costs what a via costs the router,
+  7.5 mm of track. A return current that is better off with it gets it, those with the most to gain first, and
+  for the next one it is there already.
+- **A stretch of ground that hangs loose.** No place of the ground is farther than `--pitch` (20 mm) from a tie, or it
+  gets one, where 10 mm² and more of ground gain by it. With the frequency of a fast line on the board's record no
+  farther than a twentieth of the wave of the highest.
+
+A board that has its ties gets none when it is finished again.
+
+No tie comes nearer to other copper than the board's rules allow, stands in a pad, parts another net's pour or comes
+into a [keep-away band](design-brief.md#keep_away-two-net-groups-apart) of the design brief. It needs KiCad, which fills
+the board; without one it lays nothing and says so. The run counts what the vias are for:
+
+```
+Ground: 69 via(s) tie the ground of the layers: 44 keep 3489 mm2 that the fill would drop, 20 where a signal changes its layer, 5 at loose ends
+```
+
+Its last line, `JSON_SUMMARY`, names each via with the place, the signal it is for and its way round before and after.
+
+### The Ground on the Board to Ship
+
+While a board is routed its pours stand as near to the tracks as the tracks may stand to one another, and join every pad
+solid: so they reach between the tracks, and no pad loses its ground. On the finished board neither is wanted. Beside a pour
+at the board's least distance runs twenty to a hundred times as much copper edge as between the tracks, and each millimetre of
+it is a place for a short when the board is etched. And a pin that sits solid in the ground of four layers draws the heat of
+the soldering iron away before its far end melts.
+
+So the last step of a full route (`autoroute.py`, and its `--finish` on a chain of your own), after all that lays copper,
+is `ground_finish.py`. Of the ground's pours it changes two things and nothing else:
+
+- **The distance.** Each layer's ground stands 0.25 mm off the other nets, or 0.2, or 0.15, the farthest at which it stays
+  whole: KiCad fills the board, and a distance at which a pad would lose its ground, or a piece of it would go (more than
+  1 % of the layer), is not taken there, nor one that KiCad's own fill then breaks (it keeps off one alone of two pads on one
+  place). A net class, a rule of the `.kicad_dru` or a pad's own clearance that asks for more holds as ever, and beside a line whose impedance was worked out with ground beside it the ground comes no farther than that gap.
+- **The spokes.** Each plated hole of the ground is joined by spokes 0.2 mm wide over a gap of 0.5 mm (0.4 or 0.3 where
+  that leaves more holes their spokes), at least two on each layer, or as many as the project asks for. Surface pads stay solid.
+  So do holes that nobody solders, the vias drawn as holes in a chip's cooling pad and those round a screw; a hole on which a
+  piece of the ground hangs, or which would keep one spoke only; and the pins of a part that the board's
+  [record](circuit-record.md) names as the way in of a supply or the output of a power stage.
+
+**A pour the board came with stays as it is**, and so does a hole that says itself how it is joined (KiCad's *Pad
+connection*): to have one pin solid, or the whole ground, set it so on the board you route. It needs KiCad, five fills of it on
+most boards; without one the ground stays as it was, and the run says so. So it does on a board with a picture drawn in areas that forbid
+pours (more than 20,000 corners in all): KiCad's check then takes minutes for each question.
+
+```
+Ground: In1.Cu/B.Cu 0.25 mm, F.Cu 0.15 mm off the other nets, 95 % of its area kept; 38 soldered pin(s) by spokes, 9 hole(s) solid
+```
+
 ### GND Return Via Placement
 
 When a signal transitions between layers via a via, the return current on the GND plane must also
@@ -243,11 +327,11 @@ path close to each signal via.
 This feature is for single-ended signal vias placed by `route.py`.
 
 **A return via needs its ground net poured on two layers.** A via that joins fewer than two layers
-connects nothing, and the next `route.py` removes it (#1166). The placer keeps a return via off the
-net's own tracks and pads, so its layers come from pours: on a net poured on one layer, or none, it
-warns and places none, on either front. On a net poured on more, a site must lie inside two of its
-pours, by the test the removal uses (`check_weird.via_support_parts`). A pour from an earlier step
-counts, as does one in this call.
+connects nothing, and the next `route.py` removes it (#1166). So on a net poured on one layer, or
+none, the step warns and places none, on either front. On a net poured on more, a return via must join
+two of its layers, by the test the removal uses (`check_weird.via_support_parts`), and a pour counts where
+it is filled: in a pocket that other tracks close on both layers there is none. A pour from an
+earlier step counts, as does one in this call.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -266,7 +350,9 @@ Steps 1 and 2 are `return_vias.ReturnViaModel`, the same test
 `py_tools/check_return_vias.py` reports coverage with, so the step and the
 check cannot disagree.
 3. For each remaining signal via, searches outward from the minimum viable distance (via-to-via clearance) in 24 angles (every 15°)
-4. Places the GND via at the closest valid position that respects track clearances, on the signal's own ground net
+4. Places the GND via at the closest place where a via of the signal's own ground net may stand: `via_places.py`, which every
+   step asks that lays vias by a place, so the copper of other nets, their holes, the edge, the areas closed to vias and the
+   design brief's bands are kept as everywhere, and it stays off the pads of its own net
 
 #### Split grounds (#489 §5)
 
@@ -275,13 +361,21 @@ included -- was stitched to it. On a split-ground board that is worse than doing
 nothing: it can bridge the very domains the split exists to separate, while
 connectivity and DRC both report green.
 
-Each ground-family net (`GND*`, `AGND`, `DGND`, `PGND`, ...) is now a **domain**,
-seeded with the components that touch it. The single-point tie between domains --
+Each ground of the board (`list_nets.board_grounds`: `GND*`, `AGND`, `VSS`, ..., by
+its name, or where none has one by the parts' ground pins) is a **domain**, seeded
+with the components that touch it. The single-point tie between domains --
 a ferrite, a 0 Ω link, a net tie -- is detected structurally (a populated 2-pad
 part with one pad on each ground) and excluded from that seeding, so membership
 cannot leak across the split. A signal's return domain is then the domain of its
-endpoint components; anything ambiguous falls back to the board-global answer, so
-behaviour never gets worse than before.
+endpoint components; anything ambiguous falls back to the board's main ground.
+
+**Never across a barrier.** Where an isolator, a relay or a transformer parts the
+board in sides that no current passes between
+([A pour stays on its side of a barrier](#a-pour-stays-on-its-side-of-a-barrier)),
+a signal returns to a ground of its own side: the one its components stand on, else
+that side's largest. On a side without a ground (a relay's contacts, the mains) it
+gets no return via, and the step says for which nets. The same holds for a
+differential pair's return vias.
 
 Boards with one ground resolve exactly as before (verified across the corpus set:
 12 single-ground boards unchanged for every net, 3 split-ground boards corrected).
@@ -289,7 +383,25 @@ A run on a multi-domain board prints the domains, the tie, and the per-domain vi
 count. `--gnd-via-net AGND` still pins everything to one net board-wide.
 
 Helpers: `net_queries.resolve_ground_domains`, `ground_domain_bridges`,
-`resolve_return_net_id`, `describe_ground_domains`.
+`grounds_on_its_side`, `resolve_return_net_id`, `describe_ground_domains`.
+
+#### A second ground gets its part of the board
+
+An analog or a power ground beside the circuit's own is poured where its pads stand. Under one ground
+poured over the whole outline its pads hang on thin tracks through the other's copper, and it is a second
+ground by name only. Name both nets with the same layer, and the plane step divides the layer between them: each has
+the ground that is nearer to its own pads. (A supply beside a ground keeps to islands and bands along its pads, and
+so does a second ground where the first would fall apart.)
+
+```bash
+python3 py_router/route_planes.py board.kicad_pcb board_step1.kicad_pcb --nets GND GNDA --plane-layers B.Cu B.Cu
+```
+
+`autoroute.py` does so for each ground with as many pads as designers pour a supply from: 17 on two and four
+copper layers, 10 on six, 6 on eight. Of 97 second grounds on boards whose designers pour, that rule and the
+designer agree on 84. `pour_last.py` gives such a ground the same part on the other layers and keeps the first
+one out of it. The part that joins the two at one point (a link of 0 ohm, a ferrite, a net tie) stays the only
+place where they meet.
 
 #### A pour stays on its side of a barrier
 
@@ -324,17 +436,47 @@ pour. Where nothing is recorded, the circuit tells (`domains.py`). Two nets are 
 joins them. A capacitor joins only a supply to a ground, and what stands on two grounds and on nothing else
 (a link, a leak resistor) joins nothing. A part of four nets and more joins only the pads that stand nearer
 than 2 mm to one another, unless it is a choke, a resistor network or a switch, or a powered chip whose far
-row carries its own signals. An earth stands on both sides by its nature, on the mains switch and beside the
-ground of a connector: a net that has a screw hole, a tab or a shield to itself and feeds no chip joins nothing
-where it alone would make one of the two sides. On 610 boards that found a barrier on 35 and a second board in
-the file on 10. To have none of it on a board, record
-that there is no barrier: `save_circuit('board.kicad_pcb', {'barrier': {'none': 'why'}}, by='me')`.
+row carries its own signals. Where a supply and its ground feed a part, a pin that stands by itself goes with
+the pin next to it, like the two mains pins of a converter; a relay with its coil's ground on one side and the
+other side's supply on a contact is not fed by the two. An earth stands on both sides by its nature, on the
+mains switch and beside the ground of a connector: a net that has a screw hole, a tab or a shield to itself and
+feeds no chip joins nothing where it alone would make one of the two sides. On 610 boards that found a barrier
+on 35 and a second board in the file on 10. To have none of it on a board, record that there is no barrier:
+`save_circuit('board.kicad_pcb', {'barrier': {'none': 'why'}}, by='me')`.
 
 Some designers pour right over the other side on purpose, where its voltage is low: 24 V inputs, a loop of
 an alarm panel. There this leaves out ground that they have. That harms nothing: the other side's lines
 have their way back on their own side.
 
-The tracks are not kept apart by it. On a board with a barrier, look at them.
+**The tracks and vias** of each side keep that distance from the other sides' copper as well, in every routing step,
+with no flag (`net_keepouts.derive_other_sides`). It is a price and no wall: a millimetre of track in another side's
+ground costs a search four more, nearer to its copper than that distance twelve, nearer than a third of it 48, nearer than
+a ninth 192. A net goes round where that is worth it, passes a narrow place where it has to, and is never left open for
+this. The route step plans the sides one after the other, that of the largest ground first; the next one keeps off what
+that has laid. Tracks and pours of another side count on their own layer alone: with the board between them two sides may
+cross. The passes that draw a track anew, straighter or wider, bring it no nearer.
+
+No rule of the board says so, and DRC does not know of it. So the line of the last pour names the place where a track
+comes nearer than that:
+
+```
+GND kept off the area of a side without a ground (..), 27 part(s): 5.4 mm, the distance of the pads of TR2, K2, K1,
+OK1, TR1. LOOK: a track or via comes to 0.99 mm, on F.Cu at (36.64, 107.64)
+```
+
+On a barrier that isolates mains or a person, look there yourself.
+
+#### A pour ends where the board is to be broken
+
+Tabs hold a board in its panel, or two parts of it together, and a row of small holes across each says where
+it breaks. Copper across the row is torn there and stands bare on the broken edge: a supply beside the
+ground, layer over layer. So every pour that is laid here, before the routing or after it, ends at the row by
+the board-edge clearance, on every layer, if its net has nothing beyond. A net with pads on both sides keeps
+its way over the tabs: it would stand open otherwise, and many such parts are never broken off.
+
+No setting tells it, the holes do (`break_lines.py`): unplated ones, or circles cut out of the board, at most
+1 mm wide, that lead in a line from one edge of the board to another with no bridge between longer than two of
+them are wide. Tracks are not kept off the row.
 
 #### Sharing a layer with another net's pour
 
@@ -529,7 +671,7 @@ When multiple nets share the same plane layer (e.g., `--nets "VA19|VA11" --plane
 
 1. **Spines.** Every net's connection points on the layer join its MST: vias, the **virtual vias** of the pads the route step will drop to this plane (a BGA's balls included), and pads with copper on the layer. Each MST edge is routed on the layer as the middle of a plane neck, so it keeps from another net's via exactly the via's radius plus the zone clearance plus half the zone's minimum width, and from other nets' pads, holes and slots the same margin. It pays no proximity cost: that cost discourages *tracks* from breaking a plane up, while a spine *is* the plane. A bend costs about the corridor's width of path, so corridors run in long straight 0/45/90 stretches. A link to a pad on the layer may leave from anywhere on the pad's edge. The background's spines route last; edges that fail are retried with their nets first (up to 5 tries, the best kept), judged first by the other nets' failures.
 2. **Partition.** The Voronoi diagram of every net's points plus its spine samples. A spine is seeded every quarter of its distance to the nearest other net's point, so its boundary with a pad beside it runs straight.
-3. **Reach.** The background net (the largest board-wide reach × pad count, scored on the net's full pad set) is the whole layer's sheet. Every other net keeps its Voronoi share only inside its reach: a **chamfered octagon** round each 5 mm cluster of its points, grown 2 mm, and a **3 mm corridor** along each spine, mitred at its bends. Two of a net's corridors less than a corridor's width apart run together where the gap is the net's own share. Every piece is held to the background invariant (#662 3b): the sheet, as the fill will pour it, stays one region that matters -- a detached piece that holds a background pad or a quarter of the sheet is a severing, a source-less sliver is not (fill island removal culls it). An island that would sever it shrinks (half its inflation, then none) and else drops, leaving those pads to the route step, which carries every plane net in its `--nets`; a corridor that would sever it is refused. A background with a plane on another layer too (one this run pours, or one already on the board) is the sheet alone: its pads are served through that plane, so it neither takes part in the partition nor holds the others back.
+3. **Reach.** The background net (the largest board-wide reach × pad count, scored on the net's full pad set) is the whole layer's sheet. Every other net keeps its Voronoi share only inside its reach: a **chamfered octagon** round each 5 mm cluster of its points, grown 2 mm, and a **3 mm corridor** along each spine, mitred at its bends. (A ground beside a background that is a ground too keeps its whole share, where the background stays one region: [A second ground gets its part of the board](#a-second-ground-gets-its-part-of-the-board).) Two of a net's corridors less than a corridor's width apart run together where the gap is the net's own share. Every piece is held to the background invariant (#662 3b): the sheet, as the fill will pour it, stays one region that matters -- a detached piece that holds a background pad or a quarter of the sheet is a severing, a source-less sliver is not (fill island removal culls it). An island that would sever it shrinks (half its inflation, then none) and else drops, leaving those pads to the route step, which carries every plane net in its `--nets`; a corridor that would sever it is refused. A background with a plane on another layer too (one this run pours, or one already on the board) is the sheet alone: its pads are served through that plane, so it neither takes part in the partition nor holds the others back.
 4. **Raster finishing** (`plane_split_raster.py`). The regions go onto one label grid, and each net's fill is modelled as KiCad pours it: inside the board's real shape (its outline less its Edge.Cuts cutouts) less the edge clearance, clear of other nets' pads and vias and of holes (a milled NPTH slot by the edge clearance, as KiCad grades it), pulled back only from the smaller zones that outrank it, and opened at the minimum width. A piece of fill holding none of its net's pads or vias is fed by nothing; it goes to the neighbour whose own fill carries it on to one of that neighbour's anchors, else back to the background. Each region is then drawn as an octilinear polygon. The background's own cells inside another net's region are poured as **pockets** of their own, but only where they hold one of its pads, so a panel's rails behind their tabs never become a zone.
 
 A spine keeps from another net's track on the layer, and from another net's spine routed before it, the clearance KiCad grades the two nets at: both net classes, then the `.kicad_dru` layer rule (#1131).
@@ -682,7 +824,8 @@ The plane generation code is organized into several modules:
 | `route_planes.py` | Main CLI and orchestration - loads PCB, pours each net's zone, places thermal arrays and stitching, splits shared layers, and writes output |
 | `plane_io.py` | I/O utilities - zone extraction, PCB file reading/writing, net ID resolution |
 | `plane_obstacle_builder.py` | Obstacle map construction - builds grid-based maps for via placement and routing; pad classification |
-| `plane_fill_model.py` | Zone fill model with KiCad's filler semantics (clearance; the hole clearance from every foreign drill -- the board's `min_hole_clearance`, else pcbnew's factory 0.25 -- with an NPTH's hole kept the hole clearance alone; the minimum-width opening, its deflated fill sampled exactly at half-cell points, so a channel under `min_thickness` never joins; a piece of that deflated fill under one `min_thickness` across along both axes poured nothing, as in KiCad (#2272), but beside a pour the zone gives way to; island removal; clipped to the board outline and kept the edge clearance alone from every Edge.Cuts item -- the board's `min_copper_edge_clearance`, replaced by a `.kicad_dru` `edge_clearance` rule that binds the zone on that layer, never the zone's or its class's clearance, as KiCad 10's filler does (#1643)); gates stitching sites and fanout pour-direct, and is the zone credit of the connectivity grader, the oracle and the plane repairs. In the grade a pad is on the pour wherever its copper meets the fill, a via or a track's end wherever its round does. A pour of any size has a model (#2290): its rasters are never painted but kept by their runs (`run_raster.py`), some milliseconds and a few MB where the cells are tens of millions |
+| `via_places.py` | Where a through via may stand on a board and how far apart those stand that tie a pour's layers together: asked by the stitching grid, the edge fence, the return vias, and on the finished board by its ties (`ground_ties.py`), its last vias in the pads (`pad_vias.py`), a patch's vias (`switch_patches.py`) and a wide track's (`change_vias.py`) |
+| `plane_fill_model.py` | Zone fill model with KiCad's filler semantics (the zone's own clearance and the two nets' classes, or in their place, whether it asks more or less, a `clearance` rule of the board's `.kicad_dru` that binds the zone and the other net's track, via, pad or pour; the hole clearance from every foreign drill -- a `hole_clearance` rule that binds the two, else the board's `min_hole_clearance`, else pcbnew's factory 0.25 -- with an NPTH's hole kept the hole clearance alone; the minimum-width opening, its deflated fill sampled exactly at half-cell points, so a channel under `min_thickness` never joins; a piece of that deflated fill under one `min_thickness` across along both axes poured nothing, as in KiCad (#2272), but beside a pour the zone gives way to; island removal; clipped to the board outline and kept the edge clearance alone from every Edge.Cuts item -- the board's `min_copper_edge_clearance`, replaced by a `.kicad_dru` `edge_clearance` rule that binds the zone on that layer, never the zone's or its class's clearance, as KiCad 10's filler does (#1643)); gates stitching sites and fanout pour-direct, and is the zone credit of the connectivity grader, the oracle and the plane repairs. In the grade a pad is on the pour wherever its copper meets the fill, a via or a track's end wherever its round does. A pour of any size has a model (#2290): its rasters are never painted but kept by their runs (`run_raster.py`), some milliseconds and a few MB where the cells are tens of millions |
 | `run_raster.py` | A raster kept by its runs, from where to where along each line of cells: cut, joined, grown by a disc, its connected pieces numbered, all without a cell being touched; and `Grid`, which lays tracks, vias, pads and polygons onto one as the run they take of each line |
 | `plane_lattice.py` | The plane's web through a BGA via lattice: the pour clearance that still threads it |
 | `plane_write_reconcile.py` | Keeps the write list and `pcb_data` in step when a pass removes copper (#508) |
@@ -789,7 +932,7 @@ python3 py_router/repair_planes.py input.kicad_pcb --max-iterations 500000
 | `--max-track-width` | 2.0 | Maximum track width for connections (mm) |
 | `--min-track-width` | 0.2 | Minimum track width for connections (mm) |
 | `--track-width` | board Default class, else 0.3 | Default track width for routing config (mm) |
-| `--clearance` | board Default class, else 0.25 | Trace-to-trace clearance of the Default net class this run (mm); other classes are honoured. `--clearance-ceiling` caps every class |
+| `--clearance` | board Default class, else 0.25 | Trace-to-trace clearance of the Default net class this run (mm); other classes are honoured. `--clearance-ceiling` caps those that ask no more as well |
 | `--zone-clearance` | 0.2 | Zone fill clearance around obstacles (mm) |
 | `--track-via-clearance` | 0.8 | Clearance from tracks to other nets' vias (mm) |
 | `--hole-to-hole-clearance` | board `min_hole_to_hole`, else 0.2 | Minimum clearance between drill holes (mm, fab floor) |

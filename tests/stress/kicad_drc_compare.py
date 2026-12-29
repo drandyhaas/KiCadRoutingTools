@@ -109,7 +109,6 @@ import math
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -124,7 +123,7 @@ sys.path.insert(0, os.path.join(REPO, 'py_tools'))  # #522
 # installs do NOT put kicad-cli on PATH, so the PATH-then-macOS lookup this
 # replaced found nothing there. The macOS path stays as the last resort so
 # the "not found" message below names a concrete location.
-from kicad_oracle import find_kicad_cli as _find_kicad_cli  # noqa: E402
+from kicad_oracle import find_kicad_cli as _find_kicad_cli, refilled_drc  # noqa: E402
 # Resolved SILENTLY here: at import the not-found warning came out BEFORE the
 # CMD banner __main__ installs, so on a machine without KiCad this tool's
 # output no longer started with `CMD:` (test_run4_instruments, red on the
@@ -333,10 +332,7 @@ def run_kicad_drc(board: str):
                 f"/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli "
                 f"(macOS) -- or put it on PATH. The KiCad oracle is skipped "
                 f"without it, so check_drc's result is UNCORROBORATED.")
-        r = subprocess.run(
-            [KICAD_CLI, "pcb", "drc", "--format", "json", "--severity-all",
-             "--refill-zones", "--output", out_json, board],
-            capture_output=True, text=True, timeout=1800)
+        r = refilled_drc(KICAD_CLI, board, out_json, 1800)
         if not os.path.exists(out_json) or os.path.getsize(out_json) == 0:
             return None, f"kicad-cli produced no report (rc={r.returncode}: {r.stderr.strip()[:200]})"
         data = json.load(open(out_json))
@@ -585,6 +581,8 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
             item["pos"] = (float(v["pad_loc"][0]), float(v["pad_loc"][1]))
         elif v["type"] in CD_MASK_TYPES and v.get("opening_of"):
             item["graphic_owner"] = v["opening_of"].split("~")[0]
+        if v.get("zone"):
+            item["zone"] = True            # an opening KiCad has no such check for
         if v.get("contact_finger") or v.get("finger_band"):
             item["finger"] = True          # #1116 / #2022: KiCad has no such check
         if v.get("accepted") == "forced-contact":
@@ -1434,12 +1432,14 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     # Copper in a mask opening of other nets, on both sides what the baseline
     # did not have, paired by net and pad (a drawn one: by net and place).
     mask_cd = [c for c in cd if c["type"] in CD_MASK_TYPES and c.get("accepted") == "mask-opening"]
+    # (a zone on the mask is open in the fab's file, and KiCad's check does not look at it: those have no partner to miss)
+    in_zones, mask_cd = [c for c in mask_cd if c.get("zone")], [c for c in mask_cd if not c.get("zone")]
     cd = [c for c in cd if c["type"] not in CD_MASK_TYPES]
     mask_kicad = [v for v in ungraded if v.get("in_opening")]
     # (KiCad names one track of a net's in a drawn opening, and it may start anywhere)
     mask_both, mask_k_only, mask_c_only = match(mask_kicad, mask_cd, owner_radius=math.inf)
     mask_openings = {"kicad": len(mask_kicad), "check_drc": len(mask_cd), "both": len(mask_both),
-                     "kicad_only": len(mask_k_only), "check_drc_only": len(mask_c_only),
+                     "kicad_only": len(mask_k_only), "check_drc_only": len(mask_c_only), "check_drc_in_zones": len(in_zones),
                      "kicad_capped": KICAD_MASK_TYPE in capped}
     fingers = [c for c in cd if c.get("finger") and not c.get("accepted")]
     ko_cd = _one_row_an_item(

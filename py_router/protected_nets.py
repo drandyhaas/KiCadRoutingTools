@@ -1013,15 +1013,19 @@ def single_net_name(pattern: str) -> Optional[str]:
     return ''.join(name)
 
 
-def exact_names(patterns: Optional[Iterable[str]]) -> Set[str]:
+def exact_names(patterns: Optional[Iterable[str]],
+                known_names: Optional[Iterable[str]] = None) -> Set[str]:
     """The names a pattern list spells exactly: naming a net exactly is the
     deliberate-override signal that lifts its protection for this step. A
     single-net class spelling such as autoroute's 'D_[P/]' counts as naming
     'D_P' (`single_net_name`, #2088); a real glob ('D_*', 'D_[PN]') does
-    not."""
+    not. A pattern that is one of KNOWN_NAMES (the board's net names) is that
+    net, whatever it holds: 'D[3]' then names the bus member and not 'D3', as
+    net_queries reads it (#1641)."""
     if not patterns:
         return set()
-    names = (single_net_name(p) for p in patterns if p)
+    known = frozenset(known_names or ())
+    names = (p if p in known else single_net_name(p) for p in patterns if p)
     return {n for n in names if n}
 
 
@@ -1034,7 +1038,9 @@ def stash_rip_overrides(pcb_data, patterns: Optional[Iterable[str]]) -> Set[str]
     explicitly named ('protected_skipped {"phase3 tap cascade":
     {USB_DM_R: user}}' while --rip-existing-nets named it). 'locked' is
     never overridable, here or anywhere."""
-    names = exact_names(patterns)
+    if not patterns:
+        return rip_override_names(pcb_data)
+    names = exact_names(patterns, {net.name for net in pcb_data.nets.values()})
     if names:
         pcb_data._rip_override_names = set(
             getattr(pcb_data, '_rip_override_names', None) or set()) | names
@@ -1177,17 +1183,20 @@ def exchange_refusal(pcb_data, net_id: int) -> Optional[str]:
       - BUS_TAPPED on a net with a pour: a net the bus step tapped or poured
         without routing it as a member (the bus step's own copper of it is
         input copper, which no transaction takes): lifted;
+      - a `sense:` group on the net: lifted. It holds its own tracks and
+        vias, and the maps keep the net's other copper off them; the rest of
+        the net, a supply's routes to its loads, moves as any other's;
       - every other reason refuses: 'locked' (a bus lane, or the user's
-        lock), 'router bus', a routed diff pair or match group, a held
-        `sense:` group, any user reason, and BUS_TAPPED on a net with no
-        pour. No exact-name override lifts any of them."""
+        lock), 'router bus', a routed diff pair or match group, any user
+        reason, and BUS_TAPPED on a net with no pour. No exact-name override
+        lifts any of them."""
     net = pcb_data.nets.get(net_id) if pcb_data is not None else None
     if net is None or not net.name:
         return 'unknown net'
     # (a net this very step matched -- length or time, or a routed pair -- is noted here and written to the project
     # only at the step's end: its meanders are as much the match as the project's record would be)
     reason = _notes.get(PRO_KEY, {}).get(net.name) or cached_protection_map(pcb_data).get(net.name)
-    if not reason or reason == PLANNED:
+    if not reason or reason == PLANNED or is_sense_reason(reason):
         return None
     from kicad_parser import pour_zones
     if reason == BUS_TAPPED and any(
@@ -1228,14 +1237,17 @@ def clear_skipped() -> None:
 
 def filter_rippable_names(names: List[str], protected: Dict[str, str],
                           override_patterns: Optional[Iterable[str]] = None,
-                          context: str = "rip-up") -> List[str]:
+                          context: str = "rip-up",
+                          known_names: Optional[Iterable[str]] = None) -> List[str]:
     """Drop protected names (minus exact-name overrides), printing what was
     excluded and why. Returns the surviving names in input order. A net whose
     reason is 'locked' (KiCad-locked copper) or a `sense:` group (#1279) has
-    NO override -- ever (`never_lifts`)."""
+    NO override -- ever (`never_lifts`). KNOWN_NAMES: the board's net names,
+    for `exact_names`; NAMES and the protected ones always count as known."""
     if not protected:
         return list(names)
-    overrides = exact_names(override_patterns)
+    overrides = exact_names(override_patterns,
+                            {*names, *protected, *(known_names or ())})
     kept, blocked = [], []
     for n in names:
         if n in protected and (never_lifts(protected[n]) or n not in overrides):

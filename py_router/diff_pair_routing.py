@@ -1286,6 +1286,23 @@ def pads_reach(pcb_data, net_ids, points, direction, config) -> float:
     return max(_pad_edge_launch(pcb_data, n, x, y, x + 10.0 * dx, y + 10.0 * dy, config)[2] for n, (x, y) in zip(net_ids, points))
 
 
+def _own_hole_floor(config, net_a, net_b):
+    """The ring-to-copper distance the board's copper-to-hole rules ask between
+    a new via of one of these nets and the other's track or new via (0.0
+    without one). The maps hold a route off other nets' holes, but the copper
+    one route lays (P, N and their GND vias) is in no map while it is placed,
+    so its own spacing has to keep it."""
+    hole = config.hole_rules.new_via_pair_value(net_a, net_b) if config.hole_rules is not None else None
+    return 0.0 if hole is None else max(0.0, hole - (config.via_size - config.via_drill) / 2)
+
+
+def _own_via_clearance(config, net_a, net_b, layer=None):
+    """`pair_clearance` of a route's own via on LAYER (None: the stack), or
+    `_own_hole_floor` where that is more."""
+    return max(config.pair_clearance(net_a, net_b, layer, kind='layer' if layer else 'stack'),
+               _own_hole_floor(config, net_a, net_b))
+
+
 def _min_via_center_distance(config, net_a=None, net_b=None):
     """Minimum centre-to-centre distance between two via drills (#491).
 
@@ -1310,7 +1327,7 @@ def _min_via_center_distance(config, net_a=None, net_b=None):
     0.70. With no nets given it is the run's base clearance.
     """
     from fab_tiers import min_via_center_distance
-    clr = (config.pair_clearance(net_a, net_b, kind='stack')
+    clr = (_own_via_clearance(config, net_a, net_b)
            if net_a is not None and net_b is not None else config.clearance)
     return min_via_center_distance(
         config.via_size, clr, config.via_drill,
@@ -1331,7 +1348,7 @@ def _pair_via_offset(config, spacing_mm, p_net=None, n_net=None):
     runs. With no nets given they are the run's base clearance.
     """
     max_track_width = config.get_max_track_width()
-    pn_clr = (config.pair_clearance(p_net, n_net, kind='stack')
+    pn_clr = (_own_via_clearance(config, p_net, n_net)
               if p_net is not None and n_net is not None else config.clearance)
     track_via_clearance = (pn_clr + max_track_width / 2
                            + config.via_size / 2) * config.routing_clearance_margin
@@ -1376,7 +1393,7 @@ def _gnd_via_offsets(config, spacing_mm, gnd_net_id, pair_net_ids):
     via meets the pair on every layer, hence 'stack'. Shared by the placer and
     the router's reservation so the two cannot drift.
     """
-    gnd_pair_clr = max(config.pair_clearance(gnd_net_id, n, kind='stack')
+    gnd_pair_clr = max(_own_via_clearance(config, gnd_net_id, n)
                        for n in pair_net_ids)
     max_track_width = config.get_max_track_width()
     return (spacing_mm + max_track_width / 2 + gnd_pair_clr + config.via_size / 2,
@@ -1417,17 +1434,17 @@ def _gnd_via_pair_shortfall(x, y, config, gnd_net_id, pair_segs, pair_vias=(),
             worst, what = need - have, item
 
     for seg in pair_segs:
-        _note(r + seg.width / 2 + config.pair_clearance(gnd_net_id, seg.net_id, seg.layer),
+        _note(r + seg.width / 2 + _own_via_clearance(config, gnd_net_id, seg.net_id, seg.layer),
               point_to_segment_distance_seg(x, y, seg), seg)
     for v in pair_vias:
-        _note(r + v.size / 2 + config.pair_clearance(gnd_net_id, v.net_id, kind='stack'),
+        _note(r + v.size / 2 + _own_via_clearance(config, gnd_net_id, v.net_id),
               math.hypot(v.x - x, v.y - y), v)
     if board_copper:
         from check_drc import point_to_pad_distance
         for kind, item in board_copper:
             if kind == 'seg':
                 _note(r + item.width / 2
-                      + config.pair_clearance(gnd_net_id, item.net_id, item.layer),
+                      + _own_via_clearance(config, gnd_net_id, item.net_id, item.layer),
                       point_to_segment_distance_seg(x, y, item), item)
             elif kind == 'via':
                 _note(r + item.size / 2
@@ -2860,7 +2877,7 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
     # Use max track width for clearance since via connects layers with potentially different widths
     max_track_width = config.get_max_track_width()
     # P against N, as check_drc grades the pair's own vias and tracks (#1218)
-    pn_clr = config.pair_clearance(p_net_id, n_net_id, kind='stack')
+    pn_clr = _own_via_clearance(config, p_net_id, n_net_id)
     track_via_clearance = (pn_clr + max_track_width / 2 + config.via_size / 2) * config.routing_clearance_margin
     min_via_spacing = config.via_size + pn_clr  # Minimum via center-to-center distance
     # ...and every layer's tracks at their own pitch (_layer_track_via_offset),
@@ -3090,8 +3107,9 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
     # Use max track width for clearance since track width varies by layer
     gnd_via_perp_grid = 0
     gnd_via_along_grid = 0
-    if config.gnd_via_enabled:
-        _gnd_id, _ = resolve_return_net_id(pcb_data, p_net_id)
+    # (none is laid, and no room kept for one, where the pair's side of the board has no ground)
+    _gnd_id = resolve_return_net_id(pcb_data, p_net_id)[0] if config.gnd_via_enabled else None
+    if _gnd_id is not None:
         gnd_via_perp_mm, via_via_dist_mm, _ = _gnd_via_offsets(
             config, spacing_mm, _gnd_id, (p_net_id, n_net_id))
         gnd_via_perp_grid = coord.to_grid_dist(gnd_via_perp_mm)
@@ -4032,6 +4050,8 @@ _LEGS_UNATTACHED = "terminal legs could not attach to the coupled middle"
 
 
 @_nk_stamping(lambda a: (a['diff_pair'].p_net_id, a['diff_pair'].n_net_id),
+              lambda a: () if a.get('leg_obstacles') is a['obstacles'] else (a.get('leg_obstacles'),))
+@_nk_stamping(lambda a: (a['diff_pair'].p_net_id, a['diff_pair'].n_net_id),
               lambda a: (a['obstacles'],), centerline=True)
 def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_names,
                                  leg_obstacles=None, endpoints=None, terminal_pads=None,
@@ -4180,8 +4200,8 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
         pose_kwargs['layer_direction_preferences'] = _dirs2
         pose_kwargs['direction_preference_cost'] =             config.direction_preference_cost
     pr = PoseRouter(**pose_kwargs)
-    via_spacing_grid = max(1, int(max(spacing_mm, (config.via_size + config.pair_clearance(
-        p_net_id, n_net_id, kind='stack')) / 2) / config.grid_step + 0.5))
+    via_spacing_grid = max(1, int(max(spacing_mm, (config.via_size + _own_via_clearance(
+        config, p_net_id, n_net_id)) / 2) / config.grid_step + 0.5))
     max_iters = config.max_iterations * 8
 
     s_gx, s_gy = coord.to_grid(csx, csy)
@@ -4774,6 +4794,8 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                     if _sp:
                         if _split1303 is None or _sp[1] > _split1303[1]:
                             _split1303 = _sp
+                        continue
+                    if _hole_spread_uncouples(all_segs, _cur_s, p_net_id, n_net_id, config):
                         continue
                     _sc = _joint_score(_cur_s, _cur_v)
                     if _best_joint is None or _sc < _best_joint[0]:
@@ -5388,7 +5410,7 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
                       mid_pt, term, partner_segs, partner_vias, pair_vias,
                       partner_pads=None, mid_vias=None,
                       attract_path=None, sibling_margin=0,
-                      source_taps=None, target_taps=None):
+                      source_taps=None, target_taps=None, apart_cost=None):
     """Route ONE point-to-point single-ended leg joining a terminal to the coupled
     middle's near end (term -> mid_pt), routing around partner copper. Returns
     (segs, vias, iters), ([], [], 0) when the terminal already coincides with the
@@ -5418,7 +5440,7 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
     around opposite sides of the U1 keepout, shipping a 13%-coupled "pair".
     `attract_path` (the partner's already-routed same-side leg, grid path)
     pulls this leg alongside it with a strong same-layer-only attraction (the
-    bus-member mechanism); `sibling_margin` (grid cells) makes the FIRST leg
+    bus-member mechanism; `apart_cost`: its price a step, PARTNER_LANE_COST); `sibling_margin` (grid cells) makes the FIRST leg
     of a side route with room reserved for its sibling (the bus corridor
     wide-probe trick), retried without the margin if it fails outright."""
     from single_ended_routing import _route_leg, _path_to_segments_vias
@@ -5440,7 +5462,7 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
             _att_mm = 1.0
         from lane_price import lane_terms
         from routing_defaults import PARTNER_LANE_COST
-        _lane = lane_terms(config, _pts, cost=PARTNER_LANE_COST, free_mm=_att_mm / 2, ramp_mm=_att_mm / 2)
+        _lane = lane_terms(config, _pts, cost=PARTNER_LANE_COST if apart_cost is None else apart_cost, free_mm=_att_mm / 2, ramp_mm=_att_mm / 2)
     router = GridRouter(
         via_cost=config.via_cost_units(), h_weight=config.heuristic_weight,
         turn_cost=config.turn_cost, via_proximity_cost=config.via_proximity_cost_int(),
@@ -5705,17 +5727,17 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
 SEAM_SPLIT_SHARE = 0.5
 
 
-def seam_coupling(segs, p_net_id, n_net_id):
+def seam_coupling(segs, p_net_id, n_net_id, max_gap=None):
     """#1303: (alongside mm, route mm) of a seam re-ask's copper: the length
     of P and N side by side -- KiCad's coupling geometry
     (`net_queries.diff_pair_coupling`): parallel facing spans on one layer, at
-    any distance, as KiCad counts them when the board sets no maximum gap --
-    and the route's length, max(P, N). No obstruction test: a candidate is not
+    any distance (or up to MAX_GAP), as KiCad counts them when the board sets no
+    maximum gap -- and the route's length, max(P, N). No obstruction test: a candidate is not
     on the board. Distance is the re-ask score's business (`_split_len`)."""
     from net_queries import diff_pair_coupling
     p_tracks = [s for s in segs if s.net_id == p_net_id]
     n_tracks = [s for s in segs if s.net_id == n_net_id]
-    c = diff_pair_coupling(None, p_net_id, n_net_id, None, None,
+    c = diff_pair_coupling(None, p_net_id, n_net_id, None, max_gap,
                            p_tracks=p_tracks, n_tracks=n_tracks,
                            obstruction=False)
 
@@ -5762,6 +5784,24 @@ def seam_splits_pair(base_segs, cand_segs, p_net_id, n_net_id, config):
     if c_share >= SEAM_SPLIT_SHARE * b_share:
         return None
     return b_share, c_share
+
+
+def _hole_spread_uncouples(base_segs, cand_segs, p_net_id, n_net_id, config):
+    """Does a #444 re-ask leave a coupled pair standing apart, where the hole
+    rule holds its vias wider than the clearance (`_own_hole_floor`)? The
+    single-ended re-ask runs on from via to via at the vias' distance, past
+    what reads coupled, and in a narrow channel no later pass brings the two
+    together. Asked only there: at the clearance's own spacing the same test
+    refuses good re-asks (`seam_splits_pair`)."""
+    if _own_hole_floor(config, p_net_id, n_net_id) <= config.pair_clearance(p_net_id, n_net_id, None, kind='stack'):
+        return False
+    from diff_pair_custody import COUPLED_GAP_FACTOR, coupled_floor_mm, meets_coupled_floor
+    gap = config.diff_pair_gap
+    floor = coupled_floor_mm(config.track_width, gap)
+
+    def coupled(segs):
+        return meets_coupled_floor(*seam_coupling(segs, p_net_id, n_net_id, COUPLED_GAP_FACTOR * gap), floor)
+    return coupled(base_segs) and not coupled(cand_segs)
 
 
 def pull_to_pair_gap(cand_segs, pcb_data, p_net_id, n_net_id, mover,
@@ -6264,10 +6304,10 @@ def _route_diff_pair_bound(pcb_data: PCBData, diff_pair: DiffPairNet,
     into `base_obstacles`, the map the terminal connectors are checked
     against (_try_route_direction), at the plain one: a connector is one
     member's track."""
-    if not getattr(pcb_data, '_net_keepouts', None):
+    from net_keepouts import stamp as _nk_stamp, centerline_config, config_for_nets, may_bind
+    if not may_bind(pcb_data, config):
         return _route_diff_pair_with_obstacles_impl(pcb_data, diff_pair, config, obstacles,
                                                     *args, **kwargs)
-    from net_keepouts import stamp as _nk_stamp, centerline_config, config_for_nets
     pair = (diff_pair.p_net_id, diff_pair.n_net_id)
     base = args[0] if args else kwargs.get('base_obstacles')
     with _nk_stamp(obstacles, pcb_data, pair, centerline_config(config)), \
@@ -7326,7 +7366,7 @@ def _process_via_positions(simplified_path, p_float_path, n_float_path, coord, c
     # Use max track width for clearance since via connects layers with potentially different widths
     max_track_width = config.get_max_track_width()
     # P against N, as check_drc grades them (#1218); the run's base without nets
-    pn_clr = (config.pair_clearance(p_net_id, n_net_id, kind='stack')
+    pn_clr = (_own_via_clearance(config, p_net_id, n_net_id)
               if p_net_id is not None and n_net_id is not None else config.clearance)
     track_via_clearance = (pn_clr + max_track_width / 2 + config.via_size / 2) * config.routing_clearance_margin
 

@@ -9,13 +9,14 @@ from collections import Counter
 from typing import Dict, List, Optional, Sequence
 
 from kicad_parser import Footprint
-from net_queries import board_net_names, extract_diff_pair_base, matches_diff_pair_patterns, matches_net_filter
+from board_pairs import board_pairs, pairs_by_name
+from net_queries import board_net_names, extract_diff_pair_base, matches_diff_pair_patterns, matches_net_filter, names_its_nets
 from bga_fanout.types import DiffPairPads
 
 
 def find_differential_pairs(footprint: Footprint,
                            diff_pair_patterns: List[str],
-                           net_names=None) -> Dict[str, DiffPairPads]:
+                           pcb_data=None) -> Dict[str, DiffPairPads]:
     """
     Find all differential pairs in a footprint matching the given patterns.
 
@@ -27,60 +28,31 @@ def find_differential_pairs(footprint: Footprint,
     Args:
         footprint: The footprint to search
         diff_pair_patterns: Glob patterns for nets to treat as diff pairs
-        net_names: The board's net names (net_queries.board_net_names): a
-            literal naming a net, or a pair's base, names that one alone
+        pcb_data: The board. Its pairs are what every step takes for one
+            (board_pairs), and a literal naming one of its nets, or a pair's
+            base, names that one alone. None: the names of the pads' nets
+            alone say it
 
     Returns:
         Dict mapping base_name to DiffPairPads
     """
-    # Key by (base_name, suffix style) so nets only pair within the same naming
-    # convention (e.g. CLK+ pairs with CLK-, never with an unrelated CLK_N)
-    pairs: Dict[tuple, DiffPairPads] = {}
-    matched_keys = set()
-    halves = []
-
-    # Collect all diff-pair halves, regardless of pattern, so a pattern that
-    # only catches one half can still pull in its sibling below.
-    for pad in footprint.pads:
-        if not pad.net_name or pad.net_id == 0:
-            continue
-
-        # Try to extract diff pair info
-        result = extract_diff_pair_base(pad.net_name)
-        if result is None:
-            continue
-
-        base_name, is_p, style = result
-        key = (base_name, style)
-
-        if key not in pairs:
-            pairs[key] = DiffPairPads(base_name=base_name)
-
-        if is_p:
-            pairs[key].p_pad = pad
-        else:
-            pairs[key].n_pad = pad
-        halves.append((pad.net_name, base_name, key))
-
-    bases = {k[0] for k in pairs}
-    for net_name, base_name, key in halves:
-        if matches_diff_pair_patterns(net_name, base_name, diff_pair_patterns, net_names, bases):
-            matched_keys.add(key)
-
-    # Filter to only complete pairs whose key was matched, keyed by base name
-    # (disambiguate with the suffix style in the unlikely case two conventions
-    # share a base name)
-    complete_pairs: Dict[str, DiffPairPads] = {}
-    for key, pair in pairs.items():
-        if key not in matched_keys:
-            continue
-        if not pair.is_complete:
-            continue
-        base_name, style = key
-        name = base_name if base_name not in complete_pairs else f"{base_name}({style})"
-        complete_pairs[name] = pair
-
-    return complete_pairs
+    pads = {pad.net_name: pad for pad in footprint.pads if pad.net_name and pad.net_id}
+    if pcb_data is None:
+        names, its = None, pairs_by_name(pads)
+    else:
+        names, both = board_net_names(pcb_data), board_pairs(pcb_data)
+        its = [*both.pairs, *(q for q in both.none if names_its_nets(q, diff_pair_patterns))]
+    # (in the order of the part's pads)
+    at = {name: i for i, name in reversed(list(enumerate(pad.net_name for pad in footprint.pads)))}
+    its = sorted((q for q in its if q.p in pads and q.n in pads), key=lambda q: min(at[q.p], at[q.n]))
+    bases = {q.base for q in its}
+    out: Dict[str, DiffPairPads] = {}
+    for q in its:
+        if any(matches_diff_pair_patterns(name, q.base, diff_pair_patterns, names, bases) for name in (q.p, q.n)):
+            # (the suffix style tells two apart in the unlikely case that two conventions share a base name)
+            name = q.base if q.base not in out else f"{q.base}({extract_diff_pair_base(q.p)[2]})"
+            out[name] = DiffPairPads(base_name=q.base, p_pad=pads[q.p], n_pad=pads[q.n])
+    return out
 
 
 def own_pairs(footprint: Footprint, pcb_data, net_filter: Optional[List[str]] = None, patterns: Sequence[str] = ('*',)) -> List[str]:
@@ -92,5 +64,5 @@ def own_pairs(footprint: Footprint, pcb_data, net_filter: Optional[List[str]] = 
     def goes(pad):
         return (len(pcb_data.pads_by_net.get(pad.net_id, ())) > 1
                 and (not net_filter or matches_net_filter(pad.net_name, net_filter, names)))
-    return [p.net_name for q in find_differential_pairs(footprint, list(patterns), names).values()
+    return [p.net_name for q in find_differential_pairs(footprint, list(patterns), pcb_data).values()
             if goes(q.p_pad) and goes(q.n_pad) and balls[q.p_pad.net_id] == balls[q.n_pad.net_id] for p in (q.p_pad, q.n_pad)]

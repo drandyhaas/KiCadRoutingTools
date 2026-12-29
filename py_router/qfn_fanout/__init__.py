@@ -29,6 +29,7 @@ from qfn_fanout.types import QFNLayout, PadInfo, FanoutStub
 from bga_fanout.constants import POSITION_TOLERANCE
 from bga_fanout import (single_pad_net_ids, net_filter_misses,
                         filter_miss_lines)
+from board_pairs import board_pairs
 from net_queries import matches_net_filter, literal_net_patterns, board_net_names
 import rules_said
 from progress_stages import a_run, loops
@@ -471,11 +472,8 @@ def _note_power_stubs_at_width(footprint, pcb_data, tracks, infos, track_width,
         return
     from list_nets import power_net_evidence
     why = power_net_evidence(pcb_data)
-    named = {}
-    if power_nets:
-        from net_queries import identify_power_nets
-        named = identify_power_nets(pcb_data, list(power_nets),
-                                    list(power_nets_widths or ()))
+    from power_paths import asked_widths
+    named = asked_widths(pcb_data, power_nets, power_nets_widths)
     ref = getattr(footprint, 'reference', '?')
     seen = set()
     for pad, kind, t in rows:
@@ -484,7 +482,7 @@ def _note_power_stubs_at_width(footprint, pcb_data, tracks, infos, track_width,
         if nid in named:
             if kind == 'surface' or named[nid] <= t['width'] + 1e-9:
                 continue
-            reason = f"--power-nets names it at {named[nid]:g} mm"
+            reason = f"it is asked for at {named[nid]:g} mm"
         label = f"{ref}.{pad.pad_number}"
         if reason is None or label in seen:
             continue
@@ -677,6 +675,27 @@ def _record_escalations(footprint, pcb_data, escalated, clearance):
     print(f"  Clearance escalation (#1328): {len(escalated)} stub(s) could not "
           f"escape at {clearance:g} mm and escaped at a lower clearance "
           f"(smallest {lo:g} mm): {names[:300]}")
+
+
+def pair_mates(pis, pitch, pcb_data):
+    """{index: index of the pad next to it on this side that carries the other
+    net of its differential pair}, for the pads PIS of one side."""
+    line = {name: (pair, side) for pair in board_pairs(pcb_data).pairs for side, name in enumerate((pair.p, pair.n))}
+    halves = defaultdict(lambda: ([], []))
+    for i, pi in enumerate(pis):
+        if pi.pad.net_name in line:
+            pair, side = line[pi.pad.net_name]
+            halves[pair][side].append(i)
+    mates = {}
+    for ps, ns in halves.values():
+        for i in ps:
+            for j in ns:
+                if j not in mates and math.hypot(
+                        pis[i].pad.global_x - pis[j].pad.global_x,
+                        pis[i].pad.global_y - pis[j].pad.global_y) < 1.5 * pitch:
+                    mates[i], mates[j] = j, i
+                    break
+    return mates
 
 
 def axis_offset_ladder(pad_width, via_size, step, mode='near'):
@@ -1846,7 +1865,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                     continue
                 # local_clearance is per-PAD and RAISES the floor, exactly as
                 # check_drc's `_pad_pair_cl = max(local_clearance, pair)`.
-                _eff = max(_pcl, pad_asks(p, seg.layer, seg.width))
+                _eff = max(_pcl, pad_asks(p, seg.layer, seg.width, from_pin=True))
                 if check_pad_segment_overlap(p, seg, _eff, _board_cu)[0]:
                     return False
         return True
@@ -1886,8 +1905,10 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             return outward + axis
         return axis + outward
 
-    def place_pin(pi, mode, placed):
-        """(via x, via y, the points of the stub to it), None where no site clears."""
+    def place_pin(pi, mode, placed, toward=None):
+        """(via x, via y, the points of the stub to it), None where no site clears.
+        TOWARD: the pad-to-via vector of the other line of this pin's pair, whose
+        side of the pad row is tried first."""
         px, py = pi.pad.global_x, pi.pad.global_y
         _om, _ocfg = _obstacles_for(pi.pad.net_id)          # #1529
         # #479 audit gap 2 (reuse): an existing same-net via within stub
@@ -1936,7 +1957,12 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                         hole_to_hole=_h2h, adds_via=False,
                         pair_clearance=_pc if _priced else None):
                     return (_rvx, _rvy, way)
-        for d in candidate_offsets(pi.pad_width, mode):
+        offsets = candidate_offsets(pi.pad_width, mode)
+        if toward is not None:
+            out = pi.escape_direction[0] * toward[0] + pi.escape_direction[1] * toward[1]
+            if abs(out) > max(grid_step, POSITION_TOLERANCE):    # (else it is centred on its pad but for the grid: no side)
+                offsets = sorted(offsets, key=lambda d: d * out < 0)
+        for d in offsets:
             (vx, vy), its = via_site(pi, d)
             for way in its:
                 if stub_ok(way, pi.pad.net_id, _om, _ocfg) \
@@ -1993,8 +2019,11 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                 seen[why[0] if why else 'the via test'] += 1
         return seen, len(sites)
 
-    def trial(pis, order, mode_fn, committed):
+    def trial(pis, order, mode_fn, committed, mates):
         # Greedily place a side under one configuration; return idx->pos|None.
+        # MATES: the second line of a pair prefers the first one's side of the
+        # pad row, else its via lands across the row and the pair router has no
+        # start where the two run side by side.
         placed = list(committed)
         results = {}
         for idx in order:
@@ -2009,7 +2038,12 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                    for vx, vy, n, *_q in placed):
                 results[idx] = SERVED_IN_RUN
                 continue
-            pos = place_pin(pis[idx], mode_fn(idx), placed)
+            mate = results.get(mates.get(idx))
+            toward = None
+            if mate is not None and mate is not SERVED_IN_RUN:
+                _m = pis[mates[idx]].pad
+                toward = (mate[0] - _m.global_x, mate[1] - _m.global_y)
+            pos = place_pin(pis[idx], mode_fn(idx), placed, toward)
             results[idx] = pos
             if pos is not None:
                 # Carry the STUB, so that every later candidate in the same run
@@ -2066,9 +2100,15 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         pis.sort(key=lambda pi: (pi.pad.global_x, pi.pad.global_y))
         order_fwd = list(range(len(pis)))
         best, best_n, best_ci = None, -1, 0
-        for ci, (order_name, mode_fn) in enumerate(configs):
+        # Pairs kept to one side of the row first; the same configurations
+        # without that wish after them, so it never costs a pad its escape.
+        mates = pair_mates(pis, pitch, pcb_data)
+        plans = [(order_name, mode_fn, mates) for order_name, mode_fn in configs]
+        if mates:
+            plans += [(order_name, mode_fn, {}) for order_name, mode_fn in configs]
+        for ci, (order_name, mode_fn, _mates) in enumerate(plans):
             order = order_fwd if order_name == 'fwd' else order_fwd[::-1]
-            results = trial(pis, order, mode_fn, placed_global)
+            results = trial(pis, order, mode_fn, placed_global, _mates)
             n_placed = sum(1 for v in results.values() if v is not None)
             if n_placed > best_n:
                 best, best_n, best_ci = results, n_placed, ci
@@ -2476,6 +2516,7 @@ def _qfn_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type
     minimum a custom rule sets one of its nets (`design_rules.fanout_at_rule_width`)."""
     import inspect
     from design_rules import fanout_at_rule_width
+    from lines_first import with_them
     bound = inspect.signature(_generate_qfn_fanout_all).bind(footprint, pcb_data, *args, **kwargs)
     bound.apply_defaults()
     every = {k: v for k, v in bound.arguments.items() if k not in ('footprint', 'pcb_data')}
@@ -2483,7 +2524,9 @@ def _qfn_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type
     def lay(width):
         laid_at(pcb_data, width)
         its = (args, kwargs) if width == every['track_width'] else ((), dict(every, track_width=width))
-        return _qfn_fanout_by_method(footprint, pcb_data, *its, via_span, via_span_type, method)
+        # (a crystal's lines lie before the pins are led out, and those keep off them: lines_first)
+        return with_them(footprint, pcb_data, dict(every, track_width=width, via_span=via_span),
+                         lambda board, _nets: _qfn_fanout_by_method(footprint, board, *its, via_span, via_span_type, method))
     return fanout_at_rule_width(pcb_data, footprint, every['net_filter'], every['track_width'],
                                 lay, tool='qfn_fanout')
 
@@ -3253,11 +3296,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         base = _base_cl if cl == clearance else _obs_cfg.layer_clearance(layer, cl)
         return max(cl, _obs_cfg.pad_override_clearance(base, pad, layer=layer))
     # The pad window must reach the widest clearance any pad is held to.
-    _power_w = {}
-    if power_nets:
-        from net_queries import identify_power_nets
-        _power_w = {nid: max(track_width, w) for nid, w in identify_power_nets(
-            pcb_data, list(power_nets), list(power_nets_widths or ())).items()}
+    from power_paths import asked_widths
+    _power_w = {nid: max(track_width, w) for nid, w in asked_widths(pcb_data, power_nets, power_nets_widths).items()}
     _w_max = max([track_width] + list(_power_w.values()))
     _pad_reach = _w_max / 2 + max(
         [clearance, _base_cl] + list(_nc.values())
@@ -4068,8 +4108,11 @@ def main():
     eff_clearance = _ledger.effective(args.clearance)
     # A stub-less via-in-pad escape emits a via but no track, so vias count as
     # escapes too -- tracks alone undercounts and grades those pads as failed.
+    # (of the part's own nets: a radio line that begins at it goes on behind its
+    # matching parts, lines_first)
+    from lines_first import LAID
     laid_net_ids = ({t['net_id'] for t in tracks if t.get('net_id') is not None}
-                    | {v['net_id'] for v in vias if v.get('net_id') is not None})
+                    | {v['net_id'] for v in vias if v.get('net_id') is not None}) & {p.net_id for p in footprint.pads}
     # #1804/#1834: and a net whose selected pads already had their escape
     # (the via-drop or the surface fan left them out), so a re-run counts the
     # same nets as the first
@@ -4208,6 +4251,8 @@ def main():
         # ...of them, the nets this run laid nothing for: their pins had their
         # way on the board already
         'had_their_way': escaped - len(laid_net_ids - {nid for nid, net in pcb_data.nets.items() if net.name in _un}),
+        # the lines of a crystal or a radio laid whole before the pins were led out
+        'whole_lines': LAID.get(args.component, []),
         'failed': len(unescaped),
         'unescaped_nets': unescaped,
         'flagged_escaped_nets': flagged_escaped,

@@ -35,6 +35,7 @@ reason (not just the symptom) when falling back.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -94,7 +95,14 @@ filler.Fill(zones)
 # delivered board for fill_for_delivery (#1906: KiCad 10.0.7+ drops it)
 import tool_records
 tool_records.save_board(pcbnew.SaveBoard, dst, board, aSkipSettings=True)
-print("REFILL_OK", len(list(zones)))
+print("REFILL_OK", len(list(zones)), flush=True)   # (what follows may fail, the fill is there)
+# How many links are missing on the board as filled: KiCad's own count, a
+# hundredth of a second here and a whole check in a process of its own.
+try:
+    board.BuildConnectivity()
+    print("LINKS", board.GetConnectivity().GetUnconnectedCount(False))
+except Exception as e:
+    print("(links not counted:", e, ")")
 """
 
 
@@ -245,6 +253,19 @@ def kicad_python_candidates() -> List[str]:
 
 _KICAD_PYTHON_MEMO: List[Optional[str]] = []
 
+#: What a run hands on to its steps in their environment: the python it has
+#: found to have pcbnew (`python_for_the_steps`). Not a KICAD_ name: those are
+#: the settings a step reports and its recorded command repeats.
+PYTHON_FOUND = 'PYTHON_WITH_PCBNEW_FOUND'
+
+
+def python_for_the_steps() -> Dict[str, str]:
+    """{name: value} for the environment of a run's steps: the python with
+    pcbnew, looked for once here and not by each step anew (a third of a
+    second apiece: pcbnew is started to see that it can be)."""
+    found = find_kicad_python()
+    return {PYTHON_FOUND: found} if found else {}
+
 
 def find_kicad_python() -> Optional[str]:
     """Path of a python that can import pcbnew, or None.
@@ -262,6 +283,10 @@ def find_kicad_python() -> Optional[str]:
     """
     if _KICAD_PYTHON_MEMO:
         return _KICAD_PYTHON_MEMO[0]
+    handed = os.environ.get(PYTHON_FOUND)
+    if handed and os.environ.get('KICAD_PYTHON') in (None, '', handed) and os.path.isfile(handed):
+        _KICAD_PYTHON_MEMO.append(handed)   # (the run this step belongs to has tried it)
+        return handed
     found = None
     for cand in kicad_python_candidates():
         # The free settle: this IS the running interpreter and pcbnew is
@@ -393,7 +418,8 @@ def _polygon_area(poly) -> float:
     return abs(a) / 2.0
 
 
-_REFILL_MEMO: Dict[tuple, dict] = {}
+#: {what the fill hangs on: (its islands, how many links it leaves missing or None)}
+_REFILL_MEMO: Dict[tuple, tuple] = {}
 _REFILL_MEMO_CAP = 8
 # Keys whose refill FAILED (audit finding): remember the "no" so N consumers
 # do not each pay a pcbnew subprocess to rediscover it.
@@ -585,7 +611,27 @@ def memoized_refill_islands(board_file: str, project_from: str = None
     _mk = _refill_memo_key(board_file, project_from)
     if _mk is None or _mk not in _REFILL_MEMO:
         return None
-    return _own_islands(_REFILL_MEMO[_mk])
+    return _own_islands(_REFILL_MEMO[_mk][0])
+
+
+def links_left(board_file: str, project_from: str = None) -> Optional[int]:
+    """How many links KiCad found missing on `board_file` as it filled its
+    pours in this process, every net counted; None where it has not filled
+    them, or did not say. Never a fill of its own."""
+    return _REFILL_MEMO.get(_refill_memo_key(board_file, project_from), (None, None))[1]
+
+
+def _links_told(r, filled: str) -> Optional[int]:
+    """What the process R that filled the board FILLED said of the links left:
+    pcbnew counts them, kicad-cli lists them in the report beside the board."""
+    said = re.search(r'^LINKS (\d+)$', r.stdout or '', re.M)
+    if said:
+        return int(said.group(1))
+    try:
+        with open(filled + '.json', encoding='utf-8') as f:
+            return len(json.load(f)['unconnected_items'])
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def _without_fills(text: str) -> str:
@@ -610,11 +656,27 @@ def _no_kicad() -> bool:
 _LATER_FORMATS: set = set()
 
 
+def stage_bare(board_file: str, to: str) -> None:
+    """`board_file` copied `to` a file that KiCad is asked about and that is then thrown away, without the lines its
+    footprints draw on the user's own layers (`kicad_parser.without_user_lines`): no fill and no link hangs on them, and they can be
+    nine tenths of what KiCad loads. Never a board anyone is given."""
+    from kicad_parser import without_user_lines
+    with open(board_file, encoding='utf-8', newline='') as f:
+        text = f.read()
+    bare = without_user_lines(text)
+    if bare is text:
+        shutil.copyfile(board_file, to)
+        return
+    with open(to, 'w', encoding='utf-8', newline='') as f:
+        f.write(bare)
+
+
 def _filled_copy(board_file: str, tmpdir: str, timeout: int,
-                 project_from: Optional[str] = None):
+                 project_from: Optional[str] = None, bare: bool = False):
     """(a copy of `board_file` in `tmpdir` whose pours KiCad has filled, or
     None where it did not; the finished process). By pcbnew where a python has
-    it and it loads the board, else by kicad-cli.
+    it and it loads the board, else by kicad-cli. `bare`: staged by `stage_bare`,
+    for a caller that reads the fill off the copy and keeps nothing else of it.
 
     The copy is staged with the board's siblings. Mid-chain boards have no
     sibling project yet (the writeback runs after the oracle, #338) -- the
@@ -622,7 +684,7 @@ def _filled_copy(board_file: str, tmpdir: str, timeout: int,
     at the real netclasses and custom rules (#1494)."""
     stem = os.path.splitext(os.path.basename(board_file))[0]
     staged = os.path.join(tmpdir, stem + '.kicad_pcb')
-    shutil.copyfile(board_file, staged)
+    (stage_bare if bare else shutil.copyfile)(board_file, staged)
     _stage_siblings(board_file, tmpdir, stem, project_from)
     kpy, r = find_kicad_python(), None
     with open(staged, encoding='utf-8', errors='replace') as f:
@@ -661,7 +723,7 @@ def _refill_by_cli(cli: str, staged: str, timeout: int):
     but the one for open links are off.
     The stored fills go first: as KiCad loads a board it gives copper that
     touches one the pour's own net (`repin_netcodes_from_file`)."""
-    from kicad_oracle import quiet_checks
+    from kicad_oracle import check_env, quiet_checks
     with open(staged, encoding='utf-8') as f:
         text = f.read()
     with open(staged, 'w', encoding='utf-8') as f:
@@ -669,7 +731,7 @@ def _refill_by_cli(cli: str, staged: str, timeout: int):
     quiet_checks(os.path.splitext(staged)[0] + '.kicad_pro')
     return run_child([cli, 'pcb', 'drc', '--refill-zones', '--save-board',
                       '--format', 'json', '-o', staged + '.json', staged],
-                     timeout=timeout)
+                     timeout=timeout, env=check_env())
 
 
 #: What Windows says of a process that ended before its first line: a library
@@ -717,14 +779,14 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if _mk is not None and _mk in _REFILL_FAILED:
         return None, RefillStatus('memoised_failure')
     if _mk is not None and _mk in _REFILL_MEMO:
-        return (_own_islands(_REFILL_MEMO[_mk]),
-                _ok_status(_REFILL_MEMO[_mk], memo=True))
+        return (_own_islands(_REFILL_MEMO[_mk][0]),
+                _ok_status(_REFILL_MEMO[_mk][0], memo=True))
     tmpdir = tempfile.mkdtemp(prefix='exact_fill_')
     _t0 = time.monotonic()
     try:
         doing('KiCad fills the pours')
         for again in range(3):
-            filled, r = _filled_copy(board_file, tmpdir, timeout, project_from)
+            filled, r = _filled_copy(board_file, tmpdir, timeout, project_from, bare=True)
             if filled is not None or not _not_started(r.returncode):
                 break
             print(f"  (KiCad did not start, exit code 0x{r.returncode & 0xFFFFFFFF:08X}"
@@ -744,6 +806,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
         doing("reading KiCad's fill")
         with open(filled, 'r', encoding='utf-8') as f:
             text = f.read()
+        links = _links_told(r, filled)
     except subprocess.TimeoutExpired:
         # A TIMEOUT is not remembered as a failure: it is a budget verdict,
         # not a property of the board, and a later step may legitimately have
@@ -770,7 +833,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if _mk is not None:
         if len(_REFILL_MEMO) >= _REFILL_MEMO_CAP:
             _REFILL_MEMO.pop(next(iter(_REFILL_MEMO)))
-        _REFILL_MEMO[_mk] = _own_islands(_out)
+        _REFILL_MEMO[_mk] = _own_islands(_out), links
     return _out, _ok_status(_out, time.monotonic() - _t0)
 
 

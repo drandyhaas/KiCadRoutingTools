@@ -84,6 +84,7 @@ source to zero at the radius.
 | `keep_away_cost` | `0.5` | Cost per cell inside a keep-away band (0 = measure and report only) |
 | `plan_probe` | `False` | Marks a config for a trial search whose path is only looked at: the checks that keep a route from shorting at its terminals are off, so no copper may come of it. Nothing in the engine sets it now |
 | `island_first` | `False` | A search whose answer is the path alone (the net rescue's window searches, whose failed frontier and iteration counts decide nothing): when both direction probes run to their budget the two sides are asked in turn, each time for four times the steps, aiming at the other side's seeds and every state that side leaves an unenterable seed by, and the answer is no route outright once either runs out of states -- the answer both full searches would give, one of them often only at its budget. Set by the rescue on its rung routes; never on a search whose frontier feeds rip-up |
+| `priced_ground` | `False` | A search over ground that holds other routes at a price, not closed (`net_rescue._price_lifted`): there is nearly always a way, so the first side's whole search comes after the cheapest of the island-first turns and makes the others needless. The answer is the same |
 | `ripped_route_avoidance_radius` | `1.0` | Radius around just-ripped routes |
 | `ripped_route_avoidance_cost` | `0.1` | Cost for other nets near a ripped net's former route, reserving it for that net's reroute (the ripped net itself never pays it) |
 
@@ -626,6 +627,7 @@ on the corpus.
 | `power_net_widths` | `{}` | net_id → width override for power nets (never below `track_width`) |
 | `net_track_widths` | `{}` | net_id → the net's OWN netclass width (mm, #435), used EXACTLY (may be *narrower* than `track_width`); auto-read from the `.kicad_pro` only when `--track-width` is omitted AND no `--impedance` is set (impedance-solved widths would be overridden otherwise, #610), floored at the fab minimum by the caller. Lower priority than a manual `power_net_widths` override |
 | `net_layer_widths` | `{}` | Per-net per-layer widths: reapplied from stored `.kicad_pro` impedance declarations on a redo (#521), else what a layer-scoped `.kicad_dru` rule or the net's tuning profile (#1936) draws; outranks the netclass scalar |
+| `feed_nets` | `frozenset()` | net_ids of the lines to antennas among `net_track_widths`: as wide as asked up to their pads, wherever the copper beside them allows it ([why](crystals-and-antennas.md#how-wide-the-line-to-an-antenna-is)) |
 | `netclass_width_floors` | `{}` | net_id → netclass-declared width (mm) as an **escalation floor** only: loaded even when an explicit `--track-width` suppresses `net_track_widths`, so the rescue/terminal ladders may narrow a stuck net down to min(nominal, fab track floor, its netclass width) — designer-sanctioned geometry — without changing nominal routing. Clamped at the advanced-tier fab floor at load |
 | `net_clearances` | `{}` | net_id → netclass clearance (mm, #326): each net's own copper is stamped as an obstacle at `max(clearance, its value)` so same-run nets keep the class spacing to it; `get_net_clearance(net_id)` resolves it (never below `clearance`) |
 
@@ -689,7 +691,8 @@ on the corpus.
 | `pour_barriers` | `[]` | #1260: the fill islands of out-of-scope zone nets this run could only cut, `[{net, layer, polygons, clearance}]`, installed by `pour_guard.install_pour_barriers` and stamped by `build_base_obstacle_map` as track and via keep-outs (see "Pour guard (#1260)" above). Engine-computed and inherited by nested sub-runs; no CLI flag and no GUI control (`KICAD_POUR_GUARD=0` reverts). Empty = inert |
 | `same_net_pad_clearance` | `-1.0` | #581: edge-to-edge clearance between **every placed via** and **same-net SMD pads**. `> 0` forbids via-in-pad globally (routing/tap/rescue via placement blocks same-net SMD pads at this clearance; pad-centre swap vias are declined; the #189 in-pad rescue is disabled; the sub-grid via nudge honors it; BGA under-pad escapes run dog-bone, QFN refuses via-in-pad). #962: `> 0` also keeps vias out of the net's solder-paste OPENINGS at the same clearance -- graphic and paste-only openings, and pad openings larger than their pad -- in the routing, plane-via, nudge and seal-hint paths (the fanouts keep their own via-in-pad rules). #2063: the plane step's thermal via array under an exposed pad is exempt from that one pad's keep-out, not from its paste openings or any other pad's keep-out. `-1` **and** `0` preserve pre-#581 behavior exactly (0 keeps only its legacy meaning where `route_planes` passes it explicitly into its stitching via maps). Set from `--same-net-pad-clearance` (planes/route/route_diff/fanout/repair) or auto-read from the persisted `.kicad_pro` record (`kicad_routing_tools.same_net_pad_clearance`); an active flag value is persisted so later chain steps inherit it |
 | `net_clearances` | `{}` | `{net_id: class_clearance_mm}` — per-net **net-class** clearance for KiCad's cross-class rule (see below) |
-| `net_clearance_floor` | `None` | Routing-side floor (max class clearance among the nets being routed this call); set by `set_net_clearances()` |
+| `net_clearance_floor` | `None` | Routing-side floor over the nets being routed this call: the most their classes ask, or the least where `classes_net_by_net`; set by `set_net_clearances()` |
+| `classes_net_by_net` | `False` | The maps the routed nets share hold what each of them keeps, and a net whose class asks more has the rest closed to it while it routes (`batch_route` and `batch_route_diff_pairs` set it) |
 | `timed_pairs` | `{}` | `{net_id: (n, mm)}` — the pairs that other nets are timed to, a memory's strobes and clocks: under either net of one, how many others there are and how long the longest straight way in the group is. The pair step fills it (`match_lengths.timed_pairs`) and weighs [such a pair's way](differential-pairs.md#a-memorys-strobe-or-clock) with what it makes of the others |
 | `layer_clearances` | `{}` | `{layer_name: mm}` — per-layer clearance from the board's `.kicad_dru` custom rules (#498). **Replacement** semantics, mirroring KiCad's precedence: on a ruled layer the value replaces the net/class-resolved pair clearance for every pair there (it may tighten *or* relax); unruled layers keep the normal resolution. Auto-read engine-side from the sibling `.kicad_dru` by **every routing step** — `batch_route`/`batch_route_diff_pairs`, plane create/repair, BGA/QFN fanout, oracle sub-routes (`kicad_dru.install_layer_clearances`, fab-floor pinned; path discovery via `PCBData.source_path` where the engine signature has no `input_file`) — there is deliberately **no CLI flag and no GUI control**; the rules file is the single source of truth and `check_drc`/staged kicad-cli grade from the same file. Resolve via `layer_clearance(layer, fallback)`; stack-spanning pairs (via barrels) use `stack_clearance(fallback)` = max over the rules and the fallback. Empty map = byte-identical to no rules |
 | `board_copper_layers` | `[]` | The BOARD's copper layer list the `layer_clearances` map was expanded over, recorded by `kicad_dru.install_layer_clearances`. `pad_pair_clearance` resolves a `*.Cu` pad's shared layers over it, as `check_drc` does (a pad on an unrouted, unruled inner layer keeps its class value); `layers` stands in when it is empty |
@@ -720,10 +723,15 @@ assert config.obstacle_clearance(power_hi_net_id) == 0.25   # max(floor 0.15, cl
 assert config.obstacle_clearance(some_default_net) == 0.15  # not in the map -> config.clearance
 ```
 
-- `set_net_clearances(net_clearances, routed_net_ids)` installs the map and computes
-  `net_clearance_floor` (over the routed nets only, so a foreign class cannot inflate
-  the floor and over-block every routed net). `batch_route` / `batch_route_diff_pairs`
-  call it once per run.
+- `set_net_clearances(net_clearances, routed_net_ids, net_by_net=False)` installs the map
+  and computes `net_clearance_floor` (over the routed nets only, so a foreign class cannot
+  inflate the floor and over-block every routed net). `batch_route` /
+  `batch_route_diff_pairs` call it once per run, with `net_by_net=True`: the floor is then
+  the least that a routed net's class asks, which every routed net keeps, and what a net of
+  a wider class keeps beyond it is closed to that net alone while it routes
+  (`net_keepouts.stamp`, `obstacle_cache.class_rest`). So two nets are kept apart by the
+  larger of their two classes, as KiCad has it, and one net of a class of 0.75 mm leaves the
+  others their own gaps. `for_nets(net_ids)` gives the settings such nets are routed by.
 - `obstacle_clearance(net_id)` is the single accessor the base-map builder **and** every
   incremental obstacle stamper read, so ADD and REMOVE derive an identical per-obstacle
   clearance (ref-count symmetry).
@@ -741,7 +749,8 @@ assert config.obstacle_clearance(some_default_net) == 0.15  # not in the map -> 
   `--net-clearances` there: the Route, Differential and Planes tabs then use the
   file's map instead, read through the same `list_nets.load_net_clearances`.
 - **`--clearance-ceiling` is a ceiling on the map (#439; its own flag since #530).** When
-  `--clearance-ceiling` is GIVEN, each auto-read class is capped at it
+  `--clearance-ceiling` is GIVEN, each auto-read class that asks no more than the board's
+  ordinary nets (`fab_tiers.asks_more`) is capped at it
   (`net_clearances[nid] = min(class, ceiling)`) before it is installed — a class
   *tighter* than the ceiling survives; a *looser* one is capped, because stock net
   classes are largely aspirational (real boards, and even the human-routed references,
@@ -767,8 +776,8 @@ assert config.obstacle_clearance(some_default_net) == 0.15  # not in the map -> 
 
 #### Pair clearance for admit/refuse verdicts (#1136)
 
-`obstacle_clearance` is the value a foreign obstacle is **stamped** at, floored at the
-widest class routed in the call so ADD and REMOVE stay symmetric. A **verdict** about two
+`obstacle_clearance` is the value a foreign obstacle is **stamped** at, floored at
+`net_clearance_floor` so ADD and REMOVE stay symmetric. A **verdict** about two
 specific nets (may this stub sit here, may this via go there, does this P pinch its N)
 is graded by `check_drc` at the pair's own value instead, and these methods return it:
 

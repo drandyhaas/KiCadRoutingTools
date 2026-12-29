@@ -602,8 +602,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             Or a FUNCTION of the reach, mm -> mm, that grows it in the place of
             the router's own growth: for a pair's centreline, whose legs stand
             off its cells (awx's lanes: pairs.via_stamp; for a single the two
-            are one). Round a pad's corners such a map keeps half a grid step
-            more, as those lanes are audited (pairs.pad_corner_buffer).
+            are one).
     """
     # #1842: under a via span this reads the board as the span sees it
     # (via_span.obstacle_board), at every call -- the run's first build and
@@ -620,13 +619,12 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
 
     # Cross-class clearance (KiCad semantics): the required spacing between two nets of
     # different net classes is max(classA, classB). effective_clearance is the routing-side
-    # (classA) floor: the largest clearance among the nets being routed in THIS call. Obstacles
-    # of OTHER classes must not inflate that floor (it would over-block every routed net), so the
-    # max is taken over the ROUTED nets only; per obstacle we then raise it to that obstacle net's
+    # (classA) floor: the largest clearance among the nets being routed in THIS call, or the least
+    # where each net is closed the rest while it routes (config.routed_floor). Obstacles
+    # of OTHER classes must not inflate that floor (it would over-block every routed net), so it
+    # is taken over the ROUTED nets only; per obstacle we then raise it to that obstacle net's
     # own class clearance via _obstacle_clearance() below.
-    _routed_clearances = [net_clearances[nid] for nid in nets_to_route_set if nid in net_clearances]
-    max_net_clearance = max(_routed_clearances) if _routed_clearances else config.clearance
-    effective_clearance = max(config.clearance, max_net_clearance)
+    effective_clearance = config.routed_floor(nets_to_route_set, net_clearances)
     if _clearance_floor is not None:
         effective_clearance = _clearance_floor
     _only = frozenset(_only_nets) if _only_nets is not None else None
@@ -1044,7 +1042,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
 
     # Add pads as obstacles (excluding nets we'll route - their pads added per-net)
     # Priced per obstacle: max(routing-side clearance, the pad net's own class clearance)
-    _pad_steps = AXIS_STEPS if via_exact is True else None if via_exact else ALL_STEPS
+    _pad_steps = AXIS_STEPS if via_exact is True else ALL_STEPS
     _n_pad_nets = len(pcb_data.pads_by_net)
     for _pn_i, (net_id, pads) in enumerate(pcb_data.pads_by_net.items()):
         if (_pn_i & 63) == 0:
@@ -5876,8 +5874,7 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
         stamps: a build's _Stamps the keep-outs go to, not the map (a pad of an
             outline of its own goes to the map all the same)
         steps: the steps of a track measured round the pad's corners
-            (routing_utils.shut_by_steps); None: half a grid step more there
-            instead, for a via too (build_base_obstacle_map's `via_exact`)
+            (routing_utils.shut_by_steps)
     """
     gx, gy = coord.to_grid(pad.global_x, pad.global_y)
     # Sub-cell offset of the real pad center from its quantized cell, so blocking
@@ -6005,8 +6002,7 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
     # the centerline, which adds a few um of deviation: more is kept round the
     # corners there, so that diagonal passes by round pads cannot shave below
     # the clearance
-    steps, corner_buffer = (((), config.grid_step * 0.75) if extra_clearance > 0 else
-                            ((), config.grid_step / 2) if steps is None else (steps, 0.0))
+    steps, corner_buffer = ((), config.grid_step * 0.75) if extra_clearance > 0 else (steps, 0.0)
 
     # Batched rasterization (issue #35): pad_blocked_cells_array produces the
     # exact cell set of iter_pad_blocked_cells (verified bit-identical). The

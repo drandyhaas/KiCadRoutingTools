@@ -25,7 +25,10 @@ reach, each case built in-test from the fixture's text:
 - a member uuid matching no item is dropped, as KiCad drops it on load, and
   named in the branch's warnings;
 - a contact is judged where the copper meets, not at a track's end: a 1 mm
-  track landing on a 0.8 mm join pad and meeting the member on it is the join.
+  track landing on a 0.8 mm join pad and meeting the member on it is the join;
+- on a layer the join pad is not on nothing is on the pad: a branch that leaves
+  by a via in the pad and runs on the other face hangs together, and a load's
+  track that meets it there, under the pad, is a tap.
 
 tests/test_1279_sense_branch_geometry_pcbnew.py holds the parse paths to the
 same answers under KiCad's python.
@@ -376,6 +379,29 @@ FOUR_LAYERS = ('(layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal
 BLIND = '11111111-0000-0000-0000-0000000000a1'
 
 
+def test_a_branch_leaves_by_a_via_in_the_join_pad():
+    """The sense trace begins at a via in C1.1's pad on F.Cu and runs on B.Cu,
+    its first track (3.2, 5)-(3.3, 5) wholly under the pad (before: refused,
+    'track (3.3, 5)-(27, 5) on B.Cu not joined to C1.1 by member copper'). A
+    VDD track on B.Cu that meets it at x = 3.35, under the pad as well, joins
+    it there and not on the pad."""
+    ids = [f'77777777-0000-0000-0000-00000000000{k}' for k in range(4)]
+    via = lambda x, u: f'  (via (at {x} 5) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") (net 1) (uuid "{u}"))\n'     # noqa: E731
+    was = '(segment (start 3 5) (end 27 5) (width 0.2) (layer "F.Cu")'
+    text = _src()
+    assert text.count(was) == 1
+
+    def drawn(extra=''):
+        more = via(3.2, ids[0]) + via(27, ids[1]) + _track(3.2, 5, 3.3, 5, ids[2], width=0.2, layer='B.Cu') + extra
+        return (text.replace(ANCHOR, more + ANCHOR).replace(was, '(segment (start 3.3 5) (end 27 5) (width 0.2) (layer "B.Cu")')
+                .replace(f'(members "{MEMBER}")', f'(members "{MEMBER}" "{ids[0]}" "{ids[1]}" "{ids[2]}")'))
+    _p, b = _branch(_variant(drawn(), 'by_via'))
+    assert b.protected and len(b.segments) == 2 and len(b.vias) == 2, b.reason
+    assert [f'{p.component_ref}.{p.pad_number}' for p in b.sense_pads] == ['U1.1'], b.sense_pads
+    _p, b = _branch(_variant(drawn(_track(3.35, 5, 3.35, 9, ids[3], layer='B.Cu')), 'tap_below'))
+    assert not b.protected and 'already taps it' in b.reason, b.reason
+
+
 def _blind(text, extra=''):
     """The fixture on four copper layers with a blind F.Cu-In1.Cu member via
     at (15, 5) on the sense trace, plus `extra` board items."""
@@ -690,6 +716,7 @@ TESTS = [
     test_dangling_member_is_ignored_as_kicad_does,
     test_pad_signed_distance_is_the_pad_copper,
     test_contact_is_judged_where_the_copper_meets,
+    test_a_branch_leaves_by_a_via_in_the_join_pad,
     test_pad_contact_is_the_checkers_measure,
 ]
 

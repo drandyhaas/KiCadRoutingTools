@@ -414,12 +414,12 @@ harmless.
    route around (cap pads are escape obstacles). Run
    `python3 py_placer/place_fanout_clearance.py <fanned>.kicad_pcb <out>.kicad_pcb
    --clearance <floor>` (same clearance as the fanout). A foreign-net fanout via
-   landing under a decoupling cap is a real PAD-VIA at the floor; this nudges
-   those caps clear and pulls each pad toward its nearest same-net ball (so a
-   later power/GND via shares the via). It reads each via's real size from the
-   board, only moves 2-pad caps near a BGA, never overlaps caps, and is a no-op
-   when nothing collides. It prints `resolved R/V initial violations; K
-   unresolved`, with `(F freed by via-nudge)` when the #313 last resort moved
+   landing under a decoupling cap is a real PAD-VIA at the floor; this moves
+   those caps clear, each to the place that serves it best (near its pin, a pad
+   on a via of its net or under a ball of it, so that a later power/GND via is
+   shared), and leaves the others where they are. It reads each via's real size
+   from the board, only moves 2-pad parts near a BGA, and never overlaps caps. It
+   prints `resolved R/V initial violations; K unresolved`, with `(F freed by via-nudge)` when the #313 last resort moved
    a via to free a boxed cap; `resolved` is graded at the END of the pass and
    credits both mechanisms (#746). Unresolved caps are still grazing foreign
    copper (via, track or pad) and need a manual nudge; a `Re-grazed by this

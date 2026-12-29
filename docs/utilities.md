@@ -75,8 +75,8 @@ Documented elsewhere: the routing CLIs `route.py` / `route_diff.py` /
 `check_floorplan.py` in [Floorplan Intent](floorplan-intent.md); `make_plan.py` /
 `run_plan.py` in [Claude Skills](claude-skills.md); `analyze_power_paths.py`, the
 analysis behind `/analyze-power-nets`, in [Power Nets](power-nets.md); the
-last steps of a whole-board route (`supply_blocks.py`, `pull_straight.py`,
-`match_lengths.py`, `switch_patches.py`, `pour_last.py`) and `board_frame.py` under
+last steps of a whole-board route (`supply_blocks.py`, `grow_vias.py`,
+`pull_straight.py`, `match_lengths.py`, `switch_patches.py`, `pour_last.py`) and `board_frame.py` under
 [the autorouter](#its-last-steps-by-themselves) below;
 the placer's internals in [the placement README](../py_placer/placement/README.md);
 the release scripts (`package_pcm.py`, `install_plugin.py`, `update_metadata.py`,
@@ -240,7 +240,7 @@ The DRC checker validates:
 
 17. **`.kicad_dru` length windows** (`length-out-of-range`, #1313) - Every `(constraint length (min ..) (max ..))` rule in the sibling `.kicad_dru`, read by `kicad_dru.read_board_length_rules`. The rule binding a net is KiCad's (the last matching rule in file order), and the net is measured the way KiCad's length DRC measures it (`net_queries.net_match_length`, mode `total`: track and via-barrel copper plus every pad's pad-to-die length); outside the window it is a violation, KiCad's `length_out_of_range`. Honoured conditions: none (every net), or `||`-joined `A.NetClass == 'X'`, `A.NetName == 'X'` and `A.hasNetclass('X')` terms (KiCad's case-insensitive `*`/`?` wildcards; class by membership). Such a list (or none) may be ANDed with further lists, and with factors that leave nets out, "these classes or nets, but not those nets": `A.NetName != 'X'`, `A.NetClass != 'X'`, `!A.hasNetclass('X')` and `!A.inDiffPair('X')`. KiCad's `!=` is the negation of the same wildcard match, so `!= 'CS*'` leaves out every net the pattern matches. Property and function names read in any case (`A.netname`). A console line counts the nets graded and out of range, names the nets **not measured** (pads not joined by track copper -- not routed yet, which connectivity already counts; copper joins where it touches, as connectivity has it, #1629), and names every rule whose condition is not modelled with the nets it may bind, as **NOT GRADED (length)** (KiCad still grades them; the diff-pair pass, check 18, prints `NOT GRADED (skew)` / `NOT GRADED (diff_pair_uncoupled)`). `board_score` lists such a rule in `drc.ungraded_rules` and `check_complete` reads INCOMPLETE (#1813). The net is measured as the installed kicad-cli's release measures it (`net_queries.length_measure_release`, #1432): KiCad's length DRC changed within the 10.0 series by up to about one via barrel per via (which layers a via joins and how much of an inner layer it is charged, where runs are cut at via and pad outlines, which tracks merge into a run), and each change is gated on the release that made it, from 10.0.0 to 10.0.7 (the table is in [the API](api-net-analysis.md)). A newer kicad-cli is measured as 10.0.7, an older one as 10.0.0, and with no kicad-cli the measure is 10.0.7's. The printed length equals that release's `length_out_of_range` actual at its four decimals on every net of three routed boards and a one-net-per-change fixture, for 10.0.0, 10.0.2, 10.0.4, 10.0.5, 10.0.6 and 10.0.7 (`tests/test_1432_kicad_release_length.py`). A console line names the release measured as, and the installed kicad-cli when it is outside the modelled range. The one deliberate difference: KiCad also grades a net that is not routed yet, by whatever copper it has, where this check reports it not measured. **Time-domain bounds (#1846).** A bound written in `ps` / `ns` is graded against the delay KiCad 10 gives the net from the project's tuning profiles (`.kicad_pro` `tuning_profiles`, the profile its net class names; `tuning_profiles.DelayModel`): each track's length times its layer's delay, each via's barrel length times the profile's via delay, plus the pads' pad-to-die delays. A track on a layer the profile has no entry for adds nothing; a net whose class names no profile measures 0 ps, and one whose profile has time-domain tuning off gets no track or via delay but keeps its pads' pad-to-die delays, as in KiCad (the run says which nets and why). A project that exists but cannot be parsed gives no profiles, with a warning. A profile's via overrides are applied as KiCad applies them: a via the override names (the two layers the signal joins it on, and the via's own two end layers) takes the override's delay in place of its barrel's. The row reads in ps (`delay_ps`, `limit_ps`; `skew_ps` for a skew rule). The routing steps' `--time-matching` times a net the same way (`impedance.calculate_route_propagation_time_ps`), so a group is tuned to the delay this check and KiCad read.
 18. **`.kicad_dru` diff-pair rules** (`skew-out-of-range`, `diff-pair-uncoupled`, #1303) - Every `(constraint skew ..)` and `(constraint diff_pair_uncoupled (max ..))` rule, read through the same channel as check 17 (`read_board_length_rules(kinds=...)`; `A.inDiffPair('X')` is honoured too, with KiCad's case-sensitive match on the pair's base name). **Skew**: the nets a rule binds form one group, and each net is graded by how much shorter it is than the group's longest (`net_match_length`, mode `total`); with `(within_diff_pairs)` each pair (KiCad's `+`/`-`, `P`/`N` suffix pairing) is its own group. **Uncoupled**: for each pair, `max(P, N track length) - coupled length`, where the coupled length is KiCad's (`net_queries.diff_pair_coupling`: parallel facing spans on one layer with nothing between them, under the pair's binding `diff_pair_gap` window). These are KiCad's `skew_out_of_range` and `diff_pair_uncoupled_length_too_long`; on a 4-layer route and a fixture of ten cases (straight, diagonal, offset, split layers, wide gap, a track or a via between P and N) the actuals matched kicad-cli 10.0.0 to 0.1 µm. The lengths a skew is taken from are measured as check 17 measures them, as the installed kicad-cli's release does (#1432); the skew subtracts float mm where KiCad subtracts integer nm, so it can differ from KiCad's in the fourth decimal. Unjoined members and unmodelled conditions are reported as in check 17; a skew bound in time units (`ps`, `ns`) is graded on the nets' delays, as in check 17. `board_score` counts these rows in its `diff_pairs` component, not in `drc`; a pair whose members connectivity passes while their pads are not joined by track copper (they meet through a pour) is measured by nothing here, so `board_score` lists it in `ungraded` as `diff_pairs.unjoined_pairs` and `check_complete` does not read the board DONE (#1629). **Why a pair reads uncoupled that runs side by side (#2214).** KiCad looks along one line across each straight stretch that the two tracks share, and drops the whole stretch when other copper touches that line, be it the pair's own approach: a run of 20 mm with a short jog at one end reads 0 mm coupled, and 19 mm once one of its tracks is split at 1 mm, which moves no copper. The number stays KiCad's. Under such a row the listing says how long the pair runs side by side, how much of that KiCad counts, how much it drops and how much of that has nothing in the gap, then the longest five of the stretches it drops, each with its place, its gap and what touches the line there. `--json` has all of it as the row's `obstruction_detail` ([its fields](api-net-analysis.md#differential-pair-copper-coupling-and-skew-1303)). A row whose pair does run apart has no such lines.
-19. **Copper in a keep-out rule area** (`keepout`) - Every rule area (`(zone ... (keepout ...))`, board-level and footprint-owned alike, as `PCBData.board_info.keepouts` reads them) is graded against the copper it forbids: with `(tracks not_allowed)`, a track on one of the area's copper layers (`*.Cu` and `F&B.Cu` expanded; no layer list = every copper layer) whose copper -- the centreline grown by half its width -- reaches into the area, outline minus holes; with `(vias not_allowed)`, a via whose copper disk reaches into it and that has copper on one of the area's layers (a blind or buried via off them is not a hit). A reach of no more than the clearance margin (see below) is not graded. Each row names the area, the net, the layer and a point inside, with how far the copper reaches past the area's edge and how much centreline lies inside. With `--baseline BOARD`, the same item the baseline already had in the same-named area is accepted `inherited-keepout`. Not graded: pads and footprints (an area's `(pads ...)` / `(footprints ...)` flags are not read), zone fill (a pour fills around a keep-out by construction), and footprint graphic copper. kicad-cli 10.0.0 reported no `items_not_allowed` for a track through a tracks-not-allowed rule area when we measured it, while 10.0.3 and 10.0.7 report one row per track inside (#1591), so `kicad_drc_compare` counts it in its `check_drc`, on every release, and pairs it with KiCad's `items_not_allowed` rows where the release lists them (its `keepout` record says how many of the count it is), and `board_score` counts it in `drc` (blocking). A console line and the `--json` `keepout` block count the violations and the inherited rows. **A via in an edge connector's contact finger** (#1116) is graded the same way, as a `keepout` row with `contact_finger` true: every copper pad of a PCB-edge plug or card-edge fingers (`net_keepouts.derive_contact_fingers`, the regions the router keeps vias out of) is an area no net's via may reach into, its own net included -- KiCad reads a same-net via in a same-net pad as legal copper, so nothing else reports a hole drilled in the plating a socket wipes against. It has its own console line and the `keepout` block's `contact_finger` count; `--baseline` accepts a via the baseline already had there as `inherited-keepout`. **Copper in an edge connector's finger strip** (#2022) is graded the same way, as `keepout` rows with `finger_band` set: the strip runs from each finger's inner end past the board edge, across each run of fingers on each of their copper layers (`net_keepouts.derive_finger_bands`, the regions the router keeps copper out of). No net's via may reach into it (`via`, one row per via); no track of another net may reach into a finger's column, which spans to the midpoints with its neighbours, so a track between the fingers or along the strip past them is caught (`column`); and a finger's own track may not run past its outer end (`tail`): a finger is entered from its inner end. The socket wipes the strip and the edge past it is bevelled, and over the corpus 15 of the 17 human boards with a card edge carry no copper in it (one GND via grazing a row's inner end; a connector facing an internal cut-out). A finger whose outer end faces the outline (within 2 mm of it, nearer it than the finger's sides) anchors the row, and every finger in line with the anchors joins it, a shorter presence-detect finger included; strips lying along an edge have no band. KiCad grades none of it. Its own console line and the `keepout` block's `finger_band` count; `--baseline` accepts the copper the baseline already had there.
+19. **Copper in a keep-out rule area** (`keepout`) - Every rule area (`(zone ... (keepout ...))`, board-level and footprint-owned alike, as `PCBData.board_info.keepouts` reads them) is graded against the copper it forbids: with `(tracks not_allowed)`, a track on one of the area's copper layers (`*.Cu` and `F&B.Cu` expanded; no layer list = every copper layer) whose copper -- the centreline grown by half its width -- reaches into the area, outline minus holes; with `(vias not_allowed)`, a via whose copper disk reaches into it and that has copper on one of the area's layers (a blind or buried via off them is not a hit). A reach of no more than the clearance margin (see below) is not graded. Each row names the area, the net, the layer and a point inside, with how far the copper reaches past the area's edge and how much centreline lies inside. With `--baseline BOARD`, the same item the baseline already had in the same-named area is accepted `inherited-keepout`. Not graded: pads and footprints (an area's `(pads ...)` / `(footprints ...)` flags are not read), zone fill (a pour fills around a keep-out by construction), and footprint graphic copper. kicad-cli 10.0.0 reported no `items_not_allowed` for a track through a tracks-not-allowed rule area when we measured it, while 10.0.3 and 10.0.7 report one row per track inside (#1591), so `kicad_drc_compare` counts it in its `check_drc`, on every release, and pairs it with KiCad's `items_not_allowed` rows where the release lists them (its `keepout` record says how many of the count it is), and `board_score` counts it in `drc` (blocking). A console line and the `--json` `keepout` block count the violations and the inherited rows. **A via in an edge connector's contact finger** (#1116) is graded the same way, as a `keepout` row with `contact_finger` true: every copper pad of a PCB-edge plug or card-edge fingers (`net_keepouts.derive_contact_fingers`, the regions the router keeps vias out of) is an area no net's via may reach into, its own net included, and so is every pad of KiCad's contact type (`connect`) on any other part, the target of a programming cable's spring pins (`derive_contact_pads`; not the land round a screw's hole) -- KiCad reads a same-net via in a same-net pad as legal copper, so nothing else reports a hole drilled in the plating a socket wipes against. It has its own console line and the `keepout` block's `contact_finger` count; `--baseline` accepts a via the baseline already had there as `inherited-keepout`. **Copper in an edge connector's finger strip** (#2022) is graded the same way, as `keepout` rows with `finger_band` set: the strip runs from each finger's inner end past the board edge, across each run of fingers on each of their copper layers (`net_keepouts.derive_finger_bands`, the regions the router keeps copper out of). No net's via may reach into it (`via`, one row per via); no track of another net may reach into a finger's column, which spans to the midpoints with its neighbours, so a track between the fingers or along the strip past them is caught (`column`); and a finger's own track may not run past its outer end (`tail`): a finger is entered from its inner end. The socket wipes the strip and the edge past it is bevelled, and over the corpus 15 of the 17 human boards with a card edge carry no copper in it (one GND via grazing a row's inner end; a connector facing an internal cut-out). A finger whose outer end faces the outline (within 2 mm of it, nearer it than the finger's sides) anchors the row, and every finger in line with the anchors joins it, a shorter presence-detect finger included; strips lying along an edge have no band. KiCad grades none of it. Its own console line and the `keepout` block's `finger_band` count; `--baseline` accepts the copper the baseline already had there.
 20. **`.kicad_dru` `disallow` rules** (`items-not-allowed`, #1527) - Every `(constraint disallow track|via|through_via|micro_via|blind_via|buried_via)` rule, graded per track and per via as KiCad's `items_not_allowed`, one row per item naming the last matching rule in file order. A rule whose condition the resolver evaluates (`A.NetClass == 'HS' && A.Layer != 'F.Cu'`, a `(layer ...)` clause, `A.NetName == ...`) binds a track on its own layer and a via on each layer it has copper on; a via's `A.Layer` is undefined, as KiCad reads it, so `A.Layer` comparisons never bind a via. A rule on a named rule area is graded through the router's own net-filtered keep-out (`net_keepouts.derive_area_keepouts` + `audit_items`). What neither reaches -- another token (`pad`, `zone`, `hole`, ...) or a condition outside both models -- is named `NOT GRADED (disallow)`; `board_score` lists it in `drc.ungraded_rules` and `check_complete` reads INCOMPLETE. `board_score` counts the rows in `drc` (blocking).
 21. **`.kicad_dru` via count rules** (`via-count-out-of-range`, #1707) - Every `(constraint via_count (min N) (max M))` rule, graded as KiCad's `too_many_vias`: each pad, track and via is bound by the last matching rule in file order (conditions read by the `design_rules` resolver), the items are grouped by binding rule and net, and each group's vias are counted. So the count is every via of the net, a stray one included, and a `min` flags a net with no vias (a one-pad net, and the no-net pads as one net) where a `max` flags only a net with more; a rule bound only by a net's vias (`A.Type == 'Via' && ...`) counts them, and one bound only by its pads counts none. A `(severity ignore)` rule binds and reports nothing, a `warning` rule is a warning (listed, not counted) and an `exclusion` rule an error, as kicad-cli 10.0.6 reports them. Measured equal to kicad-cli 10.0.6's rows (net, rule, bound and count) on a routed corpus board with 89 and on probe boards covering a stray via, `min`, `max`, both, an unconditioned rule and the three severities. An item whose binding rule turns on a term the resolver cannot read (`insideCourtyard()`, ...) leaves the rule `NOT GRADED (via_count)` for its net, which `board_score` lists in `drc.ungraded_rules`. No routing step honours the rule (route.py and route_diff.py list it NOT honoured); `board_score` counts the rows in `drc` (blocking).
 
@@ -1250,8 +1250,9 @@ FOUND 3 ISSUES:
 
 ## KiCad Unconnected Count (`kicad_unconnected.py`)
 
-KiCad's own unconnected-item count, from `kicad-cli pcb drc --refill-zones` (KiCad 10):
-the oracle cross-check for `check_connected.py`, whose fill model can credit
+KiCad's own unconnected-item count, from `kicad-cli pcb drc` with the pours filled first
+(`--refill-zones`; KiCad 9 does not know that option and gets a copy that its Python has
+filled): the oracle cross-check for `check_connected.py`, whose fill model can credit
 a plane connection through a pour island KiCad's fill never actually joins.
 Report both numbers; a gap between them is a grader-parity bug or a real
 plane gap, never noise.
@@ -2643,9 +2644,10 @@ Differential Pairs (5 found):
 
 `fast:` stands beside a pair whose nets, pins or connector name a fast link: the
 last steps draw its two lines equally long ([Matched Lengths](matched-lengths.md#the-two-lines-of-a-pair)).
-Below the list stand the pairs that the pins tell but the names do not, with the labels that
-would make them pairs, and the nets that only KiCad's own router pairs by their names
-([more](differential-pairs.md#pairs-by-their-pins-but-not-by-their-names)).
+Below the list stand the pairs among them that more than their names tells (the board's record,
+their pins, a net class), then the nets that are named as a pair and are none, each with the
+reason, and last the nets that only KiCad's own router pairs by their names
+([what tells a pair](differential-pairs.md#identifying-differential-pairs)).
 
 Power/ground nets (`--power`):
 ```
@@ -2800,7 +2802,8 @@ Options:
   --fab-overrides FILE  Fab-floor override file overlaying the selected --fab-tier
   --escalation {off,board,fab}, --clearance-ceiling MM, --strict-sizes
                       As on the routing CLIs (see [Fab Tier Options](configuration.md#fab-tier-options));
-                      the ceiling caps --clearance and every net class
+                      the ceiling caps --clearance and every net class that asks
+                      no more than the board's ordinary nets
   --no-fix-drc-settings, --relax-drc-severities, --keep-thermal, --enable-used-layers
                       The post-run DRC-settings writeback, as on the routing CLIs
                       (see [DRC Settings Fixer](#drc-settings-fixer-fix_kicad_drc_settingspy))
@@ -2953,12 +2956,12 @@ See [qfn_fanout/README.md](../py_router/qfn_fanout/README.md) for detailed docum
 
 ## Decap Clearance Repair (`place_fanout_clearance.py`)
 
-The routing chain's step after a BGA fanout: it nudges the decoupling caps
+The routing chain's step after a BGA fanout: it moves the decoupling caps
 (and resistors and ferrite beads, `--cap-prefix`) near a ball field off the
-fanout vias and escape copper they now graze, and pulls a cap pad onto a
-same-net ball's via where one is within `--capture-radius`. It is the one
-placement step that writes copper (a via nudge), so it writes the DRC floor
-back to the project like a routing step.
+fanout vias and escape copper they now graze. What grazes nothing stays where
+the designer put it.
+It is the one placement step that writes copper (a via nudge), so it writes the
+DRC floor back to the project like a routing step.
 
 ```bash
 python3 -X utf8 py_placer/place_fanout_clearance.py fanned.kicad_pcb cleared.kicad_pcb \
@@ -2971,7 +2974,16 @@ OUT defaults to `<input>_capcleared.kicad_pcb`. `py_router/place_fanout_clearanc
 is a forwarder to this script, kept so recorded chains that call the old path
 still replay.
 
-- **Moves.** A cap moves at most `--max-displacement` (default 2 mm), grown
+- **What moves, and where to.** A part whose pads graze foreign copper goes to
+  the clear place that serves it best: the least way from where it stood, the
+  least farther from the pins its nets lead to, and for a decoupling cap a place
+  where a pad stands on a via of its net, or under a ball of it, whose via will
+  reach the pad, for that pad then needs none of its own. Such a pad is worth
+  `--capture-radius` (default 2) mm of way from the pin. All four quarter turns
+  are tried at once: turned, a pad may land on its own net's via where unturned
+  there is only a place farther off, or one it has no way out of. A part that
+  grazes nothing is moved only to make room for another.
+- **How far.** A cap moves at most `--max-displacement` (default 2 mm), grown
   by `--displacement-growth` up to `--max-displacement-cap` (3 mm) when it
   cannot clear; one that still cannot is reported `Unresolved` for a hand
   fix. A cap no pose clears whose copper TOUCHES another net's where it
@@ -2981,9 +2993,11 @@ still replay.
   route the net of the copper on that line takes it off the pad and re-routes
   it; what it cannot take is named at the end of its run (see
   [pad contacts](api-routing-config.md#pad-contacts-1680)). A stuck cap whose
-  only clear poses are blocked by one other mover has that mover moved to a
-  clear pose of its own, named on the `Moved to make room` line (result key
-  `made_room`, #1681). Quarter-turn rotations are tried unless `--no-rotate`;
+  only clear poses are blocked by other movers has them move on, each to a
+  clear pose of its own, that one's holder to the next: under an array the parts
+  fill the room between the vias, and one finds its place when several move by
+  one. They are named on the `Moved to make room` line (result key `made_room`,
+  #1681). `--no-rotate` keeps every part's angle;
   `--beneath-only` moves only the passives under a BGA's package and keeps
   them there. `--near REF ...` moves the passives near those parts instead of
   the BGAs' (each part's own box the region a passive is near, nothing held
@@ -3038,7 +3052,8 @@ still replay.
   pair, so the part counts as unresolved and the pair is named on the
   `BELOW min_hole_to_hole` line (result key `below_hole_floor`, #1686).
 - **Clearance.** Given, `--clearance` is a ceiling: every net class is priced
-  at `min(class, value)` and the output project is clamped to it. Omitted,
+  at `min(class, value)` and the output project is clamped to it, but for a class that
+  asks more than the board's ordinary nets, which keeps its clearance. Omitted,
   each pair is priced at its own net-class clearance and the classes are kept.
   A value below the physical fab floor is pinned up to it with a warning, as on
   the routing CLIs: the advanced rung for the board's layer count (0.1 mm on 2
@@ -3103,32 +3118,29 @@ exits 0 when a board ships, open nets or not, so read the line; 1 when none did.
 **You may stop it at any time** (Ctrl-C, a time limit, the tab's *Stop*). From the first route
 pass that is kept on the best board so far stands at the output, with its project and its
 rules, and a better one takes its place as soon as there is one. What such a board lacks is
-the last steps (7. to 13. below), or some of them.
+the last steps (7. to 15. below), or some of them.
 
-**What it does not know, and what you should look at before you order the board.** It reads the
-board file, and that does not say what a line is for. "0 open, 0 DRC" says that every net is joined
-and that no rule in the project is broken; it does not say that the copper does its work. We looked at
-every board of our collection beside its designer's (#2321) and found these again and again:
+**What to look at before you order the board.** "0 open, 0 DRC" says that every net is joined and that
+no rule in the project is broken; it does not say that the copper does its work. We looked at every board
+of our collection beside its designer's (#2321). What came of that is in the steps above; these things
+still need your eye:
 
-- **Lines that carry current are drawn too thin.** A supply it recognizes is drawn 0.3 mm wide, or as
-  wide as its net class or a recorded current asks. Any other line that carries current is as thin as a
-  signal: from a socket through the fuse or switch to the supply, from a battery, to a motor, a heater or
-  a relay's contact. `--board-rules` draws the nets of every net class you have made at the width of
-  that class, but not yet two nets it takes for a differential pair (see below), and the
-  `/analyze-power-nets` skill finds the currents from the datasheets.
-- **Isolated parts.** The ground stays on its own side of an optocoupler, an isolator, a relay, a
-  transformer or an isolated converter where the circuit shows the barrier, and the run says which parts
-  it saw and how far apart it keeps the two sides (`GND kept off the area of ...`). The tracks are not
-  held to it yet. Check both. Where a barrier was missed, draw a rule area that lets no copper pour in:
-  it is obeyed. Versions up to 0.25.3 poured one ground over everything.
-- **A high voltage keeps no more distance than any other net.** Give it a net class with its clearance
-  and use `--board-rules`, or write a rule for it.
-- **An antenna is a part like any other.** The line to it is as thin as a signal, and the ground is poured
-  under it unless its footprint or a rule area forbids that.
-- **Two nets named + and - may be taken for a differential pair**, a battery's or a motor's too, and laid
-  close together and thin.
-
-Work on all of them is under way (#2310 to #2320).
+- **What carries a current.** The run tells it from the circuit: from a socket through the fuse, the
+  switch and the measuring resistor to the supply, a converter's coil, a motor's lines. How MUCH current
+  it does not know: it draws such a line as wide as its room allows, up to 3 mm. Record the currents
+  (`/analyze-power-nets` finds them in the datasheets) or give the net a class with its width, and
+  `check_power_drop.py` tells the drop.
+- **Isolated parts.** Ground and tracks keep to their own side of an optocoupler, an isolator, a relay, a
+  transformer or an isolated converter where the circuit shows the barrier; the run names the parts it saw
+  and how far apart it keeps the two sides. Check both. Where it missed one, draw a rule area that lets
+  no copper in: it is obeyed.
+- **A high voltage is known only by its net's name or the board's record.** A net called `+180V` or
+  `120VAC` gets the distance its voltage asks by itself. A net called `HV`, or one that a relay or a triac
+  switches to the mains, does not: give it a net class with the clearance it needs, more than the Default
+  class's. Every run keeps that, and the last lines name any net that did not close at it.
+- **The width of a radio line** is that of your net class or of a recorded impedance, else a signal's.
+- **A capacitor stays where you put it**, or moves a little: whether it is the right one for its pin it
+  cannot tell.
 
 **What it does to your board, unless you say otherwise:**
 
@@ -3137,14 +3149,16 @@ Work on all of them is under way (#2310 to #2320).
   `--keep-placement` holds every part where it is.
 - **It routes at a fab's standard limits**, not at your net classes: every class above
   them is capped, in the output project too, and a net that cannot complete goes on down
-  to the fab's floor. The last lines say which rules were relaxed and how far, and what
-  KiCad finds by the rules your board came with. `--board-rules` keeps your board's own
-  rules and its project as they are.
+  to the fab's floor. But a net class that asks more clearance than the board's ordinary
+  nets, for a high voltage or a power input, keeps it, and the last lines name each net
+  that did not close at that distance, how near it comes and beside what. They say too which
+  rules were relaxed and how far, and what KiCad finds by the rules your board came with.
+  `--board-rules` keeps your board's own rules and its project as they are.
 - **It pours copper**: ground and the largest supply on inner layers before it routes
   (ground on the back of a 2-layer board), further supplies and ground on every other
   layer after.
 - **It routes a board with a [bus](bus-routing.md) twice**: once without the bus step
-  (experimental) and once with it, and the better of the two boards ships (14. below).
+  (experimental) and once with it, and the better of the two boards ships (16. below).
   The second time takes about twice as long as the first, on a large board an hour or
   more. The first board stands at the output meanwhile, so you can stop the run and keep
   it. `--no-bus-step` leaves the second one out.
@@ -3165,7 +3179,7 @@ python3 py_router/autoroute.py input.kicad_pcb output.kicad_pcb [OPTIONS]
 Options:
   --dry-run          Print what it read off the board (AUTOROUTE_ANALYSIS) and the
                      steps it would run (AUTOROUTE_PLAN), and exit
-  --finish           Run step 6 and the last steps (7 to 13) on a board another
+  --finish           Run step 6 and the last steps (7 to 15) on a board another
                      chain has already prepared and routed: the planes are read
                      from the board's pours (not its teardrops), and the input
                      board is graded first; a route pass runs only while it has
@@ -3262,7 +3276,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    aspirational rules (#2021): a ladder of size rungs, each strictly narrower
    than the one before -- the standard fab tier, then the fab floor (the
    deepest tier: 0.09 mm clearance on 4+ layers, 0.10 on 2). A net class above
-   them is taken as aspirational, as the skill takes a stock class;
+   them is taken as aspirational, as the skill takes a stock class, unless it asks
+   more clearance than the board's ordinary nets, a tenth more at least: that is a
+   statement about its nets, a high voltage or a power input, and it keeps its clearance
+   in every step, the pours included, and in the project that ships (`fab_tiers.asks_more`;
+   the bus step, which lays all its lanes at one clearance, is given that of its lanes' class);
    `--board-rules` [keeps the board's own rules](configuration.md#the-boards-own-rules---escalation-board)
    instead: its first rung is what the Default class draws with, and where Board Setup
    allows a thinner track or a smaller via than that a second, `least`, is those, at the
@@ -3307,7 +3325,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    between them, the room the signals between the arrays need. Signals are kept off
    the ground planes until the route step's second pass, off the supplies' layer until
    the route step (`--plane-layer-cost`, 6.). GND on B.Cu on 2-layer
-   boards, where the pour is an outer layer the signals share. A rail poured
+   boards, where the pour is an outer layer the signals share. Another ground with as many
+   pads as designers pour a supply from has
+   [its part of the ground's layers](route-plane.md#a-second-ground-gets-its-part-of-the-board). A rail poured
    here is a supply the board file declares, by its name or by power pins of two
    parts ([what a net is](#what-a-net-is-a-ground-a-supply-a-reference)); one
    that only its parts tell gets its pour on the finished board (7.).
@@ -3378,13 +3398,19 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    pad, such as a BGA's corner outline pads). A grid array (no exposed pad, at least three
    rows and three columns of three or more pads, each axis on a regular
    lattice, the two pitches within 2x of each other, with interior pads) gets
-   `bga_fanout.py` when it is more than two rows deep or at 0.5 mm or finer;
+   `bga_fanout.py` when it is more than two rows deep or at 0.5 mm or finer, but not
+   where it fills the board to its edge, less than two rows from it on every side: those
+   are the contacts by which a module is soldered onto another board, there is no ground
+   round them to escape to, and they are routed from their pads;
    a four-sided perimeter package (pads on all four edges, any others within
    1.5 pitches of an edge: an aQFN's second ring, corner pads set in) gets
    `qfn_fanout.py` at 0.5 mm or finer, or above 40 pads at 0.8 mm or finer.
    A dense board-to-board mezzanine (a CM4/CM5's: 200 or more surface pads on
    at most four lines, 0.4 mm along them) gets `qfn_fanout.py` with the
    under-pad method and via-in-pad, as the plan-pcb-routing skill does.
+   On a board with differential pairs a chip that needs no fanout gets one for the
+   lines of its crystal alone, so that they lie before the pairs
+   ([why](crystals-and-antennas.md#the-lines-of-a-crystal-and-of-a-radio-come-first)).
    The pitch is measured along a pad row (each axis of a grid separately; the
    finer one counts). A two-row part (DFN, a connector), a part whose pads
    form neither shape (a mezzanine aside), a through-hole part other than a PGA, and any
@@ -3419,8 +3445,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    kept bus step it moves only the parts by the ball arrays the chain itself
    fanned out (`--near`), and does not run when the bus step served every
    ball array: the parts by an array the bus step served stay where its
-   escapes and its walled-ball check left them (moved, a signal resistor
-   pulled toward its own net's ball sealed another net's escape). A decoupling
+   escapes and its walled-ball check left them. A decoupling
    cap ends within 2 mm of its supply pin, or no farther from it than it stood;
    the step's result names one with no clear place there. A 2-pad
    C/R/FB part it leaves shorted to a BGA's fanout copper (a `short: true`
@@ -3473,7 +3498,15 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (`autoroute.GROUND_AFTER_BUS_COST`), but for those of the
    narrower sizes. While nets stay open, and a board with a bus has been through 14.,
    each narrower size rung has its turn
-   (`route_floor`, or `route_least` with `--board-rules`). It begins with a pass
+   (`route_floor`, or `route_least` with `--board-rules`), and on a board with a net
+   class that asks more than the board's ordinary nets one after them all, `route_classes`: the
+   finest sizes again, the nets of such classes no farther off than any other
+   (`--net-clearances`). Before the whole board goes to a finer size those nets alone come
+   nearer whose distance closes an open net's way, its own or that of a net beside it
+   (`route_nearer`): one pass from the best board at its own sizes, for which
+   `ways_on.whose_distance` names the nets in seconds. Every other net of such a class
+   keeps its distance. What closes only so is named in the last lines, how near it
+   comes and beside what (`nearer_than_class` in the summary). Each rung begins with a pass
    from the best board so far (`route_floor_on`), where one of the nets still open has
    a way there at these sizes (`ways_on.ways_from`, asked in seconds): the pass joins it
    in the time of a second pass, and every other net keeps the wider sizes. After one
@@ -3507,7 +3540,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    apart (`list_nets.py --route-groups`), each pass is one `route.py` call
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort
-   budget and the pass graded and kept as one.
+   budget and the pass graded and kept as one. The first call lays the switch nodes of
+   converters, where a later group has any: the calls before that group's knew nothing of
+   the short way such a net needs.
 
    A pass that goes on from a board with nets open gives a net that other tracks shut in
    the ground round its pads: what the chain has laid within 2 mm of them is taken up
@@ -3550,7 +3585,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    pair helps on the best board, that of another size with as many nets open is asked:
    other nets are open there, and a pair may stand in the way of those. Never a pair
    with a track of the given board or a locked one, nor one recorded as matched in
-   length or with an impedance. The run's last lines name the pair and how much of it
+   length or with an impedance, nor a fast one: the strobe or the clock of a memory,
+   PCIe, USB 3, MIPI, Ethernet and the like, by the record or by what its nets, its
+   pins and its connectors are called (`fast_nets.fast_pairs`), and USB 2 where none
+   of them says that it runs at full speed only (`FS`). Laid as two single
+   tracks such a pair does no work, so a net stays open rather, and the run says for
+   which pairs. The run's last lines name the pair and how much of it
    still runs side by side. A board for which a pair gave way, whole or in part, ships
    only with fewer nets open. Where these passes together joined half of the open nets
    or more, all three have another turn.
@@ -3560,7 +3600,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    eight; no reference, nothing two flat groups of tracks join) and that has no
    pour a block of an inner layer without a ground pour: an octagon round each
    group of its pads and corridors between what hangs together of them, through
-   the room the finished copper leaves. A layer that is one supply's sheet may be
+   the room the finished copper leaves, as far off it as KiCad's filler will keep
+   that supply's pour: by the board's own clearance rules between two nets, a pad's
+   own clearance and the hole clearance too. Its own plated pins, a plug's by which its
+   current comes in among them, are in the others' way alone. A layer that is one supply's sheet may be
    cut into: the block parts the sheet's vias inside it and behind it. What it
    costs is the track that joins those again and the supply's pads it does not
    reach; it lies on the layer where that is least, and only where it is less
@@ -3576,6 +3619,20 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    best board of the other sizes goes through this step too, when fewer of its open
    nets are ones the step cannot join, and the board with fewer nets open ships
    (`autoroute.ship_by_supplies`).
+7a. **The small vias: their holes** (`autoroute.grow_small_vias`, `grow_vias.py --holes-only`). A
+   fab prices the whole board by its finest hole, and a hole of 0.15 mm in a thick board can
+   hardly be plated. A step that finds no room for the via the run asks for lays a smaller
+   one, and what stood in its way is often drawn elsewhere, or gone, by now. So each of those gets
+   the hole of the fab's standard class (0.2 mm) where there is room. One that has none steps
+   aside by up to 0.3 mm, to the nearest place that has it, and its tracks are led on to it; most
+   lack a few hundredths of a millimetre. A hole that the edge of a soldered pad cuts steps
+   aside in the same way, whole into the pad where the via's middle lies in it, else in or
+   clear of it, whichever is nearer: solder runs down a hole at the edge of its pad. A via
+   keeps every clearance KiCad grades it at, the openings of the solder mask, and the pours of
+   other nets whole. One in a pad stays in its pad; the two vias of a pair move together or not at
+   all; the board's own stay as they are, and none moves on a net whose length or shape was
+   asked for. Step 8 comes after it, for that one leads the tracks to the middles of the vias and
+   draws them close round the others. The copper round the holes waits for 11a.
 8. **The last look at the tracks: the stairs taken out, each end in the middle**
    (`autoroute.pull_straight`, `pull_straight.py`): a lane
    that goes along and aside is drawn in small steps wherever others lie beside
@@ -3601,6 +3658,13 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    degrees as far from it as is clear, of a bundle the inner one first, the two tracks
    of a pair together: the boards that people draw have hardly any square corner, and a
    board may ask for none by a rule (`track_angle`).
+   And a line stands off a soldered pin that it passes. Pulled straight it leans on what it
+   goes round, at the least distance the rules allow, and beside a pin that is soldered in by hand
+   or on a wave that is where solder bridges; designers pass one such pin in twenty-five
+   nearer than 0.2 mm. So a single line is moved aside, square to itself, until it is 0.3 mm
+   off, or as far as leaves it as much room on its other side; the tracks before and after it
+   grow or shrink at the corner, so that no corner comes. It costs a few hundredths of a
+   millimetre a pin.
    Before all that every track that runs on past what it joins is cut back to it (KiCad's
    `track_dangling`), and a way that leads nowhere goes whole, but on a net with a pad
    still open.
@@ -3645,18 +3709,25 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    transistor that carries the current once it is off; or, where the chip's pins
    have no names, a coil of a power coil's size, its far end held by a capacitor
    to ground, and nothing that speaks of a radio: no coupling capacitor, no coil
-   of a few nH, no connector. The route steps lay such a net as any other, short
+   of a few nH, no connector; or, where the pin is called OUT or the like, a power
+   coil on a net that no capacitor ties to ground, whose far end comes back to the
+   chip, straight or through the two resistors that set its voltage, whose two ends
+   are both the chip's, or beside which a diode stands. An
+   agent that read the datasheets [records it](circuit-record.md), and then the
+   record alone counts. The route steps lay such a net as any other, short
    and straight: told its width, their search leads it round other pads to keep it.
    They keep its way free: no other net's track or via between the chip's pad and
    the coil's, between the coil and the nearest capacitor of what it feeds, nor
-   between the chip's supply pin and the capacitor at its input, on the face they
+   between the chip's supply pin and the capacitor at its input (of a converter that
+   steps up: between its diode, or its output pin, and the capacitor there), on the face they
    stand on: straight, or the shortest way round what stands there already, 4 mm
    at most (`net_keepouts.derive_converter_ways`, in every routing step, with no
    flag).
    On the finished board it gets a patch on the face where the chip and the coil
    stand: the hull of their pads, no larger, with no via. Only where the other nets leave it
-   as wide at its neck as the next step makes a track at best; the others go to
-   that step as they are. The coil's other side gets one as well: from its pad to
+   as wide at its neck as the next step makes a track at best; where another part's
+   pad stands between the two it goes round that by the shortest way, no longer than
+   the tracks there. The others go to that step as they are. The coil's other side gets one as well: from its pad to
    those of its net on that face that stand no more than 2 mm from one another, the
    output's capacitors, one plain hull unless another net's pad stands in it. Where
    the output has a pour on another layer, the patch grows by the vias that lead
@@ -3666,28 +3737,73 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    the board: without KiCad, no vias). So does the input: the supply pin with the
    shortest loop from the switching pad over it to a capacitor to ground, that
    capacitor, and those of its net beside them; designers lay that joint 0.3 mm wide
-   and more on every second board. The run names each patch, and each node left with
+   and more on every second board. A converter that steps up gives its current on in pulses
+   instead, through its diode or by its output pin: there the patch goes from that pad to
+   the nearest capacitor. The run names each patch, and each node left with
    the reason.
 11. **The finishing step**, on the board to ship: `route.py --rails-only` draws
    the power tracks as wide as they fit, and those of the switch nodes and of the
-   nets behind their coils and at their inputs, named to it (`--power-nets`). Its grade is on the patches too: where
+   nets behind their coils and at their inputs, named to it (`--power-nets`), and lays vias beside one
+   that a wide track goes through alone. The nets of a class wider than the Default class get its
+   width there too, the bus step's lanes among them, whose lock comes off first; one that was
+   matched in length only where it stays within its limits. Its grade is on the patches too: where
    the board with both grades worse, the step runs again without them.
+11a. **The small vias: the copper round their holes** (`autoroute.grow_rings`, `grow_vias.py`),
+   in steps of 0.05 mm up to the size the run asks for, as far as there is room: after the power
+   tracks, which need it more. A hole that found no place in 7a. is asked again, for its
+   neighbours have moved since. At the end the run names the vias that are finer than
+   the fab's standard class still (`fine_vias` in the summary), and the log of the step
+   `rings` what holds each.
 12. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
    pour of the ground net on every copper layer that has none, the size of the
    board, beneath the pours there. A pour that stands while a board is routed is
    filled again by every step that asks what it joins; laid when the last track
    is there it is filled once. No track, via or pour changes. It keeps out of the
    openings of other nets' pads in the solder mask, off milled slots, off tracks
-   of declared impedance, out of a card edge's contact fingers, on its own side of an
-   isolation barrier (the ground of the other side is poured there the same way:
+   of declared impedance and off the lines of antennas, out of a card edge's contact fingers, before
+   the rows of holes the board is to be broken along
+   ([A pour ends where the board is to be broken](route-plane.md#a-pour-ends-where-the-board-is-to-be-broken)),
+   on its own side of an isolation barrier (the ground of the other side is poured there the same way:
    [A pour stays on its side of a barrier](route-plane.md#a-pour-stays-on-its-side-of-a-barrier))
-   and, on every layer, 2 mm away from a printed antenna: copper a part draws that reaches 8 mm
-   and more from its pads and fills half of its hull at most (the pour's
-   clearance, or a cut-out of the zone). It cannot tell the antenna end of a
-   radio module without a rule area from any other part's free end: it names the
-   module (`NOTE: U1 is a radio by its description; ...`), and you draw a rule area
-   there.
-13. **KiCad has the last word** (`autoroute.join_by_kicad`), where a KiCad is
+   and, on every layer, out of [the ground of an
+   antenna](crystals-and-antennas.md#the-ground-of-an-antenna) (the pour's
+   clearance, or a cut-out of the zone). **Above it a patch round each tab that leads heat out and lies on another net**
+   (`tab_patches.py`): a linear regulator's, a power transistor's, a rectifier's. A route
+   step joins such a tab by a track, and it keeps no more copper than itself. The patch
+   grows out from the tab on its own face into the room there is, up to 2 cm² joined to
+   the tab: by a maker's figures that is three quarters of all the cooling the board can
+   give (a SOT-223 falls from 136 to 84 K/W, a TO-252 from 103 to 60). What another net's
+   track cuts off, or joins by a neck of less than 1 mm, stays the ground's: no heat comes
+   there; so does a strip of 1 mm along the board's edge. Tabs of different nets share the
+   ground between them, tabs of one net have one patch. The ground gives way; where a pad
+   would lose its pour by that, the patch is as much smaller.
+   A tab between a switch and its coil gets none, for that copper has to stay small, nor
+   one with copper of its net on it already. The step names each patch, and each tab left
+   with the reason. **And beside the tracks of a supply a pour of its own** (`rail_pours.py`),
+   where they stayed narrower than they can be of use
+   ([A pour beside the tracks](power-nets.md#a-pour-beside-the-tracks)).
+   Each pour of this step has a name in KiCad's list of zones that says what it is for:
+   `poured last`, `round a hot tab`, `beside its tracks`. By it another `--finish` reads the
+   finished board as the first one did, and leaves its tracks as they are.
+   **Then the last vias** (`pad_vias.py`), with every pour there: a route step
+   joins a pad to its pour by one via, whatever the pad carries. The exposed pad of a
+   chip and the tab of a transistor get the grid their size asks for
+   ([Thermal via arrays](route-plane.md)), as far as places are left, also where the
+   part stands on the side of the board's only pour and its heat goes into the one
+   poured last; and a supply's surface pad of 3 mm and more, at the coil of a strong
+   converter or the connector it comes in by, gets as many as together have the
+   copper of its length, eight at most. Each stands in the pad, where the router may
+   stand a via of the net (none on a board that has on record that its vias stay off
+   their own pads), over what KiCad fills of its pour, and parts no other pour
+   (without a KiCad: none). Which pads get hot is read off the board's
+   [record](circuit-record.md) where an agent looked it up. The step names each pad
+   with what it had, got and should have.
+13. **The ground of the layers is tied** (`autoroute.tie_grounds`, `ground_ties.py`),
+   on a board with ground on two layers and more, where a KiCad is installed: vias,
+   no track and no pour. When the last pour is laid the layers' grounds are joined at
+   the pads alone, and each via has to earn its place:
+   [The Ground of the Layers, Tied](route-plane.md#the-ground-of-the-layers-tied).
+14. **KiCad has the last word** (`autoroute.join_by_kicad`), where a KiCad is
    installed. The grades above read a pour off a model of its fill. On a pour of
    your own a net can be whole there and open in KiCad: the ring round a pad with
    thermal spokes cuts the pour in two, or two pours of one priority lie over one
@@ -3704,7 +3820,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    can mend the board where it is a mistake (`as_drawn` in the summary, `{nets: {net:
    {why, at}}, said}`).
 
-14. **Once more with the buses** (`autoroute.WithTheBuses`, the `with_bus` row;
+15. **The ground as it ships** (`autoroute.finish_ground`, `ground_finish.py`),
+   where a KiCad is installed: with all copper laid, the pours the run made of the
+   ground are set as far off the other nets as leaves it whole, 0.25 mm at most, and its
+   soldered pins are joined by spokes. No track, via or other pour changes, and a pour
+   the board came with stays as it is:
+   [The Ground on the Board to Ship](route-plane.md#the-ground-on-the-board-to-ship).
+
+16. **Once more with the buses** (`autoroute.WithTheBuses`, the `with_bus` row;
    experimental). If the bus step finds a bus on the board and has what it needs
    (OR-Tools), the whole chain runs once more from the board as it came, now with 2a., and
    the better of the two boards ships: the one with fewer nets open; with as many, the one
@@ -3740,7 +3863,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    `ships` in the run's `plan.json` says so. With `--bus-step`, `--no-bus-step`,
    `--finish` or `--keep-placement` a run has one chain.
 
-Steps 7 to 13 are the last steps of an agent's chain too: `--finish` runs them, after
+Steps 7 to 15 are the last steps of an agent's chain too: `--finish` runs them, after
 the passes of 6. that a net still open calls for, on a board another chain has
 routed (the plan-pcb-routing skill ends every plan so).
 
@@ -3758,7 +3881,7 @@ first: fewer open nets, then fewer violations at the same open count, then fewer
 joins lacking at the same of both (a net in three pieces lacks two), so a
 pass that closes nets at the cost of new violations is kept and its grade says
 so. The first pass that is not kept ends the passes at its sizes, and a tie keeps
-the earlier board. After one of the last steps (7 to 13) a net that reads open and
+the earlier board. After one of the last steps (7 to 15) a net that reads open and
 did not before is asked of KiCad's own fill as well, where there is a KiCad. So is,
 at any pass, a net on a pour that `check_connected` could make no model of; with no
 KiCad to ask it counts as open, and the summary (`unjudged`, `{net: the pour, and
@@ -3793,9 +3916,13 @@ not on the board you gave it is the route's.
 
 ```
 AUTOROUTE: shipped step12_ground.kicad_pcb: 0 open, 0 DRC by the project it ships with
-AUTOROUTE: routed to a fab's limits, not to the board's own stricter rules (--board-rules keeps those): clearance 0.1 mm where they ask 0.2, copper to hole 0.225 where 0.25
+AUTOROUTE: routed to a fab's limits, not to the board's own stricter rules (--board-rules keeps those): clearance 0.1 mm where they ask 0.2, via 0.3 where 0.5, hole 0.2 where 0.3, copper to hole 0.225 where 0.25 (its project still allows less: via 0.25, hole 0.15)
 AUTOROUTE: by the rules the board came with KiCad 10.0.6 counts 146 errors for that: clearance 134, hole clearance 12
 ```
+
+The track, the via, its ring and the hole in that line are the finest there are on the board, what whoever has it
+made needs to know. A step that lays a finer one writes the project down for it, and nothing raises that floor again when
+the via is drawn larger later: what stands behind is what the project still allows.
 
 With no KiCad to ask our own check answers, under the same project, and the line says
 that it was ours. Under `--board-rules` no rule is relaxed, and the last line is to read
@@ -3805,7 +3932,8 @@ counts 199 or 499 errors of a kind and no more; the line says where it stopped.)
 The nets left open are named with the rules that held them: `AUTOROUTE: left open, no way
 found within the board's rules (clearance 0.2 mm of net class Default, via 0.5 mm): /CLK_N`.
 In the summary: `closing` (`{by, errors, or_more, worst, came_with, lowered}`) and `held_open`
-(`{net: [{rule, kind, min}]}`).
+(`{net: [{rule, kind, min}]}`). A row of `lowered` is `{rule, net_class, from, to}`, `to` the project's floor, and has
+`laid`, the least there is of it on the board, where that is more.
 
 ### What a net is: a ground, a supply, a reference
 
@@ -3815,7 +3943,7 @@ pours (`poured_supplies.py`), the bus step and the return-via and
 reference-plane checks what no signal is (`list_nets.power_net_evidence`, which
 adds a net the board draws a pour for), and the last lines of a run which
 supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
-(`supplies`).
+(`supplies`), and the outputs of power stages (`outputs`).
 
 - **A ground**, by its name (`GND`, `AGND`, `VSS`). On a board that names no net
   a ground (`Earth`, a cell's minus) it is the net the ground pins of the most
@@ -3823,21 +3951,56 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
 - **A supply**, by its name (`+3V3`, `VDD_CORE`; not `VBUS_EN`), by power pins
   (`power_in`/`power_out`) of two or more parts, or by its parts: from 6 pads
   on, a capacitor to a ground and one sign more. The sign is a supply pin, by
-  its type or its function; three more capacitors, or one more where no pin is
-  a signal's; a coil or a ferrite bead to another net; or as many pads as
-  designers pour a supply from (17 on four layers, 10 on six, 6 on eight),
-  below ten of them three on one part. A smaller net, from 3 pads on, is one
-  when a supply's current runs through it (`small_supplies.py`): when
-  something brings it -- a coil, a bead, a fuse, a diode, a jumper, a switch, a
-  transistor, a connector, a chip's output, a resistor of one ohm at most --
-  and a chip's supply pin takes it, or two capacitors hold it and another such
-  part passes it on. A larger resistor brings none: what is behind it is a
-  filtered or measured signal, or takes next to nothing. A net with a signal's
-  name of its own is none (`CORE_EN`; `Net-(U1-EN)` is a name KiCad makes of a
-  pin), nor is a leg of a differential pair.
+  its type or its function; three more capacitors, or one more where no pin is a
+  signal's; a coil or a ferrite bead to another net; or as many pads as
+  designers pour a supply from (17 on four layers, 10 on six, 6 on eight), below
+  ten of them three on one part. A smaller net, from 3 pads on, is one when a
+  supply's current runs through it (`small_supplies.py`): when something brings
+  it -- a coil, a bead, a fuse, a diode, a jumper, a switch, a transistor, a
+  connector, a chip's output, a resistor of one ohm at most -- and a chip's
+  supply pin takes it, or two capacitors hold it and another such part passes it
+  on. A larger resistor brings none: what is behind it is a filtered or measured
+  signal, or takes next to nothing. So is the line in front of a supply, from 2
+  pads on: a net a fuse, a bead, a coil, a current sensor or a bridge rectifier
+  joins to one, and a net a diode, a jumper, a switch or a transistor joins to
+  one (never a resistor), where a connector, a battery or the next such part
+  brings the current and nothing on it is a signal's (a chip's pin, a gate, a
+  larger resistor, an LED, a keyboard's row). One that has both stays at a
+  signal's width, and `autoroute.py` names it. The one resistor that does join
+  two nets is one a chip [reads a current over](current-sense-lines.md): both
+  carry that current, whatever they are called. And one part, or the name, can
+  give a supply away from 2 pads on: a battery's pole, a rectifier's `+`; a
+  socket's supply pin (`VBUS`) with something that takes it; a capacitor of 4.7
+  uF and more to a ground behind a terminal or a part in series, with nothing of
+  a signal's on the net; a name that begins with a `+` or a voltage (`5V0_SYS`,
+  `3V3_FFC`; `A15_5V` is a signal at that level), or that is a supply's as a
+  whole (`VSYS`, `SERVO_PWR`) between two parts that carry a current. A net with
+  a signal's name of its own is none (`CORE_EN`; `Net-(U1-EN)` is a name KiCad
+  makes of a pin, and `Net-(U12-VIN+)`, after one of a measuring amplifier's two
+  inputs, says nothing at all), nor is a leg of a differential pair.
+- **The output of a power stage** (`outputs`; no supply: it gets a supply's
+  width and no pour): a motor's phase, a heater's line, a relay's contact. It
+  is a net with a load on it -- a plug, a coil, a part of two nets of no known
+  kind -- that a transistor switches to a supply or a ground, that several
+  output pins of one chip drive, or one called `OUT`, or whose current runs on
+  through a resistor of one ohm at most, or is read over one; a relay's coil or
+  contact; the net behind a driver's coil; two transistors back to back; and the lines of a plug
+  that has neither a ground nor a supply and is driven by one chip's outputs
+  alone. No gate stands on it, a signal's pin only beside such a resistor or in
+  a half bridge, and no small capacitor leads from it to another part: that
+  couples a signal. Such an output, and a line in front of a supply that leads
+  from one part to another, is routed half as wide as the pads it joins
+  (`power_widths`), what designers draw: the last step gives it the rest where
+  there is room.
+- **What an agent put on record goes first** ([What the parts
+  are](circuit-record.md): `supply_line`, `power_output`): then these nets and
+  no others are lines in front of a supply and outputs. Without that record
+  they are told by the circuit, as above, and `autoroute.py` says so in a line
+  of its own.
 - **A reference** (`VREF`), by its parts, never by its name: a divider feeds it
-  (a resistor to a ground, one to a net with a capacitor, no other and no
-  coil), or half its pins on chips are reference pins by their function. It
+  (a resistor to a ground, one to a net with a capacitor, both of more than an
+  ohm, no other and no coil), or half its pins on chips are reference pins by
+  their function. It
   carries no current: it is no power net and gets neither a pour nor a supply's
   width.
 
@@ -3848,7 +4011,7 @@ there. After `--finish` a supply that no route step of the chain before was give
 width for is widened as well, to the width this chain asks of it.
 
 ```
-AUTOROUTE: supplies with no pour in tracks narrower than asked of them: VCC_AUX 12.5 of 88.7 mm under 0.3 mm
+AUTOROUTE: supplies and nets of a wide class, with no pour, in tracks narrower than asked of them: VCC_AUX 12.5 of 88.7 mm under 0.3 mm
 ```
 
 ### What it writes and prints
@@ -3871,7 +4034,7 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 | `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A route pass that ended by its own plan is `done` with no `board`, and its `result` says why. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent`. A second chain (14.) is one row, `with_bus`: its start carries the `steps` that chain means to run, and the events of those are named `with_bus:<step>` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
 | `AUTOROUTE_OUTPUT` | when the best board so far changes | that board now stands at the output path (`output`): the step that made it (`tag`), its `open` nets, `open_nets` and `drc`, and `finished`, true once one of the last steps has been at it. What a run that is stopped leaves |
-| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), the nets that do not count as open because no track can join them as the board is drawn (`as_drawn`), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`) and the nets left open for one of them (`held_open`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), a pair given up whole for a net that would have stayed open (`given_up`: `[{pair, mm, side_by_side_mm}]`), the steps that ended with an error, so that the board has nothing of them (`failed`: `{tag: the last word of its log}`, also said in the run's last line: such a board can be whole and clean all the same, its pairs routed as single tracks), of a run that asked for the buses because a net stayed open (14.) what became of it (`chains`: the nets then `open`, the grade, vias, mm and seconds of the chain `without` the bus step and of the one `with` it, which `ships` and `why`, or why there was no second one, `not_run`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
+| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), the nets that do not count as open because no track can join them as the board is drawn (`as_drawn`), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`) and the nets left open for one of them (`held_open`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), the lines of antennas in tracks narrower than their ohms ask, outside their pads (`narrow_feeds`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm}}`, [why](crystals-and-antennas.md#how-wide-the-line-to-an-antenna-is)), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), a pair given up whole for a net that would have stayed open (`given_up`: `[{pair, mm, side_by_side_mm}]`), the vias the run laid with a hole finer than a fab's standard class drills (`fine_vias`: `[{net, at, size, drill}]`), the steps that ended with an error, so that the board has nothing of them (`failed`: `{tag: the last word of its log}`, also said in the run's last line: such a board can be whole and clean all the same, its pairs routed as single tracks), of a run that asked for the buses because a net stayed open (14.) what became of it (`chains`: the nets then `open`, the grade, vias, mm and seconds of the chain `without` the bus step and of the one `with` it, which `ships` and `why`, or why there was no second one, `not_run`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
 
 `KRT_AUTOROUTE_FAIL_STEPS` (step tags, comma separated) makes those steps run
 a stand-in that exits 3, so a test can drive the failure path on a real board.
@@ -3885,7 +4048,7 @@ isolates is left out of the power, exclusion and pair lists, and named.
 
 ### Its last steps by themselves
 
-`autoroute.py ROUTED OUT --finish --given START` runs 7 to 13, each graded and kept only
+`autoroute.py ROUTED OUT --finish --given START` runs 7 to 15, each graded and kept only
 where it opens no net and adds no violation. To run one alone, on a routed board: each
 reads a board and writes another with its project beside it, and grades nothing, so run
 `check_connected.py` and `check_drc.py` on what it wrote. What each does is under its
@@ -3895,11 +4058,15 @@ number above.
 |------|---------|---------|
 | 2b. shift the board | `py_router/board_frame.py IN OUT --shift DX DY` | `--shift` (required): mm, at most six decimals. Everything on the board moves together; the opposite shift gives the board back to the digit |
 | 7. areas for supplies in tracks | `py_router/supply_blocks.py IN OUT [--track MM] [--leave NET ...]` | `--track` (default 0.3): the width of the tracks that could join a small supply on its own face, which then gets no area. `--leave`: supplies that stay in their tracks |
+| 7a. the small vias' holes, and those at a pad's edge | `py_router/grow_vias.py IN OUT --given BOARD --via-size MM --via-drill MM --holes-only [--clearance MM]` | `--given` (required): a via this board has too stays as it is. `--via-size` with `--via-drill` (required): the via the run was asked for, which none outgrows. `--clearance`: as in 8. |
 | 8. the last look at the tracks | `py_router/pull_straight.py IN OUT [--given BOARD] [--clearance MM]` | `--given`: a track this board has too stays as it is drawn, and a lock it has not is taken for the run's own. Without it every track may be straightened and led to the middle of its pad or via, but a locked one and a way that ends loose, which may be meant so. `--clearance`: the Default net class's, on a board that keeps [its own rules](configuration.md#the-boards-own-rules---escalation-board), whose distance from holes the tracks then keep too; without it the project's, which a step before that narrowed one net has written down |
 | 9. the lengths matched | `py_router/match_lengths.py IN OUT [--given BOARD] [--tolerance PS] [--clearance MM]` | [Matched Lengths](matched-lengths.md#ways-to-run-it) |
 | 10. patches at converters | `py_router/switch_patches.py IN OUT [--at-least MM] [--via-size MM --via-drill MM] [--clearance MM]` | `--at-least` (default 0.3): lay a patch only where it is this wide at its neck. `--via-size` with `--via-drill`: vias from the patch behind a coil into its net's pours on other layers (needs KiCad; without them, none). `--clearance`: as in 8. |
 | 11. power tracks as wide as they fit | `py_router/route.py IN OUT --rails-only` | [The Finishing Step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
-| 12. ground on the other layers | `py_router/pour_last.py IN OUT --net GND` | `--net` (required): the ground net |
+| 11a. the copper round them | the same without `--holes-only` | without 7a. before it, both at once |
+| 12. ground on the other layers, patches round hot tabs, pours beside a supply's thin tracks, and the last vias | `py_router/pour_last.py IN OUT --net GND [--via-size MM --via-drill MM]` | `--net` (required): the ground net; `--via-size` and `--via-drill`: lay the last vias, of this size (default: none) |
+| 13. the ground of the layers tied | `py_router/ground_ties.py IN OUT --via-size MM --via-drill MM [--pitch MM]` | `--via-size`, `--via-drill` (required). `--pitch` (default 20, or a twentieth of the wave of the highest frequency on record of a fast line): no stretch of the ground farther than this from a tie; 0: no ties at loose ends |
+| 15. the ground as it ships | `py_router/ground_finish.py IN OUT [--given BOARD] [--net NAME ...]` | `--given`: a pour this board has too stays as it is; without it every pour of the ground is taken for the run's. `--net`: the pours of these nets (default: every ground of the board) |
 | the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad finds on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |
 
 `supply_blocks.py` takes the tracks of the supplies it pours off the board, so it needs a
@@ -3914,7 +4081,7 @@ python3 py_router/route.py blocks.kicad_pcb supplied.kicad_pcb --nets VCORE +3V3
 
 Give that route step the sizes and `--layer-costs` of the chain's own. The other tools end
 in a line of their own too: `JSON_SUMMARY` with what was pulled straight, matched or patched (and
-each node left to its tracks, with why), `POUR_LAST` with the layers poured. `pour_last.py`
+each node left to its tracks, with why), `POUR_LAST` with the layers poured, the tabs that got a patch, the supplies that got a pour beside their tracks and the pads that got more vias. `pour_last.py`
 also names a radio module whose antenna end lies over the new ground, and each side of an
 isolation barrier that the ground was kept off, with the distance.
 
@@ -4454,11 +4621,14 @@ python3 py_tools/check_return_vias.py routed.kicad_pcb [--nets GLOB ...] \
 - `--gnd-via-net` — pin every return to one ground net, as the step's flag
   does; default each via's own ground domain (#489).
 
-A signal via is a via on a net that is neither ground (every ground domain) nor
+A signal via is a via on a net that is neither ground (every ground of the board) nor
 power (`list_nets.power_net_evidence`: a supply by its name, its pins or its
 parts, `list_nets.net_roles`, or a net the board draws a pour for). The test is
 `return_vias.ReturnViaModel`, the one `route_planes.py --add-gnd-vias` and the
 Planes tab skip a covered via with, so the check and the step cannot disagree.
+A signal on a side of the board's barriers that has no ground (a relay's contacts,
+the mains) has nothing to return to: `without_ground` counts those vias, and they
+are none of `signal_vias`.
 The JSON carries `signal_vias`, `uncovered`, `power_vias` (left out),
 `power_nets` (the nets those vias are on, each with its via count and why it
 reads as power, also listed on the console), `distance_mm`, `gnd_net`, `by_net`
@@ -4993,7 +5163,7 @@ flag is identical everywhere). The defaults live in `routing_defaults.py`
   0.15 drill, 0.0762–0.10 mm track, 0.09–0.10 mm clearance). A **hard** floor.
 - **`--escalation off|board|fab`** (default `fab`) — how far below a
   *requested* size a failing net may be retried; `--clearance-ceiling` caps
-  every net class; `--strict-sizes` turns any delivery below the requested size
+  every net class that asks no more than the board's ordinary nets; `--strict-sizes` turns any delivery below the requested size
   into exit code 3. See [Fab Tier Options](configuration.md#fab-tier-options).
 
 `--fab-overrides FILE` overlays the selected tier with a plain, human-editable

@@ -261,8 +261,8 @@ class Leaving:
             if touched is not None:
                 touched.add(j)
             w = self.ask(j) if m < deep else None
-            if w is None and self.after.get(j) in q:
-                q.append(j)             # (it waits for a pad of its net that waits too)
+            if w is None and (self.after.get(j) in q or getattr(self.others.get(j), 'of', None) in q):
+                q.append(j)             # (it waits for a pad of its net that waits too, a way on for the ball it goes on from)
                 continue
             if w is None:
                 return False

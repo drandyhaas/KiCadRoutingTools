@@ -24,7 +24,7 @@ from net_queries import (resolve_gnd_net_id, is_ground_net_name,
 
 def _pcb(names):
     # net 0 is the unconnected net, mirroring real PCBData
-    return NS(nets={i: NS(net_id=i, name=n) for i, n in enumerate(names)})
+    return NS(nets={i: NS(net_id=i, name=n, pads=[]) for i, n in enumerate(names)}, footprints={})
 
 
 def run():
@@ -49,6 +49,8 @@ def run():
     check("multiple family nets -> deterministic shortest/lowest-id",
           resolved(['', 'GNDD', 'GNDA']) == 'GNDD')
     check("case-insensitive", resolved(['', 'gnd']) == 'gnd')
+    check("VSS is a ground, a signal that only begins with GND is none (list_nets.board_grounds)",
+          resolved(['', 'GND_DET', 'VSS']) == 'VSS' and resolved(['', 'GND_DET', 'SIG']) is None)
     check("no ground net -> None (so the caller can warn)",
           resolve_gnd_net_id(_pcb(['', 'VCC', 'SIG'])) == (None, None))
     check("net 0 is never ground even if named oddly",

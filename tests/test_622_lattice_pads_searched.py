@@ -27,7 +27,8 @@ track and that via stand in the lanes' way as theirs stand in its. On small made
     farther off that point is than the best, no more; where its own end is as near, nothing at all; put off with it, laid again after it;
 13. a way asked for with the pads that are to hang on it costs what the cheapest tree of the two does, found one step at a time, and traces back to it.
 14. a pad that sees no via's place by a straight line walks to one along the lattice, on its own layer, round what stands in between: its copper is in the way of others and theirs
-    in its; where the straight track is the shorter it takes that; what the walk puts off it pays for, or goes round where that costs less.
+    in its; where the straight track is the shorter it takes that; what the walk puts off it pays for, or goes round where that costs less -- a track on the balls' layer
+    over its via's place too, which it comes to on its own layer: told by the balls' layer alone that one had been paid for by a track that never came there.
 15. the pads of a net no pour joins (OS.Tie) hang on each other: one goes out toward the net's pads elsewhere, the others end on what stands of it, a bare pad with no
     via among it; none goes out where the net has no pad elsewhere; one that finds no way to the rest goes out itself and pays for the join left to the later steps;
     a pad of another part has its one via and its way on hangs like a ball.
@@ -827,6 +828,38 @@ for free in ([(5, 9)], [(5, 9), (2, 2)]):
         check('14. the gap held by a via with no other place: it does not stand there', not ok or apart(s), (ok, s.way))
     else:
         check('14. ...by one that has another: both are laid, neither in the other\'s way', ok and apart(s) and s.way['b'][2] == 2 * 11 + 2 and s.way['C'][2] == 8 * 11 + 4, (ok, s.way))
+
+# (a ball's track on the balls' layer over the one near place, held five times over: the via there pays that, once, or stands elsewhere)
+for places, held in (([(8, 4)], False), ([(8, 4)], True), ([(8, 4), (1, 1)], False), ([(8, 4), (1, 1)], True)):
+    S = side()
+    S.agents = [ball(S, 'b', 9, (8, 2), flat=True)]
+    s = OS.Search([S], [], {}, [], log=mute, pads=[walker(S, 7, (3.5, 4.5), places)])
+    s.pen, s.cu = True, {}
+    line = [(0, 8 * 11 + j) for j in range(2, 11)]
+    s.p['b'] = 5.0
+    if held:
+        s.set_('b', (0.0, line[1:], None, None, line, None))
+    w = s.pad('C')
+    if len(places) == 1:
+        free_ = w if not held else free_
+        check("14. a track over its via's place on the balls' layer, the pad come there on its own: " + ('in its price, once' if held else 'none there, none paid'),
+              w[2] == 8 * 11 + 4 and abs(w[0] - free_[0] - 5.0 * held) < 1e-9 and s.foes('C', w, s.copper('C', w)) == ({'b'} if held else set()), (w[0], free_[0]))
+    else:
+        check('14. ...with another place a little farther: ' + ('there' if held else 'the near one'), w[2] == (1 * 11 + 1 if held else 8 * 11 + 4) and not s.foes('C', w, s.copper('C', w)), w)
+# (...and so for a pad on a lane's own net that comes to a via of its own on the far face)
+S, T = side(layers=('F', 'B', 'C')), side('T', 5, 11, x0=16.0, layers=('F', 'B', 'C'))
+S.agents = [ball(S, 'b', 9, (8, 2), flat=True)]
+P = hang('R', 'L', (8.0, 4.4), 'B', {S: [(8, 4)]}, (S, T))
+ls, gap, _g = lanes(S, T, [('L', (3, 5), (2, 5))])
+s = OS.Search([S, T], ls, gap, ['L'], log=mute, pads=[P])
+s.pen, s.cu = True, {}
+x_ = []
+for held in (False, True):
+    if held:
+        s.p['b'] = 5.0
+        s.set_('b', (0.0, line[1:], None, None, line, None))
+    x_.append(s.from_pad(P, S, *s.maps(S, ls[0].num, None))[:, 8 * 11 + 4])
+check("14. ...a pad on a lane's own net alike: nothing more on its own layer, that via's price on the third", abs(x_[1][1] - x_[0][1]) < 1e-9 and abs(x_[1][2] - x_[0][2] - 5.0) < 1e-9, x_)
 
 
 # ---- 15: a net no pour joins, tied together

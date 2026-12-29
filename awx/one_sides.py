@@ -190,10 +190,10 @@ def leaving(x, S, search):
     """[one_leaving.Both]: the differential pairs that only leave the array of a side (`S` {ref: Side}), no bus's and with no pour: a leg of theirs is one
     ball there, a party of its own with a way on to find, the net's other pads none of them on a part of the search"""
     import one_leaving
-    from list_nets import find_differential_pairs
+    import pairs
     pitch, ids, got = planned(x.rules)[3], {n.name: i for i, n in x.pcb.nets.items() if n.name}, []
-    for pr in find_differential_pairs(x.pcb) or ():
-        nets = [ids.get(n) for n in ((pr[0], pr[1]) if isinstance(pr, (tuple, list)) else (pr.p, pr.n))]
+    for pr in pairs.on_board(x.pcb):
+        nets = [ids.get(n) for n in pr]
         if None in nets or set(nets) & set(x.nid.values()):
             continue
         for s in S.values():
@@ -234,7 +234,7 @@ def to_pour(S, net):
         on = np.array([c for c in np.flatnonzero(ok) if R.on_plane(divmod(int(c), nj), net)], np.int64)
         left = np.zeros(S.n)
         if len(on) < ok.sum():
-            xy = np.array([S.xy(c) for c in range(S.n)])
+            xy = S.points()
             # (off the lattice altogether: as far as its nearest outline is)
             far, near = np.array(S.outline(net) if not len(on) else xy[on]), np.full(S.n, np.inf)
             for a, b in far:            # (one after another: from each of thousands of places to every point at once was a gigabyte)
@@ -342,7 +342,7 @@ def walks(x, S, a, copper):
         if r >= s.nl:
             continue
         ok, left = s.place(a.net), to_pour(s, a.net)
-        xy = np.array([s.xy(c) for c in range(s.n)])
+        xy = s.points()
         d = np.hypot(*(xy - a.at).T)
         step = s.pitch
         cand = np.flatnonzero((d < out + 6 * max(step, x.rules['clearance'])) & (s.go[:, r].reshape(4, -1).min(0) < OS.NONE))
@@ -996,14 +996,14 @@ class Passing:
             self._gaps[L] = {name: (g, wide, S) for g, (name, wide) in enumerate(self.names(L))}
         return self._gaps[L]
 
-    def least(self, L, met, off=()):
-        """[p, q]: what the way there on layer L costs beyond its length at the very least, of the two ways the cheaper, by the lanes it crosses and those it puts off: `met`
+    def least(self, L, met, off=(), rows=slice(None)):
+        """[p, q], p one of `rows`: what the way there on layer L costs beyond its length at the very least, of the two ways the cheaper, by the lanes it crosses and those it puts off: `met`
         [(whose, its pieces [m, 4], [p, q] or one: what crossing it costs)], `off` [(what one costs that is put off, [(which, the thing of its that does it, (thing) ->
         Between.meets' `hit`)])], once whichever of them does. Asked of all the ways at once: asked of one after the other as each came to be the cheapest, twenty thousand
         ways of one lane were asked what the lanes of another bus across it cost, for the one that was taken; and as many what the pads' tracks across them did"""
-        W, best = self.W, None
+        W, best, plus, bits = self.W, None, lambda c, x: x if c is None else c + x, lambda kept: lane_ways.bits((kept[0][rows], kept[1]))
         for round_ in (False, True):
-            its, c = self._hits.setdefault((L, round_), {}), None
+            its, c, tally = self._hits.setdefault((L, round_), {}), None, {}
             for w, things in off:
                 on = None
                 for j, thing, hit in things:
@@ -1011,19 +1011,29 @@ class Passing:
                         got = W.meets(L, hit(thing), round_)
                         its[j] = thing, None if got is None else lane_ways.packed(got)
                     if its[j][1] is not None:
-                        on = lane_ways.bits(its[j][1]) if on is None else on | lane_ways.bits(its[j][1])
-                if on is not None:
-                    c = (0.0 if c is None else c) + np.where(on, w, 0.0)
+                        on = bits(its[j][1]) if on is None else on | bits(its[j][1])
+                if on is None:
+                    continue
+                if w != int(w):
+                    c = plus(c, np.where(on, w, 0.0))
+                elif w in tally and tally[w][1] < 255:
+                    tally[w][0] += on
+                    tally[w][1] += 1
+                else:                   # (a whole count: how many of each, a byte a place, is the same sum for a tenth of the work)
+                    c = plus(c, float(w) * tally[w][0]) if w in tally else c
+                    tally[w] = [on.astype(np.uint8), 1]
+            for w, (n, _k) in tally.items():
+                c = plus(c, float(w) * n)
             for j, line, w in met:
                 if its.get(j, (None,))[0] is not line:
                     hit = W.cross(L, line, round_)
                     its[j] = line, lane_ways.packed(hit) if hit.any() else None
                 if its[j][1] is not None:
-                    c = (0.0 if c is None else c) + np.where(lane_ways.bits(its[j][1]), w, 0.0)
+                    c = plus(c, np.where(bits(its[j][1]), w[rows] if isinstance(w, np.ndarray) else w, 0.0))
             if c is None and not round_:
                 return 0.0          # (nobody stands across the way straight on: it costs no more, and the way round is not asked)
-            x = W.length(L, round_)
-            c = np.where(x < lane_ways.NONE, FL.STEP_MM * (x - W.length(L)) + (0.0 if c is None else c), OS.SHUT)
+            x = W.length(L, round_)[rows]
+            c = np.where(x < lane_ways.NONE, FL.STEP_MM * (x - W.length(L)[rows]) + (0.0 if c is None else c), OS.SHUT)
             best = c if best is None else np.minimum(best, c)
         return best
 
@@ -1302,7 +1312,7 @@ def gap_across(x, S, P, Q, bus, nets, every_side, copper):
     ax = max((0, 1), key=lambda k: max(p[k] - q[k + 2], q[k] - p[k + 2]))
     lo, hi = max(bp[1 - ax], bq[1 - ax]), min(bp[3 - ax], bq[3 - ax])
     a, b = sorted((p, q), key=lambda v: v[ax])
-    xy, got = [np.array([s.xy(c) for c in range(s.n)]) for s in sides], {}
+    xy, got = [s.points() for s in sides], {}
     for L in x.layers:
         if not all(L in s.row and s.row[L] < s.nl for s in sides):
             continue

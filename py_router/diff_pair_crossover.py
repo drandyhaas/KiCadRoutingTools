@@ -88,10 +88,12 @@ def _seg_seg_dist(a: Pt, b: Pt, c: Pt, d: Pt) -> float:
 
 
 def _intra_clear(segs: Sequence[Segment], vias: Sequence[Via], p_id: int, n_id: int,
-                 via_size: float, clearance: float, via_pitch: float) -> bool:
+                 via_size: float, clearance: float, via_pitch: float,
+                 via_clearance: float = 0.0) -> bool:
     """True when the pair's own pieces keep their intra-pair clearance: P and N
     segments on one layer, each barrel (a through via: every layer) against the
-    other leg's segments, and the two legs' barrels against each other."""
+    other leg's segments (at `via_clearance` where that is more), and the two
+    legs' barrels against each other."""
     P = [s for s in segs if s.net_id == p_id]
     N = [s for s in segs if s.net_id == n_id]
     for s in P:
@@ -104,7 +106,7 @@ def _intra_clear(segs: Sequence[Segment], vias: Sequence[Via], p_id: int, n_id: 
         other = N if v.net_id == p_id else P
         for t in other:
             if _seg_seg_dist((v.x, v.y), (v.x, v.y), (t.start_x, t.start_y), (t.end_x, t.end_y)) \
-                    < via_size / 2 + t.width / 2 + clearance - 1e-6:
+                    < via_size / 2 + t.width / 2 + max(clearance, via_clearance) - 1e-6:
                 return False
     pv = [v for v in vias if v.net_id == p_id]
     nv = [v for v in vias if v.net_id == n_id]
@@ -287,7 +289,7 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     from routing_utils import build_layer_map
     from routing_config import GridCoord
     from obstacle_map import add_segments_list_as_obstacles, add_vias_list_as_obstacles, check_line_clearance
-    from diff_pair_routing import (_leg_width, _pair_via_offset, _min_via_center_distance, layer_pair_spacing,
+    from diff_pair_routing import (_leg_width, _pair_via_offset, _min_via_center_distance, _own_hole_floor, layer_pair_spacing,
                                    centreline_extra_clearance, _pn_tracks_cross_full, _neck_pair_partner_grazes)
     from via_span import via_layer_pair as _via_layer_pair, via_kind as _via_kind
 
@@ -304,15 +306,16 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     spacing = layer_pair_spacing(config) if config.legs_at_layer_width else half
     halves = [spacing(l) if callable(spacing) else half for l in names]
     least = min(halves)
+    hole = _own_hole_floor(config, p_id, n_id)     # a barrel off the other leg
     via_half = max(_pair_via_offset(config, least, p_id, n_id),
                    (config.via_size + config.clearance) / 2.0,
-                   (config.via_size / 2 + config.clearance + config.track_width / 2 - least) / 0.7071 + 0.005)
+                   (config.via_size / 2 + max(config.clearance, hole) + config.track_width / 2 - least) / 0.7071 + 0.005)
     h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
     clr = config.pair_clearance(p_id, n_id, names[0]) if hasattr(config, 'pair_clearance') else config.clearance
     via_pitch = _min_via_center_distance(config, p_id, n_id)
     via_layers = list(_via_layer_pair(config))
     shape = crossover_geometry((0.0, 0.0), (1.0, 0.0), 1, half, via_half, config.via_size, config.via_drill,
-                               config.track_width, clr, h2h, config.grid_step)
+                               config.track_width, max(clr, hole), h2h, config.grid_step)
     span_in, span_out = -shape['span'][0], shape['span'][1]
     # How far along the path from either end a crossover's pose may stand: the
     # span between them needs the router's own setback at the crossover end
@@ -354,12 +357,12 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
                 # board asks of either there)
                 track = tuple(max(_leg_width(config, n, l) for n in (p_id, n_id)) for l in (L1, L2))
                 geo = crossover_geometry(V, u, s_in, (halves[L1i], halves[L2i]), via_half, config.via_size,
-                                         config.via_drill, max(track), clr, h2h, config.grid_step, first=first)
+                                         config.via_drill, max(track), max(clr, hole), h2h, config.grid_step, first=first)
                 segs, vias = crossover_copper(geo, L1, L2, p_id, n_id, track,
                                               config.via_size, config.via_drill, via_layers,
                                               via_type=_via_kind(config))
                 tried += 1
-                if not _intra_clear(segs, vias, p_id, n_id, config.via_size, clr, via_pitch):
+                if not _intra_clear(segs, vias, p_id, n_id, config.via_size, clr, via_pitch, hole):
                     continue
                 # the crossover's own copper against the board: the single-track
                 # map first (cheap; it holds the static obstacles, rule areas

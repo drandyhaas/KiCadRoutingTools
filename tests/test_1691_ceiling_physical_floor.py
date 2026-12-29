@@ -84,7 +84,8 @@ def the_mains():
               f'{len(calls)} call(s)')
 
 
-def stage(td, name, wide=None, default=None):
+def stage(td, name, wide=None, default=0.4):
+    # (a Default class as wide as the board's class Wide: one that asks more than it keeps its clearance under a ceiling)
     d = os.path.join(td, name)
     os.makedirs(d)
     src = os.path.join(d, 'in.kicad_pcb')
@@ -176,6 +177,9 @@ def left_alone(td):
     check('--net-clearances: read as given, no cap on its map',
           'Loaded per-net clearances for 2/' in log and 'capped at --clearance-ceiling' not in log, log[-300:])
     check('...and the class still lands at the pinned ceiling', got.get('Wide') == 0.1, got)
+
+    got, log = route(stage(td, 'more', default=0.2), '--track-width', '0.1', '--clearance-ceiling', '0.0889')
+    check("a class that asks more than the board's ordinary nets: kept, and named", got.get('Wide') == 0.4 and 'NET CLASS Wide asks more' in log, got)
 
 
 if __name__ == '__main__':

@@ -202,7 +202,10 @@ def test_repair_planes_publishes_the_clamped_map():
         b = os.path.join(td, 'b.kicad_pcb')
         write_board(b, segments=[(5, 10, 15, 10, 0.2, 'F.Cu', 1),
                                  (5, 12, 15, 12, 0.2, 'F.Cu', 2)],
-                    classes=[{'name': 'WIDE', 'clearance': 0.5,
+                    # (a Default class as wide as the widest: a class that asks more
+                    # than it keeps its clearance under a ceiling)
+                    classes=[{'name': 'Default', 'clearance': 0.5},
+                             {'name': 'WIDE', 'clearance': 0.5,
                               'priority': 0},
                              {'name': 'MID', 'clearance': 0.25,
                               'priority': 1}],

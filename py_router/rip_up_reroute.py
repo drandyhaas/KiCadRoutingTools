@@ -815,7 +815,8 @@ def select_force_reroute_nets(pcb_data: PCBData, net_ids, overrides,
     if prot:
         keep = set(filter_rippable_names(
             [n for n, _ in cand], prot, override_patterns=overrides,
-            context="--force-reroute"))
+            context="--force-reroute",
+            known_names={net.name for net in pcb_data.nets.values()}))
     # Copper held immutable stays where it is (kicad_parser.is_immutable_copper):
     # a net carrying it can still be ripped -- a via-span step's hold on an
     # earlier step's escape (#1842) keeps the net's routes rippable -- but the

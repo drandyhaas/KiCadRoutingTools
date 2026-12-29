@@ -518,6 +518,59 @@ def lane_bar(n, m):
     return TW + CL + hw[n] + hw[m] + g / 2 * (OFFG[n] + OFFG[m])
 
 
+class Cells:
+    """THE CELLS OF A LANE'S WINDOW THAT ARE READ (`near`: its band and two steps more), by squares of 24 a side, asked
+    which of them lie near many straights at once. Each straight was asked of every cell in its box, and beside a lane
+    that crosses the board run the others' long slants, whose boxes are half the board: more than half of the time a
+    bus of 69 lanes took to come onto the grid. `own`: each cell's distance from the lane's own line"""
+
+    def __init__(self, near, xs, ys, own):
+        i, j = np.nonzero(near)
+        sq = i // 24 * (near.shape[1] // 24 + 1) + j // 24
+        o = np.argsort(sq, kind='stable')
+        self.i, self.j, self.x0, self.y0 = i[o], j[o], xs[0], ys[0]
+        self.x, self.y, self.own = xs[self.i], ys[self.j], own[self.i, self.j]
+        self.at = np.flatnonzero(np.diff(sq[o], prepend=-1))                                    # where a square's cells begin
+        self.n = np.diff(self.at, append=len(o))
+        lo, hi = (np.stack([f.reduceat(v, self.at) for v in (self.x, self.y)]) for f in (np.minimum, np.maximum))
+        self.mid, self.r = (lo + hi) / 2, np.hypot(*(hi - lo)) / 2
+        self.far = np.maximum.reduceat(self.own, self.at)
+
+    def mark(self, arr, its, share=False, ox=0.0, oy=0.0):
+        """marks in `arr` the cells whose point, moved by (ox, oy), lies within its bar of one of the straights `its`
+        [(end, end, bar)] (a point: a straight with both ends there). `share`: the cells that stand nearer to it than
+        the bar more than they stand from the lane's own line, in its box grown by the bar and the band -- the share of
+        the lane it is of"""
+        if not its or not len(self.i):
+            return
+        px, py, qx, qy, bar = np.array([(p_[0], p_[1], q_[0], q_[1], b_) for p_, q_, b_ in its], float).T
+        vx, vy = qx - px, qy - py
+        L2 = vx * vx + vy * vy
+        L2[L2 <= 1e-18] = np.inf
+
+        def dist(k, x, y):
+            t = np.clip(((x - px[k]) * vx[k] + (y - py[k]) * vy[k]) / L2[k], 0.0, 1.0)
+            return np.hypot(x - (px[k] + t * vx[k]), y - (py[k] + t * vy[k]))
+        # which straight can reach into which square, then those squares' cells, a million at a time
+        k_ = np.arange(len(its))[:, None]
+        k, sq = np.nonzero(dist(k_, self.mid[0] + ox, self.mid[1] + oy) <= bar[k_] + self.r + (self.far if share else 0.0) + 2 * EPS)
+        if share:
+            r_ = bar + BAND
+            i0, i1 = np.floor((np.minimum(px, qx) - r_ - ox - self.x0) / g), np.ceil((np.maximum(px, qx) + r_ - ox - self.x0) / g)
+            j0, j1 = np.floor((np.minimum(py, qy) - r_ - oy - self.y0) / g), np.ceil((np.maximum(py, qy) + r_ - oy - self.y0) / g)
+        upto = np.cumsum(self.n[sq])
+        for a_ in range(0, int(upto[-1]) if len(upto) else 0, 1 << 20):
+            w = slice(*np.searchsorted(upto, (a_, a_ + (1 << 20)), side='right'))
+            m = self.n[sq[w]]
+            kk, c = np.repeat(k[w], m), np.arange(m.sum()) + np.repeat(self.at[sq[w]] - (np.cumsum(m) - m), m)
+            d, i, j = dist(kk, self.x[c] + ox, self.y[c] + oy), self.i[c], self.j[c]
+            if share:
+                hit = (d - self.own[c] < bar[kk] - EPS) & (i0[kk] <= i) & (i <= i1[kk]) & (j0[kk] <= j) & (j <= j1[kk])
+            else:
+                hit = d < bar[kk] + EPS
+            arr[i[hit], j[hit]] = True
+
+
 def build(n, neck=False):
     """lane n's search window: band cells, their distance from the smooth line and arc position, the forbidden
     cells per layer for its centre, the cells where its via clears, the soft price of lanes not yet placed"""
@@ -562,6 +615,7 @@ def build(n, neck=False):
                 tol[w][better] = _pairs.stair_spread(cfg, b_[0] - a_[0], b_[1] - a_[1]) / 2 + g
         s0 += L_
     band = dist <= BAND
+    near = Cells(dist <= R_, xs, ys, dist)
     bad = {L: np.zeros(X.shape, bool) for L in cfg.layers}
 
     def mark(arr, bb, bar, dfun, ox=0.0, oy=0.0):
@@ -569,13 +623,6 @@ def build(n, neck=False):
         w = window(bb, bar, ox, oy)
         if w is not None:
             arr[w] |= dfun(X[w] + ox, Y[w] + oy) < bar + EPS
-
-    def share(arr, bar, dfun, bb, ox=0.0, oy=0.0):
-        """the cells whose point (x + ox, y + oy) stands nearer an unplaced lane's smooth copper than bar more than
-        the cell stands from n's own line: that lane's share"""
-        w = window(bb, bar + BAND, ox, oy)
-        if w is not None:
-            arr[w] |= (dfun(X[w] + ox, Y[w] + oy) - dist[w]) < bar - EPS
 
     seg_d = lambda p_, q_: (lambda Xs, Ys: seg_pts_dist(p_, q_, Xs, Ys))
     pt_d = lambda x_, y_: (lambda Xs, Ys: np.hypot(Xs - x_, Ys - y_))
@@ -621,24 +668,18 @@ def build(n, neck=False):
                 mark(bad[L], (gx - ex_, gy - ey_, gx + ex_, gy + ey_), leg_bar + more_,
                      (lambda gx, gy, hx, hy, cr, tl_: lambda Xs, Ys: _pairs.pad_distance(
                          *_pairs.into_pad(Xs - gx, Ys - gy, tl_), hx, hy, cr))(gx, gy, hx, hy, cr, tl_))
-            for s_ in segs_:
-                if s_.net_id in own_n or s_.layer != L:
-                    continue
-                p_, q_ = (s_.start_x, s_.start_y), (s_.end_x, s_.end_y)
-                mark(bad[L], box(p_, q_), leg_bar + s_.width / 2, seg_d(p_, q_))
-            for v_ in vias_:
-                if v_.net_id not in own_n:
-                    mark(bad[L], (v_.x, v_.y, v_.x, v_.y), leg_bar + v_.size / 2, pt_d(v_.x, v_.y))
+            near.mark(bad[L], [((s_.start_x, s_.start_y), (s_.end_x, s_.end_y), leg_bar + s_.width / 2) for s_ in segs_ if s_.net_id not in own_n and s_.layer == L]
+                      + [((v_.x, v_.y),) * 2 + (leg_bar + v_.size / 2,) for v_ in vias_ if v_.net_id not in own_n])
     snap_('static legs')
     # placed copper: a single lane's centreline; a pair's two LEGS (its corners' mitres are wider than its pitch); every
     # placed via as its barrels (a pair's two, across the way it arrived)
     placed = [(e_[0], e_[1], e_[2], e_[3], hw[e_[0]], OFFG[e_[0]]) for e_ in PLACED if e_[0] not in prs] + \
              [(e_[0], e_[1], e_[2], e_[3], 0.0, 0 if e_ in EXACT else 1) for e_ in LEGS]
-    for (m, L, p_, q_, hm, om) in placed:
-        mark(bad[L], box(p_, q_), TW + CL + hw[n] + hm + g / 2 * (OFFG[n] + om), seg_d(p_, q_))
-    # a placed via keeps n's track cells out of its RING (pairs.via_ring), and here as far again as it stands off its
-    # grid point; a pair's centreline by the pair's -- the flat clearance left 0.300 where the router blocks to 0.306 (8 singles
-    # refused) and 0.450 where it blocks a pair to 0.456 (SDQS0 behind SDQ4's via)
+    for L in bad:
+        near.mark(bad[L], [(p_, q_, TW + CL + hw[n] + hm + g / 2 * (OFFG[n] + om)) for (_m, L_, p_, q_, hm, om) in placed if L_ == L])
+    # a placed via keeps n's track cells out of its RING, about its own centre (pairs.via_ring); a pair's centreline by
+    # the pair's -- the flat clearance left 0.300 where the router blocks to 0.306 (8 singles refused) and 0.450 where it
+    # blocks a pair to 0.456 (SDQS0 behind SDQ4's via)
     snap_('placed')
     if PV is not None:
         # (two kinds of nets spaced pair by pair: the placed lanes and the board's static tracks of another kind a
@@ -673,18 +714,11 @@ def build(n, neck=False):
     # looks further out, refused the dive (K51 SDQS1: SDQ0's B line 0.400 from a tested cell where it asks 0.427). A
     # pair by its legs, its own half pitch off its centreline: a pair laid after another's dive left its leg 0.485 from
     # a tested cell where the router asks 0.535, and the dive was refused
-    for (m, tx_, ty_) in PDIVE:
-        if m == n:
-            continue
-        for L in bad:
-            mark(bad[L], (tx_, ty_, tx_, ty_), VR + TW / 2 + CL + HALF + hw[n] + g / 2 * (1 + OFFG[n]), pt_d(tx_, ty_))
+    rings = [((tx_, ty_), (tx_, ty_), VR + TW / 2 + CL + HALF + hw[n] + g / 2 * (1 + OFFG[n])) for (m, tx_, ty_) in PDIVE if m != n]
     for (m, bx_, by_) in PVIAS:
-        rx, ry = round(bx_ / g) * g, round(by_ / g) * g
-        for L in bad:
-            mark(bad[L], (rx, ry, rx, ry), ring_n + math.hypot(bx_ - rx, by_ - ry), pt_d(rx, ry))
-            # ...and about the barrel itself, as the audit measures it (plan_audit.check_dives): a barrel leaning off
-            # its grid point toward a track passes the router's ring round the point and fails the audit's round it
-            mark(bad[L], (bx_, by_, bx_, by_), ring_n + math.hypot(bx_ - rx, by_ - ry), pt_d(bx_, by_))
+        rings.append(((bx_, by_), (bx_, by_), ring_n))
+    for L in bad:
+        near.mark(bad[L], rings)
     # the lanes not yet placed keep their SHARE of every gap: a cell is n's only where its distance to the neighbour's
     # smooth line exceeds its distance to n's own by the bar (the smooth plan stands its lines a bar and a grid step
     # apart, so each share holds at least one grid row). Left to a soft price, SDQ6 and SDQ7 drifted to 0.225 of
@@ -696,48 +730,32 @@ def build(n, neck=False):
     # beside the row only cost it a jog
     unplaced_v = unplaced + ([m for m in M if m != n and m not in res['lanes'] and m not in prs]
                              if PAIRS_ONLY and SINGLES_ROOM[0] else [])
-    for m in unplaced:
-        Pm, Lm = LANE[m]['pts'], LANE[m]['lays']
-        for (p_, q_), L in zip(zip(Pm, Pm[1:]), Lm):
-            share(bad[L], lane_bar(n, m), seg_d(p_, q_), box(p_, q_))
-        for (bx_, by_) in LANE[m]['barrels']:
-            for L in bad:
-                share(bad[L], ring_n + g / 2 * OFFG[m], pt_d(bx_, by_), (bx_, by_, bx_, by_))
+    for L in bad:
+        near.mark(bad[L], [(p_, q_, lane_bar(n, m)) for m in unplaced for p_, q_, L_ in zip(LANE[m]['pts'], LANE[m]['pts'][1:], LANE[m]['lays']) if L_ == L]
+                  + [(b_, b_, ring_n + g / 2 * OFFG[m]) for m in unplaced for b_ in LANE[m]['barrels']], share=True)
 
     def vfield(ox, oy):
         """the cells where a barrel of n's via at (x + ox, y + oy) does not clear the lanes: placed copper and
         barrels, and the unplaced lanes' shares (a via is wider than its track, and one slid along the line
         out of the room the plan gave it takes the neighbour's row: SDQ14's via, 0.053 on, closed SDQ12)"""
         vb = np.zeros(X.shape, bool)
-        # a via stands outside the RING of every other lane's track (pairs.via_ring about the grid point the via
-        # rounds to: the single's round a single's line, the pair's round a pair's centreline) -- whichever routes
-        # later meets it that way; a barrel off the grid by its own offset (a ring round the rounded point is met a
-        # barrel's offset beyond the barrel, as the audit bars it: twice held 6-16 um more);
+        # a via stands outside the RING of every other lane's track (pairs.via_ring about its own centre: the single's
+        # round a single's line, the pair's round a pair's centreline) -- whichever routes later meets it that way;
         # a placed piece OFF the grid (a join onto an off-grid terminal) half a step more, as the audit bars it
-        boff = math.hypot(ox - round(ox / g) * g, oy - round(oy / g) * g)
-        for (m, L, p_, q_) in PLACED:
-            mark(vb, box(p_, q_), (RING_PAIR if m in prs else RING) + boff + (0 if on_grid(p_, q_) else g / 2),
-                 seg_d(p_, q_), ox, oy)
+        its = [(p_, q_, (RING_PAIR if m in prs else RING) + (0 if on_grid(p_, q_) else g / 2)) for (m, _L, p_, q_) in PLACED]
         # ...and a placed pair's COPPER, each leg a track (its body's legs, its end legs, its crossover's): where its
         # tips stand wider than its pitch its end legs leave its centreline's ring, and the router keeps a via a
         # track's ring from them -- the audit's bar, which read the centreline alone, left them a track's bar
-        for (m, L, p_, q_) in LEGS:
-            mark(vb, box(p_, q_), RING + boff + (0 if on_grid(p_, q_) else g / 2), seg_d(p_, q_), ox, oy)
-        for (m, bx_, by_) in PVIAS:
-            mark(vb, (bx_, by_, bx_, by_), VVB + g / 2 * (OFFG[n] + (0 if (m, bx_, by_) in EXACT else OFFG[m])),
-                 pt_d(bx_, by_), ox, oy)
+        its += [(p_, q_, RING + (0 if on_grid(p_, q_) else g / 2)) for (_m, _L, p_, q_) in LEGS]
+        its += [((bx_, by_), (bx_, by_), VVB + g / 2 * (OFFG[n] + (0 if (m, bx_, by_) in EXACT else OFFG[m]))) for (m, bx_, by_) in PVIAS]
         # ...and a via off the cells the pair router tests a placed pair's dive at, as it prices a via there (a pair's
         # barrels too)
-        for (m, tx_, ty_) in PDIVE:
-            if m != n:
-                mark(vb, (tx_, ty_, tx_, ty_), 2 * VR + CL + g / 2, pt_d(tx_, ty_), ox, oy)
-        for m in unplaced_v:
-            Pm = LANE[m]['pts']
-            for p_, q_ in zip(Pm, Pm[1:]):
-                share(vb, (RING_PAIR if m in prs else RING) + boff, seg_d(p_, q_), box(p_, q_), ox, oy)
-            for (bx_, by_) in LANE[m]['barrels']:
-                share(vb, VVB + g / 2 * (OFFG[n] + OFFG[m]), pt_d(bx_, by_), (bx_, by_, bx_, by_), ox, oy)
+        its += [((tx_, ty_), (tx_, ty_), 2 * VR + CL + g / 2) for (m, tx_, ty_) in PDIVE if m != n]
+        near.mark(vb, its, False, ox, oy)
+        near.mark(vb, [(p_, q_, RING_PAIR if m in prs else RING) for m in unplaced_v for p_, q_ in zip(LANE[m]['pts'], LANE[m]['pts'][1:])]
+                  + [(b_, b_, VVB + g / 2 * (OFFG[n] + OFFG[m])) for m in unplaced_v for b_ in LANE[m]['barrels']], True, ox, oy)
         return vb
+
     def pfield(ox, oy):
         """the pair router's own test of a dive against the other lanes, at one of the three cells it checks (the
         centre, and SPC cells either way along the heading's integer perpendicular): on the pair's map, where every
@@ -749,21 +767,10 @@ def build(n, neck=False):
         pb = np.zeros(X.shape, bool)
         R_LINE = VR + TW / 2 + CL + HALF
         R_VIA = 2 * VR + CL
-        for (m, L, p_, q_) in PLACED:
-            if m not in prs:
-                mark(pb, box(p_, q_), R_LINE, seg_d(p_, q_), ox, oy)
-        for (m, L, p_, q_) in LEGS:
-            mark(pb, box(p_, q_), R_LINE, seg_d(p_, q_), ox, oy)
-        for m, v_ in res['lanes'].items():
-            for (vx_, vy_) in v_['vias']:
-                mark(pb, (vx_, vy_, vx_, vy_), R_VIA + math.hypot(vx_ - round(vx_ / g) * g, vy_ - round(vy_ / g) * g),
-                     pt_d(vx_, vy_), ox, oy)
-        for m in unplaced_v:
-            Pm = LANE[m]['pts']
-            for p_, q_ in zip(Pm, Pm[1:]):
-                share(pb, R_LINE + hw[m] + g / 2 * OFFG[m], seg_d(p_, q_), box(p_, q_), ox, oy)
-            for (vx_, vy_) in LANE[m]['vias']:
-                share(pb, R_VIA + g / 2, pt_d(vx_, vy_), (vx_, vy_, vx_, vy_), ox, oy)
+        near.mark(pb, [(p_, q_, R_LINE) for (m, _L, p_, q_) in PLACED if m not in prs] + [(p_, q_, R_LINE) for (_m, _L, p_, q_) in LEGS]
+                  + [(v_, v_, R_VIA + math.hypot(v_[0] - round(v_[0] / g) * g, v_[1] - round(v_[1] / g) * g)) for l_ in res['lanes'].values() for v_ in l_['vias']], False, ox, oy)
+        near.mark(pb, [(p_, q_, R_LINE + hw[m] + g / 2 * OFFG[m]) for m in unplaced_v for p_, q_ in zip(LANE[m]['pts'], LANE[m]['pts'][1:])]
+                  + [(v_, v_, R_VIA + g / 2) for m in unplaced_v for v_ in LANE[m]['vias']], True, ox, oy)
         return pb
     if n in prs:
         # a pair dives as two barrels across the way it ARRIVES (as the audit draws them): one field per axis; and
@@ -790,16 +797,8 @@ def build(n, neck=False):
                 mark(sb, (gx - ex_, gy - ey_, gx + ex_, gy + ey_), need_s,
                      (lambda gx, gy, hx, hy, cr, tl_: lambda Xs, Ys: _pairs.pad_distance(
                          *_pairs.into_pad(Xs - gx, Ys - gy, tl_), hx, hy, cr))(gx, gy, hx, hy, cr, tl_), ox, oy)
-            for s_ in segs_:
-                if s_.net_id in own_n:
-                    continue
-                p_, q_ = (s_.start_x, s_.start_y), (s_.end_x, s_.end_y)
-                mark(sb, box(p_, q_), need_s + s_.width / 2, seg_d(p_, q_), ox, oy)
-            for v_ in vias_:
-                if v_.net_id in own_n:
-                    continue
-                mark(sb, (v_.x, v_.y, v_.x, v_.y),
-                     max(VR + v_.size / 2 + CL, cfg.via_drill / 2 + v_.drill / 2 + h2h) + g / 2, pt_d(v_.x, v_.y), ox, oy)
+            near.mark(sb, [((s_.start_x, s_.start_y), (s_.end_x, s_.end_y), need_s + s_.width / 2) for s_ in segs_ if s_.net_id not in own_n]
+                      + [((v_.x, v_.y), (v_.x, v_.y), max(VR + v_.size / 2 + CL, cfg.via_drill / 2 + v_.drill / 2 + h2h) + g / 2) for v_ in vias_ if v_.net_id not in own_n], False, ox, oy)
             return sb
         vbad = []
         P0 = pfield(0.0, 0.0)
@@ -828,27 +827,20 @@ def build(n, neck=False):
     soft = None
     if n in prs and PAIRS_ONLY:
         soft = {L: np.zeros(X.shape, bool) for L in bad}
-        for m in [m for m in M if m != n and m not in prs and m not in res['lanes']]:
-            Pm, Lm = LANE[m]['pts'], LANE[m]['lays']
-            for (p_, q_), L in zip(zip(Pm, Pm[1:]), Lm):
-                share(soft[L], lane_bar(n, m), seg_d(p_, q_), box(p_, q_))
-                # ...and near a place a single was short of room round the pairs laid before, its smooth line's room
-                # is the pair's to keep off, hard: the room it had in the smooth plan (K21: SDQS0's staircase riser
-                # stood by C12's corner, and SRAS between them had 0.17 where it needs 0.18)
-                if KEEP and min(math.hypot(kx - c_[0], ky - c_[1]) for (kx, ky) in KEEP for c_ in (p_, q_)) \
-                        < 3 * bd.LANE_MIN + math.hypot(q_[0] - p_[0], q_[1] - p_[1]):
-                    mark(bad[L], box(p_, q_), lane_bar(n, m), seg_d(p_, q_))
+        singles = [m for m in M if m != n and m not in prs and m not in res['lanes']]
+        for L in soft:
+            lines = [(p_, q_, lane_bar(n, m)) for m in singles for p_, q_, L_ in zip(LANE[m]['pts'], LANE[m]['pts'][1:], LANE[m]['lays']) if L_ == L]
             # ...and its planned vias on EVERY layer, as a via ring holds a pair's centreline off them: a barrel
             # spans the board, and a share on its line's layers alone left a pair on a third free to lean on it
             # (K32: TX_D1 laid on In1 0.07 nearer CTRL_OUT4's F-to-In2 via than the plan, and CTRL_OUT4 had no path)
-            for (bx_, by_) in LANE[m]['barrels']:
-                for L in soft:
-                    share(soft[L], ring_n, pt_d(bx_, by_), (bx_, by_, bx_, by_))
-                # ...and near a kept place hard, on every layer, as the single's line is on its own: the via's room
-                # in the smooth plan (a share alone was a price the pair paid again)
-                if KEEP and min(math.hypot(kx - bx_, ky - by_) for (kx, ky) in KEEP) < 3 * bd.LANE_MIN:
-                    for L in bad:
-                        mark(bad[L], (bx_, by_, bx_, by_), ring_n, pt_d(bx_, by_))
+            rings = [(b_, b_, ring_n) for m in singles for b_ in LANE[m]['barrels']]
+            near.mark(soft[L], lines + rings, share=True)
+            # ...and near a place a single was short of room round the pairs laid before, its smooth line's room is the
+            # pair's to keep off, hard: the room it had in the smooth plan (a pair's staircase riser stood by a part's
+            # corner, and the single between them had 0.17 where it needs 0.18), and the room of its vias there on every
+            # layer (a share alone was a price the pair paid again)
+            near.mark(bad[L], [(p_, q_, b_) for p_, q_, b_ in lines + rings if KEEP and min(math.hypot(kx - c_[0], ky - c_[1]) for (kx, ky) in KEEP for c_ in (p_, q_))
+                               < 3 * bd.LANE_MIN + math.hypot(q_[0] - p_[0], q_[1] - p_[1])])
     snap_('shares')
     return dict(i0=i0, j0=j0, xs=xs, ys=ys, dist=dist, arc=arc, band=band, bad=bad, vbad=vbad, xroom=xroom, soft=soft,
                 tol=tol, stages=stages_)

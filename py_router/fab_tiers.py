@@ -247,7 +247,7 @@ _OWN_RULES = None
 OWN_RULES_KEY = 'own_rules'
 
 # The per-run LEDGER: what went below a requested size, where, and by how much.
-_LEDGER = {'narrowed': [], 'fab_tier': [], 'ceiling_lowered': {}, 'not_the_edge': set()}
+_LEDGER = {'narrowed': [], 'fab_tier': [], 'ceiling_lowered': {}, 'classes_kept': set(), 'not_the_edge': set()}
 
 
 def set_default_fab_tier(tier, overrides=None):
@@ -494,6 +494,58 @@ def _default_class_value(proj, key):
 def project_default_class_clearance(proj):
     """The Default net class's clearance in a .kicad_pro dict, or None."""
     return _default_class_value(proj, 'clearance')
+
+
+#: What the board asks of its ordinary nets (mm), under ``kicad_routing_tools``:
+#: noted by the first writer that lowers a net class.
+ORDINARY_KEY = 'ordinary_clearance'
+
+
+def noted_ordinary_clearance(records):
+    """The `ORDINARY_KEY` of a board's records (a project's
+    ``kicad_routing_tools``, the live board's namespace), or None"""
+    v = (records or {}).get(ORDINARY_KEY)
+    return float(v) if isinstance(v, (int, float)) and v > 0 else None
+
+
+def ordinary_clearance(proj, asked=()):
+    """The clearance (mm) a board asks of its ordinary nets: the one noted before
+    a step lowered it, else its Default net class's, or, where that is more, what
+    more than half of its nets to be routed are ``asked`` (mm each, by their
+    classes): a board with nearly every net in one class has its ordinary
+    clearance there. None where the Default class declares none.
+    `list_nets.board_ordinary_clearance` reads it off a board file."""
+    noted = noted_ordinary_clearance((proj or {}).get('kicad_routing_tools'))
+    own = project_default_class_clearance(proj)
+    if noted is not None or own is None:
+        return noted
+    asked = sorted(asked, reverse=True)
+    return max(own, asked[len(asked) // 2]) if asked else own
+
+
+#: A net class asks more where it asks over a tenth more. What is less is mils
+#: rounded (0.1524 for 0.15, 0.127 for 0.125) or a hair finer than a gap is etched
+#: to, and holding 64 lanes to it cost a board a third more vias.
+MORE = 1.1
+#: How the name of a class begins that is a statement whatever its number: the
+#: one a net's voltage asks (high_voltage.py).
+STATED = 'high voltage '
+
+
+def asks_more(value, ordinary, name=''):
+    """Whether a net class of that ``value``, a clearance or a width, asks MORE
+    (`MORE`) than the board does of its ordinary nets: the one place that says
+    which net classes count, a width beside the Default class's, a clearance
+    beside `ordinary_clearance`. That is a wish, and boards are routed
+    below it, their designers' own too. A class that asks more is a statement about
+    its nets, a high voltage, a power input, an antenna feed:
+    ``--clearance-ceiling`` does not cap it, and no writeback lowers it. (Counted
+    over designers' own routed boards: they keep 83 of 114 classes that hold less
+    than a quarter of a board's nets, and of the four boards that ask it of most
+    of their nets one does, a sparse one.) A class whose ``name`` says a high
+    voltage is one too where it asks less than the ordinary nets do: 0.13 mm are
+    asked of 45 V, whatever the wish."""
+    return value is not None and (str(name).startswith(STATED) or ordinary is not None and float(value) > MORE * float(ordinary) + 1e-6)
 
 
 def graded_default_clearance(min_clearance, default_class_clearance):
@@ -1304,7 +1356,7 @@ _PARAM_FLOOR_KEY = {
     # board because only --track-width was enforced).
     'min_track_width': 'track_width',
     'clearance': 'clearance',
-    # What it caps every net class at, in the map and in the writeback (#1691),
+    # What it caps the net classes at, in the map and in the writeback (#1691),
     # so it holds the floor the Default class holds.
     'clearance_ceiling': 'clearance',
     'via_size': 'via_diameter',
@@ -1516,6 +1568,9 @@ def enforce_fab_floors(copper_layer_count, tier=None, overrides=None,
         if line:
             say(line)
             pinned['via_size'] = pair.size
+    if announce and 'clearance' in pinned and _VIA_HOLE_CLEARANCE:
+        # (what a hole asks of its ring goes by the clearance the run keeps, the raised one: a prediction changes nothing)
+        set_via_hole_clearance(_VIA_HOLE_CLEARANCE[0], pinned['clearance'])
     return pinned
 
 
@@ -1693,6 +1748,7 @@ def reset_ledger():
     _LEDGER['narrowed'] = []
     _LEDGER['fab_tier'] = []
     _LEDGER['ceiling_lowered'] = {}
+    _LEDGER['classes_kept'] = set()
     _LEDGER['not_the_edge'] = set()
     _escalation_warned.clear()
     _escalation_lever_said.clear()
@@ -1733,10 +1789,13 @@ def _class_names_for(net_ids, net_names, board_path):
 
 
 def cap_net_clearances(net_clearances, ceiling, *, net_names=None, class_of=None,
-                       board_path=None, tool=''):
+                       board_path=None, tool='', ordinary=None):
     """``{net_id: min(class clearance, ceiling)}`` -- what `--clearance-ceiling`
     (the GUI's Clearance ceiling box) does to the net-class map, the #530
-    contract -- and DISCLOSE it (#1561): every class the cap lowers by more
+    contract, but for the classes that ask more than the board does of its ordinary
+    nets (`asks_more`; ``ordinary``: that clearance, else read from
+    ``board_path``), which keep theirs and are named -- and DISCLOSE
+    it (#1561): every class the cap lowers by more
     than ``CEILING_LOWER_RATIO`` is named once per run on the console and in
     ``escalation_summary()['ceiling_lowered_classes']`` (JSON_SUMMARY
     ``design_rules``): the class, its clearance, the capped value and the nets
@@ -1753,9 +1812,16 @@ def cap_net_clearances(net_clearances, ceiling, *, net_names=None, class_of=None
     class cannot be named is grouped by its clearance."""
     if not net_clearances or ceiling is None:
         return net_clearances
-    capped = {nid: min(c, ceiling) for nid, c in net_clearances.items()}
+    if ordinary is None and board_path:
+        from list_nets import board_ordinary_clearance
+        ordinary = board_ordinary_clearance(board_path)
+    names = _classes_of(net_clearances, dict(net_names or {}), class_of, board_path) if _any_stated(class_of, board_path) else {}
+    kept = {nid for nid, c in net_clearances.items() if c > ceiling + 1e-9 and asks_more(c, ordinary, names.get(nid) or '')}
+    capped = {nid: c if nid in kept else min(c, ceiling) for nid, c in net_clearances.items()}
     low = [nid for nid, c in net_clearances.items()
-           if ceiling > 0 and c / ceiling > CEILING_LOWER_RATIO + 1e-9]
+           if ceiling > 0 and nid not in kept and c / ceiling > CEILING_LOWER_RATIO + 1e-9]
+    if kept:
+        _say_kept({nid: net_clearances[nid] for nid in kept}, ordinary, ceiling, dict(net_names or {}), class_of, board_path, tool)
     if not low:
         return capped
     names = dict(net_names or {})
@@ -1802,6 +1868,39 @@ def cap_net_clearances(net_clearances, ceiling, *, net_names=None, class_of=None
                   f"hold belongs in a .kicad_dru rule, which the ceiling never "
                   f"lowers (#1561)")
     return capped
+
+
+def _classes_of(net_ids, names, class_of, board_path):
+    """{net_id: its net class} by CLASS_OF (net_id or name -> class), else by the board's project"""
+    cls = {nid: (class_of or {}).get(nid, (class_of or {}).get(names.get(nid))) for nid in net_ids}
+    cls.update(_class_names_for([nid for nid, c in cls.items() if c is None], names, board_path))
+    return cls
+
+
+def _any_stated(class_of, board_path):
+    """Is there a net class whose name says a high voltage (`STATED`)?"""
+    if any(str(c).startswith(STATED) for c in (class_of or {}).values()):
+        return True
+    if not board_path:
+        return False
+    try:
+        from list_nets import read_design_rules
+        return any(str(c).startswith(STATED) for c in read_design_rules(board_path).get('classes') or ())
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
+def _say_kept(kept, ordinary, ceiling, names, class_of, board_path, tool):
+    """Name each class that keeps its clearance under a ceiling (`asks_more`), once a run."""
+    cls = _classes_of(kept, names, class_of, board_path)
+    groups = {}
+    for nid, c in kept.items():
+        groups.setdefault((cls.get(nid) or '?', round(float(c), 6)), []).append(names.get(nid) or str(nid))
+    for (cname, value), nets in sorted(groups.items()):
+        if (cname, value) not in _LEDGER['classes_kept']:
+            _LEDGER['classes_kept'].add((cname, value))
+            print(f"  {tool + ': ' if tool else ''}NET CLASS {cname} " + (f"asks more than the board does of its ordinary nets ({value:g} mm for {ordinary:g})"
+                  if asks_more(value, ordinary) else f"asks {value:g} mm") + f": its {len(nets)} net(s) keep it under the ceiling of {ceiling:g} mm")
 
 
 def ceiling_lowered_classes():
@@ -2325,9 +2424,11 @@ def add_fab_tier_args(parser, *, include_escalation=True):
                  "descent is counted in JSON_SUMMARY design_rules.")
         parser.add_argument(
             '--clearance-ceiling', type=float, default=None, metavar='MM',
-            help="Cap EVERY net class (Default included) at this copper clearance for "
-                 "the run and clamp the output project's classes down to it -- the "
-                 "'stock net classes are aspirational' workflow. This is what "
+            help="Cap the Default net class, and every class that asks no more than the board's ordinary nets, "
+                 "at this copper clearance for the run and clamp the output project's "
+                 "classes down to it -- the 'stock net classes are aspirational' "
+                 "workflow. A class that asks MORE than the board does of its ordinary "
+                 "nets (a high voltage, a power input) keeps its clearance. This is what "
                  "--clearance used to do implicitly (#439); --clearance now sets only "
                  "the Default class for the run and honours the other classes, as "
                  "KiCad does.")
@@ -2438,8 +2539,8 @@ def apply_clearance_ceiling(args, tool=''):
     cur = getattr(args, 'clearance', None)
     # #1529: both fanouts space their escape at the classes and write each at
     # min(class, ceiling), as route.py does.
-    classes = ("each net class is capped at min(class, ceiling) in the run and "
-               "the output project")
+    classes = ("each net class that asks no more than the board's ordinary nets is capped at "
+               "min(class, ceiling) in the run and the output project")
     if cur is None or ceiling < cur:
         args.clearance = ceiling
         print(f"  {label}--clearance-ceiling {ceiling}: clearance capped at it "
@@ -2485,7 +2586,10 @@ def keep_board_rules(pcb_path, clearance):
     and returns the clearance held at the board's own."""
     from types import SimpleNamespace
     set_policy_from_args(SimpleNamespace(escalation='board', clearance=clearance), pcb_path)
-    return max(float(clearance), own_rule_floor('clearance'))
+    kept = max(float(clearance), own_rule_floor('clearance'))
+    if _VIA_HOLE_CLEARANCE:
+        set_via_hole_clearance(_VIA_HOLE_CLEARANCE[0], kept)      # (as enforce_fab_floors does)
+    return kept
 
 
 def policy_floors_from_args(args, pcb_path=None, announce=True):

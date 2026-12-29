@@ -10,6 +10,8 @@ import math
 
 import numpy as np
 
+from lane_ways import crossings, distinct
+
 OUT = 'out'             # (Parties.piece: nothing more to do)
 SHUT = 1e5              # (no way: dearer than any way there is -- and small enough that a sum of them loses no digit)
 NONE = SHUT / 2
@@ -29,6 +31,62 @@ def seg_near(a, b, c, d, bar):
     def turn(u, v, w):
         return (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
     return turn(a, b, c) * turn(a, b, d) < 0 and turn(c, d, a) * turn(c, d, b) < 0 or min(far(a, c, d), far(b, c, d), far(c, a, b), far(d, a, b)) < bar - 1e-9
+
+
+def near_line(A, B, c, d, bar):
+    """[n]: seg_near of each of the straight lines A[n]-B[n] and the one c-d"""
+    c, d, out = np.asarray(c, float), np.asarray(d, float), np.zeros(len(A), bool)
+    at = np.flatnonzero((np.minimum(A, B) < np.maximum(c, d) + bar + 1e-9).all(1) & (np.maximum(A, B) > np.minimum(c, d) - bar - 1e-9).all(1))
+    a, b = A[at], B[at]
+
+    def far(q, u, v):
+        x, w = q - u, v - u
+        n = (w ** 2).sum(-1)
+        t = np.clip((x * w).sum(-1) / np.where(n > 0, n, 1.0), 0.0, 1.0)
+        return np.hypot(x[..., 0] - t * w[..., 0], x[..., 1] - t * w[..., 1])
+
+    def turn(u, v, w):
+        return (v[..., 0] - u[..., 0]) * (w[..., 1] - u[..., 1]) - (v[..., 1] - u[..., 1]) * (w[..., 0] - u[..., 0])
+    off = np.minimum(np.minimum(far(a, c, d), far(b, c, d)), np.minimum(far(c, a, b), far(d, a, b))) - (bar - 1e-9)
+    hit = (off < 0) | (turn(a, b, c) * turn(a, b, d) < 0) & (turn(c, d, a) * turn(c, d, b) < 0)
+    for n in np.flatnonzero(np.abs(off) < 1e-9).tolist():           # (a last digit decides: as it is told of one)
+        hit[n] = seg_near(a[n].tolist(), b[n].tolist(), c.tolist(), d.tolist(), bar)
+    out[at[hit]] = True
+    return out
+
+
+class Crossed:
+    """WHOM EACH WAY OF A PAD CROSSES (Parties.crosses), as far as it was asked, kept from one asking of the pad to the next: a pad with lanes all round it looks at a thousand ways before it has
+    its cheapest, each time somebody near it has moved, and of a hundred parties two or three have. `till`: how many moves (Parties.moved) it knows of; `asked`: how many ways were, this time"""
+    __slots__ = ('till', 'asked', 'row', 'who', 'by', 'its', 'new')
+
+    def __init__(self, till):
+        self.till, self.asked, self.row, self.who, self.by, self.its, self.new = till, 0, {}, [], {}, np.zeros((0, 5)), []
+
+    def get(self, i):
+        """whom way i crosses, None: not asked yet"""
+        self.asked += 1
+        return self.who[self.row[i]] if i in self.row else None
+
+    def put(self, i, line, who):
+        r = self.row[i] = len(self.who)
+        self.who.append(who)
+        for o in who:
+            self.by.setdefault(o, set()).add(r)
+        self.new += [(*a, *b, r) for a, b in zip(line, line[1:])]
+        return who
+
+    def again(self, o, crossed):
+        """party o has moved: `crossed` ([n, 2], [n, 2]) -> [n]: which straight tracks cross it now"""
+        if self.new:
+            self.its, self.new = np.concatenate([self.its, np.array(self.new, float)]), []
+        now, was = set(self.its[crossed(self.its[:, :2], self.its[:, 2:4]), 4].astype(int).tolist()), self.by.pop(o, set())
+        for r in was - now:
+            self.who[r].discard(o)
+        for r in now - was:
+            self.who[r].add(o)
+        if now:
+            self.by[o] = now
 
 
 class Pad:
@@ -81,11 +139,11 @@ class Pad:
         """copper, of a track along the points `line` and a via on place v (None: none) of side s, at `to`"""
         got, none = [], np.zeros(0, np.int64)
         for S2, bars, X2, Y2 in self.cast:
-            st, sv = S2.cast(S2, bars, X2, Y2, line, [self.layer] * len(line), None, self.step) if len(line) else (none, none)
+            st, sv = S2.cast(S2, bars, X2, Y2, line, self.layer, None, self.step) if len(line) else (none, none)
             a, b = (none, none) if v is None else S2.shadow((), v) if S2 is s else S2.cast(S2, bars, X2, Y2, (), (), to)
             if len(st) or len(sv) or len(a) or len(b):
                 here = v if S2 is s else None
-                got.append((S2, ((), here, self.net, (np.union1d(st, a), np.union1d(sv, b)), b if here is None else np.setdiff1d(b, [here]))))
+                got.append((S2, ((), here, self.net, (distinct((st, a), S2.na * S2.n), distinct((sv, b), S2.n)), b if here is None else b[b != here])))
         return got
 
     def walked(self, w):
@@ -390,7 +448,7 @@ class Parties:
             # (...one on the side's edge too: no step leads in there, so `reach` has it on no other layer)
             e = np.concatenate((D[1:s.nl], np.full((1, s.n), SHUT)))
             e[-1, s.edge] = np.minimum(D[0][s.edge] + V[s.edge], SHUT)
-            e += self.join_later(t, near, np.array([s.xy(c) for c in range(s.n)], float))
+            e += self.join_later(t, near, s.points())
             r, c = divmod(int(e.argmin()), s.n)
             x = float(e[r, c])
             if x < (NONE if best is None else best[0] - 1e-12) and x + self.to_put_off(self.waits_bare(k, hung)) < (NONE if best is None else best[0] - 1e-12):
@@ -504,6 +562,42 @@ class Parties:
                     and any(seg_near(*u, *v, self.bar) for u in mine for v in ls)} | (self.ways_over(k, L, mine) if pad else set())
         return out
 
+    def remembered(self, k):
+        """Crossed of pad k, which hangs on its lane, as things stand: whoever has moved since it was asked last is asked anew of all its ways at once, where that is less than to ask each way of
+        everybody (some three ways' worth each)"""
+        had = self._crossed.get(k)
+        moved = dict.fromkeys(self.moved[had.till:]) if had is not None else ()
+        if had is None or 3 * len(moved) > had.asked:
+            had = self._crossed[k] = Crossed(0)
+        else:
+            for o in moved:
+                had.again(o, lambda A, B, o=o: self.crosses_it(k, o, A, B))
+        had.till, had.asked = len(self.moved), 0
+        return had
+
+    def crosses_it(self, k, o, A, B):
+        """[n]: whether party o as it stands is one of those that a track A[n]-B[n] of pad k, which hangs on its lane, crosses (crosses)"""
+        a, net, hit = self.others[k], self.net(k), np.zeros(len(A), bool)
+        L = a.layer
+        n, lines = self.lines[L].get(o, (net, ()))
+        if o != k and n != net:
+            for u, v in lines:
+                hit |= near_line(A, B, u, v, self.bar)
+        if o != k and self.net(o) != net:
+            for at, r in self.off_vias.get(o, ()):
+                hit |= near_line(A, B, at, at, r)
+        if o in self.lanes and self.way.get(o) is not None:
+            mine, others = o == a.lane, net not in self.nets(o)
+            ways = [self.line(o)[False][L][0]] if others and self.bus_of(o) is not None and L in self.line(o)[False] else []
+            if self.lanes[o].legs == 2 and (mine or others):
+                ways += [np.concatenate([pts[:-1], pts[1:]], 1) for pts in self.leg_ways(o, 1 - a.leg, L)] if mine and self.bus_of(o) is not None else []
+                for leg, on, p, q in self.comes_out(o, self.way[o]):
+                    if on == L and not (mine and leg == a.leg):
+                        hit |= near_line(A, B, p, q, self.bar)
+            for seg in ways:
+                hit[crossings(A, B, seg)[0]] = True
+        return hit
+
     def lines_near(self, L, mine):
         """[(party, its net, [those of its lines])]: the lines that stand on no lattice on layer L (drawn) whose boxes come nearer that of one of the lines `mine` than `bar`, the parties in the order
         they stand in -- of all others seg_near would say no. A board with four hundred pads round its two parts has nine thousand such lines on a layer, and each pad asked every one of them
@@ -523,10 +617,10 @@ class Parties:
             n = [r.shape[1] for r in rows]
             had = self._boxes[L] = who, lines, of, np.concatenate(rows, 1) if rows else np.zeros((4, 0)), np.repeat(np.arange(len(who)), n), np.concatenate([[0], np.cumsum(n, dtype=int)])
         x0, y0, x1, y1 = had[3]
-        got, bar = [], self.bar
+        got, bar = [], self.bar + 1e-6
         for a, b in mine:
-            at = np.flatnonzero((min(a[0], b[0]) - x1 < bar) & (x0 - max(a[0], b[0]) < bar))
-            got.append(at[(min(a[1], b[1]) - y1[at] < bar) & (y0[at] - max(a[1], b[1]) < bar)])
+            at = np.flatnonzero((x1 > min(a[0], b[0]) - bar) & (x0 < max(a[0], b[0]) + bar))
+            got.append(at[(y1[at] > min(a[1], b[1]) - bar) & (y0[at] < max(a[1], b[1]) + bar)])
         out = {}
         for r in np.unique(np.concatenate(got)).tolist() if got else ():
             i = int(had[4][r])
@@ -587,7 +681,7 @@ class Parties:
         which first piece, (side, [(row, c)..] from that piece's end to the via)). What the first piece puts off is asked where the choice falls on it"""
         a = self.others[k]
         for s, (near, left, far, *_turns) in a.on.items():
-            T, V, E = self.maps(s, a.num, a.net, True)
+            T, V, E = self.maps(s, a.num, a.net, True, row=s.row[a.layer])
             end = V + left + self.VIA
             end[[c for c, its in s.at_via.items() if a.net in its.values()]] -= self.VIA
             if best is not None and float((far + end).min()) >= best[0] - 1e-9:
@@ -620,6 +714,8 @@ class Parties:
         else:
             if a.layer in s.row and s.row[a.layer] < s.nl:
                 out[s.row[a.layer]] = near
+                if s.row[a.layer]:
+                    V = np.where(s.Cv > 0, s.by_row[s.row[a.layer]][1] + s.Hv, 0.0) if self.pen else V
             out = np.minimum(out, np.where(s.place(a.net), near + V + self.VIA, SHUT))
             if a.later is not None:
                 out = np.minimum(out, a.round[s])
@@ -682,7 +778,7 @@ class Parties:
             (on, T, D, E), (r, c) = maps[s], divmod(c, s.n)
             pts = s.back({int(q): 0.0 for q in np.flatnonzero(on[r] == 0.0)}, D[r], r, T, E, c)[::-1]
             return x, (), None, a.lane, None, None, int(a.index[s][r, c]), (s, pts) if len(pts) > 1 else None, (s, *pts[-1])
-        late = (SHUT,)
+        late, met = (SHUT,), self.remembered(k)
         if a.later is not None:
             on = [(float(a.round[s][c]), s.name, r, c, s) for s, (tr, v, net, *_h) in cu if net == a.net and s in a.round
                   for r, c in [q for q in tr if q[0] < s.nl] + ([(0, v)] if v is not None else [])]
@@ -693,10 +789,14 @@ class Parties:
             tip = mine and a.cast and self.on_tip(k, s.xy(c), a.cast[0][1])
             for i in a.shapes(int(a.index[s][c])) if not tip else ():
                 y = x + float(a.H[i])
-                f = self.struck(k, a.copper(i, mine)) if best is None or y < best[0] else ()
+                if best is not None and y >= best[0]:
+                    continue
+                f = met.get(i)
+                if f is None:
+                    f = met.put(i, a.track(i), self.crosses(k, (y, (), None, a.lane, None, None, i)))
                 if a.lane in f or best is not None and y + self.to_put_off(f) >= best[0]:
                     continue                    # (a pair's other leg, or where that comes out; dearer than the best already)
-                f |= self.crosses(k, (y, (), None, a.lane, None, None, i))
+                f = f | self.struck(k, a.copper(i, mine))       # (after whom its line crosses: the points its copper stands on have to be found for each way anew)
                 if a.lane in f:
                     continue
                 y += self.to_put_off(f)

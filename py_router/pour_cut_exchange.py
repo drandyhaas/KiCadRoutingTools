@@ -39,6 +39,7 @@ import copy
 import io
 import math
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -49,19 +50,22 @@ from typing import Optional
 import routing_defaults as defaults
 from routing_config import GridRouteConfig
 
+#: THE ROOM ROUTES ARE LAID AGAIN IN, past the way on every side, in tracks of the run beside one another (_tracks): a
+#: small box first, then a larger one. What gives way moves by a track's room or two, and what it meets by as much. (On
+#: twelve recorded steps 23 links stayed open with these, 31 with 16 and 40, 28 with 5 and 12 mm)
+BOX_TRACKS = (24, 60)
+# WHAT A QUESTION MAY COST. None of these says what is allowed, only how long is looked: where one is reached the piece is
+# as open as it was and the board as it was, and what a longer look might have joined is not joined
+CELLS = 1e6                # cells of a box on a layer: the larger box ends there. Where the small one holds more at half the
+                           # run's grid it is planned at the run's own, and where it does so too the way is not asked
 WAYS = 4                   # ways asked for a piece
-BOX_MM = (5.0, 12.0)       # the boxes routes are laid again in: this far past the way
-CELLS = 4e6                # ...of no more cells than this, on all layers together
-MORE = 3                   # ...with the routes the way crosses, where one of them is left with no way, those in ITS way: so
-                           # often
-DEEPER = 1                 # (where a route laid again cuts a pour, so often its neck is asked for in turn)
-DEEP_MM = 0.2              # a neck begins and ends on copper, or on fill this far inside its edge: the rest of the
-                           # fill may go with the routes laid again
+MORE = 3                   # so often those in the way of a route that is left with none are laid again too
+DEEPER = 1                 # so often the neck of a pour that a route laid again cut is asked for in turn
 PIECES = 4                 # pieces of a net tried in vain
-DEARER = 4                 # a route a way crossed in vain costs the next so many times more
-ASKS = 48                  # what one piece may cost: searches for a way and plans in a box, together
-ASKS_ALL = 120             # ...and all that are asked for at a time
-OPEN_NETS = 8              # at a step's end: with more nets open than these, none is asked for
+ASKS_ALL = 120             # searches for a way and plans in a box, together, for all that are asked for at a time
+ASKS = (10, 48)            # ...and for one piece: where they do not reach for the more of each net, the fewer first (most of
+                           # what is joined is joined with these), and the more for those left once every net was asked
+DEARER = 4                 # (a route a way crossed in vain costs the next so many times more: only the order of the ways)
 LISTED = 499               # missing links KiCad's check lists at most
 #: what a run's config keeps by net number and a net laid again needs: handed on by name, for the board asked about is
 #: parsed anew and numbers its nets itself
@@ -69,6 +73,11 @@ BY_NET = ('power_net_widths', 'net_track_widths', 'net_layer_widths', 'netclass_
           'net_priorities', 'closed_nearer', 'coplanar_net_ids')
 #: ...and what only pairs have, none of which is laid here
 OF_PAIRS = ('timed_pairs', 'coupled_pair_clearances', 'skew_graded_net_ids', 'intra_pair_tolerances', 'intra_pair_lanes')
+
+
+def _tracks(cfg, n):
+    """the room of `n` of the run's tracks beside one another, mm"""
+    return n * (cfg.track_width + cfg.clearance)
 
 
 def _seg_key(s):
@@ -200,19 +209,19 @@ def _line(s):
     return LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)])
 
 
-def _ends(clusters, islands, half, step, box=None):
+def _ends(clusters, islands, cfg, box=None):
     """where a neck may begin or end on the pieces `clusters`: [(x, y, layer)] of their pads, vias and track ends, and
-    of their fill as deep inside its edge as DEEP_MM past a track of half width `half`, on a lattice of `step`; within
-    `box` alone where one is given"""
+    of their fill, on the run's grid, so deep inside its edge that the neck stays in it where a route laid again takes a
+    track's room off that edge; within `box` alone where one is given"""
     import numpy as np
     import shapely
     from shapely.geometry import Polygon
-    out = []
+    out, step, deep = [], cfg.grid_step, cfg.track_width / 2 + _tracks(cfg, 1)
     for c in clusters:
         out += [tuple(p) for p in c.get('copper_points') or ()]
         for k in (c.get('islands') or ()) if islands else ():
             layer, poly = islands[k]
-            g = Polygon(poly).buffer(0).buffer(-(half + DEEP_MM)) if len(poly) >= 3 else None
+            g = Polygon(poly).buffer(0).buffer(-deep) if len(poly) >= 3 else None
             if g is not None and box is not None:
                 g = g.intersection(shapely.box(*box))
             if g is None or g.is_empty:
@@ -244,7 +253,7 @@ def _way_over(pcb, nid, gap, cfg, ncl, may, dearer, **how):
     from rip_restore import _conflict_sweep
     from rip_up_reroute import copper_alone
     _d, ax, ay, bx, by = gap
-    m = BOX_MM[0]
+    m = _tracks(cfg, BOX_TRACKS[0])
     x0, y0, x1, y1 = min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m
     segs, vias = list(pcb.segments), list(pcb.vias)
     lift = {}
@@ -293,14 +302,14 @@ def _beside(pcb, way, nets, reach, may):
             and (Point(o.x, o.y) if hasattr(o, 'drill') else _line(o)).distance(path) <= reach}
 
 
-def _whole_again(pcb, cfg, ncl, nets, box, goal, may, rungs):
-    """the routes of `nets` laid again in `box` round what now stands there: planned together (box_plan), a net the plan
+def _whole_again(pcb, cfg, ncl, nets, box, grid, goal, may, rungs):
+    """the routes of `nets` laid again in `box` round what now stands there: planned together at `grid` (box_plan), a net the plan
     leaves in more parts than `goal` joined by the rescue's search at the run's sizes -> (the nets in more parts than
     that: none, or those left when one of them had no way; of those the ones the plan found no way for at all)"""
     from box_plan import draw_wide, replan_in_box
     from cleanup_pipeline import run_post_route_cleanup
     from net_rescue import _net_component_info, _rejoin_parts
-    boxed = set((_quiet(replan_in_box, pcb, cfg, nets, box, ncl, may) or {}).get('boxed') or ())
+    boxed = set((_quiet(replan_in_box, pcb, cfg, nets, box, ncl, may, grid) or {}).get('boxed') or ())
     own = cfg.grid_step > defaults.RESCUE_GRID_STEP + 1e-9      # (a finer grid to ask at the run's own sizes)
     left = [n for n in sorted(nets, key=lambda n: (len(pcb.nets[n].pads), n))
             if _quiet(_net_component_info, pcb, n)[0] > goal[n]]
@@ -318,10 +327,10 @@ def _whole_again(pcb, cfg, ncl, nets, box, goal, may, rungs):
     return [], set()
 
 
-def _clear(pcb, cfg, new, rungs):
+def _clear(pcb, cfg, new, rungs, kin=None):
     """whether the items `new` keep their distance from every other net's copper on the board, a net with a way found at a
     smaller one (`rungs`: [(net id, rung config, way)]) that: KiCad's list of links, which decides, tells nothing of a
-    short"""
+    short. `kin`: {a net id: the ids that are the same net on the board} (_Board.lines)"""
     from rip_restore import _conflict_sweep
     by, at = {}, {}
     for o in new:
@@ -329,7 +338,7 @@ def _clear(pcb, cfg, new, rungs):
     for n, rung, *_way in rungs:
         if rung.clearance < at.get(n, cfg).clearance - 1e-9:
             at[n] = replace(rung, net_clearances={i: c for i, c in (rung.net_clearances or {}).items() if i != n})
-    return not any(_conflict_sweep(pcb, at.get(n, cfg), {n}, segs, vias) for n, (segs, vias) in by.items())
+    return not any(_conflict_sweep(pcb, at.get(n, cfg), {n, *(kin or {}).get(n, ())}, segs, vias) for n, (segs, vias) in by.items())
 
 
 def _take_over(out, gone, new):
@@ -361,6 +370,7 @@ class _Way:
     vias: list
     crosses: set                # the nets it cannot stand beside
     rung: tuple
+    grid: float                 # the grid they are planned at
     boxes: list                 # the two boxes routes are laid again in
     first: bool                 # it is laid as it is, and they round it
     nets: Optional[set] = None  # those laid again with it (None: nothing more to ask)
@@ -372,6 +382,7 @@ class _Asked:
     nets: set
     way: Optional[_Way]         # the way that stood there first
     box: tuple
+    grid: float
     left: set                   # those that had no way
     rungs: list                 # what the others' joins were found at
     more: Optional[set]         # who is in the way of those left (None: they have no way at all)
@@ -384,6 +395,7 @@ class _Search:
     def __init__(self, board, name, asks):
         self.board, self.pcb, self.name = board, board.pcb, name
         self.asks, self.asked, self.ways, self.plans = asks, 0, 0, 0
+        self.short = self.large = False             # (it had to stop asking; it found a way whose box holds too many cells)
         may, self.stay = board.may(), set()         # (stay: the nets found to have no way but the one they had)
         self.may = lambda o: o.net_id not in self.stay and may(o)
         self.first = list(self.pcb.segments), list(self.pcb.vias)
@@ -443,10 +455,12 @@ class _Search:
         fill, which of them) where a route laid again has cut that off and nothing else is worse)"""
         board, name = self.board, self.name
         gone, new = self.change()
-        if not _clear(self.pcb, board.cfg, new, rungs):
+        if not _clear(self.pcb, board.cfg, new, rungs, board.kin()):
             return None, None
         text = board.written(gone, new)
         staged = _stage(board.file, board.tmpdir, text)
+        if not board.lines_hold(staged, gone + new):
+            return None, None
         after, before = _links(staged, board.src), board.links
         if after is None or after[name] > before[name]:
             return None, None
@@ -467,6 +481,7 @@ class _Search:
         try:
             return self._join(*question)
         except _Spent:
+            self.short = True
             _put(self.pcb, *self.first)
             return None
 
@@ -477,15 +492,16 @@ class _Search:
         board, pcb = self.board, self.pcb
         nid, neck = board.ids[name], name in board.poured
         cfg = board.thin(name) if neck else board.cfg
-        half, step = cfg.track_width / 2, cfg.grid_step
         # (from copper to copper. In the fill only where the rest of the net has no copper near)
-        a = _ends([piece], (), half, step)
-        xs, ys, r = [p[0] for p in a], [p[1] for p in a], BOX_MM[-1]
+        a = _ends([piece], (), cfg)
+        xs, ys, r = [p[0] for p in a], [p[1] for p in a], _tracks(board.cfg, BOX_TRACKS[1])
         rest, near_it = [c for c in pieces if c is not piece], (min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r)
-        b = _ends(rest, (), half, step, near_it if neck else None) or _ends(rest, islands, half, step, near_it)
+        b = _ends(rest, (), cfg, near_it if neck else None) or _ends(rest, islands, cfg, near_it)
         if not b:
             return None
         gap, dearer, ways, asked = _gap(a, b), Counter(), [], []
+        if board.lines and not board.line_near(gap):
+            return None                             # (asked before with the lines where they are)
         start = list(pcb.segments), list(pcb.vias)
         for turn in range(2 + MORE if deeper else 2):
             for k in range(WAYS):
@@ -525,10 +541,11 @@ class _Search:
             return None
         boxes = self.boxes(got)
         if boxes is None:
+            self.large = True
             return None
         dearer.update(got[2])
         self.ways += 1
-        return _Way(*got, boxes, neck or nid not in self.board.plain, set(got[2]))
+        return _Way(*got, *boxes, neck or nid not in self.board.plain, set(got[2]))
 
     def laid_again(self, way, turn, start, nid, asked):
         """the nets of `way` laid again in its box, with the board as they leave it -> the question's record, one of `asked`:
@@ -536,15 +553,15 @@ class _Search:
         box = way.boxes[turn > 0]
         while True:
             for q in asked:
-                if q.nets == way.nets and q.way is (way if way.first else None) \
-                        and max(abs(u - v) for u, v in zip(box, q.box)) < BOX_MM[0] / 2:
+                if q.nets == way.nets and q.way is (way if way.first else None) and q.grid <= way.grid \
+                        and max(abs(u - v) for u, v in zip(box, q.box)) < _tracks(self.board.cfg, BOX_TRACKS[0]) / 2:
                     q.before = True
                     return q
             self.ask()
             self.plans += 1
             rungs = []
             left, boxed = self.lay(way, box, start, nid, rungs)
-            asked.append(_Asked(way.nets, way if way.first else None, box, set(left), rungs, set()))
+            asked.append(_Asked(way.nets, way if way.first else None, box, way.grid, set(left), rungs, set()))
             if nid in boxed:
                 # (the net has no way at the run's own sizes: the narrower one found is laid as it is)
                 way.first = True
@@ -573,17 +590,20 @@ class _Search:
         return way.nets | more if more else None
 
     def boxes(self, way):
-        """the two boxes the routes in the way of `way` are laid again in, BOX_MM past it: the larger one no further than
-        CELLS allows, and none at all where the smaller one holds more"""
+        """(the grid, the two boxes) the routes in the way of `way` are laid again at and in, BOX_TRACKS past it: the finest
+        grid at which CELLS allow the smaller box, and the larger one no further than they allow there; None where they
+        allow it at none"""
         import shapely
+        from box_plan import grids
         from shapely.geometry import Point
         cfg, step = self.board.cfg, self.board.cfg.grid_step
         x0, y0, x1, y1 = shapely.union_all([_line(s) for s in way[0]] + [Point(v.x, v.y) for v in way[1]]).bounds
-        w, h, most = x1 - x0, y1 - y0, CELLS * (step / 2) ** 2 / max(1, len(cfg.layers))
-        if (w + 2 * BOX_MM[0]) * (h + 2 * BOX_MM[0]) > most:
+        w, h, (near, far) = x1 - x0, y1 - y0, (_tracks(cfg, n) for n in BOX_TRACKS)
+        grid = next((g for g in grids(cfg) if (w + 2 * near) * (h + 2 * near) <= CELLS * g * g), None)
+        if grid is None:
             return None
-        far = min(BOX_MM[1], (math.sqrt((w - h) ** 2 + 4 * most) - (w + h)) / 4)
-        return [tuple(round(v / step) * step for v in (x0 - m, y0 - m, x1 + m, y1 + m)) for m in (BOX_MM[0], far)]
+        far = min(far, (math.sqrt((w - h) ** 2 + 4 * CELLS * grid * grid) - (w + h)) / 4)
+        return grid, [tuple(round(v / step) * step for v in (x0 - m, y0 - m, x1 + m, y1 + m)) for m in (near, far)]
 
     def lay(self, way, box, start, nid, rungs):
         """the board `start` with the nets of `way` laid again in `box`: round the way where it is laid `first`, else together
@@ -606,7 +626,7 @@ class _Search:
             was.update((id(c), o) for c, o in zip(out, items) if c is not o)
             return out
         _put(pcb, copies(pcb.segments), copies(pcb.vias))
-        left, boxed = _whole_again(pcb, cfg, self.board.ncl, set(goal), box, goal, self.may, rungs)
+        left, boxed = _whole_again(pcb, cfg, self.board.ncl, set(goal), box, way.grid, goal, self.may, rungs)
         if not left:
             _quiet(self.own_vias, set(goal))
         # (one that came out as it was is what it was)
@@ -629,7 +649,14 @@ class _Board:
         self.file, self.src, self.config, self.classes, self.maps = board_file, src, config, classes, maps or {}
         self.movable, self.asked, self.log = {n: (set(sv[0]), set(sv[1])) for n, sv in movable.items()}, asked, log
         self.tmpdir, self.links = tempfile.mkdtemp(prefix='cutpiece_'), None
+        self.lines, self.give = {}, False           # (sensing lines that may move: give_lines)
         self.read()
+
+    def give_lines(self):
+        """let the sensing lines the step laid (sense_lines) go too, each as the net of its own it is (sense_branch.on_their_own) -> whether there are any"""
+        self.give = True
+        self.read()
+        return bool(self.lines)
 
     def read(self):
         """the file as it is now"""
@@ -639,10 +666,37 @@ class _Board:
         self.pcb = pcb = _quiet(parse_kicad_pcb, self.file)
         self.ids = {n.name: i for i, n in pcb.nets.items()}
         self.poured = {pcb.nets[z.net_id].name for z in pour_zones(pcb.zones or ()) if z.net_id in pcb.nets}
+        if self.give:
+            from sense_branch import on_their_own
+            laid = lambda b, n: any(_seg_key(s) in n[0] for s in b.segments) or any(_via_key(v) in n[1] for v in b.vias)       # noqa: E731
+            name = lambda b: pcb.nets[b.net_id].name                                                    # noqa: E731
+            self.lines = on_their_own(pcb, lambda b: name(b) not in self.asked and laid(b, self.movable.get(name(b), ((), ()))))
         self.cfg = self._bound(pcb)
         self.ncl = getattr(self.cfg, 'net_clearances', None)
         self.plain = self._plannable()
         self._were = {}
+
+    def kin(self):
+        """{a net id: the ids that are the same net on the board}: a sensing line's and its net's"""
+        out = {}
+        for i, b in self.lines.items():
+            if i != b.net_id:
+                out.setdefault(i, set()).add(b.net_id)
+                out.setdefault(b.net_id, set()).add(i)
+        return out
+
+    def line_near(self, gap):
+        """whether a sensing line that may move stands in the room about `gap` where routes are laid again"""
+        (ax, ay, bx, by), m = gap[1:], _tracks(self.cfg, BOX_TRACKS[1])
+        x0, y0, x1, y1 = min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m
+        return any(max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1 and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1
+                   for s in self.pcb.segments if s.net_id in self.lines)
+
+    def lines_hold(self, staged, items):
+        """whether the sensing lines some of `items` are of still lead from their resistor's pad to the chip's, and meet their net there alone, on the board `staged`"""
+        from kicad_parser import parse_kicad_pcb
+        names = {self.lines[o.net_id].name for o in items if o.net_id in self.lines}
+        return not names or names <= {b.name for b in _quiet(parse_kicad_pcb, staged).sense_branches if b.protected}
 
     def _bound(self, pcb):
         """the run's config on the board just parsed: its by-name maps by THIS board's net numbers, and the board's own rules
@@ -656,7 +710,7 @@ class _Board:
         if self.classes:
             cfg.net_clearances = rekey_by_name(self.classes, pcb.nets)
         for field, named in self.maps.items():
-            held = rekey_by_name(named, pcb.nets)
+            held = {i: v for i, v in rekey_by_name(named, pcb.nets).items() if i not in self.lines}      # (a line is of the run's own width)
             setattr(cfg, field, set(held) if isinstance(getattr(cfg, field), set) else held)
         with rules_said.quietly():
             install_layer_clearances(cfg, dict(cfg.layer_clearances or {}), self.src, pcb, net_keepouts=True)
@@ -669,7 +723,8 @@ class _Board:
         plan of the run's): not one that keeps its width along its whole route -- an impedance's, any wider than the run's
         track where nothing may be narrower than asked --, nor one with a rule of its own the plan does not hold"""
         from plan_together import at_rule_width, plannable_ids
-        ids = sorted(self.ids[n] for n in {*self.movable, *self.asked} if n in self.ids)
+        # (the rest of a net whose sensing line has gone apart from it stands: its end at the resistor's pad would be read as a loose one)
+        ids = sorted({self.ids[n] for n in {*self.movable, *self.asked} if n in self.ids} - {b.net_id for b in self.lines.values()} | set(self.lines))
         return set(plannable_ids(self.pcb, at_rule_width(self.cfg, ids), ids, self.ncl or {}))
 
     def thin(self, name):
@@ -687,6 +742,7 @@ class _Board:
         with a pour of its own is: its pads hang on the pour by taps no plan of routes reads)"""
         from kicad_parser import is_immutable_copper
         moves, plain = {self.ids[n]: sv for n, sv in self.movable.items() if n in self.ids}, self.plain
+        moves.update({i: self.movable[self.pcb.nets[i].name] for i in self.lines})
         old = {id(o) for o in list(self.pcb.segments) + list(self.pcb.vias)}
 
         def answer(o):
@@ -723,6 +779,7 @@ class _Board:
         from kicad_parser import board_uses_name_nets
         from kicad_writer import (generate_segment_sexpr, generate_via_sexpr, remove_segments_from_content,
                                   remove_vias_from_content)
+        from sense_branch import regrouped
         by_name, nets = board_uses_name_nets(self.text), self.pcb.nets
         name = lambda n: nets[n].name if by_name else None                                            # noqa: E731
         off = {o.net_id: nets[o.net_id].name for o in gone} if by_name else None
@@ -734,7 +791,12 @@ class _Board:
               generate_segment_sexpr((o.start_x, o.start_y), (o.end_x, o.end_y), o.width, o.layer, o.net_id, name(o.net_id))
               for o in new]
         i = text.rfind(')')
-        return text[:i] + '\n'.join(sx) + '\n' + text[i:]
+        text = text[:i] + '\n'.join(sx) + '\n' + text[i:]
+        for n, b in self.lines.items():             # (a sensing line laid again is held as it was)
+            off, on = [o.uuid for o in gone if o.net_id == n], [re.search(r'\(uuid "([^"]+)"', x)[1] for o, x in zip(new, sx) if o.net_id == n]
+            if off or on:
+                text = regrouped(text, b.name, off, on)
+        return text
 
 
 def repair_cut_pieces(board_file, links, movable, config, project_from=None, net_clearances_by_name=None,
@@ -758,23 +820,36 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
         if board.links is None:
             log('  Cut-piece repair: KiCad gave no list of the missing links -- nothing asked')
             return out
-        for name in sorted((n for n in names if board.links[n] and n in board.ids), key=lambda n: (board.links[n], n)):
-            given_up = set()
-            while board.links[name] and len(given_up) < PIECES and out['asked'] < ASKS_ALL:
+        todo = sorted((n for n in names if board.links[n] and n in board.ids), key=lambda n: (board.links[n], n))
+        vain, most = {n: {} for n in todo}, ASKS_ALL        # {net: {a piece asked for in vain: with how many questions}}
+
+        def turns():
+            """(questions, net) for each net asked for; then for those still open with the sensing lines the step laid let go: they stand as long as they are in nobody's only way"""
+            nonlocal most
+            order = lambda nets: [(a, n) for a in (ASKS if len(nets) * ASKS[-1] > ASKS_ALL else ASKS[-1:]) for n in nets]      # noqa: E731
+            yield from order(todo)
+            left = [n for n in todo if board.links[n]]
+            if left and board.give_lines():
+                most = out['asked'] + ASKS_ALL
+                vain.update({n: {} for n in left})
+                yield from order(left)
+        for asks, name in turns():
+            while board.links[name] and sum(q >= asks for q in vain[name].values()) < PIECES and out['asked'] < most:
                 pieces, islands = board.pieces(name)
-                piece = next((c for c in pieces[1:] if _pads_key(c) not in given_up), None)
+                piece = next((c for c in pieces[1:] if vain[name].get(_pads_key(c), 0) < asks), None)
                 if piece is None:
                     break
                 at = f"{piece['pads'][0].component_ref}.{piece['pads'][0].pad_number}"
                 doing(f"a way for {name}'s piece at {at} with the routes round it")
-                pcb, search = board.pcb, _Search(board, name, min(ASKS, ASKS_ALL - out['asked']))
+                pcb, search = board.pcb, _Search(board, name, min(asks, most - out['asked']))
                 got = search.join(name, piece, pieces, islands, DEEPER)
                 out['tried'] += search.plans
                 out['asked'] += search.asked
                 if got is None:
-                    log(f"  Cut-piece repair: {name}'s piece at {at} not joined: no way round which every route comes back "
-                        f"({search.ways} asked for)")
-                    given_up.add(_pads_key(piece))
+                    vain[name][_pads_key(piece)] = asks if search.short else ASKS[-1]
+                    if vain[name][_pads_key(piece)] == ASKS[-1] and (search.ways or not board.give):          # (named the first time)
+                        log(f"  Cut-piece repair: {name}'s piece at {at} not joined: no way round which every route comes back "
+                            f"({search.ways} asked for{', one more too long to ask for' if search.large else ''})")
                     continue
                 (text, after), nets, rungs, mm = got
                 gone, new = search.change()
@@ -795,8 +870,11 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
                 out['repaired'].append(name)
                 board.read()
                 board.links = after
-            if name in out['repaired'] and not board.links[name]:
+            if name in out['repaired'] and name not in out['whole'] and not board.links[name]:
                 out['whole'].append(name)
+        left = [n for n in todo if board.links[n]] if out['asked'] >= most else []
+        if left:
+            log(f"  Cut-piece repair: {ASKS_ALL} questions are as many as are asked at a time; still open: {', '.join(left)}")
     except Exception as e:                                      # noqa: BLE001
         # an earner, never a blocker: what was kept stays (the file is written only with a repair's verdict), the
         # rest is left to the passes after it as before

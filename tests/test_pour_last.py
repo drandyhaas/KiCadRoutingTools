@@ -22,12 +22,15 @@ copper. Three blocks drawn in the mask of the front, one over S's track, one 0.3
 7. on an outer face it stays out of the field of an edge connector's contact fingers (test_1116's plug), also between them;
 8. it stays off a track of declared impedance by its coplanar gap, else by three of its widths, and off no other: with
    the records taken away, or a record no step applied, the clearance alone;
-9. it stays 2 mm off the hull of a printed antenna on every layer -- a meander a part draws from its pad, or a custom pad
-   that is one --, and off no tab (a solid shape as long) and no custom pad of its own net (a shield's frame);
-10. a part whose description says radio, its body 6 mm past its pads on one side, over the new ground: named in one line; not
-   with a rule area there, not without the words, and nothing poured otherwise;
+9. it stays out of the ground of a printed antenna on every layer (test_antenna_areas) -- a meander a part draws
+   from its pad, or a custom pad that is one --, and off no tab (a solid shape as long) and no custom pad of its own net (a
+   shield's frame); 2 mm of it beside the antenna, half a millimetre on the board's side;
+10. out of the free end of a part whose description says radio, its body 6 mm past its pads on one side; not where the board has
+   a rule area there, which says how much, and not without the words;
 11. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
-   step fails, the board as it was.
+   step fails, the board as it was;
+12. what it is cut out by has few corners, for KiCad goes through the outlines of two pours pair by pair of them: eight round a
+   pad, those that 5 um asks for round a drawn opening, and never less than the opening.
 """
 import contextlib
 import io
@@ -151,7 +154,7 @@ def main():
         from kicad_parser import Via
         from net_keepouts import derive_contact_fingers
         from kicad_writer import generate_keepout_zone_sexpr
-        from pour_last import ground_zones, radio_ends
+        from pour_last import ground_zones
         from test_1116_contact_finger_via import write_board
         with contextlib.redirect_stdout(io.StringIO()):
             plug = read(write_board(os.path.join(td, 'plug.kicad_pcb')))
@@ -195,12 +198,14 @@ def main():
         end = t.rindex(')')
         open(air, 'w', encoding='utf-8').write(t[:end] + part('AN', 6, 6, s, poly(meander)) + part('CP', 30, 6, s, pad=own(meander))
                                                + part('TAB', 6, 22, s, poly(shapely.box(0, 0, 10, 4))) + part('SH', 30, 22, gnd, pad=own(meander)) + t[end:])
-        holes = {z.layer: [Polygon(h) for h in z.holes] for z in ground_zones(read(air), 'GND')}
-        hull = meander.convex_hull
-        near = lambda l, x, y: round(min([g.boundary.distance(translate(hull, x, y)) for g in holes[l] if g.contains(translate(hull, x, y))] or [0]), 2)  # noqa: E731
-        check('9. off the printed antennas alone, on every layer', sorted(holes) == ['B.Cu', 'F.Cu', 'In1.Cu', 'In2.Cu']
-              and all(len(h) == 2 and all(abs(near(l, x, 6) - 2.0) < 0.02 for x in (6, 30)) for l, h in holes.items()),
-              f'{ {l: [[round(c, 1) for c in g.bounds] for g in h] for l, h in holes.items()} }')
+        laid = lambda path: {l: unary_union([Polygon(z.polygon, z.holes) for z in ground_zones(read(path), 'GND') if z.layer == l]) for l in ('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu')}  # noqa: E731
+        hull, poured = meander.convex_hull, laid(air)
+        x0, y0, x1, y1 = hull.bounds
+        bare = lambda g, x: not g.intersects(shapely.box(x + x0 - 1.9, 6 + y0, x + x1 + 1.9, 6 + y1 + 0.45))      # noqa: E731
+        near = lambda g, x: g.intersects(shapely.box(x + x0 - 2.05, 6, x + x1 + 2.05, 6 + y1)) and g.intersects(shapely.box(x + x0, 6, x + x1, 6 + y1 + 0.52))  # noqa: E731
+        check('9. out of the ground of the printed antennas, on every layer, and no farther', all(bare(g, x) and near(g, x) for g in poured.values() for x in (6, 30)),
+              f'{ {l: [(bare(g, x), near(g, x)) for x in (6, 30)] for l, g in poured.items()} }')
+        check('9. over a tab and a shield as over any other part', all(g.covers(shapely.box(6, 23, 16, 25)) and g.covers(shapely.box(31, 23, 41, 25)) for l, g in poured.items() if l != 'F.Cu'))
         ends = {}
         base = os.path.join(td, 'radio.kicad_pcb')
         writer()(base, [smd('G1', 'GND', 2, 38), ('V1', 58, 38, 'GND', 'th', 0.6, 0.6), smd('S1', 'S', 50, 38)], [], w=60, h=40)
@@ -216,8 +221,9 @@ def main():
             open(base, 'w', encoding='utf-8').write(t[:end] + part_ + keep + t[end:])
             with contextlib.redirect_stdout(io.StringIO()):
                 pcb_ = read(base)
-            ends[what] = radio_ends(pcb_, open(base, encoding='utf-8').read(), ground_zones(pcb_, 'GND'))
-        check('10. the radio alone is named', ends == {'radio': [('M1', 6.2)], 'rule area': [], 'no words': []}, f'{ends}')
+            end_ = shapely.box(19.5, 13.5, 30.5, 19)
+            ends[what] = [round(sum(Polygon(z.polygon, z.holes).intersection(end_).area for z in ground_zones(pcb_, 'GND') if z.layer == l) / end_.area, 2) for l in ('F.Cu', 'B.Cu')]
+        check("10. out of the radio's end alone", ends == {'radio': [0.0, 0.0], 'rule area': [1.0, 1.0], 'no words': [1.0, 1.0]}, f'{ends}')
     import autoroute as AP
     was = {'open': 1, 'drc': 0}
     for why, made, grade, want in (
@@ -226,8 +232,21 @@ def main():
         ended = []
         ch = SimpleNamespace(cur=None, run=lambda kind, args, tag, hold=False, made=made: (made, None, None),
                              grade=lambda board, before=None, grade=grade: grade, end_step=lambda **kw: ended.append(kw))
-        got = AP.pour_ground(ch, {'grounds': ['GND']}, 'old', was)
+        got = AP.pour_ground(ch, {'grounds': ['GND'], 'via': 0.45, 'drill': 0.2}, 'old', was)
         check(f'11. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
+    from geometry_utils import pad_copper, pad_in_eight
+    from pour_last import in_few_corners
+    pad = lambda **kw: SimpleNamespace(**{**dict(global_x=3.0, global_y=4.0, size_x=1.6, size_y=0.9, shape='roundrect', roundrect_rratio=0.25, rect_rotation=0.0, polygons=None,  # noqa: E731
+                                                 pad_type='smd', drill=0.0), **kw})
+    its = {'round-cornered': pad(), 'turned': pad(rect_rotation=30.0), 'oval': pad(shape='oval'), 'round': pad(shape='circle', size_x=0.9), 'square': pad(shape='rect')}
+    got = {k: (pad_in_eight(p, 0.1), pad_copper(p, 0.1, quad_segs=64)) for k, p in its.items()}
+    check("12. a pad's cut-out has eight corners, on its straight sides no wider than it is for, and all of that inside",
+          all(len(a.exterior.coords) == 9 and g.difference(a).area < 1e-9 for a, g in got.values()) and all(max(abs(u - v) for u, v in zip(a.bounds, g.bounds)) < 1e-6
+              for k, (a, g) in got.items() if k != 'turned') and got['round'][0].area < 1.06 * got['round'][1].area, f"{ {k: (len(a.exterior.coords) - 1, round(a.area / g.area, 3)) for k, (a, g) in got.items()} }")
+    many = shapely.union_all([shapely.Point(x, 0).buffer(2, quad_segs=64) for x in (0, 3, 9)])
+    few = in_few_corners(many)
+    check('12. ...and one round drawings few, never nearer to them and no more than 10 um off', few.contains(many) and many.buffer(0.0102).contains(few)
+          and shapely.get_num_coordinates(few) * 4 < shapely.get_num_coordinates(many), f'{shapely.get_num_coordinates(many)} corners, now {shapely.get_num_coordinates(few)}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
