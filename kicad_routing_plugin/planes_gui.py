@@ -975,8 +975,7 @@ class PlanesTab(wx.Panel):
         clearance_ledger.reset()
         from route_planes import create_plane
         from add_gnd_vias import add_gnd_vias_to_existing_board
-        from routing_config import GridRouteConfig, GridCoord
-        from obstacle_map import build_base_obstacle_map
+        from routing_config import GridRouteConfig
 
         # Get assignments: each is (nets_list, layers_list)
         assignments = config['assignments']
@@ -1252,11 +1251,9 @@ class PlanesTab(wx.Panel):
                         # enforces real drill spacing (issue #125), not the default.
                         hole_to_hole_clearance=config.get(
                             'hole_to_hole_clearance', defaults.HOLE_TO_HOLE_CLEARANCE),
-                        # CLI parity with route_planes main: copper-to-EDGE, so
-                        # build_base_obstacle_map populates the static off-board
-                        # keep-out (#422) and a return via cannot land outside the
-                        # outline. Left unset this carried the 0.0 default and a
-                        # GND via was placed 1.40mm beyond the board edge.
+                        # CLI parity with route_planes main: copper-to-EDGE. Left
+                        # unset this carried the 0.0 default and a GND via was
+                        # placed 1.40mm beyond the board edge.
                         # Read from the live board's design settings (nm -> mm),
                         # NOT cfg 'board_edge_clearance': that is the plane-zone
                         # inset, a pour aesthetic, not an enforced routing floor
@@ -1266,26 +1263,11 @@ class PlanesTab(wx.Panel):
                     # #498: the board's .kicad_dru per-layer clearance rules, read
                     # from the live board's own project file as create_plane does
                     # above -- CLI parity with route_planes main.
-                    from kicad_dru import (install_layer_clearances,
-                                           install_track_clearances)
-                    # (net_keepouts as the CLI: the return vias ask the keep-out
-                    # gate, so the rules report must not name those rules)
+                    from kicad_dru import install_layer_clearances
+                    # (net_keepouts as the CLI: the return vias keep out of the
+                    # areas closed to one net's vias)
                     install_layer_clearances(gnd_config, None, self.board_filename,
                                              self.pcb_data, net_keepouts=True)
-                    # #1602: and the track/scoped channels, as the CLI does
-                    install_track_clearances(
-                        gnd_config, None, self.board_filename, self.pcb_data,
-                        routed_net_ids=[nid for nid, n in self.pcb_data.nets.items()
-                                        if n.name == gnd_via_net] or None)
-                    coord = GridCoord(gnd_config.grid_step)
-
-                    # Build obstacle map from PCB data (excluding no nets since we want all obstacles)
-                    # CLI parity: price foreign copper at its net class
-                    # (the same clamped map the plane step used above).
-                    obstacles = build_base_obstacle_map(
-                        self.pcb_data, gnd_config, [],
-                        net_clearances=_plane_net_clearances,
-                        progress_callback=self._reports.progress)
 
                     # Add GND vias near existing signal vias. self.pcb_data does
                     # not hold this call's pours yet (the applier adds them), so
@@ -1295,9 +1277,8 @@ class PlanesTab(wx.Panel):
                         gnd_via_net,
                         gnd_via_distance,
                         gnd_config,
-                        obstacles,
-                        coord,
                         net_clearances=_plane_net_clearances,
+                        board_file=self.board_filename,
                         poured_now=new_zones,
                         warnings=gnd_via_warnings,
                         progress_callback=self._reports.progress,

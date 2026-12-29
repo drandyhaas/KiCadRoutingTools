@@ -41,8 +41,7 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, TESTS_DIR)
 
 from kicad_parser import BoardInfo, Net, PCBData, Pad, Segment, Via, Zone, parse_kicad_pcb  # noqa: E402
-from routing_config import GridCoord, GridRouteConfig  # noqa: E402
-from obstacle_map import build_base_obstacle_map  # noqa: E402  (puts rust_router on sys.path)
+from routing_config import GridRouteConfig  # noqa: E402
 from add_gnd_vias import add_gnd_vias_to_existing_board  # noqa: E402
 from pcb_modification import sweep_dangling_via_branches  # noqa: E402
 from check_weird import via_support_parts  # noqa: E402
@@ -81,14 +80,12 @@ def board(zones=(), segments=(), sig_at=(10.0, 10.0)):
 
 
 def place(pcb, **kw):
-    """(vias, what the engine printed), through the real obstacle map."""
+    """(vias, what the engine printed)."""
     cfg = GridRouteConfig(via_size=0.6, via_drill=0.3, track_width=0.2, clearance=0.2,
                           grid_step=0.1, layers=list(LAYERS), hole_to_hole_clearance=0.25)
-    obstacles = build_base_obstacle_map(pcb, cfg, [])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        vias = add_gnd_vias_to_existing_board(pcb, 'GND', 3.0, cfg, obstacles,
-                                              GridCoord(cfg.grid_step), **kw)
+        vias = add_gnd_vias_to_existing_board(pcb, 'GND', 3.0, cfg, **kw)
     return vias, buf.getvalue()
 
 

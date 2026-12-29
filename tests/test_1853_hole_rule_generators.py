@@ -21,7 +21,8 @@ Checks:
      inside the rule, which the run names (its via map keeps the sites off
      the rule; `hole_rule_refusal` refuses any the map lets through);
   D. every generator asks: the BGA dogbone and under-pad engines, the QFN
-     engine, the GND vias and the plane tap each call the gate.
+     engine and the plane tap each call the gate. The steps that lay vias by a
+     place ask via_places, whose map refuses every place that the gate refuses.
   E. the gate grades the generator's own copper: a via site beside a via of
      another net in a list the gate watches is refused while the via is in
      it and allowed once it is taken back; a trial's own via passed for one
@@ -151,12 +152,11 @@ def tap(td):
        f"the tap of P1.1 places no via inside the rule, which the run names: {gaps}")
 
 
-def asked():
+def asked(td):
     print("D. every generator asks")
     for rel, names in (('bga_fanout/__init__.py', {'via_why'}),
                        ('bga_fanout/underpad.py', {'via_why'}),
                        ('qfn_fanout/__init__.py', {'via_why'}),
-                       ('add_gnd_vias.py', {'via_why'}),
                        ('plane_pad_tap.py', {'hole_rule_refusal'})):
         path = evidence(os.path.join(REPO, 'py_router', rel), 'the module')
         with open(path, encoding='utf-8') as fh:
@@ -164,6 +164,27 @@ def asked():
         called = {getattr(n.func, 'attr', getattr(n.func, 'id', None))
                   for n in ast.walk(tree) if isinstance(n, ast.Call)}
         ok(names <= called, f"{rel} calls {', '.join(sorted(names))}")
+    from check_drc import HoleRuleGate
+    from kicad_parser import parse_kicad_pcb
+    from via_places import ViaPlaces
+    for name in ('newvia_tight', 'newvia_fits'):
+        board = stage(os.path.join(td, 'd_' + name), name)
+        opened = {}
+        for ruled in (True, False):
+            if not ruled:
+                os.remove(board[:-len('.kicad_pcb')] + '.kicad_dru')
+            with contextlib.redirect_stdout(io.StringIO()):
+                pcb = parse_kicad_pcb(board)
+                sig = next(n for n in pcb.nets.values() if n.name == 'SIG').net_id
+                places = ViaPlaces.of_board(pcb, board, 0.6, 0.3, 0.05)
+                x0, y0, x1, y1 = pcb.board_info.board_bounds
+                opened[ruled] = {(i * 0.05, j * 0.05) for i in range(round(x0 / 0.05), round(x1 / 0.05) + 1)
+                                 for j in range(round(y0 / 0.05), round(y1 / 0.05) + 1) if places.open(sig, i * 0.05, j * 0.05, -1.0)}
+                if ruled:
+                    g = HoleRuleGate(pcb)
+                    bad = [q for q in opened[True] if g.via_why(*q, 0.6, 0.3, sig)]
+        ok(bool(opened[True]) and not bad and opened[True] < opened[False],
+           f"{name}: of {len(opened[False])} places the rule shuts {len(opened[False]) - len(opened[True])}, and the gate refuses none of the others: {bad[:3]}")
 
 
 def own_copper(td):
@@ -306,7 +327,7 @@ def main():
         own_copper(td)
         passes(td)
         beside_a_pair(td)
-    asked()
+        asked(td)
     if FAILS:
         print(f"\nFAILED ({len(FAILS)}):")
         for f in FAILS:

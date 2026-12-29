@@ -47,7 +47,7 @@ def rules_of(pcb, board, clearance=None):
     config.net_clearances = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name}) or {}
     rules = read_design_rules(board) or {}
     config.plated_hole_clearance = (rules.get('constraints') or {}).get('min_hole_clearance') or 0.0
-    config.via_hole_clearance = kicad_fill_hole_clearance(pcb)
+    config.via_hole_clearance = kicad_fill_hole_clearance(pcb, board)
     config.same_net_pad_clearance = read_snpc_for_pcb_data(pcb, board)
     # (what a way out of a pad that still waits takes)
     stock = (rules.get('classes') or {}).get('Default') or {}

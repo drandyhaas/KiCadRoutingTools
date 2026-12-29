@@ -8,17 +8,16 @@ disc of cells, so both edges are quantised to the grid and a via could sit up
 to half a cell into a track the cells called clear. At a 0.1 mm grid a 0.45 mm
 return via landed 0.006-0.010 mm inside the clearance of a signal track that
 widens from 0.081 to 0.100 mm on In2.Cu (and 0.015 mm inside a 0.25 mm power
-trunk's). A site the grid accepts is now measured once more, exactly: the
+trunk's). The place has to be exact: the
 via's ring against every foreign track and pad, at the clearance check_drc
-grades the pair at.
+grades the pair at. (The map of places that every step asks, via_places, is
+exact at the points of its grid.)
 
 The geometry is the case's: the signal track's taper and bend, as routed, and
 a signal via of that net placed so the search's FIRST candidate (distance
 0.54, angle 0, snapped to the grid) is the case's site (144.90, 93.30), which
 grazes the track's 0.100 mm segment (0.0095 mm at the 0.0889 mm the board was
-graded at, 0.0107 at this step's 0.09). On the routed board the cells accepted
-that site; here the map is EMPTY, standing for cells that accept it, so the
-exact measurement is the only thing between the site and the via. The config
+graded at, 0.0107 at this step's 0.09). The config
 is the one route_planes builds for this step (all six copper layers, via
 0.45/0.2, track 0.0889, clearance 0.09, grid 0.1).
 
@@ -27,6 +26,8 @@ Checks:
      check_drc's own via-to-segment test
   B. a return via is still placed for the signal via
   C. every placed via clears every foreign track exactly
+  D. and its hole keeps the 0.25 mm that KiCad asks where a project says nothing:
+     with this ring, 0.125 mm, the clearance alone leaves it 0.215
 
     python3 tests/test_gnd_via_exact_clearance.py
 """
@@ -40,8 +41,7 @@ ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
 from kicad_parser import Via, Net, PCBData, BoardInfo, Segment, Zone  # noqa: E402
-from routing_config import GridRouteConfig, GridCoord               # noqa: E402
-from obstacle_map import GridObstacleMap   # noqa: E402  (puts rust_router on sys.path)
+from routing_config import GridRouteConfig                          # noqa: E402
 from add_gnd_vias import add_gnd_vias_to_existing_board             # noqa: E402
 from check_drc import check_via_segment_overlap                     # noqa: E402
 
@@ -104,10 +104,8 @@ def main():
     cfg = GridRouteConfig(via_size=0.45, via_drill=0.2, track_width=0.0889,
                           clearance=CLEARANCE, grid_step=0.1, layers=list(LAYERS),
                           hole_to_hole_clearance=0.25)
-    obstacles = GridObstacleMap(len(LAYERS))        # cells that accept every site
     with contextlib.redirect_stdout(io.StringIO()):
-        placed = add_gnd_vias_to_existing_board(pcb, 'GND', 2.0, cfg, obstacles,
-                                                GridCoord(cfg.grid_step))
+        placed = add_gnd_vias_to_existing_board(pcb, 'GND', 2.0, cfg)
 
     print('A. the case site')
     site = Via(x=SITE[0], y=SITE[1], size=0.45, drill=0.2, layers=['F.Cu', 'B.Cu'],
@@ -120,6 +118,14 @@ def main():
     for v in placed:
         check(f'the via at ({v.x:.2f}, {v.y:.2f}) clears every foreign track',
               worst_overlap(pcb, v) <= 1e-6, f'overlap {worst_overlap(pcb, v):.4f} mm')
+    print('D. from its hole')
+    # (a straight track 0.10 mm from the copper of the via that the search tries first: clear of it at 0.09, and 0.225 from its hole)
+    x = SITE[0] + 0.45 / 2 + 0.10 + 0.05
+    pcb.segments = [Segment(start_x=x, start_y=90.5, end_x=x, end_y=96.5, width=0.1, layer='In2.Cu', net_id=SIG)]
+    with contextlib.redirect_stdout(io.StringIO()):
+        placed = add_gnd_vias_to_existing_board(pcb, 'GND', 2.0, cfg)
+    far = [round(abs(v.x - x) - 0.05 - v.drill / 2, 4) for v in placed]
+    check('0.25 mm to other copper, as KiCad asks where the project says nothing', len(far) == 1 and far[0] >= 0.25 - 1e-6, f'{far} mm')
 
 
 if __name__ == '__main__':

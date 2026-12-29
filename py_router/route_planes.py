@@ -5007,8 +5007,7 @@ Examples:
     # Add GND return vias if requested
     if args.add_gnd_vias and not args.dry_run and _wrote_output:
         from kicad_parser import parse_kicad_pcb
-        from routing_config import GridRouteConfig, GridCoord
-        from obstacle_map import build_base_obstacle_map
+        from routing_config import GridRouteConfig
         from add_gnd_vias import add_gnd_vias_to_existing_board
         from kicad_writer import add_tracks_and_vias_to_pcb
         from fix_kicad_drc_settings import effective_board_edge_clearance
@@ -5025,21 +5024,13 @@ Examples:
             track_width=args.track_width,
             clearance=args.clearance,
             grid_step=args.grid_step,
-            # A THROUGH via must clear copper on EVERY board layer, not just
-            # the configured routing layers: with --layers omitting an inner
-            # layer, stitching vias were placed straight through its tracks
-            # (0.3-0.46mm overlaps on In2 in the bitaxe repro).
+            # (a through via meets the copper of every layer)
             layers=list(pcb_data.board_info.copper_layers),
             # Thread the fab hole-to-hole minimum through so GND-via placement
             # enforces the real drill spacing (issue #125), not the 0.2mm default.
             hole_to_hole_clearance=args.hole_to_hole_clearance,
-            # Copper-to-EDGE, so build_base_obstacle_map populates the static
-            # off-board keep-out (#422) and a return via cannot land outside the
-            # outline. Without it this config carried the 0.0 default, the map had
-            # no edge keep-out at all, and add_gnd_vias -- which checks track and
-            # via-to-via clearance but never the outline -- placed a GND via
-            # 1.40mm BEYOND the board edge (test-board: (124.20, 82.40) against a
-            # y=81.0 edge), i.e. copper that is milled away at depanelization.
+            # Copper-to-EDGE: with the 0.0 default a GND via was placed 1.40mm
+            # BEYOND the board edge.
             #
             # NOT args.board_edge_clearance: that one is the plane-zone INSET
             # (see the note at the DRC writeback below), not the enforced
@@ -5055,20 +5046,6 @@ Examples:
         # a fresh output path, and return vias ignored every layer rule.
         install_layer_clearances(gnd_config, None, args.input_file, pcb_data,
                                  net_keepouts=True)
-        # And its net-filtered keep-outs, which the return-via gate reads off
-        # pcb_data: create_plane attached them to ITS board, and this block
-        # parsed the output afresh (the Planes tab's one PCBData has them).
-        from net_keepouts import attach as _nk_attach
-        _nk_attach(pcb_data, getattr(getattr(gnd_config, 'rules', None),
-                                     'net_keepouts', None))
-        # #1602: and the track/scoped channels (#1135/#1491), as create_plane
-        # installs them: a class/type-scoped rule binds a return via too.
-        from kicad_dru import install_track_clearances
-        install_track_clearances(
-            gnd_config, None, args.input_file, pcb_data,
-            routed_net_ids=[nid for nid, n in pcb_data.nets.items()
-                            if n.name == args.gnd_via_net] or None)
-        coord = GridCoord(gnd_config.grid_step)
 
         # Cross-class clearance (#434/#439), resolved exactly as create_plane
         # does: a return via must clear each foreign net at max(base, its class)
@@ -5088,19 +5065,14 @@ Examples:
                 net_names={nid: n.name for nid, n in pcb_data.nets.items()},
                 board_path=args.input_file)
 
-        # Build obstacle map
-        obstacles = build_base_obstacle_map(pcb_data, gnd_config, [],
-                                            net_clearances=gnd_net_clearances)
-
         # Add GND vias
         gnd_vias = add_gnd_vias_to_existing_board(
             pcb_data,
             args.gnd_via_net,
             args.gnd_via_distance,
             gnd_config,
-            obstacles,
-            coord,
-            net_clearances=gnd_net_clearances
+            net_clearances=gnd_net_clearances,
+            board_file=args.input_file
         )
 
         if gnd_vias:

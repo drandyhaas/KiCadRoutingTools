@@ -18,8 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py_tools'))  # #522
 
 from kicad_parser import Pad, Via, Net, PCBData, BoardInfo, Zone
-from routing_config import GridRouteConfig, GridCoord
-from obstacle_map import GridObstacleMap  # also puts rust_router on sys.path
+from routing_config import GridRouteConfig
 from add_gnd_vias import add_gnd_vias_to_existing_board
 
 
@@ -34,7 +33,6 @@ def run():
     cfg = GridRouteConfig(grid_step=0.1, via_size=0.4, via_drill=0.2,
                           clearance=0.1, hole_to_hole_clearance=0.6,
                           layers=['F.Cu', 'B.Cu'])
-    coord = GridCoord(cfg.grid_step)
 
     # A foreign (non-GND) through-hole pad sits 0.8mm from the signal via, so the
     # GND via the function drops near the signal via is tempted to land inside the
@@ -56,9 +54,7 @@ def run():
                               polygon=[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)])
                          for lay in ('F.Cu', 'B.Cu')])
 
-    obs = GridObstacleMap(len(cfg.layers))  # empty board: no track obstacles
-
-    gnd_vias = add_gnd_vias_to_existing_board(pcb, 'GND', 2.0, cfg, obs, coord)
+    gnd_vias = add_gnd_vias_to_existing_board(pcb, 'GND', 2.0, cfg)
 
     # The function must still place a GND via for the signal via (just not near
     # the pad drill) -- otherwise the test isn't exercising placement.

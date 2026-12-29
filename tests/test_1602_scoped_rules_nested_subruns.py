@@ -274,36 +274,40 @@ def plane_repair(td):
 
 
 def gnd_vias(td):
-    print('5. route_planes --add-gnd-vias prices its return vias with the scoped rules')
-    import add_gnd_vias
+    print('5. route_planes --add-gnd-vias keeps its return vias out of the scoped rules')
     import route_planes
-    b = write_board(td, 'gv', zone_board_text())
-    out = os.path.join(td, 'gv_out.kicad_pcb')
-    seen = []
-    orig = add_gnd_vias.add_gnd_vias_to_existing_board
-
-    def spy(pcb_data, net, dist, config, *a, **kw):
-        seen.append(config.scoped_clearance)
-        return orig(pcb_data, net, dist, config, *a, **kw)
-    add_gnd_vias.add_gnd_vias_to_existing_board = spy
-    argv = sys.argv
-    sys.argv = ['route_planes.py', b, out, '--nets', 'GND', '--plane-layers', 'B.Cu',
-                '--add-gnd-vias', '--gnd-via-net', 'GND']
-    try:
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            try:
+    from check_drc import point_to_pad_distance
+    from kicad_parser import parse_kicad_pcb
+    t = zone_board_text()
+    i = t.rfind(')')
+    # (a via of SIG 0.6 mm beside an HV pad: the first places round it lie nearer to that pad than the rule lets a via stand)
+    t = (t[:i] + '\t(via (at 108.6 102) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "SIG") '
+         '(uuid "00000000-0000-0000-0000-0000000000c1"))\n' + t[i:])
+    near = {}
+    for name in ('gv', 'gv_bare'):
+        b = write_board(td, name, t)
+        if name == 'gv_bare':
+            os.remove(os.path.join(td, 'gv_bare.kicad_dru'))
+        out = os.path.join(td, name + '_out.kicad_pcb')
+        argv, buf = sys.argv, io.StringIO()
+        sys.argv = ['route_planes.py', b, out, '--nets', 'GND', 'GND', '--plane-layers', 'F.Cu', 'B.Cu',
+                    '--add-gnd-vias', '--gnd-via-net', 'GND', '--gnd-via-distance', '2.0']
+        try:
+            with contextlib.redirect_stdout(buf):
                 route_planes.main()
-            except SystemExit as e:
-                if e.code not in (0, None):
-                    raise AssertionError(f'BROKEN TEST: route_planes exited {e.code}: '
-                                         f'{buf.getvalue()[-1200:]}')
-    finally:
-        sys.argv = argv
-        add_gnd_vias.add_gnd_vias_to_existing_board = orig
-    check('the GND-via config carries the scoped channel',
-          len(seen) == 1 and seen[0] is not None and seen[0].sc.names == ['HV pads'],
-          f'{seen}')
+        except SystemExit as e:
+            if e.code not in (0, None):
+                raise AssertionError(f'BROKEN TEST: route_planes exited {e.code}: {buf.getvalue()[-1200:]}')
+        finally:
+            sys.argv = argv
+        pcb = parse_kicad_pcb(run_utils.evidence(out, 'the board with its return vias'))
+        gnd = next(n for n, q in pcb.nets.items() if q.name == 'GND')
+        hv = [p for p in pcb.footprints['U1'].pads]
+        near[name] = [round(point_to_pad_distance(v.x, v.y, p) - v.size / 2, 3) for v in pcb.vias if v.net_id == gnd for p in hv]
+    check('without the rule a return via stands nearer to the HV pad than 0.5 mm',
+          bool(near['gv_bare']) and min(near['gv_bare']) < 0.5, f'{near}')
+    check('with it there is one all the same, and it keeps the 0.5 mm',
+          bool(near['gv']) and min(near['gv']) >= 0.5 - 1e-6, f'{near}')
 
 
 def main():

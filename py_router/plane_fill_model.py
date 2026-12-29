@@ -2334,19 +2334,20 @@ def thermal_relief(pad, zone):
 KICAD_FACTORY_HOLE_CLEARANCE = 0.25
 
 
-def kicad_fill_hole_clearance(pcb_data) -> float:
+def kicad_fill_hole_clearance(pcb_data, board_file=None) -> float:
     """The copper-to-hole clearance KiCad's filler keeps from a foreign drill
     on this board, as KiCad reads it (#1608): the live board's declared rule,
     else the sibling project's ``rules.min_hole_clearance`` -- a declared 0
     is 0, KiCad pours to the hole wall -- else pcbnew's factory 0.25 (a board
     with no project, or a project that leaves the key out). Probed on
-    10.0.3. The default ZoneFillModel stamps at it."""
+    10.0.3. The default ZoneFillModel stamps at it. BOARD_FILE: the file whose
+    project holds, where that is not the one PCB_DATA was read from."""
     try:
         from obstacle_map import _live_hole_rule, _file_hole_floor
         live = _live_hole_rule(pcb_data)
         if live is not None:
             return max(0.0, float(live))
-        path = getattr(pcb_data, 'source_path', '') or ''
+        path = board_file or getattr(pcb_data, 'source_path', '') or ''
         if path:
             rule, _origin = _file_hole_floor(path)
             if rule is not None:
