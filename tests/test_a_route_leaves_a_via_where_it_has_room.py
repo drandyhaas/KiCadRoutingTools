@@ -13,7 +13,8 @@ itself, as the pair step does that lays a pair's line alone (route.py mends such
 3. A net of three pads: its first way and its branch.
 4. The ring holds one point of the grid (0.2 mm), with no room on the back; the front is clear: the back is no start.
 5. No room on the front either, or no track may take the front: the net is routed as before, to the piece.
-6. A via that stands clear, or whose middle has room for a narrower track: as before, to the piece.
+6. A via that stands clear, or whose middle has room for a narrower track, or a plated hole of P with a track of N across it on the back
+   (it has no ring but its pad, which the part's own copper may cover on a layer): as before, to the piece.
 7. The same via asked again on a finer grid, as a rescue does: a point of that grid.
 """
 import contextlib
@@ -100,7 +101,7 @@ def routed(*parts, rule=True, **kw):
                                                          pcb.pads_by_net[1], [])['connected']
     finally:
         SE._off_near_middles = was
-    near = sum(bool(check_pad_segment_overlap(q, s, CLEAR, ['F.Cu', 'B.Cu'], 0.0)[0]) for s in segs for q in pcb.pads_by_net[2])
+    near = sum(bool(check_pad_segment_overlap(q, s, CLEAR, ['F.Cu', 'B.Cu'], 0.0)[0]) for s in segs for q in pcb.pads_by_net.get(2, ()))
     return (sorted((s.layer, *sorted([(round(s.start_x, 4), round(s.start_y, 4)), (round(s.end_x, 4), round(s.end_y, 4))]), s.width) for s in segs),
             sorted((round(v.x, 4), round(v.y, 4)) for v in vias)), near, whole
 
@@ -127,6 +128,9 @@ def main():
     check('3. three pads: before, tracks inside', old[2] and old[1], old)
     check('3. now none', new[2] and leaves(new[0], 'B.Cu', VIA) and not new[1], new)
 
+    x, y = VIA
+    hole = (f' (footprint "t:J0" (layer "F.Cu") (at {x} {y}) (property "Reference" "J0" (at 0 0) (layer "F.SilkS"))\n  (pad "1" thru_hole circle (at 0 0) '
+            f'(size {2 * RING} {2 * RING}) (drill 0.15) (layers "*.Cu") (net 1 "P")))\n (segment (start 2 {y + 0.21}) (end 6 {y + 0.21}) (width 0.1) (layer "B.Cu") (net 2))\n')
     old, new = routed(given, far, rule=False, grid=0.2), routed(given, far, grid=0.2)
     check('4. no point of the ring with room on the back: before, inside', old[2] and leaves(old[0], 'B.Cu', VIA) and old[1], old)
     check('4. now it does not leave there', new[2] and not leaves(new[0], 'B.Cu', VIA) and leaves(new[0], 'F.Cu', VIA) and not new[1], new)
@@ -134,7 +138,8 @@ def main():
     for what, parts, kw in (('5. nor on the front', (given, beside('R3', VIA, 0.16, 'F.Cu'), far), {'grid': 0.2}),
                             ('5. the front closed to tracks', (given, far), {'grid': 0.2, 'costs': [-1.0, 1.0]}),
                             ('6. a via that stands clear', (led('J0', VIA, -1.4), beside('R1', VIA, 0.4), far), {}),
-                            ('6. room at its middle for a narrower track', (led('J0', VIA, -1.4), beside('R1', VIA, 0.218), far), {})):
+                            ('6. room at its middle for a narrower track', (led('J0', VIA, -1.4), beside('R1', VIA, 0.218), far), {}),
+                            ('6. a plated hole', (hole, far), {})):
         old, new = routed(*parts, rule=False, **kw), routed(*parts, **kw)
         check(what + ': as before', old[2] and new[2] and old[0] == new[0] and leaves(new[0], 'B.Cu', VIA), (old, new))
 

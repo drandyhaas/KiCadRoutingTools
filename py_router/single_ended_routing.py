@@ -7664,9 +7664,9 @@ def _off_near_middles(rows, obstacles, coord, pcb_data, net_id, config):
 
 @_queries_copper
 def _starts_on_the_rings(points, coord, pcb_data, net_id, config):
-    """{(x, y, layers) of `points`: {a layer (index) of `layers` on which a track of the net that ends at (x, y) comes inside the
-    clearance of another net's copper or of the board's edge, as narrow as it may be drawn: the grid point (gx, gy) nearest to
-    (x, y), in the ring of the net's via there, where one that ends there does not -- at the net's width, else at that
+    """{(x, y, layers) of `points`: {a layer (index) of `layers` on which a track of the net that ends at (x, y), in a via of the
+    net, comes inside the clearance of another net's copper or of the board's edge, as narrow as it may be drawn: the grid point
+    (gx, gy) nearest to (x, y), in that via's ring, where one that ends there does not -- at the net's width, else at that
     narrowest --, or None}}"""
     from fab_tiers import may_narrow
     from geometry_utils import via_on_layer
@@ -7688,12 +7688,13 @@ def _starts_on_the_rings(points, coord, pcb_data, net_id, config):
                 low = min(wide, _neck_floor(config, dot(x, y, layer, wide), _fab_track_floor(pcb_data)))
             if room(x, y, layer, low):
                 continue
-            ring = set()
-            for v in vias:
-                if math.hypot(v.x - x, v.y - y) < v.size / 2.0 and via_on_layer(v, layer):
-                    (cx, cy), k = coord.to_grid(v.x, v.y), int(v.size / 2.0 / coord.grid_step) + 1
-                    ring.update((math.hypot(px - x, py - y), gx, gy) for gx in range(cx - k, cx + k + 1) for gy in range(cy - k, cy + k + 1)
-                                for px, py in (coord.to_float(gx, gy),) if math.hypot(px - v.x, py - v.y) < v.size / 2.0 - 1e-6)
+            ring, mine = set(), [v for v in vias if math.hypot(v.x - x, v.y - y) < v.size / 2.0 and via_on_layer(v, layer)]
+            if not mine:
+                continue            # (a plated hole under copper its own part draws, an antenna's: its layers are as before)
+            for v in mine:
+                (cx, cy), k = coord.to_grid(v.x, v.y), int(v.size / 2.0 / coord.grid_step) + 1
+                ring.update((math.hypot(px - x, py - y), gx, gy) for gx in range(cx - k, cx + k + 1) for gy in range(cy - k, cy + k + 1)
+                            for px, py in (coord.to_float(gx, gy),) if math.hypot(px - v.x, py - v.y) < v.size / 2.0 - 1e-6)
             near[li] = next(((gx, gy) for width in (wide, low) for _d, gx, gy in sorted(ring)
                              if room(*coord.to_float(gx, gy), layer, width)), None)
     return out
