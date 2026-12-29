@@ -275,6 +275,27 @@ WIN_GROW = 2
 WIN_MAX = 4            # ...up to this many times the first margin
 
 
+def under_disc(rows, cols, disc, W, H):
+    """The cells under a DISC, (columns, rows) off its middle, round each of the cells at ROWS and COLS, sorted and each once, as row * W +
+    column; a row of the board's is one of H, the layers one after the other, and no cell lies beyond its layer's rim. Taken by the disc's
+    rows, each one run of cells, and the runs that meet put together: with every cell of every disc written out, a supply's way of ten
+    thousand cells at a width of some millimetres took 14 GB."""
+    if not len(rows):
+        return np.zeros(0, dtype=np.int64)
+    dy = np.unique(disc[:, 1])
+    half = np.asarray([disc[disc[:, 1] == q, 0].max() for q in dy.tolist()])
+    y, a, b = rows[:, None] + dy[None, :], cols[:, None] - half[None, :], cols[:, None] + half[None, :]
+    on = (y // H == rows[:, None] // H) & (b >= 0) & (a < W)
+    first, past = y[on] * (W + 1) + np.maximum(a[on], 0), y[on] * (W + 1) + np.minimum(b[on], W - 1) + 1
+    order = np.argsort(first, kind='stable')
+    first, past = first[order], np.maximum.accumulate(past[order])
+    new = np.flatnonzero(np.concatenate(([True], first[1:] > past[:-1])))
+    first, past = first[new], past[np.append(new[1:] - 1, len(past) - 1)]
+    long = past - first
+    cells = np.repeat(first - (np.cumsum(long) - long), long) + np.arange(int(long.sum()))
+    return cells // (W + 1) * W + cells % (W + 1)
+
+
 def _on(layers_of, name):
     return name in layers_of or '*.Cu' in layers_of
 
@@ -1323,15 +1344,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         its own vias, which have theirs"""
         P = np.asarray([u for leg in _legs(path) for k, u in enumerate(leg)
                         if not any(0 <= m < len(leg) and leg[m] != u and (leg[m] - u) % N == 0 for m in (k - 1, k + 1))], dtype=np.int64)
-        li, j, i = P // N, P % N // W, P % W
-        out = []
-        for ring_, layered in zip(AT[LV[s['nid']]].rings[wide[s['nid']]], (True, False)):
-            J, I_ = (j[:, None] + ring_[None, :, 1]).reshape(-1), (i[:, None] + ring_[None, :, 0]).reshape(-1)
-            ok = (J >= 0) & (J < H) & (I_ >= 0) & (I_ < W)
-            hit = np.zeros(nL * N if layered else N, dtype=bool)
-            hit[((np.repeat(li, len(ring_)) * N if layered else 0) + J * W + I_)[ok]] = True
-            out.append(np.flatnonzero(hit))
-        return out
+        at_its_width, vias = AT[LV[s['nid']]].rings[wide[s['nid']]]
+        return under_disc(P // W, P % W, at_its_width, W, H), under_disc(P % N // W, P % W, vias, W, H)
 
     def hold_room(room, sign):
         ROOM_A[room[0]] += sign
@@ -2341,13 +2355,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     def wider(t, on, path, w_):
         """the ground `on` of the way `path`, from a net of the clearance t.c, where it is to be `w_` wide"""
         P = np.asarray([u for way in _legs(path) for u in way], dtype=np.int64)
-        li, j, i = P // N, P % N // W, P % W
         out = dict(on)
         for keys, r_, layered in ((('stamp',), (w_ + track) / 2.0 + t.c, True), (('tn', 'tn_s'), w_ / 2.0 + off_track(via, drill, max(t.c, k_vt)), False)):
-            ring_ = ring_of(r_)
-            J, I_ = (j[:, None] + ring_[None, :, 1]).reshape(-1), (i[:, None] + ring_[None, :, 0]).reshape(-1)
-            ok = (J >= 0) & (J < H) & (I_ >= 0) & (I_ < W)
-            at = ((np.repeat(li, len(ring_)) * N if layered else 0) + J * W + I_)[ok]
+            at = under_disc((P if layered else P % N) // W, P % W, ring_of(r_), W, H)
             for key in keys:
                 out[key] = np.union1d(on[key], at).astype(np.int32)
         return out
