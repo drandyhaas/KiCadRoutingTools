@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """How near a track comes to a pad's rectangle is found without looking at every place on it (check_drc.segment_to_rect_distance).
 
-The distance is the least over places 0.05 mm apart along the track. From a
-place farther off than the nearest seen, the stretch on which none can be as
-near is passed over: of a track of 40 mm past a pad of 1 mm a dozen places are
-looked at and not 800. The answer is that of looking at each: the distance to
-the last bit, and the first place that has it.
+It used to be the least over places 0.05 mm apart along the track, and then
+the same with stretches that could not be nearer passed over. It is now
+exact. Against the walk over every place it is never farther, and nearer only
+by what the walk can miss between two places s apart: sqrt(d^2 + (s/2)^2) - d.
 
   1. 30,000 tracks of 0 to 40 mm, in any direction and along the axes, on and
-     off the grid, past rectangles, ovals and round corners: distance and place
-     are those of the walk over every place
+     off the grid, past rectangles, ovals and round corners: never farther
+     than the walk over every place, nearer by no more than it can miss, and
+     the place given is on the track at the distance given
   2. a long track past a pad looks at few of them
 
     python3 tests/test_track_to_pad_distance_leaps.py
@@ -57,9 +57,18 @@ def main():
         if r.random() < .3:                                      # (on a grid: ties and places on an edge)
             track = round(x, 1), round(y, 1), round(x, 1) + round(mm, 1), round(y, 1)
         case = *track, 0.0, 0.0, hx, hy, corner
-        if segment_to_rect_distance(*case) != every_place(*case):
-            other.append((case, segment_to_rect_distance(*case), every_place(*case)))
-    check('1. the distance and the place of 30,000 tracks are those of the walk over every place', not other, other[:2])
+        d, at = segment_to_rect_distance(*case)
+        walk, _ = every_place(*case)
+        n = max(10, int(math.sqrt((track[2] - track[0]) ** 2 + (track[3] - track[1]) ** 2) / 0.05))
+        half = math.hypot(track[2] - track[0], track[3] - track[1]) / n / 2
+        miss = math.sqrt(d * d + half * half) - d
+        on = abs((at[0] - track[0]) * (track[3] - track[1]) - (at[1] - track[1]) * (track[2] - track[0])) < 1e-9 and \
+            min(track[0], track[2]) - 1e-9 <= at[0] <= max(track[0], track[2]) + 1e-9 and \
+            min(track[1], track[3]) - 1e-9 <= at[1] <= max(track[1], track[3]) + 1e-9
+        if not (d <= walk + 1e-12 and walk - d <= miss + 1e-9 and on
+                and abs(point_to_rect_distance(*at, *case[4:]) - d) < 1e-9):
+            other.append((case, (d, at), walk))
+    check('1. 30,000 tracks: never farther than the walk over every place, nearer by no more than it can miss, at a place on the track', not other, other[:2])
 
     class Counted:
         """math, its square roots counted: one for each place looked at off the pad"""

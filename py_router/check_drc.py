@@ -841,7 +841,8 @@ def point_to_rect_distance(px: float, py: float, cx: float, cy: float,
 def segment_to_rect_distance(x1: float, y1: float, x2: float, y2: float,
                              cx: float, cy: float, half_x: float, half_y: float,
                              corner_radius: float = 0.0) -> Tuple[float, Tuple[float, float]]:
-    """Calculate minimum distance from a segment to an axis-aligned rectangle.
+    """EXACT minimum distance from a segment to an axis-aligned rectangle with
+    optionally rounded corners, 0 where the segment touches or enters it.
 
     Args:
         x1, y1, x2, y2: Segment endpoints
@@ -851,57 +852,61 @@ def segment_to_rect_distance(x1: float, y1: float, x2: float, y2: float,
 
     Returns:
         (distance, closest_point_on_segment)
-    """
-    # Sample points along the segment and find minimum distance to rectangle.
-    # point_to_rect_distance is inlined here (this is the DRC hotspot, hundreds
-    # of thousands of samples per board) with the corner-radius branch
-    # invariants hoisted out of the loop.
-    # NOT EVERY SAMPLE IS LOOKED AT. The one beside the rectangle's middle is
-    # first; then they are gone through in their order, and from one that
-    # stands d mm farther off than the nearest seen so far the next d mm of the
-    # segment are passed over: no place on them is as near. The sample kept is
-    # the first of the least distance, as if each had been looked at.
-    min_dist = nearest = float('inf')
-    closest_pt = (x1, y1)
-    dx_seg = x2 - x1
-    dy_seg = y2 - y1
-    has_corner = corner_radius > 0
-    inner_half_x = half_x - corner_radius
-    inner_half_y = half_y - corner_radius
-    sqrt = math.sqrt
-    length2 = dx_seg * dx_seg + dy_seg * dy_seg
 
-    # Check endpoints and intermediate points (keep the original expression form
-    # verbatim so num_samples is bit-identical to before)
-    num_samples = max(10, int(math.sqrt((x2-x1)**2 + (y2-y1)**2) / 0.05))  # Sample every ~0.05mm
-    per_mm = num_samples / sqrt(length2) if length2 > 0 else 0.0
-    i = round(min(1.0, max(0.0, ((cx - x1) * dx_seg + (cy - y1) * dy_seg) / length2)) * num_samples) if length2 > 0 else 0
-    looking = False                             # (the first is a look ahead)
-    while i <= num_samples:
-        t = i / num_samples
-        px = x1 + t * dx_seg
-        py = y1 + t * dy_seg
-        rel_x = abs(px - cx)
-        rel_y = abs(py - cy)
-        if has_corner and rel_x > inner_half_x and rel_y > inner_half_y:
-            ddx = rel_x - inner_half_x
-            ddy = rel_y - inner_half_y
-            dist = max(0, sqrt(ddx * ddx + ddy * ddy) - corner_radius)
+    It used to be SAMPLED every 0.05 mm along the segment, as
+    `_segment_to_polys_distance` was before it. A segment that passes a corner
+    at a slant is closest to it between two samples, and read up to
+    (spacing / 2)^2 / 2d too far: 1 to 2 um at a pad clearance, so a track that
+    close to a pad off the routing grid passed here and KiCad reported it.
+
+    A rounded rectangle is its inner rectangle (the half-widths less the
+    radius) grown by the radius, so the distance is the distance to the inner
+    rectangle less the radius. A segment that does not meet a rectangle comes
+    closest to it at one of its two ends or at one of the rectangle's corners."""
+    r = corner_radius if corner_radius > 0 else 0.0
+    ix = max(half_x - r, 0.0)
+    iy = max(half_y - r, 0.0)
+    ax, ay = x1 - cx, y1 - cy
+    dx, dy = x2 - x1, y2 - y1
+    # Does the segment meet the inner rectangle? (Liang-Barsky clip)
+    t0, t1 = 0.0, 1.0
+    meets = True
+    for p, q in ((-dx, ax + ix), (dx, ix - ax), (-dy, ay + iy), (dy, iy - ay)):
+        if p == 0.0:
+            if q < 0.0:
+                meets = False
+                break
         else:
-            ex = max(0, rel_x - half_x)
-            ey = max(0, rel_y - half_y)
-            dist = sqrt(ex * ex + ey * ey)
-        if dist < nearest:
-            nearest = dist
-        if not looking:
-            looking, i = True, 0
-            continue
-        if dist < min_dist:
-            min_dist = dist
-            closest_pt = (px, py)
-        i += max(1, int((dist - nearest - 1e-9) * per_mm))
-
-    return min_dist, closest_pt
+            t = q / p
+            if p < 0.0:
+                if t > t0:
+                    t0 = t
+            elif t < t1:
+                t1 = t
+            if t0 > t1:
+                meets = False
+                break
+    if meets:
+        return 0.0, (x1 + t0 * dx, y1 + t0 * dy)
+    sqrt = math.sqrt
+    best = float('inf')
+    closest_pt = (x1, y1)
+    for px, py, ox, oy in ((ax, ay, x1, y1), (ax + dx, ay + dy, x2, y2)):
+        ex = abs(px) - ix
+        ey = abs(py) - iy
+        d = sqrt((ex if ex > 0 else 0.0) ** 2 + (ey if ey > 0 else 0.0) ** 2)
+        if d < best:
+            best, closest_pt = d, (ox, oy)
+    ll = dx * dx + dy * dy
+    if ll > 0.0:
+        for kx, ky in ((ix, iy), (-ix, iy), (ix, -iy), (-ix, -iy)):
+            t = ((kx - ax) * dx + (ky - ay) * dy) / ll
+            t = 0.0 if t < 0.0 else 1.0 if t > 1.0 else t
+            ux, uy = ax + t * dx - kx, ay + t * dy - ky
+            d = sqrt(ux * ux + uy * uy)
+            if d < best:
+                best, closest_pt = d, (x1 + t * dx, y1 + t * dy)
+    return max(0.0, best - r), closest_pt
 
 
 def _into_pad_frame(x: float, y: float, pad: Pad,
