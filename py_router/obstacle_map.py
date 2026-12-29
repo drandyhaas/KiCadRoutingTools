@@ -5878,7 +5878,7 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
         # whichever layers the run routes)
         return max(max((_layer_clr(l) for l in expanded if l.endswith('.Cu')),
                        default=max(clearance, lc)),
-                   _via_hole_copper_floor(config), mask_keep(pad))
+                   _via_hole_copper_floor(config), mask_keep(pad, None, config.via_size))
 
     if lc > clearance:
         clearance = lc

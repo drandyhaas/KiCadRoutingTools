@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from kicad_parser import parse_kicad_pcb, Footprint, PCBData, find_components_by_type
 from kicad_writer import add_tracks_and_vias_to_pcb
-from mask_openings import pad_asks
+from mask_openings import laid_at, pad_asks
 from qfn_fanout.types import QFNLayout, PadInfo, FanoutStub
 from bga_fanout.constants import POSITION_TOLERANCE
 from bga_fanout import (single_pad_net_ids, net_filter_misses,
@@ -1712,7 +1712,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             # so an SMD pad on any one layer still conflicts. A pad override
             # RAISES the floor, as the stub half prices it.
             _pcl = _pc(net_id, pad.net_id, (('via',), (('pad', pad.pad_type or 'smd'),)))
-            _eff = max(_pcl, pad_asks(pad))
+            _eff = max(_pcl, pad_asks(pad, None, via_size))
             if math.hypot(vx - gx, vy - gy) - reach >= via_size / 2 + _eff:
                 continue        # the pad's copper lies inside `reach` of its centre
             if check_pad_via_overlap(pad, _cand, _eff, _via_cu, 0.0)[0]:
@@ -1846,7 +1846,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                     continue
                 # local_clearance is per-PAD and RAISES the floor, exactly as
                 # check_drc's `_pad_pair_cl = max(local_clearance, pair)`.
-                _eff = max(_pcl, pad_asks(p, seg.layer))
+                _eff = max(_pcl, pad_asks(p, seg.layer, seg.width))
                 if check_pad_segment_overlap(p, seg, _eff, _board_cu)[0]:
                     return False
         return True
@@ -2481,6 +2481,7 @@ def _qfn_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type
     every = {k: v for k, v in bound.arguments.items() if k not in ('footprint', 'pcb_data')}
 
     def lay(width):
+        laid_at(pcb_data, width)
         its = (args, kwargs) if width == every['track_width'] else ((), dict(every, track_width=width))
         return _qfn_fanout_by_method(footprint, pcb_data, *its, via_span, via_span_type, method)
     return fanout_at_rule_width(pcb_data, footprint, every['net_filter'], every['track_width'],

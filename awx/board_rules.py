@@ -46,9 +46,11 @@ def pad_ask(p, layer=None):
     """what pad p itself asks of another net's copper on `layer` (none named: of a via): its own clearance
     (pad.local_clearance -- the pad's override, else its footprint's), of which KiCad holds the larger with the
     copper's own, as check_drc grades it, or the opening of its solder mask, where that reaches further
-    (mask_openings) and the run keeps out of it (rules.openings)"""
+    (mask_openings) and the run keeps out of it (rules.openings): beside an opening smaller than its pad for the narrowest
+    track the step lays"""
     from mask_openings import pad_asks
-    return pad_asks(p, layer) if getattr(_rules.active(), 'openings', 1) else getattr(p, 'local_clearance', 0.0) or 0.0
+    R = _rules.active()
+    return pad_asks(p, layer, min(R.track, R.fan_track)) if getattr(R, 'openings', 1) else getattr(p, 'local_clearance', 0.0) or 0.0
 
 
 def pad_more(p, clr):

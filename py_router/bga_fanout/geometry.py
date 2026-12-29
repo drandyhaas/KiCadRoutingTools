@@ -181,7 +181,7 @@ def via_clears_pad_rects(x: float, y: float, v_half: float, clearance: float,
         # KiCad grades the via against (#1317); raise-only. So is its net's
         # class (#1529).
         # And the opening of its mask, on whichever side.
-        c = max(clearance, lc, cls, mask_keep(p))
+        c = max(clearance, lc, cls, mask_keep(p, None, 2 * v_half))
         if point_to_pad_distance(x, y, p) < v_half + c - 1e-9:
             return False
     return True

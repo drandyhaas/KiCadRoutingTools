@@ -5420,7 +5420,9 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
     # this board before the report, which says which are honoured. Never
     # raises into the engine either.
     if net_keepouts and pcb_data is not None:
+        from mask_openings import laid_at
         from net_keepouts import rule_regions
+        laid_at(pcb_data, getattr(config, 'track_width', None))
         rules.net_keepouts = rule_regions(rules, pcb_data, config)
     try:
         config.rules = rules

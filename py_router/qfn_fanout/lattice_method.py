@@ -711,7 +711,7 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
             c = clr(net_a, net_b)
             if rules is not None:
                 c = rules.pad(ob, net_a, 'track' if ka == 's' else 'via', oa.layer if ka == 's' else None, c)
-            c = max(c, pad_asks(ob, oa.layer if ka == 's' else None))
+            c = max(c, pad_asks(ob, oa.layer if ka == 's' else None, oa.width if ka == 's' else oa.size))
             if ka == 's':
                 bad = CD.check_pad_segment_overlap(ob, oa, c, layers, margin(c))[0]
             else:

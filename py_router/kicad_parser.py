@@ -532,6 +532,9 @@ class Pad:
     # local_clearance, not in it: an opening is no clearance rule, and two pads
     # do not keep it from each other. Set by BOTH parse paths.
     mask_reach: float = 0.0
+    # An opening SMALLER than its pad: what KiCad holds beside it, which depends on how wide the copper there is
+    # (mask_openings.set_reach, keep); None on every other pad. Set by BOTH parse paths.
+    mask_window: Optional[tuple] = None
     # KiCad's fabrication property as the file spells it, less `pad_prop_`
     # ('heatsink', 'bga', 'castellated', ...); '' = none. A rule's condition
     # reads it as A.Fabrication_Property (design_rules.FAB_PROPERTY_NAMES).

@@ -414,7 +414,7 @@ def clear_escapes_of_foreign_pads(routes: List['FanoutRoute'], tracks: List[Dict
         def mfn(pad, _r=route):
             pc = (pair_clearance(_r.net_id, pad.net_id, _r.layer)
                   if pair_clearance is not None else clearance)
-            return track_width / 2 + max(pc, pad_asks(pad, _r.layer))
+            return track_width / 2 + max(pc, pad_asks(pad, _r.layer, track_width))
         if route_clear_of_foreign_pads(route, foreign_pads, layer_map, margin=margin,
                                        margin_fn=mfn):
             continue  # already clear at full clearance

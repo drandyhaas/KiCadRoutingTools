@@ -1374,7 +1374,7 @@ def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
         from obstacle_map import _via_hole_copper_floor
         return max(max((_layer_clr(l) for l in expanded if l.endswith('.Cu')),
                        default=config.pad_override_clearance(clearance, pad)),
-                   _via_hole_copper_floor(config), mask_keep(pad))
+                   _via_hole_copper_floor(config), mask_keep(pad, None, config.via_size))
 
     clearance = config.pad_override_clearance(clearance, pad)
 

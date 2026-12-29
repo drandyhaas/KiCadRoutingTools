@@ -29,7 +29,7 @@ import eight_ways
 import routing_defaults as defaults
 from kicad_parser import parse_kicad_pcb, Pad, Footprint, PCBData, find_components_by_type, pad_surface_layer
 from net_queries import matches_net_filter, board_net_names
-from mask_openings import pad_asks
+from mask_openings import laid_at, pad_asks
 from list_nets import fab_floors, fab_floor_ladder, fab_floor_min, warn_fab_escalation  # noqa: F401
 from list_nets import escalation_rungs
 from kicad_writer import add_tracks_and_vias_to_pcb
@@ -5594,6 +5594,7 @@ def _bga_fanout_ruled(footprint, pcb_data, args, kwargs, via_span, via_span_type
             ball_row_gap(footprint, grid), min(grid.pitch_x, grid.pitch_y) - every['via_size'])
 
     def lay(width):
+        laid_at(pcb_data, width)
         its = (args, kwargs) if width == every['track_width'] else ((), dict(every, track_width=width))
         return _bga_fanout_held(footprint, pcb_data, *its, via_span, via_span_type)
     return fanout_at_rule_width(pcb_data, footprint, every['net_filter'], every['track_width'],

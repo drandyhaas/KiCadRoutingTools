@@ -8783,7 +8783,7 @@ def _seg_worst_offender(pcb_data, net_id, s, clearance, net_clearances=None,
 
     nids, cx, cy, hx, hy, cr, rc, rs, ex, ey, plc, _custom = \
         _foreign_pad_arrays(pcb_data, s.layer)
-    _openings = pad_rows(pcb_data, s.layer)     # (the pads' mask openings, beside their clearances)
+    _openings = pad_rows(pcb_data, s.layer, s.width)    # (the pads' mask openings, beside their clearances)
     # CUSTOM (polygon) pads are kept out of the rounded-rect arrays and get the
     # exact check_drc outline distance instead (the bbox model both manufactured
     # phantom grazes and mis-sized real ones). The away direction is from the
@@ -8796,7 +8796,7 @@ def _seg_worst_offender(pcb_data, net_id, s, clearance, net_clearances=None,
         for _cnid, _cpad in _custom:
             if _cnid == net_id:
                 continue
-            _exc = max(pad_asks(_cpad, s.layer) - clearance, 0.0)
+            _exc = max(pad_asks(_cpad, s.layer, s.width) - clearance, 0.0)
             _ex = _cpad.size_x / 2.0
             _ey = _cpad.size_y / 2.0
             if (abs((sx.min() + sx.max()) / 2 - _cpad.global_x) >

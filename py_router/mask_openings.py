@@ -46,34 +46,61 @@ def set_reach(footprints, board_info) -> None:
 
     An opening SMALLER than its pad (a margin below 0: the window in the ground pad under a package) lays nothing bare beside
     it. KiCad's check names the copper there all the same: it compares squares, so a margin of -2 mm is as one of 2 to it, less
-    the track's width, for whatever it finds near the pad: up to twice the board's largest margin and its web away (probed,
-    10.0.6)"""
+    the item's own width, for whatever it finds near the pad: up to twice the board's largest margin and its web away (probed,
+    10.0.6). `Pad.mask_window` is that: (the margin without its sign, how far KiCad looks, how far off the middle of the part's
+    nearest pin is, the width the run lays its tracks at); what a piece keeps by it depends on how wide it is (`keep`)"""
     from paste_apertures import pad_has_copper, resolve_mask_margin
     to_copper = float(getattr(board_info, 'mask_to_copper_clearance', 0.0) or 0.0)
     off = getattr(board_info, 'mask_keepouts', None) is False
     margins = {id(p): resolve_mask_margin(p, fp, board_info) for fp in footprints.values() for p in fp.pads if pad_has_copper(p)}
     looks = 2.0 * max(0.0, max(margins.values(), default=0.0)) + float(getattr(board_info, 'mask_min_web', 0.0) or 0.0)
+    laid = board_info.mask_laid = getattr(board_info, 'mask_laid', None) or [_NARROW]
     for fp in footprints.values():
         allows = off or 'allow_soldermask_bridges' in (getattr(fp, 'attrs', None) or ())
         for pad in fp.pads:
             opens = not allows and id(pad) in margins and any(n.endswith('.Mask') for n in pad.layers or ())
             reach = margins[id(pad)] + to_copper if opens else 0.0
-            pad.mask_reach = reach if reach >= 0.0 else min(max(0.0, -reach - _NARROW), looks)
+            pad.mask_reach = max(reach, 0.0)
+            pad.mask_window = (-reach, looks, _nearest_pin(pad, fp), laid) if reach < 0.0 < looks else None
 
 
-def keep(pad, layer=None) -> float:
+def _nearest_pin(pad, fp) -> float:
+    """How far (mm) the copper of PAD is from the middle of the nearest pin of its part, another net's, on a side of its own: a
+    track that comes to that pin has to come so near"""
+    from check_drc import point_to_pad_distance
+    return min((point_to_pad_distance(q.global_x, q.global_y, pad) for q in fp.pads
+                if q is not pad and q.net_id and q.net_id != pad.net_id and set(q.layers) & set(pad.layers)), default=math.inf)
+
+
+def laid_at(pcb_data, width) -> None:
+    """The run lays its tracks WIDTH mm wide: what is asked with no width of its own (`keep`) is asked for that"""
+    laid = getattr(pcb_data.board_info, 'mask_laid', None)
+    if laid and width:
+        laid[0] = float(width)
+
+
+def keep(pad, layer=None, width=None, by_kicad=False) -> float:
     """How far (mm) other nets' copper on `layer` keeps from the copper of `pad` because of its mask opening. No layer:
-    the larger side's, for a via that reaches both"""
-    reach = getattr(pad, 'mask_reach', 0.0) or 0.0
+    the larger side's, for a via that reaches both. `width`: of the track or via that asks, the run's track where none is given;
+    it counts beside an opening smaller than its pad alone (`set_reach`). Nothing lies bare there, so no pin is shut in for it:
+    where what KiCad asks would keep a track out of the middle of the part's nearest pin, it ends a track's width short of it,
+    but for who counts what KiCad names (BY_KICAD)"""
+    reach, window = getattr(pad, 'mask_reach', 0.0) or 0.0, getattr(pad, 'mask_window', None)
+    if window is not None:
+        margin, looks, pin, laid = window
+        own = laid[0] if width is None else width
+        reach = max(0.0, min(margin - own, looks))
+        if reach > pin - own / 2 and not by_kicad:
+            reach = max(0.0, pin - own)
     if reach <= 0.0 or layer is None:
         return reach
     return reach if any(n in pad.layers for n in _SIDES.get(layer, ())) else 0.0
 
 
-def pad_asks(pad, layer=None) -> float:
-    """What the pad itself asks of other nets' copper on `layer` (none named: of a via, or of copper on any side): its own
-    clearance or its opening, the larger. For a step that holds a pad at max(the pair's clearance, this)"""
-    return max(getattr(pad, 'local_clearance', 0.0) or 0.0, keep(pad, layer))
+def pad_asks(pad, layer=None, width=None) -> float:
+    """What the pad itself asks of other nets' copper on `layer` (none named: of a via, or of copper on any side), WIDTH wide:
+    its own clearance or its opening, the larger. For a step that holds a pad at max(the pair's clearance, this)"""
+    return max(getattr(pad, 'local_clearance', 0.0) or 0.0, keep(pad, layer, width))
 
 
 @dataclass(frozen=True)
@@ -121,7 +148,7 @@ def bind(pcb_data, config, windows=None) -> bool:
     from plane_pad_tap import fab_floor_clearance_track
     least = min(config.clearance, fab_floor_clearance_track(pcb_data)[0]) + 1e-6
     if open_vias(pcb_data) is not None or any(
-            (getattr(p, 'mask_reach', 0.0) or 0.0) > least for ps in pcb_data.pads_by_net.values() for p in ps):
+            keep(p) > least for ps in pcb_data.pads_by_net.values() for p in ps):
         return True
     from mask_artwork import routing_keepouts
     drawn = [ko['polygon'] for ko in [*(getattr(pcb_data, '_net_keepouts', None) or ()), *routing_keepouts(pcb_data)]
@@ -141,11 +168,12 @@ def lifted(pcb_data):
     openings in it, and one made with them would answer for a map without); a window cut inside the block shares the pads and
     keeps stores of its own (plane_pad_tap.make_local_window)"""
     from net_keepouts import attach
-    had = [(p, p.mask_reach) for ps in pcb_data.pads_by_net.values() for p in ps if getattr(p, 'mask_reach', 0.0)]
+    had = [(p, p.mask_reach, p.mask_window) for ps in pcb_data.pads_by_net.values() for p in ps
+           if getattr(p, 'mask_reach', 0.0) or getattr(p, 'mask_window', None)]
     kept = {k: pcb_data.__dict__.pop(k, None) for k in ('_foreign_pad_arr_cache', '_rescue_map_cache')}
     pcb_data._foreign_seg_arr_cache = None
-    for p, _r in had:
-        p.mask_reach = 0.0
+    for p, _r, _w in had:
+        p.mask_reach, p.mask_window = 0.0, None
     info, regions = pcb_data.board_info, getattr(pcb_data, '_net_keepouts', None) or []
     on, info.mask_keepouts = getattr(info, 'mask_keepouts', None), False
     opened, info.own_copper_open = getattr(info, 'own_copper_open', False), True
@@ -155,8 +183,8 @@ def lifted(pcb_data):
     try:
         yield
     finally:
-        for p, r in had:
-            p.mask_reach = r
+        for p, r, w in had:
+            p.mask_reach, p.mask_window = r, w
         pcb_data.__dict__.update(kept)
         pcb_data._foreign_seg_arr_cache = None
         info.mask_keepouts, info.own_copper_open = on, opened
@@ -168,18 +196,22 @@ def lifted(pcb_data):
 MISSED = 1e-3
 
 
-def pad_rows(pcb_data, layer):
-    """`keep` of each row of single_ended_routing._foreign_pad_arrays(pcb_data, layer), in its order, and what a reader of
-    them may miss; None where no pad asks for anything there. Asked right after those rows, and kept in their own store,
-    which knows when the pads change"""
+def pad_rows(pcb_data, layer, width=None):
+    """`keep` of each row of single_ended_routing._foreign_pad_arrays(pcb_data, layer), in its order, for copper WIDTH wide, and
+    what a reader of them may miss; None where no pad asks for anything there. Asked right after those rows, and kept in their
+    own store, which knows when the pads change"""
     store = getattr(pcb_data, '_foreign_pad_arr_cache', None)
     if layer not in _SIDES or not store:
         return None
-    rows, key = store[1], ('mask opening', layer)
+    if not any(getattr(p, 'mask_window', None) for ps in pcb_data.pads_by_net.values() for p in ps):
+        width = 0.0                     # (nothing here asks how wide it is)
+    elif width is None:
+        width = pcb_data.board_info.mask_laid[0]
+    rows, key = store[1], ('mask opening', layer, round(width, 4))
     if key not in rows:
         import numpy as np
         from net_queries import expand_pad_layers
-        got = np.array([keep(p, layer) for ps in pcb_data.pads_by_net.values() for p in ps
+        got = np.array([keep(p, layer, width) for ps in pcb_data.pads_by_net.values() for p in ps
                         if layer in expand_pad_layers(p.layers, [layer]) and not getattr(p, 'polygons', None)], dtype=float)
         rows[key] = np.where(got > 0.0, got + MISSED, 0.0) if got.any() else None
     return rows[key]
@@ -221,7 +253,7 @@ def rows_of(pcb_data, segments, vias) -> List[dict]:
     for nid, pads in pcb_data.pads_by_net.items() if grid else ():
         for p in pads:
             for l in _SIDES:
-                need = keep(p, l)
+                need = keep(p, l, 0.0, by_kicad=True)
                 if need <= 0.0:
                     continue
                 r = math.hypot(p.size_x, p.size_y) / 2 + need + 1.0
@@ -230,6 +262,7 @@ def rows_of(pcb_data, segments, vias) -> List[dict]:
                         continue
                     gap = (segment_to_pad_copper_distance(it.start_x, it.start_y, it.end_x, it.end_y, p) - it.width / 2
                            if kind == 'track' else point_to_pad_distance(it.x, it.y, p) - it.size / 2)
+                    need = keep(p, l, it.width if kind == 'track' else it.size, by_kicad=True)
                     if gap >= need - EPS:
                         continue
                     if it.net_id not in ties:

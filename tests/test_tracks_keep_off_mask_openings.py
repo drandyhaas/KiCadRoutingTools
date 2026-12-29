@@ -135,23 +135,29 @@ def main():
               (got['R1'], got['R2'], got['R5']) == (0.055, 0.305, 0.205), got)
         check('1. ...nothing for a pad without an opening, a footprint that allows bridges, an unplated hole',
               (got['R3'], got['R4'], got['H1']) == (0, 0, 0), got)
-        def small(margin, largest):
-            """R3's opening smaller than its pad, the board's largest margin on R4; a track of A 0.15 mm and one 0.25 mm off R3, on either side"""
+        def small(margin, largest, gaps=(0.15, 0.25), widths=(0.1, 0.1)):
+            """R3's opening smaller than its pad, the board's largest margin on R4; a track of A on either side of R3, so far off it and so wide"""
             b = beside()
-            for x, gap in ((18, 0.15), (22, 0.25)):
-                b.seg(20 + (x - 20) / 2 * (0.4 + gap + 0.05), 10.6, 20 + (x - 20) / 2 * (0.4 + gap + 0.05), 10.9, 'A', w=0.1)
+            for x, gap, w in zip((18, 22), gaps, widths):
+                b.seg(20 + (x - 20) / 2 * (0.4 + gap + w / 2), 10.6, 20 + (x - 20) / 2 * (0.4 + gap + w / 2), 10.9, 'A', w=w)
             return put(work, f'small{margin}{largest}', b, edit=lambda t: t.replace('(property "Reference" "R3"', f'(solder_mask_margin {margin})\n    (property "Reference" "R3"')
                        .replace('(property "Reference" "R4"', f'(solder_mask_margin {largest})\n    (property "Reference" "R4"'))
-        got = [round(parse_kicad_pcb(small(*m)).footprints['R3'].pads[0].mask_reach, 4) for m in ((-1.0, 0.1), (-1.0, 0.0), (-0.1, 0.1))]
-        check('1. beside an opening smaller than its pad twice the largest margin of the board, no more than its own', got == [0.2, 0.0, 0.03], got)
+        from mask_openings import keep
+        got = [round(keep(parse_kicad_pcb(small(*m)).footprints['R3'].pads[0], 'F.Cu', w), 4) for m, w in (((-1.0, 0.1), 0.1), ((-1.0, 0.0), 0.1), ((-0.1, 0.1), 0.03), ((-0.4, 0.5), 0.1),
+                                                                                                            ((-0.4, 0.5), 0.3), ((-0.4, 0.5), 0.6))]
+        check('1. beside an opening smaller than its pad its margin less the width of what lies there, no more than twice the largest margin of the board',
+              got == [0.2, 0.0, 0.07, 0.3, 0.1, 0.0], got)
         cli = __import__('kicad_oracle').find_kicad_cli(warn=False)
         if cli:
             import subprocess
-            board, out = small(-1.0, 0.1), os.path.join(work, 'small.json')
-            subprocess.run([cli, 'pcb', 'drc', '--severity-error', '--format', 'json', '-o', out, board], capture_output=True)
-            with open(out, encoding='utf-8') as f:
-                got = [i['pos']['x'] for v in json.load(f)['violations'] if v['type'] == 'solder_mask_bridge' for i in v['items'] if 'Track' in i['description']]
-            check('1. ...KiCad names the track 0.15 mm off it, not the one at 0.25', len(got) == 1 and got[0] < 20, got)
+            for said, board in (('0.15 mm off it, not the one at 0.25', small(-1.0, 0.1)), ('0.1 mm wide 0.2 off it, not the one 0.3 wide', small(-0.4, 0.5, (0.2, 0.2), (0.1, 0.3)))):
+                out = os.path.join(work, 'small.json')
+                subprocess.run([cli, 'pcb', 'drc', '--severity-error', '--format', 'json', '-o', out, board], capture_output=True)
+                with open(out, encoding='utf-8') as f:
+                    got = [i['pos']['x'] for v in json.load(f)['violations'] if v['type'] == 'solder_mask_bridge' for i in v['items'] if 'Track' in i['description']]
+                pcb_ = parse_kicad_pcb(board)
+                ours = [r['item'].start_x for r in mask_openings.rows_of(pcb_, pcb_.segments, pcb_.vias) if r['pad'].component_ref == 'R3']
+                check(f'1. ...KiCad names the track {said}, and so do we', len(got) == len(ours) == 1 and got[0] < 20 and ours[0] < 20, (got, ours))
         check('1. ...and the pad\'s own clearance is left alone', all(f.pads[0].local_clearance == 0 for f in pcb.footprints.values()))
 
         # 2
