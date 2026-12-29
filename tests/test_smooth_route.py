@@ -12,6 +12,8 @@ What must hold:
     new_segments, input-file segments land on the strip list;
   * skip_net_ids is absolute; _smooth_skip_net_ids picks up protected_nets
     registrations (the diff-pair / length-match / impedance skip);
+  * a `sense:` group holds its own tracks and not its net: these stay as drawn,
+    the net's other stairs collapse;
   * the pipeline runs the pass ONLY under KICAD_SMOOTH_ROUTE=1.
 
     python3 tests/test_smooth_route.py
@@ -192,6 +194,22 @@ def test_smooth_skip_reads_protection_notes():
         pn._notes.update(saved)
 
 
+def test_held_tracks_stay_the_net_is_smoothed():
+    from cleanup_pipeline import _smooth_skip_net_ids
+    held, (hx, hy) = staircase(10.0, 10.0, 12)
+    free, (ex, ey) = staircase(10.0, 30.0, 12)
+    for s in held:
+        s.held_by = 'sense:U1.1'
+    pads = {1: [_pad('U1', 10.0, 10.0, 1, '/SIG'), _pad('U2', hx, hy, 1, '/SIG'), _pad('U3', 10.0, 30.0, 1, '/SIG'), _pad('U4', ex, ey, 1, '/SIG')]}
+    pcb = _board(pads, held + free)
+    skip = _smooth_skip_net_ids(pcb)
+    check("a sense group does not skip its net", skip == set(), skip)
+    smooth_octolinear_chains([], pcb, clearance=0.1, skip_net_ids=skip)
+    left = [s for s in pcb.segments if s.held_by]
+    check("its tracks stay as drawn", len(left) == 12 and all(a is b for a, b in zip(left, held)), len(left))
+    check("the net's other stairs collapse", len(pcb.segments) - len(left) < 12, f"{len(pcb.segments) - len(left)} tracks of 12")
+
+
 def test_keepout_blocks_shortcut():
     """A rule area with (tracks not_allowed) is a hard connector keep-out:
     the route detoured around it BY DESIGN, and no later stage repairs a
@@ -293,7 +311,7 @@ if __name__ == '__main__':
     for fn in (test_staircase_collapses, test_blocked_shortcut_keeps_clearance,
                test_dry_run_mutates_nothing, test_via_tap_splits_chain,
                test_writelist_custody, test_skip_net_ids_absolute,
-               test_smooth_skip_reads_protection_notes,
+               test_smooth_skip_reads_protection_notes, test_held_tracks_stay_the_net_is_smoothed,
                test_keepout_blocks_shortcut, test_pipeline_gate):
         print(fn.__name__)
         fn()

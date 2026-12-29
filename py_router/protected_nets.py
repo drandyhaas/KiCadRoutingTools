@@ -1183,17 +1183,20 @@ def exchange_refusal(pcb_data, net_id: int) -> Optional[str]:
       - BUS_TAPPED on a net with a pour: a net the bus step tapped or poured
         without routing it as a member (the bus step's own copper of it is
         input copper, which no transaction takes): lifted;
+      - a `sense:` group on the net: lifted. It holds its own tracks and
+        vias, and the maps keep the net's other copper off them; the rest of
+        the net, a supply's routes to its loads, moves as any other's;
       - every other reason refuses: 'locked' (a bus lane, or the user's
-        lock), 'router bus', a routed diff pair or match group, a held
-        `sense:` group, any user reason, and BUS_TAPPED on a net with no
-        pour. No exact-name override lifts any of them."""
+        lock), 'router bus', a routed diff pair or match group, any user
+        reason, and BUS_TAPPED on a net with no pour. No exact-name override
+        lifts any of them."""
     net = pcb_data.nets.get(net_id) if pcb_data is not None else None
     if net is None or not net.name:
         return 'unknown net'
     # (a net this very step matched -- length or time, or a routed pair -- is noted here and written to the project
     # only at the step's end: its meanders are as much the match as the project's record would be)
     reason = _notes.get(PRO_KEY, {}).get(net.name) or cached_protection_map(pcb_data).get(net.name)
-    if not reason or reason == PLANNED:
+    if not reason or reason == PLANNED or is_sense_reason(reason):
         return None
     from kicad_parser import pour_zones
     if reason == BUS_TAPPED and any(

@@ -8,7 +8,8 @@ The rule: a net with no protection reason is lifted; a route the run's plan kept
 step recorded as 'bus' is lifted only when the net has a pour (the bus step tapped or poured it, its own copper of the
 net is input copper no transaction takes) -- and never with locked copper, where 'locked' is the reason. Every
 other reason refuses: a bus lane (its copper is locked), a router bus's member ('router bus'), a routed diff pair, a
-length-matched group, a user reason, a 'bus' net with no pour.
+length-matched group, a user reason, a 'bus' net with no pour. A `sense:` group (#1279) holds its own tracks alone: the rest of its net, a
+supply's routes to its loads, is lifted.
 
 Then the rescue reads it: a gap walled by a lane net's route and by a router-bus member's route is not opened by the
 exchange, and one walled by a poured 'bus' net's route is. And the cut-piece repair of a pour reads it through
@@ -52,7 +53,7 @@ def check(what, ok, detail=''):
 
 def rule_board():
     nets = {i: make_net(i, n) for i, n in enumerate(
-        ['', 'LANE', 'RBUS', 'PBUS', 'BBUS', 'PLAN', 'FREE', 'PAIR', 'LEN', 'USR'], start=0) if i}
+        ['', 'LANE', 'RBUS', 'PBUS', 'BBUS', 'PLAN', 'FREE', 'PAIR', 'LEN', 'USR', 'SENS'], start=0) if i}
     segs = [make_seg(0, 0, 1, 0, layer='F.Cu', net_id=1, width=0.15)]
     segs[0].locked = True
     zones = [Zone(net_id=3, net_name='PBUS', layer='B.Cu', clearance=0.2, min_thickness=0.2,
@@ -61,7 +62,7 @@ def rule_board():
     pcb = make_pcb(nets=nets, segments=segs, pads_by_net={}, board_info=bi, zones=zones)
     # the project's records and the board's own locks, as protection_map resolves them ('locked' wins)
     pcb._protection_map_memo = {'LANE': 'locked', 'RBUS': 'router bus', 'PBUS': 'bus', 'BBUS': 'bus',
-                                'PAIR': 'diff-pair', 'LEN': 'length-matched', 'USR': 'user'}
+                                'PAIR': 'diff-pair', 'LEN': 'length-matched', 'USR': 'user', 'SENS': 'sense:R1.1'}
     import protected_nets
     protected_nets.protect_planned(pcb, 'PLAN')
     return pcb
@@ -85,6 +86,7 @@ def rule_checks():
     check('7. a routed diff pair is refused', r['PAIR'] == 'diff-pair', r['PAIR'])
     check('8. a length-matched net is refused', r['LEN'] == 'length-matched', r['LEN'])
     check("9. a user's reason is refused", r['USR'] == 'user', r['USR'])
+    check('9b. the net of a held sensing line is lifted: the group holds the line alone', r['SENS'] is None, r['SENS'])
 
 
 # ---- the rescue reads it --------------------------------------------------------------------------------------------

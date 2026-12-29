@@ -105,7 +105,8 @@ def _smooth_skip_net_ids(pcb_data):
     the coupling. Peeks at protected_nets._notes WITHOUT consuming -- the
     writeback site owns the consume."""
     import protected_nets as _pn
-    names = set(_pn.protection_map(pcb_data))
+    # (a `sense:` group holds its own tracks and vias, piece by piece: the rest of its net, a whole supply often, is tidied as any)
+    names = {n for n, why in _pn.protection_map(pcb_data).items() if not _pn.is_sense_reason(why)}
     names |= set(_pn._notes.get(_pn.PRO_KEY, {}) or {})
     # A DECLARE-ONLY record (#1630) changes no copper decision, this one
     # included: the copper is the project's, routed as without --impedance.
