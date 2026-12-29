@@ -280,7 +280,7 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
             return 0.0
         lc = getattr(pad, 'local_clearance', 0.0) or 0.0
         adj = max(lc - base_clearance, 0.0)
-        if net_clearances:
+        if net_clearances and lc <= 0:          # (a pad's own clearance replaces its class's)
             adj = max(adj, net_clearances.get(nid, base_clearance) - base_clearance)
         if scoped is not None:
             ruled = _scoped_excess(scoped[0], net_id, (nid,), 'pad', base_clearance, layer, pad_types=(pad_kind(pad),), own_type=scoped[1])[0]
@@ -421,7 +421,8 @@ def _pt_foreign_pad_dist(pcb_data, net_id, x, y, layer, base_clearance=None,
         excess = np.maximum(plc[near] - base_clearance, 0.0)
         if net_clearances:
             fcls = _net_excess(nids[near], net_clearances, None, base_clearance)
-            excess = np.maximum(excess, fcls)
+            # KiCad: a pad's own clearance replaces its net class's, below it as well (design_rules.override_clearance)
+            excess = np.maximum(excess, np.where(plc[near] > 0, 0.0, fcls))
         excess = _fold_scoped_pad_excess(config, pcb_data, net_id, layer, near, nids,
                                          plc, excess, base_clearance, own_type)
         excess = _fold_area_pad_excess(config, pcb_data, net_id, x, y, x, y, layer,
@@ -806,7 +807,8 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
         excess = np.maximum(plc[near] - base_clearance, 0.0)
         if net_clearances:
             fcls = _net_excess(nids[near], net_clearances, None, base_clearance)
-            excess = np.maximum(excess, fcls)
+            # KiCad: a pad's own clearance replaces its net class's, below it as well (design_rules.override_clearance)
+            excess = np.maximum(excess, np.where(plc[near] > 0, 0.0, fcls))
         excess = _fold_scoped_pad_excess(config, pcb_data, net_id, layer, near, nids,
                                          plc, excess, base_clearance, own_type)
         excess = _fold_area_pad_excess(config, pcb_data, net_id, x1, y1, x2, y2, layer,
