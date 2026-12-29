@@ -69,12 +69,19 @@ def make_config(pcb: PCBData, track: float, clearance: float,
     return cfg
 
 
-def _band_cell_strips(coord: GridCoord, window: PCBData, band,
-                      layers: List[str], slack: float):
-    """Every window cell outside the band, as (n, 3) int32 arrays of
-    (gx, gy, layer) for add_blocked_cells_batch / the static stamp, a
-    strip of columns at a time, in the order one nonzero over the whole
-    mask gave them (layer, then gx, then gy).
+def _runs(mask):
+    """(n, 3) int32 rows of an array of bools [x, y]: (x, the first y, the last) of each run of True along y -- the
+    form the router's map takes a keep-out in (its span stamps)"""
+    ends = np.zeros((mask.shape[0], mask.shape[1] + 2), dtype=bool)
+    ends[:, 1:-1] = mask
+    x, y = np.nonzero(ends[:, 1:] != ends[:, :-1])          # (where a run begins and the place past its end, in turns)
+    return np.stack([x[::2], y[::2], y[1::2] - 1], axis=1).astype(np.int32)
+
+
+def _band_spans(coord: GridCoord, window: PCBData, band, layers: List[str]):
+    """Every window cell outside the band, as (n, 4) int32 rows (gx, the first gy, the last, layer) of the static span
+    stamp, for each layer. Two to four million cells lie outside a lane's corridor where it crosses a board, in a few
+    thousand runs.
 
     `band` is a callable band(xs, ys, layer_name) -> bool mask of shape
     (len(xs), len(ys)), True where the lane may go; a layer the band
@@ -82,28 +89,11 @@ def _band_cell_strips(coord: GridCoord, window: PCBData, band,
     x0, y0, x1, y1 = window.board_info.board_bounds
     gx0, gy0 = coord.to_grid(x0, y0)
     gx1, gy1 = coord.to_grid(x1, y1)
-    gxs = np.arange(gx0, gx1 + 1)
-    gys = np.arange(gy0, gy1 + 1)
-    xs = np.array([coord.to_float(int(g), 0)[0] for g in gxs])
-    ys = np.array([coord.to_float(0, int(g))[1] for g in gys])
-    # the rows built int32 a strip of columns at a time: the int64 index
-    # pair, stack and concatenation of 3.1M cells outside a band were
-    # ~200 MB of transient per attempt (README TODO 10)
-    STRIP = 64
+    xs = np.array([coord.to_float(g, 0)[0] for g in range(gx0, gx1 + 1)])
+    ys = np.array([coord.to_float(0, g)[1] for g in range(gy0, gy1 + 1)])
     for L, lname in enumerate(layers):
-        ok = np.asarray(band(xs, ys, lname), dtype=bool)
-        for i in range(0, len(gxs), STRIP):
-            bi, bj = np.nonzero(~ok[i:i + STRIP])
-            if len(bi):
-                r = np.empty((len(bi), 3), dtype=np.int32)
-                r[:, 0] = gxs[i + bi]
-                r[:, 1] = gys[bj]
-                r[:, 2] = L
-                yield r
-    # vectorized over gy (the pure-Python double loop was 3.5s of an
-    # 18s braid); the per-gx fn(x) and to_grid calls are kept
-    # CALL-FOR-CALL identical to the loop they replace, so the cell
-    # SET is bit-identical -- only the assembly is numpy
+        r = _runs(~np.asarray(band(xs, ys, lname), dtype=bool))
+        yield np.column_stack([r + np.array([gx0, gy0, gy0], np.int32), np.full(len(r), L, np.int32)])
 
 
 VIRTUAL_NET = 10 ** 7      # foreign net id for virtual copper (no such net)
@@ -224,29 +214,18 @@ def connect(pcb: PCBData, net_id: int, a: Point, a_layer: str,
         # lane's track cells to its ring (pairs.via_ring: wider than the clearance by what a step may dip inside), where
         # the line, stamped as a track, keeps a via off by the bare clearance -- a lane laid first took a via site 0.3005
         # mm from the next lane's planned line, legal by 0.29, and that lane, its ring 0.306, was left open
-        vc_ = _virtual_via_cells(virtual, cfg, v_track)
-        if len(vc_):
-            obstacles.add_blocked_vias_batch(vc_)
+        obstacles.add_blocked_via_spans_batch(_virtual_via_spans(virtual, cfg, v_track))
     _m('fence, free vias, keepouts')
     if band is not None and (isinstance(band, dict) or callable(band)
                              or band[0] is not None or band[1] is not None):
-        # The band into the map's STATIC bitmap (#422's
-        # add_static_blocked_cells_batch, which is_blocked ORs exactly as
-        # a refcount entry: same source/target override, same tracking),
-        # a strip at a time: a band is three to four million cells
-        # outside the lane's corridor, never removed (the map lives one
-        # attempt), and as refcount hash entries they were ~300 MB a
-        # window -- the braid's largest remaining allocation after the
-        # strips (README TODO 10). The bitmap holds them in a bit each.
-        # An older binary without the static API takes the hash path.
-        stamp = getattr(obstacles, 'add_static_blocked_cells_batch', None) \
-            or obstacles.add_blocked_cells_batch
-        n_band = 0
-        for cells in _band_cell_strips(coord, window, band, list(cfg.layers),
-                                       band_slack):
-            n_band += len(cells)
-            stamp(cells)
-        _m(f'band stamped {n_band} cells')
+        # The band into the map's STATIC bitmap (#422: is_blocked ORs it
+        # exactly as a refcount entry: same source/target override, same
+        # tracking), by runs of cells: never removed (the map lives one
+        # attempt), and as refcount hash entries the three to four million
+        # cells outside a corridor were ~300 MB a window.
+        for spans in _band_spans(coord, window, band, list(cfg.layers)):
+            obstacles.add_static_blocked_cell_spans_batch(spans)
+        _m('band stamped')
 
     x0, y0, x1, y1 = window.board_info.board_bounds
     g0 = coord.to_grid(x0, y0)
@@ -774,24 +753,23 @@ def _line_cells(p, q, R, g):
     return got
 
 
-def _virtual_via_cells(virtual, cfg, v_track):
-    """(N, 2) grid cells a via may not stand on beside the reserved lines `virtual`: within the via ring a track of
-    width `v_track` keeps from a via (pairs.via_ring), on every layer -- a via's barrel is. Each cell once, in the order
-    of the rows, by x and then y. A line's cells are worked out once (_line_cells) and all the lines' laid on one map of
-    their box: worked out again for every lane and sorted together, they were a minute of the lay of 113 lanes"""
+def _virtual_via_spans(virtual, cfg, v_track):
+    """(n, 3) runs (gx, the first gy, the last) of the grid cells a via may not stand on beside the reserved lines
+    `virtual`: within the via ring a track of width `v_track` keeps from a via (pairs.via_ring), on every layer -- a
+    via's barrel is. Each cell once. A line's cells are worked out once (_line_cells) and all the lines' laid on one map
+    of their box: worked out again for every lane and sorted together, they were a minute of the lay of 113 lanes"""
     import numpy as np
     import pairs as _pairs_v
     g = cfg.grid_step
     R = _pairs_v.via_ring(cfg) + (v_track - cfg.track_width) / 2
     got = [_line_cells(p, q, R, g) for (p, q, _L) in virtual]
     if not got:
-        return np.empty((0, 2), dtype=np.int32)
+        return np.empty((0, 3), dtype=np.int32)
     x0, y0 = min(x for x, _y, _m in got), min(y for _x, y, _m in got)
     taken = np.zeros((max(x + m.shape[0] for x, _y, m in got) - x0, max(y + m.shape[1] for _x, y, m in got) - y0), bool)
     for x, y, m in got:
         taken[x - x0:x - x0 + m.shape[0], y - y0:y - y0 + m.shape[1]] |= m
-    ii, jj = np.nonzero(taken)
-    return np.stack([ii + x0, jj + y0], axis=1).astype(np.int32)
+    return _runs(taken) + np.array([x0, y0, y0], np.int32)
 
 
 def _h2h(cfg):
@@ -1140,11 +1118,8 @@ def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
             obstacles.add_blocked_vias_batch(keep)
     if band is not None and (isinstance(band, dict) or callable(band)
                              or band[0] is not None or band[1] is not None):
-        stamp = getattr(obstacles, 'add_static_blocked_cells_batch', None) \
-            or obstacles.add_blocked_cells_batch
-        for cells in _band_cell_strips(coord, window, band, list(cfg.layers),
-                                       band_slack):
-            stamp(cells)
+        for spans in _band_spans(coord, window, band, list(cfg.layers)):
+            obstacles.add_static_blocked_cell_spans_batch(spans)
     if awx_settings.get('BRAID_PAIR_DEBUG'):
         # why a pose is refused: the ladder's cells along each end's
         # direction, centre / P / N, on the map the router searches
