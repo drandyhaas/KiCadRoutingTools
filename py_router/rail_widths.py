@@ -491,13 +491,13 @@ def _back_for_the_pours(board, before, pairs):
 def _takes(board, net_ids, input_file=None):
     """{net id: {the index of a pad in the net's: mm}}: the pads of NET_IDS a current runs through, and the widest track each takes, its
     short side: where the part can carry one (small_supplies' reading of the circuit: `carries`), but no pin's that draws none
-    (power_paths.pads_without_current)"""
+    (power_paths.pads_without_current) or that senses the net by a held line of its own (sense_branch)"""
     from power_paths import pads_without_current
     from small_supplies import stands_on
     names, stands = [board.nets[i].name for i in sorted(net_ids)], stands_on(board)
     none = pads_without_current(board, names, names, input_file=input_file) if names else {}
     return {i: {k: min(p.size_x, p.size_y) for k, p in enumerate(board.pads_by_net.get(i) or ())
-                if stands.carries(p) and (p.component_ref, p.pad_number) not in none.get(board.nets[i].name, {})} for i in net_ids}
+                if not p.sense and stands.carries(p) and (p.component_ref, p.pad_number) not in none.get(board.nets[i].name, {})} for i in net_ids}
 
 
 def one_part_brings(board, net_ids, input_file=None, takes=None):

@@ -40,7 +40,7 @@ def pours(pcb, layers, board=''):
     ids, thin = beyond_asked(pcb, [i for i in pcb.nets if i], board or None), defaultdict(list)
     use = useful_widths(pcb, ids, board or None)
     for s in pcb.segments:
-        if s.layer in layers and use.get(id(s), 0.0) > s.width + 1e-3:
+        if s.layer in layers and not s.sense and use.get(id(s), 0.0) > s.width + 1e-3:        # (the line a chip senses the net by carries nothing)
             thin[s.net_id, s.layer].append(s)
     if not thin:
         return [], {}

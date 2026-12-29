@@ -16,6 +16,8 @@ wide to one of 3, a signal close beside it on one side, nothing on the other.
 5. every pour of the last step carries a name, read back from the board, and the finishing step reads the board without them: finished
    again, it keeps its tracks and lays no via where one, wide on the other layer, comes through beside the new pour. CONTROL: with
    another pour of the net there it does.
+6. a chip senses VBUS by a line of its own, held in a `sense:` group: no pour along that one, and the track's own pour meets it at
+   its first pad alone.
 """
 import contextlib
 import io
@@ -159,6 +161,15 @@ def main():
         with open(os.path.join(td, 'two.kicad_pcb'), 'w', encoding='utf-8') as out:
             out.write(text.replace(pour_last.BESIDE, 'a sheet'))
         ok(len(look('two', 'sheet')[2]) > len(vias), '5. ...and with another pour of the net, more vias')
+
+        # 6
+        b, own = board(), '11111111-0000-0000-0000-000000000001'
+        b.pad('U9', 5, 24, 'VBUS', sx=0.5, sy=0.5)
+        b.seg(5, 10, 5, 24, 'VBUS', w=0.15, uid=own)
+        b.items.append(f'  (group "sense:J1.1" (uuid "22222222-0000-0000-0000-000000000001") (members "{own}"))')
+        at, said, p = last(b, td, 'sensed')
+        its = [box(z) for z in at.get(('VBUS', 'F.Cu'), [])]
+        ok(its and all(z[3] <= 11.0 for z in its) and [s.reason for s in p.sense_branches] == [None], f'6. a line that senses the net gets none -- {its}, {[s.reason for s in p.sense_branches]}')
     print(f'{len(fails)} FAILED' if fails else 'PASSED')
     sys.exit(bool(fails))
 
