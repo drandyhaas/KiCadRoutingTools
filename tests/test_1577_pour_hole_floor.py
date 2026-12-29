@@ -10,8 +10,8 @@ counted: orangecrab_ext_pll placed no via and no track, closed 14 joints, and
 went 0.2 -> 0.16 while KiCad found the same 31 hole errors at 0.2 on the input
 and on the output. Now:
 
-  1. orangecrab_ext_pll, whose pour draws only soft-joint bridges, is a bare
-     pour: 0.2 kept (and no track floor), the bridges named, exit 0 under
+  1. orangecrab_ext_pll, whose pour draws only soft-joint bridges (its exposed
+     pads left to the route step), is a bare pour: 0.2 kept (and no track floor), the bridges named, exit 0 under
      --strict-sizes.
   2. kit-dev-coldfire-xilinx_5213, whose pour places 110 vias that all clear
      every foreign hole by 0.2, keeps 0.2 (exit 0 under --strict-sizes).
@@ -88,7 +88,8 @@ def bridges_only(td):
     print('1. a pour that draws only soft-joint bridges is a bare pour')
     src = stage(td, 'orangecrab_ext_pll')
     out = os.path.join(td, 'oc_out.kicad_pcb')
-    r = run_check(pour(src, out), accept=True)
+    # (without the arrays of vias under its two exposed pads, which are copper of the step's own)
+    r = run_check(pour(src, out, '--no-thermal-vias'), accept=True)
     log = r.stdout + r.stderr
     evidence(out, 'the poured orangecrab')
     check('the finalize closed soft joints (the case under test)',
