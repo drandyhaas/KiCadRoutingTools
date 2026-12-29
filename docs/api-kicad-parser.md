@@ -430,7 +430,7 @@ layers only.
 | `layers` | Dict[int, str] | Layer ID → name for all layers |
 | `copper_layers` | List[str] | Copper layer names, top to bottom. Includes every `.Cu` layer regardless of declared use-type (`signal`, `power`, `mixed`, `jumper`) — KiCad often types plane layers `power`. |
 | `board_bounds` | Optional[Tuple] | `(min_x, min_y, max_x, max_y)` from Edge.Cuts (board-level graphics AND footprint-embedded outline shapes), or `None`. An arc is read off chords of 5 um sag (`BOUNDS_CHORD_EPS`) on both parse paths, coarser than the rings' 0.5 um (`EDGE_CHORD_EPS`), so a ring can stand up to 5 um past it (#1700). To ask whether a ring fits, read the bounds at the ring's sag, as `floorplan.outline_state` does |
-| `board_outline` | List[Tuple[float, float]] | Outline polygon for non-rectangular boards (empty if rectangular); the largest outer ring when there are several |
+| `board_outline` | List[Tuple[float, float]] | Outline polygon for non-rectangular boards (empty if rectangular; a rectangle drawn with rounded corners has its ring, the corners as arcs); the largest outer ring when there are several |
 | `board_outlines` | List[List[Tuple]] | EVERY outer ring (#304): split keyboards drawn as two halves, panels. Empty on a single-outline or rectangular board, which means "use `board_outline`" |
 | `board_cutouts` | List[List[Tuple]] | Interior cutout polygons |
 | `board_edge_contours` | List[List[Tuple]] | Inner Edge.Cuts contours that enclose pads (#505): not cutouts (that would put the pads off-board) but still milled edges, so copper keeps its edge clearance from them |

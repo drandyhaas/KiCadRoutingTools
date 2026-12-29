@@ -1648,12 +1648,16 @@ _PTS_ARC_RE = (r'\((?:gr_)?arc\s+\(start\s+(-?[\d.]+)\s+(-?[\d.]+)\)\s+'
                r'\(end\s+(-?[\d.]+)\s+(-?[\d.]+)\)')
 
 
-def _rect_corner_radius(block: str, w: float, h: float) -> float:
-    """A rect primitive's KiCad 9 corner `(radius r)`, clamped (as KiCad
-    clamps it) just under half the shorter side; 0 when absent."""
+def _drawn_radius(block: str) -> float:
+    """A rectangle's corner `(radius r)` as its text says it; 0 when absent."""
     m = re.search(r'\(radius\s+(%s)\)' % r'-?[\d.]+(?:[eE][-+]?\d+)?', block)
-    r = float(m.group(1)) if m else 0.0
-    return max(0.0, min(r, min(abs(w), abs(h)) / 2.0 - 1e-6))
+    return float(m.group(1)) if m else 0.0
+
+
+def _rect_corner_radius(block: str, w: float, h: float) -> float:
+    """A rect primitive's corner radius, clamped (as KiCad clamps it) just
+    under half the shorter side."""
+    return max(0.0, min(_drawn_radius(block), min(abs(w), abs(h)) / 2.0 - 1e-6))
 
 
 def _custom_pad_primitive_points(pad_text: str):
@@ -4133,7 +4137,11 @@ def _footprint_edge_points_by_ref_uncached(
             if sm.group(1) == 'rect':
                 # all four corners: under rotation the rect tilts, and the
                 # two derived corners bound it where start/end alone don't
-                local += [(x1, y1), (x2, y2), (x1, y2), (x2, y1)]
+                # (rounded ones by their arcs: a tilted corner is not there)
+                rr = _drawn_radius(sm.group(0))
+                local += ([p for seg in _rect_to_segments(x1, y1, x2, y2, rr, chord_eps)
+                           for p in seg] if rr > 0
+                          else [(x1, y1), (x2, y2), (x1, y2), (x2, y1)])
             else:
                 local += [(x1, y1), (x2, y2)]
         for sm in re.finditer(
@@ -4655,6 +4663,42 @@ def _circle_to_segments(cx, cy, r, num_segments: int = 64,
     return list(zip(pts, pts[1:]))
 
 
+def _rect_to_segments(x1, y1, x2, y2, radius: float = 0.0,
+                      chord_eps: float = EDGE_CHORD_EPS):
+    """A rectangle of the outline -> its four sides; with a corner `radius`
+    (KiCad 10 draws a board with rounded corners as ONE rectangle, `(radius
+    r)`) the sides shortened by it and an arc at every corner, at the chord sag
+    of every other arc.
+
+    Read with square corners, the board reached 0.41 r past its real edge at
+    each of them: the router took the cut-off corner for board, and check_drc
+    passed copper there. A corner cut by less than the sag is a sharp one."""
+    c = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+    r = min(radius, abs(x2 - x1) / 2.0, abs(y2 - y1) / 2.0)
+    if r * (math.sqrt(2.0) - 1.0) <= chord_eps:
+        return [(c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[3], c[0])]
+
+    def on_side(p, q):
+        """The point `r` from the corner `p` on the side towards `q`."""
+        d = r / math.hypot(q[0] - p[0], q[1] - p[1])
+        return (p[0] + (q[0] - p[0]) * d, p[1] + (q[1] - p[1]) * d)
+
+    arcs = []
+    for k, p in enumerate(c):
+        a, b = on_side(p, c[k - 1]), on_side(p, c[(k + 1) % 4])
+        cx, cy = a[0] + b[0] - p[0], a[1] + b[1] - p[1]
+        mid = (cx + (p[0] - cx) / math.sqrt(2.0), cy + (p[1] - cy) / math.sqrt(2.0))
+        arcs.append(_arc_to_segments(a, mid, b, chord_eps=chord_eps))
+    segs = []
+    for k, arc in enumerate(arcs):
+        a, b = arc[-1][1], arcs[(k + 1) % 4][0][0]
+        # a side the two arcs leave nothing of is no line (the zero-length rule)
+        if abs(b[0] - a[0]) >= 0.001 or abs(b[1] - a[1]) >= 0.001:
+            segs.append((a, b))
+        segs.extend(arcs[(k + 1) % 4])
+    return segs
+
+
 def _collect_edge_cuts_segments(content: str) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
     """Parse all gr_line, gr_arc, and gr_rect segments on Edge.Cuts from file content."""
     content = _mask_pad_primitives(content)  # pad primitives are not board graphics
@@ -4679,14 +4723,12 @@ def _collect_edge_cuts_segments(content: str) -> List[Tuple[Tuple[float, float],
         segments.extend(_arc_to_segments((sx, sy), (mx, my), (ex, ey),
                                          chord_eps=EDGE_CHORD_EPS))
 
-    # gr_rect - expand to 4 line segments
+    # gr_rect - its sides, and the arcs of rounded corners
     rect_pattern = r'\(gr_rect\s+\(start\s+([\d.-]+)\s+([\d.-]+)\)\s+\(end\s+([\d.-]+)\s+([\d.-]+)\)' + _GR_ELEMENT_GAP + r'\(layer\s+"Edge\.Cuts"\)'
     for m in re.finditer(rect_pattern, content, re.DOTALL):
         x1, y1, x2, y2 = float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4))
-        segments.append(((x1, y1), (x2, y1)))
-        segments.append(((x2, y1), (x2, y2)))
-        segments.append(((x2, y2), (x1, y2)))
-        segments.append(((x1, y2), (x1, y1)))
+        segments.extend(_rect_to_segments(
+            x1, y1, x2, y2, _drawn_radius(m.group(0))))
 
     # gr_poly - closed polygon outline, expand to line segments. The points
     # are pcbnew's (`kicad_poly_shape_points`: `(arc ..)` vertices too, which
@@ -4771,8 +4813,8 @@ def _collect_footprint_edge_segments_by_ref(content: str):
         for m in re.finditer(r'\(fp_rect\s+\(start\s+([\d.-]+)\s+([\d.-]+)\)\s+\(end\s+([\d.-]+)\s+([\d.-]+)\)'
                              + gap + r'\(layer\s+"Edge\.Cuts"\)', block, re.DOTALL):
             x1, y1, x2, y2 = (float(v) for v in m.groups())
-            c = [to_g(x1, y1), to_g(x2, y1), to_g(x2, y2), to_g(x1, y2)]
-            out.extend([(c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[3], c[0])])
+            for p1, p2 in _rect_to_segments(x1, y1, x2, y2, _drawn_radius(m.group(0))):
+                out.append((to_g(*p1), to_g(*p2)))
         for m in re.finditer(r'\(fp_arc\s+\(start\s+([\d.-]+)\s+([\d.-]+)\)\s+\(mid\s+([\d.-]+)\s+([\d.-]+)\)\s+\(end\s+([\d.-]+)\s+([\d.-]+)\)'
                              + gap + r'\(layer\s+"Edge\.Cuts"\)', block, re.DOTALL):
             g = [float(v) for v in m.groups()]
@@ -11670,7 +11712,7 @@ def _extract_board_contours_from_pcbnew(board, to_mm, include_footprints=True,
         """Segments for one Edge.Cuts PCB_SHAPE (line/rect/arc/circle/bezier)."""
         segs = []
         shape_type = drawing.GetShape()
-                # Line segment
+        # Line segment
         if shape_type == getattr(pcbnew, 'SHAPE_T_SEGMENT', getattr(pcbnew, 'S_SEGMENT', -1)):
             start = drawing.GetStart()
             end = drawing.GetEnd()
@@ -11686,10 +11728,9 @@ def _extract_board_contours_from_pcbnew(board, to_mm, include_footprints=True,
             end = drawing.GetEnd()
             x1, y1 = to_mm(start.x), to_mm(start.y)
             x2, y2 = to_mm(end.x), to_mm(end.y)
-            segs.append(((x1, y1), (x2, y1)))
-            segs.append(((x2, y1), (x2, y2)))
-            segs.append(((x2, y2), (x1, y2)))
-            segs.append(((x1, y2), (x1, y1)))
+            # (KiCad 9 knows no rounded rectangle and has no such call)
+            radius = getattr(drawing, 'GetCornerRadius', lambda: 0)()
+            segs.extend(_rect_to_segments(x1, y1, x2, y2, to_mm(radius)))
         elif shape_type == getattr(pcbnew, 'SHAPE_T_ARC', getattr(pcbnew, 'S_ARC', -1)):
             start = drawing.GetStart()
             mid = drawing.GetArcMid()
