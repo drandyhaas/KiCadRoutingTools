@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import argparse
 import collections
-import glob
 import json
 import os
 import re
@@ -43,18 +42,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 sys.path.insert(0, os.path.join(REPO, 'py_placer'))
 sys.path.insert(0, os.path.join(REPO, 'tests'))
-
-# Newest KiCad first by NUMERIC version: a plain string sort puts KiCad\9.0
-# above KiCad\10.0, so a box with both ran this under 9.0.
-from kicad_locate import path_version_key  # noqa: E402
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/"
-    "Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
+sys.path.insert(0, os.path.join(REPO, 'tests', 'gui_parity'))
+from under_kicad import under_kicad  # noqa: E402
 
 # The nodes whose numeric children are COORDINATES (mirror candidates), as
 # opposed to sizes/widths/thicknesses, which must never be touched.
@@ -88,23 +77,6 @@ FIXTURES = [
 # corpus witness count for each; a count of 0 is the argument for refusing.
 ZERO_COVERAGE_CANDIDATES = ('chamfer', 'rect_delta', 'fp_text_box', 'group',
                             'primitives', 'zone', 'fp_curve')
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable:
-            continue
-        if os.path.exists(cand):
-            r = subprocess.run([cand, '-c', 'import pcbnew'], capture_output=True)
-            if r.returncode == 0:
-                argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-                if os.name == 'nt':
-                    # os.execv re-splits argv on spaces through the CRT on
-                    # Windows ("C:\Program Files\..." tears in two).
-                    sys.exit(subprocess.run(argv).returncode)
-                os.execv(cand, argv)
-    print("ERROR: no python with pcbnew found -- sections E/F cannot run")
-    sys.exit(2)
 
 
 def boards():
@@ -546,12 +518,8 @@ def main(argv=None):
     ap.add_argument('--json')
     args = ap.parse_args(argv)
     want = set(args.sections.upper())
-    need_pcbnew = bool(want & set('EF'))
-    if need_pcbnew:
-        try:
-            import pcbnew  # noqa: F401
-        except ImportError:
-            _reexec_into_kicad()
+    if want & set('EF'):
+        under_kicad(__file__, 'pcbnew', missing=2)
 
     paths = boards()
     doc = {'basis': subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO,

@@ -48,7 +48,6 @@ import argparse
 import collections
 import shutil
 import tempfile
-import glob as _glob
 import os
 import re
 import subprocess
@@ -63,23 +62,11 @@ for _p in ('', 'py_router', 'py_placer', 'py_tools'):
 
 sys.path.insert(0, TESTS_DIR)
 from run_utils import corpus_boards                              # noqa: E402
+from kicad_exact_fill import find_kicad_python                  # noqa: E402
 from kicad_parser import (parse_kicad_pcb,                       # noqa: E402
                           find_matching_paren)
 
 SKIP_EXIT = 77
-
-# Newest KiCad first by NUMERIC version: a plain string sort puts KiCad\9.0
-# above KiCad\10.0, so a box with both ran this under 9.0.
-from kicad_locate import path_version_key  # noqa: E402
-
-#: Same candidate list and order as tests/gui_parity/test_ref_label_pcbnew_parity.py.
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    *sorted(_glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
 
 #: KiCad 8+ property form, then the KiCad 6/7 fallback. Both require at least
 #: one character, exactly as extract_footprints_and_pads does -- so an EMPTY
@@ -417,10 +404,7 @@ for p in sys.argv[2:]:
 
 def table_c(paths, want):
     print("\n== TABLE C -- key-scheme feasibility, both parse paths ==\n")
-    kp = next((c for c in KICAD_PYTHONS
-               if os.path.exists(c)
-               and subprocess.run([c, '-c', 'import pcbnew'],
-                                  capture_output=True).returncode == 0), None)
+    kp = find_kicad_python()
     if kp is None:
         print('NOT RUN: no python with pcbnew found. Table C is the fact the '
               'ordinal key scheme rests on -- it must be produced before '

@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, TESTS_DIR)
 
 from copy_board import copy_board                              # noqa: E402
+from kicad_exact_fill import find_kicad_python                 # noqa: E402
 from kicad_parser import parse_kicad_pcb                       # noqa: E402
 from run_utils import check as run_check, evidence             # noqa: E402
 
@@ -98,21 +99,6 @@ def resolved(pcb):
                      dr.draw_size('track_width', nid),
                      widths.get(nid), clrs.get(nid), by_name.get(name))
     return out
-
-
-def pcbnew_python():
-    from kicad_locate import kicad_python_candidates
-    for c in kicad_python_candidates(this_interpreter=sys.executable):
-        if not c or not os.path.isfile(c):
-            continue
-        try:
-            r = subprocess.run([c, '-c', 'import pcbnew'], capture_output=True,
-                               timeout=120)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if r.returncode == 0:
-            return c
-    return None
 
 
 # The effective class of a net in several classes is an aggregate KiCad names
@@ -184,7 +170,7 @@ def main():
               f"{wide:.2f} of {total:.2f} mm at 0.3")
 
         print('5. pcbnew agrees on every case:')
-        py = pcbnew_python()
+        py = find_kicad_python()
         if py is None:
             print('  [not run] no KiCad python with pcbnew on this machine')
         else:

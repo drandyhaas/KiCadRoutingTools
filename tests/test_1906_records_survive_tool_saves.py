@@ -293,21 +293,6 @@ def revision_at_least(ns, seed):
     return T.revision(ns) >= T.revision(seed)
 
 
-def _kicad_python():
-    try:
-        import pcbnew  # noqa: F401
-        import wx  # noqa: F401
-        return sys.executable
-    except Exception:
-        pass
-    from kicad_exact_fill import kicad_python_candidates
-    for cand in kicad_python_candidates():
-        if cand and cand != sys.executable and os.path.exists(cand) and subprocess.run(
-                [cand, '-c', 'import pcbnew, wx'], capture_output=True).returncode == 0:
-            return cand
-    return None
-
-
 def main():
     td = tempfile.mkdtemp(prefix='krt1906_')
     try:
@@ -318,7 +303,8 @@ def main():
             if _fails:
                 print(f'FAIL: {len(_fails)}: ' + '; '.join(_fails))
                 return 1
-            kpy = _kicad_python()
+            from kicad_exact_fill import find_kicad_python
+            kpy = find_kicad_python()
             if kpy is None:
                 print('PART 1 PASS')
                 print('SKIP: part 2 needs KiCad\'s python (pcbnew + wx) -- the real '

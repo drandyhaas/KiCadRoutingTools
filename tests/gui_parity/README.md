@@ -36,8 +36,7 @@ scipy and shapely into its python, and name it; it is never started:
 
     python3 tests/gui_parity/run_gui_parity.py --kicad ~/old/KiCad.app
 
-Most gates name the installed KiCad themselves, so `KICAD_PYTHON` given to a
-single gate may not reach it; the runner starts every gate in that python.
+`KICAD_PYTHON` does the same for a single gate.
 KiCad 9 cannot open the boards here that KiCad 10 saved, so the gates that use
 one fail in it. What a run in one KiCad cannot see -- a call that another
 lacks -- `tests/test_pcbnew_names_per_version.py` looks up without any KiCad.
@@ -48,8 +47,8 @@ are); from 10.0.7 on `test_bus_tab_gui.py` (a plain save there drops the board's
 records, #1906). A net class in a board's project here has every entry KiCad
 writes, `priority` and `tuning_profile` too: 10.0.0 drops one that lacks either.
 
-Plain `python3` is right: a gate that needs pcbnew or wx re-execs itself into
-KiCad's bundled python, and the dialog is
+Plain `python3` is right: a gate that needs pcbnew or wx starts itself again in
+KiCad's bundled python (`under_kicad.py`, one line in the gate), and the dialog is
 built headless (`parent=None`, never shown), so no window appears. Without a
 KiCad python a gate either prints `SKIP:` or refuses with exit 2 (`NOT RUN`);
 neither is a pass. `tests/run_all.py` never collects this directory; many

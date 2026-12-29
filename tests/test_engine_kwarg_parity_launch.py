@@ -37,7 +37,6 @@ import glob
 import io
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -45,6 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+from kicad_exact_fill import find_kicad_python  # noqa: E402
 from run_utils import check  # noqa: E402
 
 GATE_REL = os.path.join('tests', 'gui_parity', 'test_engine_kwarg_parity.py')
@@ -119,22 +119,6 @@ def _mutated(tree, rel, old, new):
     return _M()
 
 
-def kicad_python():
-    """A python with wx + pcbnew: this one, else the first the shared
-    launcher's candidates (headless_plan.KICAD_PYTHONS) verify. None if none."""
-    probe = 'import pcbnew, wx'
-    if subprocess.run([sys.executable, '-c', probe],
-                      capture_output=True).returncode == 0:
-        return sys.executable
-    import headless_plan
-    for cand in headless_plan.KICAD_PYTHONS:
-        if cand and cand != sys.executable and os.path.isfile(cand) and \
-                subprocess.run([cand, '-c', probe],
-                               capture_output=True).returncode == 0:
-            return cand
-    return None
-
-
 def report(out):
     """The gate's report: CLASS 1 header through the verdict, without the
     wx chatter a dialog prints on stderr (which varies run to run)."""
@@ -161,7 +145,7 @@ def copy_tree(dst):
 
 def main():
     env = None      # the children inherit this environment, KICAD_PYTHON too
-    kp = kicad_python()
+    kp = find_kicad_python()
     print(f"KiCad python: {kp or 'none found'}")
     gate = os.path.join(ROOT, GATE_REL)
     tmp = tempfile.mkdtemp(prefix='kwarg_launch_')

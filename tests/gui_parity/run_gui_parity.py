@@ -14,8 +14,7 @@ machine with KiCad installed:
 Each gate runs under plain python3 and relaunches itself into KiCad's python.
 --kicad runs them in a KiCad that is not the installed one (a copy of its app,
 never started; the settings of the user's KiCad are left alone), as does
-KICAD_PYTHON: each gate is then started in that KiCad's python itself. It has
-to be: most gates look for the installed one and would pass in that. The
+KICAD_PYTHON: each gate is then started in that KiCad's python itself. The
 copy's python needs numpy, scipy and shapely, as the plugin does.
 
 The verdict is the gate's own exit code: 0 PASS, 77 a declared SKIP (asserted
