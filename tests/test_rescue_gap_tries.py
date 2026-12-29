@@ -6,9 +6,9 @@ rescue_failed_nets).
 
 The board (four copper layers, the one routed F.Cu): a supply net P with four pads in open ground on the west, which the
 run joins, and ten more in a row to the east, each the centre pad of a 3 x 3 array at a 0.8 mm pitch whose eight other
-pads carry no net. Between two of those the board's narrowest track passes only with its centre on the line between
-them, which the run's 0.1 mm grid has no cell for: the run leaves P in eleven parts, and the rescue's finer grid joins
-them, one join a try. (The net is the run's only one: the plan is made of two at least, and there is none.)
+pads carry no net. Between two of those the board's narrowest track passes only with its centre near the line between
+them, and the arrays stand half a cell off the run's 0.1 mm grid, which has no cell there: the run leaves P in eleven
+parts, and the rescue's finer grid joins them, one join a try. (The net is the run's only one: the plan is made of two at least, and there is none.)
 
 Off (KICAD_PLAN_TOGETHER=0, the control: a run without the plan):
 1. the run leaves P in eleven parts and the rescue takes it up;
@@ -74,7 +74,7 @@ def board(path):
                 centre = (r, c) == (1, 1)
                 balls.append((f'{"ABC"[r]}{c + 1}', round((c - 1) * PITCH, 3), round((r - 1) * PITCH, 3), 'circle',
                               0.4 if centre else 0.45, centre))
-        part(f'U{k + 1}', 8 + 3 * k, 12, balls)
+        part(f'U{k + 1}', 8.05 + 3 * k, 12.05, balls)
     for (x1, y1), (x2, y2) in (((0, 0), (42, 0)), ((42, 0), (42, 24)), ((42, 24), (0, 24)), ((0, 24), (0, 0))):
         L.append(f'\t(gr_line (start {x1} {y1}) (end {x2} {y2}) (stroke (width 0.1) (type default)) '
                  f'(layer "Edge.Cuts") (uuid "{U()}"))')
