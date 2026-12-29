@@ -197,8 +197,10 @@ class Said:
         import shapely
         if (layer, less) not in self._ground:
             # (5 um: KiCad's arcs are that fine, and a fill of a large board has a hundred thousand corners)
-            self._ground[layer, less] = self.ground(layer).buffer(-less) if less else shapely.union_all(
+            shape = self.ground(layer).buffer(-less) if less else shapely.union_all(
                 [shapely.Polygon(p).buffer(0) for p in self.islands.get(layer, ()) if len(p) > 2]).simplify(0.005)
+            # (of a fill with hundreds of holes the corners taken out can leave one hole in another: such a shape breaks what is asked of it next)
+            self._ground[layer, less] = shape if shape.is_valid else shape.buffer(0)
         return self._ground[layer, less]
 
 

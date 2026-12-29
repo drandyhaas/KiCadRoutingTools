@@ -25,7 +25,8 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
 11. A LINE MADE FOR A GAP, an antenna's or one of a recorded coplanar gap: on its layer the ground stands no farther off than that, on the other as far as ever;
 12. one KiCad at a time, and none after the answer is known: a face that goes to 0.2 mm is not asked for at 0.15;
 13. STACKED: two pads of another net on one place, one with a clearance of its own, 0.05 mm. KiCad's fill stands off that one alone, and 0.15 mm off is too near to the other
-    by KiCad's own check: that face stays as near as it was, the other goes to 0.25, and KiCad finds nothing on the board."""
+    by KiCad's own check: that face stays as near as it was, the other goes to 0.25, and KiCad finds nothing on the board;
+14. a fill whose corners taken out leave one hole in another is mended before anything is asked of it: no overlay with such a shape comes to an end."""
 import contextlib
 import io
 import os
@@ -284,6 +285,16 @@ def main():
         ended = []
         ch = SimpleNamespace(cur=None, given=None, run=lambda *a_, **k_: ('new', {'left': 'no pour of the run on a ground net'}, None), grade=None, end_step=lambda **kw: ended.append(kw), decide=None)
         check('10. nothing to do: the board stays, ungraded, and that is said', AP.finish_ground(ch, {}, 'old', was) == ('old', was) and ended == [{'result': 'no pour of the run on a ground net'}], ended)
+        import shapely
+        whole, inner, hole = ([(k, k), (10 - k, k), (10 - k, 10 - k), (k, 10 - k)] for k in (0, 2, 4))
+        nested, fill = shapely.Polygon(whole, [inner, hole]), GF.Said.__new__(GF.Said)
+        fill._ground, fill.islands, real = {}, {'F.Cu': [whole]}, shapely.union_all
+        shapely.union_all = lambda _shapes: SimpleNamespace(simplify=lambda _mm: nested)
+        try:
+            shape = fill.ground('F.Cu')
+        finally:
+            shapely.union_all = real
+        check('14. a hole in a hole is mended', not nested.is_valid and shape.is_valid and abs(shape.area - 64) < 5, (shape.is_valid, shape.area))
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
