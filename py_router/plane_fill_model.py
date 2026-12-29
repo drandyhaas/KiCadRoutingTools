@@ -665,12 +665,7 @@ def _classes_over(nc, guard_base):
 
 
 def _above_gap(o, guard_base, nc):
-    oc = getattr(o, 'clearance', None)
-    ruled = nc.of(o.net_id, 'zone') if isinstance(nc, _Asked) else None
-    if ruled is not None:
-        return ruled
-    return max(guard_base, oc if oc is not None else 0.0,
-               nc.get(o.net_id, 0.0))
+    return copper_gap(nc, max(guard_base, getattr(o, 'clearance', None) or 0.0), o.net_id, 'zone')
 
 
 def _above_rings(o):
@@ -842,7 +837,7 @@ class ZoneFillModel:
             on_layer = (layer in p.layers or '*.Cu' in p.layers)
             if not is_th and not on_layer:
                 continue
-            _hc = hole_rule if not is_th or not isinstance(_nc, _Asked) else _nc.hole_of_pad(p, hole_rule)
+            _hc = hole_gap(_nc, hole_rule, p) if is_th else hole_rule
             if own is not None:
                 # Own pad with zone connection NONE (a solder jumper's
                 # GND half): KiCad's filler knocks it out like foreign
@@ -855,11 +850,7 @@ class ZoneFillModel:
                 # max(zc, class pair, override).
                 # A clearance rule that binds the two is all there is to
                 # KiCad, but for the pad's own.
-                guard = _nc.of_pad(p) if isinstance(_nc, _Asked) else None
-                if guard is None:
-                    guard = max(guard_base,
-                                _nc.get(p.net_id, 0.0),
-                                getattr(p, 'local_clearance', 0.0) or 0.0)
+                guard = pad_gap(_nc, guard_base, p)
             if p.pad_type == 'np_thru_hole':
                 # KiCad (probed on 10.0.3): an NPTH's hole is kept the
                 # HOLE clearance away, not the zone clearance -- declared
@@ -1930,6 +1921,27 @@ def zone_net_clearances(pcb_data, zone):
     if key not in held or dict(held[key]) != nc:
         held[key] = _Asked(nc, rules, rules.item_for_net(zone.net_id, type='zone', layer=zone.layer))
     return held[key]
+
+
+def copper_gap(nc, base, net_id, kind):
+    """The mm KiCad's filler keeps a pour from the copper of another net, a 'track', a 'via' or a 'zone': what a clearance rule sets between the two,
+    or, where none binds them, the larger of BASE (the pour's own clearance and its class's) and that net's class's. NC: `zone_net_clearances`"""
+    ruled = nc.of(net_id, kind) if isinstance(nc, _Asked) else None
+    return ruled if ruled is not None else max(base, nc.get(net_id, 0.0))
+
+
+def pad_gap(nc, base, pad):
+    """...and from a pad of another net, whose own clearance goes before a rule and counts beside the classes"""
+    ruled = nc.of_pad(pad) if isinstance(nc, _Asked) else None
+    return ruled if ruled is not None else max(base, nc.get(pad.net_id, 0.0), getattr(pad, 'local_clearance', 0.0) or 0.0)
+
+
+def hole_gap(nc, board, pad):
+    """...and from the hole of a pad, whatever its net's copper keeps: the pad's own clearance, but no less than the board asks round every hole
+    (BOARD); without one what a `hole_clearance` rule sets, else BOARD. (So an unplated hole with a clearance of its own, a screw's, is kept that
+    far off: measured on kicad-cli 10.0.6, 1.7 mm on a hole of 2.7.)"""
+    own = getattr(pad, 'local_clearance', 0.0) or 0.0
+    return max(own, board) if own else nc.hole_of_pad(pad, board) if isinstance(nc, _Asked) else board
 
 
 def set_board_net_clearances(pcb_data, net_clearances):

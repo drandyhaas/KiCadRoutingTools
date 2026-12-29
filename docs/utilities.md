@@ -3557,7 +3557,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    eight; no reference, nothing two flat groups of tracks join) and that has no
    pour a block of an inner layer without a ground pour: an octagon round each
    group of its pads and corridors between what hangs together of them, through
-   the room the finished copper leaves. A layer that is one supply's sheet may be
+   the room the finished copper leaves, as far off it as KiCad's filler will keep
+   that supply's pour: by the board's own clearance rules between two nets, a pad's
+   own clearance and the hole clearance too. A layer that is one supply's sheet may be
    cut into: the block parts the sheet's vias inside it and behind it. What it
    costs is the track that joins those again and the supply's pads it does not
    reach; it lies on the layer where that is least, and only where it is less

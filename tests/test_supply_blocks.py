@@ -40,8 +40,18 @@ signal on the front.
 15. a strip between two wide tracks with room for one block: of two supplies along it the one with more pads gets it; where
    the other's pads are balls of a chip's array, the other;
 16. a small group in the midst of a ring of another supply's pads, on a layer with room for both: both get a block, the small
-   one laid first, though the other has more pads.
+   one laid first, though the other has more pads;
+17. a pad of another net on the straight way between two groups. A rule of the board's .kicad_dru asks 3 mm between the two nets, or the
+   pad asks them for itself, or a hole without copper does, a screw's: the corridor goes round that far off, and all of R's groups stand on
+   one piece of the fill as the model of it has it, which reads all three too. Where nothing asks more it goes straight on, round the pad;
+18. a row of plated holes across the layer, whose copper leaves the pour its width between two of them and whose holes, by the hole
+   clearance the board declares, do not: the corridor goes round the end of the row;
+19. two supplies a rule keeps 3 mm apart: the block laid second stays that far from the first;
+20. a gap between the ends of two tracks, the one way from side to side for two supplies, at the rim of the ground the pads of the first span:
+   its corridor fills the gap, and the pads the step counts at the other's body are those that stand on one piece of its fill;
+21. a supply that stays in its tracks, one of them across the other's straight way: the other's corridor goes round its end.
 """
+import collections
 import contextlib
 import io
 import json
@@ -70,11 +80,11 @@ def cap(ref, x, y, ids):
             f' (layer "F.SilkS") (uuid "{uuid.uuid4()}") (effects (font (size 0.5 0.5) (thickness 0.08))))\n' + pad(1, 0, 'R') + pad(2, 1, 'GND') + '\t)\n')
 
 
-def board(path, wall=(), sheet_vias=None, ground='In1.Cu', small=(), lock=False, own=(('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3)), vias=((30, 9), (30, 32)), far=()):
+def board(path, wall=(), sheet_vias=None, ground='In1.Cu', small=(), lock=False, more_pads=(), own=(('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3)), vias=((30, 9), (30, 32)), far=()):
     box = [(0.5, 0.5), (59.5, 0.5), (59.5, 39.5), (0.5, 39.5)]
     pads = [(f'U{i}{k}', x + 1.2 * k, y + 2.5, 'R', 'F.Cu', 0.6, 0.6) for i, (x, y) in enumerate(GROUPS) for k in range(3)]
     at = sheet_vias if sheet_vias is not None else [(x, y) for x in range(4, 58, 9) for y in (4, 20, 37)]
-    pads += [(f'V{k}', x, y, 'V', 'th', 0.6, 0.6) for k, (x, y) in enumerate(at)] + [(f'U9{k}', x, y, 'R', 'F.Cu', 0.6, 0.6) for k, (x, y) in enumerate(far)]
+    pads += [(f'V{k}', x, y, 'V', 'th', 0.6, 0.6) for k, (x, y) in enumerate(at)] + [(f'U9{k}', x, y, 'R', 'F.Cu', 0.6, 0.6) for k, (x, y) in enumerate(far)] + list(more_pads)
     pads += [('G1', 3, 38, 'GND', 'th', 0.6, 0.6), ('S1', 20, 3, 'S', 'F.Cu', 0.6, 0.6), ('S2', 40, 3, 'S', 'F.Cu', 0.6, 0.6)]
     tracks = [*own, ('S', 'F.Cu', 20, 3, 40, 3, 0.2), *wall]
     writer()(path, pads, [('GND', ground, box), ('V', 'In2.Cu', box), *(('S', 'In2.Cu', [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]) for x0, y0, x1, y1 in small)], w=60, h=40, tracks=tracks)
@@ -89,12 +99,25 @@ def board(path, wall=(), sheet_vias=None, ground='In1.Cu', small=(), lock=False,
 
 
 def main():
+    from kicad_writer import generate_zone_sexpr
     from plane_fill_model import get_zone_model
     from shapely.geometry import Point, Polygon, box
 
-    def run(td, name, **kw):
+    def run(td, name, rules='', hole=None, own_clearance=None, bare=False, **kw):
         a, b = os.path.join(td, f'{name}.kicad_pcb'), os.path.join(td, f'{name}_out.kicad_pcb')
         board(a, **kw)
+        if rules:
+            open(a[:-3] + 'dru', 'w', encoding='utf-8').write(f'(version 1)\n{rules}\n')
+        if hole is not None:
+            open(a[:-3] + 'pro', 'w', encoding='utf-8').write(json.dumps({'board': {'design_settings': {'rules': {'min_hole_clearance': hole}}}}))
+        if own_clearance:
+            t = open(a, encoding='utf-8').read()
+            k = t.index('(layers "*.Cu" "*.Mask")', t.index('"Reference" "X0"'))
+            t = t[:k] + f'(clearance {own_clearance}) ' + t[k:]
+            if bare:
+                k = t.index('(pad ', t.index('"Reference" "X0"'))
+                t = t[:k] + re.sub(r'"1" thru_hole(.*?)\(drill [\d.]+\)(.*?) \(net [^)]*\)', r'"" np_thru_hole\1(drill 0.6)\2', t[k:], count=1)
+            open(a, 'w', encoding='utf-8').write(t)
         r = subprocess.run([sys.executable, tool('supply_blocks.py'), a, b, '--track', '0.15'], capture_output=True, text=True, encoding='utf-8', errors='replace')
         check(f'{name}: the step ends well', r.returncode == 0, '' if r.returncode == 0 else (r.stdout + r.stderr)[-800:])
         said = json.loads(re.search(r'^JSON_SUMMARY: (.*)$', r.stdout, re.M)[1])
@@ -130,6 +153,27 @@ def main():
         near = [g.distance(box(*q)) for q in small]
         check('14. an older pour keeps its ground', len(z.holes) == 1 and all(0.15 < d < 0.16 for d in near) and any('17 of 17 pads at its body' in s for s in said['said']),
               f"{[round(d, 3) for d in near]} mm off, {len(z.holes)} hole, {said['said'][-1]}")
+        x, apart = [('X0', 18, 18, 'S', 'th', 0.6, 0.6)], '(rule "apart" (constraint clearance (min 3mm)) (condition "A.NetName == \'R\' && B.NetName == \'S\'"))'
+        row = [(f'X{k}', 24, 1.0 + 1.25 * k, 'S', 'th', 0.6, 0.6) for k in range(22)]
+
+        def pieces(pcb):
+            """(the pieces of R's fill its three groups stand on, how far its outline is off the pad X)"""
+            z = next((z for z in pcb.zones if z.net_name == 'R'), None)
+            if z is None:
+                return {}, 0.0
+            m = get_zone_model(pcb, z)
+            return {m.query_component(x, y, size=0.6) for x, y in GROUPS}, Polygon(z.polygon, z.holes).distance(Point(*x[0][1:3])) - 0.3
+        for name, kw, least in (('a pad on the way', {}, -0.31), ('a rule between the nets', {'rules': apart}, 2.99), ("the pad's own clearance", {'own_clearance': 3}, 2.99),
+                                ('a bare hole with a clearance of its own', {'own_clearance': 3, 'bare': True}, 2.99)):
+            was, now, pcb, said = run(td, name, more_pads=x, **kw)
+            got, off = pieces(pcb)
+            check(f'17. {name}: one piece', len(got) == 1 and 0 not in got and least <= off < least + 0.6, f"{got}, {off:.2f} mm off the pad, {said['said'][-1]}")
+        for hole, longer in ((0.15, False), (0.45, True)):
+            was, now, pcb, said = run(td, f'holes {hole}', more_pads=row, hole=hole)
+            got, _off = pieces(pcb)
+            z = next(z for z in pcb.zones if z.net_name == 'R')
+            check(f'18. {hole} mm off a hole: ' + ('round the end of the row' if longer else 'through the row'), len(got) == 1 and 0 not in got
+                  and Polygon(z.polygon, z.holes).intersects(box(23.5, 29, 24.5, 39)) == longer, f"{got}, {said['said'][-1]}")
         was, now, pcb, said = run(td, 'locked', lock=True)
         check('6. a locked track: left', now == was and any('locked' in s for s in said['said']), f"{said['said']}")
     import numpy as np
@@ -203,6 +247,45 @@ def main():
         ids = {n.name: i for i, n in p.nets.items()}
         blocks, said = SB.plan(p, [ids['R'], ids['T']], 0.2, 0.2, 0.5)
         check('16. the small one first where that leaves room for both', [p.nets[n].name for n, *_b in blocks] == ['T', 'R'], f'{said}')
+        f = os.path.join(td, 'two.kicad_pcb')
+        writer()(f, [('S1', 2, 2, 'S', 'F.Cu', 0.6, 0.6), ('G1', 2, 18, 'GND', 'th', 0.6, 0.6)] + [(f'R{k}', x, 13, 'R', 'F.Cu', 0.6, 0.6) for k, x in enumerate(range(5, 36, 3))]
+                 + [(f'T{k}', x, 7.5, 'T', 'F.Cu', 0.6, 0.6) for k, x in enumerate(range(8, 33, 3))], [('GND', 'In1.Cu', [(0.5, 0.5), (39.5, 0.5), (39.5, 19.5), (0.5, 19.5)])], w=40, h=20,
+                 tracks=[('R', 'F.Cu', 5, 13, 35, 13, 0.2), ('T', 'B.Cu', 8, 7.5, 32, 7.5, 0.2)])
+        apart = {}
+        for mm in (0, 3):
+            if mm:
+                open(f[:-3] + 'dru', 'w', encoding='utf-8').write(f'(version 1)\n(rule "apart" (constraint clearance (min {mm}mm)) (condition "A.NetName == \'R\' && B.NetName == \'T\'"))\n')
+            p = read(f)
+            ids = {n.name: i for i, n in p.nets.items()}
+            blocks, said = SB.plan(p, [ids['R'], ids['T']], 0.2, 0.2, 0.5)
+            shapes = [Polygon(rings[0], rings[1:]) for _n, _l, rings, _s in blocks]
+            apart[mm] = shapes[0].distance(shapes[1]) if len(shapes) == 2 else None, {l for _n, l, *_b in blocks}
+        check('19. two supplies a rule parts', apart[0][0] is not None and apart[3][0] is not None and apart[0][0] < 2.95 <= apart[3][0], f'{apart}')
+        S_ = [('S1', 20, 2, 'S', 'th', 0.6, 0.6), ('S2', 20, 18, 'S', 'th', 0.6, 0.6), ('G1', 38, 2, 'GND', 'th', 0.6, 0.6)]
+        row = [(f'R{k}', x, 10, 'R', 'F.Cu', 0.6, 0.6) for k, x in enumerate((3, 5, 7, 9, 31, 33, 35, 37))]
+        ring = lambda x, y: [('S', 'In2.Cu', *a, *b, 0.2) for a, b in (((x - 1.5, y - 1.5), (x + 1.5, y - 1.5)), ((x + 1.5, y - 1.5), (x + 1.5, y + 1.5)), ((x + 1.5, y + 1.5), (x - 1.5, y + 1.5)), ((x - 1.5, y + 1.5), (x - 1.5, y - 1.5)))]      # noqa: E731,E501
+
+        def counted(name, pads, tracks):
+            """({supply: how many of its pads the step counts at its body}, {supply: how many stand on one piece of its fill}, what is said) of R and T on a board of 40 x 20 mm"""
+            f = os.path.join(td, name)
+            writer()(f, S_ + row + pads, [('GND', 'In1.Cu', [(0.5, 0.5), (39.5, 0.5), (39.5, 19.5), (0.5, 19.5)])], w=40, h=20, tracks=[('R', 'F.Cu', 3, 10, 37, 10, 0.2), *tracks])
+            p = read(f)
+            ids = {n.name: i for i, n in p.nets.items()}
+            blocks, said = SB.plan(p, [ids['R'], ids['T']], 0.2, 0.2, 0.5)
+            t = open(f, encoding='utf-8').read()
+            open(f, 'w', encoding='utf-8').write(t[:t.rindex(')')] + '\n'.join(generate_zone_sexpr(n, p.nets[n].name, l, rings[0], holes=rings[1:], clearance=0.2, min_thickness=0.2, priority=9 - k)
+                                                                             for k, (n, l, rings, _s) in enumerate(blocks)) + '\n)\n')
+            p, on = read(f), {}
+            for z in (z for z in p.zones if z.net_name in ('R', 'T')):
+                m = get_zone_model(p, z)
+                on[z.net_name] = max(collections.Counter(c for q in p.pads_by_net[z.net_id] if (c := m.query_component(q.global_x, q.global_y, size=0.6))).values())
+            return {s[0]: int(re.search(r'(\d+) of \d+ pads at its body', s)[1]) for s in said if 'at its body' in s}, on, said
+        cnt = counted('gap.kicad_pcb', [(f'T{k}', x, 17, 'T', 'F.Cu', 0.6, 0.6) for k, x in enumerate((8, 10, 12, 14, 26, 28))],
+                      [('S', 'In2.Cu', 20, 0.6, 20, 13, 0.2), ('S', 'In2.Cu', 20, 15, 20, 19.4, 0.2), ('T', 'B.Cu', 8, 17, 28, 17, 0.2)])
+        check('20. what the step counts stands on one piece', cnt[0] == cnt[1] == {'R': 8, 'T': 4}, f'counted {cnt[0]}, on one piece {cnt[1]}')
+        cnt = counted('stays.kicad_pcb', [(f'T{k}', x, y, 'T', 'F.Cu', 0.6, 0.6) for k, (x, y) in enumerate(((22, 2), (22, 4), (22, 6), (4, 17), (36, 17)))],
+                      [*ring(4, 17), *ring(36, 17), ('T', 'In2.Cu', 20, 4, 20, 12.4, 0.2)])
+        check('21. round the track of a supply that keeps its own', cnt[0] == cnt[1] == {'R': 8} and any(s.startswith('T: left in tracks') for s in cnt[2]) and len(cnt[2]) == 2, f'counted {cnt[0]}, on one piece {cnt[1]}, {cnt[2]}')
         check('15. where one block has room the balls go first, else the most pads', [g[:2] for g in got] == [(20, ['R']), (20, ['T'])], f'{got}')
     import autoroute as AP
 
