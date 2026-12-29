@@ -1811,6 +1811,13 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         widths.update({n: w for n, (_c, w) in by_class.items()})
     power_nets += [*outputs]
     widths.update(rail_widths(pcb, [*outputs], board))
+    # THE LINE IN FRONT OF A SUPPLY, AND A LOAD'S, IS PLANNED HALF AS WIDE AS ITS PADS TAKE (line_widths), where the board asks no
+    # width of it: the plan of all nets keeps that room from the signals and necks where it must. They are few and lie at the
+    # rim; the other half, and all of the rails', is what room is left at the end
+    from rail_widths import line_widths
+    lines = [n for n in sorted(signs.lines) if n in widths]
+    said = rail_width_sources(pcb, lines, board)
+    widths.update({n: max(widths[n], w) for n, w in line_widths(pcb, [n for n in lines if n not in said], board).items()})
     # (what is told by the circuit alone, where no agent has put it on record)
     guessed = {**({} if 'supply_line' in signs.recorded else {**signs.sources, **signs.feeds}), **({} if 'power_output' in signs.recorded else signs.outputs)}
     guessed = sorted((n, why) for n, why in guessed.items() if n in power_nets)

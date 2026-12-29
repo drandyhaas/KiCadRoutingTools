@@ -3132,8 +3132,8 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     import copy as _copy
     import math as _math
     from protected_nets import GEOMETRY_REASONS, read_for_pcb_data
-    from rail_widths import (narrow_places, said_places, widen_rails,
-                             without_needless_ends)
+    from rail_widths import (beyond_asked, narrow_places, one_after_the_other, said_places,
+                             useful_widths, widen_rails, without_needless_ends)
     _held = (set(getattr(config, 'net_layer_widths', None) or ())
              | set(getattr(config, 'coplanar_net_ids', None) or ()))
     try:
@@ -3206,8 +3206,24 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
         from list_nets import board_constraint
         pairs = widen_rails(board, config, _ids, skip=lambda s: id(s) in skip,
                             stats=rec, pours=not dry_run, via_hole=board_constraint(input_file, 'min_hole_clearance'))
+        # AND WIDER THAN ASKED, once each net has what it was asked for: a supply's tracks up to what the pads on both their
+        # sides can take
+        wide_of, more_, held_ = {}, [], rec.get('pour_held', 0)
+        beyond = set() if dry_run else beyond_asked(board, _ids, input_file)
+        if beyond:
+            more_ = widen_rails(board, config, beyond, skip=lambda s: id(s) in skip, stats=rec,
+                                via_hole=board_constraint(input_file, 'min_hole_clearance'),
+                                useful=useful_widths(board, beyond, input_file))
+            rec['pour_held'] = rec.get('pour_held', 0) + held_
+            pairs = one_after_the_other(pairs, more_)
         if pairs and not dry_run:
             pairs = without_needless_ends(board, pairs)
+        for h, ps in pairs if more_ else ():
+            for p in ps:
+                if p.width > config.power_net_widths[h.net_id] + 1e-3:
+                    w0, mm0 = wide_of.get(name_of[h.net_id], (0.0, 0.0))
+                    wide_of[name_of[h.net_id]] = max(w0, p.width), mm0 + _len(p)
+        rec['wider_than_asked'] = {nm: {'widest_mm': round(w, 3), 'mm': round(mm, 1)} for nm, (w, mm) in sorted(wide_of.items())}
         # (what each is worth, before its width may change where it stands)
         less = {id(h): _under(h) - sum(_under(p) for p in ps) for h, ps in pairs}
         wider = {id(h): sum(_len(p) for p in ps if p.width > h.width + 1e-9)
@@ -3249,6 +3265,11 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
                   f"under the width asked for"
                   + (f"; {rec['pour_held']} held narrower for another net's pour"
                      if rec['pour_held'] else ''))
+            if wide_of:
+                top = sorted(wide_of.items(), key=lambda q: (-q[1][0], q[0]))
+                print(f"  Rail widths: {sum(mm for _w, mm in wide_of.values()):.1f} mm on {len(top)} net(s) wider than asked, as "
+                      "wide as there is room and the pads on both sides can take: "
+                      + ', '.join(f'{nm} up to {w:g} mm' for nm, (w, _mm) in top[:6]) + (', ..' if len(top) > 6 else ''))
             _say_places()
         return rec
     except Exception as _e:                                     # noqa: BLE001

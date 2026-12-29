@@ -768,9 +768,20 @@ def test_run():
         fplan = json.load(open(fin + '.autoroute/plan.json'))
         expect([s['tag'] for s in fplan['steps']] == ['input', 'straight', 'rails', 'ground', 'ties'],
                f"--finish on a fully connected board grades it and runs no route pass, and the last steps ({fplan['steps']})")
-        # (a supply's track may come out wider: a second look of the finishing step can find room for a few micrometres more)
-        where = lambda path: [re.sub(r'\(width [^)]*\)', '', o) for o in laid(path)]                     # noqa: E731
-        expect(sorted(where(fin)) == sorted(where(out)), "...and moves no track: every one of the input's is taken for the user's own")
+
+        def where(path):
+            """{(what, net, layers): the middle lines of its tracks or the points of its vias}, in however many pieces: a second look of the
+            finishing step may find room to draw a part of a supply's track a little wider"""
+            import shapely
+            got = {}
+            for o in laid(path):
+                at = [tuple(map(float, m)) for m in re.findall(r'\((?:start|end|at) ([-\d.]+) ([-\d.]+)\)', o)]
+                got.setdefault((len(at), *(re.search(word, o)[0] for word in (r'\(net [^)]*\)', r'\(layers? [^)]*\)'))), []).append(
+                    shapely.LineString(at) if len(at) > 1 else shapely.Point(at[0]))
+            return {k: shapely.unary_union(v) for k, v in got.items()}
+        now, was = where(fin), where(out)
+        expect(now.keys() == was.keys() and all(now[k].hausdorff_distance(was[k]) < 1e-4 for k in was),
+               "...and moves no track: every one of the input's is taken for the user's own")
         # the board the route step left, finished as an agent's chain is: the last steps are the chain's own, so is the copper
         again = os.path.join(tmp, 'again.kicad_pcb')
         r = _autoroute(evidence(os.path.join(out + '.autoroute', [s for s in plan['steps'] if s['tag'] == 'route'][0]['log'][:-len('.log')]

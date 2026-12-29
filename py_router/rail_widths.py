@@ -46,9 +46,18 @@ ONE ITEM, ONE WIDTH: an arc is read as many chords and is one track of the board
 be cut without its solder-mask opening being drawn anew. Each is widened whole, as far as its tightest spot allows, and an
 exposed one keeps other nets' copper out of its opening.
 
+WIDER THAN ASKED (`beyond_asked`, `useful_widths`). The width asked of a supply is a least one, so once every net has it the
+same pass goes on with the supplies, the grounds without a pour and the outputs of power stages, the net that can use the
+most first: up to what the pads on both sides of each track can take, and as the table of widths goes. Such a track is as
+narrow as a pad only as near it as the pad is wide; and IT IS DRAWN EVEN (`_even`): along a line of tracks, through its pads and
+forks, the width changes only where that saves `CHANGE` squares of copper. Drawn as wide as its room is everywhere it looks like
+beads on a string, and a short wide piece between two narrow ones takes next to nothing off the drop.
+
 A NECK IS ONE TIGHT SPOT, so every other track is widened piece by piece, and three rules keep it from becoming a saw:
-  - no track is cut finer than the width asked for: what is shorter lies under the round ends of its neighbours;
-  - a piece takes one of `RUNGS` widths, evenly spaced from the run's track to the width asked for;
+  - no track is cut finer than the width asked for: what is shorter lies under the round ends of its neighbours (one wider than
+    the search's taper is long, `neckdown_taper_length`, no finer than that);
+  - a piece takes one of `RUNGS` widths, evenly spaced from the run's track to the width asked for; one wider than asked, of
+    widths each a sixth under the one before;
   - a wide piece no longer than twice the search's taper (`neckdown_taper_length`) with a narrower one beside it is drawn
     as narrow as that: the search's own rule for a wide island (_apply_neckdown_widths), kept here along the whole run of
     tracks and not track by track. A run that is wide from its pad to its via is no island, however short."""
@@ -61,6 +70,11 @@ from dataclasses import replace
 from progress_stages import ticking
 
 RUNGS = 8           # widths from the run's track (not counted) to the one asked for: 0.025 mm apart from 0.1 to 0.3
+CHANGE = 4.0        # squares of copper (2 mV at one ampere) a change of width has to save on a track drawn wider than asked. Such
+                    # tracks change their width 0.7 times in 10 mm so, designers' 0.2 times, and 2.3 times where each is as
+                    # wide as its room; it gives back 6 % of what the widening takes off the drop
+LINE_SHARE = 0.5    # the plan of a route step holds room for a line this share as wide as its pads take, what designers draw of
+                    # 760 such lines in the middle, pads of 0.3 mm and of 3: the finishing step gives it the rest where there is room
 NM = 1e-6           # the file's own step: a track that fits exactly fits (a neighbour on the same grid stands at the
                     # clearance to the bit; asked for a hair more, every such track was drawn a whole rung narrower)
 
@@ -174,6 +188,15 @@ def _pad_reach(segs, pad_at, reach):
     return out
 
 
+def _finer(want, asked):
+    """the widths a track wider than asked may take, from WANT down to ASKED, each a sixth under the one before: what fits is
+    drawn no more than that below its room, a narrow place too"""
+    out = [want]
+    while out[-1] / 1.2 > asked:
+        out.append(round(out[-1] / 1.2, 6))
+    return out
+
+
 def _widths(want, base):
     """the widths a piece may be drawn at, the widest first"""
     if base >= want - 1e-9:
@@ -181,15 +204,57 @@ def _widths(want, base):
     return [round(base + (want - base) * k / RUNGS, 6) for k in range(RUNGS, 0, -1)]
 
 
-def _no_islands(pieces, stops, floor, least=0.0):
-    """draw a wide run no longer than `floor` with a narrower run beside it as narrow as that (the text above), never
-    below `least`, what a rule of the board asks. `pieces`: [[piece, its width before]] of one net on one layer,
-    `stops`: the nodes a run ends at (a pad, a via)"""
+def _joints(pieces, stops):
+    """({node: the indices of the `pieces` that end there}, the nodes where a run goes on: two pieces meet and nothing else)"""
     at = collections.defaultdict(list)
     for k, (p, _w0) in enumerate(pieces):
         for n in {_node(p.start_x, p.start_y), _node(p.end_x, p.end_y)}:
             at[n].append(k)
-    inner = {n for n, ks in at.items() if len(ks) == 2 and n not in stops}
+    return at, {n for n, ks in at.items() if len(ks) == 2 and n not in stops}
+
+
+def _even(pieces, share):
+    """draw `pieces` ([[piece, its width before]] of one net on one layer) with few changes of width, none wider than it is now nor
+    narrower than before: along each line of them the widths that make its squares, each piece's times its SHARE of the net's
+    current, and CHANGE for each change of width the least together. A line goes on through pads and forks, by the two pieces
+    with the most room there; the others begin at it"""
+    at, _inner = _joints(pieces, ())
+    on = {}                                                     # {(a piece, the node it ends at): the piece the line goes on with}
+    for n, ks in at.items():
+        if len(ks) > 1:
+            a, b = sorted(ks, key=lambda k: (-pieces[k][0].width, k))[:2]
+            on[a, n], on[b, n] = b, a
+    ends = lambda k: (_node(pieces[k][0].start_x, pieces[k][0].start_y), _node(pieces[k][0].end_x, pieces[k][0].end_y))      # noqa: E731
+    left = dict.fromkeys(range(len(pieces)))
+    while left:
+        first = next(iter(left))
+        del left[first]
+        line = collections.deque([first])
+        for add, n in zip((line.appendleft, line.append), ends(first)):
+            k = on.get((first, n))
+            while k in left:
+                del left[k]
+                add(k)
+                n = next((m for m in ends(k) if m != n), n)
+                k = on.get((k, n))
+        cost, came, widths = {None: 0.0}, [], sorted({pieces[k][0].width for k in line})
+        for k in line:
+            p, was = pieces[k]
+            best = min(cost, key=lambda w: (cost[w], -(w or 0.0)))
+            from_ = {w: w if cost.get(w, math.inf) <= cost[best] + (best is not None) * CHANGE else best
+                     for w in widths if was - 1e-9 <= w <= p.width + 1e-9}
+            cost = {w: cost[u] + (u != w and u is not None) * CHANGE + share[k] * _length(p) / w for w, u in from_.items()}
+            came.append(from_)
+        w = min(cost, key=lambda w: (cost[w], -w))
+        for k, from_ in zip(reversed(line), reversed(came)):
+            pieces[k][0].width, w = w, from_[w]
+
+
+def _no_islands(pieces, stops, floor, least=0.0):
+    """draw a wide run no longer than `floor` with a narrower run beside it as narrow as that (the text above), never
+    below `least`, what a rule of the board asks. `pieces`: [[piece, its width before]] of one net on one layer,
+    `stops`: the nodes a run ends at (a pad, a via)"""
+    at, inner = _joints(pieces, stops)
     todo = list(range(len(pieces)))
     while todo:
         k0 = todo.pop()
@@ -397,7 +462,105 @@ def _back_for_the_pours(board, before, pairs):
     return [(s, ps) for s, ps in pairs if key(s) not in back] if back else pairs
 
 
-def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_hole=None):
+def _takes(board, net_ids, input_file=None):
+    """{net id: {the index of a pad in the net's: mm}}: the pads of NET_IDS a current runs through, and the widest track each takes, its
+    short side: no capacitor's, no larger resistor's, LED's or test point's, nor one of a pin that draws none
+    (power_paths.pads_without_current)"""
+    import _placer_path  # noqa: F401  (placement lives in py_placer/)
+    from placement.groups import is_decoupling_cap
+    from placement.roles import infer_role
+    from power_paths import pads_without_current
+    from small_supplies import LINK_OHMS, ohms
+    names, carries = [board.nets[i].name for i in sorted(net_ids)], {}
+    none = pads_without_current(board, names, names, input_file=input_file) if names else {}
+
+    def carrying(ref):
+        if ref not in carries:
+            fp = board.footprints.get(ref)
+            role = infer_role(fp, ref, None)['role'] if fp else None
+            r = ohms(fp.value) if role == 'resistor' else 0.0
+            carries[ref] = bool(role) and not is_decoupling_cap(fp, ref) and role not in (
+                'led', 'test point', 'crystal') and r is not None and r <= LINK_OHMS
+        return carries[ref]
+    return {i: {k: min(p.size_x, p.size_y) for k, p in enumerate(board.pads_by_net.get(i) or ())
+                if carrying(p.component_ref) and (p.component_ref, p.pad_number) not in none.get(board.nets[i].name, {})} for i in net_ids}
+
+
+def line_widths(board, names, input_file=None):
+    """{net name: mm} a route step is asked to draw the nets NAMES at, which lead a current from one part to another: LINE_SHARE of
+    what such a line can be of use, the short side of the second widest pad a current runs through. One with a single such pad
+    is left out"""
+    from power_paths import WIDEST_BY_CURRENT
+    got = _takes(board, [i for i, n in board.nets.items() if n.name in set(names)], input_file)
+    wide = {}
+    for i, takes in got.items():
+        by = collections.Counter()
+        for k, mm in takes.items():
+            by[board.pads_by_net[i][k].component_ref] = max(by[board.pads_by_net[i][k].component_ref], mm)
+        if len(by) > 1:
+            wide[board.nets[i].name] = round(min(LINE_SHARE * sorted(by.values())[-2], WIDEST_BY_CURRENT), 3)
+    return wide
+
+
+def useful_widths(board, net_ids, input_file=None):
+    """{id(track): mm}: HOW WIDE EACH TRACK OF `net_ids` CAN BE OF USE (routing_common.segment_loads). What comes along a track
+    enters the net by the pads on its one side and leaves by those on its other (_takes): a track wider than the side that takes
+    less adds nothing. And one part brings the current: nor does a track wider than any one part's pads and all the others' both
+    take. Where that is more than the table of widths knows (WIDEST_BY_CURRENT), as on a net two connectors share by ten pins
+    each, a pour is the copper for it, not a track of 23 mm: of 3400 supplies in tracks designers draw 4 wider. A pour of the
+    net takes any; a track inside one, and a ground's that has one, is left out: it only leads to the pour"""
+    from check_connected import point_in_polygon
+    from kicad_parser import pour_zones
+    from list_nets import board_grounds
+    from power_paths import WIDEST_BY_CURRENT
+    from routing_common import segment_loads
+    pours, grounds = collections.defaultdict(list), board_grounds(board)
+    for z in pour_zones(getattr(board, 'zones', None)):
+        if not z.in_footprint:
+            pours[z.net_id].append(z)
+    ids, segs, vias = {i for i in net_ids if i not in pours or board.nets[i].name not in grounds}, collections.defaultdict(list), collections.defaultdict(list)
+    for s in board.segments:
+        if s.net_id in ids and not getattr(s, 'graphic', False):
+            segs[s.net_id].append(s)
+    for v in board.vias:
+        if v.net_id in ids:
+            vias[v.net_id].append(v)
+    out, takes = {}, _takes(board, sorted(segs), input_file)
+    for i in sorted(segs):
+        got = segment_loads(i, segs[i], vias.get(i, ()), list(board.pads_by_net.get(i) or ()), pours.get(i, ()), takes[i], board.board_info.copper_layers)
+        for s in segs[i] if i in pours else ():
+            if any(z.layer == s.layer and point_in_polygon(s.start_x, s.start_y, z.polygon) and point_in_polygon(s.end_x, s.end_y, z.polygon) for z in pours[i]):
+                got.pop(id(s), None)
+        by = collections.Counter()
+        for k, mm in takes[i].items():
+            by[board.pads_by_net[i][k].component_ref] += mm
+        most = min(WIDEST_BY_CURRENT, max((min(mm, sum(by.values()) - mm) for mm in by.values()), default=0.0))
+        out.update({k: min(mm, most) for k, mm in got.items()})
+    return out
+
+
+def beyond_asked(board, net_ids, input_file=None):
+    """those of NET_IDS a finishing step draws wider than asked where there is room: the supplies, the grounds and the outputs
+    of power stages (list_nets.net_roles), but for a net whose current is on record, up to where the table of widths ends
+    (power_paths.recorded_widths), and an output of a class wider than the Default class. A supply's class is no end to it: of
+    424 supplies in such a class designers had poured 186 and drawn 59 wider"""
+    from list_nets import NetSigns, net_roles, wide_class_nets
+    from power_paths import WIDEST_BY_CURRENT, recorded_widths
+    signs = NetSigns(board)
+    roles = net_roles(board, signs)
+    by_current, by_class = {n for n, w in recorded_widths(board, input_file).items() if w < WIDEST_BY_CURRENT}, wide_class_nets(board, input_file) if input_file else ()
+    return {i for i in net_ids for name in [board.nets[i].name] if name not in by_current and (
+        roles.get(name, (None,))[0] in ('supply', 'ground') or name in signs.outputs and name not in by_class)}
+
+
+def one_after_the_other(first, then):
+    """the changes [(track, its pieces)] of two passes of widen_rails, THEN on the tracks FIRST left, as those of one"""
+    more = {id(s): ps for s, ps in then}
+    out = [(s, [q for p in ps for q in more.pop(id(p), (p,))]) for s, ps in first]
+    return out + [(s, ps) for s, ps in then if id(s) in more]
+
+
+def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_hole=None, useful=None):
     """THE TRACKS OF `net_ids` ON `board`, EACH AS WIDE AS IT FITS up to config.get_net_track_width (the module's text):
     [(track, its pieces)], the tracks that change. `board.segments` is left holding the pieces (pass a view), in the net
     ids `config` reads. `skip(track)`: leave it as it is. `stats` (a dict): 'pour_held', the tracks drawn narrower than
@@ -405,7 +568,8 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
     from KiCad and the same board read from its file are drawn alike. `pours` False: for a
     count of the room, which asks neither other nets' pours nor whether a joint would only touch. `via_hole`: the rule for
     copper to a via's hole the board ships with, where the caller writes none (None: the one a routing step writes,
-    obstacle_map.shipped_hole_rule)"""
+    obstacle_map.shipped_hole_rule). `useful` ({id(track): mm}, useful_widths): a track in it up to that where it is more than
+    the net's width, the net that can use the widest first"""
     import numpy as np
     from area_clearance import _hole_room, foreign_holes, room_width_of, split_segment
     from fix_kicad_drc_settings import connection_width_floor
@@ -428,11 +592,22 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
     pours = (PourSplitCheck(board, lambda n, L: config.layer_clearance(L, config.obstacle_clearance(n)), web=web)
              if pours else None)
     pairs, held, before = [], 0, list(board.segments)
-    for nid in ticking(sorted(net_ids, key=lambda n: board.nets[n].name)):
+    useful, most = useful or {}, collections.Counter()
+    for s in board.segments if useful else ():
+        most[s.net_id] = max(most[s.net_id], useful.get(id(s), 0.0))
+
+    def want_of(s):
+        return max(config.get_net_track_width(s.net_id, s.layer), useful.get(id(s), 0.0))
+
+    def steps(want, s):
+        # (wider than asked: by way of the width that was)
+        asked = config.get_net_track_width(s.net_id, s.layer)
+        return sorted({*_finer(want, asked), *_widths(asked, config.track_width)} if useful else _widths(want, config.track_width), reverse=True)
+    for nid in ticking(sorted(net_ids, key=lambda n: (-most[n], board.nets[n].name))):
         own = sorted((s for s in board.segments if s.net_id == nid and not getattr(s, 'graphic', False)),
                      key=lambda s: (s.layer, *sorted((_node(s.start_x, s.start_y), _node(s.end_x, s.end_y))), s.width))
         one = _items(own)
-        may = {id(s) for s in own if s.width < config.get_net_track_width(nid, s.layer) - 1e-6
+        may = {id(s) for s in own if s.width < want_of(s) - 1e-6
                and not is_immutable_copper(s) and not (skip is not None and skip(s))}
         thin = [s for s in own if id(s) in may and _length(s) > 1e-6 and all(id(m) in may for m in one.get(id(s), ()))]
         if not thin:
@@ -450,9 +625,8 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
             q.width = w
             return q
 
-        def widest(piece, cap):
-            """the width `piece` may be drawn at, its own where no wider one fits"""
-            want = config.get_net_track_width(nid, piece.layer)
+        def widest(piece, cap, want):
+            """the width up to `want` `piece` may be drawn at, its own where no wider one fits"""
             low = config.rule_width_bounds(nid, piece.layer, 0.0)       # (a rule of the board: none narrower, a pad's cap or no)
             top = max(min(want, cap), low)
             if top <= piece.width + 1e-9 or (area is not None
@@ -468,7 +642,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
             room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, hole, holes) + top / 2.0,
                               _mask_room(openings, nid, piece, top)) + NM) - more
             line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
-            for w in sorted({top, *(max(w_, low) for w_ in _widths(want, config.track_width))}, reverse=True):
+            for w in sorted({top, *(max(w_, low) for w_ in steps(want, piece))}, reverse=True):
                 if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and clears(*line, piece.layer, nid, w + more)
                         and (keepout is None or not keepout(segments=[at_width(piece, w)], vias=[]))
                         and (band is None or band(piece.layer, *line, w) <= band(piece.layer, *line, piece.width) + 1e-6)):
@@ -484,22 +658,31 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
         drawn = {}                      # id(track) -> [[piece, its width before]]
         with fixed_copper(board):
             for s in ticking(thin):
-                ln, want = _length(s), config.get_net_track_width(nid, s.layer)
+                ln, want = _length(s), want_of(s)
                 ends = [caps.get((s.layer, _node(*e)), ()) for e in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
 
                 def cap_of(t0, t1):
+                    # (wider than asked, a track is as narrow as a pad no farther from it than the pad is wide)
                     return min([c for got, off in zip(ends, (t0 * ln, (1.0 - t1) * ln)) for d, c in got
-                                if d + off < reach], default=math.inf)
-                w = widest(s, cap_of(0.0, 1.0))
+                                if d + off < (min(reach, c) if useful else reach)], default=math.inf)
+                w = widest(s, cap_of(0.0, 1.0), want)
                 if w >= want - 1e-9 or id(s) in one:
                     if w > s.width + 1e-9:
                         drawn[id(s)] = [[at_width(s, w), s.width]]
                     continue
-                n = max(1, int(ln / want))
-                ts = [j / n for j in range(1, n)]
-                got = []
-                for p, t0, t1 in zip(split_segment(s, ts), [0.0, *ts], [*ts, 1.0]):
-                    got.append([at_width(p, widest(p, cap_of(t0, t1))), s.width])
+                n, cuts, fine = max(1, int(ln / want)), 0, min(want, floor / 2.0 or want)
+                # (a track wider than the taper is long is halved where it does not fit whole, down to parts of that length)
+                while ln / (n << (cuts + 1)) >= fine:
+                    cuts += 1
+                parts = split_segment(s, [j / (n << cuts) for j in range(1, n << cuts)])
+
+                def widths_of(j, k):
+                    """the widths of the parts from J on, 1 << K of them, drawn as one where that is as wide as wanted"""
+                    p = copy.copy(parts[j])
+                    p.end_x, p.end_y = parts[j + (1 << k) - 1].end_x, parts[j + (1 << k) - 1].end_y
+                    w = widest(p, cap_of(j / (n << cuts), (j + (1 << k)) / (n << cuts)), want)
+                    return [w] * (1 << k) if not k or w >= want - 1e-9 else widths_of(j, k - 1) + widths_of(j + (1 << k - 1), k - 1)
+                got = [[at_width(p, w), s.width] for p, w in zip(parts, [w for j in range(n) for w in widths_of(j << cuts, cuts)])]
                 if any(p.width > w0 + 1e-9 for p, w0 in got):
                     drawn[id(s)] = got
         items = list({id(item): item for item in one.values()}.values())
@@ -510,8 +693,10 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
         vias = {_node(v.x, v.y) for v in board.vias if v.net_id == nid}
         while True:
             for L in {s.layer for s in own}:
-                _no_islands([q for s in own if s.layer == L for q in drawn.get(id(s), [[s, s.width]])],
-                            {n for l_, n in stops if l_ == L} | vias, floor, config.rule_width_bounds(nid, L, 0.0))
+                its = [(q, s) for s in own if s.layer == L for q in drawn.get(id(s), [[s, s.width]])]
+                if useful:
+                    _even([q for q, _s in its], [useful.get(id(s), 0.0) / (most[nid] or 1.0) for _q, s in its])
+                _no_islands([q for q, _s in its], {n for l_, n in stops if l_ == L} | vias, floor, config.rule_width_bounds(nid, L, 0.0))
             if not _one_width(drawn, items, at_width):
                 break
         swap, seen = {}, set()
@@ -519,14 +704,14 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
             got = [p for p, _w0 in drawn.get(id(s), ())]
             if id(s) in seen or not any(p.width > s.width + 1e-9 for p in got):
                 continue
-            want = config.get_net_track_width(nid, s.layer)
+            want = want_of(s)
             item = one.get(id(s))
             if item is not None:
                 seen.update(id(m) for m in item)
                 fit, new = got[0].width, [at_width(m, got[0].width) for m in item]
                 if pours is not None and pours.zones and pours.squeezed(nid, s.layer, fit, item, new):
                     held += 1
-                    new = next((n for w in _widths(want, config.track_width) if s.width + 1e-9 < w < fit - 1e-9
+                    new = next((n for w in steps(want, s) if s.width + 1e-9 < w < fit - 1e-9
                                 for n in ([at_width(m, w) for m in item],)
                                 if not pours.squeezed(nid, s.layer, w, item, n)), None)
                     if new is None:
@@ -546,14 +731,24 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
                 held += 1
                 n = max(len(got), int(_length(s) / want), 1)
                 fits = [ws[k * len(ws) // n] for k in range(n)]
-                ws = [s.width] * n
-                for k in range(n):
-                    for w in _widths(want, config.track_width):
-                        if s.width + 1e-9 < w <= fits[k] + 1e-9:
-                            trial = ws[:k] + [w] + ws[k + 1:]
-                            if not cut_by(drawn_at(s, trial)):
-                                ws = trial
-                                break
+                ws, todo = [s.width] * n, [(n // 2, n), (0, n // 2)] if n > 1 else [(0, 1)]
+                while todo:
+                    # (a run of pieces at once where the pour bears it, else its halves; one piece at the widest it bears)
+                    a, b = todo.pop()
+                    if max(fits[a:b]) <= s.width + 1e-9:
+                        continue
+                    if not cut_by(drawn_at(s, ws[:a] + fits[a:b] + ws[b:])):
+                        ws[a:b] = fits[a:b]
+                    elif b - a > 1:
+                        todo += [((a + b) // 2, b), (a, (a + b) // 2)]
+                    else:
+                        less = [w for w in steps(want, s) if s.width + 1e-9 < w < fits[a] - 1e-9]
+                        while less:                             # (the widest first; a narrower one cuts no more)
+                            w = less[len(less) // 2]
+                            if cut_by(drawn_at(s, ws[:a] + [w] + ws[b:])):
+                                less = less[len(less) // 2 + 1:]
+                            else:
+                                ws[a], less = w, less[:len(less) // 2]
                 new = drawn_at(s, ws)
             if max(ws) <= s.width + 1e-9:
                 continue
@@ -688,12 +883,13 @@ def thin_supplies(pcb, asked, input_file=None, also=()):
     (pad_neck_mm) and a branch to pads that carry no current (routing_common.power_branch_ids). 'places': narrow_places'
     rows of the net"""
     from kicad_parser import pour_zones
-    from list_nets import net_roles
+    from list_nets import NetSigns, net_roles
     from routing_common import power_branch_ids
-    roles = net_roles(pcb)
+    signs = NetSigns(pcb)
+    roles = net_roles(pcb, signs)
     poured = {z.net_id for z in pour_zones(pcb.zones) if not z.in_footprint}
-    laid = {i: [] for i, n in pcb.nets.items() if i not in poured and (
-        n.name in also or len(n.pads) > 2 and roles.get(n.name, (None,))[0] == 'supply')}
+    laid = {i: [] for i, n in pcb.nets.items() if i not in poured and (n.name in also or (
+        len(n.pads) > 2 or n.name in signs.carried) and roles.get(n.name, (None,))[0] == 'supply')}
     for s in pcb.segments:
         if s.net_id in laid and not getattr(s, 'graphic', False):
             laid[s.net_id].append(s)

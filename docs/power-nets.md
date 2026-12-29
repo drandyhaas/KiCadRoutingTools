@@ -21,7 +21,7 @@ In a chain of your own each of these is a command:
 | When | What happens | Command |
 |------|--------------|---------|
 | First | The ground, and on four and more layers the largest supply, are poured as planes | [`route_planes.py`](route-plane.md) |
-| While routing | Every other supply is routed at a width of its own, 0.3 mm at least. The [plan of all nets](planning-together.md) keeps the room for it, and gives each pad of a poured net its via | `route.py --power-nets ... --power-nets-widths ...` (below) |
+| While routing | Every other supply is routed at a width of its own, 0.3 mm at least, and what leads a current from one part to another, a line in front of a supply or the output of a power stage, at half the width of the pads it joins, as designers draw it. The [plan of all nets](planning-together.md) keeps the room for it, and gives each pad of a poured net its via | `route.py --power-nets ... --power-nets-widths ...` (below) |
 | On the finished board | A larger supply that ended in tracks gets an area of an inner layer, and its pads a via each into it (four and more layers) | `supply_blocks.py`, then `route.py` for those nets |
 | | A voltage converter gets patches of copper: between the chip and its coil, behind the coil, and at its input | `switch_patches.py` |
 | | The power tracks are drawn as wide as they fit | [`route.py --rails-only`](#the-finishing-step-power-tracks-as-wide-as-they-fit) |
@@ -168,7 +168,8 @@ python3 py_router/route.py routed.kicad_pcb finished.kicad_pcb --rails-only
 ```
 
 It routes nothing: every track of a net asked for a width, whichever step laid it, is drawn as
-wide as it fits where it lies, up to the width asked for (`rail_widths.widen_rails`). No track
+wide as it fits where it lies, up to the width asked for (`rail_widths.widen_rails`), and those
+of the supplies [wider than that](#wider-than-asked). No track
 moves, and the project is carried through as it is. One thing goes: the bit of a widened track
 that lies wholly on a pad or via of its net and joins nothing any more, because the wide track
 ends well inside the pad without it. The widths are the ones the route steps
@@ -204,19 +205,44 @@ Route tab's *Only widen the power tracks (last step)* (plan parameter `rails_onl
   (next section); a net recorded as a coupled pair or a matched group, or drawn at an impedance
   width; and a track in a rule area with a track width of its own. Unlocked tracks drawn by
   hand are widened too: lock a track to keep its width. Within `--neckdown-length` of a pad no
-  track is wider than the pad's short side.
+  track is wider than the pad's short side (one drawn wider than asked: within the pad's own
+  short side).
 - **One item, one width.** A track that takes one width whole gets it where it lies: it keeps
   its uuid, its group and everything else about it. An arc is widened as an arc, and a track
   with exposed copper keeps its solder-mask opening, which stays clear of other nets' copper;
   neither is cut, so a tight spot sets the width of the whole of it. Only a track cut into
   pieces is replaced by them (and leaves its group).
-- **No saw of tiny pieces.** No other track is cut into pieces shorter than the width asked for, a
-  piece takes one of eight widths between the narrowest track and that width, and a wide run no
+- **No saw of tiny pieces.** No other track is cut into pieces shorter than the width asked for, or
+  than `--neckdown-taper-length` where that is less, a piece takes one of eight widths between the
+  narrowest track and that width (wider than asked, of widths a sixth apart), and a wide run no
   longer than twice `--neckdown-taper-length` with a narrower one beside it stays narrow.
+
+### Wider than asked
+
+The width asked of a supply is a least one, 0.3 mm where the board says nothing: enough for a
+quarter of an ampere, and a hundred millivolts at one ampere over a few centimetres. So once every
+net has the width it was asked for, the finishing step goes on with the supplies, the grounds
+without a pour and the outputs of power stages, the net that can use the most first. **Each track
+becomes as wide as there is room for it, and as wide as it can be of use:** what comes along it
+enters the net by the pads on its one side and leaves by those on its other, and a pad takes a track
+as wide as its short side, so a track is never wider than the side that takes less, nor than the
+pads of the one part that brings the current, nor than 3 mm, where [the table of
+widths](#track-width-guidelines-ipc-2221) ends and a pour is the copper for it
+(`rail_widths.useful_widths`). A capacitor's pad takes none, nor a pull-up's, an LED's, a test
+point's, or a pin that [carries no current](#trunk-first-pads-that-carry-no-current); a pour of the
+net takes any. So the line from a power socket to its fuse becomes as wide as the socket's pin, and
+the one to a sensor's supply pin stays at that pin's width. Along a line of tracks the width changes
+only where that saves at least four squares of copper, 2 mV at one ampere: drawn as wide as its room
+is everywhere it would look like beads on a string, and a short wide piece between two narrow ones
+takes next to nothing off the drop.
+
+Two kinds keep to the width the board gives them: a load's line of a net class wider than the
+Default class, and a net whose current is on record, up to 5 A, where the table ends. A supply's
+class is a least width like any other: designers pour or widen more than half of such supplies.
 
 `--json-out` (and the GUI's results) carry `rail_widths`: `under_mm_before` and `under_mm`, the
 mm of those tracks under the width asked for; `tracks`, `pieces`, `mm` widened, `shortest_mm`;
-`pour_held`, the tracks held for another net's pour; and `narrowest_strap`, the piece of a cut
+`wider_than_asked`, for each net that went on beyond it `widest_mm` and how many `mm`; `pour_held`, the tracks held for another net's pour; and `narrowest_strap`, the piece of a cut
 pour with three loads or more that hangs by the narrowest track (`net`, `width_mm`, `loads`,
 `area_mm2`), read on KiCad's own fill of the written board. That one is a track with one tight
 spot, or a pour that wants a second layer: widening in place does not cure it. An ordinary route

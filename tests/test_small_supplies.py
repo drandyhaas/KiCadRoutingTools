@@ -17,7 +17,8 @@ through, by what stands on them.
    and THE OUTPUTS OF POWER STAGES, which are no supplies: a half bridge, a transistor to ground before a plug, a relay's
    contact, a sense resistor, a plug whose lines are one chip's outputs, a driver's pin into a coil and what is behind it; but
    no line with a gate or a signal's pin on it, and none that a small capacitor couples on;
-2. each is a power net of the autorouter's plan, at the width of a power track, and the plan says what told it; none of the others is one;
+2. each is a power net of the autorouter's plan, a rail at the width of a power track, a line between two parts and a load's
+   half as wide as its pads, and the plan says what told it; none of the others is one;
 3. a board without them has the power nets it had;
 4. a part's value in ohms, and in farads, as boards write it;
 5. WHAT AN AGENT PUT ON RECORD GOES FIRST: the lines in front of a supply and the outputs are those of the board's record and
@@ -238,7 +239,13 @@ def main():
     more = {*b['power_nets'], '+3V3', *supplies, *outputs}
     ok('2. the power nets of the plan: these, and those it had', {*a['power_nets']} == more and 'SWINGS' in a['switch_nodes'],
        f"{ {*a['power_nets']} ^ more } {a['switch_nodes']}")
-    ok('2. each at the width of a power track', {a['power_widths'][n] for n in supplies | outputs} == {AP.RAIL_WIDTH}, str(a['power_widths']))
+    # (a line between two parts, and a load's, half as wide as the second widest pad on it: 0.5 mm of a chip's or a transistor's pin,
+    # which asks for no more than a rail, 1.0 of what `two` draws)
+    rails = {n for n in supplies if n not in signs.lines}
+    ok('2. a rail at the width of a power track', {'BEAD', 'CORE', 'V1P8_A'} <= rails and {a['power_widths'][n] for n in rails} == {AP.RAIL_WIDTH}, str({n: a['power_widths'][n] for n in rails}))
+    wide = {'FRONT': 0.5, 'GUARDED': AP.RAIL_WIDTH, 'WIRED': 0.5, 'SINKS': AP.RAIL_WIDTH, 'MOT_1': AP.RAIL_WIDTH, 'SPEAKER': 0.5}
+    ok('2. a line at half the width of its pads', {n: a['power_widths'][n] for n in wide} == wide and all(a['power_widths'][n] >= AP.RAIL_WIDTH for n in signs.lines & set(a['power_widths'])),
+       str({n: a['power_widths'].get(n) for n in sorted(signs.lines)}))
     ok('2. the plan says what told it', re.fullmatch(r'through FB\d+ to a supply pin of U\d+', a['supplies']['BEAD'])
        and re.fullmatch(r'held by a capacitor to a supply pin of U\d+', a['supplies']['PULLS'])
        and re.fullmatch(r'through F\d+, Q\d+, 2 capacitors to ground', a['supplies']['FUSED']), str({n: a['supplies'][n] for n in supplies}))

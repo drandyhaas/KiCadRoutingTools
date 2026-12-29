@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""The finishing step (route.py --rails-only) goes on where every net has the width it was asked for: a supply's, a ground's and
+a load's tracks as wide as there is room and as they can be of use.
+
+  python3 tests/test_wider_than_asked.py
+
+The 0.3 mm asked of a supply where the board says nothing is a least width; the line from a power terminal to its fuse shipped
+at it, or at a signal's.
+
+1. HOW WIDE A TRACK CAN BE OF USE (rail_widths.useful_widths): what the pads on the side that takes less take, each its short
+   side, up to the 3 mm where the table of widths ends. The trunk before a fork takes both branches, but no more than one part
+   can bring in; a capacitor's and a pull-up's pad take none, so the way to one alone is of no use; a pour takes any, and a
+   track inside one of its net is left out;
+2. such a line is drawn that wide, though 0.3 was asked, a supply's of a wide class too, and no signal's is; a load's line of
+   a wide class keeps to that, and a net whose current is on record, but one of 5 A and more, where the table of widths ends;
+3. where a signal ends beside it, it is narrow for that spot and wide on both sides of it, and check_drc finds nothing.
+   CONTROL: the same track wide all along breaks the clearance. AND IT IS DRAWN EVEN: past a row of such signals it is narrow
+   from the first to the last, with no wide bits between them, and one held narrow along half of its length changes its width
+   once;
+4. it enters a pad narrower than itself at that pad's width, for no longer than the pad is wide;
+5. the ground poured beside it is not parted. CONTROL: without the pour the track is as wide as it can be of use;
+6. the step's record says of each net how wide and how many mm (`wider_than_asked`), and the plugin's side gives the same.
+"""
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, d) for d in ('py_router', 'py_placer', 'tests')]
+from run_utils import check, evidence                                   # noqa: E402
+from synth import RoutingBoard                                          # noqa: E402
+import rail_widths as rw                                                # noqa: E402
+import route as rt                                                      # noqa: E402
+from kicad_parser import parse_kicad_pcb                                # noqa: E402
+
+PY, ROUTE, DRC = [sys.executable, '-X', 'utf8'], os.path.join(ROOT, 'py_router', 'route.py'), os.path.join(ROOT, 'py_router', 'check_drc.py')
+GAP, fails = 0.1, []
+
+
+def ok(cond, msg):
+    print(('ok   ' if cond else 'FAIL ') + msg)
+    if not cond:
+        fails.append(msg)
+
+
+def two(b, ref, x, y, near, far, value, size=1.0, apart=2.0):
+    """a part of two pads one above the other, NEAR at (x, y)"""
+    pads = ''.join(f'(pad "{k}" smd rect (at 0 {dy}) (size {size} {size}) (layers "F.Cu" "F.Mask") (net {b.net(n)} "{n}"))'
+                   for k, dy, n in ((1, 0, near), (2, -apart, far)))
+    b.items.append(f'  (footprint "synth:Two" (layer "F.Cu") (at {x} {y}) (property "Reference" "{ref}" (at 0 1 0) (layer "F.SilkS"))'
+                   f' (property "Value" "{value}" (at 0 2 0) (layer "F.Fab")) {pads})')
+
+
+def line(net='VBUS', left=2.0, right=3.0, w=0.3):
+    """a terminal's pad and a fuse's, LEFT and RIGHT across, 20 mm apart, joined by one track of 0.3"""
+    b = RoutingBoard(w=40, h=30)
+    b.pad('J1', 5, 15, net, sx=left, sy=left)
+    b.pad('F1', 25, 15, net, sx=right, sy=right)
+    b.seg(5, 15, 25, 15, net, w=w)
+    return b
+
+
+def written(b, td, name, pro=None):
+    path = os.path.join(td, name + '.kicad_pcb')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(b.text())
+    with open(path[:-10] + '.kicad_pro', 'w', encoding='utf-8') as f:
+        json.dump({'board': {'design_settings': {'rules': {'min_clearance': GAP}}},
+                   'net_settings': {'classes': [{'name': 'Default', 'clearance': GAP, 'track_width': 0.2}]}, **(pro or {})}, f)
+    return path
+
+
+def parsed(path):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return parse_kicad_pcb(path)
+
+
+def finished(b, td, name, net='VBUS', pro=None):
+    """({net: [(x0, x1, width)]} after the finishing step told 0.3 mm for NET, its record, the board's path)"""
+    src, out, js = written(b, td, name, pro), os.path.join(td, name + '_out.kicad_pcb'), os.path.join(td, name + '.json')
+    check(PY + [ROUTE, src, out, '--rails-only', '--power-nets', *net.split(), '--power-nets-widths', *['0.3'] * len(net.split()),
+                '--track-width', '0.1', '--clearance', str(GAP), '--json-out', js], accept=True)
+    got = {}
+    for s in (p := parsed(evidence(out))).segments:
+        got.setdefault(p.nets[s.net_id].name, []).append((round(min(s.start_x, s.end_x), 3), round(max(s.start_x, s.end_x), 3), round(s.width, 3)))
+    with open(evidence(js), encoding='utf-8') as f:
+        return {n: sorted(v) for n, v in got.items()}, json.load(f)['rail_widths'], out
+
+
+def turns(row):
+    """how often the width changes along a line's pieces"""
+    return sum(a[2] != b[2] for a, b in zip(row, row[1:]))
+
+
+def drc(path):
+    with contextlib.redirect_stdout(io.StringIO()):
+        import check_drc
+        return [v for v in check_drc.run_drc(path, clearance=GAP, clearance_margin=0.0, quiet=True) if v['type'].startswith('segment')]
+
+
+def useful(b, td, name='u'):
+    p = parsed(written(b, td, name))
+    use = rw.useful_widths(p, [i for i in p.nets if i])
+    return {(p.nets[s.net_id].name, round(min(s.start_x, s.end_x), 1), round(min(s.start_y, s.end_y), 1)): round(use[id(s)], 3) if id(s) in use else None for s in p.segments}
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='wider_') as td:
+        # 1
+        got = useful(line(), td)
+        ok(got == {('VBUS', 5.0, 15.0): 2.0}, f'1. between pads 2 and 3 mm across: 2 -- {got}')
+        got = useful(line(left=5.0, right=8.0), td)
+        ok(got == {('VBUS', 5.0, 15.0): 3.0}, f'1. between pads 5 and 8 mm across: 3 -- {got}')
+        b = line(left=1.0, right=0.8)                           # (a source of 1 mm in the middle of four loads of 0.8)
+        for ref, x in (('U2', 9), ('U3', 13), ('U4', 21)):
+            b.pad(ref, x, 15, 'VBUS', sx=0.8, sy=0.8)
+        b.items = [i for i in b.items if '(segment' not in i]
+        for x0, x1 in ((5, 9), (9, 13), (13, 21), (21, 25)):
+            b.seg(x0, 15, x1, 15, 'VBUS')
+        got = useful(b, td)
+        ok(got == {('VBUS', 5.0, 15.0): 1.0, ('VBUS', 9.0, 15.0): 1.0, ('VBUS', 13.0, 15.0): 1.0, ('VBUS', 21.0, 15.0): 0.8}, f'1. one part of 1 mm feeds four of 0.8: 1 -- {got}')
+        b = line(left=3.0, right=0.8)                           # (a fork at x 25: two loads of 0.8 beside each other)
+        b.pad('U2', 25, 25, 'VBUS', sx=0.8, sy=0.8)
+        b.seg(15, 15, 15, 25, 'VBUS')
+        b.seg(15, 25, 25, 25, 'VBUS')
+        b.items = [i for i in b.items if '(end 25 15)' not in i]
+        b.seg(5, 15, 15, 15, 'VBUS')
+        b.seg(15, 15, 25, 15, 'VBUS')
+        got = useful(b, td)
+        ok(got == {('VBUS', 5.0, 15.0): 1.6, ('VBUS', 15.0, 15.0): 0.8, ('VBUS', 15.0, 25.0): 0.8}, f'1. the trunk of a fork takes both branches -- {got}')
+        b = line()
+        b.pad('D9', 20, 25, 'LIT')
+        for ref, x, y, far, value in (('C1', 15, 20, 'GND', '1u'), ('R1', 20, 20, 'LIT', '330')):
+            two(b, ref, x, y, 'VBUS', far, value, apart=-2.0)
+            b.seg(x, 15, x, y, 'VBUS')
+        got = useful(b, td)
+        ok(got[('VBUS', 15.0, 15.0)] == 0 and got[('VBUS', 20.0, 15.0)] == 0 and got[('VBUS', 5.0, 15.0)] == 2.0,
+           f"1. the way to a capacitor alone, or to a lamp's resistor, is of none -- {got}")
+        b = line(right=0.5)
+        b.items.append('  (zone (net %d) (net_name "VBUS") (layer "F.Cu") (uuid "synth-v") (hatch edge 0.5) (connect_pads (clearance 0.1)) (min_thickness 0.2)\n'
+                       '    (fill yes (thermal_gap 0.2) (thermal_bridge_width 0.3)) (polygon (pts (xy 3 12) (xy 12 12) (xy 12 18) (xy 3 18))))' % b.net('VBUS'))
+        b.items = [i for i in b.items if '(segment' not in i]
+        b.seg(5, 15, 10, 15, 'VBUS')
+        b.seg(10, 15, 17, 15, 'VBUS')
+        b.pad('U3', 17, 15, 'VBUS', sx=1.2, sy=1.2)
+        b.seg(17, 15, 25, 15, 'VBUS')
+        got = useful(b, td)
+        ok(got == {('VBUS', 5.0, 15.0): None, ('VBUS', 10.0, 15.0): 1.7, ('VBUS', 17.0, 15.0): 0.5}, f'1. from a pour of its own to two loads; none inside the pour -- {got}')
+
+        # 2
+        b = line()
+        b.pad('U8', 5, 25, 'DATA', sx=2, sy=2)
+        b.pad('U9', 25, 25, 'DATA', sx=2, sy=2)
+        b.seg(5, 25, 25, 25, 'DATA', w=0.1)
+        got, rec, _out = finished(b, td, 'plain', 'VBUS DATA')
+        ok([w for *_x, w in got['VBUS']] == [2.0] and [w for *_x, w in got['DATA']] == [0.3], f"2. the supply's 2 mm, the signal at the 0.3 it was asked for -- {got}")
+        ok(rec['wider_than_asked'] == {'VBUS': {'widest_mm': 2.0, 'mm': 20.0}}, f"6. the record: {rec['wider_than_asked']}")
+        own = {'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.1, 'track_width': 0.2}, {'name': 'Power', 'clearance': 0.1, 'track_width': 0.8}],
+                                'netclass_patterns': [{'netclass': 'Power', 'pattern': 'VBUS'}]}}
+        got = finished(line(), td, 'class', pro=own)[0]
+        ok([w for *_x, w in got['VBUS']] == [2.0], f'2. a supply of a wide class: past it -- {got}')
+        own['net_settings']['netclass_patterns'][0]['pattern'] = 'LAMP'
+        for name, pro in (('load', {}), ('load of a class', own)):
+            pro = {**pro, 'kicad_routing_tools': {'circuit': {'power_output': {'by': 'test', 'rows': [{'nets': ['LAMP'], 'why': 'a lamp of 3 A'}]}}}}
+            got = finished(line(net='LAMP'), td, name, net='LAMP', pro=pro)[0]
+            ok([w for *_x, w in got['LAMP']] == [0.3 if 'class' in name else 2.0], f"2. a {name}: {'as asked' if 'class' in name else 'as wide as it can be of use'} -- {got}")
+        for ma, wide in ((400.0, 0.3), (9000.0, 2.0)):
+            got, rec, _out = finished(line(), td, f'ma{ma:g}', pro={'kicad_routing_tools': {'net_current_ma': {'VBUS': ma}}})
+            ok([w for *_x, w in got['VBUS']] == [wide], f'2. {ma:g} mA on record and 0.3 asked: {wide} -- {got}')
+
+        # 3
+        b = line()
+        b.seg(15, 15.6, 15, 22, 'DATA', w=0.1)
+        got, _rec, out = finished(b, td, 'beside')
+        r = got['VBUS']
+        ok(r[0][2] == r[-1][2] == 2.0 and min(w for *_x, w in r) < 1.0 and sum(x1 - x0 for x0, x1, w in r if w < 2.0) < 4.0 and not drc(out),
+           f'3. narrow where a signal ends beside it, wide on both sides -- {r}, {drc(out)}')
+        b = line()
+        b.seg(15, 15.67, 15, 22, 'DATA', w=0.1)
+        r = finished(b, td, 'room')[0]['VBUS']
+        ok(1.04 / 1.2 <= min(w for *_x, w in r) <= 1.04, f'3. room for 1.04 mm there: no more than a sixth under it -- {r}')
+        c = line(w=2.0)
+        c.seg(15, 15.6, 15, 22, 'DATA', w=0.1)
+        ok(drc(written(c, td, 'control')), '3. ...and wide all along it breaks the clearance')
+
+        b = line(left=3.0, right=3.0)
+        b.seg(5, 15.4, 15, 15.4, 'DATA', w=0.1)
+        b.seg(15, 15.4, 15, 22, 'DATA', w=0.1)
+        r = finished(b, td, 'half')[0]['VBUS']
+        held, free = (sum(x1 - x0 for x0, x1, w in r if ok_(w)) for ok_ in (lambda w: w <= 0.6, lambda w: w == 3.0))
+        ok(9 < held < 12 and free > 8 and turns(r) == 1, f'3. half of it held narrow, the other half wide: it changes its width once -- {r}')
+        b = line()
+        for x in range(8, 24, 3):                               # (six signals end beside it, 3 mm apart: room for 0.7 there, for 2 between)
+            b.seg(x, 15.5, x, 22, 'DATA', w=0.1)
+        r = finished(b, td, 'beads')[0]['VBUS']
+        ok(turns(r) <= 2 and all(w <= 0.7 for x0, x1, w in r if x0 < 23 and x1 > 8),
+           f'3. past six signals in a row: narrow from the first to the last, no beads on a string -- {r}')
+
+        # 4
+        b = line(left=3.0, right=3.0)
+        b.items = [i for i in b.items if '(segment' not in i]
+        two(b, 'C1', 15, 15, 'VBUS', 'GND', '10u', size=0.6)
+        b.seg(5, 15, 15, 15, 'VBUS')
+        b.seg(15, 15, 25, 15, 'VBUS')
+        r = finished(b, td, 'through')[0]['VBUS']
+        ok(r[0][2] == r[-1][2] == 3.0 and {w for x0, x1, w in r if x0 < 15 - 1e-6 < x1 or x0 < 15 + 1e-6 < x1} == {0.6}
+           and sum(x1 - x0 for x0, x1, w in r if w < 3.0) <= 2.6, f"4. through a capacitor's pad at 0.6, for about as long -- {r}")
+
+        # 5
+        def beside_ground(pour):
+            b = RoutingBoard(w=40, h=30)
+            b.pad('J1', 5, 10, 'VBUS', sx=2.0, sy=2.0)
+            b.pad('F1', 25, 10, 'VBUS', sx=3.0, sy=3.0)
+            b.seg(5, 10, 25, 10, 'VBUS')
+            for ref, x in (('U1', 15), ('U2', 35)):
+                b.pad(ref, x, 12, 'GND')
+            b.seg(13, 14, 17, 14, 'WALL', w=0.1)                # (U1's ground runs out between the wall and the line, to both sides)
+            for x in (13, 17):
+                b.seg(x, 14, x, 11.3, 'WALL', w=0.1)
+            if pour:
+                b.items.append('  (zone (net %d) (net_name "GND") (layer "F.Cu") (uuid "synth-gnd") (hatch edge 0.5) (connect_pads yes (clearance 0.1)) (min_thickness 0.2)\n'
+                               '    (fill yes (thermal_gap 0.2) (thermal_bridge_width 0.3)) (polygon (pts (xy 1 1) (xy 39 1) (xy 39 29) (xy 1 29))))' % b.net('GND'))
+            return b
+        (pour, _rec, out), (bare, _rec, _out) = (finished(beside_ground(p), td, f'pour{p}') for p in (True, False))
+        pour, bare = pour['VBUS'], bare['VBUS']
+        whole = check(PY + [os.path.join(ROOT, 'py_router', 'check_connected.py'), out, '--nets', 'GND'], accept=True).returncode == 0
+        control = written(beside_ground(True), td, 'parted')
+        with open(control, encoding='utf-8') as f:
+            text = f.read().replace('(start 5 10) (end 25 10) (width 0.3)', '(start 5 10) (end 25 10) (width 2.0)')
+        with open(control, 'w', encoding='utf-8') as f:
+            f.write(text)
+        parted = check(PY + [os.path.join(ROOT, 'py_router', 'check_connected.py'), control, '--nets', 'GND'], refuse='GND')
+        ok(min(w for *_x, w in pour) < 2.0 == max(w for *_x, w in pour) and [w for *_x, w in bare] == [2.0] and whole and parted,
+           f'5. beside the last ways of a ground pad it leaves one, and without the pour it is wide all along -- {pour}, {bare}')
+
+        # 6
+        src = written(line(), td, 'gui')
+        with contextlib.redirect_stdout(io.StringIO()):
+            p = parse_kicad_pcb(src)
+            rd = rt.batch_route(src, '', ['VBUS'], pcb_data=p, return_results=True, clearance=GAP, track_width=0.1,
+                                power_nets=['VBUS'], power_nets_widths=[0.3], rails_only=True)[3]
+        ok([s.width for s in p.segments] == [2.0] and rd['rail_widths']['wider_than_asked']['VBUS']['widest_mm'] == 2.0,
+           f"6. the same with no file written -- {[s.width for s in p.segments]}, {rd['rail_widths']['wider_than_asked']}")
+    print(f'{len(fails)} FAILED' if fails else 'PASSED')
+    sys.exit(bool(fails))
+
+
+if __name__ == '__main__':
+    main()

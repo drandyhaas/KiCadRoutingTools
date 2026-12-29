@@ -3856,7 +3856,10 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
   that has neither a ground nor a supply and is driven by one chip's outputs
   alone. No gate stands on it, a signal's pin only beside such a resistor or in
   a half bridge, and no small capacitor leads from it to another part: that
-  couples a signal.
+  couples a signal. Such an output, and a line in front of a supply that leads
+  from one part to another, is routed half as wide as the pads it joins
+  (`power_widths`), what designers draw: the last step gives it the rest where
+  there is room.
 - **What an agent put on record goes first** ([What the parts
   are](circuit-record.md): `supply_line`, `power_output`): then these nets and
   no others are lines in front of a supply and outputs. Without that record
