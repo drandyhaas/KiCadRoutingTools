@@ -17,7 +17,7 @@ when a supply's current runs through it: when something brings it and something 
     that two capacitors to ground hold: a second part to pass it on to, a pin named as a supply's, or, where the pins say
     nothing, the net's name.
   * It is no REFERENCE, one that half of the pins and more take as such, and not the node between a converter and its coil
-    (placement.emc_roles.power_switch_nodes): that one has to be short before it is wide.
+    (converters.nodes): that one has to be short before it is wide.
 
 THE LINE IN FRONT OF A SUPPLY (`_feeds`) has no such pin: a terminal, a fuse, a jumper, and only behind them the supply that
 all its current goes to. What takes the current there is THE NEXT PART IN SERIES ON THE WAY TO A SUPPLY, so it is asked from
@@ -413,10 +413,10 @@ def small_supplies(pcb, signs, roles, legs=frozenset()):
     """{net name: why} of the supplies of PCB that ROLES, {net name: (role, why)}, leaves out. SIGNS: its list_nets.NetSigns, whose
     `feeds` are set to those in series in front of another supply, and `unsure` to those that may be such a one or a signal"""
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
+    import converters
     from circuit_record import on_record
     from list_nets import copper_pads, names_a_signal
     from net_queries import is_power_net_name, is_supply_pinfunction, is_supply_pintype
-    from placement.emc_roles import power_switch_nodes
     from placement.grouping import CONNECTOR_ROLES, _NOT_RAIL, _RAIL_WORDS, owns_decaps, reads_as_rail
     from placement.groups import chip_refs, is_decoupling_cap, regulator_owners
     from placement.roles import _TRANSISTOR_PINS, infer_role, pin_function_name
@@ -445,7 +445,7 @@ def small_supplies(pcb, signs, roles, legs=frozenset()):
 
     def gives(p):
         return 'power_out' in (p.pintype or '').split('+') or bool(says(p)) and 'OUT' in fn(p)
-    out, taken, leave = {}, {}, {*roles, *(n['net'] for n in power_switch_nodes(pcb))}
+    out, taken, leave = {}, {}, {*roles, *(n['net'] for n in converters.nodes(pcb))}
     ground = {i for i, n in pcb.nets.items() if n.name in signs.grounds}
     role = {ref: infer_role(fp, ref, None)['role'] for ref, fp in pcb.footprints.items()}
     # (the pins placement.floorplan.supply_pins names, one sign for all of a chip: that module alone would add 5 MB to a process

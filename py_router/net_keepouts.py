@@ -1487,9 +1487,9 @@ def way_round(one, other, stands, room: float, field):
 
 def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
     """The short ways a converter's current takes on the face its parts stand
-    on: from the capacitor at its input to its pins there, the first place at the
-    chip; from its switching pads (or a transistor's, and its diode's) to the
-    coil; and from the coil to the nearest pad of what it feeds. Each is closed
+    on: from its switching pads (or a transistor's, and its diode's) to the
+    coil; from the capacitor at its input to its pins there; and from the coil to
+    the nearest pad of what it feeds. Each is closed
     to the tracks and vias of every other net and kept CLEARANCE from them. The
     whole current goes there, and a designer draws these before any signal
     (switch_patches lays its patches there last). A signal's track or a neighbour
@@ -1510,9 +1510,9 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
     from kicad_parser import pad_drill_capsule
     from list_nets import power_name_kind
     from paste_apertures import pad_on_copper_side
-    from placement.emc_roles import power_switch_nodes
+    import converters
     from geometry_utils import pad_copper_shape, shape_geom
-    from switch_patches import input_pads, output_pads
+    from switch_patches import output_pads
     shape = lambda p: shape_geom(*pad_copper_shape(p))                    # noqa: E731
     line = lambda xa, ya, xb, yb, r: LineString([(xa, ya), (xb + 1e-6, yb)]).buffer(r)   # noqa: E731
     names = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
@@ -1578,17 +1578,15 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
 
     out: List[Optional[dict]] = []
     ids = {name: nid for nid, name in names.items()}
-    nodes = power_switch_nodes(pcb_data)
+    nodes = converters.nodes(pcb_data)
 
     def on(ref, net, face):
         return [p for p in pcb_data.footprints[ref].pads if p.net_id == net and p.pad_type != 'np_thru_hole'
                 and pad_on_copper_side(p, face)]
-    for net, face, _chip, pins, cap in input_pads(pcb_data, nodes, shape):
-        out.append(between(net, face, [cap], pins))
+    # (the nodes first: where the input's way runs between a switching pin and its coil it is the input's that goes round, or
+    # by its pour, and the node has nothing else to go by)
     for node in nodes:
         nid, coil = ids[node['net']], node['inductor']
-        fed = {p.net_id for p in pcb_data.footprints[coil].pads if p.net_id in names
-               and power_name_kind(names[p.net_id]) != 'gnd'} - {ids[n['net']] for n in nodes}
         for face in ('F.Cu', 'B.Cu'):
             # (from the coil to the parts that carry its current, the chip, or the transistor and its diode, by the
             # least tree, as the patch joins them)
@@ -1598,9 +1596,15 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
                 _d, ref = min((shape(p).distance(shape(q)), ref) for ref, pads in rest.items() for p in pads for q in have)
                 out.append(between(nid, face, rest[ref], have))
                 have = have + rest.pop(ref)
-            for net in sorted(fed):
-                out.append(between(net, face, on(coil, net, face), [
-                    p for p in output_pads(pcb_data, coil, net, face, shape) if p.component_ref != coil]))
+    for net, face, _chip, pins, cap in converters.inputs(pcb_data, nodes):
+        out.append(between(net, face, [cap], pins))
+    for node in nodes:
+        coil = node['inductor']
+        fed = {p.net_id for p in pcb_data.footprints[coil].pads if p.net_id in names
+               and power_name_kind(names[p.net_id]) != 'gnd'} - {ids[n['net']] for n in nodes}
+        for face, net in ((f, n) for f in ('F.Cu', 'B.Cu') for n in sorted(fed)):
+            out.append(between(net, face, on(coil, net, face), [
+                p for p in output_pads(pcb_data, coil, net, face, shape) if p.component_ref != coil]))
     return [ko for ko in out if ko]
 
 

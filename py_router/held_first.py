@@ -60,8 +60,14 @@ def capacitor_legs(pcb, config, net_ids) -> List[HeldLeg]:
     return [leg for _d, _r, leg in sorted(out, key=lambda t: t[:2])]
 
 
-#: Who names such legs, in the order in which the plan finds them
-GIVERS = (capacitor_legs,)
+def converter_legs(pcb, config, net_ids) -> List[HeldLeg]:
+    """The short ways of a switching converter's current, from its switch to the coil and on to what the coil feeds"""
+    from converters import held_legs
+    return held_legs(pcb, config, net_ids)
+
+
+#: Who names such legs, in the order in which the plan finds them: a converter's have no other way, and a capacitor's may go round them
+GIVERS = (converter_legs, capacitor_legs)
 
 
 def legs(pcb, config, net_ids) -> List[HeldLeg]:

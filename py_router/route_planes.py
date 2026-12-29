@@ -3845,12 +3845,16 @@ def create_plane(
         # the fill cannot reach in its in-run plane finalize. Exposed/thermal
         # pads are the ONE exception -- their via ARRAY (#487) stamps vias
         # without drawing traces and nothing else in the chain places one.
+        # (which pads: those on record, else those the board file tells, converters.hot_pads)
+        import converters
+        _hot = converters.hot_pads(pcb_data, thermal_pad_min) if thermal_vias else []
+        _at = {(p.component_ref, p.pad_number, p.global_x, p.global_y) for p in _hot}
         _therm = [pd for pd in target_pads
-                  if pd['type'] == 'via_needed' and thermal_vias
-                  and is_thermal_pad(pd['pad'], pcb_data, thermal_pad_min)]
+                  if pd['type'] == 'via_needed'
+                  and (pd['pad'].component_ref, pd['pad'].pad_number, pd['pad'].global_x, pd['pad'].global_y) in _at]
         _skip = [pd for pd in target_pads
                  if pd['type'] == 'via_needed' and pd not in _therm]
-        if thermal_vias:
+        if thermal_vias and not _hot.recorded:
             # #1975: name each exposed pad refused for its size alone, so a
             # small QFN/DFN pad does not vanish into the deferred count.
             for pd in _skip:

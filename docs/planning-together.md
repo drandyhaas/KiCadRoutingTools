@@ -175,6 +175,14 @@ net that has no other way still gets through, and none stays open for it. Which 
 serves which pin is what the [placer](floorplan-intent.md) goes by too. A supply with a
 pour has its pour for this.
 
+The same goes for the short ways of a voltage converter's current: from its switching pin,
+and from the diode or the second transistor beside it, to the coil, and from the coil to
+the nearest capacitor of what it feeds. They come before the capacitors, for they have no
+plane to go by, and a strip as wide as their pads is kept free along them for the
+[patch of copper](utilities.md#its-last-steps-by-themselves) that is laid there at the end. Which nets these are stands on the board's
+[record](circuit-record.md) where an agent looked them up, and is read off the circuit
+otherwise.
+
 ## Chips on both faces
 
 A memory module often has the same chip twice at one place, on the front and on the

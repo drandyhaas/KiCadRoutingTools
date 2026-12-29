@@ -756,19 +756,16 @@ def rail_widths(pcb, names, board):
 
 
 def switch_node_nets(pcb):
-    """(the nets between a converter and its coil that the board proves to be such (placement.emc_roles.
-    power_switch_nodes), the nets on the coils' other side and those the converters take their current from
-    (switch_patches.input_pads), but ground): they carry a supply's current, and no pattern finds them, the first by any
-    name, the others where a filter stands between them and the net with the supply's."""
-    import _placer_path  # noqa: F401  (placement lives in py_placer/)
+    """(the nets between a converter and its coil (converters.nodes: on record, else those the board proves to be such), the
+    nets on the coils' other side and those the converters take their current from (converters.inputs), but ground): they
+    carry a supply's current, and no pattern finds them, the first by any name, the others where a filter stands between
+    them and the net with the supply's."""
+    import converters
     from list_nets import board_grounds
-    from placement.emc_roles import power_switch_nodes
-    from geometry_utils import pad_copper_shape, shape_geom
-    from switch_patches import input_pads
-    nodes, grounds = power_switch_nodes(pcb), board_grounds(pcb)
+    nodes, grounds = converters.nodes(pcb), board_grounds(pcb)
     near = [n['net'] for n in nodes]
     far = dict.fromkeys([pcb.nets[p.net_id].name for n in nodes for p in pcb.footprints[n['inductor']].pads if p.net_id]
-                        + [pcb.nets[i[0]].name for i in input_pads(pcb, nodes, lambda p: shape_geom(*pad_copper_shape(p)))])
+                        + [pcb.nets[i[0]].name for i in converters.inputs(pcb, nodes)])
     return near, [n for n in far if n and n not in near and n not in grounds]
 
 

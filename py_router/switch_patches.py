@@ -8,8 +8,8 @@ The net between a converter and its coil carries the converter's whole current, 
 it: a chain lays it as a signal, a tenth of a millimetre wide, where a designer draws a patch. It is also the noisiest
 copper of the board, so the patch is no larger than its pads ask for.
 
-WHICH: the nets the board proves to be a converter's (placement.emc_roles.power_switch_nodes, which has the signs that keep
-a radio's coils out). Not one with a pour of its own or copper drawn for it, nor one with copper that is locked or held.
+WHICH: the nets on record as a converter's, else those the board proves to be such (converters.nodes; the signs that keep a
+radio's coils out: placement.emc_roles.power_switch_nodes). Not one with a pour of its own or copper drawn for it, nor one with copper that is locked or held.
 
 THE PATCH, on the one face where the coil and the chip (or the transistor) both have pads, with no via: the convex hull of
 each part's pads of the net, and of the two nearest of two parts, along the least tree that joins the parts that carry the
@@ -98,6 +98,15 @@ def outline(sides):
         have.append(b)
         rest.discard(b)
     return unary_union(out).buffer(0)
+
+
+def across(shapes):
+    """How wide (mm) SHAPES, the pads of one part, stand together: the shorter side of the least box round them"""
+    import numpy as np
+    from shapely.ops import unary_union
+    with np.errstate(all='ignore'):                         # (shapely divides by the height of a side that lies level, and says so)
+        x, y = unary_union(shapes).minimum_rotated_rectangle.exterior.coords.xy
+    return min(math.hypot(x[1] - x[0], y[1] - y[0]), math.hypot(x[2] - x[1], y[2] - y[1]))
 
 
 def neck(ground, one, other):
@@ -290,10 +299,6 @@ class _Patches:
         from net_keepouts import way_round
         hulls = [unary_union(g).convex_hull for g in sides]
         have, rest, out = [0], set(range(1, len(hulls))), list(hulls)
-
-        def across(shape):
-            x, y = shape.minimum_rotated_rectangle.exterior.coords.xy
-            return min(math.hypot(x[1] - x[0], y[1] - y[0]), math.hypot(x[2] - x[1], y[2] - y[1]))
         while rest:
             far, a, b = min((hulls[a].distance(hulls[b]), a, b) for a in have for b in rest)
             have.append(b)
@@ -313,7 +318,7 @@ class _Patches:
                 # (from middle to middle and flat there: past the pads it would only be more of the board's noisiest copper)
                 p, line, q = min(ways, key=lambda t: t[1].length)
                 line = LineString([p.centroid, *line.coords, q.centroid])
-                out.append(line.buffer(max(across(hulls[a]), across(hulls[b]), at_least) / 2, cap_style=2, join_style=3))
+                out.append(line.buffer(max(across(sides[a]), across(sides[b]), at_least) / 2, cap_style=2, join_style=3))
         return unary_union(out).buffer(0)
 
     def zones(self, above):
@@ -490,12 +495,12 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
     from kicad_parser import is_immutable_copper, pour_zones
     from list_nets import board_grounds
     from paste_apertures import pad_on_copper_side
-    from placement.emc_roles import power_switch_nodes
     from geometry_utils import pad_copper_shape, shape_geom
+    import converters
     said = {'patches': [], 'inputs': [], 'outputs': [], 'left': {}}
     if progress_callback:
         progress_callback(0, 0, 'Patches at the switching supplies...')
-    nodes = power_switch_nodes(pcb)
+    nodes = converters.nodes(pcb)
     if not nodes or not pcb.board_info.board_bounds:
         return [], [], said
     ids, left = {n.name: i for i, n in pcb.nets.items()}, said['left']
@@ -546,7 +551,7 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
     # (each after every node, which is the shorter and the noisier, and the inputs before the outputs)
     at_nodes, todo = {ids[n['net']] for n in nodes}, {}
     bare = lambda net_id, layer: not (net_id in held or (net_id, layer) in drawn or any(z.net_id == net_id and z.layer == layer for z in pours))  # noqa: E731
-    for net_id, layer, chip, pins, cap in input_pads(pcb, nodes, shape):
+    for net_id, layer, chip, pins, cap in converters.inputs(pcb, nodes):
         if bare(net_id, layer) and plain([*pins, cap]):
             todo[0, net_id, layer, chip, str(pins[0].pad_number)] = pins, [p for p in _linked(pcb, [*pins, cap], net_id, layer, shape) if plain([p])]
     for node in ticking(nodes):
