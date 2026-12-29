@@ -67,6 +67,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
+from geometry_utils import pad_corner_radius
 from routing_config import GridCoord
 from routing_utils import _capsule_mask, pad_blocked_cells_array
 
@@ -394,22 +395,13 @@ def _pack_xy(cells: np.ndarray) -> np.ndarray:
             | (cells[:, 1].astype(np.int64) + _OFF))
 
 
-def _pad_corner_radius(pad) -> float:
-    hw, hh = pad.size_x / 2, pad.size_y / 2
-    if pad.shape in ('circle', 'oval'):
-        return min(hw, hh)
-    if pad.shape == 'roundrect':
-        return getattr(pad, 'roundrect_rratio', 0.25) * min(pad.size_x, pad.size_y)
-    return 0.0
-
-
 def _pad_cells(pad, margin: float, coord: GridCoord) -> np.ndarray:
     """(N, 2) cells whose centre lies within `margin` of the pad's copper."""
     step = coord.grid_step
     gx, gy = coord.to_grid(pad.global_x, pad.global_y)
     return pad_blocked_cells_array(
         gx, gy, pad.size_x / 2, pad.size_y / 2, margin, step,
-        _pad_corner_radius(pad),
+        pad_corner_radius(pad),
         off_x=pad.global_x - gx * step, off_y=pad.global_y - gy * step,
         rotation_deg=getattr(pad, 'rect_rotation', 0.0) or 0.0)
 
@@ -1005,7 +997,7 @@ def _net_geometry(st: _KeepAwayState, pcb_data, config, net_id: int,
         rot = math.radians(getattr(pad, 'rect_rotation', 0.0) or 0.0)
         for L in _pad_layers(pad, layers):
             p_rows.append((lidx[L], pad.global_x, pad.global_y, pad.size_x / 2,
-                           pad.size_y / 2, _pad_corner_radius(pad),
+                           pad.size_y / 2, pad_corner_radius(pad),
                            math.cos(rot), math.sin(rot)))
     pours = []
     for z in zones:

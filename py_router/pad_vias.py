@@ -67,7 +67,7 @@ def wanted(pcb, size, drill, hole_to_hole):
     grid in the middle of each (route_planes.array_sites)"""
     from shapely.ops import unary_union
     import converters
-    from geometry_utils import pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     from kicad_parser import pour_zones
     from list_nets import net_roles
     from paste_apertures import pad_on_copper_side
@@ -81,7 +81,7 @@ def wanted(pcb, size, drill, hole_to_hole):
 
     def ask(net_id, layer, pads, name, most=None):
         if pours.get(net_id, set()) - {layer}:
-            its = unary_union([shape_geom(*pad_copper_shape(p)) for p in pads])
+            its = unary_union([pad_copper(p) for p in pads])
             (x0, y0, x1, y1), hull = its.bounds, its.convex_hull.buffer(-size / 2)
             sites = array_sites((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0 - size, y1 - y0 - size, size, drill, hole_to_hole, most=most)
             # (a corner of the grid may lie a hair outside a pad with round corners: the via goes to the nearest place that is on it)

@@ -162,7 +162,7 @@ class Raster:
         the board's .kicad_dru (the distance between two isolated sides stands there and nowhere else), a net class, or a pad's own clearance. It is told
         by what the model of a fill goes by, so that the two cannot disagree. None where nothing asks more"""
         import shapely
-        from geometry_utils import pad_copper_shape, shape_geom
+        from geometry_utils import pad_copper, shape_geom
         from kicad_parser import pad_drill_capsule, pad_is_plated_through
         from plane_fill_model import copper_gap, hole_gap, pad_gap
         (nc, base), shapes, least = self._gaps(pcb, net_id, layer), [], self.clearance + 1e-6
@@ -183,7 +183,7 @@ class Raster:
                     off(('disc', (v.x, v.y, v.drill / 2)), ruled and nc.of(v.net_id, 'hole') or 0.0)
             for p in (p for part in pcb.footprints.values() for p in part.pads if p.net_id != net_id and (nets or p.local_clearance)):
                 if p.pad_type != 'np_thru_hole' and (layer in p.layers or pad_is_plated_through(p)):
-                    off(pad_copper_shape(p), pad_gap(nc, base, p))
+                    off(pad_copper(p), pad_gap(nc, base, p))
                 if p.drill and (mm := hole_gap(nc, self.hole, p)) > self.hole:
                     (x1, y1), (x2, y2), r = pad_drill_capsule(p)
                     off(('capsule', (x1, y1, x2, y2, r)), mm)

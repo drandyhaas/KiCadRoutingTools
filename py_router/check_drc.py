@@ -21,6 +21,8 @@ from kicad_parser import parse_kicad_pcb, pad_on_layer, pad_is_bare_hole, Segmen
 from geometry_utils import (
     point_to_segment_distance,
     closest_point_on_segment,
+    pad_copper_core as _pad_copper_core,
+    pad_corner_radius,
     segment_to_segment_closest_points,
     segment_to_segment_distance as _seg_seg_dist_coords,
     segments_intersect as _segments_cross,
@@ -2771,19 +2773,6 @@ def _graphic_pair_is_same_net(seg_a, seg_b, net_a, net_b, pad=False):
     return False
 
 
-def pad_corner_radius(pad) -> float:
-    """The corner radius of a pad's copper as every pad check here grades it:
-    half the short side for a circle or oval (a stadium), `roundrect_rratio`
-    times the short side for a roundrect, 0 for every other shape. The one
-    source of that number, so a caller pricing a pad elsewhere (the decap
-    step's clearance gate, #1520) measures the shape this module measures."""
-    if pad.shape in ('circle', 'oval'):
-        return min(pad.size_x, pad.size_y) / 2
-    if pad.shape == 'roundrect':
-        return pad.roundrect_rratio * min(pad.size_x, pad.size_y)
-    return 0.0
-
-
 def point_to_pad_distance(px: float, py: float, pad: Pad) -> float:
     """Edge-to-edge distance from a point to a pad's copper (0 if inside the
     copper). Handles custom-polygon pads, rounded/rect/circle/oval shapes, and
@@ -2876,28 +2865,6 @@ def _pad_perimeter_points(pad: Pad, n_per_side: int = 8) -> List[Tuple[float, fl
         c, s = math.cos(rad), math.sin(rad)
         return [(cx + lx * c - ly * s, cy + lx * s + ly * c) for lx, ly in local]
     return [(cx + lx, cy + ly) for lx, ly in local]
-
-
-def _pad_copper_core(pad: Pad):
-    """A pad's copper as ``(polygons, radius)``: every point within `radius`
-    of the polygons. A rect/roundrect/circle/oval pad is its inner (rotated)
-    rectangle -- a point for a circle, a segment for a stadium -- grown by its
-    corner radius, the shape point_to_pad_distance measures; a custom pad is
-    its real polygons with radius 0."""
-    pad_polys = getattr(pad, 'polygons', None)
-    if pad_polys:
-        return [p for p in pad_polys if p], 0.0
-    hx, hy = pad.size_x / 2, pad.size_y / 2
-    r = min(pad_corner_radius(pad), hx, hy)
-    ix, iy = hx - r, hy - r
-    local = ((-ix, -iy), (ix, -iy), (ix, iy), (-ix, iy))
-    cx, cy = pad.global_x, pad.global_y
-    if pad.rect_rotation:
-        rad = math.radians(pad.rect_rotation)
-        c, s = math.cos(rad), math.sin(rad)
-        return [[(cx + lx * c - ly * s, cy + lx * s + ly * c)
-                 for lx, ly in local]], r
-    return [[(cx + lx, cy + ly) for lx, ly in local]], r
 
 
 _PAD_GAP_CACHE: Dict[tuple, tuple] = {}

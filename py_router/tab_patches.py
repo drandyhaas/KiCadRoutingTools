@@ -33,7 +33,7 @@ def tabs(pcb):
     from shapely.geometry import LineString, Polygon
     from shapely.ops import unary_union
     import converters
-    from geometry_utils import pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     from kicad_parser import pour_zones
     from list_nets import board_grounds, net_roles
     from paste_apertures import pad_on_copper_side
@@ -54,7 +54,7 @@ def tabs(pcb):
     pours = [(z.net_id, z.layer, Polygon(z.polygon).buffer(0)) for z in pour_zones(pcb.zones) if z.net_id and len(z.polygon) > 2]
     for (net_id, layer, name), pads in sorted(hot.items()):
         # (a pin may have the number of the tab: the middle one of a SOT-223)
-        shapes = [shape_geom(*pad_copper_shape(p)) for p in pads]
+        shapes = [pad_copper(p) for p in pads]
         its = unary_union([s for s in shapes if s.area > max(g.area for g in shapes) / 2])
         why = ('nothing else is on its net' if len({(p.component_ref, p.pad_number) for p in pcb.pads_by_net.get(net_id, ())}) < 2 else
                "it carries a switch's pulses" if pads[0].net_name in noisy else 'some copper of its net is locked or held' if net_id in held else

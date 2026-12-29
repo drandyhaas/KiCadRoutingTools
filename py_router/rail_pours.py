@@ -29,7 +29,7 @@ def pours(pcb, layers, board=''):
     from shapely import STRtree
     from shapely.geometry import LineString, Point, Polygon
     from shapely.ops import unary_union
-    from geometry_utils import pad_copper_shape, shape_geom, via_on_layer
+    from geometry_utils import pad_copper, via_on_layer
     from kicad_parser import pour_zones
     from list_nets import board_grounds
     from paste_apertures import pad_on_copper_side
@@ -51,7 +51,7 @@ def pours(pcb, layers, board=''):
     for (i, layer), tracks in sorted(thin.items()):
         copper = [line(s, s.width / 2, 'round') for s in pcb.segments if s.net_id == i and s.layer == layer and not s.graphic]
         copper += [Point(v.x, v.y).buffer(v.size / 2) for v in pcb.vias if v.net_id == i and via_on_layer(v, layer)]
-        copper += [shape_geom(*pad_copper_shape(p)) for p in pcb.pads_by_net.get(i, ()) if pad_on_copper_side(p, layer)]
+        copper += [pad_copper(p) for p in pcb.pads_by_net.get(i, ()) if pad_on_copper_side(p, layer)]
         tree, keep = STRtree(copper), done.keeps(i, layer)[0]
         others = [Polygon(z.polygon).buffer(keep + 2 * STRAIGHT) for z in there if z.layer == layer and z.net_id != i and z.net_name not in grounds]
         for part in parts(unary_union([line(s, use[id(s)] / 2, 'square') for s in tracks]).difference(unary_union(others))):

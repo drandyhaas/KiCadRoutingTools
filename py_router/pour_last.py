@@ -151,9 +151,9 @@ def mask_needs(pcb, layer, net_id, clearance, to_mask=0.0):
 
 def mask_cutouts(opened):
     """[shape] of the cut-outs round the pads OPENED (mask_needs')"""
-    from geometry_utils import grow_shape, pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     # (0.5 % more than the opening: a circle is cut out as a polygon of 32 sides, its corners on the circle)
-    return [shape_geom(*grow_shape(*pad_copper_shape(p), m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m))) for p, m in opened]
+    return [pad_copper(p, m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m), quad_segs=8) for p, m in opened]
 
 
 def finger_strips(pcb):
@@ -262,7 +262,7 @@ def bared_drawings(pcb, layer):
     from geometry_utils import via_on_layer
     from mask_artwork import board_drawn_openings, drawn_pieces
     from paste_apertures import pad_on_copper_side
-    from geometry_utils import pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     from kicad_parser import pour_zones
     path, grown = getattr(pcb, 'source_path', '') or '', max(getattr(pcb.board_info, 'pad_to_mask_clearance', 0.0) or 0.0, 0.0)
     drawn = [(o.shape.buffer(_rim(pcb)), {-1} if o.kind == 'land' else set(), None) for o in board_drawn_openings(pcb)
@@ -274,7 +274,7 @@ def bared_drawings(pcb, layer):
             drawn += [(piece, set(), its) for piece, its in drawn_pieces(f.read(), layer)]
     if not drawn:
         return []
-    copper = [(i, shape_geom(*pad_copper_shape(p))) for i, ps in pcb.pads_by_net.items() for p in ps if pad_on_copper_side(p, layer)]
+    copper = [(i, pad_copper(p)) for i, ps in pcb.pads_by_net.items() for p in ps if pad_on_copper_side(p, layer)]
     copper += [(s.net_id, LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2)) for s in pcb.segments
                if s.layer == layer and not s.graphic]
     copper += [(v.net_id, Point(v.x, v.y).buffer(v.size / 2)) for v in pcb.vias if via_on_layer(v, layer)]
@@ -361,7 +361,7 @@ def ground_zones(pcb, net_name, board='', keep_off=None):
     from geometry_utils import via_on_layer
     from kicad_parser import pour_zones
     from paste_apertures import pad_on_copper_side
-    from geometry_utils import grow_shape, pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     net_id = next((i for i, n in pcb.nets.items() if n.name == net_name), None)
     box = pcb.board_info.board_bounds
     if not net_id or not box:
@@ -382,7 +382,7 @@ def ground_zones(pcb, net_name, board='', keep_off=None):
         stands = MultiPoint([(p.global_x, p.global_y) for p in pads if p.zone_connection != 'thermal']
                             + [(v.x, v.y) for v in pcb.vias if v.net_id == net_id and via_on_layer(v, layer)])
         keep, off, beside = keep_off.on(layer, net_id, clearance)
-        cut = unary_union(off + [shape_geom(*grow_shape(*pad_copper_shape(p), SPOKE_REACH)) for p in spokes])
+        cut = unary_union(off + [pad_copper(p, SPOKE_REACH, quad_segs=8) for p in spokes])
         # (the ground between two such tracks is what a coplanar one is sized for: their cut-outs are not run together)
         left = sheet.difference(unary_union([cut, cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2), *beside]))
         for part in getattr(left, 'geoms', [left]):

@@ -320,11 +320,11 @@ class _Patches:
     def near(self, layer, window, keep):
         """[(pad, its copper)] of the pads on LAYER that a pour in WINDOW with the clearance KEEP may come near"""
         import shapely
-        from geometry_utils import pad_copper_shape, shape_geom
+        from geometry_utils import pad_copper
         from mask_openings import pad_asks
         from paste_apertures import pad_on_copper_side
         if layer not in self.pads:
-            its = [(p, shape_geom(*pad_copper_shape(p))) for fp in self.pcb.footprints.values() for p in fp.pads if pad_on_copper_side(p, layer)]
+            its = [(p, pad_copper(p)) for fp in self.pcb.footprints.values() for p in fp.pads if pad_on_copper_side(p, layer)]
             far = max([0.0, *self.classes.values(), *(pad_asks(p, layer) or 0.0 for p, _s in its)])
             self.pads[layer] = its, shapely.STRtree([s for _p, s in its]), far
         its, tree, far = self.pads[layer]
@@ -513,7 +513,7 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
     from kicad_parser import pour_zones
     from list_nets import board_grounds
     from paste_apertures import pad_on_copper_side
-    from geometry_utils import pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     from sense_branch import held_elsewhere
     import converters
     said = {'patches': [], 'inputs': [], 'outputs': [], 'left': {}}
@@ -528,7 +528,7 @@ def patches(pcb, board, at_least, via=None, progress_callback=None):
     drawn = {(s.net_id, s.layer) for s in pcb.segments if s.graphic}
     held = held_elsewhere(pcb)
     faces = (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1])
-    shape = lambda p: shape_geom(*pad_copper_shape(p))                                     # noqa: E731
+    shape = pad_copper
     shapes = lambda pads: [shape(p) for p in pads]                                           # noqa: E731
     hulls = lambda parts: outline([g for ps in parts if ps for g in _sides(shapes(ps))])     # noqa: E731
     plain = lambda pads: not any(p.zone_connection in ('none', 'thermal') or p.sense for p in pads)     # noqa: E731  (a pin that senses hangs on its own line)

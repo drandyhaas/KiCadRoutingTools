@@ -24,6 +24,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'py_router'))
 import eight_ways  # noqa: E402
 import rules as _rules  # noqa: E402
+from geometry_utils import pad_corner_radius  # noqa: E402
 
 Pt = Tuple[float, float]
 
@@ -80,17 +81,6 @@ def svia_reach(cfg, x: float, y: float, size: float) -> float:
     """How far a via ON THE BOARD (another net's: a dog-bone, a stitch) reaches for a planned lane, as a disc's radius that the stages' lane bars
     (half a track and the clearance, and their grid allowance) are added to: its copper, and what via_stamp adds to it"""
     return max(size / 2, via_ring(cfg, size=size) - cfg.track_width / 2 - cfg.clearance)
-
-
-def pad_corner_radius(pad) -> float:
-    """A pad's corner radius, as KiCad draws its copper: a circle or an oval a stadium (its half width), a roundrect
-    by its ratio of the shorter side (none declared: square-cornered, as the router reads it), a rectangle or a
-    custom pad square-cornered (its bounding rectangle)."""
-    if pad.shape in ('circle', 'oval'):
-        return min(pad.size_x, pad.size_y) / 2
-    if pad.shape == 'roundrect':
-        return (getattr(pad, 'roundrect_rratio', 0.0) or 0.0) * min(pad.size_x, pad.size_y)
-    return 0.0
 
 
 def pad_distance(dx, dy, hx, hy, cr):

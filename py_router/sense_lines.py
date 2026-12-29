@@ -414,10 +414,10 @@ def _room_for(obstacles, board, config, mate):
     """price for a line the ground its MATE needs to come off its own pads: a track's room round each, and round the pads of other parts they lie on. The one laid first
     would else pass so near to the corner of the resistor that the other has no way but across it"""
     import numpy as np
-    from geometry_utils import pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     far = config.track_width / 2 + config.clearance + config.track_width + config.clearance
     for p in (mate.start, mate.end, *(p for _ours, p in board.overlaid_pads(mate.net).values())):
-        cells = _cells(shape_geom(*pad_copper_shape(p)).buffer(far), config)
+        cells = _cells(pad_copper(p).buffer(far), config)
         for li, name in enumerate(config.layers):
             if len(cells) and (name in p.layers or '*.Cu' in p.layers):
                 obstacles.set_layer_proximity_batch(np.column_stack(
@@ -472,9 +472,9 @@ def _across_mm(board, x):
     under = board.overlaid_pads(x.net)
     if not under:
         return 0.0
-    from geometry_utils import pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     from shapely.geometry import LineString
-    on = [(shape_geom(*pad_copper_shape(p)), p) for _ours, p in under.values()]
+    on = [(pad_copper(p), p) for _ours, p in under.values()]
     return sum(LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).intersection(shape.buffer(s.width / 2)).length
                for s in x.segs or () for shape, p in on if s.layer in p.layers or '*.Cu' in p.layers)
 

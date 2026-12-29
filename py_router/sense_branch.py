@@ -743,10 +743,10 @@ def pour_cut(pcb_data, net_id: int, layer: str, gap: float):
     """The ground a pour of NET_ID on LAYER has to stay out of, or None: the copper of the net's own protected branches and their sense pads, GAP mm (its clearance) round
     them, but for the join pads themselves. KiCad's fill floods over copper of its own net: a pour drawn over a branch joins it wherever the two meet, and the chip reads
     the pour. Cut out like this it meets the net at the join pad alone. A shapely geometry."""
-    from geometry_utils import pad_copper_shape, shape_geom, via_on_layer
+    from geometry_utils import pad_copper, via_on_layer
     from shapely.geometry import LineString, Point
     from shapely.ops import unary_union
-    shape = lambda p: shape_geom(*pad_copper_shape(p))                                    # noqa: E731
+    shape = pad_copper
     off, joins = [], []
     for b in protected_branches(pcb_data, net_id):
         off += [LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2 + gap) for s in b.segments if s.layer == layer]

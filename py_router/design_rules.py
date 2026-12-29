@@ -73,6 +73,7 @@ from dataclasses import dataclass, field, replace
 from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 import rules_said
+from geometry_utils import pad_copper_geometry
 
 __all__ = [
     'Constraint', 'RuleItem', 'Rule', 'DesignRules', 'Unsupported',
@@ -4692,32 +4693,6 @@ def _courtyard_negated(node, odd: bool = False) -> bool:
     return any(_courtyard_negated(c, odd) for c in node[1:])
 
 
-def _pad_copper_geometry(pad):
-    """(shape, radius) of a pad's copper as check_drc measures it
-    (`_pad_copper_core`: custom polygons, round corners, tilt): the copper is
-    ``shape`` grown by ``radius``. (None, 0.0) for a pad with no shape."""
-    from shapely.geometry import LineString, Point, Polygon
-    from shapely.ops import unary_union
-    from shapely.validation import make_valid
-    from check_drc import _pad_copper_core
-    from geometry_utils import areal_parts
-    polys, r = _pad_copper_core(pad)
-    parts = []
-    for poly in polys:
-        pts = list(dict.fromkeys((float(x), float(y)) for x, y in poly))
-        if len(pts) == 1:
-            parts.append(Point(pts[0]))
-        elif len(pts) == 2 or Polygon(pts).convex_hull.area <= 1e-12:
-            parts.append(LineString(pts))
-        else:
-            shape = Polygon(pts)
-            # (a custom pad's outline may cross itself: all of it is copper, as KiCad fills it, and a union of such a shape fails)
-            parts += [shape] if shape.is_valid else areal_parts(make_valid(shape))
-    if not parts:
-        return None, 0.0
-    return (parts[0] if len(parts) == 1 else unary_union(parts)), r
-
-
 def _ast_area_names(node, out: set) -> set:
     """Every rule-area name an areas=True condition AST mentions."""
     if isinstance(node, tuple) and node:
@@ -4832,7 +4807,7 @@ class AreaIndex:
 
     def of_pad(self, pad, copper_layers):
         from check_drc import pad_copper_layers
-        geom, r = _pad_copper_geometry(pad)
+        geom, r = pad_copper_geometry(pad)
         if geom is None:
             return frozenset(), frozenset()
         return self._of(geom, r, pad_copper_layers(pad, list(copper_layers)))
@@ -4919,7 +4894,7 @@ class CourtyardIndex:
         check_drc measures it (`_pad_copper_core`: custom polygons, round
         corners, tilt). Measured on kicad-cli 10.0.6: a pad straddling the
         courtyard's edge binds."""
-        geom, r = _pad_copper_geometry(pad)
+        geom, r = pad_copper_geometry(pad)
         if geom is None:
             return frozenset()
         return self._of(geom, r)

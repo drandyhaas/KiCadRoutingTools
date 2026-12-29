@@ -739,13 +739,8 @@ def _pad_shape(pad, grow: float = 0.0):
     with corners it has not closes necks of the pour that KiCad pours: the way
     round the pad is none before the change and none after it, and a track that
     closes the only other way cuts nothing."""
-    from shapely.geometry import box
-    from design_rules import _pad_copper_geometry
-    g, r = _pad_copper_geometry(pad)
-    if g is None:
-        g = box(pad.global_x - pad.size_x / 2.0, pad.global_y - pad.size_y / 2.0,
-                pad.global_x + pad.size_x / 2.0, pad.global_y + pad.size_y / 2.0)
-    return g.buffer(r + grow, quad_segs=4) if r + grow > 0 else g
+    from geometry_utils import pad_copper
+    return pad_copper(pad, grow, quad_segs=4)
 
 
 def _eroded(shape, rim, quad_segs=16):

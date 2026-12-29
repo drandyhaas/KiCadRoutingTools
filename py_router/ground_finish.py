@@ -274,7 +274,7 @@ def least_gaps(pcb, board):
 
 def settle(text, pcb, nets, board, given_text='', progress_callback=None):
     """(the board's text with the pours of NETS as far off and joined as the module's text says, what was done: a dictionary)"""
-    from geometry_utils import pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     from kicad_parser import pad_is_plated_through
     say = lambda what: progress_callback(0, 0, what) if progress_callback else None                           # noqa: E731
     its = own_pours(text, nets, given_text)
@@ -306,7 +306,7 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
     pads = {hole(p): p for p in pads_of(pcb, ids) if pad_is_plated_through(p)}
     much = sorted({*carries_much(pcb, ids, board), *in_one_pad(pcb, ids)})
     pads = {k: p for k, p in pads.items() if not getattr(p, 'zone_connection', None)}
-    copper = {k: shape_geom(*pad_copper_shape(p)) for k, p in pads.items() if k not in much}
+    copper = {k: pad_copper(p) for k, p in pads.items() if k not in much}
     where = {(round(p.global_x, 2), round(p.global_y, 2)): k for k, p in pads.items()}
 
     def asked(gap, few):

@@ -40,7 +40,7 @@ exit_on_error_if_main(__name__)
 # These imports are guaranteed to work after startup_checks passes
 import numpy as np
 
-from geometry_utils import grow_shape as _grow_shape, pad_copper_shape as _pad_copper_shape, shape_geom as _shape_geom
+from geometry_utils import grow_shape as _grow_shape, pad_copper_shape as _pad_copper_shape, pad_corner_radius, shape_geom as _shape_geom
 from kicad_parser import parse_kicad_pcb, PCBData, Pad, Via, Segment, pcb_uses_name_nets, pad_is_plated_through, pad_is_aperture_only, non_aperture_pads
 from kicad_writer import (generate_zone_sexpr, generate_gr_line_sexpr,
                           zone_overlap_priorities)
@@ -2039,13 +2039,6 @@ def _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
 
     def pad_on_layer(pad, layer):
         return '*.Cu' in pad.layers or layer in pad.layers
-
-    def pad_corner_radius(pad):
-        if pad.shape in ('circle', 'oval'):
-            return min(pad.size_x, pad.size_y) / 2
-        if pad.shape == 'roundrect':
-            return getattr(pad, 'roundrect_rratio', 0.25) * min(pad.size_x, pad.size_y)
-        return 0.0
 
     necked = 0
     for seg in all_new_segments:

@@ -633,12 +633,79 @@ def via_end_layers(via):
     return "F.Cu", "B.Cu"
 
 
-# A pad's copper as the pours' steps and the readers of a converter's nets model it (here and not in route_planes, whose
-# imports a process that only reads a board would hold on to: autoroute's own, through the whole chain).
+# A PAD'S COPPER, for every step that asks where it is: as check_drc grades it, a round corner round, a custom pad its polygons, a tilted one tilted. (Here and not in
+# check_drc, whose imports a process that only reads a board would hold on to: autoroute's own, through the whole chain.)
+
+def pad_corner_radius(pad) -> float:
+    """The corner radius of a pad's copper: half the short side for a circle or oval (a stadium), `roundrect_rratio` times the short side for a
+    roundrect, 0 for every other shape."""
+    if pad.shape in ('circle', 'oval'):
+        return min(pad.size_x, pad.size_y) / 2
+    if pad.shape == 'roundrect':
+        return (getattr(pad, 'roundrect_rratio', 0.0) or 0.0) * min(pad.size_x, pad.size_y)
+    return 0.0
+
+
+def pad_copper_core(pad):
+    """A pad's copper as ``(polygons, radius)``: every point within `radius`
+    of the polygons. A rect/roundrect/circle/oval pad is its inner (rotated)
+    rectangle -- a point for a circle, a segment for a stadium -- grown by its
+    corner radius, the shape point_to_pad_distance measures; a custom pad is
+    its real polygons with radius 0."""
+    pad_polys = getattr(pad, 'polygons', None)
+    if pad_polys:
+        return [p for p in pad_polys if p], 0.0
+    hx, hy = pad.size_x / 2, pad.size_y / 2
+    r = min(pad_corner_radius(pad), hx, hy)
+    ix, iy = hx - r, hy - r
+    local = ((-ix, -iy), (ix, -iy), (ix, iy), (-ix, iy))
+    cx, cy = pad.global_x, pad.global_y
+    if pad.rect_rotation:
+        rad = math.radians(pad.rect_rotation)
+        c, s = math.cos(rad), math.sin(rad)
+        return [[(cx + lx * c - ly * s, cy + lx * s + ly * c)
+                 for lx, ly in local]], r
+    return [[(cx + lx, cy + ly) for lx, ly in local]], r
+
+
+def pad_copper_geometry(pad):
+    """(shape, radius) of a pad's copper (`pad_copper_core`): the copper is
+    ``shape`` grown by ``radius``. (None, 0.0) for a pad with no shape."""
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.ops import unary_union
+    from shapely.validation import make_valid
+    polys, r = pad_copper_core(pad)
+    parts = []
+    for poly in polys:
+        pts = list(dict.fromkeys((float(x), float(y)) for x, y in poly))
+        if len(pts) == 1:
+            parts.append(Point(pts[0]))
+        elif len(pts) == 2 or Polygon(pts).convex_hull.area <= 1e-12:
+            parts.append(LineString(pts))
+        else:
+            shape = Polygon(pts)
+            # (a custom pad's outline may cross itself: all of it is copper, as KiCad fills it, and a union of such a shape fails)
+            parts += [shape] if shape.is_valid else areal_parts(make_valid(shape))
+    if not parts:
+        return None, 0.0
+    return (parts[0] if len(parts) == 1 else unary_union(parts)), r
+
+
+def pad_copper(pad, grow=0.0, quad_segs=16):
+    """A pad's copper as one shape, GROW mm wider all round, its arcs of QUAD_SEGS pieces a quarter (they lie inside the true ones). An NPTH has no copper: what is drawn of it is
+    its opening in the mask, and that is what comes back"""
+    from shapely.geometry import box
+    g, r = pad_copper_geometry(pad)
+    if g is None:
+        g = box(pad.global_x - pad.size_x / 2.0, pad.global_y - pad.size_y / 2.0, pad.global_x + pad.size_x / 2.0, pad.global_y + pad.size_y / 2.0)
+    return g.buffer(r + grow, quad_segs=quad_segs) if r + grow > 0 else g
+
+
+# ...and as the rasters of the planes step take shapes, boxes, discs and capsules, a pad's copper and whatever lies beside it in its box.
 
 def pad_copper_shape(pad):
-    """A pad's copper as the split models it: ('disc', (x, y, r)) for a round pad, else ('box', (x0, y0, x1, y1)) --
-    a pad tilted off the axes by its bounding box. None for an NPTH, which has no copper"""
+    """A pad for a raster: ('disc', (x, y, r)) for a round one, else ('box', (x0, y0, x1, y1)) -- one with an outline of its own, a tilted one and one with round
+    corners by the box round it: never less than its copper, sometimes several times as much. What needs the copper itself asks `pad_copper`. None for an NPTH, which has none"""
     if getattr(pad, 'pad_type', '') == 'np_thru_hole':
         return None
     hx, hy = pad.size_x / 2.0, pad.size_y / 2.0

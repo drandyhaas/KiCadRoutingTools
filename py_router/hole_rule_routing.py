@@ -386,8 +386,8 @@ class RoutedHoleRules:
         if hit is None or hit[0] is not pad:
             it = self.dr.pad_item(pad)
             if self._index is not None:
-                from design_rules import _pad_copper_geometry
-                geom, r = _pad_copper_geometry(pad)
+                from geometry_utils import pad_copper_geometry
+                geom, r = pad_copper_geometry(pad)
                 if geom is None or getattr(pad, 'pad_type', None) == 'np_thru_hole':
                     # no copper: the hole itself
                     from shapely.geometry import LineString, Point

@@ -32,14 +32,14 @@ def inputs(pcb, at=None):
     """Found: [(net id, face, chip, [its supply pins], the pad of the capacitor that feeds them)] of the converters whose nodes are AT (nodes(pcb)), and the same of
     the pad by which a converter that steps up gives its pulses on (the chip's, its diode's) with the capacitor that takes them"""
     from circuit_record import Found, on_record
-    from geometry_utils import pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     from paste_apertures import pad_on_copper_side
     from switch_patches import input_pads, pulse_pads
     said = on_record(pcb, 'input_loop')
     if said is None:
-        at, shape = nodes(pcb) if at is None else at, lambda p: shape_geom(*pad_copper_shape(p))
-        rows = input_pads(pcb, at, shape)
-        return Found(rows + [r for r in pulse_pads(pcb, at, shape) if r[:3] not in {q[:3] for q in rows}])
+        at = nodes(pcb) if at is None else at
+        rows = input_pads(pcb, at, pad_copper)
+        return Found(rows + [r for r in pulse_pads(pcb, at, pad_copper) if r[:3] not in {q[:3] for q in rows}])
     out = []
     for r in said:
         pins = [p for p in pcb.footprints[r['chip']].pads if str(p.pad_number) in r['pins'] and p.net_id and p.pad_type != 'np_thru_hole']
@@ -58,12 +58,12 @@ def held_legs(pcb, config, net_ids):
     shorter first: a node has no plane to go by, and nothing takes its current but this. A strip as wide as the narrower of the two ends is kept for its patch
     (switch_patches). The way from the capacitor at the input to its pin is the capacitors' giver's"""
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
-    from geometry_utils import pad_copper_shape, shape_geom
+    from geometry_utils import pad_copper
     from held_first import HeldLeg
     from list_nets import board_grounds
     from paste_apertures import pad_on_copper_side
     from switch_patches import across, output_pads
-    shape = lambda p: shape_geom(*pad_copper_shape(p))                                       # noqa: E731
+    shape = pad_copper
     ids, grounds, asked = {n.name: i for i, n in pcb.nets.items() if n.name}, board_grounds(pcb), set(net_ids)
     at, out = nodes(pcb), []
 

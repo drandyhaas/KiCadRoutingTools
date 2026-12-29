@@ -33,7 +33,7 @@ from connectivity import (
 from obstacle_map import get_same_net_through_hole_positions, same_net_partial_via_spans
 from bresenham_utils import walk_line
 import eight_ways
-from geometry_utils import simplify_path
+from geometry_utils import pad_corner_radius, simplify_path
 from area_clearance import (has_track_minimum as _area_has_track_minimum,
                             narrow_tracks as _area_narrow_tracks, track_minimum_at as _area_track_minimum)
 
@@ -88,33 +88,6 @@ _WIDTH_OF = attrgetter('width')
 # at this cap -- and ran faster (1.9 s vs 2.1 s; 64 KB chunks: 3.1 s).
 # A call under the cap takes exactly the one-matrix path it always did.
 _SWEEP_CHUNK = 65536
-
-
-def _pad_corner_radius(pad):
-    """Corner radius that turns a pad's local rect (half_x, half_y) into an
-    accurate rounded-rect model for the foreign-pad distance kernels:
-
-      * circle / oval -> min(half) : the rect becomes a capsule/circle, so the
-        distance to a round BGA ball is exact (not the rect corner, which sticks
-        out ~half the ball diameter past the copper and manufactures phantom
-        pad grazes -- butterstick DQ5 vs the round DQ6 ball).
-      * roundrect      -> roundrect_rratio * min(size) : KiCad's rounded corners.
-      * rect / custom  -> 0 : plain bounding rect (custom pads keep the
-        conservative over-approximation; their real outline is a polygon).
-
-    Valid for rotated pads too: the kernels evaluate the SDF in the pad's LOCAL
-    frame (rotating each query point by -rect_rotation), so the radius applies
-    to the true tilted outline. The old board-axis fallback kept the UNROTATED
-    rect for tilted pads -- which under-covers a tilted oval by up to half its
-    long axis (issue #356, bfo9000 SW_A2.2 at -48 deg) -- it was never a bbox."""
-    sx = pad.size_x; sy = pad.size_y
-    shape = getattr(pad, 'shape', 'rect')
-    if shape in ('circle', 'oval'):
-        return min(sx, sy) / 2.0
-    if shape == 'roundrect':
-        rr = getattr(pad, 'roundrect_rratio', 0.0) or 0.0
-        return rr * min(sx, sy)
-    return 0.0
 
 
 class _OutlinePads(list):
@@ -212,7 +185,7 @@ def _foreign_pad_arrays(pcb_data, layer):
                     cx.append(pad.global_x); cy.append(pad.global_y)
                     half_x = pad.size_x / 2.0; half_y = pad.size_y / 2.0
                     hx.append(half_x); hy.append(half_y)
-                    cr.append(_pad_corner_radius(pad))
+                    cr.append(pad_corner_radius(pad))
                     rot = getattr(pad, 'rect_rotation', 0.0) or 0.0
                     if rot:
                         c = math.cos(math.radians(rot)); s = math.sin(math.radians(rot))
