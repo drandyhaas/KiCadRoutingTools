@@ -7999,8 +7999,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
 
             candidates = [s for s in net_segs
                           if not getattr(s, 'graphic', False)
-                          and not _locked(s)
-                          and (not keep_input_copper or id(s) in routed_seg_result)
+                          and not getattr(s, 'held_by', None)
+                          # (a caller that names its own tracks may name locked ones: the last look pulls the run's own lanes straight)
+                          and (id(s) in routed_seg_result if keep_input_copper else not getattr(s, 'locked', False))
                           and math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) > 1e-6]
             if len(candidates) < 2:
                 continue
