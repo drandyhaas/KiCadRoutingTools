@@ -1420,18 +1420,9 @@ def _alone(run, beside, net_id, board, fits):
 def runs_own(pcb, given=None):
     """[the tracks of PCB that a last step may draw anew]: those the board GIVEN to the run has not; without it those that nobody has
     locked. No arc, and none that a group holds"""
-    from collections import Counter
-    from improvement_gate import copper_item_key
-    name = lambda b, s: b.nets[s.net_id].name if s.net_id in b.nets else ''                                 # noqa: E731
-    drawn = Counter((name(given, s), copper_item_key(s)) for s in given.segments) if given else Counter()
-    out = []
-    for s in pcb.segments:
-        key = name(pcb, s), copper_item_key(s)
-        if drawn[key] > 0:
-            drawn[key] -= 1
-        elif s.net_id and not s.graphic and not getattr(s, 'arc', 0) and not s.held_by and (given or not s.locked):
-            out.append(s)
-    return out
+    from improvement_gate import also_on
+    had = also_on(pcb, pcb.segments, given, given.segments) if given else ()
+    return [s for s in pcb.segments if id(s) not in had and s.net_id and not s.graphic and not getattr(s, 'arc', 0) and not s.held_by and (given or not s.locked)]
 
 
 @a_run

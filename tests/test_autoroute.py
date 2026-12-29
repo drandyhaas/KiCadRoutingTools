@@ -712,8 +712,9 @@ def test_run():
         plan = ev[0][1]
         # the board declares no class: the standard tier, then the floor (#2021)
         expect([s['tag'] for s in plan['steps']]
-               == ['planes', 'route', 'route_p2', 'route_floor_on', 'route_floor', 'route_floor_p2', 'route_on', 'route_last', 'straight', 'rails', 'ground', 'ties', 'kicad_links', 'ground_finish'],
-               f"the plan lists planes, route, the optional passes, the straight tracks, the finishing step, the last ground, its ties, KiCad's last word, the ground as it ships and the floor "
+               == ['planes', 'route', 'route_p2', 'route_floor_on', 'route_floor', 'route_floor_p2', 'route_on', 'route_last', 'vias', 'straight', 'rails', 'rings', 'ground', 'ties',
+                   'kicad_links', 'ground_finish'],
+               f"the plan lists planes, route, the optional passes, the small vias' holes, the straight tracks, the finishing step, their rings, the last ground, its ties, KiCad's last word, the ground as it ships and the floor "
                f"rung's ({plan['steps']})")
         expect(plan['rules']['clearance'] > 0 and plan['rules_why'],
                "the plan carries the design rules and where they came from")
@@ -742,9 +743,9 @@ def test_run():
                f"the summary names the step whose board shipped, and the output ({summ})")
         plan = json.load(open(out + '.autoroute/plan.json'))
         tags = [s['tag'] for s in plan['steps']]
-        expect(tags[-4:] == ['rails', 'ground', 'ties', 'ground_finish'] and os.path.basename(plan['final']) == summ['final_step']
+        expect(tags[-5:] == ['rails', 'rings', 'ground', 'ties', 'ground_finish'] and os.path.basename(plan['final']) == summ['final_step']
                and summ['steps'] == len(tags),
-               f"plan.json has the last four steps and names the board ({tags}, {plan['final']}, {summ['steps']} steps)")
+               f"plan.json has the last five steps and names the board ({tags}, {plan['final']}, {summ['steps']} steps)")
         expect(tags[0] == 'planes' and tags[1] == 'route',
                f"planes first, then route ({tags})")
         expect(plan['grade'] is not None and plan['grade']['open'] == 0,
@@ -766,7 +767,7 @@ def test_run():
             return
         evidence(fin, 'finished board')
         fplan = json.load(open(fin + '.autoroute/plan.json'))
-        expect([s['tag'] for s in fplan['steps']] == ['input', 'straight', 'rails', 'ground', 'ties', 'ground_finish'],
+        expect([s['tag'] for s in fplan['steps']] == ['input', 'vias', 'straight', 'rails', 'rings', 'ground', 'ties', 'ground_finish'],
                f"--finish on a fully connected board grades it and runs no route pass, and the last steps ({fplan['steps']})")
 
         expect(laid(fin) == laid(out), "...and leaves every track and via as it is: a finished board stays so when it is finished again")

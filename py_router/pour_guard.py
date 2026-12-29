@@ -601,6 +601,25 @@ def open_pads_by_net(board, copper, net_names) -> Dict[str, int]:
             and len((view.pads_by_net or {}).get(ids[name], []) or []) >= 2}
 
 
+def back_for_the_pours(board, before, drawn, net_names, may) -> set:
+    """Of what a step has drawn anew the fewest that go back to what they were, so that no pad of the nets `net_names` is off its pour or its net that was on it, in the
+    fill model check_connected grades on (audit_pour_cuts). `before`: the copper as it was, (segments, vias); `drawn(back)`: as it is with those that `back` names as they
+    were; `may(net name)`: [their names], those that can have cut this net. Found by halves: the last one of the shortest row of them that has to, and again"""
+    back = set()
+    for row in audit_pour_cuts(board, before, board, drawn(back), net_names) if net_names else ():
+        name, had = row['net'], row['open_pads_before']
+        parts = lambda more: open_pads_by_net(board, drawn(back | set(more)), [name])[name] > had  # noqa: E731,B023
+        its = may(name)
+        while parts(()) and not parts(its):
+            lo, hi = 0, len(its)                            # (without the first LO it is parted still, without the first HI whole)
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if parts(its[:mid]) else (lo, mid)
+            back.add(its[hi - 1])
+            its = its[:hi - 1]
+    return back
+
+
 def audit_pour_cuts(before_board, before_copper, after_board, after_copper,
                     net_names, baseline=None) -> List[dict]:
     """[{'net', 'open_pads_before', 'open_pads_after'}] for each of

@@ -12,7 +12,9 @@ The grid of --stitch-vias (route_planes) and the ties of the finished board (gro
      that keeps no such distance, none; and KiCad's 0.25 mm where the project says nothing;
   6. two vias that go together part a pour or not as one: where the second would, the first does not count either;
   7. nobody else has a map of places of its own: the last vias, the patches, the wide tracks' vias and the return vias ask this class, and the last steps take
-     their rules from finish_rules alone.
+     their rules from finish_rules alone;
+  8. one that stands, measured (StandingVias): on a routed board it may stand wherever the map lets one stand, and at few places more, those the map's grid cannot tell
+     from a rim; and it keeps off the pads of its own net as far as the board has on record, and out of a band of the design brief that it does not stand in.
 
     python3 tests/test_via_places.py
 """
@@ -25,6 +27,7 @@ import os
 import random
 import sys
 import tempfile
+from collections import Counter
 from types import SimpleNamespace
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +35,8 @@ ROOT = os.path.dirname(TESTS_DIR)
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), TESTS_DIR]
 import via_places                                                       # noqa: E402
 import net_keepouts as NK                                                # noqa: E402
-from kicad_parser import Via                                             # noqa: E402
+from grow_vias import rules_for                                          # noqa: E402
+from kicad_parser import Pad, Via                                        # noqa: E402
 from routing_config import GridCoord, GridRouteConfig                    # noqa: E402
 from test_circuit_record import pad, part                                # noqa: E402
 from test_ground_ties import CLEAR, GROUND, TURN, board, parse, pour, tied, track, via   # noqa: E402
@@ -167,13 +171,43 @@ def main():
            and 'open' not in vars(pad_vias.InPours) and 'open' not in vars(switch_patches._Vias) and change_vias.lay)
         made, edges = [], []
         for name in ('pad_vias', 'switch_patches', 'tab_patches', 'rail_pours', 'change_vias', 'add_gnd_vias', 'ground_ties', 'ground_finish', 'pour_last', 'supply_blocks',
-                     'pull_straight', 'match_lengths'):
+                     'pull_straight', 'match_lengths', 'grow_vias'):
             for q in ast.walk(ast.parse(open(os.path.join(ROOT, 'py_router', name + '.py'), encoding='utf-8').read())):
                 called = getattr(q.func, 'attr', getattr(q.func, 'id', '')) if isinstance(q, ast.Call) else ''
                 made += [(name, called)] if called in ('build_via_obstacle_map', 'build_base_obstacle_map', 'GridRouteConfig') else []
                 edges += [(name, called)] if called in ('fab_edge_floor', 'read_project_edge_clearance') else []
         ok('no map and no rules of their own', not made, made)
         ok('the edge from finish_rules', not edges, edges)
+        print('8. one that stands, measured')
+        src = os.path.join(ROOT, 'kicad_files', 'routed_output.kicad_pcb')
+        pcb, n, rnd = parse(src), Counter(), random.Random(5)
+        with contextlib.redirect_stdout(io.StringIO()):
+            conf, _standard, _ring = rules_for(pcb, src, (0.45, 0.2))
+            places, stands = via_places.ViaPlaces.of_board(pcb, src, 0.45, 0.2), via_places.StandingVias(pcb, conf)
+            for v in rnd.sample([v for v in pcb.vias if v.net_id in pcb.nets], 60):
+                for _ in range(50):
+                    x, y = (round(a + rnd.uniform(-5, 5), 3) for a in (v.x, v.y))
+                    n[places.open(v.net_id, x, y), stands.fits(v, x, y, 0.45, 0.2)] += 1
+        ok(f'wherever the map lets one stand ({n[True, True]} places of 3,000), and at {n[False, True]} more', not n[True, False] and n[True, True] > 500 and n[False, True] < n[True, True] / 5, n)
+
+        src = board(td, 'one', GROUND + [via(30, 20, 'SIG', 0.3, 0.15), via(40, 20, '+5V', 0.6, 0.3)])
+        pcb = parse(src)
+        its = {pcb.nets[v.net_id].name: v for v in pcb.vias}
+        v = its['SIG']
+        pcb.pads_by_net.setdefault(v.net_id, []).append(Pad(component_ref='X1', pad_number='1', global_x=31.0, global_y=20.0, local_x=0.0, local_y=0.0, size_x=1.0, size_y=1.0, shape='rect',
+                                                            layers=['F.Cu'], net_id=v.net_id, net_name='SIG'))
+        with contextlib.redirect_stdout(io.StringIO()):
+            conf, *_ = rules_for(pcb, src, (0.6, 0.3))
+            free = via_places.StandingVias(pcb, conf).most(v)[0]
+            conf.same_net_pad_clearance = 0.2
+            held = via_places.StandingVias(pcb, conf).most(v)[0]
+            conf.same_net_pad_clearance, conf.keep_away = -1.0, ['SIG:+5V:3']
+            stands = via_places.StandingVias(pcb, conf)
+            band = [stands.beside(v, 0.6, 0.3, x, 20.0) for x in (30.0, 36.2, 36.6)]
+            stands.draw(v, 0.3, 0.15, 36.6, 20.0)
+            band += [stands.beside(v, 0.6, 0.3, x, 20.0) for x in (36.6, 37.0)]
+        ok('to the pad of its own net, and no nearer than the board has on record', [round(q[0], 3) for q in (free, held)] == [1.0, 0.6] and {free[1], held[1]} == {'a pad of its own net'}, (free, held))
+        ok('out of the band round another net, but where it stands in it', band == ['', '', 'a band of the design brief', '', ''], band)
     print(f"\n{len(FAILS)} failed" if FAILS else '\nall ok')
     return 1 if FAILS else 0
 

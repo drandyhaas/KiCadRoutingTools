@@ -458,12 +458,10 @@ def _grazing(board, net_id, swap, web):
 
 
 def _back_for_the_pours(board, before, pairs):
-    """PAIRS (widen_rails') without the tracks whose width leaves a pad of a poured net off its pour, in the fill model
-    that check_connected grades on. BEFORE: the board's tracks as they were. Of the other nets' tracks on the pour's
-    layers the fewest go back, found by halves: the last one of the shortest row of them that has to, and again"""
+    """PAIRS (widen_rails') without the tracks whose width leaves a pad of a poured net off its pour (pour_guard.back_for_the_pours); those
+    of other nets on the pour's layers go back. BEFORE: the board's tracks as they were"""
     from kicad_parser import pour_zones
-    from plane_fill_model import CopperView
-    from pour_guard import audit_pour_cuts, open_pads_by_net
+    from pour_guard import back_for_the_pours
     key = lambda s: ('arc', s.arc) if getattr(s, 'arc', 0) else id(s)       # noqa: E731  (an arc's chords go together)
     layers = {}
     for z in pour_zones(board.zones):
@@ -472,19 +470,9 @@ def _back_for_the_pours(board, before, pairs):
 
     def drawn(back):
         swap = {id(s): ps for s, ps in pairs if key(s) not in back}
-        return [p for s in before for p in swap.get(id(s), (s,))]
-    back = set()
-    for row in audit_pour_cuts(board, (before, board.vias), board, (drawn(back), board.vias), sorted(layers)):
-        name, had = row['net'], row['open_pads_before']
-        parts = lambda more: open_pads_by_net(board, (drawn(back | set(more)), board.vias), [name])[name] > had  # noqa: E731,B023
-        may = list(dict.fromkeys(key(s) for s, _ps in pairs if s.layer in layers[name] and board.nets[s.net_id].name != name))
-        while parts(()) and not parts(may):
-            lo, hi = 0, len(may)                            # (without the first LO it is parted still, without the first HI whole)
-            while hi - lo > 1:
-                mid = (lo + hi) // 2
-                lo, hi = (mid, hi) if parts(may[:mid]) else (lo, mid)
-            back.add(may[hi - 1])
-            may = may[:hi - 1]
+        return [p for s in before for p in swap.get(id(s), (s,))], board.vias
+    back = back_for_the_pours(board, (before, board.vias), drawn, sorted(layers), lambda name: list(dict.fromkeys(
+        key(s) for s, _ps in pairs if s.layer in layers[name] and board.nets[s.net_id].name != name)))
     return [(s, ps) for s, ps in pairs if key(s) not in back] if back else pairs
 
 

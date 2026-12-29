@@ -196,6 +196,12 @@ REFUSED_TOOLS = {
         '(autoroute.py --finish) runs it and the route step it needs. By itself: '
         'run it on the CLI over the board the plan leaves, '
         'then route.py on the nets it names'),
+    'grow_vias.py': (
+        'gives the vias that were laid small on the finished board the hole of a '
+        'fab\'s standard class (--holes-only, autoroute\'s step before the tracks are '
+        'straightened), then more copper round it (once more, after the power tracks); '
+        'the plan\'s `finish` step (autoroute.py --finish) runs both. By itself: run it '
+        'on the CLI over the board the plan leaves, with --given the board the plan started from'),
     'switch_patches.py': (
         'lays a patch on each switch node of the finished board, one of '
         'autoroute\'s last steps; the plan\'s `finish` step (autoroute.py --finish) '

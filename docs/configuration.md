@@ -234,8 +234,10 @@ The tier is a **floor ladder**:
   a plane tap or a last-resort via genuinely cannot fit at the standard floor. On a
   4+ layer board a 0.30 / 0.15 via is tried between the two. This completes the most
   nets, but a smaller via can make the board dearer to build, so every escalation is
-  counted and named (#857). Pass `standard` or `advanced` for a hard floor that never
-  escalates.
+  counted and named (#857). On a whole board the autorouter's last steps draw those vias
+  larger again where there is room by then (`grow_vias.py`,
+  [7a. of its steps](utilities.md#deterministic-plan-router-autoroutepy)). Pass `standard`
+  or `advanced` for a hard floor that never escalates.
 
 **Escalation policy** (`--escalation`, the same choice on the GUI's Route tab) is
 orthogonal to the tier and bounds every place the engine narrows a track, shrinks a
