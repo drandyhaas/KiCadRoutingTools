@@ -309,7 +309,8 @@ is `ground_finish.py`. Of the ground's pours it changes two things and nothing e
 
 **A pour the board came with stays as it is**, and so does a hole that says itself how it is joined (KiCad's *Pad
 connection*): to have one pin solid, or the whole ground, set it so on the board you route. It needs KiCad, five fills of it on
-most boards; without one the ground stays as it was, and the run says so.
+most boards; without one the ground stays as it was, and the run says so. So it does on a board with a picture drawn in areas that forbid
+pours (more than 20,000 corners in all): KiCad's check then takes minutes for each question.
 
 ```
 Ground: In1.Cu/B.Cu 0.25 mm, F.Cu 0.15 mm off the other nets, 95 % of its area kept; 38 soldered pin(s) by spokes, 9 hole(s) solid

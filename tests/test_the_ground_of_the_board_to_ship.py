@@ -26,7 +26,8 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
 12. one KiCad at a time, and none after the answer is known: a face that goes to 0.2 mm is not asked for at 0.15;
 13. STACKED: two pads of another net on one place, one with a clearance of its own, 0.05 mm. KiCad's fill stands off that one alone, and 0.15 mm off is too near to the other
     by KiCad's own check: that face stays as near as it was, the other goes to 0.25, and KiCad finds nothing on the board;
-14. a fill whose corners taken out leave one hole in another is mended before anything is asked of it: no overlay with such a shape comes to an end."""
+14. a fill whose corners taken out leave one hole in another is mended before anything is asked of it: no overlay with such a shape comes to an end;
+15. a board with a picture of areas that forbid pours stays as it is, KiCad unasked, and says why."""
 import contextlib
 import io
 import os
@@ -285,6 +286,18 @@ def main():
         ended = []
         ch = SimpleNamespace(cur=None, given=None, run=lambda *a_, **k_: ('new', {'left': 'no pour of the run on a ground net'}, None), grade=None, end_step=lambda **kw: ended.append(kw), decide=None)
         check('10. nothing to do: the board stays, ungraded, and that is said', AP.finish_ground(ch, {}, 'old', was) == ('old', was) and ended == [{'result': 'no pour of the run on a ground net'}], ended)
+        ring = ' '.join(f'(xy {5 + 0.001 * k:g} {5 + k % 2})' for k in range(GF.PICTURE + 1))
+        picture = (f'\t(zone (net 0) (net_name "") (layer "F.Cu") (uuid "synth-picture") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)\n'
+                   f'\t\t(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n'
+                   f'\t\t(polygon (pts {ring})))\n')
+        path = written(at('picture'), free)
+        with open(path, encoding='utf-8') as f:
+            plain = f.read()
+        end = plain.rindex(')')
+        asked = GF.Said.asked = 0
+        with contextlib.redirect_stdout(io.StringIO()):
+            now, did = GF.settle(plain[:end] + picture + plain[end:], parse_kicad_pcb(path), {'GND'}, path)
+        check('15. a board with a picture in it is left as it is', now == plain[:end] + picture + plain[end:] and f'{GF.PICTURE + 1} corners' in did['left'] and GF.Said.asked == asked, did)
         import shapely
         whole, inner, hole = ([(k, k), (10 - k, k), (10 - k, 10 - k), (k, 10 - k)] for k in (0, 2, 4))
         nested, fill = shapely.Polygon(whole, [inner, hole]), GF.Said.__new__(GF.Said)

@@ -25,7 +25,7 @@ Four spokes of 0.2 mm carry 3 A on an outer layer of 35 um at 10 C more, 0.9 on 
 track (IPC-2221); a spoke is 0.5 mm long between two large pieces of copper, and carries more.
 
 KiCad fills the board once for each question, five on most boards and a dozen at most but for a hole here and there; without a KiCad
-nothing changes.
+nothing changes, nor on a board with a picture in it (PICTURE), for which each question takes KiCad minutes.
 """
 import argparse
 import json
@@ -47,6 +47,9 @@ SPOKE, GAPS = 0.2, (0.5, 0.4, 0.3)
 LEAST = 2
 #: the share of a layer's ground that may go in pieces with either change: crumbs in the corners between tracks
 CRUMBS = 0.01
+#: Corners of the areas that forbid pours past which nothing is asked: KiCad's check goes through all of them with each pour before it looks whether that is asked for at all
+#: (10.0.6; the fill itself does not). 318 areas that draw a badge's front had 115,000, and took it four minutes a question; the next board of 650 has 6,600
+PICTURE = 20000
 #: a part on record with more current than this keeps its solid joints: what four spokes carry on the two outer layers together
 AMPERES = 6.0
 
@@ -291,6 +294,9 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
            'spokes': None, 'holes': 0, 'solid': [], 'open': [], 'fills': 0, 'left': ''}
     if not its:
         return text, {**did, 'left': 'no pour of the run on a ground net'}
+    drawn_with = sum(text[a:b].count('(xy ') for a, b in blocks(text) if '(copperpour not_allowed)' in text[a:b])
+    if drawn_with > PICTURE:
+        return text, {**did, 'left': f'its areas without pours are drawn with {drawn_with} corners, and KiCad would take minutes for each question'}
     ids = {i for i, n in pcb.nets.items() if n.name in did['nets']}
     Said.asked = 0
     ask = lambda text_, near=False: Said(text_, board, did['nets'], near)                                    # noqa: E731
