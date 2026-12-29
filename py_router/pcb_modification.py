@@ -3000,6 +3000,11 @@ class StrictRemovalModel:
         the pad edge to an off-grid pad centre (a 0.35 x 2 mm SO-DIMM finger)
         was removed whole and left the route ending exactly on the outline,
         0.1 mm off the centreline;
+      * no pad let go (_pad_let_go): one that what goes ran into is still
+        entered by the middle of a kept track, or by a via's. The strict graph
+        takes what comes within COINCIDENCE_TOL of a pad for joined: a track
+        that passed a pad's corner by 0.012 mm so let the one go that ended in
+        its middle, and 0.04 mm of overlap held the pin;
       * no NEW KiCad-dangling joint (check_weird.kicad_dangling_end, #1793):
         an end the no-dangle test credits because it lies on another track's
         body is still one KiCad's DRC reports dangling when that track counts
@@ -3396,6 +3401,22 @@ class StrictRemovalModel:
             best = short if best is None else (best and short)
         return bool(best)
 
+    def _pad_let_go(self, E, D, prev_E):
+        """Does removing E leave a pad that a track of it ran into without the middle of any kept track or via in its copper? A
+        pad narrower than the track is not graded, as in _shallow_terminal."""
+        from check_drc import point_depth_in_pad, segment_to_pad_copper_distance
+        line = lambda s: (s.start_x, s.start_y, s.end_x, s.end_y)                       # noqa: E731
+        on = lambda s, p: s.layer in p.layers or any('*' in L for L in p.layers)        # noqa: E731
+        for s in (self.segs[i] for i in E if i not in prev_E):
+            for p in self.pads:
+                if not p.size_x or not p.size_y or not on(s, p) or segment_to_pad_copper_distance(*line(s), p) > 1e-6 or \
+                        2.0 * point_depth_in_pad(p.global_x, p.global_y, p) < (s.width or 0.0) - 1e-6:
+                    continue
+                if not any(i not in E and on(o, p) and segment_to_pad_copper_distance(*line(o), p) <= 1e-6 for i, o in enumerate(self.segs)) and \
+                        not any(j not in D and point_depth_in_pad(v.x, v.y, p) >= -1e-6 for j, v in enumerate(self.vias)):
+                    return True
+        return False
+
     def _dangle_ok(self, E, D, prev_E, prev_D):
         nodes = set()
         for i in E:
@@ -3477,7 +3498,7 @@ class StrictRemovalModel:
         kept_v = [v for j, v in enumerate(self.vias) if j not in D]
         if _soft_joint_pairs(kept, kept_v, self.pads) - self._soft_base:
             return False, prev_E, prev_D
-        if self._new_kicad_dangling(E, kept, kept_v):
+        if self._new_kicad_dangling(E, kept, kept_v) or self._pad_let_go(E, D, prev_E):
             return False, prev_E, prev_D
         return True, E, D
 
@@ -7808,7 +7829,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     added_segments, stats)."""
     from collections import defaultdict
     from check_connected import check_net_connectivity
-    from geometry_utils import segment_to_segment_closest_points, segments_intersect
+    from geometry_utils import segment_to_segment_closest_points, segment_to_segment_distance, segments_intersect
     from check_drc import point_to_pad_distance, segment_to_pad_copper_distance
     from connectivity import COINCIDENCE_TOL
     from keep_away import band_meter
@@ -8053,7 +8074,11 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
 
                         # Same-net copper touching the chain mid-body: each touch
                         # pins its span unless the touch sits at a kept endpoint.
-                        # (touch_x, touch_y, chain_seg_index, reach)
+                        # (touch_x, touch_y, chain_seg_index, reach, what touches: the
+                        # line along its middle and half its width. A kept end holds it
+                        # with its middle in that copper: one that only reached it with
+                        # its edge left a net hanging by 0.01 mm, its corner in the via
+                        # cut off)
                         chain_ids = {id(s) for s in chain}
                         _cxs = [p[0] for p in vpts]
                         _cys = [p[1] for p in vpts]
@@ -8064,7 +8089,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             for k in range(n):
                                 if _pt_seg_dist(v.x, v.y, vpts[k][0], vpts[k][1],
                                                 vpts[k + 1][0], vpts[k + 1][1]) < r:
-                                    touches.append((v.x, v.y, k, r))
+                                    touches.append((v.x, v.y, k, r, (v.x, v.y, v.x, v.y), getattr(v, 'size', 0.0) / 2.0))
                         pad_touches = []  # (pad, chain_seg_index)
                         for pad in net_pads:
                             if not pad_on_layer(pad, layer):
@@ -8090,6 +8115,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                     max(o.start_x, o.end_x) + r,
                                     max(o.start_y, o.end_y) + r)
                             joined += [e for e in ((o.start_x, o.start_y), (o.end_x, o.end_y)) if _lies_on(e, vpts)]
+                            line = (o.start_x, o.start_y, o.end_x, o.end_y)
                             for k in range(n):
                                 if (max(vpts[k][0], vpts[k + 1][0]) < _obb[0] or
                                         min(vpts[k][0], vpts[k + 1][0]) > _obb[2] or
@@ -8101,7 +8127,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                 # answers by the last digit where one only touches.)
                                 d, pt_on_chain = _nearest_by_ends(vpts[k], vpts[k + 1], o) if last else (None, None)
                                 if last and d <= AT_BOUND:
-                                    touches.append((*pt_on_chain, k, r))
+                                    touches.append((*pt_on_chain, k, r, line, o.width / 2.0))
                                     continue
                                 # Mid-body X-crossings connect copper too (#162
                                 # self-crossings exist) but have no close endpoint
@@ -8118,7 +8144,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                     if xp is None:
                                         xp = ((o.start_x + o.end_x) / 2.0,
                                               (o.start_y + o.end_y) / 2.0)
-                                    touches.append((xp[0], xp[1], k, r))
+                                    touches.append((xp[0], xp[1], k, r, line, o.width / 2.0))
                                     continue
                                 if not last:
                                     d, pt_on_chain, _pt2 = segment_to_segment_closest_points(
@@ -8126,7 +8152,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                                 end_x=vpts[k + 1][0], end_y=vpts[k + 1][1],
                                                 width=w, layer=layer, net_id=net_id), o)
                                 if d < r:
-                                    touches.append((pt_on_chain[0], pt_on_chain[1], k, r))
+                                    touches.append((pt_on_chain[0], pt_on_chain[1], k, r, line, o.width / 2.0))
 
                         # Same-net touches were found on the ORIGINAL legs. On a
                         # later polyline a touch pins the leg its original leg
@@ -8135,9 +8161,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         # touch phase 1 left at a kept endpoint pins the legs
                         # around that vertex in phase 2.
                         _tl = {}
-                        for tx, ty, k, r in touches:
-                            _tl.setdefault((tx, ty, r), set()).add(k)
-                        touch_list = [(tx, ty, r, ks) for (tx, ty, r), ks in _tl.items()]
+                        for tx, ty, k, *what in touches:
+                            _tl.setdefault((tx, ty, *what), set()).add(k)
+                        touch_list = [(*t, ks) for t, ks in _tl.items()]
                         _pl = {}
                         for pad, k in pad_touches:
                             _pl.setdefault(id(pad), (pad, set()))[1].add(k)
@@ -8146,13 +8172,13 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                         def _legsets(poly, leg_pos):
                             m = len(poly) - 1
                             tl, pl = [], []
-                            for tx, ty, r, ks in touch_list:
+                            for tx, ty, r, line, half, ks in touch_list:
                                 legs = {leg_pos[k] for k in ks if leg_pos[k] is not None}
                                 for p in range(m):
                                     if _pt_seg_dist(tx, ty, poly[p][0], poly[p][1],
                                                     poly[p + 1][0], poly[p + 1][1]) < r:
                                         legs.add(p)
-                                tl.append((tx, ty, r, legs))
+                                tl.append((line, half, legs))
                             for pad, ks in pad_list:
                                 legs = {leg_pos[k] for k in ks if leg_pos[k] is not None}
                                 for p in range(m):
@@ -8207,10 +8233,11 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             def span_free(i, j):
                                 ax, ay = poly[i]
                                 bx, by = poly[j]
-                                for tx, ty, r, legs in tl:
+                                for line, half, legs in tl:
                                     if any(i <= p < j for p in legs):
-                                        if math.hypot(tx - ax, ty - ay) >= r and \
-                                           math.hypot(tx - bx, ty - by) >= r:
+                                        off = min(_pt_seg_dist(ax, ay, *line), _pt_seg_dist(bx, by, *line))
+                                        if off > half + near_tol and off > near_tol + min(
+                                                segment_to_segment_distance(*poly[p], *poly[p + 1], *line) for p in range(i, j)):
                                             return False
                                 # Pad touches are exempt only when the pad EXACTLY
                                 # touches a kept endpoint's capsule end -- a bounding-
@@ -8219,8 +8246,9 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                 # stranded, masked in-pass by pour outline credit).
                                 for pad, legs in pl:
                                     if any(i <= p < j for p in legs):
-                                        if point_to_pad_distance(ax, ay, pad) > w / 2.0 + near_tol and \
-                                           point_to_pad_distance(bx, by, pad) > w / 2.0 + near_tol:
+                                        off = min(point_to_pad_distance(ax, ay, pad), point_to_pad_distance(bx, by, pad))
+                                        if off > near_tol and off > near_tol + min(
+                                                segment_to_pad_copper_distance(*poly[p], *poly[p + 1], pad) for p in range(i, j)):
                                             return False
                                 return True
                             return span_free
