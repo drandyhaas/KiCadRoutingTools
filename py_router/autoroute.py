@@ -5133,7 +5133,8 @@ def main():
                     help='edge-to-edge clearance (mm) every step keeps between its '
                          'vias and same-net SMD pads and paste openings (#581): > 0 '
                          'is no via-in-pad, -1 allows it whatever the board '
-                         'has recorded. Recorded in the output, never in the '
+                         'has recorded. A chip fan-out can still set a via under '
+                         'a paste opening (FAB NOTE in the step logs). Recorded in the output, never in the '
                          'input (default: the recorded value, else -1)')
     ap.add_argument('--write-fill', action='store_true',
                     help='write the shipped board with its zones FILLED (KiCad\'s own '

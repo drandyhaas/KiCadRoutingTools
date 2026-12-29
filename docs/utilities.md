@@ -3237,7 +3237,8 @@ Options:
                      Every step keeps its vias this far (edge to edge) from
                      same-net SMD pads and paste openings: > 0 is no
                      via-in-pad, -1 allows it even where the board has a
-                     clearance recorded. Without it the recorded value holds,
+                     clearance recorded. A chip's fan-out can still set a via
+                     under a paste opening: look for FAB NOTE in the step logs. Without it the recorded value holds,
                      and with none via-in-pad is allowed. The value is recorded
                      with the output, never in the input's project (#581).
   --write-fill       Write the shipped board with its zones filled by KiCad's
