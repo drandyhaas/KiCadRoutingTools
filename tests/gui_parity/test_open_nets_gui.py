@@ -58,6 +58,10 @@ def main():
             json.dump({'board': {'design_settings': {'rules': {'min_copper_edge_clearance': 0.2, 'min_hole_to_hole': 0.2}}}, 'net_settings': {'classes': [
                 {'name': 'Default', 'clearance': 0.2, 'track_width': 0.25, 'via_diameter': 0.6, 'via_drill': 0.3,
                  'priority': 2147483647, 'tuning_profile': ''}]}}, f)
+        # (as KiCad saves it, for both: it puts the parts in the order of their uuids, new ones at every build, and which of
+        # its pads a net is searched from goes by the order in the file)
+        import tool_records
+        tool_records.save_board(pcbnew.SaveBoard, given, pcbnew.LoadBoard(given))
         flags = [w for k, v in SIZES.items() for w in ('--' + k.replace('_', '-'), str(v))]
         r = subprocess.run([shutil.which('python3') or sys.executable, '-X', 'utf8', os.path.join(REPO, 'py_router', 'route.py'),
                             given, cli, '--nets', 'X', 'B', '--layers', 'B.Cu', *flags], capture_output=True, text=True, cwd=REPO,
