@@ -7477,8 +7477,10 @@ def _mask_opening_pass(pcb_data, matching_net_ids, baseline_pd, accepted, quiet)
     copper keeps its clearance, and a net with no other way goes through one.
     One the `--baseline` board had at the same place is
     `inherited-mask-opening`. An opening round an unplated hole and a pad of
-    mask alone are such openings too. KiCad's other bridges (a pour, two pads)
-    are not among them."""
+    mask alone are such openings too, and so is a zone on a mask layer, which
+    the fab opens and KiCad's check does not look at: its rows say `zone`, and
+    the line how many they are. KiCad's other bridges (a pour, two pads) are
+    not among them."""
     from mask_openings import rows_of, where
 
     def key(pcb, r):
@@ -7511,16 +7513,19 @@ def _mask_opening_pass(pcb_data, matching_net_ids, baseline_pd, accepted, quiet)
             'net1': key(pcb_data, r)[0],
             **({'net2': its[pad.net_id], 'pad_loc': (pad.global_x, pad.global_y)} if pad else
                {'net2': its[r['beside'].net_id], 'loc1': (r['beside'].x, r['beside'].y)} if 'beside' in r else
-               {'opening_nets': sorted(its.values()), 'opening_of': r['opening'].owner}),
+               {'opening_nets': sorted(its.values()), 'opening_of': r['opening'].owner,
+                **({'zone': True} if r['opening'].kind == 'zone' else {})}),
             'item': r['kind'], 'layer': r['layer'], 'pad_ref': where(r),
             **({'seg_loc': (it.start_x, it.start_y, it.end_x, it.end_y)} if r['kind'] == 'track'
                else {'via_loc': (it.x, it.y)}),
             'gap_mm': round(r['gap'], 4), 'required_mm': round(r['need'], 4),
             'depth_mm': round(r['need'] - r['gap'], 4)})
     if rows and not quiet:
+        zones = sum(1 for r in rows if 'opening' in r and r['opening'].kind == 'zone')
         print("Tracks and vias in a mask opening of other nets (KiCad: solder_mask_bridge): %d, "
               "%d inherited from --baseline (accepted, counted apart)"
-              % (counts['mask-opening'], counts['inherited-mask-opening']))
+              % (counts['mask-opening'], counts['inherited-mask-opening'])
+              + (f"; {zones} of them in a zone on the mask, which KiCad's check does not look at" if zones else ''))
 
 
 def _finger_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,

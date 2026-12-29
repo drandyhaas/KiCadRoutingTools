@@ -1620,10 +1620,11 @@ Notes:
 
 ### Solder-Mask Artwork
 
-A graphic on `F.Mask` or `B.Mask` (a logo, a label, a window over an antenna or a shield frame)
-is a mask OPENING: copper under it ships bare. Routing keeps new tracks and vias of that side's
-copper out from under it, by default, with no setup: the board's own mask graphics and every
-footprint's mask shapes are read from the board file and stamped as keep-outs on `F.Cu` / `B.Cu`.
+A graphic on `F.Mask` or `B.Mask` (a logo, a label, a window over an antenna or a shield frame),
+or a zone there (over the contacts of a card's edge, over the copper a heat sink lies on), is a
+mask OPENING: copper under it ships bare. Routing keeps new tracks and vias of that side's
+copper out from under it, by default, with no setup: the board's own mask graphics and zones and
+every footprint's are read from the board file and stamped as keep-outs on `F.Cu` / `B.Cu`.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -1645,6 +1646,10 @@ Notes:
   alone, a screw's hole with a mask margin, where the screw's head comes to stand. A pad of mask
   alone is as a drawn shape where pads stand in it (a solder jumper, the windows over a thermal
   pad). One with no pad in it, a probe's spot on a track, keeps no track out, but every via.
+- **A zone on a mask layer** opens the mask as a shape drawn there does: by its fill, or by its
+  outline where the file has no fill yet. KiCad's check does not look at zones, so it names no
+  copper in one; `check_drc` counts it with the rest and says how much of it lies in a zone. Where
+  only a pour stands in it, tracks and vias of the pour's own net stay out as well.
 - The artwork is not copper, so copper keeps only 0.05 mm (mask registration) from it, not the
   copper clearance. From an opening with pads in it other nets keep the board's mask margin as
   well, which KiCad's check gives a shape drawn on the mask as it gives a pad's opening.
