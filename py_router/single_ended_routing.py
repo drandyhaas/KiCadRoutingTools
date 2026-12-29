@@ -33,6 +33,7 @@ from connectivity import (
 from obstacle_map import get_same_net_through_hole_positions, same_net_partial_via_spans
 from bresenham_utils import walk_line
 import eight_ways
+import open_ground
 from geometry_utils import pad_corner_radius, simplify_path
 from area_clearance import (has_track_minimum as _area_has_track_minimum,
                             narrow_tracks as _area_narrow_tracks, track_minimum_at as _area_track_minimum)
@@ -3241,104 +3242,35 @@ def _probe_route_with_frontier_once(
             obstacles, src, tgt, _dyn_base, track_margin=track_margin, via_exclusion_radius=_ver, via_rung=_vrung,
             collinear_vias=env_knobs.COLLINEAR_VIAS, **_dyn_kw)
 
-    # A full search the sides' turns below already ran, by direction.
-    known = {}
-    if (getattr(config, 'island_first', False) and not _ver
-            and not env_knobs.COLLINEAR_VIAS):
-        # The island first (GridRouteConfig.island_first): search from one
-        # side to the other side's seeds AND every state a move takes the
-        # search to from one of those seeds it cannot enter. Every path
-        # either full search could find, read backwards where it runs the
-        # other way, is then a path this search finds: a move's legality is
-        # symmetric between its two cells but at a seed, which a search
-        # leaves without the test it applies on entering (a wide track's own
-        # disc, a blocked cell), and the aims hold the states past such a
-        # seed. So when this search runs out of states (below its budget)
-        # without reaching an aim, neither full search can join the two
-        # sides: both would answer no route, one of them often only at its
-        # budget, so the answer is the same and the budget is not spent.
-        #
-        # WHICH SIDE IS THE ISLAND ONLY ITS OWN SEARCH TELLS, so the two are
-        # asked in turn, the one with fewer seeds first, each time for four
-        # times the steps, until one runs out of states or reaches the other.
-        # (Asked for the whole budget at once, a side that is no island spent
-        # it all, and it was the wrong one as often as not: on a crowded board
-        # nine tenths of all steps of failed searches, 5 million a search,
-        # where the other side ran out of states after 60 thousand.)
-        ends = {'F': (forward_sources, forward_targets),
-                'B': (forward_targets, forward_sources)}
-        aims = {k: list(other) + _seed_exits(obstacles, other, track_margin,
-                                             config.get_layer_costs(), _vrung)
-                for k, (_its, other) in ends.items()}
-        turns = 'BF' if len(forward_targets) <= len(forward_sources) else 'FB'
-        spent, budget = {'F': 0, 'B': 0}, max(probe_iterations, 1)
-        island = joined = None
-        # (OVER GROUND THAT IS ONLY PRICED -- the routes a search may cross at the price of laying them again -- there is nearly always a way, and turns
-        # that come to no island are followed by the whole search, often one of them for the second time. So there the first
-        # side's whole search comes after the turns that cost next to nothing, and the others only where it finds nothing)
-        early = 16 * max(probe_iterations, 1) if getattr(config, 'priced_ground', False) else None
-        while not (island or joined):
-            if early and budget >= early and 'F' not in known:
-                known['F'] = _full(forward_sources, forward_targets)
-                if known['F'][0] is not None:
-                    break
-            budget = min(4 * budget, _dyn_base)
-            whole = budget >= _dyn_base
-            for k in turns[:1] if whole else turns:
-                its, other = ends[k]
-                if whole and k in known and len(aims[k]) == len(other):
-                    got = known[k]
-                elif whole:
-                    got = _full(its, aims[k])
-                    _note_dynamic_extension(got[1], _dyn_base, print_prefix)
+    if getattr(config, 'path_only', False) and not _ver and not env_knobs.COLLINEAR_VIAS:
+        # Whether there is a way at all is asked of the map before a whole
+        # search looks for one: where there is none it would go through all the
+        # ground it can reach before it said so, or end at its budget.
+        tick()
+        joined, here, there = open_ground.between(obstacles, forward_sources, forward_targets,
+                                                  config.get_layer_costs(), track_margin, _vrung)
+        if not joined:
+            _diag(f"{print_prefix}No way: the ground of the two sides is apart ({here} and {there} cells)")
+            if getattr(config, 'closed_by', False) and min(here, there) < _dyn_base:
+                # (all that closes the side with less ground: its search goes through it, and ends)
+                ends = forward_sources, forward_targets
+                _none, its_iters, its_blocked = _full(*(ends if here <= there else ends[::-1]))
+                total_iterations += its_iters
+                if here <= there:
+                    first_total_iters += its_iters
+                    forward_blocked = Rim(its_blocked)
                 else:
-                    tick()
-                    got = router.route_with_frontier(
-                        obstacles, its, aims[k], budget, track_margin=track_margin,
-                        via_exclusion_radius=_ver, via_rung=_vrung,
-                        collinear_vias=env_knobs.COLLINEAR_VIAS)
-                if got[0] is None and got[1] < budget:
-                    island = k
-                elif got[0] is not None or whole:
-                    joined = k
-                if joined and len(aims[k]) == len(other):
-                    # (the aims are the other side's seeds alone: this was one
-                    # of the two full searches, and is not run again)
-                    known[k] = got
-                else:
-                    spent[k] += got[1]
-                if island or joined:
-                    break
-        first_total_iters += spent['F']
-        second_total_iters += spent['B']
-        total_iterations += spent['F'] + spent['B']
-        if island:
-            if 'F' in known:
-                first_total_iters += known['F'][1]
-                total_iterations += known['F'][1]
-            _diag(f"{print_prefix}No way: the {first_label if island == 'F' else second_label} side's "
-                  f"search ran out of states in {got[1]} iterations")
-            if island == 'F':
-                forward_blocked = Rim(got[2])
-            else:
-                backward_blocked = Rim(got[2])
+                    second_total_iters += its_iters
+                    backward_blocked = Rim(its_blocked)
             fwd_iters, bwd_iters = get_fwd_bwd_iters()
             return None, total_iterations, forward_blocked, backward_blocked, False, fwd_iters, bwd_iters
 
-    if 'F' in known:
-        path, full_iters, full_blocked = known['F']
-    else:
-        path, full_iters, full_blocked = _full(forward_sources, forward_targets)
-        _note_dynamic_extension(full_iters, _dyn_base, print_prefix)
+    path, full_iters, full_blocked = _full(forward_sources, forward_targets)
+    _note_dynamic_extension(full_iters, _dyn_base, print_prefix)
     first_total_iters += full_iters
     total_iterations += full_iters
 
     if path is not None:
-        if 'B' in known:
-            # (the island-first search ran, and found the other side; its
-            # path is not used, the iterations were spent)
-            second_total_iters += known['B'][1]
-            total_iterations += known['B'][1]
         forward_blocked = []
         fwd_iters, bwd_iters = get_fwd_bwd_iters()
         return path, total_iterations, forward_blocked, backward_blocked, False, fwd_iters, bwd_iters
@@ -3347,11 +3279,8 @@ def _probe_route_with_frontier_once(
     _diag(f"{print_prefix}No route found after {full_iters} iterations ({first_label}), trying {second_label}...")
     forward_blocked = full_blocked
 
-    if 'B' in known:
-        path, backward_full_iters, backward_full_blocked = known['B']
-    else:
-        path, backward_full_iters, backward_full_blocked = _full(forward_targets, forward_sources)
-        _note_dynamic_extension(backward_full_iters, _dyn_base, print_prefix)
+    path, backward_full_iters, backward_full_blocked = _full(forward_targets, forward_sources)
+    _note_dynamic_extension(backward_full_iters, _dyn_base, print_prefix)
     second_total_iters += backward_full_iters
     total_iterations += backward_full_iters
 
@@ -3363,55 +3292,6 @@ def _probe_route_with_frontier_once(
     backward_blocked = backward_full_blocked
     fwd_iters, bwd_iters = get_fwd_bwd_iters()
     return None, total_iterations, forward_blocked, backward_blocked, False, fwd_iters, bwd_iters
-
-
-def _seed_exits(obstacles, seeds, track_margin, layer_costs, via_rung):
-    """The states a search may move to from one of `seeds` it could not
-    ENTER, that are not seeds themselves -- the A*'s own move rules
-    (grid_router's step()) read at those seeds. A search starts on its seeds
-    without testing them, and tests a state only as it enters it: a planar
-    move tests its swept capsule (just the destination cell for a base-width
-    track), a via the destination layer's disc and the via cell. A seed is
-    entered by the reverse of the first move out of it only when its own
-    disc is clear; for any other seed the reverse of a path stops one move
-    short, at one of these states. (Via exclusion and collinear vias are
-    path-dependent and are not read here: the caller applies this with
-    neither.)"""
-    n_layers = obstacles.num_layers
-
-    def forbidden(L):
-        return L < len(layer_costs) and layer_costs[L] < 0
-
-    try:
-        per_layer = [float(m) for m in track_margin]
-    except TypeError:
-        per_layer = None
-
-    def margin(L):
-        # (grid_router's TrackMarginArg.at: a per-layer list shorter than the
-        # layers reads 0 past its end)
-        if per_layer is not None:
-            return per_layer[L] if L < len(per_layer) else 0.0
-        return float(track_margin or 0.0)
-
-    own = {(int(gx), int(gy), int(L)) for gx, gy, L in seeds}
-    out = []
-    for gx, gy, L in sorted(own):
-        if not forbidden(L) and not obstacles.segment_blocked(gx, gy, gx, gy, L, margin(L)):
-            continue                                      # enterable
-        if not forbidden(L):
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    if (dx or dy) and not obstacles.segment_blocked(
-                            gx, gy, gx + dx, gy + dy, L, margin(L)):
-                        if (gx + dx, gy + dy, L) not in own:
-                            out.append((gx + dx, gy + dy, L))
-        if obstacles.is_free_via(gx, gy) or not obstacles.is_via_blocked_rung(gx, gy, via_rung):
-            for L2 in range(n_layers):
-                if L2 != L and not forbidden(L2) and (gx, gy, L2) not in own \
-                        and not obstacles.segment_blocked(gx, gy, gx, gy, L2, margin(L2)):
-                    out.append((gx, gy, L2))
-    return sorted(set(out))
 
 
 def _free_on_pad_cells(pad, layer_idx, config, obstacles, coord,

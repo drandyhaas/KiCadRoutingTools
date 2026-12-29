@@ -29,6 +29,7 @@ from kicad_parser import BoardInfo                                              
 from routing_config import GridRouteConfig                                                      # noqa: E402
 from synth import make_net, make_pad, make_pcb, make_seg                                        # noqa: E402
 import net_rescue as NR                                                                         # noqa: E402
+import open_ground                                                                              # noqa: E402
 import single_ended_routing as SE                                                               # noqa: E402
 
 A, WALL = 1, 2
@@ -112,15 +113,16 @@ def main():
     got, sizes, _t = ask(0.7, refused=ladder[-1][2])
     was, every, _t = ask(0.7, in_order=True)
     check('4. a way at the last sizes that is refused: the others are asked, and theirs is found', got == was and got is not None and sizes[0] == ladder[-1] and len(sizes) > 2, (got and got[1:], was and was[1:], sizes))
-    limits = NR.defaults.RESCUE_MAX_ITERATIONS, SE.DYNAMIC_ITERATIONS_CEILING
+    limits = NR.defaults.RESCUE_MAX_ITERATIONS, SE.DYNAMIC_ITERATIONS_CEILING, open_ground.between
     NR.defaults.RESCUE_MAX_ITERATIONS = 6000
+    open_ground.between = lambda *a, **k: (True, 0, 0)          # (a map that cannot tell: the searches have to)
     try:
         got, sizes, _t = ask(0.0, max_iterations=6000)
         check('3. searches that end at their budget: the last one runs to its end, and tells', got is None and sizes == [ladder[-1], ladder[0]], sizes)
         SE.DYNAMIC_ITERATIONS_CEILING = 6000
         got, sizes, _t = ask(0.0, max_iterations=6000)
     finally:
-        NR.defaults.RESCUE_MAX_ITERATIONS, SE.DYNAMIC_ITERATIONS_CEILING = limits
+        NR.defaults.RESCUE_MAX_ITERATIONS, SE.DYNAMIC_ITERATIONS_CEILING, open_ground.between = limits
     check('3. ...and where it does not: all rungs are asked, the last first', got is None and sizes == [ladder[-1], *ladder[:-1]], sizes)
     rungs = NR._rescue_rungs
     NR._rescue_rungs = lambda *a, **k: [replace(r, grid_step=r.grid_step * (1 if i else 2)) for i, r in enumerate(rungs(*a, **k))]

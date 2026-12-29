@@ -221,18 +221,15 @@ class GridRouteConfig:
     # terminals legitimately overlap future nets' copper. Set only on the
     # global plan's replace() clone; never on a config that emits copper.
     plan_probe: bool = False
-    # A search whose answer is the path alone (a rescue window's, where the
-    # failed search's frontier and iteration counts decide nothing): when
-    # both probes run to their budget, it first asks the two sides in turn, for
-    # a budget that grows, and answers no route outright once one of them runs
-    # out of states, which neither full search could then change
-    # (single_ended_routing._probe_route_with_frontier_once). Set by the net
-    # rescue on its rungs' route calls; never on a search whose frontier
+    # A search of which only the path is read, not where it was stopped (a
+    # rescue's, a whole-net retry's): once both probes ran to their budget,
+    # whether there is a way at all is asked of the map (open_ground.between)
+    # before a whole search looks for one. Never on a search whose frontier
     # feeds rip-up.
-    island_first: bool = False
-    # ...a search over the ground of routes that is only priced (net_rescue._price_lifted): there is nearly always a way, so the
-    # whole search from the first side is asked after the cheapest turns, not after all of them once more.
-    priced_ground: bool = False
+    path_only: bool = False
+    # ...and where there is none, what closes the side with less ground is
+    # looked for all the same, all of it (single_ended_routing.Rim).
+    closed_by: bool = False
     turn_cost: int = 1000  # Penalty for direction changes (encourages straighter paths)
     # BGA exclusion zones (auto-detected from PCB) - vias blocked inside these areas
     bga_exclusion_zones: List[Tuple[float, float, float, float]] = field(default_factory=list)

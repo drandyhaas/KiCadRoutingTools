@@ -77,7 +77,7 @@ def walled_in(pcb_data, config, nets, nearest) -> set:
     def shut(cfg, those):
         with lifted(pcb_data):
             ways = WaysOn(pcb_data, cfg)
-            return {ways.net(n) for n in ways.nets if ways.net(n) in those and any(ways.good.last_word(n))}
+            return {ways.net(n) for n in ways.nets if ways.net(n) in those and any(ways.good.last_word(n, why=False))}
     now = shut(config, set(nets))
     if not now:
         return now

@@ -44,6 +44,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import routing_defaults as defaults
+import open_ground
 import rules_said
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 from geometry_utils import stretch
@@ -58,7 +59,7 @@ REACH = 2.0         # (mm: a net is asked about the copper this near one of its 
 LOOK = 5000         # (cells: a search that ends before it has seen this many has seen all of the room it is in...)
 FAR = 400000        # (...and one that has seen this many stands in no pocket: its net is let be)
 MOST_VIAS = 3       # (on one track of a pair that goes another way to leave a net its own)
-ROOM = 4000000      # (...asked for the last word a room is searched to its end, up to this many: more would take the memory of a route pass)
+ROOM = 4000000      # (...asked what closes it a room is searched to its end, up to this many: more would take the memory of a route pass)
 TRIES = 3           # (as many choices of the ways it is to leave a pair is asked with, and as many pairs near a pad one by one for their stretch)
 ASKS = 60           # (...and as many times in all a board is asked again without a stretch)
 FEW = 4             # (pads: pieces with more of them together are not walled in at one)
@@ -211,13 +212,13 @@ class _Ground:
             return []
         return [q for q in self._asked(net_id, self.map, lambda: [pocket(p) for p in its if not p.around]) if q and self._way_out(net_id, q[0], its) is None]
 
-    def last_word(self, net_id):
+    def last_word(self, net_id, why=True):
         """([(a piece of the net, the closed cells round it)], (a piece, one it never meets, the closed cells between) or None): WHAT NO ORDER OF ROUTING
         JOINS, past what no later step moves; neither where all its pieces may meet. A piece in a pocket: a search from it alone ends before it has seen
         another piece of the net, on the run's grid and, where a gap or a via may fit that the run's grid rounds away, REACH round it on the finest. Or
         two rooms with a wall between them, a slot across the board, pairs from edge to edge: asked of a net without a pour, on the run's grid and
         in the widest window the rescue looks in. Of a net that a rule of the board allows no via, two on layers that none of its pieces links: no search tells
-        more"""
+        more. WHY: with the cells that close two rooms, for which each is gone through; without it only that there are such two"""
         from net_keepouts import stamp, via_ban_rule
         w, its, router = self.of, self.of.pieces(net_id), self.of.router(net_id)
         apart = self._on_layers_apart(its) if via_ban_rule(w.pcb, net_id) else None
@@ -226,14 +227,15 @@ class _Ground:
         shut = self.pockets(net_id)
         if len(its) < 2:
             return [], None
-        if shut or net_id in w.poured or self._asked(net_id, self.map, lambda: self._rooms(self.map, router, its)) is None:
+        costs = w.costs(net_id)
+        if shut or net_id in w.poured or self._asked(net_id, self.map, lambda: self._rooms(self.map, router, its, costs, False)) is None:
             return shut, None
         # (the map here holds a via a little farther off a pad than the router does, and has walls that are none to this one net: the router's own is asked)
         x0, y0, x1, y1 = w.pcb.board_info.board_bounds
         on, view, config, _grid, _inside = self._window(net_id, (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, w.config.grid_step, lifted=True)
         with stamp(on, view, (net_id,), config), _ends_marked(on, (p.cells for p in its)):
-            rooms = self._rooms(on, router, its)
-        return [], None if rooms is None or self._joined(net_id, *rooms[:2]) else (rooms[0][0], rooms[1][0], _nearest(*rooms[2:]))
+            rooms = self._rooms(on, router, its, costs, why)
+        return [], None if rooms is None or self._joined(net_id, *rooms[:2]) else (rooms[0][0], rooms[1][0], None if rooms[2] is None else _nearest(*rooms[2:]))
 
     @staticmethod
     def _on_layers_apart(its):
@@ -247,15 +249,26 @@ class _Ground:
         return tuple(named[:2]) if len(named) > 1 else None
 
     @staticmethod
-    def _rooms(on, router, its):
-        """(pieces that meet, the others, none of which they do, the closed cells round the room of each), None where all meet or a room has no end in sight"""
+    def _rooms(on, router, its, costs, why):
+        """(pieces that meet, the others, none of which they do, the closed cells round the room of each, where WHY asks for them and it is not too large),
+        None where all meet"""
         ends = lambda g: [c for p in g for c in p.ends]                                         # noqa: E731
         groups = [[p] for p in its]
         while len(groups) > 1:
+            told = {}
             # (the smallest room ends soonest: each group is asked with a small budget before one is with the whole)
             for most, me in ((most, g) for most in (LOOK, FAR, ROOM) for g in groups):
                 rest = [p for g in groups if g is not me for p in g]
                 tick()
+                if most > LOOK:
+                    # (none ended at the first look: which of them are apart from the others, and how large their rooms are, the map says)
+                    if id(me) not in told:
+                        told[id(me)] = open_ground.between(on, ends(me), ends(rest), costs)
+                    joined, room, _ = told[id(me)]
+                    if not joined and not why:
+                        return me, rest, None, None
+                    if not joined and room >= most:
+                        continue
                 path, seen, closed = router.route_with_frontier(on, ends(me), ends(rest), most)
                 if path is not None:
                     met = next(g for g in groups if g is not me and any(tuple(c) in p.cells for c in (path[0], path[-1]) for p in g))
@@ -264,12 +277,13 @@ class _Ground:
                 if seen < most:
                     return me, rest, closed, router.route_with_frontier(on, ends(rest), [], ROOM)[2]
             else:
-                return None
+                # (rooms too large to go through for what closes them)
+                me = min((g for g in groups if not told[id(g)][0]), key=lambda g: told[id(g)][1], default=None)
+                return me and (me, [p for g in groups if g is not me for p in g], None, None)
         return None
 
     def _joined(self, net_id, me, rest):
-        """whether those two groups of pieces may meet on the finer grid, in the widest window the rescue looks in: they do, or the search has no end in
-        sight"""
+        """whether those two groups of pieces may meet on the finer grid, in the widest window the rescue looks in"""
         from net_keepouts import stamp
         from net_rescue import _closest_pair, gap_window
         w = self.of
@@ -279,8 +293,7 @@ class _Ground:
         cells = [[tuple(map(inside, w.cells(p, grid, view.board_info.board_bounds))) for p in g] for g in (me, rest)]
         with stamp(on, view, (net_id,), config), _ends_marked(on, (all_ for g in cells for all_, _some in g)):
             a, b = ([c for _all, some in g for c in some] for g in cells)
-            path, seen, _closed = w.router(net_id).route_with_frontier(on, a, b, ROOM)
-        return path is not None or seen >= ROOM
+            return open_ground.between(on, a, b, w.costs(net_id))[0]
 
     def _way_out(self, net_id, piece, its, more=((), ())):
         """the way a route comes out of that piece's pocket on the rescue's finer grid, told on the run's: to another piece of the net, or REACH from its pads. With the copper
@@ -521,9 +534,13 @@ class WaysOn:
         return out
 
     def router(self, net_id, weight=None):
+        c = self.config
+        return GridRouter(via_cost=c.via_cost_units(), h_weight=weight or c.heuristic_weight, turn_cost=c.turn_cost, via_proximity_cost=0, layer_costs=self.costs(net_id))
+
+    def costs(self, net_id):
+        """what each layer costs that net, less than nothing where it may not run"""
         from net_keepouts import config_for_nets
-        c = config_for_nets(self.pcb, (self.net(net_id),), self.config)
-        return GridRouter(via_cost=c.via_cost_units(), h_weight=weight or c.heuristic_weight, turn_cost=c.turn_cost, via_proximity_cost=0, layer_costs=c.get_layer_costs())
+        return config_for_nets(self.pcb, (self.net(net_id),), self.config).get_layer_costs()
 
     # ---- what there is to ask for
     def net(self, n):
@@ -942,9 +959,9 @@ def no_way(board, nets, **sizes):
                 out[pcb.nets[n].name] = '; '.join(why) + (f'; and {len(shut) - NAMED} more' if len(shut) > NAMED else '') + flat
             elif rooms and rooms[0].pads and rooms[1].pads:
                 a, b, closed = rooms
-                areas, its = walls(ways, n, a, closed)
+                areas, its = walls(ways, n, a, closed or [])
                 out[pcb.nets[n].name] = (f'{_pin(a)} {_said(areas, its)}' if areas else f'{_pin(a)} and {_pin(b)} ' + (
-                    'have no layer in common' if rule and not closed else 'stand in rooms that do not meet' + (f': between them {its}' if its else ''))) + flat
+                    'have no layer in common' if rule and closed == [] else 'stand in rooms that do not meet' + (f': between them {its}' if its else ''))) + flat
     return out
 
 

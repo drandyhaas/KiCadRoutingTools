@@ -1090,7 +1090,7 @@ def _repeats_search(searched, cfg, board, net_id) -> bool:
       on a forbidden layer and lands on U;
     * every such seed has a twin seed on U at its cell, which starts no
       dearer (U's cost at most 1.0, the forbidden layer's), so that via never
-      lowers a state's cost -- and `_seed_exits` drops it as a seed's own;
+      lowers a state's cost;
     * no such seed's cell is blocked and no net keep-out binds the net: the
       two route helpers that add or move seed rows act only on a blocked row
       and keep it on its layer (a twin they move off U leaves its cell
@@ -1400,9 +1400,9 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         rungs = _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=fit_gap)
     searched = None     # the last rung whose search ran and kept nothing
     # A GAP WITHOUT A WAY AT THE LAST RUNG'S SIZES HAS NONE AT ANY: each rung's track, clearance and via are no larger than those of the one before it, and
-    # in the same window on the same grid the last one's ground holds theirs. So it is asked first, for as many steps as
-    # the window may have cells, to be told and not to end at a budget: where one side of its search ran out of ground, that is the
-    # answer (19 of 20 gaps asked have none). Else the others are asked in their order, and what it found stands last.
+    # in the same window on the same grid the last one's ground holds theirs. So it is asked first: where the ground of the two sides is apart for it
+    # (path_only), that is the answer (19 of 20 gaps asked have none). Else the others are asked in their order, and what it found, for as many
+    # steps as the window may have cells, stands last.
     n, found, shut, pocket = len(rungs), None, False, None
     soon = n > 2 and len({r.grid_step for r in rungs}) == 1         # (a wide net's rungs may each have a grid of their own)
     for i in ticking([n - 1, *range(n - 1)] if soon else range(n)):
@@ -1534,10 +1534,10 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                             if src_over is not None and tgt_over is not None else None)
         except Exception:                                      # noqa: BLE001
             blocked_rows = None
-        # (island_first: only the path is read from a rung's search)
+        # (path_only: only the path is read from a rung's search, and of the last one what closes the side with less ground: Pocket)
         tick()
         most = min(defaults.RESCUE_MAX_WINDOW_CELLS * len(cfg.layers), DYNAMIC_ITERATIONS_CEILING) if ahead else 0
-        asks = replace(cfg, island_first=True, max_iterations=max(cfg.max_iterations, most))
+        asks = replace(cfg, path_only=True, closed_by=ahead, max_iterations=max(cfg.max_iterations, most))
         result = route_net_with_obstacles(window, net_id, asks,
                                           obstacles, bounds=bounds,
                                           sources_override=src_over,
@@ -1755,7 +1755,7 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window, kept=None):
         prices = np.empty((len(rows), 3), dtype=np.int32)
         prices[:, 0], prices[:, 1], prices[:, 2] = rows // (high + 1) + i0, rows % (high + 1) + j0, via[rows]
         obstacles.set_stub_proximity_batch(prices)
-    return replace(cfg, priced_ground=True, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
+    return replace(cfg, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
                    stub_proximity_cost=0), prices
 
 
@@ -4278,7 +4278,7 @@ def _attempt_net_at_geometry(pcb_data, net_id, cfg, net_clearances,
         if progress:
             progress(f"gap {attempts}/{tries}")
         _gst, _g0 = {}, time.time()
-        result = route_net_with_obstacles(pcb_data, net_id, cfg, obstacles,
+        result = route_net_with_obstacles(pcb_data, net_id, replace(cfg, path_only=True), obstacles,
                                           sources_override=src_over,
                                           targets_override=tgt_over)
         _tally_search(_gst, result)

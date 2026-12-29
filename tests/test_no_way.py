@@ -86,7 +86,7 @@ def asked(pcb, net=1, grid=0.1, edge=0.0):
 def rooms(pcb, net=1, grid=0.1, edge=0.0):
     """(a pad in each of two rooms that never meet, what stands between), None where there are none"""
     ways, shut, got = last_word(pcb, net, grid, edge)
-    return ('a pocket', shut) if shut else got and ({got[k].pads[0][0].component_ref for k in (0, 1)}, WO.walls(ways, net, got[0], got[2])[1])
+    return ('a pocket', shut) if shut else got and ({got[k].pads[0][0].component_ref for k in (0, 1)}, WO.walls(ways, net, got[0], got[2] or [])[1])
 
 
 def last_word(pcb, net, grid, edge):
@@ -141,6 +141,10 @@ slot = board()
 slot.board_info.board_cutouts = [[(-1, 9.5), (21, 9.5), (21, 10.5), (-1, 10.5)]]
 r = rooms(slot, edge=0.3)
 check('2b. a slot across the board', r == ({'U1', 'J1'}, "the board's edge"), r)
+kept, WO.FAR, WO.ROOM = (WO.FAR, WO.ROOM), 6000, 7000
+r = rooms(board(across(F, B), protected=[2]))
+WO.FAR, WO.ROOM = kept
+check('2b. ...two rooms too large to be searched through: told all the same, not what closes them', r == ({'U1', 'J1'}, ''), r)
 r = rooms(board(across(F, B), zones=[Zone(1, 'ASKED', B, [(2, 2), (8, 2), (8, 8), (2, 8)])], protected=[2]))
 check('2b. not asked of a net with a pour', r is None, r)
 few, many = [(3, y, 0) for y in range(9)], [(5, y, 0) for y in range(4, 6)] + [(9, 0, 1)]
