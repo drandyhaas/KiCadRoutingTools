@@ -33,6 +33,7 @@ import re
 import sys
 
 from kicad_parser import Zone
+from pad_vias import more_vias
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
@@ -388,7 +389,11 @@ def main():
     p.add_argument('input')
     p.add_argument('output')
     p.add_argument('--net', required=True, help='the ground net')
+    p.add_argument('--via-size', type=float, help='lay more vias of this size, in mm, in the pads that lead heat or a strong supply into a pour (default: none)')
+    p.add_argument('--via-drill', type=float, help='their drill, in mm')
     args = p.parse_args()
+    if (args.via_size is None) != (args.via_drill is None):
+        p.error('--via-size and --via-drill go together')
     pcb = parse_kicad_pcb(args.input)
     keep_off = KeepOff(pcb, _edge(args.input), args.input)
     sides = keep_off.sides
@@ -411,7 +416,10 @@ def main():
     for ref, deep in radio_ends(pcb, text, zones):
         print(f"  NOTE: {ref} is a radio by its description; the free end of its body, {deep:g} mm deep, lies over this ground and no "
               f"rule area is drawn there: draw one if its antenna is in that end")
-    print('POUR_LAST: ' + json.dumps({'net': args.net, 'layers': layers, 'cutouts': sum(len(z.holes) for z in zones)}), flush=True)
+    vias = more_vias(args.output, args.via_size, args.via_drill) if args.via_size else []
+    for v in vias:
+        print(f"  {v['pad']} ({v['net']}): {v['had']} + {v['laid']} vias of the {v['of']} it should have")
+    print('POUR_LAST: ' + json.dumps({'net': args.net, 'layers': layers, 'cutouts': sum(len(z.holes) for z in zones), 'vias': vias}), flush=True)
     print('JSON_SUMMARY: ' + json.dumps({'poured': {n: [z.layer for z in zones if z.net_name == n] for n in nets}, 'sides': sides.said(args.net)}), flush=True)
     return 0
 

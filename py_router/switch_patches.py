@@ -54,6 +54,7 @@ import math
 import os
 import sys
 
+from pad_vias import GRID_MM, ViaPlaces, board_edge
 from progress_stages import a_run, line_callback, ticking
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
@@ -70,8 +71,6 @@ BALLS = 60
 WIDEST_MM, STEP_MM = 3.0, 0.05
 #: A patch gets a via into the net's other pours for each of these mm2 of the pads it joins, and no more than so many
 PAD_PER_VIA_MM2, MOST_VIAS = 1.0, 8
-#: The grid the sites of its vias are read on (mm)
-GRID_MM = 0.05
 
 
 def _sides(shapes):
@@ -261,14 +260,12 @@ class _Patches:
     def __init__(self, pcb, board):
         from shapely.geometry import Polygon, box
         from shapely.ops import unary_union
-        from fab_tiers import own_rule_floor
-        from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
         from list_nets import net_clearance_map_by_id
         from pour_last import KeepOff, like_the_largest
         info = pcb.board_info
         self.pcb, self.laid = pcb, []                       # [[net, layer, the patch, the clearance it keeps]]
         self.clearance, self.width, _like = like_the_largest(pcb)
-        edge = max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board), own_rule_floor('board_edge') or 0.0)
+        edge = board_edge(board)
         outlines = [Polygon(r).buffer(0) for r in info.board_outlines or () if len(r) > 2]
         inside = unary_union(outlines) if outlines else box(*info.board_bounds)
         self.inside = inside.difference(unary_union([Polygon(c).buffer(0) for c in info.board_cutouts or () if len(c) > 2])).buffer(-edge)
@@ -331,70 +328,19 @@ class _Patches:
                 for i, (n, layer, piece, keep) in enumerate(self.laid)]
 
 
-class _Vias:
-    """Through vias of one size from a patch into the pours its net has on other layers (the module's text). KiCad fills the
-    board once, for the first patch with a site for one"""
+class _Vias(ViaPlaces):
+    """Vias from a patch into the pours its net has on other layers (the module's text)"""
 
     def __init__(self, pcb, board, size, drill, done):
-        from fab_tiers import own_rule_floor
-        from kicad_dru import install_layer_clearances
-        from list_nets import board_default_netclass_clearance, resolve_cli_floor
-        from net_keepouts import attach
-        from protected_nets import read_snpc_for_pcb_data
-        from routing_config import GridRouteConfig
-        import routing_defaults as RD
-        self.pcb, self.board, self.size, self.drill, self.done, self.laid, self.pours = pcb, board, size, drill, done, [], None
-        self.config = GridRouteConfig(
-            clearance=own_rule_floor('clearance') or board_default_netclass_clearance(board) or RD.CLEARANCE, via_size=size, via_drill=drill, grid_step=GRID_MM,
-            layers=list(pcb.board_info.copper_layers), board_edge_clearance=done.edge,
-            hole_to_hole_clearance=resolve_cli_floor(board, 'hole_to_hole', None, RD.HOLE_TO_HOLE_CLEARANCE, '--hole-to-hole-clearance'))
-        install_layer_clearances(self.config, None, board, pcb, net_keepouts=True)
-        attach(pcb, getattr(getattr(self.config, 'rules', None), 'net_keepouts', None))
-        self.off_pads = max(read_snpc_for_pcb_data(pcb, board), self.config.clearance)
-
-    def _poured(self, net_id, layers):
-        """what KiCad fills on LAYERS of the pours of NET_ID, where anything of the net stands on it; empty without KiCad"""
-        from shapely.geometry import MultiPoint, Polygon
-        from shapely.ops import unary_union
-        from fix_kicad_drc_settings import connection_width_floor
-        from geometry_utils import via_on_layer
-        from paste_apertures import pad_on_copper_side
-        from pour_guard import PourSplitCheck, fill_islands
-        name, out = self.pcb.nets[net_id].name, []
-        fills, source, _why = fill_islands(self.pcb, {(name, l): [] for l in layers})
-        if source != 'zone_outlines':
-            for (_n, l), polys in fills.items():
-                stands = MultiPoint([(v.x, v.y) for v in self.pcb.vias if v.net_id == net_id and via_on_layer(v, l)]
-                                    + [(p.global_x, p.global_y) for p in self.pcb.pads_by_net.get(net_id, ()) if pad_on_copper_side(p, l)])
-                out += [g for g in (Polygon(p).buffer(0) for p in polys if len(p) > 2) if g.intersects(stands)]
-            if self.pours is None:
-                c = self.config
-                self.pours = PourSplitCheck(self.pcb, lambda n, l: c.layer_clearance(l, c.obstacle_clearance(n)), web=connection_width_floor(self.pcb))
-        return unary_union(out)
-
-    def _leaves_whole(self, net_id, layer, x, y):
-        """may a via stand here for the other nets' pours on the layers but LAYER? One that may is there for the next"""
-        from kicad_parser import Segment
-        dots = [Segment(x, y, x, y, self.size, l, net_id) for l in self.config.layers if l != layer]
-        if any(self.pours.squeezed(net_id, d.layer, self.size, [], [d]) for d in dots):
-            return False
-        for d in dots:
-            self.pours.commit(net_id, [], [d])
-        return True
+        super().__init__(pcb, board, size, drill, done.edge, done.classes)
+        self.done, self.laid = done, []
 
     def beside(self, net_id, layer, pads):
         """([outline] that takes in the vias beside PADS, the shapes one patch of NET_ID on LAYER joins; how many of them are
         laid now): each at the pad with the most of its copper to a via, on the side nearest the middle of the patch"""
-        import numpy as np
-        import shapely
         from shapely.geometry import LineString, Point
         from shapely.ops import nearest_points, unary_union
-        import rules_said
-        from kicad_dru import install_track_clearances
-        from kicad_parser import Via, pour_zones
-        from net_keepouts import via_site_filter
-        from plane_obstacle_builder import build_via_obstacle_map
-        from routing_config import GridCoord
+        from kicad_parser import pour_zones
         layers = {z.layer for z in pour_zones(self.pcb.zones) if z.net_id == net_id}       # (none on LAYER: no patch then)
         done, size, out = self.done, self.size, []
         pitch = size + 2 * max(done.clearance, self.config.clearance, done.classes.get(net_id, 0.0)) + done.width
@@ -420,17 +366,8 @@ class _Vias:
         room = whole.buffer(pitch).intersection(ground.buffer(-size / 2))
         if want <= 0 or room.is_empty:
             return out, 0
-        if done.classes:
-            self.config.set_net_clearances(done.classes, [net_id])
-        with rules_said.quietly():
-            install_track_clearances(self.config, None, self.board, self.pcb, routed_net_ids=[net_id])
-        sites = build_via_obstacle_map(self.pcb, self.config, net_id, verbose=False, same_net_pad_clearance=self.off_pads, keepout_track_cells=False)
-        allowed, cell = via_site_filter(self.pcb, net_id, size, grid_step=GRID_MM, via_drill=self.drill), GridCoord(GRID_MM).to_grid
-        steps = lambda a, b: np.arange(round(a / GRID_MM), round(b / GRID_MM) + 1) * GRID_MM      # noqa: E731
-        x0, y0, x1, y1 = room.bounds
-        xs, ys = (v[shapely.contains_xy(room, *g)] for g in [np.meshgrid(steps(x0, x1), steps(y0, y1))] for v in g)
-        free = [(float(x), float(y)) for x, y in zip(xs, ys) if not sites.is_via_blocked(*cell(x, y)) and (allowed is None or allowed(x, y))]
-        poured = self._poured(net_id, layers).buffer(-size / 2) if free else room
+        free = self.free(net_id, room, self.off_pads)
+        poured = self.poured(net_id, layers).buffer(-size / 2) if free else room
         at_pad, middle = [[] for _p in pads], whole.envelope.centroid
         for x, y in free:
             at = Point(x, y)
@@ -444,13 +381,12 @@ class _Vias:
             if min((math.hypot(x - a, y - b) for a, b in vias), default=pitch) < pitch - 1e-6:
                 continue
             got = take(x, y, size / 2)
-            if got and self._leaves_whole(net_id, layer, x, y):
+            if got and self.leaves_whole(net_id, layer, x, y):
                 has[k] += 1
                 laid += 1
                 out.append(got[1])
                 vias.append((x, y))
-                self.pcb.vias.append(Via(x=x, y=y, size=size, drill=self.drill, layers=['F.Cu', 'B.Cu'], net_id=net_id, free=True))
-                self.laid.append(self.pcb.vias[-1])
+                self.laid.append(self.lay(net_id, x, y))
         return out, laid
 
 

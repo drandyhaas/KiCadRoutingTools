@@ -3685,7 +3685,18 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    clearance, or a cut-out of the zone). It cannot tell the antenna end of a
    radio module without a rule area from any other part's free end: it names the
    module (`NOTE: U1 is a radio by its description; ...`), and you draw a rule area
-   there.
+   there. **Then the last vias** (`pad_vias.py`), with every pour there: a route step
+   joins a pad to its pour by one via, whatever the pad carries. The exposed pad of a
+   chip and the tab of a transistor get the grid their size asks for
+   ([Thermal via arrays](route-plane.md)), as far as places are left, also where the
+   part stands on the side of the board's only pour and its heat goes into the one
+   poured last; and a supply's surface pad of 3 mm and more, at the coil of a strong
+   converter or the connector it comes in by, gets as many as together have the
+   copper of its length, eight at most. Each stands in the pad, where the router may
+   stand a via of the net, over what KiCad fills of its pour, and parts no other pour
+   (without a KiCad: none). Which pads get hot is read off the board's
+   [record](circuit-record.md) where an agent looked it up. The step names each pad
+   with what it had, got and should have.
 13. **The ground of the layers is tied** (`autoroute.tie_grounds`, `ground_ties.py`),
    on a board with ground on two layers and more, where a KiCad is installed: vias,
    no track and no pour. When the last pour is laid the layers' grounds are joined at
@@ -3934,7 +3945,7 @@ number above.
 | 9. the lengths matched | `py_router/match_lengths.py IN OUT [--given BOARD] [--tolerance PS] [--clearance MM]` | [Matched Lengths](matched-lengths.md#ways-to-run-it) |
 | 10. patches at converters | `py_router/switch_patches.py IN OUT [--at-least MM] [--via-size MM --via-drill MM] [--clearance MM]` | `--at-least` (default 0.3): lay a patch only where it is this wide at its neck. `--via-size` with `--via-drill`: vias from the patch behind a coil into its net's pours on other layers (needs KiCad; without them, none). `--clearance`: as in 8. |
 | 11. power tracks as wide as they fit | `py_router/route.py IN OUT --rails-only` | [The Finishing Step](power-nets.md#the-finishing-step-power-tracks-as-wide-as-they-fit) |
-| 12. ground on the other layers | `py_router/pour_last.py IN OUT --net GND` | `--net` (required): the ground net |
+| 12. ground on the other layers, and the last vias | `py_router/pour_last.py IN OUT --net GND [--via-size MM --via-drill MM]` | `--net` (required): the ground net; `--via-size` and `--via-drill`: lay the last vias, of this size (default: none) |
 | 13. the ground of the layers tied | `py_router/ground_ties.py IN OUT --via-size MM --via-drill MM [--pitch MM]` | `--via-size`, `--via-drill` (required). `--pitch` (default 20): no stretch of the ground farther than this from a tie; 0: no ties at loose ends |
 | the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad finds on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |
 
@@ -3950,7 +3961,7 @@ python3 py_router/route.py blocks.kicad_pcb supplied.kicad_pcb --nets VCORE +3V3
 
 Give that route step the sizes and `--layer-costs` of the chain's own. The other tools end
 in a line of their own too: `JSON_SUMMARY` with what was pulled straight, matched or patched (and
-each node left to its tracks, with why), `POUR_LAST` with the layers poured. `pour_last.py`
+each node left to its tracks, with why), `POUR_LAST` with the layers poured and the pads that got more vias. `pour_last.py`
 also names a radio module whose antenna end lies over the new ground, and each side of an
 isolation barrier that the ground was kept off, with the distance.
 

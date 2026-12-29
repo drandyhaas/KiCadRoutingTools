@@ -226,7 +226,7 @@ def main():
         ended = []
         ch = SimpleNamespace(cur=None, run=lambda kind, args, tag, hold=False, made=made: (made, None, None),
                              grade=lambda board, before=None, grade=grade: grade, end_step=lambda **kw: ended.append(kw))
-        got = AP.pour_ground(ch, {'grounds': ['GND']}, 'old', was)
+        got = AP.pour_ground(ch, {'grounds': ['GND'], 'via': 0.45, 'drill': 0.2}, 'old', was)
         check(f'11. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0

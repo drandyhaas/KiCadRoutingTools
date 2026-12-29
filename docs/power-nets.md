@@ -25,7 +25,7 @@ In a chain of your own each of these is a command:
 | On the finished board | A larger supply that ended in tracks gets an area of an inner layer, and its pads a via each into it (four and more layers) | `supply_blocks.py`, then `route.py` for those nets |
 | | A voltage converter gets patches of copper: between the chip and its coil, behind the coil, and at its input | `switch_patches.py` |
 | | The power tracks are drawn as wide as they fit | [`route.py --rails-only`](#the-finishing-step-power-tracks-as-wide-as-they-fit) |
-| Last | Ground is poured on every copper layer that has none | `pour_last.py --net GND` |
+| Last | Ground is poured on every copper layer that has none, and the pads that lead heat or a strong supply into a pour get more vias | `pour_last.py --net GND --via-size MM --via-drill MM` |
 | | The ground of the layers is tied with vias, [each where it gains something](route-plane.md#the-ground-of-the-layers-tied) | `ground_ties.py` |
 
 How each of the last steps works, and how to run it by itself:
