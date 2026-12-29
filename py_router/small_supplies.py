@@ -128,6 +128,9 @@ _FEEDBACK = re.compile(r'V?FB\d?|VSENSE|VOS')
 #: The output of a driver or an amplifier, by its pin: OUT, OUTA, OUT2, OUTPL, VOUT, AOUT1, OA1. (No DOUT, TXOUT, RFOUT: a signal's.)
 _OUT_PIN = re.compile(r'V?OUT(?:PUT)?_?[A-D]?_?[0-9]?[PNLR+\-]*|[A-D]_?OUT_?\d?|O[A-D]\d')
 
+#: The two gates of a power block, both transistors of a half bridge in one case (letters alone: T_{G} is TG).
+_TOP_GATE, _LOW_GATE = {'TG', 'GT', 'GH', 'HG', 'UG'}, {'BG', 'GB', 'GL', 'LG'}
+
 #: The types of a pin that drives its net.
 _DRIVES = {'output', 'power_out', 'tri_state', 'open_collector', 'open_emitter'}
 
@@ -139,7 +142,7 @@ class _Stands:
       'signal'  a larger resistor, one whose value cannot be read, an LED, a crystal, an antenna, a coaxial socket
       'battery' one, by its reference, its value or its package
       'plug'    a connector; a jack, which has a ground at its other end
-      'channel', 'gate'    a transistor's, one of an array too
+      'channel', 'gate'    a transistor's, one of an array too, and a power block's: on the line it drives it leads to a supply and to a ground
       'series'  a fuse, a bead, a coil, a current sensor by its pins (IP+ and IP-, or IN+ and IN- with two pads and more each)
       'link'    a diode, a jumper, a switch, a resistor of LINK_OHMS and less, a plug of two nets neither of which is a ground (what
                 enters at one leaves at the other: a switch on wires, a fuse in its holder)
@@ -213,6 +216,10 @@ class _Stands:
                 or len(self.nets_of[ref]) < 3 and a_coax_socket(ref, fp),
                 kinds={pin_function_name(p).rstrip('0123456789') for p in fp.pads} - {''}, through={p.net_id for q in through for p in q})
             it = self.parts[ref]
+            # (a driver, or a converter's chip, has gates' pins too, and more beside them than a supply, a ground and the line between)
+            word = lambda p: re.sub('[^A-Z]', '', pin_function_name(p))                                                           # noqa: E731
+            it.gates = {p.net_id for p in pads if word(p) in _TOP_GATE | _LOW_GATE}
+            it.block = len(self.nets_of[ref]) == 5 and all(any(word(p) in g for p in pads) for g in (_TOP_GATE, _LOW_GATE))
             it.bridge = role == 'diode' and len(self.nets_of[ref]) == 4 and ({'+', '-'} <= it.kinds or bool(_BRIDGE.search(words)))
         return self.parts[ref]
 
@@ -233,6 +240,8 @@ class _Stands:
             return 'link' if len(far) == 1 and i not in self.ground and not far <= self.ground else 'plug', far, here
         if len(far) > 1 and (_RELAY[0].match(ref) or _RELAY[1].search(words)):
             return 'relay', far, here
+        if part.block:
+            return 'gate' if i in part.gates else 'channel', far - part.gates, here
         # (one has a gate or a base: the protection diodes of two lines in one case are C1, C2, C3)
         if len(far) <= 2 and (role in ('transistor', 'npn/pnp transistor') or kinds & {'G', 'B'} and kinds <= _TRANSISTOR_PINS) or kinds in ({'G', 'D', 'S'}, {'B', 'C', 'E'}):
             name = lambda p: pin_function_name(p) or p.pad_number                                                               # noqa: E731
@@ -453,7 +462,7 @@ def _outputs(pcb, supplies, leave, legs, stands):
             return f"the current of {[q[0] for q in ways + chips] and (ways + chips)[0][0] or r['loads'][0]} runs on through {r['shunts'][0]}"
         if r['relays'] and not chips:
             return f"the coil or a contact of {r['relays'][0]}"
-        if loads and held and (not chips or up and down and len(up | down) > 1):
+        if loads and held and (not chips or up and down):
             return f"{loads[0]}, switched by {' and '.join(f'{q} to {name(ids)}' for q, ids in held[:2])}"
         # (two transistors that turn their back on each other stop a current both ways: a battery's, no signal's)
         if held and not chips and not r['signal'] and len({(q, j) for q, far, _end in ways for j in far}) == 2 and len(set().union(*(end for _q, _f, end in ways))) == 1:

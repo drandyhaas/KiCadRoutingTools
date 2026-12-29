@@ -14,7 +14,7 @@ through, by what stands on them.
    that has a terminal and a signal's pin is named as not sure;
    and what ONE PART OR THE NAME gives away: a battery's pole, a socket's supply pin, a large capacitor behind a terminal, a
    voltage at the head of a name (at its end it is the level of a signal);
-   and THE OUTPUTS OF POWER STAGES, which are no supplies: a half bridge, a transistor to ground before a plug, a relay's
+   and THE OUTPUTS OF POWER STAGES, which are no supplies: a half bridge, of two parts or of one, a transistor to ground before a plug, a relay's
    contact, a sense resistor, a plug whose lines are one chip's outputs, a driver's pin into a coil and what is behind it; but
    no line with a gate or a signal's pin on it, and none that a small capacitor couples on;
 2. each is a power net of the autorouter's plan, a rail at the width of a power track, a line between two parts and a load's
@@ -176,6 +176,14 @@ def rows():
          + chip(('PHASE', 'VS', 'passive'))),
         ('PHASE_2', 'output', 'a half bridge to ground over a shunt', fet('HI', 'PHASE_2', '+3V3') + fet('LO', 'ISENSE', 'PHASE_2') + bridge('J', 'PHASE_2', 'GND')
          + chip(('PHASE_2', 'SH', 'input'))),
+        ('PHASE_3', 'output', "both transistors of a half bridge in one case, a plug and the driver's own pin", part(ref('Q'), 'Package_SO:SOIC-8', 'synth', 20, 15, [
+            (str(k + 1), n, f, k % 4, k // 4, 0.5, 0.5) for k, (n, f) in enumerate((('PHASE_3', 'S1'), ('HI', 'G1'), ('GND', 'S2'), ('LO', 'G2'), ('PHASE_3', 'D2'), ('+3V3', 'D1')))])
+         + bridge('J', 'PHASE_3', 'GND') + chip(('PHASE_3', 'SH', 'input'))),
+        ('PHASE_4', 'output', 'a power block, which the library draws as a chip', part(ref('U'), 'synth:VSON_CLIP', 'synth', 20, 15, [
+            (str(k + 1), n, f, k % 4, k // 4, 0.5, 0.5) for k, (n, f) in enumerate((('HI', 'T_{G}'), ('+3V3', 'V_{IN}'), ('GND', 'P_{GND}'), ('LO', 'B_{G}'), ('PHASE_4', 'T_{GR}')))])
+         + bridge('J', 'PHASE_4', 'GND') + chip(('PHASE_4', 'SH', 'input'))),
+        ('PHASE_5', False, "a chip with gates' pins and more beside them: no block", chip(('PHASE_5', 'SH', 'passive'), ('HI', 'GH', 'output'), ('LO', 'GL', 'output'), ('+3V3', 'VIN', 'power_in'))
+         + bridge('J', 'PHASE_5', 'GND') + chip(('PHASE_5', 'SENSE', 'input'))),
         ('SINKS', 'output', 'a plug and a transistor to ground', bridge('J', 'SINKS', '+3V3') + fet('LO', 'GND', 'SINKS')),
         ('GUARDS', False, 'a plug, and two protection diodes in one case to ground', bridge('J', 'GUARDS', 'SDA') + part(ref('D'), 'Package_TO_SOT_SMD:SOT-23', 'synth', 20, 15, [
             ('1', 'GUARDS', 'C1', 0, 0, 0.5, 0.5), ('2', 'SDA', 'C2', 1, 0, 0.5, 0.5), ('3', 'GND', 'C3', 2, 0, 0.5, 0.5)])),

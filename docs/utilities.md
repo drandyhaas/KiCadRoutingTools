@@ -3969,8 +3969,9 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
   contact; the net behind a driver's coil; two transistors back to back; and the lines of a plug
   that has neither a ground nor a supply and is driven by one chip's outputs
   alone. No gate stands on it, a signal's pin only beside such a resistor or in
-  a half bridge, and no small capacitor leads from it to another part: that
-  couples a signal. Such an output, and a line in front of a supply that leads
+  a half bridge (of two transistors, of two in one case, or of a power block,
+  whose pins are two gates, a supply, a ground and the line between them), and
+  no small capacitor leads from it to another part: that couples a signal. Such an output, and a line in front of a supply that leads
   from one part to another, is routed half as wide as the pads it joins
   (`power_widths`), what designers draw: the last step gives it the rest where
   there is room.
