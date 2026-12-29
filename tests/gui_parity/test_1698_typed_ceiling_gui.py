@@ -13,12 +13,12 @@ Run with plain python3; it re-execs into KiCad's. Seconds, no routing.
 """
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
+
 REPO = Path(__file__).resolve().parents[2]
 for sub in ('', 'py_router', 'py_tools', 'py_placer'):
     sys.path.insert(0, str(REPO / sub))
@@ -33,27 +33,15 @@ def check(name, ok, detail=''):
         FAILS.append(name)
 
 
-def reexec():
-    from kicad_locate import kicad_python_candidates
-    for py in kicad_python_candidates():
-        if py != sys.executable and os.path.exists(py) and subprocess.run(
-                [py, '-c', 'import pcbnew, wx'], capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([py, '-X', 'utf8', os.path.abspath(__file__)]).returncode)
-    print('NOT RUN: no python with pcbnew + wx found')
-    sys.exit(2)
-
-
 class Event:
     def Skip(self):
         pass
 
 
 def main():
-    try:
-        import pcbnew
-        import wx
-    except ImportError:
-        reexec()
+    under_kicad(__file__, missing=2)
+    import pcbnew
+    import wx
     from copy_board import copy_board
     from kicad_parser import build_pcb_data_from_board
     from kicad_routing_plugin import gui_utils, swig_gui

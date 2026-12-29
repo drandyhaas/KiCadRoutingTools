@@ -35,26 +35,14 @@ Needs KiCad's pcbnew; exits 2 (NOT a pass) when none is found.
 
     python3 tests/gui_parity/test_2104_copper_text_gui.py
 """
-import glob
 import os
-import subprocess
 import sys
 import tempfile
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]    # main() orders its own sys.path below
 
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
 FAILS = []
 
 BOARD = os.path.join(REPO, 'kicad_files', 'qfn_csi_underpad_diff.kicad_pcb')
@@ -88,17 +76,6 @@ TEXTS.update(PART)
 
 def _uuid(k):
     return '0c0ffee0-0000-4000-8000-0000000021' + k
-
-
-def _reexec():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew'], capture_output=True).returncode == 0:
-            argv = [cand, '-X', 'utf8', os.path.abspath(__file__)] + sys.argv[1:]
-            sys.exit(subprocess.run(argv).returncode)
-    print("NOT RUN: no python with pcbnew found (exit 2, not a pass)")
-    sys.exit(2)
 
 
 def check(name, cond, detail=''):
@@ -165,11 +142,7 @@ def _apply_arm(p_in, tab, box):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx  # noqa: F401
-    except ImportError:
-        _reexec()
+    under_kicad(__file__, missing=2)
     import pcbnew
     import wx
     sys.path.insert(0, REPO)

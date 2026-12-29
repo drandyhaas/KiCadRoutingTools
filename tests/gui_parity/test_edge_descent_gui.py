@@ -20,7 +20,8 @@ import subprocess
 import sys
 import tempfile
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 for _sub in (REPO, os.path.join(REPO, 'py_router'), os.path.join(REPO, 'py_tools'), os.path.join(REPO, 'tests'),
@@ -45,14 +46,8 @@ def asks_and_rules(board):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx
-    except ImportError as exc:
-        from headless_plan import reexec_into_kicad
-        reexec_into_kicad(__file__)
-        print(f'ERROR: KiCad Python with wx + pcbnew is required: {exc}')
-        return 2
+    under_kicad(__file__, missing=2)
+    import wx
     app = wx.App(False)
     wx.Log.SetActiveTarget(wx.LogStderr())
     assert app is not None

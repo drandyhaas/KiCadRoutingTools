@@ -22,11 +22,11 @@ Run it the same way as its siblings -- it re-execs into KiCad's python itself:
     python3 tests/gui_parity/test_group_scope_parity.py
 """
 
-import glob
 import importlib.util
 import os
-import subprocess
 import sys
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO)
@@ -38,39 +38,9 @@ sys.path.insert(0, REPO)
 # which is why a permanently red gate went unnoticed.
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 sys.path.insert(0, os.path.join(REPO, 'py_placer'))  # placement split
-# Newest KiCad first by NUMERIC version: a plain string sort puts KiCad\9.0
-# above KiCad\10.0, so a box with both ran this under 9.0.
-from kicad_locate import path_version_key  # noqa: E402
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\\Program Files\\KiCad\\bin\\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
 
 BOARD = os.path.join(REPO, "kicad_files", "rp2350_fpga_eensy_prePlane.kicad_pcb")
 BLOCK = "sheet:558c3023"
-
-
-def _reexec_into_kicad():
-    """ai_plan imports wx at module scope, so this gate needs KiCad's python.
-    Re-exec rather than skip -- a gate that quietly skips is a gate that never
-    runs (CLAUDE.md records six consecutive sessions of exactly that)."""
-    try:
-        import wx  # noqa: F401
-        return
-    except ImportError:
-        pass
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import wx, pcbnew'],
-                          capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print("ERROR: no python with wx+pcbnew found -- cannot check GUI resolution")
-    sys.exit(2)
 
 
 def _load_ai_plan():
@@ -85,7 +55,7 @@ def _load_ai_plan():
 
 
 def main():
-    _reexec_into_kicad()
+    under_kicad(__file__, missing=2)
     from group_routing import block_net_names, block_refs
     from kicad_parser import parse_kicad_pcb
     from placement.groups import parse_sources

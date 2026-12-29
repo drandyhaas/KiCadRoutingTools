@@ -27,30 +27,13 @@ import subprocess
 import sys
 import tempfile
 
+from under_kicad import under_kicad
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 sys.path.insert(0, os.path.join(REPO, 'tests'))
 FAILS = []
-
-
-def _reexec_into_kicad():
-    """Run this gate under KiCad's own python (pcbnew + wx), found the way
-    the other gates find it (`kicad_exact_fill.kicad_python_candidates`);
-    exit 77 when there is none."""
-    from kicad_exact_fill import kicad_python_candidates
-    for cand in kicad_python_candidates():
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'],
-                          capture_output=True).returncode == 0:
-            argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-            if os.name == 'nt':
-                # os.execv re-splits argv on spaces on Windows ("Program Files")
-                sys.exit(subprocess.run(argv).returncode)
-            os.execv(cand, argv)
-    print("SKIP: needs KiCad's python (pcbnew + wx); none found")
-    sys.exit(77)
 
 
 def ok(cond, msg):
@@ -86,11 +69,7 @@ def copper(path):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx      # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__)
     import test_dru_courtyard_rule_routing as synth
     py = [sys.executable, '-X', 'utf8']
     with tempfile.TemporaryDirectory() as td:

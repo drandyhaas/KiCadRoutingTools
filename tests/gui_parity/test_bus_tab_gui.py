@@ -27,7 +27,6 @@ exits 77 with a SKIP: reason when either is missing -- never 0.
 
     python3 tests/gui_parity/test_bus_tab_gui.py [--keep DIR] [--python PY]
 """
-import glob
 import json
 import os
 import shutil
@@ -36,17 +35,9 @@ import sys
 import tempfile
 import time
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"), key=path_version_key, reverse=True),
-]
 SCRIPT = os.path.join(REPO, 'awx', 'route_bus.py')
 SIZES = ['--clearance-ceiling', '0.1', '--track-width', '0.1', '--via-size', '0.35', '--via-drill', '0.15']
 RUN_TIMEOUT = 1800
@@ -57,16 +48,6 @@ def check(name, ok, detail=''):
     print(f"  {'PASS' if ok else 'FAIL'}: {name}" + (f" -- {detail}" if detail and not ok else ''), flush=True)
     if not ok:
         FAILS.append(name)
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'], capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)] + sys.argv[1:]).returncode)
-    print("SKIP: no python with pcbnew + wx found (this gate needs KiCad's)")
-    sys.exit(77)
 
 
 def _arg(flag):
@@ -163,11 +144,7 @@ def protected(board):
 
 
 def main():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__)
     import pcbnew
     import wx
     sys.path[:0] = [REPO, os.path.join(REPO, 'py_router'), os.path.join(REPO, 'tests', 'gui_parity')]

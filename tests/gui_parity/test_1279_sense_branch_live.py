@@ -43,28 +43,15 @@ because run_all.py collects only tests/test_*.py.
 
     python3 -X utf8 tests/gui_parity/test_1279_sense_branch_live.py
 """
-import glob
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import traceback
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from under_kicad import under_kicad
 
-# Newest KiCad first by NUMERIC version: a plain string sort puts KiCad\9.0
-# above KiCad\10.0, so a box with both ran this under 9.0.
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]    # this file orders its own sys.path further down
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 FIXTURE = os.path.join(REPO, 'tests', 'fixtures', 'sense_branch', 'sense_star.kicad_pcb')
 PRO = FIXTURE[:-len('.kicad_pcb')] + '.kicad_pro'
@@ -103,21 +90,6 @@ def check(cond, what, detail=''):
     else:
         print('  FAIL  %s%s' % (what, ('  -- ' + str(detail)[:600]) if detail else ''))
         FAILURES.append(what)
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'],
-                          capture_output=True).returncode == 0:
-            argv = [cand, '-X', 'utf8', os.path.abspath(__file__)] + sys.argv[1:]
-            if os.name == 'nt':
-                # os.execv re-splits argv on spaces through the CRT on Windows.
-                sys.exit(subprocess.run(argv).returncode)
-            os.execv(cand, argv)
-    print("SKIP: no python with pcbnew + wx found")
-    sys.exit(77)
 
 
 def _board_text(group=True):
@@ -371,11 +343,7 @@ ARMS = [sync_matches_a_fresh_build, group_drawn_or_removed_in_session,
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__)
 
     import pcbnew
     import wx

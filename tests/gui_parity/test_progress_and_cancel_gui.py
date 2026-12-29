@@ -19,7 +19,7 @@ paint them (a 50 ms timer, which fires only while the window lives).
 The limits are shares of the whole run's own time (with a floor of seconds), so a loaded machine moves them along.
 
 Needs KiCad's python (pcbnew + wx): launched under any other, it re-execs into KiCad's
-(`headless_plan.reexec_into_kicad`), and exits 77 only when there is none.
+(`under_kicad`), and exits 77 only when there is none.
 
     python3 tests/gui_parity/test_progress_and_cancel_gui.py
 """
@@ -33,7 +33,8 @@ import tempfile
 import threading
 import time
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [REPO, os.path.join(REPO, 'py_router'), HERE]
@@ -80,14 +81,9 @@ class Seen:
 
 
 def main():
-    try:
-        import pcbnew
-        import wx
-    except Exception as e:                                     # noqa: BLE001
-        from headless_plan import reexec_into_kicad
-        reexec_into_kicad(__file__)
-        print(f"SKIP: needs KiCad's python (pcbnew + wx), and none was found: {e}")
-        return 77
+    under_kicad(__file__)
+    import pcbnew
+    import wx
     from wx_pump import run_until
     from kicad_parser import build_pcb_data_from_board
     from kicad_routing_plugin import swig_gui

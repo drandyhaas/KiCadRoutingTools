@@ -38,7 +38,8 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 for _sub in ('', 'py_router', 'py_tools'):
     sys.path.insert(0, os.path.join(REPO, _sub))
@@ -156,14 +157,8 @@ def gui_vias(board_path, params, controls):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx
-    except ImportError as exc:
-        from headless_plan import reexec_into_kicad
-        reexec_into_kicad(__file__)
-        print(f'ERROR: KiCad Python with wx + pcbnew is required: {exc}')
-        return 2
+    under_kicad(__file__, missing=2)
+    import wx
     app = wx.App(False)
     wx.Log.SetActiveTarget(wx.LogStderr())
     assert app is not None

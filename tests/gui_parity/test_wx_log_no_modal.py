@@ -24,6 +24,8 @@ import re
 import subprocess
 import sys
 
+from under_kicad import under_kicad
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
@@ -82,16 +84,7 @@ def without_target():
 
 
 def main():
-    try:
-        import wx  # noqa: F401
-    except ImportError:
-        from kicad_locate import kicad_python_candidates
-        for py in kicad_python_candidates():
-            if py != sys.executable and os.path.exists(py) and subprocess.run(
-                    [py, '-c', 'import wx'], capture_output=True).returncode == 0:
-                sys.exit(subprocess.run([py, '-X', 'utf8', os.path.abspath(__file__)]).returncode)
-        print('NOT RUN: no python with wx found')
-        sys.exit(2)
+    under_kicad(__file__, 'wx', missing=2)
     ended, err = child('after')
     check('set after the app: the process ends', ended)
     check('...and the error is on stderr', MARK in err, err[-200:])

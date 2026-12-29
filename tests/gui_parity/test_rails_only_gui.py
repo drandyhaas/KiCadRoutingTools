@@ -12,7 +12,7 @@ The GUI leg is a plan of one step, `rails_only`, through the REAL headless dialo
 from it, and every other net's copper as it was.
 
 Needs KiCad's python (pcbnew + wx): launched under any other, it re-execs into KiCad's
-(`headless_plan.reexec_into_kicad`), and exits 77 only when there is none.
+(`under_kicad`), and exits 77 only when there is none.
 
     python3 tests/gui_parity/test_rails_only_gui.py
 """
@@ -24,6 +24,8 @@ import re
 import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -89,14 +91,8 @@ def tracks(path):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx      # noqa: F401
-    except Exception as e:                                     # noqa: BLE001
-        from headless_plan import reexec_into_kicad
-        reexec_into_kicad(__file__)
-        print(f"SKIP: needs KiCad's python (pcbnew + wx), and none was found: {e}")
-        return 77
+    under_kicad(__file__)
+    import pcbnew
     py = [sys.executable, '-X', 'utf8']
     with tempfile.TemporaryDirectory() as td:
         src, cli, gui, plan = (os.path.join(td, n) for n in ('in.kicad_pcb', 'cli.kicad_pcb', 'gui.kicad_pcb', 'p.json'))

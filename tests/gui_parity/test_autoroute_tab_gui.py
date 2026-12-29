@@ -49,7 +49,6 @@ alone, run or not, is test_autoroute_tab_bus_progress.py's.
 --apply-check skips the runs: it applies a CLI output to its input loaded as
 the live board and compares as above, for a board too slow to run twice.
 """
-import glob
 import json
 import os
 import subprocess
@@ -57,19 +56,9 @@ import sys
 import tempfile
 from collections import Counter
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/"
-    "Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-            key=path_version_key, reverse=True),
-]
 BOARD = os.path.join(REPO, 'kicad_files', 'splitflap_driver.kicad_pcb')
 RUN_TIMEOUT = 3600
 FAILS = []
@@ -81,18 +70,6 @@ def check(name, ok, detail=''):
           flush=True)
     if not ok:
         FAILS.append(name)
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        r = subprocess.run([cand, '-c', 'import pcbnew, wx'], capture_output=True)
-        if r.returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print("SKIP: no python with pcbnew + wx found (this gate needs KiCad's)")
-    sys.exit(77)
 
 
 # ------------------------------------------------------------------ grading
@@ -654,11 +631,7 @@ def _verdict(tmp):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__)
     keep = None
     if '--keep' in sys.argv:
         keep = os.path.abspath(sys.argv[sys.argv.index('--keep') + 1])

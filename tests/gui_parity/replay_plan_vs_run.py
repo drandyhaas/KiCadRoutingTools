@@ -140,11 +140,6 @@ needs kicad-cli for the shared core and degrades to check_drc-only without it.
 import os
 import sys
 
-# wx debug builds assert on about_tab's wxEXPAND|wxALIGN_* sizer flags, which is
-# harmless in the real plugin but fatal when constructing the dialog headless.
-# Must be set before wx is imported (and before the re-exec, so the child sees it).
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
-
 import argparse
 import glob
 import json
@@ -154,42 +149,13 @@ import subprocess
 import time
 from collections import Counter, defaultdict
 
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STRESS_TESTS = os.path.join(REPO, 'tests', 'stress')
 for _p in (REPO, STRESS_TESTS):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-
-# Every versioned install, newest first by NUMERIC version (a string sort
-# puts KiCad\9.0 above KiCad\10.0).
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]    # this file orders its own sys.path further down
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\\Program Files\\KiCad\\bin\\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
-
-
-def _reexec_into_kicad():
-    """Re-exec into a python that has pcbnew (the plugin needs it and wx)."""
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'],
-                          capture_output=True).returncode == 0:
-            argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-            if os.name == 'nt':
-                # os.execv re-splits argv on spaces on Windows, and the
-                # interpreter lives under "Program Files".
-                sys.exit(subprocess.run(argv).returncode)
-            os.execv(cand, argv)
-    print("ERROR: no python with pcbnew+wx found (KiCad's bundled python).",
-          file=sys.stderr)
-    sys.exit(3)
 
 
 # --------------------------------------------------------------- run resolution
@@ -1077,9 +1043,5 @@ def main():
 
 
 if __name__ == '__main__':
-    try:
-        import pcbnew  # noqa: F401
-        import wx  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, missing=3)
     sys.exit(main())

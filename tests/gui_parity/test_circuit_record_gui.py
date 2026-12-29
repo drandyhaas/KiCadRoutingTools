@@ -22,6 +22,8 @@ import sys
 import tempfile
 import types
 
+from under_kicad import under_kicad
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [REPO, os.path.join(REPO, 'py_router'), os.path.join(REPO, 'tests')]
@@ -83,10 +85,7 @@ def case(which, td):
 
 
 def main():
-    if not headless_plan.have_kicad_python():
-        headless_plan.reexec_into_kicad(__file__)
-        print('ERROR: no python with pcbnew+wx found; this gate does not self-skip')
-        return 2
+    under_kicad(__file__, missing=2)
     if len(sys.argv) > 1:
         with tempfile.TemporaryDirectory() as td:
             code = case(sys.argv[1], td)

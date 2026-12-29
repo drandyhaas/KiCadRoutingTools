@@ -31,47 +31,22 @@ Needs wx; re-execs into KiCad's python.
 """
 
 import os
-import subprocess
 import sys
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.dirname(REPO))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))  # #522 layout
 sys.path.insert(0, os.path.join(REPO, 'py_tools'))
 
-# Shared with the engine (#647): versioned Windows layouts, sorted by NUMERIC
-# version (the local `sorted(..., reverse=True)` this replaced put "9.0" above
-# "10.0"). The loop below still verifies wx+pcbnew itself.
-from kicad_exact_fill import kicad_python_candidates  # noqa: E402
-
-KICAD_PYTHONS = kicad_python_candidates()
-
 FLOORS = ('track_width', 'clearance', 'via_size', 'via_drill',
           'hole_to_hole_clearance')
 
 
-def _reexec():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-        return
-    except ImportError:
-        pass
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import wx, pcbnew'],
-                          capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print("ERROR: no python with wx+pcbnew found")
-    sys.exit(2)
-
-
 def main():
-    _reexec()
+    under_kicad(__file__, missing=2)
     import pcbnew
     import wx
 

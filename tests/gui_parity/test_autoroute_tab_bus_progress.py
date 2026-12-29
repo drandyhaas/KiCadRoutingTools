@@ -16,25 +16,15 @@ step's row runs, the way route_bus writes it. Nothing routes, so it needs no OR-
 
 Needs KiCad python (wx); re-execs into it like its siblings, and exits 77 with a SKIP: reason when there is none.
 """
-import glob
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"), key=path_version_key, reverse=True),
-]
 FAILS = []
 
 
@@ -42,16 +32,6 @@ def check(name, ok, detail=''):
     print(f"  {'PASS' if ok else 'FAIL'}: {name}" + (f" -- {detail}" if detail and not ok else ''), flush=True)
     if not ok:
         FAILS.append(name)
-
-
-def _reexec():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import wx'], capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)] + sys.argv[1:]).returncode)
-    print("SKIP: no python with wx found (this gate needs KiCad's)")
-    sys.exit(77)
 
 
 def ev(t, stage, kind, group=None, bus=None, **kw):
@@ -84,11 +64,8 @@ def step_events(t0):
 
 
 def main():
-    try:
-        import wx
-    except ImportError:
-        _reexec()
-        return
+    under_kicad(__file__, 'wx')
+    import wx
     sys.path.insert(0, REPO)
     from kicad_routing_plugin.autoroute_gui import AutorouteTab
     app = wx.App(False)  # noqa: F841

@@ -18,7 +18,8 @@ import os
 import sys
 import tempfile
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 BOARD = os.path.join(REPO, 'kicad_files', 'splitflap_driver.kicad_pcb')
@@ -69,17 +70,9 @@ def applied(path, tab, box):
 
 
 def main():
-    try:
-        import pcbnew
-        import wx
-    except ImportError:
-        import subprocess
-        from kicad_exact_fill import find_kicad_python
-        kpy = find_kicad_python()
-        if kpy is None or os.path.realpath(kpy) == os.path.realpath(sys.executable):
-            print('SKIP: no python with pcbnew found')
-            return 77
-        return subprocess.run([kpy, '-X', 'utf8', os.path.abspath(__file__)]).returncode
+    under_kicad(__file__)
+    import pcbnew
+    import wx
     for p in ('', 'py_placer', 'py_tools'):
         sys.path.insert(0, os.path.join(REPO, p))
     from kicad_writer import add_teardrops_to_pads, add_teardrops_to_vias

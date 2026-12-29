@@ -24,13 +24,13 @@ there is none.
     python3 tests/gui_parity/test_connectivity_check_reentry.py
 """
 import os
-import subprocess
 import sys
 import types
 
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
-SKIP_EXIT = 77
 FAILS = []
 
 
@@ -41,26 +41,8 @@ def check(name, cond, detail=''):
           + (f'  {detail}' if detail else ''))
 
 
-def _reexec_into_kicad():
-    sys.path.insert(0, os.path.join(REPO, 'py_router'))
-    from kicad_locate import kicad_python_candidates
-    for cand in kicad_python_candidates():
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'],
-                          capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print(f"SKIP: no python with pcbnew+wx found (exit {SKIP_EXIT}, not a pass)")
-    sys.exit(SKIP_EXIT)
-
-
 def main():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__)
     import wx
     for p in (os.path.join(REPO, 'py_tools'), os.path.join(REPO, 'py_router'), REPO):
         sys.path.insert(0, p)

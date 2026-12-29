@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 
+from under_kicad import under_kicad
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 FAILURES = []
@@ -24,16 +26,7 @@ def check(cond, what, detail=''):
 
 
 def main():
-    try:
-        import wx  # noqa: F401
-    except ImportError:
-        import subprocess
-        from kicad_exact_fill import find_kicad_python
-        kpy = find_kicad_python()
-        if kpy is None or os.path.realpath(kpy) == os.path.realpath(sys.executable):
-            print('SKIP: no python with wx found')
-            return 77
-        return subprocess.run([kpy, '-X', 'utf8', os.path.abspath(__file__)]).returncode
+    under_kicad(__file__, 'wx')
     for p in ('', 'py_placer', 'py_tools'):
         sys.path.insert(0, os.path.join(REPO, p))
     from kicad_routing_plugin.autoroute_gui import _prune_workdirs

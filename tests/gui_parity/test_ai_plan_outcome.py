@@ -5,22 +5,18 @@ gate exits 2 when there is none. No agent CLI runs and no board is modified.
 CLI discovery and the notification dialog are stubbed; backend stream parsing,
 plan validation, installation, completion and wx controls are real.
 """
-import os
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from under_kicad import under_kicad
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
 
 sys.path.insert(0, str(ROOT / 'py_router'))
-from headless_plan import have_kicad_python, reexec_into_kicad  # noqa: E402
-if not have_kicad_python():
-    reexec_into_kicad(__file__)
-    print('ERROR: no python with pcbnew + wx found; this gate does not self-skip.')
-    sys.exit(2)
+under_kicad(__file__, missing=2)
 
 import wx  # noqa: E402
 from kicad_routing_plugin.ai_backend import BACKENDS

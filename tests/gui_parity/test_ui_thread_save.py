@@ -21,33 +21,12 @@ import tempfile
 import threading
 import time
 
+from under_kicad import under_kicad
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
-
-def _reexec_into_kicad_python():
-    if os.environ.get("_UI_THREAD_TEST_REEXEC"):
-        return
-    try:
-        import pcbnew, wx  # noqa: F401
-        return
-    except Exception:
-        pass
-    cands = [
-        "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/"
-        "Versions/Current/bin/python3",
-        "/usr/bin/python3",
-        r"C:\Program Files\KiCad\9.0\bin\python.exe",
-    ]
-    for c in cands:
-        if os.path.isfile(c):
-            os.environ["_UI_THREAD_TEST_REEXEC"] = "1"
-            os.execv(c, [c, os.path.abspath(__file__)] + sys.argv[1:])
-    print("SKIP: no python with pcbnew + wx found")
-    raise SystemExit(77)
-
-
-_reexec_into_kicad_python()
+under_kicad(__file__)
 sys.path.insert(0, os.path.join(ROOT, "py_router"))
 
 import pcbnew  # noqa: E402

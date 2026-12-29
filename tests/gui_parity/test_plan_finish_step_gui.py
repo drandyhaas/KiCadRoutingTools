@@ -21,7 +21,8 @@ import sys
 import tempfile
 from collections import Counter
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [ROOT, os.path.join(ROOT, 'py_router'), HERE]
@@ -47,17 +48,7 @@ def copper(path):
 
 
 def main():
-    try:
-        import pcbnew                                           # noqa: F401
-        import wx                                               # noqa: F401
-    except ImportError:
-        from test_autoroute_tab_gui import KICAD_PYTHONS
-        for cand in KICAD_PYTHONS:
-            if cand != sys.executable and os.path.exists(cand) and not subprocess.run(
-                    [cand, '-c', 'import pcbnew, wx'], capture_output=True).returncode:
-                sys.exit(subprocess.run([cand, os.path.abspath(__file__)]).returncode)
-        print("SKIP: no python with pcbnew + wx found (this gate needs KiCad's)")
-        sys.exit(77)
+    under_kicad(__file__)
     from copy_board import copy_board
     from headless_plan import run_plan
     tmp = tempfile.mkdtemp(prefix='krt_finish_step_')

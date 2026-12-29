@@ -44,45 +44,21 @@ is the one the tool itself makes, ``tool_records.save_board``, over the real
 project, and the board's copy is what the readers find.
 """
 import contextlib
-import glob
 import io
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]
-KICAD_PYTHONS = [
-    '/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/'
-    'Versions/Current/bin/python3',
-    '/usr/bin/python3',
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-            key=path_version_key, reverse=True),
-]
 DECLARING = os.path.join(REPO, 'kicad_files', 'flat_hierarchy.kicad_pcb')
 PROJECTLESS = os.path.join(REPO, 'kicad_files', 'splitflap_driver.kicad_pcb')
 STEP = {'clearance': 0.15, 'track_width': 0.15, 'via_size': 0.4, 'via_drill': 0.2}
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'],
-                          capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print("ERROR: no python with pcbnew + wx found; this gate does not "
-          "self-skip, because a gate that exits 0 without running reports "
-          "everything it guards as checked.")
-    sys.exit(2)
 
 
 def _quiet(fn, *a, **k):
@@ -91,12 +67,7 @@ def _quiet(fn, *a, **k):
 
 
 def main():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
-    os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+    under_kicad(__file__, missing=2)
     import wx
     sys.path.insert(0, REPO)
     for sub in ('py_router', 'py_placer', 'py_tools'):

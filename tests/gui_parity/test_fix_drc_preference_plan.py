@@ -28,50 +28,20 @@ intercept could not write into the repository.
 Run: python3 tests/gui_parity/test_fix_drc_preference_plan.py
 (re-execs into KiCad's bundled python automatically, like its siblings)
 """
-import glob
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]
-KICAD_PYTHONS = [
-    '/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/'
-    'Versions/Current/bin/python3',
-    '/usr/bin/python3',
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-            key=path_version_key, reverse=True),
-]
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'],
-                          capture_output=True).returncode == 0:
-            argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-            if os.name == 'nt':
-                sys.exit(subprocess.run(argv).returncode)
-            os.execv(cand, argv)
-    print("SKIP: no python with pcbnew+wx found")
-    sys.exit(77)
-
 
 def main():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__)
 
-    os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
     import wx
     import pcbnew
     for p in (REPO, os.path.join(REPO, 'py_router'),

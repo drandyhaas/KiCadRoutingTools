@@ -18,9 +18,10 @@ Exits 77 without KiCad's python.
 """
 import json
 import os
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,25 +37,9 @@ def ok(cond, label, got=''):
         FAILS.append(label)
 
 
-def _reexec_into_kicad(why):
-    from kicad_locate import kicad_python_candidates
-    here = os.path.realpath(sys.executable)
-    for cand in kicad_python_candidates():
-        if not os.path.exists(cand) or os.path.realpath(cand) == here:
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'], capture_output=True).returncode == 0:
-            print(f"(re-running under KiCad's python: {cand})", flush=True)
-            return subprocess.run([cand, os.path.abspath(__file__)] + sys.argv[1:]).returncode
-    print(f"SKIP: needs KiCad's python (pcbnew + wx), and none was found: {why}")
-    return 77
-
-
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx
-    except Exception as e:                                     # noqa: BLE001
-        return _reexec_into_kicad(e)
+    under_kicad(__file__)
+    import wx
     app = wx.App(False)                                        # noqa: F841 (kept while the windows live)
     wx.Log.SetActiveTarget(wx.LogStderr())
     from kicad_parser import parse_kicad_pcb

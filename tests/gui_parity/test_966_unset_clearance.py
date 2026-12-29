@@ -8,29 +8,22 @@ written geometry, DRC and connectivity evidence accompanies the issue report.
 Only a temporary copy of splitflap_driver is loaded/mutated.
 """
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
 from unittest.mock import patch
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
+
 REPO = Path(__file__).resolve().parents[2]
 for subdir in ('', 'py_router', 'py_tools'):
     sys.path.insert(0, str(REPO / subdir))
 
 
 def main():
-    try:
-        import pcbnew
-        import wx
-    except ImportError as exc:
-        # relaunch under KiCad's python, as the sibling gates do; exit 2
-        # only when there is none (this gate does not self-skip)
-        from headless_plan import reexec_into_kicad
-        reexec_into_kicad(__file__)
-        print(f'ERROR: KiCad Python with wx + pcbnew is required: {exc}')
-        return 2
+    under_kicad(__file__, missing=2)
+    import pcbnew
+    import wx
     from copy_board import copy_board
     from kicad_parser import build_pcb_data_from_board
     from kicad_routing_plugin import ai_plan, swig_gui
