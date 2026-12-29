@@ -212,7 +212,9 @@ routed as a **chain** of 2-point legs (`diff_pair_multipoint.py`):
    force a wrap-around leg).
 3. Legs are routed sequentially. A continuation leg leaves a shared terminal
    on the **opposite side** from the leg that arrived - the chain passes
-   "through" the pads. The forced side gets a connector corridor exemption in
+   "through" the pads. It sets out from the terminal's own pads, or from the end of
+   a fan-out stub that stood on them before the chain, never from copper the chain
+   has laid. The forced side gets a connector corridor exemption in
    the obstacle map (own pads AND the previous leg's tracks). So the leg that comes
    to a terminal in the middle is asked first for the side away from the next one,
    and where P and N would arrive the wrong way round there, from the other side of
@@ -231,10 +233,23 @@ routed as a **chain** of 2-point legs (`diff_pair_multipoint.py`):
    constraints depend on routing order, so a reversed chain can succeed
    where the forward one wraps itself into a corner. If none is laid and a way was
    refused as in 3, all are tried once more on the maps that hold the nets still to
-   come as the pair needs; such a chain is laid only where it asks for no more than
-   two single lines would (their straight way twice; of the pair's way a mm counts
-   twice where its lines do not run side by side).
-6. If no chain finds a way, not even after the stub switch below, and the
+   come as the pair needs. A leg that takes a long way round ends its order too: one that
+   asks for more than 1.25 times the track of two single lines straight from pad to
+   pad, and at least 3 mm more for either line, a mm where its two lines run side by
+   side counting once for both (the measure by which `match_lengths.py` names a line
+   that took a long way round). Where no order does better, the least dear of these ways
+   is laid all the same, unless it asks for more than a change of layer costs, a via a
+   line, on top of the two single lines: they pay that too where something stands in
+   their way.
+   If no order is laid whole, one that lacks a leg shorter than what was laid of it
+   is laid without it. The next route step joins that leg by single lines, as it does
+   one that is electrically short:
+
+   ```
+   Leg 2 as a hybrid asks for 52.3 mm, two single lines for 6.2: not laid
+   Leg 2 left to single lines (could not route)
+   ```
+6. If no chain finds a way, or none for one of its legs, not even after the stub switch below, and the
    failing leg is shut in (its search ended for want of room next to one of its
    ends, not of steps), the pair is asked for once more when every pair of the run
    has had its turn (`make_room`): as the board stands then, and if it is still
@@ -244,8 +259,9 @@ routed as a **chain** of 2-point legs (`diff_pair_multipoint.py`):
    turn). Laid again, it pays no price for ground that nets have contested: no
    other net of the exchange is to come. Both or
    neither: all is put back where one of them has no way, or where their ways
-   together ask for more than before, measured as in 5; the pair that would be
-   left counts as two single lines. Up to `--max-ripup` pairs are taken up
+   together ask for more than before, a mm counting twice where the lines do not run
+   side by side; the pair, or the leg, that would be left counts as two single
+   lines. Up to `--max-ripup` pairs are taken up
    for one:
 
    ```

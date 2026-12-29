@@ -922,10 +922,15 @@ def make_room(state) -> int:
     (`_room_for_chain`) -> how many are laid. Done at its turn, the room one made
     was the ground of the pairs after it: on a crowded board one was won so and two
     lost, itself among those taken up later. Now nothing comes after it, and each
-    exchange leaves the board better or as it was."""
-    return sum(_room_for_chain(state, pair, name, get_diff_pair_terminals(state.pcb_data, pair.p_net_id, pair.n_net_id)) is not None
-               for name, pair in dict(state.shut_in_pairs).items()
-               if pair.p_net_id not in state.routed_results and not (state.cancel_check and state.cancel_check()))
+    exchange leaves the board better or as it was. One that is laid but for a leg
+    (`left_mm`) is asked for as a whole."""
+    won = 0
+    for name, pair in dict(state.shut_in_pairs).items():
+        part = state.routed_results.get(pair.p_net_id)
+        if (part is None or part.get('left_mm')) and not (state.cancel_check and state.cancel_check()):
+            got = _room_for_chain(state, pair, name, get_diff_pair_terminals(state.pcb_data, pair.p_net_id, pair.n_net_id))
+            won += got is not None and part is None
+    return won
 
 
 def _room_for_chain(state, pair, pair_name, terminals):
@@ -970,6 +975,10 @@ def _room_for_chain(state, pair, pair_name, terminals):
         return _route_chain(state, pair, pair_name, terminals, lambda *given: _route_terminal_set(*given, orders=1))[1]
 
     print(f"\n{pair_name}, shut in at its turn, is asked for once more")
+    part = state.routed_results.get(pair.p_net_id)      # (all of it but a leg)
+    if part is not None:
+        before = asked(pair_name, pair) + part['left_mm']
+        part = take_up(pair.p_net_id, False)
     merged = lay()
     while merged is None and state.chain_blocked and len(taken) < config.max_rip_up_count:
         cells, source_xy, target_xy = state.chain_blocked
@@ -1012,6 +1021,11 @@ def _room_for_chain(state, pair, pair_name, terminals):
     del state.pad_swaps[swaps:]
     for _name, _other, net_id, (saved, ids, was_in_results) in reversed(taken):
         restore_net(net_id, saved, ids, was_in_results, pcb_data, state.routed_net_ids, state.routed_net_paths,
+                    state.routed_results, state.diff_pair_by_net_id, state.remaining_net_ids, state.results, config,
+                    state.track_proximity_cache, state.layer_map, state.working_obstacles, state.net_obstacles_cache,
+                    state.ripped_route_layer_costs, state.ripped_route_via_positions, refused_sink=state.collision_refused_net_ids)
+    if part is not None:
+        restore_net(pair.p_net_id, *part, pcb_data, state.routed_net_ids, state.routed_net_paths,
                     state.routed_results, state.diff_pair_by_net_id, state.remaining_net_ids, state.results, config,
                     state.track_proximity_cache, state.layer_map, state.working_obstacles, state.net_obstacles_cache,
                     state.ripped_route_layer_costs, state.ripped_route_via_positions, refused_sink=state.collision_refused_net_ids)
@@ -1165,7 +1179,7 @@ def route_diff_pairs(
             if _diag.get('reason') == 'coupled-route-failed':
                 del _diag['reason']
             leg_results, merged, peeled = _route_chain(state, pair, pair_name, terminals)
-            if merged is None and state.chain_blocked:
+            if state.chain_blocked and (merged is None or merged.get('left_mm')):
                 state.shut_in_pairs.append((pair_name, pair))
             elapsed = time.time() - start_time
             total_time += elapsed

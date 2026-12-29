@@ -145,6 +145,13 @@ class RoutingState:
     # whether a leg of the chain being tried was refused for coming too near a net
     # still to come (diff_pair_multipoint._route_chain_attempt)
     leg_refused: bool = False
+    # the orders of that chain that ended at a leg whose ways all asked for more than its
+    # due, but no more than a change of layer: [(mm more, chain, whether its maps held the
+    # nets to come as the pair needs)]
+    dear_orders: List[Tuple] = field(default_factory=list)
+    # the orders of that chain that lacked one leg, shorter than what was laid of them:
+    # [(chain, whether its maps held the nets to come as the pair needs)]
+    all_but_a_leg: List[Tuple] = field(default_factory=list)
     # a pair of several terminals that has no coupled way: (the cells that shut in the
     # first leg that failed, that leg's two ends), () where that leg is not shut in but
     # its search ran out of steps (route_multipoint_diff_pair)
