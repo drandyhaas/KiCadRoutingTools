@@ -3408,9 +3408,16 @@ class StrictRemovalModel:
 
     def _pad_let_go(self, E, D, prev_E):
         """Does removing E leave a pad that a track of it ran into without the middle of any kept track or via in its copper? A
-        pad narrower than the track is not graded, as in _shallow_terminal."""
+        pad narrower than the track is not graded, as in _shallow_terminal, and a bit that lies in the pad and touches nothing that stays
+        held it to nothing."""
         from check_drc import point_depth_in_pad, segment_to_pad_copper_distance
+        from geometry_utils import point_to_segment_distance, segment_to_segment_distance, via_on_layer
         line = lambda s: (s.start_x, s.start_y, s.end_x, s.end_y)                       # noqa: E731
+        led = lambda s, p: min(point_depth_in_pad(s.start_x, s.start_y, p), point_depth_in_pad(s.end_x, s.end_y, p)) < -1e-6 or any(     # noqa: E731
+            i not in E and o.layer == s.layer and segment_to_segment_distance(*line(s), *line(o)) < ((s.width or 0.0) + (o.width or 0.0)) / 2.0
+            for i, o in enumerate(self.segs)) or any(
+            j not in D and via_on_layer(v, s.layer) and point_to_segment_distance(v.x, v.y, *line(s)) < ((v.size or 0.0) + (s.width or 0.0)) / 2.0
+            for j, v in enumerate(self.vias))
         on = lambda s, p: s.layer in p.layers or any('*' in L for L in p.layers)        # noqa: E731
         for s in (self.segs[i] for i in E if i not in prev_E):
             for p in self.pads:
@@ -3418,7 +3425,7 @@ class StrictRemovalModel:
                         2.0 * point_depth_in_pad(p.global_x, p.global_y, p) < (s.width or 0.0) - 1e-6:
                     continue
                 if not any(i not in E and on(o, p) and segment_to_pad_copper_distance(*line(o), p) <= 1e-6 for i, o in enumerate(self.segs)) and \
-                        not any(j not in D and point_depth_in_pad(v.x, v.y, p) >= -1e-6 for j, v in enumerate(self.vias)):
+                        not any(j not in D and point_depth_in_pad(v.x, v.y, p) >= -1e-6 for j, v in enumerate(self.vias)) and led(s, p):
                     return True
         return False
 

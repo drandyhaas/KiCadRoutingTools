@@ -10,7 +10,9 @@ its middle in the ring, or no farther from it than what goes. The same for a pad
 1. VIA, 2. PAD, 3. TRACK: the net does not leave it for a shorter way, though the end of the stretch still reaches it by 0.01 mm;
 4. a stretch whose end lies in the via itself is still pulled straight, and one whose new way runs into the via as deep;
 5. REDUNDANT COPPER: the piece that leads a track into the middle of its pad stays, though another track of the net passes the
-   pad's corner by 0.012 mm; where that track runs over the pad, the piece goes."""
+   pad's corner by 0.012 mm; where that track runs over the pad, the piece goes;
+6. a track ends 0.01 mm short of its pad: a bit that lies in the pad by itself, and joins nothing to it, goes; one that leads that track's
+   end in to the middle stays."""
 import math
 import os
 import sys
@@ -79,6 +81,13 @@ def main():
         pcb = PCBData(board_info=BoardInfo(layers={0: 'F.Cu', 2: 'B.Cu'}, copper_layers=['F.Cu', 'B.Cu']), nets={1: Net(1, 'A', ps)}, footprints={}, vias=[], segments=list(its), pads_by_net={1: ps})
         collapse_strict_redundant([{'new_segments': list(its)}], pcb, {1})
         check('5. ' + ('a pad is not left with a graze' if stays else 'a second way into a pad goes'), any(s is into for s in pcb.segments) == stays, len(pcb.segments))
+    for bit, stays in (((-0.1, -0.2, 0.2, -0.2), False), ((-0.4, 0.51, 0.0, 0.0), True)):
+        ps = [pad('U1', 0.0, 0.0, (1.0, 1.0)), pad('C2', -0.4, 3.0)]
+        bit = Segment(*bit, 0.1, 'B.Cu', 1)
+        its = [Segment(-0.4, 3.0, -0.4, 0.51, 0.1, 'B.Cu', 1), bit]
+        pcb = PCBData(board_info=BoardInfo(layers={0: 'F.Cu', 2: 'B.Cu'}, copper_layers=['F.Cu', 'B.Cu']), nets={1: Net(1, 'A', ps)}, footprints={}, vias=[], segments=list(its), pads_by_net={1: ps})
+        collapse_strict_redundant([{'new_segments': list(its)}], pcb, {1})
+        check('6. ' + ("the bit that leads a track's end into its pad stays" if stays else 'a bit in the pad that joins nothing to it goes'), any(s is bit for s in pcb.segments) == stays, len(pcb.segments))
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
