@@ -264,10 +264,12 @@ def main():
     ok('3. none where there is none', not any('supply pin of' in w for w in b['supplies'].values()), str(b['supplies']))
     values = {'10k': 1e4, '4k7': 4700, '2.2K': 2200, '0R': 0, '0R1': 0.1, 'R010': 0.01, '100': 100, '3.74': 3.74, '1M/1%': 1e6, '100 0.1%': 100,
               'R_0R_22.4A_0603': 0, 'R_200k_0402': 2e5, '33Ω': 33, '294 kΩ*': 294e3, '10,5 kOm': 10500, '330 Ohm': 330, '5m': 0.005,
-              '49.9': 49.9, '0402': None, 'R': None, 'DNP': None, '~': None, '': None, None: None}
+              '49.9': 49.9, '0402': None, 'R': None, 'DNP': None, '~': None, '': None, None: None,
+              # (a current sensor's, down to parts of a milliohm)
+              '.05': 0.05, '.002 1%': 0.002, '300µ': 3e-4, '0.3mR 3W': 3e-4, 'R0005': 5e-4, '0R050 0.5W': 0.05, '30mΩ 5%': 0.03}
     bad = {v: ohms(v) for v, x in values.items() if (ohms(v) is None) != (x is None) or x is not None and abs(ohms(v) - x) > 1e-9 * max(x, 1)}
     ok('4. a value in ohms', not bad, str(bad))
-    values = {'2.32k, 1%': 2320, '0805, 10k, 1/1': 1e4, 'R0402_4K7_1%_0.0625W': 4700, 'NA/R0402': None}
+    values = {'2.32k, 1%': 2320, '0805, 10k, 1/1': 1e4, 'R0402_4K7_1%_0.0625W': 4700, 'NA/R0402': None, 'R2512': None, '01005 100R': 100, 'R1812 .01': 0.01}
     bad = {v: ohms(v) for v, x in values.items() if ohms(v) != x}
     ok('4. ...beside the size of its land, or a comma', not bad, str(bad))
     values = {'4u7': 4.7e-6, '10uF/25V': 1e-5, '0.1 uF': 1e-7, 'T47u': 4.7e-5, 'C_100n_0402': 1e-7, '560uF, 63V': 5.6e-4, '0u1 X7R': 1e-7, '1µ': 1e-6, '~': None, 'C': None}

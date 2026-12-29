@@ -63,21 +63,22 @@ _JUMPER, _ANTENNA = re.compile(r'(?:JP|SJ|NT)\d'), re.compile(r'(?:ANT|AE)\d')
 _TIE = re.compile(r'^NT\d|net[-_ ]?tie', re.I)
 
 
-#: The size of a part's land, which stands beside its value as often as not.
-_LAND = re.compile(r'0\d{3}|1206|1210|2010|2512')
+#: The size of a part's land, which stands beside its value as often as not, alone or with a letter: `R0402_4K7_1%` is 4k7. (`R0005` is none: half a milliohm)
+_LAND = re.compile(r'01005|0201|0402|0603|0805|1206|1210|1812|2010|2512')
 
 
 def ohms(value):
-    """The resistance a part's value names, in ohms (`4k7`, `0R1`, `R010`, `R_200k_0402`, `680 Ohm`), or None"""
-    v = re.sub(r'(?<=\d)\s+(?=[kKmMR]?R)', '', re.sub(r'Ω|Ω|[oO]h?ms?\b', 'R', str(value or '').replace(',', '.')))
+    """The resistance a part's value names, in ohms (`4k7`, `0R1`, `R010`, `R_200k_0402`, `680 Ohm`, `300µ`), or None"""
+    value = re.sub('[µμ]', 'u', str(value or ''))
+    v = re.sub(r'(?<=\d)\s+(?=[kKmMuR]?R)', '', re.sub(r'Ω|Ω|[oO]h?ms?\b', 'R', value.replace(',', '.')))
     plain = None
-    for t in (x.strip('.') for x in re.split(r'[^A-Za-z0-9.]+', v)):
-        m = re.fullmatch(r'(\d+(?:\.\d+)?)([kKMmRr])(\d*)R?', t) or not _LAND.fullmatch(t.lstrip('R')) and re.fullmatch(r'()(R)(\d+)', t)
+    for t in (x.rstrip('.') for x in re.split(r'[^A-Za-z0-9.]+', v)):
+        m = re.fullmatch(r'(\d+(?:\.\d+)?|\.\d+)([kKMmuRr])(\d*)R?', t) or not _LAND.fullmatch(t.lstrip('R')) and re.fullmatch(r'()(R)(\d+)', t)
         if m:
             x = float((m[1] or '0') + ('.' + m[3] if m[3] and '.' not in m[1] else ''))
-            return x * {'k': 1e3, 'K': 1e3, 'M': 1e6, 'm': 1e-3}.get(m[2], 1.0)
+            return x * {'k': 1e3, 'K': 1e3, 'M': 1e6, 'm': 1e-3, 'u': 1e-6}.get(m[2], 1.0)
         # (a bare number, but no size of a land)
-        if plain is None and re.fullmatch(r'\d+(?:\.\d+)?', t) and not _LAND.fullmatch(t):
+        if plain is None and re.fullmatch(r'\d+(?:\.\d+)?|\.\d+', t) and not _LAND.fullmatch(t):
             plain = float(t)
     return plain
 
