@@ -832,7 +832,7 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
     it routes at, missing: why it cannot run here (ortools absent, with how to
     install it; KEEP_PLACEMENT, since it moves the parts by its arrays),
     error: why the buses could not be found, clearance_why (with BOARD_RULES:
-    bus_clearance)}.
+    bus_clearance; else where the lanes' own class asks more: lanes_ask)}.
     ONE FAB'S SIZES: where one of those arrays is at FINE_VIA_PITCH or finer
     the step takes the fine via, as the fanout's first rung does, and the
     clearance and track that a fab which drills it holds as well (FLOOR, the
@@ -848,12 +848,12 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
             p = shape[1] if shape and shape[0] == 'grid' else None
         return p
 
-    def found(clearance, track):
+    def found(clearance, track, own=board_rules):
         """(the plan at these sizes, the ball arrays it serves, whether one of them is fine)"""
         with contextlib.redirect_stdout(sys.stderr):
             rules = rb.resolve_rules(board, log=lambda *a, **k: None, track_width=track,
                                      fanout_track_width=track, via_size=via, via_drill=drill,
-                                     **{'clearance' if board_rules else 'clearance_ceiling': clearance})
+                                     **{'clearance' if own else 'clearance_ceiling': clearance})
             # (the policy the step gets: bus_step)
             plan = rb.bus_plan(pcb, rules, escalation='board' if board_rules else None)
         served = [ref for ref in dict.fromkeys(r for b in plan['buses'] for r in [b['src']] + b['dest'].split('+'))
@@ -869,6 +869,10 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
         if fine and floor and not board_rules:
             bc, track = floor['clearance'], floor['track']
             plan, served, fine = found(bc, track)
+        asks = 0.0 if board_rules or not plan['buses'] else lanes_ask(board, pcb, plan['buses'])
+        if asks > bc + 1e-9:
+            bc, bc_why = _num(asks), f"a net class of its lanes asks {asks:g} mm, more than the board's ordinary nets"
+            plan, served, fine = found(bc, track, own=True)
     except Exception as e:                                  # noqa: BLE001
         why = f'the buses could not be found: {type(e).__name__}: {e}'
         print(f"AUTOROUTE: {why}; the chain runs without the bus step", flush=True)
@@ -1318,6 +1322,17 @@ def join_by_kicad(ch, a, board, grade):
     ch.end_step(result=(f"KiCad finds {was} link(s) open on {', '.join(nets)}, then {now}; {got['open']} open, {got['drc']} DRC"
                         if got else 'a checker could not grade it') + (': kept' if kept else ': not kept'), grade=got, kept=kept)
     return (out, got, after) if kept else (board, grade, links)
+
+
+def lanes_ask(board, pcb, buses):
+    """The most clearance (mm) that a net class asks of the nets of BUSES, those with a pad on both ends of one, where it asks more than the board
+    does of its ordinary nets (fab_tiers.asks_more); 0.0 for none. The step lays every lane at one clearance, so it is laid at that: laid at the
+    chain's, a memory's lanes stood nearer than their class, each a violation, and the step was refused."""
+    from list_nets import classes_that_ask_more
+    on = lambda ref: {p.net_id for p in getattr(pcb.footprints.get(ref), 'pads', ()) if p.net_id}          # noqa: E731
+    theirs = {pcb.nets[n].name for b in buses for n in on(b['src']) & set().union(*(on(r) for r in b['dest'].split('+')))}
+    apart = classes_that_ask_more(board, {i: n.name for i, n in pcb.nets.items() if n.name and len(n.pads) > 1})
+    return max((r['clearance'] for r in apart.values() if theirs & set(r['nets'])), default=0.0)
 
 
 def bus_clearance(board, pcb, clearance, board_rules, parts):
@@ -3105,8 +3120,8 @@ BUS_NOT_KEPT = '; the chain continues from the board before it and fans the arra
 def bus_step(ch, a):
     """2a. The buses (analyze's `bus`), routed whole by route_bus on the poured
     board at bus_census' sizes, as the plan skill's bus step: one call, every
-    bus it finds, its clearance as a ceiling, or with --board-rules the clearance itself with the board's own
-    escalation (no class clamped). Kept when it laid copper on an array it
+    bus it finds, its clearance as a ceiling (itself, where a class of the lanes asks it), or with --board-rules the
+    clearance itself with the board's own escalation (no class clamped). Kept when it laid copper on an array it
     serves, nothing on the board it hands on refuses it (bus_shortfalls: its
     summary names its buses, no violation added; a bus that failed and its own nets
     left open are said, the route step has them) and that board ranks no lower than the board
@@ -3124,7 +3139,8 @@ def bus_step(ch, a):
         return None
     before = ch.cur
     clearance, track = str(bus.get('clearance') or a['clearance']), str(bus.get('track') or a['track'])
-    rules_ = ['--clearance', clearance, '--escalation', 'board'] if a.get('board_rules') else ['--clearance-ceiling', clearance]
+    rules_ = (['--clearance', clearance, '--escalation', 'board'] if a.get('board_rules') else
+              ['--clearance' if bus.get('clearance_why') else '--clearance-ceiling', clearance])
     out, summary, _ = ch.run('bus', [
         '{IN}', '{OUT}', '--inproc', *rules_,
         '--track-width', track, '--fanout-track-width', track,

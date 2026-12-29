@@ -24,11 +24,14 @@
    reads walled in is said; a net's length rules flagged on that board are not a violation of the step's (the lengths
    are matched on the finished board), a copper violation beside them is. The command is the plan skill's:
    --inproc, the chain's clearance ceiling and track, the bus's via;
-   with --board-rules, bus_clearance's clearance and --escalation board, no ceiling.
+   with --board-rules, bus_clearance's clearance and --escalation board, no ceiling;
+   and where a class of the lanes asks more (3c) its clearance itself.
 3b. `bus_clearance` on a board with a wider net class (flat_hierarchy: Default 0.2, Wide 0.4, four nets in
    it): the chain's clearance without --board-rules; with it, the widest class of a net with a pad on the
    parts given (the ball arrays), and why -- a wider class with no net on them is not asked; a chain
    clearance above every class is kept.
+3c. `lanes_ask` on that board: what the wider class asks where a net of it has a pad on both ends of a bus,
+   0 where it has one on one end only.
 4. `run_plan` with a scripted chain: after a kept bus step no fanout runs on
    a ball array it served, every other fanout excludes the nets it handed on
    protected, a four-sided package it served is fanned out for its other
@@ -358,6 +361,11 @@ def test_bus_step():
         expect('--clearance-ceiling' not in args and args[args.index('--clearance') + 1] == '0.4'
                and args[args.index('--escalation') + 1] == 'board',
                f"--board-rules: the bus's clearance and the board's escalation, no ceiling ({args})")
+        ch = Scripted()
+        _quiet(AP.bus_step, ch, _bus_a(clearance=0.15, clearance_why='a net class of its lanes asks 0.15 mm'))
+        args = ch.calls[0][2]
+        expect('--clearance-ceiling' not in args and args[args.index('--clearance') + 1] == '0.15' and '--escalation' not in args,
+               f"a class of the lanes that asks more than the board's ordinary nets: the step at its clearance ({args})")
     finally:
         AP.bus_handoff, AP._bus_net_key = saved
 
@@ -382,6 +390,11 @@ def test_bus_clearance():
            f"--board-rules: a wider class with no net on the arrays ({', '.join(off[:3])}) is not asked")
     expect(AP.bus_clearance(CLASSES, pcb, 0.5, True, on) == (0.5, None),
            "--board-rules, a chain clearance above every class: kept")
+    a, b = next((r, s) for r in on for s in on if r < s
+                and wide & {p.net_id for p in pcb.footprints[r].pads} & {p.net_id for p in pcb.footprints[s].pads})
+    expect(AP.lanes_ask(CLASSES, pcb, [{'src': a, 'dest': off[0]}, {'src': a, 'dest': f'{off[0]}+{b}'}]) == 0.4
+           and AP.lanes_ask(CLASSES, pcb, [{'src': a, 'dest': off[0]}, {'src': off[0], 'dest': off[1]}]) == 0.0,
+           f"lanes_ask: what the class of a net from {a} to {b} asks; nothing where its other end is not the bus's")
 
 
 def test_run_plan():

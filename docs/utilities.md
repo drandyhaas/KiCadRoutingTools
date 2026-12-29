@@ -3258,7 +3258,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    them is taken as aspirational, as the skill takes a stock class, unless it asks
    more clearance than the board's ordinary nets, a tenth more at least: that is a
    statement about its nets, a high voltage or a power input, and it keeps its clearance
-   in every step, the pours included, and in the project that ships (`fab_tiers.asks_more`);
+   in every step, the pours included, and in the project that ships (`fab_tiers.asks_more`;
+   the bus step, which lays all its lanes at one clearance, is given that of its lanes' class);
    `--board-rules` [keeps the board's own rules](configuration.md#the-boards-own-rules---escalation-board)
    instead: its first rung is what the Default class draws with, and where Board Setup
    allows a thinner track or a smaller via than that a second, `least`, is those, at the
