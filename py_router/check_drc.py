@@ -5026,6 +5026,15 @@ def new_copper_refusal(segs, vias, pcb_data, config) -> str:
         from geometry_utils import segment_to_segment_distance
         return segment_to_segment_distance(x1, y1, x2, y2, c1x, c1y, c2x, c2y) - prad
 
+    # What run_drc waives at the pad a track begins at, a generator may lay: its net tie's other pad, touched where its own lies (KiCad's exemption); the one
+    # pad of another part that its own lies on as the board is given (PCBData.overlaid_pads); and the copper its own part draws round it
+    # (graphic_own_pad_nets, as the obstacle map lifts it).
+    drawn = graphic_own_pad_nets(pcb_data) if any(getattr(t, 'graphic', False) for t in b_segs) else {}
+
+    def at_its_pad(s, p):
+        return hasattr(pcb_data, 'net_tie_exempt_pad_ids') and (id(p) in pcb_data.overlaid_pads(s.net_id) or id(p) in pcb_data.net_tie_exempt_pad_ids(s.net_id)
+                                                                and _net_tie_span_waived(pcb_data, s, s.net_id, p, clr(s.net_id, p.net_id, s.layer)))
+
     # Plated barrels and plated pads are held at the copper clearance -- the
     # router's own rule (its run says "plated holes and vias: copper
     # clearance"; the via's ring and the DRC-floor writeback keep KiCad's
@@ -5038,7 +5047,7 @@ def new_copper_refusal(segs, vias, pcb_data, config) -> str:
         for t in b_segs:
             # (the overlap test measures from the tracks' ends: of two that cross
             # in the middle it knows only how far off the ends stand)
-            if t.net_id != s.net_id and t.layer == s.layer and (
+            if t.net_id != s.net_id and t.layer == s.layer and s.net_id not in drawn.get(id(t), ()) and (
                     segments_cross(s, t, touching=True)[0]
                     or check_segment_overlap(s, t, clr(s.net_id, t.net_id, s.layer), 0.0)[0]):
                 return f'track {s.layer} grazes net {t.net_id} track'
@@ -5053,7 +5062,7 @@ def new_copper_refusal(segs, vias, pcb_data, config) -> str:
                     return f'track {s.layer} within the NPTH floor of {p.component_ref}.{p.pad_number}'
                 continue
             if p.net_id != s.net_id and check_pad_segment_overlap(
-                    p, s, clr(s.net_id, p.net_id, s.layer), layers, 0.0)[0]:
+                    p, s, clr(s.net_id, p.net_id, s.layer), layers, 0.0)[0] and not at_its_pad(s, p):
                 return f'track {s.layer} grazes pad {p.component_ref}.{p.pad_number}'
     for v in vias:
         for t in b_segs:

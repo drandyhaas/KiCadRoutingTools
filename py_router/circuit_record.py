@@ -25,6 +25,7 @@ KINDS = {
     'power_output': ("the output of a power stage: a motor's phase, a loudspeaker's line, a heater", ('nets',), (), ('chip', 'parts')),
     'hot_pad': ('a pad that leads heat out of its part', ('part', 'pad'), (), ('heat',)),
     'supply_line': ('a net a supply comes in by, in front of its fuse, switch or filter', ('nets',), (), ('parts',)),
+    'sensing': ('the lines by which a chip reads a current over a resistor, or a voltage at a far place over net ties', ('chip', 'pins'), ('part', 'nets'), ('series', 'ohms')),
     'sensitive_input': ('a line whose few millivolts or nanoamperes count', ('nets',), (), ('chip', 'pins', 'parts')),
     'fast_line': ('a single line with steep edges', ('nets',), ('mhz', 'rise_ns'), ('chip',)),
     'barrier': ('a part that isolates: an optocoupler, a digital isolator, a transformer, a relay, a mains entry', ('part', 'sides'), (), ('mm',)),
@@ -75,6 +76,8 @@ def _wrong(pcb, kind, row):
         out.append('say why: what tells it, and where that is written')
     if kind == 'pair' and isinstance(row.get('nets'), (list, tuple)) and (len(row['nets']) != 2 or row['nets'][0] == row['nets'][1]):
         out.append('nets: a pair has two, the positive line first')
+    if kind == 'sensing' and isinstance(row.get('pins'), (list, tuple)) and len(row['pins']) > 2:
+        out.append('pins: the one or two that read; another reading is another row')
     nets = {n.name for n in pcb.nets.values() if n.name}
     at = pcb.footprints.get(row.get('chip') or row.get('part'))
     has = {str(p.pad_number) for p in at.pads} if at is not None else ()

@@ -38,6 +38,7 @@ Use this index to find instructions for the current checkout. Start with the
 | Power traces and planes | [Power nets](power-nets.md), [Plane routing](route-plane.md) |
 | What an agent found out of the board's parts, as every step reads it: antennas, crystals, switch nodes, hot pads | [What the parts are, on record](circuit-record.md) |
 | Crystals, antennas and coils: what the routing steps do for them by themselves | [Crystals, antennas and quiet ground](crystals-and-antennas.md) |
+| The lines by which a chip reads a current over a resistor | [Current-sense lines](current-sense-lines.md) |
 | Package escape routing | [BGA fanout](../py_router/bga_fanout/README.md), [QFN fanout](../py_router/qfn_fanout/README.md) |
 | How the bus step works inside | [awx](../awx/README.md) |
 

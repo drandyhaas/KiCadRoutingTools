@@ -329,6 +329,51 @@ steps go by the circuit. Leave a kind out only where you did not look. Record it
 in a session that may not write files, name them in the report instead. What a row may hold:
 `docs/circuit-record.md`.
 
+## Step 9: Record the Lines That Read a Current
+
+A chip measures a current by the voltage over a resistor of a few milliohms. A track has half a
+milliohm for each square of it, so a line that leaves the net a few squares away from the resistor
+reads the load's track too. The route step lays these lines first, from the resistor's own pads, the
+two side by side, and holds them; the load joins at the pad. It has to know which they are. Without a
+record it goes by the circuit: a resistor whose value says 0.2 ohm or less, and two pins of one chip
+beside one another on its two ends. That misses a shunt without a value, one read by two chips' pins
+far apart, or a current read over a transistor.
+
+```python
+import sys
+sys.path[:0] = ['py_router', 'py_placer']
+from kicad_parser import parse_kicad_pcb
+from sense_lines import sensing
+from small_supplies import ohms
+
+pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
+for ref, fp in sorted(pcb.footprints.items()):
+    if ref[:1] == 'R' and (ohms(fp.value) or 1) <= 0.2 or getattr(fp, 'net_tie_groups', None):
+        print(ref, '|', fp.value, '|', fp.footprint_name)
+        for p in fp.pads:
+            print('   ', p.pad_number, p.net_name, '<-', ', '.join(f'{q.component_ref}.{q.pad_number} {q.pinfunction or ""}'.strip()
+                                                                    for q in pcb.pads_by_net.get(p.net_id, ()) if q is not p)[:200])
+for row in sensing(pcb):
+    print('by the circuit:', row)
+```
+
+For each resistor and each pair of net ties, find in the datasheet of the chip which pins measure (IN+
+and IN-, CSP and CSN, SRP and SRN, SENSE), and what stands in the lines (a filter resistor of a few
+ohms). **Not one:** a resistor of 0 ohm that only bridges a gap, the supply pin on the same rail,
+a feedback divider.
+
+```python
+from circuit_record import save_circuit
+save_circuit('path/to/file.kicad_pcb', {
+    'sensing': [{'part': 'R12', 'chip': 'U7', 'pins': ['8', '1'], 'ohms': 0.01, 'why': 'IN+ and IN- of the current monitor (datasheet, page 4)'},
+                {'nets': ['/ISNS_P', '/ISNS_N'], 'chip': 'U4', 'pins': ['19', '20'], 'series': ['R31', 'R32'],
+                 'why': "the motor driver's SPA and SNA, from the net ties NT1 and NT2 at the shunt R9 over their filter"}],
+}, by='analyze-power-nets')
+```
+
+`part` is the resistor, or `nets` the two lines where they begin at net ties or at the resistor's own
+sensing pads; `pins` the pins that read, in the order of its ends: one where the other end is ground.
+
 ## Example Analysis Session
 
 When analyzing a board like kit-dev-coldfire-xilinx_5213:

@@ -127,7 +127,7 @@ def apply_copper(board, result_pcb, pcbnew, dry_run=False, order_board=None):
     from kicad_parser import mm_to_iu, pcbnew_track_copper
     from .swig_gui import _build_layer_mappings
     from .gui_utils import (apply_track_mask, apply_via_free,
-                            apply_via_protection, set_via_layers)
+                            apply_via_protection, hold_sense_lines, set_via_layers)
     name_to_id, _ = _build_layer_mappings()
 
     # Result-board net ids can differ from live net codes; map by name.
@@ -291,6 +291,9 @@ def apply_copper(board, result_pcb, pcbnew, dry_run=False, order_board=None):
             uuids.add(uuid)
         _append(board, made, pcbnew)
         out['nets'].append((made, made.GetNetCode()))
+    # (the sensing lines the result holds in a group are held here too)
+    from sense_lines import groups_on
+    hold_sense_lines(board, groups_on(result_pcb))
     print(f"Apply: {len(kept) - len(widths)} unchanged track(s)/via(s) kept, "
           + applied_copper(out))
     return out

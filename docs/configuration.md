@@ -1712,7 +1712,9 @@ tracks, arcs and vias:
 (group "sense:C108.1" (uuid ...) (members "<track uuid>" "<via uuid>" ...))
 ```
 
-In KiCad: select the sense copper, Group it, and name the group. The sense pads
+A route step declares the ones it lays itself, the lines by which a chip reads a
+current over a resistor ([Current-sense lines](current-sense-lines.md)). For another
+one, in KiCad: select the sense copper, Group it, and name the group. The sense pads
 are the pads of the same net that member copper touches, the join pad excepted
 -- touching the way KiCad's connectivity does: a track across a pad off-centre
 touches it, so do two tracks crossing in an X, and a blind or buried via touches

@@ -5407,7 +5407,7 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
                       mid_pt, term, partner_segs, partner_vias, pair_vias,
                       partner_pads=None, mid_vias=None,
                       attract_path=None, sibling_margin=0,
-                      source_taps=None, target_taps=None):
+                      source_taps=None, target_taps=None, apart_cost=None):
     """Route ONE point-to-point single-ended leg joining a terminal to the coupled
     middle's near end (term -> mid_pt), routing around partner copper. Returns
     (segs, vias, iters), ([], [], 0) when the terminal already coincides with the
@@ -5437,7 +5437,7 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
     around opposite sides of the U1 keepout, shipping a 13%-coupled "pair".
     `attract_path` (the partner's already-routed same-side leg, grid path)
     pulls this leg alongside it with a strong same-layer-only attraction (the
-    bus-member mechanism); `sibling_margin` (grid cells) makes the FIRST leg
+    bus-member mechanism; `apart_cost`: its price a step, PARTNER_LANE_COST); `sibling_margin` (grid cells) makes the FIRST leg
     of a side route with room reserved for its sibling (the bus corridor
     wide-probe trick), retried without the margin if it fails outright."""
     from single_ended_routing import _route_leg, _path_to_segments_vias
@@ -5459,7 +5459,7 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
             _att_mm = 1.0
         from lane_price import lane_terms
         from routing_defaults import PARTNER_LANE_COST
-        _lane = lane_terms(config, _pts, cost=PARTNER_LANE_COST, free_mm=_att_mm / 2, ramp_mm=_att_mm / 2)
+        _lane = lane_terms(config, _pts, cost=PARTNER_LANE_COST if apart_cost is None else apart_cost, free_mm=_att_mm / 2, ramp_mm=_att_mm / 2)
     router = GridRouter(
         via_cost=config.via_cost_units(), h_weight=config.heuristic_weight,
         turn_cost=config.turn_cost, via_proximity_cost=config.via_proximity_cost_int(),

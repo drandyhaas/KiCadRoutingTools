@@ -760,6 +760,23 @@ def pour_cut(pcb_data, net_id: int, layer: str, gap: float):
 
 
 
+def regrouped(content: str, name: str, gone, new) -> str:
+    """The board text CONTENT with the member uuids GONE taken off the group NAME, and NEW put to it."""
+    import re
+    from kicad_parser import find_matching_paren
+    m = re.search(r'\(group\s+"' + re.escape(name) + '"', content)
+    if m is None:
+        return content
+    end = find_matching_paren(content, m.start())
+    at = re.search(r'\(members\b', content[m.start():end])
+    if at is None:
+        return content
+    i = m.start() + at.start()
+    j, gone = find_matching_paren(content, i), {u.lower() for u in gone}
+    its = [u for u in re.findall(_UUID_RE, content[i:j]) if u.lower() not in gone] + list(new)
+    return content[:i] + '(members ' + ' '.join(f'"{u}"' for u in its) + ')' + content[j:]
+
+
 def report(pcb_data) -> None:
     """Print one line per declared branch: protected, or why not."""
     branches = getattr(pcb_data, 'sense_branches', None) or []

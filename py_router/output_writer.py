@@ -221,6 +221,10 @@ def write_routed_output(
     with open(output_file, 'w', encoding='utf-8') as f:
         f.write(new_content)
 
+    # The sensing lines this run laid stand in their groups from the first file on: every pass that reads one keeps them.
+    from sense_lines import declare
+    declare(output_file, pcb_data)
+
     print(f"Successfully wrote {output_file}")
     return True
 

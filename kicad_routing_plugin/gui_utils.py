@@ -833,6 +833,39 @@ def bar_the_pour(zone):
     zone.SetDoNotAllowFootprints(False)
 
 
+def hold_sense_lines(board, groups):
+    """The command line's `sense_lines.declare` on the live board: the KiCad
+    group `sense:<REF>.<PAD>` of each sensing line a run laid, its tracks and
+    vias the members, found by net and place. `groups`: the run's
+    (`results_data['sense_groups']`) or those of a result board
+    (sense_lines.groups_on). A group the board has by that name takes in what
+    it lacks. The number of groups."""
+    if not groups:
+        return 0
+    import pcbnew
+    from kicad_parser import pcbnew_track_copper
+    from sense_lines import _place, group_members
+    from .result_apply import _set_uuid
+    owners = {}
+    segs, vias = pcbnew_track_copper(board, owners=owners)
+    at = {(owners[id(o)].GetNetname(), _place(o)): owners[id(o)] for o in (*segs, *vias)}
+    have = {str(g.GetName()): g for g in board.Groups()}
+    held = group_members(groups, at)
+    for name, own, items in held:
+        g = have.get(name)
+        if g is None:
+            g = pcbnew.PCB_GROUP(board)
+            g.SetName(name)
+            if own:
+                _set_uuid(g, own, pcbnew)
+            board.Add(g)
+        mine = {it.m_Uuid.AsString() for it in g.GetItems()}
+        for it in items:
+            if it.m_Uuid.AsString() not in mine:
+                g.AddItem(it)
+    return len(held)
+
+
 def order_net_ties(board):
     """The command line's `net_tie_order.put_first` on the live board: the
     tracks and vias at the pads of a net tie stand before those pads in the

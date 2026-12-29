@@ -16,6 +16,7 @@ So an agent finds it out, from the circuit and the datasheets, and records it on
 | `power_output` | the output of a power stage: a motor's phase, a loudspeaker's line, a heater | `nets` | `chip`, `parts` |
 | `hot_pad` | a pad that leads heat out of its part | `part`, `pad` | `heat`: what makes it hot |
 | `supply_line` | a net a supply comes in by, in front of its fuse, switch or filter | `nets` | `parts` |
+| `sensing` | the lines by which a chip [reads a current](current-sense-lines.md) over a resistor, or a voltage at a far place over net ties | `chip`, `pins`: the one or two that read, and one of `part`: the resistor, `nets`: the two lines from the ties | `series`: the filter resistors in the lines, `ohms` |
 | `sensitive_input` | a line whose few millivolts or nanoamperes count | `nets` | `chip`, `pins`, `parts` |
 | `fast_line` | a single line with steep edges | `nets`, and one of `mhz`, `rise_ns` | `chip` |
 | `barrier` | a part that isolates: an optocoupler, a digital isolator, a transformer, a relay, a mains entry | `part`, `sides`: a list of its pads for each side | `mm`: the distance to keep between the sides |

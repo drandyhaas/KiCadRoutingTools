@@ -754,11 +754,14 @@ def net_pieces(pcb, nid, layers, tracks, vias):
     What the grade calls joined, the plan has nothing to join: pads whose copper meets -- the barrels in an exposed
     pad, the ring of them in a mounting pad --, a track that ends on another's body, a hair from its end or beside a
     via's centre. Read by the ends that coincide alone, each barrel of a ring was a piece, and the plan joined them
-    round the hole with a track on the pad; a net its pair had joined got a second track beside the first."""
+    round the hole with a track on the pad; a net its pair had joined got a second track beside the first.
+
+    A held line by which a chip senses the net (sense_branch), and the chip's pin on it, are none of its pieces: that
+    pin is joined, at the line's first pad alone, and nothing may begin or end on the line."""
     from check_connected import check_net_connectivity
-    from connectivity import UnionFind
+    from connectivity import UnionFind, routable
     from geometry_utils import via_copper_layers
-    pads = [q for q in pcb.nets[nid].pads if q.pad_type != 'np_thru_hole']
+    pads, tracks, vias = (routable(its) for its in ([q for q in pcb.nets[nid].pads if q.pad_type != 'np_thru_hole'], tracks, vias))
     graph = check_net_connectivity(nid, tracks, vias, pads, return_graph=True, pcb_data=pcb)['graph']
     joined = UnionFind()
     for a, b in graph['edges']:

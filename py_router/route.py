@@ -5886,6 +5886,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         given=pour_barriers)
     _clk.mark("pour guard (KiCad zone refill + island scan)")
     _reconcile_kwargs['pour_barriers'] = list(config.pour_barriers)
+    # THE SENSING LINES FIRST (sense_lines): the ones by which a chip reads a current over a resistor of a few milliohms, or a voltage at a far place, leave
+    # from the resistor's or the net tie's own pad, the two side by side, before anything else takes that ground. Copper of the board from here on, outside
+    # any net's result, as a stub's layer-swap via is; one that shares its net with the load is held as a sensing branch (#1279).
+    _sensing = []
+    if final_reconcile and not skip_routing:
+        from sense_lines import lay as _lay_sensing
+        _sl_segs, _sl_vias, _sensing = _lay_sensing(pcb_data, config, all_net_ids_to_route, net_clearances)
+        all_swap_segments.extend(_sl_segs)
+        all_swap_vias.extend(_sl_vias)
+        if _sensing:
+            _clk.mark("sensing lines")
     # The run's nets planned together (plan_together): here, once the run's rules stand -- its
     # clearances above, its guarded pours just now -- since the plan is made on a base obstacle map built as the
     # run's own. Top-level runs only: a lap routes what the run left, on the board the plan's routes already stand on.
@@ -8889,6 +8900,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     _sense = _sense_entries(pcb_data)
     if _sense:
         summary['sense_branches'] = _sense
+    if _sensing:
+        summary['sensing_lines'] = _sensing
     # #1842: the step's via span, whether its plane finalize ran (its taps
     # are vias of the span) and how many pours lie outside the span -- a key,
     # so a chain reader need not grep the console line. Printed before the
@@ -11268,6 +11281,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         _via_in_pad962 = _ship_via_protection962(
             pcb_data, output_file, return_results, locals().get('results_data'),
             _input_vias962)
+    if return_results and locals().get('results_data') is not None and getattr(pcb_data, '_laid_sense_groups', None):
+        results_data['sense_groups'] = pcb_data._laid_sense_groups      # (the plugin's twin of sense_lines.declare)
 
     # ---- POWER WIDTHS (#1033) ---------------------------------------------
     # Disclosure, not a gate: per requested-width net, how much of the copper

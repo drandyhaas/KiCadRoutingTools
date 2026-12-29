@@ -4505,6 +4505,11 @@ class RoutingDialog(wx.Dialog):
             board.Add(track)
             tracks_added += 1
 
+        # The sensing lines the run laid are held by a KiCad group each, as the
+        # CLI's output file has them (sense_lines.declare)
+        from .gui_utils import hold_sense_lines
+        hold_sense_lines(board, results_data.get('sense_groups'))
+
         # Add debug visualization lines if enabled
         if config.get('debug_lines', False):
             debug_lines_added = self._add_debug_lines(board, results_data)

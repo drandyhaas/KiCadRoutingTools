@@ -681,6 +681,14 @@ power net the analysis could not trace gets the width its IPC-2221 table gives
 for your estimate. Settle the widths here: changing them after the board is
 routed means routing it again.
 
+**The lines by which a chip reads a current** need nothing in the plan: every route
+step lays them before all others, from the pads of the resistor they read, the two side
+by side, and holds them in a `sense:` group, so that no load joins them later
+([Current-Sense Lines](../../../docs/current-sense-lines.md)). It has to know which they are:
+record them (`sensing`, Step 9 of `/analyze-power-nets`). Then read its lines, one a
+resistor: `R12 at U7.8, 1: R12.1 to U7.8 9 mm, 0 via(s); .., 96 % side by side`. A resistor
+that is not named there, or one with `no way from ..`, is a current read wrong: look why.
+
 With explicit source and load pads and a millivolt budget on solid pours,
 use `py_tools/trial_power_crossing.py --help` on the power-routed finalist
 before routing a suspected signal crossing. A custom `zone_connection solid`
