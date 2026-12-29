@@ -287,6 +287,15 @@ def test_the_cli_gate_does_not_load_scipy_optimize():
         f"check_python_dependencies loaded scipy.optimize again: {out}"
 
 
+def test_the_route_step_does_not_load_it_either():
+    """Two of its modules had come to import it at their head: 0.15 s of
+    each of a chain's route steps, for a matching few of them make."""
+    r = subprocess.run([sys.executable, '-X', 'utf8', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import route, route_diff; '
+                        "print('LOADED', 'scipy.optimize' in sys.modules)", os.path.join(ROOT, 'py_router')],
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
+    assert 'LOADED False' in r.stdout, r.stdout + r.stderr
+
+
 def test_a_missing_scipy_is_absent_through_either_probe():
     """The user-facing refusal is unchanged: same Problem, same message."""
     with _without('scipy'):
@@ -339,6 +348,7 @@ TESTS = [
     test_routing_clis_use_the_guard_at_module_scope,
     test_gui_catches_the_new_exception_type,
     test_the_cli_gate_does_not_load_scipy_optimize,
+    test_the_route_step_does_not_load_it_either,
     test_a_missing_scipy_is_absent_through_either_probe,
     test_a_broken_submodule_is_the_deep_probes_job,
     test_a_broken_top_level_is_named_by_the_cli_gate,

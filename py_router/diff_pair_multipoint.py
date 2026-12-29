@@ -17,15 +17,10 @@ resistor -> IC pins) are routed as a CHAIN of terminals:
 """
 from __future__ import annotations
 
+import importlib.util
 import math
 from itertools import permutations
 from typing import List, Optional, Tuple
-
-try:
-    from scipy.optimize import linear_sum_assignment
-    HAS_SCIPY = True
-except ImportError:
-    HAS_SCIPY = False
 
 from kicad_parser import PCBData, Pad
 from routing_config import GridRouteConfig, GridCoord, DiffPairNet, REFERENCE_GRID_STEP
@@ -41,6 +36,8 @@ from polarity_swap import apply_polarity_swap, undo_polarity_swap
 from ways_on import leave_ways_on
 from routing_context import (build_diff_pair_obstacles, build_diff_pair_leg_obstacles,
                              hybrid_leg_maps)
+
+HAS_SCIPY = importlib.util.find_spec('scipy') is not None
 
 
 def _segments_properly_cross(a, b, eps: float = 1e-6) -> bool:
@@ -151,6 +148,7 @@ def _min_cost_matching(cost: List[List[float]]) -> List[Tuple[int, int]]:
         return []
     if HAS_SCIPY:
         import numpy as np
+        from scipy.optimize import linear_sum_assignment    # (0.15 s of every start, where few runs match anything)
         ri, ci = linear_sum_assignment(np.array(cost, dtype=float))
         return list(zip(ri.tolist(), ci.tolist()))
 

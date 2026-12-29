@@ -1,8 +1,7 @@
-"""Target swap optimization using Hungarian algorithm.
+"""Target swap optimization.
 
-This module handles the optimization of target assignments for swappable diff pairs.
-It uses the Hungarian algorithm (via scipy.optimize.linear_sum_assignment) to find
-the optimal assignment of sources to targets that minimizes total routing cost.
+This module handles the optimization of target assignments for swappable diff pairs:
+the swaps of two, each net in one of them, that save the most of the total routing cost.
 
 Cost factors:
 - Distance between source and target centroids
@@ -13,12 +12,6 @@ from __future__ import annotations
 
 import math
 from typing import Dict, List, Optional, Tuple, Set, Callable, TYPE_CHECKING
-
-try:
-    from scipy.optimize import linear_sum_assignment
-    HAS_SCIPY = True
-except ImportError:
-    HAS_SCIPY = False
 
 from kicad_parser import PCBData, Pad
 from routing_config import DiffPairNet, GridRouteConfig
@@ -520,10 +513,6 @@ def compute_optimal_assignment(
         - swap_sequence: List of (name_a, name_b) tuples for multi-round swaps, or None
         Only one will be non-None. If both are None, no beneficial swaps found.
     """
-    if not HAS_SCIPY:
-        print("  Warning: scipy not available, cannot compute optimal assignment")
-        return None, None
-
     if len(pair_data) < 2:
         return None, None
 

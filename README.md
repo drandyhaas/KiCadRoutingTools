@@ -1201,7 +1201,7 @@ The shared option groups — geometry, power-net widths, algorithm/strategy, pro
   with errors that name neither numpy nor this tool: scipy's "A NumPy version
   >=1.22.4 ... is required" and `TypeError: 'numpy._DTypeMeta' object is not
   subscriptable`
-- scipy (`pip3 install scipy`) - used for optimal target assignment and Voronoi partitioning
+- scipy (`pip3 install scipy`) - used for matching the terminals of a pair with several, for Voronoi partitioning and for the bus step's plan
 - shapely **2.0 or newer** (`pip3 install "shapely>=2.0"`) - polygon operations: multi-net plane layers, the placement courtyard reader
 - Pillow (optional, `pip3 install Pillow`; 10.1+ for full-size caption fonts) - board renders and the placement preview; without it only rendering is off
 - OR-Tools **9.15 or newer** (`pip3 install "ortools>=9.15"`) - only for the experimental [bus step](docs/bus-routing.md#what-it-needs); without it everything else works
