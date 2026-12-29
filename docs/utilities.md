@@ -3118,32 +3118,29 @@ exits 0 when a board ships, open nets or not, so read the line; 1 when none did.
 **You may stop it at any time** (Ctrl-C, a time limit, the tab's *Stop*). From the first route
 pass that is kept on the best board so far stands at the output, with its project and its
 rules, and a better one takes its place as soon as there is one. What such a board lacks is
-the last steps (7. to 13. below), or some of them.
+the last steps (7. to 15. below), or some of them.
 
-**What it does not know, and what you should look at before you order the board.** It reads the
-board file, and that does not say what a line is for. "0 open, 0 DRC" says that every net is joined
-and that no rule in the project is broken; it does not say that the copper does its work. We looked at
-every board of our collection beside its designer's (#2321) and found these again and again:
+**What to look at before you order the board.** "0 open, 0 DRC" says that every net is joined and that
+no rule in the project is broken; it does not say that the copper does its work. We looked at every board
+of our collection beside its designer's (#2321). What came of that is in the steps above; these things
+still need your eye:
 
-- **Lines that carry current are drawn too thin.** A supply it recognizes is drawn 0.3 mm wide, or as
-  wide as its net class or a recorded current asks. Any other line that carries current is as thin as a
-  signal: from a socket through the fuse or switch to the supply, from a battery, to a motor, a heater or
-  a relay's contact. `--board-rules` draws the nets of every net class you have made at the width of
-  that class, but not yet two nets it takes for a differential pair (see below), and the
-  `/analyze-power-nets` skill finds the currents from the datasheets.
-- **Isolated parts.** The ground stays on its own side of an optocoupler, an isolator, a relay, a
-  transformer or an isolated converter where the circuit shows the barrier, and the run says which parts
-  it saw and how far apart it keeps the two sides (`GND kept off the area of ...`). The tracks are not
-  held to it yet. Check both. Where a barrier was missed, draw a rule area that lets no copper pour in:
-  it is obeyed. Versions up to 0.25.3 poured one ground over everything.
-- **A high voltage keeps no more distance than any other net.** Give it a net class with its clearance
-  and use `--board-rules`, or write a rule for it.
-- **An antenna is a part like any other.** The line to it is as thin as a signal, and the ground is poured
-  under it unless its footprint or a rule area forbids that.
-- **Two nets named + and - may be taken for a differential pair**, a battery's or a motor's too, and laid
-  close together and thin.
-
-Work on all of them is under way (#2310 to #2320).
+- **What carries a current.** The run tells it from the circuit: from a socket through the fuse, the
+  switch and the measuring resistor to the supply, a converter's coil, a motor's lines. How MUCH current
+  it does not know: it draws such a line as wide as its room allows, up to 3 mm. Record the currents
+  (`/analyze-power-nets` finds them in the datasheets) or give the net a class with its width, and
+  `check_power_drop.py` tells the drop.
+- **Isolated parts.** Ground and tracks keep to their own side of an optocoupler, an isolator, a relay, a
+  transformer or an isolated converter where the circuit shows the barrier; the run names the parts it saw
+  and how far apart it keeps the two sides. Check both. Where it missed one, draw a rule area that lets
+  no copper in: it is obeyed.
+- **A high voltage is known only by its net's name or the board's record.** A net called `+180V` or
+  `120VAC` gets the distance its voltage asks by itself. A net called `HV`, or one that a relay or a triac
+  switches to the mains, does not: give it a net class with the clearance it needs, more than the Default
+  class's. Every run keeps that, and the last lines name any net that did not close at it.
+- **The width of a radio line** is that of your net class or of a recorded impedance, else a signal's.
+- **A capacitor stays where you put it**, or moves a little: whether it is the right one for its pin it
+  cannot tell.
 
 **What it does to your board, unless you say otherwise:**
 

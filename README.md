@@ -243,8 +243,8 @@ Every step it ran, with its log and board, is in `routed.kicad_pcb.autoroute/`
 of a net no order of routing can close what walls it in. See
 [`autoroute.py`](docs/utilities.md#deterministic-plan-router-autoroutepy). The
 plugin's **Auto › Autorouter** tab runs the same script on the open board. **Before you order a
-board it routed**, read [what it does not know](docs/utilities.md#deterministic-plan-router-autoroutepy):
-currents, isolated parts, high voltages and antennas are not told by the board file.
+board it routed**, read [what to look at](docs/utilities.md#deterministic-plan-router-autoroutepy): how
+much current a line carries, and how high a voltage is, the board file seldom says.
 
 **Option D: A hand-built chain (the manual / expert path)**
 
