@@ -1,6 +1,6 @@
 ---
 name: find-high-speed-nets
-description: Analyzes a KiCad PCB to identify high-speed and impedance-controlled nets by looking up component datasheets via AI. Classifies nets by speed tier (ultra-high/high/medium/low), detects RF/antenna feeds and other controlled-impedance nets, estimates max frequencies and rise times per interface, and recommends GND return via distances AND impedance-controlled routing: target ohms, the route.py/route_diff.py --impedance commands, and near-fab-floor width/spacing (~0.1 mm gap & clearance, impedance-derived width clamped to the floor) that override the board's Default net class for the run. Records on the board how equally long the lines of a fast link have to be, and which parts are a card's edge with contact fingers (M.2, SODIMM, PCIe, cartridge).
+description: Analyzes a KiCad PCB to identify high-speed and impedance-controlled nets by looking up component datasheets via AI. Classifies nets by speed tier (ultra-high/high/medium/low), finds the antennas, radio lines and crystals from the circuit and the datasheets and records them on the board, detects other controlled-impedance nets, estimates max frequencies and rise times per interface, and recommends GND return via distances AND impedance-controlled routing: target ohms, the route.py/route_diff.py --impedance commands, and near-fab-floor width/spacing (~0.1 mm gap & clearance, impedance-derived width clamped to the floor) that override the board's Default net class for the run. Records on the board how equally long the lines of a fast link have to be, and which parts are a card's edge with contact fingers (M.2, SODIMM, PCIe, cartridge).
 ---
 
 # Find High-Speed Nets
@@ -35,7 +35,9 @@ return vias automatically. The GND via distances below are for single-ended sign
 
 ## Step 2: Pre-Classify Nets by Name Patterns
 
-Scan all net names (case-insensitive) to get an initial speed estimate before datasheet lookup:
+Scan all net names (case-insensitive) to get an initial speed estimate before datasheet lookup. **A name is
+a hint where to look, and proves nothing**: what the part's datasheet says (Step 4) replaces it, and a fast
+line on `Net-(U3-Pad7)` is found there and not here:
 
 ```python
 speed_tiers = {
@@ -86,7 +88,8 @@ Report the initial classification to the user: how many nets in each tier, which
 
 ## Step 3: Pre-Classify Components by Footprint and Value
 
-Check footprint names and component values for high-speed indicators:
+Check footprint names and component values for high-speed indicators, hints again: they order the lookups of
+Step 4, and a part they miss is looked up all the same:
 
 ```python
 hs_component_keywords = {
@@ -176,124 +179,107 @@ Record per-component findings:
 Upgrade net classifications based on datasheet findings. A datasheet-confirmed speed
 always overrides the name-pattern estimate from Step 2.
 
-## Step 4.5: RF / Antenna Feeds and Controlled-Impedance Nets
+## Step 4.5: The antennas, the radio lines and the crystals
 
-Some nets must be routed to a **target impedance** regardless of their switching
-"speed tier" — most importantly RF/antenna feeds, which are a blind spot of the
-name-pattern and speed-tier logic above (a 915 MHz antenna trace may be named just
-`RF` or `ANT`). Detect them explicitly and attach a target impedance + a routing
-recommendation; these feed the plan's impedance-controlled routing step (see the
-report below and `/plan-pcb-routing`).
+No name settles what these are. A 915 MHz antenna can hang on `Net-(C7-Pad1)`; `D_SMA` is a diode; an SMA
+socket may carry a slow trigger; four turns of copper on an inner layer are an antenna without a part. **You
+find them from the circuit and the datasheets, and record them on the board** (`docs/circuit-record.md`).
+Every later step goes by that record. Only where there is none does it go by names, as `autoroute.py` has to
+when it runs by itself.
 
-### 4.5a. RF / antenna feeds (single-ended 50 ohm, or 100 ohm balanced)
+### 4.5a. What sends or receives, and the line to it
 
-The decisive signature is a net connecting an **RF source** to an **antenna
-termination**:
+1. **The chips first.** Take every IC and module you looked up in Step 4. Does it send, receive, amplify, mix,
+   switch or sense radio: a transceiver, a satellite receiver, an RFID or NFC reader, a low-noise or a power
+   amplifier, an antenna switch, a lightning sensor? Its datasheet names the radio pins by number, the
+   frequency, and the impedance there.
+2. **The line.** From each such pin follow the net through every part in series -- a matching coil or
+   capacitor, a DC block, a filter, a balun, an attenuator -- to where it ends. Parts from the line to
+   ground belong to its matching and do not end it:
 
-This is a deliberately **broad candidate scan** — favour recall over precision.
-The matching below will over-include (e.g. `SMA` hits "D_SMALL", `PA` hits "Pad",
-GND touches the SMA shell). That is fine: **you then confirm each candidate with
-judgment** — is it really a radio/transceiver/PA output going to an antenna
-termination? — using the component knowledge and datasheet lookup from Step 4, and
-discard the coincidental hits. The only hard pre-filter is power/ground and very
-large nets, which are never a point-to-point 50 ohm feed.
+   ```python
+   from crystals_and_antennas import in_series, roles_of
+   ground, supply = roles_of(pcb)
+   ids = {n.name: i for i, n in pcb.nets.items()}
+   def leads_on(net, came_by=''):
+       """[(the part in series, the net behind it)]"""
+       return [(ref, pcb.nets[far].name) for ref, far in in_series(pcb, ids[net], came_by, ground, supply)]
+   ```
+3. **What it ends at.** A chip antenna (a part number: look it up), an antenna drawn in copper (one or two
+   pads, and copper far past them), a coaxial connector, a pad for a wire, the radio pin of another chip.
+   A module with an antenna of its own has no such line on this board; it is an antenna all the same, for
+   the ground under its end.
+4. **Then the other way round**, for what no chip led you to: copper drawn in turns or a meander, a coil on
+   a reader's pins, a connector whose board says what it is for. `antennas(pcb)` lists what the board file
+   says by itself, by a reference, a library's name, the name of a pin or of a net class:
+
+   ```python
+   from crystals_and_antennas import antennas, crystals
+   for row in [*antennas(pcb), *crystals(pcb)]:
+       print(row)
+   ```
+
+   **Each of its rows is a hint.** Confirm it from the circuit or throw it out, and add what it misses.
+
+**Where a part's datasheet states a clear area** ("ground clearance", "keep-out", the drawing of the
+recommended land), give it as the row's `area`: its corners in mm on this board, turned as the part stands
+here, the antenna's own ground included. Without one the steps keep clear what the part or the drawing
+covers, out to the board's edge, and a margin round it. A patch antenna stands on the ground it needs: give
+it no `area`, and say in `why` that it is one.
+
+### 4.5b. The crystals
+
+Each crystal, resonator and oscillator, with its lines: from its pads to the chip's pins, and the net behind
+a resistor in series with one. A module or a clock chip with the crystal inside is none.
+
+### 4.5c. Record them
 
 ```python
-# Broad keyword lists (substring match). Radio/transceiver/PA/LNA parts:
-RF_SOURCE_KEYWORDS = ['SX12', 'SX127', 'LORA', 'WIO', 'NRF', 'ESP32', 'CC1101',
-                      'CC120', 'RFM9', 'SI446', 'RADIO', 'TRANSCEIVER', 'BALUN',
-                      'PA', 'LNA', 'RF']
-# Antenna terminations (RF connectors / chip antennas). 73391 = Molex SMA part no.
-ANTENNA_KEYWORDS = ['SMA', 'U.FL', 'UFL', 'IPEX', 'IPX', 'MHF', 'MMCX', 'BNC',
-                    'ANTENNA', 'ANT', 'CHIP_ANT', '73391']
-RF_PIN_HINTS = ['RF', 'ANT']
-
-def is_rf_source(fp):
-    blob = (fp.footprint_name + ' ' + (fp.value or '')).upper()
-    if any(k in blob for k in RF_SOURCE_KEYWORDS):
-        return True
-    return any(any(h in (p.pinfunction or '').upper() for h in RF_PIN_HINTS)
-               for p in fp.pads)
-
-def is_antenna_term(ref, fp):
-    # include the reference designator so ANT1 / JANT1 / EXT_ANT1 match too
-    blob = (ref + ' ' + fp.footprint_name + ' ' + (fp.value or '')).upper()
-    return any(k in blob for k in ANTENNA_KEYWORDS)
-
-# A net is an RF/antenna feed if it touches an antenna terminal AND (an RF source
-# OR is RF-named) -- but NOT if it is a power/ground net or a large net. This guard
-# matters: the SMA's shell/ground pads and the radio's ground pins both sit on GND,
-# so GND would otherwise be falsely flagged. A real antenna feed is point-to-point
-# (the signal pin plus at most a small matching network), never a 90-pad rail.
-import re
-POWER_GND_PREFIXES = ['GND', 'GROUND', 'VSS', 'VCC', 'VDD', 'VBAT', 'VBUS', 'VIN',
-                      'VEE', 'VREF', 'PGND', 'AGND', 'DGND', 'PWR', 'POWER',
-                      'VAA', 'VDDA', 'VSSA', '+', '-']
-# `power_ground_nets` is the GND + power-net set from `list_nets.py --power` (Step 1);
-# pass it in. The name checks are a fallback that also catches rails the pattern
-# scan would miss (e.g. PWR2V5, +3V3, 1V8, 5V, V33).
-def is_power_ground(name, power_ground_nets=()):
-    nu = name.upper().lstrip('/')
-    if name in power_ground_nets:
-        return True
-    if any(nu == p or nu.startswith(p) for p in POWER_GND_PREFIXES):
-        return True
-    return bool(re.search(r'\d+V\d*|V\d+', nu))  # voltage-style rail names
-
-rf_sources = {ref for ref, fp in pcb.footprints.items() if is_rf_source(fp)}
-antenna_terms = {ref for ref, fp in pcb.footprints.items() if is_antenna_term(ref, fp)}
-rf_candidates = {}  # {net_name: [endpoints]}
-for net in pcb.nets.values():
-    if not net.name or is_power_ground(net.name, power_ground_nets) or len(net.pads) > 6:
-        continue  # skip rails (GND touches both the SMA shell and the radio) and big nets
-    refs = {pad.component_ref for pad in net.pads}
-    nu = net.name.upper().lstrip('/')
-    name_rf = any(nu == p or nu.startswith(p) for p in ['RF', 'ANT', 'RFIO', 'RFO', 'RFI'])
-    if (refs & antenna_terms) and ((refs & rf_sources) or name_rf):
-        rf_candidates[net.name] = [f'{p.component_ref}.{p.pad_number}' for p in net.pads]
+from circuit_record import save_circuit
+save_circuit('path/to/file.kicad_pcb', {
+    'antenna': [{'part': 'AE1', 'nets': ['Net-(U4-LNA_IN)', 'Net-(AE1-FEED)'], 'chip': 'U4', 'pins': ['1'],
+                 'series': ['L1'], 'ohms': 50, 'mhz': 2440,
+                 'why': "U4's radio pin LNA_IN (datasheet, table 2-1) over the filter C7, L1, C9 to the printed antenna"}],
+    'crystal': [{'part': 'Y1', 'nets': ['/32K_P', '/32K_N'], 'chip': 'U4', 'pins': ['21', '22'], 'mhz': 0.032768,
+                 'why': "between U4's pins XTAL_32K_P and _N (datasheet, table 2-1)"}],
+}, by='find-high-speed-nets')
 ```
 
-### Confirm each candidate (read the datasheet)
+Every antenna and every crystal of the board in one call, each with its `why`. `{'none': why}` for a kind you
+looked for and the board has none of: no step asks its names then. `{'not known': why}` where you could not
+tell. A row that names a part, a net or a pad that does not exist is refused, and nothing is recorded. Record
+it on the board that the chain STARTS from. In a session that may not write files, put the same rows in the
+report, and in the GUI's plan as its first step (`/plan-pcb-routing`).
 
-`rf_candidates` is a broad first pass — **confirm each one before recommending
-impedance routing**, exactly as Step 4 does for speed:
+**What the steps do by it, with no flag and no step of its own:**
 
-- **Read the part's datasheet** (WebSearch) for the component on the source side.
-  Verify it is a radio/transceiver/PA/LNA and that the pad on this net is its **RF
-  output/antenna pin** (e.g. `RFO`, `ANT`, `RFIO`, `RF_HF`). The datasheet/reference
-  design also states the **target impedance** — almost always **50 ohm
-  single-ended**, but confirm (a balun output is differential; some modules
-  integrate matching and specify a particular port impedance).
-- **Reject coincidental hits**: `SMA` inside "D_SMALL", `PA` inside "Pad", a logic
-  net that merely touches a connector also tagged as an antenna, etc. A real feed
-  is a short point-to-point net from the radio's RF pin to an antenna termination
-  (often through a small matching network / DC-block — those series parts are fine).
-- If a part is clearly an RF source but **no** antenna net was found (or vice-versa),
-  say so and look closer — a missed antenna feed is worse than a candidate you reject.
+- The lines of a crystal, and a radio line with its matching parts, are laid before the chip they begin at is
+  fanned out, whole, on its own side and without a via; the route step holds the others first.
+- A radio line is drawn as wide as its `ohms` ask by the board's stackup, narrower only where there is no
+  room (at a fine-pitch pin), and the ground poured beside it keeps the gap that width is made for.
+- No other net's track or via goes between the pads of a crystal, a coil or a filter on the part's own side,
+  nor through an antenna's area on any layer, as long as it has another way; no step pours there.
 
-Record confirmed feeds as `rf_nets = {net_name: 'single-ended 50'}` (or
-`'differential 100'` for a balun/balanced port). Report each with its endpoints and
-the datasheet basis, e.g.
-`RF: IC1.15 (Wio-E5 / SX1262 radio, RFO_HF pin) -> CONN5.1 (Molex SMA) => 50 ohm SE (datasheet-confirmed)`.
+So a radio line needs no `--impedance` pass. Say in the report what you recorded and from which page.
 
-### 4.5b. Other controlled-impedance interfaces
+### 4.5d. Other controlled-impedance interfaces
 
 The high-speed interfaces classified above carry standard impedance targets. Record
 a target for each so the plan can route them with `--impedance`:
 
 | Interface (detected) | Impedance target | Routed by |
 |----------------------|------------------|-----------|
-| RF / antenna feed (single-ended) | **50 ohm SE** | `route.py --impedance 50` |
-| RF / antenna feed (balanced pair) | **100 ohm diff** | `route_diff.py --impedance 100` |
+| Radio line (one conductor) | what Step 4.5c records, 50 ohm | every step by itself, no flag |
+| Balanced radio line (a pair to a balun or a balanced antenna) | **100 ohm diff** | `route_diff.py --impedance 100` |
 | USB 2.0 HS / USB 3.x | 90 ohm diff | `route_diff.py --impedance 90` |
 | PCIe | 85 ohm diff | `route_diff.py --impedance 85` |
 | Gigabit Ethernet / LVDS / SATA | 100 ohm diff | `route_diff.py --impedance 100` |
 | DDR3/4 data & strobe | 40 ohm SE (SSTL) | `route.py --impedance 40` |
 | HDMI/DP (TMDS) | 100 ohm diff | `route_diff.py --impedance 100` |
 
-Split the result into **single-ended impedance nets** (RF 50, DDR SSTL 40 — these
-need the single-ended impedance routing step, plan-pcb-routing's Step 2b) and **differential impedance
-pairs** (the rest — handled by `route_diff.py --impedance`).
+Split the result into **single-ended impedance nets** (DDR SSTL 40, a line the board's designer asks an
+impedance for — these need the single-ended impedance routing step, plan-pcb-routing's Step 2b) and
+**differential impedance pairs** (the rest — handled by `route_diff.py --impedance`).
 
 > **A net class that names a KiCad 10 tuning profile needs no `--impedance`**
 > (#1936): `list_nets.py --design-rules` prints `[CLASS] follows KiCad's tuning
@@ -302,7 +288,7 @@ pairs** (the rest — handled by `route_diff.py --impedance`).
 > project, not as nets that need the impedance step.
 
 > **Stackup is required.** `--impedance` computes the trace width per layer from
-> the board stackup. If the board has only KiCad's default stackup (see
+> the board stackup, and so does the width of a radio line. If the board has only KiCad's default stackup (see
 > `/plan-pcb-routing` Step 2 / `/recommend-stackup`), the width will be wrong —
 > flag this and recommend running `/recommend-stackup` first.
 
@@ -310,10 +296,10 @@ pairs** (the rest — handled by `route_diff.py --impedance`).
 > only ground is the plane *below*. If an outer-layer impedance net will also sit
 > in a **GND pour on its own layer**, it is a coplanar waveguide, needs a
 > **narrower** trace, and the plan must pass `--coplanar-gap <pour clearance>`
-> matched to the plane step's `--zone-clearance`. This matters most for exactly
-> the nets this skill finds — RF feeds are usually poured around. Note per net
+> matched to the plane step's `--zone-clearance`. Note per net
 > whether an outer-layer pour is expected, and hand that to `/plan-pcb-routing`
-> Step 2b-i, which owns the decision. Do **not** recommend `--coplanar-gap`
+> Step 2b-i, which owns the decision. (A recorded radio line needs none of this: its width is
+> made for the gap the pour keeps from it.) Do **not** recommend `--coplanar-gap`
 > unless a pour on that same layer is actually planned: declaring it without the
 > pour leaves the trace too narrow (impedance too high).
 
@@ -446,22 +432,25 @@ List every controlled-impedance net found in Steps 4.5/5 with its target and the
 command that routes it. The router computes the per-layer width from the board
 stackup, so **a real stackup must exist first** (`/recommend-stackup`).
 
-**Single-ended impedance nets** (RF/antenna 50 ohm, DDR SSTL 40 ohm) — these need a
+**Radio lines** need no command: name them, with their antenna and the page that told you,
+as recorded (Step 4.5c). Every step lays them by that record.
+
+**Single-ended impedance nets** (DDR SSTL 40 ohm, a line the designer asks an impedance for) — these need a
 **dedicated `route.py --impedance` pass**, placed in the pipeline **after the
 diff-pair step and before the general single-ended signal route** (a "Step 2b").
 Like diff pairs, they are highly constrained (fixed width, want a short/direct path
 over a clean ground reference) so they must claim their channel before the bulk
 signals fill the area. They must then be **excluded from the general signal route**
-(`"*" "!RF"` — the plane nets stay IN that route since #562: their pads weld
+(`"*" "!CLK50"` — the plane nets stay IN that route since #562: their pads weld
 into the pour and the route step's in-run finalize completes them) so a later
 rip-up cannot re-route the impedance nets at the wrong width, and counted as
 "claimed by the impedance step" in the coverage ledger.
 
 ```bash
-# Step 2b: impedance-controlled single-ended nets (e.g. the antenna feed), on an
-# outer layer over the GND pour created in Step 1; short/direct is the router default.
+# Step 2b: impedance-controlled single-ended nets, on an outer layer over the GND
+# pour created in Step 1; short/direct is the router default.
 python3 -X utf8 py_router/route.py board_diff.kicad_pcb board_imp.kicad_pcb \
-    --nets RF --impedance 50 --layers F.Cu --clearance-ceiling <floor> ...
+    --nets CLK50 --impedance 50 --layers F.Cu --clearance-ceiling <floor> ...
 ```
 
 **Differential impedance pairs** keep being routed in the diff-pair step (Step 2),
@@ -528,18 +517,12 @@ the same widths.
 
 | Interface | Target | Routed by | Pipeline step |
 |-----------|--------|-----------|---------------|
-| **RF / antenna feed (SE)** | **50 ohm SE** | `route.py --impedance 50` | **2b** |
+| **Radio line (one conductor)** | **its `ohms` on record, 50** | every step by itself | none of its own |
 | DDR3/4 data & strobe | 40 ohm SE (SSTL) | `route.py --impedance 40` | 2b |
 | RF balanced / Ethernet / LVDS / HDMI / SATA | 100 ohm diff | `route_diff.py --impedance 100` | 2 (diff pairs) |
 | USB 2.0 HS / USB 3.x | 90 ohm diff | `route_diff.py --impedance 90` | 2 (diff pairs) |
 | PCIe | 85 ohm diff | `route_diff.py --impedance 85` | 2 (diff pairs) |
 | SPI / I2C / UART / GPIO | not impedance-controlled | general `route.py` | 3 (signal) |
-
-**RF/antenna extras:** route the feed **short and direct** on an outer layer over a
-continuous ground plane (the planes step provides the reference); if the board has
-an antenna/RF region, recommend the user draw a `User.2` keepout around it and pass
-`--keepout` so other tracks/vias stay clear (you describe where; the user draws it
-— see `/plan-pcb-routing`).
 
 ## Step 7: Record how equally long the lines of a fast link have to be
 
@@ -649,10 +632,8 @@ Report the parts recorded and what told you, and say so where the board has none
    pairs independently; this analysis is for single-ended vias from `route.py`
 6. **When in doubt, include GND return vias** - They cost only board space; omitting them
    on a board that needs them causes signal integrity and EMI problems
-7. **RF/antenna feeds are controlled-impedance, not "fast logic"** - A net from a radio/PA/LNA
-   to an SMA/U.FL/chip-antenna is a 50 ohm single-ended line even if its name (`RF`, `ANT`) and
-   low logic-speed make the tier logic miss it. Detect it by the source->antenna topology
-   (Step 4.5), route it in the dedicated single-ended `--impedance` step (2b), and require a
-   real stackup first. Balanced antenna ports are 100 ohm differential via `route_diff.py`.
+7. **A radio line is no "fast logic"** - no name and no tier shows it. Find it by the circuit, from the
+   chip's radio pin to the antenna (Step 4.5), and record it: every step lays it by that record. It wants a
+   real stackup first. A balanced antenna port is a pair of 100 ohm, by `route_diff.py`.
 8. **Impedance width needs the stackup** - `--impedance` is meaningless on KiCad's default
    stackup; run `/recommend-stackup` before any impedance-controlled routing.

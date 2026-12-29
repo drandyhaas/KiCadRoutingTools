@@ -73,8 +73,8 @@ FOREIGN_FLAGS = {
 #: Names in backticks that are not names of the code, by what they are.
 NOT_OF_THE_CODE = {
     'examples of net, pin and part names': '''LVDS0_P LVDS0_N DQS0_t DQS0_c _t_X _c_X USB_DPLUS
-        USB_DMINUS IO_L10_N_35 RF_HF RFO_HF ColdFire load_a load_b load_c SOC_ROOM RAM_ROOM CUT_REF''',
-    'fields of an answer an agent writes (the skills\' own contracts)': '''polarity_swappable rf_candidates rf_nets
+        USB_DMINUS IO_L10_N_35 ColdFire load_a load_b load_c SOC_ROOM RAM_ROOM CUT_REF''',
+    'fields of an answer an agent writes (the skills\' own contracts)': '''polarity_swappable
         agent_wall_clock_s thinking_driving_s wall_clock_total_s step_wall''',
     'folders, files and fields of a stress run on its own machine': 'board_step6_route diff_groupA peak_footprint',
     'GitLab\'s own names': 'started_at head_pipeline merge_request_event',

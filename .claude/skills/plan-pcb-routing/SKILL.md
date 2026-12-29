@@ -1311,10 +1311,20 @@ record and keeps vias and other nets' tracks out of the fingers, and `check_drc.
 there as `keepout`. (`autoroute.py` run by itself has no one to tell it: it knows the edges that
 KiCad's pad type marks and those on record.) Say in the report which parts were recorded.
 
-`/find-high-speed-nets` ALSO reports **controlled-impedance nets** (its Step 4.5):
-RF/antenna feeds (radio/PA/LNA -> SMA/U.FL/chip-antenna = **50 ohm single-ended**,
-or 100 ohm if balanced), DDR SSTL, and the impedance-controlled diff interfaces.
-Thread these into the plan:
+And it records **the antennas, the radio lines and the crystals** (its Step 4.5; `docs/circuit-record.md`).
+**Do this one on every board too, before the first command of the chain.** What is an antenna, and which net
+leads to it, you find from the circuit and the datasheets: the radio's pin, what stands in series from there,
+what the line ends at; a module with an antenna in its own end; copper drawn in turns. A name is a hint, no
+more. No command names the record; every step reads it: a crystal's lines and a radio line are laid before
+their chip is fanned out, on one side and without a via, the radio line as wide as its ohms ask; no pour, track
+or via goes into an antenna's area; nothing foreign goes between the pads of a crystal, a coil or a filter.
+(`autoroute.py` run by itself has no one to tell it. It goes by what the board file calls such parts, pins and
+net classes, and says in its log which it took by that alone.) Say in the report what was recorded, and what you
+could not settle.
+
+`/find-high-speed-nets` ALSO reports **controlled-impedance nets**: DDR SSTL, a line the designer asks
+an impedance for, balanced radio lines (100 ohm) and the other impedance-controlled diff interfaces. Thread
+these into the plan (a radio line of one conductor needs nothing here: it is on record):
 
 - **A net whose class names a KiCad 10 tuning profile is sized already** (#1936):
   `list_nets.py --design-rules` prints `[CLASS] follows KiCad's tuning profile
@@ -1325,18 +1335,16 @@ Thread these into the plan:
   of its copper that came out off the profile.
 - **Differential** impedance nets stay in the diff-pair step (Step 2) — just add
   `route_diff.py --impedance <ohms>`.
-- **Single-ended** impedance nets (RF 50, DDR SSTL 40) get a **dedicated
+- **Single-ended** impedance nets (DDR SSTL 40) get a **dedicated
   `route.py --impedance` pass placed AFTER diff pairs and BEFORE the general
   signal route** (Step 2b below). They must then be **excluded from the general
-  signal route** (`"*" "!RF"` — the plane nets stay IN that route, #562) and
+  signal route** (`"*" "!CLK50"` — the plane nets stay IN that route, #562) and
   counted in the Step 5b ledger as
   claimed by the impedance step — otherwise a later rip-up re-routes them at the
   wrong width.
 - Impedance width is computed from the **stackup**: if the board has only KiCad's
   default stackup, lead the report with that warning and run `/recommend-stackup`
-  first (an RF feed routed at a wrong width is electrically useless).
-- For an RF/antenna feed also recommend (in words) a `User.2` keepout around the
-  antenna region and `--keepout`, and route it short/direct on an outer layer.
+  first. The width of a radio line on record is made by the same stackup.
 
 If no controlled-impedance nets are found, omit Step 2b.
 
@@ -1371,7 +1379,7 @@ impedance too HIGH — the opposite error, equally wrong.
 ```bash
 # choose ONE gap G (the pour's clearance; near the fab floor, e.g. 0.2)
 # 1. route the impedance nets, declaring G
-python3 py_router/route.py in.kicad_pcb s2b.kicad_pcb --nets "RF*" \
+python3 py_router/route.py in.kicad_pcb s2b.kicad_pcb --nets "CLK50*" \
     --impedance 50 --coplanar-gap 0.2 --clearance 0.2
 
 # 2. pour GND on the SAME layer with a MATCHING zone clearance
@@ -1379,7 +1387,7 @@ python3 py_router/route_planes.py s2b.kicad_pcb s5.kicad_pcb \
     --nets GND GND --plane-layers F.Cu B.Cu --zone-clearance 0.2
 
 # 3. verify the declaration actually held
-python3 py_tools/check_impedance.py s5.kicad_pcb --coplanar-gap 0.2 --nets "RF*"
+python3 py_tools/check_impedance.py s5.kicad_pcb --coplanar-gap 0.2 --nets "CLK50*"
 ```
 
 - `--coplanar-nets "<patterns>"` narrows the declaration to some nets in a call;
@@ -1826,8 +1834,8 @@ mechanically — do not eyeball it:
      takes `"*"`; plane pads weld into their pour via pour-launch and the
      in-run finalize taps whatever fill can't reach)
    - `diff-pair route` — detected pairs
-   - `impedance SE route (Step 2b)` — single-ended controlled-impedance nets (RF/antenna
-     50 ohm, DDR SSTL 40 ohm); the only nets the route step excludes for good
+   - `impedance SE route (Step 2b)` — single-ended controlled-impedance nets (DDR SSTL
+     40 ohm, a line of 50 ohm the designer asks for); the only nets the route step excludes for good
    - `pour` — nets the plane step pours; they are ALSO in the route step (see above).
      In Step 8's pour-last flow the signal step, which runs before that pour
      exists, may leave the poured net out (`--nets "*" "!GND"`), and the
@@ -1845,10 +1853,10 @@ mechanically — do not eyeball it:
      where the finalize's taps and welds get their width).
    ```python
    from fnmatch import fnmatchcase
-   route_steps  = [["*", "!RF"]]              # each route.py step's --nets, in plan order
+   route_steps  = [["*", "!CLK50"]]         # each route.py step's --nets, in plan order
    plane_nets   = {"GND", "+3V3"}             # the nets route_planes.py pours: a split
                                               # layer's "+3V3|+5V" is +3V3 and +5V
-   impedance_se = {"RF"}                      # nets routed in Step 2b (route.py --impedance)
+   impedance_se = {"CLK50"}                 # nets routed in Step 2b (route.py --impedance)
    power_nets   = {"GND", "+3V3"}             # the --power-nets on the route steps
    def claims(step, net):                     # the router's order: includes add, "!" removes
        return (not any(p[0] == "!" and fnmatchcase(net, p[1:]) for p in step)
@@ -1976,20 +1984,20 @@ Based on the analysis, generate a step-by-step plan. The general order is:
    them — pours never block the router; the fragility field only prices
    plane-severing paths.)
 2b. **Impedance-controlled single-ended nets** (only if `/find-high-speed-nets`
-   found any - RF/antenna feeds = 50 ohm, DDR SSTL = 40 ohm - whose net class
+   found any - DDR SSTL = 40 ohm, a line the designer asks an impedance for; no
+   radio line, which is on record - whose net class
    names no tuning profile: one that does is sized by it in every step). A dedicated
    `route.py --impedance <ohms>` pass, routed here - after diff pairs, before the
    bulk signal route - because they need a stackup-derived width and a short,
    direct path over a clean ground reference, so (like diff pairs) they must claim
-   their channel before the bulk signals fill the area. Route an RF feed on an
-   outer layer (`--layers F.Cu`); requires a real stackup (see Step 2 stackup
-   check). These nets are then EXCLUDED from step 3.
+   their channel before the bulk signals fill the area. Requires a real stackup
+   (see Step 2 stackup check). These nets are then EXCLUDED from step 3.
 3. **Route ALL nets (#562)** - `--nets "*"`, plane nets INCLUDED: their pads
    weld into the pours via pour-launch anchors (default on) instead of routing
    as track webs, and the run FINISHES with the in-run plane finalize (taps +
    region joins + cleanup + KiCad-oracle verify, stubborn links joining the
    final reconciliation). Pass the plane nets in `--power-nets` with widths.
-   Exclude only the single-ended impedance nets from step 2b (`"!RF"`) -
+   Exclude only the single-ended impedance nets from step 2b (`"!CLK50"`) -
    re-routing those would drop their controlled width. This step also finishes
    any diff-pair pads peeled off in step 2, so keep the diff-pair nets in its
    selection (the `"*"` covers them). The fragility field steers it away from
@@ -2392,7 +2400,7 @@ python3 -X utf8 py_router/qfn_fanout.py board_step1b.kicad_pcb --component U3 \
     --output board_step1b_u3.kicad_pcb
 
 `lines_first.with_no_fanout(pcb, [every part you fan out])` lists the chips and their nets by the
-record. Go on from its board where `whole_lines` in its
+record (Step 4.5 of `/find-high-speed-nets`). Go on from its board where `whole_lines` in its
 `JSON_SUMMARY` names every net you asked for; where it names only some, run it again from the same
 board with those; where none, leave it out. (`autoroute.py` does the same.)
 
@@ -2508,15 +2516,14 @@ straight into Step 2b / Step 2.)
 
 ### Step 2b: Impedance-Controlled Single-Ended Nets (only if any were found; runs before the Step 2 signal route)
 ONLY when `/find-high-speed-nets` reported single-ended controlled-impedance nets
-(RF/antenna feed = 50 ohm, DDR SSTL = 40 ohm). Route them in their own
+(DDR SSTL = 40 ohm, a line the designer asks an impedance for). Route them in their own
 `--impedance` pass, after diff pairs and BEFORE the general signal route, so they
 claim a clean, short, direct channel at the stackup-derived width. Requires a real
-stackup (run `/recommend-stackup` first if the board has KiCad's default). Route an
-RF feed on an outer layer over the GND plane; recommend a `User.2` keepout +
-`--keepout` around any antenna region (user draws it).
+stackup (run `/recommend-stackup` first if the board has KiCad's default). A radio
+line is none of them: it is on record, and every step lays it by that.
 
 python3 -X utf8 py_router/route.py board_diff.kicad_pcb board_step2b.kicad_pcb \
-    --nets RF --impedance 50 --layers F.Cu \
+    --nets CLK50 --impedance 50 --layers F.Cu \
     --clearance-ceiling <floor> --no-bga-zones \
     2>&1 | tee /tmp/step2b_impedance.txt
 
@@ -2530,7 +2537,7 @@ and the KiCad-oracle exact-fill verify/reconnect all run IN this step, with
 any stubborn oracle links joining the run's own final reconciliation. There
 is **no separate plane-repair step anymore** — `repair_planes.py`
 remains only for repairing a board outside this chain. Exclude only the
-single-ended impedance nets already routed in Step 2b (`"!RF"`), so the
+single-ended impedance nets already routed in Step 2b (`"!CLK50"`), so the
 bulk pass cannot re-route them off their controlled width. The pours don't
 block the router, and the fragility field makes plane-severing paths
 expensive, which is what keeps them intact through this step.
@@ -2631,7 +2638,7 @@ out; with as many it stays shut there. Yours may do the same where a net is open
 plans stand in their logs within seconds, and the pass whose plan is the worse one can
 be stopped.)
 
-(When Step 2b ran, exclude its impedance nets, e.g. `--nets "*" "!RF"`, and
+(When Step 2b ran, exclude its impedance nets, e.g. `--nets "*" "!CLK50"`, and
 route from `board_step2b.kicad_pcb`.)
 
 This produces the routed board, which the laps of Step 2d and the finishing command
@@ -3601,14 +3608,14 @@ fail or adds vias. See `docs/configuration.md` "Guide Corridor Options" for deta
 corridor would help ("a line on User.1 south of J3, between the mounting hole and C14") and
 let the user draw it; then incorporate `--guide-corridor` into the plan.
 
-### Keepout Zones (RF / analog exclusions)
+### Keepout Zones
 
-Check the board for components that warrant routing exclusions: antennas (footprint/value
-keywords ANT, ANTENNA, chip antenna parts), RF modules, and sensitive analog front-ends. If
-found, recommend the user draw closed polygon(s) on `User.2` around those regions and add
-`--keepout` to every routing step (`route.py`, `route_diff.py`) so tracks and vias stay out
-on all copper layers. Same scope rule as guide corridors: describe where the keepout should
-go; the user draws it.
+**An antenna needs none drawn.** Its area is on record (Step 4.5 of `/find-high-speed-nets`), and every step
+keeps its copper out of it; where the datasheet's clear area is larger than the part, that is the row's
+`area`. A keep-out is for ground that no record tells: a sensitive analog front end, the user's own reasons (a
+metal clip, a window in the case). Recommend closed polygon(s) on `User.2` there, and add `--keepout` to every routing step (`route.py`,
+`route_diff.py`) so tracks and vias stay out on all copper layers. Same scope rule as guide corridors:
+describe where the keepout should go; the user draws it.
 
 ### MPS Layer Swap (crossing conflicts)
 
