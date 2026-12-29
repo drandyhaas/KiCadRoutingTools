@@ -38,7 +38,8 @@ still waits for its copper may need the room for a via (#958). Here every net is
   was GIVEN, locked or held ones among them, matched groups and nets of a declared impedance (protected_nets), and a net that a
   length or skew rule of the board holds and that keeps to it now. So do tracks in their own net's pour, on its layer: what they
   join in passing no check here sees. A lock the GIVEN board has not is the run's own, on a lane the later steps are to leave
-  where it is: the lane is pulled, and what comes for it is locked as it was. Without --given every lock is the user's;
+  where it is: the lane is pulled, and what comes for it is locked as it was. Without --given every lock is the user's, and so is
+  every way that ends loose, an antenna drawn as a track, a line to measure at, a spur (loose_ways): it stays as it is drawn;
 - the same tracks in another order in the file, as KiCad saves them, come out the same.
 """
 import json
@@ -114,6 +115,43 @@ def rules_of(pcb, board, clearance=None):
     install_track_clearances(config, None, board, pcb)          # (and the rules between classes and kinds of copper)
     attach(pcb, getattr(getattr(config, 'rules', None), 'net_keepouts', None))
     return config
+
+
+def loose_ways(pcb):
+    """{id(track)}: the tracks of every way that ends where no copper of its net stands, from that end back to the first pad, via or third track"""
+    from check_drc import point_to_pad_distance
+    from geometry_utils import point_to_segment_distance, via_on_layer
+    from kicad_parser import pad_is_plated_through
+    from pcb_modification import AT_BOUND
+    key, lies, vias, out = lambda p: (round(p[0], 3), round(p[1], 3)), {}, {}, set()                         # noqa: E731
+    ends = lambda s: ((s.start_x, s.start_y), (s.end_x, s.end_y))                                            # noqa: E731
+    for s in pcb.segments:
+        if s.net_id:
+            lies.setdefault((s.net_id, s.layer), []).append(s)
+    for v in pcb.vias:
+        vias.setdefault(v.net_id, []).append(v)
+
+    def stands(e, s):
+        """whether a via or a pad of the net stands at the end E of its track S"""
+        half = s.width / 2
+        return any(math.dist(e, (v.x, v.y)) <= v.size / 2 + half and via_on_layer(v, s.layer) for v in vias.get(s.net_id, ())) or any(
+            (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and point_to_pad_distance(*e, q) <= half for q in pcb.pads_by_net.get(s.net_id, ()))
+    for its in lies.values():
+        at = {}
+        for s in its:
+            for e in {key(e) for e in ends(s)}:
+                at.setdefault(e, []).append(s)
+        for s in its:
+            for e in ends(s):
+                if len(at[key(e)]) > 1 or stands(e, s) or any(
+                        o is not s and point_to_segment_distance(*e, *ends(o)[0], *ends(o)[1]) <= (s.width + o.width) / 2 + AT_BOUND for o in its):
+                    continue
+                t = s
+                while t is not None and id(t) not in out:
+                    out.add(id(t))
+                    e = next((q for q in ends(t) if key(q) != key(e)), e)
+                    t = next((o for o in at[key(e)] if o is not t), None) if len(at[key(e)]) == 2 and not stands(e, t) else None
+    return out
 
 
 def cut_tails(pcb, nets, free):
@@ -1226,7 +1264,12 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     pairs = {(q.p_net_id, q.n_net_id): gap(name, q) for name, q in sorted(find_differential_pairs(pcb, ['*']).items(), key=lambda q: q[1].p_net_name)
              if alone.get(q.p_net_id) == alone.get(q.n_net_id) == 'a pair'}
     paired = {i for ids in pairs for i in ids}
-    free, beside, own = [], {}, runs_own(pcb, given) if own is None else own
+    if own is None:
+        own = runs_own(pcb, given)
+        if given is None:                           # (nobody says whose the tracks are: what ends loose may be meant so, an antenna, a line to measure at, a spur)
+            theirs = loose_ways(pcb)
+            own = [s for s in own if id(s) not in theirs]
+    free, beside = [], {}
     for s in own:
         if s.net_id in paired:
             beside[id(s)] = s

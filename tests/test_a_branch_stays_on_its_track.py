@@ -17,6 +17,8 @@ way had left it beside the trunk: joined still, by 0.05 mm or 0.01 of a track of
    A track that passes over a via or a pad of its net and runs on to nothing ends in it.
 6. ON TO NOTHING: so does one that touches the pad by its side alone and runs on in line, piece after piece, in its middle; and a dead way of
    several pieces off a trunk goes whole. On a net with a pad that is still open both stay: they may lead there.
+7. WHOSE: without --given nobody says whose the tracks are, and a way that ends loose may be meant so. An antenna drawn as a track, a line of a net
+   of one pad to measure at and a spur off a joined net stay to the piece, their corners with them; with it, given as they are, too.
 """
 import math
 import os
@@ -70,8 +72,10 @@ def with_an_open_pad(src):
 
 
 def last_look(src):
-    dst = src[:-len('.kicad_pcb')] + '_out.kicad_pcb'
-    r = subprocess.run([sys.executable, '-X', 'utf8', tool('pull_straight.py'), src, dst], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    dst, bare = (src[:-len('.kicad_pcb')] + f'_{n}.kicad_pcb' for n in ('out', 'given'))
+    with open(src, encoding='utf-8') as f, open(bare, 'w', encoding='utf-8') as g:
+        g.write(''.join(l for l in f if '(segment' not in l))       # (the board as it was given: none of its tracks)
+    r = subprocess.run([sys.executable, '-X', 'utf8', tool('pull_straight.py'), src, dst, '--given', bare], capture_output=True, text=True, encoding='utf-8', errors='replace')
     if r.returncode or 'Traceback' in r.stderr:
         raise AssertionError(f'BROKEN TEST: pull_straight.py\n{r.stdout[-800:]}{r.stderr[-1500:]}')
     corners = re.findall(r'corners (\d+) -> (\d+)', r.stdout)
@@ -141,6 +145,20 @@ with tempfile.TemporaryDirectory(prefix='branch_') as td:
         check(f'3. {by}: a branch that ends where the trunk begins holds nothing', less > 0, str(less))
         pcb, less = ways(board(stem + '_both.kicad_pcb', [((10, 13), (13, 13))], DETOUR))
         check(f'4. {by}: nor one that ends where the new way goes as well', less > 0 and beside(pcb, (10, 13)) < 0.002, f'{less} {beside(pcb, (10, 13))}')
+
+    from synth import RoutingBoard
+    b, way = RoutingBoard(60, 40), [(14, 10), (20, 10), (20, 16), (24, 16), (24, 6), (28, 6), (28, 16), (32, 16), (32, 6)]
+    for ref, x, y, net in (('U1', 10, 10, 'RF'), ('L1', 14, 10, 'RF'), ('J1', 10, 30, 'SENSE'), ('A1', 40, 30, 'SIG'), ('A2', 50, 30, 'SIG')):
+        b.pad(ref, x, y, net)
+    for net, p, q in [('RF', p, q) for p, q in zip([(10, 10), *way], way)] + [('SENSE', (10, 30), (30, 30)), ('SIG', (40, 30), (50, 30)), ('SIG', (45, 30), (45, 36))]:
+        b.seg(*p, *q, net, w=0.3)
+    src, dst = (os.path.join(td, f'{n}.kicad_pcb') for n in ('loose', 'loose_out'))
+    with open(src, 'w', encoding='utf-8') as f:
+        f.write(b.text())
+    lies = lambda path: sorted((pcb.nets[s.net_id].name, *sorted(((s.start_x, s.start_y), (s.end_x, s.end_y)))) for pcb in (parse_kicad_pcb(evidence(path)),) for s in pcb.segments)  # noqa: E731
+    for what, more in (('without --given', []), ('given as they are', ['--given', src])):
+        subprocess.run([sys.executable, '-X', 'utf8', tool('pull_straight.py'), src, dst, *more], capture_output=True)
+        check(f'7. {what}: an antenna, a line to measure at and a spur stay to the piece', lies(dst) == lies(src), f'{len(lies(dst))} of {len(lies(src))} pieces')
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed' + (f'; FAILED: {BAD}' if BAD else ''))
 sys.exit(1 if BAD else 0)
