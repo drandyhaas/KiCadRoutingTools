@@ -1249,6 +1249,12 @@ def _asked_before(pcb_data, window, net_id, config, net_clearances, how):
     return hashlib.blake2b(what, digest_size=20).digest(), (keep, config)
 
 
+def _ran_out(result, cfg) -> bool:
+    """Whether a search found nothing because one side of it ran out of ground, not of steps: a search that comes to its budget from both sides has taken it
+    from either (single_ended_routing._probe_route_with_frontier_once)"""
+    return bool(result and result.get('failed')) and min(result.get(f'iterations_{side}', cfg.max_iterations) for side in ('forward', 'backward')) < cfg.max_iterations
+
+
 def _tally_search(stats, result):
     """Add one search's iterations to a gap attempt's `stats` (None: no
     tally kept); 'least': the fewest cells a side of any of them came to."""
@@ -1310,7 +1316,7 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     from obstacle_map import build_base_obstacle_map
     from plane_pad_tap import make_local_window
     from routing_config import GridCoord
-    from single_ended_routing import route_net_with_obstacles
+    from single_ended_routing import DYNAMIC_ITERATIONS_CEILING, route_net_with_obstacles
 
     d, ax, ay, bx, by = gap
     cx, cy, half, half_y, fine_grid = gap_window(gap, config, fit_gap)
@@ -1352,8 +1358,15 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     else:
         rungs = _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=fit_gap)
     searched = None     # the last rung whose search ran and kept nothing
-    for cfg in ticking(rungs):
-        if searched is not None and _repeats_search(searched, cfg, window, net_id):
+    # A GAP WITHOUT A WAY AT THE LAST RUNG'S SIZES HAS NONE AT ANY: each rung's track, clearance and via are no larger than those of the one before it, and
+    # in the same window on the same grid the last one's ground holds theirs. So it is asked right after the first, for as many steps as
+    # the window may have cells, to be told and not to end at a budget: where one side of its search ran out of ground, that is the
+    # answer. Else the others are asked in their order, and what it found stands last.
+    n, found = len(rungs), None
+    soon = n > 2 and len({r.grid_step for r in rungs}) == 1         # (a wide net's rungs may each have a grid of their own)
+    for i in ticking([0, n - 1, *range(1, n - 1)] if soon else range(n)):
+        cfg, ahead = rungs[i], soon and i == n - 1
+        if searched is not None and not ahead and _repeats_search(searched, cfg, window, net_id):
             continue    # (it would search the same graph to the same answer)
         # Rung 0 keeps the run's exact clearance semantics (incl. per-netclass
         # spacing). The neck-down rungs' whole point is spacing below nominal
@@ -1475,12 +1488,17 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
             blocked_rows = None
         # (island_first: only the path is read from a rung's search)
         tick()
-        result = route_net_with_obstacles(window, net_id, replace(cfg, island_first=True),
+        most = min(defaults.RESCUE_MAX_WINDOW_CELLS * len(cfg.layers), DYNAMIC_ITERATIONS_CEILING) if ahead else 0
+        asks = replace(cfg, island_first=True, max_iterations=max(cfg.max_iterations, most))
+        result = route_net_with_obstacles(window, net_id, asks,
                                           obstacles, bounds=bounds,
                                           sources_override=src_over,
                                           targets_override=tgt_over)
         _tally_search(stats, result)
-        searched = (cfg, src_over, tgt_over, blocked_rows, result)
+        if not ahead:
+            searched = (cfg, src_over, tgt_over, blocked_rows, result)
+        elif _ran_out(result, asks):
+            break
         if result and not result.get('failed'):
             if _result_escapes_window(result, window, cfg):
                 print(f"    rescue rung rejected: route escaped the window "
@@ -1488,7 +1506,12 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                 continue
             if _tie_band_rejects(pcb_data, net_id, cfg, result, 'rescue rung'):
                 continue
+            if ahead:
+                found = result, cfg
+                continue
             return result, cfg
+    if found:
+        return found
     if asked is not None and _held_against(pcb_data, net_id) == held:
         in_vain[asked[0]] = asked[1]
     return None, None
