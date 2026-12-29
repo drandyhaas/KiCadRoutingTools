@@ -28,7 +28,6 @@ without it (exit 2).
 
     python3 tests/gui_parity/test_1698_plane_step_leaves.py
 """
-import glob
 import json
 import os
 import re
@@ -37,19 +36,9 @@ import subprocess
 import sys
 import tempfile
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/"
-    "Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-            key=path_version_key, reverse=True),
-]
 ARM_WALL_S = 180
 CLASS_CLEARANCE = 0.3
 
@@ -209,18 +198,7 @@ def main():
     if len(sys.argv) in (4, 5) and sys.argv[1] == '--arm':
         return _gui_arm(sys.argv[2], sys.argv[3],
                         float(sys.argv[4]) if len(sys.argv) == 5 else None)
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        for cand in KICAD_PYTHONS:
-            if cand == sys.executable or not os.path.exists(cand):
-                continue
-            if subprocess.run([cand, '-c', 'import pcbnew, wx'],
-                              capture_output=True).returncode == 0:
-                sys.exit(subprocess.run([cand, os.path.abspath(__file__)]).returncode)
-        print("ERROR: no python with pcbnew + wx found; this gate does not self-skip.")
-        sys.exit(2)
+    under_kicad(__file__, missing=2)
     sys.path.insert(0, os.path.join(REPO, 'py_router'))
     from fix_kicad_drc_settings import effective_board_edge_clearance
 

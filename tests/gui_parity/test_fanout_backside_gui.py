@@ -38,45 +38,16 @@ Run:  python3 tests/gui_parity/test_fanout_backside_gui.py
 # `defaults write -g ApplePersistenceIgnoreState -bool YES` (see the
 # rotated gate's header for the diagnosis).
 import math
-import glob
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC = os.path.join(REPO, 'kicad_files', 'glasgow_revC.kicad_pcb')
 REF = 'U30'
-# Every versioned install, newest first by NUMERIC version (a string sort
-# puts KiCad\9.0 above KiCad\10.0).
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]    # this file orders its own sys.path further down
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\\Program Files\\KiCad\\bin\\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-           key=path_version_key, reverse=True),
-]
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand != sys.executable and os.path.exists(cand):
-            if subprocess.run([cand, '-c', 'import wx, pcbnew'],
-                              capture_output=True).returncode == 0:
-                argv = [cand, os.path.abspath(__file__)] + sys.argv[1:]
-                if os.name == 'nt':
-                    # os.execv re-splits argv on spaces on Windows, and the
-                    # interpreter lives under "Program Files".
-                    sys.exit(subprocess.run(argv).returncode)
-                os.execv(cand, argv)
-    print("SKIP: no python with wx + pcbnew found")
-    sys.exit(77)
 
 
 def _ok(name, cond):
@@ -211,10 +182,7 @@ def run_cli(board_path, kwargs):
 
 
 def main():
-    try:
-        import wx, pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__)
     import wx
     import pcbnew
 

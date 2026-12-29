@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 for _p in (os.path.join(REPO, 'py_tools'), os.path.join(REPO, 'py_router'), REPO):
@@ -120,14 +120,9 @@ class _Zone:
 
 
 def main():
-    try:
-        import wx
-        import pcbnew
-    except ImportError:
-        from headless_plan import reexec_into_kicad
-        reexec_into_kicad()
-        print("ERROR: no python with pcbnew + wx found; this gate does not self-skip")
-        return 2
+    under_kicad(__file__, missing=2)
+    import pcbnew
+    import wx
     app = wx.App(False)          # noqa: F841 - must outlive the dialogs
     wx.Log.SetActiveTarget(wx.LogStderr())
     wx.MessageBox = lambda *a, **k: wx.OK

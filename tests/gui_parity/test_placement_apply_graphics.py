@@ -20,40 +20,17 @@ checked.
 
     python3 tests/gui_parity/test_placement_apply_graphics.py
 """
-import glob
 import os
-import subprocess
 import sys
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 sys.path.insert(0, os.path.join(REPO, 'py_tools'))
 
-from kicad_locate import path_version_key  # noqa: E402
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/"
-    "Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-            key=path_version_key, reverse=True),
-]
-
 BOARD = os.path.join(REPO, 'kicad_files', 'ulx3s.kicad_pcb')
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        r = subprocess.run([cand, '-c', 'import pcbnew, wx'], capture_output=True)
-        if r.returncode == 0:
-            # os.execv re-splits argv on spaces on Windows ("Program Files").
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print("ERROR: no python with pcbnew+wx found; this gate does not self-skip")
-    sys.exit(2)
 
 
 def run():
@@ -117,11 +94,7 @@ def run():
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, missing=2)
     sys.exit(run())
 
 

@@ -31,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path[:0] = [os.path.join(REPO, 'py_router')]
@@ -95,14 +95,9 @@ def command_line(path, kwargs):
 
 
 def main():
-    try:
-        import wx
-        import pcbnew
-    except ImportError as e:
-        from headless_plan import reexec_into_kicad
-        reexec_into_kicad(__file__)
-        print(f"SKIP: needs KiCad's python (pcbnew + wx), and none was found: {e}")
-        return 77
+    under_kicad(__file__)
+    import pcbnew
+    import wx
     sys.path[:0] = [REPO, os.path.join(REPO, 'py_tools'), os.path.join(REPO, 'tests')]
     import bga_fanout
     import fixture_rule_area_bga as fx

@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 
+from under_kicad import HOST_PYTHON, under_kicad
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 for sub in ('py_router', 'py_tools', 'py_placer'):
@@ -30,7 +32,6 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, HERE)
 
 BOARD = os.path.join(REPO, 'kicad_files', 'flat_hierarchy.kicad_pcb')
-HOST_PYTHON = os.environ.get('KRT_HOST_PYTHON', sys.executable)
 CLI = os.path.join(REPO, 'py_placer', 'place_fanout_clearance.py')
 FLOOR = 0.1
 PINNED = '--clearance 0.0889 is below the physical fab floor 0.1'
@@ -41,19 +42,6 @@ def check(name, ok, detail=''):
     if not ok:
         failures.append(name)
     print(('  PASS ' if ok else '  FAIL ') + name + (f'  {detail}' if detail else ''))
-
-
-def reexec_into_kicad():
-    from kicad_locate import kicad_python_candidates
-    for py in kicad_python_candidates():
-        if py == sys.executable or not os.path.exists(py):
-            continue
-        if subprocess.run([py, '-c', 'import pcbnew, wx'], capture_output=True).returncode == 0:
-            env = dict(os.environ, KRT_HOST_PYTHON=sys.executable)
-            sys.exit(subprocess.run([py, '-X', 'utf8', os.path.abspath(__file__)],
-                                    env=env).returncode)
-    print('NOT RUN: no python with pcbnew + wx found')
-    sys.exit(2)
 
 
 def project_classes(board):
@@ -161,12 +149,7 @@ def shared_key(check_fn, td):
 
 
 def main():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        reexec_into_kicad()
-    os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+    under_kicad(__file__, missing=2)
 
     td = tempfile.mkdtemp(prefix='krt1699_')
     try:

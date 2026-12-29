@@ -73,27 +73,15 @@ Needs pcbnew; exits 2 when no python with pcbnew+wx is found -- it does NOT
 self-skip, so it cannot report a gap it never looked at as closed.
 """
 import contextlib
-import glob
 import io
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from under_kicad import under_kicad
 
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]    # this file orders its own sys.path further down
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/"
-    "Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-            key=path_version_key, reverse=True),
-]
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 BOARD = os.path.join(REPO, 'kicad_files', 'cap_chain.kicad_pcb')
 CAP, OTHER = 'C1', 'C2'
@@ -128,19 +116,6 @@ BLOCKER_VIA = (9.25, 7.6)     # arm 6a: a foreign via beside the escape site
 RUNG_KW = dict(layers=['F.Cu', 'B.Cu'], track_width=0.2, clearance=0.2,
                via_size=0.6, via_drill=0.3, grid_step=0.1,
                hole_to_hole_clearance=0.25)
-
-
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'],
-                          capture_output=True).returncode == 0:
-            # os.execv re-splits argv on spaces on Windows ("Program Files").
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print("ERROR: no python with pcbnew+wx found; this gate does not self-skip")
-    sys.exit(2)
 
 
 FAILURES = []
@@ -865,13 +840,8 @@ def _rung_gui(src, d, swig_gui, mods, fanout, plane_pad_tap, bga_fanout):
 
 
 def main():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, missing=2)
 
-    os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
     import wx
     sys.path.insert(0, REPO)
     for sub in ('py_router', 'py_placer', 'py_tools'):

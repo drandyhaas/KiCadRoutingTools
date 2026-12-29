@@ -25,13 +25,13 @@ checked.
 
     python3 tests/gui_parity/test_placement_apply_locks.py
 """
-import glob
 import importlib.util
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # The real loader's shape (root __init__.py + action_plugin.py): repo root and
@@ -40,16 +40,6 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 for _d in ('py_placer', 'py_tools'):
     sys.path.append(os.path.join(REPO, _d))
-
-from kicad_locate import path_version_key  # noqa: E402
-KICAD_PYTHONS = [
-    "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/"
-    "Versions/Current/bin/python3",
-    "/usr/bin/python3",
-    os.path.expandvars(r"C:\Program Files\KiCad\bin\python.exe"),
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-            key=path_version_key, reverse=True),
-]
 
 FIXTURE = os.path.join(REPO, 'kicad_files', 'interf_u_unrouted.kicad_pcb')
 #: unlocked in the input; LOCKED in the result at the SAME pose -- the
@@ -63,21 +53,7 @@ UNLOCK_AND_MOVE = 'P1'
 STAYS_LOCKED = 'BUS1'
 
 
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        r = subprocess.run([cand, '-c', 'import pcbnew, wx'], capture_output=True)
-        if r.returncode == 0:
-            # os.execv re-splits argv on spaces on Windows ("Program Files").
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print("ERROR: no python with pcbnew+wx found; this gate does not self-skip")
-    sys.exit(2)
-
-
 def run():
-    os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
     import pcbnew
     import wx
     from kicad_parser import mm_to_iu, parse_kicad_pcb
@@ -213,11 +189,7 @@ def run():
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__, missing=2)
     sys.exit(run())
 
 

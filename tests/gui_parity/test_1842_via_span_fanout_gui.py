@@ -17,7 +17,7 @@ from the file's own copper, while KiCad writes the live settings at the
 user's next save.
 
 Needs KiCad's python (pcbnew + wx): launched under any other, it re-execs
-into KiCad's (`headless_plan.reexec_into_kicad`), and exits 77 only when
+into KiCad's (`under_kicad`), and exits 77 only when
 there is none.
 
     python3 tests/gui_parity/test_1842_via_span_fanout_gui.py
@@ -29,6 +29,8 @@ import os
 import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -80,14 +82,7 @@ def facts(path):
 
 
 def main():
-    try:
-        import pcbnew  # noqa: F401
-        import wx      # noqa: F401
-    except Exception as e:                                     # noqa: BLE001
-        from headless_plan import reexec_into_kicad
-        reexec_into_kicad(__file__)
-        print(f"SKIP: needs KiCad's python (pcbnew + wx), and none was found: {e}")
-        return 77
+    under_kicad(__file__)
     py = [sys.executable, '-X', 'utf8']
     with tempfile.TemporaryDirectory() as td:
         board = os.path.join(td, 'in.kicad_pcb')

@@ -35,27 +35,17 @@ step has it), the routing Clearance ceiling unticked and no cap pass.
 bga_fanout.py keeps the classes there (#1529); the tab lowered Wide 0.4 to
 the placement ceiling, the cap pass's writeback (#782) run without the pass.
 """
-import glob
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 
-sys.path.insert(0, os.path.join(REPO, 'py_router'))
-from kicad_locate import path_version_key  # noqa: E402
-del sys.path[0]
-KICAD_PYTHONS = [
-    '/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/'
-    'Versions/Current/bin/python3',
-    '/usr/bin/python3',
-    *sorted(glob.glob(r"C:\Program Files\KiCad\*\bin\python.exe"),
-            key=path_version_key, reverse=True),
-]
 MM = 1e6
 #: The tab's config. Its hole-to-hole and edge settings are what the old tab
 #: wrote and the CLI fanouts never pass.
@@ -84,27 +74,8 @@ def cli_kwargs(kind, tracks, vias, cfg=CFG):
             'class_ceiling': cfg['class_ceiling']}
 
 
-def _reexec_into_kicad():
-    for cand in KICAD_PYTHONS:
-        if cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'],
-                          capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)]
-                                    + sys.argv[1:]).returncode)
-    print("ERROR: no python with pcbnew + wx found; this gate does not "
-          "self-skip, because a gate that exits 0 without running reports "
-          "everything it guards as checked.")
-    sys.exit(2)
-
-
 def main():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
-    os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+    under_kicad(__file__, missing=2)
     import contextlib
     import io
     import wx

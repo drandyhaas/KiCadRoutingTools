@@ -35,9 +35,7 @@ import subprocess
 import sys
 import tempfile
 
-# The real dialog builds about_tab, whose wxEXPAND|wxALIGN_* sizer flags trip a fatal assert on wx debug builds. Must
-# be set before wx is imported.
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
+from under_kicad import under_kicad
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SYNTH = os.path.join(REPO, 'tests', 'stress', 'qfn_synth', 'synth_qfn.py')
@@ -50,18 +48,6 @@ def check(name, ok, detail=''):
     if not ok:
         FAILS.append(name)
     return bool(ok)
-
-
-def _reexec_into_kicad():
-    sys.path.insert(0, os.path.join(REPO, 'py_router'))
-    from kicad_locate import kicad_python_candidates
-    for cand in kicad_python_candidates():
-        if not cand or cand == sys.executable or not os.path.exists(cand):
-            continue
-        if subprocess.run([cand, '-c', 'import pcbnew, wx'], capture_output=True).returncode == 0:
-            sys.exit(subprocess.run([cand, os.path.abspath(__file__)] + sys.argv[1:]).returncode)
-    print("SKIP: no python with pcbnew + wx found (this gate needs KiCad's)")
-    sys.exit(77)
 
 
 def _arg(flag):
@@ -139,11 +125,7 @@ def run_cli(src, ref, kwargs):
 
 
 def main():
-    try:
-        import wx  # noqa: F401
-        import pcbnew  # noqa: F401
-    except ImportError:
-        _reexec_into_kicad()
+    under_kicad(__file__)
     import pcbnew
     import wx
     sys.path[:0] = [REPO, os.path.join(REPO, 'py_router'), os.path.join(REPO, 'tests', 'gui_parity')]
