@@ -60,6 +60,7 @@ import contextlib
 import math
 import os
 import collections as _c
+from collections import OrderedDict
 import time
 from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
@@ -678,7 +679,6 @@ def _delta_rescue_map(pcb, cfg, net_id, net_clearances, key):
     build. The base and the lift records it set are cached together; a derived
     map is the exact map a fresh build returns (KICAD_NET_MAP_VERIFY=1 checks
     it)."""
-    from collections import OrderedDict
     from obstacle_map import (build_base_obstacle_map, incremental_net_eligible,
                               incremental_net_map, net_map_clearance_floor,
                               DeltaIneligible, copper_snapshot, rebase_no_net_map,
@@ -797,7 +797,6 @@ def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
     build writes them onto the board object it was given, and a later build on
     another board object -- or another rung's, at a different via size -- would
     answer for the wrong map on a cache hit.)"""
-    from collections import OrderedDict
     from obstacle_cache import open_overlaid_cells, overlaid_cells
     from obstacle_map import build_base_obstacle_map
 
@@ -1465,7 +1464,7 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         stamp_keep_away(obstacles, cfg, pcb_data, net_id,
                         window=window.board_info.board_bounds)
         if lifted:
-            cfg = _price_lifted(obstacles, cfg, net_id, lifted, window)
+            cfg = _price_lifted(obstacles, cfg, net_id, lifted, window, pcb_data.__dict__.setdefault('_lifted_ground', _Kept()))
         # (each seed row's cell as the search's helpers will read it, before
         # the search marks its own terminals: _repeats_search)
         try:
@@ -1542,7 +1541,94 @@ def attempt_edge_at_last(pcb_data, net_id, gap, config, net_clearances, **kw):
     return (*got, got[0] is not None)
 
 
-def _price_lifted(obstacles, cfg, net_id, lifted, window):
+class _Kept(OrderedDict):
+    """THE GROUND OF LIFTED COPPER by what it hangs on (_lifted_ground), the newest CELLS of it. One question after the other
+    lifts the same routes: worked out anew for each rung of each search, this was a third of the time of the questions for a net
+    left open"""
+    CELLS = 6_000_000
+    held = 0
+
+    def keep(self, key, ground):
+        self[key] = ground
+        self.held += sum(map(len, ground[1:]))
+        while self.held > self.CELLS and len(self) > 1:
+            self.held -= sum(map(len, self.popitem(last=False)[1][1:]))
+        return ground
+
+
+def _columns_mask(xs, lo, hi, shape):
+    """the cells of the columns (x, lo..hi) as a mask of `shape`"""
+    import numpy as np
+    n = shape[1] + 1
+    ends = np.bincount(xs * n + lo, minlength=shape[0] * n) - np.bincount(xs * n + hi + 1, minlength=shape[0] * n)
+    return np.cumsum(ends.reshape(shape[0], n), axis=1)[:, :-1] > 0
+
+
+def _lifted_ground(nid, copper, bare, cfg, margins, box, kept, asked):
+    """THE GROUND the tracks and vias `copper` of the net `nid` close to a search with the config `cfg`, off the board as they
+    are: (the cells it lies in: x from, x to, y from, y to; its rim, (N, 3) [layer, x, y]; the places of its vias, (M, 3) columns
+    [x, y from, y to]). `box`: the cells of the window, past which nothing is counted. `margins`: as many cells a layer the search
+    keeps past the stamps. `asked`: what `cfg` and `margins` are, by value.
+
+    Kept (`kept`) for the next search where all of it lies in the window: it is the same in any other that holds it."""
+    import numpy as np
+    from scipy import ndimage
+    from obstacle_cache import _NetItems, precompute_net_obstacles
+    items = _NetItems()
+    for o in copper:
+        (items.vias if hasattr(o, 'drill') else items.segments).append(o)
+    key = (nid, asked, tuple((s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.layer) for s in items.segments),
+           tuple((v.x, v.y, v.size, v.drill, tuple(v.layers or ()), getattr(v, 'via_type', None)) for v in items.vias))
+    gx0, gy0, gx1, gy1 = box
+    for k in (key, (key, box)):
+        got = kept.get(k)
+        if got is not None and (k is not key or gx0 <= got[0][0] and got[0][1] <= gx1 and gy0 <= got[0][2] and got[0][3] <= gy1):
+            kept.move_to_end(k)
+            return got
+    data = precompute_net_obstacles(bare, nid, cfg, _items=items)
+    shape, inner, boxes = (gx1 - gx0 + 1, gy1 - gy0 + 1), True, []
+
+    def patch(cells, spans, m=0.0):
+        """the cells and columns the window holds and what lies within `m` cells of one -> (x, y of the box they lie in, a cell more
+        round them where the window has it; their mask there); None where there are none"""
+        nonlocal inner
+        xs, lo, hi = (np.concatenate(c).astype(np.int64) for c in ((cells[:, 0], spans[:, 0]), (cells[:, 1], spans[:, 1]),
+                                                                    (cells[:, 1], spans[:, 2])))
+        if not len(xs):
+            return None
+        r = int(math.ceil(m)) + 1
+        inner = inner and gx0 + r <= xs.min() and xs.max() + r <= gx1 and gy0 + r <= lo.min() and hi.max() + r <= gy1
+        xs, lo, hi = xs - gx0, np.maximum(lo - gy0, 0), np.minimum(hi - gy0, shape[1] - 1)
+        held = (xs >= 0) & (xs < shape[0]) & (lo <= hi)
+        if not held.any():
+            return None
+        xs, lo, hi = xs[held], lo[held], hi[held]
+        i0, i1 = max(int(xs.min()) - r, 0), min(int(xs.max()) + r + 1, shape[0])
+        j0, j1 = max(int(lo.min()) - r, 0), min(int(hi.max()) + r + 1, shape[1])
+        mask = _columns_mask(xs - i0, lo - j0, hi - j0, (i1 - i0, j1 - j0))
+        boxes.append((i0 + gx0, i1 - 1 + gx0, j0 + gy0, j1 - 1 + gy0))
+        return i0 + gx0, j0 + gy0, mask if m <= 0 else ndimage.distance_transform_edt(~mask) <= m
+
+    rims, columns = [], np.zeros((0, 3), dtype=np.int32)
+    for li in range(len(cfg.layers)):
+        # (a net wider than the stamps reserve: its search's own margin)
+        got = patch(data.blocked_cells[data.blocked_cells[:, 2] == li], data.blocked_cell_spans[data.blocked_cell_spans[:, 3] == li],
+                    margins[li] if hasattr(margins, '__len__') else margins)
+        if got is not None:
+            x, y, near = got
+            at = np.argwhere(near & ~ndimage.binary_erosion(near, np.ones((3, 3), dtype=bool), border_value=1))
+            rims.append(np.column_stack([np.full(len(at), li), at[:, 0] + x, at[:, 1] + y]).astype(np.int32))
+    got = patch(data.blocked_vias, data.blocked_via_spans)
+    if got is not None:
+        x, y, mask = got
+        ends = np.diff(np.pad(mask, ((0, 0), (1, 1))).astype(np.int8), axis=1)
+        a, b = np.argwhere(ends > 0), np.argwhere(ends < 0)
+        columns = np.column_stack([a[:, 0] + x, a[:, 1] + y, b[:, 1] - 1 + y]).astype(np.int32)
+    lies = tuple(f(b[k] for b in boxes) for k, f in enumerate((min, max, min, max))) if boxes else (gx0, gx0, gy0, gy0)
+    return kept.keep(key if inner else (key, box), (lies, np.concatenate(rims) if rims else np.zeros((0, 3), dtype=np.int32), columns))
+
+
+def _price_lifted(obstacles, cfg, net_id, lifted, window, kept=None):
     """THE GROUND OF COPPER TAKEN OFF THE BOARD FOR A SEARCH, PRICED -> the search's config.
 
     `lifted`: [(net id, its tracks and vias)], routes of other nets and supply pads' vias off the board (`window`, the
@@ -1559,68 +1645,36 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window):
     Vias and length decide, so the search is asked without its leaning to a layer's main direction, and at heuristic
     weight 1: a weighted search heads for the target first and takes a crossing where a way round it was cheaper."""
     import numpy as np
-    from scipy import ndimage
-    from obstacle_cache import _NetItems, precompute_net_obstacles
+    from plane_pad_tap import _config_key
     from routing_config import GridCoord
-    coord, n_layers = GridCoord(cfg.grid_step), len(cfg.layers)
-    bounds = window.board_info.board_bounds
-    gx0, gy0 = coord.to_grid(bounds[0], bounds[1])
-    gx1, gy1 = coord.to_grid(bounds[2], bounds[3])
-    shape = (gx1 - gx0 + 1, gy1 - gy0 + 1)
+    coord, kept = GridCoord(cfg.grid_step), _Kept() if kept is None else kept
+    x0, y0, x1, y1 = window.board_info.board_bounds
+    box = (*coord.to_grid(x0, y0), *coord.to_grid(x1, y1))
     unit = cfg.via_cost_units() * GIVE_WAY_VIAS
     bare = replace(window, pads_by_net={})
     stamp_cfg = replace(cfg, via_size=max(cfg.via_size, cfg.net_via(net_id)[0]))
     margins = cfg.track_margins_for_net(net_id)
-    track = np.zeros((n_layers,) + shape, dtype=np.int64)
-    via = np.zeros(shape, dtype=np.int64)
-    boxes = []
-
-    def _patch(xs, lo, hi, m=0.0):
-        """the cells (x, lo..hi) the window holds and those within `m` cells of one -> (the box they lie in, a cell more round them where
-        the window has it, their mask there); None where there are none"""
-        xs, lo, hi = xs - gx0, np.maximum(lo - gy0, 0), np.minimum(hi - gy0, shape[1] - 1)
-        held = (xs >= 0) & (xs < shape[0]) & (lo <= hi)
-        if not held.any():
-            return None
-        xs, lo, hi, r = xs[held], lo[held], hi[held], int(math.ceil(m)) + 1
-        i0, i1 = max(int(xs.min()) - r, 0), min(int(xs.max()) + r + 1, shape[0])
-        j0, j1 = max(int(lo.min()) - r, 0), min(int(hi.max()) + r + 1, shape[1])
-        mask = np.zeros((i1 - i0, j1 - j0), dtype=bool)
-        for x, a, b in zip((xs - i0).tolist(), (lo - j0).tolist(), (hi - j0 + 1).tolist()):
-            mask[x, a:b] = True
-        boxes.append((i0, i1, j0, j1))
-        return np.s_[i0:i1, j0:j1], mask if m <= 0 else ndimage.distance_transform_edt(~mask) <= m
-
-    for nid, copper, *dearer in lifted:
-        times = dearer[0] if dearer else 1
-        items = _NetItems()
-        for o in copper:
-            (items.vias if hasattr(o, 'drill') else items.segments).append(o)
-        data = precompute_net_obstacles(bare, nid, stamp_cfg, _items=items)
-        for li in range(n_layers):
-            c = data.blocked_cells[data.blocked_cells[:, 2] == li]
-            sp = data.blocked_cell_spans[data.blocked_cell_spans[:, 3] == li]
-            # (a net wider than the stamps reserve: its search's own margin)
-            got = _patch(np.r_[c[:, 0], sp[:, 0]], np.r_[c[:, 1], sp[:, 1]], np.r_[c[:, 1], sp[:, 2]],
-                         margins[li] if hasattr(margins, '__len__') else margins)
-            if got is not None:
-                at, near = got
-                inside = ndimage.binary_erosion(near, np.ones((3, 3), dtype=bool), border_value=1)
-                track[li][at] += (near & ~inside) * int(round(unit * times / 2))
-        v, sp = data.blocked_vias, data.blocked_via_spans
-        got = _patch(np.r_[v[:, 0], sp[:, 0]], np.r_[v[:, 1], sp[:, 1]], np.r_[v[:, 1], sp[:, 2]])
-        if got is not None:
-            via[got[0]] += got[1] * int(round(unit * times / _VIA_TIMES))
-    if boxes:
-        i0, i1, j0, j1 = (f(b[k] for b in boxes) for k, f in enumerate((min, max, min, max)))
-        track, via = track[:, i0:i1, j0:j1], via[i0:i1, j0:j1]
+    asked = _config_key(stamp_cfg), tuple(margins) if hasattr(margins, '__len__') else margins
+    grounds = [(_lifted_ground(nid, copper, bare, stamp_cfg, margins, box, kept, asked), dearer[0] if dearer else 1)
+               for nid, copper, *dearer in lifted]
+    grounds = [g for g in grounds if len(g[0][1]) or len(g[0][2])]
+    if grounds:
+        i0, i1, j0, j1 = (f(g[0][k] for g, _times in grounds) for k, f in enumerate((min, max, min, max)))
+        track = np.zeros((len(cfg.layers), i1 - i0 + 1, j1 - j0 + 1), dtype=np.int64)
+        ends = np.zeros((i1 - i0 + 1, j1 - j0 + 2), dtype=np.int64)
+        for (_lies, rim, columns), times in grounds:
+            track[rim[:, 0], rim[:, 1] - i0, rim[:, 2] - j0] += int(round(unit * times / 2))
+            price = int(round(unit * times / _VIA_TIMES))
+            ends[columns[:, 0] - i0, columns[:, 1] - j0] += price
+            ends[columns[:, 0] - i0, columns[:, 2] + 1 - j0] -= price
         rows = np.argwhere(track > 0)
         if len(rows):
             obstacles.set_layer_region_cost_batch(np.column_stack(
-                [rows[:, 0], rows[:, 1] + i0 + gx0, rows[:, 2] + j0 + gy0, track[tuple(rows.T)]]).astype(np.int32))
+                [rows[:, 0], rows[:, 1] + i0, rows[:, 2] + j0, track[tuple(rows.T)]]).astype(np.int32))
+        via = np.cumsum(ends, axis=1)[:, :-1]
         rows = np.argwhere(via > 0)
         obstacles.set_stub_proximity_batch(np.column_stack(
-            [rows[:, 0] + i0 + gx0, rows[:, 1] + j0 + gy0, via[tuple(rows.T)]]).astype(np.int32))
+            [rows[:, 0] + i0, rows[:, 1] + j0, via[tuple(rows.T)]]).astype(np.int32))
     return replace(cfg, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
                    stub_proximity_cost=0)
 
