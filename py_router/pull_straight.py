@@ -35,6 +35,8 @@ still waits for its copper may need the room for a via (#958). Here every net is
   would ever be taken for it (octolinear_ways); what no pull reaches is mended bit by bit (odd_bits), and what has no clear way is said;
 - no corner stays square that has room for a cut (cut_corners): where the whole way across is not free the two legs stayed at a right
   angle, 6 to 46 a board, where the boards that people draw have none to four;
+- a line stands 0.3 mm off a soldered pin that it passes, or as far as it has room on its other side (off_the_pins): pulled straight it leans on
+  what it goes round, at the least distance, and beside a pin that is soldered in by hand or on a wave that is where solder bridges;
 - vias, pads and joints stay where they are, and so does the copper whose shape was asked for: the tracks of the board the run
   was GIVEN, locked or held ones among them, matched groups and nets of a declared impedance (protected_nets), and a net that a
   length or skew rule of the board holds and that keeps to it now. So do tracks in their own net's pour, on its layer: what they
@@ -59,6 +61,10 @@ ROUNDS = 100
 #: Times the whole of it is done at most: the ends led, the tracks pulled, what joins nothing any more taken out, which may free a corner of its own net or the room of
 #: another's way. (Nothing was left to do after 2 to 4.)
 PASSES = 6
+#: (mm) how far a line is to stand off a soldered pin, the widest first: what designers keep, and what is still worth a move
+STAND_OFF = (0.3, 0.25, 0.2, 0.15)
+#: how often the lines beside pins are asked at most: one that moved makes room for the next. None moves back, so it ends by itself (after 3 to 6)
+ROUNDS_OFF = 20
 
 #: (mm) What moved farther than this from the box round a run is in none of its ways (by_what_moved)
 NEIGHBOURS = 4.0
@@ -519,6 +525,137 @@ def crumbs(pcb, nets, free):
             wide[k] = max(wide.get(k, 0.0), s.width)
     pcb.segments, pcb._foreign_seg_arr_cache = [s for s in pcb.segments if id(s) not in gone], None
     return len(gone)
+
+
+def off_the_pins(pcb, config, free):
+    """A LINE STANDS OFF A SOLDERED PIN WHERE IT HAS THE ROOM. Pulled straight, a line leans on what it goes round, at the least distance; beside a pin that is soldered in, by
+    hand or on a wave, that is where solder bridges, and designers pass one pin of twenty-five nearer than 0.2 mm where the pulled lines did every third. A track of FREE {id:
+    the track} between two corners of its own, nearer to a plated pad of another net than the first of STAND_OFF, is moved aside, square to itself, as far as it takes for the
+    largest of these distances at which it is clear of everything on both sides: the middle of its channel, as far as the widest of them. The tracks before and after it keep
+    their directions and grow or shrink at the corner, so no corner comes and none goes; one that ends in a pad or a via has none to move and stays. And no line closes
+    the gap a pour of its layer passes on the other side. FREE is kept in step.
+    (how many tracks were moved, the mm it took)"""
+    from check_drc import point_to_pad_distance, segment_to_pad_copper_distance
+    from geometry_utils import point_to_segment_distance, segment_to_segment_distance_seg, via_on_layer
+    from kicad_parser import Segment, pad_has_copper, pad_is_plated_through, pour_zones
+    from pcb_modification import AT_BOUND, clears_in_place, track_clears_fn
+    import eight_ways
+    key, ends = lambda p: (round(p[0], 3), round(p[1], 3)), lambda s: ((s.start_x, s.start_y), (s.end_x, s.end_y))   # noqa: E731
+    pins, at, tracks, vias, nets = {}, {}, {}, {}, {s.net_id for s in free.values()}
+    for p in (p for ps in pcb.pads_by_net.values() for p in ps if p.drill and pad_is_plated_through(p)):
+        r = max(p.size_x, p.size_y) / 2 + STAND_OFF[0] + 0.5
+        for i in range(int((p.global_x - r) // 2), int((p.global_x + r) // 2) + 1):
+            for j in range(int((p.global_y - r) // 2), int((p.global_y + r) // 2) + 1):
+                pins.setdefault((i, j), []).append(p)
+    if not pins:
+        return 0, 0.0
+    for s in pcb.segments:
+        if s.net_id in nets:
+            tracks.setdefault((s.net_id, s.layer), []).append(s)
+            for q in {key(e) for e in ends(s)}:
+                at.setdefault((s.net_id, s.layer, q), []).append(s)
+    for v in pcb.vias:
+        vias.setdefault(v.net_id, []).append(v)
+    pads = {n: [q for q in pcb.pads_by_net.get(n, ()) if q.size_x and q.size_y and pad_has_copper(q)] for n in nets}
+    side = lambda q, layer: layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)              # noqa: E731
+    clears, base = track_clears_fn(pcb, config, config.clearance, config.net_clearances, config.board_edge_clearance, AT_BOUND)
+    # (how far apart two things stand between which a pour of the layer passes)
+    passes = {}
+    for z in pour_zones(pcb.zones):
+        passes[z.layer] = max(passes.get(z.layer, 0.0), 2 * max(z.clearance or 0.0, config.clearance) + (z.min_thickness or 0.25))
+
+    def nearest(s):
+        """(how near the track comes to a plated pad of another net, that pad), None where none is within reach"""
+        (x0, x1), (y0, y1) = (sorted(v) for v in zip(*ends(s)))
+        near = {id(p): p for i in range(int(x0 // 2), int(x1 // 2) + 1) for j in range(int(y0 // 2), int(y1 // 2) + 1) for p in pins.get((i, j), ()) if p.net_id != s.net_id
+                and point_to_segment_distance(p.global_x, p.global_y, s.start_x, s.start_y, s.end_x, s.end_y) < math.hypot(p.size_x, p.size_y) / 2 + s.width / 2 + STAND_OFF[0]}
+        return min(((segment_to_pad_copper_distance(*ends(s)[0], *ends(s)[1], p) - s.width / 2, p.component_ref, str(p.pad_number), p) for p in near.values()),
+                   key=lambda t: t[:3], default=None)
+
+    def on_from(s, e):
+        """the one track that goes on from the end E of S, where nothing else of the net stands there"""
+        its = [o for o in at.get((s.net_id, s.layer, key(e)), ()) if o is not s]
+        if len(its) != 1 or id(its[0]) not in free or its[0].graphic or getattr(its[0], 'arc', 0) or abs(its[0].width - s.width) > 1e-6:
+            return None
+        if any(math.dist(e, (v.x, v.y)) <= v.size / 2 + s.width / 2 and via_on_layer(v, s.layer) for v in vias.get(s.net_id, ())) or any(
+                side(q, s.layer) and point_to_pad_distance(*e, q) <= s.width / 2 for q in pads[s.net_id]):
+            return None
+        return its[0]
+
+    def holds(old, new):
+        """whether all copper of the net that touches one of the tracks OLD touches one of NEW as well, no less near"""
+        net_id, layer, half = old[0].net_id, old[0].layer, old[0].width / 2
+        for off, reach in [(lambda *l, v=v: point_to_segment_distance(v.x, v.y, *l), v.size / 2) for v in vias.get(net_id, ()) if via_on_layer(v, layer)] + [
+                (lambda *l, q=q: segment_to_pad_copper_distance(*l, q), 0.0) for q in pads[net_id] if side(q, layer)] + [
+                (lambda *l, o=o: segment_to_segment_distance_seg(o, Segment(*l, 0.0, layer, net_id)), o.width / 2) for o in tracks[net_id, layer] if all(o is not s for s in old)]:
+            was, now = (min(off(*a, *b) for s in ss for a, b in (ends(s),)) for ss in (old, new))
+            if was < reach + half - AT_BOUND and now > max(was, 1e-3) + AT_BOUND:
+                return False
+        return True
+
+    def moved(s, beside, d, pin):
+        """S and the tracks BESIDE it, S moved D mm away from PIN; None where one of them would turn round or shrink to nothing"""
+        a, b = ends(s)
+        mm, new = math.dist(a, b), []
+        ux, uy = (b[0] - a[0]) / mm, (b[1] - a[1]) / mm
+        d = -d if uy * (a[0] - pin.global_x) - ux * (a[1] - pin.global_y) < 0 else d
+        for e, o in zip((a, b), beside):
+            far = ends(o)[0] if key(ends(o)[1]) == key(e) else ends(o)[1]
+            wx, wy = e[0] - far[0], e[1] - far[1]
+            across = wx * uy - wy * ux              # (how far the track beside it leads off the line of S)
+            if abs(across) < 1e-6 or d / across < -1 + 0.05 / math.hypot(wx, wy):
+                return None
+            new.append((far, (round(e[0] + wx * d / across, 6), round(e[1] + wy * d / across, 6))))
+        (pa, a2), (qb, b2) = new
+        if (b2[0] - a2[0]) * ux + (b2[1] - a2[1]) * uy < 0.05 or not eight_ways.straight(a2, b2, SAME):
+            return None
+        return [Segment(*x, *y, s.width, s.layer, s.net_id) for x, y in ((a2, b2), (pa, a2), (qb, b2))]
+    n_moved, took = 0, 0.0
+    pcb._foreign_seg_arr_cache, trusted, pcb._foreign_seg_arr_trust = None, getattr(pcb, '_foreign_seg_arr_trust', False), True      # (dropped below with each track that moves)
+    for _round in range(ROUNDS_OFF):
+        todo, done = [], 0
+        for s in list(free.values()):
+            found = None if s.graphic or getattr(s, 'arc', 0) or math.dist(*ends(s)) < 0.05 or not eight_ways.straight(*ends(s), SAME) else nearest(s)
+            if found and found[0] < STAND_OFF[0] - 5e-3:
+                todo.append((round(found[0], 4), pcb.nets[s.net_id].name, s.layer, key(ends(s)[0]), key(ends(s)[1]), s))
+        for *_order, s in sorted(todo, key=lambda t: t[:5]):
+            beside = [on_from(s, e) for e in ends(s)] if id(s) in free else [None]
+            if None in beside or beside[0] is beside[1]:
+                continue
+            (gap, _r, _p, pin), old = nearest(s), [s, *beside]
+            least, near = base(s.net_id, s.layer), [(nearest(o) or (9,))[0] for o in beside]
+            for c in STAND_OFF:
+                if c < gap + 0.02 or c < least + 1e-6:
+                    break
+                # (a hair more than C, so that nobody measures less; and clear of the rest by as much, asked as a wider track, 5 um less: a round pad stands there as a polygon.
+                # Those beside it, that grow, come no nearer to a pin than they stood, or than this one is to stand)
+                new, more = moved(s, beside, c - gap + 5e-5, pin), max(0.0, c - least - 5e-3)
+                if new is None or not all(clears_in_place(clears, config, ends(t), ends(o), s.layer, s.net_id, s.width + 2 * m) for o, t, m in zip(old, new, (more, 0.0, 0.0))) \
+                        or any((nearest(t) or (9,))[0] < min(was, c) - 1e-3 for t, was in zip(new[1:], near)) or not holds(old, new):
+                    continue
+                # (where a pour passes: the line stands as clear as much farther on as the pour needs besides, so nothing is there for it to close the gap to)
+                on = passes.get(s.layer, 0.0) - c
+                there = moved(s, beside, c - gap + on, pin) if on > 0 else None
+                if on > 0 and (there is None or not clears(*ends(there[0])[0], *ends(there[0])[1], s.layer, s.net_id, s.width + 2 * more)):
+                    continue
+                for ss, comes in ((old, False), (new, True)):
+                    for t in ss:
+                        for e in {key(e) for e in ends(t)}:
+                            at[t.net_id, t.layer, e] = [o for o in at.get((t.net_id, t.layer, e), ()) if o is not t] + [t] * comes
+                        if comes:
+                            t.locked, free[id(t)] = s.locked, t
+                        else:
+                            free.pop(id(t), None)
+                tracks[s.net_id, s.layer], pcb.segments = ([o for o in ss if all(o is not t for t in old)] + new for ss in (tracks[s.net_id, s.layer], pcb.segments))
+                pcb._foreign_seg_arr_cache = None
+                took += sum(math.dist(*ends(t)) for t in new) - sum(math.dist(*ends(t)) for t in old)
+                done += 1
+                break
+        n_moved += done
+        if not done:
+            break
+    pcb._foreign_seg_arr_trust = trusted
+    return n_moved, took
 
 
 def cut_corners(pcb, config, free, pairs=(), apart=None):
@@ -1404,6 +1541,8 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
         beside = {id(s): s for s in pcb.segments if s.net_id in paired and its(s)}
         asked, near = by_what_moved(had, pcb.segments)
         asked &= every
+    say(0, 0, 'Lines moved off soldered pins...')
+    off = off_the_pins(pcb, config, {id(s): s for s in drawn() if s.net_id in nets and s.layer not in poured.get(s.net_id, ())})
     out_of_windows(pcb, every, {id(s): s for s in drawn()})
     pulled_ |= {s.net_id for s in pcb.segments if id(s) not in old}
     if pulled_:
@@ -1418,7 +1557,7 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     mm = lambda ss: sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in ss)                   # noqa: E731
     return gone, new, {'nets': len({s.net_id for s in new} - paired), 'of': len(nets), 'corners': [before, corners(pcb.segments)], 'ends': ends,
                        'pairs': sum(any(s.net_id in ids for s in new) for ids in pairs), 'pairs_of': len(pairs), 'stretches': moved, 'legs': legs,
-                       'saved_mm': round(mm(gone) - mm(new), 2) + 0.0, 'rounds': rounds, 'spans': spans, 'cut': squares, 'odd_left': len(odd),
+                       'saved_mm': round(mm(gone) - mm(new), 2) + 0.0, 'rounds': rounds, 'spans': spans, 'cut': squares, 'odd_left': len(odd), 'off_pins': [off[0], round(off[1], 2)],
                        'left': dict(sorted(Counter(why for i, why in alone.items() if i not in paired).items()))}
 
 
@@ -1475,7 +1614,8 @@ def main():
         return 1
     a, b = said['corners']
     print(f"  Pulled straight: {said['nets']} of {said['of']} net(s), " + (f"{said['pairs']} of {said['pairs_of']} pair(s), " if said['pairs_of'] else '')
-          + f"corners {a} -> {b}, " + (f"{said['cut']} square one(s) cut, " if said['cut'] else '') + f"{said['ends']} end(s) taken to the middle of their pad or via, {abs(said['saved_mm']):g} mm "
+          + f"corners {a} -> {b}, " + (f"{said['cut']} square one(s) cut, " if said['cut'] else '')
+          + (f"{said['off_pins'][0]} line(s) moved off soldered pins, " if said['off_pins'][0] else '') + f"{said['ends']} end(s) taken to the middle of their pad or via, {abs(said['saved_mm']):g} mm "
           f"{'less' if said['saved_mm'] >= 0 else 'more'} track, in {said['rounds']} round(s)" + (f"; {said['odd_left']} track(s) left at an odd angle, no clear way at 0, 45 and 90" if said['odd_left'] else '') + ('; left alone: ' + ', '.join(f'{n} net(s) with {w}' for w, n in said['left'].items())
                                           if said['left'] else ''))
     print('JSON_SUMMARY: ' + json.dumps(said), flush=True)

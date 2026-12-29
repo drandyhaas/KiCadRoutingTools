@@ -3588,6 +3588,13 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    degrees as far from it as is clear, of a bundle the inner one first, the two tracks
    of a pair together: the boards that people draw have hardly any square corner, and a
    board may ask for none by a rule (`track_angle`).
+   And a line stands off a soldered pin that it passes. Pulled straight it leans on what it
+   goes round, at the least distance the rules allow, and beside a pin that is soldered in by hand
+   or on a wave that is where solder bridges; designers pass one such pin in twenty-five
+   nearer than 0.2 mm. So a single line is moved aside, square to itself, until it is 0.3 mm
+   off, or as far as leaves it as much room on its other side; the tracks before and after it
+   grow or shrink at the corner, so that no corner comes. It costs a few hundredths of a
+   millimetre a pin.
    Before all that every track that runs on past what it joins is cut back to it (KiCad's
    `track_dangling`), and a way that leads nowhere goes whole, but on a net with a pad
    still open.
