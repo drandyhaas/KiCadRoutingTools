@@ -266,9 +266,15 @@ def _sorted_cells(cells):
     return out
 
 
+def _each_once(cells):
+    """the array `cells` sorted, each of them once. (In place: np.unique took twice as long and three times the room)"""
+    cells.sort()
+    return cells[np.append(True, cells[1:] != cells[:-1])] if len(cells) else cells
+
+
 def _joined_cells(some):
     """the cells of several such arrays, each once"""
-    return some[0] if len(some) == 1 else np.unique(np.concatenate(some)) if some else NOTHING
+    return some[0] if len(some) == 1 else _each_once(np.concatenate(some)) if some else NOTHING
 
 
 def among(cells, its):
@@ -1528,7 +1534,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     def rims(off):
         have = set(off.tolist())
-        return off, [np.asarray([o for o in off.tolist() if o + d not in have], dtype=np.int64) for d in STEPS]
+        return off.astype(np.int32), [np.asarray([o for o in off.tolist() if o + d not in have], dtype=np.int32) for d in STEPS]
     for t in AT:
         t.sep = track + t.c
         t.c_vt, t.c_vv = max(t.c, k_vt), max(t.c, k_vv)
@@ -1544,8 +1550,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             tiny_ = small[0], small[2]
             vs_sa = ring(off_track(*tiny_, t.c_vt) + track / 2.0, steps=True)
             vv_ma, vv_sa = (ring(off_via(o_, tiny_, t.c_vv)) for o_ in ((via, drill), tiny_))
-        t.vv = vv_a, vv_ma, vv_sa
-        t.vs_all, t.vs_all_s = ((np.arange(nL, dtype=np.int64)[:, None] * N + a_[None, :]).reshape(-1)      # (a via: on every layer)
+        t.vv = tuple(a_.astype(np.int32) for a_ in (vv_a, vv_ma, vv_sa))
+        t.vs_all, t.vs_all_s = ((np.arange(nL, dtype=np.int64)[:, None] * N + a_[None, :]).reshape(-1).astype(np.int32)      # (a via: on every layer)
                                 for a_ in (vs_a, vs_sa))
         t.tr_r, t.vs_r = rims(ring(t.sep, steps=True)), rims(vs_a)
         t.vs_sr = t.vs_r if vs_sa is vs_a else rims(vs_sa)
@@ -2202,8 +2208,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             (cells[1:][at][:, None] + r[None, :]).reshape(-1) for at, r in zip(on, rim[1]) if at.any()]
 
     def _within(parts, hi):
-        a_ = np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
-        return np.unique(a_[(a_ >= 0) & (a_ < hi)]).astype(np.int32)
+        a_ = np.concatenate([p_.astype(np.int32, copy=False) for p_ in parts]) if parts else NOTHING
+        return _each_once(a_[(a_ >= 0) & (a_ < hi)])
 
     def yields(s):
         """A NET THAT CAN BE KEPT IN PART GIVES WAY FIRST: a tree of many pieces, or a supply's. It is placed last, its ground is
@@ -2244,7 +2250,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         vst_x, tn_x = [], []
         if RG is not None and vat:
             # (...and what a rule region's pairs take past those: the module's text)
-            V = np.fromiter(vat, dtype=np.int64, count=len(vat))
+            V = np.fromiter(vat, dtype=np.int32, count=len(vat))
             V = V[NEAR_RG[V]]
             for q in range(nL):
                 st += [q * N + to for to in past(t.X_VT, V, VF[V], CF[q * N:q * N + N])]
@@ -2263,7 +2269,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         vv_a, vv_ma, vv_sa = t.vv
         for at_, on_, run_, small__ in ((vat.difference(tiny), t.vs_all, vv_a, vv_ma), (vat.intersection(tiny), t.vs_all_s, vv_ma, vv_sa)) \
                 if vat else ():
-            V = np.fromiter(at_, dtype=np.int64, count=len(at_))
+            V = np.fromiter(at_, dtype=np.int32, count=len(at_))
             st.append((V[:, None] + on_[None, :]).reshape(-1))
             vst.append((V[:, None] + run_[None, :]).reshape(-1))
             vst_s.append((V[:, None] + small__[None, :]).reshape(-1))
@@ -2276,7 +2282,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         same --, and its vias' places"""
         ways, vat, k = [], set(), LV[nid]
         for p in _legs(path):
-            P = np.asarray(p, dtype=np.int64)
+            P = np.asarray(p, dtype=np.int32)
             I = P % N
             # (a cell of a via: its place that of the cell before it, on another layer, or that of the cell after)
             isv = np.zeros(len(P), dtype=bool)
