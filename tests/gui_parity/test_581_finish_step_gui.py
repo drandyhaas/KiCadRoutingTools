@@ -15,22 +15,18 @@ import subprocess
 import sys
 import tempfile
 
-os.environ.setdefault('WXSUPPRESS_SIZER_FLAGS_CHECK', '1')
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [ROOT, os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'py_tools'), HERE]
+from under_kicad import under_kicad                              # noqa: E402
 FLAG = '--same-net-pad-clearance'
 VALUES = (0.05, None, -1, None)            # (each explicit value is followed by an omission)
 
 
 def main():
-    try:
-        import pcbnew
-        import wx
-    except ImportError:
-        import test_plan_flags_reach_dialog as t
-        t.__file__ = os.path.abspath(__file__)                   # (it re-execs its own __file__)
-        t._reexec_into_kicad()
+    under_kicad(__file__)
+    import pcbnew
+    import wx
     from copy_board import copy_board
     from kicad_parser import parse_kicad_pcb
     from kicad_routing_plugin import ai_plan, autoroute_gui, gui_utils
