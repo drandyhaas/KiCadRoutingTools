@@ -295,7 +295,7 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
     say = lambda what: progress_callback(0, 0, what) if progress_callback else None                           # noqa: E731
     its = own_pours(text, nets, given_text)
     did = {'nets': sorted({name_of(text[a:b].split('(polygon', 1)[0]) for a, b in blocks(text) if any(f'"{u}"' in text[a:b] for u, *_z in its)}), 'distance': {}, 'mm2': {},
-           'spokes': None, 'holes': 0, 'solid': [], 'open': [], 'fills': 0, 'left': ''}
+           'spokes': None, 'holes': 0, 'by_spokes': {}, 'solid': [], 'open': [], 'fills': 0, 'left': ''}
     if not its:
         return text, {**did, 'left': 'no pour of the run on a ground net'}
     drawn_with = sum(text[a:b].count('(xy ') for a, b in blocks(text) if '(copperpour not_allowed)' in text[a:b])
@@ -382,14 +382,17 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
     by_layer = {l: min(chosen[u] for u, l_, _c, _t in its if l_ == l) for l in layers}
     solid, now = [k for k in much + few if k in pads] if gap else [], {l: fill or stands[l] for l in layers}
     did.update(distance=by_layer, mm2={l: [round(x.ground(l).area) for x in (was, now[l])] for l in layers}, spokes={'width': SPOKE, 'gap': gap} if gap else None,
-               holes=len(pads) - len(solid) if gap else 0, solid=[f'{k[0]}.{k[1]}' for k in solid], open=[was.open, max(x.open for x in now.values())], fills=Said.asked)
+               holes=len(pads) - len(solid) if gap else 0, by_spokes={q: k for q, k in where.items() if k not in solid} if gap else {}, solid=[f'{k[0]}.{k[1]}' for k in solid], open=[was.open, max(x.open for x in now.values())], fills=Said.asked)
     return text_, did
 
 
 def finish(text, pcb, nets, board, given_text='', size=None, drill=None, progress_callback=None):
     """(the board's TEXT as it ships, what was done: `settle`'s, with the ties). With the SIZE and DRILL of a via the ground of the layers is tied (ground_ties) before anybody asks how far
     it may stand off, since a field, or a piece that hangs on a neck, is held by its tie at a distance that would lose it; and once more where the pours have changed, for a signal's return
-    current finds other gaps in a ground that stands farther off. So all is tied as it ships, and a board finished again gets none more"""
+    current finds other gaps in a ground that stands farther off. So all is tied as it ships, and a board finished again gets none more.
+
+    A tie of that second look may go into a piece that hung on one hole alone, beside another such piece: to KiCad the hole has a spoke too few then, for one that ends in a piece with nothing
+    else on it does not count beside one that ends in the ground. So KiCad is asked about the board with those ties too, and such a hole is joined solid (seven of 580 boards)"""
     import ground_ties as GT
 
     def tied(text, places=None):
@@ -402,13 +405,25 @@ def finish(text, pcb, nets, board, given_text='', size=None, drill=None, progres
         pcb.vias.extend(vias)
         return GT.with_vias(text, pcb, vias), said, ground.places
     if not size:
-        return settle(text, pcb, nets, board, given_text, progress_callback)
+        text, did = settle(text, pcb, nets, board, given_text, progress_callback)
+        did.pop('by_spokes')
+        return text, did
     text, ties, places = tied(text)
     new, did = settle(text, pcb, nets, board, given_text, progress_callback)
     if new != text:
         had = ties['ties']
         new, ties, _places = tied(new, places)
+        run = Said(new, board, did['nets']) if ties['ties'] and did['open'] else None
+        while run and run.open is not None:
+            did['fills'], did['open'] = did['fills'] + 1, [did['open'][0], run.open]
+            few = sorted(k for k in (did['by_spokes'].pop(q, None) for q in {q for _l, q in run.starved}) if k)
+            if not few:
+                break
+            new, did['holes'] = drawn(new, solid=few), did['holes'] - len(few)
+            did['solid'] += [f'{k[0]}.{k[1]}' for k in few]
+            run = Said(new, board, did['nets'])
         ties['ties'] = had + ties['ties']
+    did.pop('by_spokes')
     did.update({k: v for k, v in ties.items() if k != 'left'}, tied=GT.in_words(ties))
     return new, did
 

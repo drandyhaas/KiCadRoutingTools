@@ -33,7 +33,8 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
     next pad. At 0.2 mm the strip is gone and the pad has too few by KiCad's check: that face goes to 0.15 mm, the other to 0.25;
 17. SLOT, with ties: a signal goes between two pads 4 mm wide that part the ground of its face. As near as a run pours it the ground passes there beside the line, 0.25 mm off it
     does not, and the line's return current has a way of 30 mm round by the pins of both halves. So the ties are asked for once more when the pours have changed: one then, none before. The
-    board finished again stays as it is, to its pours' distances and spokes, and nobody asks about them."""
+    board finished again stays as it is, to its pours' distances and spokes, and nobody asks about them. And KiCad is asked about the board with that second look's ties: a hole that has a
+    spoke too few for one of them is joined solid then, and nothing else changes."""
 import contextlib
 import io
 import os
@@ -351,6 +352,25 @@ def main():
         with open(evidence(again), encoding='utf-8') as f, open(out, encoding='utf-8') as g:
             now, was = f.read(), g.read()
         check('17. ...and the board finished again is the same, its pours not asked about', now == was and did['ties'] == [] and did['fills'] == 0 and did['left'], did)
+        class Told(GF.Said):
+            """KiCad's answers, but for the board with the second look's tie: a hole of J1 has a spoke too few there, until it is solid"""
+            def __init__(self, text_, *a, **k):
+                super().__init__(text_, *a, **k)
+                if '(free yes)' in text_ and '(zone_connect 2)' not in text_:
+                    self.starved = {('F.Cu', (2.0, 10.0))}
+        got = {}
+        for name, says in (('as it is', GF.Said), ('too few', Told)):
+            real, GF.Said = GF.Said, says
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), open(path, encoding='utf-8') as f:
+                    got[name] = GF.finish(f.read(), parse_kicad_pcb(path), {'GND'}, path, '', 0.45, 0.2)
+            finally:
+                GF.Said = real
+        (one, did1), (two, did2) = got['as it is'], got['too few']
+        no_ids = lambda t: re.sub(r'\(uuid "[^"]*"\)', '', t)                       # noqa: E731
+        check('17. ...a hole short of a spoke by the second look\'s tie is joined solid, and that is all that changes', did1['solid'] == [] and did2['solid'] == ['J1.1'] and did2['holes'] == did1['holes'] - 1
+              and did2['fills'] == did1['fills'] + 1 and two.count('(zone_connect 2)') == 1 and ''.join(no_ids(two).replace('(zone_connect 2)', '').split()) == ''.join(no_ids(one).split())
+              and 'by_spokes' not in did1, ({k: did1[k] for k in ('solid', 'holes', 'fills')}, {k: did2[k] for k in ('solid', 'holes', 'fills')}, two.count('(zone_connect 2)')))
         r = subprocess.run([sys.executable, '-X', 'utf8', tool('ground_finish.py'), path, out, '--via-size', '0.45'], capture_output=True, text=True, encoding='utf-8', errors='replace')
         check('17. a size without a drill is refused', r.returncode == 2 and '--via-size and --via-drill go together' in r.stderr, r.stderr[-300:])
         import shapely
