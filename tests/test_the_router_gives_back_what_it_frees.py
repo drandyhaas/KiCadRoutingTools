@@ -15,6 +15,8 @@ import os
 import subprocess
 import sys
 
+from run_utils import tool
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BAD = []
 
@@ -58,7 +60,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 
 def seen(program, **env):
     env = {**{k: v for k, v in os.environ.items() if k != 'MIMALLOC_PURGE_DELAY'}, **env}
-    r = subprocess.run([sys.executable, '-c', SEE, ROOT, os.path.join(ROOT, program)], capture_output=True, text=True, env=env, timeout=120)
+    r = subprocess.run([sys.executable, '-c', SEE, ROOT, tool(program)], capture_output=True, text=True, env=env, timeout=120)
     return [line.split()[1] for line in r.stderr.splitlines() if line.startswith('SEEN ')]
 
 
@@ -70,9 +72,9 @@ def main():
     check('1. every module that loads the router makes the setting before', not late, late)
     check('1. ...and there are such modules', sum(bool(r) for r, _s in at.values()) > 15)
     for program in ('route.py', 'route_diff.py', 'route_planes.py'):
-        got = seen('py_router/' + program)
+        got = seen(program)
         check(f'2. {program}: made as the router loads', got == ['0'], got)
-    got = seen('py_router/route.py', MIMALLOC_PURGE_DELAY='500')
+    got = seen('route.py', MIMALLOC_PURGE_DELAY='500')
     check("3. an operator's own value is kept", got == ['500'], got)
     print('PASS' if not BAD else f'{len(BAD)} FAILED')
     return 1 if BAD else 0
