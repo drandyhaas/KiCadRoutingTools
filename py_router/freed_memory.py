@@ -128,6 +128,17 @@ if sys.platform == 'darwin':
 
 
 def left():
+    """the bytes of memory this process and the copies it makes of itself may still take: what the machine can give (_machine), and no more than KICAD_MEMORY_GB leaves beside what the process
+    holds, where that is set -- for several boards at once on one machine, each a run that would else take all that is free. What runs side by side then runs one after the other, to the same
+    end. None where nobody says"""
+    free, most = _machine(), os.environ.get('KICAD_MEMORY_GB')
+    if most:
+        mine = max(0, int(float(most) * 2**30) - (holds() or 0))
+        free = mine if free is None else min(free, mine)
+    return free
+
+
+def _machine():
     """the bytes of memory this machine can still give, as its system reckons it (macOS: all that is neither wired nor packed away already, what others hold idle with it; Linux: MemAvailable);
     None where it does not say"""
     try:

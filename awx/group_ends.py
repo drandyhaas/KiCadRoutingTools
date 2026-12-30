@@ -756,6 +756,9 @@ def main():
         import lane_ways
         import lattice_group as lg_
         log(f'group ends: {ends_kernels.SAYS}')
+        # (what the board was made ready with goes: the search reads the captures and the board by itself, and each of its copies would have these as well, 130 MB of 1900 on a board of
+        # 2,500 pads and seven buses)
+        caps = first = pcb0 = txt_o = None
         # (a lane the field gives no end at these sizes is the escalation's where it has a rung below them --
         # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
         rc_ = lg_.solve(cap_dir, board, out, own=own_, copies=lg_.may_fork(one_), below=any(

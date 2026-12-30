@@ -680,7 +680,9 @@ class Forks:
 
     def go(self):
         """the start this copy is to search; None in the process itself, once every copy has ended"""
+        import braid
         kept, again, t0 = {}, set(), time.time()
+        braid.forget_obstacles()            # (what stands round the ends is read by now)
         for todo, told in batches(self.seen, again):
             its, many = {}, self.at_once(len(todo))
             while todo or its:

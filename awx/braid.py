@@ -221,6 +221,13 @@ import threading as _threading
 _OBS_LOCK = _threading.RLock()
 
 
+def forget_obstacles():
+    """the models kept go: whoever asks for one again has it built anew"""
+    with _OBS_LOCK:
+        _OBS_MEMO.clear()
+        _OBS_BOARDS.clear()
+
+
 def _obs_board_of(bkey):
     """The board identity inside a memo key: everything but the excluded
     nets and the layer."""

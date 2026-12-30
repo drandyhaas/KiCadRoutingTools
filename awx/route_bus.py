@@ -2465,8 +2465,8 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=()):
 
     found, no_via, copper = {}, set(), {}
     g_, box = _route_grid(pcb), getattr(pcb.board_info, 'board_bounds', None) or (0.0,) * 4
-    # (what the plan's process comes to hold: half a gigabyte, and some sixty bytes a cell of its grid on every layer -- on a large board gigabytes)
-    holds = (1 << 29) + 64 * len(layers) * (box[2] - box[0]) * (box[3] - box[1]) / g_ ** 2
+    # (what the plan's process comes to hold: half a gigabyte, and some twenty-four bytes a cell of its grid on every layer -- on a large board gigabytes)
+    holds = (1 << 29) + 24 * len(layers) * (box[2] - box[0]) * (box[3] - box[1]) / g_ ** 2
 
     def run():
         try:

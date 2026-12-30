@@ -554,8 +554,10 @@ class Between:
         G = csr_matrix((np.concatenate([mm, mm_p]), np.concatenate([to, to_p]), np.concatenate([at, at[-1] + at_p[1:]])), shape=(n + len(P),) * 2)
         del at, to, mm, at_p, to_p, mm_p
         D, pre = dijkstra(G, indices=np.arange(n, n + len(P)), return_predecessors=True)
-        D, pre = D[:, :n], pre[:, :n].copy()
-        best, last = np.full((len(P), len(Q)), np.inf), np.full((len(P), len(Q)), -1, np.int32)
+        # (a corner's number in two bytes where that many hold it: a table for each corner from each start is the most a board's ways take)
+        small = np.int16 if n + len(P) < 1 << 15 else np.int32
+        D, pre = D[:, :n], pre[:, :n].astype(small)
+        best, last = np.full((len(P), len(Q)), np.inf), np.full((len(P), len(Q)), -1, small)
         at, to, mm = legs(P, Q, keep)
         best[np.repeat(np.arange(len(P)), np.diff(at)), to] = mm
         # (the corners each of Q is seen from, in their order: of two ways as short the one by the first of them)
