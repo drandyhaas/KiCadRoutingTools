@@ -84,6 +84,7 @@ source to zero at the radius.
 | `keep_away_cost` | `0.5` | Cost per cell inside a keep-away band (0 = measure and report only) |
 | `plan_probe` | `False` | Marks a config for a trial search whose path is only looked at: the checks that keep a route from shorting at its terminals are off, so no copper may come of it. Nothing in the engine sets it now |
 | `path_only` | `False` | A search of which only the path is read, not where it was stopped (the net rescue's windows, a whole-net retry): once both direction probes ran to their budget, whether there is a way at all is asked of the map (`open_ground.between`, `grid_router.ground_between`), and where there is none the answer is no route without a whole search. Never on a search whose frontier feeds rip-up |
+| `closed_by` | `False` | With `path_only`: where there is no way, the side with less ground is searched to its end all the same, for what closes it (`single_ended_routing.Rim`, which the net rescue reads to see what would have to move) |
 | `ripped_route_avoidance_radius` | `1.0` | Radius around just-ripped routes |
 | `ripped_route_avoidance_cost` | `0.1` | Cost for other nets near a ripped net's former route, reserving it for that net's reroute (the ripped net itself never pays it) |
 
