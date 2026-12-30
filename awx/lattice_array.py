@@ -1502,7 +1502,11 @@ def pin_rows(fp, toward=None):
     """qfn_geometry of a part a bus ends at, WITHOUT ITS MOUNTING TABS: the two big pads that hold a socket stand past its pins, long across like a
     pin's, and were taken for its outermost row, the pins of that side for pads inside the rows. A part that shows ONE ROW without them (a ribbon
     connector, a card edge's face) is a row part of one face, the side of `toward` (x, y): its bus's other end. 'tabs': the pads set aside, no pin's,
-    copper of their net to every lane"""
+    copper of their net to every lane.
+
+    A PAD IN THE ROWS THAT SHARES ITS NUMBER is a tab too, however much it looks like a pin: a pin has a number of its own. Four tabs of one number at a
+    connector's corners, as narrow as its pins, had one place among them on the lattice, which goes by the numbers, and each its track to it: 21 mm of
+    ground along both rows, across every pin"""
     import types
     from escape_moves import mounting_tabs
     if getattr(fp, 'row_geometry', None) is not None:
@@ -1510,6 +1514,10 @@ def pin_rows(fp, toward=None):
     held = {id(p) for p in mounting_tabs([p for p in fp.pads if p.pad_type != 'np_thru_hole' and any(l_.endswith('.Cu') for l_ in p.layers)])}
     g = qfn_geometry(types.SimpleNamespace(pads=[p for p in fp.pads if id(p) not in held]))
     if g is not None:
+        many = collections.Counter(p.pad_number for p in fp.pads)
+        alike = {id(p) for ps in g['faces'].values() for p in ps if many[p.pad_number] > 1}
+        pins = alike and qfn_geometry(types.SimpleNamespace(pads=[p for p in fp.pads if id(p) not in held | alike]))
+        g, held = (pins, held | alike) if pins else (g, held)
         return dict(g, tabs=[p for p in fp.pads if id(p) in held])
     return _one_row(fp, toward) or qfn_geometry(fp)
 

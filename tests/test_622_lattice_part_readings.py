@@ -52,6 +52,11 @@ A HOLE WITH NO COPPER is kept off a part's lattice as far as the router keeps a 
 
 18. beside a socket's locating pegs no point a track's middle may stand on is nearer than that, on any layer: the fab's floor, the board's own rule where it asks more; the
     next point is a track's.
+
+A CONNECTOR WITH FOUR TABS OF ONE NUMBER at its corners, as narrow as its pins: by the numbers the lattice had one place for the four, and drew a track of
+each to it, along both rows across every pin:
+
+19. they are tabs, no pins of the lattice, each pin's point at its own pad's end; four with a number each are pins, as they were.
 """
 import contextlib
 import io
@@ -390,6 +395,24 @@ def off_pegs(rule):
 got = {rule: off_pegs(rule) for rule in (0.0, 0.3)}
 check('18. a lattice\'s tracks keep off a socket\'s pegs by the fab\'s floor for bare holes, by the board\'s rule where that asks more, and no farther',
       all(max(0.2, rule) - 1e-6 <= d <= max(0.2, rule) + step for rule, (ds, step) in got.items() for d in ds), {k: ([round(d, 3) for d in ds], step) for k, (ds, step) in got.items()})
+
+
+def corners(names):
+    """two rows of pins, and at either end of each a tab of the ground as narrow as a pin, the four called `names`"""
+    def pads(num):
+        ends = [(at(0) - 1.0, ROW), (at(PINS - 1) + 1.0, ROW), (at(0) - 1.0, -ROW), (at(PINS - 1) + 1.0, -ROW)]
+        return '\n'.join([smd(str(2 * i + 1), at(i), ROW, 0.35, 2.0, BUS[i], num) for i in range(PINS)]
+                         + [smd(str(2 * i + 2), at(i), -ROW, 0.35, 2.0, 'GND', num) for i in range(PINS)]
+                         + [smd(n, x, y, 0.35, 2.0, 'GND', num) for n, (x, y) in zip(names, ends)])
+    return pads
+
+
+for names, rows, tabs in ((['MP'] * 4, PINS, 4), (['A', 'B', 'C', 'D'], PINS + 2, 0)):
+    pcb = board(corners(names))
+    R, got = bus_ways(pcb)
+    g, far = pin_rows(pcb.footprints['J1']), max(math.dist(R.xy(R.ball[p.pad_number]), (p.global_x, p.global_y)) for p in R.pads)
+    check(f'19. four corner tabs called {names[0]}.. {names[-1]}: {"tabs, for a pin has a number of its own" if tabs else "pins, each by its own"}; every pad on a point of its own beside it',
+          shape(g) == {'N': rows, 'S': rows} and len(g['tabs']) == tabs and len(R.pads) == 2 * rows and far < 1.0 + STEP and flat(got), (shape(g), len(g['tabs']), len(R.pads), round(far, 2)))
 
 print(f'\n{NCHK[0] - len(BAD)} of {NCHK[0]} checks pass')
 sys.exit(1 if BAD else 0)
