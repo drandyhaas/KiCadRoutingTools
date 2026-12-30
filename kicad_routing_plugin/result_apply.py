@@ -509,6 +509,18 @@ def result_rules(result_path):
     return targets, sev, classes
 
 
+#: What Apply says when it wrote into the rules file beside the open board
+RULES_ARE_NEW = "the board's rules file is new: KiCad reads it when it runs its DRC or opens the board again, so refill the zones (B) only after one of the two"
+
+
+def _rules_text(board_path):
+    try:
+        with open(os.path.splitext(board_path)[0] + '.kicad_dru', encoding='utf-8') as fh:
+            return fh.read()
+    except (OSError, TypeError, ValueError):
+        return None
+
+
 def apply_rules(board, result_path, fix_drc=True):
     """Lower the live board's design settings to the result project's, and
     carry the result's records onto the board. Returns change strings.
@@ -530,11 +542,22 @@ def apply_rules(board, result_path, fix_drc=True):
             class_descents={c: (v,) for c, v in classes.items()}) or []
     if fix_drc:
         # (the rules file is the project's, not the board's: the rules a run
-        # keeps for single nets there go into the open board's)
+        # keeps there, for single nets, for the pours, for all it lays at the
+        # board's edge, go into the open board's)
         from edge_descent import carry_rules
+        from fix_kicad_drc_settings import edge_rule_beside, put_edge_rule
         import high_voltage
-        high_voltage.carry_rules(result_path, board.GetFileName())
-        changes += [f"edge rule of {n}: " + (f"{mm:g} mm" if mm else "taken out") for n, mm in carry_rules(result_path, board.GetFileName())]
+        path = board.GetFileName()
+        was = _rules_text(path)
+        high_voltage.carry_rules(result_path, path)
+        changes += [f"edge rule of {n}: " + (f"{mm:g} mm" if mm else "taken out") for n, mm in carry_rules(result_path, path)]
+        mm = edge_rule_beside(result_path)
+        if path and mm != edge_rule_beside(path):
+            put_edge_rule(path, mm)
+            changes.append('rule at the board\'s edge: ' + (f'tracks, vias and pours {mm:g} mm' if mm is not None else 'taken out'))
+        if _rules_text(path) != was:
+            # (probed, 10.0.6: a fill of the open board goes by the rules as they were when it was opened)
+            changes.append(RULES_ARE_NEW)
     try:
         import tool_records
         ns = tool_records.effective_namespace(result_path)

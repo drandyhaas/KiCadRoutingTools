@@ -211,7 +211,8 @@ def read_design_rules(pcb_path):
 
     Returns {'classes': {name: {clearance, track_width, via_diameter,
     via_drill, diff_pair_gap, diff_pair_width}}, 'assignments': {net: class},
-    'constraints': {min_clearance, min_track_width, min_via_diameter, ...},
+    'constraints': {min_clearance, min_track_width, min_via_diameter, ...} (at the board's edge what it asks of copper we lay,
+    by our own rule beside it too: fix_kicad_drc_settings.edge_asked_of_us),
     'copper_layers': int, 'effective': {...}, 'source': str}. Missing values
     are omitted per class. 'constraints' are the DRC-enforced Board Setup minima;
     'effective' combines them with the JLC fab floor (see effective_floors()).
@@ -255,6 +256,9 @@ def read_design_rules(pcb_path):
                 source = pro_path
         except (json.JSONDecodeError, OSError):
             pass
+    from fix_kicad_drc_settings import edge_asked_of_us, edge_rule_beside
+    if edge_rule_beside(pcb_path) is not None:
+        constraints['min_copper_edge_clearance'] = edge_asked_of_us(pcb_path, constraints.get('min_copper_edge_clearance'))
 
     if not classes:
         # KiCad 6/7 fallback: (net_class "Name" (clearance X) (trace_width Y) ...)
@@ -424,7 +428,7 @@ def board_floor_declaration(pcb_path, design_rules=None):
 
 
 #: The source an UNSET edge clearance names (#1301). It is not a "fixed
-#: default": it is the floor every routing step's DRC writeback records.
+#: default": it is the floor every routing step holds its copper to, and writes a rule for.
 UNSET_EDGE_SOURCE = 'fab edge floor (what routing writes)'
 
 
@@ -432,12 +436,12 @@ def unset_board_edge_clearance(pcb_path=None):
     """``(mm, source)`` for a board whose ``min_copper_edge_clearance`` is
     unset (0 or absent): the fab copper-to-edge floor
     (`fix_kicad_drc_settings.fab_edge_floor`, 0.20 on every fab tier), which
-    is exactly the value every routing step's DRC writeback records there
-    (`compute_targets`' ``edge_target = max(routed edge, fab_edge)``, the
-    "fab-edge pin").
+    is exactly what every routing step asks of its own copper there and writes a
+    rule for beside the board (`write_edge_rule`), and `board_constraint` reads
+    it off that rule from then on.
 
     #1301: placement used to read an unset rule as a fixed 0.55, and routing
-    then wrote 0.20 into the same field, so one placed pose was graded at an
+    then said 0.20 of the same board, so one placed pose was graded at an
     edge margin of 0.55 before routing and 0.20 after it -- daplink passed
     placed and failed routed with nothing moved. Reading the floor routing
     writes makes the placed board and the routed board the same board to

@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
 """#1449: the in-run audit fills the pours at the edge clearance the run routes at.
 
-route.py routes at the fab-edge pin (#441, 0.2 mm) on a board whose project
-declares less, but the pin reached the project only in main()'s writeback,
+route.py routes at the fab's edge minimum (#441, 0.2 mm) on a board whose
+project declares less, and the board ships with a rule that holds its tracks,
+vias and pours there (fix_kicad_drc_settings.write_edge_rule). That distance once
+reached the board only in main()'s writeback,
 after the plane finalize's oracle had refilled the board under the INPUT's
 sub-fab edge rule. A pour neck beside the board edge, wide enough there but
-not at the pin, survived the audit's fill and was gone from the shipped one:
+not at 0.2 mm, survived the audit's fill and was gone from the shipped one:
 the oracle read the pour whole, strapped nothing, and the output's GND pour
-was split. The in-run floor sync (#650, `apply_routed_floors`) now writes the
-edge too, the way the writeback does (raised, never lowered).
+was split. The in-run floor sync (#650, `apply_routed_floors`) writes the
+rule too, as the writeback does.
 
-  1. apply_routed_floors raises a sub-fab edge rule to the run's edge
-     clearance, keeps a board rule the run routed at, loosens one above the
-     run's edge to it (#2105: a declared rule is raised only to the fab pin),
-     and leaves the edge alone when no edge clearance is given;
+  1. apply_routed_floors leaves a sub-fab project value as it is and puts the
+     rule beside the board, keeps a board rule the run routed at, loosens one
+     above the run's edge to it (#2105), and leaves the edge alone when no edge
+     clearance is given;
   2. routing the fixture -- a GND pour whose only path is a neck that closes
-     at the pin -- raises the edge in the in-run sync, and GND reaches the
+     at 0.2 mm -- writes the rule in the in-run sync, and GND reaches the
      audit unrouted: the neck is whole at the project's rule in the fill
-     model too, so the split the pin makes is the oracle's to find;
+     model too, so the split the rule makes is the oracle's to find;
   3. (kicad-cli present) the oracle straps GND and the board ships connected.
      Without kicad-cli the file exits 77 after 1 and 2: the half that is
      #1449's own verdict did not run, which is a skip, not a pass.
@@ -47,7 +49,7 @@ ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, TESTS_DIR)
 
-from fix_kicad_drc_settings import apply_routed_floors, fab_edge_floor  # noqa: E402
+from fix_kicad_drc_settings import apply_routed_floors, edge_rule_beside, fab_edge_floor  # noqa: E402
 from kicad_oracle import find_kicad_cli                                 # noqa: E402
 import run_utils                                                        # noqa: E402
 
@@ -92,21 +94,18 @@ def unit(tmp):
 
     apply_routed_floors(pcb, clearance=0.2)
     check('no edge clearance given: the edge rule is left alone',
-          edge_rule(pro) == 0.05, f'{edge_rule(pro)}')
+          edge_rule(pro) == 0.05 and edge_rule_beside(pcb) is None, f'{edge_rule(pro)}')
 
-    changes = apply_routed_floors(pcb, clearance=0.2, edge_clearance=fab)
-    check('a sub-fab edge rule is raised to the routed edge',
-          abs(edge_rule(pro) - fab) < 1e-9, f'{edge_rule(pro)}')
-    check('...and the change is named as the fab-edge pin',
-          any('min_copper_edge_clearance' in c and 'fab-edge pin' in c
-              for c in changes), str(changes))
+    apply_routed_floors(pcb, clearance=0.2, edge_clearance=fab)
+    check("a sub-fab edge rule stays, and the rule for what we lay stands beside the board",
+          (edge_rule(pro), edge_rule_beside(pcb)) == (0.05, fab), f'{edge_rule(pro)} {edge_rule_beside(pcb)}')
     check('idempotent', apply_routed_floors(pcb, clearance=0.2,
                                             edge_clearance=fab) == [])
 
-    set_edge(pcb, 0.5)
-    apply_routed_floors(pcb, clearance=0.2, edge_clearance=0.5)
-    check('a board rule the run routed at is kept',
-          edge_rule(pro) == 0.5, f'{edge_rule(pro)}')
+    set_edge(pcb, 0.4)
+    apply_routed_floors(pcb, clearance=0.2, edge_clearance=0.4)
+    check('a board rule the run routed at is kept, and needs no other',
+          (edge_rule(pro), edge_rule_beside(pcb)) == (0.4, None), f'{edge_rule(pro)} {edge_rule_beside(pcb)}')
     apply_routed_floors(pcb, clearance=0.2, edge_clearance=fab)
     check('a board rule above the routed edge is loosened to it (#2105)',
           abs(edge_rule(pro) - fab) < 1e-9, f'{edge_rule(pro)}')
@@ -127,10 +126,11 @@ def routed(tmp):
     oracle = json.loads(m.group(1)) if m else {}
     if cli:
         check('the oracle ran', oracle.get('available') is True, str(oracle)[:200])
-    check('the in-run sync raised the edge before the audit',
-          bool(re.search(r'In-run DRC floors.*\n(?:\s+rules\.\S+.*\n)*\s+rules\.'
-                         r'min_copper_edge_clearance: 0\.05 -> ', log)),
-          '' if 'In-run DRC floors' in log else 'no in-run floor sync in the log')
+    said = "Board's edge: tracks, vias and pours keep 0.2 mm from it"
+    check('the in-run sync wrote the rule before the audit, and nobody again', log.count(said) == 1 and (not m or log.index(said) < log.index('JSON_ORACLE: ')),
+          f'{log.count(said)} times')
+    check('the board ships with it, its project as it came',
+          (edge_rule_beside(out), edge_rule(out[:-len('.kicad_pcb')] + '.kicad_pro')) == (0.2, 0.05), f'{edge_rule_beside(out)}')
     check('GND reaches the audit unrouted: the neck is whole at the project rule '
           '(non-vacuity: else the oracle has nothing to strap)',
           not re.search(r'\] Routing GND \(id=', log),

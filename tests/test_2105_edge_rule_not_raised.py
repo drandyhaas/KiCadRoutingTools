@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""#2105: the DRC writeback raises a declared copper-to-edge rule to the fab
-pin and no further.
+"""#2105: the DRC writeback raises no declared copper-to-edge rule.
 
 `route.py --board-edge-clearance 0.5` on a board whose project declares
-`min_copper_edge_clearance` 0.3 wrote 0.5 into the output project as a
-"fab-edge pin" (the pin is 0.2). KiCad then graded the board's own pads,
-which no step touched, at 0.5 and failed every one between 0.3 and 0.5. The
-documented contract is only-loosen, with the one exception that a rule under
-the fab copper-to-edge minimum is pinned up to it.
+`min_copper_edge_clearance` 0.3 wrote 0.5 into the output project. KiCad then
+graded the board's own pads, which no step touched, at 0.5 and failed every one
+between 0.3 and 0.5. The documented contract is only-loosen. (Raised to the
+fab's 0.2 mm it was until #2319, with the same result for the pads between;
+that distance is asked of what we lay by a rule of its own now,
+test_what_we_lay_keeps_off_the_edge.py.)
 
   1. the project writer (apply_targets_to_project over compute_targets):
-     a declared rule above the pin is kept under a stricter routed edge,
-     loosened to a routed edge below it (never under the pin), pinned up from
-     under the pin (named `fab-edge pin`); a rule the project leaves out is
-     written at max(routed, pin);
+     a declared rule is kept under a stricter routed edge, loosened to a routed
+     edge below it, and left where it is under the fab's minimum; a rule the
+     project leaves out stays left out;
   2. the in-run floor sync's writes reach PROJECT_WRITES_JSON (they used to
      be printed once, in-run, and missing from the step's JSON line);
   3. route.py on an in-repo board declaring 0.3, at --board-edge-clearance
@@ -41,7 +40,6 @@ from run_utils import evidence, run_step      # noqa: E402
 BOARD = os.path.join(TESTS_DIR, 'fixtures', 'run25', 'esp_prog_placed.kicad_pcb')
 SUBFAB = os.path.join(TESTS_DIR, 'fixtures', '1449', 'edge_neck.kicad_pcb')
 KEY = 'min_copper_edge_clearance'
-PIN = 0.2
 failures = []
 
 
@@ -57,7 +55,7 @@ def write(declared, routed):
     rules = {} if declared is None else {KEY: declared}
     proj = {'board': {'design_settings': {'rules': rules}}}
     changes = fk.apply_targets_to_project(
-        proj, fk.compute_targets(edge_clearance=routed, fab_edge=PIN), {})
+        proj, fk.compute_targets(edge_clearance=routed), {})
     return proj['board']['design_settings']['rules'].get(KEY), changes
 
 
@@ -71,19 +69,12 @@ def part1():
     check('a declared 0.3 is kept when no edge was routed', v == 0.3, str(v))
     v, _ = write(0.5, 0.3)
     check('a declared 0.5 is loosened to a routed 0.3', v == 0.3, str(v))
-    v, _ = write(0.5, 0.1)
-    check('...never under the fab pin', v == PIN, str(v))
     v, ch = write(0.05, 0.5)
-    check('a sub-fab 0.05 is pinned up to the fab pin, not the routed 0.5',
-          v == PIN, str(v))
-    check("...and the change is named the 'fab-edge pin'",
-          any(KEY in c and 'fab-edge pin' in c for c in ch), str(ch))
-    v, _ = write(0.0, None)
-    check('a declared 0 is pinned up to the fab pin', v == PIN, str(v))
-    v, _ = write(None, 0.5)
-    check('a rule left out is written at the routed 0.5', v == 0.5, str(v))
-    v, _ = write(None, None)
-    check('a rule left out, nothing routed: the fab pin', v == PIN, str(v))
+    check("a 0.05 under the fab's minimum stays", v == 0.05 and not ch, f'{v} {ch}')
+    v, _ = write(0.0, 0.2)
+    check('a declared 0 stays 0', v == 0.0, str(v))
+    v, ch = write(None, 0.5)
+    check('a rule left out stays left out', v is None and not ch, f'{v} {ch}')
 
 
 def part2(tmp):
@@ -95,9 +86,17 @@ def part2(tmp):
     shutil.copy(src, out)
     shutil.copy(evidence(os.path.splitext(src)[0] + '.kicad_pro', 'fixture project'),
                 os.path.join(d, 'out.kicad_pro'))
-    pin = fk.fab_edge_floor(out)
+    pin = 0.3
+    pro = os.path.join(d, 'out.kicad_pro')
+    with open(pro) as f:
+        doc = json.load(f)
+    doc['board']['design_settings']['rules'][KEY] = 0.5
+    with open(pro, 'w') as f:
+        json.dump(doc, f)
+    for name in ('a', 'b', 'c'):
+        shutil.copy(pro, os.path.join(d, name + '.kicad_pro'))
     inrun = fk.apply_routed_floors(out, edge_clearance=pin)
-    check('the in-run sync pins the sub-fab rule',
+    check('the in-run sync loosens the declared 0.5 to the 0.3 the run lays at',
           any(KEY in c for c in inrun), str(inrun))
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -119,8 +118,6 @@ def part2(tmp):
     for name in ('a', 'b', 'c'):
         o = os.path.join(d, name + '.kicad_pcb')
         shutil.copy(src, o)
-        shutil.copy(os.path.splitext(src)[0] + '.kicad_pro',
-                    os.path.join(d, name + '.kicad_pro'))
         fk.apply_routed_floors(o, edge_clearance=pin)
     reg = getattr(fk, '_INRUN_PROJECT_WRITES', None) or {}
     check('unread in-run records do not accumulate (one project at most)',

@@ -2977,6 +2977,10 @@ nothing. Otherwise read `kicad_routing_tools.protected_nets` out of the
 > sibling (`.kicad_pro`, `.kicad_prl`, `.kicad_dru`, `.design-brief.json`) and self-records into
 > the redo manifest — or, if you must use `cp`, copy the siblings too. The routing scripts also WARN when an input
 > board has no sibling `.kicad_pro` (#441).
+> A board that came without a `.kicad_dru` may have one after the first step: the rule `kicad_routing_tools copper off the edge`,
+> by which KiCad holds tracks, vias and pours to the 0.2 mm a fab mills at, where the project asks for less at the
+> board's edge or says nothing. The project's own `min_copper_edge_clearance` is left as the user has it (the pads are
+> graded by it), so do not raise it, and do not take that rule for one of the user's.
 
 ### Step 6 of the example chain: Verify Results
 The final board is `board_finished.kicad_pcb`, which the chain's last command

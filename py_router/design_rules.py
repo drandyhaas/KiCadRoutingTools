@@ -593,7 +593,10 @@ def parse_dru(text: str) -> Tuple[List[Rule], List[str]]:
     """Every rule in a .kicad_dru, in file order, with every constraint and
     every min/opt/max. Returns (rules, notes). A rule whose condition or layer
     clause is outside the modelled subset is returned with ``unsupported`` set
-    (never dropped)."""
+    (never dropped). Our own rule at the board's edge is none of the board's: every
+    step holds its copper to it anyway, or farther off where it is told to, and the
+    fill model reads it as the board's distance (fix_kicad_drc_settings.EDGE_RULE)."""
+    from fix_kicad_drc_settings import EDGE_RULE
     from kicad_dru import _tokenize, _parse_nodes
     rules: List[Rule] = []
     notes: List[str] = []
@@ -601,6 +604,8 @@ def parse_dru(text: str) -> Tuple[List[Rule], List[str]]:
         if not isinstance(node, list) or not node or node[0] != 'rule':
             continue
         name = node[1] if len(node) > 1 and not isinstance(node[1], list) else '?'
+        if name == EDGE_RULE:
+            continue
         rule = Rule(name=str(name), order=order)
         for item in node[2:]:
             if not isinstance(item, list) or not item:

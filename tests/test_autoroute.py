@@ -55,6 +55,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import autoroute as AP                                        # noqa: E402
+from fix_kicad_drc_settings import EDGE_RULE                  # noqa: E402
 from net_queries import (expand_net_patterns, identify_power_nets,  # noqa: E402
                          matches_net_filter)
 from run_utils import check, evidence                        # noqa: E402
@@ -796,13 +797,17 @@ def test_run():
         evidence(inner, 'step board inside the work directory')
         stale = out[:-len('.kicad_pcb')] + '.kicad_dru'
         open(stale, 'w').write('(version 1)\n(rule stale (constraint clearance (min 5mm)))\n')
+        lacks = out[:-len('.kicad_pcb')] + '.design-brief.json'
+        open(lacks, 'w').write('{}\n')
         r = _autoroute(inner, out, '--finish')
         expect(r.returncode == 0 and 'Traceback' not in r.stdout + r.stderr,
                f"a board inside <output>.autoroute/ is staged before the directory is cleared (rc={r.returncode})")
         if r.returncode:
             print(r.stdout[-3000:], r.stderr[-3000:])
             return
-        expect(not os.path.exists(stale), "a sibling the shipped board lacks is removed")
+        expect(not os.path.exists(lacks), "a sibling the shipped board lacks is removed")
+        expect(whole(evidence(stale, "the shipped board's rules")).count('(rule ') == 1 and EDGE_RULE in whole(stale),
+               "...and its own rules file, with the rule at the board's edge, takes the place of the one that stood there")
         expect(_connected(out)[0] == 0, "check_connected: the re-shipped board is fully routed")
 
 

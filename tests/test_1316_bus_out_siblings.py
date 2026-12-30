@@ -67,7 +67,9 @@ def test_route_bus_out_keeps_the_rules_file():
         dru = out[:-len('.kicad_pcb')] + '.kicad_dru'
         assert os.path.isfile(dru), 'OUT.kicad_dru is not beside OUT'
         with open(dru, encoding='utf-8') as f:
-            assert f.read() == DRU
+            text = f.read()
+        # (the rule at the board's edge that a step may write stands before the board's own)
+        assert text.startswith('(version 1)\n') and text.endswith(DRU.split('\n', 1)[1]), text
         import contextlib
         import io
         from kicad_parser import parse_kicad_pcb

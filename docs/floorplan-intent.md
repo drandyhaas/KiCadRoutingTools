@@ -940,7 +940,7 @@ read too), not within the gate's `max(clearance, edge clearance)`. The
 writeback lowers the clearance half of that max (sonde_xilinx's class 0.254 is
 written back as 0.2), so a part 0.23 mm from a second side used to reach it
 placed and not routed. When `min_copper_edge_clearance` is unset, that floor is
-the fab edge floor every routing step writes back (0.20 mm, source `fab edge
+the fab edge floor every routing step holds its copper to (0.20 mm, source `fab edge
 floor (what routing writes)`), not a fixed 0.55 mm. `--emit-intent` reads the
 board the same way: at the floors its grade reads, a part counted AT the edge
 when it comes within the grade's receptacle seat tolerance (0.5 mm) of the

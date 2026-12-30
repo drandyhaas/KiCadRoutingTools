@@ -97,7 +97,7 @@ def _project(pcb_path, rules, clearance=0.2):
 class UnsetEdgeIsTheFloorRoutingWrites(unittest.TestCase):
 
     def test_unset_reads_the_fab_edge_floor_before_and_after_routing(self):
-        from fix_kicad_drc_settings import fab_edge_floor, fix_project_for_output
+        from fix_kicad_drc_settings import edge_rule_beside, fab_edge_floor, fix_project_for_output
         from list_nets import board_floor_knobs
         for rules in ({'min_copper_edge_clearance': 0.0}, {}):
             with self.subTest(rules=rules), \
@@ -114,9 +114,9 @@ class UnsetEdgeIsTheFloorRoutingWrites(unittest.TestCase):
                 fix_project_for_output(path, path, clearance=0.1818,
                                        verbose=False)
                 with open(os.path.splitext(path)[0] + '.kicad_pro') as f:
-                    wrote = json.load(f)['board']['design_settings'][
-                        'rules']['min_copper_edge_clearance']
-                self.assertAlmostEqual(wrote, floor)
+                    self.assertEqual(json.load(f)['board']['design_settings']['rules'].get('min_copper_edge_clearance'),
+                                     rules.get('min_copper_edge_clearance'))
+                self.assertAlmostEqual(edge_rule_beside(path), floor)
                 _c, after, knobs = board_floor_knobs(path)
                 self.assertAlmostEqual(after, edge)
                 self.assertEqual(knobs['board_edge_clearance']['source'],

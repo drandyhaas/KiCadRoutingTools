@@ -1048,7 +1048,9 @@ it binds are held to 1 mm from Edge.Cuts`, and its end grades the step's copper:
 `closest`). A track may stay inside the rule only where it lands on a pad that is
 itself inside it (check_drc accepts it as `edge-exempt-pad`; KiCad flags both). The
 rule stays in the rule file: the output project's `min_copper_edge_clearance`
-records what the step resolved before it.
+is what it was. (Where that asks for less than a fab mills at, or says nothing, a rule of
+the tool's own stands before yours: "The board's edge" under
+[the DRC settings fixer](utilities.md#drc-settings-fixer-fix_kicad_drc_settingspy).)
 
 #### Hole clearance (#1853)
 

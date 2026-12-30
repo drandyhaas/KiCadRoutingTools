@@ -55,7 +55,8 @@ def _live_board_edge_clearance():
         board = pcbnew.GetBoard()
         if board is None:
             return 0.0
-        return (board.GetDesignSettings().m_CopperEdgeClearance or 0) / 1e6
+        from fix_kicad_drc_settings import edge_rule_beside
+        return max((board.GetDesignSettings().m_CopperEdgeClearance or 0) / 1e6, edge_rule_beside(board.GetFileName()) or 0.0)
     except Exception:
         return 0.0
 
@@ -1963,7 +1964,7 @@ class PlanesTab(wx.Panel):
         if cfg and cfg.get('fix_drc_settings', True):
             try:
                 from fix_kicad_drc_settings import (compute_targets, live_min_clearance, severity_plan,
-                                                    apply_targets_to_board, fab_edge_floor)
+                                                    apply_targets_to_board)
                 # Grade at the smallest clearance any step actually routed at
                 # (e.g. fine-pitch taps below nominal), mirroring the CLI.
                 import clearance_ledger
@@ -1983,7 +1984,6 @@ class PlanesTab(wx.Panel):
                 # plane-zone inset, and written here it became the board's rule
                 # for every later step, which routed and graded at 0.5 where
                 # the CLI, recording the project's rule, holds the fab floor.
-                # apply_targets_to_board keeps a declared rule above that floor.
                 targets = compute_targets(
                     clearance=eff_clearance,
                     hole_clearance=_hole_clr,
@@ -1991,7 +1991,6 @@ class PlanesTab(wx.Panel):
                     track_width=_pkw['track_width'],
                     via_diameter=_pkw['via_diameter'],
                     via_drill=_pkw['via_drill'],
-                    fab_edge=fab_edge_floor(),
                     copper_holes=_pkw['copper_holes'],
                     # #530: caps min_clearance at the smallest pad override
                     minima=board_minima_from_live(board),

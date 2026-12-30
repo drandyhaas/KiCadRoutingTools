@@ -846,8 +846,8 @@ minimum clearance` when the floor binds. check_assembly, check_floorplan,
 render_placement, converge and the placers resolve the same value, so a
 pose the placer seats is graded at the clearance it was seated at.
 The edge clearance is the board's `min_copper_edge_clearance`; when that is
-unset (0 or absent) it is the fab edge floor every routing step writes back
-there (0.20 mm, `fix_kicad_drc_settings.fab_edge_floor`, source `fab edge
+unset (0 or absent) it is the fab edge floor every routing step holds its copper
+to there (0.20 mm, `fix_kicad_drc_settings.fab_edge_floor`, source `fab edge
 floor (what routing writes)`, #1301), no longer a fixed 0.55 mm. The placed
 board and the routed board are therefore graded at the same edge margin. A
 declared value, or an explicit `--board-edge-clearance`, under that floor is
@@ -4959,14 +4959,35 @@ class would leave the board flagging 0.2 mm clearance everywhere.
 
 **Only loosen, never tighten.** Every constraint is set to `min(current, target)`
 — lowered toward the fab floor but never raised — so the fix can never introduce
-a new violation or silently strengthen a rule you set looser. The one exception
-is copper-to-edge, which is pinned UP to the fab's 0.20 mm floor when the board
-declares less (#441): copper closer to the milled edge than the fab can make is
-a hard defect. A declared rule is raised to that floor and no further: a
-`--board-edge-clearance` above the rule keeps the step's copper further away
-without making KiCad grade the board's own pads at it (#2105). `clearance` shorts
+a new violation or silently strengthen a rule you set looser. `clearance` shorts
 and `unconnected_items` are left untouched (KiCad shows unconnected items in
 their own tab).
+
+**The board's edge.** A fab mills at 0.20 mm from copper, and every step holds
+what it lays to that at least (#441), whatever the project says. The project's own
+`min_copper_edge_clearance` stays as you have it: KiCad grades the pads of the
+board by it as well, and who puts a card's fingers 0.1 mm from the edge declares
+0.1 there, or 0 for no check. So KiCad learns of the 0.20 by a rule in the
+`.kicad_dru` beside the board, for tracks, vias and pours alone:
+
+```
+# Written by KiCadRoutingTools (docs/utilities.md, "The board's edge"): tracks, vias and pours keep what a fab mills at; the pads keep the project's own distance.
+(rule "kicad_routing_tools copper off the edge"
+	(condition "A.Type == 'Track' || A.Type == 'Via' || A.Type == 'Zone'")
+	(constraint edge_clearance (min 0.2mm)))
+```
+
+It stands there where the project asks for less than 0.20 mm, and where it says
+nothing of the edge: KiCad takes 0.5 then, and would name what was laid between
+the two. Such a project stays silent, and the pads are graded at KiCad's 0.5 as on
+the board you came with. Where the project asks for 0.20 or more there is no rule; its value is
+lowered only to what a run laid nearer, on your `--board-edge-clearance`. The rule
+stands before every rule of your own, so that each of those wins over it, once
+however many steps run, and it is taken out again when the project asks for enough
+by then. `--no-fix-drc-settings` writes neither. Every step after it reads it as the
+board's distance for what it lays. A step of the plugin and its Apply write it into
+the file beside the open board; KiCad reads that file when it runs its DRC or opens
+the board, so refill the zones (`B`) only after one of the two. Apply says so.
 
 **KiCad-version safe.** The script edits only the `.kicad_pro` (JSON); it never
 touches the `.kicad_pcb` (unless you pass `--enable-used-layers`), so a KiCad-9

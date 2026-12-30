@@ -9088,8 +9088,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # orangecrab, 57 reported opens vs the 46 that ship (GND 19 vs
             # 11), all of it rules.min_hole_clearance 0.25 -> 0.0889.
             # Only-loosen and idempotent, so main()'s writeback stays
-            # authoritative -- except the copper-to-edge rule, raised to the
-            # fab-edge pin the run routed at, as the writeback raises it
+            # authoritative; and the rule beside the board that holds what we
+            # lay to the fab's distance from the edge (write_edge_rule)
             # (#1449: a pour neck beside the edge filled under the input's
             # sub-fab rule read the pour whole and the shipped pour split).
             #

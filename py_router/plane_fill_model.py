@@ -1772,7 +1772,9 @@ def install_kicad_fill(pcb_data, islands):
 
 
 def board_edge_rule(pcb_data) -> float:
-    """The copper-to-Edge.Cuts rule KiCad fills this board's zones at: the
+    """The copper-to-Edge.Cuts rule KiCad fills this board's zones at: our own
+    rule beside the board, which binds every zone and stands before the board's
+    own rules (fix_kicad_drc_settings.edge_rule_beside); without one the
     live board's declared `min_copper_edge_clearance` when PCBData was built
     from one (the #1187 channel, `live_rules_provider`, asked now: mid-plan
     the GUI's writeback pins it in pcbnew's memory and the file beside the
@@ -1782,6 +1784,11 @@ def board_edge_rule(pcb_data) -> float:
     project that leaves the key out, or no project at all, is pcbnew's
     factory 0.5 (probed on kicad-cli 10.0.6, #1643). A PCBData with neither
     a source path nor a live board is no KiCad board, and reads 0.0."""
+    path = getattr(pcb_data, 'source_path', '') or ''
+    from fix_kicad_drc_settings import edge_rule_beside, find_project
+    ours = edge_rule_beside(path)
+    if ours is not None:
+        return ours
     provider = getattr(pcb_data, 'live_rules_provider', None)
     if callable(provider):
         try:
@@ -1790,10 +1797,8 @@ def board_edge_rule(pcb_data) -> float:
             v = None
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             return max(0.0, float(v))
-    path = getattr(pcb_data, 'source_path', '') or ''
     if not path:
         return 0.0
-    from fix_kicad_drc_settings import find_project
     try:
         with open(find_project(path), encoding='utf-8') as fh:
             rules = (((json.load(fh).get('board') or {}).get('design_settings') or {})

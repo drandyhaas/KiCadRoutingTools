@@ -307,8 +307,8 @@ def main():
         graded = edge_rule_grade(board, board.segments, board.vias, src)[0]
         assert graded['tracks'] > 0, graded
         project = json.load(open(os.path.splitext(out)[0] + '.kicad_pro', encoding='utf-8'))
-        written = project['board']['design_settings']['rules']['min_copper_edge_clearance']
-        assert written < 1.0, f'the rule is the rule file\'s, not the board minimum: {written}'
+        written = project['board']['design_settings']['rules'].get('min_copper_edge_clearance')
+        assert written is None, f'the rule is the rule file\'s, not the board minimum, and the board declares none: {written}'
         d2 = subprocess.run(PY + [os.path.join(REPO, 'py_router', 'check_drc.py'), out, '--json',
                                   os.path.join(d, 'drc.json'), '--quiet'],
                             capture_output=True, text=True, timeout=120, check=False)

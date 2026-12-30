@@ -146,17 +146,17 @@ def resolve_cap_edge_clearance(pcb_file, explicit=None):
     board-first rule `list_nets.board_floor` implements. `board_floor` is
     explicitly NOT raise-only, which is correct for a routing floor and wrong
     here, because the value it would read back is one THIS pipeline wrote:
-    `fix_project_for_output` PINS `min_copper_edge_clearance` UP to the fab
-    copper-to-edge floor 0.20 on every board it writes (fix_kicad_drc_settings.py
-    :608 -> :749-754, the one raise-allowed key), and `bga_fanout.py` calls it
+    `fix_project_for_output` puts a rule beside every board that asks for less than
+    the fab's copper-to-edge floor 0.20, or for nothing (`write_edge_rule`), and
+    `board_constraint` reads it; `bga_fanout.py` calls it
     (bga_fanout/__init__.py:4328) -- as does place_fanout_clearance.py itself.
     The documented pipeline is `bga_fanout.py -> place_fanout_clearance.py`, so
-    EVERY board this pass is handed in a real chain declares >= 0.20 even when its
+    EVERY board this pass is handed in a real chain asks >= 0.20 even when its
     author declared nothing. Read plainly board-first, that 0.20 comes back tagged
     "board constraint" -- our own default wearing the board's name -- and the cap
     margin silently drops 0.55 -> max(clearance, 0.20). 80/184 corpus boards
     declare below 0.20 (fix_kicad_drc_settings.py:356), so that is the common case,
-    not a corner. Raising only is immune to the pin and still honours a board that
+    not a corner. Raising only is immune to that and still honours a board that
     genuinely wants MORE room than 0.55.
 
     An EXPLICIT POSITIVE value is honoured as given, in both directions: that is
@@ -420,13 +420,11 @@ def resolve_drill_floors(pcb_data):
 
     NOT the tighten-only shape of `resolve_cap_edge_clearance` above, and the
     difference is checkable rather than a matter of taste. That helper is
-    tighten-only because `fix_project_for_output` PINS
-    ``min_copper_edge_clearance`` UP on every board this pipeline writes, so a
+    tighten-only because `fix_project_for_output` puts a rule of 0.20 mm beside
+    every board this pipeline writes that asks for less, so a
     board-first read hands back our own default wearing the board's name.
-    ``min_hole_to_hole`` gets no such pin: `apply_targets` is
-    ``if cur is None or cur > target + EPS`` -- lower only, never raise
-    (fix_kicad_drc_settings.py:755) -- and edge clearance is the single key
-    with a raise branch above it. And `bga_fanout` passes no ``hole_to_hole``
+    ``min_hole_to_hole`` gets none: `apply_targets` is
+    ``if cur is None or cur > target + EPS`` -- lower only, never raise. And `bga_fanout` passes no ``hole_to_hole``
     to `fix_project_for_output` at all, so the documented
     ``bga_fanout.py -> place_fanout_clearance.py`` chain never stamps this key.
     What a routing step upstream CAN do is write it where the board declared

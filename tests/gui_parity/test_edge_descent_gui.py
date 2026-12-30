@@ -9,7 +9,10 @@ its own. Two route steps, by route.py and by a plan in the REAL dialog (headless
   1. the same copper after both, to the piece: the net across the bridge joined, the net of the second step held to the
      0.5 mm the board asks
   2. the same rules file, with one rule for that one net; the project, and the open board, ask their 0.5 as before
-  3. the Autorouter tab's way: taken over from a finished result, the open board's file has the rule as well
+  3. the Autorouter tab's way: taken over from a finished result, the open board's file has the rule as well, and it is said that KiCad has to read
+     that file anew
+  4. the same of the rule that holds all we lay to the fab's 0.2 mm where the project asks less (fix_kicad_drc_settings.write_edge_rule): it comes with
+     a result that has it, with nothing to say the second time, and goes with one that has it no more; the box "Fix DRC settings" off: neither
 
     python3 tests/gui_parity/test_edge_descent_gui.py
 """
@@ -75,10 +78,18 @@ def main():
         check('...the same by the plan, to the letter', a == b, f'{a} vs {b}')
         import pcbnew
         from edge_descent import rules_beside
-        from kicad_routing_plugin.result_apply import apply_rules
+        from fix_kicad_drc_settings import edge_rule_beside, write_edge_rule
+        from kicad_routing_plugin.result_apply import RULES_ARE_NEW, apply_rules
         fresh = T.board(td, 'open')
         said = apply_rules(pcbnew.LoadBoard(fresh), last)
         check('taken over from a result', rules_beside(fresh) == rules_beside(last) and any('ACROSS' in s for s in said), (rules_beside(fresh), said))
+        check('...and the file is said to be new', RULES_ARE_NEW in said, said)
+        result, got = T.board(td, 'result'), []
+        for declared, fix in ((0.0, False), (0.0, True), (0.0, True), (0.3, True)):
+            write_edge_rule(result, declared, verbose=False)
+            said = apply_rules(pcbnew.LoadBoard(fresh), result, fix_drc=fix)
+            got.append((edge_rule_beside(fresh), RULES_ARE_NEW in said))
+        check("4. the rule for all we lay: not with the box off, then taken over, then nothing new, then taken out", got == [(None, False), (0.2, True), (0.2, False), (None, True)], got)
     print(f'\nFAIL ({len(FAILS)}): {"; ".join(FAILS)}' if FAILS else '\nPASS: both fronts take that net nearer to the edge, and no other')
     return 1 if FAILS else 0
 

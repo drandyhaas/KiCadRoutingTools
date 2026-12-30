@@ -226,9 +226,12 @@ def _get_board_minimum_constraints():
         if hasattr(ds, 'm_HoleToHoleMin'):
             result['min_hole_to_hole'] = _nm_to_mm(ds.m_HoleToHoleMin)
 
-        # Try to get copper-to-edge clearance
+        # Try to get copper-to-edge clearance: what is asked of copper we lay,
+        # by our own rule beside the board where that asks more (as the CLI's
+        # list_nets.read_design_rules)
         if hasattr(ds, 'm_CopperEdgeClearance'):
-            result['min_copper_edge_clearance'] = _nm_to_mm(ds.m_CopperEdgeClearance)
+            from fix_kicad_drc_settings import edge_rule_beside
+            result['min_copper_edge_clearance'] = max(_nm_to_mm(ds.m_CopperEdgeClearance), edge_rule_beside(board.GetFileName()) or 0.0)
 
         return result
     except Exception:
@@ -4690,7 +4693,7 @@ class RoutingDialog(wx.Dialog):
         if successful > 0 and config.get('fix_drc_settings', True):
             try:
                 from fix_kicad_drc_settings import (compute_targets, live_min_clearance, severity_plan,
-                                                    apply_targets_to_board, fab_edge_floor)
+                                                    apply_targets_to_board)
                 # Grade at the smallest clearance any step actually routed at
                 # (e.g. fine-pitch single-ended taps below nominal), like the CLI.
                 import clearance_ledger
@@ -4711,7 +4714,6 @@ class RoutingDialog(wx.Dialog):
                     track_width=config.get('track_width'),
                     via_diameter=config.get('via_size'),
                     via_drill=config.get('via_drill'),
-                    fab_edge=fab_edge_floor(),
                     # #530: caps min_clearance at the smallest pad override
                     minima=board_minima_from_live(board),
                     # #2244: overrides floor at the live rule, as KiCad's
@@ -4873,9 +4875,8 @@ class RoutingDialog(wx.Dialog):
         # lowering the board's Board Setup floors anyway -- the reporter watched
         # Minimum annular width change with the box unchecked. The CLI gates its
         # twin (fix_project_for_output) on --no-fix-drc-settings; a twin honors
-        # the same switch. NOTE this also stops the copper-to-edge PIN-UP below,
-        # which is the one floor this raises: with the box unchecked the user
-        # owns their DRC settings, protective changes included.
+        # the same switch: with the box unchecked the user owns their DRC
+        # settings, the rule at the board's edge included (live_edge_rules).
         if config.get('fix_drc_settings', True):
             from .gui_utils import update_live_drc_floors
             update_live_drc_floors(

@@ -166,13 +166,14 @@ def t_edge_route(tmp):
         check(f"{esc}: CLK routed", n > 0, f'{n} segment(s)')
         if esc == 'off':
             pro = os.path.splitext(out)[0] + '.kicad_pro'
+            from fix_kicad_drc_settings import edge_rule_beside
             edge = None
-            if os.path.isfile(pro):
+            if os.path.isfile(pro) and edge_rule_beside(out) is None:
                 with open(pro, encoding='utf-8') as f:
                     edge = (json.load(f)['board']['design_settings']['rules']
-                            .get('min_copper_edge_clearance'))
+                            .get('min_copper_edge_clearance', 0.5))     # (left out: KiCad's own)
             check("off: the written project grades the copper it holds "
-                  "(edge rule at most the routed gap)",
+                  "(edge rule at most the routed gap), and no rule lowers it for ours",
                   edge is not None and gaps['off'] is not None
                   and edge <= gaps['off'] + 1e-6, f'rule {edge}, gap {gaps["off"]}')
     if None in gaps.values() or len(gaps) < 2:

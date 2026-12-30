@@ -68,6 +68,8 @@ rust_*/target/
 /kicad_files/sonde_u_*.kicad_pcb
 kicad_files/.history/
 /kicad_files/*kicad_pro
+# (the rule at the board's edge that every step writes beside its board, fix_kicad_drc_settings.write_edge_rule)
+/kicad_files/*.kicad_dru
 /*.kicad_prl
 /kicad_files/*.kicad_prl
 

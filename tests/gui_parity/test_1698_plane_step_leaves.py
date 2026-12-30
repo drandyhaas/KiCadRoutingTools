@@ -7,8 +7,10 @@ step leaves there is read by every later step. A recorded chain's plan differed
 from its CLI by 7 segments, first at the route step after its planes, from two
 such leftovers:
 
-  edge   `route_planes.py` records the PROJECT's copper-to-edge rule pinned up to
-         the fab floor (#338). The Planes tab wrote its own plane-zone INSET
+  edge   `route_planes.py` leaves the PROJECT's copper-to-edge rule as it is
+         (#338) and, where that asks less than the fab's 0.2 mm or says nothing,
+         puts a rule beside the board that holds what we lay there
+         (fix_kicad_drc_settings.write_edge_rule). The Planes tab wrote its own plane-zone INSET
          there, 0.5 on a board declaring no rule, so the later route step held
          copper 0.5 off the edge and refused a pad entry at the 0.2 the CLI
          routes to. The castellated retract read the same inset.
@@ -18,8 +20,8 @@ such leftovers:
          and offered different pour-launch cells.
 
 Real dialog and plan executor (headless_plan.run_plan) against route_planes.py
-on the same files, for a project declaring 0, one declaring 0.3 (a rule above
-the floor stands), no project at all, and an explicit --board-edge-clearance,
+on the same files, for a project declaring 0, one declaring 0.3 (above
+the floor: no rule beside it), no project at all, and an explicit --board-edge-clearance,
 which outranks the rule as the pour's inset on both fronts. Each arm runs in its own process, under
 a wall limit, so a stuck wx loop fails rather than hangs.
 
@@ -41,6 +43,7 @@ from under_kicad import under_kicad
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ARM_WALL_S = 180
 CLASS_CLEARANCE = 0.3
+KICADS_OWN = 0.5        # (what pcbnew holds, and saves, where the project says nothing of the edge)
 
 BOARD = (
     '(kicad_pcb (version 20240108) (generator "test")\n'
@@ -106,6 +109,7 @@ def _gui_arm(board_path, out_path, explicit=None):
     for p in (REPO, os.path.join(REPO, 'py_router'), os.path.join(REPO, 'py_tools')):
         sys.path.insert(0, p)
     import plane_fill_model
+    from fix_kicad_drc_settings import edge_rule_beside
     from headless_plan import run_plan
     from kicad_routing_plugin import gui_utils
 
@@ -127,6 +131,7 @@ def _gui_arm(board_path, out_path, explicit=None):
     def on_status(index, status):
         if status == 'done':
             seen['at_done'] = {
+                'rule': edge_rule_beside(board_path),
                 'edge': pcbnew.GetBoard().GetDesignSettings().m_CopperEdgeClearance / 1e6,
                 'map': [getattr(b, plane_fill_model._NC_ATTR, None) or {} for b in boards],
                 'inset': [_zone_inset((
@@ -149,6 +154,7 @@ def _gui_arm(board_path, out_path, explicit=None):
                                   .get('min_copper_edge_clearance'))
     except (OSError, ValueError, KeyError):
         seen['after_plan'] = None
+    seen['rule_after_plan'] = edge_rule_beside(board_path)
     with open(out_path, 'w', encoding='utf-8') as f:
         json.dump(seen, f)
     sys.stdout.flush()
@@ -169,7 +175,7 @@ def _gui(board_path, d, explicit=None):
 
 
 def _cli(board_path, d, explicit=None):
-    """(The edge rule route_planes.py records, its pours' inset from the edge.)"""
+    """(What the project says of the edge after route_planes.py, None for nothing; the rule beside the board; its pours' inset from the edge.)"""
     out = os.path.join(d, 'cli.kicad_pcb')
     r = subprocess.run(
         [sys.executable, '-X', 'utf8', os.path.join(REPO, 'py_router', 'route_planes.py'),
@@ -190,8 +196,9 @@ def _cli(board_path, d, explicit=None):
         pts = [(float(a), float(b)) for a, b in re.findall(r'\(xy ([-\d.]+) ([-\d.]+)\)', o)]
         insets.append(_zone_inset(([a for a, _ in pts], [b for _, b in pts])))
     with open(pro, encoding='utf-8') as f:
-        rule = json.load(f)['board']['design_settings']['rules']['min_copper_edge_clearance']
-    return rule, insets
+        rule = json.load(f)['board']['design_settings']['rules'].get('min_copper_edge_clearance')
+    from fix_kicad_drc_settings import edge_rule_beside
+    return rule, edge_rule_beside(out), insets
 
 
 def main():
@@ -209,28 +216,33 @@ def main():
             board = _stage(d, rule)
             cli_input_floor = effective_board_edge_clearance(board, 0.0)
             got = _cli(board, d, explicit)
-            check(f'[{name}] route_planes.py recorded an edge rule', got is not None)
-            cli, cli_insets = got or (None, None)
+            check(f'[{name}] route_planes.py ran', got is not None)
+            if got is None:
+                continue
+            cli, beside, cli_insets = got
+            check(f'[{name}] the project says of the edge what it said, and the rule for what we lay stands beside it only where that is less than 0.2 or nothing',
+                  (cli, beside) == (rule, 0.2 if rule is None or rule < 0.2 else None), f'project {cli}, rule {beside}')
             # After the CLI leg: the GUI leg writes the same board and project.
             gui = _gui(board, d, explicit)
             check(f'[{name}] the plan ran its step',
                   gui is not None and gui['completed'] == 1 and not gui['aborted'],
                   f"{gui and (gui['completed'], gui['aborted'])}")
-            if gui is None or cli is None or not gui['at_done']:
+            if gui is None or not gui['at_done']:
                 continue
+            check(f"[{name}] the tab writes the CLI's rule, and the plan leaves it",
+                  (gui['at_done']['rule'], gui['rule_after_plan']) == (beside, beside), f"{gui['at_done']['rule']}, {gui['rule_after_plan']} vs {beside}")
             check(f"[{name}] the tab insets its pour as the CLI does",
                   bool(cli_insets) and gui['at_done']['inset'] == cli_insets,
                   f"live {gui['at_done']['inset']} vs CLI {cli_insets}")
             if explicit is not None:
                 check(f'[{name}] the inset is the explicit value',
                       gui['at_done']['inset'] == [explicit], f"{gui['at_done']['inset']}")
-            check(f"[{name}] the tab leaves the CLI's copper-to-edge rule on the board",
-                  abs(gui['at_done']['edge'] - cli) < 1e-6,
+            check(f"[{name}] the tab leaves what the board says of its edge",
+                  abs(gui['at_done']['edge'] - (KICADS_OWN if cli is None else cli)) < 1e-6,
                   f"live {gui['at_done']['edge']} vs project {cli}")
-            check(f"[{name}] after the plan's own floor write, the project keeps the "
-                  f"CLI's rule, not the inset",
-                  gui.get('after_plan') is not None
-                  and abs(gui['after_plan'] - cli) < 1e-6,
+            check(f"[{name}] after the plan's own floor write, the project says what the "
+                  f"CLI's does, not the inset",
+                  gui.get('after_plan') in ((None, KICADS_OWN) if cli is None else (cli,)),
                   f"project {gui.get('after_plan')} vs CLI {cli}")
             check(f"[{name}] its castellated retract reads the CLI's floor, not the inset",
                   gui['retract_edge'] is not None

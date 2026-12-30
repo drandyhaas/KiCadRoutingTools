@@ -1474,14 +1474,19 @@ def live_micro_via_rule(pcb_data, board, results_data, clearance):
 
 
 def live_edge_rules(pcb_data, board):
-    """The rules of the nets that had no way as far from the board's edge as
-    it asks (`edge_descent.write_rules`, the writer both fronts call), brought
+    """The rules at the board's edge in the `.kicad_dru` beside the open board: that
+    of all we lay (`fix_kicad_drc_settings.write_edge_rule`), and those of the
+    nets that had no way as far from the board's edge as
+    it asks (`edge_descent.write_rules`), by the writers both fronts call, brought
     in step with the open board, which has this step's copper on it. (The
     PCBData a tab holds need not have an earlier step's.) Called beside the
     micro via rule, by every tab's writeback."""
     try:
         import edge_descent
         path = board.GetFileName() or ''
+        from fix_kicad_drc_settings import live_declared_rules, write_edge_rule
+        if path:
+            write_edge_rule(path, (live_declared_rules(board, ('min_copper_edge_clearance',)) or {}).get('min_copper_edge_clearance'))
         names = {*edge_descent.laid(), *edge_descent.rules_beside(path)} if path else ()
         if not names:
             return
@@ -1796,23 +1801,11 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
             note_live_session_rule(board, 'min_via_drill', min(float(v) for v in _vdr))
         lower('m_HoleToHoleMin', hole_to_hole)
         # CLI parity (#338/#441): 0.0 edge clearance means "not enforced this
-        # step", NOT "lower the rule to zero". Unlike every other floor here,
-        # copper-to-edge is PINNED UP to the fab minimum (0.20 mm): a board
-        # declaring a sub-fab (or 0) edge rule would otherwise grade clean while
-        # copper runs to the milled edge. A declared rule is raised to the fab
-        # floor and no further, else only loosened to the routed edge; one the
-        # board leaves out takes max(routed edge, fab floor) (#2105, the file
-        # writer's edge_rule_floor).
-        from fix_kicad_drc_settings import fab_edge_floor, edge_rule_floor
-        _edge_new = edge_rule_floor(
-            (getattr(bds, 'm_CopperEdgeClearance', 0) / 1e6
-             if 'min_copper_edge_clearance' in _declared else None),
-            edge_clearance, fab_edge_floor())
-        if _edge_new is not None:
-            note_live_declared(board, ('min_copper_edge_clearance',))
-            _new_iu = mm_to_iu(float(_edge_new))
-            if getattr(bds, 'm_CopperEdgeClearance', 0) != _new_iu:
-                bds.m_CopperEdgeClearance = _new_iu
+        # step", NOT "lower the rule to zero". A declared one is only loosened,
+        # as every floor here, and one the board leaves out stays so: what we
+        # lay keeps the fab's minimum by a rule of its own (live_edge_rules).
+        if edge_clearance and edge_clearance > 0 and 'min_copper_edge_clearance' in _declared:
+            lower('m_CopperEdgeClearance', edge_clearance)
         try:
             _nc = default_netclass(board)
             if _nc is not None:

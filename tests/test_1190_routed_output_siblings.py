@@ -18,7 +18,9 @@ Checks:
   1. route.py and route_planes.py outputs of esp_prog, staged with the
      tracked #711 brief plus a .kicad_dru and a .kicad_prl, carry the
      input's whole sibling set, the brief and the .kicad_dru byte-identical,
-     with the DRC-settings writeback and with --no-fix-drc-settings.
+     with the DRC-settings writeback and with --no-fix-drc-settings. (The board
+     has no project: with the writeback the tool's own rule at the board's edge
+     stands before the input's, and taken out it leaves those as they were.)
   2. check_floorplan finds the brief beside the routed output.
   3. fix_project_for_output never overwrites a sibling the output already
      has.
@@ -38,7 +40,7 @@ ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
 from copy_board import SIBLING_EXTS, copy_board                 # noqa: E402
-from fix_kicad_drc_settings import fix_project_for_output       # noqa: E402
+from fix_kicad_drc_settings import edge_rule_beside, fix_project_for_output, put_edge_rule  # noqa: E402
 
 BOARD = os.path.join(ROOT, 'kicad_files', 'esp_prog.kicad_pcb')
 BRIEF = os.path.join(TESTS_DIR, 'fixtures', '711', 'esp_prog.design-brief.json')
@@ -111,6 +113,10 @@ def main():
             for ext, src in (('.design-brief.json', BRIEF),
                              ('.kicad_dru', base + '.kicad_dru')):
                 if os.path.isfile(outb + ext):
+                    ours = edge_rule_beside(outb + '.kicad_pcb') if ext == '.kicad_dru' else None
+                    if ours is not None:
+                        check(f'{name}: the edge rule is the writeback\'s', '--no-fix-drc-settings' not in argv and ours == 0.2)
+                        put_edge_rule(outb + '.kicad_pcb', None)
                     with open(src, 'rb') as a, open(outb + ext, 'rb') as b:
                         check(f'{name} output {ext} is the input one',
                               a.read() == b.read())

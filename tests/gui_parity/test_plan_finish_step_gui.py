@@ -16,6 +16,7 @@ Needs KiCad python (wx + pcbnew); re-execs into it, exits 77 with a SKIP: reason
     python3 tests/gui_parity/test_plan_finish_step_gui.py
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,8 @@ def main():
     check('1. every step of the plan is done', not got['aborted'] and [s.get('status') for s in got['steps']] == ['done'] * 3,
           [(s.get('action'), s.get('status')) for s in got['steps']])
     routed = os.path.join(tmp, 'step02_route.kicad_pcb')
+    # (the snapshot is the board file alone; the rule at the board's edge that the plan's steps wrote beside the live board goes with a board that the command line has routed)
+    shutil.copyfile(live[:-len('.kicad_pcb')] + '.kicad_dru', routed[:-len('.kicad_pcb')] + '.kicad_dru')
     out = os.path.join(tmp, 'cli.kicad_pcb')
     r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'autoroute.py'), routed, out, '--finish',
                         '--given', given], capture_output=True, text=True)

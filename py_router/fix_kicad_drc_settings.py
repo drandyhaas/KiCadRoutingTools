@@ -496,18 +496,20 @@ def read_silk_clearance(pcb_path: str) -> float:
 
 
 def read_project_edge_clearance(pcb_path: str):
-    """min_copper_edge_clearance from a board's sibling .kicad_pro, or 0.0
-    (missing project / unset value). Convenience wrapper used by the routing
+    """What a board asks between its edge and copper we lay
+    (:func:`edge_asked_of_us`): min_copper_edge_clearance from its sibling
+    .kicad_pro, or our own rule beside it, or 0.0 (missing project / unset value). Convenience wrapper used by the routing
     CLIs and check_drc so both route and grade at the same effective edge
     clearance (issue #338)."""
+    declared = None
     try:
         pro = find_project(pcb_path)
         if os.path.isfile(pro):
             with open(pro) as f:
-                return project_edge_clearance(json.load(f)) or 0.0
+                declared = project_edge_clearance(json.load(f))
     except Exception:
         pass
-    return 0.0
+    return edge_asked_of_us(pcb_path, declared) or 0.0
 
 
 def web_min_connection(cfg: dict):
@@ -601,9 +603,10 @@ def connection_width_floor(pcb_data, track_width=None, *,
 def fab_edge_floor(pcb_path=None) -> float:
     """The fab-process copper-to-Edge.Cuts minimum (JLC routed-outline 0.20 mm)
     for the active fab tier -- the hard lower bound below which routed copper
-    runs into the milled board edge. Independent of what the board declares: a
-    board whose min_copper_edge_clearance is below this (or 0) is pinned UP to it
-    for both routing and grading (#441). Copper-to-edge is a hard fab defect, so
+    runs into the milled board edge. Independent of what the board declares: on a
+    board whose min_copper_edge_clearance is below this (or 0) what we lay is
+    routed and graded at this (#441), in KiCad by a rule of its own beside the
+    board (:func:`write_edge_rule`). Copper-to-edge is a hard fab defect, so
     -- unlike the aspirational copper netclasses (#439), which clamp DOWN -- the
     edge floor is only ever raised, never relaxed below the fab minimum. Returns
     0.0 only if the active fab tier explicitly sets board_edge to 0 (a custom
@@ -636,7 +639,7 @@ def effective_board_edge_clearance(pcb_path: str, cli_value: float,
     board routed at --board-edge-clearance 0.2, parity with the GUI's override +
     Obey-DRC-off path), floored ONLY at the fab copper-to-edge minimum. When
     OMITTED, the board's own rule is used (issue #338, KiCad enforces it). Either
-    way it is pinned UP to the fab floor (#441) unless ``fab_floor`` is False, so a
+    way what we lay is held to the fab floor at least (#441) unless ``fab_floor`` is False, so a
     board declaring a sub-fab (or 0) edge rule is never routed/graded with copper
     against the milled edge (80/184 corpus boards declare < 0.20 mm)."""
     if cli_value and cli_value > 0:
@@ -650,9 +653,15 @@ def effective_board_edge_clearance(pcb_path: str, cli_value: float,
 
 
 def _declared_edge_rule(pcb_path: str):
-    """The project's ``rules.min_copper_edge_clearance`` as declared: a
+    """What the board asks of copper we lay from its edge
+    (:func:`edge_asked_of_us`): the project's
+    ``rules.min_copper_edge_clearance`` as declared: a
     float (0.0 for a declared 0, "no check"), or None when the project
-    leaves it out or there is no project."""
+    leaves it out or there is no project; or our own rule beside the board."""
+    return edge_asked_of_us(pcb_path, _project_edge_rule(pcb_path))
+
+
+def _project_edge_rule(pcb_path: str):
     pro = find_project(pcb_path)
     if not os.path.isfile(pro):
         return None
@@ -1733,48 +1742,64 @@ def copper_minima(segments=(), vias=()):
     return out
 
 
-# compute_targets' two NON-rule edge keys (#2105; _RULE_KEYS keeps them out of
-# the project's rule map): the edge clearance the step routed at and the fab
-# copper-to-edge pin, kept apart so a writer can tell them from each other.
-EDGE_ROUTED_KEY = "edge_routed"
-EDGE_FAB_PIN_KEY = "edge_fab_pin"
+#: Our own rule at the board's edge (:func:`write_edge_rule`), and the line over it in the file
+EDGE_RULE = 'kicad_routing_tools copper off the edge'
+EDGE_RULE_NOTE = ('Written by KiCadRoutingTools (docs/utilities.md, "The board\'s edge"): tracks, vias and pours keep what a fab mills at; '
+                  "the pads keep the project's own distance.")
 
 
-def edge_rule_floor(declared, routed, fab_pin):
-    """The copper-to-edge rule a writeback records, in mm, or None to leave
-    the rule alone. THE one decision for every writer (the project file, the
-    live board, the GUI's per-step update).
-
-    ``declared``: the rule the project or board declares before the write
-    (None = it leaves the rule out). ``routed``: the edge clearance the step
-    routed at (None or 0 = none was enforced, #338). ``fab_pin``: the fab
-    copper-to-edge minimum (:func:`fab_edge_floor`).
-
-    A DECLARED rule is only loosened, to the routed value, like every other
-    floor, and raised only to the fab pin (#441): ``max(pin, min(declared,
-    routed))``. Copper the step kept further from the edge than the rule asks
-    needs no stricter rule, and a stricter one makes KiCad grade the input's
-    own pads at it (#2105: a declared 0.3 written up to a routed 0.5 failed
-    15 pads no step touched). A rule the board leaves out is written at
-    ``max(routed, pin)``: KiCad's factory value would grade it otherwise."""
-    pin = float(fab_pin or 0.0)
-    r = float(routed) if routed is not None and routed > 0 else None
-    if declared is None:
-        v = max(r or 0.0, pin)
-        return round(v, 6) if v > 0 else None
-    d = float(declared)
-    return round(max(pin, d if r is None else min(d, r)), 6)
+def edge_rule_beside(pcb_path):
+    """What :data:`EDGE_RULE` beside the board asks between its edge and tracks, vias and pours (mm), None without one"""
+    if not pcb_path:
+        return None                     # (a live board that was never saved)
+    try:
+        with open(os.path.splitext(pcb_path)[0] + '.kicad_dru', encoding='utf-8') as fh:
+            text = fh.read()
+    except (OSError, ValueError):
+        return None
+    span = _rule_block(text, EDGE_RULE)
+    m = span and re.search(r'\(min\s+([0-9.]+)\s*mm\)', text[span[0]:span[1]])
+    return float(m[1]) if m else None
 
 
-def edge_rule_change_label(cur, new, fab_pin):
-    """How a writer names a copper-to-edge write: a raise to the fab pin is
-    the `fab-edge pin`; a rule the board left out records the routed edge."""
-    if cur is not None and new > cur and abs(new - float(fab_pin or 0.0)) < 1e-9:
-        return " (fab-edge pin)"
-    if cur is None:
-        return (" (fab-edge pin)" if abs(new - float(fab_pin or 0.0)) < 1e-9
-                else " (routed edge; the project declared none)")
-    return ""
+def _of_kicads_own(declared, there):
+    """Is a project's edge distance none of its designer's: left out, or KiCad's factory value beside our rule? KiCad writes that one into a silent project when it saves"""
+    from fab_tiers import KICAD_FACTORY_RULES
+    return declared is None or there is not None and abs(declared - KICAD_FACTORY_RULES['min_copper_edge_clearance']) < _FLOOR_EPS
+
+
+def edge_asked_of_us(pcb_path, declared):
+    """What the board asks between its edge and what a step lays (mm): ``declared``, its project's value, None for nothing, or that of our own rule beside it, whichever is
+    more (the project's may have been raised since). None where neither says anything. Every step reads it so, as it read the project's while that held the fab's minimum"""
+    there = edge_rule_beside(pcb_path)
+    return declared if there is None else there if _of_kicads_own(declared, there) else max(declared, there)
+
+
+def put_edge_rule(pcb_path, mm):
+    """:data:`EDGE_RULE` at ``mm`` in the `.kicad_dru` beside the board, before every rule of the board's own, so that each of those wins over it; out of it for None"""
+    put_rule(pcb_path, EDGE_RULE, None if mm is None else "(condition \"A.Type == 'Track' || A.Type == 'Via' || A.Type == 'Zone'\")",
+             {'edge_clearance': mm}, before_all=EDGE_RULE_NOTE)
+
+
+def write_edge_rule(pcb_path, declared, verbose=True):
+    """WHAT WE LAY KEEPS THE FAB'S MINIMUM FROM THE BOARD'S EDGE (:func:`fab_edge_floor`, 0.20 mm), whatever the project says of it, and KiCad has to
+    grade and fill it so (#441). The project's own value cannot say that: KiCad grades the pads the board came with by it as well, and a designer who puts
+    a card's fingers 0.1 mm from the edge declares 0.1, or 0 for no check at all. With 0.2 written there KiCad named 1021 of such pads on 37 of 234
+    boards (#2319). So the project stays as it is and a rule for tracks, vias and pours stands beside the board (:func:`put_edge_rule`) where the project
+    asks less, and where it says nothing: KiCad's own 0.5 would name what we lay between the two. ``declared``: the project's value, None for nothing.
+    Where the project asks enough the rule is taken out again. True where the file changed"""
+    fab, there = fab_edge_floor(pcb_path), edge_rule_beside(pcb_path)
+    silent = _of_kicads_own(declared, there)
+    mm = fab if fab > 0 and (silent or declared < fab - _FLOOR_EPS) else None
+    if not pcb_path or mm == there:
+        return False
+    put_edge_rule(pcb_path, mm)
+    if verbose:
+        print(f"  Board's edge: tracks, vias and pours keep {mm:g} mm from it by the rule '{EDGE_RULE}' in "
+              f"{os.path.basename(os.path.splitext(pcb_path)[0])}.kicad_dru; the project "
+              + ('says nothing of it' if silent else f'keeps its {declared:g} mm') + ", which the board's own pads are graded by" if mm is not None else
+              f"  Board's edge: the project asks {declared:g} mm of everything, so the rule '{EDGE_RULE}' is taken out")
+    return True
 
 
 # --- Shared logic (front-end-agnostic) ------------------------------------
@@ -1784,7 +1809,7 @@ def edge_rule_change_label(cur, new, fab_pin):
 
 def compute_targets(clearance=None, hole_clearance=None, hole_to_hole=None,
                     edge_clearance=None, track_width=None, via_diameter=None,
-                    via_drill=None, minima=None, fab_edge=None, copper_holes=True,
+                    via_drill=None, minima=None, copper_holes=True,
                     override_floor=None):
     """Map KiCad rule keys -> target floor (mm) from the routing parameters.
     Each value, when given, becomes a floor; sizes fall back to the board's
@@ -1851,20 +1876,11 @@ def compute_targets(clearance=None, hole_clearance=None, hole_to_hole=None,
     # "lower the rule to zero" -- writing 0.0 erased the board's own
     # min_copper_edge_clearance so neither KiCad nor check_drc could grade the
     # rule the design demands (issue #338, core1106_cam's 0.5 -> 0.0 clobber).
-    # Unlike the other (aspirational) floors this one is PINNED to the fab
-    # copper-to-edge minimum (#441): copper closer to the milled edge than the
-    # fab can make is a hard defect, so a writer may RAISE a sub-fab board rule
-    # to the pin (never lower it below). It raises a declared rule to the pin
-    # and no further (#2105): the target below, max(routed, pin), is what a
-    # board that leaves the rule out records, and the routed value and the pin
-    # travel apart (EDGE_ROUTED_KEY / EDGE_FAB_PIN_KEY) for edge_rule_floor.
-    edge_target = max(edge_clearance or 0.0, fab_edge or 0.0)
-    if edge_target > 0:
-        targets["min_copper_edge_clearance"] = round(edge_target, 6)
-        targets[EDGE_ROUTED_KEY] = (round(float(edge_clearance), 6)
-                                    if edge_clearance and edge_clearance > 0
-                                    else None)
-        targets[EDGE_FAB_PIN_KEY] = round(float(fab_edge or 0.0), 6)
+    # Only a declared rule is lowered to it, and none is raised, not to the
+    # fab's minimum either: that one is asked of what we lay by a rule of its
+    # own (write_edge_rule).
+    if edge_clearance and edge_clearance > 0:
+        targets["min_copper_edge_clearance"] = round(float(edge_clearance), 6)
 
     # Size minima: take the SMALLER of the routing param and the smallest such
     # object already on the board. A multi-step chain leaves thinner tracks /
@@ -2016,11 +2032,6 @@ def apply_targets_to_project(proj: dict, targets: dict, sev_plan: dict,
                 proj.setdefault("kicad_routing_tools", {}).setdefault(
                     REPO_RULES_KEY, {})[key] = target
             continue
-        # min_copper_edge_clearance is the one floor that may RAISE (#441), and
-        # only to the fab copper-to-edge minimum: sub-fab edge copper is a hard
-        # defect, so a board declaring a tiny/zero edge rule is lifted to the
-        # fab floor rather than kept. A declared rule is otherwise only
-        # loosened (#2105); edge_rule_floor decides.
         # Min copper WEB (#505): only ever LOWER an existing, ENABLED rule.
         # KiCad's connection_width checker is off at 0 (and absent means 0), so
         # writing a value where the board had none would switch on a check the
@@ -2028,17 +2039,8 @@ def apply_targets_to_project(proj: dict, targets: dict, sev_plan: dict,
         # guarantee, even though the number itself is a loosening.
         if key == "min_connection" and not cur:
             continue
-        if key == "min_copper_edge_clearance":
-            _pin = targets.get(EDGE_FAB_PIN_KEY, 0.0)
-            new = edge_rule_floor(
-                cur if isinstance(cur, (int, float)) and not isinstance(cur, bool)
-                else None,
-                targets.get(EDGE_ROUTED_KEY, target), _pin)
-            if new is not None and (cur is None or abs(new - cur) > EPS):
-                changes.append(f"rules.{key}: {cur} -> {new} mm"
-                               + edge_rule_change_label(cur, new, _pin))
-                rules[key] = new
-            continue
+        if key == "min_copper_edge_clearance" and cur is None:
+            continue    # a project that says nothing of it stays silent (write_edge_rule)
         if cur is None or cur > target + EPS:        # lower only; never raise
             changes.append(f"rules.{key}: {cur} -> {target} mm")
             rules[key] = target
@@ -2619,14 +2621,12 @@ def apply_routed_floors(board_pcb: str, clearance=None, hole_clearance=None,
     become junk welds in the longest leg of the chain.
 
     COPPER floors only -- clearance / hole-to-copper, the net classes that
-    follow them, and copper-to-edge, which is what changes zone fill. The edge
-    is the one floor this may RAISE (#1449): the run routes at the fab-edge pin
-    (#441) and the writeback raises a sub-fab rule to it (a declared rule no
-    further, #2105: :func:`edge_rule_floor`), so ``edge_clearance`` (the run's
-    resolved edge clearance) is written the same way here. Left at the input's
-    sub-fab rule, the audit filled a pour
-    neck beside the edge that the shipped fill drops, read the pour whole and
-    strapped nothing, and the shipped pour was split. Track / via / annular floors
+    follow them, and copper-to-edge, which is what changes zone fill. The
+    rule by which our copper keeps the fab's distance from the edge goes in
+    beside the board here as well (:func:`write_edge_rule`, #1449): without it
+    the audit filled a pour neck beside the edge that the shipped fill drops,
+    read the pour whole and strapped nothing, and the shipped pour was split.
+    ``edge_clearance`` is the run's resolved one. Track / via / annular floors
     are left to the final writeback: measured inert for the fill (the same board
     graded 57 either way with only those clamped) and they want the board's
     scanned minima, which mid-run copper has not settled.
@@ -2647,8 +2647,7 @@ def apply_routed_floors(board_pcb: str, clearance=None, hole_clearance=None,
     written regardless -- that is :func:`apply_targets_to_project`'s documented
     behaviour and matches what the writeback will do either way.
 
-    Only-loosen (the edge aside, raised as above), via the same
-    :func:`apply_targets_to_project` the writeback uses, so
+    Only-loosen, via the same :func:`apply_targets_to_project` the writeback uses, so
     :func:`fix_project_for_output` stays authoritative and can never conflict
     with what this wrote. No-op when the board has no sibling project or no
     floor was given. Returns the change strings (empty = nothing done).
@@ -2674,14 +2673,14 @@ def apply_routed_floors(board_pcb: str, clearance=None, hole_clearance=None,
     _rules_before = _effective_rules(proj)
     targets = compute_targets(
         clearance=clearance, hole_clearance=hole_clearance,
-        edge_clearance=edge_clearance,
-        fab_edge=(fab_edge_floor(board_pcb) if edge_clearance is not None
-                  else None))
+        edge_clearance=edge_clearance)
     from list_nets import board_ordinary_clearance
     changes = apply_targets_to_project(
         proj, targets, {},
         clamp_nondefault_netclasses=clamp_nondefault_netclasses,
         ordinary=board_ordinary_clearance(board_pcb))
+    if edge_clearance is not None:
+        write_edge_rule(board_pcb, _effective_rules(proj).get('min_copper_edge_clearance'), verbose and record)
     if not changes:
         return []
     _origin, _origin_seeded = seed_fab_floor_origin(proj, _rules_before)
@@ -2851,7 +2850,7 @@ def fanout_fix_kwargs(kind, tracks, vias, *, clearance, track_width,
     #1195, as :func:`plane_fix_kwargs` writes it). A fanout used to write
     none, so a project that left min_hole_to_hole out shipped drills spaced
     at the 0.2 fixed default that KiCad grades at its factory 0.25. No edge
-    clearance: the edge floor is the fab copper-to-edge pin alone.
+    clearance.
 
     ``hole_clearance`` is the copper-to-hole floor the step HELD, lowered to
     what its own copper needs (#1568: :func:`step_hole_clearance` on the CLI,
@@ -3349,7 +3348,7 @@ def put_rule(pcb_path: str, name: str, condition, floors: dict, before_all=None)
     so lets win; or before them, so that each of them wins over it, where
     ``before_all`` is given, the comment to put over it. The board's own rules
     file is kept, and created with `(version 1)` when the board has none.
-    ``condition`` None takes the rule out, and the file with it when it held
+    ``condition`` None takes the rule out, the comment over it too, and the file with it when it held
     nothing else."""
     dru = os.path.splitext(pcb_path)[0] + '.kicad_dru'
     try:
@@ -3362,7 +3361,10 @@ def put_rule(pcb_path: str, name: str, condition, floors: dict, before_all=None)
     if condition is None:
         if not span:
             return
-        text = nl.join(t for t in (text[:span[0]].rstrip(), text[span[1]:].strip()) if t) + nl
+        over = text[:span[0]].rstrip()
+        over = over[:-len(f'# {before_all}')].rstrip() if before_all and over.endswith(f'# {before_all}') else over
+        rest = text[span[1]:]
+        text = over + (rest if rest.strip() else nl)
         if text.strip() == '(version 1)':
             os.remove(dru)
             return
@@ -3375,8 +3377,8 @@ def put_rule(pcb_path: str, name: str, condition, floors: dict, before_all=None)
         if span:
             text = text[:span[0]] + block + text[span[1]:]
         elif before_all and head:
-            rest = text[head.end():].lstrip()
-            text = text[:head.end()] + nl + nl + block + nl + (nl + rest if rest else '')
+            rest = text[head.end():]                # (as it stands, so that taken out again the file is what it was)
+            text = text[:head.end()] + nl + nl + block + (rest if rest.strip() else nl)
         elif text.strip():
             text = text.rstrip() + nl + nl + block + nl
         else:
@@ -3538,7 +3540,6 @@ def apply_fix_to_board(board, *, minima, clearance=None, hole_clearance=None,
                               edge_clearance=edge_clearance,
                               track_width=track_width, via_diameter=via_diameter,
                               via_drill=via_drill, minima=minima or {},
-                              fab_edge=fab_edge_floor(path or None),
                               override_floor=_mc)
     return apply_targets_to_board(board, targets, {},
                                   diff_pair_gap=diff_pair_gap,
@@ -3708,7 +3709,6 @@ def fix_project_for_output(output_pcb: str, input_pcb=None, *, clearance=None,
                               hole_to_hole=hole_to_hole, edge_clearance=edge_clearance,
                               track_width=track_width, via_diameter=via_diameter,
                               via_drill=via_drill, minima=minima,
-                              fab_edge=fab_edge_floor(output_pcb),
                               copper_holes=copper_holes,
                               override_floor=_routed_min_clearance(input_pcb, proj))
     # #498: a .kicad_dru rule may legally RELAX clearance on its layer, and
@@ -3764,6 +3764,10 @@ def fix_project_for_output(output_pcb: str, input_pcb=None, *, clearance=None,
                                                        else None),
                                        lowered_classes=_lowered_classes,
                                        ordinary=board_ordinary_clearance(output_pcb))
+    # (a run that promised the board's rules kept KiCad's own distance where the project says nothing)
+    _edge_said = _effective_rules(proj).get("min_copper_edge_clearance")
+    if _edge_said is not None or not _promised:
+        write_edge_rule(output_pcb, _edge_said, verbose)
     # Machine-readable record of what this call wrote (LAST_PROJECT_WRITES:
     # nothing publishes it yet). Replaced per call, never appended.
     LAST_PROJECT_WRITES[:] = list(changes)
@@ -4090,34 +4094,14 @@ def apply_targets_to_board(board, targets: dict, sev_plan: dict,
             continue
         if key == "min_connection" and not getattr(bds, a, 0):
             continue    # checker was OFF -- do not switch it on
+        if key == "min_copper_edge_clearance" and key not in _declared:
+            continue    # nothing said of it: it stays so (write_edge_rule)
         # The file writer writes every rule it targets, so the rule is
         # declared from here on even where only-lower leaves it unmoved.
         note_live_declared(board, (key,))
         tgt_nm = round(float(target) * MM)
         cur = getattr(bds, a)
         cur_declared = cur if key in _declared else None
-        # Edge clearance may RAISE, to the fab copper-to-edge floor only
-        # (#441/#2105); every other rule is only-lower. edge_rule_floor is the
-        # file writer's decision too.
-        if key == "min_copper_edge_clearance":
-            _pin = targets.get(EDGE_FAB_PIN_KEY, 0.0)
-            _new = edge_rule_floor(
-                cur_declared / MM if cur_declared is not None else None,
-                targets.get(EDGE_ROUTED_KEY, target), _pin)
-            if _new is None:
-                continue
-            new_nm = round(float(_new) * MM)
-            if cur is None or abs(new_nm - cur) > EPS:
-                try:
-                    setattr(bds, a, new_nm)
-                    changes.append(
-                        f"{a}: {(cur or 0)/MM:.4g} -> {new_nm/MM:.4g} mm"
-                        + edge_rule_change_label(
-                            cur_declared / MM if cur_declared is not None else None,
-                            _new, _pin))
-                except Exception:
-                    pass
-            continue
         if cur is None or (cur_declared is None and abs(cur - tgt_nm) > EPS) \
                 or cur > tgt_nm + EPS:
             try:
@@ -4373,7 +4357,7 @@ def main():
         track_width=args.track_width if args.track_width is not None else _fab['track_width'],
         via_diameter=args.via_size if args.via_size is not None else _fab['via_diameter'],
         via_drill=args.via_drill if args.via_drill is not None else _fab['via_drill'],
-        minima=minima, fab_edge=fab_edge_floor(pcb_path),
+        minima=minima,
         override_floor=_routed_min_clearance(None, proj))
     # #856: the category plan is opt-in (--relax-severities). An explicit
     # --ignore CAT / --ignore-warnings is its own request and works without it.
@@ -4389,6 +4373,8 @@ def main():
                                        diff_pair_width=args.diff_pair_width,
                                        clamp_nondefault_netclasses=True,  # #439: clamp to the routed floor
                                        ordinary=board_ordinary_clearance(pcb_path))
+    if not args.dry_run:
+        write_edge_rule(pcb_path, _effective_rules(proj).get("min_copper_edge_clearance"))
 
     if not changes:
         print(f"{pro}: already consistent, nothing to change.")

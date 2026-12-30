@@ -1364,9 +1364,9 @@ _PARAM_FLOOR_KEY = {
     'via_drill': 'via_drill',
     'hole_to_hole_clearance': 'hole_to_hole',
     'hole_to_hole': 'hole_to_hole',
-    # Copper-to-board-edge: JLC routed-outline min 0.2 mm. A board declaring a
-    # smaller (or 0.0) min_copper_edge_clearance is pinned up so routed copper does
-    # not run to the milled edge (#439 follow-up).
+    # Copper-to-board-edge: JLC routed-outline min 0.2 mm. Routed copper keeps it
+    # on a board declaring a smaller (or 0.0) min_copper_edge_clearance too, so it
+    # does not run to the milled edge (#439 follow-up).
     'board_edge_clearance': 'board_edge',
     'board_edge': 'board_edge',
     # The diff-pair P/N gap is copper-to-copper spacing, so it floors at the same
