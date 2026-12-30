@@ -545,7 +545,7 @@ def apply_rules(board, result_path, fix_drc=True):
         # keeps there, for single nets, for the pours, for all it lays at the
         # board's edge, go into the open board's)
         from edge_descent import carry_rules
-        from fix_kicad_drc_settings import edge_rule_beside, put_edge_rule
+        from fix_kicad_drc_settings import _project_edge_rule, edge_rule_beside, put_edge_rule
         import high_voltage
         path = board.GetFileName()
         was = _rules_text(path)
@@ -553,7 +553,7 @@ def apply_rules(board, result_path, fix_drc=True):
         changes += [f"edge rule of {n}: " + (f"{mm:g} mm" if mm else "taken out") for n, mm in carry_rules(result_path, path)]
         mm = edge_rule_beside(result_path)
         if path and mm != edge_rule_beside(path):
-            put_edge_rule(path, mm)
+            put_edge_rule(path, mm, silent=_project_edge_rule(result_path) is None)
             changes.append('rule at the board\'s edge: ' + (f'tracks, vias and pours {mm:g} mm' if mm is not None else 'taken out'))
         if _rules_text(path) != was:
             # (probed, 10.0.6: a fill of the open board goes by the rules as they were when it was opened)

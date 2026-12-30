@@ -1763,10 +1763,13 @@ def edge_asked_of_us(pcb_path, declared):
     return declared if there is None else there if _of_kicads_own(declared, there) else max(declared, there)
 
 
-def put_edge_rule(pcb_path, mm):
-    """:data:`EDGE_RULE` at ``mm`` in the `.kicad_dru` beside the board, before every rule of the board's own, so that each of those wins over it; out of it for None"""
-    put_rule(pcb_path, EDGE_RULE, None if mm is None else "(condition \"A.Type == 'Track' || A.Type == 'Via' || A.Type == 'Zone'\")",
-             {'edge_clearance': mm}, before_all=EDGE_RULE_NOTE)
+def put_edge_rule(pcb_path, mm, silent=False):
+    """:data:`EDGE_RULE` at ``mm`` in the `.kicad_dru` beside the board, before every rule of the board's own, so that each of those wins over it; out of it for None.
+    KiCad holds copper off a drawing on the Margin layer as off the edge, but nobody mills there: the project's own number stays for it. Not of a SILENT project, one that
+    says nothing: there that number is KiCad's 0.5"""
+    laid = "A.Type == 'Track' || A.Type == 'Via' || A.Type == 'Zone'"
+    laid = laid if silent else f"({laid}) && B.Layer != 'Margin'"
+    put_rule(pcb_path, EDGE_RULE, None if mm is None else f'(condition "{laid}")', {'edge_clearance': mm}, before_all=EDGE_RULE_NOTE)
 
 
 def write_edge_rule(pcb_path, declared, verbose=True):
@@ -1781,7 +1784,7 @@ def write_edge_rule(pcb_path, declared, verbose=True):
     mm = fab if fab > 0 and (silent or declared < fab - _FLOOR_EPS) else None
     if not pcb_path or mm == there:
         return False
-    put_edge_rule(pcb_path, mm)
+    put_edge_rule(pcb_path, mm, silent)
     if verbose:
         print(f"  Board's edge: tracks, vias and pours keep {mm:g} mm from it by the rule '{EDGE_RULE}' in "
               f"{os.path.basename(os.path.splitext(pcb_path)[0])}.kicad_dru; the project "

@@ -4976,14 +4976,16 @@ board by it as well, and who puts a card's fingers 0.1 mm from the edge declares
 ```
 # Written by KiCadRoutingTools (docs/utilities.md, "The board's edge"): tracks, vias and pours keep what a fab mills at; the pads keep the project's own distance.
 (rule "kicad_routing_tools copper off the edge"
-	(condition "A.Type == 'Track' || A.Type == 'Via' || A.Type == 'Zone'")
+	(condition "(A.Type == 'Track' || A.Type == 'Via' || A.Type == 'Zone') && B.Layer != 'Margin'")
 	(constraint edge_clearance (min 0.2mm)))
 ```
 
 It stands there where the project asks for less than 0.20 mm, and where it says
 nothing of the edge: KiCad takes 0.5 then, and would name what was laid between
 the two. Such a project stays silent, and the pads are graded at KiCad's 0.5 as on
-the board you came with. Where the project asks for 0.20 or more there is no rule; its value is
+the board you came with. KiCad holds copper off a drawing on the Margin layer as off
+the edge; nobody mills there, so the rule leaves it to the project's own number (in a
+silent project, where that is 0.5, it binds there too). Where the project asks for 0.20 or more there is no rule; its value is
 lowered only to what a run laid nearer, on your `--board-edge-clearance`. The rule
 stands before every rule of your own, so that each of those wins over it, once
 however many steps run, and it is taken out again when the project asks for enough

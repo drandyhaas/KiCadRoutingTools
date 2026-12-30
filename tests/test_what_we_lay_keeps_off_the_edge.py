@@ -14,7 +14,8 @@ KiCad named the board's own pads (#2319). Now the project stays as it is.
 4. OUR READERS take it for the board's distance to what they lay, as they took the 0.2 in the project; none lists it among the board's rules, nor does it lower a
    --board-edge-clearance that asks for more. check_drc names the track KiCad names.
 5. KICAD, on a board with pads, tracks, an arc, a via and a pour 0.1 mm from its edge. Declared 0: it names our track, arc and via (that is #441), not one of the pads,
-   and fills 0.2 mm off. Silent: the same of ours, and the pads by its own 0.5, as on the board that came. Declared 0.3: everything by that. A rule of the board's own wins."""
+   and fills 0.2 mm off. Silent: the same of ours, and the pads by its own 0.5, as on the board that came. Declared 0.3: everything by that. A rule of the board's own wins.
+   A track 0.1 mm from a drawing on the Margin layer, where nobody mills, is graded by the project's own number: not named on the board that declares 0."""
 import contextlib
 import io
 import json
@@ -41,7 +42,8 @@ def check(what, ok, detail=''):
 
 
 def board(folder, name, asks, own=''):
-    """40 x 30 mm: pads of 0.8 mm 0.1 mm from the left edge, two tracks 0.1 mm from the lower one, a via from the right one, a pour over the whole front, a round track in a corner"""
+    """40 x 30 mm: pads of 0.8 mm 0.1 mm from the left edge, two tracks 0.1 mm from the lower one, a via from the right one, a pour over the whole front, a round track in a corner,
+    and a track 0.1 mm from a line on the Margin layer"""
     b = RoutingBoard(40, 30)
     for ref, x, y, net in (('J1', 0.5, 14, 'A'), ('J2', 0.5, 20, 'B')):
         b.pad(ref, x, y, net)
@@ -50,7 +52,9 @@ def board(folder, name, asks, own=''):
     b.seg(20, 29.775, 30, 29.775, 'X', w=0.25)
     b.via(39.65, 10, 'V1', size=0.5, drill=0.3)
     b.net('R1')
-    more = (f'  (arc (start 39.775 20) (mid 39.7 20.5) (end 39.4 21) (width 0.25) (layer "B.Cu") (net {b.net("R1")}) (uuid "synth-arc"))\n'
+    b.seg(5, 25.25, 15, 25.25, 'M1', w=0.25)
+    more = ('  (gr_line (start 4 25) (end 16 25) (stroke (width 0.05) (type solid)) (layer "Margin") (uuid "aaaaaaaa-0000-4000-8000-000000000002"))\n'
+            f'  (arc (start 39.775 20) (mid 39.7 20.5) (end 39.4 21) (width 0.25) (layer "B.Cu") (net {b.net("R1")}) (uuid "synth-arc"))\n'
             f'  (zone (net {b.net("GND")}) (net_name "GND") (layer "F.Cu") (uuid "aaaaaaaa-0000-4000-8000-000000000001") (hatch edge 0.5) (connect_pads yes (clearance 0.1)) (min_thickness 0.1)\n'
             '    (fill yes (thermal_gap 0.2) (thermal_bridge_width 0.2)) (polygon (pts (xy 0 0) (xy 40 0) (xy 40 30) (xy 0 30))))\n')
     path, text = os.path.join(folder, name + '.kicad_pcb'), b.text()
@@ -161,7 +165,7 @@ def said_by_kicad(cli, path):
     report = path[:-9] + 'json'
     refilled_drc(cli, path, report, 300, save=True, project_from=path)
     with open(report, encoding='utf-8') as f:
-        rows = [i['description'] for v in json.load(f)['violations'] if v['type'] == 'copper_edge_clearance' for i in v['items'] if 'Edge.Cuts' not in i['description']]
+        rows = [i['description'] for v in json.load(f)['violations'] if v['type'] == 'copper_edge_clearance' for i in v['items'] if not re.search(r'on (Edge\.Cuts|Margin)', i['description'])]
     with open(path, encoding='utf-8') as f:
         fill = re.search(r'\(filled_polygon.*', f.read(), re.S)[0]
     ys = [float(y) for y in re.findall(r'\(xy [-\d.]+ ([-\d.]+)\)', fill)]
@@ -174,8 +178,10 @@ def by_kicad(td):
     cli = find_kicad_cli()
     if cli is None:
         return False
-    ours = {'track T1', 'track X', 'track R1', 'via'}                 # (R1's is the round one)
-    for name, asks, own, want, off in (('zero', 0.0, '', ours, 0.2), ('silent', None, '', ours | {'pad'}, 0.2), ('enough', 0.3, '', ours | {'pad'}, 0.3), ('its own rule', 0.0, OWN, ours - {'track X'}, 0.2)):
+    # (R1's is the round one, M1's the one beside a drawing on Margin: named by KiCad only where the project itself asks for more there, or says nothing)
+    ours, margin = {'track T1', 'track X', 'track R1', 'via'}, {'track M1'}
+    for name, asks, own, want, off in (('zero', 0.0, '', ours, 0.2), ('silent', None, '', ours | margin | {'pad'}, 0.2), ('enough', 0.3, '', ours | margin | {'pad'}, 0.3),
+                                       ('its own rule', 0.0, OWN, ours - {'track X'}, 0.2)):
         path = board(td, name.replace(' ', '_'), asks, own)
         came = said_by_kicad(cli, path)
         quiet(F.fix_project_for_output, path, path, clearance=0.1, edge_clearance=0.2 if asks is None or asks < 0.2 else asks)
