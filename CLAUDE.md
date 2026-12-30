@@ -1128,7 +1128,9 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
   check_drc grades clearance by that field. No net stays open for it: the
   rescue's last question is asked with the openings `lifted`, and the run names
   the nets (`mask_openings` in `--json-out`); check_drc counts them apart
-  (`mask-opening`). The other openings are kept the same way, each for the nets
+  (`mask-opening`), and a via in the opening of a pad of its OWN net too
+  (`via-beside-own-pad`, `mask_openings.own_rows`), which no step keeps out.
+  The other openings are kept the same way, each for the nets
   whose pads stand in it: a shape drawn on a mask layer and the ring round a
   bare hole (`mask_artwork.DrawnOpening`, `net_keepouts.derive_mask_openings`),
   and the opening round every via where the board's setup leaves its vias

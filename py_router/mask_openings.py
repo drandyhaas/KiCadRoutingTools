@@ -392,6 +392,42 @@ def _drawn_rows(pcb_data, layer, items) -> List[dict]:
     return out
 
 
+def own_rows(pcb_data, vias) -> List[dict]:
+    """The vias of `vias` whose ring lies in the mask opening of a pad of their OWN net, where the pad's solder can reach
+    them: {'pad', 'net_id', 'item', 'layer', 'gap' (mm from the pad's copper to the ring), 'need' (how far the opening reaches
+    past that copper), 'hole' (does the opening reach the drilled hole, where solder runs away, and not the ring alone)}, a row
+    a via, pad and side. KiCad asks nothing of copper of one net.
+
+    Not among them: a via whose middle is in the pad (via-in-pad, fab_notes.via_in_pad_sites), and one whose barrel is in
+    that pad's paste opening on that side (check_drc's `via-in-paste`); it is still asked beside every other pad."""
+    from check_drc import point_to_pad_distance
+    from geometry_utils import via_on_layer
+    from paste_apertures import _pad_overlaps, apertures_for_net, mask_openings, via_paste_penetration
+    grid: Dict[Tuple, list] = {}
+    for v in vias:
+        if v.net_id:
+            grid.setdefault((v.net_id, int(v.x // _CELL), int(v.y // _CELL)), []).append(v)
+    widest = max((v.size or 0.6 for v in vias), default=0.0) / 2
+    out: List[dict] = []
+    for o in mask_openings(pcb_data) if grid else ():
+        layer, pad, (x, y), r = o.layer[0] + '.Cu', o.pad, o.centre, o.reach + widest
+        for v in [v for i in range(int((x - r) // _CELL), int((x + r) // _CELL) + 1)
+                  for j in range(int((y - r) // _CELL), int((y + r) // _CELL) + 1) for v in grid.get((o.net_id, i, j), ())]:
+            size = v.size or 0.6
+            if math.hypot(v.x - x, v.y - y) > o.reach + size / 2 or not via_on_layer(v, layer):
+                continue
+            off = point_to_pad_distance(v.x, v.y, pad)
+            if off <= 1e-6 or off - size / 2 >= o.margin - EPS:
+                continue
+            # (the pad's paste may be a pad of its own, without a number, or drawn)
+            if any(ap.layer[0] == o.layer[0] and via_paste_penetration(v.x, v.y, size, ap) > 1e-6 and _pad_overlaps(ap, pad)
+                   for ap in apertures_for_net(pcb_data, v.net_id)):
+                continue
+            out.append(dict(pad=pad, net_id=v.net_id, item=v, layer=layer, gap=off - size / 2, need=o.margin,
+                            hole=off - (v.drill or 0.0) / 2 < o.margin - EPS))
+    return out
+
+
 def where(row) -> str:
     """A row of `rows_of`'s opening: 'U3.7' (a pad's), 'the opening U3 draws on F.Mask', 'the open via at 10.50, 20.00'"""
     if 'beside' in row:
