@@ -158,18 +158,18 @@ def loose_ways(pcb):
     return out
 
 
-def cut_tails(pcb, nets, free):
+def cut_tails(pcb, nets, free, settled=None):
     """A TRACK THAT RUNS PAST WHAT IT JOINS, of the NETS: where a track is drawn nearer to its pads, another of its net that ended on it crosses it now and goes on to
     where it was; an escape laid before the rest passes over the via or the pad the route took. Joined all the same, and a loose end to KiCad (track_dangling). Such
     an end of a track of FREE {id: the track}, with no copper of the net at it (a mere touch is no joint, to KiCad neither: connectivity.end_touches), is cut back to the first of the
     net's tracks (its middle line), vias and pads that the track meets from there. One that meets none before its other end is taken out, and after it what ends loose then: a dead way goes whole; but not on a net with a pad
-    still open, which it may lead to. FREE is kept in step. How many"""
+    still open, which it may lead to. FREE is kept in step. How many. SETTLED: as to_middles has it, of the nets of which nothing was to be cut"""
     from check_connected import check_net_connectivity
     from check_drc import point_to_pad_distance
     from connectivity import end_touches
     from geometry_utils import ByPlace, point_to_segment_distance, via_on_layer
     from kicad_parser import Segment, pad_is_plated_through, pour_zones
-    from pcb_modification import AT_BOUND
+    from pcb_modification import AT_BOUND, as_it_stands
     key, count, tracks, barrels = lambda x, y: (round(x, 3), round(y, 3)), 0, {}, {}                        # noqa: E731
     poured = {(z.net_id, z.layer) for z in pour_zones(pcb.zones)}
     for its, of in ((pcb.segments, tracks), (pcb.vias, barrels)):
@@ -178,7 +178,7 @@ def cut_tails(pcb, nets, free):
     for net_id in sorted(nets):
         segs, vias, pads = tracks.get(net_id, []), barrels.get(net_id, []), pcb.pads_by_net.get(net_id, ())
         todo = [s for s in segs if id(s) in free and not s.graphic and not getattr(s, 'arc', 0) and (net_id, s.layer) not in poured]
-        if not todo:
+        if not todo or settled is not None and as_it_stands(settled, net_id, segs, vias, [id(s) in free for s in segs]):
             continue
         its, vias_at, pads_at, done, whole = ByPlace(segs), ByPlace(vias), ByPlace(pads), 0, None
         while todo:
@@ -214,6 +214,8 @@ def cut_tails(pcb, nets, free):
                         continue
                     if whole is None:
                         whole = not check_net_connectivity(net_id, segs, vias, pads, [z for z in pcb.zones if z.net_id == net_id], pcb_data=pcb).get('disconnected_pads')
+                        if settled is not None:
+                            settled.pop(net_id, None)       # (what its pour joins hangs on the copper of other nets too)
                     if not whole:
                         continue
                 cut = (round(e[0] + dx * met, 6), round(e[1] + dy * met, 6))
@@ -229,6 +231,8 @@ def cut_tails(pcb, nets, free):
                 done += 1
                 break
         if done:
+            if settled is not None:
+                settled.pop(net_id, None)
             its = its.its
             if _less_joined(pcb, net_id, vias, segs, its):
                 continue
@@ -1749,7 +1753,7 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     mine = {id(s) for s in own}
     drawn = lambda: [s for s in pcb.segments if id(s) in mine or id(s) not in old]                          # noqa: E731
     odd, squares, uneven, led_on, out = [], 0, {}, {}, (0, 0.0)
-    settled = {q: {} for q in ('crumbs', 'ends', 'pairs', 'doubled', 'crumbs left')}    # (each pass's own: what it need not look at again)
+    settled = {q: {} for q in ('crumbs', 'ends', 'pairs', 'doubled', 'crumbs left', 'tails', 'split')}  # (each pass's own: what it need not look at again)
     for look in range(PASSES):                      # (a corner cut opens a straighter way beyond it: what the cuts moved is asked again, until none is cut)
         for again in range(PASSES * look, PASSES * (look + 1)):
             say(0, 0, 'Tracks led to the middle of their pads and vias...')
@@ -1798,9 +1802,9 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
             if pulled_:
                 collapse_strict_redundant([{'new_segments': theirs()}], pcb, pulled_, keep_input_copper=True, keep_middles=ASIDE, settled=settled['doubled'])
                 crumbs(pcb, pulled_ & set(poured), {id(s): s for s in theirs()}, settled['crumbs left'])
-                cut_tails(pcb, pulled_, {id(s): s for s in theirs()})
+                cut_tails(pcb, pulled_, {id(s): s for s in theirs()}, settled['tails'])
                 # (a track cut here and not at the last only: where another ends on it a way may turn, and the next look would find it cut)
-                split_kicad_dangling_hosts(pcb, pulled_, {id(s) for s in pcb.segments if not its(s)})
+                split_kicad_dangling_hosts(pcb, pulled_, {id(s) for s in pcb.segments if not its(s)}, settled=settled['split'])
             known = {id(s): s for s in pcb.segments if s.net_id in nets and its(s)}
             beside = {id(s): s for s in pcb.segments if s.net_id in paired and its(s)}
             asked, near = by_what_moved(had, pcb.segments)

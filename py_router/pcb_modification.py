@@ -4267,7 +4267,8 @@ _KICAD_DANGLING_CELL = 1.0
 
 def split_kicad_dangling_hosts(pcb_data: PCBData, scope_net_ids=None,
                                readonly_ids=frozenset(),
-                               stats: Optional[dict] = None):
+                               stats: Optional[dict] = None,
+                               settled: Optional[dict] = None):
     """Split the track a KiCad-dangling joint lands on, AT the joint (#1217).
 
     check_weird's ``kicad-dangling`` (the shared predicate
@@ -4309,6 +4310,8 @@ def split_kicad_dangling_hosts(pcb_data: PCBData, scope_net_ids=None,
     split again is expanded, so ``pieces`` is what the board now holds).
     ``stats``, if given, receives ``{'splits', 'nets', 'left'}`` -- ``left``
     counting the flagged joints no split could clear.
+    ``settled``: collapse_strict_redundant's, of the nets in which no track
+    was split (their joints that no split could clear are not counted again).
     """
     import copy as _copy
     from collections import defaultdict
@@ -4335,7 +4338,8 @@ def split_kicad_dangling_hosts(pcb_data: PCBData, scope_net_ids=None,
     left = 0
     for net_id in ticking(sorted(segs_by_net)):
         net = segs_by_net[net_id]
-        if len(net) < 2:
+        if len(net) < 2 or settled is not None and as_it_stands(
+                settled, net_id, net, vias_by_net.get(net_id, []), [id(s) in readonly for s in net]):
             continue
         net_vias = ByPlace(vias_by_net.get(net_id, []))
         net_pads = ByPlace(pcb_data.pads_by_net.get(net_id, []))
@@ -4465,6 +4469,8 @@ def split_kicad_dangling_hosts(pcb_data: PCBData, scope_net_ids=None,
                 left += 1
         if split_here:
             nets_split += 1
+            if settled is not None:
+                del settled[net_id]
 
     def _expand(s):
         pieces = repl.get(id(s))

@@ -2,14 +2,18 @@
 """The last look at a board's tracks goes round in laps, and a net on which a pass found nothing to do is not looked at again as long as it stands as it did
 (pcb_modification.as_it_stands, `settled`).
 
-Three passes look at a net's own copper alone before they do anything: the one that takes doubled tracks out, the one that leads ends to the middle of their pads,
-and the one for bits that join nothing. Each keeps from lap to lap how a net stood that had nothing for it.
+Five passes look at a net's own copper alone before they do anything: the one that takes doubled tracks out, the one that leads ends to the middle of their pads,
+the one for bits that join nothing, the one for tails, and the one that splits a track where another ends on it. Each keeps from lap to lap how a net stood that had
+nothing for it.
 
 1. doubled tracks: a net that stands as it did is passed over; one with a new track, or with one of its tracks changed where it lies, is not, nor one of which
    something was taken; and a caller that asks about a track it left out before is answered about it, though the net stands as it did;
 2. ends led to a middle: a net whose ends are all there is passed over. One whose end found no way for another net's copper is asked again each time, and led as
    soon as that copper is gone, though the net itself stands as it did;
-3. bits that join nothing: a net without any is passed over, and looked at once it has one.
+3. bits that join nothing: a net without any is passed over, and looked at once it has one;
+4. tails: the same, and a net of which one was cut is looked at again; and one with a tail that stays, for a pad of the net is open still, is asked each time, for
+   what its pour joins hangs on the copper of other nets too;
+5. tracks to split: the same.
 
     python3 tests/test_nets_that_stand_are_passed_over.py
 """
@@ -21,6 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router'), os.path.join(ROOT, 'tests')]
 
 import check_drc                                                 # noqa: E402
+import geometry_utils as GU                                      # noqa: E402
 import pcb_modification as PM                                    # noqa: E402
 import pull_straight as PS                                       # noqa: E402
 from kicad_parser import Segment                                 # noqa: E402
@@ -116,11 +121,47 @@ def bits(td):
     check('   one more track, a bit in a pad: it goes, and then nothing is left to do', got == [(1, True), (0, True), (0, False)], got)
 
 
+def tails(td):
+    pads = [('T1', 10, 20, 'T', 'F.Cu', 1.0, 1.0), ('T2', 30, 20, 'T', 'F.Cu', 1.0, 1.0)]
+    pcb, settled = read(write(os.path.join(td, 'tails.kicad_pcb'), pads, [('T', 'F.Cu', 10, 20, 30, 20, W)])), {}
+    t = next(i for i, n in pcb.nets.items() if n.name == 'T')
+
+    def ask(pcb=pcb):
+        with Counted(GU, 'ByPlace') as looked:
+            n = PS.cut_tails(pcb, {t}, {id(s): s for s in pcb.segments}, settled)
+        return n > 0, looked.n > 0, len(pcb.segments)
+    got = [ask(), ask()]
+    check('4. no tail: looked at once', got == [(False, True, 1), (False, False, 1)], got)
+    pcb.segments = pcb.segments + [Segment(20, 19, 20, 23, W, 'F.Cu', t)]
+    got = [ask(), ask(), ask()]
+    check('   a track that ends nowhere: it goes, and then nothing is left to do', got == [(True, True, 1), (False, True, 1), (False, False, 1)], got)
+    more = read(write(os.path.join(td, 'open.kicad_pcb'), [*pads, ('T3', 50, 20, 'T', 'F.Cu', 1.0, 1.0)], [('T', 'F.Cu', 10, 20, 30, 20, W), ('T', 'F.Cu', 20, 20, 20, 25, W)]))
+    settled.clear()
+    got = [ask(more), ask(more)]
+    check('   one that may lead to a pad still open stays, and is asked about each time', got == [(False, True, 2)] * 2, got)
+
+
+def split():
+    pcb, settled = _pcb([_seg(0, 0, 10, 0, w=0.325), _seg(10, 0, 12, 0, w=0.325)], [], [_pad('U1', 0, 0), _pad('U2', 12, 0)]), {}
+
+    def ask():
+        with Counted(PM, 'ByPlace') as looked:
+            n = len(PM.split_kicad_dangling_hosts(pcb, {7}, settled=settled))
+        return n, looked.n > 0, len(pcb.segments)
+    got = [ask(), ask()]
+    check('5. no track to split: looked at once', got == [(0, True, 2), (0, False, 2)], got)
+    pcb.segments = pcb.segments + [_seg(5, 0, 5.1, 0.15, w=0.1), _seg(5.1, 0.15, 5.1, 5, w=0.1)]
+    got = [ask(), ask(), ask()]
+    check('   a short track from its middle line to its rim: it is split there, and then nothing is left to do', got == [(1, True, 5), (0, True, 5), (0, False, 5)], got)
+
+
 def main():
     doubled()
     with tempfile.TemporaryDirectory() as td:
         led(td)
         bits(td)
+        tails(td)
+    split()
     print('PASS' if not FAILS else f'FAIL: {FAILS}')
     return 1 if FAILS else 0
 
