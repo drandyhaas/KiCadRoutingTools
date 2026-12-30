@@ -636,9 +636,9 @@ def fastest(pcb):
     return max(said, default=None)
 
 
-def of_board(pcb, board, size, drill, text=None, places=None, progress_callback=None):
+def of_board(pcb, board, size, drill, text=None, places=None, progress_callback=None, filled=None):
     """(the `Ground` of the finished board PCB of the file BOARD, ''), or (None, why nothing can be tied there). TEXT: the board as it stands, where that is not the file's; PLACES: where
-    a via of SIZE and DRILL may stand on it, where the caller has that"""
+    a via of SIZE and DRILL may stand on it, where the caller has that; FILLED: asks KiCad for the fill of that text with every field, as the caller can ({(net, layer): [outline]}, None: it cannot)"""
     from kicad_parser import pour_zones
     from kicad_exact_fill import refill_islands_ex
     from list_nets import board_grounds
@@ -650,16 +650,18 @@ def of_board(pcb, board, size, drill, text=None, places=None, progress_callback=
         return None, 'no ground is poured on two layers'
     if progress_callback:
         progress_callback(0, 0, 'Ties between the grounds of the layers...')
-    if text is None:
-        with open(board, encoding='utf-8') as f:
-            text = f.read()
-    with tempfile.TemporaryDirectory(prefix='ground_ties_') as td:
-        every = os.path.join(td, os.path.basename(board))
-        with open(every, 'w', encoding='utf-8', newline='') as f:
-            f.write(with_every_field(text, grounds))
-        fills, state = refill_islands_ex(every, project_from=board)
-    if not fills:
-        return None, f'no KiCad to fill the board with: {state.why()}'
+    fills = filled() if filled else None
+    if fills is None:
+        if text is None:
+            with open(board, encoding='utf-8') as f:
+                text = f.read()
+        with tempfile.TemporaryDirectory(prefix='ground_ties_') as td:
+            every = os.path.join(td, os.path.basename(board))
+            with open(every, 'w', encoding='utf-8', newline='') as f:
+                f.write(with_every_field(text, grounds))
+            fills, state = refill_islands_ex(every, project_from=board)
+        if not fills:
+            return None, f'no KiCad to fill the board with: {state.why()}'
     pcb.exact_fill_provider = lambda: fills                 # (what the check of the other nets' pours reads: the same fill, not one more by KiCad)
     ids = {n.name: i for i, n in pcb.nets.items() if n.name}
     return Ground(pcb, Copper(pcb, fills, grounds), places or ViaPlaces.of_board(pcb, board, size, drill), {ids[n] for n in grounds if n in ids}), ''

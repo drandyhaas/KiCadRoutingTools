@@ -105,6 +105,162 @@ except Exception as e:
     print("(links not counted:", e, ")")
 """
 
+# A board that KiCad has filled before and that differs from then in some pours
+# (`refill_changed`). KiCad 10 goes twice through every pour that others lie
+# over: what is over it is cut out, those pours lose the pieces that hang on
+# no pad, and it is filled again beside what is left of them. Here what lies
+# over the grounds is filled first, or taken as it was, and the grounds after
+# that, once, with every field; which hang on no pad KiCad has marked, and
+# those go then. The result is that of a whole fill, to slivers, but for a
+# ground that is larger than the pour a tie has gone through: it keeps the fill
+# it had, without the ground under the tie's own ring.
+# Zones are told apart by their number in the list: `==` between two of them
+# asks KiCad whether they LOOK alike, and two layers' pours do.
+_CHANGED_SCRIPT = "import functools, json, sys\n" + QUIET_WX_SOURCE + """\
+with open(sys.argv[1], encoding='utf-8') as f:
+    ask = json.load(f)
+if int(pcbnew.GetMajorMinorVersion().split('.')[0]) < 10:
+    print('CHANGED_NOT_HERE')        # (it fills once, beside the pieces that go)
+    sys.exit(4)
+board = pcbnew.LoadBoard(ask['board'])
+if board is None:
+    print('REFILL_FAIL LoadBoard returned None')
+    sys.exit(3)
+# (the reader and the writer alone: LoadBoard and SaveBoard work out what is
+# joined each time, which takes as long as a small fill)
+plain = pcbnew.PCB_IO_MGR.FindPlugin(pcbnew.PCB_IO_MGR.KICAD_SEXP)
+names = {pcbnew.F_Cu: 'F.Cu', pcbnew.B_Cu: 'B.Cu'}
+names.update({getattr(pcbnew, f'In{i}_Cu'): f'In{i}.Cu' for i in range(1, 31)})
+zones = [z for z in board.Zones() if not z.GetIsRuleArea()]
+own = [z.m_Uuid.AsString() for z in zones]
+ids = [u if own.index(u) == k else f'{u} {k}' for k, u in enumerate(own)]      # (two pours may have one uuid: neither keeps a fill)
+on = [list(z.GetLayerSet().Seq()) for z in zones]
+net = [z.GetNetCode() for z in zones]
+ground = [z.GetNetname() in ask['grounds'] for z in zones]
+mode = [z.GetIslandRemovalMode() for z in zones]
+rank = sorted(range(len(zones)), key=functools.cmp_to_key(
+    lambda a, b: -1 if zones[a].HigherPriority(zones[b]) else 1))
+place = {k: n for n, k in enumerate(rank)}
+far = pcbnew.FromMM(3)
+def edges(b):
+    return b.GetLeft(), b.GetTop(), b.GetRight(), b.GetBottom()
+def meet(a, b):
+    return a[0] - far < b[2] and b[0] - far < a[2] and a[1] - far < b[3] and b[1] - far < a[3]
+box = [edges(z.GetBoundingBox()) for z in zones]
+def over(a, b):
+    return place[a] < place[b] and net[a] != net[b] and not set(on[a]).isdisjoint(on[b]) and meet(box[a], box[b])
+def drawn(z, k):
+    return [[z.GetFilledPolysList(l).Outline(i).Format(False) for i in range(z.GetFilledPolysList(l).OutlineCount())]
+            if z.HasFilledPolysForLayer(l) else [] for l in on[k]]
+was, files = {}, {}
+for k in range(len(zones)):
+    path = ask['was'].get(ids[k])
+    if path and own.count(ids[k]) == 1:
+        if path not in files:
+            files[path] = plain.LoadBoard(path, None)
+            files[path] = files[path], {z.m_Uuid.AsString(): z for z in files[path].Zones()}
+        if ids[k] in files[path][1]:
+            was[k] = files[path][1][ids[k]]
+left = {k for k in range(len(zones)) if k not in was or ids[k] in ask['look']}
+def beneath(tops, its):              # (those of ITS that lie under one of TOPS, or under one that does)
+    out = set()
+    for k in rank:
+        if k in its and any(over(j, k) for j in tops | out if j != k):
+            out.add(k)
+    return out
+left |= beneath(left - set(was), set(was))
+held = set(range(len(zones))) - left                  # (they keep the fill they had)
+def take(its):
+    for k in its:
+        for l in on[k]:
+            if was[k].HasFilledPolysForLayer(l):
+                zones[k].SetFilledPolysList(l, was[k].GetFilledPolysList(l))
+        zones[k].SetIsFilled(True)
+def seen(its):                       # (KiCad does not see that something hangs on a pour whose triangles it has not worked out)
+    for k in its:
+        for l in on[k]:
+            zones[k].CacheTriangulation(l)
+def goes(k, field):                  # (whether KiCad leaves out the loose FIELD, by the pour's own word)
+    return mode[k] == pcbnew.ISLAND_REMOVAL_MODE_ALWAYS or (
+        mode[k] == pcbnew.ISLAND_REMOVAL_MODE_AREA and field.Area(True) < zones[k].GetMinIslandArea())
+def fill(its):
+    for k in its:
+        if ground[k]:
+            zones[k].SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_NEVER)
+    filler.Fill([zones[k] for k in its])
+    for k in its:
+        zones[k].SetIslandRemovalMode(mode[k])
+filler, fresh = pcbnew.ZONE_FILLER(board), set(left)
+take(k for k in held if not ground[k])
+first = [k for k in rank if k in left - beneath({k for k in left if ground[k]}, left) and not ground[k]]
+if first:
+    seen(k for k in held if not ground[k] and net[k] in {net[j] for j in first})
+    fill(first)
+    # (what lies under a pour that has changed changes too, but for a ground larger than it, or with HOLD: a tie went through it, and the ground gains no more than what lies under the tie's ring)
+    size = lambda z, k: sum(z.GetFilledPolysList(l).Area() for l in on[k])
+    new = [j for j in first if j in was and drawn(zones[j], j) != drawn(was[j], j)]
+    fresh |= {k for k in held if any(over(j, k) and not (ground[k] and (ask['hold'] or size(was[k], k) > size(zones[j], j))) for j in new)}
+    fresh |= beneath(fresh - left, {k for k in held if not (ask['hold'] and ground[k])})
+    held -= fresh
+# (a ground under another one stands beside what KiCad leaves of that, and which fields the upper one loses is seen only where it is filled too: where it has a loose one, both are filled)
+hang = {k for k in was if ground[k] and any(was[k].IsIsland(l, i) for l in on[k] for i in range(was[k].GetFilledPolysList(l).OutlineCount()))}
+more = True
+while more:
+    more = {k for k in held if ground[k] and any(ground[j] and (k in hang and over(k, j) or j in hang and over(j, k)) for j in fresh)}
+    fresh |= more
+    held -= more
+then = [k for k in rank if k in fresh and k not in first]
+marked, beside = not any(ground[k] for k in held), set()
+if then:
+    under = beneath({k for k in then if ground[k]}, set(then))
+    if under:
+        take(k for k in held if ground[k])
+        seen(k for k in held if ground[k])
+    fill(then)
+    loose = {k: {l: [i for i in range(zones[k].GetFilledPolysList(l).OutlineCount())
+                     if zones[k].IsIsland(l, i) and goes(k, zones[k].GetFilledPolysList(l).Outline(i))] for l in on[k]} for k in then if ground[k]}
+    under = {k for k in under if any(over(j, k) and meet(edges(zones[j].GetFilledPolysList(l).Outline(i).BBox()), box[k])
+                                     for j in loose for l in loose[j] if l in on[k] for i in loose[j][l])}
+    if ask['every']:
+        beside = under
+    elif under:                      # (the loose fields go, and what lies under them is filled again)
+        whole = {(k, l): pcbnew.SHAPE_POLY_SET(zones[k].GetFilledPolysList(l)) for k in loose if k not in under for l in on[k] if loose[k][l]}
+        for k, l in whole:
+            for i in reversed(loose[k][l]):
+                zones[k].GetFilledPolysList(l).DeletePolygon(i)
+        fill([k for k in rank if k in under])
+        for (k, l), p in whole.items():
+            zones[k].SetFilledPolysList(l, p)
+        marked = False
+print('MARKED', int(marked))
+with open(ask['pieces'], 'w', encoding='utf-8') as f:
+    for k in sorted(range(len(zones)), key=lambda k: (on[k], ids[k])):     # (as KiCad's writer has them)
+        f.write(json.dumps([ids[k], zones[k].GetNetname(), k in fresh, k not in beside]) + '\\n')
+        for l in on[k] if k in fresh else ():
+            p = zones[k].GetFilledPolysList(l)
+            for i in range(p.OutlineCount()) if l in names else ():
+                s = p.Outline(i).Format(False)
+                s = s[s.index('{') + 1:s.rindex('}')].replace('VECTOR2I(', '').replace(')', '').replace(',', '')
+                f.write(f'{names[l]}\\t{int(zones[k].IsIsland(l, i))}\\t{s}\\n')
+if ask['links'] or ask['save'] or fresh:
+    take(k for k in held if ground[k])
+if fresh:
+    plain.SaveBoard(ask['after'], board, None)
+if ask['links'] or ask['save']:      # (without the loose fields, as KiCad itself leaves the board)
+    for k in range(len(zones)):
+        for l in on[k] if ground[k] else ():
+            p, out = zones[k].GetFilledPolysList(l), ask['out'].get(ids[k], {}).get(names.get(l), ())
+            for i in reversed(range(p.OutlineCount())):
+                if i in out or k in fresh and marked and zones[k].IsIsland(l, i) and goes(k, p.Outline(i)):
+                    p.DeletePolygon(i)
+if ask['links']:
+    board.BuildConnectivity()
+    print('LINKS', board.GetConnectivity().GetUnconnectedCount(False))
+if ask['save']:
+    plain.SaveBoard(ask['save'], board, None)
+print('REFILL_OK', len(fresh), flush=True)
+"""
+
 
 def _file_nets_by_uuid(board_path: str) -> Dict[str, object]:
     """{uuid: stored net (str name or int code)} for every (segment ...)/
@@ -819,6 +975,66 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
             _REFILL_MEMO.pop(next(iter(_REFILL_MEMO)))
         _REFILL_MEMO[_mk] = _packed(_out), links
     return _out, _ok_status(_out, time.monotonic() - _t0)
+
+
+#: whether the pcbnew at hand has refused `refill_changed` in this process: KiCad 9's
+_CHANGED_NOT_HERE: List[bool] = []
+
+
+def refill_changed(staged: str, grounds, after: str, was: Dict[str, str] = None, look=(), hold: bool = False,
+                   every: bool = False, out: Dict[str, dict] = None, links: bool = False, save: str = None,
+                   timeout: int = 1800):
+    """KiCad's fill of the board STAGED, whose project and rules stand beside
+    it and which no one is given, where some of its pours have their fill
+    already: ({a pour's uuid: (its net, its fill, True)}, in the order of
+    KiCad's writer; how many links are missing, None where LINKS does not ask;
+    whether LOOSE below holds), or None where no pcbnew of KiCad 10 answers.
+
+    A fill is [(layer, loose, (N, 2) array of an outline)], None for a pour
+    that has the one it had. LOOSE: a field of a pour of the nets GROUNDS that
+    hangs on no pad, and which KiCad leaves out of its own fill (said for good
+    only where all the grounds are filled at once: KiCad does not see on what
+    else a field may hang).
+
+    WAS {uuid: the file it is filled in}, one this wrote AFTER an earlier call.
+    LOOK: of those the ones something may have changed in since: filled anew,
+    and what lies under them if they have changed, but for the grounds with
+    HOLD. EVERY: a pour under a loose field of a ground stands beside that, as
+    if the field stayed; False in the place of True tells which do. AFTER: the
+    file to write, with every field, where a pour was filled anew; SAVE: one
+    for KiCad's check. OUT {uuid: {layer: [numbers]}}: the outlines of the
+    pours in WAS that KiCad would leave out, which neither has nor LINKS
+    counts. `_CHANGED_SCRIPT` has how."""
+    import numpy as np
+    kpy = find_kicad_python()
+    if kpy is None or _CHANGED_NOT_HERE:
+        return None
+    folder = os.path.dirname(staged)
+    script, ask, pieces = (os.path.join(folder, n) for n in ('changed.py', 'changed.json', 'changed.txt'))
+    with open(script, 'w', encoding='utf-8') as f:
+        f.write(_CHANGED_SCRIPT)
+    with open(ask, 'w', encoding='utf-8') as f:
+        json.dump({'board': staged, 'grounds': sorted(grounds), 'was': was or {}, 'look': sorted(look), 'hold': hold, 'every': every, 'out': out or {},
+                   'pieces': pieces, 'links': links, 'save': save, 'after': after}, f)
+    try:
+        r = run_child([kpy, script, ask], timeout=timeout, env=pcbnew_env())
+    except subprocess.TimeoutExpired:
+        return None
+    if 'CHANGED_NOT_HERE' in (r.stdout or ''):
+        _CHANGED_NOT_HERE.append(True)
+    if 'REFILL_OK' not in (r.stdout or ''):
+        return None
+    its: Dict[str, tuple] = {}
+    with open(pieces, encoding='utf-8') as f:
+        for line in f:
+            if line.startswith('['):
+                uid, net, fresh, sure = json.loads(line)
+                its[uid] = net, [] if fresh else None, sure
+            else:
+                layer, loose, xy = line.split('\t')
+                its[uid][1].append((layer, loose == '1', np.fromstring(xy, np.int64, sep=' ').reshape(-1, 2) / 1e6))
+    os.remove(pieces)
+    return its, _links_told(r, staged), 'MARKED 1' in r.stdout
 
 
 def write_filled_board(board_file: str, dst_file: str,

@@ -24,7 +24,7 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
 10. in the chain (autoroute.finish_ground) its board ships only where it grades no worse, and one that does with a tie is asked for without; how many links KiCad misses on it is said;
 11. A LINE MADE FOR A GAP, an antenna's or one of a recorded coplanar gap: on its layer the ground stands no farther off than that, on the other as far as ever;
 12. one KiCad at a time, and none after the answer is known: a face that goes to 0.2 mm is not asked for at 0.15, nor
-    the ground without spokes a second time where they leave a hole open;
+    the ground with spokes where a hole has lost its hold without them;
 13. STACKED: two pads of another net on one place, one with a clearance of its own, 0.05 mm. KiCad's fill stands off that one alone, and 0.15 mm off is too near to the other
     by KiCad's own check: that face stays as near as it was, the other goes to 0.25, and KiCad finds nothing on the board;
 14. a fill whose corners taken out leave one hole in another is mended before anything is asked of it: no overlay with such a shape comes to an end;
@@ -212,7 +212,7 @@ def main():
         with open(path, 'w', encoding='utf-8') as f:
             f.write(text)
         _t, new, said = settled(path)
-        check('12. ...and no ground is asked for twice', said['fills'] == 8, said['fills'])
+        check('12. ...and no ground is asked for twice, nor one with spokes that has lost a hold without them', said['fills'] == 7, said['fills'])
         check('4. so does one that no spoke reaches, and it alone', said['solid'] == ['E1.1'] and said['spokes'] and said['holes'] == 2 and said['open'][0] == said['open'][1] and new.count('(zone_connect 2)') == 1, said)
         _t, _n, said = settled(written(at('header'), header, rect=True))
         check('5. the spokes leave the strip that the fingers hang on', said['spokes'].get('gap') == 0.4 and not said['solid'] and set(said['distance'].values()) == {0.25}, said)

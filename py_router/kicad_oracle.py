@@ -367,7 +367,8 @@ _CHECKS_AS_FILLED: set = set()
 
 
 def refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool = False,
-                 severity: str = 'all', save: bool = False, project_from: Optional[str] = None):
+                 severity: str = 'all', save: bool = False, project_from: Optional[str] = None,
+                 filled: bool = False):
     """`kicad-cli pcb drc` of BOARD into the report OUT, its pours filled by
     KiCad first; the finished process. Whoever asks KiCad's check about a board
     with pours asks here. EVERY_TRACK: all the errors of each
@@ -377,9 +378,12 @@ def refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool
     (--refill-zones) from KiCad 10 on. KiCad 9's refuses the option, and every
     question put to KiCad came back unanswered there: it is given a copy
     that pcbnew has filled (by the rules of PROJECT_FROM, where BOARD has none
-    beside it)."""
+    beside it). FILLED: KiCad has just filled the file BOARD, and it is checked
+    as it is."""
     argv = [cli, 'pcb', 'drc', board, '--format', 'json',
             '-o', out, f'--severity-{severity}'] + ['--all-track-errors'] * every_track
+    if filled:
+        return run_child(argv, timeout=timeout, env=check_env())
     if cli not in _CHECKS_AS_FILLED:
         r = run_child(argv + ['--refill-zones'] + ['--save-board'] * save, timeout=timeout, env=check_env())
         if 'Unknown argument: --refill-zones' not in \

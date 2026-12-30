@@ -311,8 +311,9 @@ is `ground_finish.py`. It [ties the layers of the ground](#the-ground-of-the-lay
 
 **A pour the board came with stays as it is**, and so does a hole that says itself how it is joined (KiCad's *Pad
 connection*): to have one pin solid, or the whole ground, set it so on the board you route. A pour that this step has set stays as well
-when the board is finished again. It needs KiCad, five fills of it on
-most boards; without one the ground stays as it was, and the run says so. So it does on a board with a picture drawn in areas that forbid
+when the board is finished again. It needs KiCad, five questions to it on
+most boards: for one about the distance KiCad 10 fills only the pours that have changed, for one about the spokes the whole board, as other
+KiCads do for each. Without a KiCad the ground stays as it was, and the run says so. So it does on a board with a picture drawn in areas that forbid
 pours (more than 20,000 corners in all): KiCad's check then takes minutes for each question.
 
 ```
