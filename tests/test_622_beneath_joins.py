@@ -14,10 +14,15 @@ and no later step found a way back in between the field's vias.
 2. lay_beneath joins it whole: a stub on the array's face to a via on one of the four sites round the ball, a track
    on the far face from the via to the pad; the ball and the pad then carry copper;
 3. two such nets that want one site are both joined, their vias apart;
+4. the joins are chosen together (_chosen): the most nets, then the least copper, as every combination tried would have it -- and forty nets side by side are
+   chosen in less than the lifetime of a board: each combination tried, the step stood there until its hour was over.
 """
+import itertools
 import math
 import os
+import random
 import sys
+import time
 import tempfile
 import uuid
 
@@ -138,6 +143,41 @@ try:
 
 finally:
     rules.active = _active
+
+
+# ---- 4
+def sites(at, rng):
+    """four places round each of the balls `at`, each at a cost, and the box they keep others out of"""
+    menu = {f'N{k:02d}': sorted((round(rng.uniform(0.5, 2.0), 3), (x + dx, y + dy)) for dx in (-0.4, 0.4) for dy in (-0.4, 0.4)) for k, (x, y) in enumerate(at)}
+    return menu, {f'N{k:02d}': (x - 1.1, y - 1.1, x + 1.1, y + 1.1) for k, (x, y) in enumerate(at)}
+
+
+def clash(_n1, o1, _n2, o2):
+    return math.dist(o1[1], o2[1]) < 0.7
+
+
+def every(menu):
+    """the best of every combination: (how many nets, their cost)"""
+    best = (0, 0.0)
+    for pick in itertools.product(*[[None, *its] for its in menu.values()]):
+        got = [o for o in pick if o is not None]
+        if not any(clash(0, a, 0, b) for a, b in itertools.combinations(got, 2)):
+            best = max(best, (len(got), -sum(o[0] for o in got)))
+    return best[0], round(-best[1], 9)
+
+
+rng, odd = random.Random(4), []
+for _k in range(40):
+    menu, box = sites([(rng.uniform(0, 2.5), rng.uniform(0, 2.5)) for _i in range(rng.randrange(1, 6))], rng)
+    got = field_ties._chosen(menu, clash, box)
+    if (len(got), round(sum(o[0] for _n, o in got), 9)) != every(menu) or any(clash(0, a, 0, b) for (_n, a), (_m, b) in itertools.combinations(got, 2)):
+        odd.append((menu, got))
+check('4. chosen as every combination tried would have it, forty times over', len(odd), 0)
+menu, box = sites([(k % 8 * 0.8, k // 8 * 0.8) for k in range(40)], rng)
+t0 = time.process_time()
+got = field_ties._chosen(menu, clash, box)
+check('4. forty nets side by side: each joined', len(got), 40)
+check('4. ...in seconds', time.process_time() - t0 < 30, True)
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

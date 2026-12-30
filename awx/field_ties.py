@@ -1154,25 +1154,18 @@ def lay_beneath(board, arrays, skip=(), log=None):
         opts = joins(ids[name], balls[0], rest[0], min(gaps) / 2)
         if opts:
             menu[name] = opts
-    # the joins chosen together: the most nets joined, then the least copper -- each net's options tried in turn
-    order, best = sorted(menu, key=lambda n: (len(menu[n]), n)), [(), math.inf]
-
-    def choose(k, got, cost):
-        if (len(got), -cost) > (len(best[0]), -best[1]):
-            best[0], best[1] = tuple(got), cost
-        if k == len(order) or len(got) + len(order) - k < len(best[0]):
-            return
-        for o in menu[order[k]]:
-            if not any(clash(o, ids[order[k]], o2, ids[n2]) for n2, o2 in got):
-                choose(k + 1, got + [(order[k], o)], cost + o[0])
-        choose(k + 1, got, cost)
-    choose(0, [], 0.0)
+    # the joins chosen together: the most nets joined, then the least copper
+    def reach(name):
+        at = [q for o in menu[name] for q in [o[2], *(e for u, v, _L in o[1] for e in (u, v))]]
+        r = max(vsz + cl, vdr + (R.hole_to_hole or 0.0), tw(ids[name]) + cl)
+        return [f(q[k] for q in at) + s for f, s in ((min, -r), (max, r)) for k in (0, 1)]
+    best = _chosen(menu, lambda n1, o1, n2, o2: clash(o1, ids[n1], o2, ids[n2]), {n: reach(n) for n in menu})
     tracks = [{'start': u, 'end': v, 'width': tw(ids[name]), 'layer': L, 'net_id': ids[name]}
-              for name, o in best[0] for u, v, L in o[1]]
+              for name, o in best for u, v, L in o[1]]
     vs = [{'x': o[2][0], 'y': o[2][1], 'size': vsz, 'drill': vdr, 'layers': [layers[0], layers[-1]],
-           'net_id': ids[name]} for name, o in best[0]]
+           'net_id': ids[name]} for name, o in best]
     relay(board, tracks, vs)
-    done = sorted(name for name, _o in best[0])
+    done = sorted(name for name, _o in best)
     out = dict(nets=done, left=sorted(set(nets) - set(done)), segments=len(tracks), vias=len(vs),
                secs=time.time() - t0)
     if log:
@@ -1182,6 +1175,57 @@ def lay_beneath(board, arrays, skip=(), log=None):
             f'{out["vias"]} vias' + (f'; not joined, fanned out as any signal: {", ".join(short(n) for n in out["left"])}'
                                      if out['left'] else ''))
     return out
+
+
+#: how many times a group of nets in each other's way is asked for its next at the most (_chosen): a count, not a clock
+CHOICES = 200_000
+
+
+def _chosen(menu, clash, box):
+    """ONE OPTION OF EACH NET of `menu` {net: [its options, (cost, ..)]}, none of two nets in each other's way (`clash`(net, option, net, option)): the most
+    nets, then the least cost -> [(net, option)]. `box` {net: x0, y0, x1, y1}: nets whose boxes do not meet are in nobody's way.
+
+    Nets are in the way of their neighbours alone, so they fall into groups that are chosen each for itself, and within one a choice is given up as soon as the
+    cheapest of what is left makes it no better than the best so far. (Every net against every other, a board with some forty of them had more ways than there are
+    seconds: the step stood there until its hour was over)"""
+    order = sorted(menu, key=lambda n: (len(menu[n]), n))
+    foes, group = collections.defaultdict(set), {n: {n} for n in order}
+    for k, n1 in enumerate(order):
+        a0, b0, a1, b1 = box[n1]
+        for n2 in order[k + 1:]:
+            c0, d0, c1, d1 = box[n2]
+            if a1 < c0 or c1 < a0 or b1 < d0 or d1 < b0:
+                continue
+            met = [(i, j) for i, o1 in enumerate(menu[n1]) for j, o2 in enumerate(menu[n2]) if clash(n1, o1, n2, o2)]
+            for i, j in met:
+                foes[n1, i].add((n2, j))
+                foes[n2, j].add((n1, i))
+            if met and group[n1] is not group[n2]:
+                group[n1] |= group[n2]
+                for n in group[n2]:
+                    group[n] = group[n1]
+    out = {}
+    for its in {id(g): [n for n in order if n in g] for g in group.values()}.values():
+        rest = [0.0]                        # (the cheapest of each net from the k-th on, together)
+        for n in reversed(its):
+            rest.append(rest[-1] + min(o[0] for o in menu[n]))
+        rest.reverse()
+        best, asked = [{}, math.inf], [0]
+
+        def choose(k, got, cost):
+            if (len(got), -cost) > (len(best[0]), -best[1]):
+                best[0], best[1] = dict(got), cost
+            left = len(its) - k
+            asked[0] += 1
+            if not left or asked[0] > CHOICES or (len(got) + left, -cost - rest[k]) <= (len(best[0]), -best[1]):
+                return
+            for i, o in enumerate(menu[its[k]]):
+                if not any((n, got[n]) in foes[its[k], i] for n in got):
+                    choose(k + 1, {**got, its[k]: i}, cost + o[0])
+            choose(k + 1, got, cost)
+        choose(0, {}, 0.0)
+        out.update(best[0])
+    return [(n, menu[n][out[n]]) for n in order if n in out]
 
 
 def rails_before(pcb, parts, lanes, first=(), searched=()):
