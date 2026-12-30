@@ -259,6 +259,21 @@ def compute_net_obstacle_cells(
     return track_keys, via_keys
 
 
+class Cells:
+    """[(gx, gy, layer)] of a search that failed, kept as an array: as tuples in lists two million of them, one edge of a many-pad net on a large board, took
+    350 MB, and each edge that failed is held to the end of the run. CELLS: one or more such lists"""
+
+    def __init__(self, *cells):
+        its = [c.at if isinstance(c, Cells) else np.asarray(list(c), dtype=np.int32).reshape(-1, 3) for c in cells]
+        self.at = its[0] if len(its) == 1 else np.concatenate(its) if its else np.zeros((0, 3), dtype=np.int32)
+
+    def __len__(self):
+        return len(self.at)
+
+    def __iter__(self):
+        return map(tuple, self.at.tolist())
+
+
 def analyze_frontier_blocking(
     blocked_cells: List[Tuple[int, int, int]],
     pcb_data: PCBData,
@@ -294,7 +309,7 @@ def analyze_frontier_blocking(
         return []
 
     exclude_net_ids = exclude_net_ids or set()
-    blocked_arr = np.asarray(list(blocked_cells), dtype=np.int64)
+    blocked_arr = Cells(blocked_cells).at.astype(np.int64)
     blocked_keys = np.unique(_pack_cells(blocked_arr[:, :2], blocked_arr[:, 2]))
 
     # #590: the frontier of a search that FAILED is a conflict event too --

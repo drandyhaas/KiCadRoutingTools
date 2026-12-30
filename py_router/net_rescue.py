@@ -62,7 +62,7 @@ import os
 import collections as _c
 from collections import OrderedDict
 import time
-from dataclasses import replace
+from dataclasses import fields, replace
 from typing import Dict, List, Optional, Tuple
 
 import edge_descent
@@ -1284,7 +1284,8 @@ def _asked_before(pcb_data, window, net_id, config, net_clearances, how):
                               getattr(pcb_data, '_copper_epoch', 0) if poured else None), 2)
     except ValueError:              # (a value marshal cannot take)
         return None
-    return hashlib.blake2b(what, digest_size=20).digest(), (keep, config)
+    # (of the config what the key reads of it, its fields: with all that a run hangs on it, one question in vain held the prices and pours of that run)
+    return hashlib.blake2b(what, digest_size=20).digest(), (keep, [getattr(config, f.name) for f in fields(config)])
 
 
 def _ran_out(result, cfg) -> bool:

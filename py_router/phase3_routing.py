@@ -24,7 +24,7 @@ from routing_context import (build_single_ended_obstacles, build_incremental_obs
 from single_ended_routing import (route_multipoint_taps, route_net_with_obstacles,
                                   route_multipoint_main, uncommit_dropped_result)
 from connectivity import get_multipoint_net_pads, get_copper_connected_terminal_groups
-from blocking_analysis import analyze_frontier_blocking, print_blocking_analysis, filter_rippable_blockers, invalidate_obstacle_cache, record_frontier_blocking
+from blocking_analysis import Cells, analyze_frontier_blocking, print_blocking_analysis, filter_rippable_blockers, invalidate_obstacle_cache, record_frontier_blocking
 from protected_nets import rip_refusal
 from rip_up_reroute import rip_up_net, restore_net
 from mirror_pads import into_the_route, lay_again
@@ -907,12 +907,11 @@ def try_phase3_ripup(
     # ranking degenerated to pure perimeter cell count -- burying the
     # pad-hugging track, and the #424 synthetic conflict cells, under
     # thousands of far-wall cells).
-    all_blocked_cells = []
+    all_blocked_cells = Cells(*(entry[0] for entry in failed_edge_blocking.values()))
     _tgt_for_rank = None
     _edge_entries = []  # (cells_for_attribution, tgt_xy) per failed edge
     for edge_key, entry in failed_edge_blocking.items():
         blocked_cells, tgt_xy = entry[0], entry[1]
-        all_blocked_cells.extend(blocked_cells)
         if _tgt_for_rank is None:
             _tgt_for_rank = tgt_xy
         # Direction-separated attribution (audit #2ii): when both probe
@@ -926,7 +925,7 @@ def try_phase3_ripup(
             fwd, bwd = dirs.get('fwd') or [], dirs.get('bwd') or []
             if fwd and bwd:
                 side = fwd if len(fwd) <= len(bwd) else bwd
-                cells = list(side) + list(dirs.get('extra') or [])
+                cells = Cells(side, dirs.get('extra') or [])
         _edge_entries.append((cells, tgt_xy))
 
     if not all_blocked_cells:
@@ -1368,9 +1367,7 @@ def try_phase3_ripup(
                 # Store blocked cells from retry for next iteration's analysis
                 retry_blocking = retry_result.get('failed_edge_blocking', {})
                 if retry_blocking:
-                    last_retry_blocked_cells = []
-                    for edge_key, entry in retry_blocking.items():
-                        last_retry_blocked_cells.extend(entry[0])
+                    last_retry_blocked_cells = Cells(*(entry[0] for entry in retry_blocking.values()))
                     if last_retry_blocked_cells:
                         print(f"      Retry had {len(last_retry_blocked_cells)} blocked cells")
         else:
@@ -1792,11 +1789,7 @@ def _reroute_phase3_ripped_nets(
                     original_failed_count = tap_result.get('tap_edges_failed', 0)
 
                     if failed_edge_blocking and original_failed_count > 0 and reroute_depth < config.max_rip_up_count and config.max_rip_up_count > 0:
-                        all_blocked_cells = []
-                        for edge_key, entry in failed_edge_blocking.items():
-                            all_blocked_cells.extend(entry[0])
-
-                        if all_blocked_cells:
+                        if any(entry[0] for entry in failed_edge_blocking.values()):
                             print(f"    {net_name}: Attempting rip-up retry for {original_failed_count} failed tap edge(s)...")
 
                             # lm_segments/lm_vias = Phase 1 segments (before taps)

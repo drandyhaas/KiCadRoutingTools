@@ -3,10 +3,10 @@
 Rows:
   - a net is not priced against its OWN track-proximity entry (a multipoint
     net's Phase 3 taps were pushed off its own main route), and nothing is
-    copied when nothing is dropped; the same view
-    is handed out again while its sources are unchanged (the merge memo is
-    keyed on its identity) and a new one once any of them changes; an entry
-    that prices nothing is not dropped at all;
+    copied when nothing is dropped; where the prices are summed up the same
+    view is handed out again while its sources are unchanged (the merge memo
+    is keyed on its identity) and a new one once any of them changes; else
+    none is kept; an entry that prices nothing is not dropped at all;
   - stub-proximity sources: every unrouted net, a multipoint net whose taps
     are still pending although its Phase 1 route is in, and a pre-existing net
     ripped this run and not yet back; never the net being routed, never a
@@ -45,10 +45,18 @@ def test_own_track_proximity_entry_dropped():
     assert rc._per_net_cost_sources(cache, (9,)) is cache, "copied for nothing"
     assert set(rc._per_net_cost_sources(cache, (5, 6))) == {7, -1}
     again = rc._per_net_cost_sources(cache, (5, 7))
-    assert again is got, "an unchanged view was rebuilt: the merge memo misses"
-    cache[6] = 'rerouted'
-    fresh = rc._per_net_cost_sources(cache, (5, 7))
-    assert fresh is not got and fresh[6] == 'rerouted', fresh
+    assert again == got and not rc._DERIVED_SOURCES, "a view is kept that no memo is keyed on"
+    held, rc.env_knobs.PROXIMITY_SUM = rc.env_knobs.PROXIMITY_SUM, True
+    try:
+        got = rc._per_net_cost_sources(cache, (5, 7))
+        again = rc._per_net_cost_sources(cache, (5, 7))
+        assert again is got, "an unchanged view was rebuilt: the merge memo misses"
+        cache[6] = 'rerouted'
+        fresh = rc._per_net_cost_sources(cache, (5, 7))
+        assert fresh is not got and fresh[6] == 'rerouted', fresh
+    finally:
+        rc.env_knobs.PROXIMITY_SUM = held
+        rc._DERIVED_SOURCES.clear()
     # An entry that prices nothing (every routed net's at track proximity
     # cost 0) is not worth a new dict: the run's cache itself comes back.
     import numpy as np

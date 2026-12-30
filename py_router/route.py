@@ -9266,6 +9266,16 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                            state.net_obstacles_cache,
                            pcb_data=pcb_data, config=config)
 
+    # THE RUN'S OWN MAPS ARE DONE WITH. The laps, the repairs and the questions for
+    # the nets still open read the board as it is by then and make theirs, some of
+    # them on a finer grid. (Held to the end beside those, on a board of 15 million
+    # cells the step came to 11 GB.)
+    base_obstacles = working_obstacles = net_obstacles_cache = track_proximity_cache = None
+    state.base_obstacles = state.working_obstacles = config._fragility_field = None
+    state.net_obstacles_cache, state.track_proximity_cache = {}, {}
+    for _kept in ('_rescue_map_cache', '_rescue_base_cache'):
+        pcb_data.__dict__.pop(_kept, None)
+
     # #348 (glasgow /SCL): END-OF-RUN RECONCILIATION. Mid-run rip churn can
     # leave a victim net partially connected whose gap is trivially routable
     # in the FINAL board state -- /SCL shipped with 6 pads open after a rip

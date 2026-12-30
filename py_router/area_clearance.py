@@ -59,6 +59,7 @@ from functools import wraps
 import copy as _copy
 import inspect
 import math
+import weakref
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -1960,6 +1961,14 @@ def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
 _DERIVED = {}
 
 
+def _weakly(o):
+    """a function that gives O as long as something else holds it (always, where it is of a kind that cannot be held so)"""
+    try:
+        return weakref.ref(o)
+    except TypeError:
+        return lambda: o
+
+
 def _derive_key(rules, pcb_data, config):
     """What `derive` reads: the rules and board objects, and the config
     fields that size the regions."""
@@ -2642,7 +2651,7 @@ def install(config, pcb_data) -> None:
         return          # installed already: the maps built on it must keep it
     try:
         got = _DERIVED.get(key)
-        if got is not None and got[0] is rules and got[1] is pcb_data:
+        if got is not None and got[0]() is rules and got[1]() is pcb_data:
             area = got[2]
         else:
             area = derive(rules, pcb_data, config)
@@ -2650,7 +2659,8 @@ def install(config, pcb_data) -> None:
                 area._key = key
             if len(_DERIVED) > 8:
                 _DERIVED.clear()
-            _DERIVED[key] = (rules, pcb_data, area)
+            # (weakly: held here, the boards of the last eight laps stood in memory with all their maps)
+            _DERIVED[key] = _weakly(rules), _weakly(pcb_data), area
     except Exception as e:                                      # noqa: BLE001
         print(f"  ERROR: the board's area clearance rules could not be set up "
               f"({type(e).__name__}: {e}); this run routes WITHOUT them")

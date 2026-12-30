@@ -8272,6 +8272,7 @@ def _route_multipoint_taps_impl(
     # Each edge connects a routed pad to an unrouted pad
     edges_routed = 0
     failed_edges = set()  # Track edges that failed to route
+    from blocking_analysis import Cells
     failed_edge_blocking = {}  # edge_key -> (blocked_cells, tgt_xy, {'fwd','bwd','extra'} dir split)
     fallback_attempted = set()  # Pads attempted directly after their MST edge chain failed
     max_passes = len(remaining_edges) * 2 + len(pad_info)  # Safety limit
@@ -8605,9 +8606,9 @@ def _route_multipoint_taps_impl(
                 # picks the tighter side per edge; 'extra' carries the
                 # synthetic via-conflict cells either way.
                 failed_edge_blocking[edge_key] = (
-                    blocked_cells, (tgt_x, tgt_y),
-                    {'fwd': list(forward_blocked), 'bwd': list(backward_blocked),
-                     'extra': list(_via_conflict_extra)})
+                    Cells(blocked_cells), (tgt_x, tgt_y),
+                    {'fwd': Cells(forward_blocked), 'bwd': Cells(backward_blocked),
+                     'extra': Cells(_via_conflict_extra)})
             continue
 
         print(f"      Routed in {tap_iterations} iterations ({tap_elapsed:.2f}s)")
@@ -8689,10 +8690,10 @@ def _route_multipoint_taps_impl(
             blocked_cells = list(blocked_cells) + _via_conflict_extra
             if blocked_cells:
                 failed_edge_blocking[edge_key] = (
-                    blocked_cells, (tgt_x, tgt_y),
-                    {'fwd': list(forward_blocked),
-                     'bwd': list(backward_blocked),
-                     'extra': list(_via_conflict_extra)})
+                    Cells(blocked_cells), (tgt_x, tgt_y),
+                    {'fwd': Cells(forward_blocked),
+                     'bwd': Cells(backward_blocked),
+                     'extra': Cells(_via_conflict_extra)})
             continue
         # Any fab-floor via dropped INSIDE the boxed target pad to unblock this
         # edge (issue #189) -- it connects the inner-layer path end to the pad by

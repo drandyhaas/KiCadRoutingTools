@@ -10,6 +10,7 @@ from collections import OrderedDict
 from typing import List, Set, Dict, Optional, Tuple, TYPE_CHECKING
 import contextlib
 import math
+import env_knobs
 import numpy as np
 from routing_config import GridCoord, GridRouteConfig
 from obstacle_map import (
@@ -146,8 +147,8 @@ def _per_net_cost_sources(track_proximity_cache, net_ids):
     drop = {n for n in set(net_ids) if _prices(cache.get(n))}
     if drop:
         cache = {k: v for k, v in cache.items() if k not in drop}
-    if cache is track_proximity_cache:
-        return cache
+    if cache is track_proximity_cache or not env_knobs.PROXIMITY_SUM:
+        return cache                    # (no memo to hit: kept, 64 of these held the prices of as many runs before)
     key = (id(track_proximity_cache),
            tuple(sorted(repr(k) for k in track_proximity_cache if k not in cache)))
     prev = _DERIVED_SOURCES.get(key)
