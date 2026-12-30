@@ -22,6 +22,7 @@ mod pose_router;
 mod lane_search;
 mod placement_kernels;
 mod pair_search;
+mod cell_table;
 mod plan_search;
 mod cage;
 mod lattice_route;
@@ -173,6 +174,8 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(placement_kernels::cong_block_slack, m)?)?;
     m.add_function(wrap_pyfunction!(placement_kernels::overlap_sum, m)?)?;
     m.add_function(wrap_pyfunction!(pair_search::pair_search, m)?)?;
+    m.add_class::<cell_table::CellTable>()?;
+    m.add_class::<cell_table::CellMask>()?;
     m.add_function(wrap_pyfunction!(plan_search::plan_search, m)?)?;
     m.add_function(wrap_pyfunction!(plan_search::plan_search_over, m)?)?;
     m.add_function(wrap_pyfunction!(cage::cage_test, m)?)?;

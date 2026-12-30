@@ -141,7 +141,7 @@ with tempfile.TemporaryDirectory() as td:
 
     def doubled(*a, **k_):
         path = real(*a, **k_)
-        n, nid = len(a[6]), a[9]
+        n, nid = len(a[5]), a[8]
         if not path or nid != ids['S']:
             return path
         for k in range(1, len(path)):

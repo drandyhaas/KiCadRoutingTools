@@ -19,6 +19,7 @@
 //! input degrades speed, never values.
 
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
 use crate::types::pack_xy;
 
@@ -49,7 +50,8 @@ pub struct ProxGrid {
     table: Vec<u32>,
     /// Allocated cost blocks; the first `used` are live, the rest are a pool
     /// kept zeroed for reuse after `clear`.
-    tiles: Vec<Box<[i32; CELLS]>>,
+    /// A copy of the grid shares them: each is copied when written to first.
+    tiles: Vec<Arc<[i32; CELLS]>>,
     /// Absolute tile coordinates of each live block.
     keys: Vec<(i32, i32)>,
     used: usize,
@@ -178,7 +180,7 @@ impl ProxGrid {
             return None;
         }
         if self.used == self.tiles.len() {
-            self.tiles.push(Box::new([0; CELLS]));
+            self.tiles.push(Arc::new([0; CELLS]));
         }
         self.keys.truncate(self.used);
         self.keys.push((tx, ty));
@@ -193,7 +195,7 @@ impl ProxGrid {
         debug_assert!(cost > 0);
         match self.block_for(gx, gy) {
             Some(b) => {
-                let c = &mut self.tiles[b][off(gx, gy)];
+                let c = &mut Arc::make_mut(&mut self.tiles[b])[off(gx, gy)];
                 if *c == 0 {
                     self.len += 1;
                 }
@@ -222,7 +224,10 @@ impl ProxGrid {
             if let Some(s) = self.slot(tx, ty) {
                 self.table[s] = NONE;
             }
-            self.tiles[i].fill(0);
+            match Arc::get_mut(&mut self.tiles[i]) {
+                Some(t) => t.fill(0),
+                None => self.tiles[i] = Arc::new([0; CELLS]),
+            }
         }
         self.keys.clear();
         self.used = 0;

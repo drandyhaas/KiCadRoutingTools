@@ -1,6 +1,7 @@
 //! Grid-based obstacle map for PCB routing.
 
 use pyo3::prelude::*;
+use std::sync::Arc;
 use numpy::{PyReadonlyArray2, PyUntypedArrayMethods};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -489,12 +490,12 @@ pub struct GridObstacleMap {
     /// simply never cleared by per-net remove/restore (no coincident-cell desync,
     /// because the two structures are independent -- a net's own copper still
     /// refcounts through `blocked_cells`, and removing it leaves the static bit).
-    static_blocked_bitmap: BlockedBitmap,
+    static_blocked_bitmap: Arc<BlockedBitmap>,
     /// #422: single-"layer" bitmap of PERMANENT via keep-out cells (edge/cutout/
     /// outside). Mirrors static_blocked_bitmap for is_via_blocked. Vias span all
     /// copper layers, so one layer suffices (matches `blocked_vias` being a single
     /// map, not per-layer).
-    static_via_bitmap: BlockedBitmap,
+    static_via_bitmap: Arc<BlockedBitmap>,
     /// Blocked via positions: packed (gx, gy) -> ref count
     pub blocked_vias: CountGrid,
     /// #568 / #530: via blocking at every OTHER via geometry a search may use,
@@ -552,8 +553,8 @@ impl GridObstacleMap {
         Self {
             blocked_cells: (0..num_layers).map(|_| CountGrid::default()).collect(),
             blocked_bitmap: BlockedBitmap::new(num_layers),
-            static_blocked_bitmap: BlockedBitmap::new(num_layers),
-            static_via_bitmap: BlockedBitmap::new(1),
+            static_blocked_bitmap: Arc::new(BlockedBitmap::new(num_layers)),
+            static_via_bitmap: Arc::new(BlockedBitmap::new(1)),
             blocked_vias: CountGrid::default(),
             blocked_vias_rungs: Vec::new(),
             stub_proximity: FxHashMap::default(),
@@ -706,14 +707,14 @@ impl GridObstacleMap {
             // static bitmap; the dynamic layer map is left empty.
             let m = std::mem::take(&mut self.blocked_cells[layer]);
             for (gx, gy, _) in m.iter() {
-                self.static_blocked_bitmap.set(gx, gy, layer);
+                Arc::make_mut(&mut self.static_blocked_bitmap).set(gx, gy, layer);
             }
         }
         // The dynamic bitmap cached exactly these (now-frozen) cells; reset it.
         self.blocked_bitmap = BlockedBitmap::new(self.num_layers);
         let mv = std::mem::take(&mut self.blocked_vias);
         for (gx, gy, _) in mv.iter() {
-            self.static_via_bitmap.set(gx, gy, 0);
+            Arc::make_mut(&mut self.static_via_bitmap).set(gx, gy, 0);
         }
         // #568: the static via bitmap is consulted by EVERY rung, so freezing
         // the full-size cells over-blocks a SMALLER rung exactly as the
@@ -773,8 +774,8 @@ impl GridObstacleMap {
         }
         self.cross_layer_tracks.shrink_to_fit();
         self.free_via_positions.shrink_to_fit();
-        self.static_blocked_bitmap.bits.shrink_to_fit();
-        self.static_via_bitmap.bits.shrink_to_fit();
+        Arc::make_mut(&mut self.static_blocked_bitmap).bits.shrink_to_fit();
+        Arc::make_mut(&mut self.static_via_bitmap).bits.shrink_to_fit();
     }
 
     /// Clear allowed cells (for reuse with different source/target)
@@ -992,14 +993,14 @@ impl GridObstacleMap {
     /// ...as permanent keep-outs (add_static_blocked_cells_batch)
     pub fn add_static_blocked_shapes(&mut self, shapes: Vec<PyReadonlyArray2<i32>>, at: PyReadonlyArray2<i32>) {
         let [cells, places] = boxes_of(&shapes, &at);
-        self.static_blocked_bitmap.hold(cells);
-        self.static_via_bitmap.hold(places);
+        Arc::make_mut(&mut self.static_blocked_bitmap).hold(cells);
+        Arc::make_mut(&mut self.static_via_bitmap).hold(places);
         let layers = self.num_layers;
         each_column(&shapes, &at, |gx, lo, hi, layer| {
             if layer == -1 {
-                self.static_via_bitmap.set_span(gx, lo, hi, 0);
+                Arc::make_mut(&mut self.static_via_bitmap).set_span(gx, lo, hi, 0);
             } else if (layer as usize) < layers {
-                self.static_blocked_bitmap.set_span(gx, lo, hi, layer as usize);
+                Arc::make_mut(&mut self.static_blocked_bitmap).set_span(gx, lo, hi, layer as usize);
             }
         });
     }
@@ -1008,7 +1009,7 @@ impl GridObstacleMap {
     pub fn add_static_blocked_cell_spans_batch(&mut self, spans: PyReadonlyArray2<i32>) {
         each_row(&spans, |[gx, lo, hi, layer]| {
             if (layer as usize) < self.num_layers && lo <= hi {
-                self.static_blocked_bitmap.set_span(gx, lo, hi, layer as usize);
+                Arc::make_mut(&mut self.static_blocked_bitmap).set_span(gx, lo, hi, layer as usize);
             }
         });
     }
@@ -1022,13 +1023,13 @@ impl GridObstacleMap {
     /// refcount entry). Mirrors add_blocked_cell for board geometry.
     pub fn add_static_blocked_cell(&mut self, gx: i32, gy: i32, layer: usize) {
         if layer < self.num_layers {
-            self.static_blocked_bitmap.set(gx, gy, layer);
+            Arc::make_mut(&mut self.static_blocked_bitmap).set(gx, gy, layer);
         }
     }
 
     /// #422: Add a single PERMANENT (static) blocked via cell (bitmap only).
     pub fn add_static_blocked_via(&mut self, gx: i32, gy: i32) {
-        self.static_via_bitmap.set(gx, gy, 0);
+        Arc::make_mut(&mut self.static_via_bitmap).set(gx, gy, 0);
     }
 
     /// #422: Batch add PERMANENT (static) blocked cells from numpy array
@@ -1042,7 +1043,7 @@ impl GridObstacleMap {
     pub fn add_static_blocked_cells_batch(&mut self, cells: PyReadonlyArray2<i32>) {
         each_run(&cells, |[gx, lo, layer], hi| {
             if (layer as usize) < self.num_layers {
-                self.static_blocked_bitmap.set_span(gx, lo, hi, layer as usize);
+                Arc::make_mut(&mut self.static_blocked_bitmap).set_span(gx, lo, hi, layer as usize);
             }
         });
     }
@@ -1051,7 +1052,7 @@ impl GridObstacleMap {
     /// columns gx, gy). Set in the static via bitmap only (no `blocked_vias`
     /// refcount entry). Mirrors add_static_blocked_cells_batch for vias.
     pub fn add_static_blocked_vias_batch(&mut self, vias: PyReadonlyArray2<i32>) {
-        each_run(&vias, |[gx, lo], hi| self.static_via_bitmap.set_span(gx, lo, hi, 0));
+        each_run(&vias, |[gx, lo], hi| Arc::make_mut(&mut self.static_via_bitmap).set_span(gx, lo, hi, 0));
     }
 
     /// SPAN form of add_static_blocked_vias_batch (shape: N x 3: gx, lo, hi).
@@ -1061,7 +1062,7 @@ impl GridObstacleMap {
     pub fn add_static_blocked_via_spans_batch(&mut self, spans: PyReadonlyArray2<i32>) {
         each_row(&spans, |[gx, lo, hi]| {
             if lo <= hi {
-                self.static_via_bitmap.set_span(gx, lo, hi, 0);
+                Arc::make_mut(&mut self.static_via_bitmap).set_span(gx, lo, hi, 0);
             }
         });
     }

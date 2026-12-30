@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::open_set::OpenSet;
 
 use crate::obstacle_map::GridObstacleMap;
-use crate::types::{GridState, OpenEntry, RouteStats, SearchSink, StatsSink, FrontierSink, DIRECTIONS, ORTHO_COST, DIAG_COST, DEFAULT_TURN_COST};
+use crate::types::{GridState, RouteStats, SearchSink, StatsSink, FrontierSink, DIRECTIONS, ORTHO_COST, DIAG_COST, DEFAULT_TURN_COST};
 
 /// Direction octant 0-7 for a unit step (soft-knobs N5: angle-proportional
 /// turn cost -- octant delta * 45 degrees is the turn angle).
@@ -204,9 +204,10 @@ impl NodeStore {
 
     /// Source cell: g set, steps=0, no parent.
     #[inline]
-    fn set_source(&mut self, gx: i32, gy: i32, layer: u8, g: i32) {
+    fn set_source(&mut self, gx: i32, gy: i32, layer: u8, g: i32) -> u32 {
         let idx = self.ensure_index(gx, gy, layer);
         *self.slot_mut(idx) = NodeSlot { g, parent: NO_PARENT32, steps: 0 };
+        idx
     }
 
     /// Relax a node: g + parent + steps written together. Never called on a
@@ -215,12 +216,13 @@ impl NodeStore {
     /// valid across tile allocation (slots are addressed by position).
     #[inline]
     fn relax_idx(&mut self, idx: Option<u32>, gx: i32, gy: i32, layer: u8,
-                 g: i32, parent_idx: u32, steps: i32) {
+                 g: i32, parent_idx: u32, steps: i32) -> u32 {
         let idx = match idx {
             Some(i) => i,
             None => self.ensure_index(gx, gy, layer),
         };
         *self.slot_mut(idx) = NodeSlot { g, parent: parent_idx, steps };
+        idx
     }
 
     /// Reconstruct the path by following parent indices back to the source
@@ -499,15 +501,10 @@ impl GridSearch {
             let initial_g = layer_cost - min_layer_cost;
             let h = router.heuristic_to_targets(&state, &target_states, &target_hint);
             initial_h = initial_h.min(h);
-            open_set.push(OpenEntry {
-                f_score: initial_g.saturating_add(h),
-                g_score: initial_g,
-                state,
-                counter,
-            });
+            let node = store.set_source(gx, gy, layer, initial_g);
+            open_set.push(initial_g.saturating_add(h), counter, initial_g, node);
             counter += 1;
             sink.on_push();
-            store.set_source(gx, gy, layer, initial_g);
             // Source nodes start with no vias on their path
             if opts.via_exclusion_radius > 0 {
                 path_vias.insert(key, Vec::new());
@@ -603,7 +600,7 @@ impl GridSearch {
         obstacles: &GridObstacleMap,
         sink: &mut S,
     ) -> SearchStep {
-        let current_entry = match self.open_set.pop() {
+        let (f_score, g, current_idx) = match self.open_set.pop() {
             Some(e) => e,
             None => return SearchStep::Exhausted,
         };
@@ -618,10 +615,9 @@ impl GridSearch {
             self.snapshot_at = u32::MAX;
         }
 
-        let current = current_entry.state;
+        let (gx, gy, layer) = self.store.coords(current_idx);
+        let current = GridState::new(gx, gy, layer);
         let current_key = current.as_key();
-        let current_idx = self.store.ensure_index(current.gx, current.gy, current.layer);
-        let g = current_entry.g_score;
 
         if self.store.is_closed(current_idx) {
             sink.on_duplicate_skip();
@@ -633,7 +629,7 @@ impl GridSearch {
         // estimated cost-to-go, free at pop time. Cost-to-go (not geometric
         // distance) so wrong-layer-over-the-target correctly reads as "not
         // there yet".
-        let h_now = current_entry.f_score.saturating_sub(g);
+        let h_now = f_score.saturating_sub(g);
         if h_now < self.best_h {
             self.best_h = h_now;
         }
@@ -843,19 +839,14 @@ impl GridSearch {
                     if existing_g != i32::MAX {
                         sink.on_revisit();
                     }
-                    self.store.relax_idx(neighbor_idx, ngx, ngy, current.layer,
+                    let node = self.store.relax_idx(neighbor_idx, ngx, ngy, current.layer,
                                          new_g, current_idx, current_steps + 1);
                     // Propagate via list to neighbor (same vias since no layer change)
                     if self.opts.via_exclusion_radius > 0 {
                         self.path_vias.insert(neighbor_key, current_vias.clone());
                     }
                     let h = router.heuristic_to_targets(&neighbor, &self.target_states, &self.target_hint);
-                    self.open_set.push(OpenEntry {
-                        f_score: new_g.saturating_add(h), // B4: no i32 wrap on huge h
-                        g_score: new_g,
-                        state: neighbor,
-                        counter: self.counter,
-                    });
+                    self.open_set.push(new_g.saturating_add(h), self.counter, new_g, node); // B4: no i32 wrap on huge h
                     self.counter += 1;
                     sink.on_push();
                 }
@@ -967,7 +958,7 @@ impl GridSearch {
                     if existing_g != i32::MAX {
                         sink.on_revisit();
                     }
-                    self.store.relax_idx(neighbor_idx, current.gx, current.gy, layer,
+                    let node = self.store.relax_idx(neighbor_idx, current.gx, current.gy, layer,
                                          new_g, current_idx, current_steps);
                     // Track via positions (only real vias, not free vias at through-holes)
                     if self.opts.via_exclusion_radius > 0 {
@@ -980,12 +971,7 @@ impl GridSearch {
                         }
                     }
                     let h = router.heuristic_to_targets(&neighbor, &self.target_states, &self.target_hint);
-                    self.open_set.push(OpenEntry {
-                        f_score: new_g.saturating_add(h), // B4: no i32 wrap on huge h
-                        g_score: new_g,
-                        state: neighbor,
-                        counter: self.counter,
-                    });
+                    self.open_set.push(new_g.saturating_add(h), self.counter, new_g, node); // B4: no i32 wrap on huge h
                     self.counter += 1;
                     sink.on_push();
                 }

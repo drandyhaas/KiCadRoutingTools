@@ -18,7 +18,8 @@ written, one heap and nothing left out, on random grids of up to five layers:
 5. what is dear to the net handed over as tables -- the room of wide nets, the ground a net of a width of its own has no room on, two sizes
    of via -- against the same prices written into the tables beforehand;
 6. from one end of a box to the other, some shut in at one of them: the searches that are asked from both ends first (the others are mostly
-   found before that); and with one end deep in ground that costs millions a step, where the least of rounding is more than a millimetre.
+   found before that); and with one end deep in ground that costs millions a step, where the least of rounding is more than a millimetre;
+7. what a keep-out closes to the net handed over beside the tables, and the ground it pays for besides, against the same written into them.
 """
 import heapq
 import math
@@ -31,9 +32,9 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router')]
 try:
-    from grid_router import plan_search
+    from grid_router import CellMask, CellTable, plan_search
 except ImportError:
-    print('SKIP: the crate has no plan_search')
+    print('SKIP: the crate has no CellTable')
     sys.exit(77)
 
 SQ2, INF = math.sqrt(2.0), float('inf')
@@ -132,6 +133,46 @@ def plain(own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cos
     return way[::-1]
 
 
+def fast(own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cost, pf, sources, targets, txy, v_off, win=None, room=None, tight=None,
+         small=None, shut=None, besides=None):
+    """the crate's search of the same: its tables, each price a number of the one list of them"""
+    n = len(inz)
+
+    def table(a):
+        its = np.asarray(a, np.int32).reshape(-1, n // w, w)
+        out = CellTable(len(its), n // w, w)
+        for li, layer in enumerate(its):
+            out.lay(li, layer)
+        return out
+
+    def mask(cells, layers):
+        out = CellMask(layers, n // w, w)
+        out.add(np.flatnonzero(cells))
+        return out
+    price, number = np.unique(np.concatenate((hist, vhist)), return_inverse=True)
+    if tight is not None:
+        near, theirs, r = tight
+        tight = table(np.where(near, 1, 2 * (theirs != 0))), np.array([0, -1, 9], np.int32), r
+    return plan_search(table(own), table(vown), table(used), table(vused), (table(number[:len(hist)]), table(number[len(hist):]), price), inz, lc, w, nid, h, cmin,
+                       via_cost, pf, sources, np.array(targets, np.int32), txy, v_off, win, shut=shut and (mask(shut[0], len(lc)), mask(shut[1], 1)),
+                       besides=besides and (table(besides[0]), besides[1], table(besides[2]), besides[3]),
+                       room=room and (table(room[0]), room[1], table(room[2]), room[3]), tight=tight,
+                       small=small and (table(small[0]), table(small[1]), small[2]), least=min(0.0, hist.min(), vhist.min()))
+
+
+def beside(rnd, c):
+    """of a call, what a keep-out closes and the ground paid for besides: (the call with it in its tables, the call with it beside them)"""
+    own, vown, used, vused, hist, vhist, *rest = c
+    r = np.random.default_rng(rnd.randrange(1 << 30))
+    near = lambda a, size: np.isin(np.arange(size), a)                                                                        # noqa: E731
+    shut = [r.random(len(a)) < rnd.choice((0.0, 0.1, 0.3)) for a in (own, vown)]
+    shut[0] &= ~near(rest[8] + rest[9], len(own))
+    steps, by = r.choice(3, len(own), p=(0.8, 0.1, 0.1)), np.array([0.0, 0.25, 4.0])
+    places, via = r.choice(2, len(vown), p=(0.7, 0.3)), np.array([0.0, 1.5])
+    return ((np.where(shut[0], -1, own), np.where(shut[1], -1, vown), used, vused, hist + by[steps], vhist + via[places], *rest),
+            (c, dict(shut=shut, besides=(steps, by, places, via))))
+
+
 def case(rnd, wide=False, below=False, odd=None, dear=False, far=False, deep=False):
     """a random call; `wide`: a box of several tiles; `below`: some prices under one; `odd`: what the fast search does not take on;
     `dear`: with the tables of what is dear to the net, and of two sizes of via; `far`: from one end of the box to the other, some shut in;
@@ -227,11 +268,15 @@ for what, many, kw in (('1. random grids', 700, {}), ('2. boxes of several tiles
                        ('5. the same on a board open to its rim', 40, dict(dear=True, odd='rim')),
                        ('6. from one end to the other', 80, dict(wide=True, far=True)),
                        ('6. the same with dear ground', 50, dict(wide=True, far=True, dear=True)),
-                       ('6. one end where every step costs millions', 60, dict(wide=True, far=True, deep=True))):
+                       ('6. one end where every step costs millions', 60, dict(wide=True, far=True, deep=True)),
+                       ('7. keep-outs and dearer ground beside the tables', 300, dict(dear=True, by=True)),
+                       ('7. the same in boxes of several tiles', 40, dict(wide=True, by=True)),
+                       ('7. the same on a board open to its rim', 40, dict(odd='rim', by=True))):
     ways, long, wrong = 0, 0, []
     for k in range(many):
-        c = tap(rnd) if kw is None else case(rnd, **kw)
-        want, got = plain(*c), plan_search(*c, least=min(0.0, c[4].min(), c[5].min()))
+        c = tap(rnd) if kw is None else case(rnd, **{a: b for a, b in kw.items() if a != 'by'})
+        c, (its, more) = beside(rnd, c) if kw and 'by' in kw else (c, (c, {}))
+        want, got = plain(*c), fast(*its, **more)
         ways, long = ways + (want is not None), long + (ASKED[0] > 256)
         if got != want:
             wrong.append((k, want and len(want), got and len(got)))

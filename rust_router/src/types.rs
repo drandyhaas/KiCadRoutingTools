@@ -1,7 +1,6 @@
 //! Shared types and constants for the grid router.
 
-use std::cmp::Ordering;
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 
 /// 8 directions for octilinear routing
 pub const DIRECTIONS: [(i32, i32); 8] = [
@@ -57,29 +56,6 @@ impl GridState {
     }
 }
 
-/// A* open set entry with reverse ordering for min-heap
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OpenEntry {
-    pub f_score: i32,
-    pub g_score: i32,
-    pub state: GridState,
-    pub counter: u32, // Tie-breaker for deterministic ordering
-}
-
-impl Ord for OpenEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Reverse ordering for min-heap (lowest f_score first)
-        other.f_score.cmp(&self.f_score)
-            .then_with(|| other.counter.cmp(&self.counter))
-    }
-}
-
-impl PartialOrd for OpenEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 /// Pose state: (x, y, theta_idx, layer) for orientation-aware routing
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct PoseState {
@@ -122,98 +98,83 @@ impl PoseState {
     }
 }
 
-/// A* open set entry for pose-based search
-#[derive(Clone, Copy, Debug)]
-pub struct PoseOpenEntry {
-    pub f_score: i32,
-    pub g_score: i32,
-    pub state: PoseState,
-    pub counter: u32,
-}
+const TILE: u32 = 5;
+const SIDE: usize = 1 << TILE;
+const MASK20: i32 = 0xFFFFF;
 
-impl Eq for PoseOpenEntry {}
-
-impl PartialEq for PoseOpenEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.f_score == other.f_score && self.counter == other.counter
-    }
-}
-
-impl Ord for PoseOpenEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Reverse ordering for min-heap (lowest f_score first)
-        other.f_score.cmp(&self.f_score)
-            .then_with(|| other.counter.cmp(&self.counter))
-    }
-}
-
-impl PartialOrd for PoseOpenEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-/// Tracks blocked cells encountered during A* search.
-/// Used by both GridRouter and PoseRouter to report frontier on failure.
+/// The cells that blocked an A* search, reported by both routers where it fails.
+///
+/// One number a place of the board, a bit for each layer the search met it on, in tiles of 32 by 32 places. A via that
+/// may not stand is blocked on every layer: that is one number written, and not one entry a layer in a set of cells,
+/// which came to hundreds of megabytes in a search of a large board -- for the ten thousand of them that are handed on.
 pub struct BlockedCellTracker {
-    blocked: FxHashSet<u64>,
+    at: FxHashMap<(u32, u32), u32>,
+    tiles: Vec<Box<[u32; SIDE * SIDE]>>,
+    /// the tile last written to, and its number
+    last: ((u32, u32), u32),
 }
 
 impl BlockedCellTracker {
     pub fn new() -> Self {
-        Self {
-            blocked: FxHashSet::default(),
-        }
+        Self { at: FxHashMap::default(), tiles: Vec::new(), last: ((u32::MAX, u32::MAX), 0) }
     }
 
-    /// Track a blocked cell (using GridState key format: 20 bits x, 20 bits y, 8 bits layer)
+    /// Track a blocked cell (coordinates of 20 bits, as in GridState's key)
     #[inline]
     pub fn track(&mut self, gx: i32, gy: i32, layer: u8) {
-        let key = GridState::new(gx, gy, layer).as_key();
-        self.blocked.insert(key);
+        self.track_layers(gx, gy, 1u32 << layer);
     }
 
-    /// Get blocked cells as (gx, gy, layer) tuples.
+    /// ...a place blocked on each layer that has its bit in `layers` (KiCad has 32 copper layers at the most)
+    #[inline]
+    pub fn track_layers(&mut self, gx: i32, gy: i32, layers: u32) {
+        let (x, y) = ((gx & MASK20) as u32, (gy & MASK20) as u32);
+        let tile = (x >> TILE, y >> TILE);
+        if tile != self.last.0 {
+            let next = self.tiles.len() as u32;
+            let i = *self.at.entry(tile).or_insert(next);
+            if i == next {
+                self.tiles.push(Box::new([0; SIDE * SIDE]));
+            }
+            self.last = (tile, i);
+        }
+        self.tiles[self.last.1 as usize][((x as usize & (SIDE - 1)) << TILE) | (y as usize & (SIDE - 1))] |= layers;
+    }
+
+    /// Get blocked cells as (gx, gy, layer) tuples, by gx, gy and layer.
     /// Returns at most MAX_BLOCKED_CELLS (10000), evenly sampled for determinism.
     pub fn get_blocked(&self) -> Vec<(i32, i32, u8)> {
         const MAX_BLOCKED_CELLS: usize = 10000;
 
-        let total = self.blocked.len();
-        if total <= MAX_BLOCKED_CELLS {
-            // Return all cells, sorted for determinism
-            let mut keys: Vec<u64> = self.blocked.iter().copied().collect();
-            keys.sort_unstable();
-            keys.iter()
-                .map(|&key| Self::unpack_key(key))
-                .collect()
-        } else {
-            // Evenly sample MAX_BLOCKED_CELLS from sorted keys
-            let mut keys: Vec<u64> = self.blocked.iter().copied().collect();
-            keys.sort_unstable();
-
-            // Sample every Nth element to get exactly MAX_BLOCKED_CELLS
-            let step = total as f64 / MAX_BLOCKED_CELLS as f64;
-            (0..MAX_BLOCKED_CELLS)
-                .map(|i| {
-                    let idx = (i as f64 * step) as usize;
-                    Self::unpack_key(keys[idx])
-                })
-                .collect()
+        let total: usize = self.tiles.iter().flat_map(|t| t.iter()).map(|m| m.count_ones() as usize).sum();
+        let count = total.min(MAX_BLOCKED_CELLS);
+        // (every one, or of more each of a whole number of steps)
+        let step = if total <= MAX_BLOCKED_CELLS { 1.0 } else { total as f64 / MAX_BLOCKED_CELLS as f64 };
+        let of = |i: usize| (i as f64 * step) as usize;
+        let signed = |v: u32| if v & 0x80000 != 0 { v as i32 | !MASK20 } else { v as i32 };
+        let mut tiles: Vec<((u32, u32), u32)> = self.at.iter().map(|(&k, &i)| (k, i)).collect();
+        tiles.sort_unstable();
+        let mut out = Vec::with_capacity(count);
+        let mut passed = 0;
+        for column in tiles.chunk_by(|a, b| a.0 .0 == b.0 .0) {
+            for x in 0..SIDE {
+                for &((tx, ty), i) in column {
+                    for (y, &m) in self.tiles[i as usize][x << TILE..(x + 1) << TILE].iter().enumerate() {
+                        let here = m.count_ones() as usize;
+                        while out.len() < count && of(out.len()) < passed + here {
+                            let mut left = m;
+                            for _ in passed..of(out.len()) {
+                                left &= left - 1;
+                            }
+                            out.push((signed(tx << TILE | x as u32), signed(ty << TILE | y as u32), left.trailing_zeros() as u8));
+                        }
+                        passed += here;
+                    }
+                }
+            }
         }
+        out
     }
-
-    /// Unpack a key back to (gx, gy, layer)
-    #[inline]
-    fn unpack_key(key: u64) -> (i32, i32, u8) {
-        let layer = (key & 0xFF) as u8;
-        let y = ((key >> 8) & 0xFFFFF) as i32;
-        let x = ((key >> 28) & 0xFFFFF) as i32;
-        // Sign extension for negative coordinates
-        let x = if x & 0x80000 != 0 { x | !0xFFFFF_i32 } else { x };
-        let y = if y & 0x80000 != 0 { y | !0xFFFFF_i32 } else { y };
-        (x, y, layer)
-    }
-
 }
 
 impl Default for BlockedCellTracker {
@@ -277,6 +238,9 @@ pub trait SearchSink {
     /// Expansion into (gx, gy, layer) was vetoed by an obstacle.
     #[inline]
     fn on_blocked(&mut self, _gx: i32, _gy: i32, _layer: u8) {}
+    /// ...a place on each layer that has its bit in `layers`.
+    #[inline]
+    fn on_blocked_layers(&mut self, _gx: i32, _gy: i32, _layers: u32) {}
 }
 
 /// Sink that ignores everything (route_pose, and any caller that wants the
@@ -300,6 +264,10 @@ impl SearchSink for FrontierSink {
     #[inline]
     fn on_blocked(&mut self, gx: i32, gy: i32, layer: u8) {
         self.tracker.track(gx, gy, layer);
+    }
+    #[inline]
+    fn on_blocked_layers(&mut self, gx: i32, gy: i32, layers: u32) {
+        self.tracker.track_layers(gx, gy, layers);
     }
 }
 
@@ -325,5 +293,44 @@ impl SearchSink for StatsSink {
     #[inline]
     fn on_revisit(&mut self) {
         self.stats.cells_revisited += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// The cells a search was blocked at come back as from a set of them, sorted; of more than ten thousand the same ones evenly
+    #[test]
+    fn blocked_cells_are_those_of_a_sorted_set() {
+        for (many, wide) in [(0, 9), (50, 9), (9_000, 300), (70_000, 700)] {
+            let (mut tracker, mut set, mut s) = (BlockedCellTracker::new(), BTreeSet::new(), 9u64);
+            let mut draw = |most: i32| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((s >> 33) % most as u64) as i32
+            };
+            for k in 0..many {
+                let (x, y) = (draw(wide) - wide / 3, draw(wide) + if k % 7 == 0 { -500_000 } else { 0 });
+                if k % 3 == 0 {
+                    let layers = draw(1 << 12) as u32 | 1 << 31;
+                    tracker.track_layers(x, y, layers);
+                    set.extend((0..32).filter(|l| layers >> l & 1 != 0).map(|l| GridState::new(x, y, l).as_key()));
+                } else {
+                    let layer = draw(32) as u8;
+                    tracker.track(x, y, layer);
+                    set.insert(GridState::new(x, y, layer).as_key());
+                }
+            }
+            let keys: Vec<u64> = set.into_iter().collect();
+            let want: Vec<u64> = if keys.len() <= 10_000 {
+                keys
+            } else {
+                let step = keys.len() as f64 / 10_000.0;
+                (0..10_000).map(|i| keys[(i as f64 * step) as usize]).collect()
+            };
+            let got: Vec<u64> = tracker.get_blocked().iter().map(|&(x, y, l)| GridState::new(x, y, l).as_key()).collect();
+            assert_eq!(got, want, "{many} cells");
+        }
     }
 }

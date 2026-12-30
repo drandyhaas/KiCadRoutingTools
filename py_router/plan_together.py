@@ -356,12 +356,6 @@ def _least(a):
     return a.astype(np.int16 if not a.size or a.min() >= -32768 and a.max() <= 32767 else np.int32)
 
 
-def _column(a):
-    """the table `a` to be read a cell at a time: its values flat, in the least numbers that hold them. (A list takes eight bytes a
-    cell, and a large board has tens of millions)"""
-    return memoryview(_least(a.reshape(-1)))
-
-
 class _Regions:
     """THE BOARD'S RULE REGIONS ON THE PLAN'S GRID (the module's text): a `.kicad_dru` clearance or track_width rule
     scoped by a rule area or by a part's courtyard (area_clearance), where it sets a clearance above the run's or a
@@ -1162,14 +1156,18 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     RG = _plan_regions(config, layers, track, C[0], via, h, I0, J0, W, H, start=start_reach is not None, kinds=KD)
     # The search is the crate's where it has one (plan_search: search_leg below, ported exactly); it reads the same
     # tables as arrays, kept in step with these.
-    fast = None
-    if search != 'py':
-        try:
-            import rust_alloc  # noqa: F401  # issue #419: before grid_router loads
-            import grid_router
-            fast = getattr(grid_router, 'plan_search', None)
-        except ImportError:
-            fast = None
+    import rust_alloc  # noqa: F401  # issue #419: before grid_router loads
+    import grid_router
+    from grid_router import CellMask, CellTable
+    fast = None if search == 'py' else grid_router.plan_search
+
+    def table(a):
+        """the numbers `a` of the cells (of every layer, or of the places) as the crate's searches read them"""
+        a = a.reshape(-1, H, W).astype(np.int32, copy=False)
+        out = CellTable(len(a), H, W)
+        for li, its in enumerate(a):
+            out.lay(li, its)
+        return out
     wide = {nid: round(w_, 6) for nid in sorted(want | tapn) for w_ in (own_width(config, nid),)
             if w_ > max(track, rule_width(config, nid)) + 1e-9 and nid in pcb.nets}
     pad_vias = collections.defaultdict(list)      # (a net -> the places in its own SMD pads, opened to it when boxed)
@@ -1236,7 +1234,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     def ground(c):
         """THE GROUND A NET THAT KEEPS THE CLEARANCE `c` MAY TAKE: the board, and the planned nets' own copper, each open to its net
         alone -- the tables its search reads, those of the routes on it (stamp) empty yet"""
-        t = types.SimpleNamespace(c=c, tight={}, rings={}, VOWN_S=None, VOWN_SA=None)
+        t = types.SimpleNamespace(c=c, tight={}, rings={}, VOWN_S=None)
         run = c <= config.clearance + 1e-9
         base_ = base if run else plan_base(pcb, config, sorted(want | tapn), net_clearances, clearance=c)
         # the board: the base map's cells, and the planned nets' own copper open to its net alone
@@ -1301,12 +1299,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         for u, n_ in zip(at_.tolist(), pad_net.reshape(-1)[at_].tolist()):
             if C[LV[int(n_)]] == c:
                 pad_vias[int(n_)].append(u)
-        t.OWN_A = t.VOWN_A = None
-        if fast is not None:
-            t.OWN_A = np.ascontiguousarray(own.reshape(-1), dtype=np.int32)
-            t.VOWN_A = np.ascontiguousarray(vown.reshape(-1), dtype=np.int32)
-        # (read a cell at a time where a net's ends are made ready: the crate's tables themselves, not a copy beside them)
-        t.OWN, t.VOWN = (_column(a) if a_ is None else memoryview(a_) for a, a_ in ((own, t.OWN_A), (vown, t.VOWN_A)))
+        t.OWN, t.VOWN = table(own), table(vown)
         # A NET OF A WIDTH OF ITS OWN is found at the run's track, so that it has a way wherever a track has one, and is drawn
         # at its width where that fits (plan_run). Where it does not -- nearer the board's walls, another planned net's
         # copper or another route than its width keeps -- a step of its search is dearer (NECK): `tight` {a width: (the cells
@@ -1316,22 +1309,20 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         # The difference of the two in millimetres is less than a cell at many a track and grid, and so was none)
         rows = lambda w_, u: (math.ceil(((w_ + track) / 2.0 + c) / u - 1e-9) - math.ceil((track + c) / u - 1e-9)) * u / h     # noqa: E731
         past = {w_: max(rows(w_, h), rows(w_, h / SQ2)) for w_ in sorted({w_ for nid, w_ in wide.items() if C[LV[nid]] == c})}
-        # (a number of a byte for each net of that width, and one for all others: a table of the nets' ids took two, and ten widths
-        # on a board of 15 million cells and six layers a gigabyte more)
         whose = {w_: np.asarray([0, -1, *sorted(nid for nid, w in wide.items() if w == w_ and C[LV[nid]] == c)], dtype=np.int32) for w_ in past}
         at_walls = {}
         for w_ in past:
             its = painted(want | tapn, c, w_)
-            at_walls[w_] = (its != 0).astype(np.min_scalar_type(len(whose[w_])))
             for k_, nid in enumerate(whose[w_][2:].tolist(), 2):
-                at_walls[w_][its == nid] = k_
+                its[its == nid] = -k_
+            at_walls[w_] = table(np.where(its < -1, -its, (its != 0).astype(np.int32)))
             del its
         for li in range(nL if past else 0):
             # (how far a wall is from each cell is asked once for all the widths: on a large board it takes a second a layer)
             from scipy import ndimage
             wall = ndimage.distance_transform_edt(~blk[li])
             for w_, r_ in past.items():
-                at_walls[w_][li][wall <= r_ + 1e-9] = 1
+                at_walls[w_].put(li * N + np.flatnonzero(wall <= r_ + 1e-9), 1)
         for w_, r_ in past.items():
             k_ = int(math.ceil(r_))
             d_ = np.arange(-k_, k_ + 1)
@@ -1351,11 +1342,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             holed = types.SimpleNamespace(nets={n_: types.SimpleNamespace(pads=[q for q in pcb.nets[n_].pads if (q.drill or 0) > 0])
                                                 for n_ in want | tapn if n_ in pcb.nets})
             own_s[(paint(holed, want | tapn, layers, via_s, h, h, I0, J0, W, H, pads_only=True, openings=False) != 0).any(axis=0)] = -1
-            t.VOWN_SA = np.ascontiguousarray(own_s.reshape(-1), dtype=np.int32) if fast is not None else None
-            t.VOWN_S = _column(own_s) if fast is None else memoryview(t.VOWN_SA)
+            t.VOWN_S = table(own_s)
         # (what a search is charged for the routes on it, and how many of them reach a cell: stamp)
-        t.USE_A, t.VUSE_A, t.VUSE_SA = (np.zeros(k_, dtype=np.int32) if fast is not None else None for k_ in (nL * N, N, N))
-        t.USE, t.VUSE = ([0] * k_ if fast is None else None for k_ in (nL * N, N))
+        t.USE, t.VUSE, t.VUSE_S = (CellTable(k_, H, W) for k_ in (nL, 1, 1))
         return t
     # A VIA'S REACH, its size and drill given: from its centre to another net's track, and to another's via -- by the clearance, the
     # drill floor, and a hole_clearance rule where that holds its hole farther off than its ring stands
@@ -1366,26 +1355,32 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                                      for dj in range(-k_, k_ + 1) if math.hypot(di, dj) * h < r_ - 1e-9], dtype=np.int64)
     over = {}                                     # {a net's id: the cells that a pad its own lies on closes to it: over_pads}
     AT = [ground(c) for c in C]
-    INZ = _column(inz) if fast is None else memoryview(np.ascontiguousarray(inz.reshape(-1), dtype=np.uint8))
-    if fast is not None:
-        INZ_A = np.asarray(INZ)
-        HIST_A, VHIST_A = np.zeros(nL * N, dtype=np.float64), np.zeros(N, dtype=np.float64)
-    ROOM_A, VROOM_A = (np.zeros(k_, dtype=np.int32) if wide and fast is not None else None for k_ in (nL * N, N))
-    NO_WALL = np.zeros(nL * N, dtype=bool) if wide and fast is not None else None      # (`tight` has the walls in its one table)
+    INZ_A = np.ascontiguousarray(inz.reshape(-1), dtype=np.uint8)
+    INZ = memoryview(INZ_A)
+    # THE HISTORY OF A CELL AND OF A PLACE, what a search pays for what was fought over there, is the number of its price: four times how often it was,
+    # OWN_TAP more where the net's own other tap stands (KIN of a step, whatever was fought there), OVERLAID more on a pad the net's own lies on
+    HIST, VHIST = CellTable(nL, H, W), CellTable(1, H, W)
+    OVERLAID, OWN_TAP = 1, 2
+
+    def prices(most):
+        """the price of each number of the history, up to `most` times fought over"""
+        k_ = np.arange(4 * most + 4)
+        return np.where(k_ & OWN_TAP, KIN - 1.0, k_ >> 2) + np.where(k_ & OVERLAID, OVERLAID_PAD_COST, 0.0)
+    PRICE = prices(64)
+    ROOM, VROOM = (CellTable(k_, H, W) if wide and fast is not None else None for k_ in (nL, 1))
     held = collections.defaultdict(list)          # {a net's id: the ground of each leg of it that stands first} (hold_firsts)
     ways = collections.defaultdict(list)          # ...and {its id: [(the way of such a leg, which of its vias are the floor's)]}
-    NO_VIA = np.full(N, -1, dtype=np.int32) if firsts else None
+    NO_VIA = CellTable(1, H, W, -1) if firsts else None
     VIA_NECK = max((NECK * (w_ + via + 2.0 * t.c) / via_mm for t in AT for w_ in t.tight), default=0.0)
     small_at = {}                                 # {a net's id: the places of its vias where only the small one fits}
 
     def turn(s):
-        """THE TABLES OF THE CLEARANCE THE NET OF `s` KEEPS are those the search reads from here on (`VOWN_RUN`, `VOWN_LIST`: the
-        places of the run's own via, whichever table a search reads)"""
-        nonlocal OWN, VOWN, OWN_A, VOWN_A, VOWN_S, VOWN_SA, VOWN_RUN, VOWN_LIST, USE_A, VUSE_A, VUSE_SA, USE, VUSE, tight
+        """THE TABLES OF THE CLEARANCE THE NET OF `s` KEEPS are those the search reads from here on (`VOWN_RUN`: the places of the
+        run's own via, whichever table a search reads)"""
+        nonlocal OWN, VOWN, VOWN_S, VOWN_RUN, USE, VUSE, VUSE_S, tight
         t = AT[LV[s['nid']]]
-        OWN, VOWN, OWN_A, VOWN_A, VOWN_S, VOWN_SA, tight = t.OWN, t.VOWN, t.OWN_A, t.VOWN_A, t.VOWN_S, t.VOWN_SA, t.tight
-        VOWN_RUN, VOWN_LIST, USE_A, VUSE_A, VUSE_SA, USE, VUSE = VOWN_A, VOWN, t.USE_A, t.VUSE_A, t.VUSE_SA, t.USE, t.VUSE
-    OWN = VOWN = OWN_A = VOWN_A = VOWN_S = VOWN_SA = VOWN_RUN = VOWN_LIST = USE_A = VUSE_A = VUSE_SA = USE = VUSE = tight = None
+        OWN, VOWN, VOWN_S, VOWN_RUN, USE, VUSE, VUSE_S, tight = t.OWN, t.VOWN, t.VOWN_S, t.VOWN, t.USE, t.VUSE, t.VUSE_S, t.tight
+    OWN = VOWN = VOWN_S = VOWN_RUN = USE = VUSE = VUSE_S = tight = None
     turn(starts[0])
 
     def room_of(s, path):
@@ -1397,53 +1392,49 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         return under_disc(P // W, P % W, at_its_width, W, H), under_disc(P % N // W, P % W, vias, W, H)
 
     def hold_room(room, sign):
-        ROOM_A[room[0]] += sign
-        VROOM_A[room[1]] += sign
+        ROOM.add(room[0], sign)
+        VROOM.add(room[1], sign)
 
     # THE KEEP-OUTS THAT BIND SOME NETS AND NOT OTHERS (the module's text) are closed to a net for the time its route
-    # is searched, by the call the router's own search makes (net_keepouts.stamp), into these tables: a cell it
-    # closes is closed to every net while the search runs, and is as it was after.
+    # is searched, by the call the router's own search makes (net_keepouts.stamp). The cells of all that stand for it are put
+    # together once and handed to each of its searches: closed in the one table of all the nets before a search and opened
+    # again after it, a cell at a time, they took a fifth of the searches' time.
     class _Tables:
-        """the plan's tables as the map net_keepouts.block stamps and clears (its four calls)"""
+        """the plan's tables as the map net_keepouts.block stamps and clears (its four calls). `held`: the keep-outs that stand, of cells
+        and of places"""
 
         def __init__(self):
-            self.memo, self.held = {}, {}
+            self.memo, self.joined, self.held = {}, {}, ([], [])
 
         def _cells(self, arr, via):
-            hit = self.memo.get((id(arr), via))
-            if hit is None or hit[0] is not arr:
-                a = np.asarray(arr, dtype=np.int64).reshape(-1, 2 if via else 3)
-                i, j = a[:, 0] - I0, a[:, 1] - J0
-                ok = (i >= 0) & (i < W) & (j >= 0) & (j < H)
-                if not via:
-                    ok &= (a[:, 2] >= 0) & (a[:, 2] < nL)
-                u = j[ok] * W + i[ok] + (0 if via else a[ok, 2] * N)
-                hit = self.memo[id(arr), via] = (arr, np.sort(u))
-            return hit[1]
+            a = np.asarray(arr, dtype=np.int64).reshape(-1, 2 if via else 3)
+            i, j = a[:, 0] - I0, a[:, 1] - J0
+            ok = (i >= 0) & (i < W) & (j >= 0) & (j < H)
+            if not via:
+                ok &= (a[:, 2] >= 0) & (a[:, 2] < nL)
+            return np.sort(j[ok] * W + i[ok] + (0 if via else a[ok, 2] * N))
 
         def _close(self, arr, via):
-            u = self._cells(arr, via)
-            if fast is not None:
-                tab = VOWN_A if via else OWN_A
-                old = tab[u].copy()
-                tab[u] = -1
-            else:
-                tab = VOWN if via else OWN
-                old = [tab[k] for k in u.tolist()]
-                for k in u.tolist():
-                    tab[k] = -1
-            self.held.setdefault((id(arr), via), []).append((u, old))
+            if (id(arr), via) not in self.memo:
+                its = CellMask(1 if via else nL, H, W)
+                its.add(self._cells(arr, via))
+                self.memo[id(arr), via] = arr, its              # (the array with it: its number is its own for as long as it is there)
+            self.held[via].append(id(arr))
 
         def _open(self, arr, via):
-            u, old = self.held[id(arr), via].pop()
-            if not self.held[id(arr), via]:
-                del self.held[id(arr), via]
-            if fast is not None:
-                (VOWN_A if via else OWN_A)[u] = old
-            else:
-                tab = VOWN if via else OWN
-                for k, o in zip(u.tolist(), old):
-                    tab[k] = o
+            self.held[via].remove(id(arr))
+
+        def shut(self):
+            """what the keep-outs that stand close: (of the cells, of the places)"""
+            out = []
+            for via, its in enumerate(self.held):
+                key = via, frozenset(its)
+                if key not in self.joined:
+                    self.joined[key] = CellMask(1 if via else nL, H, W)
+                    for k in key[1]:
+                        self.joined[key].join(self.memo[k, bool(via)][1])
+                out.append(self.joined[key])
+            return tuple(out)
 
         def add_blocked_cells_batch(self, arr):
             self._close(arr, False)
@@ -1459,70 +1450,44 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
         def unshut(self, cells):
             """the track cells `cells` (a sorted array) but for those a keep-out closes now"""
-            us = [u for (_k, via), st in self.held.items() if not via for u, _old in st]
-            if not us or not len(cells):
-                return cells
-            m = np.zeros(len(cells), dtype=bool)
-            for u in us:
-                m |= among(cells, u)
-            return cells[~(m if fast is None else m & (OWN_A[cells] == -1))]           # (what is open nothing closes)
+            return cells[~self.shut()[0].take(cells)] if len(cells) else cells
 
     tables = _Tables()
     bound_here = bool(getattr(pcb, '_net_keepouts', None))
     drawn_in = copper_keepout_gate(pcb)
     joints = _idle_joints(pcb, config)
 
-    dear = {}                                     # {the ground that nets pay for: dearer's answer, what it was read from, and `both` tables}
+    dear = {}                                     # {the ground that nets pay for: dearer's answer, and what it was read from}
     pays = {}                                     # {a net's id: which of these is its}
 
     def dearer(nid):
         """how much dearer a step on each cell is to the net NID and a via at each place, for the ground it pays for
-        (net_keepouts.priced): (the cells' table, the places', of numbers that stand for a price; the prices of a step by them, of
-        a via; the cells' table and the places' of that price with the history on it, for the crate: `history_is`); None where there is none"""
+        (net_keepouts.priced): (the cells' table, of numbers that stand for a price; the prices of a step by them; the places' table, and
+        the prices of a via); None where there is none"""
         if nid not in pays:
             from net_keepouts import priced
             its = priced(pcb, (nid,), config) if bound_here else []
             key = pays[nid] = tuple(id(cells) for cells, _places, _price in its)
             if key and key not in dear:
-                steps, vias_ = (np.zeros(k_, dtype=np.min_scalar_type(len(its))) for k_ in (nL * N, N))
+                steps, vias_ = CellTable(nL, H, W), CellTable(1, H, W)
                 for k_, (cells, places, _price) in enumerate(its, 1):        # (the dearer last; a via is a mm of track there)
-                    steps[tables._cells(cells, False)] = vias_[tables._cells(places, True)] = k_
+                    steps.put(tables._cells(cells, False), k_)
+                    vias_.put(tables._cells(places, True), k_)
                 by = np.asarray([0.0] + [price for _cells, _places, price in its])
-                more = steps, vias_, by, by / via_mm
-                dear[key] = (*more, *(() if fast is None else (HIST_A + by[steps], VHIST_A + (by / via_mm)[vias_]))), its
+                dear[key] = (steps, by, vias_, by / via_mm), its
         return dear[pays[nid]][0] if pays[nid] else None
 
-    def history_is(cells, their, places=NOTHING, theirs=0.0):
-        """THE HISTORY OF CELLS AND PLACES, what a search pays for what was fought over there: from now on it is THEIR, of the places THEIRS. It goes on
-        the tables of those who pay for ground besides at once: summed anew for each search of such a net, over all its window, it took as long as the
-        searches, on a board with two sides of a barrier and 780 nets"""
-        HIST_A[cells], VHIST_A[places] = their, theirs
-        for (steps, vias_, by, by_via, both, both_via), _its in dear.values():
-            both[cells], both_via[places] = HIST_A[cells] + by[steps[cells]], VHIST_A[places] + by_via[vias_[places]]
+    fights = [0]
 
     def fought_over(on):
         """the cells and places ON ('v', the place) dearer by one from now on"""
-        for u in on:
-            hist[u] = hist.get(u, 0.0) + 1.0
-        if fast is not None and on:
-            cells, places = [u for u in on if not isinstance(u, tuple)], [u for u in on if isinstance(u, tuple)]
-            history_is(cells, [hist[u] for u in cells], [i for _v, i in places], [hist[u] for u in places])
-
-    lent = []                                     # [the table of the board's size that `in_window` fills]
-
-    def in_window(win, theirs, who):
-        """A TABLE THAT ONE NET'S SEARCH READS, for the crate, which takes tables of the board's size and reads of them its window and a
-        cell round it (`win`): WHO of the numbers THEIRS, in that part of the one table there is. One for each net was, on a board of 15
-        million cells, some gigabytes, and as many seconds"""
-        wi0, wj0, wi1, wj1 = win
-        if not lent:
-            lent.append(np.zeros(nL * N, dtype=np.int32))
-        to, of = (a.reshape(-1, H, W)[:, max(wj0 - 1, 0):wj1 + 2, max(wi0 - 1, 0):wi1 + 2] for a in (lent[0], theirs))
-        rows = max(1, (1 << 17) // to.shape[2])      # (so many at a time: np.take copies what it is told to read and what it fills, 12 bytes a cell)
-        for li in range(nL):
-            for j in range(0, to.shape[1], rows):
-                to[li, j:j + rows] = np.take(who, of[li, j:j + rows], mode='clip')
-        return lent[0]
+        nonlocal PRICE
+        if on:
+            HIST.add([u for u in on if not isinstance(u, tuple)], 4)
+            VHIST.add([u[1] for u in on if isinstance(u, tuple)], 4)
+            fights[0] += 1
+            if 4 * fights[0] + 4 > len(PRICE):
+                PRICE = prices(2 * fights[0])
 
     off_own = {}                                  # {a net's id: the places of its vias --same-net-pad-clearance closes}
 
@@ -1550,27 +1515,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         if not len(u):
             yield
             return
-        if fast is not None:
-            was = OWN_A[u].copy(), HIST_A[u].copy()
-            OWN_A[u] = nid
-            history_is(u, was[1] + OVERLAID_PAD_COST)
-        else:
-            was = [(OWN[k], hist.get(k)) for k in u.tolist()]
-            for k, (_o, v) in zip(u.tolist(), was):
-                OWN[k], hist[k] = nid, (v or 0.0) + OVERLAID_PAD_COST
+        was = OWN.take(u), HIST.take(u)
+        OWN.put(u, nid)
+        HIST.put(u, was[1] | OVERLAID)
         try:
             yield
         finally:
-            if fast is not None:
-                OWN_A[u] = was[0]
-                history_is(u, was[1])
-            else:
-                for k, (o, v) in zip(u.tolist(), was):
-                    OWN[k] = o
-                    if v is None:
-                        del hist[k]
-                    else:
-                        hist[k] = v
+            OWN.put(u, was[0])
+            HIST.put(u, was[1])
 
     # Two routes are compared cell to cell at the track pitch (what is kept is checked as drawn, at the end), that of the larger of
     # the clearances the two keep: `t` of AT holds the reaches of two nets that keep `t.c` from one another. A via
@@ -1609,8 +1561,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         t.vs_sr = t.vs_r if vs_sa is vs_a else rims(vs_sa)
         # (how many routes reach a cell for a net that keeps t.c: a track's or a via's too near it for a track; for a via
         # there, a via's too near, a track's on any layer; the two for the floor's via)
-        t.REACH = np.zeros(nL * N, dtype=np.int16)
-        t.VNEAR, t.TNEAR, t.VNEAR_S, t.TNEAR_S = (np.zeros(N, dtype=np.int16) for _k in range(4))
+        t.REACH = CellTable(nL, H, W)
+        t.VNEAR, t.TNEAR, t.VNEAR_S, t.TNEAR_S = (CellTable(1, H, W) for _k in range(4))
     # ...and from a via of its own route the drill hole-to-hole floor alone (two of a net's barrels may touch)
     from routing_config import own_net_hole_spacing
     h2h_own = own_net_hole_spacing(config)
@@ -1651,8 +1603,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             return got
     MOVES = [(1, h, 0, 0), (-1, h, 0, 0), (W, h, 0, 0), (-W, h, 0, 0),
              (W + 1, h * SQ2, 1, W), (W - 1, h * SQ2, -1, W), (-W + 1, h * SQ2, 1, -W), (-W - 1, h * SQ2, -1, -W)]
-    LREACH, LTN, LVN = ([0] * (nL * N), [0] * N, [0] * N) if soft else (None, None, None)   # (routes' reaches, of lanes)
-    hist = {}
+    LREACH, LTN, LVN = (CellTable(k_, H, W) for k_ in (nL, 1, 1)) if soft else (None, None, None)   # (routes' reaches, of lanes)
 
     def cell(x, y):
         return (G(y) - J0) * W + (G(x) - I0)
@@ -1745,7 +1696,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     # (a place on the pour that is not in another net's reach: a leg may END on a cell closed to it
                     # -- its own pad's --, and a track's end there would stand nearer that copper than the spacing)
                     at_ = li * N + jj[ok] * W + ii[ok]
-                    its = np.asarray(OWN)[at_]
+                    its = OWN.take(at_)
                     wide_open.append(at_[(its == 0) | (its == s['nid'])].astype(np.int32))
                 for vx, vy in own_v:
                     if math.hypot(vx - x, vy - y) <= reach_ and here((vx, vy)) and any(
@@ -1816,30 +1767,15 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 if RG is not None and 0 <= idx < N and NEAR_RG[idx]:
                     for to in past(AT[0].X_VV, np.array([idx]), VF[[idx]], VF):
                         vst.update(to.tolist())
-            s['l_st'] = set(np.flatnonzero(p_t.reshape(-1)).tolist())
-            s['l_core'] = {u for u in core if 0 <= u < nL * N}
-            s['l_vst'] = {i for i in vst if 0 <= i < N}
-            s['l_tn'] = set(np.flatnonzero(p_v.reshape(-1)).tolist())
-        for u in s['l_st']:
-            LREACH[u] += sign
-        for i in s['l_tn']:
-            LTN[i] += sign
-        for i in s['l_vst']:
-            LVN[i] += sign
+            s['l_st'], s['l_tn'] = (np.flatnonzero(a).astype(np.int32) for a in (p_t, p_v))
+            s['l_core'], s['l_vst'] = _sorted_cells([u for u in core if 0 <= u < nL * N]), _sorted_cells([i for i in vst if 0 <= i < N])
+        for key, tab in (('l_st', LREACH), ('l_tn', LTN), ('l_vst', LVN)):
+            tab.add(s[key], sign)
         for key, k_ in (('l_st', SQUEEZE * LANE), ('l_core', SQUEEZE * CROSS * LANE)):
-            if fast is not None:
-                USE_A[np.fromiter(s[key], dtype=np.int64, count=len(s[key]))] += sign * k_
-            else:
-                for u in s[key]:
-                    USE[u] += sign * k_
+            USE.add(s[key], sign * k_)
         for key, k_ in (('l_vst', 2 * LANE), ('l_tn', LANE)):
-            if fast is not None:
-                if s[key]:
-                    for arr in (VUSE_A, VUSE_SA):
-                        arr[np.fromiter(s[key], dtype=np.int64, count=len(s[key]))] += sign * k_
-            else:
-                for i in s[key]:
-                    VUSE[i] += sign * k_
+            for tab in (VUSE, VUSE_S):
+                tab.add(s[key], sign * k_)
 
     # (every lane net's copper, the nets with nothing left to route among them)
     lane_of = {nid: dict(nid=nid, name=pcb.nets[nid].name,
@@ -1876,13 +1812,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                                      (np.fromiter(sorted(core_j), dtype=np.int64, count=len(core_j)), SQUEEZE * CROSS * LANE,
                                       False),
                                      (tn_j, LANE, True)):
-                if fast is not None:
-                    for arr in ((t.VUSE_A, t.VUSE_SA) if at_via else (t.USE_A,)):
-                        arr[idx_] += sign * k_
-                else:
-                    tab_ = t.VUSE if at_via else t.USE
-                    for i_ in idx_.tolist():
-                        tab_[i_] += sign * k_
+                for tab in (t.VUSE, t.VUSE_S) if at_via else (t.USE,):
+                    tab.add(idx_, sign * k_)
         return len(segs_j)
 
     n_j = price_joins(joins, +1)
@@ -1895,25 +1826,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     def shut_own(at):
         """the via sites within the drill hole-to-hole floor of the vias `at`, closed: -> what they were"""
-        u = sorted({i + o for i in at for o in own_off} - set(at))
-        u = [i for i in u if 0 <= i < N]
-        if fast is not None:
-            k = np.asarray(u, dtype=np.int64)
-            old = VOWN_A[k].copy()
-            VOWN_A[k] = -1
-            return k, old
-        old = [VOWN[i] for i in u]
-        for i in u:
-            VOWN[i] = -1
+        u = [i for i in sorted({i + o for i in at for o in own_off} - set(at)) if 0 <= i < N]
+        old = VOWN.take(u)
+        VOWN.put(u, -1)
         return u, old
 
     def open_own(shut):
-        for k, old in reversed(shut):
-            if fast is not None:
-                VOWN_A[k] = old
-            else:
-                for i, o in zip(k, old):
-                    VOWN[i] = o
+        for u, old in reversed(shut):
+            VOWN.put(u, old)
 
     # (the nets that do without the small via: their own rules ask a larger one, or a larger hole, than the least their ladder has)
     from fab_tiers import escalation_rungs
@@ -1977,15 +1897,17 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         at = sorted({i for t in its for i in own_vias(t['path'])})
         for t in its:
             lift(t, -1)
-        was, vwas = HIST_A[cells].copy(), VHIST_A[at].copy()
-        history_is(cells, KIN - 1.0, at, KIN - 1.0)
+        was, vwas = HIST.take(cells), VHIST.take(at)
+        HIST.put(cells, OWN_TAP)
+        VHIST.put(at, OWN_TAP)
         cheapest[0] = KIN - 1.0
         s['kin_vias'] = set(at)
         try:
             return search_own(s, pf, first, hold)
         finally:
             cheapest[0] = 0.0
-            history_is(cells, was, at, vwas)
+            HIST.put(cells, was)
+            VHIST.put(at, vwas)
             for t in its:
                 lift(t, +1)
 
@@ -1994,31 +1916,26 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         good and the net searched again: opened here, with no keep-out or own via's floor holding a place closed, so
         that each stays closed while it binds and nothing closes a pad again when it lets go. `first`: its first leg
         alone (search_net). `hold`: the legs of the route it has that stand"""
-        nonlocal VOWN, VOWN_A
+        nonlocal VOWN
         nid = s['nid']
         if s.get('flat'):                     # (a leg that stays on its pads' layer: no place for a via)
-            run_v = VOWN, VOWN_A
-            VOWN, VOWN_A = None, NO_VIA
+            run_v, VOWN = VOWN, NO_VIA
             try:
                 return search_net(s, pf, first, hold)
             finally:
-                VOWN, VOWN_A = run_v
+                VOWN = run_v
         if in_turn[0] and VOWN_S is not None and nid not in no_small:
             s['small'] = True                 # (in the placing every route may have the floor's via where it is cheaper)
         if s.get('small'):
-            run_v = VOWN, VOWN_A
-            VOWN, VOWN_A = VOWN_S, VOWN_SA
+            run_v, VOWN = VOWN, VOWN_S
             try:
                 return search_net(s, pf, first, hold)
             finally:
-                VOWN, VOWN_A = run_v
+                VOWN = run_v
         out = search_net(s, pf, first, hold)
         if nid in boxed_in:
             boxed_in.discard(nid)
-            for u in pad_vias.pop(nid, ()):
-                VOWN[u] = nid
-                if fast is not None:
-                    VOWN_A[u] = nid
+            VOWN.put(pad_vias.pop(nid, []), nid)
             no_way.difference_update([k for k in no_way if k[0] == nid])
             out = search_net(s, pf, first, hold)
         if VOWN_S is not None and not first and not s['full'] and nid not in no_small:
@@ -2098,7 +2015,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 out += ([None] if out else []) + leg
                 held_v |= own_vias(leg)
         with across(s['nid']), keep_off(s['nid']):
-            if tables.held:
+            if tables.held[0]:
                 # (a leg may end on a cell closed otherwise -- its own pad's, where a neighbour's reach lies over
                 # it --, never on one a keep-out closes to it: such a cell is no target)
                 left = [(tables.unshut(t), x) for t, x in left]
@@ -2197,10 +2114,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         way, more = search_leg_at(nid, pf, src, tgt, txy, win), dearer(nid)
         for i_ in own_vias(way) if way else ():
             if fast is None:
-                its = VOWN_LIST[i_] not in (0, nid)
-            elif VOWN_A is VOWN_SA:
-                v = VHIST_A[i_] + (VIA_NECK if VROOM_A is not None and VROOM_A[i_] > 0 else 0.0) + (more[3][more[1][i_]] if more else 0.0)
-                its = VOWN_RUN[i_] not in (0, nid) or (1.0 + v + SMALL) * (1.0 + pf * VUSE_SA[i_]) < (1.0 + v) * (1.0 + pf * VUSE_A[i_])
+                its = VOWN_RUN[i_] not in (0, nid)
+            elif VOWN is VOWN_S:
+                v = PRICE[VHIST[i_]] + (VIA_NECK if VROOM is not None and VROOM[i_] > 0 else 0.0) + (more[3][more[2][i_]] if more else 0.0)
+                its = VOWN_RUN[i_] not in (0, nid) or (1.0 + v + SMALL) * (1.0 + pf * VUSE_S[i_]) < (1.0 + v) * (1.0 + pf * VUSE[i_])
             else:
                 continue
             (picked.add if its else picked.discard)(i_)
@@ -2216,15 +2133,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         tick()
         more = dearer(nid)
         if fast is not None:
-            (steps, places), room_ = more[4:] if more else (HIST_A, VHIST_A), None
-            if nid in wide:
-                theirs, who, _disc, r_ = tight[wide[nid]]
-                room_ = NO_WALL, in_window(win, theirs, who), r_
-            return fast(OWN_A, VOWN_A, USE_A, VUSE_A, steps, places, INZ_A, LC_TAP if nid in tapn else LC, W, nid, h, cmin, via_mm * cmin,
-                        pf, list(src), tgt.tolist(), list(txy), [], win,
-                        room=None if ROOM_A is None else (ROOM_A, NECK, VROOM_A, VIA_NECK),
-                        tight=room_,
-                        small=(VOWN_RUN, VUSE_SA, SMALL) if VOWN_A is VOWN_SA else None, least=cheapest[0])
+            theirs, who, _disc, r_ = tight[wide[nid]] if nid in wide else (None,) * 4
+            return fast(OWN, VOWN, USE, VUSE, (HIST, VHIST, PRICE), INZ_A, LC_TAP if nid in tapn else LC, W, nid, h, cmin, via_mm * cmin,
+                        pf, list(src), tgt, list(txy), [], win, shut=tables.shut(), besides=more,
+                        room=None if ROOM is None else (ROOM, NECK, VROOM, VIA_NECK),
+                        tight=None if theirs is None else (theirs, who, r_),
+                        small=(VOWN_RUN, VUSE_S, SMALL) if VOWN is VOWN_S else None, least=cheapest[0])
 
         def hf(idx):
             j, i = divmod(idx, W)
@@ -2233,6 +2147,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 di, dj = abs(ti - i), abs(tj - j)
                 d = min(d, max(di, dj) + (SQ2 - 1) * min(di, dj))
             return d * h * cmin
+        shut_ = tables.shut()
+
+        def own_at(u, tab=OWN, its=shut_[0]):
+            return -1 if its[u] else tab[u]
         g, par, heap, tgt = {}, {}, [], set(tgt.tolist())
         for u in src:
             g[u] = 0.0
@@ -2251,14 +2169,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             lc = (LC_TAP if nid in tapn else LC)[li]
             for d, sl, o1, o2 in MOVES:
                 v = u + d
-                o = OWN[v]
+                o = own_at(v)
                 if o != 0 and o != nid and v not in tgt:
                     continue
                 if o1:
-                    a, b = OWN[u + o1], OWN[u + o2]
+                    a, b = own_at(u + o1), own_at(u + o2)
                     if (a != 0 and a != nid) or (b != 0 and b != nid):
                         continue
-                gv = gu + sl * lc * (1.0 + hist.get(v, 0.0) + (more[2][more[0][v]] if more else 0.0)) * (1.0 + pf * USE[v])
+                gv = gu + sl * lc * (1.0 + PRICE[HIST[v]] + (more[1][more[0][v]] if more else 0.0)) * (1.0 + pf * USE[v])
                 vi = idx + d
                 if not INZ[vi] or not (wi0 <= vi % W <= wi1 and wj0 <= vi // W <= wj1):
                     continue
@@ -2266,13 +2184,13 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     g[v] = gv
                     par[v] = u
                     heapq.heappush(heap, (gv + hf(vi), gv, v))
-            vo = VOWN[idx]
+            vo = own_at(idx, VOWN, shut_[1])
             if vo == 0 or vo == nid:
-                gv = gu + via_mm * cmin * (1.0 + hist.get(('v', idx), 0.0) + (more[3][more[1][idx]] if more else 0.0)) * (1.0 + pf * VUSE[idx])
+                gv = gu + via_mm * cmin * (1.0 + PRICE[VHIST[idx]] + (more[3][more[2][idx]] if more else 0.0)) * (1.0 + pf * VUSE[idx])
                 hv = hf(idx)
                 for k in routable + shut if nid in tapn else routable:
                     v = k * N + idx
-                    if k != li and gv < g.get(v, INF) and (OWN[v] == 0 or OWN[v] == nid):
+                    if k != li and gv < g.get(v, INF) and own_at(v) in (0, nid):
                         g[v] = gv
                         par[v] = u
                         heapq.heappush(heap, (gv + hv, gv, v))
@@ -2324,14 +2242,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     def charge(t, on, weights, sign):
         """what the search of a net that keeps t.c pays for the ground `on` of a route, put on its tables (+1) or taken off (-1): a
         cell SQUEEZE for each route in reach; a via 1 for each route whose track it would stand among, 2 for each via too near"""
-        if fast is None:
-            for tab_, key, k_ in ((t.USE, 'stamp', SQUEEZE), (t.VUSE, 'vstamp', 2), (t.VUSE, 'tn', 1)):
-                for u in on[key].tolist():
-                    tab_[u] += sign * k_
-            return
-        for (key, arr), k_ in zip((('stamp', t.USE_A), ('vstamp', t.VUSE_A), ('tn', t.VUSE_A), ('vstamp_s', t.VUSE_SA), ('tn_s', t.VUSE_SA)), weights):
+        for (key, tab), k_ in zip((('stamp', t.USE), ('vstamp', t.VUSE), ('tn', t.VUSE), ('vstamp_s', t.VUSE_S), ('tn_s', t.VUSE_S)),
+                                  weights if fast is not None else (SQUEEZE, 2, 1, 2, 1)):
             if k_:
-                arr[on[key]] += sign * k_
+                tab.add(on[key], sign * k_)
 
     def taken(t, ways, vat, tiny):
         """THE GROUND A ROUTE TAKES FROM A NET, the two keeping t.c from one another, {the kind (BARE): the sorted cells}: `ways` its
@@ -2388,14 +2302,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         if sign > 0:
             s['on'], s['vat'] = ground_of(s['nid'], s['path'], s.get('tiny') or ())
             s['weight'] = weight(s)
-            s['room'] = room_of(s, s['path']) if ROOM_A is not None and s['nid'] in wide else None
+            s['room'] = room_of(s, s['path']) if ROOM is not None and s['nid'] in wide else None
             c_ = np.asarray([u for u in s['path'] if u is not None], dtype=np.int64) % N
             s['box'] = (int((c_ % W).min()), int((c_ // W).min()), int((c_ % W).max()), int((c_ // W).max()))
         if s.get('room') is not None:
             hold_room(s['room'], sign)
         for t, on in zip(AT, s['on']):
-            for key, arr in (('stamp', t.REACH), ('vstamp', t.VNEAR), ('tn', t.TNEAR), ('vstamp_s', t.VNEAR_S), ('tn_s', t.TNEAR_S)):
-                arr[on[key]] += sign
+            for key, tab in (('stamp', t.REACH), ('vstamp', t.VNEAR), ('tn', t.TNEAR), ('vstamp_s', t.VNEAR_S), ('tn_s', t.TNEAR_S)):
+                tab.add(on[key], sign)
             charge(t, on, s.get('weight') or (), sign)
         if sign < 0:
             s['on'], s['vat'] = BARE, set()
@@ -2440,7 +2354,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         for way, tiny in ways.get(s['nid'], ()) if not s.get('tap') and 'flat' not in s else ():
             at = own_vias(way)
             on = np.asarray([u for u in way if u % N not in at and u not in s['mine']], dtype=np.int64)
-            if not (len(on) and t.REACH[on].any()) and not any(
+            if not t.REACH.any(on) and not any(
                     t.VNEAR_S[i] or t.TNEAR_S[i] if i in tiny else t.VNEAR[i] or t.TNEAR[i] for i in at):
                 out.append(way)
                 s['tiny'] = set(s.get('tiny') or ()) | tiny
@@ -2483,9 +2397,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         if (s.get('line') or (None,))[0] is not s['path']:
             s['line'] = s['path'], np.asarray([u for u in (s['path'] or ())[1:] if u is not None], dtype=np.int64)
         U = s['line'][1]
-        U = U[t.REACH[U] >= 2]
+        U = U[t.REACH.take(U) >= 2]
         if len(U) and len(its):
-            U = U[t.REACH[U] - sum(among(U, o['on'][k]['stamp']) for o in its) >= 2]
+            U = U[t.REACH.take(U) - sum(among(U, o['on'][k]['stamp']) for o in its) >= 2]
         out = [u for u in U.tolist() if u not in mine]
         for i in s.get('vat', ()):
             near_v, near_t, kv_, kt_ = (t.VNEAR_S, t.TNEAR_S, 'vstamp_s', 'tn_s') if i in tiny else (t.VNEAR, t.TNEAR, 'vstamp', 'tn')
@@ -2495,12 +2409,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 out.append(('v', i))
         if soft and lanes_too and s['path']:
             mine_l = lane_of.get(s['nid']) or {}
-            l_st, l_tn, l_vst = mine_l.get('l_st', ()), mine_l.get('l_tn', ()), mine_l.get('l_vst', ())
+            l_st, l_tn, l_vst = (mine_l.get(key, NOTHING) for key in ('l_st', 'l_tn', 'l_vst'))
             got = set(out)
-            out += [u for u in s['path'][1:] if u is not None and LREACH[u] and u not in mine and u not in got
-                    and LREACH[u] - (u in l_st) >= 1]
+            out += [u for u in s['path'][1:] if u is not None and u not in mine and u not in got and LREACH[u] - _holds(l_st, u) >= 1]
             out += [('v', i) for i in s.get('vat', ()) if ('v', i) not in got
-                    and (LTN[i] - (i in l_tn) >= 1 or LVN[i] - (i in l_vst) >= 1)]
+                    and (LTN[i] - _holds(l_tn, i) >= 1 or LVN[i] - _holds(l_vst, i) >= 1)]
         return out
 
     def moment(what, on=(), **said):
@@ -2738,15 +2651,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     def dear_at(nid, P):
         """of the cells `P`, where a step of the net costs NECK more (search_leg_at), its own route lifted"""
-        out = ROOM_A[P] > 0
+        out = ROOM.take(P) > 0
         if nid in wide:
             theirs, who, disc, _r = tight[wide[nid]]
             li, j, i = P // N, P % N // W, P % W
-            own_, k_ = who[theirs[li, j, i]], disc.shape[1] // 2
+            own_, k_ = who[theirs.take(P)], disc.shape[1] // 2
             dj, di = np.nonzero(disc[0])
-            at = li[:, None], np.clip(j[:, None] + dj - k_, 0, H - 1), np.clip(i[:, None] + di - k_, 0, W - 1)
-            out |= ((own_ != 0) & (own_ != nid)) | ((USE_A.reshape(nL, H, W)[at] > 0) |
-                                                                     (ROOM_A.reshape(nL, H, W)[at] > 0)).any(axis=1)
+            at = (li[:, None] * N + np.clip(j[:, None] + dj - k_, 0, H - 1) * W + np.clip(i[:, None] + di - k_, 0, W - 1))
+            out |= ((own_ != 0) & (own_ != nid)) | ((USE.take(at.reshape(-1)) > 0) | (ROOM.take(at.reshape(-1)) > 0)).reshape(at.shape).any(axis=1)
         return out
 
     def price_of(nid, path):
@@ -2756,7 +2668,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             P = np.asarray(leg, dtype=np.int64)
             d, to = np.abs(np.diff(P)), P[1:]
             at_via = d % N == 0
-            c += (via_mm * cmin * (1.0 + VIA_NECK * (VROOM_A[to[at_via] % N] > 0))).sum()
+            c += (via_mm * cmin * (1.0 + VIA_NECK * (VROOM.take(to[at_via] % N) > 0))).sum()
             to, d = to[~at_via], d[~at_via]
             c += (np.where((d == 1) | (d == W), h, h * SQ2) * np.asarray(LC)[to // N] * (1.0 + NECK * dear_at(nid, to))).sum()
         return float(c)
@@ -2775,7 +2687,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 was = s['path'], s['full'], s.get('tiny')
                 with own_free(s['nid']):
                     hold = [leg for leg in _legs(s['path']) if not dear_at(s['nid'], np.asarray(leg, dtype=np.int64)).any()
-                            and not any(VROOM_A[i] > 0 for i in own_vias(leg))]
+                            and not any(VROOM[i] > 0 for i in own_vias(leg))]
                     if len(hold) < len(_legs(s['path'])):
                         s['path'] = search(s, WALL, hold=hold)
                         better = s['path'] and s['full'] and price_of(s['nid'], s['path']) < price_of(s['nid'], was[0]) - 1e-6
@@ -3046,7 +2958,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         trees = [s for s in starts if yields(s)]
         # (...BUT A SUPPLY'S IS FOUND BEFORE ANY OTHER, as if alone, and holds its room from then on: at its turn the legs
         # that still have it stand, and the rest is found again)
-        for s in trees if ROOM_A is not None else ():
+        for s in trees if ROOM is not None else ():
             if s['nid'] in wide:
                 s['first'] = search(s, 0.0)
                 if s['first']:
@@ -3056,7 +2968,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         negotiate(sorted((s for s in starts if not yields(s)), key=lambda s: (-rank_of(s), s['nid'] not in wide)))
         upto(progress, 0.85, within=True)
         place(trees)
-        if ROOM_A is not None:
+        if ROOM is not None:
             tell(0, 0, 'Planning the nets together: room for the supplies...')
             make_room()
     else:
@@ -3185,7 +3097,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     # ---- what is kept (keep)
     if dbg is not None:
-        dbg.update(N=N, W=W, H=H, I0=I0, J0=J0, h=h, layers=layers, OWN=AT[0].OWN, VOWN=AT[0].VOWN, hist=dict(hist),
+        dbg.update(N=N, W=W, H=H, I0=I0, J0=J0, h=h, layers=layers, OWN=AT[0].OWN.take(np.arange(nL * N)), VOWN=AT[0].VOWN.take(np.arange(N)),
                    nets=[dict(nid=s['nid'], name=s['name'], path=list(s['path'] or ()), full=s['full'],
                               shared=shared(s) if s['path'] else [], src=list(s['src']),
                               tparts=[t.tolist() for t, _x in s['tparts']]) for s in starts])
@@ -3199,11 +3111,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
            planned=rep['planned'], part=len(rep['part']), rounds=rep['rounds'], pads=rep['taps']['asked'], pads_kept=rep['taps']['kept'])
     if fast is not None:
         grid_router.plan_search_over()
-        # (its tables go now, 30 to 60 bytes a cell of the board: the functions here know one another, so they went only when Python's collector next came round, and the maps built
-        # after the plan stood beside them)
-        OWN = VOWN = VOWN_LIST = OWN_A = VOWN_A = VOWN_S = VOWN_SA = VOWN_RUN = USE_A = VUSE_A = VUSE_SA = tight = None
-        HIST_A = VHIST_A = ROOM_A = VROOM_A = NO_WALL = NO_VIA = INZ = INZ_A = None
-        for held_ in (lent, dear, held, *(vars(t) for t in AT)):
+        # (its tables go now: the functions here know one another, so they went only when Python's collector next came round, and the maps built after the plan stood beside them)
+        OWN = VOWN = VOWN_S = VOWN_RUN = USE = VUSE = VUSE_S = tight = HIST = VHIST = ROOM = VROOM = NO_VIA = INZ = INZ_A = LREACH = LTN = LVN = None
+        for held_ in (dear, held, *(vars(t) for t in AT)):
             held_.clear()
         give_back()
     return routes, rep

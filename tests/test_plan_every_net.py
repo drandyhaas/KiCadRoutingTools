@@ -179,7 +179,7 @@ def main():
         search = grid_router.plan_search
 
         def spy(*a, **k):
-            asked.append((a[9], len(a[16])))                              # (the net, the points its estimate is made to)
+            asked.append((a[8], len(a[15])))                              # (the net, the points its estimate is made to)
             return search(*a, **k)
         grid_router.plan_search = spy
         try:

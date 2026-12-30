@@ -13,6 +13,7 @@
 //! one exported list is sorted by its caller).
 
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
 const SHIFT: i32 = 6;
 const SIDE: i32 = 1 << SHIFT;
@@ -38,7 +39,8 @@ fn split(gx: i32, gy: i32) -> (u64, usize) {
 pub struct CountGrid {
     index: FxHashMap<u64, u32>,
     keys: Vec<u64>,
-    tiles: Vec<Box<[u16; CELLS]>>,
+    /// (a copy of the grid shares them: each is copied when the one or the other first writes to it)
+    tiles: Vec<Arc<[u16; CELLS]>>,
     nonzero: Vec<u32>,
     len: usize,
     /// Some count has reached SATURATED (it never leaves, so this never
@@ -89,7 +91,7 @@ impl CountGrid {
             return i;
         }
         let i = self.tiles.len() as u32;
-        self.tiles.push(Box::new([0u16; CELLS]));
+        self.tiles.push(Arc::new([0u16; CELLS]));
         self.keys.push(tkey);
         self.nonzero.push(0);
         self.index.insert(tkey, i);
@@ -119,7 +121,7 @@ impl CountGrid {
     pub fn add(&mut self, gx: i32, gy: i32, n: u16) -> bool {
         let (tkey, off) = split(gx, gy);
         let i = self.find_or_alloc(tkey);
-        let c = &mut self.tiles[i][off];
+        let c = &mut Arc::make_mut(&mut self.tiles[i])[off];
         let old = *c;
         let new = old.saturating_add(n);
         *c = new;
@@ -150,7 +152,7 @@ impl CountGrid {
             Some(i) => i,
             None => return false,
         };
-        let c = &mut self.tiles[i][off];
+        let c = &mut Arc::make_mut(&mut self.tiles[i])[off];
         match *c {
             0 => false,
             1 => {
@@ -178,7 +180,7 @@ impl CountGrid {
             Some(i) => i,
             None => return false,
         };
-        let c = &mut self.tiles[i][off];
+        let c = &mut Arc::make_mut(&mut self.tiles[i])[off];
         if *c == 0 || *c == SATURATED {
             false
         } else if *c > n {
@@ -201,7 +203,7 @@ impl CountGrid {
             let (tkey, off) = split(gx, gy);
             let i = self.find_or_alloc(tkey);
             let (mut fresh, mut full) = (0u16, false);
-            for c in &mut self.tiles[i][off..=off + (end - gy) as usize] {
+            for c in &mut Arc::make_mut(&mut self.tiles[i])[off..=off + (end - gy) as usize] {
                 fresh += (*c == 0) as u16;
                 *c = c.saturating_add(1);
                 full |= *c == SATURATED;
@@ -226,7 +228,7 @@ impl CountGrid {
             let (tkey, off) = split(gx, gy);
             if let Some(i) = self.find_mut(tkey) {
                 let mut bits = 0u64;
-                for (k, c) in self.tiles[i][off..=off + (end - gy) as usize].iter_mut().enumerate() {
+                for (k, c) in Arc::make_mut(&mut self.tiles[i])[off..=off + (end - gy) as usize].iter_mut().enumerate() {
                     bits |= ((*c == 1) as u64) << k;
                     *c -= (*c != 0 && *c != SATURATED) as u16;
                 }
@@ -481,5 +483,21 @@ mod tests {
         assert!(g.dec(i32::MAX, i32::MAX));
         assert!(!g.contains(i32::MAX, i32::MAX));
         assert!(g.contains(i32::MIN, i32::MIN));
+    }
+
+    /// A copy shares the tiles until the one or the other writes: what is written to either is not in the other
+    #[test]
+    fn a_copy_is_its_own() {
+        let mut grid = CountGrid::default();
+        (0..300).for_each(|k| grid.inc_span(k, -k, 40));
+        let was: Vec<_> = { let mut v: Vec<_> = grid.iter().collect(); v.sort_unstable(); v };
+        let mut copy = grid.clone();
+        (0..300).step_by(3).for_each(|k| copy.inc_span(k, -k, 40));
+        copy.dec(5, 5);
+        let now: Vec<_> = { let mut v: Vec<_> = grid.iter().collect(); v.sort_unstable(); v };
+        assert_eq!(was, now);
+        assert_eq!((copy.get(0, 0), grid.get(0, 0), copy.get(5, 5), grid.get(5, 5)), (2, 1, 0, 1));
+        grid.dec(7, 7);
+        assert_eq!((copy.get(7, 7), grid.get(7, 7)), (1, 0));
     }
 }

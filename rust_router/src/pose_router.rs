@@ -4,122 +4,130 @@
 //! Uses Dubins path length as heuristic for better orientation-aware routing.
 
 use pyo3::prelude::*;
-use rustc_hash::FxHashMap;
-use std::collections::BinaryHeap;
+use crate::open_set::OpenSet;
 
 use crate::dubins::DubinsCalculator;
 use crate::obstacle_map::GridObstacleMap;
-use crate::types::{PoseState, PoseOpenEntry, SearchSink, NullSink, FrontierSink, DIRECTIONS, ORTHO_COST, DIAG_COST};
+use crate::types::{PoseState, SearchSink, NullSink, FrontierSink, DIRECTIONS, ORTHO_COST, DIAG_COST};
 
-/// The `closed` flag lives in the top bit of `PoseNodeState.parent` (S1-A):
-/// pose keys are at most 49 bits, so bit 63 can never be part of a real parent
-/// key. Folding the flag into the node record deletes the separate closed
-/// FxHashSet (one hash lookup + insert per expansion).
-const CLOSED_BIT: u64 = 1 << 63;
-const PARENT_MASK: u64 = !CLOSED_BIT;
-
-/// Sentinel `parent` for the source pose (which has no parent), preserving the
-/// old `parents.get -> None` / reconstruct-terminates semantics after the seven
-/// parallel per-pose FxHashMaps were folded into one map keyed once.
-/// Must fit in PARENT_MASK.
-const NO_PARENT: u64 = u64::MAX & PARENT_MASK;
-
-/// Per-explored-pose A* state. Replaces the seven parallel `FxHashMap<u64, _>`
-/// (g_costs / parents / steps_from_source / straight_steps_remaining /
-/// straight_steps_taken / cumulative_turn_1 / cumulative_turn_2) that each stored
-/// and hashed the SAME pose key. One map keyed ONCE cuts key duplication +
-/// per-map hashing and improves cache locality (mirrors router.rs's NodeMap for
-/// the single-ended grid A*; dominant on boxed-in searches toward --max-iterations).
+/// ONE NODE A POSE: its cost, the node it was reached from, whether it is closed, and what the straight and turn rules count
 #[derive(Clone, Copy)]
-struct PoseNodeState {
+struct PoseNode {
+    key: [u32; 2],  // the pose's key, high and low half (so that a node is 28 bytes)
     g: i32,
-    parent: u64,             // NO_PARENT for the source pose
-    steps: i32,              // steps_from_source
-    straight_remaining: i32, // straight_steps_remaining
-    straight_taken: i32,     // straight_steps_taken
-    turn_1: i32,             // cumulative_turn_1
-    turn_2: i32,             // cumulative_turn_2
+    parent: u32,    // bit 31: closed; the rest: the number of the node it was reached from, NO_NODE for the source
+    steps: i32,     // steps_from_source
+    taken: u16,     // straight_steps_taken (asked whether it is at least a few: it stops at the top)
+    remaining: u16, // straight_steps_remaining
+    turn_1: i8,     // cumulative_turn_1, cumulative_turn_2: set back every hundred steps
+    turn_2: i8,
 }
 
-impl Default for PoseNodeState {
-    fn default() -> Self {
-        Self { g: i32::MAX, parent: NO_PARENT, steps: 0, straight_remaining: 0, straight_taken: 0, turn_1: 0, turn_2: 0 }
+const CLOSED: u32 = 1 << 31;
+const NO_NODE: u32 = CLOSED - 1;
+const CHUNK: usize = 1 << 14;
+const NEW_NODE: PoseNode = PoseNode { key: [0; 2], g: i32::MAX, parent: NO_NODE, steps: 0, taken: 0, remaining: 0, turn_1: 0, turn_2: 0 };
+
+/// THE POSES OF ONE SEARCH: each a node with a number, in blocks that never move, and a table of the numbers by the pose's key. (A
+/// search of some million poses on a board of twelve layers held two gigabytes as a hash map of 48-byte entries that doubles by copying)
+struct PoseNodes {
+    chunks: Vec<Box<[PoseNode]>>,
+    len: u32,
+    table: Vec<u32>, // a node's number plus one; 0: none
+    bits: u32,
+}
+
+impl PoseNodes {
+    fn new() -> Self {
+        Self { chunks: Vec::new(), len: 0, table: vec![0; 1 << 12], bits: 12 }
     }
-}
-
-/// Thin wrapper centralizing the per-pose accessors so every call site is an
-/// unambiguous method and the NO_PARENT / via-relax field-preservation rules live
-/// in one place. All methods are trivial and inline to the same code the parallel
-/// maps emitted.
-#[derive(Default)]
-struct PoseNodeMap {
-    m: FxHashMap<u64, PoseNodeState>,
-}
-
-impl PoseNodeMap {
-    /// Best-known g for a pose, or i32::MAX if unexplored (old:
-    /// `g_costs.get(&key).copied().unwrap_or(i32::MAX)`).
     #[inline]
-    fn g(&self, key: u64) -> i32 {
-        self.m.get(&key).map_or(i32::MAX, |n| n.g)
+    fn at(&self, i: u32) -> &PoseNode {
+        &self.chunks[i as usize / CHUNK][i as usize % CHUNK]
     }
-    /// Constraint state for the popped current pose, all defaulting to 0 when
-    /// absent (old: five separate `.get(&key).copied().unwrap_or(0)`).
-    /// Returns (steps, straight_remaining, straight_taken, turn_1, turn_2).
     #[inline]
-    fn constraints(&self, key: u64) -> (i32, i32, i32, i32, i32) {
-        match self.m.get(&key) {
-            Some(n) => (n.steps, n.straight_remaining, n.straight_taken, n.turn_1, n.turn_2),
-            None => (0, 0, 0, 0, 0),
+    fn at_mut(&mut self, i: u32) -> &mut PoseNode {
+        &mut self.chunks[i as usize / CHUNK][i as usize % CHUNK]
+    }
+    #[inline]
+    fn spot(key: u64, bits: u32) -> usize {
+        (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - bits)) as usize
+    }
+    /// the node of the pose, or the place in the table where it would stand
+    #[inline]
+    fn find(&self, key: u64) -> Result<u32, usize> {
+        let half = [(key >> 32) as u32, key as u32];
+        let (mut k, mask) = (Self::spot(key, self.bits), self.table.len() - 1);
+        loop {
+            match self.table[k] {
+                0 => return Err(k),
+                n if self.at(n - 1).key == half => return Ok(n - 1),
+                _ => k = (k + 1) & mask,
+            }
         }
     }
-    /// The pose's parent, or None for a source / undiscovered pose (matches the
-    /// old `parents.get(&key).copied()` used by reconstruct_pose_path).
-    #[inline]
-    fn parent(&self, key: u64) -> Option<u64> {
-        self.m.get(&key).and_then(|n| {
-            let p = n.parent & PARENT_MASK;
-            if p != NO_PARENT { Some(p) } else { None }
-        })
+    /// ...made anew where there is none
+    fn add(&mut self, key: u64, k: usize) -> u32 {
+        let i = self.len;
+        if i as usize == self.chunks.len() * CHUNK {
+            self.chunks.push(vec![NEW_NODE; CHUNK].into_boxed_slice());
+        }
+        self.at_mut(i).key = [(key >> 32) as u32, key as u32];
+        self.len += 1;
+        self.table[k] = i + 1;
+        if self.len as usize * 3 > self.table.len() * 2 {
+            let bits = self.bits + 1;
+            self.table = Vec::new(); // (the old one goes first: every node knows its key)
+            let (mut table, mask) = (vec![0u32; 1 << bits], (1usize << bits) - 1);
+            for n in 0..self.len {
+                let [hi, lo] = self.at(n).key;
+                let mut k = Self::spot((hi as u64) << 32 | lo as u64, bits);
+                while table[k] != 0 {
+                    k = (k + 1) & mask;
+                }
+                table[k] = n + 1;
+            }
+            (self.table, self.bits) = (table, bits);
+        }
+        i
     }
-    /// Matches the old `closed.contains(&key)` (S1-A: closed folded into node).
+    /// Best-known g for a pose and whether it is closed; i32::MAX if unexplored
     #[inline]
-    fn is_closed(&self, key: u64) -> bool {
-        self.m.get(&key).map_or(false, |n| n.parent & CLOSED_BIT != 0)
-    }
-    /// Matches the old `closed.insert(key)`. Only ever called on a popped pose,
-    /// which is always present in the map (every push relaxes/sources it first).
-    #[inline]
-    fn set_closed(&mut self, key: u64) {
-        if let Some(n) = self.m.get_mut(&key) {
-            n.parent |= CLOSED_BIT;
+    fn known(&self, found: &Result<u32, usize>) -> (i32, bool) {
+        match found {
+            Ok(i) => { let n = self.at(*i); (n.g, n.parent & CLOSED != 0) }
+            Err(_) => (i32::MAX, false),
         }
     }
-    /// Source pose: g=0, all constraints 0, no parent (old: g_costs + the five
-    /// constraint maps inserted 0; parents NOT inserted).
     #[inline]
-    fn set_source(&mut self, key: u64) {
-        self.m.insert(key, PoseNodeState { g: 0, parent: NO_PARENT, steps: 0, straight_remaining: 0, straight_taken: 0, turn_1: 0, turn_2: 0 });
+    fn close(&mut self, i: u32) {
+        self.at_mut(i).parent |= CLOSED;
     }
-    /// Relaxed by a move or turn: all seven fields written together (old: seven
-    /// parallel inserts).
+    /// Relaxed by a move or turn: all fields written together
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    fn relax_move(&mut self, key: u64, g: i32, parent: u64, steps: i32, straight_remaining: i32, straight_taken: i32, turn_1: i32, turn_2: i32) {
-        self.m.insert(key, PoseNodeState { g, parent, steps, straight_remaining, straight_taken, turn_1, turn_2 });
+    fn relax_move(&mut self, key: u64, found: Result<u32, usize>, g: i32, parent: u32, steps: i32, remaining: i32, taken: u16, turn_1: i32, turn_2: i32) -> u32 {
+        let i = found.unwrap_or_else(|k| self.add(key, k));
+        let n = self.at_mut(i);
+        (n.g, n.parent, n.steps, n.remaining, n.taken, n.turn_1, n.turn_2) = (g, parent, steps, remaining as u16, taken, turn_1 as i8, turn_2 as i8);
+        i
     }
-    /// Relaxed by a via: g/parent/steps/straight_remaining written; straight_taken
-    /// and both turn counters are LEFT UNTOUCHED. The old code never re-inserted
-    /// those three on a via, so a pre-existing pose keeps its prior values and a
-    /// fresh one reads back the 0 default -- reproduced here via the entry default.
+    /// Relaxed by a via: straight_taken and both turn counters are LEFT UNTOUCHED: a pose met before keeps its values, a new one has 0
     #[inline]
-    fn relax_via(&mut self, key: u64, g: i32, parent: u64, steps: i32, straight_remaining: i32) {
-        let e = self.m.entry(key).or_insert_with(PoseNodeState::default);
-        e.g = g;
-        e.parent = parent;
-        e.steps = steps;
-        e.straight_remaining = straight_remaining;
+    fn relax_via(&mut self, key: u64, found: Result<u32, usize>, g: i32, parent: u32, steps: i32, remaining: i32) -> u32 {
+        let i = found.unwrap_or_else(|k| self.add(key, k));
+        let n = self.at_mut(i);
+        (n.g, n.parent, n.steps, n.remaining) = (g, parent, steps, remaining as u16);
+        i
     }
+}
+
+/// a pose from its key: 19 bits x, 19 bits y, 3 bits theta, 8 bits layer
+#[inline]
+fn pose_of(key: [u32; 2]) -> PoseState {
+    let k = (key[0] as u64) << 32 | key[1] as u64;
+    let wide = |v: i32| if v & 0x40000 != 0 { v | !0x7FFFF_i32 } else { v };
+    PoseState::new(wide(((k >> 30) & 0x7FFFF) as i32), wide(((k >> 11) & 0x7FFFF) as i32), ((k >> 8) & 0x7) as u8, (k & 0xFF) as u8)
 }
 
 /// Pose-based A* Router with Dubins heuristic
@@ -323,38 +331,34 @@ impl PoseRouter {
         let goal = PoseState::new(tgt_x, tgt_y, tgt_theta_idx, tgt_layer);
         let goal_key = goal.as_key();
 
-        let mut open_set = BinaryHeap::new();
-        // One map per pose (g/parent/steps + the four straight/turn constraint
-        // counters), keyed and hashed ONCE -- see PoseNodeMap.
-        let mut nodes = PoseNodeMap::default();
+        let mut open_set = OpenSet::new();
+        let mut nodes = PoseNodes::new();
         let mut counter: u32 = 0;
 
         // Initialize with start pose
         let start_key = start.as_key();
         let h = self.dubins_heuristic(&dubins, &start, &goal);
-        open_set.push(PoseOpenEntry {
-            f_score: h,
-            g_score: 0,
-            state: start,
-            counter,
-        });
+        let found = nodes.find(start_key);
+        let node = nodes.relax_move(start_key, found, 0, NO_NODE, 0, 0, 0, 0, 0);
+        open_set.push(h, counter, 0, node);
         counter += 1;
         sink.on_push();
-        nodes.set_source(start_key);
 
         let mut iterations: u32 = 0;
+        // (a bit for each layer: KiCad has 32 at the most)
+        let every = if obstacles.num_layers < 32 { (1u32 << obstacles.num_layers) - 1 } else { u32::MAX };
 
-        while let Some(current_entry) = open_set.pop() {
+        while let Some((_f, g, current_i)) = open_set.pop() {
             if iterations >= max_iterations {
                 break;
             }
             iterations += 1;
 
-            let current = current_entry.state;
+            let on = *nodes.at(current_i);
+            let current = pose_of(on.key);
             let current_key = current.as_key();
-            let g = current_entry.g_score;
 
-            if nodes.is_closed(current_key) {
+            if on.parent & CLOSED != 0 {
                 sink.on_duplicate_skip();
                 continue;
             }
@@ -362,16 +366,16 @@ impl PoseRouter {
 
             // Goal check: position AND orientation must match
             if current_key == goal_key {
-                let path = self.reconstruct_pose_path(&nodes, current_key);
+                let path = self.reconstruct_pose_path(&nodes, current_i);
                 let gnd_via_dirs = self.compute_gnd_via_directions(obstacles, &path);
                 return (Some(path), iterations, gnd_via_dirs);
             }
 
-            nodes.set_closed(current_key);
+            nodes.close(current_i);
 
             // Get current constraint state
             let (current_steps, current_straight_remaining, current_straight_taken,
-                 current_turn_1, current_turn_2) = nodes.constraints(current_key);
+                 current_turn_1, current_turn_2) = (on.steps, on.remaining as i32, on.taken as i32, on.turn_1 as i32, on.turn_2 as i32);
 
             // G2: a forbidden source layer allows neither moves nor turns.
             // S6-style hoist: this test was repeated inside each branch below.
@@ -391,7 +395,9 @@ impl PoseRouter {
                     let neighbor = PoseState::new(nx, ny, current.theta_idx, current.layer);
                     let neighbor_key = neighbor.as_key();
 
-                    if !nodes.is_closed(neighbor_key) {
+                    let found = nodes.find(neighbor_key);
+                    let (known_g, closed) = nodes.known(&found);
+                    if !closed {
                         let move_cost = ((if dx != 0 && dy != 0 { DIAG_COST } else { ORTHO_COST }) as i64 * self.layer_cost_or_default(current.layer as usize) as i64 / 1000) as i32  // layer-cost scaled (issue #193; default 1.0x)
                             + self.direction_penalty(dx, dy, current.layer as usize);
                         let proximity_cost = obstacles.get_stub_proximity_cost(nx, ny)
@@ -404,22 +410,17 @@ impl PoseRouter {
                         let new_g = g + (move_cost + proximity_cost - attraction_bonus)
                             .max(move_cost / 10);
 
-                        if new_g < nodes.g(neighbor_key) {
+                        if new_g < known_g {
                             // Update constraint tracking for straight move;
                             // reset counters at their respective intervals
                             // (no turn delta for a straight move)
                             let new_steps = current_steps + 1;
                             let new_turn_1 = if new_steps % 100 == 0 { 0 } else { current_turn_1 };
                             let new_turn_2 = if new_steps % 100 == 50 { 0 } else { current_turn_2 };
-                            nodes.relax_move(neighbor_key, new_g, current_key, new_steps,
-                                (current_straight_remaining - 1).max(0), current_straight_taken + 1, new_turn_1, new_turn_2);
+                            let node = nodes.relax_move(neighbor_key, found, new_g, current_i, new_steps,
+                                (current_straight_remaining - 1).max(0), on.taken.saturating_add(1), new_turn_1, new_turn_2);
                             let h = self.dubins_heuristic(&dubins, &neighbor, &goal);
-                            open_set.push(PoseOpenEntry {
-                                f_score: new_g + h,
-                                g_score: new_g,
-                                state: neighbor,
-                                counter,
-                            });
+                            open_set.push(new_g + h, counter, new_g, node);
                             counter += 1;
                             sink.on_push();
                         }
@@ -458,7 +459,9 @@ impl PoseRouter {
                     let neighbor = PoseState::new(nx, ny, new_theta, current.layer);
                     let neighbor_key = neighbor.as_key();
 
-                    if !nodes.is_closed(neighbor_key) {
+                    let found = nodes.find(neighbor_key);
+                    let (known_g, closed) = nodes.known(&found);
+                    if !closed {
                         // Cost = movement + turn arc cost
                         let move_cost = ((if dx != 0 && dy != 0 { DIAG_COST } else { ORTHO_COST }) as i64 * self.layer_cost_or_default(current.layer as usize) as i64 / 1000) as i32  // layer-cost scaled (issue #193; default 1.0x)
                             + self.direction_penalty(dx, dy, current.layer as usize);
@@ -470,19 +473,14 @@ impl PoseRouter {
                         let new_g = g + (move_cost + self.turn_cost + proximity_cost
                             - attraction_bonus).max(move_cost / 10);
 
-                        if new_g < nodes.g(neighbor_key) {
+                        if new_g < known_g {
                             // After a turn, require min_radius_grid straight steps
                             // before the next turn; reset taken to 1 (first step in
                             // the new direction).
-                            nodes.relax_move(neighbor_key, new_g, current_key, new_steps,
+                            let node = nodes.relax_move(neighbor_key, found, new_g, current_i, new_steps,
                                 self.min_radius_grid.ceil() as i32, 1, new_turn_1, new_turn_2);
                             let h = self.dubins_heuristic(&dubins, &neighbor, &goal);
-                            open_set.push(PoseOpenEntry {
-                                f_score: new_g + h,
-                                g_score: new_g,
-                                state: neighbor,
-                                counter,
-                            });
+                            open_set.push(new_g + h, counter, new_g, node);
                             counter += 1;
                             sink.on_push();
                         }
@@ -506,11 +504,7 @@ impl PoseRouter {
 
             // Track via blocking for all layers
             if !via_positions_clear {
-                for layer in 0..obstacles.num_layers as u8 {
-                    if layer != current.layer {
-                        sink.on_blocked(current.gx, current.gy, layer);
-                    }
-                }
+                sink.on_blocked_layers(current.gx, current.gy, every & !(1 << current.layer));
             }
 
             // For diff pairs, also check the perpendicular offset positions where P/N vias will go
@@ -530,13 +524,11 @@ impl PoseRouter {
                     if p_blocked || n_blocked {
                         via_positions_clear = false;
                         // Track the blocked via offset positions on all layers
-                        for layer in 0..obstacles.num_layers as u8 {
-                            if p_blocked {
-                                sink.on_blocked(p_via_x, p_via_y, layer);
-                            }
-                            if n_blocked {
-                                sink.on_blocked(n_via_x, n_via_y, layer);
-                            }
+                        if p_blocked {
+                            sink.on_blocked_layers(p_via_x, p_via_y, every);
+                        }
+                        if n_blocked {
+                            sink.on_blocked_layers(n_via_x, n_via_y, every);
                         }
                     }
 
@@ -549,10 +541,8 @@ impl PoseRouter {
                         if !ahead_clear && !behind_clear {
                             // Both ahead and behind blocked - can't place GND vias here
                             via_positions_clear = false;
-                            for layer in 0..obstacles.num_layers as u8 {
-                                for &(sx, sy) in &sites {
-                                    sink.on_blocked(sx, sy, layer);
-                                }
+                            for &(sx, sy) in &sites {
+                                sink.on_blocked_layers(sx, sy, every);
                             }
                         }
                     }
@@ -586,7 +576,9 @@ impl PoseRouter {
                     let neighbor = PoseState::new(current.gx, current.gy, current.theta_idx, layer);
                     let neighbor_key = neighbor.as_key();
 
-                    if !nodes.is_closed(neighbor_key) {
+                    let found = nodes.find(neighbor_key);
+                    let (known_g, closed) = nodes.known(&found);
+                    if !closed {
                         let proximity_penalty = (stub_prox_at_via
                             + obstacles.get_layer_proximity_cost(current.gx, current.gy, layer as usize))
                             * self.via_proximity_cost;
@@ -595,18 +587,13 @@ impl PoseRouter {
                             - self.layer_cost_or_default(current.layer as usize);
                         let new_g = g + (self.via_cost + layer_transition).max(0) + proximity_penalty;
 
-                        if new_g < nodes.g(neighbor_key) {
+                        if new_g < known_g {
                             // Via doesn't count as a step, but sets the straight
                             // requirement. straight_taken/turn counters are
                             // intentionally left untouched.
-                            nodes.relax_via(neighbor_key, new_g, current_key, current_steps, self.straight_after_via);
+                            let node = nodes.relax_via(neighbor_key, found, new_g, current_i, current_steps, self.straight_after_via);
                             let h = self.dubins_heuristic(&dubins, &neighbor, &goal);
-                            open_set.push(PoseOpenEntry {
-                                f_score: new_g + h,
-                                g_score: new_g,
-                                state: neighbor,
-                                counter,
-                            });
+                            open_set.push(new_g + h, counter, new_g, node);
                             counter += 1;
                             sink.on_push();
                         }
@@ -686,30 +673,15 @@ impl PoseRouter {
         directions
     }
 
-    /// Reconstruct path by walking parent links back to the source (whose parent
-    /// is NO_PARENT -> None -> loop terminates).
-    fn reconstruct_pose_path(&self, nodes: &PoseNodeMap, goal_key: u64) -> Vec<(i32, i32, u8, u8)> {
-        let mut path = Vec::new();
-        let mut current_key = goal_key;
-
-        loop {
-            // Unpack key: 19 bits x, 19 bits y, 3 bits theta, 8 bits layer
-            let l = (current_key & 0xFF) as u8;
-            let t = ((current_key >> 8) & 0x7) as u8;
-            let y = ((current_key >> 11) & 0x7FFFF) as i32;
-            let x = ((current_key >> 30) & 0x7FFFF) as i32;
-            // Sign extension for negative coordinates
-            let x = if x & 0x40000 != 0 { x | !0x7FFFF_i32 } else { x };
-            let y = if y & 0x40000 != 0 { y | !0x7FFFF_i32 } else { y };
-
-            path.push((x, y, t, l));
-
-            match nodes.parent(current_key) {
-                Some(parent_key) => current_key = parent_key,
-                None => break,
-            }
+    /// Reconstruct path by walking parent links back to the source (whose parent is NO_NODE).
+    fn reconstruct_pose_path(&self, nodes: &PoseNodes, goal: u32) -> Vec<(i32, i32, u8, u8)> {
+        let (mut path, mut i) = (Vec::new(), goal);
+        while i != NO_NODE {
+            let n = nodes.at(i);
+            let p = pose_of(n.key);
+            path.push((p.gx, p.gy, p.theta_idx, p.layer));
+            i = n.parent & !CLOSED;
         }
-
         path.reverse();
         path
     }
@@ -718,6 +690,52 @@ impl PoseRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    /// A search's poses against a map of them: made, relaxed by a move and by a via, closed, over several blocks and doublings of the table
+    #[test]
+    fn poses_are_those_of_a_hash_map() {
+        let (mut nodes, mut s) = (PoseNodes::new(), 5u64);
+        let mut map: HashMap<u64, (u32, i32, u32, i32, i32, u16, i32, i32, bool)> = HashMap::new();
+        let mut draw = |most: u64| {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 33) % most
+        };
+        for _ in 0..150_000 {
+            let pose = PoseState::new(draw(200) as i32 - 100, draw(200) as i32 - 100, draw(8) as u8, draw(3) as u8);
+            let key = pose.as_key();
+            let found = nodes.find(key);
+            let known = map.get(&key).map_or((i32::MAX, false), |n| (n.1, n.8));
+            assert_eq!(nodes.known(&found), known);
+            assert_eq!(found.ok(), map.get(&key).map(|n| n.0));
+            if known.1 {
+                continue;
+            }
+            let (g, parent, steps, remaining) = (draw(1 << 30) as i32, draw(1 << 30) as u32, draw(9000) as i32, draw(300) as i32);
+            let was = map.get(&key).copied();
+            if draw(3) == 0 {
+                let i = nodes.relax_via(key, found, g, parent, steps, remaining);
+                let kept = was.map_or((0, 0, 0), |n| (n.5, n.6, n.7));
+                map.insert(key, (i, g, parent, steps, remaining, kept.0, kept.1, kept.2, false));
+            } else {
+                let (taken, a, b) = (draw(60_000) as u16, draw(200) as i32 - 100, draw(200) as i32 - 100);
+                let i = nodes.relax_move(key, found, g, parent, steps, remaining, taken, a, b);
+                map.insert(key, (i, g, parent, steps, remaining, taken, a, b, false));
+            }
+            if draw(4) == 0 {
+                let n = map.get_mut(&key).unwrap();
+                n.8 = true;
+                nodes.close(n.0);
+            }
+        }
+        assert!(map.len() > 5 * CHUNK);
+        for (&key, &(i, g, parent, steps, remaining, taken, a, b, closed)) in &map {
+            let n = nodes.at(i);
+            assert_eq!(pose_of(n.key).as_key(), key);
+            assert_eq!((n.g, n.parent, n.steps, n.remaining as i32, n.taken, n.turn_1 as i32, n.turn_2 as i32),
+                       (g, parent | if closed { CLOSED } else { 0 }, steps, remaining, taken, a, b));
+        }
+    }
 
     /// #1441: a pose heading straight at a goal ten steps ahead, arriving with
     /// the same heading, is a straight line for every one of the 8 headings,

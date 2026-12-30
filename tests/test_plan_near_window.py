@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory() as td:
     def spy(*a, **k):
         # (the window the search is given, (i0, j0, i1, j1) on the plan's grid)
         got = real(*a, **k)
-        wins.setdefault(a[9], []).append((a[18], got is not None))
+        wins.setdefault(a[8], []).append((a[17], got is not None))
         return got
     grid_router.plan_search = spy
     try:

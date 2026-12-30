@@ -29,15 +29,17 @@
 //! estimate over `cut` -- on ground cheaper than an empty board's (`least`) an estimate can be more than the way costs --:
 //! where something has, the whole is asked again with a greater `cut`.
 //!
-//! LAID OUT FOR SPEED. The ground is read a tile at a time, when the search first comes to it: a byte a cell says whether the
-//! net may enter it, whether it is free or the net's own, whether it has a price of its own. The tables hold those tiles
-//! alone. The two sides' queues stand in bands of the estimate, a band's cells taken as they come: no order within it is
-//! needed for what a way costs. Not asked is what cannot gain: the neighbours the cell before has reached at no more cost,
-//! and a via at a place already left by one from another layer at no more.
+//! LAID OUT FOR SPEED AND FOR MEMORY. The ground is read a tile of the board's tables (cell_table) at a time, when the search first
+//! comes to it: a byte a cell says whether the net may enter it, whether it is free or the net's own, whether it has a price of its
+//! own. The prices stand apart, for the tiles that have any, and so do the costs of each side, for the tiles that side has come to:
+//! on a large board nine in ten are one side's alone. The two sides' queues stand in bands of the estimate, a band's cells taken as
+//! they come: no order within it is needed for what a way costs. Not asked is what cannot gain: the neighbours the cell before has
+//! reached at no more cost, and a via at a place already left by one from another layer at no more.
 //!
 //! What `quick` does not take on -- a pad outside the search's box, a board open to its very rim, prices of nothing or
 //! less, via offsets -- `plain` does.
 
+use crate::cell_table::{CellMask, CellTable, Cells, Tile, LOG, TILE, WIDE};
 use numpy::PyReadonlyArray1;
 use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -163,14 +165,47 @@ impl Costs {
     }
 }
 
+/// THE HISTORY: for each cell and each place a number, that of its price in `price`. `more`: ground the net pays for besides, the numbers of
+/// the prices `cell` of a step there and `via` of a via
+#[derive(Clone, Copy)]
+struct History<'a> {
+    cells: &'a CellTable,
+    places: &'a CellTable,
+    price: &'a [f64],
+    more: Option<Besides<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct Besides<'a> {
+    cells: &'a CellTable,
+    cell: &'a [f64],
+    places: &'a CellTable,
+    via: &'a [f64],
+}
+
+impl History<'_> {
+    #[inline(always)]
+    fn cell(&self, li: i64, j: i64, i: i64) -> f64 {
+        let p = self.price[self.cells.at(li, j, i) as usize];
+        self.more.map_or(p, |m| p + m.cell[m.cells.at(li, j, i) as usize])
+    }
+
+    #[inline(always)]
+    fn place(&self, idx: i64) -> f64 {
+        let p = self.price[self.places.num(idx) as usize];
+        self.more.map_or(p, |m| p + m.via[m.places.num(idx) as usize])
+    }
+}
+
 /// WHAT A SEARCH IS ASKED: plan_search's arguments.
 struct Ask<'a> {
-    own: &'a [i32],
-    vown: &'a [i32],
-    used: &'a [i32],
-    vused: &'a [i32],
-    hist: &'a [f64],
-    vhist: &'a [f64],
+    own: &'a CellTable,
+    vown: &'a CellTable,
+    /// what is closed to the net besides, of cells and of places
+    shut: Option<(&'a CellMask, &'a CellMask)>,
+    used: &'a CellTable,
+    vused: &'a CellTable,
+    hist: History<'a>,
     inz: &'a [u8],
     lc: &'a [f64],
     w: i64,
@@ -192,41 +227,40 @@ struct Ask<'a> {
 
 /// THE ROOM OF WIDE NETS: a step on a cell some of it lies on costs `neck` more of a step, a via at a place of it `via_neck`
 struct Dear<'a> {
-    cells: &'a [i32],
+    cells: &'a CellTable,
     neck: f64,
-    places: &'a [i32],
+    places: &'a CellTable,
     via_neck: f64,
 }
 
 /// A NET OF A WIDTH OF ITS OWN: a step costs `neck` more where that width has no room -- `near` a wall, on ground another
 /// net's copper keeps (`theirs`), or as near to another's way or room, within the window, as a row of `reach` says
 struct Tight<'a> {
-    near: &'a [bool],
-    theirs: &'a [i32],
+    theirs: &'a CellTable,
+    who: &'a [i32],
     reach: Vec<i64>,
 }
 
 /// THE FLOOR'S VIA BESIDE THE RUN'S: each place at the cheaper of the two, the run's where it fits (`own`), the other for
 /// `more` of a via more, each at the price of the ways in its own reach (`used`: the other's)
 struct Small<'a> {
-    own: &'a [i32],
-    used: &'a [i32],
+    own: &'a CellTable,
+    used: &'a CellTable,
     more: f64,
 }
 
 impl Ask<'_> {
     /// Which cells of a layer's rectangle (board rows j0..j1, columns i0..i1) are dear to the net: a byte each, row by row
-    fn dear(&self, li: usize, (j0, j1): (i64, i64), (i0, i1): (i64, i64), out: &mut Vec<bool>, far: &mut Vec<u8>) {
+    fn dear(&self, li: i64, (j0, j1): (i64, i64), (i0, i1): (i64, i64), out: &mut Vec<bool>, far: &mut Vec<u8>) {
         out.clear();
-        let (wide, n) = ((i1 - i0) as usize, self.inz.len());
+        let wide = (i1 - i0) as usize;
         let Some(room) = &self.room else {
             out.resize(wide * (j1 - j0) as usize, false);
             return;
         };
-        let at = |j: i64, i: i64| li * n + (j * self.w + i) as usize;
         let Some(t) = &self.tight else {
             for j in j0..j1 {
-                out.extend(room.cells[at(j, i0)..at(j, i0) + wide].iter().map(|&x| x > 0));
+                out.extend((i0..i1).map(|i| room.cells.at(li, j, i) > 0));
             }
             return;
         };
@@ -239,7 +273,7 @@ impl Ask<'_> {
         far.resize(wide * (y1 - y0).max(0) as usize, u8::MAX);
         for y in y0..y1 {
             let row = &mut far[(y - y0) as usize * wide..][..wide];
-            let taken = |x: i64| room.cells[at(y, x)] > 0 || self.used[at(y, x)] > 0;
+            let taken = |x: i64| room.cells.at(li, y, x) > 0 || self.used.at(li, y, x) > 0;
             let mut last = i64::MIN / 2;
             for x in x0..x1 {
                 last = if taken(x) { x } else { last };
@@ -257,9 +291,11 @@ impl Ask<'_> {
             }
         }
         for j in j0..j1 {
-            let a = at(j, i0);
             let from = out.len();
-            out.extend((a..a + wide).map(|v| t.near[v] || t.theirs[v] != 0 && t.theirs[v] != self.nid));
+            out.extend((i0..i1).map(|i| {
+                let its = t.who[t.theirs.at(li, j, i) as usize];
+                its != 0 && its != self.nid
+            }));
             for y in (j - k).max(y0)..(j + k + 1).min(y1) {
                 let r = t.reach[(y - j).unsigned_abs() as usize].min(254) as u8;
                 for (o, &d) in out[from..].iter_mut().zip(&far[(y - y0) as usize * wide..][..wide]) {
@@ -269,22 +305,37 @@ impl Ask<'_> {
         }
     }
 
+    /// whether what is free or the net's own
+    #[inline(always)]
+    fn free(&self, its: i32) -> bool {
+        its == 0 || its == self.nid
+    }
+
+    /// whether the net may have a track on a cell, or a via at a place
+    fn open(&self, u: i64) -> bool {
+        self.free(self.own.num(u)) && !self.shut.is_some_and(|(cells, _)| cells.num(u))
+    }
+
+    fn via_open(&self, idx: i64) -> bool {
+        self.free(self.vown.num(idx)) && !self.shut.is_some_and(|(_, places)| places.num(idx))
+    }
+
     /// what a via at a place costs the net, `beside` the other ways within its reach
     #[inline]
-    fn via_price(&self, idx: usize, beside: i64) -> f64 {
-        let v = self.vhist[idx] + self.room.as_ref().map_or(0.0, |r| if r.places[idx] > 0 { r.via_neck } else { 0.0 });
+    fn via_price(&self, idx: i64, beside: i64) -> f64 {
+        let v = self.hist.place(idx) + self.room.as_ref().map_or(0.0, |r| if r.places.num(idx) > 0 { r.via_neck } else { 0.0 });
         let Some(s) = &self.small else {
             return self.via_cost * (1.0 + v) * (1.0 + self.pf * (beside as f64));
         };
-        let run = if s.own[idx] == 0 || s.own[idx] == self.nid { (1.0 + v) * (1.0 + self.pf * (beside as f64)) } else { f64::INFINITY };
-        let less = (1.0 + v + s.more) * (1.0 + self.pf * (s.used[idx] as f64));
+        let run = if self.free(s.own.num(idx)) { (1.0 + v) * (1.0 + self.pf * (beside as f64)) } else { f64::INFINITY };
+        let less = (1.0 + v + s.more) * (1.0 + self.pf * (s.used.num(idx) as f64));
         self.via_cost * (1.0 + (run.min(less) - 1.0))
     }
 }
 
 /// The search as written (the module's text): one heap, every table read where it is asked.
 fn plain(ask: &Ask, v_off: &[i64]) -> Option<Vec<i64>> {
-    let Ask { own, vown, used, vused, hist, inz, lc, w, nid, h, cmin, pf, sources, targets, txy, win, .. } = *ask;
+    let Ask { used, vused, hist, inz, lc, w, h, cmin, pf, sources, targets, txy, win, .. } = *ask;
     let (wi0, wj0, wi1, wj1) = win;
     let (mut dear, mut far) = (Vec::new(), Vec::new());
     let n = inz.len() as i64;
@@ -315,7 +366,6 @@ fn plain(ask: &Ask, v_off: &[i64]) -> Option<Vec<i64>> {
         (-w + 1, h * sq2, 1, -w),
         (-w - 1, h * sq2, -1, -w),
     ];
-    let free = |o: i32| o == 0 || o == nid;
     let mut tab = Costs::new(Some(win), w, n, nl);
     let mut heap = BinaryHeap::new();
     for &u in sources {
@@ -347,8 +397,7 @@ fn plain(ask: &Ask, v_off: &[i64]) -> Option<Vec<i64>> {
             if vi < 0 || vi >= n {
                 continue;
             }
-            let o = own[v as usize];
-            if !free(o) && !tgt.contains(&v) {
+            if !ask.open(v) && !tgt.contains(&v) {
                 continue;
             }
             if o1 != 0 {
@@ -356,7 +405,7 @@ fn plain(ask: &Ask, v_off: &[i64]) -> Option<Vec<i64>> {
                 if a < 0 || a >= n || b < 0 || b >= n {
                     continue;
                 }
-                if !free(own[(u + o1) as usize]) || !free(own[(u + o2) as usize]) {
+                if !ask.open(u + o1) || !ask.open(u + o2) {
                     continue;
                 }
             }
@@ -364,35 +413,35 @@ fn plain(ask: &Ask, v_off: &[i64]) -> Option<Vec<i64>> {
             if inz[vi as usize] == 0 || i < wi0 || i > wi1 || j < wj0 || j > wj1 {
                 continue;
             }
-            ask.dear(li as usize, (j, j + 1), (i, i + 1), &mut dear, &mut far);
+            ask.dear(li, (j, j + 1), (i, i + 1), &mut dear, &mut far);
             let neck = if dear[0] { ask.room.as_ref().unwrap().neck } else { 0.0 };
-            let gv = gu + sl * lcu * (1.0 + (hist[v as usize] + neck)) * (1.0 + pf * (used[v as usize] as f64));
+            let gv = gu + sl * lcu * (1.0 + (hist.cell(li, j, i) + neck)) * (1.0 + pf * (used.num(v) as f64));
             if gv < tab.g(v) {
                 tab.set(v, gv, Some(u));
                 heap.push(Entry { f: gv + hf(vi), g: gv, u: v });
             }
         }
-        if free(vown[idx as usize]) {
+        if ask.via_open(idx) {
             let mut share: i64 = 0;
             if pf != 0.0 {
                 for k in 0..nl {
                     for &o in v_off {
                         let c = k * n + idx + o;
                         if c >= 0 && c < total {
-                            share += used[c as usize] as i64;
+                            share += used.num(c) as i64;
                         }
                     }
                 }
-                share += vused[idx as usize] as i64;
+                share += vused.num(idx) as i64;
             }
-            let gv = gu + ask.via_price(idx as usize, share);
+            let gv = gu + ask.via_price(idx, share);
             let hv = hf(idx);
             for k in 0..nl {
                 if k == li || lc[k as usize] <= 0.0 {
                     continue;
                 }
                 let v = k * n + idx;
-                if gv < tab.g(v) && free(own[v as usize]) {
+                if gv < tab.g(v) && ask.open(v) {
                     tab.set(v, gv, Some(u));
                     heap.push(Entry { f: gv + hv, g: gv, u: v });
                 }
@@ -564,6 +613,23 @@ const NONE: u8 = 0xff;
 
 /// THE EIGHT STEPS: the rows, the columns
 const STEPS: [(i64, i64); 8] = [(0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+/// ...and by how much each moves a cell's number in its tile, and the one `pack` gives it
+const IN_TILE: [isize; 8] = {
+    let (mut a, mut q) = ([0; 8], 0);
+    while q < 8 {
+        a[q] = (STEPS[q].0 * WIDE + STEPS[q].1) as isize;
+        q += 1;
+    }
+    a
+};
+const PACKED: [i64; 8] = {
+    let (mut a, mut q) = ([0; 8], 0);
+    while q < 8 {
+        a[q] = (STEPS[q].0 << 24) + STEPS[q].1;
+        q += 1;
+    }
+    a
+};
 /// THE STEPS A CELL IS LEFT BY, by the step it was reached by: not back to the cell before it, nor to the two that one reaches
 /// along an axis, a step no longer than the one from here -- these have its cost already, or less
 const ON: [[usize; 5]; 8] = [
@@ -578,10 +644,6 @@ const ON: [[usize; 5]; 8] = [
 ];
 const ALL: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
-/// a tile is WIDE cells wide, and has TILE of them
-const LOG: i64 = 5;
-const WIDE: i64 = 1 << LOG;
-const TILE: usize = (WIDE * WIDE) as usize;
 /// the sources are taken together in boxes so many cells wide
 const BOX: i64 = 16;
 
@@ -604,16 +666,6 @@ fn octile(a: f64, b: f64) -> f64 {
     (if a > b { a } else { b }) + (SQ2 - 1.0) * (if a > b { b } else { a })
 }
 
-/// A CELL OF THE TABLES: what the least way to it from the sources costs, and from it to the targets; the price of its ground
-/// (an empty board's is 1) and its byte; the step into it from either side
-#[derive(Clone, Copy)]
-struct Cell {
-    cost: [f64; 2],
-    price: f64,
-    byte: u8,
-    way: [u8; 2],
-}
-
 /// A PLACE, once for all its layers: the estimate to the targets, and what lies between it and the sources at least (a cell is ruled out by
 /// the difference of two such, so no rounded number will do); what a via costs there, infinite where none fits; the least cost a via has left
 /// it at, from either side, or a little more
@@ -625,16 +677,28 @@ struct Place {
     left: [f32; 2],
 }
 
-const NO_CELL: Cell = Cell { cost: [f64::INFINITY; 2], price: 1.0, byte: 0, way: [NONE; 2] };
 const NO_PLACE: Place = Place { to: 0.0, from: 0.0, via: f64::INFINITY, left: [f32::INFINITY; 2] };
 
-/// the tables, kept from one search to the next: tile by tile, so that a cell's neighbours lie near it, and those tiles alone
-/// that the search has come to, in the order it came
+/// WHERE A TILE OF THE BOX STANDS in each of the tables of `Room`: its ground (0: not read yet), its prices (0: every cell's is 1, an empty
+/// board's), the costs of either side (0: that side has come to none of its cells)
+#[derive(Clone, Copy, Default)]
+struct Spot {
+    ground: u32,
+    price: u32,
+    cost: [u32; 2],
+}
+
+/// the tables, kept from one search to the next: those tiles alone that the search has come to, in the order it came, the first of each table
+/// standing for all it holds nothing of. `ground` a byte a cell; `price` that of its ground; `cost` what the least way to it from the sources
+/// costs, and from it to the targets, `way` the step into it from either side
 #[derive(Default)]
 struct Room {
-    cells: Vec<Cell>,
+    spots: Vec<Spot>,
+    ground: Vec<u8>,
+    price: Vec<f64>,
+    cost: [Vec<f64>; 2],
+    way: [Vec<u8>; 2],
     places: Vec<Place>,
-    cells_of: Vec<u32>,
     places_of: Vec<u32>,
     queues: [Bands; 2],
 }
@@ -643,35 +707,64 @@ thread_local! {
     static ROOM: RefCell<Room> = RefCell::new(Room::default());
 }
 
-/// empty, and of so many at the most (memory is taken as it is written to)
-fn empty<X>(v: &mut Vec<X>, most: usize) {
+/// one tile of `x`, and of so many at the most (memory is taken as it is written to)
+fn empty<X: Clone>(v: &mut Vec<X>, most: usize, x: X) {
     v.clear();
     if v.capacity() < most {
         *v = Vec::new(); // (the old one goes first: the two are never held together)
         v.reserve_exact(most);
     }
+    v.resize(TILE, x);
+}
+
+/// one tile more of `x` -> its number
+#[inline]
+fn another<X: Clone>(v: &mut Vec<X>, x: X) -> u32 {
+    let k = v.len() / TILE;
+    v.resize((k + 1) * TILE, x);
+    k as u32
+}
+
+/// the cell `k` of the tile `t` of a table
+#[inline(always)]
+fn of(t: u32, k: usize) -> usize {
+    (t as usize) << (2 * LOG) | k
+}
+
+/// the tile `t` of a table
+#[inline(always)]
+fn whole<X>(v: &[X], t: u32) -> &[X; TILE] {
+    v[of(t, 0)..][..TILE].try_into().unwrap()
+}
+
+#[inline(always)]
+fn whole_mut<X>(v: &mut [X], t: u32) -> &mut [X; TILE] {
+    (&mut v[of(t, 0)..][..TILE]).try_into().unwrap()
+}
+
+/// a cell's number in its tile
+#[inline(always)]
+fn inside(j: i64, i: i64) -> usize {
+    ((j & (WIDE - 1)) << LOG | i & (WIDE - 1)) as usize
 }
 
 /// the two sides of a search
 const SOURCES: usize = 0;
 const TARGETS: usize = 1;
 
-/// A SEARCH over its box: the window and the cells beside it, every layer
+/// A SEARCH over its box, every layer: the window and the cells beside it. Its rows and columns are counted from the corner of the board's tile
+/// that its first cell lies in, so that its tiles are the board's
 struct Search<'a> {
     ask: &'a Ask<'a>,
-    /// the box's first row and column on the board, and its size
+    /// that corner on the board, and the box: its first row and column on the board, and the ones past its last
     j0: i64,
     i0: i64,
-    bh: i64,
-    bw: i64,
+    rows: (i64, i64),
+    cols: (i64, i64),
     /// its tiles, down and across
     down: i64,
     across: i64,
-    cells: &'a mut Vec<Cell>,
-    places: &'a mut Vec<Place>,
-    /// where a tile stands in `cells` -- its ground is read when a cell of it is first asked -- and where its places stand; NIL: not yet
-    cells_of: &'a mut [u32],
-    places_of: &'a mut [u32],
+    room: &'a mut Room,
     /// the points the estimate is measured to; and those of them without all eight neighbours, for each other is the nearest of itself alone
     pts: FxHashSet<(i64, i64)>,
     edge: Vec<(i64, i64)>,
@@ -695,31 +788,54 @@ struct Search<'a> {
     most: f64,
     cut: f64,
     floor: f64,
+    /// what `dear` writes into
+    near: (Vec<bool>, Vec<u8>),
 }
 
 impl Search<'_> {
-    /// the number of a cell in `cells`, its tile having been read
+    /// the tile of a cell
     #[inline(always)]
-    fn at(&self, (li, j, i): (i64, i64, i64)) -> usize {
-        let tile = (li * self.down + (j >> LOG)) * self.across + (i >> LOG);
-        (self.cells_of[tile as usize] as usize) << 2 * LOG | ((j & (WIDE - 1)) << LOG | i & (WIDE - 1)) as usize
+    fn tile(&self, li: i64, j: i64, i: i64) -> usize {
+        ((li * self.down + (j >> LOG)) * self.across + (i >> LOG)) as usize
     }
 
-    /// and that of its place in `places`
+    /// ...its ground read where it is not yet
+    #[inline(always)]
+    fn see(&mut self, li: i64, j: i64, i: i64) -> usize {
+        let t = self.tile(li, j, i);
+        if self.room.spots[t].ground == 0 {
+            self.read_tile(t);
+        }
+        t
+    }
+
+    /// where a place stands in `places`
     #[inline(always)]
     fn place(&self, j: i64, i: i64) -> usize {
-        let spot = (j >> LOG) * self.across + (i >> LOG);
-        (self.places_of[spot as usize] as usize) << 2 * LOG | ((j & (WIDE - 1)) << LOG | i & (WIDE - 1)) as usize
+        of(self.room.places_of[((j >> LOG) * self.across + (i >> LOG)) as usize], inside(j, i))
     }
 
-    /// the number of a cell in `cells`, its tile read where it is not yet
     #[inline(always)]
-    fn see(&mut self, (li, j, i): (i64, i64, i64)) -> usize {
-        let tile = (li * self.down + (j >> LOG)) * self.across + (i >> LOG);
-        if self.cells_of[tile as usize] == NIL {
-            self.read_tile(tile as usize);
+    fn byte(&self, t: usize, k: usize) -> u8 {
+        self.room.ground[of(self.room.spots[t].ground, k)]
+    }
+
+    #[inline(always)]
+    fn cost(&self, side: usize, t: usize, k: usize) -> f64 {
+        self.room.cost[side][of(self.room.spots[t].cost[side], k)]
+    }
+
+    /// what the way to a cell from a side costs from now on, and its last step
+    #[inline(always)]
+    fn set(&mut self, side: usize, t: usize, k: usize, c: f64, by: u8) {
+        let mut s = self.room.spots[t].cost[side];
+        if s == 0 {
+            s = another(&mut self.room.cost[side], f64::INFINITY);
+            another(&mut self.room.way[side], NONE);
+            self.room.spots[t].cost[side] = s;
         }
-        self.at((li, j, i))
+        self.room.cost[side][of(s, k)] = c;
+        self.room.way[side][of(s, k)] = by;
     }
 
     /// the board's number of a place
@@ -733,80 +849,133 @@ impl Search<'_> {
         (self.down * self.across) as usize
     }
 
+    /// what a step on a cell costs over an empty board's
+    fn price(&self, li: i64, j: i64, i: i64, narrow: bool) -> f64 {
+        let (ask, j, i) = (self.ask, j + self.j0, i + self.i0);
+        let neck = if narrow { ask.room.as_ref().map_or(0.0, |r| r.neck) } else { 0.0 };
+        (1.0 + (ask.hist.cell(li, j, i) + neck)) * (1.0 + ask.pf * (ask.used.at(li, j, i) as f64))
+    }
+
     #[cold]
     fn read_tile(&mut self, t: usize) {
         let (ask, one) = (self.ask, self.layer());
-        let (li, spot) = (t / one, t % one);
-        let first = self.places_of[spot] == NIL;
-        let its = self.cells.len();
-        self.cells_of[t] = (its / TILE) as u32;
-        self.cells.resize(its + TILE, NO_CELL);
-        if first {
-            self.places_of[spot] = (self.places.len() / TILE) as u32;
-            self.places.resize(self.places.len() + TILE, NO_PLACE);
+        let (li, spot) = ((t / one) as i64, t % one);
+        self.room.spots[t].ground = another(&mut self.room.ground, 0);
+        if self.room.places_of[spot] == NIL {
+            self.read_places(spot);
         }
-        let (j0, i0) = (spot as i64 / self.across * WIDE, spot as i64 % self.across * WIDE);
-        let (rows, cols) = ((self.bh - j0).clamp(0, WIDE), (self.bw - i0).clamp(0, WIDE));
-        if rows * cols == 0 {
+        // (its cells in the box, on the board)
+        let (y, x) = ((self.j0 >> LOG) + spot as i64 / self.across, (self.i0 >> LOG) + spot as i64 % self.across);
+        let (j0, i0) = (y * WIDE, x * WIDE);
+        let (rows, cols) = ((self.rows.0.max(j0), self.rows.1.min(j0 + WIDE)), (self.cols.0.max(i0), self.cols.1.min(i0 + WIDE)));
+        if rows.0 >= rows.1 || cols.0 >= cols.1 {
             return;
         }
-        let mut dear = Vec::new();
+        let mut ours = [0u8; TILE];
+        match ask.own.tile(li, y, x) {
+            None => return,
+            Some(Tile::One(v)) => ours.fill(ask.free(*v) as u8),
+            Some(Tile::Byte(t)) => ours.iter_mut().zip(t.iter()).for_each(|(o, &v)| *o = (v == 0) as u8 | (v as i32 == ask.nid) as u8),
+            Some(Tile::Short(t)) => ours.iter_mut().zip(t.iter()).for_each(|(o, &v)| *o = (v == 0) as u8 | (v as i32 == ask.nid) as u8),
+            Some(Tile::Long(t)) => ours.iter_mut().zip(t.iter()).for_each(|(o, &v)| *o = (v == 0) as u8 | (v == ask.nid) as u8),
+        }
+        if let Some(t) = ask.shut.and_then(|(cells, _)| cells.tile(li, y, x)) {
+            for (row, &m) in ours.chunks_exact_mut(WIDE as usize).zip(t).filter(|(_, &m)| m != 0) {
+                row.iter_mut().enumerate().for_each(|(q, o)| *o &= !(m >> q) as u8 & 1);
+            }
+        }
+        let its = of(self.room.spots[t].ground, 0);
+        let (w, win) = (ask.w, ask.win);
+        let mut any = 0;
+        for j in rows.0..rows.1 {
+            let k = inside(j, cols.0);
+            let row = &mut self.room.ground[its + k..][..(cols.1 - cols.0) as usize];
+            let open = j >= win.1 && j <= win.3;
+            let inz = &ask.inz[(j * w + cols.0) as usize..];
+            for (q, (to, &o)) in row.iter_mut().zip(&ours[k..]).enumerate() {
+                let i = cols.0 + q as i64;
+                *to = o * OURS | (o != 0 && open && inz[q] != 0 && i >= win.0 && i <= win.2) as u8 * ENTER;
+                any |= o;
+            }
+        }
+        if any == 0 {
+            return;
+        }
+        // WHAT ITS GROUND COSTS, where that is not an empty board's
+        let nothing = |t: Option<&Tile>| matches!(t, Some(Tile::One(0)));
+        let mut near = std::mem::take(&mut self.near);
+        near.0.clear();
         if ask.room.is_some() {
-            ask.dear(li, (j0 + self.j0, j0 + self.j0 + rows), (i0 + self.i0, i0 + self.i0 + cols), &mut dear, &mut Vec::new());
+            ask.dear(li, rows, cols, &mut near.0, &mut near.1);
         }
-        let neck = ask.room.as_ref().map_or(0.0, |r| r.neck);
-        // (its columns in the window)
-        let win = (ask.win.0 - self.i0 - i0, ask.win.2 - self.i0 - i0);
-        for y in 0..rows {
-            let v = self.board(j0 + y, i0) as usize;
-            let on = li * ask.inz.len() + v..li * ask.inz.len() + v + cols as usize;
-            let inside = j0 + y + self.j0 >= ask.win.1 && j0 + y + self.j0 <= ask.win.3;
-            let (own, used, hist, inz) = (&ask.own[on.clone()], &ask.used[on.clone()], &ask.hist[on], &ask.inz[v..]);
-            let its = &mut self.cells[its + (y * WIDE) as usize..][..cols as usize];
-            for (q, c) in its.iter_mut().enumerate() {
-                let ours = own[q] == 0 || own[q] == ask.nid;
-                let narrow = !dear.is_empty() && dear[y as usize * cols as usize + q];
-                let priced = used[q] != 0 || hist[q] != 0.0 || narrow;
-                c.byte = (ours && inz[q] != 0 && inside && q as i64 >= win.0 && q as i64 <= win.1) as u8 * ENTER
-                    | ours as u8 * OURS
-                    | priced as u8 * PRICED
-                    | narrow as u8 * NARROW;
-                if priced {
-                    let price = (1.0 + (hist[q] + if narrow { neck } else { 0.0 })) * (1.0 + ask.pf * (used[q] as f64));
-                    c.price = price;
-                    self.odd |= price < self.least;
-                }
-            }
-        }
-        if first {
-            // (of the points, those that are the nearest of some cell of the tile, by its middle's distance and its width)
-            let mid = (i0 + self.i0 + WIDE / 2, j0 + self.j0 + WIDE / 2);
-            let far: Vec<f64> = self.edge.iter().map(|p| octile((p.0 - mid.0).abs() as f64, (p.1 - mid.1).abs() as f64)).collect();
-            let near = far.iter().copied().fold(f64::INFINITY, f64::min) + 2.0 * octile(WIDE as f64, WIDE as f64);
-            let by: Vec<(i64, i64)> = self.edge.iter().zip(&far).filter(|(_, &d)| d <= near).map(|(&p, _)| p).collect();
-            for y in 0..rows {
-                let mut to = [1.0e9_f64; WIDE as usize];
-                for &(ti, tj) in &by {
-                    let (ti, dj) = ((ti - self.i0 - i0) as i32, (tj - self.j0 - j0 - y).abs() as f64);
-                    for (q, e) in to.iter_mut().enumerate() {
-                        let d = octile((ti - q as i32).abs() as f64, dj);
-                        *e = if d < *e { d } else { *e };
+        let dear = near.0.iter().any(|&x| x);
+        if dear || !nothing(ask.used.tile(li, y, x)) || !nothing(ask.hist.cells.tile(li, y, x)) || ask.hist.more.is_some_and(|m| !nothing(m.cells.tile(li, y, x))) {
+            let mut q = 0;
+            for j in rows.0..rows.1 {
+                for i in cols.0..cols.1 {
+                    let (k, narrow) = (inside(j, i), dear && near.0[q]);
+                    q += 1;
+                    if ours[k] == 0 {
+                        continue;
                     }
-                }
-                let v = self.board(j0 + y, i0) as usize;
-                let its = self.places_of[spot] as usize * TILE + (y * WIDE) as usize;
-                for (q, p) in self.places[its..][..cols as usize].iter_mut().enumerate() {
-                    let one_of_them = self.edge.len() < self.pts.len() && self.pts.contains(&(i0 + self.i0 + q as i64, j0 + self.j0 + y));
-                    p.to = (if one_of_them { 0.0 } else { to[q] }) * ask.h * ask.cmin;
-                    if ask.vown[v + q] == 0 || ask.vown[v + q] == ask.nid {
-                        let c = ask.via_price(v + q, ask.vused[v + q] as i64);
-                        p.via = c;
-                        self.odd |= c < ask.via_cost * self.least * (1.0 - HAIR);
+                    if narrow || ask.used.at(li, j, i) != 0 || ask.hist.cell(li, j, i) != 0.0 {
+                        self.dearer(t, k, li, j - self.j0, i - self.i0, narrow);
                     }
                 }
             }
-            self.measure(spot);
         }
+        self.near = near;
+    }
+
+    /// a cell with a price of its own
+    fn dearer(&mut self, t: usize, k: usize, li: i64, j: i64, i: i64, narrow: bool) {
+        let price = self.price(li, j, i, narrow);
+        let at = self.room.spots[t];
+        self.room.ground[of(at.ground, k)] |= PRICED | narrow as u8 * NARROW;
+        let mut p = at.price;
+        if p == 0 {
+            p = another(&mut self.room.price, 1.0);
+            self.room.spots[t].price = p;
+        }
+        self.room.price[of(p, k)] = price;
+        self.odd |= price < self.least;
+    }
+
+    fn read_places(&mut self, spot: usize) {
+        let ask = self.ask;
+        self.room.places_of[spot] = another(&mut self.room.places, NO_PLACE);
+        let (j0, i0) = (self.j0 + spot as i64 / self.across * WIDE, self.i0 + spot as i64 % self.across * WIDE);
+        // (of the points, those that are the nearest of some cell of the tile, by its middle's distance and its width)
+        let mid = (i0 + WIDE / 2, j0 + WIDE / 2);
+        let far: Vec<f64> = self.edge.iter().map(|p| octile((p.0 - mid.0).abs() as f64, (p.1 - mid.1).abs() as f64)).collect();
+        let near = far.iter().copied().fold(f64::INFINITY, f64::min) + 2.0 * octile(WIDE as f64, WIDE as f64);
+        let by: Vec<(i64, i64)> = self.edge.iter().zip(&far).filter(|(_, &d)| d <= near).map(|(&p, _)| p).collect();
+        let shut = ask.shut.and_then(|(_, places)| places.tile(0, j0 >> LOG, i0 >> LOG));
+        for j in self.rows.0.max(j0)..self.rows.1.min(j0 + WIDE) {
+            let shut = shut.map_or(0, |t| t[(j - j0) as usize]);
+            let mut to = [1.0e9_f64; WIDE as usize];
+            for &(ti, tj) in &by {
+                let (ti, dj) = ((ti - i0) as i32, (tj - j).abs() as f64);
+                for (q, e) in to.iter_mut().enumerate() {
+                    let d = octile((ti - q as i32).abs() as f64, dj);
+                    *e = if d < *e { d } else { *e };
+                }
+            }
+            let its = of(self.room.places_of[spot], inside(j, 0));
+            for i in self.cols.0.max(i0)..self.cols.1.min(i0 + WIDE) {
+                let q = (i - i0) as usize;
+                let one_of_them = self.edge.len() < self.pts.len() && self.pts.contains(&(i, j));
+                let p = &mut self.room.places[its + q];
+                p.to = (if one_of_them { 0.0 } else { to[q] }) * ask.h * ask.cmin;
+                if shut >> q & 1 == 0 && ask.free(ask.vown.at(0, j, i)) {
+                    let v = j * ask.w + i;
+                    let c = ask.via_price(v, ask.vused.at(0, j, i) as i64);
+                    p.via = c;
+                    self.odd |= c < ask.via_cost * self.least * (1.0 - HAIR);
+                }
+            }
+        }
+        self.measure(spot);
     }
 
     /// how far the places of a tile are from the sources, by the boxes these lie in
@@ -826,8 +995,8 @@ impl Search<'_> {
                     *e = if d < *e { d } else { *e };
                 }
             }
-            let its = self.places_of[spot] as usize * TILE + (y * WIDE) as usize;
-            for (p, d) in self.places[its..].iter_mut().zip(from) {
+            let its = of(self.room.places_of[spot], (y * WIDE) as usize);
+            for (p, d) in self.room.places[its..].iter_mut().zip(from) {
                 p.from = d * unit;
             }
         }
@@ -835,19 +1004,16 @@ impl Search<'_> {
 
     /// no way to a cell known, of `side`
     fn blank(&mut self, side: usize) {
-        self.cells.iter_mut().for_each(|c| c.cost[side] = f64::INFINITY);
-        self.places.iter_mut().for_each(|p| p.left[side] = f32::INFINITY);
+        self.room.cost[side].truncate(TILE);
+        self.room.way[side].truncate(TILE);
+        self.room.spots.iter_mut().for_each(|s| s.cost[side] = 0);
+        self.room.places.iter_mut().for_each(|p| p.left[side] = f32::INFINITY);
     }
 
     /// what a way costs at least from a cell to the targets, or (`ME` the targets' side) from the sources to it
     #[inline(always)]
     fn guess<const ME: usize>(&self, li: i64, p: &Place) -> f64 {
-        if ME == TARGETS {
-            return p.from;
-        }
-        let (d, a) = ((p.to - self.slack).max(0.0), &self.lines[li as usize]);
-        let x = (a[0].0 + a[0].1 * d).min(a[1].0 + a[1].1 * d).min(a[2].0 + a[2].1 * d);
-        p.to.min(self.slack) * self.least + x
+        guess::<ME>(p, &self.lines[li as usize], self.slack, self.least)
     }
 
     /// THE NEXT BAND of a side's cells, each grown to its neighbours. false: none is left that a way for no more than the least
@@ -860,66 +1026,95 @@ impl Search<'_> {
         while let Some(e) = queue.take() {
             asked += 1.0;
             let (li, j, i) = unpack(e.u);
-            let r = self.place(j, i);
-            let k = (self.cells_of[(li * self.layer() as i64 + (j >> LOG) * self.across + (i >> LOG)) as usize] as usize) << 2 * LOG | r & (TILE - 1);
-            let (x, p) = (self.cells[k], self.places[r]);
-            let c = x.cost[ME];
+            let (t, k, r) = (self.tile(li, j, i), inside(j, i), self.place(j, i));
+            let spot = self.room.spots[t];
+            let c = self.room.cost[ME][of(spot.cost[ME], k)];
             if e.c > c {
                 continue;
             }
             // (what is left of a whole way through the cell: as the other side has found it, or more than that has asked for yet)
+            let (p, byte, other) = (self.room.places[r], self.room.ground[of(spot.ground, k)], self.room.cost[1 - ME][of(spot.cost[1 - ME], k)]);
             let left = if ME == TARGETS { self.guess::<SOURCES>(li, &p) } else { self.guess::<TARGETS>(li, &p) };
-            if c + x.cost[1 - ME].min(self.level[1 - ME] - left) > self.cut || ME == SOURCES && x.byte & TARGET != 0 {
+            if c + other.min(self.level[1 - ME] - left) > self.cut || ME == SOURCES && byte & TARGET != 0 {
                 continue;
             }
-            // (the cell and its eight neighbours, row by row, where they do not all lie in one tile)
-            let rim = (i + 1) & (WIDE - 1) < 2 || (j + 1) & (WIDE - 1) < 2;
-            let mut near = [(0, 0); 9];
-            if rim {
+            let way = self.room.way[ME][of(spot.cost[ME], k)];
+            let lc = self.ask.h * self.ask.lc[li as usize];
+            // (a step costs by the ground of the cell it ends on: seen from the targets, of the one the way comes from here)
+            let mine = if ME == TARGETS { self.room.price[of(spot.price, k)] } else { 1.0 };
+            let round = if ME == TARGETS && byte & ENTER == 0 { &[][..] } else { ON.get(way as usize).map_or(&ALL[..], |a| &a[..]) };
+            let into = if ME == TARGETS { ENTER | OURS | SOURCE } else { ENTER };
+            if (i + 1) & (WIDE - 1) >= 2 && (j + 1) & (WIDE - 1) >= 2 {
+                // (the cell's neighbours lie in its own tile, as four in five do: `reach`, with nothing asked twice)
+                let (line, slack, least, floor) = (self.lines[li as usize], self.slack, self.least, self.floor);
+                let (mut most, mut cut) = (self.most, self.cut);
+                let room = &mut *self.room;
+                let (ground, price, places) = (whole(&room.ground, spot.ground), whole(&room.price, spot.price), whole(&room.places, (r >> (2 * LOG)) as u32));
+                let (a, b) = room.cost.split_at_mut(1);
+                let (its, others) = if ME == SOURCES { (&mut a[0], &b[0]) } else { (&mut b[0], &a[0]) };
+                let (its, others) = (whole_mut(its, spot.cost[ME]), whole(others, spot.cost[1 - ME]));
+                let ways = whole_mut(&mut room.way[ME], spot.cost[ME]);
+                let by = |d: isize| k.wrapping_add_signed(d) & (TILE - 1);
+                for &q in round {
+                    let kv = by(IN_TILE[q]);
+                    if ground[kv] & into == 0
+                        || q >= 4 && ground[by(STEPS[q].1 as isize)] & ground[by((STEPS[q].0 * WIDE) as isize)] & OURS == 0
+                    {
+                        continue;
+                    }
+                    let cv = c + lc * (if q < 4 { 1.0 } else { SQ2 }) * (if ME == TARGETS { mine } else { price[kv] });
+                    let end = cv + others[kv];
+                    if cv * SAME >= its[kv] || its_all && end > cut {
+                        continue;
+                    }
+                    (its[kv], ways[kv]) = (cv, q as u8);
+                    if end < most {
+                        most = end;
+                        cut = (end * (1.0 + HAIR)).max(floor);
+                    }
+                    let f = cv + guess::<ME>(&places[kv], &line, slack, least);
+                    if f <= cut {
+                        queue.push(f, Late { c: cv, u: e.u.wrapping_add_signed(PACKED[q]) });
+                    }
+                }
+                (self.most, self.cut) = (most, cut);
+            } else {
+                // (the cell and its eight neighbours, row by row)
+                let mut near = [(0, 0, 0); 9];
                 for (q, its) in near.iter_mut().enumerate() {
                     let (y, x) = (j - 1 + q as i64 / 3, i - 1 + q as i64 % 3);
                     if y >= 0 && x >= 0 {
-                        *its = (self.see((li, y, x)), self.place(y, x));
+                        *its = (self.see(li, y, x), inside(y, x), self.place(y, x));
                     }
                 }
                 if self.odd {
                     return true;
                 }
-            }
-            let lc = self.ask.h * self.ask.lc[li as usize];
-            // (a step costs by the ground of the cell it ends on: seen from the targets, of the one the way comes from here)
-            let round = if ME == TARGETS && x.byte & ENTER == 0 { &[][..] } else { ON.get(x.way[ME] as usize).map_or(&ALL[..], |a| &a[..]) };
-            for &q in round {
-                let (dj, di) = STEPS[q];
-                let (jv, iv) = (j + dj, i + di);
-                let (kv, rv, beside) = if !rim {
-                    let by = |k: usize, d: i64| (k as i64 + d) as usize;
-                    (by(k, dj * WIDE + di), by(r, dj * WIDE + di), (by(k, di), by(k, dj * WIDE)))
-                } else if jv < 0 || iv < 0 {
-                    continue;
-                } else {
+                for &q in round {
+                    let (dj, di) = STEPS[q];
+                    let (jv, iv) = (j + dj, i + di);
+                    if jv < 0 || iv < 0 {
+                        continue;
+                    }
                     let by = |dj: i64, di: i64| near[(dj * 3 + di + 4) as usize];
-                    (by(dj, di).0, by(dj, di).1, (by(0, di).0, by(dj, 0).0))
-                };
-                let to = &self.cells[kv];
-                if to.byte & (if ME == TARGETS { ENTER | OURS | SOURCE } else { ENTER }) == 0
-                    || q >= 4 && self.cells[beside.0].byte & self.cells[beside.1].byte & OURS == 0
-                {
-                    continue;
+                    let ((tv, kv, rv), (ta, ka, _), (tb, kb, _)) = (by(dj, di), by(0, di), by(dj, 0));
+                    if self.byte(tv, kv) & into == 0 || q >= 4 && self.byte(ta, ka) & self.byte(tb, kb) & OURS == 0 {
+                        continue;
+                    }
+                    let price = if ME == TARGETS { mine } else { self.room.price[of(self.room.spots[tv].price, kv)] };
+                    let cv = c + lc * (if q < 4 { 1.0 } else { SQ2 }) * price;
+                    self.reach::<ME>(queue, its_all, cv, (li, jv, iv), tv, kv, rv, q as u8);
                 }
-                let price = if ME == TARGETS { x.price } else { to.price };
-                let cv = c + lc * (if q < 4 { 1.0 } else { SQ2 }) * price;
-                self.reach::<ME>(queue, its_all, cv, (li, jv, iv), kv, rv, q as u8);
             }
             // (a place is left by a via once: from another layer of it, at no less cost, a via leads nowhere cheaper)
-            if p.via < f64::INFINITY && c < p.left[ME] as f64 && (ME == SOURCES || x.byte & OURS != 0) {
+            if p.via < f64::INFINITY && c < p.left[ME] as f64 && (ME == SOURCES || byte & OURS != 0) {
                 let (near, up) = (c as f32, (c * (1.0 + 1.0e-7)) as f32);
-                self.places[r].left[ME] = if near as f64 >= c { near } else { up };
+                self.room.places[r].left[ME] = if near as f64 >= c { near } else { up };
                 for o in (0..self.ask.lc.len() as i64).filter(|&o| o != li) {
                     if self.ask.lc[o as usize] > 0.0 {
-                        let kv = self.see((o, j, i));
-                        if self.cells[kv].byte & (if ME == TARGETS { ENTER | OURS | SOURCE } else { OURS }) != 0 {
-                            self.reach::<ME>(queue, its_all, c + p.via, (o, j, i), kv, r, 8 + li as u8);
+                        let tv = self.see(o, j, i);
+                        if self.byte(tv, k) & (if ME == TARGETS { ENTER | OURS | SOURCE } else { OURS }) != 0 {
+                            self.reach::<ME>(queue, its_all, c + p.via, (o, j, i), tv, k, r, 8 + li as u8);
                         }
                     }
                 }
@@ -930,23 +1125,21 @@ impl Search<'_> {
         true
     }
 
-    /// a way of the cost `c` to a cell: kept where it is cheaper than the one known, and the cell asked in its turn. `its_all`: the
-    /// other side has every cost it will have
+    /// a way of the cost `c` to the cell `at` (its tile `t`, `k` in it, its place `r`): kept where it is cheaper than the one known, and the
+    /// cell asked in its turn. `its_all`: the other side has every cost it will have
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn reach<const ME: usize>(&mut self, queue: &mut Bands, its_all: bool, c: f64, at: (i64, i64, i64), k: usize, r: usize, by: u8) {
-        let x = &mut self.cells[k];
-        let whole = c + x.cost[1 - ME];
-        if c * SAME >= x.cost[ME] || its_all && whole > self.cut {
+    fn reach<const ME: usize>(&mut self, queue: &mut Bands, its_all: bool, c: f64, at: (i64, i64, i64), t: usize, k: usize, r: usize, by: u8) {
+        let whole = c + self.cost(1 - ME, t, k);
+        if c * SAME >= self.cost(ME, t, k) || its_all && whole > self.cut {
             return;
         }
-        x.cost[ME] = c;
-        x.way[ME] = by;
+        self.set(ME, t, k, c, by);
         if whole < self.most {
             self.most = whole;
             self.cut = (whole * (1.0 + HAIR)).max(self.floor);
         }
-        let f = c + self.guess::<ME>(at.0, &self.places[r]);
+        let f = c + self.guess::<ME>(at.0, &self.room.places[r]);
         if f <= self.cut {
             queue.push(f, Late { c, u: pack(at) });
         }
@@ -973,7 +1166,7 @@ impl Search<'_> {
         self.slack = self.ends.iter().fold(0.0, |a, e| a.max(e.0));
         (self.most, self.cut, self.floor) = (f64::INFINITY, f64::INFINITY, floor);
         for spot in 0..self.layer() {
-            if self.places_of[spot] != NIL {
+            if self.room.places_of[spot] != NIL {
                 self.measure(spot);
             }
         }
@@ -983,7 +1176,7 @@ impl Search<'_> {
             let seeds: Vec<(f64, u64)> = if side == TARGETS { self.ends.clone() } else { self.start.iter().map(|&u| (0.0, u)).collect() };
             let all = |s: &Self, (c, u): (f64, u64)| {
                 let (li, j, i) = unpack(u);
-                let p = &s.places[s.place(j, i)];
+                let p = &s.room.places[s.place(j, i)];
                 c + if side == TARGETS { s.guess::<TARGETS>(li, p) } else { s.guess::<SOURCES>(li, p) }
             };
             self.level[side] = seeds.iter().map(|&e| all(self, e)).fold(f64::INFINITY, f64::min);
@@ -991,11 +1184,11 @@ impl Search<'_> {
             queues[side].start(self.level[side], ask.h * ask.cmin);
             for (c, u) in seeds {
                 let at = unpack(u);
-                let (k, r) = (self.at(at), self.place(at.1, at.2));
+                let (t, k, r) = (self.tile(at.0, at.1, at.2), inside(at.1, at.2), self.place(at.1, at.2));
                 if side == TARGETS {
-                    self.reach::<TARGETS>(&mut queues[side], false, c, at, k, r, NONE);
+                    self.reach::<TARGETS>(&mut queues[side], false, c, at, t, k, r, NONE);
                 } else {
-                    self.reach::<SOURCES>(&mut queues[side], false, c, at, k, r, NONE);
+                    self.reach::<SOURCES>(&mut queues[side], false, c, at, t, k, r, NONE);
                 }
             }
         }
@@ -1027,65 +1220,64 @@ impl Search<'_> {
         let ask = self.ask;
         let neck = ask.room.as_ref().map_or(0.0, |r| r.neck);
         let mut heap = BinaryHeap::new();
-        for &u in &self.start {
+        for q in 0..self.start.len() {
+            let u = self.start[q];
             let (li, j, i) = unpack(u);
-            let k = self.at((li, j, i));
-            (self.cells[k].cost[SOURCES], self.cells[k].way[SOURCES]) = (0.0, NONE);
-            heap.push(Reverse(Next { f: self.places[self.place(j, i)].to.to_bits(), g: 0.0_f64.to_bits(), u }));
+            self.set(SOURCES, self.tile(li, j, i), inside(j, i), 0.0, NONE);
+            heap.push(Reverse(Next { f: self.room.places[self.place(j, i)].to.to_bits(), g: 0.0_f64.to_bits(), u }));
         }
         let (mut top, mut asked) = (0.0_f64, 0);
         while let Some(Reverse(e)) = heap.pop() {
-            let (li, j, i) = unpack(e.u);
-            let (x, c) = (self.cells[self.at((li, j, i))], f64::from_bits(e.g));
-            if c > x.cost[SOURCES] {
+            let ((li, j, i), c) = (unpack(e.u), f64::from_bits(e.g));
+            let (t, k) = (self.tile(li, j, i), inside(j, i));
+            if c > self.cost(SOURCES, t, k) {
                 continue;
             }
             top = top.max(f64::from_bits(e.f));
-            if x.byte & TARGET != 0 {
+            if self.byte(t, k) & TARGET != 0 {
                 return Some((Some(self.way((li, j, i))), top));
             }
             asked += 1;
             if asked > upto || self.odd {
                 return None;
             }
-            let mut go = |s: &mut Self, c: f64, at: (i64, i64, i64), k: usize, by: u8| {
-                let x = &mut s.cells[k];
-                if c < x.cost[SOURCES] && (cut == f64::INFINITY || c + x.cost[TARGETS] <= cut) {
-                    x.cost[SOURCES] = c;
-                    x.way[SOURCES] = by;
-                    heap.push(Reverse(Next { f: (c + s.places[s.place(at.1, at.2)].to).to_bits(), g: c.to_bits(), u: pack(at) }));
+            let mut go = |s: &mut Self, c: f64, at: (i64, i64, i64), t: usize, k: usize, by: u8| {
+                if c < s.cost(SOURCES, t, k) && (cut == f64::INFINITY || c + s.cost(TARGETS, t, k) <= cut) {
+                    s.set(SOURCES, t, k, c, by);
+                    heap.push(Reverse(Next { f: (c + s.room.places[s.place(at.1, at.2)].to).to_bits(), g: c.to_bits(), u: pack(at) }));
                 }
             };
-            for &q in ON.get(x.way[SOURCES] as usize).map_or(&ALL[..], |a| &a[..]) {
+            let way = self.room.way[SOURCES][of(self.room.spots[t].cost[SOURCES], k)];
+            for &q in ON.get(way as usize).map_or(&ALL[..], |a| &a[..]) {
                 let (dj, di) = STEPS[q];
                 let (jv, iv) = (j + dj, i + di);
                 // (a source on the box's rim has neighbours beyond it)
                 if jv < 0 || iv < 0 {
                     continue;
                 }
-                let kv = self.see((li, jv, iv));
-                let byte = self.cells[kv].byte;
+                let (tv, kv) = (self.see(li, jv, iv), inside(jv, iv));
+                let byte = self.byte(tv, kv);
                 if byte & ENTER == 0 || q >= 4 && {
-                    let (a, b) = (self.see((li, j, iv)), self.see((li, jv, i)));
-                    self.cells[a].byte & self.cells[b].byte & OURS == 0
+                    let (a, b) = (self.see(li, j, iv), self.see(li, jv, i));
+                    self.byte(a, inside(j, iv)) & self.byte(b, inside(jv, i)) & OURS == 0
                 } {
                     continue;
                 }
                 let mut cv = ask.h * (if q < 4 { 1.0 } else { SQ2 }) * ask.lc[li as usize];
                 if byte & PRICED != 0 {
-                    let v = (li * ask.inz.len() as i64 + self.board(jv, iv)) as usize;
-                    cv = cv * (1.0 + (ask.hist[v] + if byte & NARROW != 0 { neck } else { 0.0 })) * (1.0 + ask.pf * (ask.used[v] as f64));
+                    let (y, x) = (jv + self.j0, iv + self.i0);
+                    cv = cv * (1.0 + (ask.hist.cell(li, y, x) + if byte & NARROW != 0 { neck } else { 0.0 })) * (1.0 + ask.pf * (ask.used.at(li, y, x) as f64));
                 }
-                go(self, c + cv, (li, jv, iv), kv, q as u8);
+                go(self, c + cv, (li, jv, iv), tv, kv, q as u8);
             }
-            if self.places[self.place(j, i)].via < f64::INFINITY {
-                let v = self.board(j, i) as usize;
-                let cv = c + ask.via_price(v, ask.vused[v] as i64);
+            if self.room.places[self.place(j, i)].via < f64::INFINITY {
+                let v = self.board(j, i);
+                let cv = c + ask.via_price(v, ask.vused.num(v) as i64);
                 for o in (0..ask.lc.len() as i64).filter(|&o| o != li) {
                     if ask.lc[o as usize] > 0.0 {
-                        let kv = self.see((o, j, i));
-                        if self.cells[kv].byte & OURS != 0 {
-                            go(self, cv, (o, j, i), kv, 8 + li as u8);
+                        let tv = self.see(o, j, i);
+                        if self.byte(tv, k) & OURS != 0 {
+                            go(self, cv, (o, j, i), tv, k, 8 + li as u8);
                         }
                     }
                 }
@@ -1099,7 +1291,7 @@ impl Search<'_> {
         let mut path = vec![];
         loop {
             path.push(li * self.ask.inz.len() as i64 + self.board(j, i));
-            match self.cells[self.at((li, j, i))].way[SOURCES] {
+            match self.room.way[SOURCES][of(self.room.spots[self.tile(li, j, i)].cost[SOURCES], inside(j, i))] {
                 NONE => break,
                 q if q < 8 => (j, i) = (j - STEPS[q as usize].0, i - STEPS[q as usize].1),
                 q => li = q as i64 - 8,
@@ -1110,29 +1302,39 @@ impl Search<'_> {
     }
 }
 
+#[inline(always)]
+fn guess<const ME: usize>(p: &Place, a: &[(f64, f64); 3], slack: f64, least: f64) -> f64 {
+    if ME == TARGETS {
+        return p.from;
+    }
+    let d = (p.to - slack).max(0.0);
+    let x = (a[0].0 + a[0].1 * d).min(a[1].0 + a[1].1 * d).min(a[2].0 + a[2].1 * d);
+    p.to.min(slack) * least + x
+}
+
 /// `plain`, laid out for speed (the module's text). Err: not a search for it, or one it met an odd price in
 fn quick(ask: &Ask) -> Result<Option<Vec<i64>>, ()> {
-    let Ask { inz, lc, w, h, cmin, sources, targets, txy, win, .. } = *ask;
-    let (n, nl) = (inz.len() as i64, lc.len() as i64);
-    let (j0, i0) = ((win.1 - 1).max(0), (win.0 - 1).max(0));
-    let (bh, bw) = (((win.3 + 1).min(n / w - 1) - j0 + 1).max(0), ((win.2 + 1).min(w - 1) - i0 + 1).max(0));
+    let Ask { inz, lc, h, cmin, sources, targets, txy, win, .. } = *ask;
+    let (n, nl, w) = (inz.len() as i64, lc.len() as i64, ask.w);
+    // the box on the board, and the corner of the tile it begins in
+    let rows = ((win.1 - 1).max(0), (win.3 + 2).min(n / w));
+    let cols = ((win.0 - 1).max(0), (win.2 + 2).min(w));
+    let (j0, i0) = (rows.0 & !(WIDE - 1), cols.0 & !(WIDE - 1));
     // where a cell of the board lies in the box
     let find = |u: i64| {
-        let (j, i) = (u % n / w - j0, u % n % w - i0);
-        (u >= 0 && u < n * nl && j >= 0 && i >= 0 && j < bh && i < bw).then_some((u / n, j, i))
+        let (j, i) = (u % n / w, u % n % w);
+        (u >= 0 && u < n * nl && j >= rows.0 && i >= cols.0 && j < rows.1 && i < cols.1).then_some((u / n, j - j0, i - i0))
     };
     // (every cell a step lands on is `inz` and in the window, so within the box, and none of the box's rim is)
-    let open = |j: i64, i: i64| {
-        let (y, x) = (j + j0, i + i0);
-        x >= win.0 && x <= win.2 && y >= win.1 && y <= win.3 && inz[(y * w + x) as usize] != 0
-    };
-    if bw * bh == 0
+    let open = |y: i64, x: i64| x >= win.0 && x <= win.2 && y >= win.1 && y <= win.3 && inz[(y * w + x) as usize] != 0;
+    if rows.0 >= rows.1
+        || cols.0 >= cols.1
         || nl > 100
-        || bw >= 1 << 24
-        || bh >= 1 << 24
+        || cols.1 - i0 >= 1 << 24
+        || rows.1 - j0 >= 1 << 24
         || h * cmin * (1.0 + ask.least) <= 0.0
-        || (0..bw).any(|i| open(0, i) || open(bh - 1, i))
-        || (0..bh).any(|j| open(j, 0) || open(j, bw - 1))
+        || (cols.0..cols.1).any(|i| open(rows.0, i) || open(rows.1 - 1, i))
+        || (rows.0..rows.1).any(|j| open(j, cols.0) || open(j, cols.1 - 1))
         || targets.iter().any(|&t| find(t).is_none())
         || sources.iter().any(|&u| u >= 0 && u < n * nl && lc[(u / n) as usize] <= 0.0)
     {
@@ -1141,14 +1343,20 @@ fn quick(ask: &Ask) -> Result<Option<Vec<i64>>, ()> {
     ROOM.with(|room| {
         let room = &mut *room.borrow_mut();
         // (a row and a column more than the box has: a cell of its rim has neighbours, on ground no way enters)
-        let (down, across) = (bh / WIDE + 1, bw / WIDE + 1);
-        let tiles = (nl * down * across) as usize;
-        empty(&mut room.cells, tiles * TILE);
-        empty(&mut room.places, (down * across) as usize * TILE);
-        for (of, n) in [(&mut room.cells_of, tiles), (&mut room.places_of, (down * across) as usize)] {
-            of.clear();
-            of.resize(n, NIL);
+        let (down, across) = ((rows.1 - j0) / WIDE + 1, (cols.1 - i0) / WIDE + 1);
+        let spots = (nl * down * across) as usize;
+        room.spots.clear();
+        room.spots.resize(spots, Spot::default());
+        empty(&mut room.ground, (spots + 1) * TILE, 0);
+        empty(&mut room.price, (spots + 1) * TILE, 1.0);
+        for side in [SOURCES, TARGETS] {
+            empty(&mut room.cost[side], (spots + 1) * TILE, f64::INFINITY);
+            empty(&mut room.way[side], (spots + 1) * TILE, NONE);
         }
+        empty(&mut room.places, ((down * across) as usize + 1) * TILE, NO_PLACE);
+        room.places_of.clear();
+        room.places_of.resize((down * across) as usize, NIL);
+        let mut queues = std::mem::take(&mut room.queues);
         let pts: FxHashSet<(i64, i64)> = txy.iter().copied().collect();
         let inner = |&(a, b): &(i64, i64)| (-1..=1).all(|x| (-1..=1).all(|y| pts.contains(&(a + x, b + y))));
         let edge = pts.iter().copied().filter(|p| !inner(p)).collect();
@@ -1156,14 +1364,11 @@ fn quick(ask: &Ask) -> Result<Option<Vec<i64>>, ()> {
             ask,
             j0,
             i0,
-            bh,
-            bw,
+            rows,
+            cols,
             down,
             across,
-            cells: &mut room.cells,
-            places: &mut room.places,
-            cells_of: &mut room.cells_of,
-            places_of: &mut room.places_of,
+            room,
             pts,
             edge,
             start: vec![],
@@ -1178,39 +1383,68 @@ fn quick(ask: &Ask) -> Result<Option<Vec<i64>>, ()> {
             most: f64::INFINITY,
             cut: f64::INFINITY,
             floor: 0.0,
+            near: Default::default(),
         };
-        for at in targets.iter().map(|&t| find(t).unwrap()) {
+        let way = s.find(&mut queues, targets.iter().map(|&t| find(t).unwrap()), sources.iter().filter_map(|&u| find(u)), open);
+        s.room.queues = queues;
+        way
+    })
+}
+
+impl Search<'_> {
+    /// the way from the cells `sources` to one of the cells `targets`
+    fn find(
+        &mut self,
+        queues: &mut [Bands; 2],
+        targets: impl Iterator<Item = (i64, i64, i64)>,
+        sources: impl Iterator<Item = (i64, i64, i64)>,
+        open: impl Fn(i64, i64) -> bool,
+    ) -> Result<Option<Vec<i64>>, ()> {
+        for (li, j, i) in targets {
             // (a target is stepped on whatever stands there)
-            let k = s.see(at);
-            s.cells[k].byte |= TARGET | open(at.1, at.2) as u8 * ENTER;
-            if lc[at.0 as usize] > 0.0 {
-                s.ends.push((s.places[s.place(at.1, at.2)].to, pack(at)));
+            let (t, k) = (self.see(li, j, i), inside(j, i));
+            let was = self.byte(t, k);
+            self.room.ground[of(self.room.spots[t].ground, k)] |= TARGET | open(j + self.j0, i + self.i0) as u8 * ENTER;
+            if was & OURS == 0 {
+                // (its price is read here: `read_tile` reads that of the ground open to the net)
+                let at = (li, (j + self.j0, j + self.j0 + 1), (i + self.i0, i + self.i0 + 1));
+                let mut near = std::mem::take(&mut self.near);
+                self.ask.dear(at.0, at.1, at.2, &mut near.0, &mut near.1);
+                let narrow = near.0[0];
+                self.near = near;
+                if narrow || self.price(li, j, i, false) != 1.0 {
+                    self.dearer(t, k, li, j, i, narrow);
+                }
+            }
+            if self.ask.lc[li as usize] > 0.0 {
+                let to = self.room.places[self.place(j, i)].to;
+                self.ends.push((to, pack((li, j, i))));
             }
         }
         // (a source outside the box steps into nothing: every step lands inside the window)
-        for at in sources.iter().filter_map(|&u| find(u)) {
-            let k = s.see(at);
-            s.cells[k].byte |= SOURCE;
-            s.start.push(pack(at));
+        for (li, j, i) in sources {
+            let (t, k) = (self.see(li, j, i), inside(j, i));
+            self.room.ground[of(self.room.spots[t].ground, k)] |= SOURCE;
+            self.start.push(pack((li, j, i)));
         }
         // a way not found soon is asked what it costs
-        if let Some((way, _)) = s.along(f64::INFINITY, SOON) {
+        if let Some((way, _)) = self.along(f64::INFINITY, SOON) {
             return Ok(way);
         }
         let mut boxes: FxHashMap<(i64, i64), [i64; 4]> = FxHashMap::default();
-        for &u in &s.start {
+        for &u in &self.start {
             let (_, j, i) = unpack(u);
             let b = boxes.entry((j / BOX, i / BOX)).or_insert([j, j, i, i]);
             *b = [b[0].min(j), b[1].max(j), b[2].min(i), b[3].max(i)];
         }
-        s.boxes = boxes.into_values().collect();
+        self.boxes = boxes.into_values().collect();
         let mut floor = 0.0;
         loop {
-            let Some(cut) = s.both(&mut room.queues, floor) else {
-                return if s.odd { Err(()) } else { Ok(None) };
+            let Some(cut) = self.both(queues, floor) else {
+                return if self.odd { Err(()) } else { Ok(None) };
             };
-            s.blank(SOURCES);
-            match s.along(cut, usize::MAX) {
+            self.blank(SOURCES);
+            match self.along(cut, usize::MAX) {
                 Some((way, top)) if top <= cut => return Ok(way),
                 // (a cell whose estimate is more than the way from it costs, ground cheaper than an empty board's being near, waits for
                 // others of an estimate up to its own: they are asked for too)
@@ -1218,7 +1452,7 @@ fn quick(ask: &Ask) -> Result<Option<Vec<i64>>, ()> {
                 None => return Err(()),
             }
         }
-    })
+    }
 }
 
 /// The plan is made: the tables its searches kept from one to the next are given back
@@ -1227,12 +1461,14 @@ pub fn plan_search_over() {
     ROOM.with(|room| *room.borrow_mut() = Room::default());
 }
 
-/// own[layer * N + cell]: 0 free, a net's id (its copper: free to that net alone), -1 blocked. vown[cell]: the same
-/// for a via's barrel. used / vused: the other ways standing on a cell / within a via's spacing of a cell. hist /
-/// vhist: the cells' and the via sites' history. inz[cell]: 1 inside the board. lc[layer]: the layer's cost (<= 0: not
-/// routed on). Cells are layer * N + j * w + i. -> the way's cells from a source to a target, or None.
+/// The tables are cell_table's, of the board's layers, rows and `w` columns; a cell is layer * N + j * w + i. own: 0 free, a net's
+/// id (its copper: free to that net alone), -1 blocked. vown, a layer of the places: the same for a via's barrel. used / vused: the
+/// other ways standing on a cell / within a via's spacing of a place. hist (cells, places, prices): the history of a cell and of a
+/// place, the number of its price; `besides` (cells, their prices, places, theirs) the ground the net pays for besides. inz[place]:
+/// 1 inside the board. lc[layer]: the layer's cost (<= 0: not routed on). -> the way's cells from a source to a target, or None.
 ///
-/// `win` (i0, j0, i1, j1): the search's window, or None for the whole board. No step leaves it.
+/// `win` (i0, j0, i1, j1): the search's window, or None for the whole board. No step leaves it. `shut` (cells, places): what is
+/// closed to the net besides.
 ///
 /// `room` (cells, neck, places, via neck), `tight` (near a wall, others' ground, reach in cells), `small` (the run's via's
 /// places, used by the floor's via, what it costs more): what is dear to the net (Dear, Tight), and the two sizes of via
@@ -1240,16 +1476,15 @@ pub fn plan_search_over() {
 ///
 /// `least`: no history of a cell or a place in the window is below it (None, or 0: no ground there is cheaper than an empty board's).
 #[pyfunction]
-#[pyo3(signature = (own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cost, pf, sources, targets, txy, v_off, win=None,
-                    room=None, tight=None, small=None, least=None))]
+#[pyo3(signature = (own, vown, used, vused, hist, inz, lc, w, nid, h, cmin, via_cost, pf, sources, targets, txy, v_off, win=None,
+                    shut=None, besides=None, room=None, tight=None, small=None, least=None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn plan_search(
-    own: PyReadonlyArray1<i32>,
-    vown: PyReadonlyArray1<i32>,
-    used: PyReadonlyArray1<i32>,
-    vused: PyReadonlyArray1<i32>,
-    hist: PyReadonlyArray1<f64>,
-    vhist: PyReadonlyArray1<f64>,
+    own: PyRef<CellTable>,
+    vown: PyRef<CellTable>,
+    used: PyRef<CellTable>,
+    vused: PyRef<CellTable>,
+    hist: (PyRef<CellTable>, PyRef<CellTable>, PyReadonlyArray1<f64>),
     inz: PyReadonlyArray1<u8>,
     lc: Vec<f64>,
     w: i64,
@@ -1258,24 +1493,39 @@ pub fn plan_search(
     cmin: f64,
     via_cost: f64,
     pf: f64,
-    sources: Vec<i64>,
-    targets: Vec<i64>,
+    sources: Cells,
+    targets: Cells,
     txy: Vec<(i64, i64)>,
     v_off: Vec<i64>,
     win: Option<(i64, i64, i64, i64)>,
-    room: Option<(PyReadonlyArray1<i32>, f64, PyReadonlyArray1<i32>, f64)>,
-    tight: Option<(PyReadonlyArray1<bool>, PyReadonlyArray1<i32>, f64)>,
-    small: Option<(PyReadonlyArray1<i32>, PyReadonlyArray1<i32>, f64)>,
+    shut: Option<(PyRef<CellMask>, PyRef<CellMask>)>,
+    besides: Option<(PyRef<CellTable>, PyReadonlyArray1<f64>, PyRef<CellTable>, PyReadonlyArray1<f64>)>,
+    room: Option<(PyRef<CellTable>, f64, PyRef<CellTable>, f64)>,
+    tight: Option<(PyRef<CellTable>, PyReadonlyArray1<i32>, f64)>,
+    small: Option<(PyRef<CellTable>, PyRef<CellTable>, f64)>,
     least: Option<f64>,
 ) -> PyResult<Option<Vec<i64>>> {
     let inz = inz.as_slice()?;
+    let (sources, targets) = (sources.numbers(), targets.numbers());
+    let (h_, nl) = (inz.len() as i64 / w.max(1), lc.len() as i64);
+    if [&own, &used, &hist.0].iter().any(|t| t.size() != (nl, h_, w)) || [&vown, &vused, &hist.1].iter().any(|t| t.size() != (1, h_, w)) {
+        return Err(pyo3::exceptions::PyValueError::new_err("the tables are not of one board"));
+    }
     let ask = Ask {
-        own: own.as_slice()?,
-        vown: vown.as_slice()?,
-        used: used.as_slice()?,
-        vused: vused.as_slice()?,
-        hist: hist.as_slice()?,
-        vhist: vhist.as_slice()?,
+        own: &own,
+        vown: &vown,
+        shut: shut.as_ref().map(|(cells, places)| (&**cells, &**places)),
+        used: &used,
+        vused: &vused,
+        hist: History {
+            cells: &hist.0,
+            places: &hist.1,
+            price: hist.2.as_slice()?,
+            more: match &besides {
+                None => None,
+                Some((cells, cell, places, via)) => Some(Besides { cells, cell: cell.as_slice()?, places, via: via.as_slice()? }),
+            },
+        },
         inz,
         lc: &lc,
         w,
@@ -1288,23 +1538,17 @@ pub fn plan_search(
         targets: &targets,
         txy: &txy,
         win: win.unwrap_or((0, 0, w - 1, inz.len() as i64 / w - 1)),
-        room: match &room {
-            None => None,
-            Some((cells, neck, places, via_neck)) => Some(Dear { cells: cells.as_slice()?, neck: *neck, places: places.as_slice()?, via_neck: *via_neck }),
-        },
+        room: room.as_ref().map(|(cells, neck, places, via_neck)| Dear { cells, neck: *neck, places, via_neck: *via_neck }),
         tight: match &tight {
             None => None,
-            Some((near, theirs, r)) => {
+            Some((theirs, who, r)) => {
                 // (a row's reach, so many rows off: the cells of the disc of r cells)
                 let inside = |j: i64, i: i64| (j * j + i * i) as f64 <= r * r + 1e-9;
                 let reach = (0..).take_while(|&j| inside(j, 0)).map(|j| (0..).take_while(|&i| inside(j, i)).count() as i64 - 1).collect();
-                Some(Tight { near: near.as_slice()?, theirs: theirs.as_slice()?, reach })
+                Some(Tight { theirs, who: who.as_slice()?, reach })
             }
         },
-        small: match &small {
-            None => None,
-            Some((own, used, more)) => Some(Small { own: own.as_slice()?, used: used.as_slice()?, more: *more }),
-        },
+        small: small.as_ref().map(|(own, used, more)| Small { own, used, more: *more }),
         least: least.unwrap_or(0.0).min(0.0),
     };
     if v_off.is_empty() {

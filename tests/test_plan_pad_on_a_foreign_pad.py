@@ -21,6 +21,8 @@ import os
 import sys
 import tempfile
 
+import numpy as np
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router'), os.path.join(ROOT, 'tests')]
 import test_pad_on_a_foreign_pad as B                                    # noqa: E402  (it switches the plan off)
@@ -68,8 +70,9 @@ def main():
     owned, search = collections.defaultdict(set), grid_router.plan_search
 
     def watched(own, *a, **k):
+        its = own.take(np.arange(len(own)))
         for n in (*OVER, 'POWER'):
-            owned[n, a[8] == ids[n]].add(int((own == ids[n]).sum()))
+            owned[n, a[7] == ids[n]].add(int((its == ids[n]).sum()))
         return search(own, *a, **k)
     grid_router.plan_search = watched
     with contextlib.redirect_stdout(io.StringIO()):
