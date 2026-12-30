@@ -21,7 +21,10 @@ This test asserts:
   2. the exterior ring falloff is unchanged (edge -> 0 at radius),
   3. the cost is a preference, not a block: an allowed cell inside the zone
      stays via-placeable,
-  4. bga_proximity_cost = 0 emits NO rows (0 = off).
+  4. bga_proximity_cost = 0 emits NO rows (0 = off),
+  5. zones of their own radii that overlap: each cell of each layer costs what
+     the dearest of them asks there, worked out here a cell at a time; and the
+     field is held once, not once for each layer.
 
     python3 tests/test_bga_proximity_interior.py
 """
@@ -101,12 +104,34 @@ def main():
     if len(compute_bga_proximity_cost_cells(cfg0, num_layers)) != 0:
         failures.append('bga_proximity_cost=0 must emit no cells')
 
+    # 5. Three zones of their own radii, two of them overlapping, one a single cell wide
+    cfg3 = GridRouteConfig(layers=['F.Cu', 'In1.Cu', 'B.Cu'])
+    cfg3.package_proximity_zones = zones = [(3.0, 3.0, 6.0, 5.0, 2.0), (6.5, 4.0, 8.0, 9.0, 3.1), (20.0, 3.0, 20.0, 3.0, 1.2)]
+    field, got = compute_bga_proximity_cost_cells(cfg3, 3), GridObstacleMap(3)
+    merge_track_proximity_costs(got, {BGA_PROXIMITY_CACHE_KEY: field})
+    want, tier = {}, cfg3.cell_cost(cfg3.bga_proximity_cost)
+    for x0, y0, x1, y1, r in zones:
+        (gx0, gy0), (gx1, gy1), rg = coord.to_grid(x0, y0), coord.to_grid(x1, y1), coord.to_grid_dist(r)
+        for gx in range(gx0 - rg, gx1 + rg + 1):
+            for gy in range(gy0 - rg, gy1 + rg + 1):
+                off = (max(gx0 - gx, 0, gx - gx1) ** 2 + max(gy0 - gy, 0, gy - gy1) ** 2) ** 0.5
+                cost = int((1.0 - off / rg) * tier) if off <= rg else 0
+                if cost > want.get((gx, gy), 0):
+                    want[gx, gy] = cost
+    lo, hi = coord.to_grid(0.0, 0.0), coord.to_grid(24.0, 14.0)
+    wrong = sum(got.get_layer_proximity_cost(gx, gy, li) != want.get((gx, gy), 0)
+                for li in range(3) for gx in range(lo[0], hi[0]) for gy in range(lo[1], hi[1]))
+    if wrong or len(field) != 3 * len(want):
+        failures.append(f'{wrong} cells of three overlapping zones cost another price, {len(field)} rows for {len(want)} cells')
+    if field.nbytes > 12 * len(want):
+        failures.append(f'the field is held more than once: {field.nbytes} bytes for {len(want)} cells')
+
     if failures:
         for f in failures:
             print(f'FAIL: {f}')
         return 1
     print(f'PASS: interior stamped at full tier ({full}) on all layers, ring '
-          f'falloff intact, allowed cells stay placeable, cost 0 = off')
+          f'falloff intact, allowed cells stay placeable, cost 0 = off, the dearest of several zones at each cell')
     return 0
 
 

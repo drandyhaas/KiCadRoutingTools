@@ -341,9 +341,34 @@ def apply_stub_proximity(obstacles: GridObstacleMap, pcb_data: PCBData,
 BGA_PROXIMITY_CACHE_KEY = -1
 
 
+class EveryLayer:
+    """One source of layer costs that is the same on each of the first `layers` layers: its rows [gx, gy, cost], held
+    once (a large board's BGAs were 7.6 million rows over eight layers, 116 MB), and given a layer at a time as the
+    [layer, gx, gy, cost] rows any other source has"""
+    __slots__ = ('rows', 'layers')
+
+    def __init__(self, rows, layers):
+        self.rows, self.layers = rows, layers
+
+    def __len__(self):
+        return len(self.rows) * self.layers
+
+    @property
+    def nbytes(self):
+        return self.rows.nbytes
+
+    def by_layer(self):
+        """(one table, filled anew for each layer: to be read before the next)"""
+        out = np.empty((len(self.rows), 4), dtype=np.int32)
+        out[:, 1:] = self.rows
+        for li in range(self.layers):
+            out[:, 0] = li
+            yield out
+
+
 def compute_bga_proximity_cost_cells(config: GridRouteConfig,
-                                     num_layers: int) -> np.ndarray:
-    """BGA proximity costs as an (N, 4) [layer, gx, gy, cost] array.
+                                     num_layers: int) -> EveryLayer:
+    """BGA proximity costs, one field for every layer (EveryLayer).
 
     Linear falloff from full cost at the zone edge to zero at
     bga_proximity_radius; zone-INTERIOR cells clamp to dist=0 = full
@@ -356,12 +381,13 @@ def compute_bga_proximity_cost_cells(config: GridRouteConfig,
     the knob in the most common path (and double-counting was the risk for
     diff pairs, whose obstacle build merges the cache on top of the base).
     Registered once; merge_track_proximity_costs re-applies it on every
-    prepare in every path. Rows are replicated per layer because the old
-    stub_proximity stamp was all-layer.
+    prepare in every path. On every layer, because the old stub_proximity
+    stamp was all-layer.
     """
+    none = EveryLayer(np.empty((0, 3), dtype=np.int32), max(num_layers, 0))
     if config.bga_proximity_radius <= 0 or config.bga_proximity_cost <= 0 \
             or num_layers <= 0:
-        return np.empty((0, 4), dtype=np.int32)
+        return none
 
     # #585 item 4: per-package proximity zones (BGA/QFN/QFP, per-zone radius
     # scaled by pad count) when the engine filled them; legacy fallback =
@@ -372,39 +398,32 @@ def compute_bga_proximity_cost_cells(config: GridRouteConfig,
     else:
         zone_list = [(z[0], z[1], z[2], z[3], config.bga_proximity_radius)
                      for z in config.bga_exclusion_zones]
-    if not zone_list:
-        return np.empty((0, 4), dtype=np.int32)
-
     coord = GridCoord(config.grid_step)
     cost_grid = config.cell_cost(config.bga_proximity_cost)
-    cells: Dict[Tuple[int, int], int] = {}
-
+    boxes = []          # (each zone's cells: the box its radius reaches, and the cost of each)
     for min_x, min_y, max_x, max_y, radius_mm in zone_list:
         radius_grid = coord.to_grid_dist(radius_mm)
         if radius_grid <= 0:
             continue
-        gmin_x, gmin_y = coord.to_grid(min_x, min_y)
-        gmax_x, gmax_y = coord.to_grid(max_x, max_y)
-        for gx in range(gmin_x - radius_grid, gmax_x + radius_grid + 1):
-            for gy in range(gmin_y - radius_grid, gmax_y + radius_grid + 1):
-                cx = max(gmin_x, min(gx, gmax_x))
-                cy = max(gmin_y, min(gy, gmax_y))
-                dist = ((gx - cx) ** 2 + (gy - cy) ** 2) ** 0.5
-                if dist <= radius_grid:
-                    proximity = 1.0 - (dist / radius_grid) if radius_grid > 0 else 1.0
-                    cost = int(proximity * cost_grid)
-                    key = (gx, gy)
-                    if cost > cells.get(key, 0):
-                        cells[key] = cost
-
-    if not cells:
-        return np.empty((0, 4), dtype=np.int32)
-    base = np.array([[gx, gy, c] for (gx, gy), c in cells.items()], dtype=np.int32)
-    rows = []
-    for li in range(num_layers):
-        layer_col = np.full((base.shape[0], 1), li, dtype=np.int32)
-        rows.append(np.hstack([layer_col, base]))
-    return np.vstack(rows)
+        lo, hi = coord.to_grid(min_x, min_y), coord.to_grid(max_x, max_y)
+        # (how far a cell is off the zone, squared: a whole number, so the cost of each there is, is worked out once)
+        x2, y2 = ((at - np.clip(at, a, b)) ** 2 for a, b in zip(lo, hi)
+                  for at in (np.arange(a - radius_grid, b + radius_grid + 1),))
+        cost_of = np.zeros(2 * radius_grid ** 2 + 1, dtype=np.int32)
+        cost_of[:radius_grid ** 2 + 1] = [int((1.0 - (n ** 0.5 / radius_grid)) * cost_grid)
+                                          for n in range(radius_grid ** 2 + 1)]
+        boxes.append((lo[0] - radius_grid, lo[1] - radius_grid, cost_of[x2[:, None] + y2[None, :]]))
+    if not boxes:
+        return none
+    # The dearest of the zones at each cell
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[0] + b[2].shape[0] for b in boxes), max(b[1] + b[2].shape[1] for b in boxes)
+    field = np.zeros((x1 - x0, y1 - y0), dtype=np.int32)
+    for gx, gy, cost in boxes:
+        at = field[gx - x0:gx - x0 + cost.shape[0], gy - y0:gy - y0 + cost.shape[1]]
+        np.maximum(at, cost, out=at)
+    ii, jj = np.nonzero(field)
+    return EveryLayer(np.column_stack((ii + x0, jj + y0, field[ii, jj])).astype(np.int32), num_layers)
 
 
 def compute_track_proximity_for_net(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
@@ -557,7 +576,8 @@ def merge_track_proximity_costs(obstacles: GridObstacleMap,
         # the memo below misses whenever one ghost is added or dropped, which
         # is nearly every prepare there.
         for arr in arrays_to_merge:
-            obstacles.set_layer_proximity_batch(arr)
+            for rows in arr.by_layer() if isinstance(arr, EveryLayer) else (arr,):
+                obstacles.set_layer_proximity_batch(rows)
         return
 
     # SUM mode composes the rows itself, so it stacks them.
@@ -598,7 +618,8 @@ def merge_track_proximity_costs(obstacles: GridObstacleMap,
     if memo is not None and memo[0] == sig:
         all_costs = memo[1]
     else:
-        all_costs = np.vstack(arrays_to_merge)
+        all_costs = np.vstack([rows for arr in arrays_to_merge for rows in
+                               (map(np.copy, arr.by_layer()) if isinstance(arr, EveryLayer) else (arr,))])
         # Compose the SUM in numpy so the Rust write primitive stays the
         # idempotent max-insert: pack (layer, gx, gy) into one int64 key,
         # group, and sum each cell's per-source costs. Output rows are
