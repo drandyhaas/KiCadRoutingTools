@@ -1519,7 +1519,7 @@ group of them a step.
 | `KICAD_PLAN_TOGETHER=0` | Route net by net, without a plan |
 | `KICAD_PLAN_TAPS_PADS="U3.12, C7.1"` | Pads of poured nets, as `PART.PAD`, that get a way to their net from the first round though they stand on their own pour. For a second run of the same step, naming the pads the first one left cut off |
 
-Seven more variables are for a tool that runs the plan for its own ends, as the bus step does:
+Eight more variables are for a tool that runs the plan or the router for its own ends, as the bus step does:
 
 | Variable | Effect |
 |---|---|
@@ -1527,6 +1527,7 @@ Seven more variables are for a tool that runs the plan for its own ends, as the 
 | `KICAD_PLAN_BOXED_ONLY=1` | With `KICAD_PLAN_ONLY`: only which nets have no way at all, each net's first leg searched once |
 | `KICAD_PLAN_COPPER='["NET", ..]'` | With `KICAD_PLAN_ONLY`: the tracks and vias of these nets in the plan of all nets, as the run would lay them (`copper` in the report), for a step that lays them alone |
 | `KICAD_PLAN_WHOLE=FILE` | The run is of use only if it joins every net. Where the plan finds a net with no way, even with the smallest via the fab tier allows, FILE names it (`boxed`, as JSON) and the run ends before it routes, with no board written |
+| `KICAD_LAID_SINCE=BOARD` | What stands on the input board and not on this one counts as the run's own copper where a net that stays open is asked for once more together with the routes in its way: so the bus step's lanes give way to a net they have shut in. The nets that may not are protected in this board's project |
 | `KICAD_PLAN_MAX_PADS=N` | Leave the nets of more than N pads out of the plan |
 | `KICAD_PLAN_TAPS=0` | The nets alone, no via for a supply pad |
 | `KICAD_PLAN_ROUNDS=N` | At most N rounds |

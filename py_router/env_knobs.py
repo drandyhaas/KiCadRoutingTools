@@ -533,6 +533,10 @@ def refresh() -> None:
     # drawn as the run would lay them, in the report's `copper` (a step that lays these nets alone, the others
     # finding their ways as the plan has them).
     g['PLAN_COPPER'] = _s('KICAD_PLAN_COPPER')
+    # COPPER OF THIS VERY STEP THAT CAME WITH THE BOARD: what stands on the input and not on this board counts as the run's
+    # own where a net it leaves open is asked for together with the routes in its way (pour_cut_exchange), so it may be laid
+    # again with it: the bus step's lanes round a ball they shut in. This board's project protects what may not.
+    g['LAID_SINCE'] = _s('KICAD_LAID_SINCE')
     # A RUN THAT COUNTS ONLY WHOLE (the bus step's first try of the nets its lanes walled in, thrown away if one stays
     # open): where the plan finds a net with no way, at the smallest via too, the run ends before it routes anything, no
     # board written, and this file names such nets.

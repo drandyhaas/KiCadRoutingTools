@@ -188,10 +188,17 @@ def _stage(board_file, tmpdir, content):
 
 def _links(board_file, project_from):
     """{net name: the links KiCad's own check finds missing} on the board, its pours refilled; None with no answer, or
-    where the list is cut off at LISTED"""
+    where the list is cut off at LISTED: but for a step that asks between two of its own (KICAD_LAID_SINCE), on a board of
+    which little is routed yet. There our own check counts, and the step grades what it gets with the pours filled"""
+    import env_knobs
     from kicad_oracle import find_kicad_cli, kicad_unconnected
     cli = find_kicad_cli()
     links = _quiet(kicad_unconnected, board_file, cli, project_from=project_from) if cli else None
+    if env_knobs.LAID_SINCE and (links is None or len(links) >= LISTED):
+        from improvement_gate import net_connectivity_map
+        from kicad_parser import parse_kicad_pcb
+        pcb = _quiet(parse_kicad_pcb, board_file)
+        return Counter({pcb.nets[i].name: got[2] for i, got in net_connectivity_map(pcb).items() if got[2]})
     return None if links is None or len(links) >= LISTED else Counter(lk[0] for lk in links)
 
 

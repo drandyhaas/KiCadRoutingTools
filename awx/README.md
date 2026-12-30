@@ -1028,6 +1028,24 @@ a way shuts in is asked for WITH it, on the board without that way, and laid
 too: asked alone after it, the one pad had none left. Kept where the board
 grades no worse, else each net's by itself (`tests/test_622_other_pads.py`).
 
+**The nets the lanes shut in** (`route_bus._shut_out`), after them. Some nets
+have a way in the route step's plan on the board the group came in with and
+none on the board it leaves: a ball's line to its resistor, a connector's
+pin to a test point, one to three on 4 of 24 boards. The step's own test for
+walled balls passes them, since it asks for a way at the finest via of the
+last rungs, and by then every other net lies. No later step may move a lane.
+Here the lanes are the step's own still (`let_out`): `route.py` joins such a
+net as the board stands, and where it cannot, asks for it together with the
+routes in its way (`pour_cut_exchange`, told by KICAD_LAID_SINCE that the
+lanes are this run's copper). Two or three lanes go a track aside, in half a
+minute. The net itself then lies as the plan of all nets has it. A pair's
+legs stay. Kept where the board grades no worse.
+
+**A lay that leaves nets open or pads walled in** is asked the same way
+first (`_lanes_aside`), before the group is laid again from another start or
+at a finer size, a quarter of an hour each. A lay that broke a rule is not
+(`tests/test_622_shut_out.py`).
+
 **The pockets** (`route_bus._pocket_ties`, `pocket_ways.py`), after the
 ties. The walls tests ask each pad alone, at the finest a later step draws,
 and a way out serves one net: a capacitor between two lanes of its layer,

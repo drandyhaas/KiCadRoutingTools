@@ -11095,8 +11095,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
         def _given9():
             _b, _m = _gate_before()
-            return _b, {_b.nets[_i].name for _i, _g in _m.items()
-                        if not _g[0]} & _scope_names9
+            _o = {_b.nets[_i].name for _i, _g in _m.items() if not _g[0]} & _scope_names9
+            return parse_kicad_pcb(env_knobs.LAID_SINCE) if env_knobs.LAID_SINCE else _b, _o
 
         try:
             _asked9 = _ask_open_nets(
