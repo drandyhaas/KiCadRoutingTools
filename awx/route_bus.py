@@ -9570,8 +9570,12 @@ def main():
     import awx_settings
     own = a.src is not None and bool(awx_settings.get('ENDS_CAPTURE') or awx_settings.get('GROUP_ENDS'))
     # (the step in the board's redo manifest, #132: after --find, which routes nothing -- it prints the buses, and its
-    # --json-out is that listing -- and never a group's bus's own process, started by the step it is part of)
-    if not own:
+    # --json-out is that listing -- and never a group's bus's own process, started by the step it is part of: that one gives
+    # back what it frees too, for there is one a bus, all at the same time)
+    if own:
+        from freed_memory import stay_low
+        stay_low()
+    else:
         import step_processes
         step_processes.told_to_end()
         from redo_record import record_invocation
