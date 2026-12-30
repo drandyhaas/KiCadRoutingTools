@@ -424,7 +424,7 @@ fallback, so placement needs a binary that has all of them.
 | `cong_block_slack(d, c, pitch, block, win, out)`, `cong_delta_blocks(d, c, uses, win, dem, usev, cell2, pitch, slack, block)` | Each block's least slack, and `cong_delta` visiting only the blocks that can overflow | `simple.py` |
 | `overlap_sum(total, h, mine, live, crects, faces)` | The courtyard overlap of the moving parts against every other part, added to `total` | `simple_anneal.py` |
 
-### lane_search, pair_search
+### lane_search, pair_search, pair_reach
 
 ```python
 path, expanded, farthest = lane_search(band, bad, vbad, arc, dist, dv, s, e, d0, dn, lays, gate, room0,
@@ -434,12 +434,16 @@ path, expanded, farthest, state = pair_search(band, bad, vbad, arc, dist, tol, s
                                               multi, lays, gate, room0, room1, total, rvia, w_via,
                                               w_dev, w_bend, w_keep, w_share, g, step, cap, rt, st,
                                               pr, cross, xs, xo)
+any, farthest, cell = pair_reach(band, bad, vbad, arc, dist, dv, starts, ends, multi, lays, gate,
+                                 room0, room1, total, rvia, cap, rt, st, pr, cross, xs, xo)
 ```
 
 The whole-route snap's grid searches (`awx/whole_snap.py`) for a single lane and
 for a pair. `whole_snap` has no search of its own: it stops when the loaded
 binary lacks them. With `far`, a lane with no path is searched once more for the
-farthest place along it a track gets to, which names where it is stuck. The
+farthest place along it a track gets to, which names where it is stuck. Whether a
+pair has any way at all `pair_reach` tells, without the prices and in a fraction of
+a vain search's time; `whole_snap` asks it before each search. The
 parameters are described at the top of `src/lane_search.rs` and
 `src/pair_search.rs`.
 
@@ -492,7 +496,7 @@ src/
 ├── pose_router.rs        # PoseRouter: orientation-aware A* for diff-pair centerlines
 ├── placement_kernels.rs  # the placer's per-move kernels
 ├── lane_search.rs        # awx whole-route snap: a single lane's grid search
-├── pair_search.rs        # awx whole-route snap: a pair's grid search
+├── pair_search.rs        # awx whole-route snap: a pair's grid search, and whether it has any way at all
 ├── cell_table.rs         # CellTable, CellMask: the tables of the routes planned together, in tiles
 ├── plan_search.rs        # the routes planned together: one net's way through the plan's tables
 ├── ground.rs             # the free ground of a map in pieces: whether two groups of cells have a way between them at all
@@ -528,6 +532,9 @@ The largest boards take less than half the memory: of 611 boards 35 took over 1.
   cells a search was blocked at a bit for each layer at their place.
 - **`CopperWays`** (new, `copper_ways.rs`): the ways round that a tie between the layers of the ground would shorten (`py_router/ground_ties.py`), on the copper itself and no farther than
   the end that is found.
+- **`pair_reach`** (new, `pair_search.rs`): whether a pair of the bus step has any way from its poses to those at the other end. A search that finds none goes through all it can reach;
+  one pair took four minutes of a round that way, six vain searches. Of two states of a place the one that owes no more straight steps and has taken no fewer is followed alone
+  (`tests/test_622_pair_reach.py`: what the search finds, on random lanes). `pair_search` itself holds a quarter to half less, in the same order of work.
 - **Columns of cells** for what was written out a cell a row: `set_layer_proximity_spans`, `add_blocked_via_spans_rung_batch`, `remove_blocked_via_spans_rung_batch`; and `blocked_window`,
   a window of the map as one array.
 - Taken out, since nothing called them: `freeze_dynamic_to_static`, `is_blocked_with_margin`, `is_in_any_proximity_zone`, `clear_layer_region_cost`, `build_attraction_field`,

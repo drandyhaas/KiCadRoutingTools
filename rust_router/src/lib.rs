@@ -176,6 +176,7 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(placement_kernels::cong_block_slack, m)?)?;
     m.add_function(wrap_pyfunction!(placement_kernels::overlap_sum, m)?)?;
     m.add_function(wrap_pyfunction!(pair_search::pair_search, m)?)?;
+    m.add_function(wrap_pyfunction!(pair_search::pair_reach, m)?)?;
     m.add_class::<cell_table::CellTable>()?;
     m.add_class::<cell_table::CellMask>()?;
     m.add_function(wrap_pyfunction!(plan_search::plan_search, m)?)?;

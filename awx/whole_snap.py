@@ -45,9 +45,9 @@ from obstacle_map import (build_base_obstacle_map, add_same_net_via_clearance, a
 from routing_context import _add_free_via_positions
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 try:                     # a single's search and a pair's, in Rust
-    from grid_router import lane_search as _lane_search, pair_search as _pair_search
+    from grid_router import lane_search as _lane_search, pair_reach as _pair_reach, pair_search as _pair_search
 except ImportError as exc:
-    raise SystemExit(f'whole_snap: grid_router has no lane_search / pair_search ({exc}) -- rebuild it: '
+    raise SystemExit(f'whole_snap: grid_router has no lane_search / pair_search / pair_reach ({exc}) -- rebuild it: '
                      'python3 build_router.py')
 
 plan = json.load(open(sys.argv[1]))
@@ -1066,12 +1066,13 @@ def _route(n, strict=True, wide=False, neck=False):
                     dv[k_, i_, j_] = math.hypot((i_ + i0) * g - vx_, (j_ + j0) * g - vy_)
         return dv
 
-    def psearch(S, d0, E, dN, multi=None):
+    def psearch(S, d0, E, dN, multi=None, path=True):
         """a PAIR's path from pose S (heading d0) to pose E (dN), by grid_router.pair_search: the single's search with
         the pair router's moves (its straight runs after a turn and round a via, its crossover where its hands differ,
         called back for the crossover's clearance) and no join rules at the poses. multi: ([(S, d0)], {E: {dN}}) --
         from every start to any end at once, no estimate; with no path, (how far along the lane it got, the state
-        there) for its second value"""
+        there) for its second value. WHETHER THERE IS ANY is asked first (grid_router.pair_reach), without the prices: a
+        search that finds none goes through all it can reach, a minute on a long lane. `path` False: that alone is asked"""
         LN = list(bad)
         soft_ = W.get('soft')
         zero_ = np.zeros((NI, NJ), bool)
@@ -1080,21 +1081,22 @@ def _route(n, strict=True, wide=False, neck=False):
             ends = [(int(c_[0]), int(c_[1]), int(d_)) for c_, ds_ in multi[1].items() for d_ in sorted(ds_)]
         else:
             starts, ends = [(int(S[0]), int(S[1]), int(d0))], [(int(E[0]), int(E[1]), int(dN))]
+        maps = (np.ascontiguousarray(band, bool), np.ascontiguousarray(np.stack([bad[L_] for L_ in LN]), bool),
+                np.ascontiguousarray(np.stack(vbad), bool), np.ascontiguousarray(arc, np.float64), np.ascontiguousarray(dist, np.float64))
+        way = (vtable(), starts, ends, bool(multi), [LN.index(L_) for L_ in lays], [(float(a_), float(b_)) for a_, b_ in gate],
+               [float(v_) for v_ in ROOM0], [float(v_) for v_ in ROOM1], float(total), float(rvia))
+        rules_ = (int(CAP), int(RT), int(ST), int(_pairs.pose_probe_steps(cfg)), bool(cross), [tuple(XS[d_]) for d_ in range(8)] if cross else [(0, 0)] * 8,
+                  (lambda i_, j_, d_: xo(i_, j_, d_) is not None) if cross else None)
+        any_, fa_, at_ = _pair_reach(*maps, *way, *rules_)
+        if not any_:
+            return None, ((fa_, at_ and (at_[0], at_[1], 0, at_[2], (0, 0))) if multi else 0)
+        if not path:
+            return [], 0
         p_, npop_, fa_, fs_ = _pair_search(
-            np.ascontiguousarray(band, bool), np.ascontiguousarray(np.stack([bad[L_] for L_ in LN]), bool),
-            np.ascontiguousarray(np.stack(vbad), bool), np.ascontiguousarray(arc, np.float64),
-            np.ascontiguousarray(dist, np.float64),
-            np.ascontiguousarray(W['tol'], np.float64) if W.get('tol') is not None else None,
-            np.ascontiguousarray(np.stack([soft_.get(L_, zero_) for L_ in LN]), bool) if soft_ is not None else None,
-            vtable(), starts, ends, bool(multi), [LN.index(L_) for L_ in lays], [(float(a_), float(b_)) for a_, b_ in gate],
-            [float(v_) for v_ in ROOM0], [float(v_) for v_ in ROOM1], float(total), float(rvia), float(W_VIA),
-            float(W_DEV), float(W_BEND), float(W_KEEP), float(W_SHARE), float(g), list(STEPT), int(CAP), int(RT), int(ST),
-            int(_pairs.pose_probe_steps(cfg)), bool(cross), [tuple(XS[d_]) for d_ in range(8)] if cross else [(0, 0)] * 8,
-            (lambda i_, j_, d_: xo(i_, j_, d_) is not None) if cross else None)
-        up = lambda s_: (s_[0], s_[1], s_[2], s_[3], (s_[4], s_[5]))
-        if p_ is None:
-            return None, ((fa_, None if fs_ is None else up(fs_)) if multi else npop_)
-        return [up(s_) for s_ in p_], npop_
+            *maps, np.ascontiguousarray(W['tol'], np.float64) if W.get('tol') is not None else None,
+            np.ascontiguousarray(np.stack([soft_.get(L_, zero_) for L_ in LN]), bool) if soft_ is not None else None, *way, float(W_VIA),
+            float(W_DEV), float(W_BEND), float(W_KEEP), float(W_SHARE), float(g), list(STEPT), *rules_)
+        return [(s_[0], s_[1], s_[2], s_[3], (s_[4], s_[5])) for s_ in p_], npop_
 
     # a PAIR's two ends are its END CONNECTORS (pairs.end_legs): from its tips, two legs to a POSE on the grid where the
     # pair router takes over, heading along a router direction -- the pair step lays these legs as they are and runs
@@ -1136,7 +1138,7 @@ def _route(n, strict=True, wide=False, neck=False):
                 path, turned = None, over         # a path the pair router cannot lay: none between these poses
             if tried == POSE_TRIES:
                 # a few failed: ONE search from every start pose to any end pose -- none there, none for any pair of
-                # them (a pair that cannot be laid tried all 144 at 3-4 s each: K28 SDQS1, 535 s)
+                # them
                 EG = {}
                 for c1_ in cands[1]:
                     EG.setdefault((c1_[1][0] - i0, c1_[1][1] - j0), set()).add((c1_[2] + 4) % 8)
@@ -1192,10 +1194,10 @@ def _route(n, strict=True, wide=False, neck=False):
                     if x1 not in live[1]:
                         r_, _f = psearch(None, None, None, None,
                                         multi=([(cell_(c_), c_[2]) for x_, c_ in enumerate(more[0]) if x_ not in dead[0]],
-                                               {cell_(c1): {(c1[2] + 4) % 8}}))
+                                               {cell_(c1): {(c1[2] + 4) % 8}}), path=False)
                         (live[1] if r_ is not None else dead[1]).add(x1)
                     if x0 not in live[0]:
-                        r_, _f = psearch(None, None, None, None, multi=([(cell_(c0), c0[2])], EG))
+                        r_, _f = psearch(None, None, None, None, multi=([(cell_(c0), c0[2])], EG), path=False)
                         (live[0] if r_ is not None else dead[0]).add(x0)
         if path is None and turned is not None:
             STUCK_AT['last'] = turned
