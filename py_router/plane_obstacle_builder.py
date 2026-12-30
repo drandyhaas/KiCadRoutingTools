@@ -17,7 +17,7 @@ from area_clearance import composed_builder as _area_composed_builder
 from area_clearance import composed as _area_composed
 from routing_config import GridRouteConfig, GridCoord
 from routing_utils import iter_pad_blocked_cells, pad_blocked_cells_array, \
-    segment_blocked_cells_array, segment_blocked_spans, ring_shape, step_reach, ALL_STEPS
+    segment_blocked_cells_array, segment_blocked_spans, ring_shape, step_reach, ALL_STEPS, cells_of, joined_columns
 from obstacle_map import (point_in_polygon, point_to_polygon_edge_distance,
                           add_user_keepout_obstacles, add_rule_area_keepout_obstacles,
                           block_via_cells_near_drills, block_track_cells_near_drills,
@@ -25,7 +25,7 @@ from obstacle_map import (point_in_polygon, point_to_polygon_edge_distance,
                           _pad_has_copper,
                           _rasterize_polygon_box, _box_masked_cells, polygon_pad_track_mask,
                           _scanline_inside_rows,
-                          _banded_edge_distance_rows, _block_cells_on_layers,
+                          _banded_edge_distance_rows, _columns_of_mask, _stamps_spans, _EDGE_BAND_CELLS,
                           _batch_cells_one_layer, GRID_TIE_EPS)
 
 import sys
@@ -760,23 +760,40 @@ def _is_rectangular_outline(board_outline: List[Tuple[float, float]],
     return True
 
 
-def _edge_band_grid(gmin_x: int, gmin_y: int, gmax_x: int, gmax_y: int, grid_margin: int):
-    """Flattened (gx, gy) int32 arrays over the bounding box expanded by grid_margin."""
-    gx_range = np.arange(gmin_x - grid_margin, gmax_x + grid_margin + 1, dtype=np.int32)
-    gy_range = np.arange(gmin_y - grid_margin, gmax_y + grid_margin + 1, dtype=np.int32)
-    gx_grid, gy_grid = np.meshgrid(gx_range, gy_range)
-    return gx_grid.ravel(), gy_grid.ravel()
+def _band_columns(x0, y0, x1, y1, lo_x=None, lo_y=None, hi_x=None, hi_y=None):
+    """The cells of the box (x0, y0) to (x1, y1) at lo_x or left of it, at hi_x or right of it, at lo_y or below, at hi_y or above (None: that
+    side is open), each once, as columns (x, y from, y to)"""
+    x = np.arange(x0, x1 + 1, dtype=np.int32)
+    whole = np.zeros(len(x), dtype=bool)
+    for shut in (None if lo_x is None else x <= lo_x, None if hi_x is None else x >= hi_x):
+        if shut is not None:
+            whole |= shut
+    low, high = y0 - 1 if lo_y is None else min(lo_y, y1), y1 + 1 if hi_y is None else max(hi_y, y0)
+    if low + 1 >= high:
+        whole[:] = True
+    rest = x[~whole]
+    return np.concatenate([np.column_stack([its, np.full(len(its), a, dtype=np.int32), np.full(len(its), b, dtype=np.int32)])
+                           for its, a, b in ((x[whole], y0, y1), (rest, y0, low), (rest, high, y1)) if a <= b] or [np.empty((0, 3), dtype=np.int32)])
+
+
+def _block_columns(obstacles, columns, layer_idx=None):
+    """The cells of these columns blocked on a layer, or to vias (`layer_idx` None)"""
+    if not len(columns):
+        return
+    if layer_idx is not None:
+        columns = np.column_stack([columns, np.full(len(columns), layer_idx, dtype=np.int32)])
+    if _stamps_spans(obstacles):
+        (obstacles.add_blocked_via_spans_batch if layer_idx is None else obstacles.add_blocked_cell_spans_batch)(columns)
+    else:
+        (obstacles.add_blocked_vias_batch if layer_idx is None else obstacles.add_blocked_cells_batch)(cells_of(columns))
 
 
 # #546 memory: entry caps for the two mask caches below. Both memoize pure
 # functions of static geometry, so eviction is always safe -- an evicted key
 # recomputes in milliseconds with the scanline/banded kernels. Before the
-# caps, a full-board _edge_mask_cache entry stored ~108 MB (two 48 MB int32
-# meshgrid flats that are pure functions of the window bounds, plus the 12 MB
-# bool mask), and the clip-window-keyed cutout cache grew one entry set per
-# distinct tap window for the whole run (crkbd: 172+ entries and climbing).
-_EDGE_MASK_CACHE_MAX = 8       # masks (window grids shared separately)
-_EDGE_GRID_CACHE_MAX = 2       # (gx_flat, gy_flat) meshgrids per window
+# cap, the clip-window-keyed cutout cache grew one entry set per distinct tap
+# window for the whole run (crkbd: 172+ entries and climbing).
+_EDGE_CACHE_MAX = 64           # the edge's columns (a few kilobytes each)
 _CUTOUT_CACHE_MAX = 512        # small per-cutout window entries
 _CUTOUT_CACHE_MAX_BYTES = 128 * 1024 * 1024
 
@@ -796,41 +813,19 @@ def _lru_put(cache, key, value, cap):
         del cache[next(iter(cache))]
 
 
-def _edge_band_grid_cached(pcb_data, gmin_x, gmin_y, gmax_x, gmax_y,
-                           grid_margin):
-    """The flattened window meshgrid, shared across every edge-mask entry
-    with the same window (it does not depend on outline or clearance)."""
-    cache = getattr(pcb_data, '_edge_grid_cache', None)
-    if cache is None:
-        cache = {}
-        pcb_data._edge_grid_cache = cache
-    key = (gmin_x, gmin_y, gmax_x, gmax_y, grid_margin)
-    hit = _lru_get(cache, key)
-    if hit is None:
-        hit = _edge_band_grid(gmin_x, gmin_y, gmax_x, gmax_y, grid_margin)
-        _lru_put(cache, key, hit, _EDGE_GRID_CACHE_MAX)
-    return hit
-
-
-def _board_edge_cell_mask_cached(pcb_data, coord: GridCoord, board_outline,
-                                 gmin_x: int, gmin_y: int, gmax_x: int,
-                                 gmax_y: int, grid_margin: int,
-                                 edge_clearance: float):
-    """Memoized _board_edge_cell_mask, cached on pcb_data. The mask is a pure
+def _board_edge_columns_cached(pcb_data, coord: GridCoord, board_outline,
+                               gmin_x: int, gmin_y: int, gmax_x: int,
+                               gmax_y: int, grid_margin: int,
+                               edge_clearance: float):
+    """Memoized _board_edge_columns, cached on pcb_data. They are a pure
     function of the (static) board outline, the grid, and the clearance band,
     yet every via/routing obstacle-map build re-rasterized it from scratch --
     171 identical ray-cast + edge-distance passes on scalenode_cm4's polygon
-    outline (~1/3 of the whole route_planes step). Consumers only READ the
-    returned arrays (boolean indexing / column_stack), so sharing is safe.
-
-    #546 memory: the cache stores the MASK only (LRU-capped); the coordinate
-    flats are a pure function of the window and come from the shared
-    window-grid cache, so N clearance variants of one window no longer store
-    N copies of the same 96 MB meshgrid."""
-    cache = getattr(pcb_data, '_edge_mask_cache', None)
+    outline (~1/3 of the whole route_planes step). Consumers only READ them."""
+    cache = getattr(pcb_data, '_edge_columns_cache', None)
     if cache is None:
         cache = {}
-        pcb_data._edge_mask_cache = cache
+        pcb_data._edge_columns_cache = cache
     # Outline identity in the key (same #490 lesson as _cutout_fingerprint):
     # the cache dict rides along on make_local_window's shallow copies, and
     # keys must never assume the caller's outline is the whole board's.
@@ -843,15 +838,13 @@ def _board_edge_cell_mask_cached(pcb_data, coord: GridCoord, board_outline,
                        for o in board_outline)
     key = (_ol_fp, round(coord.grid_step, 9), gmin_x, gmin_y, gmax_x, gmax_y,
            grid_margin, round(edge_clearance, 9))
-    gx_flat, gy_flat = _edge_band_grid_cached(
-        pcb_data, gmin_x, gmin_y, gmax_x, gmax_y, grid_margin)
-    mask = _lru_get(cache, key)
-    if mask is None:
-        _gx, _gy, mask = _board_edge_cell_mask(
+    columns = _lru_get(cache, key)
+    if columns is None:
+        columns = _board_edge_columns(
             coord, board_outline, gmin_x, gmin_y, gmax_x, gmax_y,
             grid_margin, edge_clearance)
-        _lru_put(cache, key, mask, _EDGE_MASK_CACHE_MAX)
-    return gx_flat, gy_flat, mask
+        _lru_put(cache, key, columns, _EDGE_CACHE_MAX)
+    return columns
 
 
 def _cutout_fingerprint(cutout):
@@ -922,49 +915,36 @@ def _rasterize_cutout_cached(pcb_data, cutout_idx: int, cutout, coord: GridCoord
     return hit[0]
 
 
-def _board_edge_cell_mask(coord: GridCoord, board_outline, gmin_x: int, gmin_y: int,
-                          gmax_x: int, gmax_y: int, grid_margin: int, edge_clearance: float):
+def _board_edge_columns(coord: GridCoord, board_outline, gmin_x: int, gmin_y: int,
+                        gmax_x: int, gmax_y: int, grid_margin: int, edge_clearance: float):
     """Cells to block for a polygon board outline: those whose centre is outside the
-    board, or inside but within `edge_clearance` mm of an edge. Vectorized even-odd
-    ray cast + edge-distance (the same kernels the signal router uses). Returns
-    (gx_flat, gy_flat, mask)."""
-    gx_flat, gy_flat = _edge_band_grid(gmin_x, gmin_y, gmax_x, gmax_y, grid_margin)
-    # #546: row-scanline inside test + threshold-banded edge distance (see
-    # obstacle_map._scanline_inside_rows) -- the dense (cells x edges) kernels
-    # made this the second-hottest call of the crkbd plane repair.
-    gx_range = np.arange(gmin_x - grid_margin, gmax_x + grid_margin + 1,
-                         dtype=np.int32)
-    gy_range = np.arange(gmin_y - grid_margin, gmax_y + grid_margin + 1,
-                         dtype=np.int32)
-    px_axis = gx_range.astype(np.float64) * coord.grid_step
-    py_axis = gy_range.astype(np.float64) * coord.grid_step
-
+    board, or inside but within `edge_clearance` mm of an edge, as columns (x, y from,
+    y to). Vectorized even-odd ray cast + edge-distance (the same kernels the signal
+    router uses), a band of rows at a time: with a table a number for every cell of the
+    board, a 40-million-cell one took two gigabytes here, for a rim."""
+    px_axis = np.arange(gmin_x - grid_margin, gmax_x + grid_margin + 1).astype(np.float64) * coord.grid_step
     # One outer ring or a LIST of them (#304): inside ANY ring is on-board,
     # edge distance is the minimum over all rings' edges.
     rings = [board_outline] if board_outline and isinstance(board_outline[0], tuple) \
         else list(board_outline)
-    inside2d = None
-    ex1, ey1, ex2, ey2 = [], [], [], []
+    of_ring = []
     for ring in rings:
         poly = np.array(ring, dtype=np.float64)
-        x1 = poly[:, 0]
-        y1 = poly[:, 1]
-        x2 = np.roll(poly[:, 0], -1)
-        y2 = np.roll(poly[:, 1], -1)
-        ex1.append(x1); ey1.append(y1); ex2.append(x2); ey2.append(y2)
-        ins = _scanline_inside_rows(px_axis, py_axis, x1, y1, x2, y2)
-        inside2d = ins if inside2d is None else (inside2d | ins)
-    x1, y1 = np.concatenate(ex1), np.concatenate(ey1)
-    x2, y2 = np.concatenate(ex2), np.concatenate(ey2)
-    inside = inside2d.ravel()
-    mask = ~inside
-    in_idx = np.nonzero(inside)[0]
-    if in_idx.size:
-        edge_dist = _banded_edge_distance_rows(
-            px_axis, py_axis, x1, y1, x2, y2,
-            edge_clearance + coord.grid_step).ravel()[in_idx]
-        mask[in_idx[edge_dist < edge_clearance - GRID_TIE_EPS]] = True
-    return gx_flat, gy_flat, mask
+        of_ring.append((poly[:, 0], poly[:, 1], np.roll(poly[:, 0], -1), np.roll(poly[:, 1], -1)))
+    x1, y1, x2, y2 = (np.concatenate(its) for its in zip(*of_ring))
+    reach, rows, out = edge_clearance + coord.grid_step, max(1, _EDGE_BAND_CELLS // px_axis.size), []
+    for low in range(gmin_y - grid_margin, gmax_y + grid_margin + 1, rows):
+        py_axis = np.arange(low, min(low + rows, gmax_y + grid_margin + 1)).astype(np.float64) * coord.grid_step
+        inside = np.zeros((py_axis.size, px_axis.size), dtype=bool)
+        for edges in of_ring:
+            inside |= _scanline_inside_rows(px_axis, py_axis, *edges)
+        near = (np.maximum(y1, y2) >= py_axis[0] - reach) & (np.minimum(y1, y2) <= py_axis[-1] + reach)
+        shut = ~inside
+        if near.any():
+            shut |= _banded_edge_distance_rows(px_axis, py_axis, x1[near], y1[near], x2[near], y2[near],
+                                               reach) < edge_clearance - GRID_TIE_EPS
+        out.append(_columns_of_mask(shut, gmin_x - grid_margin, low))
+    return joined_columns(out, 3)
 
 
 def _add_board_edge_via_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
@@ -1006,21 +986,16 @@ def _add_board_edge_via_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
         # via edge clearance. Same vectorized kernels as the signal router's
         # obstacle_map._add_polygon_edge_obstacles - the per-cell Python scan and
         # its band optimization are no longer needed (issue #81).
-        gx_flat, gy_flat, via_mask = _board_edge_cell_mask_cached(
+        _block_columns(obstacles, _board_edge_columns_cached(
             pcb_data, coord, board_outline, gmin_x, gmin_y, gmax_x, gmax_y,
-            grid_margin, via_edge_clearance)
-        if via_mask.any():
-            obstacles.add_blocked_vias_batch(np.column_stack([gx_flat[via_mask], gy_flat[via_mask]]))
+            grid_margin, via_edge_clearance))
     else:
         # Rectangular board - simple bounding box band, vectorized.
         # Measured from the EXACT edge, not the grid-rounded one (#1519).
-        gx_flat, gy_flat = _edge_band_grid(gmin_x, gmin_y, gmax_x, gmax_y, grid_margin)
         lo_x, hi_x = coord.edge_band_limits(min_x, max_x, via_edge_clearance, True)
         lo_y, hi_y = coord.edge_band_limits(min_y, max_y, via_edge_clearance, True)
-        mask = ((gx_flat <= lo_x) | (gx_flat >= hi_x) |
-                (gy_flat <= lo_y) | (gy_flat >= hi_y))
-        if mask.any():
-            obstacles.add_blocked_vias_batch(np.column_stack([gx_flat[mask], gy_flat[mask]]))
+        _block_columns(obstacles, _band_columns(gmin_x - grid_margin, gmin_y - grid_margin, gmax_x + grid_margin, gmax_y + grid_margin,
+                                                lo_x, lo_y, hi_x, hi_y))
 
     # Block vias inside board cutouts
     for _ci, cutout in enumerate(pcb_data.board_info.board_cutouts):
@@ -1086,7 +1061,7 @@ def _add_board_edge_track_obstacles(obstacles: GridObstacleMap, pcb_data: PCBDat
         # Polygon board: rasterize the outline bbox + margin once and block (on this
         # one layer) every cell outside the board plus inside cells within the track
         # edge clearance. Mirrors obstacle_map._add_polygon_edge_obstacles (issue #81).
-        gx_flat, gy_flat, cell_mask = _board_edge_cell_mask_cached(
+        columns = _board_edge_columns_cached(
             pcb_data, coord, board_outline, gmin_x, gmin_y, gmax_x, gmax_y,
             grid_margin, track_edge_clearance)
         # A make_local_window copy keeps a polygonal board's outline, which
@@ -1096,31 +1071,23 @@ def _add_board_edge_track_obstacles(obstacles: GridObstacleMap, pcb_data: PCBDat
         # never loaded (a rescue tap's via->pad trace crossed a foreign track
         # that way). Fence every such side with the rectangular branch's band;
         # a side the window shares with the board's own bounds is the
-        # outline's. The cached mask is shared, so it is never edited in place.
+        # outline's.
         parent = getattr(pcb_data.board_info, 'parent_board_bounds', None)
         if parent:
             lo_x, hi_x = coord.edge_band_limits(min_x, max_x, track_edge_clearance, True)
             lo_y, hi_y = coord.edge_band_limits(min_y, max_y, track_edge_clearance, True)
-            fence = np.zeros_like(cell_mask)
-            if min_x > parent[0]:
-                fence |= gx_flat <= lo_x
-            if min_y > parent[1]:
-                fence |= gy_flat <= lo_y
-            if max_x < parent[2]:
-                fence |= gx_flat >= hi_x
-            if max_y < parent[3]:
-                fence |= gy_flat >= hi_y
-            cell_mask = cell_mask | fence
-        _block_cells_on_layers(obstacles, gx_flat, gy_flat, cell_mask, [layer_idx])
+            fence = _band_columns(gmin_x - grid_margin, gmin_y - grid_margin, gmax_x + grid_margin, gmax_y + grid_margin,
+                                  lo_x if min_x > parent[0] else None, lo_y if min_y > parent[1] else None,
+                                  hi_x if max_x < parent[2] else None, hi_y if max_y < parent[3] else None)
+            columns = joined_columns([columns, fence], 3)
+        _block_columns(obstacles, columns, layer_idx)
     else:
         # Rectangular board - simple bounding box band, vectorized.
         # Measured from the EXACT edge, not the grid-rounded one (#1519).
-        gx_flat, gy_flat = _edge_band_grid(gmin_x, gmin_y, gmax_x, gmax_y, grid_margin)
         lo_x, hi_x = coord.edge_band_limits(min_x, max_x, track_edge_clearance, True)
         lo_y, hi_y = coord.edge_band_limits(min_y, max_y, track_edge_clearance, True)
-        mask = ((gx_flat <= lo_x) | (gx_flat >= hi_x) |
-                (gy_flat <= lo_y) | (gy_flat >= hi_y))
-        _block_cells_on_layers(obstacles, gx_flat, gy_flat, mask, [layer_idx])
+        _block_columns(obstacles, _band_columns(gmin_x - grid_margin, gmin_y - grid_margin, gmax_x + grid_margin, gmax_y + grid_margin,
+                                                lo_x, lo_y, hi_x, hi_y), layer_idx)
 
     # Block tracks inside board cutouts
     for _ci, cutout in enumerate(pcb_data.board_info.board_cutouts):

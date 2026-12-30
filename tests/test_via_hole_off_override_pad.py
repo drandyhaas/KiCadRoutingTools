@@ -123,10 +123,11 @@ def _cells(where, pad, cfg):
         from obstacle_map import _add_pad_obstacle
         _add_pad_obstacle(spy, pad, coord, {'F.Cu': 0, 'B.Cu': 1}, cfg)
     else:
-        from obstacle_cache import _collect_pad_obstacles
-        cells, vias = [], []
+        from obstacle_cache import _Columns, _collect_pad_obstacles
+        from routing_utils import cells_of
+        cells, vias = _Columns(4), _Columns(3)
         _collect_pad_obstacles(pad, coord, {'F.Cu': 0, 'B.Cu': 1}, cfg, 0.0, cells, vias)
-        return {(int(x), int(y)) for a in vias for x, y in a}
+        return {(int(x), int(y)) for a in vias for x, y in cells_of(a)}
     return spy.vias
 
 

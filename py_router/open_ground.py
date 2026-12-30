@@ -13,6 +13,7 @@ def between(obstacles, sources, targets, layer_costs, track_margin=0.0, via_rung
     """(whether a search between the two groups of cells (gx, gy, layer) would find a way, with no end to its steps; how many cells of ground the
     first can come to; the second): the moves of GridRouter's own search, off the layers whose cost is negative"""
     try:
+        import rust_alloc  # noqa: F401  # issue #419: before grid_router loads
         from grid_router import ground_between
     except ImportError as e:
         raise ImportError('the compiled router in rust_router/ is older than this checkout: run python3 build_router.py') from e
