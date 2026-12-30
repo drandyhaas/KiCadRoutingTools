@@ -8960,6 +8960,41 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     from route_summary import sink_summary
     sink_summary(summary)          # the sink and its printed-floor record
 
+    # Final memory summary
+    if debug_memory:
+        final_mem = get_process_memory_mb()
+        print("\n" + "=" * 60)
+        print("[MEMORY] Final Memory Summary")
+        print("=" * 60)
+        print(f"  Process RSS: {final_mem:.1f} MB (delta: {final_mem - mem_start:+.1f} MB)")
+        print(f"  Net obstacles cache: {estimate_net_obstacles_cache_mb(state.net_obstacles_cache):.1f} MB ({len(state.net_obstacles_cache)} nets)")
+        print(f"  Track proximity cache: {estimate_track_proximity_cache_mb(state.track_proximity_cache):.1f} MB ({len(state.track_proximity_cache)} nets)")
+        print(f"  Routed paths: {estimate_routed_paths_mb(state.routed_net_paths):.1f} MB ({len(state.routed_net_paths)} nets)")
+        print(f"  Routed results: {len(state.routed_results)} nets")
+        print(format_obstacle_map_stats(state.working_obstacles))
+        print("=" * 60)
+
+    # Obstacle-map ref-count integrity audit (issue: ref-count leak/desync hunt).
+    # Invariant: working_obstacles == base_obstacles + sum(net_obstacles_cache).
+    # Clone the working map, remove every net's CURRENT cache, and compare to the
+    # base. Any residual means a per-net contribution the cache no longer accounts
+    # for -- a leak (add not mirrored by remove) or an over-decrement. Env-gated so
+    # normal runs pay nothing; fully defensive (never breaks a real route).
+    if env_knobs.OBSTACLE_AUDIT:
+        from obstacle_cache import run_obstacle_audit
+        run_obstacle_audit(base_obstacles, state.working_obstacles,
+                           state.net_obstacles_cache,
+                           pcb_data=pcb_data, config=config)
+
+    # THE RUN'S OWN MAPS ARE DONE WITH, before the board is written: the writing and the reading of the file are the next that
+    # need room. The laps, the repairs and the questions for the nets still open read the board as it is by then and make
+    # theirs, some of them on a finer grid. (Held to the end beside those, on a board of 15 million cells the step came to 11 GB.)
+    base_obstacles = working_obstacles = net_obstacles_cache = track_proximity_cache = None
+    state.base_obstacles = state.working_obstacles = None
+    state.net_obstacles_cache, state.track_proximity_cache = {}, {}
+    for _kept in ('_rescue_map_cache', '_rescue_base_cache', '_tap_map_cache'):
+        pcb_data.__dict__.pop(_kept, None)
+
     # Write output file or return results for direct application
     if return_results:
         # Return results data for direct application (e.g., KiCad plugin).
@@ -9250,41 +9285,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         if schematic_swaps:
             apply_swaps_to_schematics(schematic_dir, schematic_swaps, verbose=verbose)
 
-    # Final memory summary
-    if debug_memory:
-        final_mem = get_process_memory_mb()
-        print("\n" + "=" * 60)
-        print("[MEMORY] Final Memory Summary")
-        print("=" * 60)
-        print(f"  Process RSS: {final_mem:.1f} MB (delta: {final_mem - mem_start:+.1f} MB)")
-        print(f"  Net obstacles cache: {estimate_net_obstacles_cache_mb(state.net_obstacles_cache):.1f} MB ({len(state.net_obstacles_cache)} nets)")
-        print(f"  Track proximity cache: {estimate_track_proximity_cache_mb(state.track_proximity_cache):.1f} MB ({len(state.track_proximity_cache)} nets)")
-        print(f"  Routed paths: {estimate_routed_paths_mb(state.routed_net_paths):.1f} MB ({len(state.routed_net_paths)} nets)")
-        print(f"  Routed results: {len(state.routed_results)} nets")
-        print(format_obstacle_map_stats(state.working_obstacles))
-        print("=" * 60)
-
-    # Obstacle-map ref-count integrity audit (issue: ref-count leak/desync hunt).
-    # Invariant: working_obstacles == base_obstacles + sum(net_obstacles_cache).
-    # Clone the working map, remove every net's CURRENT cache, and compare to the
-    # base. Any residual means a per-net contribution the cache no longer accounts
-    # for -- a leak (add not mirrored by remove) or an over-decrement. Env-gated so
-    # normal runs pay nothing; fully defensive (never breaks a real route).
-    if env_knobs.OBSTACLE_AUDIT:
-        from obstacle_cache import run_obstacle_audit
-        run_obstacle_audit(base_obstacles, state.working_obstacles,
-                           state.net_obstacles_cache,
-                           pcb_data=pcb_data, config=config)
-
-    # THE RUN'S OWN MAPS ARE DONE WITH. The laps, the repairs and the questions for
-    # the nets still open read the board as it is by then and make theirs, some of
-    # them on a finer grid. (Held to the end beside those, on a board of 15 million
-    # cells the step came to 11 GB.)
-    base_obstacles = working_obstacles = net_obstacles_cache = track_proximity_cache = None
-    state.base_obstacles = state.working_obstacles = config._fragility_field = None
-    state.net_obstacles_cache, state.track_proximity_cache = {}, {}
-    for _kept in ('_rescue_map_cache', '_rescue_base_cache'):
-        pcb_data.__dict__.pop(_kept, None)
+    config._fragility_field = None
 
     # #348 (glasgow /SCL): END-OF-RUN RECONCILIATION. Mid-run rip churn can
     # leave a victim net partially connected whose gap is trivially routable
