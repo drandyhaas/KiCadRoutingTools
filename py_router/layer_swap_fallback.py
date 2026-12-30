@@ -402,6 +402,7 @@ def try_fallback_layer_swap(pcb_data, pair, pair_name: str, config,
             retry_obstacles, unrouted_stubs = _pair_map(pair)
 
             retry_result = route_diff_pair_with_obstacles(pcb_data, pair, config, retry_obstacles, base_obstacles, unrouted_stubs)
+            retry_obstacles = None      # (up to 165 MB on a large board: let go once it has been asked)
 
             if retry_result and not retry_result.get('failed') and not retry_result.get('probe_blocked'):
                 # SUCCESS - track vias and mods for file writing
@@ -501,6 +502,7 @@ def try_fallback_layer_swap(pcb_data, pair, pair_name: str, config,
                             rip_obstacles, rip_unrouted_stubs = _pair_map(pair)
 
                             rip_result = route_diff_pair_with_obstacles(pcb_data, pair, config, rip_obstacles, base_obstacles, rip_unrouted_stubs)
+                            rip_obstacles = None
 
                             if rip_result and not rip_result.get('failed') and not rip_result.get('probe_blocked'):
                                 print(f"      Rip-up succeeded after {side} swap to {candidate_layer}")
@@ -533,6 +535,7 @@ def try_fallback_layer_swap(pcb_data, pair, pair_name: str, config,
                                                             diff_pair_extra_clearance)
 
                                         reroute_result = route_diff_pair_with_obstacles(pcb_data, ripped_pair, config, reroute_obstacles, base_obstacles, reroute_stubs)
+                                        reroute_obstacles = None
                                         if reroute_result and not reroute_result.get('failed') and not reroute_result.get('probe_blocked'):
                                             add_route_to_pcb_data(pcb_data, reroute_result, debug_lines=config.debug_lines)
                                             _refresh_map(working_obstacles, net_obstacles_cache,

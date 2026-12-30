@@ -868,6 +868,7 @@ def run_reroute_loop(
                 reroute_target_xy = ((tgt[5] + tgt[7]) / 2, (tgt[6] + tgt[8]) / 2)
 
             result = route_diff_pair_with_obstacles(pcb_data, ripped_pair, config, obstacles, base_obstacles, unrouted_stubs)
+            obstacles = None        # (up to 165 MB on a large board: let go once it has been asked, as each below)
             elapsed = time.time() - start_time
             total_time += elapsed
 
@@ -1094,6 +1095,7 @@ def run_reroute_loop(
                             )
 
                             retry_result = route_diff_pair_with_obstacles(pcb_data, ripped_pair, config, retry_obstacles, base_obstacles, unrouted_stubs)
+                            retry_obstacles = None
 
                             if retry_result and not retry_result.get('failed') and not retry_result.get('probe_blocked'):
                                 retry_result = leave_ways_on(
@@ -1227,6 +1229,7 @@ def run_reroute_loop(
                     hyb = _route_direct_coupled_middle(
                         pcb_data, ripped_pair, config, hyb_obstacles, config.layers,
                         leg_obstacles=leg_obstacles, leg_fallback=leg_fallback)
+                    hyb_obstacles = leg_obstacles = leg_fallback = None
                     if hyb and not hyb.get('failed'):
                         print(f"  {GREEN}HYBRID ESCAPE (reroute): direct coupled middle "
                               f"+ point-to-point terminal legs{RESET}")
