@@ -3095,6 +3095,11 @@ def _probe_route_with_frontier(
     return result
 
 
+class Rim(list):
+    """The closed cells that stopped a search from one side which RAN OUT OF GROUND: all that is round the pocket it stands in. (A search that came
+    to its budget leaves a plain list, the cells it happened to meet.)"""
+
+
 def _probe_route_with_frontier_once(
     router: 'GridRouter',
     obstacles: 'GridObstacleMap',
@@ -3219,6 +3224,10 @@ def _probe_route_with_frontier_once(
                 tgt = forward_targets[0]
                 _print_obstacle_map(obstacles, tgt[0], tgt[1], tgt[2], radius=15, print_prefix=print_prefix)
         fwd_iters, bwd_iters = get_fwd_bwd_iters()
+        if not first_reached_max:
+            forward_blocked = Rim(forward_blocked)
+        if not second_reached_max:
+            backward_blocked = Rim(backward_blocked)
         return None, total_iterations, forward_blocked, backward_blocked, False, fwd_iters, bwd_iters
 
     # Both probes reached max iterations - do full search on forward direction
@@ -3310,9 +3319,9 @@ def _probe_route_with_frontier_once(
             _diag(f"{print_prefix}No way: the {first_label if island == 'F' else second_label} side's "
                   f"search ran out of states in {got[1]} iterations")
             if island == 'F':
-                forward_blocked = got[2]
+                forward_blocked = Rim(got[2])
             else:
-                backward_blocked = got[2]
+                backward_blocked = Rim(got[2])
             fwd_iters, bwd_iters = get_fwd_bwd_iters()
             return None, total_iterations, forward_blocked, backward_blocked, False, fwd_iters, bwd_iters
 
@@ -5582,11 +5591,9 @@ def uncommit_dropped_result(pcb_data, dropped, kept=None) -> None:
 
 
 def _union_frontier_cells(first, second):
-    """`first` then the cells of `second` it lacks (order kept, no repeats)."""
-    if not second:
-        return first
-    if not first:
-        return second
+    """`first` then the cells of `second` it lacks (order kept, no repeats): a Rim where that, the narrower track's, is one."""
+    if not first or not second and not isinstance(first, Rim):
+        return second or first
     seen = set()
     out = []
     for c in list(first) + list(second):
@@ -5595,7 +5602,7 @@ def _union_frontier_cells(first, second):
             continue
         seen.add(k)
         out.append(c)
-    return out
+    return Rim(out) if isinstance(second, Rim) else out
 
 
 def _route_main_connection(router, obstacles, config, sources, targets, track_margin,

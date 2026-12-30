@@ -158,11 +158,16 @@ def open_vias(pcb_data) -> Optional[OpenVias]:
 def bind(pcb_data, config, windows=None) -> bool:
     """Is there anything `lifted` would lift: an opening that keeps a way free of other nets' copper, a pad's that asks for more
     than the least clearance a gap is asked at, or a drawn one; or copper a part draws that is closed to its own pads' net?
-    `windows` [(x0, y0, x1, y1)]: of what is drawn, that which reaches into one"""
+    `windows` [(x0, y0, x1, y1)]: that which reaches into one"""
     from plane_pad_tap import fab_floor_clearance_track
     least = min(config.clearance, fab_floor_clearance_track(pcb_data)[0]) + 1e-6
+    beside = max(config.track_width, config.via_size) / 2 + config.grid_step
+
+    def reaches(p):
+        off = math.hypot(p.size_x, p.size_y) / 2 + keep(p) + beside
+        return any(x0 - off <= p.global_x <= x1 + off and y0 - off <= p.global_y <= y1 + off for x0, y0, x1, y1 in windows)
     if open_vias(pcb_data) is not None or any(
-            keep(p) > least for ps in pcb_data.pads_by_net.values() for p in ps):
+            keep(p) > least and (windows is None or reaches(p)) for ps in pcb_data.pads_by_net.values() for p in ps):
         return True
     from mask_artwork import routing_keepouts
     drawn = [ko['polygon'] for ko in [*(getattr(pcb_data, '_net_keepouts', None) or ()), *routing_keepouts(pcb_data)]

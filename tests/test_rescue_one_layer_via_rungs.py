@@ -22,7 +22,7 @@ another net's track, so every rung's search fails. Each arm is
 no (every rung searched). (Both without the answer the last rung gives for all
 when its search runs out of ground, `_ran_out`: tests/test_rescue_last_rung_first.py):
   1. one layer: the same answer (no route); of the via rungs only the last is
-     searched, right after the first rung (6 searches, not 7); and in the
+     searched, before all others (6 searches, not 7); and in the
      every-rung arm each via rung's search spent exactly the iterations of the
      rung before them -- the search the shipped arm leaves out is that rung's
      again;
@@ -127,28 +127,29 @@ def main():
     ref, s_ref = attempt(['F.Cu'], every_rung=True)
     check("no route either way (every rung fails)", got is None and ref is None)
     vias = [v for v, _ in s_ref]
-    n_via_rungs = sum(1 for v in vias if v != vias[0])
+    run = max(vias)
+    n_via_rungs = sum(1 for v in vias if v != run)
     check("the ladder has via step-down rungs", n_via_rungs >= 1,
           f"via sizes searched: {vias}")
-    # (the last rung is asked right after the first)
-    check("of the via rungs the last alone is searched", vias[1] == min(vias) and len(s_got) == len(s_ref) - n_via_rungs + 1,
+    # (the last rung is asked first)
+    check("of the via rungs the last alone is searched", vias[0] == min(vias) and len(s_got) == len(s_ref) - n_via_rungs + 1,
           f"{len(s_got)} searches vs {len(s_ref)} with every rung")
-    floor = [n for v, n in s_ref if v == vias[0]][-1]
+    floor = [n for v, n in s_ref if v == run][-1]
     check("each via rung, searched, repeats the rung before them iteration for iteration",
-          all(n == floor for v, n in s_ref if v != vias[0]), f"{s_ref}")
+          all(n == floor for v, n in s_ref if v != run), f"{s_ref}")
     check("the searches it does run are the every-rung arm's own",
-          s_got == [s for i, s in enumerate(s_ref) if s[0] == vias[0] or i == 1], f"{s_got}")
+          s_got == [s for i, s in enumerate(s_ref) if s[0] == run or i == 0], f"{s_got}")
     print("2. two layers, the second forbidden")
     got3, s_got3 = attempt(['F.Cu', 'B.Cu'], every_rung=False, layer_costs=[1.0, -1])
     ref3, s_ref3 = attempt(['F.Cu', 'B.Cu'], every_rung=True, layer_costs=[1.0, -1])
     vias3 = [v for v, _ in s_ref3]
-    n3 = sum(1 for v in vias3 if v != vias3[0])
+    n3 = sum(1 for v in vias3 if v != max(vias3))
     check("no route either way", got3 is None and ref3 is None)
     check("of the via rungs the last alone is searched", n3 >= 1 and len(s_got3) == len(s_ref3) - n3 + 1,
           f"{len(s_got3)} searches vs {len(s_ref3)} with every rung")
-    floor3 = [n for v, n in s_ref3 if v == vias3[0]][-1]
+    floor3 = [n for v, n in s_ref3 if v == max(vias3)][-1]
     check("each via rung, searched, repeats the rung before them",
-          all(n == floor3 for v, n in s_ref3 if v != vias3[0]), f"{s_ref3}")
+          all(n == floor3 for v, n in s_ref3 if v != max(vias3)), f"{s_ref3}")
     print("3. two usable layers (the control)")
     got2, s_got2 = attempt(['F.Cu', 'B.Cu'], every_rung=False)
     ref2, s_ref2 = attempt(['F.Cu', 'B.Cu'], every_rung=True)

@@ -5,11 +5,11 @@
 
 The rescue asks a gap at up to seven sizes, each with a track, a clearance and a via no larger than the last: what one of them may pass the next may as well.
 A gap in a closed room was asked at every one of them all the same, each search running through all the room: three quarters of the rescue's searches in vain,
-on 36 boards. Now the last rung is asked right after the first, and where a side of its search runs out of ground that is the answer. Two pads on one
-layer, 14 mm apart, a wall between them across the whole window, with a door:
+on 36 boards. Now the last rung is asked first, and where a side of its search runs out of ground that is the answer: 19 of 20 gaps asked have no way. Two pads
+on one layer, 14 mm apart, a wall between them across the whole window, with a door:
 
-1. no door: two searches, not one a rung, and the same answer;
-2. a door for the first rung: one search, as before; one that only a finer rung passes: found by the first rung that does, not by the last; one that the last
+1. no door: the last rung and, for the count of 5, the first, not one search a rung, and the same answer; a side in a small room: the last alone;
+2. a door for the first rung: the last and the first; one that only a finer rung passes: found by the first rung that does, not by the last; one that the last
    alone passes: found by it. Each time the way, the sizes and the config of a rescue that asks them in their order;
 3. where searches end at their budget the last rung's runs on to its end, and tells; one too large for that says nothing: all rungs are asked, in their order;
 4. rungs on different grids (a wide net's): in their order; and so where the last one found a way that was refused, by the board's edge or a keep-out at its end:
@@ -43,14 +43,17 @@ def check(what, ok, got=None):
     print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
 
 
-def board(door):
-    """the two pads, the wall at x = 20 with a gap `door` wide between its two tracks' copper"""
+def board(door, room=None):
+    """the two pads, the wall at x = 20 with a gap `door` wide between its two tracks' copper; ROOM: the second pad walled in on all sides, that far off its middle"""
     pads = {A: [make_pad(A, x, 20.0, ref=r, num='1', net_name='A', size_x=0.4, size_y=0.4) for r, x in (('U1', 13.0), ('U2', 27.0))], WALL: []}
     nets = {n: make_net(n, 'AW'[n - 1]) for n in pads}
     for n, net in nets.items():
         net.pads = pads[n]
     h = door / 2 + 0.1
     walls = [make_seg(20.0, 0.0, 20.0, 20.0 - h, net_id=WALL), make_seg(20.0, 20.0 + h, 20.0, 40.0, net_id=WALL)] if door else [make_seg(20.0, 0.0, 20.0, 40.0, net_id=WALL)]
+    if room:
+        at = [(27.0 + a * room, 20.0 + b * room) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1))]
+        walls += [make_seg(*p, *q, net_id=WALL) for p, q in zip(at, at[1:])]
     for s in walls:
         s.width = 0.2
     return make_pcb(nets=nets, pads_by_net=pads, board_info=BoardInfo(layers={0: 'F.Cu'}, copper_layers=['F.Cu'], board_bounds=(0.0, 0.0, 80.0, 40.0)), segments=walls)
@@ -62,7 +65,7 @@ def config(**kw):
     return replace(c, **kw)
 
 
-def ask(door, in_order=False, refused=None, **kw):
+def ask(door, in_order=False, refused=None, room=None, **kw):
     """((the way's track, the sizes it was found at), [the sizes searched], the tally) of the gap; IN_ORDER: by a rescue that asks its rungs one after the other;
     REFUSED: the size of via whose way is turned down once it is found, as a keep-out at its end does"""
     real, ran_out, ticking, sizes = SE.route_net_with_obstacles, NR._ran_out, NR.ticking, []
@@ -80,7 +83,7 @@ def ask(door, in_order=False, refused=None, **kw):
         # (the last rung in its turn: what it finds is the answer there)
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            r, used = NR._attempt_edge(board(door), A, GAP, config(**kw), {}, island_points={(27.0, 20.0, 'F.Cu')}, stats=tally)
+            r, used = NR._attempt_edge(board(door, room), A, GAP, config(**kw), {}, island_points={(27.0, 20.0, 'F.Cu')}, stats=tally)
     finally:
         SE.route_net_with_obstacles, NR._ran_out, NR.ticking = real, ran_out, ticking
     return r and ([(s.start_x, s.start_y, s.end_x, s.end_y, s.width) for s in r['new_segments']], round(used.clearance, 3), used.track_width, used.via_size), sizes, tally
@@ -89,8 +92,13 @@ def ask(door, in_order=False, refused=None, **kw):
 def main():
     got, sizes, tally = ask(0.0)
     was, every, before = ask(0.0, in_order=True)
-    check('1. no way: the first rung and the last are asked, and that is the answer', got is None and was is None and sizes == [every[0], every[-1]] and len(every) >= 5, (got, sizes, every))
+    check('1. no way: the last rung and the first are asked, and that is the answer', got is None and was is None and sizes == [every[-1], every[0]] and len(every) >= 5, (got, sizes, every))
     check('5. ...and the fewest cells a side came to are the same', tally['least'] == before['least'], (tally, before))
+    ladder = every
+    got, sizes, tally = ask(0.0, room=0.85)
+    was, every, before = ask(0.0, in_order=True, room=0.85)
+    check('1. a side in a small room: the last rung alone', got is None and was is None and sizes == [every[-1]] and len(every) >= 5, (got, sizes, every))
+    check('5. ...and both tell that a side came to its end within its probe', max(tally['least'], before['least']) < GridRouteConfig().max_probe_iterations, (tally, before))
     found = {}
     for door in (1.2, 0.8, 0.7, 0.6, 0.5, 0.42, 0.39):
         got, sizes, _t = ask(door)
@@ -98,23 +106,22 @@ def main():
         found[door] = every.index((got[1], got[2], got[3])) if got and got[1:] in every else None
         check(f'2. a door of {door} mm: the way found is that of the rungs in their order', got == was and got is not None, (got and got[1:], was and was[1:]))
         if found[door] == 0:
-            check('2. ...by the first rung, and no other is asked', len(sizes) == 1, sizes)
-    ladder = ask(0.0, in_order=True)[1]
+            check('2. ...by the first rung, and of the others the last alone is asked', sizes == [ladder[-1], ladder[0]], sizes)
     check('2. ...the first rung, one between and the last each find one', 0 in found.values() and any(k and ladder[k] != ladder[-1] for k in found.values()) and
           any(k is not None and ladder[k][:2] == ladder[-1][:2] for k in found.values()), found)
     got, sizes, _t = ask(0.7, refused=ladder[-1][2])
     was, every, _t = ask(0.7, in_order=True)
-    check('4. a way at the last sizes that is refused: the others are asked, and theirs is found', got == was and got is not None and sizes[1] == ladder[-1] and len(sizes) > 2, (got and got[1:], was and was[1:], sizes))
+    check('4. a way at the last sizes that is refused: the others are asked, and theirs is found', got == was and got is not None and sizes[0] == ladder[-1] and len(sizes) > 2, (got and got[1:], was and was[1:], sizes))
     limits = NR.defaults.RESCUE_MAX_ITERATIONS, SE.DYNAMIC_ITERATIONS_CEILING
     NR.defaults.RESCUE_MAX_ITERATIONS = 6000
     try:
         got, sizes, _t = ask(0.0, max_iterations=6000)
-        check('3. searches that end at their budget: the last one runs to its end, and tells', got is None and sizes == [ladder[0], ladder[-1]], sizes)
+        check('3. searches that end at their budget: the last one runs to its end, and tells', got is None and sizes == [ladder[-1], ladder[0]], sizes)
         SE.DYNAMIC_ITERATIONS_CEILING = 6000
         got, sizes, _t = ask(0.0, max_iterations=6000)
     finally:
         NR.defaults.RESCUE_MAX_ITERATIONS, SE.DYNAMIC_ITERATIONS_CEILING = limits
-    check('3. ...and where it does not: all rungs are asked, the last right after the first', got is None and len(sizes) == len(ladder) and sizes[1] == ladder[-1] and sizes[2:] == ladder[1:-1], sizes)
+    check('3. ...and where it does not: all rungs are asked, the last first', got is None and sizes == [ladder[-1], *ladder[:-1]], sizes)
     rungs = NR._rescue_rungs
     NR._rescue_rungs = lambda *a, **k: [replace(r, grid_step=r.grid_step * (1 if i else 2)) for i, r in enumerate(rungs(*a, **k))]
     try:

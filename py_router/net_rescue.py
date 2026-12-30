@@ -887,9 +887,47 @@ def gap_window(gap, config, fit_gap=False):
     return cx, cy, half, half_y, _choose_grid(config, half, half_y)
 
 
-def _by_an_opening(pcb_data, gap, config, *fit_gaps) -> bool:
-    """Is there a mask opening to ask the gap without: a pad's (mask_openings.bind), or a drawn one that reaches into a window
-    the gap is retried in (`gap_window`, one for each of `fit_gaps`)?"""
+class Pocket:
+    """GROUND THAT ONE SIDE OF A GAP DOES NOT LEAVE, however thin its track: a search at the last rung's sizes ran out of it (Rim), and no cell round it
+    is the rim of the window it was asked in. So it is closed on the board, and in every window at the same grid. `side`: 0 the side the gap begins
+    on, 1 the other; `box` (x0, y0, x1, y1), mm: what holds all that closes it"""
+
+    def __init__(self, side, box, grid):
+        self.side, self.box, self.grid = side, box, grid
+
+    @classmethod
+    def of(cls, result, cfg, window):
+        """...of that failed search; None where there is none"""
+        import numpy as np
+        from single_ended_routing import Rim
+        x0, y0, x1, y1 = window.board_info.board_bounds
+        # (what stands on a cell of the rim: the window's fence, whose via band is the wider; a via beside it)
+        off = max(cfg.board_edge_clearance, cfg.clearance) + max(cfg.track_width, cfg.via_size) + 2 * cfg.grid_step
+        sides = ('forward', 'backward') if cfg.direction_order not in ('backward', 'backwards') else ('backward', 'forward')
+        for k, side in enumerate(sides):
+            cells = result.get(f'blocked_cells_{side}')
+            if isinstance(cells, Rim) and cells:
+                at = np.asarray(cells, dtype=np.float64)[:, :2] * cfg.grid_step
+                (a, b), (c, d) = at.min(0).tolist(), at.max(0).tolist()
+                if a - off > x0 and b - off > y0 and c + off < x1 and d + off < y1:
+                    return cls(k, (a - off, b - off, c + off, d + off), cfg.grid_step)
+        return None
+
+    def holds(self, pcb_data, net_id, gap, config, island):
+        """whether that gap's far window has no way out of it either, where its own had none: it has the grid it was found at, and nothing of the side that stands in it, the
+        ISLAND's points or all else the net has, lies past the gap's own window, from where another way might go"""
+        cx, cy, half, _half_y, _grid = gap_window(gap, config)
+        its = island if self.side else [
+            *((x, y, None) for s in pcb_data.segments if s.net_id == net_id for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))),
+            *((v.x, v.y, None) for v in pcb_data.vias if v.net_id == net_id), *((p.global_x, p.global_y, None) for p in pcb_data.pads_by_net.get(net_id, ()))]
+        return abs(gap_window(gap, config, True)[4] - self.grid) < 1e-9 and all(abs(x - cx) < half and abs(y - cy) < half for x, y, _layer in its)
+
+
+def _by_an_opening(pcb_data, gap, config, *fit_gaps, pocket=None) -> bool:
+    """Is there a mask opening to ask the gap without: a pad's (mask_openings.bind) or a drawn one that reaches into a window
+    the gap is retried in (`gap_window`, one for each of `fit_gaps`), or, of a side that stands in a POCKET, to what closes that?"""
+    if pocket is not None:
+        return mask_openings.bind(pcb_data, config, [pocket.box])
     boxes = []
     for far in fit_gaps:
         cx, cy, half, half_y, _grid = gap_window(gap, config, far)
@@ -1330,6 +1368,7 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     if asked is not None and asked[0] in in_vain:
         if stats is not None:
             stats['before'] = stats.get('before', 0) + 1
+            stats['pocket'] = in_vain[asked[0]][1]
         return None, None
     held = _held_against(pcb_data, net_id)
 
@@ -1360,12 +1399,14 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         rungs = _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=fit_gap)
     searched = None     # the last rung whose search ran and kept nothing
     # A GAP WITHOUT A WAY AT THE LAST RUNG'S SIZES HAS NONE AT ANY: each rung's track, clearance and via are no larger than those of the one before it, and
-    # in the same window on the same grid the last one's ground holds theirs. So it is asked right after the first, for as many steps as
+    # in the same window on the same grid the last one's ground holds theirs. So it is asked first, for as many steps as
     # the window may have cells, to be told and not to end at a budget: where one side of its search ran out of ground, that is the
-    # answer. Else the others are asked in their order, and what it found stands last.
-    n, found = len(rungs), None
+    # answer (19 of 20 gaps asked have none). Else the others are asked in their order, and what it found stands last.
+    n, found, shut, pocket = len(rungs), None, False, None
     soon = n > 2 and len({r.grid_step for r in rungs}) == 1         # (a wide net's rungs may each have a grid of their own)
-    for i in ticking([0, n - 1, *range(1, n - 1)] if soon else range(n)):
+    for i in ticking([n - 1, *range(n - 1)] if soon else range(n)):
+        if shut and i:
+            break
         cfg, ahead = rungs[i], soon and i == n - 1
         if searched is not None and not ahead and _repeats_search(searched, cfg, window, net_id):
             continue    # (it would search the same graph to the same answer)
@@ -1504,7 +1545,11 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         if not ahead:
             searched = (cfg, src_over, tgt_over, blocked_rows, result)
         elif _ran_out(result, asks):
-            break
+            pocket = Pocket.of(result, asks, window) if bounds else None
+            # (the first is still asked where it may tell that a side came to its end within its probe, by which half the grid is asked)
+            if stats is None or stats.get('least', 0) < config.max_probe_iterations:
+                break
+            shut = True
         if result and not result.get('failed'):
             if _result_escapes_window(result, window, cfg):
                 print(f"    rescue rung rejected: route escaped the window "
@@ -1518,8 +1563,10 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
             return result, cfg
     if found:
         return found
+    if stats is not None:
+        stats['pocket'] = pocket
     if asked is not None and _held_against(pcb_data, net_id) == held:
-        in_vain[asked[0]] = asked[1]
+        in_vain[asked[0]] = asked[1], pocket
     return None, None
 
 
@@ -2506,7 +2553,7 @@ def _note_rungs(pcb_data, config, used, site):
             pass
 
 
-def _exchange_gap(state, net_id, gap, island_points, net_clearances):
+def _exchange_gap(state, net_id, gap, island_points, net_clearances, pocket=None):
     """A GAP OF A NET WHOSE ONLY WAY ANOTHER NET'S ROUTE OF THIS RUN TAKES, asked with that route moved: a transaction
     -> (the gap's result, its rung config, {moved net id: (pieces taken, pieces laid)}), or None with the board as it
     was.
@@ -2518,6 +2565,7 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
     joined again by this module's search in free space (no further move). The transaction is kept only if the net has
     fewer parts, every moved net as few as before, and no pour the new copper reaches has a pad more off it; the moved
     nets' results then hold their new copper in place of what was taken. Otherwise the board is restored exactly.
+    POCKET: the ground a side of the gap stands in (Pocket): no question where none of those routes comes near what closes it.
     On success the gap's own copper is NOT on the board: the caller lays it as any rescued gap's."""
     from kicad_parser import is_immutable_copper
     from protected_nets import exchange_refusal
@@ -2543,6 +2591,12 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
               and max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1
               and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1]
     lift_v = [v for v in pcb_data.vias if id(v) in owner and x0 <= v.x <= x1 and y0 <= v.y <= y1]
+    if pocket:
+        x0, y0, x1, y1 = pocket.box
+        if not any(max(s.start_x, s.end_x) + s.width / 2 >= x0 and min(s.start_x, s.end_x) - s.width / 2 <= x1 and max(s.start_y, s.end_y) + s.width / 2 >= y0
+                   and min(s.start_y, s.end_y) - s.width / 2 <= y1 for s in lift_s) and not any(
+                x0 <= v.x + v.size / 2 and v.x - v.size / 2 <= x1 and y0 <= v.y + v.size / 2 and v.y - v.size / 2 <= y1 for v in lift_v):
+            return None
     if not lift_s and not lift_v:
         return None
     segs0, vias0 = list(pcb_data.segments), list(pcb_data.vias)
@@ -3160,6 +3214,8 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                'unchanged': [], 'pads_reconnected': 0, 'widths': {},
                'time': 0.0}
     pass_start = time.time()
+    from single_ended_routing import _foreign_seg_digest
+    copper = lambda: _foreign_seg_digest(pcb_data.segments, pcb_data.vias)          # noqa: E731 (which tracks and vias the board has now)
 
     for _cand_idx, (net_name, net_id, kind) in enumerate(candidates):
         if cancel_check and cancel_check():
@@ -3574,6 +3630,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
         stepped_vias = []   # (via the edge's rung drew, vias it shipped)
         notes = []          # the below-nominal clearances the kept gaps routed at
         seen = {}           # gap key -> the asks it had in vain (1-4), or 'undone' (a way that joined nothing)
+        pockets = {}        # gap key -> (the Pocket one of its sides stood in, or None; the copper it was found on)
         # A FAR WAY IS KEPT ONLY WHERE IT CLOSES ITS NET. Its own window bounds
         # the ground a gap's way takes; a far way -- the far window's, or a
         # move's -- takes ground well past its gap, where the ways of other
@@ -3642,6 +3699,11 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
             # and a move.
             result = used_cfg = None
             poured, moved = {}, {}
+
+            def pocket(found=None):
+                """the Pocket a side of the gap stands in for good: FOUND, or the one its own window showed where the board has the same tracks and vias still"""
+                its, on = pockets.get(key, (None, None)) if found is None else (found, None)
+                return its if its and on in (None, copper()) and its.holds(pcb_data, net_id, gap, config, _isl) else None
             ask = seen.get(key, first_ask)
             while result is None and ask <= turn:
                 if ask and cancel_check and cancel_check():
@@ -3660,6 +3722,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
                                                      net_clearances,
                                                      island_points=_isl, stats=_gst)
+                    pockets[key] = _gst.pop('pocket', None), copper()
                 elif ask == 1:
                     # A PART SHUT IN on the rescue's grid may have its way out
                     # between two of the grid's points: a diagonal between the
@@ -3681,8 +3744,10 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     # at the finest grid (fit_gap), as route_boxed_first asks.
                     # Such a way may run far from its gap, across other nets'
                     # pours: it is kept only if it leaves no other net in more
-                    # parts (a pad its pour joined, cut off).
-                    if result is None:
+                    # parts (a pad its pour joined, cut off). (Not where a side
+                    # stands in ground that is closed on the board, whatever
+                    # the window: Pocket.)
+                    if result is None and not pocket():
                         result, used_cfg = _attempt_edge(pcb_data, net_id, gap, config,
                                                          net_clearances,
                                                          island_points=_isl, stats=_gst,
@@ -3691,17 +3756,19 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     # No way in either window: where another net's route of
                     # this run takes the only one, a transaction moves it
                     # (_exchange_gap, which checks the pours itself).
-                    exch = _exchange_gap(state, net_id, gap, _isl, net_clearances)
+                    exch = _exchange_gap(state, net_id, gap, _isl, net_clearances, pocket())
                     if exch is not None:
                         result, used_cfg, moved = exch
                 elif ask == 3:
-                    _fars = (False, True) if _by_an_opening(pcb_data, gap, config, False, True) else ()
+                    _fars = (False, True) if _by_an_opening(pcb_data, gap, config, False, True, pocket=pocket()) else ()
                     with mask_openings.lifted(pcb_data):
                         for _far in _fars:
-                            if result is None:
-                                result, used_cfg = _attempt_edge(
-                                    pcb_data, net_id, gap, config, net_clearances,
-                                    island_points=_isl, stats=_gst, fit_gap=_far)
+                            result, used_cfg = _attempt_edge(
+                                pcb_data, net_id, gap, config, net_clearances,
+                                island_points=_isl, stats=_gst, fit_gap=_far)
+                            _shut = _gst.pop('pocket', None)
+                            if result is not None or _shut and pocket(_shut):
+                                break
                 else:
                     result, used_cfg = _nearer_the_edge(
                         pcb_data, net_id, gap, config, net_clearances, nearest,
