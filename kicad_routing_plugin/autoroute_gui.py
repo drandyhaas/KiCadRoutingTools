@@ -61,17 +61,18 @@ try:
     DEFAULT_PLANE_LAYER_COST = _AR.PLANE_LAYER_COST
 except Exception:                                               # noqa: BLE001
     DEFAULT_EFFORT_FACTOR, DEFAULT_PLANE_LAYER_COST = 2.0, -1.0
-#: Whether the chain runs with the bus step from the start where nobody says so, the one constant both fronts read.
+#: Whether the chain runs with the bus step where nobody says so (it does not), the one constant both fronts read.
 import routing_defaults as _RD                                  # noqa: E402
-DEFAULT_BUS_STEP = 'on' if _RD.BUS_STEP else 'by_itself'
+DEFAULT_BUS_STEP = 'on' if _RD.BUS_STEP else 'off'
 #: When the bus step runs: what is saved, what the tab says, what the CLI is told
-BUS_STEP_CHOICES = (('by_itself', "A second time with it, the better board ships", None),
+BUS_STEP_CHOICES = (('off', "Off", '--no-bus-step'),
                     ('on', "From the start (--bus-step)", '--bus-step'),
-                    ('off', "Never (--no-bus-step)", '--no-bus-step'))
+                    ('too', "A second time with it, the better board ships (--bus-step-too)", '--bus-step-too'))
 
 
 def bus_step_choice(saved):
-    """The key of BUS_STEP_CHOICES that a SAVED setting stands for. It was a box once: ticked, from the start; empty, the default as it was then"""
+    """The key of BUS_STEP_CHOICES that a SAVED setting stands for. It was a box once: ticked, from the start; empty, the default. What was saved as `by_itself` nobody had
+    chosen, as a rule: it stood there as the tab opened, for a few days, and is the default too"""
     if isinstance(saved, bool):
         return 'on' if saved else DEFAULT_BUS_STEP
     return saved if saved in [key for key, *_more in BUS_STEP_CHOICES] else DEFAULT_BUS_STEP
@@ -248,10 +249,10 @@ class AutorouteOptionsPanel(wx.Panel):
             "fanouts then run only if it hands no bus on. It takes a minute to an "
             "hour and needs OR-Tools in KiCad's Python (Bus tab, Check Python); without it "
             "the run goes on without the step.\n"
+            "Off: one chain, every array fanned out. From the start: one chain, with the step.\n"
             "A second time with it: the chain runs without the step, and on a board with a bus the whole "
             "chain runs once more with it; the better of the two boards ships. The first one can be applied "
-            "meanwhile, after Stop.\n"
-            "From the start: one chain, with it. Never: one chain, every array fanned out.")
+            "meanwhile, after Stop.")
         grid.Add(self.bus_step, 0)
         self.match_lengths = wx.CheckBox(self, label="Match lengths (off: --no-match-lengths)")
         self.match_lengths.SetValue(True)

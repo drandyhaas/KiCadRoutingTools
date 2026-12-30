@@ -547,8 +547,8 @@ def _replay_one(task: dict) -> dict:
                 kept.append("redo_commands.sh")
             # An autoroute arm's own record of its chain: every step with its
             # seconds, the reason for each decision and which board shipped.
-            # The row has the chain as one step. (A run that turned to the
-            # bus step by itself has a second chain, with a record of its own.)
+            # The row has the chain as one step. (A run of --bus-step-too
+            # has a second chain, with a record of its own.)
             for its, name in (("plan.json", "autoroute_plan.json"),
                               ("with_bus/plan.json", "autoroute_plan_with_bus.json")):
                 rec = final.parent / (final.name + ".autoroute") / its

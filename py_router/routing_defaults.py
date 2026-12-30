@@ -23,14 +23,14 @@ VIA_DRILL = 0.3  # mm
 FAB_TIER = 'auto'        # 'standard' | 'advanced' | 'auto'
 ESCALATION = 'fab'       # 'off' | 'board' | 'fab'
 
-# Whether the full-route ways run the bus step, EXPERIMENTAL, FROM THE START on
-# every board where it finds a bus: autoroute's step 2a (what --bus-step says of
-# one run, and the Autorouter tab's choice), and the plan checker's R21, which then
-# refuses a plan that leaves such a bus to the fanouts (its --bus-step /
-# --no-bus-step default). Off, autoroute's chain fans every array out, and on a
-# board with a bus runs once more with the step by itself, the better board of the
-# two shipping (autoroute.WithTheBuses), and R21 holds every plan; the skill's own
-# Step 1a and the Bus tab run the step either way.
+# Whether the full-route ways route a board's buses by the bus step, EXPERIMENTAL,
+# where nobody asks for it. OFF: nothing runs it unless it is asked for: autoroute
+# with --bus-step (from the start) or --bus-step-too (a second chain with it, the
+# better board shipping), the Autorouter tab's choice, the Bus tab, and the user's
+# word to an agent that follows the plan-pcb-routing skill. On, autoroute's step 2a
+# runs from the start on every board where it finds a bus, and the plan checker's
+# R21 (its --bus-step / --no-bus-step default) refuses a plan that leaves such a bus
+# to the fanouts.
 BUS_STEP = False
 
 # Grid parameters

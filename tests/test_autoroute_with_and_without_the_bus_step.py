@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""THE AUTOROUTER TURNS TO THE BUS STEP BY ITSELF: on a board with a bus the whole chain runs once more with the bus step, and the better board of the two ships
-(autoroute.WithTheBuses). With a net open that can be routed, before a finer size is tried; else once the first chain is done.
+"""THE BUS STEP RUNS ONLY WHERE IT IS ASKED FOR: the autorouter routes a board's buses by it with --bus-step (from the start) and with --bus-step-too: then the whole
+chain runs once more with the step, and the better board of the two ships (autoroute.WithTheBuses). With a net open that can be routed, before a finer size is tried;
+else once the first chain is done.
 
-  python3 tests/test_autoroute_turns_to_the_bus_step.py
+  python3 tests/test_autoroute_with_and_without_the_bus_step.py
 
-The step takes minutes, so the chain without it runs first: its board stands at the output while the other runs. With --bus-step it runs from the start, with
---no-bus-step never.
+The step takes minutes, so the chain without it runs first: its board stands at the output while the other runs.
 
-1. the plan: with neither flag the second chain is a row after the passes at the first sizes, an optional one, on a board with a ball array; none with either
-   flag, with --finish, with --keep-placement (the bus step moves parts), nor on a board without such an array, nor in the chain on from a bus step's own board
-   (awx/chain_after_bus.py).
+1. the plan: with no flag there is no bus step and no second chain, on a board with a ball array too. With --bus-step-too the second chain is a row after the
+   passes at the first sizes, an optional one, on a board with a ball array; none with --keep-placement (the bus step moves parts), nor on a board without such an
+   array, nor in the chain on from a bus step's own board (awx/chain_after_bus.py). The flag beside --bus-step, --no-bus-step or --finish is refused.
 2. when it runs, with scripted chains. After the first sizes: not where every net is joined, nor where those open are none any route can join (`as_drawn`), or
    have no way on the board as it came; one that only the first chain's own copper shuts in (`no_way`) is asked about again there, and counts; so do one with a
    ball of an array, whose way out is a fan-out's, and one that KiCad alone finds open. At the end of the first chain in all these cases too: then the first
@@ -68,15 +68,21 @@ def rows(board, *flags):
         return planned([os.path.join(ROOT, 'py_router', 'autoroute.py'), board, os.path.join(tmp, 'o.kicad_pcb'), '--dry-run', *flags])
 
 
-its = {how: rows(ARRAY, *how) for how in ((), ('--bus-step',), ('--no-bus-step',), ('--finish',), ('--keep-placement',), ('--floor-first',))}
-tags = [t for t, *_r in its[()]]
+TOO = '--bus-step-too'
+its = {how: rows(ARRAY, *how) for how in ((), ('--no-bus-step',), ('--finish',), (TOO,), (TOO, '--keep-placement'), (TOO, '--floor-first'))}
+unasked = [t for how in ((), ('--no-bus-step',), ('--finish',)) for t, *_r in its[how]]
+check('1. with no flag there is no bus step and no second chain, on a board with a ball array too', not {'bus', 'with_bus'} & set(unasked) and its[()] == its[('--no-bus-step',)], unasked)
+check('1. ...and nobody turned the default round', AP.routing_defaults.BUS_STEP is False)
+tags = [t for t, *_r in its[(TOO,)]]
 at = tags.index('with_bus') if 'with_bus' in tags else 0
-check('1. with neither flag the second chain is a row between the passes at the first sizes and the finer ones, an optional one',
-      its[()][at] == ('with_bus', 'chain', True) and tags[at - 2:at] == ['route', 'route_p2'] and tags[at + 1] == 'route_floor_on' and 'bus' not in tags, tags)
-floor = [t for t, *_r in its[('--floor-first',)]]
+check('1. with --bus-step-too the second chain is a row between the passes at the first sizes and the finer ones, an optional one',
+      its[(TOO,)][at] == ('with_bus', 'chain', True) and tags[at - 2:at] == ['route', 'route_p2'] and tags[at + 1] == 'route_floor_on' and 'bus' not in tags, tags)
+floor = [t for t, *_r in its[(TOO, '--floor-first')]]
 check('1. ...with one size alone it stands before the last passes', floor[floor.index('with_bus') - 1:floor.index('with_bus') + 2] == ['route_p2', 'with_bus', 'route_on'], floor)
-check('1. with either flag, --finish or --keep-placement there is none', [how for how, r in its.items() if how not in ((), ('--floor-first',)) and any(t == 'with_bus' for t, *_r in r)] == [], its)
-check('1. nor on a board without a ball array', not any(t == 'with_bus' for t, *_r in rows(NO_ARRAY)))
+check('1. ...none with --keep-placement, nor on a board without a ball array', not any(t == 'with_bus' for t, *_r in its[(TOO, '--keep-placement')] + rows(NO_ARRAY, TOO)), its)
+for other in ('--bus-step', '--no-bus-step', '--finish'):
+    r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'autoroute.py'), ARRAY, 'o.kicad_pcb', '--dry-run', TOO, other], capture_output=True, text=True)
+    check(f'1. ...refused beside {other}', r.returncode == 2 and '--bus-step-too runs a chain without the bus step and one with it' in r.stderr, (r.returncode, r.stderr[-300:]))
 with tempfile.TemporaryDirectory() as tmp:
     pre, bus = (os.path.join(tmp, n + '.kicad_pcb') for n in ('pre', 'bus'))
     for b in (pre, bus):
@@ -361,9 +367,9 @@ AP.emit = REAL
 
 
 # ---- 6
-def run(first, second, *flags, then=None, sees=None, array=False):
+def run(first, second, *flags, then=None, sees=None, array=False, too=True):
     """(exit code, what the run prints) of main() on a board of which the chain without the bus step has joined the nets FIRST when its passes at the first sizes are done, and THEN at its end where
-    it goes on, the one with it SECOND; SEES gets what stands at the output path while that one runs. ARRAY: the board has a ball array, for the plan"""
+    it goes on, the one with it SECOND; SEES gets what stands at the output path while that one runs. ARRAY: the board has a ball array, for the plan. TOO: --bus-step-too beside FLAGS"""
     with tempfile.TemporaryDirectory() as tmp:
         src, out = write(os.path.join(tmp, 'b.kicad_pcb'), []), os.path.join(tmp, 'o.kicad_pcb')
 
@@ -384,8 +390,8 @@ def run(first, second, *flags, then=None, sees=None, array=False):
             return r
         real, plan_steps = (AP.whole_chain, AP.bus_census, sys.argv), AP.plan_steps
         if array:
-            AP.plan_steps = lambda *a, by_itself=False, **k: (lambda q: dict(q, steps=q['steps'] + [{'tag': 'with_bus', 'tool': 'chain'}] * by_itself))(plan_steps(*a, by_itself=by_itself, **k))
-        AP.whole_chain, sys.argv = chain, ['autoroute.py', src, out, *flags]
+            AP.plan_steps = lambda *a, bus_step_too=False, **k: (lambda q: dict(q, steps=q['steps'] + [{'tag': 'with_bus', 'tool': 'chain'}] * bus_step_too))(plan_steps(*a, bus_step_too=bus_step_too, **k))
+        AP.whole_chain, sys.argv = chain, ['autoroute.py', src, out, *flags, *['--bus-step-too'] * too]
         AP.bus_census = lambda *_a, **_k: {'buses': [{'src': 'P0', 'dest': 'P1', 'nets': 2}], 'not_taken': [], 'arrays': ['P0'], 'via': 0.45, 'drill': 0.2, 'missing': None, 'error': None}
         said = io.StringIO()
         try:
@@ -415,9 +421,9 @@ check('6. the second leaves more open: the first one\'s board is written, and th
       and 'AUTOROUTE: the board of the chain without the bus step ships: fewer nets open' in said, (tracks, s.get('chains')))
 rc, said, tracks, s = run([], ['A'], then=['A', 'B'])
 check('6. neither joins all at the first sizes, the first does with its finer ones: its board is written', rc == 0 and tracks == ['1', '2'] and s['final_tag'] == 'route' and s['chains']['without']['open'] == 0, (tracks, s.get('chains')))
-for flags in (('--no-bus-step',), ('--bus-step',)):
-    rc, said, tracks, s = run(['A'], ['A', 'B'], *flags)
-    check(f'6. with {flags[0]} there is one chain, whatever it leaves open', tracks == ['1'] and 'chains' not in s and 'two chains' not in said, (tracks, s.get('chains')))
+for flags in ((), ('--no-bus-step',), ('--bus-step',)):
+    rc, said, tracks, s = run(['A'], ['A', 'B'], *flags, array=True, too=False)
+    check(f"6. with {flags[0] if flags else 'no flag'} there is one chain, whatever it leaves open", tracks == ['1'] and 'chains' not in s and 'two chains' not in said, (tracks, s.get('chains')))
 meanwhile = []
 rc, said, tracks, s = run(['A', 'B', 'via'], ['A', 'B'], array=True, sees=meanwhile)
 last = [ln for ln in said.splitlines() if ln.startswith('AUTOROUTE: ')][-2:]

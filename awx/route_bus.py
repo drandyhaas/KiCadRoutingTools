@@ -16,8 +16,8 @@ more, a ROW PART no track passes between the pads of (row_gap), or a ROW OF SMAL
 a bus of its own; and where several ball arrays stand on the same lines (shared_lines: two memories on one controller),
 the way from the one chip on to the next (chip_hops). (--bus SRC:U4+U3 makes one bus to several parts, taken as one
 destination: whole_frame.Group.) --find prints the buses, in order, and the parts left
-to the router, each with why, then whether the full-route ways run the step (routing_defaults.BUS_STEP: which buses the
-plan skill plans it for), then the --bus line that names them, and stops. EACH SOURCE'S BUSES ARE ONE GROUP
+to the router, each with why, then whether the full-route ways run the step where nobody asks for it (routing_defaults.BUS_STEP:
+they do not), then the --bus line that names them, and stops. EACH SOURCE'S BUSES ARE ONE GROUP
 (negotiated_buses.route_grouped): each bus read by itself (its capture), every bus's ends found by one search with
 the arrays' fanout (group_ends.py), and every bus routed on that field at the same time, their solves coupled; the
 groups in turn, each on the board the one before handed on. The lanes run on every copper layer (all_layers). A group
@@ -9188,8 +9188,8 @@ def main():
     import routing_defaults as _rd
     ap.add_argument('--bus-step', action=argparse.BooleanOptionalAction, default=_rd.BUS_STEP,
                     help='with --find: whether the full-route ways run the bus step, as its line before the --bus '
-                         'line says (ON: the plan skill plans it for every bus listed; OFF: for a bus between two ball '
-                         'arrays, or a ball array and a QFN/QFP). Default: routing_defaults.BUS_STEP, which main ships '
+                         'line says (ON, where the user has asked for it: the plan skill plans it for every bus '
+                         'listed; OFF: for none). Default: routing_defaults.BUS_STEP, which main ships '
                          'off; a route of the buses reads nothing from it')
     ap.add_argument('--bus', action='append', metavar='SRC:DEST',
                     help='a bus to route, in the order given (repeat for each), instead of the buses bus_plan finds; '
@@ -9263,7 +9263,7 @@ def main():
         print('the full-route ways: the bus step ' + ('ON' if on_ else 'OFF') + ' (routing_defaults.BUS_STEP, or '
               '--bus-step) -- '
               + ('plan it for every bus listed; the plan checker\'s R21 holds the plan to that' if on_ else
-                 'plan it for a bus between two ball arrays, or a ball array and a QFN/QFP; R21 does not ask'))
+                 'plan it for none of them: only where the user asks for it; R21 does not ask'))
         print('the step: ' + (' '.join(f'--bus {s_}' for s_ in step) or 'no bus -- OUT the board as it came'))
         if a.json_out:
             with open(a.json_out, 'w', encoding='utf-8') as f:

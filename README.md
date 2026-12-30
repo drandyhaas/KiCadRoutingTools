@@ -229,8 +229,7 @@ All of these are also available inside KiCad without leaving the plugin - see [A
 ```bash
 # Route the whole board: planes, fanouts, decap clearance, diff pairs and the rest of the
 # nets, planned together before one is laid; all chosen from the board's own rules,
-# footprints and nets. Where its first sizes leave a net open on a board with a bus, once
-# more with the buses routed whole first (experimental), and the better board ships
+# footprints and nets
 python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb
 
 # See its plan first, without running anything
@@ -398,8 +397,8 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   checklist one row per step, pending / running (time ticking) / done / FAILED /
   skipped, with each step's result (escapes and grazes, caps moved, pairs routed,
   each route pass's open nets and DRC, which pass shipped, why a pass did not run);
-  the rows the run adds (a fanout's next rung, a re-fan) appear as they start. On
-  a board with a bus the run routes the board once more with the bus step: the steps of
+  the rows the run adds (a fanout's next rung, a re-fan) appear as they start. Asked for
+  a second time with the bus step, the run routes a board with a bus once more with it: the steps of
   that second chain stand under the row `with_bus`, and at the end the status says which
   of the two boards ships and why.
   The bus step's row follows that step's own progress events while it runs: its
@@ -410,7 +409,7 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   passes and the last steps, on a board routed already), *Effort factor*
   (`--effort-factor`), *Plane layer cost* (`--plane-layer-cost`), *Board's own rules*
   (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step (experimental)*
-  (a second time with it, the better board ships; from the start, `--bus-step`; never, `--no-bus-step`), *Match lengths* (on; off is `--no-match-lengths`), *Write filled zones*
+  (off; from the start, `--bus-step`; a second time with it, the better board ships, `--bus-step-too`), *Match lengths* (on; off is `--no-match-lengths`), *Write filled zones*
   (`--write-fill`). **Stop** kills the run and its steps; from its first route pass on, the best board so far can then be applied. **Apply Result to Board** makes the open board match the shipped
   result -- footprint poses (the decap step moves caps), tracks and vias (live copper
   the result does not have is removed), the zones with their fills (not refilled), and
@@ -508,9 +507,9 @@ All `--nets` options support fnmatch-style wildcards and exclusion patterns:
 `autoroute.py` routes a whole board with no agent (the other way is the
 `/plan-pcb-routing` skill): it reads the board's rules, footprints and nets, plans the
 chain (planes, fanouts, decap clearance, diff pairs, route passes) and runs it, each
-step as its own process; a board with a bus once more with the buses routed whole first, and the
-better board ships (`--bus-step`: so from the start). The commands below are the tools it runs, for a hand-built
-chain.
+step as its own process. (`--bus-step` routes a board's buses whole first, `--bus-step-too` the
+board without that and with it, the better one shipping: [experimental](docs/bus-routing.md), off by
+default.) The commands below are the tools it runs, for a hand-built chain.
 
 ```bash
 python3 py_router/autoroute.py kicad_files/input.kicad_pcb kicad_files/output.kicad_pcb

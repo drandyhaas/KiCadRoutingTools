@@ -45,7 +45,7 @@ The tools are of two kinds, and the difference decides how you use one:
 | | **ACTOR** | **INSTRUMENT** |
 |---|---|---|
 | what it does | changes the board | says what is wrong with it |
-| here | `route_planes.py`, `bga_fanout.py`, `qfn_fanout.py`, `place_fanout_clearance.py`, `route_diff.py`, `route.py`, `autoroute.py --finish`, `awx/route_bus.py` on a board with a bus (and `repair_planes.py`, for a board routed outside the chain only) | `check_connected.py`, `check_drc.py`, `check_complete.py`, `board_score.py`, `check_weird.py`, `check_cycles.py`, `tests/stress/kicad_drc_compare.py` |
+| here | `route_planes.py`, `bga_fanout.py`, `qfn_fanout.py`, `place_fanout_clearance.py`, `route_diff.py`, `route.py`, `autoroute.py --finish`, `awx/route_bus.py` where the user asks for the bus step (and `repair_planes.py`, for a board routed outside the chain only) | `check_connected.py`, `check_drc.py`, `check_complete.py`, `board_score.py`, `check_weird.py`, `check_cycles.py`, `tests/stress/kicad_drc_compare.py` |
 | how you use it | name it in the plan and let it run | run it -- never optional |
 
 `tests/stress/kicad_drc_compare.py` grades the board with KiCad's own DRC beside
@@ -256,32 +256,30 @@ for ref, fp in pcb.footprints.items():
         grid_cols, grid_rows = len(xs), len(ys)
 ```
 
-### Buses: ask the bus step (every board with a ball array)
+### Buses: the bus step only where the user asks for it
 
-A board with a ball array (`route_bus.is_array`: a BGA, an LGA with interior
-balls) may carry buses the topo bus step routes whole (Step 1a). It finds them
-itself, at the chain's sizes -- run its `--find` (read-only, seconds) with the
-sizes Step 4 settles:
+The topo bus step (Step 1a, `awx/route_bus.py`), which routes a bus whole, is
+**experimental and OFF** (`routing_defaults.BUS_STEP`). Do not plan it by yourself,
+not because the board has a ball array or a DDR, nor because `--find` lists a bus:
+the fanouts, the pair step and the all-nets step take those nets like any others,
+as `autoroute.py` does without `--bus-step`.
+
+Only where the user has asked in so many words for the buses to be routed by it:
+the step finds them itself, at the chain's sizes. Run its `--find` (read-only,
+seconds; on a board with a ball array, `route_bus.is_array`: a BGA, an LGA with
+interior balls) with the sizes Step 4 settles:
 
 ```bash
-python3 -X utf8 awx/route_bus.py board.kicad_pcb --find \
+python3 -X utf8 awx/route_bus.py board.kicad_pcb --find --bus-step \
     --clearance-ceiling 0.1 --track-width 0.1 --via-size 0.35
 ```
 
 Each line names a bus (source, destination or group, its nets, why it is one)
-or a part left to the router with why; the line before the last says whether the
-bus step is ON or OFF for the full-route ways (`routing_defaults.BUS_STEP`; a
-session working on the bus step passes `--bus-step` to `--find` and to the plan
-checker instead of editing it), and the last line is the `--bus` list. Put the
-buses in the plan's report, and plan Step 1a as that line says:
-
-- **ON**: for every bus `--find` lists (the step decides which). The plan
-  checker refuses a plan that leaves one to the fanouts (R21, with `--board`).
-- **OFF**: for a bus between two ball arrays, or a ball array and a QFN/QFP;
-  leave the other buses it lists to the fanouts and the router. R21 does not ask.
-  (`autoroute.py` takes the step from the start only with `--bus-step`. While the
-  switch is off its chain runs without it and, on a board with a bus, once more
-  with it: so does yours, "A bus left to the router: the chain once more".)
+or a part left to the router with why; the last line is the `--bus` list. Put the
+buses in the plan's report, plan Step 1a for every bus it lists (the step decides
+which), and give the plan checker `--bus-step` too: it then refuses a plan that
+leaves one to the fanouts (R21, with `--board`). Where the user wants to see both,
+the board without the step and with it: "Both ways, where the user asks for it".
 
 ### Does this part actually BENEFIT from fanout? (check before planning it)
 
@@ -1259,9 +1257,9 @@ If DDR signals detected:
   under a prefix the board proves is DRAM (#1247). Preview it with
   `classify_ddr_nets` (snippet in the DDR section below). Any DDR net it
   lists as not grouped needs its own `--length-match-group` patterns
-- A DDR between two ball arrays (a SoC and its memory) is a bus for the topo
-  bus step (Step 1a, experimental) -- `awx/route_bus.py --find` (Step 3) lists
-  it with the board's other buses.
+- A DDR between two ball arrays (a SoC and its memory) is a bus that the topo
+  bus step can route whole where the user asks for that (Step 3, "Buses";
+  experimental, off by default).
 
 ### Both lines of a fast pair equally long
 
@@ -1984,17 +1982,17 @@ Based on the analysis, generate a step-by-step plan. The general order is:
    +3V3 pour ONE intact island, GND weld copper cut to a third, connectivity
    net-better, DRC clean. With planes poured signals-first style instead, the
    pour under a BGA arrives pre-shredded and every drop via needs repair welds.
-1a. **Buses — the topo bus step (EXPERIMENTAL)** — `awx/route_bus.py`, on the
-   poured board, before any other fanout, on the buses Step 3's `--find` says:
-   with the bus step ON, every bus it lists (a ball array to another ball array
+1a. **Buses — the topo bus step (EXPERIMENTAL), only where the user has asked
+   for it** (Step 3, "Buses"); in every other plan there is no such step.
+   `awx/route_bus.py`, on the
+   poured board, before any other fanout, on the buses Step 3's `--find` lists
+   (a ball array to another ball array
    -- a DDR, two memories on the same lines, an LVDS bus -- or to a fine-pitch
-   row part: a QFN PHY, an FFC);
-   OFF, every bus between two ball arrays, or a ball array and a QFN/QFP. It
+   row part: a QFN PHY, an FFC). It
    plans and lays each whole -- its fanout at both ends, the order and layers
    of every lane, the vias -- handing it on protected. It is still experimental
    (the `awx` research tree): check what it hands on (Step 1a). The other
-   arrays' fanouts follow it, round its protected nets. A board with no such
-   bus skips it.
+   arrays' fanouts follow it, round its protected nets.
 1b. **Fanout** (if needed) - Escape routing on the poured board. Exclude the
    plane nets (`"*" "!GND" "!VCC"`) — that exclusion marks them for automatic
    **plane-drop vias** (#424), and because the pour already exists the drop
@@ -2209,10 +2207,9 @@ connectivity after the Step 2 route.
 research tree: it plans a bus WHOLE -- the order of every lane, which layer each
 runs on, where each changes layer, both ends' fanout -- before laying any copper,
 instead of routing the nets one at a time. It is still being developed and its
-problems are being fixed so it always beats the A* router on a bus. **Run it on
-the buses Step 3's `--find` says -- ON, every bus it lists; OFF, every bus
-between two ball arrays (or a ball array and a QFN/QFP) -- and say in the plan
-that it is experimental.** On the recorded boards the step connected every bus net
+problems are being fixed so it always beats the A* router on a bus. **Run it only
+where the user has asked for it (Step 3, "Buses"), on the buses `--find` lists,
+and say in the plan that it is experimental.** On the recorded boards the step connected every bus net
 with no violation of its own, and the chain after it left no net open (the tables
 in `awx/README.md`, "Results" and "Measured").
 
@@ -3123,9 +3120,9 @@ For high-speed signals with impedance requirements:
 ### Bus Detection
 
 A bus between a ball array and another ball array, or a fine-pitch row part,
-is the topo bus step's (Step 1a, `awx/route_bus.py`, experimental; `--find`
-lists the board's). `route.py` has no bus mode: it routes any other parallel
-nets one by one.
+can be routed whole by the topo bus step (Step 1a, `awx/route_bus.py`,
+experimental), where the user asks for it. `route.py` has no bus mode: it routes
+parallel nets one by one.
 
 ## Step 8: Handle Special Cases
 
@@ -4234,12 +4231,13 @@ the schematic leaves unconnected (`no_connect`). They are not in the count of op
 name them beside it. In the GUI plan it is the `finish` action, which the converter
 makes of this line; by hand it is the Autorouter tab with *Finish only*.
 
-### A bus left to the router: the chain once more
+### Both ways, where the user asks for it: the chain once more with the bus step
 
-`autoroute.py` routes a board with a bus twice, without the bus step and with it, and a
-chain of yours does the same: where `--find` (Step 3) lists a bus that no Step 1a of yours
-laid (the switch is OFF and it was left to the fanouts, or you ran no Step 1a), the chain
-runs once more, now with the buses routed whole first, and the better board ships. On 25
+Only where the user has asked for the board both ways (Step 3, "Buses"); a plan has no
+second chain otherwise. `autoroute.py --bus-step-too` routes a board with a bus twice,
+without the bus step and with it, and a chain of yours can do the same: the chain runs
+without Step 1a, then once more, now with the buses that `--find` lists routed whole
+first, and the better board ships. On 25
 boards that both ways joined, the one with the bus step took 9 % fewer vias and 5 % less
 track, and its board was the better on all but two, which were level.
 

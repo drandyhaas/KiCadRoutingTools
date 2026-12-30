@@ -39,9 +39,9 @@ congestion before the router starts:
                    already has of that net on that layer, covering half the
                    board or more, is kept as drawn (its holes, its setback
                    from the edge); a smaller one is redrawn to the full pour
-  2a. buses        EXPERIMENTAL, with --bus-step, and in the second chain of a
-                   run told neither that nor --no-bus-step (below),
-                   on a board with a ball array: the buses
+  2a. buses        EXPERIMENTAL and only where it is asked for: with
+                   --bus-step, and in the second chain of --bus-step-too
+                   (below), on a board with a ball array: the buses
                    awx/route_bus.py finds at the chain's sizes (bus_plan, what
                    its --find prints) routed whole in one call on the poured
                    board, as the plan skill's bus step -- lane order, layers,
@@ -142,13 +142,14 @@ check then finds unconnected and ours does not, routed once more
 as leaves it whole, its soldered pins joined by spokes (finish_ground); and the
 locks the bus step set on its lanes come off (unlock_lanes).
 
-THE RUN TURNS TO THE BUS STEP BY ITSELF (WithTheBuses): where the passes at the
-first sizes leave a net open that has a way on the board as it came, and the bus
-step finds a bus and has what it needs, the whole chain runs once more from that
-board, now with step 2a, before a finer size is tried. A board of it with every
-net joined and no violation ships; else the first chain goes on with the finer
-sizes, and the better of the two boards ships. Not with --bus-step (one chain,
-with the step from the start), --no-bus-step, --finish or --keep-placement.
+WITH --bus-step-too THE RUN MAKES A SECOND CHAIN (WithTheBuses): where the bus
+step finds a bus and has what it needs, the whole chain runs once more from the
+board as it came, now with step 2a, once the first one is done; where the passes
+at the first sizes leave a net open that has a way on that board, before a finer
+size is tried. A board of it with every net joined and no violation ships; else
+the first chain goes on with the finer sizes, and the better of the two boards
+ships. Not with --keep-placement. Without --bus-step and --bus-step-too no bus
+is routed by the bus step.
 
 --finish runs step 6 and these last steps on a board another chain has already
 prepared and routed (an agent's chain, say): the poured planes are read from the
@@ -2352,7 +2353,7 @@ class ChainEvents:
     stands = None                   # what stands at the output path meanwhile (Output)
     no_buses = None                 # why a second chain ended at its bus step
     over = None                     # why a chain ended before its last steps: every row of its plan that never ran says so
-    buses = None                    # what turns the run to the bus step (WithTheBuses), in its first chain
+    buses = None                    # what makes the second chain, with the bus step (--bus-step-too, WithTheBuses), in the first one
     held = None                     # a step whose ending waits on its grade
     ended = False                   # whether the last step was a route pass that ended by its own plan (Chain.run's FEWER)
 
@@ -2876,13 +2877,13 @@ def _decap_rules_args(a):
     return ['--no-fix-drc-settings'] if a.get('board_rules') else ['--clearance', str(a['clearance'])]
 
 
-def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, by_itself=False):
+def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_step_too=False):
     """AUTOROUTE_PLAN's payload: the design rules the chain routes at and the
     steps it means to run, in order, as {tag, tool, what, why, optional}. A
     step marked optional runs only if what comes before it calls for it;
     steps a run adds (a fanout's next rung, a re-fan, the pair re-route)
     are not listed, and appear in the events with their planned row as
-    parent. BY_ITSELF: the run may turn to the bus step (WithTheBuses)."""
+    parent. BUS_STEP_TOO: the run may make a second chain with the bus step (WithTheBuses)."""
     rows = []
 
     def row(tag, tool, what, why, optional=False):
@@ -3008,7 +3009,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, by_itse
                 f'effort stays within --effort-factor {effort_factor:g} x the first '
                 f"pass's at these sizes; may cross the planes at "
                 f"{PLANE_FALLBACK_COST:g}", optional=True)
-        if not k and by_itself and not keep_placement and any(tool == 'bga' for _ref, tool, _pitch in a['parts']):
+        if not k and bus_step_too and not keep_placement and any(tool == 'bga' for _ref, tool, _pitch in a['parts']):
             row(WITH_BUS, 'chain', 'the whole chain once more from the board as it came, its buses routed whole first (awx/route_bus.py, EXPERIMENTAL)',
                 'where the bus step finds a bus and has what it needs: here with a net open that another chain may join, and the rows below follow only where that '
                 "chain's board is not whole; else after the last step. The better board of the two ships", optional=True)
@@ -4895,8 +4896,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         ch.skip(UNPAIRED, why)
 
     def turned():
-        """THE PASSES AT THE FIRST SIZES ARE DONE. With a net open the run turns to the bus step here, before a finer size is tried, where it is one that does and
-        the board has a bus (WithTheBuses.turn): whether that chain's board is whole, so that this one ends"""
+        """THE PASSES AT THE FIRST SIZES ARE DONE. With a net open the second chain, the one with the bus step, runs here, before a finer size is tried, where the run
+        was asked for one (--bus-step-too) and the board has a bus (WithTheBuses.turn): whether that chain's board is whole, so that this one ends"""
         w = ch.buses
         return bool(w and best and best[0] and best[0]['open'] and w.turn(Routed(ch, w.a, w.plan, w.work, best[1], best[0]), finer=True))
     done, ch.starts = False, []        # (STARTS: the best board of every rung and its grade: ship_by_supplies)
@@ -5280,7 +5281,7 @@ def whole_chain(args, a, plan, src, out, work, row=None, stands=None, buses=None
 
 
 class WithTheBuses:
-    """THE RUN TURNS TO THE BUS STEP BY ITSELF. Where the step's own finder names a bus on the board and what it needs is installed (bus_census), the whole chain
+    """A SECOND CHAIN WITH THE BUS STEP (--bus-step-too). Where the step's own finder names a bus on the board and what it needs is installed (bus_census), the whole chain
     runs once more from the same board SRC, the buses routed whole before every fan-out, and the better board of the two ships: of 25 boards with a bus that
     both joined, the bus step's took 9 % fewer vias and 5 % less track, and was the better on all but two, which were level. None of the first one's steps is
     used again: the frame, the sizes and the fan-outs are others then, and the planes take seconds. It ends at its bus step where that is not kept, and an error
@@ -5496,9 +5497,12 @@ def main():
                          'and before every fanout (step 2a): a minute to an hour more; needs '
                          'ortools (requirements.txt); docs/bus-routing.md. The steps after a kept bus step '
                          'run with the bus chain\'s settings (awx_settings.CHAIN_ENV); '
-                         '--no-bus-step leaves every array to the fanouts. With neither the chain runs without it, and '
-                         'on a board with a bus once more whole with it, and the better board ships: before finer sizes '
-                         'are tried where a net is open that can be routed, else when the first board is finished')
+                         '--no-bus-step (the default) leaves every array to the fanouts')
+    ap.add_argument('--bus-step-too', action='store_true',
+                    help='EXPERIMENTAL: the chain runs without the bus step, and on a board with a bus once more whole with '
+                         'it (--bus-step), and the better board ships: about three times as long. The second chain begins '
+                         'when the first board is finished, or before finer sizes are tried where a net is open that can '
+                         'be routed')
     ap.add_argument('--no-match-lengths', action='store_false', dest='match_lengths',
                     help='leave out the step that draws the nets of a length group '
                          'equally long on the finished board (docs/matched-lengths.md): '
@@ -5536,15 +5540,15 @@ def main():
             parse_net_priorities(args.net_priority)
         except ValueError as e:
             ap.error(f"--net-priority: {e}")
-    a = read_board(args, args.input_file, args.bus_step)
-    # (neither --bus-step nor --no-bus-step: on a board with a bus the run turns to the bus step by itself)
-    by_itself = args.bus_step is None and not a['bus_step'] and not args.finish
+    if args.bus_step_too and (args.bus_step is not None or args.finish):
+        ap.error('--bus-step-too runs a chain without the bus step and one with it: not with --bus-step, --no-bus-step or --finish')
+    a = read_board(args, args.input_file, False if args.bus_step_too else args.bus_step)
     if args.given:
         # (what the chain before this one laid, and so no track of the user's: it may give way, route_passes)
         a['pairs_routed'] = pairs_routed(args.input_file)
     print("AUTOROUTE_ANALYSIS: " + json.dumps(a, sort_keys=True), flush=True)
     plan = plan_steps(a, finish=args.finish, effort_factor=args.effort_factor,
-                      keep_placement=args.keep_placement, by_itself=by_itself)
+                      keep_placement=args.keep_placement, bus_step_too=args.bus_step_too)
     emit('AUTOROUTE_PLAN', plan)
     if args.dry_run:
         return 0
@@ -5568,7 +5572,7 @@ def main():
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     stands = Output(out)
-    buses = WithTheBuses(args, a, plan, src, stands, work, t_start) if by_itself else None
+    buses = WithTheBuses(args, a, plan, src, stands, work, t_start) if args.bus_step_too else None
     try:
         first = whole_chain(args, a, plan, src, out, work, stands=stands, buses=buses)
         ships = buses.ships(first) if buses else first

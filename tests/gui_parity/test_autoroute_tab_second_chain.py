@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The Autorouter tab where a run turns to the bus step by itself (autoroute.WithTheBuses), on the REAL tab (headless, never shown), fed the lines
+"""The Autorouter tab where a run makes a second chain with the bus step (--bus-step-too, autoroute.WithTheBuses), on the REAL tab (headless, never shown), fed the lines
 autoroute writes. Nothing routes, so it needs no OR-Tools.
 
   python3 tests/gui_parity/test_autoroute_tab_second_chain.py
 
-1. the choice of three: a second time with it (the default, neither flag), from the start (--bus-step), never (--no-bus-step); kept by a saved setting, and a
-   setting saved when it was a box: ticked is from the start, empty the default;
+1. the choice of three: off (the default, --no-bus-step), from the start (--bus-step), a second time with it (--bus-step-too); kept by a saved setting, and a
+   setting saved when it was a box: ticked is from the start, empty the default; `by_itself`, which stood there unasked for a few days, is the default too;
 2. the second chain's row is there from the plan on, before the finer sizes; once it starts, what it means to run stands under it, none taken for the first
    chain's step of the same name, the bar goes back to where the run now is, and the status says that it is the second chain, how long the first has taken and
    which step runs; where the first chain goes on, the status is that one's again;
@@ -69,12 +69,13 @@ def main():
     flags = lambda: [f for f in options.cli_args() if 'bus-step' in f]                # noqa: E731
     first = options.get_config()['bus_step'], flags()
     got = {}
-    for key in ('on', 'off', 'by_itself', True, False, None):
+    for key in ('on', 'off', 'too', True, False, None, 'by_itself'):
         options.set_config({'bus_step': key})
         got[key] = options.get_config()['bus_step'], flags()
-    check('as it opens: a second time with it, and the CLI is told nothing', first == ('by_itself', []), first)
-    check('each of the three kept and told', (got['on'], got['off'], got['by_itself']) == (('on', ['--bus-step']), ('off', ['--no-bus-step']), ('by_itself', [])), got)
-    check('a setting saved when it was a box: ticked is from the start, empty the default', (got[True][0], got[False][0], got[None][0]) == ('on', 'by_itself', 'by_itself'), got)
+    check('as it opens the bus step is off, and the CLI is told so', first == ('off', ['--no-bus-step']), first)
+    check('each of the three kept and told', (got['on'], got['off'], got['too']) == (('on', ['--bus-step']), ('off', ['--no-bus-step']), ('too', ['--bus-step-too'])), got)
+    check('a setting saved when it was a box: ticked is from the start, empty the default; so is the second time that nobody had asked for',
+          (got[True][0], got[False][0], got[None][0], got['by_itself'][0]) == ('on', 'off', 'off', 'off'), got)
     options.reset_to_defaults()
 
     print('2. the rows')

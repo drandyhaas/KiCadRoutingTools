@@ -340,9 +340,8 @@ left, named.
 
 `--find` prints the plan -- the buses in order and the parts not taken, each
 with why -- then whether the full-route ways run the step
-(`routing_defaults.BUS_STEP`, or `--bus-step` / `--no-bus-step`, ON or OFF:
-which buses the plan skill plans it for), then the `--bus` line that names
-them, and stops.
+(`routing_defaults.BUS_STEP`, off, or `--bus-step` where the user has asked for
+it), then the `--bus` line that names them, and stops.
 `--bus SRC:DEST`, repeated, names the buses and their order instead (DEST a
 part, or several, `U4+U3`: a group bus); the buses it names off one source
 are one group too, and with them one between two parts that they end at

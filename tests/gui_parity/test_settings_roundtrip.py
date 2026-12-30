@@ -287,7 +287,7 @@ def main():
             restore_dialog_settings(dlg2, saved)
             want = {'finish': True, 'effort_factor': 3.5, 'plane_layer_cost': 2.5,
                     'board_rules': True, 'floor_first': True, 'keep_placement': True,
-                    'bus_step': 'off', 'match_lengths': False, 'write_fill': True,
+                    'bus_step': 'too', 'match_lengths': False, 'write_fill': True,
                     'net_priority': 'CLK*:5'}
             got2 = dlg2.autoroute_tab.get_config()
             if got2 != want:

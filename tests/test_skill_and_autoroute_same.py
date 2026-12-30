@@ -10,8 +10,9 @@
 3. nothing a chain runs with is an environment variable of the autorouter alone: a step of its run has the environment it was
    started with, and one mark, KICAD_CHAIN_STEP: a later step does what is done once at the end. A route step of a chain run by
    hand is told the same by --defer-audits, and the skill says so there (test_last_look_once: the two do the same);
-4. a board with a bus is routed once more with the bus step, in both ways, and the better of the two boards ships by the same
-   order: before finer sizes are tried where the first ones leave a net open, else when the first chain is done;
+4. neither runs the bus step unasked. Where the user asks for a board without it and with it, both make the second chain at the
+   same place, before finer sizes are tried where the first ones leave a net open, else when the first chain is done, and the
+   better of the two boards ships by the same order;
 5. on a board with differential pairs the lines of a crystal at a chip that needs no fan-out lie before the pairs, in both ways.
 """
 import os
@@ -55,12 +56,18 @@ told = ' '.join(SKILL[SKILL.index('does the improvement gate, but for one thing:
 expect('`autoroute.py` says the same to its own route steps by a mark in their environment' in told, '3. ...and the skill says so beside --defer-audits')
 
 more = AP.plan_steps(dict(a, parts=[('U1', 'bga', 0.8)], size_rungs=[dict(name='standard', clearance=0.127, track=0.127), dict(name='floor', clearance=0.09, track=0.1)]),
-                     by_itself=True)['steps']
+                     bus_step_too=True)['steps']
+unasked = [r['tag'] for r in AP.plan_steps(dict(a, parts=[('U1', 'bga', 0.8)]))['steps']]
+off = ' '.join(SKILL[SKILL.index('### Buses: the bus step only where the user asks for it'):][:1500].split())
+expect(not {'bus', AP.WITH_BUS} & set(unasked) and not AP.routing_defaults.BUS_STEP, f'4. the autorouter runs no bus step unasked: {unasked}')
+expect('**experimental and OFF**' in off and 'Do not plan it by yourself' in off and 'as `autoroute.py` does without `--bus-step`' in off
+       and '**Run it only where the user has asked for it' in ' '.join(SKILL.split()) and 'only where the user has asked for it** (Step 3, "Buses")' in ' '.join(SKILL.split()),
+       '4. ...nor does an agent that follows the skill')
 k = next(i for i, r in enumerate(more) if r['tag'] == AP.WITH_BUS)
-told = ' '.join(SKILL[SKILL.index('### A bus left to the router: the chain once more'):][:3400].split())
+told = ' '.join(SKILL[SKILL.index('### Both ways, where the user asks for it: the chain once more with the bus step'):][:3400].split())
 expect([r['tag'] for r in more[k - 1:k + 2]] == ['route_p2', AP.WITH_BUS, 'route_floor_on'] and 'the whole chain once more from the board as it came, its buses routed whole first' in more[k]['what'],
        "4. the autorouter's plan has it between the first sizes and the finer ones")
-expect('run Step 1a on every bus of the list' in told and 'BEFORE you try finer sizes' in told and '**a net is open that another chain may join**' in told and
+expect('Only where the user has asked for the board both ways' in told and '`autoroute.py --bus-step-too`' in told and 'run Step 1a on every bus of the list' in told and 'BEFORE you try finer sizes' in told and '**a net is open that another chain may join**' in told and
        '**every net is joined**: after the finishing command' in told and 'else after the last step' in more[k]['why'],
        '4. ...and the skill tells an agent to do it there, on the same boards')
 expect('and now every net is joined, with no violation, that board ships, and the first chain ends. Else go on with the first chain, if it is not finished, at the finer sizes' in told, '4. ...and what follows')
