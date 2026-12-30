@@ -964,6 +964,7 @@ def build_and_solve(sides, prev=None):
         beta = ob2 - ob1
         alpha = ob1 - beta * o_h
         jT, jR = var[('T', n, vT['k1'])], var[(cls[n], n, vR['k0'])]
+        _cor.let_the_join_go(bounds, (jT, vT['k0'] < vT['k1']), (jR, vR['k0'] < vR['k1']))
         le([(jR, 1.0), (jT, -beta)], alpha); le([(jR, -1.0), (jT, beta)], -alpha)
         # ...and the trunk ENDS on its ring's side of the ring's start, as the frame planned it: ended inside it, a lane
         # cut the destination's corner through the parts hugging it, and its end lay behind the ring's first column,

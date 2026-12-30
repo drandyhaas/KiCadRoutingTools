@@ -676,6 +676,19 @@ def inside_rings(k0: int, k1: int, end: Optional[float], rings):
     return out
 
 
+def let_the_join_go(held, trunk, ring):
+    """Takes a hold out of `held` {column's variable: its fixed offset} where a lane's two pieces, joined by an equality, are both held at the join. `trunk` and
+    `ring`: (the variable of the piece's column at the join, whether the piece has other columns: with none, that one is the lane's own tooth or berth).
+    A lane leaves its tooth and arrives at its berth straight, over a hold of so many columns. With the two a few columns apart -- a pair to a capacitor beside its
+    array -- the hold before the berth reaches the column where the trunk's piece ends, and that is the tooth: the join between two fixed offsets a tenth of a
+    millimetre apart had no solution, and the whole bus was laid nothing. The hold gives way where the pieces meet, the ring's first; a tooth and a berth never."""
+    if trunk[0] in held and ring[0] in held:
+        for j, more in (ring, trunk):
+            if more:
+                del held[j]
+                return
+
+
 def octo_hull(pts: Sequence[Pt], margin: float) -> List[Pt]:
     """The octilinear hull of `pts` (the intersection of the half-planes of
     its eight support lines, at 0, 45, .. 315 degrees) pushed out by
