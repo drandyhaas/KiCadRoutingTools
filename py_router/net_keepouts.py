@@ -1759,8 +1759,20 @@ class _EdgeBandSink:
             if len(a):
                 self.sink.add_blocked_vias_batch(a)
 
+    def _cell_columns(self, rows):
+        if self.layers is not None:
+            rows = rows[np.isin(rows[:, 3], list(self.layers))]
+            if len(rows):
+                self.sink.add_blocked_cell_spans_batch(rows)
+
+    def _via_columns(self, rows):
+        if self.vias and len(rows):
+            self.sink.add_blocked_via_spans_batch(rows)
+
     add_static_blocked_cells_batch = add_blocked_cells_batch = _cells
     add_static_blocked_vias_batch = add_blocked_vias_batch = _vias
+    add_static_blocked_cell_spans_batch = _cell_columns
+    add_static_blocked_via_spans_batch = _via_columns
 
 
 def _stamp_edge_band(sink, pcb_data, cfg, ko: dict) -> None:
@@ -1784,19 +1796,28 @@ def _stamp_edge_band(sink, pcb_data, cfg, ko: dict) -> None:
 
 class _Recorder:
     """Captures what add_rule_area_keepout_obstacles would stamp, so the keep-out
-    rasterisation stays single-sourced."""
+    rasterisation stays single-sourced: as columns of cells, which it is asked
+    for so (obstacle_map._stamps_spans). Written out a cell a row first, the
+    regions of one net were three hundred megabytes."""
+    TAKES_COLUMNS = True
 
     def __init__(self):
-        self.cells: List[np.ndarray] = []
-        self.vias: List[np.ndarray] = []
+        self.cells: List[np.ndarray] = []       # (K, 4) [gx, lowest gy, highest gy, layer]
+        self.vias: List[np.ndarray] = []        # (K, 3)
 
     def add_blocked_cells_batch(self, arr):
         """Record (N, 3) track cells."""
-        self.cells.append(np.asarray(arr, dtype=np.int32))
+        self.cells.append(columns_of(arr))
 
     def add_blocked_vias_batch(self, arr):
         """Record (N, 2) via cells."""
-        self.vias.append(np.asarray(arr, dtype=np.int32))
+        self.vias.append(columns_of(arr))
+
+    def add_blocked_cell_spans_batch(self, rows):
+        self.cells.append(rows)
+
+    def add_blocked_via_spans_batch(self, rows):
+        self.vias.append(rows)
 
 
 def _binding(pcb_data, net_ids: Iterable[int], pair: bool = False, search: bool = False) -> Tuple[int, ...]:
@@ -1909,7 +1930,7 @@ def _pad_regions_columns(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.nda
         def make():
             rec = _Recorder()
             _stamper(pcb_data, idx, whole=True)(rec, replace(config, track_width=size, via_size=size))
-            its = joined_columns(map(columns_of, rec.cells if width == 4 else rec.vias), width)
+            its = joined_columns(rec.cells if width == 4 else rec.vias, width)
             return its, its.nbytes
         if all(ko.get('tracks_allowed' if width == 4 else 'vias_allowed', True) for ko in kos):
             out.append(np.empty((0, width), dtype=np.int32))
@@ -1979,7 +2000,7 @@ def _columns_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np
         else:
             rec = _Recorder()
             _stamper(pcb_data, idx)(rec, config)
-            cache[key] = joined_columns(map(columns_of, rec.cells), 4), joined_columns(map(columns_of, rec.vias), 3)
+            cache[key] = joined_columns(rec.cells, 4), joined_columns(rec.vias, 3)
     return cache[key]
 
 

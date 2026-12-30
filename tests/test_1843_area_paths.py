@@ -140,6 +140,8 @@ REGISTRY = {
     'diff_pair_routing.py:_route_diff_pair_keepouts': ('exempt', "the line between a pair's own two pads, closed while it is routed"),
     'net_keepouts.py:_EdgeBandSink._cells': ('exempt', 'edge band'),
     'net_keepouts.py:_EdgeBandSink._vias': ('exempt', 'edge band'),
+    'net_keepouts.py:_EdgeBandSink._cell_columns': ('exempt', 'edge band'),
+    'net_keepouts.py:_EdgeBandSink._via_columns': ('exempt', 'edge band'),
     'net_keepouts.py:_block_regions': ('exempt', 'net-filtered keep-out area'),
     'net_keepouts.py:_block_regions.remove': ('exempt', 'net-filtered keep-out area'),
     'net_keepouts.py:_shut_to_vias': ('exempt', 'a net allowed no via'),

@@ -1736,20 +1736,24 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window, kept=None):
     grounds, prices = [g for g in grounds if len(g[0][1]) or len(g[0][2])], np.zeros((0, 3), dtype=np.int32)
     if grounds:
         i0, i1, j0, j1 = (f(g[0][k] for g, _times in grounds) for k, f in enumerate((min, max, min, max)))
-        track = np.zeros((len(cfg.layers), i1 - i0 + 1, j1 - j0 + 1), dtype=np.int64)
-        ends = np.zeros((i1 - i0 + 1, j1 - j0 + 2), dtype=np.int64)
-        for (_lies, rim, columns), times in grounds:
-            track[rim[:, 0], rim[:, 1] - i0, rim[:, 2] - j0] += int(round(unit * times / 2))
+        wide, high = i1 - i0 + 1, j1 - j0 + 1
+        # (the rims' cells, those of several nets with what each asks: they lie thin on the board, so sorted, not on a table of it)
+        at = [((rim[:, 0].astype(np.int64) * wide + rim[:, 1] - i0) * high + rim[:, 2] - j0, int(round(unit * times / 2))) for (_lies, rim, _c), times in grounds]
+        cells, of = np.unique(np.concatenate([k for k, _v in at]), return_inverse=True)
+        pay = np.bincount(of, weights=np.repeat([float(v) for _k, v in at], [len(k) for k, _v in at]), minlength=len(cells))
+        if len(cells) and pay.max() > 0:
+            cells, pay = cells[pay > 0], pay[pay > 0]
+            obstacles.set_layer_region_cost_batch(np.column_stack(
+                [cells // high // wide, cells // high % wide + i0, cells % high + j0, pay]).astype(np.int32))
+        ends = np.zeros((wide, high + 1), dtype=np.int32)
+        for (_lies, _rim, columns), times in grounds:
             price = int(round(unit * times / _VIA_TIMES))
             ends[columns[:, 0] - i0, columns[:, 1] - j0] += price
             ends[columns[:, 0] - i0, columns[:, 2] + 1 - j0] -= price
-        rows = np.argwhere(track > 0)
-        if len(rows):
-            obstacles.set_layer_region_cost_batch(np.column_stack(
-                [rows[:, 0], rows[:, 1] + i0, rows[:, 2] + j0, track[tuple(rows.T)]]).astype(np.int32))
-        via = np.cumsum(ends, axis=1)[:, :-1]
-        rows = np.argwhere(via > 0)
-        prices = np.column_stack([rows[:, 0] + i0, rows[:, 1] + j0, via[tuple(rows.T)]]).astype(np.int32)
+        via = np.cumsum(ends, axis=1, dtype=np.int32, out=ends).reshape(-1)
+        rows = np.flatnonzero(via > 0)
+        prices = np.empty((len(rows), 3), dtype=np.int32)
+        prices[:, 0], prices[:, 1], prices[:, 2] = rows // (high + 1) + i0, rows % (high + 1) + j0, via[rows]
         obstacles.set_stub_proximity_batch(prices)
     return replace(cfg, priced_ground=True, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
                    stub_proximity_cost=0), prices

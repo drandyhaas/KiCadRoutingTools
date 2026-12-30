@@ -1853,9 +1853,9 @@ def _stamps_spans(obstacles) -> bool:
     """Whether `obstacles` stamps a span row exactly as it stamps that
     span's cells one by one: the map itself (one count per cell either way)
     and the static-base proxy (one bit per cell either way, and the same via
-    record). Any other sink -- a recorder, a filtered view, a rung pass --
-    keeps the cell form it was written for."""
-    return type(obstacles) in (GridObstacleMap, _StaticStampProxy)
+    record), and a recorder of columns (TAKES_COLUMNS). Any other sink -- a
+    filtered view, a rung pass -- keeps the cell form it was written for."""
+    return type(obstacles) in (GridObstacleMap, _StaticStampProxy) or getattr(type(obstacles), 'TAKES_COLUMNS', False)
 
 
 def _block_cells_sel(obstacles: GridObstacleMap, gx_sel, gy_sel, layer_idxs,
@@ -1930,13 +1930,7 @@ def _box_column_runs(gx_lo: int, gy_lo: int, nx: int, ny: int, mask):
     [gx, gy_lo, gy_hi] ordered by (gx, gy_lo) -- what
     `filled_graphic_interior_spans` makes of `_box_masked_cells`, without
     materializing a row per cell."""
-    edges = np.zeros((nx, ny + 2), dtype=np.int8)
-    edges[:, 1:-1] = np.asarray(mask, dtype=bool).reshape(ny, nx).T
-    d = np.diff(edges, axis=1)
-    s_col, s_row = np.nonzero(d == 1)        # run starts, by column then row
-    _e_col, e_row = np.nonzero(d == -1)      # run ends (exclusive), same order
-    return np.column_stack([s_col + gx_lo, s_row + gy_lo,
-                            e_row - 1 + gy_lo]).astype(np.int32)
+    return _columns_of_mask(np.asarray(mask, dtype=bool).reshape(ny, nx), gx_lo, gy_lo)
 
 
 def _drop_own_pad_via_sites(spans, pcb_data, owner_ref, net_ids,
@@ -2812,14 +2806,19 @@ def _add_edge_contour_obstacles(obstacles: GridObstacleMap, contour: List[Tuple[
 
 
 def _columns_of_mask(mask, gx_lo: int, gy_lo: int) -> np.ndarray:
-    """(M, 3) int32 columns (x, y from, y to) of the cells that MASK holds, a row of it for each y from gy_lo on, a column for each x from gx_lo on"""
+    """(M, 3) int32 columns (x, y from, y to) of the cells that MASK holds, a row of it for each y from gy_lo on, a column for each x from gx_lo on; by x and y"""
     at = np.flatnonzero(mask.any(axis=0))
     if not len(at):
         return np.empty((0, 3), dtype=np.int32)
-    m = np.zeros((at[-1] - at[0] + 1, mask.shape[0] + 2), dtype=bool)
-    m[:, 1:-1] = mask[:, at[0]:at[-1] + 1].T
-    x, turn = np.nonzero(m[:, 1:] != m[:, :-1])                 # (in and out by turns)
-    return np.ascontiguousarray(np.column_stack([x[::2] + gx_lo + at[0], turn[::2] + gy_lo, turn[1::2] + gy_lo - 1]), dtype=np.int32)
+    # (column after column in one row of bits, a free cell between two: in and out of the mask by turns)
+    high = mask.shape[0] + 1
+    m = np.zeros((at[-1] - at[0] + 1) * high + 1, dtype=bool)
+    m[1:].reshape(-1, high)[:, :-1] = mask[:, at[0]:at[-1] + 1].T
+    turn = np.flatnonzero(m[1:] != m[:-1])
+    x, low = np.divmod(turn[::2], high)
+    out = np.empty((len(x), 3), dtype=np.int32)
+    out[:, 0], out[:, 1], out[:, 2] = x + gx_lo + at[0], low + gy_lo, turn[1::2] - 1 - x * high + gy_lo
+    return out
 
 
 def _close_for_good(obstacles, columns, layers=(), exempt=None, vias: bool = False) -> None:

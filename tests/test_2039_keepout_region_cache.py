@@ -90,9 +90,9 @@ def strip():
 def joint(pcb, idx, cfg):
     rec = nk._Recorder()
     nk._stamper(pcb, idx)(rec, cfg)
-    cells = (np.unique(np.concatenate(rec.cells), axis=0) if rec.cells
+    cells = (np.unique(np.concatenate([nk.cells_of(c) for c in rec.cells]), axis=0) if rec.cells
              else np.empty((0, 3), dtype=np.int32))
-    vias = (np.unique(np.concatenate(rec.vias), axis=0) if rec.vias
+    vias = (np.unique(np.concatenate([nk.cells_of(c) for c in rec.vias]), axis=0) if rec.vias
             else np.empty((0, 2), dtype=np.int32))
     return cells, vias
 

@@ -111,7 +111,7 @@ def the_windows():
             # (what the window rasterised for itself)
             rec = nk._Recorder()
             nk._stamper(w, its)(rec, cfg)
-            want = [np.unique(np.concatenate(r), axis=0) if r else np.empty((0, w_), dtype=np.int32) for r, w_ in ((rec.cells, 3), (rec.vias, 2))]
+            want = [np.unique(np.concatenate([nk.cells_of(c) for c in r]), axis=0) if r else np.empty((0, w_), dtype=np.int32) for r, w_ in ((rec.cells, 3), (rec.vias, 2))]
             bad += not all(np.array_equal(np.unique(g, axis=0), v) and len(g) == len(v) and g.dtype == np.int32
                            for g, v in zip(got, want))
             met += len(want[0]) > 0
