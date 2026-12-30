@@ -203,6 +203,7 @@ def main():
         print('4. the band, and a net above it')
         from net_keepouts import attach, stamp
         from obstacle_map import add_board_edge_obstacles
+        from routing_utils import cells_of
         import numpy as np
 
         class Rec:
@@ -219,11 +220,17 @@ def main():
             add_blocked_cells_batch = add_static_blocked_cells_batch
             add_blocked_vias_batch = add_static_blocked_vias_batch
 
-            def remove_blocked_cells_batch(self, a):
-                self.track = [x for x in self.track if not np.array_equal(x, a)]
+            def add_blocked_cell_spans_batch(self, a):
+                self.track.append(cells_of(a))
 
-            def remove_blocked_vias_batch(self, a):
-                self.via = [x for x in self.via if not np.array_equal(x, a)]
+            def add_blocked_via_spans_batch(self, a):
+                self.via.append(cells_of(a))
+
+            def remove_blocked_cell_spans_batch(self, a):
+                self.track = [x for x in self.track if not np.array_equal(x, cells_of(a))]
+
+            def remove_blocked_via_spans_batch(self, a):
+                self.via = [x for x in self.via if not np.array_equal(x, cells_of(a))]
 
             def reach(self):
                 """How far in from x=0, in mm at 0.05 mm per cell, tracks reach."""

@@ -134,6 +134,7 @@ def plan(pcb, cfg, want, **kw):
 def beside():
     import grid_router
     import net_keepouts
+    from routing_utils import cells_of
     pcb, ids, cfg = board(['A', 'B', 'C', 'W'], [
         ('A1', 'A', 5, 10, 1.2, 1.2, 0), ('A2', 'A', 15, 10, 1.2, 1.2, 0), ('B1', 'B', 5, 5, 1, 1, 0), ('B2', 'B', 15, 5, 1, 1, 0), ('C1', 'C', 80, 10, 1, 1, 0),
         ('C2', 'C', 90, 10, 1, 1, 0), ('W1', 'W', 10, 13, 1, 1, 0), ('W2', 'W', 60, 3, 1, 1, 0)], (100, 20), A=1.0, C=0.6)
@@ -152,7 +153,7 @@ def beside():
     w, h, i0, j0 = (dbg[k] for k in ('W', 'H', 'I0', 'J0'))
     price = np.zeros((2, h, w))
     for cells, _places, much in net_keepouts.priced(pcb, (ids['A'],), cfg):
-        for i, j, layer in np.asarray(cells).reshape(-1, 3).tolist():
+        for i, j, layer in cells_of(cells).tolist():
             if 0 <= i - i0 < w and 0 <= j - j0 < h:
                 price[layer, j - j0, i - i0] = much
     _nid, more, near = next(q for q in asked if q[0] == ids['A'])

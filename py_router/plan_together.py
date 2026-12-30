@@ -1406,18 +1406,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         def __init__(self):
             self.memo, self.joined, self.held = {}, {}, ([], [])
 
-        def _cells(self, arr, via):
-            a = np.asarray(arr, dtype=np.int64).reshape(-1, 2 if via else 3)
-            i, j = a[:, 0] - I0, a[:, 1] - J0
-            ok = (i >= 0) & (i < W) & (j >= 0) & (j < H)
-            if not via:
-                ok &= (a[:, 2] >= 0) & (a[:, 2] < nL)
-            return np.sort(j[ok] * W + i[ok] + (0 if via else a[ok, 2] * N))
-
         def _close(self, arr, via):
             if (id(arr), via) not in self.memo:
                 its = CellMask(1 if via else nL, H, W)
-                its.add(self._cells(arr, via))
+                its.add_columns(arr, I0, J0)
                 self.memo[id(arr), via] = arr, its              # (the array with it: its number is its own for as long as it is there)
             self.held[via].append(id(arr))
 
@@ -1436,17 +1428,17 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 out.append(self.joined[key])
             return tuple(out)
 
-        def add_blocked_cells_batch(self, arr):
-            self._close(arr, False)
+        def add_blocked_cell_spans_batch(self, columns):
+            self._close(columns, False)
 
-        def add_blocked_vias_batch(self, arr):
-            self._close(arr, True)
+        def add_blocked_via_spans_batch(self, columns):
+            self._close(columns, True)
 
-        def remove_blocked_cells_batch(self, arr):
-            self._open(arr, False)
+        def remove_blocked_cell_spans_batch(self, columns):
+            self._open(columns, False)
 
-        def remove_blocked_vias_batch(self, arr):
-            self._open(arr, True)
+        def remove_blocked_via_spans_batch(self, columns):
+            self._open(columns, True)
 
         def unshut(self, cells):
             """the track cells `cells` (a sorted array) but for those a keep-out closes now"""
@@ -1471,8 +1463,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             if key and key not in dear:
                 steps, vias_ = CellTable(nL, H, W), CellTable(1, H, W)
                 for k_, (cells, places, _price) in enumerate(its, 1):        # (the dearer last; a via is a mm of track there)
-                    steps.put(tables._cells(cells, False), k_)
-                    vias_.put(tables._cells(places, True), k_)
+                    steps.put_columns(cells, I0, J0, k_)
+                    vias_.put_columns(places, I0, J0, k_)
                 by = np.asarray([0.0] + [price for _cells, _places, price in its])
                 dear[key] = (steps, by, vias_, by / via_mm), its
         return dear[pays[nid]][0] if pays[nid] else None
@@ -1497,16 +1489,17 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         their paste where the run keeps a distance from them (config.same_net_pad_clearance)"""
         from net_keepouts import stamp as nk_stamp
         from obstacle_map import same_net_pad_via_keepout_cells
+        from routing_utils import columns_of
         if nid not in off_own:
-            off_own[nid] = same_net_pad_via_keepout_cells(pcb, nid, config)
+            off_own[nid] = columns_of(same_net_pad_via_keepout_cells(pcb, nid, config))
         if len(off_own[nid]):
-            tables.add_blocked_vias_batch(off_own[nid])
+            tables.add_blocked_via_spans_batch(off_own[nid])
         try:
             with nk_stamp(tables, pcb, (nid,), config, classes=False) if bound_here else contextlib.nullcontext():
                 yield
         finally:
             if len(off_own[nid]):
-                tables.remove_blocked_vias_batch(off_own[nid])
+                tables.remove_blocked_via_spans_batch(off_own[nid])
 
     @contextlib.contextmanager
     def across(nid):

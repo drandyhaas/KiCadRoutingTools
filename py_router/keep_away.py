@@ -926,19 +926,22 @@ def stamp_keep_away(obstacles, config, pcb_data, net_ids,
     without one routes exactly as before. `near`: the board, or the window of
     it, whose `priced_ground` is stamped with it."""
     band = keep_away_rows(config, pcb_data, net_ids, single_track, window)
-    rows = [r for r in (band, *(priced_ground(config, near, net_ids).values() if near is not None else ())) if r is not None]
-    for r in rows:
-        obstacles.set_layer_proximity_batch(r)
-    return bool(rows)
+    if band is not None:
+        obstacles.set_layer_proximity_batch(band)
+    ground = priced_ground(config, near, net_ids) if near is not None else {}
+    for its in ground.values():
+        its.stamp(obstacles)
+    return band is not None or bool(ground)
 
 
 def priced_ground(config, pcb_data, net_ids) -> dict:
-    """{key: [layer, gx, gy, cost] rows} of the ground near the other sides of
+    """{key: obstacle_costs.PricedColumns} of the ground near the other sides of
     an isolation barrier, for the nets of one side (net_keepouts.priced)."""
     from net_keepouts import priced
+    from obstacle_costs import PricedColumns
     from routing_config import REFERENCE_GRID_STEP
     ids = (net_ids,) if isinstance(net_ids, int) else net_ids
-    return {('sides', price): np.column_stack([cells[:, 2], cells[:, :2], np.full(len(cells), config.cell_cost(price * REFERENCE_GRID_STEP))]).astype(np.int32)
+    return {('sides', price): PricedColumns(cells, config.cell_cost(price * REFERENCE_GRID_STEP))
             for cells, _vias, price in priced(pcb_data, ids, config) if len(cells)}
 
 

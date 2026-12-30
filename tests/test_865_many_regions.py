@@ -12,8 +12,7 @@ without the rule. The answers are the same as they were:
      answers for a via there, and one off the grid by `audit_items` itself;
   2. a window's cells of a region are what the window rasterised for itself, and
      a hundred windows rasterise a region no more often than one map;
-  3. a set of cells comes sorted and once each, whether it is ticked off on a
-     raster or sorted;
+  3. a set of cells comes sorted and once each, as columns;
   4. the search for a via's place finds the place it found when it asked the
      filter about every cell.
 
@@ -32,6 +31,7 @@ import numpy as np  # noqa: E402
 import net_keepouts as nk  # noqa: E402
 import obstacle_map as om  # noqa: E402
 from routing_config import GridCoord, GridRouteConfig  # noqa: E402
+from routing_utils import cells_of  # noqa: E402
 
 FAILS = []
 
@@ -105,13 +105,13 @@ def the_windows():
         for its in [(k,) for k in range(12)] + [(0, 5, 7)]:
             om._banded_edge_distance_rows = lambda *a: calls.append(1) or real(*a)
             try:
-                got = nk._cells_for(w, its, cfg)
+                got = [cells_of(c) for c in nk._columns_for(w, its, cfg)]
             finally:
                 om._banded_edge_distance_rows = real
             # (what the window rasterised for itself)
             rec = nk._Recorder()
             nk._stamper(w, its)(rec, cfg)
-            want = [np.unique(np.concatenate([nk.cells_of(c) for c in r]), axis=0) if r else np.empty((0, w_), dtype=np.int32) for r, w_ in ((rec.cells, 3), (rec.vias, 2))]
+            want = [np.unique(np.concatenate([cells_of(c) for c in r]), axis=0) if r else np.empty((0, w_), dtype=np.int32) for r, w_ in ((rec.cells, 3), (rec.vias, 2))]
             bad += not all(np.array_equal(np.unique(g, axis=0), v) and len(g) == len(v) and g.dtype == np.int32
                            for g, v in zip(got, want))
             met += len(want[0]) > 0
@@ -122,7 +122,7 @@ def the_windows():
        (seen[0], seen[-1]))
     nk.attach(pcb, [region(rnd, k) for k in range(2)])
     ok('other regions attached: none of the old ones is handed out', '_net_keepout_kept' in pcb.__dict__
-       and not pcb._net_keepout_kept and len(nk._cells_for(pcb, (0,), cfg)[1]) > 0)
+       and not pcb._net_keepout_kept and len(nk._columns_for(pcb, (0,), cfg)[1]) > 0)
 
 
 def the_cells():
@@ -134,9 +134,9 @@ def the_cells():
             ('overlapping ones', [rnd.integers(-50, 60, (4000, 3)).astype(np.int32) % 40 for _ in range(3)]),
             ('far apart', [rnd.integers(-90000, 90000, (500, 3)).astype(np.int32) for _ in range(2)]),
             ('a single one', [np.array([[5, -7, 1]], dtype=np.int32)])):
-        got, want = nk._rows(nk.joined_columns(map(nk.columns_of, parts), 4)), np.unique(np.concatenate(parts), axis=0)
-        ok(f'{what}: once each, in order', np.array_equal(got, want) and got.dtype == np.int32, (got.shape, want.shape))
-    ok('none', nk._rows(nk.joined_columns([], 4)).shape == (0, 3))
+        got, want = nk.joined_columns(map(nk.columns_of, parts), 4), np.unique(np.concatenate(parts), axis=0)
+        ok(f'{what}: once each, in order', np.array_equal(cells_of(got), want[np.lexsort(want.T[[1, 0, 2]])]) and got.dtype == np.int32, (got.shape, want.shape))
+    ok('none', nk.joined_columns([], 4).shape == (0, 4))
 
 
 def the_search():

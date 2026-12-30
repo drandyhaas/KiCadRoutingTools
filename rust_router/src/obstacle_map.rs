@@ -907,6 +907,20 @@ impl GridObstacleMap {
         each_run(&vias, |[gx, lo], hi| m.dec_span(gx, lo, hi, |_, _| {}));
     }
 
+    /// add_blocked_vias_rung_batch of columns (gx, y_lo, y_hi), as add_blocked_via_spans_batch takes them
+    pub fn add_blocked_via_spans_rung_batch(&mut self, rung: usize, spans: PyReadonlyArray2<i32>) {
+        if rung == 0 { self.add_blocked_via_spans_batch(spans); return; }
+        let m = self.rung_map_mut(rung);
+        each_row(&spans, |[gx, lo, hi]| m.inc_span(gx, lo, hi));
+    }
+
+    /// ...and what takes the same columns off again
+    pub fn remove_blocked_via_spans_rung_batch(&mut self, rung: usize, spans: PyReadonlyArray2<i32>) {
+        if rung == 0 { self.remove_blocked_via_spans_batch(spans); return; }
+        let m = self.rung_map_mut(rung);
+        each_row(&spans, |[gx, lo, hi]| m.dec_span(gx, lo, hi, |_, _| {}));
+    }
+
     /// Every dynamically blocked via cell at `rung` as a list of (gx, gy) --
     /// so Python can build a base map at another via geometry and copy its
     /// via cells into a rung of the working map (#530). Sorted, so two maps
@@ -1600,6 +1614,28 @@ impl GridObstacleMap {
         if layer < self.num_layers && cost > 0 {
             self.layer_proximity_costs[layer].set_max(gx, gy, cost);
         }
+    }
+
+    /// set_layer_proximity of every cell of the columns (gx, gy from, gy to, layer), one cost for all
+    pub fn set_layer_proximity_spans(&mut self, spans: PyReadonlyArray2<i32>, cost: i32) {
+        if cost <= 0 {
+            return;
+        }
+        // (the box of a layer's first, so each grid grows at most once)
+        let mut bbox = vec![(i32::MAX, i32::MAX, i32::MIN, i32::MIN); self.num_layers];
+        each_row(&spans, |[gx, lo, hi, layer]| {
+            if let Some(b) = bbox.get_mut(layer as usize).filter(|_| lo <= hi) {
+                *b = (b.0.min(gx), b.1.min(lo), b.2.max(gx), b.3.max(hi));
+            }
+        });
+        for (layer, b) in bbox.iter().enumerate().filter(|(_, b)| b.0 <= b.2) {
+            self.layer_proximity_costs[layer].reserve_cells(b.0, b.1, b.2, b.3);
+        }
+        each_row(&spans, |[gx, lo, hi, layer]| {
+            if (layer as usize) < self.num_layers {
+                (lo..=hi).for_each(|gy| self.layer_proximity_costs[layer as usize].set_max(gx, gy, cost));
+            }
+        });
     }
 
     /// Batch set layer proximity costs from numpy array

@@ -11,6 +11,7 @@ import numpy as np
 
 from kicad_parser import PCBData
 from routing_config import GridRouteConfig, GridCoord
+from routing_utils import cells_of
 from bresenham_utils import walk_line
 
 # Module-level cache for pre-computed proximity offset tables
@@ -516,6 +517,25 @@ def compute_track_proximity_for_net(pcb_data: PCBData, net_id: int, config: Grid
     return arr
 
 
+class PricedColumns:
+    """A source of merge_track_proximity_costs: one cost on every cell of some columns (gx, gy from, gy to, layer). (Written out a row a cell, the ground near
+    the other sides of an isolation barrier was half a gigabyte, for each net searched)"""
+    __slots__ = ('columns', 'cost')
+
+    def __init__(self, columns, cost):
+        self.columns, self.cost = columns, cost
+
+    def __len__(self):
+        return len(self.columns)
+
+    def stamp(self, obstacles):
+        obstacles.set_layer_proximity_spans(self.columns, self.cost)
+
+    def once_each(self):
+        cells = cells_of(self.columns)
+        return [np.column_stack([cells[:, 2], cells[:, :2], np.full(len(cells), self.cost, dtype=np.int32)])]
+
+
 _MERGE_MEMO: dict = {}
 # Cap: entries pin their keyed objects alive (keepalive against id() reuse), so
 # the memo must not grow unbounded in a long-lived GUI session. Cleared wholesale
@@ -580,6 +600,9 @@ def merge_track_proximity_costs(obstacles: GridObstacleMap,
         # the memo below misses whenever one ghost is added or dropped, which
         # is nearly every prepare there.
         for arr in arrays_to_merge:
+            if isinstance(arr, PricedColumns):
+                arr.stamp(obstacles)
+                continue
             for rows in (arr,) if isinstance(arr, np.ndarray) else arr.tables():
                 obstacles.set_layer_proximity_batch(rows)
         return

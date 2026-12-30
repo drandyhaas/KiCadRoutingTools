@@ -142,10 +142,8 @@ REGISTRY = {
     'net_keepouts.py:_EdgeBandSink._vias': ('exempt', 'edge band'),
     'net_keepouts.py:_EdgeBandSink._cell_columns': ('exempt', 'edge band'),
     'net_keepouts.py:_EdgeBandSink._via_columns': ('exempt', 'edge band'),
-    'net_keepouts.py:_block_regions': ('exempt', 'net-filtered keep-out area'),
-    'net_keepouts.py:_block_regions.remove': ('exempt', 'net-filtered keep-out area'),
-    'net_keepouts.py:_shut_to_vias': ('exempt', 'a net allowed no via'),
-    'net_keepouts.py:_shut_to_vias.reopen': ('exempt', 'a net allowed no via'),
+    'net_keepouts.py:_shut': ('exempt', 'net-filtered keep-out areas, and a net allowed no via'),
+    'net_keepouts.py:_shut.reopen': ('exempt', 'net-filtered keep-out areas, and a net allowed no via'),
     'route_planes.py:_block_route_as_obstacle': ('exempt', "a split plane's spine: KiCad's fill keeps the clearance"),
     'route_planes.py:build_plane_base_obstacles': ('exempt', "a split plane's spine: KiCad's fill keeps the clearance"),
     'routing_diagnostics.py:same_net_pad_seal_hint': ('exempt', 'a diagnostic on a scratch map'),
@@ -214,6 +212,7 @@ INTERMEDIATE = {
     'obstacle_map.py:block_via_cells_near_drills': 'hole-to-hole, not copper clearance',
     'plane_obstacle_builder.py:block_via_position': 'same-net stitching via spacing',
     'plane_region_connector.py:keep_vias_apart': 'same-net drill spacing',
+    'net_keepouts.py:_block_regions': 'net-filtered keep-out area',
     'plane_region_connector.py:extend_base_obstacles':
         'refuses a config with area rules (returns False); the caller then '
         'rebuilds through build_base_obstacles',

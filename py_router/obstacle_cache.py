@@ -1432,7 +1432,7 @@ def add_net_obstacles_from_cache(obstacles: GridObstacleMap, cache_data: NetObst
     # #530: the per-net via rungs
     for _r, rows in sorted(cache_data.blocked_vias_rungs.items()):
         if len(rows):
-            obstacles.add_blocked_vias_rung_batch(_r, cells_of(rows))
+            obstacles.add_blocked_via_spans_rung_batch(_r, rows)
     if _CELL_WATCH != []:
         ledger_cell_watch(obstacles, "cache-add " + _ledger_site(depth=2, frames=3))
 
@@ -1458,7 +1458,7 @@ def remove_net_obstacles_from_cache(obstacles: GridObstacleMap, cache_data: NetO
             obstacles.remove_blocked_via_spans_batch(rows)
     for _r, rows in sorted(cache_data.blocked_vias_rungs.items()):
         if len(rows):
-            obstacles.remove_blocked_vias_rung_batch(_r, cells_of(rows))
+            obstacles.remove_blocked_via_spans_rung_batch(_r, rows)
     if _CELL_WATCH != []:
         ledger_cell_watch(obstacles, "cache-remove " + _ledger_site(depth=2, frames=3))
 

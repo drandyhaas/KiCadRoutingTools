@@ -52,6 +52,7 @@ for _p in ('py_router', 'tests'):
 import net_keepouts as nk  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 from routing_config import GridCoord, GridRouteConfig  # noqa: E402
+from routing_utils import cells_of  # noqa: E402
 from obstacle_map import _polygon_grid_cells  # noqa: E402
 
 BOARD = os.path.join(ROOT, "kicad_files", "flat_hierarchy.kicad_pcb")
@@ -322,21 +323,21 @@ def test_the_resolver_never_sees_an_area_predicate():
 # ------------------------------------------------------------- stamping
 
 class _Map:
-    """Refcounted stand-in for GridObstacleMap's cell/via batches."""
+    """Refcounted stand-in for GridObstacleMap: columns of cells and of vias."""
 
     def __init__(self):
         self.cells, self.vias = {}, {}
 
     def _bump(self, d, arr, k):
-        for row in map(tuple, arr.tolist()):
+        for row in map(tuple, cells_of(arr).tolist()):
             d[row] = d.get(row, 0) + k
             if d[row] == 0:
                 del d[row]
 
-    def add_blocked_cells_batch(self, a): self._bump(self.cells, a, 1)
-    def remove_blocked_cells_batch(self, a): self._bump(self.cells, a, -1)
-    def add_blocked_vias_batch(self, a): self._bump(self.vias, a, 1)
-    def remove_blocked_vias_batch(self, a): self._bump(self.vias, a, -1)
+    def add_blocked_cell_spans_batch(self, a): self._bump(self.cells, a, 1)
+    def remove_blocked_cell_spans_batch(self, a): self._bump(self.cells, a, -1)
+    def add_blocked_via_spans_batch(self, a): self._bump(self.vias, a, 1)
+    def remove_blocked_via_spans_batch(self, a): self._bump(self.vias, a, -1)
 
 
 def _board_ids():
@@ -384,17 +385,17 @@ def test_window_cells_do_not_leak_to_the_whole_board():
     from plane_pad_tap import make_local_window
     pcb, _, _ = _board_ids()
     nk.attach(pcb, [_region(D8_BOX, {"Net-(D8-A)"})])
-    b_cells, _ = nk._cells_for(pcb, (0,), _cfg())
+    b_cells, _ = nk._columns_for(pcb, (0,), _cfg())
     on_board = set(pcb._net_keepout_cells)
     window = make_local_window(pcb, 150.6, 77.45, 0.6)
-    w_cells, _ = nk._cells_for(window, (0,), _cfg())
+    w_cells, _ = nk._columns_for(window, (0,), _cfg())
     assert 0 < len(w_cells) < len(b_cells), (len(w_cells), len(b_cells))
     assert window.__dict__.get('_net_keepout_cells') is not pcb._net_keepout_cells, (
         "the window keeps its own cell cache")
     assert set(pcb._net_keepout_cells) == on_board, (
         "the window's clipped cells stay off the board's cache",
         set(pcb._net_keepout_cells) - on_board)
-    again, _ = nk._cells_for(pcb, (0,), _cfg())
+    again, _ = nk._columns_for(pcb, (0,), _cfg())
     assert (again == b_cells).all() and again.shape == b_cells.shape, (
         "the board still gets its whole raster")
 

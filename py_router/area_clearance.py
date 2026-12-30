@@ -90,6 +90,8 @@ for _n in ('add_blocked_vias_rung_batch', 'remove_blocked_vias_rung_batch'):
 for _n in ('add_blocked_via_spans_batch', 'remove_blocked_via_spans_batch',
            'add_static_blocked_via_spans_batch'):
     _ROW_METHODS[_n] = ('via_spans', 0)
+for _n in ('add_blocked_via_spans_rung_batch', 'remove_blocked_via_spans_rung_batch'):
+    _ROW_METHODS[_n] = ('via_spans', 1)
 # one cell / one via: (kind, index of gx)
 _POINT_METHODS = {
     'add_blocked_cell': ('cell', 0), 'add_static_blocked_cell': ('cell', 0),

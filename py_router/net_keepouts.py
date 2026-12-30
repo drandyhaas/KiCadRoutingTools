@@ -91,7 +91,7 @@ from typing import Dict, FrozenSet, Iterable, List, Optional, Tuple
 import numpy as np
 
 import rules_said
-from routing_utils import cells_of, columns_of, joined_columns
+from routing_utils import columns_of, joined_columns
 
 #: `disallow` item tokens naming copper the router lays, by the kind it lays.
 #: The router's vias are through vias; KiCad's other tokens (blind_via,
@@ -1709,12 +1709,13 @@ def derive_other_sides(pcb_data, sides=None, only=None) -> List[dict]:
 
 
 def priced(pcb_data, net_ids: Iterable[int], config) -> List[Tuple[np.ndarray, np.ndarray, float]]:
-    """[(track cells, via cells, how much dearer a mm of track is there)]: the ground that the nets NET_IDS pay for (`derive_other_sides`), the dearer last"""
+    """[(track cells, via cells, how much dearer a mm of track is there)]: the ground that the nets NET_IDS pay for (`derive_other_sides`), the dearer last. The cells as columns, the
+    same arrays each time (`_columns_for`)"""
     names, at = {getattr(pcb_data.nets.get(n), 'name', '') for n in net_ids if n}, {}
     for i, ko in enumerate(getattr(pcb_data, '_net_keepouts', None) or ()):
         if ko.get('dearer') and not names.isdisjoint(ko['side']):
             at.setdefault(ko['dearer'], []).append(i)
-    return [(*_cells_for(pcb_data, tuple(its), config), price) for price, its in sorted(at.items())]
+    return [(*_columns_for(pcb_data, tuple(its), config), price) for price, its in sorted(at.items())]
 
 
 def binds(ko: dict, net_name: str) -> bool:
@@ -1728,12 +1729,11 @@ def attach(pcb_data, keepouts: Optional[List[dict]]) -> None:
     PCBData, so a run on a board whose rule was removed (or a tab whose run
     reads no rule) must not keep stamping the previous run's regions."""
     if not keepouts:
-        for kept in ('_net_keepouts', '_net_keepout_cells', '_net_keepout_rows', '_net_keepout_kept'):
+        for kept in ('_net_keepouts', '_net_keepout_cells', '_net_keepout_kept'):
             pcb_data.__dict__.pop(kept, None)
         return
     pcb_data._net_keepouts = list(keepouts)
     pcb_data._net_keepout_cells = {}
-    pcb_data._net_keepout_rows = {}
     pcb_data._net_keepout_kept = {}
 
 
@@ -1950,28 +1950,11 @@ def _pad_regions_columns(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.nda
     return tuple(out)
 
 
-def _rows(columns: np.ndarray) -> np.ndarray:
-    """The cells of such columns a row each, by gx, gy and layer."""
-    cells = cells_of(columns)
-    return cells[np.lexsort(cells.T[::-1])]
-
-
 def _geometry(pcb_data, idx: Tuple[int, ...], config) -> tuple:
     return (idx, config.grid_step, config.track_width, config.clearance,
             getattr(config, 'edge_extra_clearance', 0.0),
             config.via_size, config.via_drill, tuple(config.layers),
             getattr(pcb_data.board_info, 'board_bounds', None))
-
-
-def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.ndarray]:
-    """`_columns_for` a cell a row, (track cells (N, 3), via cells (M, 2)), for
-    who reads them so: the plan's tables, and the ground a net pays for. The
-    same tables each time they are asked (both are remembered by them)."""
-    cache: Dict = pcb_data.__dict__.setdefault('_net_keepout_rows', {})
-    key = _geometry(pcb_data, idx, config)
-    if key not in cache:
-        cache[key] = tuple(map(_rows, _columns_for(pcb_data, idx, config)))
-    return cache[key]
 
 
 def _columns_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.ndarray]:
@@ -2058,75 +2041,61 @@ def _block_bound(obstacles, pcb_data, net_ids: Iterable[int], config, search: bo
 def _shut_to_vias(obstacles, pcb_data, config):
     """Every via cell of the map blocked, on every via map it has; returns the
     call that opens them again."""
-    from obstacle_map import _per_net_rung_geometry, _rung_small_armed, populated_via_rungs
     b = getattr(pcb_data.board_info, 'board_bounds', None) or _whole_board(pcb_data)
-    key = (config.grid_step, b)
     cache = pcb_data.__dict__.setdefault('_every_via_cell_cache', OrderedDict())
-    cells = cache.get(key)
-    if cells is None:
+    key = (config.grid_step, b)
+    if key not in cache:
         while len(cache) >= 4:              # (a rescue asks for one window after another)
             cache.popitem(last=False)
-        xs, ys = (np.arange(math.floor(b[k] / config.grid_step) - 1,
-                            math.ceil(b[k + 2] / config.grid_step) + 2, dtype=np.int32) for k in (0, 1))
-        cells = cache[key] = np.empty((len(xs) * len(ys), 2), dtype=np.int32)
-        cells[:, 0], cells[:, 1] = np.repeat(xs, len(ys)), np.tile(ys, len(xs))
-    small = (_rung_small_armed() and hasattr(obstacles, 'add_blocked_vias_small_batch')
-             and 1 in populated_via_rungs(obstacles))
-    rungs = [r for r, _d, _h in _per_net_rung_geometry(obstacles, config)] \
-        if hasattr(obstacles, 'rung_count') else []
-    obstacles.add_blocked_vias_batch(cells)
-    if small:
-        obstacles.add_blocked_vias_small_batch(cells)
-    for r in rungs:
-        obstacles.add_blocked_vias_rung_batch(r, cells)
+        (x0, y0), (x1, y1) = ([math.floor(v / config.grid_step) - 1 for v in b[:2]], [math.ceil(v / config.grid_step) + 1 for v in b[2:]])
+        cache[key] = np.array([(x, y0, y1) for x in range(x0, x1 + 1)], dtype=np.int32)
+    from obstacle_map import _per_net_rung_geometry
+    rungs = [r for r, _d, _h in _per_net_rung_geometry(obstacles, config)] if hasattr(obstacles, 'rung_count') else []
+    return _shut(obstacles, [], [cache[key]], rungs + _small_rung(obstacles))
+
+
+def _small_rung(obstacles) -> List[int]:
+    """[the #568 small rung], [] where the map holds none. (#1070: an
+    unpopulated one falls back to rung 0, which sees the region; stamped, it
+    would hold the region ALONE, a rescue clone map.)"""
+    from obstacle_map import _rung_small_armed, populated_via_rungs
+    return [1] if _rung_small_armed() and hasattr(obstacles, 'rung_count') and 1 in populated_via_rungs(obstacles) else []
+
+
+def _shut(obstacles, cells, vias, rungs):
+    """Columns of track cells and of via cells blocked, the vias in RUNGS as
+    well; returns the call that takes them off again. (The router's map and
+    the plan's tables take and give back a column at a time.)"""
+    for c in cells:
+        obstacles.add_blocked_cell_spans_batch(c)
+    for v in vias:
+        obstacles.add_blocked_via_spans_batch(v)
+        for r in rungs:
+            obstacles.add_blocked_via_spans_rung_batch(r, v)
 
     def reopen():
-        obstacles.remove_blocked_vias_batch(cells)
-        if small:
-            obstacles.remove_blocked_vias_small_batch(cells)
-        for r in rungs:
-            obstacles.remove_blocked_vias_rung_batch(r, cells)
+        for c in cells:
+            obstacles.remove_blocked_cell_spans_batch(c)
+        for v in vias:
+            obstacles.remove_blocked_via_spans_batch(v)
+            for r in rungs:
+                obstacles.remove_blocked_via_spans_rung_batch(r, v)
     return reopen
 
 
 def _block_regions(obstacles, pcb_data, idx: Tuple[int, ...], config):
     """`block` for the regions ``idx``, by the cells each group of them covers."""
-    # (the router's map takes and gives back a column at a time; the plan's tables a cell at a time)
-    whole = hasattr(obstacles, 'remove_blocked_cell_spans_batch')
-    groups = _groups(pcb_data, idx)
-    parts = [(_columns_for if whole else _cells_for)(pcb_data, its, config) for its in groups]
-    cells, vias = [c for c, _v in parts if len(c)], [v for _c, v in parts if len(v)]
-    add_cells, add_vias, off_cells, off_vias = (
-        getattr(obstacles, f'{do}_blocked_{what}_batch') for do in ('add', 'remove')
-        for what in (('cell_spans', 'via_spans') if whole else ('cells', 'vias')))
-    from obstacle_map import (_rung_small_armed, _stamp_rungs_at_own_via,
-                              populated_via_rungs)
-    # #1070: an unpopulated small rung falls back to rung 0, which sees the
-    # region; stamped, it would hold the region ALONE (a rescue clone map)
-    small = (_rung_small_armed() and hasattr(obstacles, 'add_blocked_vias_small_batch')
-             and 1 in populated_via_rungs(obstacles))
-    rungs = vias and hasattr(obstacles, 'rung_count')
-    small_vias = [v for its in groups for v in _cells_for(pcb_data, its, config)[1:] if len(v)] if small else ()
-    for c in cells:
-        add_cells(c)
-    for v in vias:
-        add_vias(v)
-    for v in small_vias:
-        obstacles.add_blocked_vias_small_batch(v)
-    if rungs:
-        _stamp_rungs_at_own_via(obstacles, config, _stamper(pcb_data, idx))
+    from obstacle_map import _stamp_rungs_at_own_via
+    parts = [_columns_for(pcb_data, its, config) for its in _groups(pcb_data, idx)]
+    vias = [v for _c, v in parts if len(v)]
+    reopen = _shut(obstacles, [c for c, _v in parts if len(c)], vias, _small_rung(obstacles))
+    if not vias or not hasattr(obstacles, 'rung_count'):
+        return reopen
+    _stamp_rungs_at_own_via(obstacles, config, _stamper(pcb_data, idx))
 
     def remove():
-        # (the last first: the plan's tables keep what stood under each, and two groups may close the same cell)
-        for c in reversed(cells):
-            off_cells(c)
-        for v in reversed(vias):
-            off_vias(v)
-        for v in small_vias:
-            obstacles.remove_blocked_vias_small_batch(v)
-        if rungs:
-            _stamp_rungs_at_own_via(obstacles, config, _stamper(pcb_data, idx),
-                                    remove=True)
+        reopen()
+        _stamp_rungs_at_own_via(obstacles, config, _stamper(pcb_data, idx), remove=True)
     return remove
 
 

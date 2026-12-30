@@ -24,6 +24,24 @@ pub(crate) enum Tile {
     Long(Box<[i32; TILE]>),
 }
 
+/// Rows of a map's columns of cells: x, y from, y to, and the layer behind where the columns are of tracks
+fn columns_of(rows: &PyReadonlyArray2<i32>, at: Lie, (i0, j0): (i64, i64), mut f: impl FnMut(i64, i64, i64)) -> PyResult<()> {
+    let a = rows.as_array();
+    if a.nrows() > 0 && a.ncols() != 3 && a.ncols() != 4 {
+        return Err(PyValueError::new_err(format!("columns of {} numbers", a.ncols())));
+    }
+    for r in a.rows() {
+        let (i, li) = (r[0] as i64 - i0, if r.len() > 3 { r[3] as i64 } else { 0 });
+        if i < 0 || i >= at.w || li < 0 || li >= at.nl {
+            continue;
+        }
+        for j in (r[1] as i64 - j0).max(0)..=(r[2] as i64 - j0).min(at.h - 1) {
+            f(li, j, i);
+        }
+    }
+    Ok(())
+}
+
 /// whether all of them are the same
 #[inline]
 fn even<T: PartialEq>(t: &[T; TILE]) -> bool {
@@ -328,6 +346,21 @@ impl CellTable {
         done
     }
 
+    /// the cells of a map's columns (x, y from, y to, and the layer) hold `x` from now on, this table's first cell being (i0, j0) of that map; what lies
+    /// beyond it is left out
+    fn put_columns(&mut self, columns: PyReadonlyArray2<i32>, i0: i64, j0: i64, x: i32) -> PyResult<()> {
+        let (at, mut touched) = (self.at, vec![]);
+        columns_of(&columns, at, (i0, j0), |li, j, i| {
+            let t = at.tile(li, j >> LOG, i >> LOG);
+            if touched.last() != Some(&t) {
+                touched.push(t);
+            }
+            self.tiles[t].put(((j & (WIDE - 1)) << LOG | i & (WIDE - 1)) as usize, x);
+        })?;
+        self.settle(touched);
+        Ok(())
+    }
+
     /// `x` more on each of the cells `cells` (each named once)
     fn add(&mut self, cells: Cells, x: i32) -> PyResult<()> {
         let (mut walk, mut last, mut touched) = (self.at.walk(), usize::MAX, vec![]);
@@ -409,6 +442,14 @@ impl CellMask {
             let (t, k) = walk.to(u)?;
             self.tiles.entry(t as u32).or_insert([0; WIDE as usize])[k >> LOG] |= 1 << (k & (WIDE as usize - 1));
             Ok::<(), PyErr>(())
+        })
+    }
+
+    /// the cells of a map's columns as well (CellTable.put_columns)
+    fn add_columns(&mut self, columns: PyReadonlyArray2<i32>, i0: i64, j0: i64) -> PyResult<()> {
+        let at = self.at;
+        columns_of(&columns, at, (i0, j0), |li, j, i| {
+            self.tiles.entry(at.tile(li, j >> LOG, i >> LOG) as u32).or_insert([0; WIDE as usize])[(j & (WIDE - 1)) as usize] |= 1 << (i & (WIDE - 1));
         })
     }
 

@@ -136,14 +136,14 @@ def main():
         def ask(net, *at):
             """thousandths of a mm a cell for NET at each (x, y, layer), as the router's map has it: the dearest"""
             cost = {}
-            for rows in priced_ground(conf, pcb, ids[net]).values():
+            for rows in (r for its in priced_ground(conf, pcb, ids[net]).values() for r in its.once_each()):
                 for l, x, y, c in rows.tolist():
                     cost[l, x, y] = max(c, cost.get((l, x, y), 0))
             return [cost.get((l, round(x * 10), round(y * 10)), 0) / 1000 for x, y, l in at]
         got = ask('A1', (6, 30, 0), (8, 8, 1), (44, 3, 0), (35, 17.3 + 4.0, 0), (32, 17.3 + 1.2, 1), (32, 17.3 + 0.3, 0))
         ok('nothing on its own side; in the other side\'s ground a little, near its copper the more the nearer, on every layer', got == [0, 0, 4, 12, 48, 192], got)
         ok('and a net of no side nothing', not priced_ground(conf, pcb, 0))
-        its_map, closed = types.SimpleNamespace(add_blocked_cells_batch=lambda a: closed.append(len(a)), add_blocked_vias_batch=lambda a: closed.append(len(a))), []
+        its_map, closed = types.SimpleNamespace(add_blocked_cell_spans_batch=lambda a: closed.append(len(a)), add_blocked_via_spans_batch=lambda a: closed.append(len(a))), []
         with NK.stamp(its_map, pcb, (ids['A1'],), conf):
             pass
         gate = copper_keepout_gate(pcb)

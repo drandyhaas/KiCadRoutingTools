@@ -23,15 +23,15 @@ Checks (a synthetic strip of N nets off-origin, two geometries):
   2. across all nets and both geometries each region is rasterised once per
      geometry (not once per net that binds it);
   3. a second pass hits the cache: no rasterisation at all;
-  4. the packed unique equals np.unique(axis=0) on rows with negative
-     coordinates and on a span too wide to pack;
+  4. the cells of joined columns are each once, those of all of them, on rows
+     with negative coordinates;
   5. no region's cells are held twice, however many nets have been asked for;
-  6. a net's keep-outs taken off again leave a map as it was, also one that
-     keeps what stood under each cell (the plan's tables), where two regions
+  6. a net's keep-outs taken off again leave a map as it was, where two regions
      of different nets lie over one another.
 
     python3 tests/test_2039_keepout_region_cache.py
 """
+import collections
 import os
 import sys
 
@@ -46,6 +46,7 @@ import net_keepouts as nk  # noqa: E402
 import obstacle_map  # noqa: E402
 from kicad_parser import BoardInfo, Net  # noqa: E402
 from routing_config import GridRouteConfig  # noqa: E402
+from routing_utils import cells_of  # noqa: E402
 from synth import make_pcb  # noqa: E402
 
 LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
@@ -90,9 +91,9 @@ def strip():
 def joint(pcb, idx, cfg):
     rec = nk._Recorder()
     nk._stamper(pcb, idx)(rec, cfg)
-    cells = (np.unique(np.concatenate([nk.cells_of(c) for c in rec.cells]), axis=0) if rec.cells
+    cells = (np.unique(np.concatenate([cells_of(c) for c in rec.cells]), axis=0) if rec.cells
              else np.empty((0, 3), dtype=np.int32))
-    vias = (np.unique(np.concatenate([nk.cells_of(c) for c in rec.vias]), axis=0) if rec.vias
+    vias = (np.unique(np.concatenate([cells_of(c) for c in rec.vias]), axis=0) if rec.vias
             else np.empty((0, 2), dtype=np.int32))
     return cells, vias
 
@@ -101,37 +102,34 @@ def rows_of(a):
     return set(map(tuple, a.tolist()))
 
 
-class Under:
-    """A map that keeps what stood under each cell it closes, and puts that back: the plan's tables."""
+class Count:
+    """How often each cell of a map is closed: a number a cell, columns put on and taken off, as the router's map has it."""
 
     def __init__(self, stood=()):
-        self.now, self.under, self.shut = dict(stood), {'track': [], 'via': []}, {'track': set(), 'via': set()}
+        self.now, self.laid = collections.Counter(stood), 0
 
-    def _on(self, kind, arr):
-        cells = [(kind, *c) for c in arr.tolist()]
-        self.under[kind].append((arr, [(c, self.now.get(c)) for c in cells]))
-        self.now.update((c, -1) for c in cells)
-        self.shut[kind].update(c[1:] for c in cells)
+    def _put(self, kind, columns, by):
+        cells = [(kind, *c) for c in cells_of(columns).tolist()]
+        self.laid += len(cells) * (by > 0)
+        for c in cells:
+            self.now[c] += by
+            if not self.now[c]:
+                del self.now[c]
 
-    def _off(self, kind, arr):
-        at = next(i for i, (a, _was) in enumerate(self.under[kind]) if a is arr)
-        for c, was in self.under[kind].pop(at)[1]:
-            if was is None:
-                self.now.pop(c, None)
-            else:
-                self.now[c] = was
+    def of(self, kind):
+        return {c[1:] for c in self.now if c[0] == kind}
 
-    def add_blocked_cells_batch(self, a):
-        self._on('track', a)
+    def add_blocked_cell_spans_batch(self, a):
+        self._put('track', a, 1)
 
-    def add_blocked_vias_batch(self, a):
-        self._on('via', a)
+    def add_blocked_via_spans_batch(self, a):
+        self._put('via', a, 1)
 
-    def remove_blocked_cells_batch(self, a):
-        self._off('track', a)
+    def remove_blocked_cell_spans_batch(self, a):
+        self._put('track', a, -1)
 
-    def remove_blocked_vias_batch(self, a):
-        self._off('via', a)
+    def remove_blocked_via_spans_batch(self, a):
+        self._put('via', a, -1)
 
 
 def same(a, b):
@@ -160,15 +158,15 @@ def main():
         diff = []
         for n in nets:
             for c, cfg in enumerate(cfgs):
-                m = Under()
+                m = Count()
                 nk.block(m, pcb, (n,), cfg)
                 want = ref[(n, c)]
-                if m.shut['track'] != rows_of(want[0]) or m.shut['via'] != rows_of(want[1]):
+                if m.of('track') != rows_of(want[0]) or m.of('via') != rows_of(want[1]):
                     diff.append((n, c))
         first = count[0]
         for n in nets:
             for cfg in cfgs:
-                nk.block(Under(), pcb, (n,), cfg)
+                nk.block(Count(), pcb, (n,), cfg)
         second = count[0] - first
     finally:
         obstacle_map.add_rule_area_keepout_obstacles = real
@@ -184,9 +182,9 @@ def main():
 
     rng = np.random.default_rng(7)
     rows = rng.integers(-40, 40, size=(5000, 3)).astype(np.int32)
-    got = [nk._rows(nk.joined_columns(map(nk.columns_of, (rows[:2500], rows[2000:])), 4)), nk._rows(nk.joined_columns([nk.columns_of(rows[:, :2])], 3))]
-    ok('4. the cells of joined columns are those of np.unique(axis=0), in its order',
-       all(same(g, w) for g, w in zip(got, (np.unique(rows, axis=0), np.unique(rows[:, :2], axis=0)))))
+    got = [cells_of(nk.joined_columns(map(nk.columns_of, (rows[:2500], rows[2000:])), 4)), cells_of(nk.joined_columns([nk.columns_of(rows[:, :2])], 3))]
+    ok('4. the cells of joined columns are those of np.unique(axis=0), each once',
+       all(len(g) == len(w) and same(np.unique(g, axis=0), w) for g, w in zip(got, (np.unique(rows, axis=0), np.unique(rows[:, :2], axis=0)))))
 
     held = [k[0] for k in pcb._net_keepout_cells]
     per_geometry = [sorted(i for k in pcb._net_keepout_cells if k[1] == cfg.grid_step for i in k[0]) for cfg in cfgs]
@@ -197,13 +195,13 @@ def main():
     nk.attach(pcb, [dict(one, polygon=rect(-3.0, -3.0, -2.0, -1.0), tracks_allowed=False, nets=frozenset({'/F0', '/F1'})),
                     dict(one, polygon=rect(-2.5, -2.0, 1.0, 0.0), tracks_allowed=False, nets=frozenset({'/F0'}))])
     for c, cfg in enumerate(cfgs):
-        m = Under({('track', int(-2.25 / cfg.grid_step), int(-1.5 / cfg.grid_step), 0): 7})
+        m = Count({('track', int(-2.25 / cfg.grid_step), int(-1.5 / cfg.grid_step), 0): 7})
         before = dict(m.now)
         off = nk.block(m, pcb, (1,), cfg)
-        shut, laid = {k for k, v in m.now.items() if v == -1}, sum(len(a) for its in m.under.values() for a, _was in its)
+        shut = set(m.now)
         off()
-        ok(f'6. taken off again they leave what stood there (geometry {c})', m.now == before and set(before) < shut and laid > len(shut),
-           f'{laid - len(shut)} cells closed twice')
+        ok(f'6. taken off again they leave what stood there (geometry {c})', dict(m.now) == before and set(before) < shut and m.laid > len(shut),
+           f'{m.laid - len(shut)} cells closed twice')
     print('\n' + ('ALL PASS' if not fails else f'{len(fails)} FAILED: {fails}'))
     return 1 if fails else 0
 
