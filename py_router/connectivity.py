@@ -2298,6 +2298,7 @@ def compute_mst_edges(points: List[Tuple[float, float]], use_manhattan: bool = F
     rd = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router'))
     if rd not in sys.path:
         sys.path.insert(0, rd)
+    import rust_alloc  # noqa: F401  # issue #419: before grid_router loads
     import grid_router
     pts = np.asarray(points, dtype=np.float64)
     xs, ys = np.ascontiguousarray(pts[:, 0]), np.ascontiguousarray(pts[:, 1])

@@ -43,6 +43,7 @@ from plane_pad_tap import make_local_window
 from obstacle_map import (build_base_obstacle_map, add_same_net_via_clearance, add_same_net_pad_drill_via_clearance,
                           same_net_pad_via_keepout_cells)
 from routing_context import _add_free_via_positions
+import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 try:                     # a single's search and a pair's, in Rust
     from grid_router import lane_search as _lane_search, pair_search as _pair_search
 except ImportError as exc:

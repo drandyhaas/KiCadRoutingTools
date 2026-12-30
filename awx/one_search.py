@@ -18,7 +18,7 @@ import numpy as np
 
 import ends_kernels
 import one_matched as OM
-from held import Held, fixed, trim
+from held import Held, fixed
 from lane_ways import distinct
 from one_buses import Buses
 from one_layer import Layered
@@ -1552,7 +1552,6 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
 
     def ask(self, k):
         self.tell()
-        trim()
         if k in self.lanes:
             return self.lane(k)
         a = self.others[k]
@@ -1929,7 +1928,6 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
     def alone(self, k):
         """what lane k, or party k on its way to a pad, would pay with nobody there"""
         self.tell()
-        trim()
         if k in self.others:
             a = self.others[k]
             if self.tie_of(k) is not None:

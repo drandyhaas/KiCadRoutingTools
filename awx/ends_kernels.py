@@ -4,7 +4,8 @@ answers to the last bit, slower. SAYS is what a run says of it, once."""
 import os
 import sys
 
-sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'rust_router'))
+sys.path += [os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', d) for d in ('rust_router', 'py_router')]
+import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 try:
     from grid_router import settle_rows, walk_pairs
     SAYS = 'the ends are searched compiled'

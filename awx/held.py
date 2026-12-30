@@ -9,7 +9,7 @@ import numpy as np
 
 # (last on the path: nothing that was found before is found elsewhere now)
 sys.path.append(os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'py_router')))
-from freed_memory import give_back, holds, left, side_by_side, trim  # noqa: E402, F401
+from freed_memory import give_back, holds, left, side_by_side, stay_low  # noqa: E402, F401
 
 
 def bytes_of(got):

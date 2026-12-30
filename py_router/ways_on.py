@@ -45,6 +45,7 @@ import numpy as np
 
 import routing_defaults as defaults
 import rules_said
+import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 from geometry_utils import stretch
 from grid_router import GridObstacleMap, GridRouter
 from kicad_parser import Segment, Via, is_immutable_copper, pad_is_plated_through

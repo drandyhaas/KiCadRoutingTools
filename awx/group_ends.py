@@ -38,6 +38,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..', 'py_router'))
 import awx_settings  # noqa: E402
 import bus_events  # noqa: E402
+import held  # noqa: E402
 
 BARE = 2.0          # mm round an array's balls: a bus's own fanout's copper there is not the group's
 # two lanes of two buses that meet with their exits nearer than this round the array (mm) leave on two layers: the
@@ -655,6 +656,7 @@ def main():
     if '--help' in flags or '-h' in sys.argv[1:] or len(args) < 2:
         print('usage: ' + __doc__.split(' -- ', 1)[0].strip())
         sys.exit(0 if '--help' in flags or '-h' in sys.argv[1:] else 2)
+    held.stay_low()                    # (and each copy of the process for a start)
     cap_dir, out = args[0], args[1]
     board = next((a.split('=', 1)[1] for a in flags if a.startswith('--board=')), None)
     if not board:

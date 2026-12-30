@@ -79,7 +79,7 @@ def main():
             dbg = {}
             routes, rep = pt.plan_routes(pcb, cfg, planned, base, search=how, dbg=dbg, net_clearances={})
             got[how] = pt.route_results(cfg, routes), rep
-            tables.append(bytes(dbg['OWN']))
+            tables.append(list(dbg['OWN']))
     results, rep = got[None]
     whole = {n for n in names if ids[n] in results and n not in rep['part']}
     check('1. a whole way for each net whose pad lies on another part\'s', set(OVER) <= whole, f'whole: {sorted(whole)}; no way: {rep["boxed"]}')

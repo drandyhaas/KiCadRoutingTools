@@ -655,6 +655,7 @@ def check_rust_library():
     # Try to import the Rust library
     import_error = None
     try:
+        import rust_alloc  # noqa: F401  # issue #419: before grid_router loads (every routing command loads it here first)
         import grid_router
         installed_version = getattr(grid_router, '__version__', 'unknown')
     except ImportError as exc:

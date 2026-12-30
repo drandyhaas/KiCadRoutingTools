@@ -27,6 +27,7 @@ from connectivity import compute_mst_edges
 import sys as _sys
 _sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..',
                                                  'rust_router')))
+import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 import grid_router  # noqa: E402  the placement kernels: crossing_pairs, mst_prim
 from placement.parser import (courtyard_for_side, extract_courtyard_boxes,
                               extract_courtyard_sides,

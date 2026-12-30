@@ -775,7 +775,8 @@ def _config_key(config):
     rules = getattr(config, 'rules', None)
     if type(config) is not GridRouteConfig or type(rules) is not DesignRules:
         return repr(config)
-    return _fields_key(config, {'rules': _rules_key})
+    # (a net's or a pair's own settings hold the run's: written out, 15 MB of a large board's keep-outs a key)
+    return _fields_key(config, {'rules': _rules_key, 'run_config': _config_key})
 
 
 def _rules_key(rules):

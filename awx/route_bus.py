@@ -104,6 +104,7 @@ if __name__ == '__main__':
     # swig_compat.keep_pcbnew_out, before anything here can import it)
     import swig_compat  # noqa: E402
     swig_compat.keep_pcbnew_out()
+import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 from coherent_nets import block_net_name  # noqa: E402
 import bus_events  # noqa: E402
 import rules_said  # noqa: E402

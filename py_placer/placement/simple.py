@@ -95,6 +95,7 @@ from scipy.optimize import linear_sum_assignment
 
 _sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..',
                                                  'rust_router')))
+import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 import grid_router  # noqa: E402  the placement kernels (rust_router/src/placement_kernels.rs)
 
 ROTS = (0.0, 90.0, 180.0, 270.0)

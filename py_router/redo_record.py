@@ -258,6 +258,9 @@ def split_env_prefix(argv):
 def record_invocation(manifest_env: str = "REDO_MANIFEST") -> None:
     """Append this process's invocation to the manifest named by manifest_env.
 
+    A command line's first word. From here to its end the process gives back what
+    it frees (freed_memory.stay_low), recorded or not.
+
     Best-effort: any failure (unwritable path, etc.) is swallowed so recording
     can never affect the wrapped tool. Records
     `python3 -u -X utf8 <script> <args>` so the replayed command matches the
@@ -276,6 +279,8 @@ def record_invocation(manifest_env: str = "REDO_MANIFEST") -> None:
     refusal (#1640; see "refusals" above). Call it at the top of `main()`,
     before the work, so a killed run is still recorded.
     """
+    from freed_memory import stay_low
+    stay_low()
     manifest = os.environ.get(manifest_env)
     if not manifest or manifest == os.devnull or manifest == "/dev/null":
         return

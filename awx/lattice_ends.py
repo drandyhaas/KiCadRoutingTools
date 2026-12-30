@@ -30,6 +30,7 @@ import end_front  # noqa: E402
 import numpy as np  # noqa: E402
 import route_layers  # noqa: E402
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, '..', 'rust_router')))
+import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 try:                     # an array's live state as arrays, in Rust: one lane's way out (route), the gate's readings (settle)
     from grid_router import LatticeState as _LatticeState  # noqa: E402
 except ImportError as exc:

@@ -57,7 +57,6 @@ sys.path.insert(0, HERE)
 import awx_settings  # noqa: E402
 import bus_events  # noqa: E402
 import cp_seed  # noqa: E402
-from held import trim  # noqa: E402
 PYR = os.path.normpath(os.path.join(HERE, '..', 'py_router'))
 PY = sys.executable
 PATIENCE = 2                               # the loop's rounds in a row without a new best
@@ -115,7 +114,6 @@ def _inproc(argv, env, out_f, err_f):
     (awx_settings.given: the whole of them, as an environment is the whole of a child's -- os.environ is neither read
     by them nor written), the arguments, awx/ its directory, fds 1 and 2 on OUT_F / ERR_F (None: where the driver's
     go); the exit code"""
-    trim()                              # (what the stage before this one freed)
     # (sys.path is not restored: a module imported by an earlier stage put its paths there once, and a later stage's
     # lazy imports -- py_router's design_rules, say -- find their modules through them)
     saved = list(sys.argv), os.getcwd()

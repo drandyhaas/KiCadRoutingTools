@@ -1137,6 +1137,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     fast = None
     if search != 'py':
         try:
+            import rust_alloc  # noqa: F401  # issue #419: before grid_router loads
             import grid_router
             fast = getattr(grid_router, 'plan_search', None)
         except ImportError:
@@ -1272,11 +1273,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         for u, n_ in zip(at_.tolist(), pad_net.reshape(-1)[at_].tolist()):
             if C[LV[int(n_)]] == c:
                 pad_vias[int(n_)].append(u)
-        t.OWN, t.VOWN = _column(own), _column(vown)
         t.OWN_A = t.VOWN_A = None
         if fast is not None:
             t.OWN_A = np.ascontiguousarray(own.reshape(-1), dtype=np.int32)
             t.VOWN_A = np.ascontiguousarray(vown.reshape(-1), dtype=np.int32)
+        # (read a cell at a time where a net's ends are made ready: the crate's tables themselves, not a copy beside them)
+        t.OWN, t.VOWN = (_column(a) if a_ is None else memoryview(a_) for a, a_ in ((own, t.OWN_A), (vown, t.VOWN_A)))
         # A NET OF A WIDTH OF ITS OWN is found at the run's track, so that it has a way wherever a track has one, and is drawn
         # at its width where that fits (plan_run). Where it does not -- nearer the board's walls, another planned net's
         # copper or another route than its width keeps -- a step of its search is dearer (NECK): `tight` {a width: (the cells
@@ -1321,8 +1323,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             holed = types.SimpleNamespace(nets={n_: types.SimpleNamespace(pads=[q for q in pcb.nets[n_].pads if (q.drill or 0) > 0])
                                                 for n_ in want | tapn if n_ in pcb.nets})
             own_s[(paint(holed, want | tapn, layers, via_s, h, h, I0, J0, W, H, pads_only=True, openings=False) != 0).any(axis=0)] = -1
-            t.VOWN_S = _column(own_s)
             t.VOWN_SA = np.ascontiguousarray(own_s.reshape(-1), dtype=np.int32) if fast is not None else None
+            t.VOWN_S = _column(own_s) if fast is None else memoryview(t.VOWN_SA)
         # (what a search is charged for the routes on it, and how many of them reach a cell: stamp)
         t.USE_A, t.VUSE_A, t.VUSE_SA = (np.zeros(k_, dtype=np.int32) if fast is not None else None for k_ in (nL * N, N, N))
         t.USE, t.VUSE = ([0] * k_ if fast is None else None for k_ in (nL * N, N))
@@ -1336,9 +1338,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                                      for dj in range(-k_, k_ + 1) if math.hypot(di, dj) * h < r_ - 1e-9], dtype=np.int64)
     over = {}                                     # {a net's id: the cells that a pad its own lies on closes to it: over_pads}
     AT = [ground(c) for c in C]
-    INZ = _column(inz)
+    INZ = _column(inz) if fast is None else memoryview(np.ascontiguousarray(inz.reshape(-1), dtype=np.uint8))
     if fast is not None:
-        INZ_A = np.ascontiguousarray(inz.reshape(-1), dtype=np.uint8)
+        INZ_A = np.asarray(INZ)
         HIST_A, VHIST_A = np.zeros(nL * N, dtype=np.float64), np.zeros(N, dtype=np.float64)
     ROOM_A, VROOM_A = (np.zeros(k_, dtype=np.int32) if wide and fast is not None else None for k_ in (nL * N, N))
     NO_WALL = np.zeros(nL * N, dtype=bool) if wide and fast is not None else None      # (`tight` has the walls in its one table)
@@ -1490,8 +1492,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         wi0, wj0, wi1, wj1 = win
         if not lent:
             lent.append(np.zeros(nL * N, dtype=np.int32))
-        at = lambda a: a.reshape(-1, H, W)[:, max(wj0 - 1, 0):wj1 + 2, max(wi0 - 1, 0):wi1 + 2]                 # noqa: E731
-        np.take(who, at(theirs), out=at(lent[0]), mode='clip')
+        to, of = (a.reshape(-1, H, W)[:, max(wj0 - 1, 0):wj1 + 2, max(wi0 - 1, 0):wi1 + 2] for a in (lent[0], theirs))
+        rows = max(1, (1 << 17) // to.shape[2])      # (so many at a time: np.take copies what it is told to read and what it fills, 12 bytes a cell)
+        for li in range(nL):
+            for j in range(0, to.shape[1], rows):
+                to[li, j:j + rows] = np.take(who, of[li, j:j + rows], mode='clip')
         return lent[0]
 
     off_own = {}                                  # {a net's id: the places of its vias --same-net-pad-clearance closes}
@@ -3180,7 +3185,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         grid_router.plan_search_over()
         # (its tables go now, 30 to 60 bytes a cell of the board: the functions here know one another, so they went only when Python's collector next came round, and the maps built
         # after the plan stood beside them)
-        OWN_A = VOWN_A = VOWN_S = VOWN_SA = VOWN_RUN = USE_A = VUSE_A = VUSE_SA = tight = HIST_A = VHIST_A = ROOM_A = VROOM_A = NO_WALL = NO_VIA = INZ_A = None
+        OWN = VOWN = VOWN_LIST = OWN_A = VOWN_A = VOWN_S = VOWN_SA = VOWN_RUN = USE_A = VUSE_A = VUSE_SA = tight = None
+        HIST_A = VHIST_A = ROOM_A = VROOM_A = NO_WALL = NO_VIA = INZ = INZ_A = None
         for held_ in (lent, dear, held, *(vars(t) for t in AT)):
             held_.clear()
         give_back()
@@ -3681,9 +3687,10 @@ def plan_base(pcb_data, config, planned, net_clearances=None, clearance=None, vi
     from via_span import obstacle_board
     if via is not None:
         config = replace(config, via_size=via[0], via_drill=via[1], net_via_sizes={})
-    # (the board the run's own map is built of: under a via span, the copper the span has)
+    # (the board the run's own map is built of: under a via span, the copper the span has. Stamped in bits as that is: it is read
+    # alone, and at two bytes a cell stood beside the plan's tables all the while)
     return build_base_obstacle_map(obstacle_board(pcb_data, config), config, list(planned), net_clearances=net_clearances,
-                                   via_exact=True, _clearance_floor=config.clearance if clearance is None else clearance)
+                                   static_base=True, via_exact=True, _clearance_floor=config.clearance if clearance is None else clearance)
 
 
 def _kept_apart(pcb_data, config, nids, net_clearances=None):

@@ -20,7 +20,7 @@ import shutil
 import numpy as np
 
 import bus_events
-from held import fixed, trim
+from held import fixed
 
 NONE = 1e8          # (longer: no way)
 FAR = 0.3           # (a thing farther off than this is not looked for at a point: Beside.spare)
@@ -531,7 +531,6 @@ class Between:
         from scipy.sparse import csr_matrix
         from scipy.sparse.csgraph import dijkstra
         P, Q, N = self.P, self.Q, W.nodes(k)
-        trim()
 
         def legs(U, V, keep):
             """(where the straights of each of U begin, [the one of V they go to], [mm]) of all from U to V that nothing shuts, none from a point to itself. NO TABLE U BY V IS HELD:

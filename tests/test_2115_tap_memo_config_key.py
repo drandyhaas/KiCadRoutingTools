@@ -112,6 +112,15 @@ def main():
     check('0.0 vs -0.0 apart', ppt._config_key(variants['neg zero'])
           != ppt._config_key(variants['pos zero']))
 
+    # A net's or a pair's own settings hold the run's (`run_config`): a change of the run's changes the key as it
+    # changes the repr, and its keep-outs are not written out either (15 MB a key on a large board).
+    own = [replace(base, track_width=0.3, run_config=c)
+           for c in (base, twin, variants['clearance'], variants['rules keepouts shifted'], variants['rules keepouts shorter'])]
+    check("the run's settings within a net's: a key for each content",
+          all(agree(own[0], o) for o in own[1:]) and len({ppt._config_key(o) for o in own}) == 4)
+    many = replace(base, rules=replace(base.rules, net_keepouts=keepouts(5000)))
+    check('...and a short one', len(repr(ppt._config_key(replace(many, run_config=many)))) * 5 < len(repr(many)))
+
     # Every field repr shows must reach the key: one perturbed at a time.
     for owner, obj in (('config', base), ('rules', base.rules)):
         missed = []

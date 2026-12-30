@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib
 import io
 import time
-from freed_memory import trim
 from typing import Dict, List, Tuple
 
 from routing_state import RoutingState, record_pair_rip_ancestry, diff_pair_rip_exclude
@@ -1303,7 +1302,6 @@ def route_diff_pairs(
     # Each ordered (ripper, ripped) pair is recorded at most once, so it terminates.
     _graze_ancestry = {}
     while _qi < len(_pair_queue):
-        trim()
         pair_name, pair = _pair_queue[_qi]
         _qi += 1
         # #435, #1936: each pair routes at its OWN geometry (its net class's

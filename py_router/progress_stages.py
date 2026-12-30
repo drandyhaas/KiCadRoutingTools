@@ -25,7 +25,7 @@ import threading
 import time
 
 import rules_said
-from freed_memory import trim
+from freed_memory import low
 from routing_exceptions import RoutingCancelled
 
 
@@ -227,10 +227,11 @@ def a_run(engine):
     it is made of (loops), and each report is a place where the run its caller cancelled (``cancel_check``) ends --
     RoutingCancelled, out of the engine to the caller, who throws the run away. The engine says which part of the run
     its loops fill (upto), and a loop deep inside, which is handed no callback, says it goes on (tick). With neither
-    callback nor cancel_check given -- a command line's run -- it is the engine alone."""
+    callback nor cancel_check given -- a command line's run -- it is the engine alone. While it lasts what it frees goes back to
+    the system (freed_memory.low)."""
     @functools.wraps(engine)
     def run(*args, progress_callback=None, cancel_check=None, **kw):
-        with rules_said.a_run():        # (one report on the board's rules for the run and every engine it calls)
+        with rules_said.a_run(), low():     # (one report on the board's rules for the run and every engine it calls)
             if progress_callback is None and cancel_check is None:
                 return engine(*args, **kw)
             outer = getattr(_NOW, 'run', None)
@@ -255,9 +256,7 @@ def upto(progress_callback, frac, n_loops=None, within=False):
 def tick(current=None, total=None):
     """A loop at work deep inside an engine's run: the run is asked whether it is cancelled, and the window shows it
     going on -- CURRENT of TOTAL beside what the engine said last, or the bar a hair further. Ten times a second at
-    most, and nothing at all outside a run a front-end started, so a loop may say it every turn. (In or out of one, what
-    the loop has freed goes back to the system where the process has come to hold a good deal of it: freed_memory)"""
-    trim()
+    most, and nothing at all outside a run a front-end started, so a loop may say it every turn."""
     run = getattr(_NOW, 'run', None)
     if run is not None:
         run.tick(current, total)
@@ -288,15 +287,12 @@ def ticking(items):
     something else in since, says only that it goes on."""
     run = getattr(_NOW, 'run', None)
     if run is None:
-        for item in items:
-            trim()
-            yield item
+        yield from items
         return
     said, total, depth = run.said, len(items), run.depth
     run.depth = depth + 1
     try:
         for i, item in enumerate(items):
-            trim()
             if depth > 1 or run.said != said:
                 run.tick(None, None)
             else:

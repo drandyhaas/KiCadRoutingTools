@@ -13,7 +13,6 @@ from __future__ import annotations
 import env_knobs
 import os
 import time
-from freed_memory import trim
 from dataclasses import dataclass
 from typing import List, Dict, Set, Optional, Tuple, Any
 
@@ -660,7 +659,6 @@ def run_phase3_tap_routing(
         (pcb_data.nets[nid].name if nid in pcb_data.nets else str(nid))
         for nid, _ in _p3_pairs]
     for net_id, main_result in _p3_pairs:
-        trim()
         # Check for cancellation at start of each phase 3 iteration
         if cancel_check and cancel_check():
             print("\nPhase 3 cancelled by user")

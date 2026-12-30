@@ -7,15 +7,21 @@ search for a group's ends held 2.7 GB with 0.6 in use, four of them at once, and
 for this (malloc_zone_pressure_relief) gives nothing back; without that store altogether (MallocLargeCache=0) every large table's pages are asked of the
 system anew, 2 to 5 % more time.
 
-So: `trim()` before each piece of a long work gives back what was freed, where the process has come to hold a good deal more than the last time left
-it with; `give_back()` does it now. Neither changes a number. Elsewhere than on macOS both do nothing (no such store was looked for there).
+So: `give_back()` gives it back, and `trim()` does where a good deal of what the process holds has not been in use for a while. A thread asks for that four
+times a second while a run lasts: `low()`, a block (every engine's: progress_stages.a_run), and `stay_low()`, from there to the process's end (every command
+line's: redo_record). Asked by the loops themselves it was forgotten in some: a step that laid what was planned went from 1.4 to 3.7 GB in eight seconds,
+2.5 of them freed. None of it changes a number. Elsewhere than on macOS it does nothing (no such store was looked for there).
 
 `left()` and `side_by_side()`: how much memory the machine can still give, and how many processes of a size it has room for at once.
 
 Python and numpy alone; nothing of the router."""
+import collections
+import contextlib
 import ctypes
 import os
 import sys
+import threading
+import types
 
 import numpy as np
 
@@ -41,18 +47,84 @@ def holds(_asked=[]):
     return got[9] if lib.proc_pid_rusage(os.getpid(), 0, ctypes.byref(got)) == 0 else None
 
 
-def trim(_last=[None, 0]):
-    """give_back, where the process has come to hold a sixteenth more (64 MB at least) than the last time left it with: asked before each piece of a long work
-    (half a microsecond), so that of what it freed no more than that stands. Where the pieces take less, over and over, nothing is given back and nothing
-    asked for anew"""
-    now = holds() if sys.platform == 'darwin' else None
-    if now is None:
+class _Stats(ctypes.Structure):
+    _fields_ = [('blocks', ctypes.c_uint), ('in_use', ctypes.c_size_t), ('most', ctypes.c_size_t), ('allocated', ctypes.c_size_t)]
+
+
+def in_use(_asked=[]):
+    """the bytes of what the process holds that its allocator has handed out and not got back (macOS alone: malloc_zone_statistics)"""
+    if not _asked:
+        lib = ctypes.CDLL(None)
+        lib.malloc_zone_statistics.argtypes = [ctypes.c_void_p, ctypes.POINTER(_Stats)]
+        lib.malloc_zone_statistics.restype = None
+        _asked.append(lib)
+    got = _Stats()
+    _asked[0].malloc_zone_statistics(None, ctypes.byref(got))
+    return got.in_use
+
+
+def trim(_now=types.SimpleNamespace(pid=None, used=collections.deque(maxlen=4), besides=0)):
+    """give_back, where the process holds a sixteenth (64 MB at least) more than it had in use at any of the last four times this was asked (a thread asks four
+    times a second), beside what is not the allocator's to give (`besides`: the compiled router's maps, Python's small objects: what stood after the last
+    giving back). So a loop that makes the same tables again and again keeps their memory, and what a stage leaves behind goes a second later"""
+    held = holds() if sys.platform == 'darwin' else None
+    if held is None:
         return
-    if _last[0] != os.getpid():         # (a copy of a process begins with next to nothing of its own)
-        _last[:] = os.getpid(), now
-    if now > _last[1] + max(1 << 26, _last[1] // 16):
+    used = in_use()
+    if _now.pid != os.getpid():         # (a copy of a process begins with next to nothing of its own)
+        _now.pid, _now.besides = os.getpid(), held - used
+        _now.used.clear()
+    _now.used.append(used)
+    _now.besides = min(_now.besides, held - used)
+    if held - _now.besides - max(_now.used) > max(1 << 26, used // 16):
         give_back()
-        _last[1] = holds()
+        _now.besides = holds() - in_use()
+
+
+_LOW = [threading.Lock(), 0, None]      # (the lock of the two; how many runs last now; the event that ends the asking)
+
+
+def _ask():
+    over = _LOW[2] = threading.Event()
+
+    def asking():
+        while not over.wait(0.25):
+            trim()
+    threading.Thread(target=asking, name='freed_memory', daemon=True).start()
+
+
+def _in_a_copy():
+    """(a copy of the process, os.fork, has the runs and not the thread)"""
+    _LOW[0] = threading.Lock()
+    if _LOW[1]:
+        _ask()
+
+
+def stay_low():
+    """trim, asked four times a second beside whatever the process does, from here to its end"""
+    if sys.platform == 'darwin':
+        with _LOW[0]:
+            _LOW[1] += 1
+            if _LOW[1] == 1:
+                _ask()
+
+
+@contextlib.contextmanager
+def low():
+    """...while the block runs. A block in another, or beside one: they share the thread"""
+    stay_low()
+    try:
+        yield
+    finally:
+        if sys.platform == 'darwin':
+            with _LOW[0]:
+                _LOW[1] -= 1
+                if not _LOW[1]:
+                    _LOW[2].set()
+
+
+if sys.platform == 'darwin':
+    os.register_at_fork(after_in_child=_in_a_copy)
 
 
 def left():

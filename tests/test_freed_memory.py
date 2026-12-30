@@ -3,15 +3,21 @@
 
   python3 tests/test_freed_memory.py
 
-1. tables made and freed one after the other, each larger than the last: with trim() before each the process never holds more than a quarter (128 MB at least) beyond the largest of
+1. tables made and freed one after the other, each larger than the last: with trim() before each the process never holds more than a sixteenth (64 MB at least) beyond the largest of
    them; what is still in use is untouched. On macOS, where the allocator keeps the last 64 such blocks: elsewhere trim does nothing, and says nothing;
-2. tables of one size, over and over: nothing is given back, so none is asked for anew;
+2. tables of one size, over and over: nothing is given back, so none is asked for anew, where they are small, or in use at one of the last times asked; and
+   what a stage before had in use is no measure for the next: its tables freed, theirs go back too;
 3. a copy of a process counts from what the copy holds, not from what the process did;
 4. how many processes of a size at once: all where the machine has room or does not say, fewer where it has not, one at the least;
-5. what is asked of the system is a number that can be true.
+5. what is asked of the system is a number that can be true;
+6. low(): the same tables with nobody asking, given back from beside the work, by one thread for blocks within one another, which ends with the last of
+   them; a copy of the process has one of its own. An engine's run is such a block (progress_stages.a_run), and a command line's whole life is
+   (redo_record.record_invocation).
 """
 import os
 import sys
+import threading
+import time
 
 import numpy as np
 
@@ -29,10 +35,10 @@ def check(what, ok, got=None):
         BAD.append(what)
 
 
-def growing(trim):
-    """the most held beyond the start, MB, over sixty tables of 20 to 50 MB, one at a time"""
+def growing(trim, many=60):
+    """the most held beyond the start, MB, over sixty (MANY) tables of 20 to 50 MB, one at a time"""
     start, most = FM.holds(), 0
-    for i in range(60):
+    for i in range(many):
         trim()
         x = np.ones((20 + i // 2) * MB, np.uint8)
         most = max(most, FM.holds() - start)
@@ -51,7 +57,7 @@ else:
 if sys.platform == 'darwin':
     kept = np.arange(4 * MB, dtype=np.int64)
     most = growing(FM.trim)
-    check('1. tables each of another size, trimmed: no more than 128 MB beyond the largest', most < 50 + 128 + 30, most)
+    check('1. tables each of another size, trimmed: no more than 64 MB beyond the largest', most < 50 + 64 + 30, most)
     check('1. ...and what is in use stands as it was', bool((kept == np.arange(4 * MB, dtype=np.int64)).all()))
     FM.give_back()
     print(f'     (untrimmed, for comparison: {growing(lambda: None):.0f} MB held of tables freed)')
@@ -65,6 +71,22 @@ if sys.platform == 'darwin':
         x = np.ones(30 * MB, np.uint8)
         del x
     check('2. tables of one size: none given back', given[0] == 0, given)
+    for k in range(60):
+        x = np.ones(200 * MB, np.uint8)
+        if k % 3 == 0:
+            FM.trim()
+        del x
+        if k % 3 == 1:
+            FM.trim()
+        if k == 6:
+            given[0] = 0
+    check('2. ...and none of large ones, in use now and then as it is asked', given[0] == 0, given)
+    big, now = np.ones(400 * MB, np.uint8), FM.holds()
+    FM.trim()
+    del big
+    for _ in range(5):
+        FM.trim()
+    check('2. what a stage held before is no measure: its 400 MB go back', FM.holds() < now - 300 * MB, (now // MB, FM.holds() // MB))
     big = np.ones(400 * MB, np.uint8)
     FM.trim()
     given[0] = 0
@@ -72,16 +94,53 @@ if sys.platform == 'darwin':
     pid = os.fork()
     if not pid:
         FM.trim()                               # (from here on it counts)
+        now = FM.holds()
         x = np.ones(200 * MB, np.uint8)
         del x
         FM.trim()
-        os.write(w, bytes([given[0]]))
+        os.write(w, bytes([FM.holds() < now + 60 * MB]))
         os._exit(0)
     os.waitpid(pid, 0)
     n = os.read(r, 1)[0]
     check('3. a copy counts from its own: 200 MB freed there are given back, though the process itself held 400', n == 1, n)
     FM.give_back = real
     del big, kept
+
+    # ---- 6
+    def asking():
+        return sum(t.name == 'freed_memory' for t in threading.enumerate())
+
+    def in_a_copy(ask):
+        """what `ask` says in a copy of this process: a number"""
+        r, w = os.pipe()
+        if not os.fork():
+            os.write(w, bytes([ask()]))
+            os._exit(0)
+        os.wait()
+        return os.read(r, 1)[0]
+
+    def until_asked():
+        n = asked[0]
+        while asked[0] == n:
+            time.sleep(0.005)
+    FM.give_back()
+    many, asked, real = [asking()], [0], FM.trim
+    FM.trim = lambda: (real(), asked.__setitem__(0, asked[0] + 1))
+    with FM.low():
+        with FM.low():
+            many.append(asking())
+            most = growing(until_asked, 30)
+        many += [asking(), in_a_copy(asking)]
+    FM.trim = real
+    time.sleep(0.3)
+    many += [asking(), in_a_copy(asking)]
+    check('6. nobody asks in the loop, and little of what it freed is held all the same', most < 35 + 64 + 30, most)
+    check('6. ...by one thread, which a copy has too, and which ends with the last block', many == [0, 1, 1, 1, 0, 0], many)
+    from progress_stages import a_run
+    check('6. an engine\'s run is such a block', (a_run(lambda: asking())(), time.sleep(0.3), asking()) == (1, None, 0))
+    import redo_record
+    os.environ.pop('REDO_MANIFEST', None)
+    check('6. a command line, once it has said its first word, to its end', in_a_copy(lambda: (redo_record.record_invocation(), asking())[1]) == 1)
 else:
     FM.trim()
     FM.give_back()
