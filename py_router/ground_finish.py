@@ -38,6 +38,8 @@ import sys
 import tempfile
 from collections import Counter
 
+import numpy as np
+
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
 #: (mm) how far the ground may stand off, the farthest first: a quarter of a millimetre is what designers use most beside KiCad's own half
@@ -123,7 +125,7 @@ def hole(p):
 
 class Said:
     """what KiCad says of the board's TEXT, standing beside BOARD, by one run of its check, which fills the pours: `open`, how many links it misses (None: no KiCad),
-    `islands` {layer: [polygon]}, the fill of NETS, and `starved` {(layer, (x, y))}, the pads it names for fewer spokes than LEAST, or than the project or a rule asks; a spoke that ends
+    `islands` {layer: [(N, 2) array]}, the fill of NETS, and `starved` {(layer, (x, y))}, the pads it names for fewer spokes than LEAST, or than the project or a rule asks; a spoke that ends
     in a piece of the pour with nothing else on it does not count there; `loose` [{(x, y)}], the pads that each missing link of theirs ends at (a hole none of whose spokes finds the
     pour is no starved one to KiCad, but one that is not joined); `ends` {layer, by the board's word for it: whether it is a pad or a track that a missing link of theirs ends at there, and not the pour alone};
     `near` {layer, by that word: how often their pour stands nearer to other copper than it is to, but for another pour's}, where NEAR asks for it: that check takes KiCad as long as
@@ -192,7 +194,7 @@ class Said:
             z = text[a:b]
             its = {}
             for p in re.finditer(r'\(filled_polygon\s+\(layer "([^"]+)"\)(.*?)(?=\(filled_polygon|\Z)', z, re.S):
-                its.setdefault(p[1], []).append([(float(x), float(y)) for x, y in re.findall(r'\(xy (\S+) (\S+?)\)', p[2])])
+                its.setdefault(p[1], []).append(np.array(re.findall(r'\(xy (\S+) (\S+?)\)', p[2]), float).reshape(-1, 2))
             ours = name_of(z.split('(polygon', 1)[0]) in nets
             for layer, rings in its.items():
                 if ours:
