@@ -3857,10 +3857,11 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     poured = plane_net_ids(pcb_data)
     of_plan = at_rule_width(config, [nid for _name, nid in net_ids if nid not in poured])
     ids = plannable_ids(pcb_data, of_plan, [nid for _name, nid in net_ids], ncl)
-    if env_knobs.PLAN_ONLY:
+    verdict = env_knobs.PLAN_ONLY and not env_knobs.PLAN_COPPER          # (asked for copper, the plan is the run's own)
+    if verdict:
         # (asked for the plan's verdict alone, a caller asks of the run's signals which have no way at ITS sizes)
         ids = [nid for nid in ids if nid not in config.power_net_widths]
-    cap = env_knobs.PLAN_MAX_PADS or (MAX_PADS if env_knobs.PLAN_ONLY else 0)
+    cap = env_knobs.PLAN_MAX_PADS or (MAX_PADS if verdict else 0)
     if cap:
         ids = [nid for nid in ids if len(pcb_data.nets[nid].pads) <= cap]
     # (a supply pad's tap is laid at the run's track: a net a custom rule holds above it is the router's, which
@@ -3888,7 +3889,7 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     import route_trace
     route_trace.plan_watch(pcb_data)
     base = plan_base(pcb_data, of_plan, ids + sorted(taps), ncl)
-    small, small_ = plan_small(pcb_data, of_plan, ids + sorted(taps), ncl) if not env_knobs.PLAN_ONLY else (None, None)
+    small, small_ = plan_small(pcb_data, of_plan, ids + sorted(taps), ncl) if not verdict else (None, None)
     found = {} if env_knobs.PLAN_ONLY else None
     import held_first
     firsts = held_first.legs(pcb_data, of_plan, ids)
@@ -3942,6 +3943,15 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
         # (...and THE SUPPLY PADS IT FOUND NO PLACE FOR A VIA, 'NET at REF.PAD' (KICAD_PLAN_TAPS): to that caller
         # a pad's via is a way as a net's is, and `ways` holds the one each pad had)
         out['taps_boxed'] = list(rep['taps'].get('boxed') or ())
+        if env_knobs.PLAN_COPPER:
+            # (...and THE COPPER OF THE NETS NAMED, as the run would lay it: those with a whole route of their own)
+            its = set(json.loads(env_knobs.PLAN_COPPER)) - set(rep['part'])
+            its = {nid: legs for nid, legs in routes.items() if pcb_data.nets[nid].name in its}
+            laid = route_results(of_plan, its, small, joints)
+            neck_ends(pcb_data, config, [(nid, its[nid], r) for nid, r in laid.items()])
+            out['copper'] = {pcb_data.nets[nid].name: dict(
+                tracks=[dict(start=[s.start_x, s.start_y], end=[s.end_x, s.end_y], width=s.width, layer=s.layer) for s in r['new_segments']],
+                vias=[dict(x=v.x, y=v.y, size=v.size, drill=v.drill, layers=list(v.layers)) for v in r['new_vias']]) for nid, r in laid.items()}
         with open(env_knobs.PLAN_ONLY, 'w', encoding='utf-8') as f:
             json.dump(out, f)
         raise SystemExit(0)

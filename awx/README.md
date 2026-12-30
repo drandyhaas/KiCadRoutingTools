@@ -1014,6 +1014,20 @@ The nets that plan has no way for on the group's board as its lanes left it
 are named in the log (`tests/test_622_supply_ties_packs.py`,
 `tests/test_622_tie_gate.py`, `tests/test_622_tie_takeout_remnants.py`).
 
+**The pads elsewhere** (`route_bus._other_pads`), last of all, on the board
+the group hands on. The lanes join a bus's own parts, and the grade asks no
+more; a net of theirs may have a pad on another part too: the resistor a
+clock ends on, a second chip on the line, a test connector. Such a net gets
+the way it has in the plan of ALL nets, the chain's route step's own
+(`plan_boxed_start`'s `lay`, KICAD_PLAN_COPPER). Laid by themselves, four
+lines to connectors across a board stood in the way of fifty others: 61 vias
+more on the board, and 17 as the plan has them. One without a whole route there is given to `route.py` by itself as
+the board stands (`route_alone`), and of what it lays only the way from each
+such pad to the rest of its net is taken (`pad_join`). No lane changes. What
+a way shuts in is asked for WITH it, on the board without that way, and laid
+too: asked alone after it, the one pad had none left. Kept where the board
+grades no worse, else each net's by itself (`tests/test_622_other_pads.py`).
+
 **The pockets** (`route_bus._pocket_ties`, `pocket_ways.py`), after the
 ties. The walls tests ask each pad alone, at the finest a later step draws,
 and a way out serves one net: a capacitor between two lanes of its layer,

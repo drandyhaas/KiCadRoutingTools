@@ -1773,6 +1773,9 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
                 return _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, log, first)
             # ...AND LAID AGAIN WITH WHAT ITS LAY TEACHES, where it teaches anything (_lay_taught)
             step_out, step_json, code, sj_, got, recs = _lay_taught(lay, work, name, env_, log, parts)
+            if os.path.isfile(step_out) and sj_.get('grade') and not sj_['grade'].get('dead'):
+                with _installed(_standing_sizes(cur, sj_, sizes)[0]):
+                    step_out, step_json, sj_ = _other_pads(cur, step_out, step_json, sj_, grp, log, sizes)
             routers += recs
             codes.append(code)
             for r_ in got or [dict(src=g_[0], dest=g_[1], exit=None, grade=None, summary=None) for g_ in grp]:
@@ -2399,7 +2402,7 @@ def plan_net(name, ids):
     return ids[name] if name in ids else ids.get(name.rsplit(' at ', 1)[0])
 
 
-def plan_boxed_start(path, pads=False, verdict=False):
+def plan_boxed_start(path, pads=False, verdict=False, lay=()):
     """plan_boxed's check of the board `path` STARTED, its route.py running beside the caller (beside); returns the
     call that waits for it and gives plan_boxed's answer. The board is read and the run's rules and settings taken
     here, by the caller; the process and its report are all that runs beside it. What reading the board prints (the
@@ -2415,7 +2418,11 @@ def plan_boxed_start(path, pads=False, verdict=False):
 
     `verdict`: THE NETS WITH NO WAY ALONE (KICAD_PLAN_BOXED_ONLY) -- the same answer, the plan's other findings (its
     ways, its supply pads) not asked: a net has no way where its first leg has none, which no other net's route
-    decides, so each leg is searched once and no route is priced or kept. For a caller that reads nothing else"""
+    decides, so each leg is searched once and no route is priced or kept. For a caller that reads nothing else.
+
+    `lay` [net name]: THE COPPER OF THESE NETS IN THE WHOLE PLAN, all its rounds (KICAD_PLAN_COPPER; the answer's
+    `copper()` {net name: {'tracks', 'vias'}}, for those of them with a whole route): for a step that lays them alone,
+    where the plan of the chain's route step would have them, the others finding their ways beside them"""
     import shutil
     import subprocess
     import autoroute as ar
@@ -2443,8 +2450,11 @@ def plan_boxed_start(path, pads=False, verdict=False):
         env['KICAD_PLAN_TAPS'] = '0'
     if verdict:
         env['KICAD_PLAN_BOXED_ONLY'] = '1'
+    if lay:
+        del env['KICAD_PLAN_ROUNDS']
+        env['KICAD_PLAN_COPPER'] = json.dumps(sorted(lay))
 
-    found, no_via = {}, set()
+    found, no_via, copper = {}, set(), {}
     g_, box = _route_grid(pcb), getattr(pcb.board_info, 'board_bounds', None) or (0.0,) * 4
     # (what the plan's process comes to hold: half a gigabyte, and some sixty bytes a cell of its grid on every layer -- on a large board gigabytes)
     holds = (1 << 29) + 64 * len(layers) * (box[2] - box[0]) * (box[3] - box[1]) / g_ ** 2
@@ -2458,6 +2468,7 @@ def plan_boxed_start(path, pads=False, verdict=False):
                     doc = json.load(f)
                 found.update(doc.get('ways') or {})
                 no_via.update(doc.get('taps_boxed') or ())
+                copper.update(doc.get('copper') or {})
                 return set(doc.get('boxed') or ())
             except (OSError, ValueError):
                 return None
@@ -2487,6 +2498,7 @@ def plan_boxed_start(path, pads=False, verdict=False):
         return out
     answer.ways = ways
     answer.pads = lambda: set(no_via)
+    answer.copper = lambda: dict(copper)
     return answer
 
 
@@ -3530,6 +3542,139 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     return (out_b if kept_t or kept_v else step_out), js_new, sj_new
 
 
+def _other_pads(board, step_out, step_json, sj, grp, log, sizes):
+    """THE PADS OF ITS NETS THAT LIE ON NO PART OF ITS BUSES, JOINED: the resistor a clock ends on, a second chip on the same line, a test connector. A bus's lanes join its own parts, and its
+    grade asks no more (open_on), so a net with a pad elsewhere left the step open, and the chain's route step had to find that pad a way among all other nets, round lanes it may not move.
+    Once a group's lanes and ties stand on STEP_OUT (its summary SJ; BOARD the board the group came in with) such a net gets the way it has in the plan of ALL nets, the chain's route step's own
+    (plan_boxed_start's `lay`): laid by themselves, four lines to connectors across the board stood in the way of fifty others, 61 vias for 17. One the plan has no whole route for is given to route.py by
+    itself as the board stands (route_alone), at the sizes the group stands at and, where it cannot join it otherwise, its own last rungs: of what it lays only the ways from such pads to the rest
+    of their nets are taken (pad_join). No lane
+    changes. KEPT where the board grades no worse (board_grade: nets open, violations, balls walled in; what a way shuts in is asked for with it, and laid too), else each net's by
+    itself, those of the most pads last. Returns (OUT, its summary's path, its summary with `other_pads` {asked, joined, left: {pad: why}, tracks, vias, secs}); as they came where every pad is joined"""
+    import field_ties
+    from coherent_nets import net_keys
+    from copy_board import copy_board
+    from net_rescue import _net_component_info
+    t0, g0 = time.time(), sj['grade']
+    bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in sj.get('buses') or ()]
+    router = [(b_['src'], b_['dest'].split('+'), b_['nets']) for b_ in (sj.get('router') or {}).get('buses') or ()]
+    rules0, sizes_ = _standing_sizes(board, sj, sizes)
+    pcb = parse_kicad_pcb_quiet(step_out)
+    keys = net_keys(pcb)
+    its, parts = {n_ for _s, _d, ns_ in (*bus, *router) for n_ in ns_}, {r_ for s_, ds_, _n in (*bus, *router) for r_ in (s_, *ds_)}
+    poured = {z_.net_id for z_ in pcb.zones or () if z_.net_id}
+
+    def apart(p_):
+        """{net (the whole route's name): the pads that hang on none of its largest piece} of the group's nets on the board P_"""
+        out = {}
+        for i_, n_ in p_.nets.items():
+            if keys.get(n_.name, n_.name) not in its and n_.name not in its or i_ in poured or len(n_.pads) < 2:
+                continue
+            with contextlib.redirect_stdout(io.StringIO()):
+                of = _net_component_info(p_, i_)[2]
+            # (of two alike the one on the buses' parts is the net)
+            most = max(of, key=lambda c: (len(of[c]), any(q.component_ref in parts for q in of[c]), -c), default=None)
+            off = [q for c, ps in of.items() if c != most for q in ps]
+            if off:
+                out[keys.get(n_.name, n_.name)] = off
+        return out
+    todo = apart(pcb)
+    if not todo:
+        return step_out, step_json, sj
+    stem = step_out[:-len('.kicad_pcb')]
+    work = os.path.join(os.path.dirname(step_out), 'others')
+    os.makedirs(work, exist_ok=True)
+    rank = lambda g_: (len(g_['open']) + len((g_.get('router') or {}).get('open') or ()),       # noqa: E731
+                       math.inf if g_['drc']['n'] is None else g_['drc']['n'], len(g_['walled']['walled']))
+    args, tried = router_args(pcb, sizes_), [0]
+
+    def pads_of(p_, ks):
+        """{net: its pads} of the pads KS ['REF.PAD'] of the board P_"""
+        out = {}
+        for k_ in ks:
+            ref, _dot, num = k_.partition('.')
+            q = next((q for q in p_.footprints[ref].pads if str(q.pad_number) == num and q.net_id), None) if ref in p_.footprints else None
+            if q is not None:
+                out.setdefault(keys.get(q.net_name, q.net_name), []).append(q)
+        return out
+
+    def as_planned(cur, nets):
+        """(the board `cur` with the routes of `nets` in the plan of all its nets laid, {net: (tracks, vias)} of them): those with a whole route there"""
+        whole = {keys.get(n_.name, n_.name): (n_.name, i_) for i_, n_ in pcb.nets.items() if keys.get(n_.name, n_.name) in nets}
+        ask = plan_boxed_start(cur, pads=True, lay=[n_ for n_, _i in whole.values()])
+        ask()
+        got, out = ask.copper(), {}
+        for n, (nm, i_) in sorted(whole.items()):
+            if nm in got:
+                out[n] = tuple([dict(o, net_id=i_, **({'start': tuple(o['start']), 'end': tuple(o['end'])} if 'start' in o else {})) for o in got[nm][k_]] for k_ in ('tracks', 'vias'))
+        if not out:
+            return cur, out
+        to = os.path.join(work, f'{tried[0]}_plan.kicad_pcb')
+        with contextlib.redirect_stdout(io.StringIO()):
+            copy_board(cur, to)
+        field_ties.relay(to, [t for its_, _v in out.values() for t in its_], [v for _t, its_ in out.values() for v in its_])
+        return to, out
+
+    def joined(cur, nets, g_, plan=True):
+        """the board `cur` (its grade `g_`) with the pads of `nets` joined, as the plan of all nets has it or else as route.py joins them: (board, grade, {pad: why not}, tracks, vias); None as
+        grade: it grades worse. What their ways shut in is asked for WITH them on `cur`, so that the router's plan has a way for each, and laid with them"""
+        name, ask = lambda q: f'{q.component_ref}.{q.pad_number}', dict(nets)                   # noqa: E731
+        for _lap in range(TIE_LAPS):
+            tried[0] += 1
+            to, nxt = (os.path.join(work, f'{tried[0]}_{q}.kicad_pcb') for q in ('route', 'joined'))
+            on, had = as_planned(cur, ask) if plan and not _lap else (cur, {})
+            tr, vs, no, rest = [t for its_, _v in had.values() for t in its_], [v for _t, its_ in had.values() for v in its_], {}, {n: qs for n, qs in ask.items() if n not in had}
+            pb, why = parse_kicad_pcb_quiet(on), route_alone(on, to, sorted(rest), keys, args) if rest else None
+            pt = parse_kicad_pcb_quiet(to) if rest and not why else None
+            for q in (q for n in sorted(rest) for q in rest[n]):
+                got = None if why else pad_join(pb, pt, q.component_ref, q.pad_number)
+                if got is None:
+                    no[name(q)] = why or 'route.py finds it no way as the board stands'
+                    continue
+                tr, vs = tr + [t for t in got[0] if t not in tr], vs + [v for v in got[1] if v not in vs]
+            if not (tr or vs):
+                return cur, g_, no, [], []
+            with contextlib.redirect_stdout(io.StringIO()):
+                copy_board(cur, nxt)
+            field_ties.relay(nxt, tr, vs)
+            field_ties.floors_to_drawn(nxt, tr, vs)
+            g = board_grade(board, nxt, bus, work, log=lambda *a_: None, tag=f'others{tried[0]}', field=sj.get('field'), router=router)
+            shut = {n: [q for q in qs if name(q) not in {name(o) for o in ask.get(n, ())}] for n, qs in pads_of(pb, set(g['walled']['walled']) - set(g_['walled']['walled'])).items()}
+            if rank(g)[:2] <= rank(g_)[:2] and len(g['walled']['walled']) <= len(g_['walled']['walled']) and not shut:
+                return nxt, g, no, tr, vs
+            if rank(g)[:2] > rank(g_)[:2] or not any(shut.values()):
+                break
+            ask = {n: [*ask.get(n, ()), *shut.get(n, ())] for n in {*ask, *shut}}
+        return cur, None, no, [], []
+    bus_events.doing('the other pads of the buses\' nets')
+    cur, g_now, no, tracks, vias = joined(step_out, todo, g0)
+    if g_now is None:
+        # (their ways taken together shut something in, or come too near: each net's by itself)
+        cur, g_now, no, tracks, vias = step_out, g0, {}, [], []
+        for n in sorted(todo, key=lambda n: (len(todo[n]), n)):
+            to, g, no_, tr, vs = joined(cur, {n: todo[n]}, g_now, plan=False)
+            if g is None:
+                no.update({f'{q.component_ref}.{q.pad_number}': 'the board grades worse with its way' for q in todo[n]})
+                continue
+            cur, g_now, tracks, vias = to, g, tracks + tr, vias + vs
+            no.update(no_)
+    left = apart(parse_kicad_pcb_quiet(cur)) if tracks or vias else todo
+    asked = {n: [f'{q.component_ref}.{q.pad_number}' for q in qs] for n, qs in sorted(todo.items())}
+    rec = dict(asked=asked, joined=sorted(set(todo) - set(left)), left={k: v for k, v in sorted(no.items())}, tracks=len(tracks), vias=len(vias), secs=round(time.time() - t0, 1))
+    log(f'route_bus: {sum(map(len, asked.values()))} pad(s) of {len(asked)} net(s) of the buses on parts of none, joined: {", ".join(rec["joined"]) or "none"} '
+        f'-- {len(tracks)} tracks, {len(vias)} vias' + ('; left: ' + ', '.join(f'{k} ({v})' for k, v in rec['left'].items()) if left else '')
+        + f'; the board grades {rank(g_now)} (nets open, violations, walled) ({rec["secs"]:.0f} s)')
+    if not (tracks or vias):
+        return step_out, step_json, dict(sj, other_pads=rec)
+    out_b, js_new = stem + '.others.kicad_pcb', stem + '.others.summary.json'
+    with contextlib.redirect_stdout(io.StringIO()):
+        copy_board(cur, out_b)
+    sj_new = dict(sj, grade=g_now, other_pads=rec)
+    with open(js_new, 'w', encoding='utf-8') as f:
+        json.dump(sj_new, f, indent=1)
+    return out_b, js_new, sj_new
+
+
 def router_round_key(grade, boxed=()):
     """A ROUTER ROUND'S KEY, the less the better: (the nets it leaves open -- the buses' and the router buses' -- AND
     THE NETS ITS ROUTES LEFT NO WAY, its violations, its balls walled in). `grade` the round's board_grade, `boxed`
@@ -3627,7 +3772,7 @@ def pad_join(base, routed, ref, num):
     nid = pad.net_id
 
     def piece(tr, vs):
-        """(the pads joined to `pad` on `base` with the tracks `tr` and vias `vs`, the most in any piece, its points)"""
+        """(the pads joined to `pad` on `base` with the tracks `tr` and vias `vs`, the most in any piece, its points, how many pieces have so many)"""
         b = copy.copy(base)
         b.segments = list(base.segments) + [Segment(*t['start'], *t['end'], t['width'], t['layer'], nid) for t in tr]
         b.vias = list(base.vias) + [Via(v['x'], v['y'], v['size'], v['drill'], list(v['layers']), nid) for v in vs]
@@ -3635,10 +3780,11 @@ def pad_join(base, routed, ref, num):
             _n, pts, of = _net_component_info(b, nid)
         me = next((c for c, ps in of.items() if any(p.component_ref == ref and str(p.pad_number) == str(num)
                                                     for p in ps)), None)
-        return len(of.get(me) or ()), max((len(ps) for ps in of.values()), default=0), pts.get(me) or []
-    had, most, pts = piece([], [])
+        many = [len(ps) for ps in of.values()]
+        return len(of.get(me) or ()), max(many, default=0), pts.get(me) or [], many.count(max(many, default=0))
+    had, most, pts, alike = piece([], [])
     joined = lambda got: got[0] > 1 and got[0] == got[1] and got[0] > had      # noqa: E731
-    if had > 1 and had == most:
+    if had > 1 and had == most and alike == 1:
         return [], []
     w = way_record(base, routed, pad.net_name)
     if w:           # (the net's number as `base`, whose copper it becomes, has it)
