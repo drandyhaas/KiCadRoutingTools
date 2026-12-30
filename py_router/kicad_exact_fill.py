@@ -971,8 +971,8 @@ def point_in_poly(x: float, y: float,
     return inside
 
 
-# Elements per (points x edges) temporary in points_in_poly: 8 MB per float64
-# array, however large the island or the batch.
+# The most (edge, point) pairs points_in_poly works out at once: 8 MB per
+# float64 array, however large the island or the batch.
 _PIP_CHUNK_ELEMS = 1 << 20
 
 
@@ -981,10 +981,11 @@ def points_in_poly(xs, ys, poly: List[Tuple[float, float]]):
     k equal to point_in_poly(xs[k], ys[k], poly) bit for bit (same float64
     operations in the same order, `<` on the boundary as there).
 
-    A point below every vertex or at/above every vertex crosses no edge, so
-    only the points inside the poly's y-span are evaluated (all of them when
-    a vertex is NaN), in chunks of _PIP_CHUNK_ELEMS elements so peak memory
-    stays bounded."""
+    An edge is crossed by the points between the heights of its two ends
+    alone, the lower one's among them: with the points in the order of their
+    height those stand side by side, and only they are worked out, a hundredth
+    of all pairs on a pour of fifty thousand corners. In chunks of about
+    _PIP_CHUNK_ELEMS pairs, so peak memory stays bounded."""
     import numpy as np
     X = np.asarray(xs, dtype=float).reshape(-1)
     Y = np.asarray(ys, dtype=float).reshape(-1)
@@ -994,22 +995,25 @@ def points_in_poly(xs, ys, poly: List[Tuple[float, float]]):
     pv = np.asarray(poly, dtype=float).reshape(-1, 2)
     x1, y1 = pv[:, 0], pv[:, 1]
     x2, y2 = np.roll(x1, -1), np.roll(y1, -1)
-    dx, dy = x2 - x1, y2 - y1
     if np.isnan(y1).any():
-        cand = np.arange(X.size)
-    else:
-        cand = np.nonzero((Y >= y1.min()) & (Y < y1.max()))[0]
-    if cand.size == 0:
-        return out
-    step = max(1, _PIP_CHUNK_ELEMS // len(pv))
-    with np.errstate(divide='ignore', invalid='ignore'):
-        for lo in range(0, cand.size, step):
-            idx = cand[lo:lo + step]
-            yc = Y[idx][:, None]
-            # xc is read only where the edge straddles yc, so dy != 0 there.
-            xc = x1 + (yc - y1) * dx / dy
-            cross = ((y1 > yc) != (y2 > yc)) & (X[idx][:, None] < xc)
-            out[idx] = (np.count_nonzero(cross, axis=1) & 1) == 1
+        # (NaN > y is false: an edge from there to a point above y crosses it)
+        return np.array([point_in_poly(x, y, poly) for x, y in zip(X.tolist(), Y.tolist())], dtype=bool)
+    order = np.argsort(Y, kind='stable')            # (NaN last, on no edge)
+    X, Y = X[order], Y[order]
+    first, last = (np.searchsorted(Y, f(y1, y2), 'left') for f in (np.minimum, np.maximum))
+    on = np.nonzero(last > first)[0]
+    first, many = first[on], (last - first)[on]
+    x1, y1, dx, dy = x1[on], y1[on], (x2 - x1)[on], (y2 - y1)[on]
+    ends, turns, lo = np.cumsum(many), np.zeros(X.size, dtype=np.int64), 0
+    while lo < len(on):
+        hi = max(lo + 1, int(np.searchsorted(ends, (ends[lo - 1] if lo else 0) + _PIP_CHUNK_ELEMS, 'right')))
+        n = many[lo:hi]
+        e = np.repeat(np.arange(lo, hi), n)
+        k = np.arange(len(e)) - np.repeat(np.cumsum(n) - n, n) + first[e]
+        xc = x1[e] + (Y[k] - y1[e]) * dx[e] / dy[e]
+        turns += np.bincount(k[X[k] < xc], minlength=X.size)
+        lo = hi
+    out[order] = (turns & 1) == 1
     return out
 
 
@@ -1063,7 +1067,8 @@ def abutting_islands(islands):
 
 
 def exact_clusters(pcb_data, net_id: int, islands,
-                   tolerance: float = 0.06, held: dict = None):
+                   tolerance: float = 0.06, held: dict = None,
+                   points: bool = True):
     """Deterministic KiCad-truth connectivity clusters for one net.
 
     THE ORACLE REPLACEMENT (#490): kicad-cli DRC's connectivity is
@@ -1088,7 +1093,8 @@ def exact_clusters(pcb_data, net_id: int, islands,
 
     `held`: a caller's dict that asks the same net over the same `islands` with
     other tracks again: what of the answer no track is part of (which islands
-    touch, which of them each pad stands on) is kept in it.
+    touch, which of them each pad stands on) is kept in it. POINTS: whether
+    the samples of the islands' edges are wanted, a fifth of the work.
 
     Returns clusters largest-first, each
       {'islands': [idx...], 'pads': [Pad...], 'points': [(x, y, layer)...],
@@ -1174,31 +1180,23 @@ def exact_clusters(pcb_data, net_id: int, islands,
     for ii, (layer, poly) in enumerate(islands):
         inode = ('i', ii)
         parent.setdefault(inode, inode)
-        lidx, vidx = segs_by_layer.get(layer, []), vias_by_layer[layer]
         if layer not in layer_pts:
-            pts = ([(segs[i].start_x, segs[i].start_y) for i in lidx]
-                   + [(segs[i].end_x, segs[i].end_y) for i in lidx]
-                   + [(vias[j].x, vias[j].y) for j in vidx])
-            layer_pts[layer] = (_np.array([p[0] for p in pts], dtype=float),
-                                _np.array([p[1] for p in pts], dtype=float))
-        if not layer_pts[layer][0].size:
+            its = ([(comp_of_seg[i], segs[i].start_x, segs[i].start_y, segs[i].end_x, segs[i].end_y, segs[i].width) for i in segs_by_layer.get(layer, [])]
+                   + [(comp_of_via[j], vias[j].x, vias[j].y, vias[j].x, vias[j].y, vias[j].size) for j in vias_by_layer[layer]])
+            at = _np.array([c[1:] for c in its], dtype=float).reshape(-1, 5)
+            r = (at[:, 4] / 2.0 - 1e-6)[:, None]
+            layer_pts[layer] = its, at, _np.minimum(at[:, :2], at[:, 2:4]) - r, _np.maximum(at[:, :2], at[:, 2:4]) + r
+        its, at, lo, hi = layer_pts[layer]
+        if not its:
             continue
-        ins = points_in_poly(*layer_pts[layer], poly).tolist()
-        n = len(lidx)
-        beside = []
-        for k, i in enumerate(lidx):
-            if ins[k] or ins[n + k]:
-                union(inode, ('c', comp_of_seg[i]))
-            else:
-                s = segs[i]
-                beside.append((comp_of_seg[i], s.start_x, s.start_y, s.end_x, s.end_y, s.width))
-        for k, j in enumerate(vidx):
-            v = vias[j]
-            if ins[2 * n + k]:
-                union(inode, ('c', comp_of_via[j]))
-            else:
-                beside.append((comp_of_via[j], v.x, v.y, v.x, v.y, v.size))
-        for c, *track in beside:
+        ins = points_in_poly(_np.concatenate([at[:, 0], at[:, 2]]), _np.concatenate([at[:, 1], at[:, 3]]), poly)
+        ins = ins[:len(its)] | ins[len(its):]
+        for k in _np.nonzero(ins)[0].tolist():
+            union(inode, ('c', its[k][0]))
+        # (only what comes near its box can touch it)
+        q = _np.asarray(poly, float)[:, :2]
+        for k in _np.nonzero(~ins & (hi >= q.min(axis=0)).all(axis=1) & (lo <= q.max(axis=0)).all(axis=1))[0].tolist():
+            c, *track = its[k]
             if find(('c', c)) != find(inode) and _island_touches_track(ii, *track):
                 union(inode, ('c', c))
     held = {} if held is None else held
@@ -1266,10 +1264,10 @@ def exact_clusters(pcb_data, net_id: int, islands,
 
     # Pads <-> copper (`_pad_roots`) and pads <-> islands (containment on a
     # shared layer / plated barrel).
-    _boxes = [(min(q[0] for q in poly), min(q[1] for q in poly),
-               max(q[0] for q in poly), max(q[1] for q in poly))
-              for _l, poly in islands]
-    for p in pads:
+    _boxes = _np.array([(*_np.min(poly, axis=0)[:2], *_np.max(poly, axis=0)[:2])
+                        for _l, poly in islands], dtype=float).reshape(-1, 4)
+    _middle = None                 # (which of the pads' middles each island holds)
+    for p_n, p in enumerate(pads):
         pnode = ('p', id(p))
         parent.setdefault(pnode, pnode)
         _th = pad_is_plated_through(p)
@@ -1291,13 +1289,14 @@ def exact_clusters(pcb_data, net_id: int, islands,
         # pad <-> island).
         if ('on', id(p)) not in held:
             _pr = max(p.size_x, p.size_y) / 2.0 + tolerance
+            if _middle is None:
+                _middle = [points_in_poly([q.global_x for q in pads], [q.global_y for q in pads], poly) for _l, poly in islands]
+            _by = _np.nonzero((_boxes[:, 0] - _pr <= p.global_x) & (p.global_x <= _boxes[:, 2] + _pr)
+                              & (_boxes[:, 1] - _pr <= p.global_y) & (p.global_y <= _boxes[:, 3] + _pr))[0].tolist()
             held['on', id(p)] = [
-                ii for ii, (layer, poly) in enumerate(islands)
-                if (_th or '*.Cu' in p.layers or layer in p.layers)
-                and _boxes[ii][0] - _pr <= p.global_x <= _boxes[ii][2] + _pr
-                and _boxes[ii][1] - _pr <= p.global_y <= _boxes[ii][3] + _pr
-                and (point_in_poly(p.global_x, p.global_y, poly)
-                     or _island_touches_pad(ii, p, _pr))]
+                ii for ii in _by
+                if (_th or '*.Cu' in p.layers or islands[ii][0] in p.layers)
+                and (_middle[ii][p_n] or _island_touches_pad(ii, p, _pr))]
         for ii in held['on', id(p)]:
             union(pnode, ('i', ii))
 
@@ -1351,7 +1350,7 @@ def exact_clusters(pcb_data, net_id: int, islands,
         c = bucket(find(('i', ii)))
         c['islands'].append(ii)
         c['points'].extend((x, y, layer)
-                           for x, y in sample_poly_edges(poly, cap=800))
+                           for x, y in (sample_poly_edges(poly, cap=800) if points else ()))
     for p in pads:
         c = bucket(find(('p', id(p))))
         c['pads'].append(p)
