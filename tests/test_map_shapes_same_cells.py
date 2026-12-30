@@ -29,9 +29,9 @@ import numpy as np                                                              
 import obstacle_map as OM                                                                       # noqa: E402
 from grid_router import GridObstacleMap                                                         # noqa: E402
 from kicad_parser import parse_kicad_pcb                                                        # noqa: E402
-from obstacle_cache import _CellCollector                                                       # noqa: E402
+from obstacle_cache import _CellCollector, _Columns                                                       # noqa: E402
 from routing_config import GridRouteConfig                                                      # noqa: E402
-from routing_utils import columns_of, pad_blocked_cells_array, pad_shape, ring_shape, segment_blocked_cells_array    # noqa: E402
+from routing_utils import cells_of as cells_in, columns_of, pad_blocked_cells_array, pad_shape, ring_shape, segment_blocked_cells_array    # noqa: E402
 
 BAD, N = [], [0]
 
@@ -138,12 +138,13 @@ def main():
             wrong.append(name)
     check(f'4. {len(asks)} maps of a board are those stamped cell by cell', not wrong and stamped[0] > 1000, wrong or f'{stamped[0]} stamps')
     holes = [(rnd.uniform(-5, 5), rnd.uniform(-5, 5), rnd.choice((0.3, 0.8, 1.0))) for _ in range(40)]
-    counts, kept, again = GridObstacleMap(2), [], GridObstacleMap(2)
+    counts, kept, again = GridObstacleMap(2), _Columns(3), GridObstacleMap(2)
     OM.block_via_cells_near_drills(counts, holes, 0.3, 0.25, 0.05)
-    OM.block_via_cells_near_drills(_CellCollector([], kept), holes, 0.3, 0.25, 0.05)
-    again.add_blocked_vias_batch(np.concatenate(kept))
-    check('5. the holes\' cells kept for a net\'s cache are those the map counts', len(kept[0]) > 1000 and again.content_digest() == counts.content_digest(),
-          sum(map(len, kept)))
+    OM.block_via_cells_near_drills(_CellCollector(_Columns(4), kept), holes, 0.3, 0.25, 0.05)
+    kept = cells_in(kept.joined())
+    again.add_blocked_vias_batch(kept)
+    check('5. the holes\' cells kept for a net\'s cache are those the map counts', len(kept) > 1000 and all(counts.is_via_blocked(*c) for c in kept.tolist())
+          and again.dynamic_refcount_stats()[3] == counts.dynamic_refcount_stats()[3] == len(kept), (len(kept), counts.dynamic_refcount_stats()))
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 

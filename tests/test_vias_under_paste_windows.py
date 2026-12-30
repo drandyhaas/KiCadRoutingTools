@@ -48,7 +48,7 @@ def board(layers=None, net=None):
 
 
 def main():
-    from obstacle_cache import _collect_pad_obstacles
+    from obstacle_cache import _Columns, _collect_pad_obstacles
     from obstacle_map import GridObstacleMap, _add_pad_obstacle
     from routing_config import GridCoord, GridRouteConfig
     d = tempfile.mkdtemp(prefix='paste_windows_')
@@ -67,7 +67,7 @@ def main():
         chip, of = pcb.footprints['U1'].pads, {'F.Cu': 0, 'B.Cu': 1}
         got = {}
         for what, pad in (('window', next(p for p in chip if not p.net_id)), ('copper', next(p for p in chip if p.pad_number == '2'))):
-            m, cells, vias_ = GridObstacleMap(2), [], []
+            m, cells, vias_ = GridObstacleMap(2), _Columns(4), _Columns(3)
             with contextlib.redirect_stdout(io.StringIO()):
                 _add_pad_obstacle(m, pad, co, of, c)
                 _collect_pad_obstacles(pad, co, of, c, 0.0, cells, vias_)

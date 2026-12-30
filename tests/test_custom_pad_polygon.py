@@ -31,7 +31,8 @@ from kicad_parser import _custom_pad_global_polygons, parse_kicad_pcb, Pad
 from check_drc import _point_to_polys_distance, _segment_to_polys_distance, point_to_pad_distance
 from routing_config import GridRouteConfig, GridCoord
 from obstacle_map import GridObstacleMap, _add_pad_obstacle
-from obstacle_cache import _collect_pad_obstacles
+from obstacle_cache import _Columns, _collect_pad_obstacles
+from routing_utils import cells_of
 import numpy as np
 
 
@@ -122,10 +123,10 @@ def run():
     check("obstacle(bbox control): notch channel BLOCKED", obs_bbox.is_blocked(sgx, sgy, 0))
 
     # per-net cache path (what the routing loop actually uses)
-    bc, bv = [], []
+    bc, bv = _Columns(4), _Columns(3)
     _collect_pad_obstacles(_make_pad(polys), coord, lm, cfg, 0.0, bc, bv)
     blocked = set()
-    for arr in bc:
+    for arr in map(cells_of, bc):
         for row in arr:
             blocked.add((int(row[0]), int(row[1]), int(row[2])))
     check("cache(polygon): solid body blocked", (bgx, bgy, 0) in blocked)
