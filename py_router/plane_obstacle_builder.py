@@ -619,6 +619,8 @@ def _add_pad_via_obstacle(obstacles: GridObstacleMap, pad: Pad,
         from obstacle_map import _via_hole_copper_floor
         clearance = max(config.pad_override_clearance(clearance, pad),
                         _via_hole_copper_floor(config))
+        # (and what a rule of the board's file asks from the via's hole to the pad, or from the pad's to the via, #1853)
+        clearance += config.via_hole_extra(clearance, pad=pad)
     margin = step_reach(config.via_size / 2 + clearance, config.grid_step)
     if getattr(pad, 'polygons', None):
         _block_custom_pad_vias(obstacles, pad, coord, margin)

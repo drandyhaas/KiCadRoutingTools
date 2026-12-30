@@ -9,7 +9,8 @@ The grid of --stitch-vias (route_planes) and the ties of the finished board (gro
   3. both steps ask it, and lay nothing where it says no;
   4. a via taken counts for a net that asks for the first time after it as for one that asked before, and at the distance the two nets' classes ask;
   5. a hole as far from another net's copper as the board has holes stand: by the narrower of the two rings in question, neighbour by neighbour; of a board
-     that keeps no such distance, none; and KiCad's 0.25 mm where the project says nothing;
+     that keeps no such distance, none; and KiCad's 0.25 mm where the project says nothing. And as far as a rule of the board's file asks of a via's hole,
+     from a pad as from a track;
   6. two vias that go together part a pour or not as one: where the second would, the first does not count either;
   7. nobody else has a map of places of its own: the last vias, the patches, the wide tracks' vias and the return vias ask this class, and the last steps take
      their rules from finish_rules alone;
@@ -154,6 +155,15 @@ def main():
         ok('0.4: the hole of the via with the wide ring too, by the other\'s narrow one', as_far(0.4, (0.65, 0.8, 0.95)), nearest)
         ok('none where the board declares 0; KiCad\'s own 0.25 where it says nothing', as_far(0, (0.48, 0.63, 0.78)) and nearest[None, 0.5] == nearest[0.25, 0.5], nearest)
         ok('a via with a ring of 0.25 keeps the clearance alone, but beside the one whose own ring is thin', as_far(0.25, (0.63, 0.8, 0.93), 0.8), nearest[0.25, 0.8])
+        ruled = board(td, 'ruled', GROUND + [track(10, 30, 50, 30, 'SIG', width=0.2)])
+        with open(ruled[:-len('.kicad_pcb')] + '.kicad_dru', 'w', encoding='utf-8') as f:
+            f.write('(version 1)\n(rule "far" (constraint hole_clearance (min 0.4mm)) (condition "A.Type == \'Via\' && A.Net != B.Net"))\n')
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse(ruled)
+            gnd = next(i for i, n in pcb.nets.items() if n.name == 'GND')
+            places = via_places.ViaPlaces.of_board(pcb, ruled, 0.5, 0.3, 0.01)
+            off = [round(min(k for k in range(200) if places.open(gnd, *at(k * 0.01))) * 0.01, 2) for at in (lambda s: (30.0, round(30.1 + s, 2)), lambda s: (round(2.3 + s, 2), 23.0))]
+        ok('a rule that asks 0.4 mm of a via\'s hole: 0.15 + 0.4 from the edge of a track, and of a pad', all(-1e-9 <= got - 0.55 <= 0.0101 for got in off), off)
         print('6. two that go together')
         # (a supply 2 mm wide on an inner layer from pad to pad: a via leaves it a way on its other side, one from each side does not)
         rail = [pour('+5V', 'In1.Cu', (10, 20, 50, 22))] + [part(f'C{k}', x, 21, [pad(1, 0, 0, '+5V', (0.4, 0.4)).replace('"F.Cu" "F.Mask" "F.Paste"', '"In1.Cu"')]) for k, x in enumerate((11, 49))]
