@@ -509,7 +509,7 @@ pub struct GridObstacleMap {
     /// existing single-rung callers behave identically.
     pub blocked_vias_rungs: Vec<CountGrid>,
     /// Stub proximity costs: (gx, gy) -> cost
-    pub stub_proximity: FxHashMap<u64, i32>,
+    pub stub_proximity: ProxGrid,
     /// Layer-specific proximity costs (for track proximity on same layer)
     pub layer_proximity_costs: Vec<ProxGrid>,
     /// WHERE A PRICED LAYER'S PRICE IS PAID (route.py's pour price): a layer -> a cell -> what a step into it costs
@@ -557,7 +557,7 @@ impl GridObstacleMap {
             static_via_bitmap: Arc::new(BlockedBitmap::new(1)),
             blocked_vias: CountGrid::default(),
             blocked_vias_rungs: Vec::new(),
-            stub_proximity: FxHashMap::default(),
+            stub_proximity: ProxGrid::default(),
             layer_proximity_costs: (0..num_layers).map(|_| ProxGrid::default()).collect(),
             layer_region_costs: (0..num_layers).map(|_| ProxGrid::default()).collect(),
             num_layers,
@@ -1176,7 +1176,7 @@ impl GridObstacleMap {
                                     ((c as u32 as u64) << 32) | (d as u32 as u64)));
         }
         h = h.wrapping_add(item(8, self.bga_proximity_radius as u32 as u64, self.num_layers as u64));
-        for (&k, &v) in self.stub_proximity.iter() { h = h.wrapping_add(item(9, k, v as u32 as u64)); }
+        self.stub_proximity.for_each(|k, v| h = h.wrapping_add(item(9, k, v as u32 as u64)));
         for (layer, m) in self.layer_proximity_costs.iter().enumerate() {
             m.for_each(|k, v| { h = h.wrapping_add(item(10 + (layer as u64) * 16, k, v as u32 as u64)); });
         }
@@ -1217,17 +1217,20 @@ impl GridObstacleMap {
 
     /// Set stub proximity cost
     pub fn set_stub_proximity(&mut self, gx: i32, gy: i32, cost: i32) {
-        let key = pack_xy(gx, gy);
-        let existing = self.stub_proximity.get(&key).copied().unwrap_or(0);
-        if cost > existing {
-            self.stub_proximity.insert(key, cost);
+        if cost > 0 {
+            self.stub_proximity.set_max(gx, gy, cost);
         }
     }
 
     /// set_stub_proximity of every row (gx, gy, cost)
     pub fn set_stub_proximity_batch(&mut self, costs: PyReadonlyArray2<i32>) {
         let arr = costs.as_array();
-        self.stub_proximity.reserve(arr.nrows());
+        // (their box first: the grid grows once)
+        let priced = arr.rows().into_iter().filter(|r| r[2] > 0);
+        let b = priced.fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |b, r| (b.0.min(r[0]), b.1.min(r[1]), b.2.max(r[0]), b.3.max(r[1])));
+        if b.0 <= b.2 {
+            self.stub_proximity.reserve_cells(b.0, b.1, b.2, b.3);
+        }
         for row in arr.rows() {
             self.set_stub_proximity(row[0], row[1], row[2]);
         }
@@ -1259,11 +1262,7 @@ impl GridObstacleMap {
                         let proximity = 1.0 - (dist / radius_f);
                         let cost = (proximity * max_cost as f32) as i32;
 
-                        let key = pack_xy(gcx + dx, gcy + dy);
-                        let existing = self.stub_proximity.get(&key).copied().unwrap_or(0);
-                        if cost > existing {
-                            self.stub_proximity.insert(key, cost);
-                        }
+                        self.set_stub_proximity(gcx + dx, gcy + dy, cost);
                     }
                 }
             }
@@ -1317,19 +1316,11 @@ impl GridObstacleMap {
                 }
             }
             for (key, cost) in field {
-                let entry = self.stub_proximity.entry(key).or_insert(0);
-                let in_max_zone = !rects.is_empty() && {
-                    let (gx, gy) = unpack_xy(key);
-                    rects.iter().any(|&(x0, y0, x1, y1)|
-                        gx >= x0 && gx <= x1 && gy >= y0 && gy <= y1)
-                };
-                if in_max_zone {
-                    if cost > *entry {
-                        *entry = cost;
-                    }
-                } else {
-                    *entry += cost;
-                }
+                let (gx, gy) = unpack_xy(key);
+                let in_max_zone = rects.iter().any(|&(x0, y0, x1, y1)|
+                    gx >= x0 && gx <= x1 && gy >= y0 && gy <= y1);
+                let there = if in_max_zone { 0 } else { self.stub_proximity.get(gx, gy) };
+                self.stub_proximity.set_max(gx, gy, there + cost);
             }
         }
     }
@@ -1573,7 +1564,7 @@ impl GridObstacleMap {
     #[inline]
     pub fn is_in_any_proximity_zone(&self, gx: i32, gy: i32) -> bool {
         // Check stub proximity (has non-zero cost at this position)
-        if self.stub_proximity.get(&pack_xy(gx, gy)).copied().unwrap_or(0) > 0 {
+        if self.stub_proximity.get(gx, gy) > 0 {
             return true;
         }
         // Check BGA proximity
@@ -1584,18 +1575,14 @@ impl GridObstacleMap {
     /// Returns 0 if position is within endpoint_exempt_radius of any endpoint
     #[inline]
     pub fn get_stub_proximity_cost(&self, gx: i32, gy: i32) -> i32 {
-        // Empty map (no proximity set for this search): skip the hash probe.
         if self.stub_proximity.is_empty() {
             return 0;
         }
         // Lookup FIRST, exemption scan only on a nonzero hit (soft-knobs P4:
         // the exempt loop ran per lookup even for cells with no stub cost --
         // and the C5 single-ended exemptions made the list longer).
-        let cost = match self.stub_proximity.get(&pack_xy(gx, gy)) {
-            Some(&c) if c != 0 => c,
-            _ => return 0,
-        };
-        if self.endpoint_exempt_radius > 0 {
+        let cost = self.stub_proximity.get(gx, gy);
+        if cost != 0 && self.endpoint_exempt_radius > 0 {
             let radius_sq = self.endpoint_exempt_radius * self.endpoint_exempt_radius;
             for (ex, ey) in &self.endpoint_exempt_positions {
                 let dx = gx - ex;
@@ -1729,8 +1716,7 @@ impl GridObstacleMap {
         }
 
         // No attraction bonus in stub proximity zones (near unrouted stubs)
-        let key = pack_xy(gx, gy);
-        if self.stub_proximity.contains_key(&key) {
+        if self.stub_proximity.get(gx, gy) != 0 {
             return 0;
         }
 

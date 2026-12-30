@@ -4,7 +4,8 @@
 //! looks a cost up for every neighbour it expands, so each expansion paid a
 //! hash probe. This grid answers the same lookup with a bounds check and two
 //! loads: a dense table over a window of 16 x 16 cell tiles maps each tile to
-//! a lazily allocated block of costs (or NONE).
+//! a lazily allocated block of costs (or NONE), two bytes each while they all
+//! fit in that and four from then on.
 //!
 //! Semantics are exactly the map's: a cell is present iff its cost is
 //! nonzero (only positive costs are ever stored, as a running max from 0),
@@ -32,8 +33,41 @@ const NONE: u32 = u32::MAX;
 const GROW_MARGIN: i32 = 8;
 /// Largest table (tiles): 2^20 tiles = 4 MiB of indices, 16384 x 16384 cells.
 const TABLE_MAX_TILES: i64 = 1 << 20;
-/// Most cost blocks per layer: 2^16 x 1 KiB = 64 MiB.
+/// Most cost blocks per layer: 2^16 x 512 bytes = 32 MiB, 64 where every one
+/// holds a cost past two bytes.
 const TILE_CAP: usize = 1 << 16;
+
+/// The costs of a tile. A copy of the grid shares them: a block is copied when
+/// the one or the other first writes to it.
+#[derive(Clone)]
+enum Block {
+    Short(Arc<[u16; CELLS]>),
+    Long(Arc<[i32; CELLS]>),
+}
+
+impl Block {
+    #[inline]
+    fn at(&self, o: usize) -> i32 {
+        match self {
+            Block::Short(t) => t[o] as i32,
+            Block::Long(t) => t[o],
+        }
+    }
+
+    /// `cost` there, more than what it holds
+    #[inline]
+    fn put(&mut self, o: usize, cost: i32) {
+        match self {
+            Block::Short(t) if cost <= u16::MAX as i32 => Arc::make_mut(t)[o] = cost as u16,
+            Block::Long(t) => Arc::make_mut(t)[o] = cost,
+            Block::Short(t) => {
+                let mut wide: [i32; CELLS] = std::array::from_fn(|k| t[k] as i32);
+                wide[o] = cost;
+                *self = Block::Long(Arc::new(wide));
+            }
+        }
+    }
+}
 
 #[inline]
 fn off(gx: i32, gy: i32) -> usize {
@@ -50,8 +84,7 @@ pub struct ProxGrid {
     table: Vec<u32>,
     /// Allocated cost blocks; the first `used` are live, the rest are a pool
     /// kept zeroed for reuse after `clear`.
-    /// A copy of the grid shares them: each is copied when written to first.
-    tiles: Vec<Arc<[i32; CELLS]>>,
+    tiles: Vec<Block>,
     /// Absolute tile coordinates of each live block.
     keys: Vec<(i32, i32)>,
     used: usize,
@@ -110,7 +143,7 @@ impl ProxGrid {
         if let Some(s) = self.slot(gx >> SHIFT, gy >> SHIFT) {
             let i = self.table[s];
             if i != NONE {
-                return self.tiles[i as usize][off(gx, gy)];
+                return self.tiles[i as usize].at(off(gx, gy));
             }
         }
         if self.overflow.is_empty() {
@@ -180,7 +213,7 @@ impl ProxGrid {
             return None;
         }
         if self.used == self.tiles.len() {
-            self.tiles.push(Arc::new([0; CELLS]));
+            self.tiles.push(Block::Short(Arc::new([0; CELLS])));
         }
         self.keys.truncate(self.used);
         self.keys.push((tx, ty));
@@ -195,11 +228,12 @@ impl ProxGrid {
         debug_assert!(cost > 0);
         match self.block_for(gx, gy) {
             Some(b) => {
-                let c = &mut Arc::make_mut(&mut self.tiles[b])[off(gx, gy)];
-                if *c == 0 {
-                    self.len += 1;
+                let (t, o) = (&mut self.tiles[b], off(gx, gy));
+                let was = t.at(o);
+                if was < cost {
+                    self.len += (was == 0) as usize;
+                    t.put(o, cost);
                 }
-                *c = (*c).max(cost);
             }
             None => {
                 let e = self.overflow.entry(pack_xy(gx, gy)).or_insert(0);
@@ -216,19 +250,25 @@ impl ProxGrid {
         self.reserve(gx_lo >> SHIFT, gy_lo >> SHIFT, gx_hi >> SHIFT, gy_hi >> SHIFT);
     }
 
-    /// Remove every cost. Blocks are zeroed and kept for reuse; the table
-    /// keeps its window.
+    /// Remove every cost. Blocks that no copy shares are zeroed and kept for
+    /// reuse; the table keeps its window.
     pub fn clear(&mut self) {
         for i in 0..self.used {
             let (tx, ty) = self.keys[i];
             if let Some(s) = self.slot(tx, ty) {
                 self.table[s] = NONE;
             }
-            match Arc::get_mut(&mut self.tiles[i]) {
-                Some(t) => t.fill(0),
-                None => self.tiles[i] = Arc::new([0; CELLS]),
-            }
         }
+        let used = self.used;
+        let mut i = 0;
+        self.tiles.retain_mut(|t| {
+            i += 1;
+            i > used
+                || match t {
+                    Block::Short(t) => Arc::get_mut(t).map(|t| t.fill(0)).is_some(),
+                    Block::Long(_) => false,
+                }
+        });
         self.keys.clear();
         self.used = 0;
         self.overflow.clear();
@@ -253,8 +293,8 @@ impl ProxGrid {
     pub fn for_each(&self, mut f: impl FnMut(u64, i32)) {
         for i in 0..self.used {
             let (tx, ty) = self.keys[i];
-            let t = &self.tiles[i];
-            for (o, &v) in t.iter().enumerate() {
+            for o in 0..CELLS {
+                let v = self.tiles[i].at(o);
                 if v != 0 {
                     let gx = (tx << SHIFT) | (o as i32 & MASK);
                     let gy = (ty << SHIFT) | (o as i32 >> SHIFT);
@@ -270,7 +310,7 @@ impl ProxGrid {
     /// Bytes held (table, blocks incl. pool, overflow estimate).
     pub fn heap_bytes(&self) -> usize {
         self.table.capacity() * 4
-            + self.tiles.len() * CELLS * 4
+            + self.tiles.iter().map(|t| if let Block::Short(_) = t { 2 * CELLS } else { 4 * CELLS }).sum::<usize>()
             + self.keys.capacity() * 8
             + self.overflow.capacity() * 13
     }
@@ -311,7 +351,8 @@ mod tests {
                     x = x.wrapping_mul(1 << 14);
                     y = y.wrapping_add(i32::MIN / 2);
                 }
-                let c = 1 + (lcg(&mut s) % 1000) as i32;
+                // (now and then more than two bytes hold)
+                let c = 1 + (lcg(&mut s) % 1000) as i32 * if lcg(&mut s) % 200 == 0 { 900 } else { 1 };
                 g.set_max(x, y, c);
                 let e = m.entry(pack_xy(x, y)).or_insert(0);
                 *e = (*e).max(c);
@@ -499,12 +540,17 @@ mod tests {
         put(&mut g, &mut m, 2, 2, 55);
         check(&g, &m, &[(1, 1), (2, 2), (i32::MAX, 0)]);
         check(&c, &mc, &[(1, 1), (2, 2), (i32::MAX, 0)]);
-        // clear keeps blocks zeroed: old cells read 0 in the new window use
-        let pool = g.tiles.len();
+        // clear keeps the blocks no copy shares, zeroed: old cells read 0 in the new window use
+        let (pool, all) = (g.tiles.iter().filter(|t| matches!(t, Block::Short(t) if Arc::strong_count(t) == 1)).count(), g.tiles.len());
         g.clear();
         m.clear();
         assert_eq!(g.tiles.len(), pool);
-        assert!(g.tiles.iter().all(|t| t.iter().all(|&v| v == 0)));
+        assert!(pool < all && g.tiles.iter().all(|t| (0..CELLS).all(|o| t.at(o) == 0)));
+        let mut lone = ProxGrid::default();
+        (0..500).for_each(|i| lone.set_max(i * 3, i * 5, 1 + i));
+        let pool = lone.tiles.len();
+        lone.clear();
+        assert!(lone.tiles.len() == pool && pool > 100 && lone.tiles.iter().all(|t| (0..CELLS).all(|o| t.at(o) == 0)));
         put(&mut g, &mut m, 40_000, 40_000, 3);
         let probes: Vec<(i32, i32)> = (0..500).map(|i| (i * 3 - 700, i * 5 - 1200)).collect();
         check(&g, &m, &probes);
