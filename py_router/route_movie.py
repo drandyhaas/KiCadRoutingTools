@@ -205,13 +205,14 @@ def step_changes(live_s, live_v, want_s, want_v):
 
       off     nets that lost copper and got none
       wider   tracks on the line of one that stood there, and wider
+      larger  vias at the place of one that stood there, with a larger ring or hole
       longer  nets with more track between the same ends, partly on the line
               that stood there, no via of them another: drawn out in meanders
       laid    nets that lost none, or have far more now than they had (a net
               routed from its stub, whose end was trimmed)
       again   nets with about as much as before, drawn another way
-      same    the same line cut into other pieces, or narrower, and a via of
-              another size at its place: nothing a viewer would call a change
+      same    the same line cut into other pieces, or narrower, and a smaller via
+              at its place: nothing a viewer would call a change
 
     Every piece that differs is in one."""
     import numpy as np
@@ -226,7 +227,7 @@ def step_changes(live_s, live_v, want_s, want_v):
         return {k: np.array(v, float) for k, v in by.items()}
     nets = {s.net_id for s in gone} | {s.net_id for s in new}
     was, now = rows(live_s.values(), nets), rows(want_s.values(), nets)
-    out = {k: ([], []) for k in ('off', 'same', 'again', 'wider', 'longer', 'laid')}
+    out = {k: ([], []) for k in ('off', 'same', 'again', 'wider', 'larger', 'longer', 'laid')}
     went, came = [], []
     for s in gone:
         far, _w = _covered(s, now.get((s.net_id, s.layer)))
@@ -236,11 +237,11 @@ def step_changes(live_s, live_v, want_s, want_v):
         (came if far > TOL else out['wider'][1] if s.width > w + 1e-3 else out['same'][1]).append(s)
     at = lambda v: (v.net_id, round(v.x, 2), round(v.y, 2))                     # noqa: E731
     gone_v, new_v = [v for k, v in live_v.items() if k not in want_v], [v for k, v in want_v.items() if k not in live_v]
-    g_at, n_at = {at(v) for v in gone_v}, {at(v) for v in new_v}
-    for v in gone_v:
-        (out['same'][0] if at(v) in n_at else went).append(v)
-    for v in new_v:
-        (out['same'][1] if at(v) in g_at else came).append(v)
+    g_at, n_at = {at(v): v for v in gone_v}, {at(v): v for v in new_v}
+    grown = {q for q, v in g_at.items() if q in n_at and (n_at[q].size > v.size + 1e-3 or n_at[q].drill > v.drill + 1e-3)}
+    for its, others, k, rest in ((gone_v, n_at, 0, went), (new_v, g_at, 1, came)):
+        for v in its:
+            (rest if at(v) not in others else out['larger' if at(v) in grown else 'same'][k]).append(v)
 
     def size(items):
         d = collections.defaultdict(float)
@@ -295,7 +296,7 @@ def _n(n, one):
 def change_frames(step, pcb, ch, traced, chunks=CHUNKS):
     """The frames `ch` (`step_changes`) plays in: (caption, what goes, what
     comes, what of either to show: red before it goes, or lit) each -- what
-    was taken off, what was drawn another way, then what was made wider, what
+    was taken off, what was drawn another way, which vias were drawn larger, then what was made wider, what
     was made longer and what was laid, those over a few frames, net by net. A track only cut
     into other pieces changes with the first of them, unsaid. `traced`: the
     step's own events were played before, so this is what its closing passes
@@ -319,6 +320,9 @@ def change_frames(step, pcb, ch, traced, chunks=CHUNKS):
         by = f", {abs(less):.1f} mm {'shorter' if less > 0 else 'longer'}" if abs(less) >= 0.05 else ''
         out.append((f"{step}: drawn again{end}{by}: "
                     f"{names_of(pcb, came)}", went, came, came))
+    went, came = ch['larger']
+    if came:
+        out.append((f"{step}: {_n(len(came), 'via')} drawn larger{end}: {names_of(pcb, came)}", went, came, came))
     for kind, word, most in (('wider', 'made wider', max(1, chunks // 2)), ('longer', 'made longer', chunks), ('laid', 'laid', chunks)):
         by, gone = {}, {}
         for o in ch[kind][1]:

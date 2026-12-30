@@ -466,6 +466,20 @@ def _trace_solve(round_dir, out):
           f'chain: {res["identical"]}')
 
 
+def _prices(c, A, b, bounds, x):
+    """[row]: the shadow price of every rule of a pass's program, min c'x subject to A x <= b, at its answer `x`. Its solver takes the rows as they come to bind and keeps no
+    prices (lp_lazy): they are those of the same program on the rows that bind at the answer, for the others are 0. None where that has no end"""
+    import numpy as np
+    from scipy.optimize import linprog
+    on = np.flatnonzero(A @ x - b > -1e-6)
+    r = linprog(c, A_ub=A.tocsr()[on], b_ub=b[on], bounds=bounds, method='highs')
+    if r.status != 0:
+        return None
+    y = np.zeros(len(b))
+    y[on] = -r.ineqlin.marginals
+    return y
+
+
 def _trace_geo(round_dir, solve_path, flips, gref, out):
     """the round's geometry (whole_geo on its solve and flips) run again under a profile hook: each LP pass's
     matrix, row tags, primal and DUAL (every rule's shadow price), the static sides, and the frame it built"""
@@ -473,7 +487,7 @@ def _trace_geo(round_dir, solve_path, flips, gref, out):
     import filecmp
     import runpy
     import numpy as np
-    passes, sides, duals = [], [], []
+    passes, sides = [], []
     relax, nround = [], {}
 
     def hook(frame, event, arg):
@@ -494,21 +508,10 @@ def _trace_geo(round_dir, solve_path, flips, gref, out):
             return
         if not co.co_filename.endswith('whole_geo.py'):
             return
-        if event == 'call' and co.co_name == 'build_and_solve':
-            g = frame.f_globals
-            if not getattr(g['linprog'], '_observed', False):
-                lp = g['linprog']
-
-                def observed(*a, **k):
-                    r = lp(*a, **k)
-                    duals.append(np.array(r.x) if r.status == 0 else None)
-                    return r
-                observed._observed = True
-                g['linprog'] = observed
-        elif event == 'return' and co.co_name == 'build_and_solve' and arg is not None:
+        if event == 'return' and co.co_name == 'build_and_solve' and arg is not None:
             L = frame.f_locals
-            passes.append(dict(A=L['Aub'], b=np.asarray(L['rhs'], float), tags=list(L['tags']), var=dict(L['var']),
-                               x=np.asarray(L['res'].x), sol=arg, dual=duals[-1] if duals else None))
+            b, x = np.asarray(L['rhs'], float), np.asarray(L['res'].x)
+            passes.append(dict(A=L['Aub'], b=b, tags=list(L['tags']), var=dict(L['var']), x=x, sol=arg, dual=_prices(L['cost'], L['Aub'], b, L['bnd'], x)))
         elif event == 'return' and co.co_name == 'static_sides':
             sides.append(arg)
     GEO = os.path.join(HERE, 'whole_geo.py')

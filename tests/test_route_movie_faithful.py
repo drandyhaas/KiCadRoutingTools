@@ -7,8 +7,8 @@ What a step changed beyond its router events used to be drawn as rips and new co
 only cut its tracks into fewer pieces turned them all red. And an Autorouter run's work folder was played by its files'
 names, the tries it did not keep among them. This pins:
 
-1. step_changes: a track cut into other pieces, or narrower, or a via of another size at its place, is no change; one on
-   the same line and wider is `wider`; a net with about as much copper as before, drawn another way, is `again` (its stairs
+1. step_changes: a track cut into other pieces, or narrower, or a smaller via at its place, is no change; one on
+   the same line and wider is `wider`, a via at its place and larger is `larger`; a net with about as much copper as before, drawn another way, is `again` (its stairs
    taken out too, where a new straight piece lies along most of the old), one that only lost `off`, one that got copper
    `laid`, a trimmed stub's end or not;
 2. change_frames: what goes and what comes over the frames is the whole difference, and only what is new is lit, only
@@ -74,7 +74,8 @@ def kinds(was, now):
 # ---- 1. what a step changed
 check(kinds([S(0, 0, 5, 0), S(5, 0, 10, 0)], [S(0, 0, 10, 0)]) == {'same': (2, 1)}, '1. a track in fewer pieces is the same track')
 check(kinds([S(0, 0, 10, 0, 0.3)], [S(0, 0, 10, 0, 0.2)]) == {'same': (1, 1)}, '1. ...and so is a narrower one')
-check(kinds([V(1, 1, 0.5)], [V(1, 1, 0.4)]) == {'same': (1, 1)}, '1. ...and a via of another size at its place')
+check(kinds([V(1, 1, 0.5)], [V(1, 1, 0.4)]) == {'same': (1, 1)}, '1. ...and a smaller via at its place')
+check(kinds([V(1, 1, 0.4), V(3, 1, 0.4)], [V(1, 1, 0.5), V(5, 1, 0.5)])['larger'] == (1, 1), '1. a larger via at its place is `larger`')
 got = kinds([S(0, 0, 10, 0, 0.2)], [S(0, 0, 4, 0, 0.2), S(4, 0, 10, 0, 0.5)])
 check(got == {'same': (1, 1), 'wider': (0, 1)}, '1. a wider piece on the old line is `wider`, the rest the same', got)
 check(kinds([S(0, 0, 10, 0)], []) == {'off': (1, 0)}, '1. a net that only lost copper: `off`')

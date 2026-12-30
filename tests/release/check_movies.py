@@ -70,6 +70,7 @@ NOT_PICTURED = {
     'lock': 'a track held, or let go: it stands where it stood',
     'fill': "a pour's fill: KiCad's own, made again whenever the board is opened; the film shows its outline",
     'zone settings': 'how a pour is filled (its clearance, its rank): its outline and layer are shown',
+    'how a pin is joined': 'its joint with the pour, solid or by spokes: a part of the fill, which KiCad makes anew',
 }
 
 #: the scene of awx/whole_movie.py that shows each stage the bus step tells of (its events.jsonl; docs/bus-routing.md)
@@ -167,7 +168,8 @@ class Board:
                     ref += '~'
                 at = [float(v) for v in _sub(x, 'at')[1:] if re.match(r'-?[\d.]+$', v)]
                 self.parts[ref] = (round(at[0], 3), round(at[1], 3), round((at[2] if len(at) > 2 else 0.0) % 360, 2), _word(x, 'layer'))
-                self.rest['part ' + ref, _canon(x, ('at', 'layer'))] += 1
+                self.rest['part ' + ref, _canon(x, ('at', 'layer', 'zone_connect'))] += 1
+                self.rest['how a pin is joined', (ref, *(_word(y, 'zone_connect') for y in x if isinstance(y, list) and y and y[0] == 'pad'))] += 1
             elif kind not in ('version', 'generator', 'generator_version'):
                 self.rest[kind, _canon(x)] += 1
 
@@ -449,18 +451,22 @@ def two_buses():
     return space['board']((9, 5))
 
 
-def arrays(names, *parts):
+def arrays(names, *parts, caps=()):
     """a board of 50 x 46 mm with four layers and ball arrays on it, its nets `names`, the last two its supplies: `parts` [(reference, x, y, n: a grid of n x n balls, its nets {(column, row): name})],
-    the supplies in the core of each"""
+    the supplies in the core of each; `caps` [(reference, x, y)]: capacitors between the supplies, on the back"""
     def part(ref, x, y, n, its):
         its = {**{(c, r): names[-1 - (c + r) % 2] for c in (n // 2 - 1, n // 2) for r in (n // 2 - 1, n // 2)}, **its}
         net = lambda q: f'(net {names.index(its[q]) + 1} "{its[q]}")' if q in its else ''                                 # noqa: E731
         return (f'  (footprint "t:{ref}" (layer "F.Cu") (uuid "{ref}-0") (at {x} {y}) (property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS") (uuid "{ref}-1"))'
                 + ''.join(f'\n  (pad "{chr(65 + r)}{c + 1}" smd circle (at {(c - (n - 1) / 2) * 0.8:.3f} {(r - (n - 1) / 2) * 0.8:.3f}) (size 0.4 0.4) (layers "F.Cu") {net((c, r))})'
                           for r in range(n) for c in range(n)) + ')')
+
+    def cap(ref, x, y):
+        return (f'  (footprint "t:C_1206" (layer "B.Cu") (uuid "{ref}-0") (at {x} {y}) (property "Reference" "{ref}" (at 0 0 0) (layer "B.SilkS") (uuid "{ref}-1"))'
+                + ''.join(f'\n  (pad "{k + 1}" smd rect (at {2.4 * k - 1.2:.1f} 0) (size 1.2 1.4) (layers "B.Cu") (net {len(names) - k} "{names[-1 - k]}"))' for k in (0, 1)) + ')')
     return '\n'.join(['(kicad_pcb (version 20240108) (generator "t")', '  (general (thickness 1.6))',
                       '  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))',
-                      '  (net 0 "")', *(f'  (net {i + 1} "{nm}")' for i, nm in enumerate(names)), *(part(*p) for p in parts),
+                      '  (net 0 "")', *(f'  (net {i + 1} "{nm}")' for i, nm in enumerate(names)), *(part(*p) for p in parts), *(cap(*c) for c in caps),
                       '  (gr_rect (start 0 0) (end 50 46) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "e-0"))', ')'])
 
 
@@ -474,11 +480,11 @@ def shared_lines():
 
 
 def a_memory():
-    """a ball array and a memory's beside it: a byte with its strobe and the memory's bank address, by their names a DDR's, and the ball array's rows farther apart than the memory's: some of
+    """a ball array, a capacitor under it where its supplies' vias come down, and a memory's array beside it: a byte with its strobe and the memory's bank address, by their names a DDR's, and the ball array's rows farther apart than the memory's: some of
     the bits run twice as far as others"""
     names = [f'DDR_DQ{i}' for i in range(8)] + ['DDR_DQS0', 'DDR_BA0', 'GND', 'VCC']
     far = {(9, r): names[k] for k, r in enumerate((0, 1, 2, 3, 6, 7, 8, 9, 5, 4))}
-    return arrays(names, ('U1', 12, 23, 10, far), ('U2', 38, 23, 8, {(c, r): names[k] for k, (c, r) in enumerate(((0, 0), (1, 0), (0, 1), (1, 1), (0, 6), (1, 6), (0, 7), (1, 7), (0, 4), (0, 3)))}))
+    return arrays(names, ('U1', 12, 23, 10, far), ('U2', 38, 23, 8, {(c, r): names[k] for k, (c, r) in enumerate(((0, 0), (1, 0), (0, 1), (1, 1), (0, 6), (1, 6), (0, 7), (1, 7), (0, 4), (0, 3)))}), caps=[('C1', 13.6, 22.6)])
 
 
 def routing(work, say):
@@ -979,9 +985,12 @@ def self_test():
     only('the scene lat_search, which the film no longer has', unshown(ran, ['route']))
     only('a stage "polish" the film knows nothing of', unshown([*ran, dict(stage='polish', kind='end')], ['lat_search', 'route']))
     # the boards the runs are made on, three of them made by tests
-    for make, parts, pours in ((a_supply, 38, 2), (off_the_grid, 2, 0), (two_buses, 3, 0), (shared_lines, 3, 0), (a_memory, 2, 0)):
+    for make, parts, pours in ((a_supply, 38, 2), (off_the_grid, 2, 0), (two_buses, 3, 0), (shared_lines, 3, 0), (a_memory, 3, 0)):
         b = Board(text=make())
         expect((len(b.parts), sum(b.pours.values())) == (parts, pours), f'the board {make.__name__} makes', (len(b.parts), dict(b.pours)))
+    # a pin joined solid is no part changed
+    was, now = a_memory(), a_memory().replace('(size 1.2 1.4) (layers "B.Cu")', '(size 1.2 1.4) (zone_connect 2) (layers "B.Cu")', 1)
+    expect(was != now and Board(text=now).also(Board(text=was)) == {'how a pin is joined': 2}, 'a pin with a mark for its pour is one joined otherwise', Board(text=now).also(Board(text=was)))
     for name in ('watchy', 'esp_prog'):
         expect(os.path.isfile(os.path.join(REPO, 'kicad_files', name + '.kicad_pcb')), f'{name} is in kicad_files')
     ok, bad = dict(faults=[], missing=[], did='x'), dict(faults=['f'], missing=[], did='x')
