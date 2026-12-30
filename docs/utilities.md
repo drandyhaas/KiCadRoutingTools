@@ -3145,7 +3145,10 @@ still need your eye:
   `120VAC` gets the distance its voltage asks by itself. A net called `HV`, or one that a relay or a triac
   switches to the mains, does not: give it a net class with the clearance it needs, more than the Default
   class's. Every run keeps that, and the last lines name any net that did not close at it.
-- **The width of a radio line** is that of your net class or of a recorded impedance, else a signal's.
+- **The width of a radio line** is that of your net class or of a recorded impedance, else 50 ohm by the
+  stackup in the file ([how](crystals-and-antennas.md#how-wide-the-line-to-an-antenna-is)): give the board
+  the stackup your fab builds it with. A board of four layers and more without one gives no width: there
+  the line stays as narrow as a signal.
 - **A capacitor stays where you put it**, or moves a little: whether it is the right one for its pin it
   cannot tell.
 
