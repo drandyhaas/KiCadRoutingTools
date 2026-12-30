@@ -9,8 +9,8 @@ that calls in here.
 **Current Version: 0.25.3** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
-> [v0.25.3](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.25.3)
-> (2026-12-28), and its binaries are crate 0.25.3 (the search behind the joint plan, the obstacle map: the same copper, sooner).
+> [v0.25.4](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.25.4)
+> (2026-12-30), and its binaries are crate 0.25.3 (the search behind the joint plan, the obstacle map: the same copper, sooner).
 >
 > A release's binaries are built from the crate at its tag, and `/VERSION` can
 > lead `Cargo.toml` (a Python-only release bumps only `/VERSION`), so a release
@@ -18,7 +18,7 @@ that calls in here.
 >
 > | Release | Crate binaries |
 > |---|---|
-> | v0.25.3 | 0.25.3 |
+> | v0.25.3, v0.25.4 | 0.25.3 |
 > | v0.25.0 | 0.25.0 |
 > | v0.24.19 | 0.24.19 |
 > | v0.24.18 | 0.24.18 |
