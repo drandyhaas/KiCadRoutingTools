@@ -578,9 +578,15 @@ def refill_islands(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
                              project_from=project_from)[0]
 
 
-def _own_islands(islands):
-    """The islands a caller may change without changing the ones they were taken from (their points are tuples)."""
-    return {k: [list(ring) for ring in rings] for k, rings in islands.items()}
+def _packed(islands):
+    """The islands as the memo keeps them: 16 bytes a point, where a pair of numbers takes 112."""
+    import numpy as np
+    return {k: [np.array(ring, dtype=float).reshape(-1, 2) for ring in rings] for k, rings in islands.items()}
+
+
+def _own_islands(packed):
+    """The islands of the memo as a caller has them, its own."""
+    return {k: [list(map(tuple, ring.tolist())) for ring in rings] for k, rings in packed.items()}
 
 
 def memoized_refill_islands(board_file: str, project_from: str = None
@@ -644,15 +650,9 @@ def stage_bare(board_file: str, to: str) -> None:
     """`board_file` copied `to` a file that KiCad is asked about and that is then thrown away, without the lines its
     footprints draw on the user's own layers (`kicad_parser.without_user_lines`): no fill and no link hangs on them, and they can be
     nine tenths of what KiCad loads. Never a board anyone is given."""
-    from kicad_parser import without_user_lines
-    with open(board_file, encoding='utf-8', newline='') as f:
-        text = f.read()
-    bare = without_user_lines(text)
-    if bare is text:
-        shutil.copyfile(board_file, to)
-        return
-    with open(to, 'w', encoding='utf-8', newline='') as f:
-        f.write(bare)
+    from kicad_parser import bytes_without_user_lines
+    with open(to, 'wb') as f:
+        f.writelines(bytes_without_user_lines(board_file))
 
 
 def _filled_copy(board_file: str, tmpdir: str, timeout: int,
@@ -817,7 +817,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if _mk is not None:
         if len(_REFILL_MEMO) >= _REFILL_MEMO_CAP:
             _REFILL_MEMO.pop(next(iter(_REFILL_MEMO)))
-        _REFILL_MEMO[_mk] = _own_islands(_out), links
+        _REFILL_MEMO[_mk] = _packed(_out), links
     return _out, _ok_status(_out, time.monotonic() - _t0)
 
 

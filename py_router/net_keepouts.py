@@ -1723,6 +1723,21 @@ def binds(ko: dict, net_name: str) -> bool:
     return net_name in ko.get('nets', ()) and ko.get('finger_band') != 'pair'
 
 
+#: {a set of nets: itself}: one each of what the keep-outs of a run name
+_NAMED: Dict[frozenset, frozenset] = {}
+
+
+def share_names(keepouts: Iterable[dict]) -> None:
+    """Keep-outs that name the same nets name them by one set. A board's rules are read for every sub-run, and a barrier's keep-outs, a finger strip's or a rule's name most of its
+    nets each: 30,000 sets of 160 different ones were 80 MB on a board of 800 nets."""
+    if len(_NAMED) > 4096:                          # (one process, board after board)
+        _NAMED.clear()
+    for ko in keepouts:
+        for k, v in ko.items():
+            if type(v) is frozenset:
+                ko[k] = _NAMED.setdefault(v, v)
+
+
 def attach(pcb_data, keepouts: Optional[List[dict]]) -> None:
     """Record the run's net-filtered keep-outs on `pcb_data`. None or [] CLEARS
     any a previous run attached: the GUI hands every run the same long-lived

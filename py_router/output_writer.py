@@ -204,22 +204,23 @@ def write_routed_output(
             results, exclusion_zone_lines or [], boundary_debug_labels or []
         )
 
-    # Insert routing text before final closing paren
-    last_paren = content.rfind(')')
-    new_content = content[:last_paren] + '\n' + routing_text + '\n' + content[last_paren:]
+    # The routing text goes in before the final closing paren
+    routing_text = '\n' + routing_text + '\n'
 
     # Via teardrops LAST, so THIS run's own vias get them too -- the fine-pitch
     # escape vias are exactly the ones a track-to-via teardrop is for (#489 §9).
     if add_teardrops:
         from kicad_writer import add_teardrops_to_vias
-        new_content, via_teardrop_count = add_teardrops_to_vias(new_content)
+        last_paren = content.rfind(')')
+        content, via_teardrop_count = add_teardrops_to_vias(content[:last_paren] + routing_text + content[last_paren:])
+        routing_text = ''
         if via_teardrop_count > 0:
             print(f"  Added teardrops to {via_teardrop_count} vias")
         else:
             print("  No vias needed teardrops (none present, or all already set)")
 
-    with open(output_file, 'w', encoding='utf-8') as f:
-        f.write(new_content)
+    from kicad_writer import write_with
+    write_with(output_file, content, routing_text)
 
     # The sensing lines this run laid stand in their groups from the first file on: every pass that reads one keeps them.
     from sense_lines import declare

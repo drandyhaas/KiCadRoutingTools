@@ -337,7 +337,7 @@ def ship_via_protection_file(output_file: str, input_snapshot, context: str = ''
     if not output_file or not os.path.exists(output_file):
         return None
     from kicad_parser import parse_kicad_pcb
-    from kicad_writer import stamp_via_protection_in_content
+    from kicad_writer import stamp_via_protection_in_content, write_with
     pcb = parse_kicad_pcb(output_file)
     stamps, record = via_protection_stamps(pcb.vias, input_snapshot, pcb)
     if stamps:
@@ -345,8 +345,7 @@ def ship_via_protection_file(output_file: str, input_snapshot, context: str = ''
             content = fh.read()
         content, n = stamp_via_protection_in_content(
             content, {v.uuid: spec for v, spec in stamps if getattr(v, 'uuid', '')})
-        with open(output_file, 'w', encoding='utf-8') as fh:
-            fh.write(content)
+        write_with(output_file, content)
         if n != len(stamps):
             # a via with no uuid, or a block the stamper would not touch
             record['unstampable'] = record.get('unstampable', 0) + (len(stamps) - n)

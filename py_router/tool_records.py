@@ -68,6 +68,7 @@ BOARD_PROPERTY = "kicad_routing_tools"
 _PROP_RE = re.compile(
     r'^(?:\t| {2})\(property\s+"' + re.escape(BOARD_PROPERTY)
     + r'"\s+"((?:[^"\\]|\\.)*)"\s*\)', re.M)
+_PROP_BYTES = re.compile(_PROP_RE.pattern.encode(), re.M)
 
 
 def _stamp(path):
@@ -93,8 +94,11 @@ def _racy(stamp) -> bool:
 
 def _digest(path):
     try:
+        its = hashlib.blake2b(digest_size=16)
         with open(path, 'rb') as f:
-            return hashlib.blake2b(f.read(), digest_size=16).digest()
+            for part in iter(lambda: f.read(1 << 20), b''):
+                its.update(part)
+        return its.digest()
     except OSError:
         return None
 
@@ -188,11 +192,11 @@ def board_namespace(pcb_path: str):
     ns = None
     if stamp is not None:
         try:
-            with open(pcb_path, 'r', encoding='utf-8', errors='replace') as f:
-                text = f.read()
-            m = _PROP_RE.search(text)
+            # (its bytes: as text a large board is up to twice as many, and asked for a dozen times in a step)
+            with open(pcb_path, 'rb') as f:
+                m = _PROP_BYTES.search(f.read())
             if m:
-                v = json.loads(kicad_unescape(m.group(1)))
+                v = json.loads(kicad_unescape(m.group(1).decode('utf-8', errors='replace')))
                 ns = v if isinstance(v, dict) else None
         except (OSError, ValueError):
             ns = None
@@ -389,11 +393,12 @@ def write_board_namespace(pcb_path: str, ns: dict) -> bool:
     The rest of the file is kept byte for byte. True when the file changed;
     False when it already carried ``ns`` or could not be read or written."""
     try:
-        with open(pcb_path, 'r', encoding='utf-8', newline='') as f:
+        # (byte for byte, a character each: what is looked for is ASCII, and a large board's text takes two bytes for each where one of its characters needs them)
+        with open(pcb_path, 'r', encoding='latin-1', newline='') as f:
             text = f.read()
     except OSError:
         return False
-    node = board_property_sexpr(ns)
+    node = board_property_sexpr(ns).encode('utf-8').decode('latin-1')
     m = _PROP_RE.search(text)
     if m:
         at = m.start() + len(m.group(0)) - len(m.group(0).lstrip(' \t'))
@@ -404,17 +409,17 @@ def write_board_namespace(pcb_path: str, ns: dict) -> bool:
         if end > 0:
             new = text[:end] + '\n' + s.group(1) + node + text[end:]
         else:
-            close = text.rstrip().rfind(')')
+            close = text.rfind(')')
             if not text.lstrip().startswith('(kicad_pcb') or close < 0:
                 return False
             indent = '\t' if '\n\t(' in text else '  '
-            head = text[:close].rstrip()
+            head = text[:close].rstrip(' \t\r\n')
             new = head + '\n' + indent + node + '\n' + text[close:]
     if new == text:
         return False
     tmp = pcb_path + '.records.tmp'
     try:
-        with open(tmp, 'w', encoding='utf-8', newline='') as f:
+        with open(tmp, 'w', encoding='latin-1', newline='') as f:
             f.write(new)
         os.replace(tmp, pcb_path)
     except OSError:

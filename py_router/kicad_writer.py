@@ -1318,13 +1318,18 @@ def add_tracks_to_pcb(input_path: str, output_path: str, tracks: List[Dict],
         return False
 
     # Insert routing before the final closing paren
-    new_content = content[:last_paren] + '\n' + routing_text + '\n' + content[last_paren:]
-
-    # Write output file
-    with open(output_path, 'w', encoding='utf-8') as f:
-        f.write(new_content)
-
+    write_with(output_path, content, '\n' + routing_text + '\n')
     return True
+
+
+def write_with(path: str, content: str, added: str = '') -> None:
+    """The board's text CONTENT, with ADDED before its last paren, as the file PATH: a few megabytes at a time. (Glued together and encoded at once a text of 60 MB, two bytes a
+    character where one of them asks for two, stood in memory five times)"""
+    end, step = content.rfind(')') if added else len(content), 1 << 22
+    with open(path, 'w', encoding='utf-8') as f:
+        for text, a, b in ((content, 0, end), (added, 0, len(added)), (content, end, len(content))):
+            for i in range(a, b, step):
+                f.write(text[i:min(b, i + step)])
 
 
 def add_tracks_and_vias_to_pcb(input_path: str, output_path: str,

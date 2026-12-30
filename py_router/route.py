@@ -1122,6 +1122,23 @@ def _ship_via_protection962(pcb_data, output_file, return_results, results_data,
     return record
 
 
+class _Shipped:
+    """The board as the file PATH, which a run writes, has it by now: read once for the closing looks at it that change nothing there. (Each read it for itself, and what it had read
+    stood until the step's end: seventeen boards side by side, 25 MB each on a large one)"""
+
+    def __init__(self, path):
+        self.path, self.at, self.board = path, None, None
+
+    def __call__(self):
+        from kicad_parser import parse_kicad_pcb
+        its = [os.stat(p) if os.path.isfile(p) else None for p in (self.path, *(os.path.splitext(self.path)[0] + e for e in ('.kicad_pro', '.kicad_dru')))]
+        at = [t and (t.st_mtime_ns, t.st_size) for t in its]
+        if at != self.at:
+            self.board = None
+            self.at, self.board = at, parse_kicad_pcb(self.path)
+        return self.board
+
+
 def _strip_written_copper(output_file, segments, vias, name_of,
                           match_width=False, unmatched_out=None):
     """Delete `segments` and `vias` from the written file, in place. Returns
@@ -1138,7 +1155,7 @@ def _strip_written_copper(output_file, segments, vias, name_of,
     strict collapse "removed 291" and the file kept all 3014 segments)."""
     from kicad_parser import board_uses_name_nets
     from kicad_writer import (remove_segments_from_content,
-                              remove_vias_from_content)
+                              remove_vias_from_content, write_with)
     with open(output_file, 'r', encoding='utf-8') as _f:
         content = _f.read()
     nmap = name_of if board_uses_name_nets(content) else None
@@ -1152,8 +1169,7 @@ def _strip_written_copper(output_file, segments, vias, name_of,
         content, n_v = remove_vias_from_content(content, vias,
                                                 net_id_to_name=nmap)
     if n_s or n_v:
-        with open(output_file, 'w', encoding='utf-8') as _f:
-            _f.write(content)
+        write_with(output_file, content)
     return n_s, n_v
 
 
@@ -2514,7 +2530,7 @@ def _ship_pieces(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
         return pairs
     else:
         from kicad_parser import board_uses_name_nets
-        from kicad_writer import generate_segment_sexpr
+        from kicad_writer import generate_segment_sexpr, write_with
         unmatched = []
         _strip_written_copper(output_file, [h for h, _ps in pairs], [],
                               name_of, match_width=True,
@@ -2530,10 +2546,7 @@ def _ship_pieces(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
             mask_exposed=p.mask_exposed, mask_margin=p.mask_margin)
             for h, ps in pairs if id(h) not in missed for p in ps]
         if sexprs:
-            lp = content.rfind(')')
-            content = content[:lp] + '\n'.join(sexprs) + '\n' + content[lp:]
-            with open(output_file, 'w', encoding='utf-8') as _f:
-                _f.write(content)
+            write_with(output_file, content, '\n'.join(sexprs) + '\n')
         if missed:
             print(f"  WARNING: {what}: chose "
                   f"{len(pairs)} track(s), found {len(pairs) - len(missed)} "
@@ -2585,13 +2598,12 @@ def _ship_widths(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
                 h.width = ps[0].width
         bump_copper_epoch(pcb_data)
     else:
-        from kicad_writer import set_track_widths
+        from kicad_writer import set_track_widths, write_with
         with open(output_file, 'r', encoding='utf-8') as _f:
             content = _f.read()
         content, done = set_track_widths(content, widths)
         if done:
-            with open(output_file, 'w', encoding='utf-8') as _f:
-                _f.write(content)
+            write_with(output_file, content)
     shipped = [(h, ps) for h, ps in whole if h.uuid in done]
     kept = {id(h) for h, _ps in shipped}
     rest = [(h, ps) for h, ps in pairs if id(h) not in kept]
@@ -3035,7 +3047,7 @@ def _late_area_edge_split1843(pcb_data, output_file, return_results,
             n = len(pairs)
         else:
             from kicad_parser import board_uses_name_nets
-            from kicad_writer import generate_segment_sexpr
+            from kicad_writer import generate_segment_sexpr, write_with
             unmatched = []
             _strip_written_copper(output_file, [h for h, _ps in pairs], [],
                                   name_of, match_width=True,
@@ -3049,10 +3061,7 @@ def _late_area_edge_split1843(pcb_data, output_file, return_results,
                 p.net_id, name_of.get(p.net_id) if v10 else None)
                 for h, ps in pairs if id(h) not in missed for p in ps]
             if sexprs:
-                lp = content.rfind(')')
-                content = content[:lp] + '\n'.join(sexprs) + '\n' + content[lp:]
-                with open(output_file, 'w', encoding='utf-8') as _f:
-                    _f.write(content)
+                write_with(output_file, content, '\n'.join(sexprs) + '\n')
             n = len(pairs) - len(missed)
             if missed:
                 print(f"  WARNING: rule-area edge split (#1843): chose "
@@ -4020,6 +4029,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                # forwarding.
                'oracle_links'):
         _reconcile_kwargs.pop(_k, None)
+    _shipped = _Shipped(output_file)
     # #572 lap-authority channel: cleared at ENTRY so an early return can
     # never leave a previous invocation's hints for the caller to harvest.
     batch_route._forced_link_hints = {}
@@ -8151,6 +8161,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     if _frag is not None and _frag.refreshes:
         print(f"  Fragility refresh (#466): {_frag.refreshes} windows, "
               f"{_frag.refresh_s:.2f}s total")
+    _frag = None                    # (let go of with the run's own maps, below: 300 MB on a board of many pours)
     from history_congestion import print_history_summary
     print_history_summary(config)
 
@@ -9150,9 +9161,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # pass). Measurement over bookkeeping: re-emit any in-scope
             # net's model copper that the WRITTEN FILE lost entirely.
             try:
-                from kicad_parser import parse_kicad_pcb as _pk666
                 from kicad_writer import add_tracks_and_vias_to_pcb as _aw666
-                _out666 = _pk666(output_file)
+                _out666 = _shipped()
                 _fs666 = {s.net_id for s in _out666.segments}
                 _fv666 = {v.net_id for v in _out666.vias}
                 _scope666 = {nid for _n, nid in net_ids}
@@ -11354,8 +11364,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _segs1033 = [s for _l in _as1033.values() for s in _l]
                 _board1033.vias = [v for _l in _av1033.values() for v in _l]
             elif output_file and os.path.isfile(output_file):
-                from kicad_parser import parse_kicad_pcb as _pk1033
-                _board1033 = _pk1033(output_file)
+                _board1033 = _shipped()
                 _segs1033 = _board1033.segments
             if _board1033 is not None:
                 _ids1033 = {_nn.name: _ni
@@ -11536,8 +11545,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     _names1282 = {_n: _nn.name
                                   for _n, _nn in pcb_data.nets.items()}
                 elif output_file and os.path.isfile(output_file):
-                    from kicad_parser import parse_kicad_pcb as _pk1282
-                    _b1282 = _pk1282(output_file)
+                    _b1282 = _shipped()
                     _segs1282 = _b1282.segments
                     _names1282 = {_n: _nn.name
                                   for _n, _nn in _b1282.nets.items()}
@@ -11586,8 +11594,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _segs1843 = [s for _l in _as1843.values() for s in _l]
             _names1843 = {_n: _nn.name for _n, _nn in pcb_data.nets.items()}
         elif output_file and os.path.isfile(output_file):
-            from kicad_parser import parse_kicad_pcb as _pk1843
-            _b1843 = _pk1843(output_file)
+            _b1843 = _shipped()
             _segs1843 = _b1843.segments
             _names1843 = {_n: _nn.name for _n, _nn in _b1843.nets.items()}
         if _segs1843 is not None:
@@ -11637,8 +11644,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _vias1371 = [_v for _l in _av1371.values() for _v in _l]
                 _names1371 = {_n: _nn.name for _n, _nn in pcb_data.nets.items()}
             elif output_file and os.path.isfile(output_file):
-                from kicad_parser import parse_kicad_pcb as _pk1371
-                _b1371 = _pk1371(output_file)
+                _b1371 = _shipped()
                 _vias1371 = _b1371.vias
                 _names1371 = {_n: _nn.name for _n, _nn in _b1371.nets.items()}
             if _vias1371 is not None:
@@ -11690,8 +11696,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _segs_ship = [s for _l in _as_ship.values() for s in _l]
                 _vias_ship = [v for _l in _av_ship.values() for v in _l]
             elif output_file and os.path.isfile(output_file):
-                from kicad_parser import parse_kicad_pcb as _pk_ship
-                _b_ship = _pk_ship(output_file)
+                _b_ship = _shipped()
                 # in this run's net ids: the rules resolve a net by its id
                 _ids_ship = {_nn.name: _n for _n, _nn in pcb_data.nets.items()}
                 _bn_ship = {_n: _nn.name for _n, _nn in _b_ship.nets.items()}
@@ -11847,8 +11852,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                      [v for _l in _ka_v.values() for v in _l])
             _ka_on = 'change-set (write model)'
         elif output_file and os.path.isfile(output_file):
-            from kicad_parser import parse_kicad_pcb as _pk_ka
-            _ka_board = _pk_ka(output_file)
+            _ka_board = _shipped()
             _ka_on = 'written board'
             # #2070: the other side's pours on KiCad's refill of the written
             # file when this run already made one (the final re-grade's, the
@@ -11895,8 +11899,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _pc_copper = ([s for _l in _pc_s.values() for s in _l],
                               [v for _l in _pc_v.values() for v in _l])
             elif output_file and os.path.isfile(output_file):
-                from kicad_parser import parse_kicad_pcb as _pk_pc
-                _pc_board = _pk_pc(output_file)
+                _pc_board = _shipped()
                 _pc_copper = (_pc_board.segments, _pc_board.vias)
             if _pc_board is not None:
                 _pour_cuts = audit_pour_cuts(
@@ -11949,8 +11952,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _nk_copper = ([s for _l in _nk_s.values() for s in _l],
                               [v for _l in _nk_v.values() for v in _l])
             elif output_file and os.path.isfile(output_file):
-                from kicad_parser import parse_kicad_pcb as _pk_nk
-                _nk_board = _pk_nk(output_file)
+                _nk_board = _shipped()
                 _nk_copper = (_nk_board.segments, _nk_board.vias)
             if _nk_board is not None:
                 _nk_shipped = _nk_audit(_nk_board, *_nk_copper,
@@ -11978,8 +11980,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _ra_copper = ([s for _l in _ra_s.values() for s in _l],
                               [v for _l in _ra_v.values() for v in _l])
             elif output_file and os.path.isfile(output_file):
-                from kicad_parser import parse_kicad_pcb as _pk_ra
-                _ra_board = _pk_ra(output_file)
+                _ra_board = _shipped()
                 _ra_copper = (_ra_board.segments, _ra_board.vias)
             if _ra_board is not None:
                 _ra_shipped = rule_area_audit(_ra_board, *_ra_copper)

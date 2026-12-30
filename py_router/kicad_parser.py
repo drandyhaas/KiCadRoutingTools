@@ -6589,14 +6589,17 @@ def reflow_one_line_board(content: str) -> Tuple[str, bool]:
     return '\n'.join(lines) + '\n', True
 
 
-def read_board_text(path: str, quiet: bool = False) -> str:
+def read_board_text(path: str, quiet: bool = False, lines: bool = True) -> str:
     """A .kicad_pcb's text as KiCad reads it: `repair_bare_teardrop_tokens`
     applied, with a one-line note when it changed anything (#1149), and a
     one-line board reflowed into KiCad's multi-line layout
     (`reflow_one_line_board`). For every reader that walks footprint or pad
-    blocks by their parens."""
-    with open(path, 'r', encoding='utf-8') as f:
-        content = f.read()
+    blocks by their parens. `lines` False: as `text_to_read` has it."""
+    if lines:
+        with open(path, 'r', encoding='utf-8') as f:
+            content = f.read()
+    else:
+        content = text_to_read(path)
     content, n = repair_bare_teardrop_tokens(content)
     if n and not quiet:
         print(f"NOTE: {n} teardrop token(s) in {os.path.basename(path)} lack their "
@@ -6625,6 +6628,30 @@ def without_user_lines(content: str) -> str:
         else:
             out += head, piece
     return ''.join(out)
+
+
+def bytes_without_user_lines(path: str) -> List[bytes]:
+    """The file `path` in the pieces that `without_user_lines` leaves of its text."""
+    head, end, user = b'\n\t\t(fp_line\n', b'\n\t\t)', b'\n\t\t\t(layer "User.'
+    with open(path, 'rb') as f:
+        raw = f.read()
+    out, at, i = [], 0, raw.find(head)
+    while i >= 0:
+        first, after = i + len(head), raw.find(head, i + len(head))
+        stop = raw.find(end, first, after if after >= 0 else len(raw))
+        if stop > first and raw.find(user, first, stop) >= 0:
+            if i > at:
+                out.append(raw[at:i])
+            at = stop + len(end)
+        i = after
+    return out + [raw[at:]] if out or at else [raw]
+
+
+def text_to_read(path: str) -> str:
+    """The text of the board file `path` for whoever only reads it, `without_user_lines`: those lines never become text. (Of 63 MB all but 6 were such lines, a character took two bytes
+    for one that needs two, and what splits a text and puts it together again holds it three times: 400 MB for each reading, a dozen in a step)"""
+    text = b''.join(bytes_without_user_lines(path)).decode('utf-8')
+    return without_user_lines(text.replace('\r\n', '\n').replace('\r', '\n')) if '\r' in text else text
 
 
 def _via_blocks(content: str) -> List[Tuple[int, str]]:
@@ -9156,8 +9183,11 @@ def _parse_cache_key(filepath, guide_layer, keepout_layer):
     if os.environ.get('KRT_PARSE_CACHE', '1') == '0':
         return None
     try:
-        with open(filepath, 'rb') as f:
-            digest = hashlib.sha1(f.read()).hexdigest()
+        read = hashlib.sha1()
+        with open(filepath, 'rb') as f:             # (a piece at a time: a large board's text is 60 MB)
+            for part in iter(lambda: f.read(1 << 20), b''):
+                read.update(part)
+        digest = read.hexdigest()
     except (OSError, TypeError):
         return None
     return (digest, guide_layer, keepout_layer)
@@ -9287,7 +9317,7 @@ def _with_the_projects_mask(pcb: PCBData, filepath: str) -> PCBData:
 
 def _parse_kicad_pcb(filepath: str, guide_layer: str,
                      keepout_layer: str) -> PCBData:
-    content = read_board_text(filepath)
+    content = read_board_text(filepath, lines=False)
 
     kicad_version = detect_kicad_version(content)
     if 0 < kicad_version < FIRST_SUPPORTED_BOARD_VERSION:
