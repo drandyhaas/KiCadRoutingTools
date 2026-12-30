@@ -102,23 +102,34 @@ def _fill_cost_key(board_file: str):
 # the clearance values or net classes that drive the fill. Empirically this
 # took a lily58 oracle DRC from 10+ min to ~6 s with an identical 13-item
 # unconnected report.
+# The names are those KiCad 5.99 to 10 write into a project (`rule_severities`):
+# one left out keeps its whole provider at work, as the board's edge, the
+# shorts and the forbidden areas were for years.
 _IGNORE_SEVERITIES = [
-    "clearance", "creepage", "hole_clearance", "edge_clearance",
-    "hole_near_hole", "hole_to_hole", "track_width", "annular_width",
-    "drill_out_of_range", "via_diameter", "padstack",
-    "microvia_drill_out_of_range", "courtyards_overlap", "malformed_courtyard",
-    "pth_inside_courtyard", "npth_inside_courtyard", "item_on_disabled_layer",
-    "invalid_outline", "duplicate_footprints", "missing_footprint",
-    "net_conflict", "unresolved_variable", "assertion_failure",
-    "via_dangling", "track_dangling",
-    "copper_sliver", "silk_over_copper", "silk_overlap", "silk_edge_clearance",
-    "text_height", "text_thickness", "length_out_of_range",
-    "skew_out_of_range", "via_count_exceeded", "diff_pair_gap_out_of_range",
-    "diff_pair_uncoupled_length_too_long", "footprint_type_mismatch",
-    "through_hole_pad_without_hole", "extra_footprint", "solder_mask_bridge",
-    "silk_mask_clearance", "starved_thermal", "connection_width",
-    "zone_has_empty_net", "lib_footprint_issues", "lib_footprint_mismatch",
-    "footprint", "holes_co_located",
+    "annular_width", "clearance", "connection_width", "copper_edge_clearance",
+    "copper_sliver", "courtyards_overlap", "creepage",
+    "diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long",
+    "drill_out_of_range", "drill_too_small", "duplicate_footprints",
+    "extra_footprint", "footprint", "footprint_filters_mismatch",
+    "footprint_symbol_field_mismatch", "footprint_symbol_mismatch",
+    "footprint_type_mismatch", "hole_clearance", "hole_near_hole",
+    "hole_to_hole", "holes_co_located", "invalid_outline", "isolated_copper",
+    "item_on_disabled_layer", "items_not_allowed", "length_out_of_range",
+    "lib_footprint_issues", "lib_footprint_mismatch", "malformed_courtyard",
+    "microvia_drill_out_of_range", "microvia_drill_too_small",
+    "mirrored_text_on_front_layer", "missing_courtyard", "missing_footprint",
+    "missing_tuning_profile", "net_conflict",
+    "nonmirrored_text_on_back_layer", "npth_inside_courtyard",
+    "overlapping_pads", "padstack", "pth_inside_courtyard", "shorting_items",
+    "silk_edge_clearance", "silk_over_copper", "silk_overlap",
+    "skew_out_of_range", "solder_mask_bridge", "starved_thermal",
+    "text_height", "text_on_edge_cuts", "text_thickness",
+    "through_hole_pad_without_hole", "too_many_vias", "track_angle",
+    "track_dangling", "track_not_centered_on_via",
+    "track_on_post_machined_layer", "track_segment_length", "track_width",
+    "tracks_crossing", "tuning_profile_track_geometries",
+    "unresolved_variable", "via_dangling", "zone_has_empty_net",
+    "zones_intersect",
 ]
 
 

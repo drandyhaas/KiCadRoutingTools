@@ -126,7 +126,8 @@ class Said:
     `islands` {layer: [polygon]}, the fill of NETS, and `starved` {(layer, (x, y))}, the pads it names for fewer spokes than LEAST, or than the project or a rule asks; a spoke that ends
     in a piece of the pour with nothing else on it does not count there; `loose` [{(x, y)}], the pads that each missing link of theirs ends at (a hole none of whose spokes finds the
     pour is no starved one to KiCad, but one that is not joined); `ends` {layer, by the board's word for it: whether it is a pad or a track that a missing link of theirs ends at there, and not the pour alone};
-    `near` {layer, by that word: how often their pour stands nearer to other copper than it is to, but for another pour's}, where NEAR asks for it: that check takes KiCad longer.
+    `near` {layer, by that word: how often their pour stands nearer to other copper than it is to, but for another pour's}, where NEAR asks for it: that check takes KiCad as long as
+    all the rest and more, twice that on a large board, so it is asked where the pour can do so (two_on_one_place).
     `asked` counts the runs. Of two pours that lie over each other KiCad fills the lower one before it has the upper one now and then (one run of twenty on such a board, 10.0.6),
     and both over the whole layer: such an answer is none, and it is asked again"""
     asked = 0
@@ -262,6 +263,18 @@ def carries_much(pcb, ids, board):
     return sorted({hole(p) for p in pads_of(pcb, ids) if p.component_ref in refs and pad_is_plated_through(p)})
 
 
+def two_on_one_place(pcb):
+    """whether two pads of the board lie on one place of a copper layer, each with a net or a clearance of its own (nine boards of 650): KiCad's fill stands off one of them alone, and
+    whether that is far enough from the other, only its check tells"""
+    from check_drc import pad_copper_layers
+    at, copper = {}, pcb.board_info.copper_layers
+    for f in pcb.footprints.values():
+        for p in f.pads:
+            at.setdefault((round(p.global_x, 3), round(p.global_y, 3)), []).append(p)
+    return any((p.net_id, p.local_clearance) != (q.net_id, q.local_clearance) and pad_copper_layers(p, copper) & pad_copper_layers(q, copper)
+               for its in at.values() for i, p in enumerate(its) for q in its[i + 1:])
+
+
 def in_one_pad(pcb, ids):
     """[`hole`] of the plated holes of the nets IDS of which several stand in the copper of one pad of their part: the vias under an exposed pad, that lead its heat into
     the planes, and those round a screw's hole. Nobody solders there, whatever number they carry. A pin has a pad of its own"""
@@ -305,7 +318,8 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
     Said.asked = 0
     ask = lambda text_, near=False: Said(text_, board, did['nets'], near)                                    # noqa: E731
     say("The ground by KiCad's own fill...")
-    was = ask(text, near=True)
+    near = two_on_one_place(pcb)
+    was = ask(text, near=near)
     if was.open is None:
         return text, {**did, 'left': 'no KiCad to fill it'}
     layers, chosen, thin = list(dict.fromkeys(l for _u, l, _c, _t in its)), {u: c for u, _l, c, _t in its}, {l: t for _u, l, _c, t in its}
@@ -318,7 +332,7 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None):
         if way in (chosen, had):
             continue
         say('How far the ground may stand off...')
-        run = ask(drawn(text, way), near=True)
+        run = ask(drawn(text, way), near=near)
         last = way, run
         gone = lost({l: was for l in asks}, run, {l: max(way[u] - c for u, l_, c, _t in its if l_ == l) for l in asks}, thin) if run.open is not None else asks
         # (nor may the pour break the distance it is given: of two pads on one place KiCad's fill stands off one alone, and too near to the other where that one has a smaller clearance of its own)

@@ -163,6 +163,9 @@ def main():
             f.write(new.replace(zone(new, 'F.Cu'), zone(new, 'F.Cu').replace('(clearance 0.1)', '(clearance 0.25)')))
         close = GF.Said(open(path, encoding='utf-8').read(), path, ['GND'], near=True)
         check('13. ...where KiCad finds nothing, and would have at 0.25', (dict(rows.near), dict(close.near)) == ({}, {'F.Cu': 1}), (rows.near, close.near))
+        with contextlib.redirect_stdout(io.StringIO()):
+            two = [GF.two_on_one_place(parse_kicad_pcb(p)) for p in (path, written(at('one'), free))]
+        check('13. ...which it is asked where two pads lie on one place, and nowhere else', two == [True, False], two)
         import kicad_oracle
         import threading
         at_once, most, real = [0], [0], kicad_oracle.refilled_drc

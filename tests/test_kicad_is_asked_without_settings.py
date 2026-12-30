@@ -6,12 +6,14 @@ about a small board, and a chain asks many. No check that is read here needs a l
 
 1. each of the tools' three starts of a check gets the same empty folder for its settings, the rest of the environment as it is, and the
    folder is gone when the tool has ended;
-2. with a KiCad: its answers about a board with a fault, an open net and a pour are the same with the user's settings and without.
+2. with a KiCad: its answers about a board with a fault, an open net and a pour are the same with the user's settings and without;
+3. a board asked for its open links alone has every other check off that a project written by KiCad 9 or 10 names.
 
   python3 tests/test_kicad_is_asked_without_settings.py          (part 2 only where there is a kicad-cli)
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -95,6 +97,15 @@ def main():
                 # (which of the items at one end of a missing link it names changes from one run to the next)
                 said.append(sorted((v['type'], v['description']) for k in ('violations', 'unconnected_items') for v in got[k] if not v['type'].startswith('lib_footprint')))
             check('2. KiCad says the same without the settings', said[0] == said[1] and {'unconnected_items', 'shorting_items'} <= {t for t, _d in said[0]}, said)
+        fixtures = os.path.join(ROOT, 'tests', 'fixtures')
+        for name in ('bus_boards/zynq', 'bus_boards/h616', '1067/u30_crop'):
+            path = os.path.join(d, os.path.basename(name) + '.kicad_pro')
+            shutil.copyfile(os.path.join(fixtures, name + '.kicad_pro'), path)
+            kicad_oracle.quiet_checks(path)
+            with open(path, encoding='utf-8') as f:
+                its = json.load(f)['board']['design_settings']['rule_severities']
+            on = sorted(k for k, v in its.items() if v != 'ignore')
+            check(f'3. {os.path.basename(name)}: of {len(its)} checks one is on, the open links\'', on == ['unconnected_items'], on)
     print('\nFAILED: ' + ', '.join(BAD) if BAD else '\nALL PASS')
     return 1 if BAD else 0
 
