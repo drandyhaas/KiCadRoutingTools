@@ -1248,5 +1248,5 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
   `kicad_parser.pcbnew_via_protection_attrs(via, text_specs)` READS -- not the
   private `_pcbnew_via_protection_attrs`, which answers `{}` for every via on
   the shipping KiCad 10.0.0 because its SWIG wrapper omits the
-  `TENTING_MODE_*` family (#751); the resolver falls back to the board file. `fab_notes.print_via_in_pad_note`
-  emits the IPC-4761 note from the shared engines when a run puts vias in pads.
+  `TENTING_MODE_*` family (#751); the resolver falls back to the board file. `fab_notes.print_via_protection_record`
+  prints the IPC-4761 note from the shared engines when a run ships vias in pads.

@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.join(ROOT_DIR, "rust_router"))
 import kicad_parser as kp  # noqa: E402
 from kicad_parser import Pad  # noqa: E402
 from kicad_writer import generate_via_sexpr  # noqa: E402
-from fab_notes import via_in_pad_sites, via_in_pad_summary  # noqa: E402
+from fab_notes import via_in_pad_sites  # noqa: E402
 
 # A real hackrf_one via block: full IPC-4761 declaration, multi-line.
 REAL_VIA = '''	(via
@@ -290,13 +290,9 @@ def run():
               "still refuses the dog-bone corner artifact")
     finally:
         builtins.__import__ = _real_import
-    summary = via_in_pad_summary([in_pad, outside], pads_by_net)
-    check(summary and summary['count'] == 1 and summary['pads'] == ['U1.A1'],
-          f"summary should name the one hit pad, got {summary}")
-    check('IPC-4761' in (summary or {}).get('note', ''),
-          "the fab note must name the IPC-4761 requirement it creates")
-    check(via_in_pad_summary([outside], pads_by_net) is None,
-          "no via-in-pad -> no record (so nothing is printed)")
+    check([(v, q.component_ref, q.pad_number) for v, q in via_in_pad_sites([in_pad, outside], pads_by_net)] == [(in_pad, 'U1', 'A1')],
+          "the one via in a pad is named with that pad")
+    check(via_in_pad_sites([outside], pads_by_net) == [], "no via in a pad, no site")
 
     if fails:
         for f in fails:
