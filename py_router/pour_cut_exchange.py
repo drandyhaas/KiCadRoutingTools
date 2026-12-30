@@ -16,7 +16,7 @@ So each piece is asked for TOGETHER WITH THE ROUTES IN ITS WAY:
      can lay (plan_together.plannable_ids: it keeps a width of its own along its whole route, or has a rule of its own).
   3. Where one of them is left with no way, those in ITS way are laid again too; one of these that has no way in the box but
      the one it had stays as it was. The least is tried first: every way with the routes it crosses alone, in a small box
-     and then in a larger one, before any with more.
+     and then in larger ones, before any with more.
   4. KICAD DECIDES (kicad_oracle.kicad_unconnected, its own refill): kept is what leaves fewer links of the net missing
      and no more of any other's. Where a route laid again has cut a pour, that is given its neck in turn, and the two are
      kept as one or not at all.
@@ -51,9 +51,12 @@ import routing_defaults as defaults
 from routing_config import GridRouteConfig
 
 #: THE ROOM ROUTES ARE LAID AGAIN IN, past the way on every side, in tracks of the run beside one another (_tracks): a
-#: small box first, then a larger one. What gives way moves by a track's room or two, and what it meets by as much. (On
-#: twelve recorded steps 23 links stayed open with these, 31 with 16 and 40, 28 with 5 and 12 mm)
-BOX_TRACKS = (24, 60)
+#: small box first, then larger ones. What gives way moves by a track's room or two, and what it meets by as much; and the
+#: less of a route is taken up, the less of it has to find its way again: of pieces that boards kept open a box of 16
+#: first joined nine where 24 and 60 alone joined seven, in half the time
+BOX_TRACKS = (16, 24, 60)
+#: ...and the room, in tracks as well, past a gap on every side in which a way over it is looked for
+WAY_TRACKS = 24
 # WHAT A QUESTION MAY COST. None of these says what is allowed, only how long is looked: where one is reached the piece is
 # as open as it was and the board as it was, and what a longer look might have joined is not joined
 CELLS = 1e6                # cells of a box on a layer: the larger box ends there. Where the small one holds more at half the
@@ -260,7 +263,7 @@ def _way_over(pcb, nid, gap, cfg, ncl, may, dearer, **how):
     from rip_restore import _conflict_sweep
     from rip_up_reroute import copper_alone
     _d, ax, ay, bx, by = gap
-    m = _tracks(cfg, BOX_TRACKS[0])
+    m = _tracks(cfg, WAY_TRACKS)
     x0, y0, x1, y1 = min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m
     segs, vias = list(pcb.segments), list(pcb.vias)
     lift = {}
@@ -378,7 +381,7 @@ class _Way:
     crosses: set                # the nets it cannot stand beside
     rung: tuple
     grid: float                 # the grid they are planned at
-    boxes: list                 # the two boxes routes are laid again in
+    boxes: list                 # the boxes routes are laid again in, the smallest first
     first: bool                 # it is laid as it is, and they round it
     nets: Optional[set] = None  # those laid again with it (None: nothing more to ask)
 
@@ -501,7 +504,7 @@ class _Search:
         cfg = board.thin(name) if neck else board.cfg
         # (from copper to copper. In the fill only where the rest of the net has no copper near)
         a = _ends([piece], (), cfg)
-        xs, ys, r = [p[0] for p in a], [p[1] for p in a], _tracks(board.cfg, BOX_TRACKS[1])
+        xs, ys, r = [p[0] for p in a], [p[1] for p in a], _tracks(board.cfg, BOX_TRACKS[-1])
         rest, near_it = [c for c in pieces if c is not piece], (min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r)
         b = _ends(rest, (), cfg, near_it if neck else None) or _ends(rest, islands, cfg, near_it)
         if not b:
@@ -510,7 +513,8 @@ class _Search:
         if board.lines and not board.line_near(gap):
             return None                             # (asked before with the lines where they are)
         start = list(pcb.segments), list(pcb.vias)
-        for turn in range(2 + MORE if deeper else 2):
+        last = len(BOX_TRACKS) - 1                  # (a turn a box; from the largest on those in the way of who is left are laid again too)
+        for turn in range(last + 1 + MORE if deeper else last + 1):
             for k in range(WAYS):
                 if k == len(ways) and (not ways or ways[-1] and ways[-1].crosses):
                     # (another way, where the last one crosses a route: none is cheaper than one that crosses none)
@@ -522,7 +526,7 @@ class _Search:
                     continue
                 q = self.laid_again(way, turn, start, nid, asked)
                 if q.left or q.before:
-                    if q.left and deeper and turn <= MORE and (turn or way.boxes[0] == way.boxes[1]):
+                    if q.left and deeper and turn < last + MORE and way.boxes[min(turn, last)] == way.boxes[last]:
                         way.nets = self.with_more(way, q, turn, start, nid)
                     _put(pcb, *start)
                     continue
@@ -557,7 +561,7 @@ class _Search:
     def laid_again(self, way, turn, start, nid, asked):
         """the nets of `way` laid again in its box, with the board as they leave it -> the question's record, one of `asked`:
         an earlier one where another way asked for the same nets in about the same box"""
-        box = way.boxes[turn > 0]
+        box = way.boxes[min(turn, len(way.boxes) - 1)]
         while True:
             for q in asked:
                 if q.nets == way.nets and q.way is (way if way.first else None) and q.grid <= way.grid \
@@ -593,24 +597,24 @@ class _Search:
         if q.more is None:
             return None
         more = q.more or self.pushed(way, ours) \
-            or _beside(self.pcb, way, ours, (cfg.via_size + cfg.clearance) * max(1, turn), self.may)
+            or _beside(self.pcb, way, ours, (cfg.via_size + cfg.clearance) * max(1, turn + 2 - len(way.boxes)), self.may)
         return way.nets | more if more else None
 
     def boxes(self, way):
-        """(the grid, the two boxes) the routes in the way of `way` are laid again at and in, BOX_TRACKS past it: the finest
-        grid at which CELLS allow the smaller box, and the larger one no further than they allow there; None where they
+        """(the grid, the boxes) the routes in the way of `way` are laid again at and in, BOX_TRACKS past it: the finest
+        grid at which CELLS allow the smallest box, and the larger ones no further than they allow there; None where they
         allow it at none"""
         import shapely
         from box_plan import grids
         from shapely.geometry import Point
         cfg, step = self.board.cfg, self.board.cfg.grid_step
         x0, y0, x1, y1 = shapely.union_all([_line(s) for s in way[0]] + [Point(v.x, v.y) for v in way[1]]).bounds
-        w, h, (near, far) = x1 - x0, y1 - y0, (_tracks(cfg, n) for n in BOX_TRACKS)
+        w, h, (near, *more) = x1 - x0, y1 - y0, (_tracks(cfg, n) for n in BOX_TRACKS)
         grid = next((g for g in grids(cfg) if (w + 2 * near) * (h + 2 * near) <= CELLS * g * g), None)
         if grid is None:
             return None
-        far = min(far, (math.sqrt((w - h) ** 2 + 4 * CELLS * grid * grid) - (w + h)) / 4)
-        return grid, [tuple(round(v / step) * step for v in (x0 - m, y0 - m, x1 + m, y1 + m)) for m in (near, far)]
+        most = (math.sqrt((w - h) ** 2 + 4 * CELLS * grid * grid) - (w + h)) / 4
+        return grid, [tuple(round(v / step) * step for v in (x0 - m, y0 - m, x1 + m, y1 + m)) for m in (near, *(min(far, most) for far in more))]
 
     def lay(self, way, box, start, nid, rungs):
         """the board `start` with the nets of `way` laid again in `box`: round the way where it is laid `first`, else together
@@ -694,7 +698,7 @@ class _Board:
 
     def line_near(self, gap):
         """whether a sensing line that may move stands in the room about `gap` where routes are laid again"""
-        (ax, ay, bx, by), m = gap[1:], _tracks(self.cfg, BOX_TRACKS[1])
+        (ax, ay, bx, by), m = gap[1:], _tracks(self.cfg, BOX_TRACKS[-1])
         x0, y0, x1, y1 = min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m
         return any(max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1 and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1
                    for s in self.pcb.segments if s.net_id in self.lines)
