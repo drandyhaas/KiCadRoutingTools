@@ -785,6 +785,8 @@ def run_single_ended_member_fallback(state, diff_pairs_list, nets_to_route,
           f"attempting BOTH members P->P / N->N (no rip-up)")
     print("=" * 60)
 
+    from routing_context import _LAID
+    _LAID.clear()                       # (the maps kept for one pair after another: none of these members asks for them)
     config, base_obstacles, records = _single_ended_engine(
         state, nets_to_route, net_clearances)
     for pair_name, pair, members in todo:
@@ -794,6 +796,7 @@ def run_single_ended_member_fallback(state, diff_pairs_list, nets_to_route,
                 outcomes[tag] = 'already-connected'
                 continue
             summary['attempted'].append(nm)
+            obstacles = None                # (the last member's map goes before this one's is built)
             obstacles, _ = build_single_ended_obstacles(
                 base_obstacles, pcb_data, config, state.routed_net_ids,
                 state.remaining_net_ids, state.all_unrouted_net_ids, nid,
