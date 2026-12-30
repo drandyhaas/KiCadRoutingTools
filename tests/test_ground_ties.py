@@ -27,6 +27,8 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
+import numpy as np
+
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), TESTS_DIR]
@@ -151,8 +153,8 @@ def main():
         _v, said = tied(board(td, 'turn_tied', GROUND + TURN + [via(51.5, 18, 'GND')]), pitch=0)
         ok('none where a tie stands there already', not said['ties'], said['ties'])
         cut = ground_ties.Break('gap', 1, (30.0, 20.0), [('F.Cu', 0, 0)], [('F.Cu', 900, 0)])
-        one_end = SimpleNamespace(node=lambda c: c[1] if c[1] < 100 else None)
-        ok('a cut so long that one end lies outside the square it is read in: as far round as is looked at', ground_ties.Square.way(one_end, cut, None, 20.0) == (20.0, []))
+        one_end = SimpleNamespace(node=lambda c: c[1] if c[1] < 100 else None, ways=ground_ties._kernels().CopperWays([np.ones((9, 9), np.int32)], 0.2, [], [], 1.0))
+        ok('a cut so long that one end lies outside the square it is read in: as far round as is looked at', ground_ties.Square.way(one_end, cut, True, 20.0) == (20.0, []))
         print('3. a stretch that hangs loose')
         src3 = board(td, 'loose', GROUND)
         _v, said = tied(src3)

@@ -29,6 +29,7 @@ mod lattice_route;
 mod ends_kernels;
 mod geometry_kernels;
 mod ground;
+mod copper_ways;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -191,5 +192,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(geometry_kernels::poly_keepout_cells, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_kernels::component_labels, m)?)?;
     m.add_function(wrap_pyfunction!(ground::ground_between, m)?)?;
+    m.add_class::<copper_ways::CopperWays>()?;
     Ok(())
 }

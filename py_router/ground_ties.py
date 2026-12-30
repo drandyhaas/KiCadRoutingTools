@@ -51,6 +51,7 @@ import numpy as np
 
 from progress_stages import a_run, line_callback, ticking
 import routing_defaults as RD
+from routing_utils import _kernels
 from via_places import ViaPlaces, pitch_at
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
@@ -345,95 +346,40 @@ def breaks(pcb, cu, signals):
 
 
 class Square:
-    """One part of the board, the cells I0 to I1 and J0 to J1 of the raster, as a graph: its copper, the BARRELS and capacitors in it, and SITES for ties
-    [(x, y, net, [(layer, i, j) it joins])]. `bare`: the ways as they are; `graph`: with a way through each site at its price"""
+    """One part of the board, the cells I0 to I1 and J0 to J1 of the raster, and the ways over its copper (grid_router.CopperWays): from cell to cell, through the BARRELS and capacitors
+    in it, and through SITES for ties [(x, y, net, [(layer, i, j) it joins])]"""
 
     def __init__(self, cu, box, barrels, sites):
-        from scipy.sparse import csr_matrix
         self.cu, self.box, self.sites = cu, box, sites
         i0, i1, j0, j1 = box
-        self.ids, n, a, b, w = {}, 0, [], [], []
-        nx, ny = i1 - i0, j1 - j0
-        for l in cu.layers:
-            c = cu.at[l][i0:i1, j0:j1]
-            on = c > 0
-            self.ids[l] = np.full((nx, ny), -1, np.int64)
-            self.ids[l][on] = np.arange(n, n + int(on.sum()))
-            n += int(on.sum())
-            for di, dj in ((1, 0), (0, 1), (1, 1), (1, -1)):
-                p, q = np.s_[:nx - di, max(0, -dj):ny - max(0, dj)], np.s_[di:, max(0, dj):ny - max(0, -dj)]
-                join = (c[p] > 0) & (c[p] == c[q])
-                a.append(self.ids[l][p][join])
-                b.append(self.ids[l][q][join])
-                w.append(np.full(int(join.sum()), cu.g * math.hypot(di, dj)))
-        self.n, more, self.tied = n, [], []
+        links, self.tied, self.size = [], [], len(cu.layers) * (i1 - i0) * (j1 - j0)
         for x, y, net, on, r in barrels:
             got = [(cu.layers.index(l), self.node(cu.cell(l, x, y, net, r + 0.2))) for l in on]
             got = [t for t in got if t[1] is not None]
-            more += [(p, q, cu.high * (j - i)) for (i, p), (j, q) in zip(got, got[1:])]
+            links += [(p, q, cu.high * (j - i)) for (i, p), (j, q) in zip(got, got[1:])]
             if len(got) > 1:
                 self.tied.append((net, [q for _i, q in got]))
         for one, two in cu.caps:
             ends = [next((q for l in cu.layers if l in p.layers or '*.Cu' in p.layers for q in [self.node(cu.cell(l, p.global_x, p.global_y, p.net_id, 0.2))]
                           if q is not None), None) for p in (one, two)]
             if None not in ends:
-                more.append((*ends, CAP_MM))
-        hubs = [(n + k, self.node(c)) for k, s in enumerate(sites) for c in s[3]]
-        ints = lambda v: np.array(v, np.int64)                                              # noqa: E731
-        a = np.concatenate([*a, ints([m[0] for m in more]), ints([h for h, _q in hubs])])
-        b = np.concatenate([*b, ints([m[1] for m in more]), ints([q for _h, q in hubs])])
-        w = np.concatenate([*w, np.array([m[2] for m in more], float), np.full(len(hubs), TIE_MM / 2)])
-        size = n + len(sites)
-        self.graph = csr_matrix((np.concatenate([w, w]), (np.concatenate([a, b]), np.concatenate([b, a]))), shape=(size, size))
-        row = np.repeat(np.arange(size), np.diff(self.graph.indptr))
-        end = np.maximum(row, self.graph.indices)
-        its = np.nonzero(end >= n)[0]
-        its = its[np.argsort(end[its], kind='stable')]
-        self.edge = np.split(its, np.searchsorted(end[its], np.arange(n + 1, size)))
-        self.bare = self.graph.copy()
-        self.bare.data[its] = np.inf
+                links.append((*ends, CAP_MM))
+        self.ways = _kernels().CopperWays([cu.at[l][i0:i1, j0:j1] for l in cu.layers], cu.g, links, [[self.node(c) for c in s[3]] for s in sites], TIE_MM / 2)
 
     def node(self, cell):
-        """the graph's number of a CELL (layer, i, j); None where it is no copper, or outside"""
+        """the number of a CELL (layer, i, j) in this part; None where it is no copper, or outside"""
         if cell is None:
             return None
         i0, i1, j0, j1 = self.box
         l, i, j = cell
-        k = int(self.ids[l][i - i0, j - j0]) if i0 <= i < i1 and j0 <= j < j1 else -1
-        return k if k >= 0 else None
+        if not (i0 <= i < i1 and j0 <= j < j1) or not self.cu.at[l][i, j]:
+            return None
+        return (self.cu.layers.index(l) * (i1 - i0) + int(i) - i0) * (j1 - j0) + int(j) - j0
 
-    def shut(self, k):
-        self.graph.data[self.edge[k]] = np.inf
-
-    def lay(self, k):
-        """the site K is a tie now: no more to pay"""
-        for g in (self.graph, self.bare):
-            g.data[self.edge[k]] = self.cu.high / 2
-
-    def way(self, b, graph, limit=FAR_MM):
-        """(mm, [the sites it goes through]) of the shortest way round the break B, (LIMIT, []) for one no shorter"""
-        from scipy.sparse.csgraph import dijkstra
+    def way(self, b, bare, limit=FAR_MM):
+        """(mm, [the sites it goes through]) of the shortest way round the break B, (LIMIT, []) for one no shorter; BARE: as the ways are, through no site that has no tie yet"""
         frm, to = ([q for q in map(self.node, s) if q is not None] for s in (b.frm, b.to))
-        if not frm or not to:               # (a cut so long that one end of it lies outside)
-            return limit, []
-        for lim in [m for m in (TIE_MM, 2 * TIE_MM) if m < limit] + [limit]:
-            d, prev, _src = dijkstra(graph, directed=True, indices=frm, min_only=True, limit=lim, return_predecessors=True)
-            q = min(to, key=lambda t: d[t])
-            if d[q] < lim:
-                break
-        else:
-            return limit, []
-        mm, through = float(d[q]), []
-        while prev[q] >= 0:
-            if q >= self.n:
-                through.append(int(q) - self.n)
-            q = prev[q]
-        return mm, through
-
-    def far(self, src, limit=np.inf):
-        """mm from each cell to the nearest of the cells SRC, as the ways are"""
-        from scipy.sparse.csgraph import dijkstra
-        return dijkstra(self.bare, directed=True, indices=src, min_only=True, limit=limit)
+        return self.ways.way(frm, to, limit, bare) or (limit, [])       # (a cut so long that one end of it lies outside has none)
 
 
 class Ground:
@@ -589,7 +535,7 @@ class Ground:
         """the site K of the square SQ gets its via; whether it did"""
         x, y, net, cells = sq.sites[k]
         laid = self.via(x, y, net, why)
-        (sq.lay if laid else sq.shut)(k)
+        sq.ways.price(k, self.cu.high / 2 if laid else math.inf, laid)       # (no more to pay for one that stands)
         return laid
 
     def _in(self, box):
@@ -605,18 +551,18 @@ class Ground:
         # (a way no longer than a tie costs has nothing to gain: asked first, and near)
         todo, laid = [], set()
         for n, b in enumerate(its):
-            b.now = sq.way(b, sq.bare)[0]
+            b.now = sq.way(b, True)[0]
             b.was = b.now if b.was is None else b.was
             if b.now >= TIE_MM and sq.sites:
-                mm, through = sq.way(b, sq.graph, b.now)
+                mm, through = sq.way(b, False, b.now)
                 if through:
                     todo.append((mm - b.now, n, b))
         heapq.heapify(todo)
         while todo:
             _gain, n, b = heapq.heappop(todo)
             while True:
-                b.now = sq.way(b, sq.bare, b.now)[0]
-                mm, through = sq.way(b, sq.graph, b.now)
+                b.now = sq.way(b, True, b.now)[0]
+                mm, through = sq.way(b, False, b.now)
                 if not through:
                     break
                 if todo and mm - b.now > todo[0][0] + 1e-6:
@@ -627,7 +573,7 @@ class Ground:
                 got = [k for k in new if self.put(sq, k, {'for': self.pcb.nets[b.net].name, 'kind': b.kind, 'at': [round(v, 3) for v in b.at], 'was_mm': was, 'now_mm': now})]
                 laid |= set(got)
                 if len(got) == len(new):
-                    b.now = sq.way(b, sq.bare, b.now)[0]
+                    b.now = sq.way(b, True, b.now)[0]
                     break
 
     def ends(self, whole, core, pitch):
@@ -637,18 +583,20 @@ class Ground:
         if not sites or not src:
             return
         cells = np.array([[q[0], q[-1]] for q in ([sq.node(c) for c in s[3]] for s in sites)])
-        near = np.minimum(sq.far(src, 2 * pitch), 2 * pitch)
+        near = np.full(sq.size, 2.0 * pitch)
+        at, mm = sq.ways.reach(src, 2 * pitch)
+        near[at] = mm
         while True:
             far = near[cells].max(axis=1)
             k = int(far.argmax())
             if far[k] <= pitch:
                 break
-            then = np.minimum(near, sq.far(cells[k].tolist(), float(far[k])))
+            at, mm = sq.ways.reach(cells[k].tolist(), float(far[k]))
             # (a thin strip is no stretch of ground: a via is for as much of it as for a field)
-            mm2 = int(((near > pitch) & (then <= pitch)).sum()) * self.cu.g ** 2
+            mm2 = int(((near[at] > pitch) & (mm <= pitch)).sum()) * self.cu.g ** 2
             x, y, net, on = sites[k]
             if mm2 >= LEAST_MM2 and self.via(x, y, net, {'for': '', 'kind': 'loose end', 'was_mm': round(float(far[k]), 1), 'mm2': round(mm2, 1)}):
-                near = then
+                near[at] = np.minimum(near[at], mm)
             else:
                 near[cells[k]] = 0.0                    # (none stands there, or it is not worth one: the next)
 
