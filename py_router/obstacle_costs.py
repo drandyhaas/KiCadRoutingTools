@@ -357,13 +357,16 @@ class EveryLayer:
     def nbytes(self):
         return self.rows.nbytes
 
-    def by_layer(self):
+    def tables(self):
         """(one table, filled anew for each layer: to be read before the next)"""
         out = np.empty((len(self.rows), 4), dtype=np.int32)
         out[:, 1:] = self.rows
         for li in range(self.layers):
             out[:, 0] = li
             yield out
+
+    def once_each(self):
+        return map(np.copy, self.tables())
 
 
 def compute_bga_proximity_cost_cells(config: GridRouteConfig,
@@ -531,7 +534,8 @@ def merge_track_proximity_costs(obstacles: GridObstacleMap,
 
     Args:
         obstacles: The obstacle map to add costs to
-        per_net_costs: Dict of net_id -> numpy array with columns [layer, gx, gy, cost]
+        per_net_costs: Dict of net_id -> numpy array with columns [layer, gx, gy, cost],
+            or a source that gives such arrays one by one (EveryLayer, plane_fragility.PourRows)
         priced: those are on the map already (max mode, where it does not
             matter in which order the sources come)
         ghost_costs: optional ripped-corridor layer ghosts (C1-filtered by the
@@ -544,7 +548,7 @@ def merge_track_proximity_costs(obstacles: GridObstacleMap,
     default; with KICAD_PROXIMITY_SUM, per-cell SUM across sources. Every
     array is one source (a routed net's corridor, a ripped net's ghost, the
     BGA/-1 field, congestion, fragility) and is already deduped internally
-    (unique cells per array), so summing rows = summing sources -- a cell
+    (unique cells per array, or per `once_each`), so summing rows = summing sources -- a cell
     never inherits a source twice, and sampling density never inflates cost.
     The composed rows stay unique per cell, so the Rust max-insert write is a
     plain write on the cleared map every prepare starts from -- an accidental
@@ -576,7 +580,7 @@ def merge_track_proximity_costs(obstacles: GridObstacleMap,
         # the memo below misses whenever one ghost is added or dropped, which
         # is nearly every prepare there.
         for arr in arrays_to_merge:
-            for rows in arr.by_layer() if isinstance(arr, EveryLayer) else (arr,):
+            for rows in (arr,) if isinstance(arr, np.ndarray) else arr.tables():
                 obstacles.set_layer_proximity_batch(rows)
         return
 
@@ -619,7 +623,7 @@ def merge_track_proximity_costs(obstacles: GridObstacleMap,
         all_costs = memo[1]
     else:
         all_costs = np.vstack([rows for arr in arrays_to_merge for rows in
-                               (map(np.copy, arr.by_layer()) if isinstance(arr, EveryLayer) else (arr,))])
+                               ((arr,) if isinstance(arr, np.ndarray) else arr.once_each())])
         # Compose the SUM in numpy so the Rust write primitive stays the
         # idempotent max-insert: pack (layer, gx, gy) into one int64 key,
         # group, and sum each cell's per-source costs. Output rows are

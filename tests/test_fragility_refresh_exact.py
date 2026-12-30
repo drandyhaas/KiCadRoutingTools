@@ -8,19 +8,21 @@ Three of its costs were cut without changing what it computes:
   * the foreign copper of ALL the windows of one refresh is read in one pass
     over the board (`_carve_candidates`), where each window walked every
     segment and via on its own -- a via's window spans every pour;
-  * a window's kept rows are taken as 16-byte items (`_rows_kept`), not
-    value by value;
+  * the rows of a pour stand in strips, of which only those the window
+    touches are made anew, and each net's strips are handed on as they are,
+    neither joined nor sorted;
+  * a pour's fill as of batch start, its fill now and its depths are one
+    number a cell (`_PourState`), not three rasters;
   * the erosion depth comes from a distance transform (`_erode_depth_dt`; its
     own test holds it to the erosion rounds).
 This test runs the refresh as first written (kept here, verbatim but for
 names) and the current one side by side over random pours, tracks and vias
 -- commits, rips, segments on layers with no pour, vias on the pour's own
-net -- and requires every state's mask, depth and rows, in their ORDER, and
-every published cache entry to be equal after each change.
+net -- and requires every state's fill, depths and rows, and what every
+published cache entry puts on the map, to be equal after each change.
 
     python3 tests/test_fragility_refresh_exact.py
 """
-import copy
 import math
 import os
 import sys
@@ -63,8 +65,24 @@ def erode_rounds(mask, depth):
     return dist
 
 
+class FirstState:
+    """An island as first written: three rasters, and its rows in one table."""
+
+    def __init__(self, li, layer, net_id, gx0, gy0, mask, depth):
+        self.li, self.layer, self.net_id, self.gx0, self.gy0 = li, layer, net_id, gx0, gy0
+        self.H, self.W = mask.shape
+        self.orig, self.mask, self.dist, self.rows = mask, mask.copy(), erode_rounds(mask, depth), None
+
+
 class FirstField(pf.FragilityField):
     """The refresh as first written: every window walks the whole board."""
+
+    def publish(self, nets=None):
+        for net in {st.net_id for st in self.states} if nets is None else nets:
+            rows = [st.rows for st in self.states if st.net_id == net and st.rows is not None and len(st.rows)]
+            self.cache.pop(pf.fragility_cache_key(net), None)
+            if rows:
+                self.cache[pf.fragility_cache_key(net)] = pf._dedup_max(np.vstack(rows))
 
     def _carve_window_first(self, st, pcb_data, wj0, wj1, wi0, wi1):
         step = self.coord.grid_step
@@ -106,9 +124,7 @@ class FirstField(pf.FragilityField):
         jj, ii = np.nonzero(emitted)
         if len(jj):
             frag = 1.0 - (sub_dist[jj, ii].astype(np.float64) - 1) / self.depth
-            costs = np.maximum(1, (frag * self.cell_cost
-                                    * pf.fragility_layer_scale(
-                                        st.layer, st.net_name)).astype(np.int32))
+            costs = np.maximum(1, (frag * CELL_COST).astype(np.int32))
             new = np.column_stack([
                 np.full(len(jj), st.li, dtype=np.int32),
                 (ii + wi0 + st.gx0).astype(np.int32),
@@ -184,11 +200,13 @@ class FirstField(pf.FragilityField):
 
 
 LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
+CELL_COST = 400
 
 
-def states(rng, coord, depth):
+def states(rng, depth):
     """Pours: a few islands a layer (two nets share In2.Cu, one net has two
-    overlapping islands), each a filled blob with holes."""
+    overlapping islands), each a filled blob with holes: [(what an island is
+    made of, its fill)]."""
     out = []
     spec = [(0, 'F.Cu', 1), (1, 'In1.Cu', 1), (2, 'In2.Cu', 2), (2, 'In2.Cu', 3),
             (3, 'B.Cu', 1), (3, 'B.Cu', 1)]
@@ -200,10 +218,7 @@ def states(rng, coord, depth):
             j, i = int(rng.integers(0, H)), int(rng.integers(0, W))
             m[max(0, j - 3):j + 4, max(0, i - 2):i + 3] = False
         m[:, :2] = False
-        dist = pf._erode_depth(m, depth)
-        st = pf._PourState(li, layer, net, gx0, gy0, m, dist, None,
-                           net_name=f'P{net}')
-        out.append(st)
+        out.append(((li, layer, net, gx0, gy0), m))
     return out
 
 
@@ -223,21 +238,29 @@ def rand_via(rng, nets):
                int(rng.choice(nets)))
 
 
+def in_order(rows):
+    return rows[np.lexsort((rows[:, 3], rows[:, 2], rows[:, 1], rows[:, 0]))]
+
+
 def same_field(a, b):
+    """the field as first written, `a`, and `b` hold the same"""
     for sa, sb in zip(a.states, b.states):
-        if not (np.array_equal(sa.mask, sb.mask)
-                and sa.dist.dtype == sb.dist.dtype
-                and np.array_equal(sa.dist, sb.dist)):
+        if not (np.array_equal(sa.orig, sb.cells & sb.orig != 0)
+                and np.array_equal(sa.mask, sb.cells & sb.mask != 0)
+                and np.array_equal(sa.dist, sb.cells & (sb.orig - 1))):
             return False
-        if (sa.rows is None) != (sb.rows is None):
-            return False
-        if sa.rows is not None and not (sa.rows.dtype == sb.rows.dtype
-                                        and np.array_equal(sa.rows, sb.rows)):
+        rows = np.vstack(sb.strips)
+        if len(rows) != (0 if sa.rows is None else len(sa.rows)) or len(rows) and not np.array_equal(in_order(sa.rows), in_order(rows)):
             return False
     if a.cache.keys() != b.cache.keys():
         return False
-    return all(a.cache[k].dtype == b.cache[k].dtype
-               and np.array_equal(a.cache[k], b.cache[k]) for k in a.cache)
+    for k in a.cache:
+        once, = b.cache[k].once_each()
+        if once.dtype != np.int32 or not np.array_equal(in_order(a.cache[k]), in_order(once)):
+            return False
+        if [t.dtype for t in b.cache[k].tables()] != [np.dtype(np.int32)] * len(b.cache[k].tables()):
+            return False
+    return True
 
 
 def main():
@@ -247,12 +270,12 @@ def main():
     nets = [1, 2, 3, 7, 8, 9]
     changes = equal = touched = 0
     for trial in range(14):
-        base = states(rng, coord, depth)
-        fa = FirstField(copy.deepcopy(base), coord, depth, 400, 0.25, {})
-        fb = pf.FragilityField(copy.deepcopy(base), coord, depth, 400, 0.25, {})
+        base = states(rng, depth)
+        fa = FirstField([FirstState(*at, m.copy(), depth) for at, m in base], coord, depth, 0.25, {})
+        fb = pf.FragilityField([pf._PourState(*at, m.copy(), depth, CELL_COST) for at, m in base], coord, depth, 0.25, {})
+        for st in fa.states:
+            fa._regen_rows_window_first(st, 0, st.H, 0, st.W)
         for f in (fa, fb):
-            for st in f.states:
-                f._regen_rows(st)
             f.publish()
         pcb = SimpleNamespace(segments=[rand_seg(rng, nets) for _ in range(60)],
                               vias=[rand_via(rng, nets) for _ in range(15)])
@@ -282,20 +305,6 @@ def main():
     check('the changes carve pours', touched > changes // 2,
           f'{touched}/{changes}')
 
-    print('rows kept as 16-byte items equal rows[keep], in order')
-    ok = 0
-    cases = 0
-    for n in (0, 1, 7, 1000):
-        rows = rng.integers(-5, 4000, (n, 4)).astype(np.int32)
-        for p in (0.0, 0.3, 1.0):
-            keep = rng.random(n) < p
-            for r in (rows, np.asfortranarray(rows), rows.astype(np.int64)):
-                got = pf._rows_kept(r, keep)
-                want = r[keep]
-                cases += 1
-                ok += (got.dtype == want.dtype and got.shape == want.shape
-                       and np.array_equal(got, want))
-    check('_rows_kept is rows[keep]', ok == cases, f'{ok}/{cases}')
     if FAILS:
         print(f'FAILED: {FAILS}')
         sys.exit(1)

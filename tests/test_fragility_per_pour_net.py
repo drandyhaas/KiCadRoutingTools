@@ -26,6 +26,8 @@ import io
 import os
 import sys
 
+import numpy as np
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
@@ -60,7 +62,7 @@ def test_one_key_per_pour_net():
     keys = {k for k in cache if isinstance(k, tuple)}
     assert keys == {pf.fragility_cache_key(GND), pf.fragility_cache_key(VCC)}, keys
     assert cfg._fragility_field is not None, "dynamic field not armed"
-    gnd_rows = cache[pf.fragility_cache_key(GND)]
+    gnd_rows = np.vstack(cache[pf.fragility_cache_key(GND)].tables())
     assert gnd_rows[:, 1].max() <= 101, "GND rows reach VCC's pour"
     cfg._fragility_field.publish()
     assert {k for k in cache if isinstance(k, tuple)} == keys, "republish lost keys"
@@ -83,12 +85,12 @@ def test_in_memory_copper_is_carved_once():
     pcb, cache = _board(), {}
     cfg = _register(pcb, cache)
     key = pf.fragility_cache_key(GND)
-    before = {(int(r[1]), int(r[2])): int(r[3]) for r in cache[key]}
+    before = {(int(r[1]), int(r[2])): int(r[3]) for t in cache[key].tables() for r in t}
     # A foreign track across the GND pour, present in memory but not in the
     # fill the field was rasterized from.
     pcb.segments.append(Segment(5.0, 0.5, 5.0, 9.5, 0.2, 'F.Cu', SIG))
     pf.carve_in_memory_copper(cfg, pcb)
-    after = {(int(r[1]), int(r[2])): int(r[3]) for r in cache[key]}
+    after = {(int(r[1]), int(r[2])): int(r[3]) for t in cache[key].tables() for r in t}
     # 0.5 mm from the new track: mid-pour (unpriced) before, the edge of the
     # neck the track opened after. (0.3 mm is inside the carved hole.)
     beside = (45, 50)

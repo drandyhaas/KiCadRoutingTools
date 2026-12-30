@@ -124,55 +124,29 @@ def _dedup_max(out: np.ndarray) -> np.ndarray:
 #: arithmetic is IEEE double, as numpy's is.
 _PLAIN = frozenset((float, int, np.float64))
 
-#: One fragility row (layer, gx, gy, cost: four int32) as a single item.
-_ROW16 = np.dtype((np.void, 16))
+class PourRows:
+    """What the pours of one net cost: the [layer, gx, gy, cost] tables of its islands' strips, as the field holds them.
 
+    A cell that two overlapping zones of the net share stands in it twice: the map keeps the larger of the two costs, and who adds the sources up asks for
+    `once_each`. (Joined into one table, a net's rows were in memory twice, and copied whole after each route laid; sorted first, for the few nets with such
+    zones, they took a gigabyte more on a large board.)"""
+    __slots__ = ('strips',)
 
-def _rows_kept(rows: np.ndarray, keep: np.ndarray) -> np.ndarray:
-    """`rows[keep]`: the same array, taken through a one-item-per-row view
-    where the rows are the C-contiguous int32 quads the field publishes.
-    numpy's boolean take of a 2-D int32 array goes value by value; of 16-byte
-    items it copies each row whole, ~10x faster at a refresh's million rows."""
-    if (rows.dtype == np.int32 and rows.ndim == 2 and rows.shape[1] == 4
-            and rows.flags.c_contiguous):
-        return rows.view(_ROW16).reshape(-1)[keep].view(np.int32).reshape(-1, 4)
-    return rows[keep]
+    def __init__(self, strips):
+        self.strips = strips
 
+    def __len__(self):
+        return sum(map(len, self.strips))
 
-def _nets_with_shared_cells(states) -> set:
-    """Pour nets two of whose islands on one layer can emit the same cell --
-    overlapping zones of one net. Only their rows need `_dedup_max`: a state
-    emits only cells of its `mask`, which never grows past its `orig` (a
-    refresh only carves), so islands whose `orig` rasters are disjoint never
-    emit one cell twice."""
-    out = set()
-    for i, a in enumerate(states):
-        for b in states[i + 1:]:
-            if a.net_id != b.net_id or a.li != b.li or a.net_id in out:
-                continue
-            x0, x1 = max(a.gx0, b.gx0), min(a.gx0 + a.W, b.gx0 + b.W)
-            y0, y1 = max(a.gy0, b.gy0), min(a.gy0 + a.H, b.gy0 + b.H)
-            if x0 >= x1 or y0 >= y1:
-                continue
-            if (a.orig[y0 - a.gy0:y1 - a.gy0, x0 - a.gx0:x1 - a.gx0]
-                    & b.orig[y0 - b.gy0:y1 - b.gy0, x0 - b.gx0:x1 - b.gx0]).any():
-                out.add(a.net_id)
-    return out
+    @property
+    def nbytes(self):
+        return sum(t.nbytes for t in self.strips)
 
+    def tables(self):
+        return self.strips
 
-def _publish_by_net(cache, rows_by_net, published=()):
-    """Write each pour net's deduped rows under its own key, and drop the
-    keys in `published` that this publish no longer carries. Returns the
-    keys written."""
-    keys = set()
-    for net_id, rows in rows_by_net.items():
-        if rows:
-            key = fragility_cache_key(net_id)
-            cache[key] = _dedup_max(np.vstack(rows))
-            keys.add(key)
-    for key in set(published) - keys:
-        cache.pop(key, None)
-    return keys
+    def once_each(self):
+        return [_dedup_max(np.vstack(self.strips))]
 
 
 def fragility_cost_mm() -> float:
@@ -297,21 +271,54 @@ def _erode_depth_dt(mask: np.ndarray, depth: int) -> np.ndarray:
     return dist.astype(np.int16)
 
 
-class _PourState:
-    """Live raster of one filled pour island (dynamic mode)."""
-    __slots__ = ('li', 'layer', 'net_id', 'net_name', 'gx0', 'gy0', 'W', 'H',
-                 'orig', 'mask', 'dist', 'rows')
+#: Grid rows of a pour whose cost rows make up one table: what a refresh makes anew at the least
+STRIP = 64
 
-    def __init__(self, li, layer, net_id, gx0, gy0, mask, dist, rows,
-                 net_name=None):
+
+class _PourState:
+    """Live raster of one filled pour island.
+
+    `cells` says three things of each grid cell in one number: `orig`, that the fill stood there as of batch start (never changed); `mask`, that it still does, the
+    foreign copper of the run taken out; and in the bits below, how deep in the pour the cell is (`_erode_depth`). `strips` are its cost rows, one table for every
+    STRIP rows of the grid."""
+    __slots__ = ('li', 'layer', 'net_id', 'gx0', 'gy0', 'W', 'H', 'cells', 'orig', 'mask', 'costs', 'strips')
+
+    def __init__(self, li, layer, net_id, gx0, gy0, mask, depth, cell_cost):
         self.li, self.layer, self.net_id = li, layer, net_id
-        self.net_name = net_name
         self.gx0, self.gy0 = gx0, gy0
         self.H, self.W = mask.shape
-        self.orig = mask            # fill as of batch start (never mutated)
-        self.mask = mask.copy()     # fill minus in-run foreign copper
-        self.dist = dist
-        self.rows = rows
+        self.orig = 1 << int(depth).bit_length()
+        self.mask = 2 * self.orig
+        self.cells = _erode_depth(mask, depth).astype(np.min_scalar_type(2 * self.mask - 1))
+        self.cells[mask] |= self.orig | self.mask
+        # what a cell costs by its number: 1 at the edge -> ~0 deep, nothing past the ramp
+        frag = 1.0 - (np.arange(1, depth + 1).astype(np.float64) - 1) / depth
+        self.costs = np.maximum(1, (frag * cell_cost).astype(np.int32))
+        self.strips = [None] * -(-self.H // STRIP)
+        self.price(0, self.H)
+
+    def price(self, j0, j1):
+        """the cost rows of the strips that hold the grid rows j0 to j1, made anew from the cells"""
+        for k in range(j0 // STRIP, -(-j1 // STRIP)):
+            its = self.cells[k * STRIP:(k + 1) * STRIP]
+            priced = its > (self.orig | self.mask)          # (still filled, and on the ramp)
+            at = np.flatnonzero(priced)
+            row = np.repeat(np.arange(len(its)), np.count_nonzero(priced, axis=1))
+            out = self.strips[k] = np.empty((len(at), 4), dtype=np.int32)
+            out[:, 0] = self.li
+            out[:, 1] = at - row * self.W + self.gx0
+            out[:, 2] = row + k * STRIP + self.gy0
+            out[:, 3] = self.costs[(its.reshape(-1)[at] & (self.orig - 1)) - 1]
+
+    def carve(self, j0, j1, i0, i1, fill, dist, inner):
+        """its cells in a window as the copper now leaves them, and their cost rows: the `fill` there, and in the window's `inner` part how deep they are, `dist`
+        (at its rim that would need the cells beyond, and nothing changed there)"""
+        its, of = self.cells[j0:j1, i0:i1], self.cells.dtype.type
+        its &= of(self.mask - 1)
+        its |= fill * of(self.mask)
+        its[inner] &= of(self.orig | self.mask)
+        its[inner] |= dist[inner].astype(its.dtype)
+        self.price(j0, j1)
 
 
 class FragilityField:
@@ -321,17 +328,14 @@ class FragilityField:
 
     _disc_cache: Dict[int, np.ndarray] = {}
 
-    def __init__(self, states, coord, depth, cell_cost, carve_r_mm, cache):
+    def __init__(self, states, coord, depth, carve_r_mm, cache):
         self.states = states
         self.coord = coord
         self.depth = depth
-        self.cell_cost = cell_cost
         self.carve_r_mm = carve_r_mm    # copper-to-pour clearance for carving
         self.cache = cache
         self.refreshes = 0
         self.refresh_s = 0.0
-        self._published = {fragility_cache_key(st.net_id) for st in states}
-        self._shared = _nets_with_shared_cells(states)
 
     @classmethod
     def _disc(cls, r: int) -> np.ndarray:
@@ -462,7 +466,7 @@ class FragilityField:
         return R, J, I
 
     def _carve_window(self, st, wj0, wj1, wi0, wi1, cand_s, cand_v):
-        """Rebuild st.mask in the window from orig minus ALL foreign copper
+        """The fill in the window: orig minus ALL foreign copper
         (segments on the pour's layer + via barrels) intersecting it: the
         segments `cand_s` and vias `cand_v` `_carve_candidates` found for it.
         Idempotent: pre-existing copper is already a hole in orig.
@@ -473,7 +477,7 @@ class FragilityField:
         covered cell set in one hole raster padded by the largest diameter;
         the window then keeps orig AND NOT hole -- the cells the
         disc-by-disc `win &= ~disc` stamps would have kept."""
-        win = st.orig[wj0:wj1, wi0:wi1].copy()
+        win = (st.cells[wj0:wj1, wi0:wi1] & st.orig) != 0
         if cand_s or cand_v:
             R, J, I = self._carve_centres(cand_s, cand_v)
             J -= st.gy0 + wj0
@@ -496,72 +500,7 @@ class FragilityField:
                     for c in range(0, len(base), chunk):
                         flat[(base[c:c + chunk, None] + off[None, :]).reshape(-1)] = True
                 win &= ~hole[pad:pad + H, pad:pad + W]
-        st.mask[wj0:wj1, wi0:wi1] = win
-
-    def _regen_rows(self, st):
-        emitted = st.mask & (st.dist > 0)
-        if not emitted.any():
-            st.rows = None
-            return
-        jj, ii = np.nonzero(emitted)
-        frag = 1.0 - (st.dist[jj, ii].astype(np.float64) - 1) / self.depth
-        costs = np.maximum(1, (frag * self.cell_cost
-                                * fragility_layer_scale(
-                                    st.layer, st.net_name)).astype(np.int32))
-        st.rows = np.column_stack([
-            np.full(len(jj), st.li, dtype=np.int32),
-            (ii + st.gx0).astype(np.int32),
-            (jj + st.gy0).astype(np.int32),
-            costs,
-        ])
-
-    def _regen_rows_window(self, st, wj0, wj1, wi0, wi1):
-        """`_regen_rows` over one window of the state, for `refresh`.
-
-        Reproduces the whole-state rebuild cell for cell: every grid cell in
-        [wj0,wj1) x [wi0,wi1) is re-evaluated from the CURRENT mask/dist, and
-        rows outside it are kept -- `_carve_window` writes st.mask only inside
-        its window and refresh writes st.dist only inside the write window, so
-        nothing outside moved. `_regen_rows` reads st.dist, so the caller
-        passes the COMPUTE window (mask window plus the erosion depth margin).
-
-        The result is the kept old rows, then the window's rows in row-major
-        order, written straight into one array (no column stack, no
-        concatenate). Rows are always the (N, 4) int32 quads `_regen_rows`
-        and the batch-start build make."""
-        sub_mask = st.mask[wj0:wj1, wi0:wi1]
-        sub_dist = st.dist[wj0:wj1, wi0:wi1]
-        emitted = sub_mask & (sub_dist > 0)
-        jj, ii = np.nonzero(emitted)
-        nn = len(jj)
-        old = st.rows
-        if old is None or len(old) == 0:
-            keep, nk = None, 0
-            if nn == 0:
-                st.rows = None
-                return
-        else:
-            gx_lo, gy_lo = st.gx0 + wi0, st.gy0 + wj0
-            # lo <= v < hi as one unsigned compare: v - lo wraps past hi
-            # when v < lo (grid values are far inside int32)
-            keep = ~(((old[:, 2] - np.int32(gy_lo)).view(np.uint32)
-                      < np.uint32(wj1 - wj0))
-                     & ((old[:, 1] - np.int32(gx_lo)).view(np.uint32)
-                        < np.uint32(wi1 - wi0)))
-            nk = int(np.count_nonzero(keep))
-        out = np.empty((nk + nn, 4), dtype=np.int32)
-        if nk:
-            out[:nk] = _rows_kept(old, keep)
-        if nn:
-            frag = 1.0 - (sub_dist[jj, ii].astype(np.float64) - 1) / self.depth
-            new = out[nk:]
-            new[:, 0] = st.li
-            np.add(ii, wi0 + st.gx0, out=new[:, 1], casting='unsafe')
-            np.add(jj, wj0 + st.gy0, out=new[:, 2], casting='unsafe')
-            new[:, 3] = np.maximum(1, (frag * self.cell_cost
-                                       * fragility_layer_scale(
-                                           st.layer, st.net_name)).astype(np.int32))
-        st.rows = out
+        return win
 
     def refresh(self, pcb_data, segments, vias):
         """Copper changed (commit, rip, or restore): re-carve + re-erode the
@@ -617,15 +556,9 @@ class FragilityField:
             pcb_data, [(w[0], self._carve_reach(w[0], w[7], w[8], w[5], w[6]))
                        for w in work]) if work else ([], []))
         for k, (st, wi0, wi1, wj0, wj1, ci0, ci1, cj0, cj1) in enumerate(work):
-            self._carve_window(st, cj0, cj1, ci0, ci1, cand_s[k], cand_v[k])
-            dist = _erode_depth_dt(st.mask[cj0:cj1, ci0:ci1], self.depth)
-            st.dist[wj0:wj1, wi0:wi1] = dist[wj0 - cj0:wj1 - cj0,
-                                             wi0 - ci0:wi1 - ci0]
-            # The COMPUTE window: _carve_window rebuilt st.mask out to cj0/cj1
-            # and dist moved only inside it, so the rows outside are exact.
-            # A whole-state rebuild here (mask & dist over W*H) cost ~58 ms
-            # per copper change on a 165-part board.
-            self._regen_rows_window(st, cj0, cj1, ci0, ci1)
+            fill = self._carve_window(st, cj0, cj1, ci0, ci1, cand_s[k], cand_v[k])
+            st.carve(cj0, cj1, ci0, ci1, fill, _erode_depth_dt(fill, self.depth),
+                     np.s_[wj0 - cj0:wj1 - cj0, wi0 - ci0:wi1 - ci0])
             changed.add(st.net_id)
         if changed:
             self.publish(changed)
@@ -635,28 +568,19 @@ class FragilityField:
     def publish(self, nets=None):
         """Write the rows of the pour nets in `nets` (every pour net when
         None) under their keys, dropping a key whose net emits nothing now.
-        A refresh republishes only the nets it re-eroded: the others' rows
-        are unchanged, and re-sorting a board-sized pour's ~10^6 rows after
-        every commit, rip and restore was the largest cost of a route step
-        on boards with planes."""
-        if nets is None:
-            nets = {st.net_id for st in self.states}
+        A refresh republishes only the nets it re-eroded, each with a new
+        entry: whoever keeps what it has laid knows it by that
+        (routing_context._with_routed)."""
         by_net: Dict[int, list] = {}
         for st in self.states:
-            if st.net_id in nets and st.rows is not None:
-                by_net.setdefault(st.net_id, []).append(st.rows)
-        for net_id in nets:
+            if nets is None or st.net_id in nets:
+                by_net.setdefault(st.net_id, []).extend(t for t in st.strips if len(t))
+        for net_id, strips in by_net.items():
             key = fragility_cache_key(net_id)
-            rows = by_net.get(net_id)
-            if not rows:
-                self.cache.pop(key, None)
-                self._published.discard(key)
-                continue
-            if net_id in self._shared:
-                self.cache[key] = _dedup_max(np.vstack(rows))
+            if strips:
+                self.cache[key] = PourRows(strips)
             else:
-                self.cache[key] = rows[0] if len(rows) == 1 else np.vstack(rows)
-            self._published.add(key)
+                self.cache.pop(key, None)
 
 
 def carve_in_memory_copper(config, pcb_data) -> None:
@@ -728,29 +652,27 @@ def compute_plane_fragility_cells_ex(pcb_data: PCBData,
                                      config: GridRouteConfig):
     """(cells, geometry): the rows of `compute_plane_fragility_cells` plus the
     `_geometry` record saying which copper they were rasterized from."""
-    cells, _states, geometry, _by_net = _compute_cells_and_states(
-        pcb_data, config, want_states=False)
-    return cells, geometry
+    states, _depth, geometry = _pour_states(pcb_data, config)
+    # overlapping zones on one layer: keep the max cost per cell
+    rows = [t for st in states for t in st.strips]
+    return (_dedup_max(np.vstack(rows)) if rows else np.empty((0, 4), dtype=np.int32)), geometry
 
 
-def _compute_cells_and_states(pcb_data: PCBData, config: GridRouteConfig,
-                              want_states: bool):
-    cost_mm = fragility_cost_mm()
-    if cost_mm <= 0:
-        return (np.empty((0, 4), dtype=np.int32), [],
-                _geometry('none', why='KICAD_PLANE_FRAGILITY_COST=0'), {})
-    if not pcb_data.zones:
-        return (np.empty((0, 4), dtype=np.int32), [],
-                _geometry('none', why='the board has no zones'), {})
+def _pour_states(pcb_data: PCBData, config: GridRouteConfig):
+    """([every pour island with cells that cost something], the ramp's depth in cells, the `_geometry` record)"""
     try:
         width_mm = float(os.environ.get('KICAD_PLANE_FRAGILITY_WIDTH', '2.0') or 2.0)
     except ValueError:
         width_mm = 2.0
+    depth = max(1, int(round(width_mm / config.grid_step)))
+    cost_mm = fragility_cost_mm()
+    if cost_mm <= 0:
+        return [], depth, _geometry('none', why='KICAD_PLANE_FRAGILITY_COST=0')
+    if not pcb_data.zones:
+        return [], depth, _geometry('none', why='the board has no zones')
 
     coord = GridCoord(config.grid_step)
     layer_index = {l: i for i, l in enumerate(config.layers)}
-    depth = max(1, int(round(width_mm / config.grid_step)))
-    rows = []
 
     # Exact fill polygons (KiCad truth): the GUI's live-board provider first
     # (#424: an in-process ZONE_FILLER refill of the board object itself --
@@ -872,7 +794,6 @@ def _compute_cells_and_states(pcb_data: PCBData, config: GridRouteConfig,
                   f"({max(xs):.4f},{max(ys):.4f})")
 
     states = []
-    rows_by_net: Dict[int, list] = {}
     for znet, zlayer, zpoly in polys:
         li = layer_index.get(zlayer)
         if li is None or len(zpoly) < 3:
@@ -884,40 +805,14 @@ def _compute_cells_and_states(pcb_data: PCBData, config: GridRouteConfig,
         W, H = int(gx1 - gx0 + 1), int(gy1 - gy0 + 1)
         if W <= 2 or H <= 2 or W * H > 40_000_000:
             continue  # degenerate or absurdly large raster
-        mask = _rasterize_polygon(zpoly, coord, gx0, gy0, W, H)
-        if not mask.any():
-            continue
-        # distance-to-boundary in grid steps by iterative 4-neighbour erosion,
-        # capped at `depth` (cells deeper than the ramp are never emitted)
-        dist = _erode_depth(mask, depth)
-        emitted = mask & (dist > 0)
-        if not emitted.any():
-            continue
-        jj, ii = np.nonzero(emitted)
-        frag = 1.0 - (dist[jj, ii].astype(np.float64) - 1) / depth  # 1 at edge -> ~0 deep
-        _zname = getattr(pcb_data.nets.get(znet), 'name', None)
-        _lscale = fragility_layer_scale(zlayer, _zname)
+        _lscale = fragility_layer_scale(zlayer, getattr(pcb_data.nets.get(znet), 'name', None))
         if _lscale <= 0:
             continue  # freely-carvable pour: no fragility rows, no state
-        cell_cost = config.cell_cost(cost_mm) * _lscale
-        costs = np.maximum(1, (frag * cell_cost).astype(np.int32))
-        zone_rows = np.column_stack([
-            np.full(len(jj), li, dtype=np.int32),
-            (ii + gx0).astype(np.int32),
-            (jj + gy0).astype(np.int32),
-            costs,
-        ])
-        rows.append(zone_rows)
-        rows_by_net.setdefault(znet, []).append(zone_rows)
-        if want_states:
-            states.append(_PourState(li, zlayer, znet, gx0, gy0,
-                                     mask, dist, zone_rows,
-                                     net_name=_zname))
-
-    if not rows:
-        return np.empty((0, 4), dtype=np.int32), [], geometry, {}
-    # overlapping zones on one layer: keep the max cost per cell
-    return _dedup_max(np.vstack(rows)), states, geometry, rows_by_net
+        mask = _rasterize_polygon(zpoly, coord, gx0, gy0, W, H)
+        st = _PourState(li, zlayer, znet, gx0, gy0, mask, depth, config.cell_cost(cost_mm) * _lscale)
+        if any(map(len, st.strips)):
+            states.append(st)
+    return states, depth, geometry
 
 
 def register_plane_fragility(pcb_data: PCBData, config: GridRouteConfig,
@@ -944,26 +839,18 @@ def register_plane_fragility(pcb_data: PCBData, config: GridRouteConfig,
         return
     if dynamic is None:
         dynamic = os.environ.get('KICAD_PLANE_FRAGILITY_DYNAMIC', '1') != '0'
-    cells, states, geometry, rows_by_net = _compute_cells_and_states(
-        pcb_data, config, want_states=dynamic)
+    states, depth, geometry = _pour_states(pcb_data, config)
     config._plane_fragility_geometry = geometry
-    if not len(cells):
+    if not states:
         return
-    _publish_by_net(track_proximity_cache, rows_by_net)
+    field = FragilityField(states, GridCoord(config.grid_step), depth,
+                           carve_r_mm=config.clearance, cache=track_proximity_cache)
+    field.publish()
     n_zones = len({(z.layer, z.net_id) for z in pcb_data.zones})
     mode = 'static'
-    if dynamic and states:
-        try:
-            width_mm = float(os.environ.get('KICAD_PLANE_FRAGILITY_WIDTH',
-                                            '2.0') or 2.0)
-        except ValueError:
-            width_mm = 2.0
-        coord = GridCoord(config.grid_step)
-        depth = max(1, int(round(width_mm / config.grid_step)))
-        config._fragility_field = FragilityField(
-            states, coord, depth, config.cell_cost(fragility_cost_mm()),
-            carve_r_mm=config.clearance, cache=track_proximity_cache)
+    if dynamic:
+        config._fragility_field = field
         mode = 'DYNAMIC #466 (=0 via KICAD_PLANE_FRAGILITY_DYNAMIC reverts)'
-    print(f"Plane fragility field: {len(cells)} cells near the edges of "
+    print(f"Plane fragility field: {sum(len(t) for st in states for t in st.strips)} cells near the edges of "
           f"{n_zones} pour(s) (KICAD_PLANE_FRAGILITY_COST="
           f"{fragility_cost_mm()}mm-equiv, {mode})")

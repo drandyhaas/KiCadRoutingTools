@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""Fragility refresh: the windowed rows rebuild equals the whole-state one.
+"""Fragility refresh: the cost rows of the strips a change touches are the whole pour's.
 
-`FragilityField.refresh` re-erodes only the dirty window, so it can also
-rebuild only that window's cost rows: outside the window neither st.mask nor
-st.dist moved (both writes are window-clipped), and inside it the same cells
-are evaluated with the same float64 arithmetic. This test drives
-`_regen_rows` and `_regen_rows_window` with random states and windows and
-requires the published rows to be equal element for element.
+A pour island's cost rows stand in tables of STRIP grid rows each, and a refresh makes anew only those its window touches: outside the window nothing of the
+raster moved. This test changes the fill and the depths of random islands within random windows (`_PourState.carve`) and requires, each time, that the island's
+rows are those of the whole raster by the formula as first written, cell for cell, one row a cell, and that a strip the window does not touch is left as it was.
 
     python3 tests/test_fragility_window_rows.py
 """
@@ -22,64 +19,40 @@ import numpy as np                                             # noqa: E402
 import plane_fragility as pf                                   # noqa: E402
 
 
-class _Coord:
-    grid_step = 0.025
-    inv_step = 40.0
-
-    @staticmethod
-    def to_float(gx, gy):
-        return (gx * 0.025, gy * 0.025)
-
-    @staticmethod
-    def to_grid(x, y):
-        return (round(x * 40.0), round(y * 40.0))
+def in_order(rows):
+    return rows[np.lexsort((rows[:, 3], rows[:, 2], rows[:, 1], rows[:, 0]))]
 
 
-def _norm(rows):
-    if rows is None or len(rows) == 0:
-        return np.zeros((0, 4), dtype=np.int64)
-    return rows[np.lexsort((rows[:, 2], rows[:, 1], rows[:, 0]))].astype(np.int64)
+def rows_as_first_written(li, gx0, gy0, mask, dist, depth, cell_cost):
+    jj, ii = np.nonzero(mask & (dist > 0))
+    frag = 1.0 - (dist[jj, ii].astype(np.float64) - 1) / depth
+    costs = np.maximum(1, (frag * cell_cost).astype(np.int32))
+    return in_order(np.column_stack([np.full(len(jj), li, dtype=np.int32), (ii + gx0).astype(np.int32), (jj + gy0).astype(np.int32), costs]))
 
 
 def main():
     rng = np.random.default_rng(20261201)
-    coord = _Coord()
-    for trial in range(12):
-        H, W = 38, 46
-        mask = rng.random((H, W)) > 0.45
-        dist = rng.integers(0, 7, (H, W)).astype(np.int32)
-        st = pf._PourState(2, 'In1.Cu', 7, 120, 240, mask, dist, None,
-                           net_name='GND')
-        fld = pf.FragilityField([st], coord, depth=4, cell_cost=25,
-                                carve_r_mm=0.1, cache={})
-        fld._regen_rows(st)
-        base = st.rows.copy() if st.rows is not None else None
-        j0 = int(rng.integers(1, H - 12))
-        i0 = int(rng.integers(1, W - 12))
-        j1 = j0 + int(rng.integers(3, 12))
-        i1 = i0 + int(rng.integers(3, 12))
-        st.mask[j0:j1, i0:i1] = rng.random((j1 - j0, i1 - i0)) > 0.4
-        st.dist[j0:j1, i0:i1] = rng.integers(0, 7, (j1 - j0, i1 - i0)).astype(np.int32)
-        st.rows = None
-        fld._regen_rows(st)
-        full = _norm(st.rows)
-        st.rows = base
-        fld._regen_rows_window(st, j0, j1, i0, i1)
-        inc = _norm(st.rows)
-        assert full.shape == inc.shape, (trial, full.shape, inc.shape)
-        assert np.array_equal(full, inc), trial
-    # The rows a window keeps are taken as 16-byte items (`_rows_kept`): the
-    # same array as rows[keep] -- values, dtype, shape and ORDER, which the
-    # sorted comparison above cannot see -- and any other array goes through
-    # rows[keep] itself.
-    for n in (0, 1, 7, 1000):
-        rows = rng.integers(-5, 4000, (n, 4)).astype(np.int32)
-        for p in (0.0, 0.3, 1.0):
-            keep = rng.random(n) < p
-            for r in (rows, np.asfortranarray(rows), rows.astype(np.int64)):
-                got, want = pf._rows_kept(r, keep), r[keep]
-                assert got.dtype == want.dtype and got.shape == want.shape, n
-                assert np.array_equal(got, want), (n, p)
+    for trial in range(60):
+        H, W, depth = int(rng.integers(3, 230)), int(rng.integers(3, 90)), int(rng.choice([4, 20, 63, 64, 160]))
+        mask = rng.random((H, W)) > float(rng.choice([0.0, 0.03, 0.45, 1.0]))
+        st = pf._PourState(2, 'In1.Cu', 7, 120, -40, mask, depth, 25.7 * depth)
+        assert st.cells.dtype == (np.uint8 if depth < 64 else np.uint16), (depth, st.cells.dtype)
+        dist = pf._erode_depth(mask, depth)
+        for _change in range(4):
+            assert np.array_equal(in_order(np.vstack(st.strips)), rows_as_first_written(2, 120, -40, mask, dist, depth, 25.7 * depth)), trial
+            j0, i0 = int(rng.integers(0, H - 1)), int(rng.integers(0, W - 1))
+            j1, i1 = int(rng.integers(j0 + 1, H + 1)), int(rng.integers(i0 + 1, W + 1))
+            rj, ri = min(int(rng.integers(0, 3)), (j1 - j0 - 1) // 2), min(int(rng.integers(0, 3)), (i1 - i0 - 1) // 2)
+            fill = (rng.random((j1 - j0, i1 - i0)) > 0.4) & (st.cells[j0:j1, i0:i1] & st.orig != 0)     # (a carve only takes away from the fill as of batch start)
+            deep = rng.integers(0, depth + 1, fill.shape).astype(np.int16)
+            inner = np.s_[rj:j1 - j0 - rj, ri:i1 - i0 - ri]
+            mask, dist, was = mask.copy(), dist.copy(), list(st.strips)
+            mask[j0:j1, i0:i1] = fill
+            dist[j0:j1, i0:i1][inner] = deep[inner]
+            st.carve(j0, j1, i0, i1, fill, deep, inner)
+            for k, (a, b) in enumerate(zip(was, st.strips)):
+                assert (a is b) == (not (k * pf.STRIP < j1 and (k + 1) * pf.STRIP > j0)), (trial, k)
+        assert np.array_equal(in_order(np.vstack(st.strips)), rows_as_first_written(2, 120, -40, mask, dist, depth, 25.7 * depth)), trial
     print('test_fragility_window_rows: OK')
 
 
