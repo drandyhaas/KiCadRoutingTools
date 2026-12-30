@@ -2382,6 +2382,7 @@ def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), p
     if laid is not None:
         for R, st_ in zip(Rs, laid):
             restore(R, st_)
+        one_sides.without_way(xs)
     w_, own_ = one_sides.worth_of(xs)
     return Rs, w_, dict(zip(caps, own_))
 
@@ -2634,4 +2635,5 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
             return Rs, None
         for R, st_ in zip(Rs, forks.best) if forks is not None and forks.mine is None else ():
             restore(R, st_)
+    one_sides.without_way([x_])
     return Rs, one_sides.worth(x_)

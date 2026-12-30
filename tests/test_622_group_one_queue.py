@@ -256,6 +256,15 @@ with tempfile.TemporaryDirectory() as td:
     check('5. ...told in the arrays\' state: put on them again it is worth the same (the best start\'s was searched a second time)', SI.worth_of(xs)[0] == w1, (SI.worth_of(xs)[0], w1))
     check('5. ...its via and its track count in the worth, one that hangs on nothing as what must not be', w[1] - w0[1] == own and mm - 0.02 < w[3] - w0[3] < mm + 0.71 and mm > 0.1
           and w1[0] == w0[0] + 1, (w, w0, w1, own, mm))
+    # (a net between two of the parts with no way: said with the lanes, and not once more at its ball)
+    R = xs[0].Bs[0]
+    R.others['#0.none'] = 0, []
+    twice = SI.worth_of(xs)[0]
+    SI.without_way(xs)
+    once = SI.worth_of(xs)[0]
+    del R.others['#0.none']
+    SI.without_way(xs)
+    check('5. ...another net that the search has left with no way counts once, with the lanes, not again at its ball', (twice[0], once, SI.worth_of(xs)[0]) == (w1[0] + 1, w1, w1), (twice, once, w1))
     # (the price of room is no round number: added one by one, two orders of the legs came out a last digit apart)
     x_, sums = xs[0], set()
     legs, ways_ = x_.legs, dict(x_.way_to)
@@ -341,6 +350,10 @@ with tempfile.TemporaryDirectory() as td:
         was, st = dict(SI.LAST.way), pickle.loads(pickle.dumps(tuple(FL.state(R) for R in Rs)))
         _Rs, w1, _own = lay(prev=st)
         same = {k for k, w in SI.LAST.way.items() if w is not None and (w[:2], w[4]) == (was[k][:2], was[k][4])}, len(was)
+        real, called = SI.without_way, []
+        SI.without_way = lambda xs: called.append([len(R.routes) for x in xs for R in x.Rs]) or real(xs)
+        put_on = lay(laid=st)[1]
+        SI.without_way = real
         # (the place of one lane's via at the array ruled out)
         k, i, v = next((k, i, v) for k, w in sorted(was.items(), key=str) if k in SI.LAST.lanes for i, (_pts, v) in enumerate(w[2]) if v is not None)
         at = SI.LAST.lanes[k].ends[i][0].xy(int(v))
@@ -350,6 +363,8 @@ with tempfile.TemporaryDirectory() as td:
         brief = Rb[0].settled, wb, {k_: (w[:2], w[4]) for k_, w in SI.LAST.way.items() if w is not None}, {k_: (w[:2], w[4]) for k_, w in now.items() if w is not None}
         Rn, wn, _own = lay(prev=st, ban={(round(float(q[0]), 4), round(float(q[1]), 4)): 0 for s_ in SI.LAST.sides for q in map(s_.xy, range(s_.n))}, brief=True)
         none = Rn[0].settled, wn
+    check('11. a state put on the arrays is worth what the search that found it said, the nets it left with no way read off it too (counted at each of their balls, a start was searched twice)',
+          tuple(put_on) == tuple(w0) and len(called) == 1 and min(called[0]) > 0, (w0, put_on, called))
     if LG.may_fork(True):
         with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
             alone = {}

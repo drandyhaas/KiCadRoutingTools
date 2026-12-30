@@ -1600,6 +1600,7 @@ def search_group(xs, told=None, forks=None, brief=False):
     if forks is not None:
         first = begun(list(x.legs))
         boths, known = leaving(x, S, first), asked_alike(first)
+        first = search[0] = None            # (each copy begins one of its own)
         print(f'  ONE SEARCH: the board read once for every start, in {time.time() - t0:.1f} s', flush=True)
         start = forks.go()
         if start is None:
@@ -1653,9 +1654,7 @@ def search_group(xs, told=None, forks=None, brief=False):
         print(f'  ONE SEARCH {R.ref}: {sum(k[0] != "#" for k in R.routes)} lanes, {len(out)} balls out on their own layer, '
               f'{len(R.resv.match)} of {len(R.resv.items)} kept places given; '
               f'cut off by today\'s plan {[nm.get(b, b) for b in cut]}; AUDIT {FL.audit(R)}', flush=True)
-        for x_ in xs:
-            if R in x_.Rs:
-                x_.walled0[R.ref] = [k for k in R.others if k not in R.routes]
+    without_way(xs)
     for R in x.Rs:
         nm = {R.ball[p.pad_number]: p for p in R.pads}
         for b, g in goals[R.ref].items():
@@ -1677,6 +1676,14 @@ def search_group(xs, told=None, forks=None, brief=False):
     global LAST
     LAST = search[0]
     return ok
+
+
+def without_way(xs):
+    """the other nets that a search of the buses `xs` has left with no copper have no way: a lane of theirs is counted with the lanes (R.loose), and not once more at its other end (worth). It
+    is so of a state another process has found, too, and has to be said where that is put on the arrays: twice counted, a field was not what it had been, and was searched again"""
+    for x in xs:
+        for R in x.Rs:
+            x.walled0[R.ref] = [k for k in R.others if k not in R.routes]
 
 
 def asked_alike(search):
