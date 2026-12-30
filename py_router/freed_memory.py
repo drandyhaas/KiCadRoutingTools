@@ -12,6 +12,10 @@ times a second while a run lasts: `low()`, a block (every engine's: progress_sta
 line's: redo_record). Asked by the loops themselves it was forgotten in some: a step that laid what was planned went from 1.4 to 3.7 GB in eight seconds,
 2.5 of them freed. None of it changes a number. Elsewhere than on macOS it does nothing (no such store was looked for there).
 
+And every process that one of these starts is told to keep less of its small blocks (SPARING): the allocator holds on to the pages of those as well, which nobody can ask back of it, and reads
+when a process begins whether it may. A routing step came to 460 MB for 630 at the most so, KiCad's check of a large board to 1.5 GB for 2.0, the copies that search for a group's ends to half,
+in the same time but for one or two in a hundred.
+
 `left()` and `side_by_side()`: how much memory the machine can still give, and how many processes of a size it has room for at once.
 
 Python and numpy alone; nothing of the router."""
@@ -81,6 +85,8 @@ def trim(_now=types.SimpleNamespace(pid=None, used=collections.deque(maxlen=4), 
         _now.besides = holds() - in_use()
 
 
+#: the setting of macOS's allocator (MallocSpaceEfficient) that `stay_low` leaves to the processes started from there on, where nobody has set it
+SPARING = 'MallocSpaceEfficient'
 _LOW = [threading.Lock(), 0, None]      # (the lock of the two; how many runs last now; the event that ends the asking)
 
 
@@ -101,8 +107,9 @@ def _in_a_copy():
 
 
 def stay_low():
-    """trim, asked four times a second beside whatever the process does, from here to its end"""
+    """trim, asked four times a second beside whatever the process does, from here to its end; and SPARING for those it starts"""
     if sys.platform == 'darwin':
+        os.environ.setdefault(SPARING, '1')
         with _LOW[0]:
             _LOW[1] += 1
             if _LOW[1] == 1:

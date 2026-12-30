@@ -12,7 +12,9 @@
 5. what is asked of the system is a number that can be true;
 6. low(): the same tables with nobody asking, given back from beside the work, by one thread for blocks within one another, which ends with the last of
    them; a copy of the process has one of its own. An engine's run is such a block (progress_stages.a_run), and a command line's whole life is
-   (redo_record.record_invocation).
+   (redo_record.record_invocation);
+7. the processes started from there on have SPARING of macOS's allocator, but where somebody has set it: of thousands of small tables, one in fifty of which
+   is still in use, such a process holds less than half of what one without it does.
 """
 import os
 import sys
@@ -105,6 +107,25 @@ if sys.platform == 'darwin':
     check('3. a copy counts from its own: 200 MB freed there are given back, though the process itself held 400', n == 1, n)
     FM.give_back = real
     del big, kept
+
+    # ---- 7
+    import subprocess
+    few = """import sys; sys.path.insert(0, sys.argv[1]); import numpy as np, freed_memory as FM
+now = FM.holds(); its = [np.ones(300 + k * 7919 % 3700) for k in range(20000)]; its = its[::50]; print(FM.holds() - now)"""
+    held = {}
+    for word, env in (('without', {}), ('with', {FM.SPARING: '1'})):
+        r = subprocess.run([sys.executable, '-c', few, os.path.join(ROOT, 'py_router')], capture_output=True, text=True,
+                           env={**{k: v for k, v in os.environ.items() if k != FM.SPARING}, **env})
+        held[word] = int(r.stdout) / MB
+    check('7. small tables freed all over: less than half as much held with it', held['with'] < held['without'] / 2, held)
+    os.environ.pop(FM.SPARING, None)
+    with FM.low():
+        check('7. low() leaves it to the processes started from there on', os.environ.get(FM.SPARING) == '1')
+    os.environ[FM.SPARING] = '0'
+    with FM.low():
+        check("7. ...but where it is set already", os.environ[FM.SPARING] == '0')
+    del os.environ[FM.SPARING]
+    time.sleep(0.3)                             # (their thread has ended)
 
     # ---- 6
     def asking():
