@@ -39,6 +39,7 @@ import io
 import math
 import os
 import sys
+from dataclasses import replace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
@@ -98,7 +99,8 @@ def attempt(layers, every_rung, layer_costs=None):
     real_repeats = getattr(net_rescue, '_repeats_search', None)
 
     def counted(board, net_id, c, *args, **kw):
-        r = real_search(board, net_id, c, *args, **kw)
+        # (the whole search of each, not whether the map has any way: path_only)
+        r = real_search(board, net_id, replace(c, path_only=False), *args, **kw)
         searches.append((round(c.via_size, 4), int((r or {}).get('iterations') or 0)))
         return r
     single_ended_routing.route_net_with_obstacles = counted

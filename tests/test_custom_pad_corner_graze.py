@@ -190,16 +190,17 @@ with tempfile.TemporaryDirectory() as td:
     from routing_config import GridRouteConfig, GridCoord
     from routing_utils import build_layer_map
     from obstacle_map import build_base_obstacle_map
-    from obstacle_cache import _collect_pad_obstacles
+    from obstacle_cache import _Columns, _collect_pad_obstacles
+    from routing_utils import cells_of
     import numpy as np
     cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], clearance=CLR, track_width=TRACK, via_size=0.45, via_drill=0.2,
                           grid_step=STEP)
     sig = {n.name: i for i, n in pcb2.nets.items()}['SIG']
     base = quiet(build_base_obstacle_map, pcb2, cfg, [sig])
-    rows = []
-    quiet(_collect_pad_obstacles, pad2, GridCoord(STEP), build_layer_map(cfg.layers), cfg, 0.0, rows, [],
+    rows = _Columns(4)
+    quiet(_collect_pad_obstacles, pad2, GridCoord(STEP), build_layer_map(cfg.layers), cfg, 0.0, rows, _Columns(3),
           obs_clearance=CLR)
-    cache = {(int(r[0]), int(r[1])) for a in rows for r in a if int(r[2]) == 0}
+    cache = {(x, y) for x, y, layer in cells_of(rows.joined()).tolist() if layer == 0}
     G = lambda v: int(round(v / STEP))  # noqa: E731
     xs = [p[0] for p in poly_abs]
     ys = [p[1] for p in poly_abs]
@@ -260,10 +261,10 @@ with tempfile.TemporaryDirectory() as td:
     base4 = quiet(build_base_obstacle_map, pcb4, cfg, [sig4])
     cache4 = set()
     for p4 in pcb4.footprints['U1'].pads:
-        rows4 = []
-        quiet(_collect_pad_obstacles, p4, GridCoord(STEP), build_layer_map(cfg.layers), cfg, 0.0, rows4, [],
+        rows4 = _Columns(4)
+        quiet(_collect_pad_obstacles, p4, GridCoord(STEP), build_layer_map(cfg.layers), cfg, 0.0, rows4, _Columns(3),
               obs_clearance=CLR)
-        cache4 |= {(int(r[0]), int(r[1])) for a in rows4 for r in a if int(r[2]) == 0}
+        cache4 |= {(int(r[0]), int(r[1])) for r in cells_of(rows4.joined()).tolist() if r[2] == 0}
     row = [(i, G(CHANNEL_Y)) for i in range(G(CHANNEL_X[0]), G(CHANNEL_X[1]) + 1)]
     gaps = [min(poly_gap(i * STEP, j * STEP, (i + 1) * STEP, j * STEP, p) for p in CHANNEL_PADS) for i, j in row[:-1]]
     for what, closed in (('base map', lambda i, j: base4.is_blocked(i, j, 0)),
