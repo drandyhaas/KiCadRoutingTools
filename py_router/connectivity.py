@@ -25,7 +25,7 @@ _SEG_GRAPHIC_OF = operator.attrgetter('graphic')
 _STUB_KEY_FIELDS = operator.attrgetter('start_x', 'start_y', 'end_x', 'end_y', 'layer',
                                        'graphic_ring', 'graphic_kind', 'graphic_circle',
                                        'owner_ref')
-from routing_constants import BGA_DEFAULT_EDGE_TOLERANCE, BGA_EDGE_DETECTION_TOLERANCE
+from routing_constants import BGA_DEFAULT_EDGE_TOLERANCE, BGA_EDGE_DETECTION_TOLERANCE, SOFT_JOINT_MIN_GAP
 
 
 class _EndpointStub:
@@ -507,11 +507,31 @@ def off_centre_via_ends(segments, vias, copper_layers=None):
 
 
 
-def strict_joint_roots(segments, vias=(), pads=(), copper_layers=None) -> Dict[int, object]:
+def _join_near_vertices(vtx, uf):
+    """Join the nodes of `vtx` ({(layer, (x, y)): node}) whose points stand no
+    more than SOFT_JOINT_MIN_GAP apart on one layer."""
+    reach = SOFT_JOINT_MIN_GAP + 1e-9
+    cells = {}
+    for (layer, (x, y)), node in vtx.items():
+        cx, cy = math.floor(x / reach), math.floor(y / reach)
+        for i in (cx - 1, cx, cx + 1):
+            for j in (cy - 1, cy, cy + 1):
+                for ox, oy, other in cells.get((layer, i, j), ()):
+                    if math.hypot(x - ox, y - oy) <= reach:
+                        uf.union(other, node)
+        cells.setdefault((layer, cx, cy), []).append((x, y, node))
+
+
+def strict_joint_roots(segments, vias=(), pads=(), copper_layers=None, near=False) -> Dict[int, object]:
     """{id(segment): root} for ONE net's segments, joined only where they
-    EXACTLY meet: a shared vertex on one layer (to the micron, as the
-    soft-joint detectors key vertices), or a vertex on the centre of a
+    EXACTLY meet: a shared vertex on one layer, or a vertex on the centre of a
     same-net via spanning that layer or of a pad carrying copper there.
+
+    Vertices are keyed to the micron. `near` also joins two ends no more than
+    SOFT_JOINT_MIN_GAP apart, which that constant calls one point: the
+    detectors ask for it, since ends 0.8 um apart can round to two keys (82.2
+    and 82.199167), and a spur from that joint then read as a near-open to the
+    track it is joined to.
 
     Cap overlap is deliberately NOT a joint here. A soft joint is a dangling
     end that reaches the rest of the net ONLY by cap-overlapping another
@@ -536,6 +556,8 @@ def strict_joint_roots(segments, vias=(), pads=(), copper_layers=None) -> Dict[i
         uf.find(node)
         for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
             uf.union(vtx.setdefault((s.layer, rk(x, y)), node), node)
+    if near:
+        _join_near_vertices(vtx, uf)
     via_at = defaultdict(list)
     for v in vias or ():
         via_at[rk(v.x, v.y)].append(v)

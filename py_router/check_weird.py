@@ -251,7 +251,7 @@ def _check_soft_joints(net_id, name, net_segs, net_vias, net_pads,
     def joined_elsewhere(oa, ob):
         if not roots:
             roots.append(strict_joint_roots(net_segs, net_vias, net_pads,
-                                            copper_layers))
+                                            copper_layers, near=True))
         return roots[0].get(oa) == roots[0].get(ob)
 
     for layer, ends in dangles.items():
