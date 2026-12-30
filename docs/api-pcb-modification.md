@@ -451,6 +451,38 @@ odd_angle_tracks(pcb_data, longer_than, aside=0.005, before=None)
 `longer_than` (the grid step) at no multiple of 45 degrees, without those that
 lie the same in `before`, the board a run was given.
 
+### What stands near a point
+
+```python
+ByPlace(items=())                    # tracks, vias or pads
+    .near(r, (x, y), ...) -> List    # those whose copper comes within r mm of the
+                                     # box round the points, and some more
+    .add(item)
+    .drop(item)
+    .its                             # those there now, in the order they were put in
+BoxIndex(reach)                      # the same of bare boxes, by their numbers
+    .add(x0, y0, x1, y1)
+    .near(x0, y0, x1, y1) -> List[int]
+```
+
+For a pass that asks at one point after the other what of a net stands there: it
+is looked up in cells of a millimetre, not by going through the net, of which a
+ground has thousands. What comes back is a few too many, never one too few, so
+whoever asks measures each as before. A pad counts with all its copper: the
+outline of a custom one, and each layer's own of a padstack.
+
+```python
+from kicad_parser import Segment
+from geometry_utils import ByPlace, point_to_segment_distance
+
+tracks = [Segment(x, 0, x + 1, 0, 0.2, 'F.Cu', 1) for x in range(1000)]
+there = ByPlace(tracks)
+x, y = 500.5, 0.05
+on = [s for s in there.near(0.0, (x, y))
+      if point_to_segment_distance(x, y, s.start_x, s.start_y, s.end_x, s.end_y) <= s.width / 2]
+print(len(there.near(0.0, (x, y))) < 5, [s.start_x for s in on])   # True [500]
+```
+
 ### Which layers a via has copper on
 
 ```python

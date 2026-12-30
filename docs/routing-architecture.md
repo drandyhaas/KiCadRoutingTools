@@ -90,7 +90,7 @@ The other `py_router/` modules are documented in the README's [Module Overview](
 | `obstacle_map.py` | Building `GridObstacleMap` from PCB data (segments, vias, pads, BGA zones, board edge, keep-outs, drill holes) |
 | `obstacle_cache.py` | Per-net obstacle cache: remove a net's own copper, route, add the new copper back (ref-counted) |
 | `bresenham_utils.py` | Bresenham line-walking utilities used by obstacle building and blocking analysis |
-| `geometry_utils.py` | Shared geometry calculations (point-to-segment distance, segment intersection, closest points, `simplify_path`) |
+| `geometry_utils.py` | Shared geometry calculations (point-to-segment distance, segment intersection, closest points, `simplify_path`), and tracks, vias and pads looked up by place (`ByPlace`, `BoxIndex`) |
 
 #### Routing Loops
 

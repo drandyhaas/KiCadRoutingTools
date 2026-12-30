@@ -130,6 +130,7 @@ from connectivity import (COINCIDENCE_TOL, end_touches, endpoint_reaches_pad,
                           endpoint_reaches_via, lands_on_interior,
                           off_centre_via_ends,
                           span_endpoint_degree, via_copper_layers)
+from geometry_utils import ByPlace
 from routing_constants import SOFT_JOINT_MIN_GAP
 from pcb_modification import (_point_anchored, _prune_net_cycles, _pt_seg_dist,
                               MIDDLE_NEAR, _restore_soft_joint_bridges, own_fill_shapes, pieces_to_middles,
@@ -620,7 +621,8 @@ def kicad_dangling_end(s, others, net_vias, net_pads, net_zones,
     ``others`` is the same-net track copper to judge against (``s`` itself is
     skipped by identity): every segment of the net, or any subset that still
     holds each segment within reach of an end of ``s`` -- the verdict reads
-    only those, so a caller may hand a spatially filtered list. The ONE
+    only those, so a caller may hand a spatially filtered list, and of
+    ``net_vias`` and ``net_pads`` too (each is gone through once at the most). The ONE
     predicate shared by this checker and the repair that splits the track
     such a joint lands on (pcb_modification.split_kicad_dangling_hosts), so
     the pass fixes exactly what the checker reports.
@@ -668,9 +670,11 @@ def kicad_dangling_end(s, others, net_vias, net_pads, net_zones,
 def _check_kicad_dangling(net_id, name, net_segs, net_vias, net_pads,
                           net_zones, copper_layers, findings):
     """Report every track ``kicad_dangling_end`` names (#1217)."""
+    tracks, vias, pads = (ByPlace(its) for its in (net_segs, net_vias, net_pads))
     for s in net_segs:
-        free = kicad_dangling_end(s, net_segs, net_vias, net_pads, net_zones,
-                                  copper_layers)
+        near = max(s.width / 2.0, COINCIDENCE_TOL), (s.start_x, s.start_y), (s.end_x, s.end_y)
+        free = kicad_dangling_end(s, tracks.near(*near), vias.near(*near),
+                                  pads.near(*near), net_zones, copper_layers)
         if free is None:
             continue
         findings.append(_finding(

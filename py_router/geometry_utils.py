@@ -790,6 +790,8 @@ class BoxIndex:
         cy0, cy1 = int(y0 // c), int(y1 // c)
         if cx0 == cx1 and cy0 == cy1:
             return cells.get((cx0, cy0), ())
+        if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) > max(self.n, 16):
+            return range(self.n)        # (more cells than boxes: all of them, sooner)
         out = set()
         for cx in range(cx0, cx1 + 1):
             for cy in range(cy0, cy1 + 1):
@@ -797,6 +799,15 @@ class BoxIndex:
                 if lst:
                     out.update(lst)
         return sorted(out)
+
+    def along(self, x1: float, y1: float, x2: float, y2: float, reach: float) -> Optional[List[int]]:
+        """`near` the box round a segment, `reach` wider on every side; None where
+        that box is so large that who holds the boxes as arrays asks them all at
+        once sooner."""
+        x0, x1, y0, y1 = min(x1, x2) - reach, max(x1, x2) + reach, min(y1, y2) - reach, max(y1, y2) + reach
+        if ((x1 - x0) / self.cell + 1.0) * ((y1 - y0) / self.cell + 1.0) > 64.0:
+            return None
+        return self.near(x0, y0, x1, y1)
 
 
 #: (mm) What ByPlace.near reaches farther than it is asked to: the tests of what it hands back take a micron or two for none

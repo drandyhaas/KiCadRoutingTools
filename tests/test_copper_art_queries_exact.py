@@ -40,7 +40,8 @@ vias of several nets added:
 13. single_ended_routing._copper_snapshot (the art's rows kept, the rest
     read per rebuild) gives the per-item build's arrays and lift rows, in
     list order; again after a track is removed and two added (the art's
-    rows reused), and with an art object listed twice.
+    rows reused), and with an art object listed twice; and inside
+    spliced_copper, which reads each track once, through splice after splice.
 14. The foreign-copper digest moves when an item is swapped in place and when
     a layer rewrite is noted, and not otherwise.
 15. connectivity._segments_by_net groups as the per-segment loop does, list
@@ -50,11 +51,18 @@ vias of several nets added:
 17. net_queries.get_chip_pad_positions (attach points read for the chip
     parts' nets only) answers as the whole-board walk did, before and after
     copper is added, for both package gates.
+18. A net whose copper counts as its partner's own on a view of the board
+    (`_own_too`) is as good as gone from it: every distance is that on a board
+    without it.
+19. pcb_modification.track_clears_fn says the same of a track where it looks
+    the vias, the holes and the keep-outs near it up by place (inside
+    spliced_copper) as where it asks them all.
 
     python3 tests/test_copper_art_queries_exact.py
 """
 import copy
 import dataclasses
+import math
 import os
 import random
 import sys
@@ -536,6 +544,79 @@ def test_art_snapshot(pcb):
     snap = ser._copper_snapshot(work)
     check("art snapshot: an art object listed twice",
           work._foreign_art_cols_cache[4] is None and same_snapshot(snap, reference_snapshot(work)))
+    work.segments.remove(art)
+    rnd, n, ok, read = random.Random(3), nets_first(pcb), True, 0
+    with ser.spliced_copper(work):
+        for k in range(60):
+            gone = {id(s) for s in rnd.sample([s for s in work.segments if not getattr(s, 'graphic', False)], 2)}
+            work.segments = [s for s in work.segments if id(s) not in gone] + [
+                Segment(10.0 + k, 10.0, 12.0 + k, 10.5, 0.2, rnd.choice(['F.Cu', 'B.Cu']), n) for _ in range(rnd.randint(0, 4))]
+            ok &= same_snapshot(ser._copper_snapshot(work), reference_snapshot(work))
+        read = len(work._read_tracks.tracks)
+    check("art snapshot: inside spliced_copper, through 60 splices, each track read once",
+          ok and read < 2 * len(work.segments) and work._read_tracks is None, f"{read} read, {len(work.segments)} segments")
+
+
+def test_own_too(pcb, nets):
+    rnd = random.Random(7)
+    x0, y0, x1, y1 = pcb.board_info.board_bounds
+    bad = nearer = 0
+    for own, partner in [(a, b) for a in nets[:6] for b in nets[:6] if a != b]:
+        view, less = copy.copy(pcb), copy.copy(pcb)
+        view._own_too = partner
+        less.segments = [s for s in pcb.segments if s.net_id != partner]
+        less.vias = [v for v in pcb.vias if v.net_id != partner]
+        less.pads_by_net = {n: ps for n, ps in pcb.pads_by_net.items() if n != partner}
+        for b in (view, less):
+            for name in [n for n in vars(b) if n.startswith('_foreign_')]:
+                delattr(b, name)
+        for _ in range(60):
+            q = rnd.uniform(x0, x1), rnd.uniform(y0, y1)
+            line, layer = (own, *q, q[0] + rnd.uniform(-3, 3), q[1] + rnd.uniform(-3, 3)), rnd.choice(['F.Cu', 'B.Cu'])
+            ask = lambda b: (ser._seg_foreign_seg_dist(b, *line, layer), ser._seg_foreign_via_dist(b, *line, layer),  # noqa: B023, E731
+                             ser._seg_foreign_pad_dist(b, *line, layer), ser._seg_foreign_hole_dist(b, *line))
+            bad += ask(view) != ask(less)
+            nearer += ask(less) != ask(pcb)
+    check("own too: the distances of a board without the partner", bad == 0 and nearer > 50, f"{bad} differ, {nearer} where the partner was the nearest")
+
+
+def test_clears_by_place(pcb, nets):
+    from pcb_modification import track_clears_fn
+    from routing_config import GridRouteConfig
+    rnd = random.Random(13)
+    x0, y0, x1, y1 = pcb.board_info.board_bounds
+    work = copy.copy(pcb)
+    c = GridRouteConfig(layers=['F.Cu', 'B.Cu'], clearance=0.15, net_clearances={n: rnd.choice([0.1, 0.2, 0.4]) for n in nets})
+    c.plated_hole_clearance, c.closed_nearer = 0.25, {n: 0.05 for n in nets[::2]}
+    plain = track_clears_fn(work, c, 0.15, c.net_clearances, 0.2, 1e-6)[0]
+    spots = [(v.x, v.y, v.size / 2) for v in pcb.vias] + [(p.global_x, p.global_y, max(p.size_x, p.size_y) / 2) for f in pcb.footprints.values() for p in f.pads]
+    with ser.spliced_copper(work):
+        by_place = track_clears_fn(work, c, 0.15, c.net_clearances, 0.2, 1e-6)[0]
+        asked = []
+        for _ in range(6000):
+            x, y, mm, n = rnd.uniform(x0, x1), rnd.uniform(y0, y1), rnd.choice([0.0, 0.3, 2.0, 30.0]), rnd.choice(nets)
+            if rnd.random() < 0.7:              # (beside a via or a pad as often as not, at about what it asks)
+                u, v, r = rnd.choice(spots)
+                x, y = u + rnd.choice([-1, 1]) * (r + rnd.uniform(0, 0.5)), v + rnd.uniform(-r, r)
+            asked.append((x, y, x + rnd.uniform(-mm, mm), y + rnd.uniform(-mm, mm), rnd.choice(['F.Cu', 'B.Cu']), n, rnd.choice([0.1, 0.25, 1.0]), n in c.closed_nearer and rnd.random() < 0.5))
+        got = [by_place(*q) for q in asked]
+    want = [plain(*q) for q in asked]
+    check("clears by place: the same verdict as with every via, hole and keep-out asked",
+          got == want and 50 < sum(want) < len(want) - 50, f"{sum(a != b for a, b in zip(got, want))} of {len(want)} differ, {sum(want)} clear")
+    # (each distance by itself, at about what a pair asks: the last hundredth of a millimetre is where a look by place could fall short)
+    bad = near = 0
+    for dist in (ser._seg_foreign_via_dist, ser._seg_foreign_pad_dist):
+        for _ in range(12000):
+            (u, v, r), a, n, layer = rnd.choice(spots), rnd.uniform(0, 6.2832), rnd.choice(nets), rnd.choice(['F.Cu', 'B.Cu'])
+            base, w = rnd.choice([0.05, 0.15, 0.4]), rnd.choice([0.0, 0.1, 1.0])
+            need, off = base + w / 2, r + base + w / 2 + rnd.choice([0.0, 0.05, 0.25]) - rnd.uniform(0, 0.02)
+            x, y, mm = u + off * math.cos(a), v + off * math.sin(a), rnd.choice([0.0, 1.0])     # (square to the way there, so that it comes no nearer)
+            line = x, y, x - mm * math.sin(a), y + mm * math.cos(a), layer
+            asks = dict(net_clearances=c.net_clearances, base_clearance=base, config=c)
+            every, some = dist(work, n, *line, **asks), dist(work, n, *line, **asks, need=need, classes_ask=0.4)
+            near += need - 0.02 < every < need
+            bad += (every < need) != (some < need) or every < need and some != every
+    check("distances by place: exact below what is asked, and no less than it beyond", bad == 0 and near > 500, f"{bad} differ, {near} a hair below")
 
 
 def test_digest(pcb):
@@ -712,6 +793,11 @@ def main():
     test_stub_key(pcb)
     print("chip pads")
     test_chip_pads([pcb] + others)
+    print("a partner's copper counted as own")
+    test_own_too(pcb, nets)
+    print("the clearance question by place")
+    test_clears_by_place(pcb, nets)
+    test_clears_by_place(others[1], sorted({s.net_id for s in others[1].segments if s.net_id})[:12])
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")
         return 1
