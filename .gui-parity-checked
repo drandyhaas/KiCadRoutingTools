@@ -1,3 +1,23 @@
+f000e2358430d4a7b1151c76c4f7ba2703594147 2026-12-30 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through f000e2358: b9564380e..HEAD is: the bus step only where somebody asks for it; vias kept out of pads through the whole chain; the project's own distance to the board's edge left alone, a rule beside it for
+  what we lay; tracks that leave a pin by its end; pairs at the sizes their net class states; a net let nearer than its class only in the gap that needs it; the ground tied, set off and joined to its pins in one step;
+  faster questions with the same answers, dead code out, and seven faults that the run of all boards had shown.
+(A) Flags: autoroute.py has --same-net-pad-clearance (a plan's finish step passes it on, AutorouteTab.run_for_plan; the value stands on the board's record, where every tab reads it) and --bus-step-too, and runs the bus step only
+  where --bus-step or --bus-step-too is given. The Autorouter tab's choice "Bus step" has the same three answers, Off by default (BUS_STEP_CHOICES, held to routing_defaults.BUS_STEP); the plan-pcb-routing skill
+  plans the step only on request (test_skill_and_autoroute_same). No other routing command has a new flag, and no other default changed.
+(B) Engine parameters: none new in batch_route, batch_route_diff_pairs, create_plane, the fan-outs or the capacitors' step: their signatures are what they were. The pairs' class sizes are read inside
+  batch_route_diff_pairs from the project beside the board (list_nets.own_pair_size), so by the Differential tab as by route_diff.py; the kept map of a pair, the closed gaps in the ground and the leaner
+  searches sit in the engines as well.
+(C) After the engine: the rule at the board's edge is written by one function on both fronts (fix_kicad_drc_settings.put_edge_rule), by a step's writeback, by live_edge_rules for the open board, and by
+  result_apply, which says when KiCad has to read the rules file anew (gate test_plan_finish_step_gui, and that of the edge rule). min_copper_edge_clearance is raised by nobody any more.
+(D) Parsers: the text reader takes the points of an outline by the hundreds and finds loose ends of an outline by buckets: the same outlines on every board of the corpus, the same fills on four filled ones. Nothing changed in build_pcb_data_from_board.
+(E) The last steps (pull_straight, rail_widths, grow_vias, ground_ties, ground_finish, match_lengths) run by the same functions from autoroute.py --finish, a plan's finish step and the tab. Where a via may stand
+  (via_places) keeps a hole rule of the board's file off pads now, for the Planes tab's vias as for route_planes.py's.
+GATES: KiCad 10.0.6 on macOS: 127 of the 129 in tests/gui_parity in a plain copy of this tree, and in the checkout the two that ask git (test_962_paste_parity, test_manifest_plan_parity). KiCad 10.0.0: 126, with
+  the one failure 10.0.0 has always had (test_714, its own flip) and the two of git. KiCad 10.0.9: 126, with test_bus_tab_gui (#1906) and the two of git. Linux: 127, with the two of git. The suite: 2220
+  passed, the 18 units that ask git passed in the checkout, 3 skipped themselves. The release checks: the documentation 0 findings, the obstacle maps' balance PASS, the
+  routing, placement and bus films pass, the 3D film not run (no node here).
+
 b9564380e398e46c6482a85b00f474f45389134c 2026-12-29 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through b9564380e: 6312525fb..HEAD is the round after every finished board was looked at beside its designer's (#2310 to #2321): what carries a current is read from the circuit and drawn wide, with a pour
   beside it, vias in hot pads and copper at hot tabs; net classes that ask more kept through a chain, a class for a high voltage; tracks and grounds on their own side of a barrier; crystals', radio and
