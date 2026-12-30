@@ -9810,7 +9810,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             r = _strict984[nid] = strict_joint_roots(
                 [s for s in pcb_data.segments if s.net_id == nid],
                 _vias_by_net.get(nid, ()), pcb_data.pads_by_net.get(nid, ()),
-                _copper)
+                _copper, near=True)
         return r.get(oa) == r.get(ob)
 
     for (net_id, layer), ends in _dangles.items():

@@ -795,6 +795,14 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
         # CANDIDATES (below) -- #337 keeps the art itself untouchable.
         ep_count[(s.net_id, s.layer, rk(s.start_x, s.start_y))] += 1
         ep_count[(s.net_id, s.layer, rk(s.end_x, s.end_y))] += 1
+    # The free ends of a soft joint, with stacked copies of one span counted
+    # once (#1550), as the detectors count them: counted per copy, a doubled
+    # track's end read as a shared vertex and the joint was never bridged. The
+    # passes further down cut or lengthen ONE track and keep the count per copy.
+    span_ends = {(g[0], g[1], p): n for (g, p), n in span_endpoint_degree(
+        [s for s in pcb_data.segments
+         if scope_net_ids is None or s.net_id in scope_net_ids],
+        group=lambda s: (s.net_id, s.layer)).items()}
     vias_by_net = defaultdict(list)
     via_by_net = defaultdict(list)
     for v in pcb_data.vias:
@@ -828,14 +836,17 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
 
     dangles = defaultdict(list)  # (net_id, layer) -> [(x, y, width, graphic)]
     seg_of = {}                  # id -> the segment a dangle hangs on
+    seen_end = set()             # a stacked copy's end is the same free end
     for s in pcb_data.segments:
         if scope_net_ids is not None and s.net_id not in scope_net_ids:
             continue
         if _sense_copper(s):
             continue  # #1279: never a bridge end
         for (x, y) in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
-            if ep_count[(s.net_id, s.layer, rk(x, y))] != 1:
+            key = (s.net_id, s.layer, rk(x, y))
+            if span_ends.get(key) != 1 or key in seen_end:
                 continue
+            seen_end.add(key)
             if at_anchor(s.net_id, x, y, s.layer, s.width):
                 continue
             seg_of[id(s)] = s
