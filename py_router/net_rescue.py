@@ -1665,12 +1665,11 @@ def _lifted_ground(nid, copper, bare, cfg, margins, box, kept, asked):
     data = precompute_net_obstacles(bare, nid, cfg, _items=items)
     shape, inner, boxes = (gx1 - gx0 + 1, gy1 - gy0 + 1), True, []
 
-    def patch(cells, spans, m=0.0):
-        """the cells and columns the window holds and what lies within `m` cells of one -> (x, y of the box they lie in, a cell more
+    def patch(columns, m=0.0):
+        """the cells of the `columns` the window holds and what lies within `m` cells of one -> (x, y of the box they lie in, a cell more
         round them where the window has it; their mask there); None where there are none"""
         nonlocal inner
-        xs, lo, hi = (np.concatenate(c).astype(np.int64) for c in ((cells[:, 0], spans[:, 0]), (cells[:, 1], spans[:, 1]),
-                                                                    (cells[:, 1], spans[:, 2])))
+        xs, lo, hi = columns[:, :3].T.astype(np.int64)
         if not len(xs):
             return None
         r = int(math.ceil(m)) + 1
@@ -1687,15 +1686,15 @@ def _lifted_ground(nid, copper, bare, cfg, margins, box, kept, asked):
         return i0 + gx0, j0 + gy0, mask if m <= 0 else ndimage.distance_transform_edt(~mask) <= m
 
     rims, columns = [], np.zeros((0, 3), dtype=np.int32)
+    closed = np.concatenate((data.cell_columns, data.blocked_cell_spans))
     for li in range(len(cfg.layers)):
         # (a net wider than the stamps reserve: its search's own margin)
-        got = patch(data.blocked_cells[data.blocked_cells[:, 2] == li], data.blocked_cell_spans[data.blocked_cell_spans[:, 3] == li],
-                    margins[li] if hasattr(margins, '__len__') else margins)
+        got = patch(closed[closed[:, 3] == li], margins[li] if hasattr(margins, '__len__') else margins)
         if got is not None:
             x, y, near = got
             at = np.argwhere(near & ~ndimage.binary_erosion(near, np.ones((3, 3), dtype=bool), border_value=1))
             rims.append(np.column_stack([np.full(len(at), li), at[:, 0] + x, at[:, 1] + y]).astype(np.int32))
-    got = patch(data.blocked_vias, data.blocked_via_spans)
+    got = patch(np.concatenate((data.via_columns, data.blocked_via_spans)))
     if got is not None:
         x, y, mask = got
         ends = np.diff(np.pad(mask, ((0, 0), (1, 1))).astype(np.int8), axis=1)

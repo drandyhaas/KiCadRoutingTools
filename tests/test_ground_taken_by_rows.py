@@ -8,9 +8,9 @@ cells one net blocks (obstacle_cache), of which one in five was left.
 1. plan_together.under_disc, the cells under a disc round each cell of a way, are those written out: ways at random, straight and staired, over the layers' and
    the board's rims, discs of 1 to 25 cells, an empty way
 2. ...for a way of 12,000 cells and a disc of 60 cells' reach in less than 0.3 GB, where the cells written out are 135 million
-3. obstacle_cache._unique_rows of several arrays is that of the arrays put together, near and so far apart that they are sorted, and so is what _Rows leaves of
-   the arrays it is handed one after the other, however often it puts them together on the way
-4. ...forty arrays of a million rows, the same places again and again: in less than 0.4 GB beside the arrays, where put together they are 0.5 and marked at once 2
+3. routing_utils.columns_of and cells_of are each other's inverse, joined_columns leaves of several stamps' columns each cell once, in as few columns as there are,
+   whatever order they come in, and so does obstacle_cache._Columns of the stamps it is handed one after the other, however often it joins them on the way
+4. ...forty stamps of a million cells, the same places again and again: in less than 0.1 GB beside them, where a cell a row they are 0.5 put together
 
     python3 tests/test_ground_taken_by_rows.py
 """
@@ -25,6 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router')]
 
 import obstacle_cache as OC                                      # noqa: E402
+from routing_utils import cells_of, columns_of, joined_columns   # noqa: E402
 from plan_together import under_disc                             # noqa: E402
 
 FAILS = []
@@ -86,33 +87,36 @@ def main():
     check('2. a way of 12,000 cells, a disc of 11,000', gb < .3, f'{gb:.2f} GB')
 
     rng, other = np.random.default_rng(3), []
-    for far in (40, 4000):                      # (the second: a box of more cells than are marked)
-        parts = [rng.integers(-far, far, size=(int(rng.integers(1, 3000)), 3)).astype(np.int32) for _ in range(9)]
-        for p in parts:
-            p[:, 2] = np.abs(p[:, 2]) % 7
-        together = OC._unique_rows(np.concatenate(parts))
-        want = np.unique(np.concatenate(parts), axis=0)
-        same = lambda a, b: a.dtype == b.dtype and np.array_equal(a, b)                         # noqa: E731
-        was, OC._ROWS_BEFORE_MARKING = OC._ROWS_BEFORE_MARKING, 2000
-        try:
-            rows_ = OC._Rows()
+    same = lambda a, b: a.dtype == b.dtype == np.int32 and np.array_equal(a, b)                         # noqa: E731
+    for far, wide in ((40, 3), (40, 2), (4000, 3), (900000, 3), (3, 3)):
+        parts = [rng.integers(-far, far, size=(int(rng.integers(1, 3000)), wide)).astype(np.int32) for _ in range(9)] + [np.zeros((0, wide), dtype=np.int32)]
+        if wide > 2:
             for p in parts:
-                rows_.append(p)
+                p[:, 2] = np.abs(p[:, 2]) % 7
+        want = np.unique(np.concatenate(parts), axis=0)
+        joined = joined_columns(map(columns_of, parts), wide + 1)
+        was, OC._COLUMNS_BEFORE_JOINING = OC._COLUMNS_BEFORE_JOINING, 2000
+        try:
+            gathered_ = OC._Columns(wide + 1)
+            for p in parts:
+                gathered_.add(columns_of(p))
         finally:
-            OC._ROWS_BEFORE_MARKING = was
-        got = [OC._unique_rows(*parts), OC._unique_rows(*rows_)]
-        if not all(same(g, together) for g in got) or not np.array_equal(np.unique(together, axis=0), want) or not len(rows_) < len(parts):
-            other.append((far, len(rows_), [len(g) for g in got], len(want)))
-    check('3. several arrays are marked as they are put together', not other, other)
+            OC._COLUMNS_BEFORE_JOINING = was
+        few = 1 + int(np.count_nonzero(np.any(np.diff(cells_of(joined), axis=0) != np.array([0, 1, 0][:wide]), axis=1)))
+        if not all(same(cells_of(columns_of(p)), p) for p in parts) or not same(np.unique(cells_of(joined), axis=0), want) or len(cells_of(joined)) != len(want) \
+                or len(joined) != few or not same(gathered_.joined(), joined) or not len(gathered_) < len(parts):
+            other.append((far, wide, len(gathered_), len(joined), few, len(want)))
+    check('3. each cell of several stamps once, in as few columns as there are', not other, other)
     parts = [np.stack([np.arange(10 ** 6) // 1000 + k, np.arange(10 ** 6) % 1000, np.full(10 ** 6, k % 6)], axis=1).astype(np.int32) for k in range(40)]
 
     def gathered():
-        rows_ = OC._Rows()
+        its = OC._Columns(4)
         for p in parts:
-            rows_.append(p)
-        gathered.n = len(OC._unique_rows(*rows_))
+            its.add(columns_of(p))
+        its = its.joined()
+        gathered.n = int((its[:, 2] - its[:, 1] + 1).sum())
     gb = peak(gathered)
-    check(f'4. forty arrays of a million rows, {gathered.n / 1e6:.1f} million left', gb < .4, f'{gb:.2f} GB')
+    check(f'4. forty stamps of a million cells, {gathered.n / 1e6:.1f} million left', gathered.n == 6204000 and gb < .1, f'{gb:.2f} GB')
     print('PASS' if not FAILS else f'FAIL: {FAILS}')
     return 1 if FAILS else 0
 

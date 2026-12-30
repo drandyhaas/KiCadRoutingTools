@@ -91,7 +91,8 @@ def _prepared_map(td, snpc):
     from routing_config import GridRouteConfig, GridCoord
     from obstacle_map import build_base_obstacle_map, build_layer_map
     from obstacle_cache import (precompute_all_net_obstacles,
-                                add_net_obstacles_from_cache, expand_via_spans)
+                                add_net_obstacles_from_cache)
+    from routing_utils import cells_of
     from routing_context import prepare_obstacles_inplace
     board = os.path.join(td, f'probe_{snpc:g}.kicad_pcb')
     ca.write_board(board, footprints=[
@@ -110,7 +111,7 @@ def _prepared_map(td, snpc):
     own = {tuple(c) for c in cache[2].blocked_vias.tolist()}
     if len(cache[2].blocked_via_spans):
         own |= {tuple(c) for c in
-                expand_via_spans(cache[2].blocked_via_spans).tolist()}
+                cells_of(cache[2].blocked_via_spans).tolist()}
     span = int(round(1.3 / cfg.grid_step)) + 2
     work.add_blocked_vias_batch(np.array(
         [(gx + dx, gy + dy) for dx in range(-span, span + 1)

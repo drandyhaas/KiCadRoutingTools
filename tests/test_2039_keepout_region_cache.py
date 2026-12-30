@@ -184,16 +184,9 @@ def main():
 
     rng = np.random.default_rng(7)
     rows = rng.integers(-40, 40, size=(5000, 3)).astype(np.int32)
-    wide = rows.copy()
-    wide[:7, 0] = [2 ** 30, -2 ** 30, 0, 1, 2 ** 30, 5, -2 ** 30]
-    wide[:7, 1] = [2 ** 30, -2 ** 30, 3, 1, -2 ** 30, 5, 2 ** 30]
-    wide[:7, 2] = [2 ** 30, -2 ** 30, 3, 1, 0, 5, 2 ** 30]
-    got = [nk._unique_rows([rows[:2500], rows[2000:]], 3),
-           nk._unique_rows([wide], 3), nk._unique_rows([rows[:, :2]], 2)]
-    want = [np.unique(rows, axis=0), np.unique(wide, axis=0),
-            np.unique(rows[:, :2], axis=0)]
-    ok('4. packed unique equals np.unique(axis=0)',
-       all(same(g, w) for g, w in zip(got, want)))
+    got = [nk._rows(nk.joined_columns(map(nk.columns_of, (rows[:2500], rows[2000:])), 4)), nk._rows(nk.joined_columns([nk.columns_of(rows[:, :2])], 3))]
+    ok('4. the cells of joined columns are those of np.unique(axis=0), in its order',
+       all(same(g, w) for g, w in zip(got, (np.unique(rows, axis=0), np.unique(rows[:, :2], axis=0)))))
 
     held = [k[0] for k in pcb._net_keepout_cells]
     per_geometry = [sorted(i for k in pcb._net_keepout_cells if k[1] == cfg.grid_step for i in k[0]) for cfg in cfgs]

@@ -7,7 +7,7 @@ dramatically speeding up routing by avoiding redundant obstacle calculations.
 from __future__ import annotations
 
 from typing import List, Tuple, Dict, Set, Optional
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import copy
 import functools
 import math
@@ -20,7 +20,7 @@ from routing_config import GridRouteConfig, GridCoord, extra_on_layer
 import routing_defaults as defaults
 from routing_utils import build_layer_map, iter_pad_blocked_cells, \
     pad_blocked_cells_array, segment_blocked_cells_array, segment_blocked_spans, \
-    GRID_TIE_EPS, ALL_STEPS, step_reach
+    GRID_TIE_EPS, ALL_STEPS, step_reach, cells_of, columns_of, joined_columns, pad_shape
 from net_queries import expand_pad_layers
 
 
@@ -376,24 +376,10 @@ def run_obstacle_audit(base_obstacles, working_obstacles,
 
 
 def _cache_cells_and_vias(cd: "NetObstacleData"):
-    """A cache entry's (N,3) blocked cells and (M,2) blocked via cells, with
-    the #815 spans expanded -- the cell multiset the map actually holds."""
-    cells = [np.asarray(cd.blocked_cells, dtype=np.int64).reshape(-1, 3)]
-    spans = getattr(cd, 'blocked_cell_spans', None)
-    if spans is not None and len(spans):
-        s = np.asarray(spans, dtype=np.int64).reshape(-1, 4)
-        n = (s[:, 2] - s[:, 1] + 1)
-        gx = np.repeat(s[:, 0], n)
-        li = np.repeat(s[:, 3], n)
-        gy = np.concatenate([np.arange(lo, hi + 1) for lo, hi in zip(s[:, 1], s[:, 2])]) \
-            if len(s) else np.empty(0, dtype=np.int64)
-        cells.append(np.stack([gx, gy, li], axis=1))
-    vias = [np.asarray(cd.blocked_vias, dtype=np.int64).reshape(-1, 2)]
-    vspans = getattr(cd, 'blocked_via_spans', None)
-    if vspans is not None and len(vspans):
-        vias.append(np.asarray(expand_via_spans(np.asarray(vspans, dtype=np.int32)),
-                               dtype=np.int64).reshape(-1, 2))
-    return np.concatenate(cells), np.concatenate(vias)
+    """A cache entry's (N,3) blocked cells and (M,2) blocked via cells -- the
+    cell multiset the map actually holds."""
+    return (cells_of(np.concatenate((cd.cell_columns, cd.blocked_cell_spans))).astype(np.int64),
+            cells_of(np.concatenate((cd.via_columns, cd.blocked_via_spans))).astype(np.int64))
 
 
 def run_obstacle_content_audit(working_obstacles, net_obstacles_cache,
@@ -471,10 +457,8 @@ def run_obstacle_content_audit(working_obstacles, net_obstacles_cache,
             # rung-0 query above cannot see (it is how raw adds stamped only
             # into rung 0 went unnoticed).
             rmiss = 0
-            for _r, _rc in sorted((getattr(fresh, 'blocked_vias_rungs', None) or {}).items()):
-                if _rc is None or not len(_rc):
-                    continue
-                _rc = _unique_rows(np.asarray(_rc, dtype=np.int32).reshape(-1, 2))
+            for _r, _rc in sorted(fresh.blocked_vias_rungs.items()):
+                _rc = cells_of(_rc)
                 n_rvias += len(_rc)
                 for gx, gy in _rc:
                     if not _exempt_free.is_via_blocked_rung(int(gx), int(gy), int(_r)):
@@ -573,52 +557,35 @@ def obstacle_ledger_report(final_cache: Dict[int, "NetObstacleData"]) -> None:
 _BITMAP_DEDUPE_MAX_CELLS = 200_000_000
 
 
-def expand_via_spans(spans: "np.ndarray") -> "np.ndarray":
-    """(K,3) [gx, lo, hi] spans -> (N,2) [gx, gy] cells.
-
-    Only for the few consumers that genuinely need cells (the #568 small-via
-    array, diagnostics). The routing path never calls this: expanding in Python
-    costs 7.4 us against a 0.17 us memo hit, which is why the stamping APIs
-    expand in Rust instead.
-    """
-    if spans is None or len(spans) == 0:
-        return np.empty((0, 2), dtype=np.int32)
-    lo = spans[:, 1].astype(np.int64)
-    counts = (spans[:, 2].astype(np.int64) - lo + 1)
-    counts[counts < 0] = 0
-    total = int(counts.sum())
-    if total == 0:
-        return np.empty((0, 2), dtype=np.int32)
-    out = np.empty((total, 2), dtype=np.int32)
-    out[:, 0] = np.repeat(spans[:, 0], counts)
-    starts = np.zeros(len(counts), dtype=np.int64)
-    np.cumsum(counts[:-1], out=starts[1:])
-    out[:, 1] = (np.repeat(lo, counts)
-                 + (np.arange(total, dtype=np.int64) - np.repeat(starts, counts)))
-    return out
-
-
-#: Rows marked at a time, and rows a net's cells may come to before those there are marked (_Rows): both bound the memory, no cell hangs on either
+#: Rows marked at a time, and columns of cells a net may come to before those there are joined (_Columns): both bound the memory, no cell hangs on either
 _ROWS_AT_A_TIME = 1 << 22
-_ROWS_BEFORE_MARKING = 1 << 24
+_COLUMNS_BEFORE_JOINING = 1 << 21
 
 
-class _Rows(list):
-    """The arrays of cells a net blocks, as its copper's stamps come to them: put together to one each time they are many, for a
-    supply's pads lie side by side and block the same cells -- 90 million rows on one board where 17 million cells were left of them
-    (the pair step's peak 8.9 GB as they were put together at the end, 6.1 so)."""
+class _Columns(list):
+    """The columns of cells (routing_utils.columns_of) that a net's pads, vias and holes close, as their stamps come to them: joined to one table each time they
+    are many, for a supply's pads lie side by side and close the same cells -- 90 million on one board where 17 million were left of them."""
 
-    def __init__(self):
+    def __init__(self, width):
         super().__init__()
-        self.rows, self.most = 0, _ROWS_BEFORE_MARKING
+        self.width, self.rows, self.most = width, 0, _COLUMNS_BEFORE_JOINING
 
-    def append(self, arr):
-        super().append(arr)
-        self.rows += len(arr)
+    def add(self, columns, layers=None):
+        """the columns of a stamp, on each of `layers` where they do not say their own"""
+        for li in layers or (None,):
+            its = columns
+            if li is not None:
+                its = np.empty((len(columns), 4), dtype=np.int32)
+                its[:, :3], its[:, 3] = columns, li
+            self.append(its)
+            self.rows += len(its)
         if self.rows > self.most:
-            self[:] = [_unique_rows(*self)]
+            self[:] = [self.joined()]
             self.rows = len(self[0])
-            self.most = max(_ROWS_BEFORE_MARKING, 2 * self.rows)
+            self.most = max(_COLUMNS_BEFORE_JOINING, 2 * self.rows)
+
+    def joined(self):
+        return joined_columns(self, self.width)
 
 
 def _unique_rows(*arrs: np.ndarray) -> np.ndarray:
@@ -656,51 +623,41 @@ def _unique_rows(*arrs: np.ndarray) -> np.ndarray:
     return out
 
 
+def _none(width):
+    return field(default_factory=lambda: np.empty((0, width), dtype=np.int32))
+
+
 @dataclass
 class NetObstacleData:
-    """Cached obstacle data for a single net.
+    """WHAT ONE NET'S COPPER CLOSES to the others, as a map takes it on (add_net_obstacles_from_cache) and gives it back.
 
-    Pre-computed blocked cells and vias for fast batch adding.
-    Uses numpy arrays for memory efficiency (12 bytes per cell vs 72+ for tuples).
-    """
-    # Blocked cells as numpy array of shape (N, 3) with columns [gx, gy, layer_idx]
-    # dtype=int32 for efficient storage
-    blocked_cells: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.int32))
-    # Blocked via positions as numpy array of shape (M, 2) with columns [gx, gy]
-    blocked_vias: np.ndarray = field(default_factory=lambda: np.empty((0, 2), dtype=np.int32))
-    # #568: via-block cells at the SMALL fab-rung reserve (KICAD_VIA_RUNG=2
-    # only; empty otherwise). Stamped/removed in lockstep with blocked_vias --
-    # once the map's small set is non-empty, rung-1 queries trust it
-    # EXCLUSIVELY for dynamic copper, so an unbalanced stamp doesn't just leak
-    # cells, it makes small vias legal where they aren't (audit-enforced).
-    blocked_vias_small: np.ndarray = field(default_factory=lambda: np.empty((0, 2), dtype=np.int32))
-    # #530 decision 4: via-block cells at every OTHER via geometry a routed net
-    # uses ({rung: (M, 2)}; rung r >= 1 per obstacle_cache.via_rungs). Stamped
-    # and removed in lockstep with blocked_vias, like blocked_vias_small (which
-    # is the env-armed #568 small rung and stays a separate channel).
+    All of it in columns of cells, as the map reads them: [gx, lowest gy, highest gy], and the layer behind for the cells no track's centre may stand on. A pad of
+    twenty cells by twenty is twenty rows and not four hundred; a cell a row, a supply's entry was 25 MB on a large board, and there is one for each net, for each
+    clearance and state it is asked at."""
+    # What its pads, vias and holes close, each cell once: to tracks, and to vias of the run's own size
+    cell_columns: np.ndarray = _none(4)
+    via_columns: np.ndarray = _none(3)
+    # What its tracks and filled shapes close (#815), a cell of two of them twice: the map counts, and gives back what it counted
+    blocked_cell_spans: np.ndarray = _none(4)
+    blocked_via_spans: np.ndarray = _none(3)
+    # #530 decision 4: what all of its copper closes to a via of every OTHER size a routed net uses ({rung: columns}, each cell once; rung r >= 1 per
+    # obstacle_cache.via_rungs, rung 1 the small fab via where KICAD_VIA_RUNG=2 arms it, #568). Laid and taken off in lockstep with the rest: once a rung's
+    # map is not empty, a search at that rung reads it alone.
     blocked_vias_rungs: dict = field(default_factory=dict)
-    # #815: SEGMENT keep-outs, as capsule SPANS instead of cells --
-    # (K, 4) [gx, gy_lo, gy_hi, layer] and (K, 3) [gx, gy_lo, gy_hi].
-    #
-    # Why segments and not everything: a capsule is convex, so a column is one
-    # contiguous run and a span costs 12 bytes where its ~8.3 cells cost 66 --
-    # 5.2x denser. That density is the point: the capsule memo was thrashing
-    # (on glasgow, 2,270,477 of 2,317,497 misses were EVICTIONS, ~54 s/route
-    # re-rasterising capsules it had already computed), and the memo can only
-    # hold a working set the CONSUMER is willing to take in span form.
-    # Pad and via keep-outs stay cells: they come from the integer offset
-    # tables (circle_offsets / pad_blocked_cells_array), not the capsule memo,
-    # so spans would buy nothing there.
-    #
-    # These are stamped and UNSTAMPED in lockstep with the cell arrays by
-    # add_/remove_net_obstacles_from_cache. Rust expands them, so the add and
-    # the remove walk the identical cell multiset and the refcounts balance --
-    # the invariant route.py asserts and test_obstacle_addremove_parity.py /
-    # test_obstacle_map_balance.py defend. Unlike the cell arrays these are NOT
-    # row-deduplicated: two overlapping same-net capsules refcount a shared
-    # cell twice, which is harmless precisely because the remove is symmetric.
-    blocked_cell_spans: np.ndarray = field(default_factory=lambda: np.empty((0, 4), dtype=np.int32))
-    blocked_via_spans: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.int32))
+
+    @property
+    def blocked_cells(self) -> np.ndarray:
+        """`cell_columns` a cell a row, (N, 3) [gx, gy, layer], for who asks for them so"""
+        return cells_of(self.cell_columns)
+
+    @property
+    def blocked_vias(self) -> np.ndarray:
+        """`via_columns` a cell a row, (M, 2) [gx, gy]"""
+        return cells_of(self.via_columns)
+
+    @property
+    def nbytes(self) -> int:
+        return sum(a.nbytes for a in (self.cell_columns, self.via_columns, self.blocked_cell_spans, self.blocked_via_spans, *self.blocked_vias_rungs.values()))
 
 
 # #568 run-scoped interlock. `_via_rung_unsafe` lives on pcb_data, but the
@@ -887,40 +844,27 @@ def _compose_area_cache(area, pcb_data, net_id, config, extra_clearance,
     from types import SimpleNamespace
     inner = [d if d is not None else SimpleNamespace(blocked_vias_rungs={})
              for d in inner]
-    # the #568 small rung is the SAME array as blocked_vias_small
-    _alias = data.blocked_vias_rungs.get(1) is data.blocked_vias_small
-    for name, kind in (('blocked_cells', 'cells'), ('blocked_vias', 'vias'),
-                       ('blocked_vias_small', 'vias'),
-                       ('blocked_cell_spans', 'cell_spans'),
-                       ('blocked_via_spans', 'via_spans')):
-        rows = compose_rows(area, config, kind, getattr(data, name, None),
-                            [getattr(d, name, None) for d in inner])
-        if kind in ('cells', 'vias') and len(rows):
-            rows = _unique_rows(rows)
-        setattr(data, name, rows)
-    for r in list(data.blocked_vias_rungs):
-        if r == 1 and _alias:
-            data.blocked_vias_rungs[r] = data.blocked_vias_small
-            continue
-        rows = compose_rows(area, config, 'vias', data.blocked_vias_rungs[r],
-                            [d.blocked_vias_rungs.get(r) for d in inner])
-        data.blocked_vias_rungs[r] = _unique_rows(rows) if len(rows) else rows
+    for name, kind in (('cell_columns', 'cell_spans'), ('via_columns', 'via_spans'), ('blocked_cell_spans', 'cell_spans'), ('blocked_via_spans', 'via_spans')):
+        rows = compose_rows(area, config, kind, getattr(data, name), [getattr(d, name, None) for d in inner])
+        setattr(data, name, joined_columns([rows], rows.shape[1]) if name.endswith('columns') else rows)
+    for r, rows in data.blocked_vias_rungs.items():
+        data.blocked_vias_rungs[r] = joined_columns([compose_rows(area, config, 'via_spans', rows, [d.blocked_vias_rungs.get(r) for d in inner])], 3)
     return data
 
 
 class _CellCollector:
     """A map stand-in that collects a stamp's batches into a per-net cache's
-    cell lists (#1853), so a stamp written against the map serves both."""
+    columns (#1853), so a stamp written against the map serves both."""
     __slots__ = ('cells', 'vias')
 
-    def __init__(self, cells: list, vias: list):
+    def __init__(self, cells: _Columns, vias: _Columns):
         self.cells, self.vias = cells, vias
 
     def add_blocked_cells_batch(self, cells):
-        self.cells.append(np.asarray(cells, dtype=np.int32).reshape(-1, 3))
+        self.cells.add(columns_of(cells))
 
     def add_blocked_vias_batch(self, vias):
-        self.vias.append(np.asarray(vias, dtype=np.int32).reshape(-1, 2))
+        self.vias.add(columns_of(vias))
 
 
 def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
@@ -967,13 +911,9 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
     # the whole function is byte-identical to pre-PR392 then.
     obs_clearance = config.obstacle_clearance(net_id)
 
-    # Collect cell arrays; deduplicated with np.unique at the end (same
-    # unique-cell semantics as the per-cell sets this replaces)
-    blocked_cells_set: List["np.ndarray"] = _Rows()
-    blocked_vias_set: List["np.ndarray"] = _Rows()
-    # #815: segment keep-outs accumulate here in SPAN form; pads and vias stay
-    # in the cell lists above (they come from integer offset tables, not the
-    # capsule memo, so spans buy nothing there).
+    # What pads, vias and holes close, each cell once in the end (_Columns)
+    blocked_cells_set, blocked_vias_set = _Columns(4), _Columns(3)
+    # #815: what tracks and filled shapes close, as it comes
     blocked_cell_spans_set: List["np.ndarray"] = []
     blocked_via_spans_set: List["np.ndarray"] = []
 
@@ -1119,8 +1059,7 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
             # exact grid multiple readily: 0.15 + 0.15 + 0.5 = 0.8 = 16 x 0.05.
             _dm = ((_cx - via.x) ** 2 + (_cy - via.y) ** 2) < (_req - GRID_TIE_EPS) ** 2
             if _dm.any():
-                blocked_vias_set.append(
-                    np.column_stack([(_gx + _dxg)[_dm], (_gy + _dyg)[_dm]]).astype(np.int32))
+                blocked_vias_set.add(columns_of(np.column_stack([(_gx + _dxg)[_dm], (_gy + _dyg)[_dm]])))
 
     # Process pads
     pads = pcb_data.pads_by_net.get(net_id, [])
@@ -1136,36 +1075,14 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
         stamp_hole_rule_pad_holes(_CellCollector(blocked_cells_set, blocked_vias_set),
                                   pads, config, extra_clearance)
 
-    # Concatenate and deduplicate (the Rust map refcounts batch adds, so
-    # each cell must appear once per net - same as the old set semantics)
-    if blocked_cells_set:
-        blocked_cells_arr = _unique_rows(*blocked_cells_set)
-    else:
-        blocked_cells_arr = np.empty((0, 3), dtype=np.int32)
-
-    if blocked_vias_set:
-        blocked_vias_arr = _unique_rows(*blocked_vias_set)
-    else:
-        blocked_vias_arr = np.empty((0, 2), dtype=np.int32)
-
-    # Spans are NOT row-deduplicated: overlapping same-net capsules refcount a
-    # shared cell more than once, which is harmless because the unstamp walks
-    # the identical array (see NetObstacleData.blocked_cell_spans).
-    blocked_cell_spans_arr = (np.concatenate(blocked_cell_spans_set)
-                              if blocked_cell_spans_set
-                              else np.empty((0, 4), dtype=np.int32))
-    blocked_via_spans_arr = (np.concatenate(blocked_via_spans_set)
-                             if blocked_via_spans_set
-                             else np.empty((0, 3), dtype=np.int32))
-
     data = NetObstacleData(
-        blocked_cells=blocked_cells_arr,
-        blocked_vias=blocked_vias_arr,
-        blocked_cell_spans=blocked_cell_spans_arr,
-        blocked_via_spans=blocked_via_spans_arr,
+        cell_columns=blocked_cells_set.joined(),
+        via_columns=blocked_vias_set.joined(),
+        blocked_cell_spans=(np.concatenate(blocked_cell_spans_set) if blocked_cell_spans_set else np.empty((0, 4), dtype=np.int32)),
+        blocked_via_spans=(np.concatenate(blocked_via_spans_set) if blocked_via_spans_set else np.empty((0, 3), dtype=np.int32)),
     )
     # #568 dual stamping: a second pass with the via size/drill swapped for the
-    # small fab rung; only its blocked_vias survive (blocked_cells are
+    # small fab rung; only its via places survive (what is closed to tracks is
     # via-size-independent and discarded). Two-pass is the correct-first cut --
     # single-pass dual radii is the optimization if the cost shows up.
     if not _small_pass:
@@ -1175,43 +1092,17 @@ def _precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteC
             _items = _NetItems()
             _items.segments, _items.vias = _net_segments, _net_vias
             _items.filled = _net_filled if _net_filled is not None else []
-        _sp = _small_via_pair(config, pcb_data)
-        if _sp is not None:
-            from dataclasses import replace as _dc_replace
-            _sd = precompute_net_obstacles(
-                pcb_data, net_id,
-                _dc_replace(config, via_size=_sp[0], via_drill=_sp[1]),
-                extra_clearance, diagonal_margin, _small_pass=True, _items=_items)
-            # #568 small rung still stamps CELLS (add_blocked_vias_small_batch
-            # has no span twin, and this path is off unless KICAD_VIA_RUNG=2),
-            # so expand the segment spans back and merge with the cell part.
-            _small_cells = [_sd.blocked_vias]
-            if len(_sd.blocked_via_spans):
-                _small_cells.append(expand_via_spans(_sd.blocked_via_spans))
-            _small_cat = [a for a in _small_cells if len(a)]
-            data.blocked_vias_small = (_unique_rows(*_small_cat)
-                                       if _small_cat
-                                       else np.empty((0, 2), dtype=np.int32))
         # #530 decision 4: one more pass per distinct per-net via geometry, so
         # a net searched at its own via sees this net's copper at the right
-        # reserve. The env-armed small rung above is rung 1 when present;
-        # via_rungs() orders them the same way rung_for_net numbers them.
-        _rungs = via_rungs(config, pcb_data)
-        for _r, (_d, _h) in enumerate(_rungs, 1):
-            if _sp is not None and _r == 1:
-                data.blocked_vias_rungs[1] = data.blocked_vias_small
-                continue
-            from dataclasses import replace as _dc_replace
+        # reserve. The env-armed small rung is rung 1 when present; via_rungs()
+        # orders them the same way rung_for_net numbers them.
+        _sp = _small_via_pair(config, pcb_data)
+        for _r, _size in enumerate(via_rungs(config, pcb_data), 1):
+            _d, _h = _sp if _sp is not None and _r == 1 else _size
             _rd = precompute_net_obstacles(
-                pcb_data, net_id,
-                _dc_replace(config, via_size=_d, via_drill=_h),
+                pcb_data, net_id, replace(config, via_size=_d, via_drill=_h),
                 extra_clearance, diagonal_margin, _small_pass=True, _items=_items)
-            _cells = [_rd.blocked_vias]
-            if len(_rd.blocked_via_spans):
-                _cells.append(expand_via_spans(_rd.blocked_via_spans))
-            _cat = [a for a in _cells if len(a)]
-            data.blocked_vias_rungs[_r] = (_unique_rows(*_cat) if _cat
-                                           else np.empty((0, 2), dtype=np.int32))
+            data.blocked_vias_rungs[_r] = joined_columns([_rd.via_columns, _rd.blocked_via_spans], 3)
     if not _small_pass:
         # A STABLE identity for every cache object, armed or not. id() cannot
         # serve: CPython recycles ids, and make_local_window mints a
@@ -1262,19 +1153,15 @@ def _collect_segment_obstacles(seg, coord: GridCoord, layer_idx: int,
 
 
 def _collect_via_obstacles(via, coord: GridCoord, num_layers: int, reach, pair_margin,
-                            blocked_cells: List["np.ndarray"],
-                            blocked_vias: List["np.ndarray"],
+                            blocked_cells: _Columns, blocked_vias: _Columns,
                             routing_layers=None):
     """Collect a via's keep-out cells into the lists (no obstacle map modification): the one via stamp of the
     search's maps, obstacle_map.via_keepout_cells (REACH in mm; PAIR_MARGIN for a pair's centreline map)."""
     from obstacle_map import via_keepout_cells
-    rows, vias = via_keepout_cells(via, coord, num_layers, reach, routing_layers, pair_margin=pair_margin)
-    for layer_idx, cells in rows:
-        out = np.empty((len(cells), 3), dtype=np.int32)
-        out[:, :2] = cells
-        out[:, 2] = layer_idx
-        blocked_cells.append(out)
-    blocked_vias.append(np.asarray(vias, dtype=np.int32))
+    rows, vias = via_keepout_cells(via, coord, num_layers, reach, routing_layers, pair_margin=pair_margin, columns=True)
+    for layer_idx, columns in rows:
+        blocked_cells.add(columns, (layer_idx,))
+    blocked_vias.add(vias)
 
 
 def overlaid_cells(obstacles, pcb_data: PCBData, net_id: int, config: GridRouteConfig,
@@ -1374,8 +1261,7 @@ def open_overlaid_cells(obstacles, rows: List["np.ndarray"], margins=()) -> None
 
 def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
                             config: GridRouteConfig, extra_clearance: float,
-                            blocked_cells: List["np.ndarray"],
-                            blocked_vias: List["np.ndarray"],
+                            blocked_cells: _Columns, blocked_vias: _Columns,
                             obs_clearance: float = None):
     """Collect pad obstacle cells into sets (no obstacle map modification).
 
@@ -1447,8 +1333,7 @@ def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
     # here as well as in _add_pad_obstacle.
     pad_polys = getattr(pad, 'polygons', None)
     if pad_polys:
-        from obstacle_map import (_rasterize_polygon_box, _box_masked_cells,
-                                  polygon_pad_track_mask)
+        from obstacle_map import _columns_of_mask, _rasterize_polygon_box, polygon_pad_track_mask
         expanded_layers = expand_pad_layers(pad.layers, config.layers)
         clr_groups = _clr_groups(expanded_layers)
         on_copper = any(l.endswith('.Cu') for l in expanded_layers)
@@ -1460,22 +1345,13 @@ def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
                 _raster = polygon_pad_track_mask(poly, coord, margin, config.grid_step / 2)
                 if _raster is not None:
                     gx_lo, gy_lo, nx, m = _raster
-                    if m.any():
-                        gxs, gys = _box_masked_cells(gx_lo, gy_lo, nx, m)
-                        cells = np.column_stack([gxs, gys])
-                        for li in g_idxs:
-                            rows = np.empty((len(cells), 3), dtype=np.int32)
-                            rows[:, :2] = cells
-                            rows[:, 2] = li
-                            blocked_cells.append(rows)
+                    blocked_cells.add(_columns_of_mask(m.reshape(-1, nx), gx_lo, gy_lo), g_idxs)
             if on_copper:
                 vgx_lo, vgy_lo, vnx, vny, vin, ved = _rasterize_polygon_box(
                     poly, coord, via_margin)
                 if vin is not None:
                     vm = vin | (ved <= via_margin - GRID_TIE_EPS)
-                    if vm.any():
-                        vgxs, vgys = _box_masked_cells(vgx_lo, vgy_lo, vnx, vm)
-                        blocked_vias.append(np.column_stack([vgxs, vgys]))
+                    blocked_vias.add(_columns_of_mask(vm.reshape(-1, vnx), vgx_lo, vgy_lo))
         return
 
     # Corner radius based on pad shape (circle/oval use min dimension, roundrect uses rratio)
@@ -1488,28 +1364,17 @@ def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
 
     expanded_layers = expand_pad_layers(pad.layers, config.layers)
 
-    # Batched rasterization (issue #35): same cell sets as the generator
-    # (pad_blocked_cells_array is bit-identical to iter_pad_blocked_cells)
+    # The shapes the base map is stamped with (pad_shape), at the pad's cell
+    at = np.array([gx, gy, gy], dtype=np.int32)
     for (g_clr, g_ex), g_idxs in _clr_groups(expanded_layers).items():
-        cells = pad_blocked_cells_array(gx, gy, half_width, half_height,
-                                        g_clr + g_ex,
-                                        config.grid_step, corner_radius, more,
-                                        off_x=off_x, off_y=off_y,
-                                        rotation_deg=pad.rect_rotation, steps=steps)
-        for layer_idx in g_idxs:
-            rows = np.empty((len(cells), 3), dtype=np.int32)
-            rows[:, :2] = cells
-            rows[:, 2] = layer_idx
-            blocked_cells.append(rows)
+        blocked_cells.add(at + pad_shape(half_width, half_height, g_clr + g_ex, config.grid_step, corner_radius, more, off_x, off_y,
+                                         pad.rect_rotation, steps), g_idxs)
 
     # Via blocking around pads
     if any(layer.endswith('.Cu') for layer in expanded_layers):
         via_margin = (config.via_size / 2 + _via_clr(expanded_layers) + more
                       + config.via_hole_extra(_via_clr(expanded_layers), pad=pad))
-        blocked_vias.append(pad_blocked_cells_array(gx, gy, half_width, half_height,
-                                                    via_margin, config.grid_step, corner_radius, more,
-                                                    off_x=off_x, off_y=off_y,
-                                                    rotation_deg=pad.rect_rotation))
+        blocked_vias.add(at + pad_shape(half_width, half_height, via_margin, config.grid_step, corner_radius, more, off_x, off_y, pad.rect_rotation))
 
 
 def precompute_all_net_obstacles(pcb_data: PCBData, net_ids: List[int], config: GridRouteConfig,
@@ -1556,27 +1421,18 @@ def add_net_obstacles_from_cache(obstacles: GridObstacleMap, cache_data: NetObst
     """
     if _LEDGER is not None:
         _ledger_cache_op("add", obstacles, cache_data)
-    if len(cache_data.blocked_cells) > 0:
-        # Pass numpy array directly to Rust (no conversion needed)
-        obstacles.add_blocked_cells_batch(cache_data.blocked_cells)
-    if len(cache_data.blocked_vias) > 0:
-        obstacles.add_blocked_vias_batch(cache_data.blocked_vias)
-    # #815: segment keep-outs, expanded in Rust. Must be mirrored EXACTLY by
+    # The columns are expanded in Rust. Must be mirrored EXACTLY by
     # remove_net_obstacles_from_cache or cells leak blocked.
-    _cs = getattr(cache_data, 'blocked_cell_spans', None)
-    if _cs is not None and len(_cs) > 0:
-        obstacles.add_blocked_cell_spans_batch(_cs)
-    _vs = getattr(cache_data, 'blocked_via_spans', None)
-    if _vs is not None and len(_vs) > 0:
-        obstacles.add_blocked_via_spans_batch(_vs)
-    _small = getattr(cache_data, 'blocked_vias_small', None)
-    _rungs = getattr(cache_data, 'blocked_vias_rungs', None) or {}
-    if _small is not None and len(_small) > 0 and 1 not in _rungs:
-        obstacles.add_blocked_vias_small_batch(_small)
-    # #530: the per-net via rungs (rung 1 may BE the small map above).
-    for _r, _cells in sorted(_rungs.items()):
-        if _cells is not None and len(_cells) > 0:
-            obstacles.add_blocked_vias_rung_batch(_r, _cells)
+    for rows in (cache_data.cell_columns, cache_data.blocked_cell_spans):
+        if len(rows):
+            obstacles.add_blocked_cell_spans_batch(rows)
+    for rows in (cache_data.via_columns, cache_data.blocked_via_spans):
+        if len(rows):
+            obstacles.add_blocked_via_spans_batch(rows)
+    # #530: the per-net via rungs
+    for _r, rows in sorted(cache_data.blocked_vias_rungs.items()):
+        if len(rows):
+            obstacles.add_blocked_vias_rung_batch(_r, cells_of(rows))
     if _CELL_WATCH != []:
         ledger_cell_watch(obstacles, "cache-add " + _ledger_site(depth=2, frames=3))
 
@@ -1593,25 +1449,16 @@ def remove_net_obstacles_from_cache(obstacles: GridObstacleMap, cache_data: NetO
     """
     if _LEDGER is not None:
         _ledger_cache_op("remove", obstacles, cache_data)
-    if len(cache_data.blocked_cells) > 0:
-        obstacles.remove_blocked_cells_batch(cache_data.blocked_cells)
-    if len(cache_data.blocked_vias) > 0:
-        obstacles.remove_blocked_vias_batch(cache_data.blocked_vias)
-    # #815: exact mirror of the add above -- same arrays, same order.
-    _cs = getattr(cache_data, 'blocked_cell_spans', None)
-    if _cs is not None and len(_cs) > 0:
-        obstacles.remove_blocked_cell_spans_batch(_cs)
-    _vs = getattr(cache_data, 'blocked_via_spans', None)
-    if _vs is not None and len(_vs) > 0:
-        obstacles.remove_blocked_via_spans_batch(_vs)
-    _small = getattr(cache_data, 'blocked_vias_small', None)
-    _rungs = getattr(cache_data, 'blocked_vias_rungs', None) or {}
-    if _small is not None and len(_small) > 0 and 1 not in _rungs:
-        obstacles.remove_blocked_vias_small_batch(_small)
-    # #530: exact mirror of the add above -- same arrays, same order.
-    for _r, _cells in sorted(_rungs.items()):
-        if _cells is not None and len(_cells) > 0:
-            obstacles.remove_blocked_vias_rung_batch(_r, _cells)
+    # Exact mirror of the add above -- same arrays, same order.
+    for rows in (cache_data.cell_columns, cache_data.blocked_cell_spans):
+        if len(rows):
+            obstacles.remove_blocked_cell_spans_batch(rows)
+    for rows in (cache_data.via_columns, cache_data.blocked_via_spans):
+        if len(rows):
+            obstacles.remove_blocked_via_spans_batch(rows)
+    for _r, rows in sorted(cache_data.blocked_vias_rungs.items()):
+        if len(rows):
+            obstacles.remove_blocked_vias_rung_batch(_r, cells_of(rows))
     if _CELL_WATCH != []:
         ledger_cell_watch(obstacles, "cache-remove " + _ledger_site(depth=2, frames=3))
 
@@ -1637,8 +1484,8 @@ def build_working_obstacle_map(base_obstacles: GridObstacleMap,
     return working
 
 
-#: how many cells `class_rest` keeps for a board (12 bytes each at most)
-_REST_KEPT = 16_000_000
+#: how many bytes `class_rest` keeps for a board
+_REST_KEPT = 64 << 20
 _VIA_AT = attrgetter('x', 'y', 'size', 'drill', 'layers')
 _SEG_AT = attrgetter('start_x', 'start_y', 'end_x', 'end_y', 'width', 'layer')
 
@@ -1666,8 +1513,6 @@ def block_class_rest(obstacles, pcb_data: PCBData, net_ids, config: GridRouteCon
         if not on.issuperset(data.blocked_vias_rungs):
             data = copy.copy(data)
             data.blocked_vias_rungs = {r: v for r, v in data.blocked_vias_rungs.items() if r in on}
-            if 1 not in on:
-                data.blocked_vias_small = data.blocked_vias[:0]
         add_net_obstacles_from_cache(obstacles, data)
         back.append(functools.partial(remove_net_obstacles_from_cache, obstacles, data))
     return back
@@ -1739,14 +1584,14 @@ def class_rest(pcb_data: PCBData, net_ids, config: GridRouteConfig) -> List[NetO
             view.pads_by_net, some.segments, some.vias, some.filled = {o: pads}, segs, its.vias, [
                 sh for sh in its.filled if not any(mine & set(opened.get(id(g), ())) for g in sh.members)]
             data = precompute_net_obstacles(view, o, cfg, extra, _items=some)
-            data.held = [pads, sum(len(a) for a in (data.blocked_cells, data.blocked_vias, data.blocked_cell_spans, data.blocked_via_spans))]
-            size = kept.setdefault('cells', 0)
-            kept['cells'] = size + data.held[1]
+            data.held = [pads, data.nbytes]
+            size = kept.setdefault('bytes', 0)
+            kept['bytes'] = size + data.held[1]
         kept[key] = data
         out.append(data)
-    while kept.get('cells', 0) > _REST_KEPT and len(kept) > len(out) + 1:      # (the longest unasked first)
-        old = next(k for k in kept if k != 'cells')
-        kept['cells'] -= kept.pop(old).held[1]
+    while kept.get('bytes', 0) > _REST_KEPT and len(kept) > len(out) + 1:      # (the longest unasked first)
+        old = next(k for k in kept if k != 'bytes')
+        kept['bytes'] -= kept.pop(old).held[1]
     return out
 
 
@@ -1916,7 +1761,7 @@ def _precompute_via_placement_obstacles(
     # its true place so (routing_utils.step_reach); removal must match (#208).
     from plane_obstacle_builder import ring_columns
     grown = lambda reach: step_reach(reach, config.grid_step)                                          # noqa: E731
-    ring = lambda via, reach: expand_via_spans(ring_columns(via.x, via.y, grown(reach), coord))        # noqa: E731
+    ring = lambda via, reach: cells_of(ring_columns(via.x, via.y, grown(reach), coord))        # noqa: E731
     # #543: mirror the builders' cross-class pricing (see exclude_net_id above).
     _own = exclude_net_id is not None and net_id == exclude_net_id
     obs_clr = config.clearance if _own else config.obstacle_clearance(net_id)

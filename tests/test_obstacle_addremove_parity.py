@@ -33,7 +33,7 @@ from obstacle_map import (GridObstacleMap, build_layer_map,
                           add_vias_list_as_obstacles, remove_vias_list_from_obstacles,
                           _add_segment_obstacle, _add_via_obstacle,
                           via_keepout_reach)
-from obstacle_cache import _collect_segment_obstacles, _collect_via_obstacles
+from obstacle_cache import _Columns, _collect_segment_obstacles, _collect_via_obstacles
 
 LAYERS = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
 
@@ -160,12 +160,10 @@ def test_base_cache_parity(verbose, config):
         _add_via_obstacle(mb, via, coord, len(LAYERS), reach, pair_margin=pm)
 
         mc = GridObstacleMap(len(LAYERS))
-        bc, bv = [], []
+        bc, bv = _Columns(4), _Columns(3)
         _collect_via_obstacles(via, coord, len(LAYERS), reach, pm, bc, bv)
-        if bc:
-            mc.add_blocked_cells_batch(np.ascontiguousarray(np.vstack(bc).astype(np.int32)))
-        if bv:
-            mc.add_blocked_vias_batch(np.ascontiguousarray(np.vstack(bv).astype(np.int32)))
+        mc.add_blocked_cell_spans_batch(bc.joined())
+        mc.add_blocked_via_spans_batch(bv.joined())
 
         cb, vb = _blocked_sets(mb, coord, via.x, via.y, via.x, via.y)
         cc, vc = _blocked_sets(mc, coord, via.x, via.y, via.x, via.y)

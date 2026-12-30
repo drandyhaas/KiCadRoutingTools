@@ -807,13 +807,59 @@ def circle_offsets(block_range: int, effective_sq: float) -> "np.ndarray":
 
 def columns_of(cells: "np.ndarray") -> "np.ndarray":
     """(M, 3) int32 columns (x, y from, y to) of the cells of an (N, 2) array, each cell once: a SHAPE, as
-    GridObstacleMap.add_blocked_shapes takes it. The cells come column by column, y rising, as every rasterizer here gives them."""
-    cells = np.asarray(cells, dtype=np.int32).reshape(-1, 2)
+    GridObstacleMap.add_blocked_shapes takes it. The cells come column by column, y rising, as every rasterizer here gives them.
+    Of cells with their layer, (N, 3), the layer stands behind."""
+    cells = np.asarray(cells, dtype=np.int32)
     if not len(cells):
-        return np.empty((0, 3), dtype=np.int32)
-    new = np.flatnonzero((np.diff(cells[:, 0]) != 0) | (np.diff(cells[:, 1]) != 1)) + 1
+        return np.empty((0, cells.shape[1] + 1 if cells.ndim == 2 else 3), dtype=np.int32)
+    ends = (np.diff(cells[:, 0]) != 0) | (np.diff(cells[:, 1]) != 1)
+    if cells.shape[1] > 2:
+        ends |= np.diff(cells[:, 2]) != 0
+    new = np.flatnonzero(ends) + 1
     first, last = np.r_[0, new], np.r_[new, len(cells)] - 1
-    return np.ascontiguousarray(np.column_stack([cells[first], cells[last, 1]]), dtype=np.int32)
+    return np.ascontiguousarray(np.column_stack([cells[first, :2], cells[last, 1], cells[first, 2:]]), dtype=np.int32)
+
+
+def joined_columns(parts, width: int) -> "np.ndarray":
+    """Each cell of the columns `parts` ((K, WIDTH) arrays of x, y from, y to, and in a fourth the layer) once, in as few columns as there are: by layer, x
+    and y."""
+    its = np.concatenate([p for p in parts if len(p)] or [np.empty((0, width), dtype=np.int32)])
+    if len(its) < 2:
+        return its
+    x0, y0 = int(its[:, 0].min()), int(its[:, 1].min())
+    wide, high = int(its[:, 0].max()) - x0 + 1, int(its[:, 2].max()) - y0 + 2         # (a free cell past the end of each column)
+    at = its[:, 0].astype(np.int64) - x0
+    if width > 3:
+        at += its[:, 3].astype(np.int64) * wide
+    at = at * high - y0
+    first, past = at + its[:, 1], at + its[:, 2] + 1
+    order = np.argsort(first, kind='stable')
+    first, past = first[order], np.maximum.accumulate(past[order])
+    new = np.flatnonzero(np.concatenate(([True], first[1:] > past[:-1])))
+    first, past = first[new], past[np.append(new[1:], len(past)) - 1]
+    column, low = np.divmod(first, high)
+    out = np.empty((len(new), width), dtype=np.int32)
+    out[:, 0], out[:, 1], out[:, 2] = column % wide + x0, low + y0, past - column * high - 1 + y0
+    if width > 3:
+        out[:, 3] = column // wide
+    return out
+
+
+def cells_of(columns: "np.ndarray") -> "np.ndarray":
+    """The cells of such columns, one a row: (x, y), and the layer behind where the columns have one."""
+    n = columns[:, 2].astype(np.int64) - columns[:, 1] + 1
+    if len(n) and n.min() < 1:
+        columns, n = columns[n > 0], n[n > 0]
+    out = np.empty((int(n.sum()), columns.shape[1] - 1), dtype=np.int32)
+    if len(out):
+        out[:, 0] = np.repeat(columns[:, 0], n)
+        up = np.ones(len(out), dtype=np.int32)                  # (y goes up by one along a column)
+        up[0] = columns[0, 1]
+        up[np.cumsum(n[:-1])] = columns[1:, 1] - columns[:-1, 2]
+        np.cumsum(up, dtype=np.int32, out=out[:, 1])
+        if columns.shape[1] > 3:
+            out[:, 2] = np.repeat(columns[:, 3], n)
+    return out
 
 
 _SHAPES: Dict[Tuple, "np.ndarray"] = {}

@@ -504,8 +504,9 @@ class WaysOn:
         """a map of what belongs to no net asked about"""
         if self._base is None:
             from obstacle_map import build_base_obstacle_map
-            # (not by build_working_obstacle_map: the map it builds is the one the run's obstacle audit follows. Of a copy: the build leaves its records on the board it is given)
-            self._base = build_base_obstacle_map(copy(self.pcb), self.config, self.nets)
+            # (not by build_working_obstacle_map: the map it builds is the one the run's obstacle audit follows. Of a copy: the build leaves its records on the board it is given.
+            # Nothing of it is ever taken off again: a bit a cell)
+            self._base = build_base_obstacle_map(copy(self.pcb), self.config, self.nets, static_base=True)
         return self._base.clone_fresh()
 
     def pads_alone(self, net_id):
@@ -749,7 +750,7 @@ def stamp_held_ways(obstacles, pcb_data, config, extra_clearance=0.0):
         if not extra_clearance:
             cells, _vias = _cache_cells_and_vias(its)
             obstacles.set_layer_proximity_batch(np.stack([cells[:, 2], cells[:, 0], cells[:, 1], np.full(len(cells), price)], 1).astype(np.int32))
-            its = replace(its, blocked_cells=its.blocked_cells[:0], blocked_cell_spans=its.blocked_cell_spans[:0])
+            its = replace(its, cell_columns=its.cell_columns[:0], blocked_cell_spans=its.blocked_cell_spans[:0])
         add_net_obstacles_from_cache(obstacles, its)
 
 

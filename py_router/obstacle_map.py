@@ -22,7 +22,7 @@ import rules_said
 from mask_openings import keep as mask_keep
 from routing_utils import build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
     circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
-    capsule_axis_gap_cells, kept_shape, pad_shape, ring_shape, step_reach, ALL_STEPS, AXIS_STEPS
+    capsule_axis_gap_cells, kept_shape, pad_shape, ring_shape, step_reach, ALL_STEPS, AXIS_STEPS, cells_of, columns_of
 from net_queries import expand_pad_layers
 from progress_stages import tick
 
@@ -83,10 +83,9 @@ class _StaticViaRecord:
         self.grid[iy[ok], ix[ok]] = True
 
     def add_spans(self, spans):
-        from obstacle_cache import expand_via_spans
         a = np.asarray(spans, dtype=np.int32).reshape(-1, 3)
         if len(a):
-            self.add_cells(expand_via_spans(a))
+            self.add_cells(cells_of(a))
 
     def covered(self, xy):
         """Bool mask: which (gx, gy) rows are in the recorded static set."""
@@ -208,8 +207,7 @@ class _Stamps:
                 rows = np.concatenate([self.shapes[k] + np.array([x, y, y], dtype=np.int32)
                                        for k, x, y, layer in self.at if layer == layer_idx])
                 if layer_idx == self.PLACES and not hasattr(obstacles, 'add_blocked_via_spans_batch'):
-                    from obstacle_cache import expand_via_spans
-                    obstacles.add_blocked_vias_batch(expand_via_spans(rows))
+                    obstacles.add_blocked_vias_batch(cells_of(rows))
                 elif layer_idx == self.PLACES:
                     obstacles.add_blocked_via_spans_batch(np.ascontiguousarray(rows))
                 else:
@@ -268,10 +266,9 @@ class _RungPassStampProxy:
             self.offered[0] += len(spans)
             self._real.add_blocked_via_spans_batch(spans)
             return
-        from obstacle_cache import expand_via_spans
         sp = np.asarray(spans, dtype=np.int32).reshape(-1, 3)
         if len(sp):
-            self.add_blocked_vias_batch(expand_via_spans(sp))
+            self.add_blocked_vias_batch(cells_of(sp))
 
     def add_static_blocked_via(self, gx, gy):
         self.add_blocked_via(gx, gy)
@@ -2829,19 +2826,18 @@ def _close_for_good(obstacles, columns, layers=(), exempt=None, vias: bool = Fal
     """The COLUMNS of cells (x, y from, y to) closed for good, as board geometry is (#422): to tracks on the LAYERS, less the cells that EXEMPT ({layer: the
     packed cells}, #441) leaves open on one, and to VIAS. As columns to a map that takes them: the rim of a window is a thousand of them and a hundred
     thousand cells on each layer. The static bitmaps are sets, so the order is immaterial."""
-    from obstacle_cache import expand_via_spans
     if not len(columns):
         return
     if vias and hasattr(obstacles, 'add_static_blocked_via_spans_batch'):
         obstacles.add_static_blocked_via_spans_batch(columns)
     elif vias:
-        obstacles.add_static_blocked_vias_batch(expand_via_spans(columns))
+        obstacles.add_static_blocked_vias_batch(cells_of(columns))
     for layer_idx in layers:
         ex = (exempt or {}).get(layer_idx)
         if not ex and hasattr(obstacles, 'add_static_blocked_cell_spans_batch'):
             obstacles.add_static_blocked_cell_spans_batch(np.column_stack([columns, np.full(len(columns), layer_idx, dtype=np.int32)]))
             continue
-        cells = expand_via_spans(columns)
+        cells = cells_of(columns)
         if ex:
             keys = (cells[:, 0].astype(np.int64) << 32) + (cells[:, 1].astype(np.int64) & 0xFFFFFFFF)
             cells = cells[~np.isin(keys, np.fromiter(ex, dtype=np.int64, count=len(ex)))]
@@ -4307,10 +4303,9 @@ class _RungViaSink:
             self.rows.append(a.copy())
 
     def add_blocked_via_spans_batch(self, spans):
-        from obstacle_cache import expand_via_spans
         a = np.asarray(spans, dtype=np.int32).reshape(-1, 3)
         if len(a):
-            self.rows.append(np.asarray(expand_via_spans(a), dtype=np.int32).reshape(-1, 2))
+            self.rows.append(np.asarray(cells_of(a), dtype=np.int32).reshape(-1, 2))
 
     def add_blocked_cell(self, gx, gy, layer):
         pass
@@ -5325,7 +5320,7 @@ def via_keepout_reach(via, config: GridRouteConfig, clearance: float,
 
 
 def via_keepout_cells(via, coord: GridCoord, num_layers: int, reach, routing_layers=None,
-                      pair_margin: Optional[float] = None, via_exact=False, track: bool = True):
+                      pair_margin: Optional[float] = None, via_exact=False, track: bool = True, columns: bool = False):
     """The cells a via keeps off a search's map: ([(layer index, (N, 2) cells a TRACK's centre may not stand on)] --
     the layers of the via's span, none when not TRACK --, (N, 2) cells another VIA's centre may not stand on).
     REACH: via_keepout_reach's (per-layer track reach, via reach) in mm. Every via stamp of the search's maps is this
@@ -5342,8 +5337,11 @@ def via_keepout_cells(via, coord: GridCoord, num_layers: int, reach, routing_lay
 
     PAIR_MARGIN (a pair's centreline search, extra_clearance > 0, whose legs stand off its moves): the disc of whole
     cells round the cell the via's centre rounds to -- each reach rounded up to whole cells, the track's plus
-    PAIR_MARGIN, both grown by how far the centre stands off its cell."""
+    PAIR_MARGIN, both grown by how far the centre stands off its cell.
+
+    COLUMNS: the same cells as columns, (x, y from, y to), in the place of the two (N, 2) forms."""
     track_mm, via_mm = reach
+    within, formed = (segment_blocked_spans, columns_of) if columns else (segment_blocked_cells_array, lambda its: its)
     step, at = coord.grid_step, (via.x, via.y, via.x, via.y)
     span = via_span_layer_indices(via, routing_layers, num_layers) if track else ()
     rows = []
@@ -5353,19 +5351,19 @@ def via_keepout_cells(via, coord: GridCoord, num_layers: int, reach, routing_lay
         off_cells = math.hypot(via.x - gx * step, via.y - gy * step) / step
         for layer_idx in span:
             radius = max(1, coord.to_grid_dist_safe(track_mm[layer_idx])) + pair_margin + off_cells
-            rows.append((layer_idx, center + circle_offsets(int(math.ceil(radius)), radius ** 2)))
+            rows.append((layer_idx, formed(center + circle_offsets(int(math.ceil(radius)), radius ** 2))))
         via_radius = max(1.0, via_mm * coord.inv_step) + off_cells
-        return rows, center + circle_offsets(int(math.ceil(via_radius)), via_radius * via_radius)
+        return rows, formed(center + circle_offsets(int(math.ceil(via_radius)), via_radius * via_radius))
     for layer_idx in span:
         r = track_mm[layer_idx]
         if via_exact is True:
             gap = capsule_axis_gap_cells(*at, r, step)
             if len(gap):
-                rows.append((layer_idx, gap))
+                rows.append((layer_idx, formed(gap)))
         else:
             r = via_exact(r) if via_exact else step_reach(r, step)
-        rows.append((layer_idx, segment_blocked_cells_array(*at, r, step)))
-    return rows, segment_blocked_cells_array(*at, via_mm, step)
+        rows.append((layer_idx, within(*at, r, step)))
+    return rows, within(*at, via_mm, step)
 
 
 def _add_via_obstacle(obstacles: GridObstacleMap, via, coord: GridCoord, num_layers: int, reach,

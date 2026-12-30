@@ -111,7 +111,7 @@ def the_windows():
             # (what the window rasterised for itself)
             rec = nk._Recorder()
             nk._stamper(w, its)(rec, cfg)
-            want = nk._unique_rows(rec.cells, 3), nk._unique_rows(rec.vias, 2)
+            want = [np.unique(np.concatenate(r), axis=0) if r else np.empty((0, w_), dtype=np.int32) for r, w_ in ((rec.cells, 3), (rec.vias, 2))]
             bad += not all(np.array_equal(np.unique(g, axis=0), v) and len(g) == len(v) and g.dtype == np.int32
                            for g, v in zip(got, want))
             met += len(want[0]) > 0
@@ -121,8 +121,8 @@ def the_windows():
     ok('... each region rasterised once for a track and once for a via', seen[0] == seen[-1] == 2 * len(regions),
        (seen[0], seen[-1]))
     nk.attach(pcb, [region(rnd, k) for k in range(2)])
-    ok('other regions attached: none of the old ones is handed out', '_net_keepout_masks' in pcb.__dict__
-       and not pcb._net_keepout_masks and len(nk._cells_for(pcb, (0,), cfg)[1]) > 0)
+    ok('other regions attached: none of the old ones is handed out', '_net_keepout_kept' in pcb.__dict__
+       and not pcb._net_keepout_kept and len(nk._cells_for(pcb, (0,), cfg)[1]) > 0)
 
 
 def the_cells():
@@ -134,9 +134,9 @@ def the_cells():
             ('overlapping ones', [rnd.integers(-50, 60, (4000, 3)).astype(np.int32) % 40 for _ in range(3)]),
             ('far apart', [rnd.integers(-90000, 90000, (500, 3)).astype(np.int32) for _ in range(2)]),
             ('a single one', [np.array([[5, -7, 1]], dtype=np.int32)])):
-        got, want = nk._unique_rows(parts, 3), np.unique(np.concatenate(parts), axis=0)
+        got, want = nk._rows(nk.joined_columns(map(nk.columns_of, parts), 4)), np.unique(np.concatenate(parts), axis=0)
         ok(f'{what}: once each, in order', np.array_equal(got, want) and got.dtype == np.int32, (got.shape, want.shape))
-    ok('none', nk._unique_rows([], 3).shape == (0, 3))
+    ok('none', nk._rows(nk.joined_columns([], 4)).shape == (0, 3))
 
 
 def the_search():

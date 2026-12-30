@@ -65,12 +65,23 @@ def invalidate_obstacle_cache(cache: Dict, net_id: int) -> None:
 # dicts are recreated per loop (and the nested phase-3 rip/reroute calls pass
 # obstacle_cache=None), so every new dict re-rasterizes every routed net even
 # though almost none of their copper changed. This memo keeps the last computed
-# cell sets per (net_id, extra_clearance) TOGETHER WITH the exact geometry +
+# cells per (net_id, extra_clearance) TOGETHER WITH the exact geometry +
 # config values they were computed from; a hit requires the stored signature to
 # equal the net's current signature, so a reused value is byte-for-byte what a
 # fresh compute_net_obstacle_cells call would return. It only serves MISSES of
 # the caller's obstacle_cache -- cache-hit semantics there are untouched.
-_NET_CELLS_MEMO: Dict[Tuple[int, float], Tuple[tuple, Tuple[frozenset, frozenset]]] = {}
+# They stand there as they are made, sorted keys of eight bytes each: as a set of
+# Python's numbers a cell took eighty, half a gigabyte on a board of 1400 nets.
+_NET_CELLS_MEMO: Dict[Tuple[int, float], Tuple[tuple, Tuple[np.ndarray, np.ndarray]]] = {}
+
+
+def _among(few, many):
+    """those of the keys `few` that stand among `many`, in their order (each table sorted, each key in it once)"""
+    if not len(many):
+        return few[:0]
+    at = np.searchsorted(many, few)
+    at[at == len(many)] = 0
+    return few[many[at] == few]
 
 
 def _net_geometry_signature(net_id, path, segments, vias, config, extra_clearance):
@@ -338,13 +349,6 @@ def analyze_frontier_blocking(
     # Use provided cache or create local one
     local_cache = obstacle_cache if obstacle_cache is not None else {}
 
-    # The blocked frontier is small and constant across the net loop; iterate IT
-    # against each net's (large) obstacle-cell SET rather than re-sorting the big
-    # array with np.intersect1d every call (~8s of the signal route). blocked_list
-    # is sorted-unique, so filtering it in order yields the same sorted result
-    # intersect1d did -- byte-for-byte identical blocker counts/ranking.
-    blocked_fs = frozenset(blocked_keys.tolist())
-
     # One pass over pcb_data buckets every candidate net's copper (#341); built
     # lazily on the first obstacle_cache miss, since a fully-cached call needs
     # neither the buckets nor the signatures.
@@ -356,8 +360,7 @@ def analyze_frontier_blocking(
             continue
 
         # Get obstacle cells from cache or compute. Cache key includes
-        # extra_clearance since it affects expansion radius. Cached as frozensets
-        # for O(1) membership (the values are private to this intersection).
+        # extra_clearance since it affects expansion radius.
         cache_key = (net_id, extra_clearance)
         cached = local_cache.get(cache_key)
         if cached is None:
@@ -384,26 +387,18 @@ def analyze_frontier_blocking(
             if memo_entry is not None and memo_entry[0] == sig:
                 cached = memo_entry[1]
             else:
-                track_keys, via_keys = compute_net_obstacle_cells(
+                cached = compute_net_obstacle_cells(
                     pcb_data, net_id, path, config, extra_clearance,
                     net_segments=net_segments, net_vias=net_vias
                 )
-                cached = (frozenset(track_keys.tolist()), frozenset(via_keys.tolist()))
                 _NET_CELLS_MEMO[cache_key] = (sig, cached)
             local_cache[cache_key] = cached
-        track_set, via_set = cached
 
-        # Count how many blocked frontier cells this net is responsible for.
-        # frozenset & frozenset is a C-level intersection that iterates the SMALLER
-        # (blocked) set, so it costs O(blocked) without a Python loop or re-sorting
-        # the net's big cell array. sorted() restores intersect1d's ordering, so the
-        # blocker counts/ranking stay byte-for-byte identical.
-        bt = blocked_fs & track_set
-        bv = blocked_fs & via_set
-        if not bt and not bv:
+        # The blocked frontier cells this net is responsible for. The frontier is
+        # small and the same for every net: it is looked up in the net's many cells.
+        blocking_track, blocking_via = (_among(blocked_keys, keys) for keys in cached)
+        if not len(blocking_track) and not len(blocking_via):
             continue
-        blocking_track = np.array(sorted(bt), dtype=np.int64)
-        blocking_via = np.array(sorted(bv), dtype=np.int64)
         blocking_total = np.union1d(blocking_track, blocking_via)
         net_blocking_data[net_id] = (blocking_track, blocking_via, blocking_total)
 
