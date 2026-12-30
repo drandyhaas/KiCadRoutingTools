@@ -7,6 +7,8 @@ the current that comes back under a signal has a long way round where the signal
 The boards: 60 x 40 mm, two layers, GND poured on both, a ground pad at the left edge joined to the back by a via.
 
   1. a field that a track rings holds no pad: it gets one via, in the field, and the ground's fill keeps it then;
+  1b. over an island of the back that stands 0.02 mm from the rest of the ground there, as the fill's least width parts them, it gets none: no pad reaches that island
+     either, and the two would hang on their via alone. With a track of the ground from the island to the rest, or where the two touch, it gets its via;
   2. a signal that changes its layer far from every tie gets one near that place; with a tie there already it gets none;
   3. a stretch of ground 40 mm long hangs loose at its end: a via no farther than the pitch from any of it; with --pitch 0 none;
   4. nothing is laid: on a pad, in another net's copper, where a via's hole would come too near to it, where a pour of another net on the third layer would be
@@ -94,11 +96,11 @@ def fill(path):
     return out
 
 
-def tied(path, pitch=20.0):
-    """(the vias laid, what is said) for the board of the file PATH, on the fill of `fill`"""
+def tied(path, pitch=20.0, filled=None):
+    """(the vias laid, what is said) for the board of the file PATH, on the fill of `fill`, or FILLED"""
     import kicad_exact_fill
     import shapely.ops                                                   # noqa: F401
-    real, fills = kicad_exact_fill.refill_islands_ex, fill(path)
+    real, fills = kicad_exact_fill.refill_islands_ex, filled or fill(path)
     kicad_exact_fill.refill_islands_ex = lambda *a, **k: (fills, SimpleNamespace(ok=True, why=lambda: ''))
     try:
         with contextlib.redirect_stdout(io.StringIO()):
@@ -127,6 +129,19 @@ def main():
         ok('in the field, near its middle', all(abs(x - 25) < 3 and abs(y - 20) < 3 for x, y in at(said, 'field')), at(said, 'field'))
         ok('that says how much ground it keeps', all(330 < t['mm2'] < 400 and t['layer'] == 'F.Cu' for t in said['ties'] if t['kind'] == 'field'), said['ties'])
         ok('and the run says so in words', 'keep' in ground_ties.in_words(said) and 'that the fill would drop' in ground_ties.in_words(said), ground_ties.in_words(said))
+        print('1b. over an island that no pad reaches')
+
+        def over_an_island(gap, more=()):
+            """the ties of the field with the back's ground in two, GAP mm apart: an island under nearly all of it, and the rest round that"""
+            from shapely.geometry import Polygon, box
+            path = board(td, f'island{gap}{len(more)}', GROUND + RING + list(more))
+            rest, isle, its = box(0.3, 0.3, 59.7, 39.7), box(15.6, 10.6, 34.4, 29.4), []
+            for part_ in (box(0, 0, 25, 40), box(25, 0, 60, 40)):       # (without a hole, as KiCad's rings are)
+                its += [part_.intersection(rest).difference(isle.buffer(gap, join_style='mitre'))]
+            return at(tied(path, pitch=0, filled={**fill(path), ('GND', 'B.Cu'): [list(Polygon(g).exterior.coords)[:-1] for g in (*its, isle)]})[1], 'field')
+        got = over_an_island(0.02), over_an_island(0.02, [track(25, 20, 45, 20, 'GND', 'B.Cu')]), over_an_island(0.0)
+        ok('0.02 mm from the rest: no via, for it would tie two that hang on nothing', not got[0], got)
+        ok('...one with a track of the ground from it to the rest, and one where the two touch', [len(q) for q in got[1:]] == [1, 1], got)
         print('2. where a signal changes its layer')
         src2 = board(td, 'turn', GROUND + TURN)
         vias, said = tied(src2, pitch=0)

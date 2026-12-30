@@ -93,7 +93,8 @@ def _parity(rings, x0, y0, h, shape):
 
 class Copper:
     """The poured copper of PCB, a raster a layer. FILLS {(net name, layer): [polygon]}: KiCad's fill of it. `fill`: the pours alone, `at`: with the tracks,
-    pads and vias of their nets, every TIMES-th cell; `barrels` [(x, y, net, its layers, radius)], `caps` [(pad, pad)]"""
+    pads and vias of their nets, every TIMES-th cell; `isles` {(net, layer): what `_isles` says of its polygons}, of the GROUNDS;
+    `barrels` [(x, y, net, its layers, radius)], `caps` [(pad, pad)]"""
 
     def __init__(self, pcb, fills, grounds):
         import _placer_path  # noqa: F401  (placement lives in py_placer/)
@@ -108,11 +109,13 @@ class Copper:
         self.g = self.h * TIMES
         self.shape = (int(wide / self.h) + 1, int(high / self.h) + 1)
         ids = {n.name: i for i, n in pcb.nets.items() if n.name}
-        self.fill = {l: np.zeros(self.shape, np.int32) for l in self.layers}
+        self.fill, self.isles = {l: np.zeros(self.shape, np.int32) for l in self.layers}, {}
         for (name, l), polys in sorted(fills.items(), key=lambda t: (t[0][0] not in grounds, t[0])):
             rings = [np.asarray(p, float) for p in polys if len(p) > 2]
             if rings and l in self.fill and name in ids:
                 self.fill[l][_parity(rings, self.x0, self.y0, self.h, self.shape)] = ids[name]
+                if name in grounds:
+                    self.isles[ids[name], l] = self._isles(rings)
         self.poured = {int(n) for f in self.fill.values() for n in np.unique(f) if n}
         self._heal([v for v in pcb.vias if v.free and v.net_id in {ids[n] for n in grounds if n in ids}])
         z = layer_heights(pcb)[0]
@@ -143,6 +146,34 @@ class Copper:
         self.at = {l: c[TIMES // 2::TIMES, TIMES // 2::TIMES] for l, c in copper.items()}
         self.coarse = self.at[self.layers[0]].shape
         self.high = (pcb.board_info.board_thickness or 1.6) / max(1, len(self.layers) - 1)
+
+    def _isles(self, rings):
+        """(of every TIMES-th cell which of the polygons RINGS it lies in, 1 on, 0: none, [the pairs of them that are one piece of copper: they lie over one another or touch]). Not those
+        that only come near: where the fill's least width cuts a neck there are 0.02 mm between the two"""
+        import shapely
+        which, met, near = np.zeros(self.shape, np.int32), set(), {}
+        for k, r in enumerate(rings, 1):
+            i0, i1, j0, j1 = self._window(*r.min(axis=0), *r.max(axis=0))
+            if i0 < i1 and j0 < j1:
+                part, on = which[i0:i1, j0:j1], _parity([r], self.x0 + i0 * self.h, self.y0 + j0 * self.h, self.h, (i1 - i0, j1 - j0))
+                met |= {(int(q), k) for q in np.unique(part[on]) if q}
+                part[on] = k
+        for a, b in ((which[1:], which[:-1]), (which[:, 1:], which[:, :-1]), (which[1:, 1:], which[:-1, :-1]), (which[1:, :-1], which[:-1, 1:])):
+            i, j = np.nonzero((a != b) & (a > 0) & (b > 0))
+            for p in np.unique(np.sort(np.stack([a[i, j], b[i, j]], axis=1), axis=1), axis=0).tolist():
+                here = np.isin(a[i, j], p) & np.isin(b[i, j], p)
+                near.setdefault(tuple(p), []).append((i[here].min(), i[here].max(), j[here].min(), j[here].max()))
+        for (a, b), at in near.items():
+            if (a, b) not in met:
+                (i0, _i, j0, _j), (_k, i1, _l, j1) = np.min(at, axis=0), np.max(at, axis=0)
+                window = shapely.box(self.x0 + (i0 - 2) * self.h, self.y0 + (j0 - 2) * self.h, self.x0 + (i1 + 4) * self.h, self.y0 + (j1 + 4) * self.h)
+                edges = []
+                for r in (rings[a - 1], rings[b - 1]):
+                    its = shapely.linestrings(np.stack([r, np.roll(r, -1, axis=0)], axis=1))
+                    edges.append(shapely.multilinestrings(its[shapely.intersects(its, window)]))
+                if shapely.distance(*edges) < 0.001:
+                    met.add((a, b))
+        return which[TIMES // 2::TIMES, TIMES // 2::TIMES], sorted(met)
 
     def _heal(self, ties):
         """the holes that the vias TIES make in the pours of other nets, filled in (the module's text)"""
@@ -425,22 +456,36 @@ class Ground:
 
     def _hung(self):
         """({(ground, layer): the cells of its copper that hang together with a pad of it}, {(ground, layer): the number of the piece each cell is of, 0: none}): a tie
-        between two pieces that no pad reaches ties nothing"""
+        between two pieces that no pad reaches ties nothing. A piece is an island of KiCad's fill, and two are joined where they touch and by a track, a pad or a via of the net, not
+        by standing side by side (Copper._isles): a tie into the one of two that no pad reaches was left alone on the board"""
         from scipy.ndimage import label
         from scipy.sparse import csr_matrix
         from scipy.sparse.csgraph import connected_components
         out, piece = {}, {}
         for g in self.nets:
-            lab, n = {}, 0
+            lab, n, pairs = {}, 0, []
             for l in self.cu.layers:
-                at, k = label(self.cu.at[l] == g, structure=np.ones((3, 3)))
-                lab[l] = piece[g, l] = np.where(at > 0, at + n, 0)
-                n += k
+                on = self.cu.at[l] == g
+                isle, met = self.cu.isles.get((g, l), (0, []))
+                isle = np.where(on, isle, 0)
+                (at, k), most = label(on & (isle == 0), structure=np.ones((3, 3))), int(isle.max(initial=0))        # (AT: the tracks, pads and vias beside the fill)
+                pairs += [(a + n, b + n) for a, b in met if max(a, b) <= most]
+                here = lab[l] = piece[g, l] = np.where(isle > 0, isle + n, np.where(at > 0, at + n + most, 0))
+                for a, b in ((here[1:], here[:-1]), (here[:, 1:], here[:, :-1]), (here[1:, 1:], here[:-1, :-1]), (here[1:, :-1], here[:-1, 1:])):
+                    touch = (a != b) & (a > 0) & (b > 0) & ((a > n + most) | (b > n + most))
+                    pairs += np.unique(np.stack([a[touch], b[touch]], axis=1), axis=0).tolist()
+                n += most + k
+            for s in self.pcb.segments:                     # (and what a track of the net runs through, where it lies in the fill)
+                if s.net_id == g and s.layer in lab and not s.graphic:
+                    k = np.linspace(0, 1, int(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) / self.cu.g * 2) + 2)
+                    i, j = (np.clip(((a + k * (b - a) - c) / self.cu.g).astype(int), 0, m - 1) for a, b, c, m in (
+                        (s.start_x, s.end_x, self.cu.x0, self.cu.coarse[0]), (s.start_y, s.end_y, self.cu.y0, self.cu.coarse[1])))
+                    its = [int(q) for q in np.unique(lab[s.layer][i, j]) if q]
+                    pairs += list(zip(its, its[1:]))
 
             def of(l, x, y, r):
                 c = self.cu.cell(l, x, y, g, r)             # noqa: B023
                 return None if c is None else int(lab[l][c[1], c[2]])       # noqa: B023
-            pairs = []
             for x, y, net, on, r in self.barrels:
                 got = [q for q in (of(l, x, y, r + 0.2) for l in on) if q] if net == g else []
                 pairs += list(zip(got, got[1:]))

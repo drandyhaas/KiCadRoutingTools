@@ -5304,6 +5304,9 @@ def whole_chain(args, a, plan, src, out, work, row=None, stands=None, buses=None
         if links == 0:
             r.links = {}
             _no_links(ch, r.links)
+        elif links and not ch.kicad_links(before):
+            # (it came with the ground's own step)
+            final, grade, r.links = join_by_kicad(ch, a, final, grade)
         else:
             routed, its, r.links = join_by_kicad(ch, a, before, its)
             if routed != before:

@@ -204,9 +204,10 @@ with tempfile.TemporaryDirectory() as TMP:
     names = ('run_plan', 'route_deaths', 'ship_by_supplies', 'grow_small_vias', 'pull_straight', 'match_lengths', 'finish_with_patches', 'grow_rings', 'pour_ground', 'finish_ground', 'join_by_kicad')
     was, last = {n: getattr(AP, n) for n in names}, names[2:-2]
 
-    def ended(links, joins):
-        """(the boards that stood at the output, the board that ships, what KiCad misses on it, the boards join_by_kicad was asked about) of a chain on whose finished ground KiCad misses LINKS, and
-        where join_by_kicad JOINS a net or finds nothing to route"""
+    def ended(links, joins, before=1):
+        """(the boards that stood at the output, the board that ships, what KiCad misses on it, the boards join_by_kicad was asked about) of a chain on whose finished ground KiCad misses LINKS, on
+        the board before that BEFORE, and where join_by_kicad JOINS a net or finds nothing to route"""
+        ch.kicad_links = lambda _board: {'GND': before} if before else {}
         ch.given, asked_ = [], []
         AP.run_plan, AP.route_deaths = lambda *_a, stands=None, **_k: (ch, 'routed', grade(1)), lambda _ch: {}
         for n in last:
@@ -219,7 +220,7 @@ with tempfile.TemporaryDirectory() as TMP:
         return ch.given, r.final, r.links, asked_
     try:
         seen, ships, links, asked = ended(0, False)
-        more = [ended(1, False)[1:], ended(None, False)[1:], ended(1, True)[1:]]
+        more = [ended(1, False)[1:], ended(None, False)[1:], ended(1, True)[1:], ended(1, True, before=0)[1:]]
     finally:
         for n, f in was.items():
             setattr(AP, n, f)
@@ -228,6 +229,7 @@ with tempfile.TemporaryDirectory() as TMP:
     check('4. where KiCad misses no link as the ground is finished it is not asked for them again', (ships, links, asked) == (poured + '+finish_ground', {}, []), (ships, links, asked))
     check('4. ...where it misses one, or was not asked, it is, of the board before that; nothing to route: the finished ground ships', more[:2] == [(poured + '+finish_ground', {'GND': 1}, [poured])] * 2, more)
     check('4. ...a net routed for it lies in the ground\'s way, which is finished once more', more[2] == (poured + '+routed+finish_ground_2', {}, [poured]), more[2])
+    check('4. ...where it missed none before the ground was finished, the link came with that step: asked of the finished board', more[3] == (poured + '+finish_ground+routed', {}, [poured + '+finish_ground']), more[3])
 AP.emit = REAL
 
 # ---- 5
