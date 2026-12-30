@@ -7523,6 +7523,57 @@ def _mask_opening_pass(pcb_data, matching_net_ids, baseline_pd, accepted, quiet)
               + (f"; {zones} of them in a zone on the mask, which KiCad's check does not look at" if zones else ''))
 
 
+#: A via whose ring lies in the mask opening of a pad of its own net: named and counted, never a violation. The via is
+#: filled+capped, so no solder runs into it, or the --baseline board already had it.
+VIA_BESIDE_OWN_PAD_ACCEPTED = ('via-beside-own-pad', 'protected-via-beside-own-pad', 'inherited-via-beside-own-pad')
+
+
+def _via_beside_own_pad_pass(pcb_data, matching_via_nets, baseline_pd, accepted, quiet):
+    """A via whose ring lies in the solder-mask opening of a pad of its OWN
+    net, its middle off the pad: the pad's solder can reach it, and where the
+    opening reaches the drilled hole (`hole_open`) run into it. Shorts nothing
+    and KiCad says nothing of it, so each is a row of its own type
+    (`via-beside-own-pad`), published accepted. One that is in the pad's paste
+    opening is `via-in-paste` and not repeated here. Which vias:
+    mask_openings.own_rows.
+
+    A filled and capped via is `protected-via-beside-own-pad`. One the
+    `--baseline` board had beside the same pad, at the same spot (the rule of
+    `fab_notes._input_match`) and no better protected is
+    `inherited-via-beside-own-pad`; one a moved part came to stand beside is
+    not."""
+    from fab_notes import _input_match, effective_via_protection, is_filled_and_capped
+    from mask_openings import own_rows, where
+
+    def safe(pcb, v):
+        setup = getattr(pcb.board_info, 'via_protection_setup', None) or {}
+        return is_filled_and_capped(effective_via_protection(v.tenting_attrs, setup))
+    rows = own_rows(pcb_data, [v for v in pcb_data.vias if matching_via_nets is None or v.net_id in matching_via_nets])
+    had = {}
+    if rows and baseline_pd is not None:
+        for r in own_rows(baseline_pd, baseline_pd.vias):
+            v, n = r['item'], baseline_pd.nets.get(r['net_id'])
+            if n is not None and not safe(baseline_pd, v):
+                had.setdefault((n.name, where(r), r['layer']), []).append((v.x, v.y, v.size))
+    counts = {k: 0 for k in VIA_BESIDE_OWN_PAD_ACCEPTED}
+    for r in rows:
+        v, pad, n = r['item'], r['pad'], pcb_data.nets.get(r['net_id'])
+        name = n.name if n else f"net_{r['net_id']}"
+        there = had.get((name, where(r), r['layer']), ())
+        cls = VIA_BESIDE_OWN_PAD_ACCEPTED[1 if safe(pcb_data, v) else 2 if _input_match(v, {v.net_id: there}) else 0]
+        counts[cls] += 1
+        accepted.append({
+            'type': 'via-beside-own-pad', 'accepted': cls, 'net1': name, 'layer': r['layer'],
+            'via_loc': (v.x, v.y), 'pad_loc': (pad.global_x, pad.global_y), 'pad_ref': where(r), 'hole_open': r['hole'],
+            'gap_mm': round(r['gap'], 4), 'opening_mm': round(r['need'], 4), 'depth_mm': round(r['need'] - r['gap'], 4)})
+    if rows and not quiet:
+        new, protected, inherited = counts.values()
+        print("Vias in the mask opening of a pad of their own net, where its solder can reach them: %d (%d with the hole "
+              "itself in the opening), %d filled+capped, %d inherited from --baseline (accepted, counted apart)"
+              % (new, sum(1 for a in accepted if a.get('accepted') == 'via-beside-own-pad' and a['hole_open']),
+                 protected, inherited))
+
+
 def _finger_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
                  violations, accepted, tol, quiet):
     """#1116: a via whose copper reaches into an edge connector's contact
@@ -11256,6 +11307,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                            _accepted_edge, quiet)
         # (and, of the solder mask, copper in the opening of another net's pad)
         _mask_opening_pass(pcb_data, matching_net_ids, _baseline_pd, _accepted_edge, quiet)
+        # (and vias in the opening of a pad of their own net)
+        _via_beside_own_pad_pass(pcb_data, matching_via_nets, _baseline_pd, _accepted_edge, quiet)
     _keepout_pass(pcb_data, routing_layers, matching_net_ids, _baseline_pd,
                   violations, _accepted_edge,
                   _grade_tol(clearance, clearance_margin), quiet)
@@ -12470,6 +12523,13 @@ if __name__ == "__main__":
             'mask_openings': dict(
                 new=sum(1 for v in violations if v.get('accepted') == 'mask-opening'),
                 inherited=sum(1 for v in violations if v.get('accepted') == 'inherited-mask-opening')),
+            # vias in the mask opening of a pad of their own net, none of them
+            # in by_type (KiCad has no such check)
+            'vias_beside_own_pad': dict(
+                new=sum(1 for v in violations if v.get('accepted') == 'via-beside-own-pad'),
+                hole_open=sum(1 for v in violations if v.get('accepted') == 'via-beside-own-pad' and v['hole_open']),
+                protected=sum(1 for v in violations if v.get('accepted') == 'protected-via-beside-own-pad'),
+                inherited=sum(1 for v in violations if v.get('accepted') == 'inherited-via-beside-own-pad')),
             # copper in keep-out rule areas, the inherited ones included
             'keepout': dict(
                 violations=sum(1 for v in _real if v.get('type') == 'keepout'),
