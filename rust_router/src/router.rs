@@ -1065,12 +1065,6 @@ impl GridRouter {
         self.lane_path = path;
     }
 
-    /// Clear the net's lane
-    pub fn clear_lane_path(&mut self) {
-        self.lane_path.clear();
-        self.lane_buckets.clear();
-    }
-
     /// Route from multiple source points to multiple target points.
     /// Returns (path, iterations, stats) where path is list of (gx, gy, layer) tuples,
     /// or (None, iterations, stats) if no path found. Stats is a dict with search statistics.

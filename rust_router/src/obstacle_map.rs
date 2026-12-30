@@ -532,11 +532,6 @@ pub struct GridObstacleMap {
     /// Key: packed (gx, gy), Value: bitmask of layers that have tracks here
     /// (B3, issue #386: u32 -- the old u8 wrapped/panicked on layers >= 8)
     pub cross_layer_tracks: FxHashMap<u64, u32>,
-    /// P3 (#424 soft-knobs review): per-layer precomputed max attraction
-    /// bonus, built once per net by build_attraction_field(); empty = the
-    /// O(radius^2)-per-move scan fallback. attraction_field[L] answers
-    /// "max falloff bonus at this cell from tracks on any layer != L".
-    pub attraction_field: Vec<FxHashMap<u64, i32>>,
     /// Endpoint positions exempt from stub proximity costs (source and target)
     pub endpoint_exempt_positions: Vec<(i32, i32)>,
     /// Radius around endpoints to exempt from stub proximity costs
@@ -566,7 +561,6 @@ impl GridObstacleMap {
             allowed_cells: FxHashSet::default(),
             source_target_cells: (0..num_layers).map(|_| FxHashSet::default()).collect(),
             cross_layer_tracks: FxHashMap::default(),
-            attraction_field: Vec::new(),
             endpoint_exempt_positions: Vec::new(),
             endpoint_exempt_radius: 0,
             free_via_positions: FxHashSet::default(),
@@ -624,7 +618,6 @@ impl GridObstacleMap {
             allowed_cells: self.allowed_cells.clone(),
             source_target_cells: self.source_target_cells.clone(),
             cross_layer_tracks: self.cross_layer_tracks.clone(),
-            attraction_field: self.attraction_field.clone(),
             endpoint_exempt_positions: self.endpoint_exempt_positions.clone(),
             endpoint_exempt_radius: self.endpoint_exempt_radius,
             free_via_positions: self.free_via_positions.clone(),
@@ -652,7 +645,6 @@ impl GridObstacleMap {
             allowed_cells: self.allowed_cells.clone(),
             source_target_cells: (0..self.num_layers).map(|_| FxHashSet::default()).collect(),
             cross_layer_tracks: self.cross_layer_tracks.clone(),
-            attraction_field: self.attraction_field.clone(),
             endpoint_exempt_positions: self.endpoint_exempt_positions.clone(),
             endpoint_exempt_radius: self.endpoint_exempt_radius,
             free_via_positions: self.free_via_positions.clone(),
@@ -689,47 +681,6 @@ impl GridObstacleMap {
         (blocked_cells_count, blocked_vias_count, stub_proximity_count,
          layer_proximity_count, cross_layer_count, source_target_count, free_vias_count,
          blocked_vias_small_count)
-    }
-
-    /// #422: Promote ALL current dynamic blocked cells/vias into the permanent
-    /// static bitmaps, then empty the dynamic refcount maps. Valid ONLY on a map
-    /// that will never have any of these cells individually removed again -- i.e.
-    /// the BASE obstacle map, which holds non-target, non-rippable copper + board
-    /// geometry and is never mutated after construction (target nets and rippable
-    /// pre-existing nets live in the per-net caches added on top of a CLONE, not
-    /// in base). After freezing, is_blocked/is_via_blocked read these cells from
-    /// the static bitmap (identical result); the working clone then carries the
-    /// frozen base as cheap bits and only the mutable per-net caches as refcount
-    /// entries. Cuts the working map's hashmap to just the cache cells.
-    pub fn freeze_dynamic_to_static(&mut self) {
-        for layer in 0..self.num_layers {
-            // Take the layer map out to avoid borrowing self while mutating the
-            // static bitmap; the dynamic layer map is left empty.
-            let m = std::mem::take(&mut self.blocked_cells[layer]);
-            for (gx, gy, _) in m.iter() {
-                Arc::make_mut(&mut self.static_blocked_bitmap).set(gx, gy, layer);
-            }
-        }
-        // The dynamic bitmap cached exactly these (now-frozen) cells; reset it.
-        self.blocked_bitmap = BlockedBitmap::new(self.num_layers);
-        let mv = std::mem::take(&mut self.blocked_vias);
-        for (gx, gy, _) in mv.iter() {
-            Arc::make_mut(&mut self.static_via_bitmap).set(gx, gy, 0);
-        }
-        // #568: the static via bitmap is consulted by EVERY rung, so freezing
-        // the full-size cells over-blocks a SMALLER rung exactly as the
-        // pre-rung code did -- conservative, never wrong. A LARGER rung's
-        // extra cells must survive the freeze, so a rung map is only cleared
-        // when it is a subset of what was frozen (#530); otherwise its cells
-        // beyond the frozen set are kept as a dynamic overlay.
-        for m in self.blocked_vias_rungs.iter_mut() {
-            let extra: Vec<(i32, i32, u16)> = m.iter()
-                .filter(|&(gx, gy, _)| !self.static_via_bitmap.test(gx, gy, 0))
-                .collect();
-            let mut keep = CountGrid::default();
-            for (gx, gy, c) in extra { keep.add(gx, gy, c); }
-            *m = keep;
-        }
     }
 
     /// #422 diagnostic: (distinct_cells, cells_with_refcount>=2, max_refcount,
@@ -1412,43 +1363,17 @@ impl GridObstacleMap {
         out.into_pyarray(py)
     }
 
-    /// Check if cell is blocked with extra margin (for wide tracks)
-    /// Checks all cells within margin radius - if any is blocked, returns true.
-    /// This is O(margin^2) so only use for wide power tracks.
-    #[inline]
-    pub fn is_blocked_with_margin(&self, gx: i32, gy: i32, layer: usize, margin: i32) -> bool {
-        if margin <= 0 {
-            return self.is_blocked(gx, gy, layer);
-        }
-
-        // Check all cells within the margin square
-        // Early exit on first blocked cell found
-        for dx in -margin..=margin {
-            for dy in -margin..=margin {
-                if self.is_blocked(gx + dx, gy + dy, layer) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
     /// Swept-capsule clearance check for wide tracks (issues #156 / #173): true if
     /// any blocked cell centre is within Euclidean distance `r` (in grid cells) of
     /// the SEGMENT (gx1,gy1)->(gx2,gy2) -- i.e. the extra-half-width `r` of a wide
     /// track swept along this A* move.
     ///
-    /// Replaces is_blocked_with_margin for wide tracks. That function tested a
-    /// Chebyshev SQUARE around ONLY the destination cell, so (a) it over-covered
-    /// corners and (b) it never checked the swept body of a 45deg move -- a
-    /// diagonal step could slip a blocked cell sub-cell between its endpoints
-    /// (the residual grazes in #173, and why #156's point-disc was a no-win:
-    /// a disc at the endpoint still misses the swept segment). This checks the
-    /// true point-to-segment distance with an exact Euclidean radius, covering
-    /// the diagonal sweep. A degenerate segment (p1==p2, used for layer-change
-    /// checks) reduces to a disc of radius `r` about the point. `r <= 0` falls
-    /// back to a plain destination-cell check (base-width tracks: identical to
-    /// the old is_blocked_with_margin(.., 0)).
+    /// The point-to-segment distance with an exact Euclidean radius, which covers
+    /// the sweep of a 45deg move: a square or a disc round the destination cell
+    /// alone lets a diagonal step slip a blocked cell between its endpoints
+    /// (#173). A degenerate segment (p1==p2, used for layer-change checks)
+    /// reduces to a disc of radius `r` about the point. `r <= 0` falls back to a
+    /// plain destination-cell check (base-width tracks).
     #[inline]
     pub fn segment_blocked(&self, gx1: i32, gy1: i32, gx2: i32, gy2: i32,
                            layer: usize, r: f64) -> bool {
@@ -1585,18 +1510,6 @@ impl GridObstacleMap {
         false
     }
 
-    /// Check if position is in any proximity zone (stub or BGA)
-    /// Used to determine if a route endpoint requires proximity heuristic
-    #[inline]
-    pub fn is_in_any_proximity_zone(&self, gx: i32, gy: i32) -> bool {
-        // Check stub proximity (has non-zero cost at this position)
-        if self.stub_proximity.get(gx, gy) > 0 {
-            return true;
-        }
-        // Check BGA proximity
-        self.is_in_bga_proximity(gx, gy)
-    }
-
     /// Get stub proximity cost
     /// Returns 0 if position is within endpoint_exempt_radius of any endpoint
     #[inline]
@@ -1722,13 +1635,6 @@ impl GridObstacleMap {
         self.layer_region_costs[layer].get(gx, gy)
     }
 
-    /// Clear the static region costs
-    pub fn clear_layer_region_cost(&mut self) {
-        for layer_map in &mut self.layer_region_costs {
-            layer_map.clear();
-        }
-    }
-
     /// Clear layer-specific proximity costs
     pub fn clear_layer_proximity(&mut self) {
         for layer_map in &mut self.layer_proximity_costs {
@@ -1776,16 +1682,6 @@ impl GridObstacleMap {
             return 0;
         }
 
-        // P3: precomputed field short-circuit (exact same semantics as the
-        // scan below; the field was built with identical falloff math).
-        if !self.attraction_field.is_empty() {
-            if current_layer < self.attraction_field.len() {
-                return *self.attraction_field[current_layer]
-                    .get(&pack_xy(gx, gy)).unwrap_or(&0);
-            }
-            return 0;
-        }
-
         let radius_sq = attraction_radius * attraction_radius;
         let mut max_bonus = 0;
 
@@ -1819,51 +1715,6 @@ impl GridObstacleMap {
     /// Clear cross-layer track data
     pub fn clear_cross_layer_tracks(&mut self) {
         self.cross_layer_tracks.clear();
-        self.attraction_field.clear();
-    }
-
-    /// P3: precompute the per-layer attraction field so the hot path is an
-    /// O(1) lookup instead of an O(radius^2) scan per candidate move. Call
-    /// after the per-net add_cross_layer_track loop; cleared with the
-    /// tracks. Gated to <= 8 layers (field memory is entries x disk x
-    /// layers); more layers keep the scan fallback.
-    pub fn build_attraction_field(&mut self, attraction_radius: i32, attraction_bonus: i32) {
-        self.attraction_field.clear();
-        if attraction_radius <= 0 || attraction_bonus <= 0 || self.num_layers > 8
-            || self.cross_layer_tracks.is_empty() {
-            return;
-        }
-        let radius_sq = attraction_radius * attraction_radius;
-        let mut field: Vec<FxHashMap<u64, i32>> =
-            (0..self.num_layers).map(|_| FxHashMap::default()).collect();
-        for (&key, &mask) in self.cross_layer_tracks.iter() {
-            let (cx, cy) = unpack_xy(key);
-            for dx in -attraction_radius..=attraction_radius {
-                for dy in -attraction_radius..=attraction_radius {
-                    let dist_sq = dx * dx + dy * dy;
-                    if dist_sq > radius_sq {
-                        continue;
-                    }
-                    let dist = (dist_sq as f32).sqrt();
-                    let falloff = 1.0 - (dist / attraction_radius as f32);
-                    let bonus = (falloff * attraction_bonus as f32) as i32;
-                    if bonus <= 0 {
-                        continue;
-                    }
-                    let ckey = pack_xy(cx + dx, cy + dy);
-                    for l in 0..self.num_layers {
-                        let own_bit = if l < 32 { 1u32 << l } else { 0 };
-                        if mask & !own_bit != 0 {
-                            let e = field[l].entry(ckey).or_insert(0);
-                            if bonus > *e {
-                                *e = bonus;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.attraction_field = field;
     }
 
     /// Add a free via position (layer change here has zero cost)

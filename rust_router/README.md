@@ -252,20 +252,19 @@ edge band, outside the outline, cutouts.
 - `add_static_blocked_cell(gx, gy, layer)`, `add_static_blocked_cells_batch(cells)`, `add_static_blocked_cell_spans_batch(spans)`
 - `add_static_blocked_via(gx, gy)`, `add_static_blocked_vias_batch(vias)`, `add_static_blocked_via_spans_batch(spans)`
 - `add_static_blocked_shapes(shapes, at)`: `add_blocked_shapes` for good
-- `freeze_dynamic_to_static()`: move every counted cell and via into the permanent bitmaps (for a base map that is never edited again)
 
 **Via sizes ("rungs", #568/#530).** Rung 0 is the configured via; rung r >= 1
 is another via size with its own counted map. A rung nobody populated answers
 as rung 0.
 - `add_blocked_via_rung(rung, gx, gy)`, `remove_blocked_via_rung(rung, gx, gy)`
-- `add_blocked_vias_rung_batch(rung, vias)`, `remove_blocked_vias_rung_batch(rung, vias)`
+- `add_blocked_vias_rung_batch(rung, vias)`, `remove_blocked_vias_rung_batch(rung, vias)`, `add_blocked_via_spans_rung_batch(rung, spans)`, `remove_blocked_via_spans_rung_batch(rung, spans)`
 - `is_via_blocked_rung(gx, gy, rung)`, `rung_count()`, `rung_len(rung)`, `blocked_via_cells_at_rung(rung)` (sorted list of (gx, gy))
 - `add_blocked_via_small(gx, gy)`, `remove_blocked_via_small(gx, gy)`, `add_blocked_vias_small_batch(vias)`, `remove_blocked_vias_small_batch(vias)`: the rung-1 forms
 
 **Queries**
 - `is_blocked(gx, gy, layer)`, `is_via_blocked(gx, gy)`
 - `segment_blocked(gx1, gy1, gx2, gy2, layer, r)`: is any blocked cell centre within `r` cells of the segment (the wide-track swept-capsule test; `r <= 0` tests the end cell only)
-- `is_blocked_with_margin(gx, gy, layer, margin)`: any blocked cell in the square of half-side `margin` (what `segment_blocked` replaced)
+- `blocked_window(gx0, gy0, w, h, layer=None)`: `is_blocked` of every cell of a window as an array of h rows and w columns; without a layer, `is_via_blocked`
 - `open_via_cells_within(cx, cy, radius)`: every via-legal cell within Chebyshev `radius`, nearest first (the plane via-site search)
 
 **Per-route overrides**
@@ -278,14 +277,13 @@ as rung 0.
 - `set_stub_proximity(gx, gy, cost)`, `set_stub_proximity_batch(costs)` (N x 3: gx, gy, cost), `get_stub_proximity_cost(gx, gy)`, `clear_stub_proximity()`
 - `add_stub_proximity_costs_batch(stubs, radius, max_cost)`: a linear falloff from `max_cost` at each (gx, gy) to 0 at `radius`, keeping the larger value where fields overlap
 - `add_stub_proximity_costs_grouped(groups, max_zone_rects=None)`: groups of `(points, radius, max_cost)`, the larger value within a group and the sum across groups (the larger inside `max_zone_rects`); what `KICAD_PROXIMITY_SUM` uses
-- `set_layer_proximity(gx, gy, layer, cost)`, `set_layer_proximity_batch(costs)` (N x 4: layer, gx, gy, cost), `get_layer_proximity_cost(gx, gy, layer)`, `clear_layer_proximity()`
+- `set_layer_proximity(gx, gy, layer, cost)`, `set_layer_proximity_batch(costs)` (N x 4: layer, gx, gy, cost), `set_layer_proximity_spans(spans, cost)` (N x 4: gx, y_lo, y_hi, layer), `get_layer_proximity_cost(gx, gy, layer)`, `clear_layer_proximity()`
 - `set_endpoint_exempt([(gx, gy), ...], radius)`, `clear_endpoint_exempt()`: no stub proximity cost near this route's own ends
-- `set_bga_proximity_radius(radius)`, `is_in_bga_proximity(gx, gy)`, `is_in_any_proximity_zone(gx, gy)` (stub cost here, or within the BGA ring)
+- `set_bga_proximity_radius(radius)`, `is_in_bga_proximity(gx, gy)`
 
 **Cross-layer attraction**
 - `add_cross_layer_track(gx, gy, layer)`, `clear_cross_layer_tracks()`
 - `get_cross_layer_attraction(gx, gy, current_layer, attraction_radius, attraction_bonus)`: the bonus for tracks on OTHER layers near (gx, gy); none in stub-proximity or BGA zones
-- `build_attraction_field(attraction_radius, attraction_bonus)`: precompute that bonus per layer so the lookup is O(1) (boards of up to 8 layers)
 
 **Copies and statistics**
 - `clone()`, `clone_fresh()` (a copy without the source/target cells), `shrink_to_fit()`
@@ -293,7 +291,7 @@ as rung 0.
 - `get_static_stats()`: (static cells, static vias); `dynamic_refcount_stats()`: (distinct cells, cells counted >= 2, highest count, distinct vias, vias counted >= 2)
 
 **Region costs** (what the price of a pour or of another net's ground is made of)
-- `set_layer_region_cost_batch(costs)` (N x 4: layer, gx, gy, cost), `get_layer_region_cost(gx, gy, layer)`, `clear_layer_region_cost()`: a step into such a cell, or a via landing on it, costs that much more. Kept by every clone
+- `set_layer_region_cost_batch(costs)` (N x 4: layer, gx, gy, cost), `get_layer_region_cost(gx, gy, layer)`: a step into such a cell, or a via landing on it, costs that much more. Kept by every clone
 
 **One net's map from a shared base**
 - `subtract_counts(other)`: the inverse of `merge_blocked_from` -- takes another map's counts out of this one
@@ -301,9 +299,9 @@ as rung 0.
 - `content_digest()`: a 64-bit digest of what a route reads of the map; two maps with equal digests are equal cell for cell
 - `rect_surely_free(lo_x, hi_x, lo_y, hi_y, layer)`: True when no cell of the rectangle can be blocked; False means only that one may be
 
-The Python side does not call `is_blocked_with_margin`,
-`is_in_any_proximity_zone`, `build_attraction_field` or
-`dynamic_refcount_stats` at present.
+Copies share what neither has written to since: a copy of a map costs what is
+changed in it. The Python side calls `dynamic_refcount_stats` and
+`get_static_stats` in its tests alone.
 
 ### GridRouter
 
@@ -341,7 +339,7 @@ Methods:
   - `via_rung`: which via size's legality to search with (0 = the configured via)
 - `route_with_frontier(...)`: the same arguments; returns `(path, iterations, blocked_cells)`, where `blocked_cells` (a list of (gx, gy, layer) that stopped the search) is empty on success
 - `set_proximity_heuristic_cost(cost)`: set before each route
-- `set_lane_path([(gx, gy, layer), ...])`, `clear_lane_path()`: the lane the net being routed keeps to, a point a cell (an empty list clears it)
+- `set_lane_path([(gx, gy, layer), ...])`: the lane the net being routed keeps to, a point a cell (an empty list clears it)
 
 ### PoseRouter
 
@@ -466,6 +464,8 @@ not fit one another are refused.
 |---|---|---|
 | `plan_search` | One net's way through the tables of the [joint plan](../docs/configuration.md#planning-the-nets-together): the layers' costs, the places' history and the other nets' ways standing on them | `py_router/plan_together.py` (searches in Python where the binary lacks it) |
 | `plan_search_over` | Nothing: it gives back the tables `plan_search` keeps from one search to the next, once a plan is made | `py_router/plan_together.py` |
+| `CellTable`, `CellMask` | What `plan_search` reads: a table of numbers of every cell of every layer, in tiles of 32 x 32, a tile of one number that number alone and any other in the least width that holds its numbers; and a set of cells, a bit each | `py_router/plan_together.py` |
+| `CopperWays` | The poured copper of a part of a board, and the shortest way over it between two groups of cells: from cell to cell of one net, through what joins the layers, and through the places where a tie could stand, at its price | `py_router/ground_ties.py` |
 | `cage_test`, `far_cage_test` | The bus step's test of a ball or a pad: is there any way left from it to the rest of its net, at the finest track and via a later step draws | `awx/route_bus.py` |
 | `LatticeState`, `lattice_route` | A ball array's live state on its lattice, and one lane's way out of it | `awx/lattice_ends.py` (`LatticeState`; nothing calls `lattice_route` at present) |
 | `capsule_spans`, `capsule_cells` | The grid cells within a margin of a segment | `py_router/routing_utils.py` |
@@ -493,8 +493,10 @@ src/
 ├── placement_kernels.rs  # the placer's per-move kernels
 ├── lane_search.rs        # awx whole-route snap: a single lane's grid search
 ├── pair_search.rs        # awx whole-route snap: a pair's grid search
+├── cell_table.rs         # CellTable, CellMask: the tables of the routes planned together, in tiles
 ├── plan_search.rs        # the routes planned together: one net's way through the plan's tables
 ├── ground.rs             # the free ground of a map in pieces: whether two groups of cells have a way between them at all
+├── copper_ways.rs        # CopperWays: the shortest ways over poured copper, for the ties between the ground's layers
 ├── cage.rs               # awx bus step: the cage tests of its walled grade, near and far
 ├── lattice_route.rs      # awx: an array's live state on its lattice, a lane's way out, the balls still unserved
 └── ends_kernels.rs       # awx ends: a lane's prices settled on a lattice, a pair's two legs walked side by side
@@ -504,7 +506,7 @@ src/
 
 - **GridObstacleMap**: reference-counted CountGrids (cells per layer, vias, one per via rung: 64 x 64 tiles of u16 counts, allocated on first stamp) are the truth; a per-layer bitmap caches "count above zero" for the hot `is_blocked` test, and permanent geometry is held only in static bitmaps
 - **GridRouter**: one `GridSearch` core behind both entry points (`route_multi` collects stats, `route_with_frontier` collects the frontier); a 4-ary heap, and nodes in a tiled store (64 x 64-cell tiles, 12 bytes a node, the closed flag in the parent index's top bit)
-- **PoseRouter**: one `pose_search` core behind `route_pose` / `route_pose_with_frontier`, each pose's state in one FxHashMap entry
+- **PoseRouter**: one `pose_search` core behind `route_pose` / `route_pose_with_frontier`, each pose's state in one entry of 28 bytes of an open-addressed table
 - **DubinsCalculator**: Computes shortest Dubins path length (LSL, RSR, LSR, RSL, RLR, LRL)
 - **State keys**: packed into u64 for fast hashing (grid: 20 bits x, 20 bits y, 8 bits layer; pose: 19 bits x, 19 bits y, 3 bits heading, 8 bits layer)
 - **Hash function**: Uses rustc-hash (FxHash) for faster integer hashing than default SipHash
@@ -514,8 +516,22 @@ src/
 
 ## Version History
 
-### 0.26.0 (2026-12-29)
+### 0.26.0 (2026-12-30)
 
+The largest boards take less than half the memory: of 611 boards 35 took over 1.5 GB in some step before, and the largest 8.5 GB. The copper is the same.
+
+- **The tables of the joint plan in tiles** (`cell_table.rs`, new; `plan_search`): the ground, the routes on it and what was fought over stand in the router as
+  `CellTable`s of 32 x 32 tiles, not in arrays of every cell handed to each search. Of a board of 73 million cells the history covers one tile in seventy, the routes two in five. What a
+  keep-out closes to a net is a `CellMask`, put together once and handed to its searches. The plan of that board 4.7 -> 2.2 GB, and a sixth fewer processor cycles
+  (`tests/test_plan_search_same_way.py`: the same way as the plain search in random ones).
+- **Copies of a map share** their counts, prices and bitmaps until one of them writes. A price near a track takes two bytes where it fits, an entry of the open set 16, a pose 28, and the
+  cells a search was blocked at a bit for each layer at their place.
+- **`CopperWays`** (new, `copper_ways.rs`): the ways round that a tie between the layers of the ground would shorten (`py_router/ground_ties.py`), on the copper itself and no farther than
+  the end that is found.
+- **Columns of cells** for what was written out a cell a row: `set_layer_proximity_spans`, `add_blocked_via_spans_rung_batch`, `remove_blocked_via_spans_rung_batch`; and `blocked_window`,
+  a window of the map as one array.
+- Taken out, since nothing called them: `freeze_dynamic_to_static`, `is_blocked_with_margin`, `is_in_any_proximity_zone`, `clear_layer_region_cost`, `build_attraction_field`,
+  `clear_lane_path`, `LatticeState.set_dear_mask`.
 - **`ground_between`** (new, `ground.rs`): whether two groups of cells have a way between them at all, and how many cells
   of ground each can come to, told from the map without a search. A search that finds nothing goes through all the ground
   it can reach, a cell at a time out of the heap, before it says so, and 87 in 100 steps of the single-track search were
