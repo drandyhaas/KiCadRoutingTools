@@ -347,8 +347,12 @@ def _reach(r, h, steps=True):
 
 
 def _both(a, b):
-    """two tables of the nets' reaches as one: 0 where neither has any, a net's id where it alone has, -1 where two have"""
-    return np.where(a == 0, b, np.where(b == 0, a, np.where(a == b, a, -1)))
+    """two tables of the nets' reaches as one: 0 where neither has any, a net's id where it alone has, -1 where two have. The table `a` is that one from then on"""
+    a = a.astype(np.promote_types(a.dtype, b.dtype), copy=False)
+    free = a == 0
+    a[~free & (b != 0) & (a != b)] = -1
+    np.copyto(a, b, where=free)
+    return a
 
 
 def _least(a):
@@ -553,7 +557,7 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
     from routing_utils import GRID_TIE_EPS, axis_gap_cells
     nL = len(layers)
     G = lambda v: int(round(v / h))  # noqa: E731
-    own = np.zeros((nL, H, W), dtype=np.int32)
+    own = np.zeros((nL, H, W), dtype=np.int16 if max(nets, default=0) < 32768 else np.int32)
     r_t = clearance + track / 2.0
     # (from a track and from a via: a track's own clearance, or what a rule asks where a via is one of the two)
     c_t, c_v = (clearance, clearance) if kinds is None else (max(clearance, kinds.vt), max(clearance, kinds.vv)) if via_mover \
@@ -751,24 +755,9 @@ def _base_blocked(base, layers_on, nL, I0, J0, W, H):
     """the run's base obstacle map read into arrays over a window: (track cells blocked per layer [nL, H, W] -- a
     layer not routed on all blocked --, via cells blocked [H, W])"""
     blk = np.ones((nL, H, W), dtype=bool)
-    vblk = np.ones((H, W), dtype=bool)
-    is_b, is_v = base.is_blocked, base.is_via_blocked
-    # (a row at a time; a run of a row of a layer that the map says holds no blocked cell is read as such at once)
-    free = getattr(base, 'rect_surely_free', None)
-    xs = range(I0, I0 + W)
-    runs = [(c, min(W, c + 64)) for c in range(0, W, 64)]
-    for j in range(H):
-        gy = J0 + j
-        vblk[j] = list(map(is_v, xs, itertools.repeat(gy, W)))
-        for li in layers_on:
-            row = blk[li, j]
-            for c0, c1 in runs:
-                if free is not None and free(I0 + c0, I0 + c1 - 1, gy, gy, li):
-                    row[c0:c1] = False
-                else:
-                    row[c0:c1] = list(map(is_b, xs[c0:c1], itertools.repeat(gy, c1 - c0),
-                                          itertools.repeat(li, c1 - c0)))
-    return blk, vblk
+    for li in layers_on:
+        blk[li] = base.blocked_window(I0, J0, W, H, li)
+    return blk, base.blocked_window(I0, J0, W, H)
 
 
 def _tie_ground(base, pcb, own, blk, routable, h, I0, J0, parts=None):
@@ -1163,10 +1152,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     def table(a):
         """the numbers `a` of the cells (of every layer, or of the places) as the crate's searches read them"""
-        a = a.reshape(-1, H, W).astype(np.int32, copy=False)
+        a = a.reshape(-1, H, W)
         out = CellTable(len(a), H, W)
         for li, its in enumerate(a):
-            out.lay(li, its)
+            out.lay(li, its.astype(np.int32, copy=False))
         return out
     wide = {nid: round(w_, 6) for nid in sorted(want | tapn) for w_ in (own_width(config, nid),)
             if w_ > max(track, rule_width(config, nid)) + 1e-9 and nid in pcb.nets}
@@ -1300,6 +1289,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             if C[LV[int(n_)]] == c:
                 pad_vias[int(n_)].append(u)
         t.OWN, t.VOWN = table(own), table(vown)
+        own = vown = None
         # A NET OF A WIDTH OF ITS OWN is found at the run's track, so that it has a way wherever a track has one, and is drawn
         # at its width where that fits (plan_run). Where it does not -- nearer the board's walls, another planned net's
         # copper or another route than its width keeps -- a step of its search is dearer (NECK): `tight` {a width: (the cells
@@ -1315,14 +1305,21 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             its = painted(want | tapn, c, w_)
             for k_, nid in enumerate(whose[w_][2:].tolist(), 2):
                 its[its == nid] = -k_
-            at_walls[w_] = table(np.where(its < -1, -its, (its != 0).astype(np.int32)))
+            its[its > 0] = -1
+            at_walls[w_] = table(np.negative(its, out=its))
             del its
-        for li in range(nL if past else 0):
-            # (how far a wall is from each cell is asked once for all the widths: on a large board it takes a second a layer)
+        # (how far a wall is from each cell is asked once for all the widths, and of some hundred rows at a time with as many beside them as a width reaches: of a large
+        # board's layer at once it took half a gigabyte)
+        most = int(max(past.values(), default=0)) + 1
+        for li, j0 in itertools.product(range(nL if past else 0), range(0, H, 512)):
             from scipy import ndimage
-            wall = ndimage.distance_transform_edt(~blk[li])
+            top = max(0, j0 - most)
+            open_ = ~blk[li, top:j0 + 512 + most]
+            if open_.all():
+                continue
+            wall = ndimage.distance_transform_edt(open_)[j0 - top:j0 - top + 512]
             for w_, r_ in past.items():
-                at_walls[w_].put(li * N + np.flatnonzero(wall <= r_ + 1e-9), 1)
+                at_walls[w_].put(li * N + j0 * W + np.flatnonzero(wall <= r_ + 1e-9), 1)
         for w_, r_ in past.items():
             k_ = int(math.ceil(r_))
             d_ = np.arange(-k_, k_ + 1)

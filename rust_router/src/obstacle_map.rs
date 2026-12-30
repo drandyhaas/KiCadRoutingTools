@@ -2,7 +2,7 @@
 
 use pyo3::prelude::*;
 use std::sync::Arc;
-use numpy::{PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::{ndarray::Array2, IntoPyArray, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::types::{pack_xy, unpack_xy};
@@ -1398,6 +1398,18 @@ impl GridObstacleMap {
             && self.blocked_bitmap.any_in_rect(lo_x, hi_x, lo_y, hi_y, layer) == Some(false)
             && self.static_blocked_bitmap.any_in_rect(lo_x, hi_x, lo_y, hi_y, layer)
                 == Some(false)
+    }
+
+    /// Which cells of a window, `w` wide and `h` high from (gx0, gy0) on, are blocked on `layer` (is_blocked); without a layer, on which of them no via may
+    /// stand (is_via_blocked). A row of the table for each gy
+    #[pyo3(signature = (gx0, gy0, w, h, layer=None))]
+    pub fn blocked_window<'py>(&self, py: Python<'py>, gx0: i32, gy0: i32, w: usize, h: usize, layer: Option<usize>) -> Bound<'py, PyArray2<bool>> {
+        let mut out = Array2::from_elem((h, w), false);
+        for ((j, i), cell) in out.indexed_iter_mut() {
+            let (gx, gy) = (gx0 + i as i32, gy0 + j as i32);
+            *cell = layer.map_or_else(|| self.is_via_blocked(gx, gy), |l| self.is_blocked(gx, gy, l));
+        }
+        out.into_pyarray(py)
     }
 
     /// Check if cell is blocked with extra margin (for wide tracks)

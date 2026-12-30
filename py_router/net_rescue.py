@@ -2423,9 +2423,14 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
                     R = R[((R >= lo) & (R <= hi)).all(axis=1)]
                     if not len(R):
                         continue
-                    d2 = ((P[:, None, :] - R[None, :, :]) ** 2).sum(axis=-1)
-                    i, j = np.unravel_index(int(np.argmin(d2)), d2.shape)
-                    pair = (math.sqrt(float(d2[i, j])), float(R[j, 0]), float(R[j, 1]), float(P[i, 0]), float(P[i, 1]))
+                    # (some of the piece's points at a time: of two rails all at once were 1.6 GB)
+                    many, near = max(1, 1_000_000 // len(R)), []
+                    for k in range(0, len(P), many):
+                        d2 = ((P[k:k + many, None, :] - R[None, :, :]) ** 2).sum(axis=-1)
+                        at = int(np.argmin(d2))
+                        near.append((float(d2.flat[at]), k + at // len(R), at % len(R)))
+                    far, i, j = min(near)
+                    pair = (math.sqrt(far), float(R[j, 0]), float(R[j, 1]), float(P[i, 0]), float(P[i, 1]))
                     if pair[0] > JOIN_MM:
                         continue
                     isl = cp.island(cid)
