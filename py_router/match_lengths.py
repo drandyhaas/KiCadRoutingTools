@@ -936,6 +936,10 @@ class _Tuner:
                     break
         return out
 
+    def clear_since(self, net, before):
+        """whether every track of NET that is none of those BEFORE {id} keeps its distance: `lay` asks for the bumps alone, not for the straight pieces between them"""
+        return all(self.clears(s.start_x, s.start_y, s.end_x, s.end_y, s.layer, net, s.width) for s in self.pcb.segments if s.net_id == net and id(s) not in before)
+
     def _swap(self, its, free):
         """tracks for others and nobody asked, for all of it was so before: ITS [(net, layer, width, those that go, those that come)], FREE those of
         these that may be drawn anew"""
@@ -1427,7 +1431,8 @@ def _spread(tuner, nets, say):
     """ARMS THAT STAND CLOSER THAN THEY NEED DRAWN APART, once every net is drawn. In its turn a net takes the widest arms that give all it lacks on the ground there is then, and one that is to
     leave its neighbours ground the closest; by the end half of such arms have room (834 mm of them on ten boards). Asked of the single lines among NETS {net: (when its lead arrives or None, ps
     that it may be from it)}, the one whose arms take most of its delay first: its bumps go, and come again with wider arms where these give the same delay on less track, the net no farther from its
-    lead than it was or may be; else as they were. No other net's track moves. {net: (mm of track it is shorter by, mm between its arms before, now)}"""
+    lead than it was or may be; else as they were. No other net's track moves, and one may have its own bump by now where the net lay straight before it was drawn out: there it cannot lie straight
+    again. {net: (mm of track it is shorter by, mm between its arms before, now)}"""
     out, worth, taken = {}, WORTH['ps'], lambda n: tuner.ways[n].copper - tuner.has(n, 'ps')                 # noqa: E731
     tuner.close, tuner.far, tuner.refused = set(), set(), {}
     lanes = sorted((n for n in nets if n not in tuner.pairs and tuner.ways.get(n) is not None), key=lambda n: (-taken(n), n))
@@ -1442,7 +1447,7 @@ def _spread(tuner, nets, say):
             continue
         was, mm, (lead, may) = tuner.has(n, 'ps'), tuner.added[n], nets[n]
         off = lambda ps: abs(ps - lead) if lead is not None else 0.0                                         # noqa: B023,E731
-        may = max(may, off(was)) + 1e-6
+        may, before = max(may, off(was)) + 1e-6, {id(s) for s in tuner.pcb.segments if s.net_id == n}
         tuner.take_out(its)
         mark, need = tuner.mark(), was - tuner.has(n, 'ps')
         for w, reach in [(w, reach) for w in wider for reach in (SHORT_REACH, FAR_REACH)]:
@@ -1451,7 +1456,7 @@ def _spread(tuner, nets, say):
                 continue
             tuner.bring((n,), {n: _Goal('ps', most=was + worth)}, pieces, need, reach, (w,))
             now = tuner.has(n, 'ps')
-            if abs(now - was) <= 3 * worth and off(now) <= may and tuner.added[n] < mm - WORTH['mm']:
+            if abs(now - was) <= 3 * worth and off(now) <= may and tuner.added[n] < mm - WORTH['mm'] and tuner.clear_since(n, before):
                 out[n] = mm - tuner.added[n], gap, w * width
                 break
             tuner.back_to(mark)

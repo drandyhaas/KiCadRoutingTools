@@ -35,7 +35,8 @@ A BOARD THAT DECLARES NO RULE, a controller and a memory with a byte lane, its s
 21. the bumps keep off another net's via what the project's hole rule says from its hole, where that is more than the clearance from its small
     ring (the step writes no rule of its own, as a routing step does);
 22. a meander whose arms stand one width apart is drawn anew three widths apart once all is drawn, where there is room by then: the same delay on less track. Between
-    two walls it stays as it was. In a byte whose bits are close beside each other the one at the edge is, and nothing gets worse for it;
+    two walls it stays as it was. In a byte whose bits are close beside each other the one at the edge is, and nothing gets worse for it. Where another net's track came since into
+    the mouth of one of its bumps, nearer to where it lay straight before than the clearance, it does not lie straight again;
 23. the last step (route.py --rails-only) draws the nets that were matched as wide as they are asked to be, where each stays within its limits: a wide track is slower on
     an outer layer. A bit at the very edge of its limit stays narrow and is named; so does one that is recorded as matched and that no group here holds; the two
     lines of the strobe stay as they are.
@@ -573,6 +574,28 @@ def drawn_apart(td):
           close == [0.4, 0.4] and round(arms_apart(pcb, 'A'), 3) == 0.8 and abs(now[a][0] - was[a][0]) < 1 and now[a][1] < was[a][1] - 5
           and [n for n in out] == [a] and [round(v, 3) for v in out[a]] == [round(was[a][1] - now[a][1], 3), 0.2, 0.6], f'{close} {arms_apart(pcb, "A")} {was} {now} {out}')
     check('22. ...and stay as they were where two walls leave no room', after['B'] == before['B'] and now[b] == was[b] and copper(pcb)['A'] != before['A'], f'{was} {now}')
+    # (single bumps of A's, and a track of B's that ends in the mouth of each: clear of the bump, but not of the straight piece in whose place it stands)
+    from kicad_parser import Segment
+    src = write(os.path.join(td, 'mouth.kicad_pcb'), *straight({'A': (20, 30), 'B': (40, 30)}))
+    real, near = ML._Tuner.clear_since, {}
+    for name, others, asks in (('alone', (), real), ('beside', range(3, 28, 5), real), ('beside, not asked', range(3, 28, 5), lambda *_a: True)):
+        pcb = read(src)
+        times = SignalTime(pcb)
+        tuner = ML._Tuner(pcb, src, config, {id(s): s for s in runs_own(pcb, None)}, {}, times)
+        a, b = (next(i for i, n in pcb.nets.items() if n.name == name) for name in 'AB')
+        tuner.ends[a], tuner.ways[a] = pcb.nets[a].pads, times.way(a, *pcb.nets[a].pads)
+        laid = tuner.lay(tuner.singles(a)[0], [(x, 1, 1.0) for x in range(3, 28, 5)])
+        came = [Segment(5.2 + x, 17, 5.2 + x, 19.63, 0.2, 'F.Cu', b) for x in others]
+        pcb.segments, pcb._foreign_seg_arr_cache = [*pcb.segments, *came], None
+        tuner.room.moved(came or pcb.segments[:1])
+        clear = lambda: all(tuner.clears(s.start_x, s.start_y, s.end_x, s.end_y, 'F.Cu', a, 0.2) for s in pcb.segments if s.net_id == a)                           # noqa: B023,E731
+        before, ML._Tuner.clear_since = clear(), asks
+        try:
+            out = ML._spread(tuner, {a: (tuner.has(a, 'ps'), 5.0)}, lambda *_a: None)
+        finally:
+            ML._Tuner.clear_since = real
+        near[name] = laid and before, a in out, clear()
+    check('22. one does not lie straight again where another net has a track by now, too near for that', near == {'alone': (True, True, True), 'beside': (True, False, True), 'beside, not asked': (True, True, False)}, near)
     # (four bits 1.4 mm apart, their strobe 30 mm longer)
     lane = {**{f'DDR_DQ{k}': (0.35 * k, 0) for k in range(4)}, 'DDR_DQS0_P': (1.47, 30), 'DDR_DQS0_N': (1.595, 30)}
     src, out = memory(td, 'crowd', {**lane, **ORDERS}), os.path.join(td, 'crowd_out.kicad_pcb')
