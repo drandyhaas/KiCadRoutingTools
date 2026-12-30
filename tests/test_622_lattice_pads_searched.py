@@ -31,7 +31,7 @@ track and that via stand in the lanes' way as theirs stand in its. On small made
     over its via's place too, which it comes to on its own layer: told by the balls' layer alone that one had been paid for by a track that never came there.
 15. the pads of a net no pour joins (OS.Tie) hang on each other: one goes out toward the net's pads elsewhere, the others end on what stands of it, a bare pad with no
     via among it; none goes out where the net has no pad elsewhere; one that finds no way to the rest goes out itself and pays for the join left to the later steps;
-    a pad of another part has its one via and its way on hangs like a ball.
+    a pad of another part has its one via and its way on hangs like a ball; two of them on one via need one way on from it, and it ends on neither.
 16. a ball that ended on a neighbour's via is laid again when that via has moved away.
 17. a ball that is to have a via of its own (the lanes shut it in where it went out on its own layer) does not keep that way when the search goes on.
 """
@@ -907,6 +907,13 @@ check('15. ...and with a way between them the ball has none: the pad\'s one', ok
 s, ok = tied([(3, 5)], to=(5.0, -6.0), pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])])
 check('15. a pad of another part: its via, and from there on to the ball', ok and apart(s) and s.way['C'][2] is not None and s.way['A'][2] is None and even(s)
       and (s.way['onC'][8] == 'A') != (s.way['A'][3] in ('C', 'onC')), s.way)
+# (two pads on one via took each other for the rest of the net, and the ball beside them stayed bare, joined to nothing)
+bare = (0, 3 * 11 + 5)
+for to in (None, (5.0, -6.0)):
+    s, ok = tied([(3, 5)], whole=to is None, to=to, pads=[('C', (6.0, 7.4), [(6, 7)]), ('F', (6.4, 7.0), [(6, 7)])])
+    on_ = [k for k in ('onC', 'onF') if s.way[k][4] and s.way[k][4][-1] == bare]
+    check(f'15. two pads that share one via: one way on from it for both, to the ball{" of a net with a pad elsewhere" if to else ""}', ok and apart(s) and s.way['C'][2] == s.way['F'][2] is not None
+          and (len(on_) == 1) != (s.way['A'][3] is not None) and all(s.way[k][4] is None or k in on_ for k in ('onC', 'onF') if on_), s.way)
 
 # (the first rounds lay each party again by itself: the pad's via moves to its other place, and the ball that ended on it keeps its way)
 s, ok = tied([(3, 5)], to=(5.0, -6.0), pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])])

@@ -421,8 +421,10 @@ class Parties:
         if at is not None and (s.edge == at[1]).any():
             D[:, at[1]] = np.minimum(D[:, at[1]], 0.0)          # (its via on the rim itself: no step leads in there)
         hung, best = {k, of, *self.hang(of)}, None
+        # (what hangs together with the via there is no other copper of the net: two pads on one via each ended on the other, and the ball beside them stood bare, joined to nothing)
+        here = self.hangs(a.net, at, k) if at is not None else ()
         for o in self.parties[a.net] + self.ons[a.net]:
-            if o in hung or self.way.get(o) is None:
+            if o in hung or self.way.get(o) is None or here and self.piece(o) in here:
                 continue
             on = [(float(D[r, c]), r, c, ()) for s2, cu in self.cu[o][0] if s2 is s
                   for r, c in [q for q in cu[0] if q[0] < s.nl] + ([(r, cu[1]) for r in range(s.nl)] if cu[1] is not None else [])]
@@ -898,8 +900,9 @@ class Parties:
         if at is None:
             return None
         if self.tie_of(k) is not None:
-            # (a pad that hangs on another has its way by that)
-            return self.tied(k, at) if self.way[a.of][3] is None else (0.0, (), None, None, None, None, (a.of,), at, None, None, ())
+            # (a pad that hangs on another has its way by that, and one on whose via another pad stands whose way leads on from there, by that one)
+            by = () if self.way[a.of][3] is not None else self.hangs(a.net, at, k).get(OUT)
+            return self.tied(k, at) if by is None else (0.0, (), None, None, None, None, (a.of, *by), at, None, None, ())
         got = self.hangs(a.net, at, k)
         if self.goes_on(a, got):
             # (it hangs on the ways on that lead out, all of them -- or, where they are the whole net, on every one that holds them together)
