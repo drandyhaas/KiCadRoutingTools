@@ -6,11 +6,13 @@ extracted from route.py for better maintainability.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import time
 from typing import Dict, List, Tuple
 
 from routing_state import RoutingState, record_pair_rip_ancestry, diff_pair_rip_exclude
-from routing_config import DiffPairNet
+from routing_config import DiffPairNet, REFERENCE_GRID_STEP
 from memory_debug import get_process_memory_mb, estimate_track_proximity_cache_mb
 from obstacle_costs import compute_track_proximity_for_net
 from net_queries import calculate_route_length
@@ -30,7 +32,7 @@ from diff_pair_multipoint import (
     leg_electrically_short, pair_leg_electrically_short,
     diff_pair_min_coupled_length,
 )
-from pair_geometry import PairGeometry, pair_frame
+from pair_geometry import PairGeometry, pair_config, pair_frame
 from routing_context import (build_diff_pair_obstacles, hybrid_leg_maps,
                              record_diff_pair_success, record_pair_paths)
 from diff_pair_custody import (classify_diff_pair_failure, record_casualty,
@@ -79,8 +81,6 @@ def _maybe_swap_to_hybrid(result, pair, pcb_data, config, obstacles, base_obstac
     The pair is not yet committed to pcb_data here, so the hybrid sees the same
     obstacle/endpoint state as the last-resort call does. Returns the result to
     commit (the original, or the hybrid when it has fewer intra-pair overlaps)."""
-    if not config.diff_pair_hybrid_escape:
-        return result
     ns = result.get('new_segments', [])
     p_segs = [s for s in ns if s.net_id == pair.p_net_id]
     n_segs = [s for s in ns if s.net_id == pair.n_net_id]
@@ -124,6 +124,8 @@ def _maybe_swap_to_hybrid(result, pair, pcb_data, config, obstacles, base_obstac
     finally:
         config.diff_pair_centerline_setback = saved_sb
         config.diff_pair_setback_no_ladder = saved_no_ladder
+    if not config.diff_pair_hybrid_escape:
+        return result
     leg_obstacles, leg_fallback = hybrid_leg_maps(
         base_obstacles, pcb_data, config, routed_net_ids, remaining_net_ids,
         all_unrouted_net_ids, pair.p_net_id, pair.n_net_id, gnd_net_id,
@@ -936,6 +938,181 @@ def _route_chain(state, pair, pair_name, terminals, route=route_multipoint_diff_
         refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache, state.pcb_data, config,
                               committed_net_ids(merged, (pair.p_net_id, pair.n_net_id)))
     return leg_results, merged, peeled
+
+
+def _who_stands_in(state, pair, way, its):
+    """{name: pair} of ITS whose copper stands in that WAY of the PAIR (a route's result), nearer than the two may"""
+    from rip_up_reroute import _saved_route_colliders
+    whose = {id(x): name for name, q in its.items() for key in ('new_segments', 'new_vias') for x in state.routed_results[q.p_net_id].get(key) or ()}
+    hits = _saved_route_colliders(way, state.pcb_data, [pair.p_net_id, pair.n_net_id], state.config.clearance, config=pair_frame(state, pair).config)
+    return {whose[id(x)]: its[whose[id(x)]] for _kind, x in hits if id(x) in whose}
+
+
+class _SecondRound:
+    """Pairs of a run taken up and laid once more in the order given (ITS {name: pair}), each at the width and gap that its net class states (SIZES {P net id:
+    PairGeometry}), where that finds none at those it had.
+
+    In the first round a pair was taken up for others, came back late and paid for ground that nets had contested. Here nobody takes up another and contested ground
+    has no price, so the ways are shorter too.
+
+    THE FIRST WAYS ARE THE NET BELOW: they fit beside each other, all of them. A pair that finds no way now, or a dearer one, has its first back, and whoever stands
+    in that by then has theirs back as well, and is asked once more by itself at the end. A dearer way stays where those who would have to go gained more by theirs.
+    So none loses its way or its partner, whatever becomes of the others.
+
+    What a way costs: the mm of the two lines, a mm counting twice where they do not run side by side, and a via what it costs any net. The sizes of its class are worth
+    one change of layer to a pair, a via a line."""
+
+    def __init__(self, state, its, sizes):
+        self.state, self.its, self.sizes = state, its, sizes
+        self.now, self.gone, self.swaps = {}, [], {}                    # {name: what its new way costs more than its first}, who had to go again
+        self.geoms = dict(state.pair_diff_geom)
+        self.start = {name: self.costs(name) for name in its}
+        self.first = {}
+        for name, q in its.items():
+            single = {i: state.diff_pair_single_ended_nets[i] for i in (q.p_net_id, q.n_net_id) if i in state.diff_pair_single_ended_nets}
+            swaps = name in state.polarity_swapped_pairs, name in state.polarity_swap_denied_pairs
+            self.first[name] = self.up(name), dict(state.pair_diagnostics.get(name) or {}), single, swaps
+
+    def costs(self, name):
+        """(what the way of a laid pair costs, whether it is coupled, mm of it where its lines do not run side by side, places where they are too near each other)"""
+        from diff_pair_custody import COUPLED_GAP_FACTOR, coupled_floor_mm, meets_coupled_floor, pair_length_mm
+        from diff_pair_routing import _worth_with_its_group
+        from net_queries import diff_pair_coupling
+        q, config = self.its[name], self.state.config
+        way, ids = self.state.routed_results[q.p_net_id], (q.p_net_id, q.n_net_id)
+        width, gap = (self.state.pair_diff_geom.get(q.p_net_id) or PairGeometry(config.track_width, config.diff_pair_gap)).widest()
+        p, n = ([s for s in way.get('new_segments') or () if s.net_id == i] for i in ids)
+        got = diff_pair_coupling(None, *ids, gap_max=COUPLED_GAP_FACTOR * gap, p_tracks=p, n_tracks=n, obstruction=False)
+        apart = max(0.0, got['uncoupled_mm']) + way.get('left_mm', 0.0)
+        return (_worth_with_its_group(way, ids, *config.timed_pairs.get(q.p_net_id, (0, 0.0)), config) + 2 * apart,
+                meets_coupled_floor(got['coupled_mm'], pair_length_mm(got), coupled_floor_mm(width, gap)), apart, _count_pn_overlaps(p, n, config))
+
+    def up(self, name):
+        q, state = self.its[name], self.state
+        self.now.pop(name, None)
+        return rip_up_net(q.p_net_id, state.pcb_data, state.routed_net_ids, state.routed_net_paths, state.routed_results, state.diff_pair_by_net_id, state.remaining_net_ids,
+                          state.results, pair_frame(state, q).config, state.track_proximity_cache, state.working_obstacles, state.net_obstacles_cache,
+                          state.ripped_route_layer_costs, state.ripped_route_via_positions, state.layer_map, history_conflict=False)
+
+    def as_before(self, name, lay_down=True):
+        """a pair that is taken up is again what it was after the first round: its pads (a pad swap of this round undone), its sizes, what the run says of it, and
+        LAY_DOWN its way"""
+        q, state, (way, diag, single, swaps) = self.its[name], self.state, self.first[name]
+        for swap in self.swaps.pop(name, ()):
+            undo_polarity_swap(state.pcb_data, swap)
+            state.pad_swaps[:] = [x for x in state.pad_swaps if x is not swap]
+        state.pair_diagnostics[name] = dict(diag)
+        for said, was_in in zip((state.polarity_swapped_pairs, state.polarity_swap_denied_pairs), swaps):
+            (said.add if was_in else said.discard)(name)
+        for i in (q.p_net_id, q.n_net_id):
+            state.diff_pair_single_ended_nets.pop(i, None)
+        state.diff_pair_single_ended_nets.update(single)
+        state.pair_diff_geom.pop(q.p_net_id, None)
+        if q.p_net_id in self.geoms:
+            state.pair_diff_geom[q.p_net_id] = self.geoms[q.p_net_id]
+        if lay_down:
+            restore_net(q.p_net_id, *way, state.pcb_data, state.routed_net_ids, state.routed_net_paths, state.routed_results, state.diff_pair_by_net_id,
+                        state.remaining_net_ids, state.results, pair_frame(state, q).config, state.track_proximity_cache, state.layer_map, state.working_obstacles,
+                        state.net_obstacles_cache, state.ripped_route_layer_costs, state.ripped_route_via_positions, as_it_was=True)
+
+    def lay(self, name, size) -> bool:
+        """a pair that is taken up is laid at SIZE, None: at those of the first round -> whether it is, as well as it was: coupled, hardly longer apart, nowhere too near
+        each other, and no net cut off by it that had a way (`ways_on.leave_ways_on`). What it costs more than its first way is in `now`"""
+        q, state = self.its[name], self.state
+        swaps, cut, ends = len(state.pad_swaps), dict(state.__dict__.setdefault('cut_apart', {})), get_diff_pair_terminals(state.pcb_data, q.p_net_id, q.n_net_id)
+        if size is not None:
+            state.pair_diff_geom[q.p_net_id] = size
+        for i in (q.p_net_id, q.n_net_id):          # (what the run said of the way before)
+            state.diff_pair_single_ended_nets.pop(i, None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            if len(ends) > 2:                       # (a chain in its first order alone: where that finds none the others hardly do, and take ten times as long)
+                _route_chain(state, q, name, ends, lambda *given: _route_terminal_set(*given, orders=1))
+            else:
+                route_diff_pairs(state, [(name, q)])
+        self.swaps[name] = state.pad_swaps[swaps:]
+        if state.routed_results.get(q.p_net_id) is not None:
+            (mm, coupled, apart, near), (mm0, coupled0, apart0, near0) = self.costs(name), self.start[name]
+            self.now[name] = mm - mm0 - (2 * state.config.via_cost * REFERENCE_GRID_STEP if size is not None else 0.0)
+            # (a stretch of single lines is under 3 mm)
+            if coupled >= coupled0 and apart <= apart0 + 3.0 and near <= near0 and state.cut_apart.keys() <= cut.keys():
+                return True
+            self.up(name)
+        state.cut_apart = cut
+        self.as_before(name, False)
+        return False
+
+    def in_the_way(self, name):
+        """the pairs with a new way that stands in the first one of this pair"""
+        return _who_stands_in(self.state, self.its[name], self.first[name][0][0], {n: self.its[n] for n in self.now if n != name})
+
+    @contextlib.contextmanager
+    def alone(self):
+        """nobody is taken up for another, and the escapes stay on their layer: a stub moved to another one would not move back. The last resort, a coupled middle with
+        single legs, is not looked for: it is dear to find, and as dear in vain"""
+        from history_congestion import uncontested
+        state, config = self.state, self.state.config
+        rules = config.max_rip_up_count, config.stub_layer_swap, state.enable_layer_switch, config.diff_pair_hybrid_escape
+        config.max_rip_up_count, config.stub_layer_swap, state.enable_layer_switch, config.diff_pair_hybrid_escape = 0, False, False, False
+        try:
+            with uncontested(config):
+                yield
+        finally:
+            config.max_rip_up_count, config.stub_layer_swap, state.enable_layer_switch, config.diff_pair_hybrid_escape = rules
+
+    def run(self):
+        now, cancelled = self.now, lambda: self.state.cancel_check and self.state.cancel_check()
+        with self.alone():
+            for name, q in self.its.items():
+                found = False
+                for size in ([self.sizes[q.p_net_id]] if q.p_net_id in self.sizes else []) + [None]:
+                    found = not cancelled() and self.lay(name, size) and (now[name] <= 1e-6 or now[name] <= -sum(now[n] for n in self.in_the_way(name)))
+                    if found or cancelled():
+                        break
+                    if name in now:
+                        self.up(name)
+                        self.as_before(name, False)
+                    if size is not None and not self.in_the_way(name):
+                        break                       # (its first way is free: that one, not a search for its like)
+                back = [] if found else [name]
+                for n in back:                      # (it grows while it is walked: who stands in one's first way goes back to their own)
+                    for m in self.in_the_way(n):
+                        self.up(m)
+                        self.gone.append(m)
+                        back.append(m)
+                    self.as_before(n)
+            for name in dict.fromkeys(self.gone):
+                if name in now or cancelled():
+                    continue
+                self.up(name)
+                if not self.lay(name, self.sizes.get(self.its[name].p_net_id)) or now[name] > 1e-6:
+                    if name in now:
+                        self.up(name)
+                    self.as_before(name)
+
+
+def at_class_sizes(state, pairs, sizes) -> None:
+    """The laid ones of PAIRS [(name, pair)] whose net class states a width and a gap (SIZES {P net id: PairGeometry}) laid at those, now that every pair has a way
+    (`_SecondRound`). In the first round all have the run's sizes, the least, so that none loses its partner to the width of another. A pair that needed the last
+    resort goes first, so that it has its way back before another stands there."""
+    results, geoms, begun = state.routed_results, state.pair_diff_geom, time.time()
+    ordinary = lambda way: not any(r.get('hybrid_escape') for r in (way, *(way.get('leg_results') or ())))          # noqa: E731
+    laid = [(name, q) for name, q in pairs if q.p_net_id in sizes and results.get(q.p_net_id) is not None and results[q.p_net_id] is results.get(q.n_net_id)
+            and not rip_refusal(state.pcb_data, q.p_net_id, "diff-pair second round", state.diff_pair_by_net_id)]
+    if not laid:
+        return
+    was = dict(geoms)
+    for geom in dict.fromkeys(sizes[q.p_net_id] for _name, q in laid):
+        geoms.update({i: geom for i, g in sizes.items() if g == geom})
+        state.diff_pair_base_obstacles_by_geom[geom] = state.pair_map_builder(pair_config(state.config, geom), geom)
+        geoms.clear()
+        geoms.update(was)
+    again = _SecondRound(state, dict(sorted(laid, key=lambda it: ordinary(results[it[1].p_net_id]))), sizes)
+    again.run()
+    print(f"\nThe pairs once more: {len(again.now)} of {len(laid)} on a new way, {sum(q[0] for q in again.start.values()):.0f} > {sum(again.costs(name)[0] for name in again.its):.0f} mm asked for, "
+          f"vias at their price ({time.time() - begun:.1f} s)")
+    narrow = [name for name, q in laid if geoms.get(q.p_net_id) != sizes[q.p_net_id]]
+    if narrow:
+        print(f"  No room for the sizes of their net class: {', '.join(narrow)}")
 
 
 def make_room(state) -> int:

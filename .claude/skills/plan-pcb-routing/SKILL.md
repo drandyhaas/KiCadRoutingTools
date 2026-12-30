@@ -828,8 +828,12 @@ manifest routes.
     `(layer inner)` to an F.Cu track too.
   - **A pair class the project SOLVED** (its own `diff_pair_width` /
     `diff_pair_gap` from a fab or field solver, not the stock 0.2 / 0.25):
-    omit `--track-width` and `--diff-pair-gap`, so each pair is built at its
-    class geometry and graded at the gap KiCad grades it at (a `.kicad_dru`
+    its pairs are laid at the class's geometry where it fits, whatever
+    `--track-width` and `--diff-pair-gap` the call gives, which size the pairs of
+    the Default class (`docs/differential-pairs.md`, "Sizes That a Net Class
+    States"); the run names those it did not fit. Omit the two flags where the
+    user's own rules are to size those too. Each pair is graded at the gap KiCad
+    grades it at (a `.kicad_dru`
     rule binding the pair, else the class gap, floored at the board minimum;
     #1630). `--impedance` would replace the class width with this tool's
     closed-form solve at that gap, which can differ from the project's own
@@ -930,7 +934,9 @@ Use the printed flags as-is:
   `--diff-pair-gap` itself.
 - **Diff-pair sizing default + shrink-to-succeed.** Default `route_diff.py` to
   **`--track-width 0.1` and `--diff-pair-gap 0.1`** (the fab floor) — a thin, tight
-  bundle routes on congested boards where a fat pair is dropped. If the interface
+  bundle routes on congested boards where a fat pair is dropped. A pair whose net
+  class states a width and gap of its own is laid at those afterwards, where they
+  fit, whatever these two say. If the interface
   is impedance-controlled, ALSO pass `--impedance <ohms>`: the router derives the
   width from the stackup and clamps it to the floor, so the target impedance is
   **maintained** while the geometry stays as small as it can. **When a pair fails

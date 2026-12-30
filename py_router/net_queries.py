@@ -4015,7 +4015,7 @@ def board_class_pairs(pcb_path: str, net_names: Iterable[str], design_rules=None
     ...AND THE PAIRS BY THEIR NAMES (extract_diff_pair_base) in a named class that holds other nets too -- a memory byte's
     strobe among its data --, where that class gives a pair a width and a gap of its own: neither what the Default class
     has nor the 0.2 / 0.25 mm KiCad fills in ({..., 'named': True})"""
-    from list_nets import read_design_rules, resolve_net_class
+    from list_nets import own_pair_size, read_design_rules, resolve_net_class
     try:
         dr = design_rules if design_rules is not None else read_design_rules(pcb_path)
     except Exception:
@@ -4034,11 +4034,11 @@ def board_class_pairs(pcb_path: str, net_names: Iterable[str], design_rules=None
         num = lambda k: float(c[k]) if isinstance(c.get(k), (int, float)) and c[k] > 0 else None       # noqa: E731
         out += [{'p': p, 'n': n, 'class': cls, 'width': num('diff_pair_width') or num('track_width'), 'gap': num('diff_pair_gap')} for p, n in prs]
     had = {g['class'] for g in out}
-    pair_of = lambda c: (c.get('diff_pair_width'), c.get('diff_pair_gap'))       # noqa: E731
     for cls, names in sorted(by.items()):
-        w, g = pair_of(classes.get(cls) or {})
-        if cls in had or not w or not g or (w, g) in ((0.2, 0.25), pair_of(classes.get('Default') or {})):
+        size = own_pair_size(cls, classes)
+        if cls in had or size is None:
             continue
+        w, g = size
         legs = defaultdict(dict)
         for n in names:
             got = extract_diff_pair_base(n)

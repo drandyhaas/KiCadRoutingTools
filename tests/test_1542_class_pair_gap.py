@@ -34,7 +34,8 @@ Checks:
   D. KiCad grades that routed board clean (skipped, and said, without
      kicad-cli)
   E. --clearance-ceiling clamping the class to its gap or below makes no
-     rule in the output project: the gap asked for stands, KiCad clean
+     rule in the output project: the pairs lie at the gap that their class
+     states, not at the call's (list_nets.own_pair_size), KiCad clean
 
     python3 tests/test_1542_class_pair_gap.py
 """
@@ -291,8 +292,8 @@ def kicad_bad(path):
 def t_ceiling():
     """--clearance-ceiling clamps the class clearance in the output project.
     Clamped to 0.15, under its 0.2 gap, the class makes no "(diff pair)" rule
-    there, so KiCad grades P<->N at 0.15 and the gap asked for (0.15) stands
-    rather than being raised to the class gap."""
+    there, so KiCad grades P<->N at 0.15. The gap asked for (0.15) stands for
+    the Default class; HS states a width and gap of its own, and keeps them."""
     print('E. the CLI under --clearance-ceiling 0.15, class gap 0.20')
     with tempfile.TemporaryDirectory(prefix='t1542_') as d:
         src = stage(d, 'ceil', 0.20)
@@ -305,9 +306,9 @@ def t_ceiling():
         if r.returncode != 0:
             return
         gaps, _w = coupled_gaps(evidence(out, 'routed board'))
-        check('both pairs at the 0.15 asked for, no #1542 floor',
+        check("both pairs at their class's own 0.2, no #1542 floor",
               '#1542' not in r.stdout and all(
-                  v and all(abs(x - 0.15) < 0.002 for x in v) for v in gaps.values()),
+                  v and all(abs(x - 0.2) < 0.002 for x in v) for v in gaps.values()),
               f'{gaps}')
         bad = kicad_bad(out)
         if bad is not None:

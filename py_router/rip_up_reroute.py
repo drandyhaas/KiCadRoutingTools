@@ -891,7 +891,8 @@ def restore_net(net_id: int, saved_result: dict, ripped_net_ids: List[int],
                 net_obstacles_cache: Dict[int, 'NetObstacleData'] = None,
                 ripped_route_layer_costs: Dict[int, 'np.ndarray'] = None,
                 ripped_route_via_positions: Dict[int, List[Tuple[int, int]]] = None,
-                refused_sink: Optional[set] = None):
+                refused_sink: Optional[set] = None,
+                as_it_was: bool = False):
     """Restore a previously ripped net to pcb_data and tracking structures.
 
     Args:
@@ -915,6 +916,8 @@ def restore_net(net_id: int, saved_result: dict, ripped_net_ids: List[int],
         ripped_route_via_positions: Optional dict to clear ripped route via positions
         refused_sink: Optional set; net IDs of a collision-refused restore are
             added here so the caller can re-route them cleanly later (#134)
+        as_it_was: everything laid since is off the board again, so it goes back
+            beside the copper it stood beside before, and is not refused for it
     """
     # #468: this payload is being consumed -- drop the registry entries.
     _reg = getattr(pcb_data, '_rip_saved', None)
@@ -930,8 +933,8 @@ def restore_net(net_id: int, saved_result: dict, ripped_net_ids: List[int],
     # it in remaining_net_ids with stubs-only obstacles) so it is reported
     # unrouted rather than shorted. The net IDs are recorded in refused_sink so
     # the caller gives them a clean reroute pass afterward (no completion loss).
-    if _saved_route_collides(saved_result, pcb_data, ripped_net_ids, config.clearance,
-                             config=config):
+    if not as_it_was and _saved_route_collides(saved_result, pcb_data, ripped_net_ids, config.clearance,
+                                               config=config):
         net_label = '/'.join(str(r) for r in ripped_net_ids) or str(net_id)
         _by = sorted({(pcb_data.nets[o.net_id].name if o.net_id in pcb_data.nets else str(o.net_id))
                       for _k, o in _saved_route_colliders(saved_result, pcb_data, ripped_net_ids,

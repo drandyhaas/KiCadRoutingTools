@@ -904,7 +904,9 @@ def classes_that_ask_more(pcb_path, nets, of='clearance'):
     sizes, which are those of the one class a net is assigned to. A size is held
     against the Default class's alone: designers draw a wider class at its width
     where most of a board's nets are in it as well, and do not so keep a
-    clearance (`board_ordinary_clearance`)."""
+    clearance (`board_ordinary_clearance`). For 'diff_pair' it is the (width, gap)
+    of its pairs where those are its own (`own_pair_size`): they are the pairs'
+    impedance, and less counts there as much as more."""
     from fab_tiers import _class_names_for, asks_more
     if of == 'clearance':
         least = board_ordinary_clearance(pcb_path, nets)
@@ -912,8 +914,13 @@ def classes_that_ask_more(pcb_path, nets, of='clearance'):
         named = {i: c for i, c in _class_names_for(list(asked), nets, pcb_path).items() if asks_more(asked[i], least, c)}
     else:
         rules = read_design_rules(pcb_path)
-        sets = {c: float(v[of]) for c, v in (rules.get('classes') or {}).items() if isinstance(v.get(of), (int, float))}
-        wide = {c for c, v in sets.items() if c != 'Default' and sets.get('Default') and asks_more(v, sets['Default'])}
+        classes = rules.get('classes') or {}
+        if of == 'diff_pair':
+            sets = {c: size for c, size in ((c, own_pair_size(c, classes)) for c in classes) if size}
+            wide = set(sets)
+        else:
+            sets = {c: float(v[of]) for c, v in classes.items() if isinstance(v.get(of), (int, float))}
+            wide = {c for c, v in sets.items() if c != 'Default' and sets.get('Default') and asks_more(v, sets['Default'])}
         named = {i: c for i, c in ((i, resolve_net_class(n, rules)) for i, n in nets.items()) if c in wide} if wide else {}
         asked = {i: sets[c] for i, c in named.items()}
     out = {}
@@ -982,6 +989,23 @@ def net_track_width_map_by_id(pcb_path, nets, design_rules=None):
         if isinstance(w, (int, float)):
             out[nid] = float(w)
     return out
+
+
+def own_pair_size(name, classes):
+    """``(width, gap)`` in mm that the net class NAME of CLASSES (read_design_rules()['classes'])
+    states for its pairs; None where it states none of its own: the Default class,
+    a class that leaves one of the two unset, and one that has the Default's, or
+    the 0.2 / 0.25 mm that KiCad fills into every new class.
+
+    A class of its own is a statement, the Default class a wish. Of 1069 pairs in
+    such a class that people drew side by side, on 88 boards, 945 have its width on
+    most of their track, where it is narrower than the Default's as well as where it
+    is wider; in a class with the Default's sizes one in three, in one with KiCad's
+    one in a hundred."""
+    cls, default = classes.get(name) or {}, classes.get('Default') or {}
+    of = lambda c: (positive_mm(c.get('diff_pair_width')), positive_mm(c.get('diff_pair_gap')))      # noqa: E731
+    size = of(cls)
+    return size if name != 'Default' and None not in size and size not in ((0.2, 0.25), of(default)) else None
 
 
 def resolve_net_class(net_name, rules):

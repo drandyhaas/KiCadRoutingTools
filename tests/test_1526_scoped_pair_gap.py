@@ -21,8 +21,9 @@ not lower, so the gap is floored there too.
 The fixture is qfn_csi_underpad_diff (pairs CSI_CLK, CSI_D0, 4 layers):
 Default 0.127, class CSI (CSI_*) at clearance and pair gap 0.25 -- equal, so
 the class's own "(diff pair)" rule (#1542) does not apply -- and the rule
-above. Measured on kicad-cli 10.0.6: 0.127-built pairs grade 0 P<->N errors
-with the rule, and 22 diff_pair_gap_out_of_range under a 0.2 board minimum.
+above. (The Default class has that pair gap too: a pair of a class with sizes of
+its own is laid at those, whatever gap the call gives.) Measured on kicad-cli
+10.0.6: 0.127-built pairs grade 0 P<->N errors with the rule, and 22 diff_pair_gap_out_of_range under a 0.2 board minimum.
 
 Checks:
   A. --diff-pair-gap 0.127 under the rule: both pairs built at 0.127 (were
@@ -58,9 +59,9 @@ def check(name, cond, detail=''):
     print(('  PASS ' if cond else '  FAIL ') + name + (f'  {detail}' if detail else ''))
 
 
-def _cls(name, clr, prio):
+def _cls(name, clr, prio, gap=0.25):
     return {'name': name, 'clearance': clr, 'track_width': 0.15, 'via_diameter': 0.6,
-            'via_drill': 0.3, 'diff_pair_gap': clr, 'diff_pair_width': 0.15,
+            'via_drill': 0.3, 'diff_pair_gap': gap, 'diff_pair_width': 0.15,
             'diff_pair_via_gap': 0.25, 'microvia_diameter': 0.3, 'microvia_drill': 0.1,
             'priority': prio, 'bus_width': 12, 'wire_width': 6, 'line_style': 0,
             'pcb_color': 'rgba(0, 0, 0, 0.000)', 'schematic_color': 'rgba(0, 0, 0, 0.000)'}

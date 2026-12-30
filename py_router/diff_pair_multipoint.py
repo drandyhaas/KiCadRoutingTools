@@ -1413,7 +1413,7 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                         print(f"  Leg {i + 1} as a hybrid {too_much}: not laid")
                     return None if too_much else hyb
                 return None
-            hyb = hybrid_leg(obstacles)
+            hyb = hybrid_leg(obstacles) if config.diff_pair_hybrid_escape else None
             if hyb is None and dear and least:
                 _more, way, hybrid = least
                 print(f"  Leg {i + 1} is laid all the same: {_leg_asks(way, pair, term_a, term_b, config)[2]}, and no order of the chain does better")

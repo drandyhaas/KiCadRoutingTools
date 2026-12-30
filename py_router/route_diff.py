@@ -1247,7 +1247,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     _area_width_raise = {}
 
     def _pair_build_gap(_pair, _pn, call_gap, run_clr, announce=True,
-                        floor_only=False, on=None):
+                        floor_only=False, on=None, of_class=False):
         """`_pair_build_gap0` inside the window of the diff_pair_gap rules
         (#865) on the layers `on`, those the pair may route on by default."""
         (_least, _least_by), (_want, _want_by), (_most, _most_by) = _gap_rule(
@@ -1255,7 +1255,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         if announce and _want is not None and diff_pair_gap_from_class:
             print(f"  #865: {_pn}: coupling gap {_want:.4g} mm, the value the .kicad_dru "
                   f"diff_pair_gap rule '{_want_by}' prefers.")
-        _eg = _pair_build_gap0(_pair, _pn, call_gap, run_clr, announce, floor_only, _want)
+        _eg = _pair_build_gap0(_pair, _pn, call_gap, run_clr, announce, floor_only, _want, of_class)
         _to, _by = _eg, None
         if _least > _eg + 1e-9:
             _to, _by = _least, _least_by
@@ -1275,10 +1275,10 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         return _eg
 
     def _pair_build_gap0(_pair, _pn, call_gap, run_clr, announce=True,
-                         floor_only=False, rule_gap=None):
+                         floor_only=False, rule_gap=None, of_class=False):
         """The gap the pair is built at, from the call's gap `call_gap` and
-        clearance `run_clr`: when the flag was omitted the one a diff_pair_gap
-        rule prefers, `rule_gap`, else its class gap; floored
+        clearance `run_clr`: when the flag was omitted, or `of_class`, the one a
+        diff_pair_gap rule prefers, `rule_gap`, else its class gap; floored
         at the rule binding P against N where one does (#1293/#1526/#1542),
         else at the clearance, its net class and a .kicad_dru rule (#441,
         #530, #1145). `announce` prints each raise. `floor_only` (#1747)
@@ -1286,7 +1286,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         between P and N, whatever gap was asked."""
         ctx = _pair_geometry_inputs()
         _cg = _pair_class_geometry(_pair)[1] if rule_gap is None else rule_gap
-        _g = _cg if diff_pair_gap_from_class and not floor_only else None
+        _g = _cg if (diff_pair_gap_from_class or of_class) and not floor_only else None
         if floor_only:
             call_gap = 0.0
         _cf = _coupled_floor.get(_pair.p_net_id)
@@ -2415,6 +2415,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     diff_pair_base_obstacles_by_geom = {}     # {PairGeometry: centreline map}
     pair_base_obstacles_by_geom = {}          # ...and the map of its legs, with layers
     _pair_map_builder = None                  # #1742, set below
+    _class_geom = {}                          # {p_net_id: PairGeometry its net class states}
     if diff_pair_ids_to_route:
         _global_geom = PairGeometry(round(config.track_width, 4), round(config.diff_pair_gap, 4))
         diff_pair_base_obstacles_by_geom[_global_geom] = diff_pair_base_obstacles
@@ -2571,6 +2572,22 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                     _cec1729(narrow_config), net_clearances=net_clearances)
             _block_connector_regions(only_geom=geom, dp_map=dp_map)
             return dp_map
+
+        # THE SIZES THAT A PAIR'S NET CLASS STATES. The width and the gap of a
+        # call stand for the Default class, as its --clearance does (--impedance
+        # solves widths of its own). Such a pair is laid at the call's with all
+        # the others, and then at these (`diff_pair_loop.at_class_sizes`).
+        if impedance is None and _pair_geometry_inputs()['classes']:
+            from list_nets import classes_that_ask_more
+            _asked = {n: _r['diff_pair'][0] for _r in classes_that_ask_more(
+                input_file, {_p.p_net_id: _p.p_net_name for _n, _p in diff_pair_ids_to_route}, 'diff_pair').values() for n in _r['nets']}
+            for _pn, _pair in diff_pair_ids_to_route:
+                if _pair.p_net_name in _asked and _pair.p_net_id not in _own_geom:
+                    _w = max(config.rule_width_bounds(n, l, _asked[_pair.p_net_name]) for n in (_pair.p_net_id, _pair.n_net_id) for l in layers)
+                    _geom = PairGeometry(round(max(_w, _pair_geometry_inputs()['wfloor'], _area_width_raise.get(_pair.p_net_id, 0.0)), 4), round(_pair_build_gap(
+                        _pair, _pn, config.diff_pair_gap, config.clearance, announce=False, of_class=True), 4))
+                    if _geom != pair_diff_geom.get(_pair.p_net_id, _global_geom):
+                        _class_geom[_pair.p_net_id] = _geom
 
     # Get ALL unrouted nets in the PCB for stub proximity costs
     all_unrouted_net_ids = sorted(set(get_all_unrouted_net_ids(pcb_data)))
@@ -2850,6 +2867,12 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     if progress_callback:
         progress_callback(0, 0, "Pairs without a coupled way, and the nets they shut in...")
     successful += make_room(state)
+    # ----- The pairs whose net class states their sizes, now at those --------
+    if _class_geom:
+        from diff_pair_loop import at_class_sizes
+        if progress_callback:
+            progress_callback(0, 0, "Pairs at the width and gap of their net class...")
+        at_class_sizes(state, diff_pair_ids_to_route, _class_geom)
     # ----- A pair that keeps another net from its only way ------------------
     # ...is taken up again, and its two nets go to the fallback below: a net it
     # shuts in ships open.
