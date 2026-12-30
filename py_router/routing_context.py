@@ -525,7 +525,7 @@ def call_width_leg_base(pcb_data, config, nets_to_route, net_clearances):
             with _run_lift_records_kept(pcb_data):
                 held['map'] = build_base_obstacle_map(
                     pcb_data, replace(config, stamp_pads_at_call_width=True),
-                    nets_to_route, net_clearances=net_clearances)
+                    nets_to_route, net_clearances=net_clearances, static_base=True)
         return held['map']
     return build_leg_base
 

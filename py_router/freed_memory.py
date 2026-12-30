@@ -42,7 +42,7 @@ def holds(_asked=[]):
 
 
 def trim(_last=[None, 0]):
-    """give_back, where the process has come to hold a quarter more (128 MB at least) than the last time left it with: asked before each piece of a long work
+    """give_back, where the process has come to hold a sixteenth more (64 MB at least) than the last time left it with: asked before each piece of a long work
     (half a microsecond), so that of what it freed no more than that stands. Where the pieces take less, over and over, nothing is given back and nothing
     asked for anew"""
     now = holds() if sys.platform == 'darwin' else None
@@ -50,7 +50,7 @@ def trim(_last=[None, 0]):
         return
     if _last[0] != os.getpid():         # (a copy of a process begins with next to nothing of its own)
         _last[:] = os.getpid(), now
-    if now > _last[1] + max(1 << 27, _last[1] // 4):
+    if now > _last[1] + max(1 << 26, _last[1] // 16):
         give_back()
         _last[1] = holds()
 

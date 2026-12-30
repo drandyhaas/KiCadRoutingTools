@@ -220,6 +220,7 @@ import contextlib
 import types
 
 import numpy as np
+from freed_memory import give_back
 
 import env_knobs
 from kicad_dru import pad_kind
@@ -3177,6 +3178,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
            planned=rep['planned'], part=len(rep['part']), rounds=rep['rounds'], pads=rep['taps']['asked'], pads_kept=rep['taps']['kept'])
     if fast is not None:
         grid_router.plan_search_over()
+        # (its tables go now, 30 to 60 bytes a cell of the board: the functions here know one another, so they went only when Python's collector next came round, and the maps built
+        # after the plan stood beside them)
+        OWN_A = VOWN_A = VOWN_S = VOWN_SA = VOWN_RUN = USE_A = VUSE_A = VUSE_SA = tight = HIST_A = VHIST_A = ROOM_A = VROOM_A = NO_WALL = NO_VIA = INZ_A = None
+        for held_ in (lent, dear, held, *(vars(t) for t in AT)):
+            held_.clear()
+        give_back()
     return routes, rep
 
 

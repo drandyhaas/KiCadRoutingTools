@@ -57,7 +57,7 @@ def main():
     def spy(base, pcb, config, *a, **k):
         got = built(base, pcb, config, *a, **k)
         with RC._run_lift_records_kept(pcb):
-            own = built(build_base_obstacle_map(pcb, config, [1, 2]), pcb, config, *a, **k)
+            own = built(build_base_obstacle_map(pcb, config, [1, 2], static_base=True), pcb, config, *a, **k)     # (stamped in bits, as the step's)
         lifted = bool((getattr(pcb, '_graphic_own_pad_lift', None) or {}).get(a[3]) is not None)
         seen.append((pcb.nets[a[3]].name, lifted, got[0].content_digest() == own[0].content_digest()))
         return got

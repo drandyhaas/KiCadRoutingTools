@@ -7,6 +7,7 @@ during diff pair or single-ended routing, extracted from route.py.
 from __future__ import annotations
 
 import time
+from freed_memory import trim
 from typing import List, Tuple
 
 from routing_state import (RoutingState, record_net_event, record_rip_ancestry,
@@ -292,6 +293,7 @@ def run_reroute_loop(
                           base_obstacles)
     while (reroute_index < len(reroute_queue) or release_deferred(state)
            or _victim_priority_sweep622()):
+        trim()
         # Check for cancellation at start of each reroute iteration
         if cancel_check and cancel_check():
             print("\nReroute cancelled by user")

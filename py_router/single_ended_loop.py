@@ -9,6 +9,7 @@ from __future__ import annotations
 import env_knobs
 import os
 import time
+from freed_memory import trim
 from typing import List, Tuple, Optional, Any, Dict, Set
 
 from routing_state import RoutingState, record_net_event, record_rip_ancestry, rip_exclude_set
@@ -543,6 +544,7 @@ def route_single_ended_nets(
                 _pt.KEPT.add(pcb_data.nets[_n].name)
                 protect_planned(pcb_data, pcb_data.nets[_n].name)
     for net_name, net_id in single_ended_nets:
+        trim()              # (a route the plan has is laid without a search, so no tick of one: 2.5 GB freed and held in 8 s)
         if _stop_file and os.path.exists(_stop_file):
             print(f"\nCHECKPOINT STOP (KICAD_STOP_FILE): {_stop_file} exists; "
                   f"writing partial board")

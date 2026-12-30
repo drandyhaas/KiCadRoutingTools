@@ -2190,7 +2190,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             progress_callback(0, 0, "Building layer-swap probe obstacle map...")
         swap_probe_obstacles = build_base_obstacle_map(
             pcb_data, config, [nid for _, nid in net_ids], _swap_probe_clearance,
-            net_clearances=net_clearances, progress_callback=progress_callback)
+            net_clearances=net_clearances, static_base=True, progress_callback=progress_callback)
         total_layer_swaps, all_stubs_by_layer, stub_endpoints_by_layer = apply_diff_pair_layer_swaps(
             pcb_data, config, diff_pair_ids_to_route_set, diff_pairs,
             can_swap_to_top_layer, all_segment_modifications, all_swap_vias,
@@ -2348,8 +2348,10 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     all_net_ids_to_route = [nid for _, nid in net_ids]
     print("Building base obstacle map...")
     base_start = time.time()
+    # (every map of this step that others are copied from is stamped in bits, #422: nothing is taken out of it again, and
+    # what an attempt lays on its copy and lifts is the copy's own)
     base_obstacles = build_base_obstacle_map(pcb_data, config, all_net_ids_to_route,
-                                             net_clearances=net_clearances,
+                                             net_clearances=net_clearances, static_base=True,
                                              progress_callback=progress_callback)
     base_elapsed = time.time() - base_start
     print(f"Base obstacle map built in {base_elapsed:.2f}s")
@@ -2395,7 +2397,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     with _run_lift_records_kept(pcb_data):
         diff_pair_base_obstacles = build_base_obstacle_map(
             pcb_data, config, all_net_ids_to_route, diff_pair_extra_clearance,
-            net_clearances=net_clearances, progress_callback=progress_callback)
+            net_clearances=net_clearances, static_base=True, progress_callback=progress_callback)
     dp_base_elapsed = time.time() - dp_base_start
     print(f"Diff pair obstacle map built in {dp_base_elapsed:.2f}s")
     if debug_memory:
@@ -2470,12 +2472,12 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                     with _run_lift_records_kept(pcb_data):
                         diff_pair_base_obstacles_by_geom[geom] = build_base_obstacle_map(
                             pcb_data, _pcfg, all_net_ids_to_route, _ec,
-                            net_clearances=net_clearances,
+                            net_clearances=net_clearances, static_base=True,
                             progress_callback=progress_callback)
                         if geom.layers:
                             pair_base_obstacles_by_geom[geom] = build_base_obstacle_map(
                                 pcb_data, _pcfg, all_net_ids_to_route,
-                                net_clearances=net_clearances,
+                                net_clearances=net_clearances, static_base=True,
                                 progress_callback=progress_callback)
             # {(rule, bound, its mm, why not): {pair: the gap it is built at}}
             _gap_unheld = {}
@@ -2569,7 +2571,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             with _run_lift_records_kept(pcb_data):
                 dp_map = build_base_obstacle_map(
                     pcb_data, narrow_config, all_net_ids_to_route,
-                    _cec1729(narrow_config), net_clearances=net_clearances)
+                    _cec1729(narrow_config), net_clearances=net_clearances, static_base=True)
             _block_connector_regions(only_geom=geom, dp_map=dp_map)
             return dp_map
 
