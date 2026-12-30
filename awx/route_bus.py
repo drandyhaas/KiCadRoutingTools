@@ -3717,7 +3717,8 @@ def let_out(board, step_out, sj, lost, work, sizes):
         copy_board(board, since)
         copy_board(step_out, nxt)
     pro = pro_path_for_board(since)
-    nb._set_protected(pro, {**read_protected_nets(pro), **{full[n]: PAIR_HOLD for legs in pairs_of(full) for n in legs}})
+    if os.path.isfile(pro):
+        nb._set_protected(pro, {**read_protected_nets(pro), **{full[n]: PAIR_HOLD for legs in pairs_of(full) for n in legs}})
     none = lambda why: (None, sj['grade'], dict(asked=lost, joined=[], moved=[], left=dict.fromkeys(lost, why)))      # noqa: E731
     why = route_alone(step_out, to, short, keys, router_args(pcb, _standing_sizes(board, sj, sizes)[1]), since)
     if why:
