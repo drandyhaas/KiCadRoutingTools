@@ -322,11 +322,15 @@ class RoutedHoleRules:
         """The largest value the rules give between the hole of a new via of
         either net and a track or a new via of the other: what one route's
         own copper keeps between its nets (a pair's P and N, its GND vias)."""
+        key = ('new pair', frozenset((net_a, net_b)))
+        if key in self._memo:
+            return self._memo[key]
         vals = [self._decide(self._copper(b, layer, kind), self._copper(a, None, 'via'), layer)
                 for a, b in ((net_a, net_b), (net_b, net_a))
                 for layer in self.layers if layer in self._new_via_reps()
                 for kind in ('track', 'via')]
-        return max((v for v in vals if v is not None), default=None)
+        best = self._memo[key] = max((v for v in vals if v is not None), default=None)
+        return best
 
     def _new_via_reps(self):
         got = self._memo.get('new_layers')
