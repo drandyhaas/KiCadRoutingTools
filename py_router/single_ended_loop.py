@@ -23,7 +23,7 @@ from obstacle_costs import (
 )
 from obstacle_cache import (
     update_net_obstacles_after_routing, add_net_obstacles_from_cache,
-    remove_net_obstacles_from_cache
+    refresh_net_obstacles, remove_net_obstacles_from_cache
 )
 from connectivity import (
     get_stub_endpoints, get_net_endpoints, calculate_stub_length, get_multipoint_net_pads
@@ -597,9 +597,40 @@ def route_single_ended_nets(
 
         start_time = time.time()
 
+        _plan_res = _planned.pop(net_id, None)
+        if _plan_res is not None:
+            # (the plan was made before the run began: taken only while its copper still clears the board, a shortfall
+            # as KiCad grades one. Held to the nanometre, a route that began on its net's own stub was thrown out for
+            # the stub's neighbour, a few nanometres nearer than the clearance on the board it was handed, and what was
+            # searched in its place took the ground of the next)
+            from net_queries import KICAD_DRC_EPSILON_MM
+            from rip_restore import _copper_conflicts
+            _why = None
+            if _copper_conflicts(pcb_data, config, {net_id}, _plan_res['new_segments'], _plan_res['new_vias'],
+                                 tol=KICAD_DRC_EPSILON_MM, holes=False):       # (new copper: the plan's maps have asked)
+                _why = 'its copper no longer clears the board'
+            else:
+                from check_connected import check_net_connectivity as _cnc
+                _joined = _cnc(net_id,
+                               [s for s in pcb_data.segments if s.net_id == net_id] + _plan_res['new_segments'],
+                               [v for v in pcb_data.vias if v.net_id == net_id] + _plan_res['new_vias'],
+                               pcb_data.pads_by_net.get(net_id, []),
+                               [z for z in (getattr(pcb_data, 'zones', None) or []) if z.net_id == net_id],
+                               pcb_data=pcb_data)
+                if not _joined.get('connected'):
+                    _why = 'it no longer joins the net'
+            if _why:
+                print(f"  Plan not taken: {_why} -- searching")
+                state.restore_protected_net_ids.discard(net_id)
+                _pt.KEPT.discard(net_name)
+                protect_planned(pcb_data, net_name, on=False)
+                _plan_res = None
+
         same_net_via_cells = None  # Track cells for the in-place restore
         # Use in-place approach if working map is available (saves memory by not cloning)
-        if state.working_obstacles is not None and state.net_obstacles_cache:
+        if _plan_res is not None:
+            obstacles = None            # (no search, no map for one: on a board of 800 nets that took a second a net)
+        elif state.working_obstacles is not None and state.net_obstacles_cache:
             unrouted_stubs, same_net_via_cells = prepare_obstacles_inplace(
                 state.working_obstacles, pcb_data, config, net_id,
                 all_unrouted_net_ids, routed_net_ids, track_proximity_cache, layer_map,
@@ -631,38 +662,10 @@ def route_single_ended_nets(
         # the reconcile lap loop instead.
         _olinks = (getattr(state, 'oracle_links_by_net', None) or {}).get(net_id)
         # Check for multi-point net (3+ pads, no existing segments)
-        multipoint_pads = get_multipoint_net_pads(pcb_data, net_id, config)
+        multipoint_pads = get_multipoint_net_pads(pcb_data, net_id, config) if _plan_res is None else None
         # Hold the A* search diagnostics until we know whether this net failed;
         # a stall that the router recovers from needs no explanation (--verbose
         # streams them live).
-        _plan_res = _planned.pop(net_id, None)
-        if _plan_res is not None:
-            # (the plan was made before the run began: taken only while its copper still clears the board, a shortfall
-            # as KiCad grades one. Held to the nanometre, a route that began on its net's own stub was thrown out for
-            # the stub's neighbour, a few nanometres nearer than the clearance on the board it was handed, and what was
-            # searched in its place took the ground of the next)
-            from net_queries import KICAD_DRC_EPSILON_MM
-            from rip_restore import _copper_conflicts
-            _why = None
-            if _copper_conflicts(pcb_data, config, {net_id}, _plan_res['new_segments'], _plan_res['new_vias'],
-                                 tol=KICAD_DRC_EPSILON_MM, holes=False):       # (new copper: the plan's maps have asked)
-                _why = 'its copper no longer clears the board'
-            else:
-                from check_connected import check_net_connectivity as _cnc
-                _joined = _cnc(net_id,
-                               [s for s in pcb_data.segments if s.net_id == net_id] + _plan_res['new_segments'],
-                               [v for v in pcb_data.vias if v.net_id == net_id] + _plan_res['new_vias'],
-                               pcb_data.pads_by_net.get(net_id, []),
-                               [z for z in (getattr(pcb_data, 'zones', None) or []) if z.net_id == net_id],
-                               pcb_data=pcb_data)
-                if not _joined.get('connected'):
-                    _why = 'it no longer joins the net'
-            if _why:
-                print(f"  Plan not taken: {_why} -- searching")
-                state.restore_protected_net_ids.discard(net_id)
-                _pt.KEPT.discard(net_name)
-                protect_planned(pcb_data, net_name, on=False)
-                _plan_res = None
         with deferred_diagnostics(config) as diag_buf:
             if _plan_res is not None:
                 print(f"  Routed by the plan ({len(_plan_res['new_segments'])} segment(s), "
@@ -733,7 +736,9 @@ def route_single_ended_nets(
                 routed_net_paths[net_id] = result['path']
             track_proximity_cache[net_id] = compute_track_proximity_for_net(pcb_data, net_id, config, layer_map)
             # Update working obstacles with new route
-            if state.working_obstacles is not None and state.net_obstacles_cache is not None:
+            if _plan_res is not None:
+                refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache, pcb_data, config, [net_id])
+            elif state.working_obstacles is not None and state.net_obstacles_cache is not None:
                 # Update cache with new route (recomputes from pcb_data)
                 update_net_obstacles_after_routing(pcb_data, net_id, result, config, state.net_obstacles_cache)
                 # Restore working obstacles (in-place approach): clears per-route data and adds updated cache

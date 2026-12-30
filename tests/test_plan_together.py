@@ -13,7 +13,8 @@ with each to one side. A third net, of three pads, lies clear of the walls.
 2. the two nets planned together both pass the corridor, a pitch apart;
 3. the three-pad net's route reaches every pad: two legs, the second from the first;
 4. the crate's search (grid_router.plan_search) and the module's own return the same routes;
-5. route.py routes the three nets by the plan, every net joined, and check_drc finds nothing;
+5. route.py routes the three nets by the plan, every net joined, and check_drc finds nothing; no search map is made ready for any of them, and the
+   run's map holds their routes when it ends;
 6. ...with KICAD_PLAN_TOGETHER=0 there is no plan, and a run cancelled while its nets are planned stops there, with none;
    The plan says how far it is: the run's progress_callback is told of its rounds, one rising fraction;
 7. the hooks of a step that runs the plan for its own ends: KICAD_PLAN_ONLY=<file> has the plan's report written
@@ -42,6 +43,8 @@ import uuid
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
+import env_knobs                                                         # noqa: E402
+import obstacle_cache                                                    # noqa: E402
 from run_utils import tool                                               # noqa: E402
 
 BAD = []
@@ -163,6 +166,7 @@ with tempfile.TemporaryDirectory() as td:
     xa = in_corridor(alone.get(ids['A'], []))
     check('1. a net planned alone runs down the corridor\'s middle', xa == [MID], f'at x = {xa}')
     both, rep = plan(['A', 'B', 'C'])
+    xs = in_corridor(both.get(ids['A'], []))
     xa, xb = in_corridor(both.get(ids['A'], [])), in_corridor(both.get(ids['B'], []))
     check('2. the two nets planned together both pass the corridor, a pitch apart',
           len(xa) == 1 and len(xb) == 1 and abs(xa[0] - xb[0]) >= TRACK + CLEAR - 1e-6,
@@ -211,6 +215,23 @@ with tempfile.TemporaryDirectory() as td:
           and drc == 'clean',
           f'{log.count("Routed by the plan")} by the plan, joined {joined}, check_drc {drc}'
           if made else log[-600:])
+    import route as R
+    import single_ended_loop as loop
+    ready, real, ends = [], loop.prepare_obstacles_inplace, []
+    held, audit = env_knobs.OBSTACLE_AUDIT, obstacle_cache.run_obstacle_audit
+    loop.prepare_obstacles_inplace = lambda *a, **k: ready.append(a[3]) or real(*a, **k)
+    env_knobs.OBSTACLE_AUDIT, obstacle_cache.run_obstacle_audit = True, lambda *a, **k: ends.append(a) or audit(*a, **k)
+    told = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(told):
+            R.batch_route(b_in, os.path.join(td, 'own.kicad_pcb'), ['A', 'B', 'C'], layers=['F.Cu'], clearance=CLEAR, track_width=TRACK, via_size=0.5, via_drill=0.3, grid_step=STEP)
+    finally:
+        loop.prepare_obstacles_inplace = real
+        env_knobs.OBSTACLE_AUDIT, obstacle_cache.run_obstacle_audit = held, audit
+    mine = ends[0][2][ids['A']] if ends else None
+    check('5. ...with no map made ready for a search, and theirs on the run\'s map in the end', ready == [] and told.getvalue().count('Routed by the plan') == 3
+          and 'BALANCED' in told.getvalue() and 'LEAK' not in told.getvalue() and mine is not None and ends[0][1].is_blocked(round(xs[0] / STEP), 250, 0),
+          f'made ready for {ready}, {[l.strip() for l in told.getvalue().splitlines() if "BALANCED" in l or "LEAK" in l]}')
     _out, log = route('plain', {'KICAD_PLAN_TOGETHER': '0'})
     check('6. switched off there is no plan', 'Plan:' not in log and 'Routed by the plan' not in log)
     from routing_exceptions import RoutingCancelled
