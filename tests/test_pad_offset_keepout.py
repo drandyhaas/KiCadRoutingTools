@@ -4,6 +4,10 @@ quantized grid cell, so a track centerline cannot sit a sub-cell closer to a
 pad than the clearance on the side the pad's center rounds toward (issue #70:
 residual sub-cell PAD-SEGMENT violations at fine grid).
 
+At a margin of nothing the cells asked are those at the pad's corners, up to the
+buffer off them (the board edge's exemption asks so): the ones a cell by cell
+reading finds, and of a pad as large as a board without a table of the whole of it.
+
     python3 tests/test_pad_offset_keepout.py
 """
 import os
@@ -80,6 +84,26 @@ def run():
                                     grid, corner_radius=0.0, off_y=key_off)
         got = gen_cells(key_off)
         check(f"generator is call-order independent ({name})", len(got) > 0)
+
+    def corners(hw, hh, step, dx, dy):
+        """the cells within half a step of a corner of the pad, a cell at a time"""
+        out = set()
+        for ex in range(-int(hw / step) - 3, int(hw / step) + 4):
+            for ey in range(-int(hh / step) - 3, int(hh / step) + 4):
+                x, y = abs(ex * step - dx), abs(ey * step - dy)
+                if x > hw - step / 2 and y > hh - step / 2 and max(x - hw, 0.0) ** 2 + max(y - hh, 0.0) ** 2 < (step / 2) ** 2:
+                    out.add((40 + ex, -7 + ey))
+        return out
+    for hw, hh, dx, dy in ((0.31, 0.92, 0.012, -0.021), (0.4, 0.25, 0.0, 0.0), (1.02, 0.11, 0.019, 0.004)):
+        got = pad_blocked_cells_array(40, -7, hw, hh, 0.0, grid, corner_buffer=grid / 2, off_x=dx, off_y=dy)
+        want = corners(hw, hh, grid, dx, dy)
+        check(f"a margin of nothing: the cells at the corners of a {2 * hw} x {2 * hh} pad", want and set(map(tuple, got.tolist())) == want)
+    import tracemalloc
+    tracemalloc.start()
+    got = pad_blocked_cells_array(40, -7, 88.74, 15.145, 0.0, 0.025, corner_buffer=0.0125, off_x=0.004, off_y=-0.011)
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    check(f"...of one 177 mm wide with no table of all of it ({most >> 20} MB)", 0 < len(got) < 40 and most < 8 << 20)
 
     print("=" * 60)
     if fails:

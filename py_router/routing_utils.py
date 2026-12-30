@@ -412,6 +412,11 @@ def pad_blocked_cells_array(
 
     ex = np.arange(-expand_x, expand_x + 1, dtype=np.int64)
     ey = np.arange(-expand_y, expand_y + 1, dtype=np.int64)
+    if margin == 0 and not rotated and not steps:
+        # (a margin of nothing shuts the cells at the corners alone -- in_corner, below --: those columns and rows are asked, not
+        # the pad. A shield drawn as one pad, 177 mm wide, was 16 million cells for eight: 2 GB, and a second for every map)
+        ex = ex[np.abs(ex.astype(np.float64) * grid_step - off_x) > inner_half_w]
+        ey = ey[np.abs(ey.astype(np.float64) * grid_step - off_y) > inner_half_h]
     # Match the generator's loop order: ex outer, ey inner
     exg, eyg = np.meshgrid(ex, ey, indexing="ij")
     # Cell center relative to the REAL pad center: a cell sits at (gx+ex)*step,
