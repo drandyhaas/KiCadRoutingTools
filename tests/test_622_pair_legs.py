@@ -7,7 +7,8 @@
    to the edge, their middle where it was, the rest of each as it was;
 2. legs no farther apart than that, on two layers, or that never walk together: left alone;
 3. a track of a leg narrower than its class draws it is drawn that wide where it keeps the clearance, and stays where it does not; what the board came with locked stays; a net of no
-   such pair stays; the board beside it is the same; a track that stands twice at one place, there and back, is widened both times;
+   such pair stays; the board beside it is the same; a track that stands twice at one place, there and back, is widened both times; where the pair's class asks more clearance than the
+   run's, or that of the net beside it does, that is what it keeps, and the two legs their gap;
 4. which pairs a class gives a spacing: one by its nets' names in a class with other nets too, where that class has values of its own -- not KiCad's 0.2 / 0.25, not
    the Default class's.
 """
@@ -112,6 +113,16 @@ with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO(
             ws2 = [s.width for s in parse_kicad_pcb(os.path.join(d, 't.kicad_pcb')).segments]
         except RuntimeError as e:
             twice, ws2 = e, []
+        # (a class that asks 0.18 round it: a leg's, 0.15 from its mate when both are wide; the other net's; one that asks a tenth more counts for nothing)
+        with open(src, 'w') as fh:
+            fh.write(board())
+        asked = {}
+        for name, mm, nets in (('pair', 0.18, NETS[:1]), ('other', 0.18, NETS[2:]), ('a tenth', 0.11, NETS[:1])):
+            with open(src[:-10] + '.kicad_pro', 'w') as fh:
+                json.dump({'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.1}, {'name': 'C', 'clearance': mm}],
+                                            'netclass_patterns': [{'netclass': 'C', 'pattern': q} for q in nets]}}, fh)
+            PL.widened(src, os.path.join(d, 'c_.kicad_pcb'), 0.1, 0.1, came)
+            asked[name] = [s.width for s in parse_kicad_pcb(os.path.join(d, 'c_.kicad_pcb')).segments]
     text = open(out).read()
     ws = [s.width for s in parse_kicad_pcb(out).segments]
     same = re.sub(r'\(width [\d.]+\)', '', text) == re.sub(r'\(width [\d.]+\)', '', board())
@@ -120,6 +131,8 @@ check('3. each track as wide as its class where it fits', ws[0] == 0.2 and ws[2]
 check('3. ...exactly at the clearance too; the other net\'s and the locked one as they were', ws[1] == 0.2 and ws[3] == 0.1 and ws[4] == 0.1, ws)
 check('3. ...and said', told == {('A_P_1', 'A_N_1'): (16.0, 18.0)} and said and '89%' in said[0], (told, said))
 check('3. nothing else on the board moved', same)
+check('3. beside another net it keeps what its class or that net\'s asks: there as it was, elsewhere as wide, the two their gap', asked['pair'] == asked['other'] == [0.2, 0.1, 0.2, 0.1, 0.1]
+      and asked['a tenth'] == ws, asked)
 check('3. two legs that would stand too near each other, both so wide: as they were', none is None, none)
 check('3. a track that stands twice at one place is widened both times', twice == {('A_P_1', 'A_N_1'): (24.0, 26.0)} and ws2 == [0.2, 0.2, 0.2, 0.2, 0.1, 0.1], (twice, ws2))
 

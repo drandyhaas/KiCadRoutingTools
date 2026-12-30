@@ -84,12 +84,15 @@ def closed(P, N, pitch, later=0):
 def widened(board, out, clearance, edge, before, log=None):
     """THE LEGS OF THE PAIRS A NET CLASS GIVES A WIDTH (pairs.width_of) DRAWN THAT WIDE on `board`, written to `out`: each track of theirs that is narrower,
     wherever it keeps `clearance` from every other net's copper and `edge` from the board's -- the lanes stand a hair farther apart than they must, so a few
-    micrometres fit everywhere and more only in the open. What is locked on `before`, the board as it came, stays (the step locks its own). The layers, the places and all else are as they were. {(P, N): (mm of its tracks as wide, of all)}, or
+    micrometres fit everywhere and more only in the open -- and from every net but its mate what its class or that net's asks, where that is more (board_rules.hold_classes). What is
+    locked on `before`, the board as it came, stays (the step locks its own). The layers, the places and all else are as they were. {(P, N): (mm of its tracks as wide, of all)},
     None: nothing to widen, no board written"""
     import collections
     import contextlib
     import io
+    from types import SimpleNamespace
 
+    import board_rules
     import pad_agents
     import pairs
     from check_drc import BoardEdgeGate
@@ -107,27 +110,30 @@ def widened(board, out, clearance, edge, before, log=None):
     ids, by, mods, told = {q.name: i for i, q in pcb.nets.items() if q.name}, collections.defaultdict(list), {}, {}
     for s in pcb.segments:
         by[s.net_id].append(s)
-    gate = BoardEdgeGate(pcb, edge)
+    gate, asks = BoardEdgeGate(pcb, edge), board_rules.hold_classes(pcb, (), clr=clearance)
     wide = {ids[x]: w for pr, w in want.items() for x in pr if x in ids}
     for (p, n), w in sorted(want.items()):
         if p not in ids or n not in ids:
             continue
         done = full = 0.0
-        for net in (ids[p], ids[n]):
+        for net, mate in ((ids[p], ids[n]), (ids[n], ids[p])):
             segs = [s for s in by[net] if not getattr(s, 'graphic', False)]
             if not segs:
                 continue
             xs, ys = [v for s in segs for v in (s.start_x, s.end_x)], [v for s in segs for v in (s.start_y, s.end_y)]
             copper = pad_agents._Copper(pcb, {'fan_track': w, 'clearance': clearance}, (min(xs) - 1, min(ys) - 1, max(xs) + 1, max(ys) + 1))
-            # (its mate, and any other such leg beside it, as wide as they are to be)
-            copper.segs = [(s, max(h, wide.get(s.net_id, 0.0) / 2)) for s, h in copper.segs]
+            # (its mate, and any other such leg beside it, as wide as they are to be; and each by so much wider as its class asks more than this leg's own)
+            own = max(clearance, asks.get(net, 0.0))
+            more = lambda i, own=own, mate=mate: clearance - own if i == mate else max(0.0, asks.get(i, 0.0) - own)                                       # noqa: E731
+            copper.segs = [(s, max(h, wide.get(s.net_id, 0.0) / 2) + more(s.net_id)) for s, h in copper.segs]
+            copper.vias = [SimpleNamespace(net_id=v.net_id, x=v.x, y=v.y, size=v.size + 2 * more(v.net_id)) for v in copper.vias]
             for s in segs:
                 a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
                 d = math.dist(a, b)
                 full += d
                 if s.width >= w - 1e-6:
                     done += d
-                elif spot(s) not in came and copper.clear(a, b, net, s.layer) and not gate.segment_refused(*a, *b, w):
+                elif spot(s) not in came and copper.clear(a, b, net, s.layer, own - clearance) and not gate.segment_refused(*a, *b, w):
                     done += d
                     mods[net, spot(s, POSITION_DECIMALS)] = {'start': a, 'end': b, 'net_id': net, 'net_name': pcb.nets[net].name, 'old_layer': s.layer, 'new_layer': s.layer, 'new_width': w}
         if full:
