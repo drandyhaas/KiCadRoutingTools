@@ -75,6 +75,17 @@ def main():
     text = K.read_board_text(BOARD)
     kicad_writer.move_copper_graphics_to_silkscreen(text)
     check(held() == [0, 0, 0], f"none after the writer's pass over it {held()}")
+    import crystals_and_antennas
+    import mask_artwork
+    for name, read in (('the radio modules', crystals_and_antennas.module_ends), ('the artwork on the mask', mask_artwork.board_mask_artwork)):
+        was, release = [], K.release_text_caches
+        K.release_text_caches = lambda: (was.append(held()), release())
+        try:
+            read(pcb)
+        finally:
+            K.release_text_caches = release
+        check(was and any(was[-1]) and held() == [0, 0, 0],
+              f"none after a reader of the board's file later in the run, {name} (held {was} as it ended, {held()} after)")
 
     check(K._PARSE_MEMO is None, "the per-parse memo is gone after the parse")
     import hashlib

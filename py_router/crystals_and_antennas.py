@@ -376,7 +376,7 @@ PATCH_MM = 10.0
 def module_ends(pcb, text=None):
     """[(ref, the free end of its body as a shape, mm deep)] of the radio modules: a part whose own words say radio (RADIO), of eight pads and more, whose body reaches 3 mm and more past
     them on one side. That end holds the antenna. TEXT: the board's file (PCB's own, where none is given)"""
-    from kicad_parser import _footprint_blocks_by_key, find_matching_paren, local_to_global
+    from kicad_parser import _footprint_blocks_by_key, find_matching_paren, local_to_global, release_text_caches
     from shapely.geometry import Polygon
     if text is None:
         path = getattr(pcb, 'source_path', '') or ''
@@ -403,6 +403,7 @@ def module_ends(pcb, text=None):
         deep = min(c - a, d - b)
         if deep >= 3.0:
             out.append((ref, Polygon([local_to_global(fp.x, fp.y, fp.rotation or 0.0, x, y) for x, y in ((a, b), (c, b), (c, d), (a, d))]), deep))
+    release_text_caches()                       # (they held the board's text for the rest of the run)
     return out
 
 
