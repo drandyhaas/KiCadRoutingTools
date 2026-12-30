@@ -1727,11 +1727,12 @@ def attach(pcb_data, keepouts: Optional[List[dict]]) -> None:
     PCBData, so a run on a board whose rule was removed (or a tab whose run
     reads no rule) must not keep stamping the previous run's regions."""
     if not keepouts:
-        for kept in ('_net_keepouts', '_net_keepout_cells', '_net_keepout_masks'):
+        for kept in ('_net_keepouts', '_net_keepout_cells', '_net_keepout_rows', '_net_keepout_masks'):
             pcb_data.__dict__.pop(kept, None)
         return
     pcb_data._net_keepouts = list(keepouts)
     pcb_data._net_keepout_cells = {}
+    pcb_data._net_keepout_rows = {}
     pcb_data._net_keepout_masks = {}
 
 
@@ -1931,7 +1932,7 @@ def _kept_mask(pcb_data, kos: Tuple[dict, ...], key: tuple, make):
 
 
 def _pad_regions_cells(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.ndarray]:
-    """`_cells_for` of regions round the pads of a part (#2071), all of `idx`.
+    """The cells of regions round the pads of a part (#2071), all of `idx`.
     They are rasterised once for a track's width and once for a via's size,
     whole, and cut to the map asked for: a net shut in by a hundred such regions
     is asked for in hundreds of small windows, and each of them made every region
@@ -1974,11 +1975,59 @@ def _pad_regions_cells(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarr
     return tuple(out)
 
 
+#: (added to a cell's coordinates so that a cell is one whole number: 400 m off the origin at 0.05 mm)
+_FAR = 1 << 23
+
+
+def _columns(rows: np.ndarray) -> np.ndarray:
+    """Cells `rows` [gx, gy] or [gx, gy, layer], each once, as the columns they
+    make: [gx, lowest gy, highest gy], and the layer behind."""
+    if not len(rows):
+        return np.empty((0, rows.shape[1] + 1), dtype=np.int32)
+    at = rows.astype(np.int64)
+    key = np.sort((at[:, 2] << 48 if rows.shape[1] > 2 else 0) + ((at[:, 0] + _FAR) << 24) + at[:, 1] + _FAR)
+    first = np.flatnonzero(np.concatenate(([True], key[1:] != key[:-1] + 1)))
+    lo, hi = key[first], key[np.append(first[1:], len(key)) - 1]
+    out = [((lo >> 24) & 0xFFFFFF) - _FAR, (lo & 0xFFFFFF) - _FAR, (hi & 0xFFFFFF) - _FAR, lo >> 48]
+    return np.column_stack(out[:rows.shape[1] + 1]).astype(np.int32)
+
+
+def _rows(columns: np.ndarray) -> np.ndarray:
+    """The cells of `_columns` a row each, by gx, gy and layer."""
+    from obstacle_cache import expand_via_spans
+    cells = expand_via_spans(columns[:, :3])
+    if columns.shape[1] < 4:
+        return cells
+    layer = np.repeat(columns[:, 3], columns[:, 2] - columns[:, 1] + 1)
+    return np.column_stack((cells, layer))[np.lexsort((layer, cells[:, 1], cells[:, 0]))]
+
+
+def _geometry(pcb_data, idx: Tuple[int, ...], config) -> tuple:
+    return (idx, config.grid_step, config.track_width, config.clearance,
+            getattr(config, 'edge_extra_clearance', 0.0),
+            config.via_size, config.via_drill, tuple(config.layers),
+            getattr(pcb_data.board_info, 'board_bounds', None))
+
+
 def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.ndarray]:
-    """(track cells (N, 3), via cells (M, 2)) keep-outs `idx` stamp at the
-    run's geometry, each cell once. Kept for good on pcb_data, per (`idx`,
-    geometry, clip): asked group by group (`_groups`), a region is rasterised
-    once per geometry and its cells are held once. (A finger strip gives each
+    """`_columns_for` a cell a row, (track cells (N, 3), via cells (M, 2)), for
+    who reads them so: the plan's tables, and the ground a net pays for. The
+    same tables each time they are asked (both are remembered by them)."""
+    cache: Dict = pcb_data.__dict__.setdefault('_net_keepout_rows', {})
+    key = _geometry(pcb_data, idx, config)
+    if key not in cache:
+        cache[key] = tuple(map(_rows, _columns_for(pcb_data, idx, config)))
+    return cache[key]
+
+
+def _columns_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.ndarray]:
+    """What keep-outs `idx` stamp at the run's geometry, each cell once, as
+    columns of cells: (track (K, 4) [gx, lowest gy, highest gy, layer], via
+    (K, 3)). Kept for good on pcb_data, per (`idx`, geometry, clip): asked
+    group by group (`_groups`), a region is rasterised once per geometry and
+    held once. (A rescue asks at a dozen geometries; a cell a row, a region of
+    830,000 cells was 10 MB at each, and laying such regions on a map and
+    lifting them a sixth of a pair step.) (A finger strip gives each
     finger net a binding set of its own -- every column but its own --, each a
     near copy of the whole strip: a hundred and fifty of them, on a board of
     nine hundred keep-outs, were made again and again out of a cache of
@@ -1989,18 +2038,16 @@ def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.n
     to a whole-board route at the same geometry, which would then see only
     part of the region. A rescue window (plane_pad_tap.make_local_window)
     keeps its own cache, so its clipped cells go with it."""
-    key = (idx, config.grid_step, config.track_width, config.clearance,
-           getattr(config, 'edge_extra_clearance', 0.0),
-           config.via_size, config.via_drill, tuple(config.layers),
-           getattr(pcb_data.board_info, 'board_bounds', None))
+    key = _geometry(pcb_data, idx, config)
     cache: Dict = pcb_data.__dict__.setdefault('_net_keepout_cells', {})
     if key not in cache:
         if all(pcb_data._net_keepouts[i].get('part_clearance') for i in idx):
-            cache[key] = _pad_regions_cells(pcb_data, idx, config)
+            its = _pad_regions_cells(pcb_data, idx, config)
         else:
             rec = _Recorder()
             _stamper(pcb_data, idx)(rec, config)
-            cache[key] = (_unique_rows(rec.cells, 3), _unique_rows(rec.vias, 2))
+            its = _unique_rows(rec.cells, 3), _unique_rows(rec.vias, 2)
+        cache[key] = tuple(map(_columns, its))
     return cache[key]
 
 
@@ -2091,8 +2138,14 @@ def _shut_to_vias(obstacles, pcb_data, config):
 
 def _block_regions(obstacles, pcb_data, idx: Tuple[int, ...], config):
     """`block` for the regions ``idx``, by the cells each group of them covers."""
-    parts = [_cells_for(pcb_data, its, config) for its in _groups(pcb_data, idx)]
+    # (the router's map takes and gives back a column at a time; the plan's tables a cell at a time)
+    whole = hasattr(obstacles, 'remove_blocked_cell_spans_batch')
+    groups = _groups(pcb_data, idx)
+    parts = [(_columns_for if whole else _cells_for)(pcb_data, its, config) for its in groups]
     cells, vias = [c for c, _v in parts if len(c)], [v for _c, v in parts if len(v)]
+    add_cells, add_vias, off_cells, off_vias = (
+        getattr(obstacles, f'{do}_blocked_{what}_batch') for do in ('add', 'remove')
+        for what in (('cell_spans', 'via_spans') if whole else ('cells', 'vias')))
     from obstacle_map import (_rung_small_armed, _stamp_rungs_at_own_via,
                               populated_via_rungs)
     # #1070: an unpopulated small rung falls back to rung 0, which sees the
@@ -2100,23 +2153,24 @@ def _block_regions(obstacles, pcb_data, idx: Tuple[int, ...], config):
     small = (_rung_small_armed() and hasattr(obstacles, 'add_blocked_vias_small_batch')
              and 1 in populated_via_rungs(obstacles))
     rungs = vias and hasattr(obstacles, 'rung_count')
+    small_vias = [v for its in groups for v in _cells_for(pcb_data, its, config)[1:] if len(v)] if small else ()
     for c in cells:
-        obstacles.add_blocked_cells_batch(c)
+        add_cells(c)
     for v in vias:
-        obstacles.add_blocked_vias_batch(v)
-        if small:
-            obstacles.add_blocked_vias_small_batch(v)
+        add_vias(v)
+    for v in small_vias:
+        obstacles.add_blocked_vias_small_batch(v)
     if rungs:
         _stamp_rungs_at_own_via(obstacles, config, _stamper(pcb_data, idx))
 
     def remove():
         # (the last first: the plan's tables keep what stood under each, and two groups may close the same cell)
         for c in reversed(cells):
-            obstacles.remove_blocked_cells_batch(c)
+            off_cells(c)
         for v in reversed(vias):
-            obstacles.remove_blocked_vias_batch(v)
-            if small:
-                obstacles.remove_blocked_vias_small_batch(v)
+            off_vias(v)
+        for v in small_vias:
+            obstacles.remove_blocked_vias_small_batch(v)
         if rungs:
             _stamp_rungs_at_own_via(obstacles, config, _stamper(pcb_data, idx),
                                     remove=True)

@@ -659,7 +659,7 @@ def make_local_window(pcb_data: PCBData, cx: float, cy: float,
                    '_net_tie_lift', '_attach_pts_memo', '_tap_map_cache',
                    # the keep-outs' cells: the window's are clipped to it, so
                    # kept on the board they stayed there after the window
-                   '_net_keepout_cells'):
+                   '_net_keepout_cells', '_net_keepout_rows'):
         if _cattr in local.__dict__:
             del local.__dict__[_cattr]
 
