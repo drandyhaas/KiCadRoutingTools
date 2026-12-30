@@ -751,3 +751,100 @@ def shape_geom(kind, shp):
     x1, y1, x2, y2, r = shp
     line = Point(x1, y1) if (abs(x2 - x1) + abs(y2 - y1)) < 1e-9 else LineString([(x1, y1), (x2, y2)])
     return line.buffer(r, 8)
+
+
+class BoxIndex:
+    """A uniform-cell index of axis-aligned boxes, each grown by `reach`.
+
+    `near(box)` returns, in insertion order, the indices of every added box
+    whose grown box overlaps `box` (and possibly a few more that only share a
+    cell). Two items whose gap exceeds the grown box's reach are never
+    returned, so a caller testing `dist < thr` with `thr <= reach + half size`
+    (the half size already in the added box) loses no pair. A small slack
+    keeps rounding at a cell edge on the returned side."""
+
+    __slots__ = ('reach', 'cell', 'cells', 'n')
+
+    def __init__(self, reach: float):
+        self.reach = reach + 1e-6
+        self.cell = max(1.0, 4.0 * reach)
+        self.cells: Dict[Tuple[int, int], List[int]] = {}
+        self.n = 0
+
+    def add(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        r, c = self.reach, self.cell
+        cells = self.cells
+        idx = self.n
+        for cx in range(int((x0 - r) // c), int((x1 + r) // c) + 1):
+            for cy in range(int((y0 - r) // c), int((y1 + r) // c) + 1):
+                lst = cells.get((cx, cy))
+                if lst is None:
+                    cells[(cx, cy)] = [idx]
+                else:
+                    lst.append(idx)
+        self.n = idx + 1
+
+    def near(self, x0: float, y0: float, x1: float, y1: float) -> List[int]:
+        c, cells = self.cell, self.cells
+        cx0, cx1 = int(x0 // c), int(x1 // c)
+        cy0, cy1 = int(y0 // c), int(y1 // c)
+        if cx0 == cx1 and cy0 == cy1:
+            return cells.get((cx0, cy0), ())
+        out = set()
+        for cx in range(cx0, cx1 + 1):
+            for cy in range(cy0, cy1 + 1):
+                lst = cells.get((cx, cy))
+                if lst:
+                    out.update(lst)
+        return sorted(out)
+
+
+#: (mm) What ByPlace.near reaches farther than it is asked to: the tests of what it hands back take a micron or two for none
+AROUND = 0.01
+
+
+def copper_box(it):
+    """(x0, y0, x1, y1) round the copper of a track, a via or a pad, a padstack's own on each layer with it. (A via that gives no size counts as 0.6 mm, as wherever it is
+    asked.)"""
+    if hasattr(it, 'start_x'):
+        r = it.width / 2
+        return min(it.start_x, it.end_x) - r, min(it.start_y, it.end_y) - r, max(it.start_x, it.end_x) + r, max(it.start_y, it.end_y) + r
+    if hasattr(it, 'global_x'):
+        from check_drc import _pad_reach_box
+        own = getattr(it, 'layer_copper', None) or ()
+        if not own and not getattr(it, 'join_polygons', None):
+            return _pad_reach_box(it)
+        from kicad_parser import pad_on_layer
+        x0, y0, x1, y1 = zip(*map(_pad_reach_box, (it, *(pad_on_layer(it, layer, joins=True) for layer in (None, *own)))))
+        return min(x0), min(y0), max(x1), max(y1)
+    r = (getattr(it, 'size', None) or 0.6) / 2
+    return it.x - r, it.y - r, it.x + r, it.y + r
+
+
+class ByPlace:
+    """TRACKS, VIAS OR PADS BY PLACE, for whoever asks at one point after the other what of a net stands there: thousands of a ground net were gone through for every end of
+    a track. near(r, point, ..) hands back, in the order they were put in, those whose copper comes within R mm of the box round the points, and a few more; whoever asks
+    measures each as before, and finds the same. add, drop: for tracks that come and go meanwhile; `its`: those that are there now, in that order"""
+
+    def __init__(self, its=()):
+        self._index, self._its = BoxIndex(AROUND), []
+        for it in its:
+            self.add(it)
+
+    def add(self, it):
+        self._its.append(it)
+        self._index.add(*copper_box(it))
+
+    def drop(self, it):
+        for k in self._index.near(*copper_box(it)):
+            if self._its[k] is it:
+                self._its[k] = None
+
+    @property
+    def its(self):
+        return [it for it in self._its if it is not None]
+
+    def near(self, r, *points):
+        xs, ys = zip(*points)
+        found = self._index.near(min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r)
+        return [it for it in map(self._its.__getitem__, found) if it is not None]

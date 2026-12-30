@@ -14,7 +14,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from kicad_parser import PCBData, Segment, Via, is_immutable_copper, pad_surface_layer
 from routing_utils import pos_key, POSITION_DECIMALS
 import eight_ways
-from geometry_utils import off_eight_directions, point_to_segment_distance, segments_intersect, via_on_layer
+from geometry_utils import ByPlace, off_eight_directions, point_to_segment_distance, segments_intersect, via_on_layer
 from mask_openings import pad_asks, pad_rows
 from progress_stages import ticking
 from via_span import HELD_OUTSIDE_SPAN
@@ -2918,7 +2918,7 @@ def pieces_to_middles(segs, vias, pads, copper_layers, within: float = MIDDLE_NE
               <= (getattr(v, 'size', 0.6) or 0.6) / 2.0 + max(s.width / 2.0 - AT_BOUND, AT_BOUND)) for v in vias]
     spots += [(p.global_x, p.global_y, MIDDLE_NEAR, math.hypot(p.size_x, p.size_y) / 2.0, lambda x, y, _s, p=p: point_depth_in_pad(x, y, p) > AT_BOUND)
               for p in pads if p.size_x and p.size_y]
-    out = {}
+    out, vias_at = {}, ByPlace(vias)
     for cx, cy, near, reach, inside in spots:
         off = lambda n, cx=cx, cy=cy: math.hypot(n[1] - cx, n[2] - cy)                                       # noqa: E731
         good = within + 0.75e-3 if near else 0.75e-3                                                         # (a node is rounded to a micron)
@@ -2929,7 +2929,7 @@ def pieces_to_middles(segs, vias, pads, copper_layers, within: float = MIDDLE_NE
                 if min(off(a), off(b)) > max(near, good) and _pt_seg_dist(cx, cy, *a[1:], *b[1:]) <= good and inside(*a[1:], segs[i]) and inside(*b[1:], segs[i]):
                     out[i] = tuple(n for n in (a, b) if len(ends_at[n]) > 1)
             middles = sorted((off(n), n) for g in around for n in near_by.get((layer, *g), ()) if off(n) <= good or near and any(
-                math.hypot(v.x - n[1], v.y - n[2]) <= 0.75e-3 and off((0, v.x, v.y)) <= (getattr(v, 'size', 0.6) or 0.6) / 2.0 for v in vias))
+                math.hypot(v.x - n[1], v.y - n[2]) <= 0.75e-3 and off((0, v.x, v.y)) <= (getattr(v, 'size', 0.6) or 0.6) / 2.0 for v in vias_at.near(0.0, n[1:])))
             for middle, first in [(m, i) for _d, m in middles for i in ends_at[m]]:
                 at, i, way, seen = middle, first, [], set()
                 while len(way) < MIDDLE_PIECES and i not in seen:
@@ -4333,8 +4333,8 @@ def split_kicad_dangling_hosts(pcb_data: PCBData, scope_net_ids=None,
         net = segs_by_net[net_id]
         if len(net) < 2:
             continue
-        net_vias = vias_by_net.get(net_id, [])
-        net_pads = pcb_data.pads_by_net.get(net_id, [])
+        net_vias = ByPlace(vias_by_net.get(net_id, []))
+        net_pads = ByPlace(pcb_data.pads_by_net.get(net_id, []))
         net_zones = zones_by_net.get(net_id, [])
 
         grid = defaultdict(dict)   # cell -> {id: segment}
@@ -4369,8 +4369,12 @@ def split_kicad_dangling_hosts(pcb_data: PCBData, scope_net_ids=None,
             return list(found.values())
 
         def _flagged(s):
-            return kicad_dangling_end(s, _near(s), net_vias, net_pads,
-                                      net_zones, copper_layers)
+            # (a via or a pad counts where it touches an end of s)
+            reach = max(s.width / 2.0, COINCIDENCE_TOL)
+            ends = (s.start_x, s.start_y), (s.end_x, s.end_y)
+            return kicad_dangling_end(
+                s, _near(s), [v for e in ends for v in net_vias.near(reach, e)],
+                [p for e in ends for p in net_pads.near(reach, e)], net_zones, copper_layers)
 
         def _on_body(x, y, h):
             # On h's centreline (within on_line), and not at either end.

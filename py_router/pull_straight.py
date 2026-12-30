@@ -94,6 +94,19 @@ KICAD_HAIR = 2.5e-3
 CUTS = (5.0, 3.0, 2.0, 1.5, 1.0, 0.8, 0.6, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1)
 
 
+class _OfNet(dict):
+    """{net id: what of ITS {net id: [..]} is that net's, by place (geometry_utils.ByPlace)}, each net's made when it is first asked for"""
+
+    def __init__(self, its):
+        super().__init__()
+        self.lists = its
+
+    def __missing__(self, net_id):
+        from geometry_utils import ByPlace
+        self[net_id] = got = ByPlace(self.lists.get(net_id, ()))
+        return got
+
+
 def loose_ways(pcb):
     """{id(track)}: the tracks of every way that ends where no copper of its net stands, from that end back to the first pad, via or third track"""
     from check_drc import point_to_pad_distance
@@ -107,11 +120,12 @@ def loose_ways(pcb):
             lies.setdefault((s.net_id, s.layer), []).append(s)
     for v in pcb.vias:
         vias.setdefault(v.net_id, []).append(v)
+    vias, pads, tracks = _OfNet(vias), _OfNet(pcb.pads_by_net), _OfNet(lies)
 
     def stands(e, s):
         """whether a via or a pad of the net stands at the end E of its track S"""
-        return any(end_touches(math.dist(e, (v.x, v.y)), s.width, v.size) and via_on_layer(v, s.layer) for v in vias.get(s.net_id, ())) or any(
-            (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and end_touches(point_to_pad_distance(*e, q), s.width, 0.0) for q in pcb.pads_by_net.get(s.net_id, ()))
+        return any(end_touches(math.dist(e, (v.x, v.y)), s.width, v.size) and via_on_layer(v, s.layer) for v in vias[s.net_id].near(s.width / 2, e)) or any(
+            (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and end_touches(point_to_pad_distance(*e, q), s.width, 0.0) for q in pads[s.net_id].near(s.width / 2, e))
     for its in lies.values():
         at = {}
         for s in its:
@@ -120,7 +134,7 @@ def loose_ways(pcb):
         for s in its:
             for e in ends(s):
                 if len(at[key(e)]) > 1 or stands(e, s) or any(
-                        o is not s and end_touches(point_to_segment_distance(*e, *ends(o)[0], *ends(o)[1]), s.width, o.width) for o in its):
+                        o is not s and end_touches(point_to_segment_distance(*e, *ends(o)[0], *ends(o)[1]), s.width, o.width) for o in tracks[s.net_id, s.layer].near(s.width / 2, e)):
                     continue
                 t = s
                 while t is not None and id(t) not in out:
@@ -139,29 +153,36 @@ def cut_tails(pcb, nets, free):
     from check_connected import check_net_connectivity
     from check_drc import point_to_pad_distance
     from connectivity import end_touches
-    from geometry_utils import point_to_segment_distance, via_on_layer
+    from geometry_utils import ByPlace, point_to_segment_distance, via_on_layer
     from kicad_parser import Segment, pad_is_plated_through, pour_zones
     from pcb_modification import AT_BOUND
-    key, count = lambda x, y: (round(x, 3), round(y, 3)), 0                                                 # noqa: E731
+    key, count, tracks, barrels = lambda x, y: (round(x, 3), round(y, 3)), 0, {}, {}                        # noqa: E731
     poured = {(z.net_id, z.layer) for z in pour_zones(pcb.zones)}
+    for its, of in ((pcb.segments, tracks), (pcb.vias, barrels)):
+        for it in its:
+            of.setdefault(it.net_id, []).append(it)
     for net_id in sorted(nets):
-        segs, vias, pads = [s for s in pcb.segments if s.net_id == net_id], [v for v in pcb.vias if v.net_id == net_id], pcb.pads_by_net.get(net_id, ())
-        was, its, done, whole = segs, list(segs), 0, None
+        segs, vias, pads = tracks.get(net_id, []), barrels.get(net_id, []), pcb.pads_by_net.get(net_id, ())
         todo = [s for s in segs if id(s) in free and not s.graphic and not getattr(s, 'arc', 0) and (net_id, s.layer) not in poured]
+        if not todo:
+            continue
+        its, vias_at, pads_at, done, whole = ByPlace(segs), ByPlace(vias), ByPlace(pads), 0, None
         while todo:
             s = todo.pop()
-            others = [o for o in its if o is not s and o.layer == s.layer]      # (a line the board draws with the net too)
             for e, far in (((s.start_x, s.start_y), (s.end_x, s.end_y)), ((s.end_x, s.end_y), (s.start_x, s.start_y))):
                 half, mm = s.width / 2, math.dist(e, far)
-                if mm < AT_BOUND or any(end_touches(point_to_segment_distance(*e, o.start_x, o.start_y, o.end_x, o.end_y), s.width, o.width) for o in others) \
-                        or any(end_touches(math.dist(e, (v.x, v.y)), s.width, v.size) and via_on_layer(v, s.layer) for v in vias) \
-                        or any((s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and end_touches(point_to_pad_distance(*e, q), s.width, 0.0) for q in pads):
+                # (a line the board draws with the net too)
+                if mm < AT_BOUND or any(o is not s and o.layer == s.layer and end_touches(point_to_segment_distance(*e, o.start_x, o.start_y, o.end_x, o.end_y), s.width, o.width)
+                                        for o in its.near(half, e)) \
+                        or any(end_touches(math.dist(e, (v.x, v.y)), s.width, v.size) and via_on_layer(v, s.layer) for v in vias_at.near(half, e)) \
+                        or any((s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and end_touches(point_to_pad_distance(*e, q), s.width, 0.0) for q in pads_at.near(half, e)):
                     continue
                 dx, dy = (far[0] - e[0]) / mm, (far[1] - e[1]) / mm
                 foot = lambda x, y: min(max((x - e[0]) * dx + (y - e[1]) * dy, 0.0), mm)                    # noqa: B023, E731
+                others = [o for o in its.near(half, e, far) if o is not s and o.layer == s.layer]
                 # (how far from the loose end the track meets each: beside a via's or a pad's middle, touching its copper)
-                at = [foot(v.x, v.y) for v in vias if via_on_layer(v, s.layer) and point_to_segment_distance(v.x, v.y, *e, *far) < v.size / 2 + half - 1e-3]
-                at += [t for t, q in ((foot(q.global_x, q.global_y), q) for q in pads if s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q))
+                at = [foot(v.x, v.y) for v in vias_at.near(half, e, far) if via_on_layer(v, s.layer) and point_to_segment_distance(v.x, v.y, *e, *far) < v.size / 2 + half - 1e-3]
+                at += [t for t, q in ((foot(q.global_x, q.global_y), q) for q in pads_at.near(half, e, far) if s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q))
                        if point_to_pad_distance(e[0] + dx * t, e[1] + dy * t, q) < half - 1e-3]
                 for o in others:
                     ox, oy = o.end_x - o.start_x, o.end_y - o.start_y
@@ -183,22 +204,23 @@ def cut_tails(pcb, nets, free):
                         continue
                 cut = (round(e[0] + dx * met, 6), round(e[1] + dy * met, 6))
                 new = [] if key(*cut) == key(*far) else [Segment(*far, *cut, s.width, s.layer, net_id)]
-                its = [o for o in its if o is not s] + new
+                its.drop(s)
                 for n in new:
+                    its.add(n)
                     free[id(n)] = n
                     todo.append(n)
                 if not new:                         # (what it hung on may end loose there now)
-                    todo += [o for o in its if id(o) in free and o.layer == s.layer and key(*far) in (key(o.start_x, o.start_y), key(o.end_x, o.end_y))
+                    todo += [o for o in its.near(0.0, far) if id(o) in free and o.layer == s.layer and key(*far) in (key(o.start_x, o.start_y), key(o.end_x, o.end_y))
                              and all(o is not t for t in todo)]
                 done += 1
                 break
         if done:
             grade = lambda ss: check_net_connectivity(net_id, ss, vias, pads, [], pcb_data=pcb)             # noqa: B023, E731
-            old, now = grade(was), grade(its)
+            old, now = grade(segs), grade(its.its)
             if len(now.get('disconnected_pads') or ()) > len(old.get('disconnected_pads') or ()) or (now.get('num_components') or 1) > (old.get('num_components') or 1):
                 continue
-            stay = {id(s) for s in its}
-            pcb.segments = [s for s in pcb.segments if s.net_id != net_id or id(s) in stay] + [s for s in its if all(s is not o for o in was)]
+            stay, had = {id(s) for s in its.its}, {id(s) for s in segs}
+            pcb.segments = [s for s in pcb.segments if s.net_id != net_id or id(s) in stay] + [s for s in its.its if id(s) not in had]
             pcb._foreign_seg_arr_cache = None
             count += done
     return count
@@ -290,7 +312,7 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None, settled
     from check_connected import check_net_connectivity
     from check_drc import point_depth_in_pad, point_to_pad_distance, segment_to_pad_copper_distance
     from clean_angles import ASIDE, clean_ways
-    from geometry_utils import point_to_segment_distance, segment_to_segment_distance_seg as segment_to_segment_distance, via_on_layer
+    from geometry_utils import ByPlace, point_to_segment_distance, segment_to_segment_distance_seg as segment_to_segment_distance, via_on_layer
     from kicad_parser import Segment, pad_has_copper, pad_is_plated_through
     from pcb_modification import AT_BOUND, MIDDLE_NEAR, as_it_stands, clears_in_place, track_clears_fn
     from pour_guard import PourSplitCheck
@@ -311,8 +333,8 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None, settled
             continue
         # (a piece that begins and ends in one micron is none, to all that reads tracks by their corners)
         its = [s for s in segs[net_id] if id(s) not in free or key(s.start_x, s.start_y) != key(s.end_x, s.end_y)]
-        at, own_vias = {}, vias.get(net_id, ())
-        pads = [q for q in pcb.pads_by_net.get(net_id, ()) if q.size_x and q.size_y and pad_has_copper(q)]
+        at, its_at, vias_at = {}, ByPlace(its), ByPlace(vias.get(net_id, ()))
+        pads_at = ByPlace(q for q in pcb.pads_by_net.get(net_id, ()) if q.size_x and q.size_y and pad_has_copper(q))
         on_layer = lambda q, layer: layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)       # noqa: E731
         for s in its:
             for q in {key(*e) for e in ends(s)}:
@@ -332,17 +354,17 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None, settled
 
         def in_via(s, e, rim=AT_BOUND):
             """[(how far off it, the middle)] of the vias in whose copper the end E of S stands, or no farther than RIM from it"""
-            return [(round(math.dist(e, (v.x, v.y)), 6), (v.x, v.y)) for v in own_vias if math.dist(e, (v.x, v.y)) <= v.size / 2 + rim and via_on_layer(v, s.layer)]
+            return [(round(math.dist(e, (v.x, v.y)), 6), (v.x, v.y)) for v in vias_at.near(s.width / 2, e) if math.dist(e, (v.x, v.y)) <= v.size / 2 + rim and via_on_layer(v, s.layer)]
 
         def in_pad(s, e):
             """[(how far outside of it, the middle)] of the pads whose copper the end E of S touches"""
-            on = [(-point_depth_in_pad(*e, q), (q.global_x, q.global_y), q) for q in pads if on_layer(q, s.layer)
+            on = [(-point_depth_in_pad(*e, q), (q.global_x, q.global_y), q) for q in pads_at.near(s.width / 2, e) if on_layer(q, s.layer)
                   and math.dist(e, (q.global_x, q.global_y)) < q.size_x + q.size_y + s.width]
             return [(round(out, 6), c) for out, c, q in on if out <= s.width / 2 + AT_BOUND and point_depth_in_pad(*c, q) > 0]
 
         def on_a_track(s, e):
             """[the other tracks of the net in whose copper the end E of S lies]"""
-            return [o for o in its if o is not s and o.layer == s.layer and not o.graphic
+            return [o for o in its_at.near(0.0, e) if o is not s and o.layer == s.layer and not o.graphic
                     and point_to_segment_distance(*e, o.start_x, o.start_y, o.end_x, o.end_y) <= o.width / 2 + AT_BOUND]
 
         def middle(s, e):
@@ -369,7 +391,7 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None, settled
 
         def led_in(s, e, c):
             """whether the corner E of S lies on a track's way to C, a via's middle, inside the via's copper"""
-            v = next(v for v in own_vias if (v.x, v.y) == c)
+            v = next(v for v in vias_at.near(0.0, c) if (v.x, v.y) == c)
             for s in at[s.layer, key(*e)]:
                 p, seen = e, []
                 while s is not None and all(s is not o for o in seen) and math.dist(beyond(s, p), c) <= v.size / 2 + AT_BOUND:
@@ -383,9 +405,10 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None, settled
         def still_touched(old, way):
             """whether all copper of the net that touches one of the tracks OLD touches the WAY that comes for them as well, no less near"""
             layer, half = old[0].layer, old[0].width / 2
-            for off, reach in [(lambda *l, v=v: point_to_segment_distance(v.x, v.y, *l), v.size / 2) for v in own_vias if via_on_layer(v, layer)] + [
-                    (lambda *l, q=q: segment_to_pad_copper_distance(*l, q), 0.0) for q in pads if on_layer(q, layer)] + [
-                    (lambda *l, o=o: segment_to_segment_distance(o, Segment(*l, 0.0, layer, net_id)), o.width / 2) for o in its if o.layer == layer and all(o is not t for t in old)]:
+            by = half, *(e for t in old for e in ends(t))
+            for off, reach in [(lambda *l, v=v: point_to_segment_distance(v.x, v.y, *l), v.size / 2) for v in vias_at.near(*by) if via_on_layer(v, layer)] + [
+                    (lambda *l, q=q: segment_to_pad_copper_distance(*l, q), 0.0) for q in pads_at.near(*by) if on_layer(q, layer)] + [
+                    (lambda *l, o=o: segment_to_segment_distance(o, Segment(*l, 0.0, layer, net_id)), o.width / 2) for o in its_at.near(*by) if o.layer == layer and all(o is not t for t in old)]:
                 was = min(off(*a, *b) for a, b in map(ends, old))
                 if was < half + reach - AT_BOUND and min(off(*a, *b) for a, b in zip(way, way[1:])) > max(was, 1e-3) + AT_BOUND:
                     return False
@@ -403,8 +426,8 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None, settled
                 if on > in_it and math.dist(foot, c) <= (near or KICAD_HAIR) and lies(way) and still_touched([s], way):
                     return [s], way
                 o = next(iter(before(s, e)[1:]), None)
-                if over and o is not None and may_go(o) and abs(o.width - s.width) < 1e-6 and not any(math.dist(far, (v.x, v.y)) < 1e-3 for v in own_vias) \
-                        and not any(on_layer(q, s.layer) and point_to_pad_distance(*far, q) <= s.width / 2 + AT_BOUND for q in pads):
+                if over and o is not None and may_go(o) and abs(o.width - s.width) < 1e-6 and not any(math.dist(far, (v.x, v.y)) < 1e-3 for v in vias_at.near(0.0, far)) \
+                        and not any(on_layer(q, s.layer) and point_to_pad_distance(*far, q) <= s.width / 2 + AT_BOUND for q in pads_at.near(s.width / 2, far)):
                     back = beyond(o, far)
                     ux, uy = _way(back, far)
                     den = dx * uy - dy * ux
@@ -446,7 +469,7 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None, settled
                     continue
                 taken += 1
                 for o in old:
-                    its = [t for t in its if t is not o]
+                    its_at.drop(o)
                     for q in {key(*p) for p in ends(o)}:
                         at[s.layer, q] = [t for t in at[s.layer, q] if t is not o]
                 come = tracks(way, s)
@@ -455,14 +478,15 @@ def to_middles(pcb, config, nets, free, least=0.0, over=True, laid=None, settled
                 pours.commit(net_id, old, come)
                 for t in come:
                     new.append(t)
-                    its.append(t)
+                    its_at.add(t)
                     free[id(t)] = t
                     for k in {key(*p) for p in ends(t)}:
                         at.setdefault((s.layer, k), []).append(t)
                     if old:
                         todo.append(t)              # (whose other end may be one too)
         if taken:
-            grade = lambda ss: check_net_connectivity(net_id, ss, own_vias, pcb.pads_by_net.get(net_id, []), [], pcb_data=pcb)  # noqa: E731
+            grade = lambda ss: check_net_connectivity(net_id, ss, vias.get(net_id, ()), pcb.pads_by_net.get(net_id, []), [], pcb_data=pcb)  # noqa: E731
+            its = its_at.its
             was, now = grade(segs[net_id]), grade(its)
             stay = {id(s) for s in its}
             if len(now.get('disconnected_pads') or ()) > len(was.get('disconnected_pads') or ()) or (now.get('num_components') or 1) > (was.get('num_components') or 1):
@@ -498,15 +522,16 @@ def rim_bits(pcb, nets, free, idle):
         vias.setdefault(v.net_id, []).append(v)
     for s in pcb.segments:
         lies.setdefault((s.net_id, s.layer), []).append(s)
+    vias, tracks, pads = _OfNet(vias), _OfNet(lies), _OfNet(pcb.pads_by_net)
     for s in pcb.segments:
         a, b, half = (s.start_x, s.start_y), (s.end_x, s.end_y), s.width / 2
         if s.net_id not in nets or id(s) not in free:
             continue
-        on = [v for v in vias.get(s.net_id, ()) if via_on_layer(v, s.layer) and min(math.dist(a, (v.x, v.y)), math.dist(b, (v.x, v.y))) <= v.size / 2 + half + AT_BOUND]
+        on = [v for v in vias[s.net_id].near(half, a, b) if via_on_layer(v, s.layer) and min(math.dist(a, (v.x, v.y)), math.dist(b, (v.x, v.y))) <= v.size / 2 + half + AT_BOUND]
         if len(on) == 1 and max(math.dist(p, (on[0].x, on[0].y)) for p in (a, b)) <= on[0].size / 2 + half + AT_BOUND and not any(
-                o is not s and apart(s, o) <= half + o.width / 2 + AT_BOUND for o in lies[s.net_id, s.layer]) and not any(
+                o is not s and apart(s, o) <= half + o.width / 2 + AT_BOUND for o in tracks[s.net_id, s.layer].near(half, a, b)) and not any(
                 (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)) and segment_to_pad_copper_distance(*a, *b, q) <= half + AT_BOUND
-                for q in pcb.pads_by_net.get(s.net_id, ())):
+                for q in pads[s.net_id].near(half, a, b)):
             _span, fixed, by = via_support_parts(on[0], [o for ss in (t for (n, _l), t in lies.items() if n == s.net_id) for o in ss if o is not s and id(o) not in gone],
                                                  pcb.pads_by_net.get(s.net_id, ()), [z for z in pcb.zones if z.net_id == s.net_id], pcb.board_info.copper_layers)
             (gone if len({*fixed, *by.values()}) > 1 else idle).add(id(s))
@@ -522,6 +547,7 @@ def crumbs(pcb, nets, free, settled=None):
     from check_drc import point_depth_in_pad
     from kicad_parser import pad_has_copper, pad_is_plated_through
     from clean_angles import ASIDE
+    from geometry_utils import ByPlace
     from pcb_modification import AT_BOUND, as_it_stands, pieces_to_middles
     gone, tracks, barrels = set(), {}, {}
     for s in pcb.segments:
@@ -534,13 +560,15 @@ def crumbs(pcb, nets, free, settled=None):
         if settled is not None and as_it_stands(settled, net_id, segs, vias, [id(s) in free for s in segs]):
             continue
         pads = [q for q in pcb.pads_by_net.get(net_id, ()) if q.size_x and q.size_y and pad_has_copper(q)]
+        pads_at = ByPlace(pads)
         # (what lies in a pad is no farther from its middle than the pad is long and wide)
-        within = [(q.global_x, q.global_y, q.size_x + q.size_y, q) for q in pads]
+        within = lambda s, q: max(abs(s.start_x - q.global_x), abs(s.start_y - q.global_y)) <= q.size_x + q.size_y   # noqa: E731
         while True:
             lead = pieces_to_middles(segs, vias, pads, pcb.board_info.copper_layers, ASIDE)
             its = {id(s) for i, s in enumerate(segs) if id(s) in free and i not in lead and any(
-                -r <= s.start_x - x <= r and -r <= s.start_y - y <= r and (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q))
-                and min(point_depth_in_pad(s.start_x, s.start_y, q), point_depth_in_pad(s.end_x, s.end_y, q)) >= s.width / 4 - AT_BOUND for x, y, r, q in within)}
+                within(s, q) and (s.layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q))
+                and min(point_depth_in_pad(s.start_x, s.start_y, q), point_depth_in_pad(s.end_x, s.end_y, q)) >= s.width / 4 - AT_BOUND
+                for q in pads_at.near(0.0, (s.start_x, s.start_y)))}
             if not its:
                 break
             gone |= its
@@ -575,24 +603,26 @@ def own_ways(pcb, free):
                 at.setdefault((s.net_id, s.layer, q), []).append(s)
     for v in pcb.vias:
         vias.setdefault(v.net_id, []).append(v)
-    pads = {n: [q for q in pcb.pads_by_net.get(n, ()) if q.size_x and q.size_y and pad_has_copper(q)] for n in nets}
+    pads = _OfNet({n: [q for q in pcb.pads_by_net.get(n, ()) if q.size_x and q.size_y and pad_has_copper(q)] for n in nets})
+    tracks, vias = _OfNet(tracks), _OfNet(vias)
     side = lambda q, layer: layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)              # noqa: E731
 
     def on_from(s, e, but=None):
         its = [o for o in at.get((s.net_id, s.layer, key(e)), ()) if o is not s]
         if len(its) != 1 or id(its[0]) not in free or its[0].graphic or getattr(its[0], 'arc', 0) or abs(its[0].width - s.width) > 1e-6:
             return None
-        if any(math.dist(e, (v.x, v.y)) <= v.size / 2 + s.width / 2 and via_on_layer(v, s.layer) for v in vias.get(s.net_id, ())) or any(
-                q is not but and side(q, s.layer) and point_to_pad_distance(*e, q) <= s.width / 2 for q in pads[s.net_id]):
+        if any(math.dist(e, (v.x, v.y)) <= v.size / 2 + s.width / 2 and via_on_layer(v, s.layer) for v in vias[s.net_id].near(s.width / 2, e)) or any(
+                q is not but and side(q, s.layer) and point_to_pad_distance(*e, q) <= s.width / 2 for q in pads[s.net_id].near(s.width / 2, e)):
             return None
         return its[0]
 
     def holds(old, new, but=()):
         net_id, layer, half = old[0].net_id, old[0].layer, old[0].width / 2
         joined = lambda *ps: any(point_to_pad_distance(*p, q) <= 0 for p in ps for q in but)                # noqa: E731
-        for off, reach in [(lambda *l, v=v: point_to_segment_distance(v.x, v.y, *l), v.size / 2) for v in vias.get(net_id, ()) if via_on_layer(v, layer) and not joined((v.x, v.y))] + [
-                (lambda *l, q=q: segment_to_pad_copper_distance(*l, q), 0.0) for q in pads[net_id] if side(q, layer)] + [
-                (lambda *l, o=o: segment_to_segment_distance_seg(o, Segment(*l, 0.0, layer, net_id)), o.width / 2) for o in tracks[net_id, layer]
+        by = half, *(e for s in old for e in ends(s))
+        for off, reach in [(lambda *l, v=v: point_to_segment_distance(v.x, v.y, *l), v.size / 2) for v in vias[net_id].near(*by) if via_on_layer(v, layer) and not joined((v.x, v.y))] + [
+                (lambda *l, q=q: segment_to_pad_copper_distance(*l, q), 0.0) for q in pads[net_id].near(*by) if side(q, layer)] + [
+                (lambda *l, o=o: segment_to_segment_distance_seg(o, Segment(*l, 0.0, layer, net_id)), o.width / 2) for o in tracks[net_id, layer].near(*by)
                 if all(o is not s for s in old) and not joined(*ends(o))]:
             was, now = (min(off(*a, *b) for s in ss for a, b in (ends(s),)) for ss in (old, new))
             if was < reach + half - AT_BOUND and now > max(was, 1e-3) + AT_BOUND:
@@ -607,10 +637,11 @@ def own_ways(pcb, free):
                     at[net_id, layer, e] = [o for o in at.get((net_id, layer, e), ()) if o is not t] + [t] * comes
                 if comes:
                     t.locked, free[id(t)] = old[0].locked, t
+                    tracks[net_id, layer].add(t)
                 else:
                     free.pop(id(t), None)
-        tracks[net_id, layer], pcb.segments = ([o for o in ss if all(o is not t for t in old)] + new for ss in (tracks[net_id, layer], pcb.segments))
-        pcb._foreign_seg_arr_cache = None
+                    tracks[net_id, layer].drop(t)
+        pcb.segments, pcb._foreign_seg_arr_cache = [o for o in pcb.segments if all(o is not t for t in old)] + new, None
     return key, ends, on_from, holds, put
 
 
@@ -901,6 +932,7 @@ def cut_corners(pcb, config, free, pairs=(), apart=None):
     for v in pcb.vias:
         vias.setdefault(v.net_id, []).append(v)
     pads = {n: [q for q in pcb.pads_by_net.get(n, ()) if q.size_x and q.size_y and pad_has_copper(q)] for n in nets}
+    vias_at, pads_at, tracks = _OfNet(vias), _OfNet(pads), _OfNet(tracks)
     side = lambda q, layer: layer in q.layers or '*.Cu' in q.layers or pad_is_plated_through(q)              # noqa: E731
     lies = {}
     for (n, layer, q), its in at.items():
@@ -916,8 +948,8 @@ def cut_corners(pcb, config, free, pairs=(), apart=None):
 
     def stands_at(net_id, layer, p):
         """whether a via or a pad of the net stands at the point P"""
-        return any(math.dist(p, (v.x, v.y)) <= v.size / 2 and via_on_layer(v, layer) for v in vias.get(net_id, ())) \
-            or any(side(q, layer) and point_to_pad_distance(*p, q) <= AT_BOUND for q in pads[net_id])
+        return any(math.dist(p, (v.x, v.y)) <= v.size / 2 and via_on_layer(v, layer) for v in vias_at[net_id].near(0.0, p)) \
+            or any(side(q, layer) and point_to_pad_distance(*p, q) <= AT_BOUND for q in pads_at[net_id].near(0.0, p))
 
     def goes_on(net_id, layer, s, far, way):
         """whether the leg S may go altogether, the cut beginning at its far end FAR in the direction WAY: in a pad or a via, or where the one track there goes on so"""
@@ -941,9 +973,10 @@ def cut_corners(pcb, config, free, pairs=(), apart=None):
     def holds(net_id, its, pieces, new):
         """whether all copper of the net that touches one of the PIECES that go, one of each of the tracks ITS, touches one of the tracks NEW as well, no less near"""
         layer, line = its[0].layer, [((*a, *b), s.width / 2) for (a, b), s in zip(pieces, its)]
-        for off, reach in [(lambda *l, v=v: point_to_segment_distance(v.x, v.y, *l), v.size / 2) for v in vias.get(net_id, ()) if via_on_layer(v, layer)] + [
-                (lambda *l, q=q: segment_to_pad_copper_distance(*l, q), 0.0) for q in pads[net_id] if side(q, layer)] + [
-                (lambda *l, o=o: segment_to_segment_distance_seg(o, Segment(*l, 0.0, layer, net_id)), o.width / 2) for o in tracks[net_id, layer]
+        by = max(s.width for s in its) / 2, *(p for piece in pieces for p in piece)
+        for off, reach in [(lambda *l, v=v: point_to_segment_distance(v.x, v.y, *l), v.size / 2) for v in vias_at[net_id].near(*by) if via_on_layer(v, layer)] + [
+                (lambda *l, q=q: segment_to_pad_copper_distance(*l, q), 0.0) for q in pads_at[net_id].near(*by) if side(q, layer)] + [
+                (lambda *l, o=o: segment_to_segment_distance_seg(o, Segment(*l, 0.0, layer, net_id)), o.width / 2) for o in tracks[net_id, layer].near(*by)
                 if all(o is not s for s in its)]:
             was, now = (min(off(*l) - half for l, half in ls) for ls in (line, [((*a, *b), s.width / 2) for s in new for a, b in (ends(s),)]))
             if was < reach - AT_BOUND and now > max(was, 1e-3 - line[0][1]) + AT_BOUND:
@@ -958,16 +991,16 @@ def cut_corners(pcb, config, free, pairs=(), apart=None):
             for s in ss:
                 for e in {key(e) for e in ends(s)}:
                     at[net_id, layer, e] = [o for o in at.get((net_id, layer, e), ()) if o is not s] + [s] * on
+                (tracks[net_id, layer].add if on else tracks[net_id, layer].drop)(s)
                 if on:
                     free[id(s)] = s
         if net_id in mm:
             mm[net_id] += sum(math.dist(*ends(s)) for s in new) - sum(math.dist(*ends(s)) for s in its)
-        tracks[net_id, layer], pcb.segments = ([s for s in ss if all(s is not o for o in its)] + new for ss in (tracks[net_id, layer], pcb.segments))
-        pcb._foreign_seg_arr_cache = None
+        pcb.segments, pcb._foreign_seg_arr_cache = [s for s in pcb.segments if all(s is not o for o in its)] + new, None
 
     def beside_it(net_id, layer, lines):
         """how near the partner of the net runs to the track along one of the LINES, middle to middle, None where it runs beside none"""
-        off = min((segment_to_segment_distance_seg(o, Segment(*a, *b, 0.0, layer, net_id)) for o in tracks.get((mate.get(net_id), layer), ()) for a, b in lines), default=BESIDE)
+        off = min((segment_to_segment_distance_seg(o, Segment(*a, *b, 0.0, layer, net_id)) for a, b in lines for o in tracks[mate.get(net_id), layer].near(BESIDE, a, b)), default=BESIDE)
         return off if off < BESIDE else None
 
     def cut(k, m, along=False):

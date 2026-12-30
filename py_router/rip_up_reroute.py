@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from kicad_parser import PCBData
 # E3: the one guarded squared-distance kernel (length_sq < 1e-10 degenerate guard).
-from geometry_utils import point_to_segment_dist_sq as _pt_seg_dist_sq
+from geometry_utils import BoxIndex as _BoxIndex, point_to_segment_dist_sq as _pt_seg_dist_sq
 from routing_config import GridRouteConfig, DiffPairNet
 from pcb_modification import add_route_to_pcb_data, copper_geometry, remove_route_from_pcb_data
 from obstacle_costs import compute_track_proximity_for_net, compute_ripped_route_costs
@@ -348,52 +348,6 @@ def _record_ripped_ghost(result, net_ids, config, layer_map,
             ripped_route_layer_costs[rid] = layer_costs
             if ripped_route_via_positions is not None:
                 ripped_route_via_positions[rid] = via_positions
-
-
-class _BoxIndex:
-    """A uniform-cell index of axis-aligned boxes, each grown by `reach`.
-
-    `near(box)` returns, in insertion order, the indices of every added box
-    whose grown box overlaps `box` (and possibly a few more that only share a
-    cell). Two items whose gap exceeds the grown box's reach are never
-    returned, so a caller testing `dist < thr` with `thr <= reach + half size`
-    (the half size already in the added box) loses no pair. A small slack
-    keeps rounding at a cell edge on the returned side."""
-
-    __slots__ = ('reach', 'cell', 'cells', 'n')
-
-    def __init__(self, reach: float):
-        self.reach = reach + 1e-6
-        self.cell = max(1.0, 4.0 * reach)
-        self.cells: Dict[Tuple[int, int], List[int]] = {}
-        self.n = 0
-
-    def add(self, x0: float, y0: float, x1: float, y1: float) -> None:
-        r, c = self.reach, self.cell
-        cells = self.cells
-        idx = self.n
-        for cx in range(int((x0 - r) // c), int((x1 + r) // c) + 1):
-            for cy in range(int((y0 - r) // c), int((y1 + r) // c) + 1):
-                lst = cells.get((cx, cy))
-                if lst is None:
-                    cells[(cx, cy)] = [idx]
-                else:
-                    lst.append(idx)
-        self.n = idx + 1
-
-    def near(self, x0: float, y0: float, x1: float, y1: float) -> List[int]:
-        c, cells = self.cell, self.cells
-        cx0, cx1 = int(x0 // c), int(x1 // c)
-        cy0, cy1 = int(y0 // c), int(y1 // c)
-        if cx0 == cx1 and cy0 == cy1:
-            return cells.get((cx0, cy0), ())
-        out = set()
-        for cx in range(cx0, cx1 + 1):
-            for cy in range(cy0, cy1 + 1):
-                lst = cells.get((cx, cy))
-                if lst:
-                    out.update(lst)
-        return sorted(out)
 
 
 def _saved_route_collides(saved_result: dict, pcb_data: PCBData,
