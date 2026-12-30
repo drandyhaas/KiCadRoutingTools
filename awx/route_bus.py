@@ -4988,6 +4988,7 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     base = os.path.join(work, 'base.kicad_pcb')
     with open(base, 'w', encoding='utf-8') as f:
         f.write(txt)
+    del txt
     import fanout_from_plan as fp
     fp.copy_pro(board, base)
     # (THE CAPTURE, ENDS_CAPTURE: what the group's search reads of the bus -- its nets' pads, its frame -- written from the
@@ -8029,8 +8030,9 @@ def _pour_pieces(pcb, nid, view, step, rung):
                     ra, rb_ = root(a), root(b)
                     if ra != rb_:
                         parent[max(ra, rb_)] = min(ra, rb_)
-    roots = np.array([root(a) for a in range(n0 + 1)])
-    labs = [roots[lab_] for lab_ in labs]
+    roots = np.array([root(a) for a in range(n0 + 1)], dtype=np.min_scalar_type(n0))
+    for i, lab_ in enumerate(labs):
+        labs[i] = roots[lab_]
     edge = np.zeros((h, w), dtype=bool)
     edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
     main = {int(r_) for lab_, f_ in zip(labs, fills) for r_ in np.unique(lab_[edge & f_]) if r_}
@@ -8188,18 +8190,18 @@ def plane_balls_of(pcb, refs, bus):
 
 def pour_cut(pcb, balls, view, step, rung):
     """{'REF.PAD': (net id, piece)} the plane balls of `balls` ({net id: [pad]}, plane_balls_of') that stand on a piece
-    of their net's pour other than its MAIN piece on `pcb` (_pour_pieces, over `view` at `step`), and the pieces read
-    {net id: _pour_pieces'}: ({...}, {...})"""
+    of their net's pour other than its MAIN piece on `pcb` (_pour_pieces, over `view` at `step`), and the pieces of the
+    nets of those {net id: _pour_pieces'}: ({...}, {...})"""
     out, got = {}, {}
     for nid, ps in balls.items():
         pc = _pour_pieces(pcb, nid, view, step, rung)
         if pc is None:
             continue
-        got[nid] = pc
         for p in ps:
             r_ = _piece_of(pc, p, view, step)
             if r_ and r_ not in pc['main']:
                 out[f'{p.component_ref}.{p.pad_number}'] = (nid, r_)
+                got[nid] = pc
     return out, got
 
 
