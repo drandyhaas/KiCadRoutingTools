@@ -94,7 +94,7 @@ wait = SRC[SRC.index('def wait_for('):SRC.index('def joint_pins(')]
 check('5. every wait of the negotiation sleeps JOINT_POLL', len(re.findall(r'  wait_for\(', body)) == 10
       and 'time.sleep(JOINT_POLL)' in wait and 'time.sleep(' not in body, re.findall(r'time\.sleep\([^)]*\)', body))
 import whole_route  # noqa: E402
-check('5. ...half a second', whole_route.JOINT_POLL == 0.5, whole_route.JOINT_POLL)
+check('5. ...a twentieth of a second', whole_route.JOINT_POLL == 0.05, whole_route.JOINT_POLL)
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

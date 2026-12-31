@@ -2653,7 +2653,7 @@ def with_ends(bench, nets, dest, lanes):
 
 
 JOINT_WAIT = 4 * 3600          # (JOINT_DIR) seconds a bus waits for the round's other buses at most
-JOINT_POLL = 0.5               # (JOINT_DIR) seconds between a waiting bus's looks at what it waits for
+JOINT_POLL = 0.05              # (JOINT_DIR) seconds between a waiting bus's looks at what it waits for: a look asks whether a file is there
 LOOP_END = 10 ** 6              # (joint_pos) a loop's position once it has ended: past every re-solve of it
 
 
