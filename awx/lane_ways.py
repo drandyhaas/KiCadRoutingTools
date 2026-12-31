@@ -468,17 +468,25 @@ def through_box(U, V, b, e=1e-6):
 
 def _through_box(U, V, b, e):
     x0, y0, x1, y1 = b
-    d = V[None] - U[:, None]
-    t0, t1, miss = np.zeros(d.shape[:2]), np.ones(d.shape[:2]), np.zeros(d.shape[:2], bool)
-    for ax, lo, hi in ((0, x0 + e, x1 - e), (1, y0 + e, y1 - e)):
-        c, dd = np.broadcast_to(U[:, None, ax], miss.shape), d[..., ax]
+    sides, out = ((0, x0 + e, x1 - e), (1, y0 + e, y1 - e)), np.zeros((len(U), len(V)), bool)
+    # (with both its ends on one side of the box it passes none of its points: of the corners round a board's parts most)
+    aside = np.zeros_like(out)
+    for ax, *q in sides:
+        lo, hi = sorted(q)              # (a box thinner than 2 e has them the other way round)
+        aside |= (U[:, None, ax] <= lo) & (V[None, :, ax] <= lo) | (U[:, None, ax] >= hi) & (V[None, :, ax] >= hi)
+    i, j = np.nonzero(~aside)
+    t0, t1, miss = np.zeros(len(i)), np.ones(len(i)), np.zeros(len(i), bool)
+    for ax, lo, hi in sides:
+        c = U[i, ax]
+        dd = V[j, ax] - c
         flat = np.abs(dd) < 1e-12
         miss |= flat & ~((c > lo) & (c < hi))
         with np.errstate(divide='ignore', invalid='ignore'):
             ta, tb = (lo - c) / dd, (hi - c) / dd
         t0 = np.where(flat, t0, np.maximum(t0, np.minimum(ta, tb)))
         t1 = np.where(flat, t1, np.minimum(t1, np.maximum(ta, tb)))
-    return ~miss & (t1 - t0 > 1e-9)
+    out[i, j] = ~miss & (t1 - t0 > 1e-9)
+    return out
 
 
 class Between:

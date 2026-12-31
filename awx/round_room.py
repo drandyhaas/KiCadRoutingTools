@@ -39,14 +39,29 @@ class Outline:
         return np.concatenate([self._off(q[i:i + some]) for i in range(0, max(1, len(q)), some)])
 
     def _off(self, q):
-        w = q[:, None] - self.a
-        t = np.clip((w * self.d).sum(2) / np.maximum((self.d ** 2).sum(1), 1e-18), 0.0, 1.0)
-        far = np.sqrt(((w - t[..., None] * self.d) ** 2).sum(2).min(1))
-        # (inside: an odd number of edges cross the way out to the right, the holes' with them)
-        up = (w[..., 1] < 0) != (w[..., 1] - self.d[:, 1] < 0)
+        if not len(q):
+            return np.zeros(0)
+        lo, hi = q.min(0), q.max(0)
+        # (the points lie within r of their middle: an edge 2 r farther off that than the nearest is no point's nearest)
+        r, near = math.hypot(*(hi - lo)) / 2, self._to((lo + hi)[None] / 2, self.a, self.d)[0]
+        k = near <= near.min() + 2 * r + 1e-6
+        far = self._to(q, self.a[k], self.d[k]).min(1)
+        # (inside: an odd number of edges cross the way out to the right, the holes' with them. None does that lies wholly above the points or below)
+        y = self.a[:, 1], self.a[:, 1] + self.d[:, 1]
+        k = (np.minimum(*y) <= hi[1] + 1e-6) & (np.maximum(*y) >= lo[1] - 1e-6)
+        d = self.d[k]
+        w = q[:, None] - self.a[k]
+        up = (w[..., 1] < 0) != (w[..., 1] - d[:, 1] < 0)
         with np.errstate(divide='ignore', invalid='ignore'):
-            right = w[..., 0] < w[..., 1] * self.d[:, 0] / self.d[:, 1]
+            right = w[..., 0] < w[..., 1] * d[:, 0] / d[:, 1]
         return np.where((up & right).sum(1) % 2 == 1, -far, far)
+
+    @staticmethod
+    def _to(q, a, d):
+        """[point, edge]: how far each of the points q stands off each edge from a along d"""
+        w = q[:, None] - a
+        t = np.clip((w * d).sum(2) / np.maximum((d ** 2).sum(1), 1e-18), 0.0, 1.0)
+        return np.sqrt(((w - t[..., None] * d) ** 2).sum(2))
 
 
 def _via(x, y, size, on, net=0):
