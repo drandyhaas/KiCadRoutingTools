@@ -267,7 +267,36 @@ def test_b_mask_keeps_b_cu_only():
     assert len(got) == 1 and got[0]['layers'] == {'B.Cu'}, got
 
 
+def test_a_board_parsed_again_has_it_from_the_last_reading():
+    """The same file and parts: not read again, each board with its own; a part
+    moved, a pad on another net, a changed file or project: read anew."""
+    import mask_artwork as ma
+    read, real, tmp = [], ma._read_mask, tempfile.mkdtemp(prefix='mask_again_')
+    ma._read_mask = lambda pcb: (read.append(1), real(pcb))[1]
+    path = os.path.join(tmp, 'b.kicad_pcb')
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(_board(LOGO))
+        ma._READ.clear()
+        first = ma.board_mask_artwork(parse_kicad_pcb(path))
+        assert first and len(read) == 1
+        first[0]['layers'] = 'spoilt'                   # (what a caller does with its own)
+        again = parse_kicad_pcb(path)
+        assert ma.board_mask_artwork(again) == real(parse_kicad_pcb(path))[0] and len(read) == 1
+        assert repr(ma.board_drawn_openings(again)) == repr(real(parse_kicad_pcb(path))[1]) and len(read) == 1
+        for n, change in enumerate((lambda b: setattr(b.footprints['G1'], 'x', 21.0), lambda b: setattr(b.footprints['A1'].pads[0], 'net_id', 2),
+                                    lambda b: open(path[:-len('.kicad_pcb')] + '.kicad_pro', 'w').write('{}')), 2):
+            pcb = parse_kicad_pcb(path)
+            change(pcb)
+            got = ma.board_mask_artwork(pcb)
+            assert len(read) == n and got == real(pcb)[0], n
+    finally:
+        ma._read_mask = real
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == '__main__':
+    test_a_board_parsed_again_has_it_from_the_last_reading()
     test_unrelated_long_pad_keeps_the_keepout()
     test_broad_opening_touching_a_pad_keeps_the_rest()
     test_pad_own_opening_is_exempt()

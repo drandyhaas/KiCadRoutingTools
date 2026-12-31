@@ -71,8 +71,11 @@ get what a library draws round its pads that way (`reach_as_drawn`). The bridges
 (copper_keepout_gate) read the rule areas only, and the GUI reads the artwork
 from the saved board file.
 """
+import collections
+import hashlib
 import math
 import os
+import pickle
 import re
 from dataclasses import dataclass
 from functools import partial
@@ -376,33 +379,67 @@ def board_mask_artwork(pcb_data) -> List[dict]:
     (pcb_data.source_path) the first time a router asks and kept on
     board_info.mask_artwork (None = not read yet), so a parse that never
     routes pays nothing. Footprint artwork takes the footprint's pose from
-    pcb_data, so a part moved in memory carries its artwork along."""
-    from kicad_parser import release_text_caches, text_to_read
+    pcb_data, so a part moved in memory carries its artwork along.
+    A board parsed again has it from the last reading of the same in this
+    process (`_READ`): each stage of a bus parses the board for its plan."""
     bi = pcb_data.board_info
     if getattr(bi, 'mask_artwork', None) is None:
-        path, drawn, art = getattr(pcb_data, 'source_path', '') or '', [], []
-        if path and os.path.isfile(path):
-            drawn = list(_drawings(text_to_read(path), getattr(pcb_data, 'footprints', None)))
-            release_text_caches()                # (they held the board's text for the rest of the run, as after a parse)
-        bare = list(_pads_without_copper(pcb_data))
-        opened = _openings([*drawn, *bare], pcb_data)
-        # (a pad of mask alone is closed to others where a net's pad stands in it, a jumper's bridge, a thermal pad's window.
-        # Alone it is a probe's spot on the one track that passes there)
-        windows = [(o.shape, o.layer[0] + '.Mask') for o in opened if o.kind == 'pad' and o.nets]
-        # (a hole's opening is no artwork: copper keeps out of it as out of a pad's, by the project's distance alone)
-        rings = [d for d in bare if d[2] != 'pad']
-        # (KiCad's check gives a drawn shape the board's mask margin, as it does a pad, and compares to the last nanometre)
-        margin, to_copper = (max(0.0, getattr(bi, k, 0.0) or 0.0) for k in ('pad_to_mask_clearance', 'mask_to_copper_clearance'))
-        for those, clearance in ((drawn, max(MASK_REGISTRATION, margin + to_copper + 2e-3)), (windows, max(MASK_REGISTRATION, to_copper + 2e-3)),
-                                 (rings, to_copper)):
-            if those:
-                art += _keepouts(
-                    those, getattr(pcb_data, 'footprints', None),
-                    [s for s in getattr(pcb_data, 'segments', ()) or ()
-                     if getattr(s, 'graphic', False) and getattr(s, 'graphic_ring', None)],
-                    {getattr(z, 'net_id', 0) for z in getattr(pcb_data, 'zones', ()) or ()}, clearance)
-        bi.mask_artwork, bi.mask_drawn = art, opened
+        key = _hangs_on(pcb_data)
+        if key is None:
+            bi.mask_artwork, bi.mask_drawn = _read_mask(pcb_data)
+            return bi.mask_artwork
+        if key not in _READ:
+            _READ[key] = pickle.dumps(_read_mask(pcb_data), pickle.HIGHEST_PROTOCOL)
+            while len(_READ) > 4:
+                _READ.popitem(last=False)
+        bi.mask_artwork, bi.mask_drawn = pickle.loads(_READ[key])
     return bi.mask_artwork
+
+
+_READ = collections.OrderedDict()               # {_hangs_on: what _read_mask gave}, the last few
+
+
+def _hangs_on(pcb_data) -> Optional[bytes]:
+    """The digest of all that a reading of the mask takes: the file and those beside it, the parts as they stand with their nets, the
+    filled copper drawn, the nets of the zones, the board's margins and layers. None for a board that cannot be written down."""
+    from kicad_parser import board_key
+    path = getattr(pcb_data, 'source_path', '') or ''
+    board = {k: v for k, v in vars(pcb_data.board_info).items() if k not in ('mask_artwork', 'mask_drawn')}
+    drawn = [s for s in getattr(pcb_data, 'segments', ()) or () if getattr(s, 'graphic', False) and getattr(s, 'graphic_ring', None)]
+    nets = [getattr(z, 'net_id', 0) for z in getattr(pcb_data, 'zones', ()) or ()]
+    asked = board_key(path) if path else None, getattr(pcb_data, 'footprints', None), drawn, nets, board
+    try:
+        return hashlib.sha1(pickle.dumps(asked, pickle.HIGHEST_PROTOCOL)).digest()
+    except (pickle.PicklingError, TypeError, AttributeError):
+        return None
+
+
+def _read_mask(pcb_data) -> Tuple[List[dict], List['DrawnOpening']]:
+    """(board_mask_artwork's keep-outs, the openings one by one), read from the board's file."""
+    from kicad_parser import release_text_caches, text_to_read
+    bi = pcb_data.board_info
+    path, drawn, art = getattr(pcb_data, 'source_path', '') or '', [], []
+    if path and os.path.isfile(path):
+        drawn = list(_drawings(text_to_read(path), getattr(pcb_data, 'footprints', None)))
+        release_text_caches()                # (they held the board's text for the rest of the run, as after a parse)
+    bare = list(_pads_without_copper(pcb_data))
+    opened = _openings([*drawn, *bare], pcb_data)
+    # (a pad of mask alone is closed to others where a net's pad stands in it, a jumper's bridge, a thermal pad's window.
+    # Alone it is a probe's spot on the one track that passes there)
+    windows = [(o.shape, o.layer[0] + '.Mask') for o in opened if o.kind == 'pad' and o.nets]
+    # (a hole's opening is no artwork: copper keeps out of it as out of a pad's, by the project's distance alone)
+    rings = [d for d in bare if d[2] != 'pad']
+    # (KiCad's check gives a drawn shape the board's mask margin, as it does a pad, and compares to the last nanometre)
+    margin, to_copper = (max(0.0, getattr(bi, k, 0.0) or 0.0) for k in ('pad_to_mask_clearance', 'mask_to_copper_clearance'))
+    for those, clearance in ((drawn, max(MASK_REGISTRATION, margin + to_copper + 2e-3)), (windows, max(MASK_REGISTRATION, to_copper + 2e-3)),
+                             (rings, to_copper)):
+        if those:
+            art += _keepouts(
+                those, getattr(pcb_data, 'footprints', None),
+                [s for s in getattr(pcb_data, 'segments', ()) or ()
+                 if getattr(s, 'graphic', False) and getattr(s, 'graphic_ring', None)],
+                {getattr(z, 'net_id', 0) for z in getattr(pcb_data, 'zones', ()) or ()}, clearance)
+    return art, opened
 
 
 def _pads_without_copper(pcb_data):
