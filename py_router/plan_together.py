@@ -2519,20 +2519,25 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     if path:
                         stamp(s, +1)
 
-    def foes_of(s):
-        """the routes standing whose ground the route of `s`, just laid, stands on, or that stand on its"""
-        on = shared(s)
-        b, m, tiny, k = s['box'], int(AT[-1].r_vv / h) + int(AT[-1].r_vs / h) + 2, s.get('tiny') or (), LV[s['nid']]
+    def beside(a, b):
+        """whether routes that lie in the boxes `a` and `b` may stand on one another's ground"""
+        m = int(AT[-1].r_vv / h) + int(AT[-1].r_vs / h) + 2
+        return a[0] <= b[2] + m and b[0] <= a[2] + m and a[1] <= b[3] + m and b[1] <= a[3] + m
+
+    def foes_of(s, told=None):
+        """the routes standing whose ground the route of `s`, just laid, stands on, or that stand on its. `told`: {a route's id: its `shared`}, where that is known"""
+        asked = shared if told is None else lambda o: told[id(o)]
+        on = asked(s)
+        tiny, k = s.get('tiny') or (), LV[s['nid']]
         cells = np.asarray([u for u in on if not isinstance(u, tuple)], dtype=np.int64)
         at, at_s = (np.asarray([u[1] for u in on if isinstance(u, tuple) and (u[1] in tiny) == k_], dtype=np.int64) for k_ in (False, True))
         out = []
         for o in starts:
-            if o is s or o['nid'] == s['nid'] or not o['path'] or o['box'][0] > b[2] + m or b[0] > o['box'][2] + m \
-                    or o['box'][1] > b[3] + m or b[1] > o['box'][3] + m:
+            if o is s or o['nid'] == s['nid'] or not o['path'] or not beside(o['box'], s['box']):
                 continue
             its = o['on'][k]                       # (its ground for a net of the clearance s keeps)
             if among(cells, its['stamp']).any() or any(among(at, its[k_]).any() for k_ in ('vstamp', 'tn')) \
-                    or any(among(at_s, its[k_]).any() for k_ in ('vstamp_s', 'tn_s')) or shared(o):
+                    or any(among(at_s, its[k_]).any() for k_ in ('vstamp_s', 'tn_s')) or asked(o):
                 out.append(o)
         return out
 
@@ -2572,13 +2577,27 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             if s['path']:
                 stamp(s, -1)
                 s['path'], s['full'] = None, False
+        # (what a route shares changes only beside the one just taken up, `up`: those there are asked anew, and those beside whoever's
+        # answer is another now for how many foes they have)
+        told, many, up, gone = {}, {}, None, None
         while True:
-            on = [(yields(s), len(foes_of(s)), s) for s in starts if s['path'] and shared(s)]
+            news = [gone] if up else []
+            for s in starts:
+                if s['path'] and (up is None or beside(s['box'], gone)):
+                    on = shared(s)
+                    if told.get(id(s)) != on:
+                        told[id(s)] = on
+                        news.append(s['box'])
+            for s in starts:
+                if s['path'] and told[id(s)] and any(beside(s['box'], b) for b in news):
+                    many[id(s)] = len(foes_of(s, told))
+            on = [(yields(s), many[id(s)], s) for s in starts if s['path'] and told[id(s)]]
             if not on:
                 break
-            _y, _n, s = max(on, key=lambda t: (t[0], t[1], len(t[2]['path'])))
-            take_up(s)
-            q.append(s)
+            _y, _n, up = max(on, key=lambda t: (t[0], t[1], len(t[2]['path'])))
+            gone = up['box']
+            take_up(up)
+            q.append(up)
         qs = [collections.deque(s for s in q if yields(s) == r) for r in (False, True)]
         out = {id(s) for s in q}                 # (who waits, or is left: a tree that does may still stand in part)
         left = [s for s in starts if s.get('waits') and id(s) not in out]
