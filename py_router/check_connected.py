@@ -93,6 +93,31 @@ def points_in_polygon_mask(xs, ys, polygon):
     return inside
 
 
+def cells_in_polygon_mask(xs, ys, polygon):
+    """points_in_polygon_mask of a raster's cells, at the columns `xs` (rising) and the rows `ys`: [row, column]. A
+    row's cells have one y: an edge crosses the row at one x, by the same division, and turns every cell west of it
+    over -- so each edge is asked once a row, not once a cell (a pour's outline of thousands of corners over a raster
+    of a million cells was a minute of a bus step)."""
+    import numpy as np
+    xs, ys = np.asarray(xs, dtype=np.float64), np.asarray(ys, dtype=np.float64)
+    n, w = len(polygon), len(xs)
+    inside = np.zeros((len(ys), w), dtype=bool)
+    if n < 3 or not inside.size:
+        return inside
+    P = np.asarray(polygon, dtype=np.float64)
+    xi, yi = P[:, 0], P[:, 1]
+    xj, yj = np.roll(xi, 1), np.roll(yi, 1)
+    # Chunk the (rows x vertices) broadcast to bound temporaries.
+    _B = max(1, 4_000_000 // max(n, w))
+    for s in range(0, len(ys), _B):
+        py = ys[s:s + _B]
+        row, e = np.nonzero((yi > py[:, None]) != (yj > py[:, None]))
+        xint = (xj - xi)[e] * (py[row] - yi[e]) / (yj - yi)[e] + xi[e]
+        turned = np.bincount(row * (w + 1) + np.searchsorted(xs, xint), minlength=len(py) * (w + 1)).reshape(-1, w + 1)
+        inside[s:s + _B] = turned[:, :0:-1].cumsum(axis=1)[:, ::-1] & 1
+    return inside
+
+
 def matches_any_pattern(name: str, patterns: List[str]) -> bool:
     """Check if a net name matches any of the given patterns (fnmatch style)."""
     for pattern in patterns:

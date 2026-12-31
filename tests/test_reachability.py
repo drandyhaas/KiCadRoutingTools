@@ -312,6 +312,42 @@ def test_the_cli_never_exits_CAGED_for_something_it_could_not_resolve():
     print('  PASS: every unresolvable argument exits 2, naming what it was')
 
 
+def test_the_cells_in_an_outline_row_by_row_are_the_points_in_it():
+    """cells_in_polygon_mask is points_in_polygon_mask of a raster's cells: outlines that cross themselves, corners and
+    edges on the cells' own rows and columns, none at all."""
+    import numpy as np
+    from check_connected import cells_in_polygon_mask, points_in_polygon_mask
+    rng, some = np.random.default_rng(5), 0
+    for turn in range(120):
+        xs, ys = np.arange(rng.integers(1, 60)) * 0.1 - 1.0, np.arange(rng.integers(1, 50)) * 0.1 - 2.0
+        poly = rng.uniform(-3, 5, (rng.integers(0, 40), 2))
+        poly = np.round(poly, 1) if turn % 2 else poly                     # (on the cells)
+        want = points_in_polygon_mask(np.tile(xs, len(ys)), np.repeat(ys, len(xs)), poly.tolist())
+        assert np.array_equal(cells_in_polygon_mask(xs, ys, poly.tolist()), np.reshape(want, (len(ys), len(xs)))), turn
+        some += 0 < want.sum() < want.size
+    assert some > 40, some
+    print("  PASS: 120 outlines, the same cells")
+
+
+def test_a_field_asked_only_so_far_and_of_items_gathered_once_is_the_field():
+    """slack_field's `upto`: exact as far as it is asked, no less than that beyond; `items`: the same field."""
+    import numpy as np
+    from placement.reachability import field_items, slack_field
+    rng = np.random.default_rng(9)
+    pads = {f'P{i}': [_Pad(*rng.uniform(0, 6, 2), *rng.uniform(0.1, 0.6, 2), int(rng.integers(1, 4)))] for i in range(40)}
+    pcb = _Pcb(pads, {1: 'A', 2: 'B', 3: 'C'})
+    pcb.segments = [type('S', (), dict(start_x=a, start_y=b, end_x=c, end_y=d, width=0.1, layer='F.Cu', net_id=1 + i % 3, uuid=''))()
+                    for i, (a, b, c, d) in enumerate(rng.uniform(0, 6, (25, 4)))]
+    for view, step in (((0.5, 0.5, 5.0, 4.0), 0.025), ((2.0, 1.0, 2.6, 4.9), 0.01)):
+        s, own, D = slack_field(pcb, 1, 'F.Cu', view, 0.1, None, step)
+        for upto in (0.06, 0.2, 1.5):
+            s2, own2, D2 = slack_field(pcb, 1, 'F.Cu', view, 0.1, None, step, upto=upto, items=field_items(pcb))
+            assert np.array_equal(own, own2)
+            assert np.array_equal(D[D <= upto], D2[D <= upto]) and (D2[D > upto] > upto).all(), (step, upto)
+            assert np.array_equal(s >= 2 * upto, s2 >= 2 * upto), (step, upto)
+    print("  PASS: the same field as far as it was asked")
+
+
 if __name__ == '__main__':
     for fn in (test_a_dotted_pad_number_resolves_against_the_board,
                test_an_unresolvable_pad_raises_rather_than_naming_a_verdict,
@@ -328,7 +364,9 @@ if __name__ == '__main__':
                test_clearance_is_part_of_the_verdict_not_a_detail,
                test_wide_open_is_reported_as_bounded_by_the_view,
                test_the_pad_being_already_connected_is_not_a_verdict,
-               test_a_seed_off_the_net_is_an_error_not_a_guess):
+               test_a_seed_off_the_net_is_an_error_not_a_guess,
+               test_the_cells_in_an_outline_row_by_row_are_the_points_in_it,
+               test_a_field_asked_only_so_far_and_of_items_gathered_once_is_the_field):
         print(fn.__name__)
         fn()
     print("\nALL PASS")

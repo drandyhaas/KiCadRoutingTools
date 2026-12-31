@@ -5966,7 +5966,7 @@ def _pour_reach(pcb, pad, fixed, rung, polys, way=False):
     from kicad_parser import is_immutable_copper
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.reachability import slack_field
+    from placement.reachability import field_items, slack_field
     track, via, clearance = rung
     g = CAGE_VIEW
     xs = [pad.global_x] + [q[0] for _L, P in polys for q in P]
@@ -5978,9 +5978,9 @@ def _pour_reach(pcb, pad, fixed, rung, polys, way=False):
     # (A WAY THE ROUTE STEP'S GRID TAKES: a cell's room a track and two cells more, a via's site a cell more -- a gap
     # read open to the hundredth of a millimetre was a capacitor's one way to its island, and the route step's own tap
     # on its grid found it closed, at every rung, and the net shipped open)
-    labs, via_ok, nlab = [], None, 0
+    labs, via_ok, nlab, items = [], None, 0, field_items(walls)
     for L in layers:
-        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step)
+        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step, upto=max(track, via) / 2.0 + step, items=items)
         lab, n = ndimage.label(s >= track + 2 * step)
         labs.append(np.where(lab > 0, lab + nlab, 0))
         nlab += n
@@ -7429,14 +7429,14 @@ def _site_room(walls, pad, rung, view):
     from scipy import ndimage
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.reachability import slack_field
+    from placement.reachability import field_items, slack_field
     track, via, clearance = rung
     step = CAGE_STEP
     layers = list(walls.board_info.copper_layers)
     home = next((L for L in layers if L in pad.layers), layers[0])
-    free, via_ok = None, None
+    free, via_ok, items = None, None, field_items(walls)
     for L in [home] + [L for L in layers if L != home]:
-        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step)
+        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step, upto=max(track, via) / 2.0 + step, items=items)
         # (a cell to spare, as _caged asks: the site is one a via is then laid at)
         free = s >= track + 2 * step if free is None else free
         via_ok = (D >= via / 2.0 + step) if via_ok is None else via_ok & (D >= via / 2.0 + step)
@@ -7621,14 +7621,14 @@ def _way_reached(walls, pad, rung, view, band):
     from scipy import ndimage
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.reachability import slack_field
+    from placement.reachability import field_items, slack_field
     track, via, clearance = rung
     step = CAGE_STEP
     layers = list(walls.board_info.copper_layers)
     home = next((L for L in layers if L in pad.layers), layers[0])
-    free, via_ok = None, None
+    free, via_ok, items = None, None, field_items(walls)
     for L in [home] + [L for L in layers if L != home]:
-        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step)
+        s, _o, D = slack_field(walls, pad.net_id, L, view, clearance, None, step, upto=max(track, via) / 2.0 + step, items=items)
         free = s >= track + 2 * step if free is None else free
         via_ok = (D >= via / 2.0 + step) if via_ok is None else via_ok & (D >= via / 2.0 + step)
     h, w = free.shape
@@ -7809,7 +7809,7 @@ def ball_channel(pcb, pad, fixed, rung, soft, far=None, spare=None):
     from kicad_parser import is_immutable_copper
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.reachability import slack_field
+    from placement.reachability import field_items, slack_field
     track, via, clearance = rung
     if far:
         part_ = pcb.footprints[pad.component_ref].pads
@@ -7835,12 +7835,13 @@ def ball_channel(pcb, pad, fixed, rung, soft, far=None, spare=None):
     home = next((L for L in layers if L in pad.layers), layers[0])
     layers = [home] + [L for L in layers if L != home]
     spare_ = step if spare is None else spare
-    need = track / 2.0 + spare_
+    need, vneed = track / 2.0 + spare_, via / 2.0 + spare_
     ok, price, own, room, hroom = [], [], [], [], []
+    fields = [(w_, field_items(w_)) for w_ in (hard, lanes)]
     for L in layers:
-        _s, o, D = slack_field(walls, nid, L, view, clearance, None, step)
-        Dh = slack_field(hard, nid, L, view, clearance, None, step)[2]
-        Dl = slack_field(lanes, nid, L, view, clearance, None, step)[2]
+        # (the room as laid: the less of what the standing copper leaves and what the lanes do)
+        (_s, oh, Dh), (_s, ol, Dl) = (slack_field(w_, nid, L, view, clearance, None, step, upto=max(need, vneed), items=i_) for w_, i_ in fields)
+        o, D = oh | ol, np.minimum(Dh, Dl)
         ok.append(((Dh >= track / 2.0) | o) & (Dl > -0.5))      # (slack_field's own mark of a cell on copper: -1)
         price.append(np.where(o, 0.01, 1.0 + CHANNEL_SHORT * np.clip((need - D) / (need + clearance), 0.0, 1.0)))
         own.append(o)
@@ -7862,7 +7863,6 @@ def ball_channel(pcb, pad, fixed, rung, soft, far=None, spare=None):
     # (a site the lanes crowd is one as a cell of track is: taken, dearer by what the lanes leave it short of -- as
     # they leave a track short over a via's width -- and the lanes it is short of are asked to part round it. Taken
     # only where room was, a ball beside its own via site took a way 4 mm long between the lanes instead)
-    vneed = via / 2.0 + spare_
     via_ok = tap_ & np.logical_and.reduce([Dh >= vneed for Dh in hroom])
     vroom = np.minimum.reduce(room)
     via_hop = CHANNEL_VIA + CHANNEL_SHORT * via * np.clip((vneed - vroom) / (vneed + clearance), 0.0, 1.0)
@@ -8070,7 +8070,7 @@ def _pour_pieces(pcb, nid, view, step, rung):
     from kicad_parser import pour_zones, pad_is_plated_through
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.reachability import slack_field, _region, _capsule, _rect
+    from placement.reachability import field_items, slack_field, _region, _capsule, _rect
     layers = list(pcb.board_info.copper_layers)
     pours = [z for z in pour_zones(pcb.zones or ()) if z.layer in layers and len(z.polygon) >= 3]
     mine = [z for z in pours if z.net_id == nid]
@@ -8079,12 +8079,12 @@ def _pour_pieces(pcb, nid, view, step, rung):
     w = int(math.ceil((view[2] - view[0]) / step))
     h = int(math.ceil((view[3] - view[1]) / step))
     width = max([z.min_thickness or 0.0 for z in mine]) or rung[0]
-    labs, fills, n0 = [], [], 0
+    labs, fills, n0, items = [], [], 0, field_items(pcb)
     for L in layers:
         zs = [z for z in mine if z.layer == L]
         if zs:
             cl = max([z.clearance or 0.0 for z in zs] + [rung[2]])
-            _s, own, D = slack_field(pcb, nid, L, view, cl, None, step)
+            _s, own, D = slack_field(pcb, nid, L, view, cl, None, step, upto=width / 2.0, items=items)
             inside = np.zeros((h, w), dtype=bool)
             for z in zs:
                 _region(inside, z.polygon, z.holes, view, step)
@@ -8128,7 +8128,10 @@ def _pour_pieces(pcb, nid, view, step, rung):
                     ra, rb_ = root(a), root(b)
                     if ra != rb_:
                         parent[max(ra, rb_)] = min(ra, rb_)
-    roots = np.array([root(a) for a in range(n0 + 1)], dtype=np.min_scalar_type(n0))
+    roots = parent
+    while (parent[roots] != roots).any():           # (each label's root)
+        roots = parent[roots]
+    roots = roots.astype(np.min_scalar_type(n0))
     for i, lab_ in enumerate(labs):
         labs[i] = roots[lab_]
     edge = np.zeros((h, w), dtype=bool)
@@ -8179,12 +8182,12 @@ def _pieces_with_way(pcb, nid, pc, view, step, rung, fixed):
     from kicad_parser import is_immutable_copper
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.reachability import slack_field
+    from placement.reachability import field_items, slack_field
     track, via, clearance = rung
     walls = _walls(_cropped_box(pcb, view), fixed, nid, is_immutable_copper)
-    labs, Ds, n0 = [], [], 0
+    labs, Ds, n0, items = [], [], 0, field_items(walls)
     for li, L in enumerate(pc['layers']):
-        _s, o, D = slack_field(walls, nid, L, view, clearance, None, step)
+        _s, o, D = slack_field(walls, nid, L, view, clearance, None, step, upto=max(track, via) / 2.0, items=items)
         lab, n = ndimage.label((D >= track / 2.0) | o | (pc['lab'][li] > 0))
         lab[lab > 0] += n0
         n0 += n
@@ -8380,7 +8383,7 @@ def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None, refs=None, straig
     from kicad_parser import is_immutable_copper
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.reachability import slack_field
+    from placement.reachability import field_items, slack_field
     track, _via, clearance = rung
     view0, step = _pour_view(pcb, bus, [pad.component_ref] if refs is None else refs)
     if view0 is None:
@@ -8411,10 +8414,10 @@ def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None, refs=None, straig
     layers = [pc['layers'][li] for li in poured]
     need = width / 2.0 + (step if spare is None else spare)
     ok, price, own, room, start, tgt = [], [], [], [], [], []
+    fields = [(w_, field_items(w_)) for w_ in (hard, lanes)]
     for li, L in zip(poured, layers):
-        _s, o, D = slack_field(walls, nid, L, view, clearance, None, step)
-        Dh = slack_field(hard, nid, L, view, clearance, None, step)[2]
-        Dl = slack_field(lanes, nid, L, view, clearance, None, step)[2]
+        (_s, oh, Dh), (_s, ol, Dl) = (slack_field(w_, nid, L, view, clearance, None, step, upto=need, items=i_) for w_, i_ in fields)
+        o, D = oh | ol, np.minimum(Dh, Dl)
         h, w = o.shape
         lab = pc['lab'][li][j0:j0 + h, i0:i0 + w]
         if lab.shape != o.shape:

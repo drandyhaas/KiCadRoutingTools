@@ -77,14 +77,15 @@ def _net_rooms(walls, pcb, nid, home, layers, view, rung, step):
     import route_bus as rb
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
-    from placement.reachability import slack_field
+    from placement.reachability import field_items, slack_field
     track, via, clearance = rung
-    s, own, D = slack_field(walls, nid, home, view, clearance, None, step)
+    items = field_items(walls)
+    s, own, D = slack_field(walls, nid, home, view, clearance, None, step, upto=max(track, via) / 2.0, items=items)
     free = s >= track - EPS
     via_ok = D >= via / 2.0 - EPS
     for L in layers:
         if L != home:
-            _s, _o, D2 = slack_field(walls, nid, L, view, clearance, None, step)
+            _s, _o, D2 = slack_field(walls, nid, L, view, clearance, None, step, upto=via / 2.0, items=items)
             via_ok &= D2 >= via / 2.0 - EPS
     h, w = free.shape
     via_ok &= rb._tap_cells(view, w, h, step)

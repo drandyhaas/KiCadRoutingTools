@@ -110,6 +110,11 @@ def _require_scipy():
 # rasterisation
 # --------------------------------------------------------------------------
 
+def _centres(gx0, gx1, gy0, gy1, view, step):
+    """The centres of the cells gx0 .. gx1 - 1, gy0 .. gy1 - 1: their x as a row, their y as a column"""
+    return (view[0] + (np.arange(gx0, gx1) + 0.5) * step)[None], (view[1] + (np.arange(gy0, gy1) + 0.5) * step)[:, None]
+
+
 def _capsule(occ, x0, y0, x1, y1, r, view, step):
     """Stamp a thick line segment (track, or via as a zero-length one)."""
     vx0, vy0 = view[0], view[1]
@@ -120,9 +125,7 @@ def _capsule(occ, x0, y0, x1, y1, r, view, step):
     gy1 = min(h, int((max(y0, y1) + r - vy0) / step) + 2)
     if gx0 >= gx1 or gy0 >= gy1:
         return
-    ys, xs = np.mgrid[gy0:gy1, gx0:gx1]
-    px = vx0 + (xs + 0.5) * step
-    py = vy0 + (ys + 0.5) * step
+    px, py = _centres(gx0, gx1, gy0, gy1, view, step)
     dx, dy = x1 - x0, y1 - y0
     L2 = dx * dx + dy * dy
     if L2 < 1e-12:
@@ -144,9 +147,8 @@ def _rect(occ, cx, cy, sx, sy, view, step, rot_deg=0.0):
     gy1 = min(h, int((cy + reach - vy0) / step) + 2)
     if gx0 >= gx1 or gy0 >= gy1:
         return
-    ys, xs = np.mgrid[gy0:gy1, gx0:gx1]
-    px = vx0 + (xs + 0.5) * step - cx
-    py = vy0 + (ys + 0.5) * step - cy
+    px, py = _centres(gx0, gx1, gy0, gy1, view, step)
+    px, py = px - cx, py - cy
     if abs(rot_deg) > 1e-9:
         th = math.radians(-rot_deg)
         px, py = (px * math.cos(th) - py * math.sin(th),
@@ -157,7 +159,7 @@ def _rect(occ, cx, cy, sx, sy, view, step, rot_deg=0.0):
 def _region(occ, polygon, holes, view, step):
     """Stamp a polygon MINUS its holes (a rule-area keep-out, #1031), with
     check_connected's even-odd point-in-polygon on the cell centres."""
-    from check_connected import points_in_polygon_mask
+    from check_connected import cells_in_polygon_mask
     vx0, vy0 = view[0], view[1]
     h, w = occ.shape
     xs_ = [p[0] for p in polygon]
@@ -168,14 +170,13 @@ def _region(occ, polygon, holes, view, step):
     gy1 = min(h, int((max(ys_) - vy0) / step) + 2)
     if gx0 >= gx1 or gy0 >= gy1:
         return
-    ys, xs = np.mgrid[gy0:gy1, gx0:gx1]
-    px = (vx0 + (xs + 0.5) * step).ravel()
-    py = (vy0 + (ys + 0.5) * step).ravel()
-    m = points_in_polygon_mask(px, py, polygon)
+    px, py = _centres(gx0, gx1, gy0, gy1, view, step)
+    px, py = px[0], py[:, 0]
+    m = cells_in_polygon_mask(px, py, polygon)
     for hole in holes or ():
         if len(hole) >= 3 and m.any():
-            m &= ~points_in_polygon_mask(px, py, hole)
-    occ[gy0:gy1, gx0:gx1] |= m.reshape(ys.shape)
+            m &= ~cells_in_polygon_mask(px, py, hole)
+    occ[gy0:gy1, gx0:gx1] |= m
 
 
 def rule_area_keepouts(pcb, layer):
@@ -283,10 +284,49 @@ class PairPricing:
                            seg.layer)
 
 
+def _near_cells(occ, reach):
+    """The squared distance, in cells, from each cell to the nearest one of `occ`: scipy's exact transform where that
+    is `reach` cells or fewer, more than reach * reach everywhere else. (Along the columns first, then the least over
+    the columns within reach: a third of the exact transform's work at the few cells a via's room is.)"""
+    h, w = occ.shape
+    row = np.arange(h, dtype=np.int32)[:, None]
+    last = np.where(occ, row, np.int32(-reach - 1))
+    np.maximum.accumulate(last, axis=0, out=last)
+    next_ = np.where(occ, row, np.int32(h + reach))[::-1]
+    np.minimum.accumulate(next_, axis=0, out=next_)
+    up = np.minimum(np.minimum(row - last, next_[::-1] - row), reach + 1).astype(np.uint16)
+    up *= up
+    out, t = up.copy(), np.empty_like(up)
+    for k in range(1, min(reach, w - 1) + 1):
+        for near, far in ((slice(None, -k), slice(k, None)), (slice(k, None), slice(None, -k))):
+            np.add(up[:, far], k * k, out=t[:, near])
+            np.minimum(out[:, near], t[:, near], out=out[:, near])
+    return out
+
+
+def field_items(pcb):
+    """What slack_field draws of `pcb`, its tracks, vias and pads, each kind with the boxes its items stand in: given to
+    it (`items`) by a caller that asks about one board layer after layer, it looks at what stands in the view alone.
+    Good for as long as nothing of the board moves or is laid."""
+    pads = [p for fp in pcb.footprints.values() for p in fp.pads]
+    out = []
+    for its, ends in ((pcb.segments, lambda s: (s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2.0)),
+                      (pcb.vias, lambda v: (v.x, v.y, v.x, v.y, v.size / 2.0)),
+                      (pads, lambda p: (p.global_x, p.global_y, p.global_x, p.global_y, math.hypot(p.size_x, p.size_y) / 2.0))):
+        x0, y0, x1, y1, r = np.array([ends(o) for o in its], dtype=np.float64).reshape(-1, 5).T
+        # (a hole without copper is drawn wherever it is: a pad's box does not hold a hole that stands off it)
+        r = np.where([getattr(o, 'pad_type', '') == 'np_thru_hole' for o in its], np.inf, r + 1e-6) if its is pads else r + 1e-6
+        out.append((list(its), np.minimum(x0, x1) - r, np.minimum(y0, y1) - r, np.maximum(x0, x1) + r, np.maximum(y0, y1) + r))
+    return out
+
+
 def slack_field(pcb, target_net_id, layer, view, base_clearance,
                 net_clearances=None, step=0.01, edge_clearance=None,
-                pricing=None):
+                pricing=None, upto=None, items=None):
     """(slack, own, D) for one layer.
+
+    `upto` (mm): the most room the caller asks of a cell. A cell with more
+    reads as open, whatever it has: only the cells near copper are measured.
 
     `pricing` (a `PairPricing` for the routed net, #1625) prices each
     foreign track, via and pad at the clearance the PAIR gets -- the routed
@@ -311,13 +351,18 @@ def slack_field(pcb, target_net_id, layer, view, base_clearance,
     nc = dict(net_clearances or {})
 
     def grid_at(c):
-        return per_class.setdefault(round(float(c), 4),
-                                    np.zeros((h, w), dtype=bool))
+        c = round(float(c), 4)
+        if c not in per_class:          # (an empty raster made for every item was a third of a field's time)
+            per_class[c] = np.zeros((h, w), dtype=bool)
+        return per_class[c]
 
     def grid_for(net_id):
         return grid_at(nc.get(net_id, base_clearance))
 
-    for s in pcb.segments:
+    segs, vias, pads = ([its[i] for i in np.flatnonzero((x0 <= view[2]) & (x1 >= view[0]) & (y0 <= view[3]) & (y1 >= view[1]))]
+                        for its, x0, y0, x1, y1 in items) if items is not None else \
+        (pcb.segments, pcb.vias, (p for fp in pcb.footprints.values() for p in fp.pads))
+    for s in segs:
         if s.layer != layer:
             continue
         g = (own if s.net_id == target_net_id else
@@ -325,34 +370,32 @@ def slack_field(pcb, target_net_id, layer, view, base_clearance,
              grid_for(s.net_id))
         _capsule(g, s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2.0,
                  view, step)
-    for v in pcb.vias:                            # a via blocks every layer
+    for v in vias:                                # a via blocks every layer
         g = (own if v.net_id == target_net_id else
              grid_at(pricing.via(v, layer)) if pricing is not None else
              grid_for(v.net_id))
         _capsule(g, v.x, v.y, v.x, v.y, v.size / 2.0, view, step)
-    for fp in pcb.footprints.values():
-        for p in fp.pads:
-            if getattr(p, 'pad_type', '') == 'np_thru_hole':
-                # NPTH has no copper: only its hole matters (#1402: an
-                # obstacle at the base clearance, on every layer).
-                if (p.drill or 0) > 0:
-                    from kicad_parser import pad_drill_capsule
-                    p1, p2, r = pad_drill_capsule(p)
-                    _capsule(grid_for(None), p1[0], p1[1], p2[0], p2[1], r,
-                             view, step)
-                continue
-            if not pad_on_layer(p, layer):
-                continue
-            g = (own if p.net_id == target_net_id else
-                 grid_at(pricing.pad(p, layer)) if pricing is not None else
-                 grid_for(p.net_id))
-            _rect(g, p.global_x, p.global_y, p.size_x, p.size_y, view, step,
-                  getattr(p, 'rect_rotation', 0.0) or 0.0)
+    for p in pads:
+        if getattr(p, 'pad_type', '') == 'np_thru_hole':
+            # NPTH has no copper: only its hole matters (#1402: an
+            # obstacle at the base clearance, on every layer).
+            if (p.drill or 0) > 0:
+                from kicad_parser import pad_drill_capsule
+                p1, p2, r = pad_drill_capsule(p)
+                _capsule(grid_for(None), p1[0], p1[1], p2[0], p2[1], r,
+                         view, step)
+            continue
+        if not pad_on_layer(p, layer):
+            continue
+        g = (own if p.net_id == target_net_id else
+             grid_at(pricing.pad(p, layer)) if pricing is not None else
+             grid_for(p.net_id))
+        _rect(g, p.global_x, p.global_y, p.size_x, p.size_y, view, step,
+              getattr(p, 'rect_rotation', 0.0) or 0.0)
     # #1402: the outline, cutouts and slots, at the copper-to-edge floor. A
     # line drawn at least one cell thick cannot be stepped across.
     if edge_clearance is not None and edge_clearance > 0:
-        eg = per_class.setdefault(round(float(edge_clearance), 4),
-                                  np.zeros((h, w), dtype=bool))
+        eg = grid_at(edge_clearance)
         for (ax, ay), (bx, by) in outline_edges(pcb):
             if (max(ax, bx) < view[0] - edge_clearance
                     or min(ax, bx) > view[2] + edge_clearance
@@ -374,7 +417,14 @@ def slack_field(pcb, target_net_id, layer, view, base_clearance,
     for c, occ in per_class.items():
         if not occ.any():
             continue
-        D = np.minimum(D, ndimage.distance_transform_edt(~occ) * step - c)
+        reach = None if upto is None else int(math.ceil((upto + c) / step))
+        if reach is None or reach > 40:
+            D = np.minimum(D, ndimage.distance_transform_edt(~occ) * step - c)
+            continue
+        near = _near_cells(occ, reach)
+        room = np.sqrt(np.arange(int(near.max()) + 1, dtype=np.float64)) * step - c
+        room[reach * reach + 1:] = np.inf
+        D = np.minimum(D, room[near])
     D[np.isinf(D)] = _open_room(view)
     D = np.minimum(D, _open_room(view))
     for occ in per_class.values():
