@@ -155,8 +155,8 @@ def hand_on_best(boards, verified, asked, audit, exact, takes,
                  on_table=True):
     """Put the best of `boards` -- the LapBoards of a reconciliation, the one
     before its first lap first, the latest last -- on the table. Returns
-    (that LapBoard, its audit record or None, [each board's key as far as it
-    was graded]).
+    (that LapBoard, its audit record or None, [each board's key, None for one
+    that has a pour open by the model and was not graded in full]).
 
     The fill model cannot settle every pour. `verified` are the pours KiCad
     verified whole before the laps, `asked` the ones it left open; a pour the
@@ -194,7 +194,7 @@ def hand_on_best(boards, verified, asked, audit, exact, takes,
         g = b.graded(kicad)
         b.open_nets = [n for n, e in g.items() if not e[0]]
         return (2 * refused + (not takes(g)),) + b.key(g)
-    keys = [key(b, whole) for b in boards]
+    keys, full = [key(b, whole) for b in boards], set()
 
     def better(i, j):
         return (keys[i], -i) < (keys[j], -j)
@@ -217,6 +217,7 @@ def hand_on_best(boards, verified, asked, audit, exact, takes,
             kicad.update(exact(sorted(asked)))
         keys[i] = key(boards[i], kicad,
                       recs.get(i, {}).get('verdict') == 'refused')
+        full.add(i)
         left.remove(i)
         best = i if best is None or better(i, best) else best
         if not left or not any(keys[best][:2]):
@@ -230,5 +231,8 @@ def hand_on_best(boards, verified, asked, audit, exact, takes,
         recs[best].update(verdict='kept', why='a lap swapped pads, and no '
                           'board from before a swap is put back')
     refused = [r for r in recs.values() if r['verdict'] == 'refused']
+    # (a lap that was not weighed has a key with every pour asked taken as
+    # whole: 0 open, where the model may have one open)
+    told = lambda i: i in full or all(boards[i].grades.get(n, (True,))[0] for n in whole)       # noqa: E731
     return (boards[best], recs.get(best) or (refused or [None])[0],
-            [k[1:] for k in keys])
+            [k[1:] if told(i) else None for i, k in enumerate(keys)])

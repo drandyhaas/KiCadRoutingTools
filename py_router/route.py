@@ -10986,8 +10986,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _at = _laps.index(_lap)
             print("  Reconciliation boards (open nets, joins missing, vias, "
                   "track mm): " + "; ".join(
-                      f"{'before' if _i == 0 else f'lap {_i}'} {_k[0]}, {_k[1]}, "
-                      f"{_k[3]}, {_k[4]:g}" for _i, _k in enumerate(_lap_keys)))
+                      f"{'before' if _i == 0 else f'lap {_i}'} " + (
+                          f"{_k[0]}, {_k[1]}, {_k[3]}, {_k[4]:g}" if _k else
+                          "not graded, at best no better")
+                      for _i, _k in enumerate(_lap_keys)))
             print(f"  Reconciliation hands on the board "
                   + (f"of lap {_at}" if _at else "from before its laps")
                   + (" (the last)" if _lap is _laps[-1] else ""))

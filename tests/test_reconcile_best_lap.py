@@ -323,6 +323,7 @@ def pick(boards, verified=(), asked=(), refuse=(), cut=None, exact=None,
         lambda names: {n: e for n, e in (exact or {}).get(on[-1], {}).items()
                        if n in names}, takes)
     assert on[-1] == was.index(got), 'the board handed on is on the table'
+    pick.keys = keys
     return was.index(got), audited, on[1:]
 
 
@@ -364,6 +365,10 @@ def t_order():
           pick([Stub(vias=1), Stub({'S1': 1}, vias=2)], asked=('P2',),
                exact={0: {'P2': (False, 3, 2)}, 1: {'P2': (True, 0, 0)}})[0]
           == 1)
+    pick([Stub(one), Stub({'P2': 1}, vias=2), Stub()], asked=('P2',))
+    check('a lap that was not weighed and has a pour open has no number of '
+          'open nets told of it: all pours asked are taken as whole till then',
+          [k and k[0] for k in pick.keys] == [1, None, 0], str(pick.keys))
     check('no board from before a pad swap goes on',
           pick([Stub(pad_nets='ab'), Stub(two, pad_nets='ba'),
                 Stub({'S1': 1, 'S2': 1, 'S3': 1}, pad_nets='ba')])[0] == 1)
