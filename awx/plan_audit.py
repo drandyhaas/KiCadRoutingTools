@@ -857,15 +857,24 @@ def _inside(P, poly):
     return ins
 
 
-def keepout_dist(P, poly, holes=()):
-    """each point's signed distance to a keep-out area (its polygon less its holes): negative inside"""
+def keepout_dist(P, poly, holes=(), upto=math.inf):
+    """each point's signed distance to a keep-out area (its polygon less its holes): negative inside. One past `upto` is said only to be: a point farther than that
+    from the area's box is measured against none of its edges (a board's artwork is thousands of them, and most lanes pass none of it)"""
     rings = [poly] + list(holes)
+    out, near = np.full(len(P), np.inf), np.ones(len(P), bool)
+    if upto < math.inf:
+        at = np.concatenate([np.asarray(r, float).reshape(-1, 2) for r in rings])
+        near = ((P >= at.min(0) - upto - 1e-6) & (P <= at.max(0) + upto + 1e-6)).all(1)
+        if not near.any():
+            return out
+    P = P[near]
     segs = [(np.array(a), np.array(b), 0) for r in rings for a, b in zip(r, np.roll(r, -1, axis=0))]
     d = _dist_to_segs(P, segs, 0)
     ins = _inside(P, poly)
     for h in holes:
         ins &= ~_inside(P, h)
-    return np.where(ins, -d, d)
+    out[near] = np.where(ins, -d, d)
+    return out
 
 
 def check_static(ctx, corridors, only=None):

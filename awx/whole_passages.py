@@ -6,6 +6,7 @@ A COLUMN is a line square to a frame's spine at s (whole_frame: the trunk and ea
 there (whole_frame.lane_room). A lane's REFERENCE route (references: the frame's taut path, a ring lane's carried to its handoff and round its ring) says
 which run it crosses the column in."""
 import collections
+import functools
 import math
 
 import numpy as np
@@ -57,9 +58,14 @@ ROUND = (math.sqrt(2) - 1) / (math.sqrt(2) + 1)       # the widest round place i
 def shape_parts(g, room):
     """the shape `g` in the parts whose boxes leave its notches and hollows open: whole, where its box adds no round place of radius
     `room`, nor one wider than the corners of a round shape its size; else cut in two, straight across, at the corner of it that leaves
-    the parts' boxes the least to cover, and each part the same"""
+    the parts' boxes the least to cover, and each part the same. (A bus's stages ask the same areas of the board again and again: worked out once)"""
+    return list(_shape_parts(g.wkb, room))
+
+
+@functools.lru_cache(maxsize=4096)
+def _shape_parts(wkb, room):
     from shapely.geometry import box as _box
-    out, todo = [], [g]
+    out, todo = [], [shapely.from_wkb(wkb)]
     while todo:
         q = todo.pop()
         x0, y0, x1, y1 = b = q.bounds

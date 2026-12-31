@@ -795,7 +795,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
                     continue
                 ra_ = _refa[n_]
                 # (at the area's own clearance -- mask artwork: the mask's registration, no copper clearance --, as the router stamps it and the audit measures it)
-                us_ = ra_[_paa.keepout_dist(ra_[:, 1:3], pa_, ha_) <= TRK / 2 + (CLR if ck_ is None else ck_) + ctx.cfg.grid_step / 2, 0]
+                bar_ = TRK / 2 + (CLR if ck_ is None else ck_) + ctx.cfg.grid_step / 2
+                us_ = ra_[_paa.keepout_dist(ra_[:, 1:3], pa_, ha_, bar_) <= bar_, 0]
                 if len(us_):
                     _under.append({'lane': n_, 'island': f'keepout K{i_}', 'layer': blk_[0], 'box': list(ba_),
                                    'blocked': blk_, 'firm': True, 'span': [float(us_.min()), float(us_.max())]})
@@ -1192,7 +1193,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
                 ra_ = _refa.get(n, ())
                 if not len(ra_):
                     continue
-                near_k = _paa.keepout_dist(ra_[:, 1:3], pa_, ha_) < VIA / 2 + (CLR if ck_ is None else ck_) + off_[n] + PITCH
+                bar_ = VIA / 2 + (CLR if ck_ is None else ck_) + off_[n] + PITCH
+                near_k = _paa.keepout_dist(ra_[:, 1:3], pa_, ha_, bar_) < bar_
                 us_ = sorted(float(u_) for u_ in ra_[near_k, 0] if entry[n] <= u_ <= end[n])
                 VCUTS += [{'lane': n, 'u': (a_ + b_) / 2, 'w': (b_ - a_) / 2 + G} for a_, b_ in blocked_spans(us_, G)]
     if len(VCUTS) > NVC4:

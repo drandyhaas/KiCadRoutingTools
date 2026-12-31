@@ -130,6 +130,14 @@ def main():
             d_ = pa_.keepout_dist(np.array([[12.0, 12.0], [25.0, 12.0], [15.0, 15.0]]), ka[0][0], ka[0][1])
             if not (d_[0] < -1.9 and abs(d_[1] - 5.0) < 1e-6 and abs(d_[2] - 1.0) < 1e-6):
                 fails.append(f'keepout_dist: inside, outside, in its hole: {d_.tolist()}')
+            # (asked only so far: the same up to there, and past it farther)
+            rng_ = np.random.default_rng(622)
+            for turn_ in range(60):
+                area_, at_ = rng_.uniform(5, 15, (rng_.integers(3, 30), 2)), rng_.uniform(0, 20, (300, 2))
+                holes_, upto_ = [area_.mean(0) + (area_ - area_.mean(0)) * 0.3] if turn_ % 2 else [], float(rng_.choice([0.0, 0.2, 3.0]))
+                all_, near_ = pa_.keepout_dist(at_, area_, holes_), pa_.keepout_dist(at_, area_, holes_, upto_)
+                if not (np.array_equal(all_[all_ <= upto_], near_[all_ <= upto_]) and (near_[all_ > upto_] > upto_).all()):
+                    fails.append(f'keepout_dist: asked up to {upto_}, another answer (turn {turn_})')
             ko = ('(zone (net 0) (net_name "") (layers "In1.Cu" "In2.Cu") (hatch edge 0.5) (connect_pads (clearance 0))'
                   ' (min_thickness 0.25) (keepout (tracks not_allowed) (vias allowed) (pads allowed) '
                   '(copperpour allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) '
