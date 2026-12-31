@@ -668,12 +668,13 @@ def _entry(poly, holes, cu, mask, clearance):
             'clearance': clearance}
 
 
-def _graphics(content: str, footprints):
+def _graphics(content: str, footprints, on=_MASK_LAYER_RE):
     """(shapely geometry, mask layer, its kind, the key of the footprint that
     draws it or '', a call that makes the [exact shape], None for text) per
     mask graphic, found from its mask `(layer ...)` token (a whole-file walk
     per footprint cost more than the artwork itself). A footprint graphic is
-    placed by its footprint's pose."""
+    placed by its footprint's pose. `on`: the layer's token, where it is
+    another's drawings that are wanted (margin_layer)."""
     from bisect import bisect_right
     from kicad_parser import (find_matching_paren, footprint_at_match,
                               _footprint_blocks_by_key, local_to_global)
@@ -688,7 +689,7 @@ def _graphics(content: str, footprints):
     # the pass over every graphic of the file -- tens of thousands of
     # footprint drawings on some boards, a second a read -- finds nothing to
     # give them)
-    masks = list(_MASK_LAYER_RE.finditer(content))
+    masks = list(on.finditer(content))
     if not masks:
         return
     gstarts, gmatch = [], []

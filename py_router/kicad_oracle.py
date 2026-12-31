@@ -2740,6 +2740,7 @@ def oracle_reconnect(board_file: str, net_names, config,
         nonlocal _net_keepouts, hole_to_hole_clearance
         if _ncl_by_name:
             config.net_clearances = rekey_by_name(_ncl_by_name, pcb.nets)
+        import margin_layer
         from net_keepouts import attach, derive_hole_rings, derive_mask_openings, derive_mating_keepouts, rule_regions
         if _net_keepouts is None:
             # the rules source's net-filtered keep-outs name nets and
@@ -2748,7 +2749,7 @@ def oracle_reconnect(board_file: str, net_names, config,
             try:
                 from design_rules import DesignRules
                 rules = DesignRules.from_project(pcb, _track_src)
-                _net_keepouts = rule_regions(rules, pcb, config) + derive_mating_keepouts(pcb) + derive_hole_rings(pcb) + derive_mask_openings(pcb)
+                _net_keepouts = rule_regions(rules, pcb, config) + derive_mating_keepouts(pcb) + derive_hole_rings(pcb) + derive_mask_openings(pcb) + margin_layer.keepouts(pcb)
             except Exception as _ke:                        # noqa: BLE001
                 print(f"  KiCad-oracle recheck: net-filtered keep-outs not "
                       f"derived ({_ke})")

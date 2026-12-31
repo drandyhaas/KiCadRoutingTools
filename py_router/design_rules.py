@@ -5499,6 +5499,12 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
         except Exception as e:                                 # noqa: BLE001
             rules.notes.append(f"openings drawn in the solder mask not kept free ({e})")
         try:
+            # nor any copper across a line on the Margin layer
+            from margin_layer import keepouts
+            rules.net_keepouts = list(rules.net_keepouts) + keepouts(pcb_data)
+        except Exception as e:                                 # noqa: BLE001
+            rules.notes.append(f"the lines on the Margin layer not kept free ({e})")
+        try:
             # and no other net between a converter and its coil
             from net_keepouts import derive_converter_ways
             rules.net_keepouts = list(rules.net_keepouts) + derive_converter_ways(pcb_data, config.clearance)

@@ -7994,6 +7994,8 @@ def _edge_phrase(edge: str) -> str:
         return "off the board / in a cutout"
     if edge in ('', 'edge'):
         return "too close to board edge"
+    if edge == 'Margin':
+        return "too close to a line on the Margin layer"
     return f"too close to {edge} board edge"  # bbox fallback: left/right/top/bottom
 
 
@@ -11154,6 +11156,22 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         else:
                             _v['accepted'] = 'quantization-margin'
                             _accepted_edge.append(_v)
+
+        # A line on the Margin layer: KiCad holds copper off it as off the edge
+        from margin_layer import asked as _margin_asked, rows as _margin_rows
+        for _it, _kind, _short in _margin_rows(
+                pcb_data, [s for s in pcb_data.segments if not getattr(s, 'graphic', False)
+                           and (matching_seg_net_set is None or s.net_id in matching_seg_net_set)],
+                [v for v in pcb_data.vias if matching_via_nets is None or v.net_id in matching_via_nets]):
+            _net = pcb_data.nets.get(_it.net_id, None)
+            _v = {'type': f'{_kind}-board-edge', 'net1': _net.name if _net else f"net_{_it.net_id}", 'edge': 'Margin', 'overlap_mm': _short,
+                  **(dict(via_loc=(_it.x, _it.y)) if _kind == 'via' else
+                     dict(item1=graphic_item_label(_it), layer=_it.layer, seg_loc=(_it.start_x, _it.start_y, _it.end_x, _it.end_y)))}
+            if _short > _grade_tol(_margin_asked(pcb_data), clearance_margin):
+                violations.append(_v)
+            else:
+                _v['accepted'] = 'quantization-margin'
+                _accepted_edge.append(_v)
 
         # Check pads (issue #236). Off by default: pad-to-edge violations are
         # almost always pre-existing edge-connector pads on the bare board (the

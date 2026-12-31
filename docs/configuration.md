@@ -1054,6 +1054,14 @@ is what it was. (Where that asks for less than a fab mills at, or says nothing, 
 the tool's own stands before yours: "The board's edge" under
 [the DRC settings fixer](utilities.md#drc-settings-fixer-fix_kicad_drc_settingspy).)
 
+#### Lines on the Margin layer
+
+KiCad holds copper off what is drawn on the Margin layer as it does off the edge, by the project's
+`min_copper_edge_clearance`, the line's stroke counted. So does every routing step, and
+`check_drc.py` names a track or a via that lies nearer. No via stands on such a line, and no
+track crosses it but one of a net with a pad behind it. No net is left open for one. A project that asks
+for 0 there, or has KiCad's edge check turned off, keeps nothing free.
+
 #### Hole clearance (#1853)
 
 A `.kicad_dru` `hole_clearance` rule holds the
