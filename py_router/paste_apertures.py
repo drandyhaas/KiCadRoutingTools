@@ -533,26 +533,23 @@ def _pad_overlaps(ap: PasteAperture, pad) -> bool:
     if _in_bounds(pad.global_x, pad.global_y, ab) and \
             aperture_distance(pad.global_x, pad.global_y, ap) <= 1e-9:
         return True
+    # (the opening's samples on the pad first: its middle is on it as a rule, and
+    # a large pad's perimeter against a pane of a hundred sides was seconds a board)
+    reach = ap.width / 2.0 if ap.shape_pad is None else 0.0
+    pb = _pad_copper_bounds(pad)
+    pts = [(vx, vy) for (vx, vy) in _boundary_samples(ap) if _in_bounds(vx, vy, pb, reach)]
+    if _many_edges(pad):
+        if _pad_points_within(pts, pad, reach + 1e-9):
+            return True
+    elif any(point_to_pad_distance(vx, vy, pad) <= reach + 1e-9 for (vx, vy) in pts):
+        return True
     n = max(8, int(max(pad.size_x, pad.size_y) / 0.05) + 1)
     pts = [(px, py) for (px, py) in _pad_perimeter_points(pad, n) if _in_bounds(px, py, ab)]
     if ap.shape_pad is not None and _many_edges(ap.shape_pad):
         # (a polygon opening of many sides: the samples asked together, as
         # point_to_pad_distance answers each -- _pad_points_within)
-        if _pad_points_within(pts, ap.shape_pad, 1e-9):
-            return True
-    else:
-        for (px, py) in pts:
-            if aperture_distance(px, py, ap) <= 1e-9:
-                return True
-    reach = ap.width / 2.0 if ap.shape_pad is None else 0.0
-    pb = _pad_copper_bounds(pad)
-    pts = [(vx, vy) for (vx, vy) in _boundary_samples(ap) if _in_bounds(vx, vy, pb, reach)]
-    if _many_edges(pad):
-        return _pad_points_within(pts, pad, reach + 1e-9)
-    for (vx, vy) in pts:
-        if point_to_pad_distance(vx, vy, pad) <= reach + 1e-9:
-            return True
-    return False
+        return _pad_points_within(pts, ap.shape_pad, 1e-9)
+    return any(aperture_distance(px, py, ap) <= 1e-9 for (px, py) in pts)
 
 
 #: A custom pad of at least this many polygon sides has its samples measured
