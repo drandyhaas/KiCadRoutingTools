@@ -977,9 +977,17 @@ def lay_tag(L):
     return L[0] if L in ('F.Cu', 'B.Cu') else L
 
 
-def _flood(ok, xs, ys, layers, a, aL, b, bL, G):
+def _flood(ok, xs, ys, layers, a, aL, b, bL, G, line=()):
+    """whether the open cells `ok` {layer: [x, y]} join the tooth `a` on its layer to the berth `b` on its own: 'connected', 'BROKEN', or which end is in none"""
     ij = lambda p: (int(round((p[0] - xs[0]) / G)), int(round((p[1] - ys[0]) / G)))
     li = {L: k for k, L in enumerate(layers)}
+    # (the plan's own `line` first, points a step apart: a cell's open layers are all one, so it joins them where each two of its cells are neighbours
+    # open on one layer, as nearly every line's are)
+    way = np.rint((np.array([a, *line, b], float) - (xs[0], ys[0])) / G).astype(int)
+    if way.min() >= 0 and (way < (len(xs), len(ys))).all() and (np.abs(np.diff(way, axis=0)) <= 1).all():
+        at = np.array([np.asarray(ok[L], bool)[way[:, 0], way[:, 1]] for L in layers])
+        if at[li[aL], 0] and at[li[bL], -1] and (at[:, 1:] & at[:, :-1]).any(0).all():
+            return 'connected'
     open_at = lambda c_: 0 <= c_[0] < len(xs) and 0 <= c_[1] < len(ys) and ok[layers[c_[2]]][c_[0], c_[1]]
 
     def seed(c_):
@@ -1086,7 +1094,7 @@ def check_bands(ctx, corridors, only=None, png_dir=None):
                     cur[2] = s
             runs.append(cur)
             tot_out += out
-            fl = _flood(ok, xs, ys, layers, a, ctx.tooth_layer[nm], b, ctx.dest_layer[nm], G)
+            fl = _flood(ok, xs, ys, layers, a, ctx.tooth_layer[nm], b, ctx.dest_layer[nm], G, [*pts, w[-1]])
             gaps = [r for r in runs if r[0] == '-' * len(layers) and r[2] - r[1] > 2 * G]
             print(f'BAND {nm:7s} {kind:5s} plan {s:5.1f} mm  outside {out:6.3f} mm  {fl:9s} '
                   + ' '.join(f'out:{r[1]:.1f}-{r[2]:.1f}' for r in gaps))
