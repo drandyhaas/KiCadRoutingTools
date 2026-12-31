@@ -9,6 +9,10 @@ by the pass that bridges it.
 2. A track laid twice on one span has one free end, not a shared vertex. The
    checks counted it so (#1550); close_soft_joints counted each copy, and left
    the joint they report.
+3. A track that ends on another's centre line is joined to it, though that one
+   goes on a little past the place: a tee with a short tail. The two free ends
+   stand beside each other, and the checks reported a near-open where the copper
+   is whole: 6 of the 9 joints they named on 690 finished boards.
 
     python3 tests/test_soft_joint_ends_agree.py
 """
@@ -77,7 +81,7 @@ def main():
     check('at one point: none', met(7.0), (0, 0))
     check('0.8 um apart, 7.0 and 6.999167: none', met(6.999167), (0, 0))
     check('9 um apart: none', met(6.991), (0, 0))
-    check('25 um apart: reported', min(met(6.975)) > 0, True)
+    check('25 um apart: reported', min(met(7.025)) > 0, True)
     check('a lane and a route that do not meet: reported', look([lane, route])[:2], (1, 1))
 
     print('2. a lane that is laid twice')
@@ -85,6 +89,16 @@ def main():
     check('reported', look(twice + [route])[:2], (1, 1))
     check('bridged once, then none', look(twice + [route], bridge=True), (0, 0, 1))
     check('laid once: as before', look([lane, route], bridge=True), (0, 0, 1))
+
+    print('3. a route that sets out from the lane, 0.05 mm before its end')
+
+    def tee(y, x=7.0):
+        """The lane runs to (7.05, 5), the route sets out from (x, y)."""
+        return look([(2.0, 5.0, 7.05, 5.0), (x, y, 7.4, 5.4), (7.4, 5.4, 12.0, 5.05)])[:2]
+    check('on its centre line: none', tee(5.0), (0, 0))
+    check('0.8 um off it: none', tee(5.0008), (0, 0))
+    check('0.03 mm off it: reported', tee(5.03), (1, 1))
+    check('beyond its end, 0.03 mm: reported', tee(5.0, 7.08), (1, 1))
 
     if FAILS:
         print(f'\nFAILED ({len(FAILS)}): {FAILS}')

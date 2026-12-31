@@ -140,7 +140,7 @@ _EXPAND_ROUTING = None
 from routing_constants import SOFT_JOINT_MIN_GAP as _SOFT_JOINT_MIN_GAP
 
 # The one endpoint-coincidence radius (same value everywhere: 0.02mm / 20um).
-from connectivity import (COINCIDENCE_TOL, endpoint_reaches_pad,
+from connectivity import (COINCIDENCE_TOL, endpoint_reaches_pad, ends_on_the_other,
                           strict_joint_roots, span_endpoint_degree,
                           endpoint_reaches_via)
 
@@ -9811,7 +9811,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             # only an art-MEETS-art pair is dropped, never the actionable
             # TRACK end paired with art (#337, #722).
             _dangles[(s.net_id, s.layer)].append(
-                (x, y, s.width, getattr(s, 'graphic', False), id(s)))
+                (x, y, s.width, getattr(s, 'graphic', False), s))
     # The definition's "ONLY" (#984): two ends whose segments already meet
     # elsewhere -- strict_joint_roots, exact joints only -- hang nothing on
     # the overlap. Built per net on the first candidate pair.
@@ -9824,14 +9824,14 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                 [s for s in pcb_data.segments if s.net_id == nid],
                 _vias_by_net.get(nid, ()), pcb_data.pads_by_net.get(nid, ()),
                 _copper, near=True)
-        return r.get(oa) == r.get(ob)
+        return r.get(id(oa)) == r.get(id(ob))
 
     for (net_id, layer), ends in _dangles.items():
         for i in range(len(ends)):
             xi, yi, wi, gi, oi = ends[i]
             for j in range(i + 1, len(ends)):
                 xj, yj, wj, gj, oj = ends[j]
-                if oi == oj:
+                if oi is oj:
                     # #672: a lone segment shorter than its cap is not a
                     # joint with itself (same rule as the repair pass's
                     # _soft_joint_pairs -- the two must agree).
@@ -9841,6 +9841,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                 if gi and gj:
                     continue  # art meets art: nothing anyone can act on
                 if _SOFT_JOINT_MIN_GAP < gap < cap - 1e-6 \
+                        and not ends_on_the_other(xi, yi, oi, xj, yj, oj) \
                         and not _joined_elsewhere(net_id, oi, oj):
                     if gi:  # report where the fix goes: the TRACK end
                         xi, yi, xj, yj = xj, yj, xi, yi

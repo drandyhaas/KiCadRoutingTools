@@ -522,6 +522,16 @@ def _join_near_vertices(vtx, uf):
         cells.setdefault((layer, cx, cy), []).append((x, y, node))
 
 
+def ends_on_the_other(xi, yi, one, xj, yj, two) -> bool:
+    """Whether of two tracks of one net on one layer, ONE with a free end at
+    (xi, yi) and TWO with one at (xj, yj), one ends ON the other: no more than
+    SOFT_JOINT_MIN_GAP off its centre line. That is a tee, or an overlap, with a
+    bit of track past it: the copper is whole there, however far apart the two
+    ends are. The detectors read it as a near-open."""
+    from geometry_utils import point_to_segment_distance_seg as off
+    return min(off(xi, yi, two), off(xj, yj, one)) <= SOFT_JOINT_MIN_GAP
+
+
 def strict_joint_roots(segments, vias=(), pads=(), copper_layers=None, near=False) -> Dict[int, object]:
     """{id(segment): root} for ONE net's segments, joined only where they
     EXACTLY meet: a shared vertex on one layer, or a vertex on the centre of a
@@ -542,8 +552,8 @@ def strict_joint_roots(segments, vias=(), pads=(), copper_layers=None, near=Fals
     overlap. Two ends whose segments share a root here are already joined.
 
     Conservative by construction: a segment end merely INSIDE a pad or via,
-    or landing mid-span on another segment, is not joined, so such a pair is
-    still flagged as before."""
+    or landing mid-span on another segment, is not joined. (The detectors ask
+    the pair at hand whether one ends on the other: ends_on_the_other.)"""
     from collections import defaultdict
 
     def rk(x, y):

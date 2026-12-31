@@ -525,7 +525,7 @@ def main():
     #     an unactionable finding in a size=None category that --tolerance can
     #     never drop.
     _gpads = [_pad(-5, 0, num='1'), _pad(-6, 0, num='2', ref='U2')]
-    _real = [_seg(-6, 0, -5, 0), _seg(3, 0, 5, 0), _seg(3.12, 0, 6, 0.5)]
+    _real = [_seg(-6, 0, -5, 0), _seg(3, 0, 5, 0), _seg(3, 0.12, 6, 0.5)]
     _art = [_real[0]] + [Segment(start_x=s.start_x, start_y=s.start_y,
                                  end_x=s.end_x, end_y=s.end_y, width=s.width,
                                  layer=s.layer, net_id=NET, graphic=True)

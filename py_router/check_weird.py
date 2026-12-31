@@ -125,7 +125,7 @@ from check_connected import (matches_any_pattern, check_net_connectivity,
                              analyze_conn_excluding, point_in_polygon,
                              _point_in_pad)
 from check_drc import point_to_pad_distance
-from connectivity import (COINCIDENCE_TOL, end_touches, endpoint_reaches_pad,
+from connectivity import (COINCIDENCE_TOL, end_touches, endpoint_reaches_pad, ends_on_the_other,
                           strict_joint_roots,
                           endpoint_reaches_via, lands_on_interior,
                           off_centre_via_ends,
@@ -242,8 +242,7 @@ def _check_soft_joints(net_id, name, net_segs, net_vias, net_pads,
             # or make the art real copper). So a graphic is carried as a
             # flag and only an art-MEETS-art pair is dropped.
                 continue  # its copper reaches a via / own pad = legitimate
-            dangles[s.layer].append((x, y, s.width, getattr(s, 'graphic', False),
-                                     id(s)))
+            dangles[s.layer].append((x, y, s.width, getattr(s, 'graphic', False), s))
 
     soft_pts = set()
     roots = []   # check_drc's "ONLY" test (#984), built on the first candidate
@@ -252,20 +251,21 @@ def _check_soft_joints(net_id, name, net_segs, net_vias, net_pads,
         if not roots:
             roots.append(strict_joint_roots(net_segs, net_vias, net_pads,
                                             copper_layers, near=True))
-        return roots[0].get(oa) == roots[0].get(ob)
+        return roots[0].get(id(oa)) == roots[0].get(id(ob))
 
     for layer, ends in dangles.items():
         for i in range(len(ends)):
             xi, yi, wi, gi, oi = ends[i]
             for j in range(i + 1, len(ends)):
                 xj, yj, wj, gj, oj = ends[j]
-                if oi == oj:
+                if oi is oj:
                     continue  # #672: one segment's own two ends are not a joint
                 gap = math.hypot(xi - xj, yi - yj)
                 cap = (wi + wj) / 2.0
                 if gi and gj:
                     continue  # art meets art: nothing anyone can act on
                 if SOFT_JOINT_MIN_GAP < gap < cap - 1e-6 \
+                        and not ends_on_the_other(xi, yi, oi, xj, yj, oj) \
                         and not joined_elsewhere(oi, oj):
                     # size=None: soft joints bypass the --tolerance filter.
                     # Filtering by GAP inverted the severity metric (small
