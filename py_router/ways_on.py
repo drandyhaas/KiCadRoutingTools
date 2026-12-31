@@ -30,6 +30,7 @@ no later step moves: what else stands in a tap's way is taken up for it.
   no_way    the same question put to a whole board before a route step's next pass (autoroute): the nets of which some piece stands in a
             pocket that no order of routing opens, or two in rooms that never meet, and what the walls are. A net with a pour is asked
             too, with its pour
+  still_apart   ...and whether of such a net other pieces are apart that a pass may join
   ways_from     ...and to the best board the passes have so far: which of the nets open on it have a way as it stands, so that a pass may go on from there
 
 A PAIR GIVES WAY WITH THE STRETCH OF IT THAT STANDS IN THE WAY, not whole: what lies within GIVE_WAY_REACH of the pads it walls in (`stretch`). Taken up whole for one pin, its two lines were
@@ -968,6 +969,18 @@ def no_way(board, nets, **sizes):
                 areas, its = walls(ways, n, a, closed or [])
                 out[pcb.nets[n].name] = (f'{_pin(a)} {_said(areas, its)}' if areas else f'{_pin(a)} and {_pin(b)} ' + (
                     'have no layer in common' if rule and closed == [] else 'stand in rooms that do not meet' + (f': between them {its}' if its else ''))) + flat
+    return out
+
+
+def still_apart(board, nets, **sizes):
+    """{net: in how many pieces it lies on a board file, not counting those no order of routing joins (no_way)}, of those NETS: more than one where a pass may join more of it. A net with a pad that
+    nothing reaches stays open whatever is routed; the other pads of it are to be joined all the same"""
+    nets, out = set(nets), {}
+    with _of_file(board, nets, **sizes) as (pcb, config):
+        ways = WaysOn(pcb, config)
+        for n in (n for n in ways.nets if pcb.nets[n].name in nets):
+            shut, rooms = ways.good.last_word(n, why=False)
+            out[pcb.nets[n].name] = (len(ways.pieces(n)) or 1) - sum(bool(p.pads) for p, _closed in shut) - bool(rooms)
     return out
 
 

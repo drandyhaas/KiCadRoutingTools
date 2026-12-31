@@ -23,7 +23,9 @@ whatever is routed first, and the route step ran up to eight passes over the who
    two layers and nothing of its own between them, has no way; with a drilled pad it has; one kept off a layer, or an area, none out of it;
    nor one whose pad stands nearer to a part than that part's rule lets it come;
 7. THE ROUTE PASSES stop where no open net has a way, and go on while one has; asked of the board the step starts from, at its finest sizes;
-   with --finish before the first pass; a question that fails stops nothing; no net is asked twice.
+   with --finish before the first pass; a question that fails stops nothing; no net is asked twice. A net with a pad that nothing reaches
+   may have others apart: the passes go on for those;
+8. THE SUPPLIES' STEP asks for no net once more of which such pads alone are left, nor takes another start's board through it.
 """
 import contextlib
 import io
@@ -230,6 +232,17 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stdout(io.StringIO()):
         got, free = WO.no_way(at, ['SHUT', 'FREE'], **SIZES), WO.no_way(at, ['FREE'], **SIZES)
     check('6. of a board file\'s nets those with no way, and why', got == SAID and free == {}, (got, free))
+    # (SHUT with a third pad and a fourth, no way for the first: two pieces more than that, then one with a track between them)
+    more = TEXT.replace('(pad "2" smd rect (at 0.5 0) (size 0.4 0.4) (layers "F.Cu") (net 2 "FREE")))\n  (footprint "made:radio"',
+                        '(pad "2" smd rect (at 0.5 0) (size 0.4 0.4) (layers "F.Cu") (net 2 "FREE")) (pad "3" smd rect (at -4.5 0) (size 0.4 0.4) (layers "F.Cu") (net 1 "SHUT")))\n  (footprint "made:radio"')
+    pieces = []
+    for text in (TEXT, more, more.replace('  (gr_rect', '  (segment (start 10.5 15) (end 14.5 15) (width 0.2) (layer "F.Cu") (net 1) (uuid "t"))\n  (gr_rect')):
+        third = os.path.join(tmp, 'third.kicad_pcb')
+        with open(third, 'w') as fh:
+            fh.write(text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            pieces.append(WO.still_apart(third, ['SHUT', 'FREE'], **SIZES))
+    check('6. ...and how many pieces of them a pass may still join, a pad with no way not counted', [q['SHUT'] for q in pieces] == [1, 2, 1] and pieces[0]['FREE'] == 2, pieces)
 
     # (a pad with eight of another net round it: a track passes between two of them, and none between their mask openings)
     wall = ''.join(f'(pad "{k + 2}" smd rect (at {x} {y}) (size 0.3 0.3) (layers "F.Cu" "F.Mask") (net 2 "FREE"))'
@@ -327,9 +340,9 @@ class Scripted(AP.ChainEvents):
     def __init__(self, leaves, ways):
         self.leaves, self.ways, self.cur, self.steps, self.last_iterations, self.asked = leaves, ways, 'start', [], 10, []
 
-    def grade(self, board):
+    def grade(self, board, **_kw):
         nets = self.leaves.get(board, ['?'])
-        return {'open': len(nets), 'open_nets': list(nets), 'drc': 0}
+        return {'open': len(nets), 'open_nets': list(nets), 'drc': 0, 'joins': sum(self.pieces.get((board, n), 1) for n in nets)}
 
     def run(self, kind, args, tag, **kw):
         self.steps.append({'tag': tag, 'ok': True})
@@ -342,11 +355,15 @@ class Scripted(AP.ChainEvents):
         self.asked.append((board, list(nets), sizes))
         return {n: 'shut in' for n in nets if n in self.ways}
 
+    def still_apart(self, board, nets, sizes):
+        return {n: self.pieces.get((board, n), 1) for n in nets}
 
-def passes(leaves, ways, **kw):
+
+def passes(leaves, ways, pieces=None, **kw):
     a = dict(clearance=0.12, track=0.12, via=0.45, drill=0.2, grid=0.1, power_nets=[], congested=False, globs={},
              size_rungs=[dict(name='standard', clearance=0.12, track=0.12), dict(name='floor', clearance=0.09, track=0.1)])
     ch = Scripted(leaves, ways)
+    ch.pieces = pieces or {}
     with contextlib.redirect_stdout(io.StringIO()) as said:
         _, best, _grade = AP.route_passes(ch, a, [F, B], ['1', '1'], **kw)
     return ch, [s['tag'] for s in ch.steps if s['tag'] != 'input'], best, said.getvalue()
@@ -358,6 +375,8 @@ check('7. ...each named with why, and the passes not run say so', 'no order of r
       and all('A, B' in ch.skipped.get(t, '') for t in ('route_p2', 'route_floor', 'route_floor_p2')), (said, ch.skipped))
 check('7. asked of the board the step starts from, at the finest sizes of its rungs', ch.asked == [('start', ['A', 'B'], dict(
     track=0.1, clearance=0.09, via=0.45, drill=0.2, grid=0.1))], ch.asked)
+ch, ran, best, said = passes({'route': ['A'], 'route_p2': ['A']}, 'A', {('route', 'A'): 2})
+check('7. ...but where other pieces of such a net are apart that a pass may join they go on until these are joined', ran == ['route', 'route_p2'], ran)
 some = {'route': ['A', 'B'], 'route_p2': ['A', 'B'], 'route_floor': ['A'], 'route_floor_p2': ['A']}
 ch, ran, best, said = passes(some, 'A')
 check('7. one has a way: the passes go on until the others alone are left', ran == ['route', 'route_p2', 'route_floor'] and best == 'route_floor', (ran, best))
@@ -366,6 +385,36 @@ ch, ran, best, said = passes({'start': ['A']}, 'A', finish=True)
 check('7. --finish on a board whose open nets have none: no pass', ran == [] and best == 'start' and 'A' in ch.skipped.get('route', ''), (ran, best))
 ch, ran, best, said = passes({'start': ['A', 'B'], 'route': ['A']}, 'A', finish=True)
 check('7. ...one has: the pass runs', ran == ['route'] and best == 'route', (ran, best))
+
+# ---- 8
+def supplies(open_nets, shut, pieces=None, starts=()):
+    """[the tags of the steps run] by lay_supplies' last look and by the choice among the starts, with those nets open after the supplies' step"""
+    ch, ran = Scripted({'laid': open_nets, 'more': open_nets}, ()), []
+    ch.pieces, ch.starts, ch.__dict__['_asked_ways'] = pieces or {}, list(starts), {n: 'shut in' for n in shut}
+    ch.run = lambda kind, args, tag, **_kw: (ran.append((tag, args[args.index('--nets') + 1:args.index('--no-bga-zones')])), ('more', {}, {}))[1]
+    a = dict(clearance=0.12, track=0.12, via=0.45, drill=0.2, grid=0.1, layers=[F, B], layer_costs=['1', '1'], power_widths={},
+             size_rungs=[dict(name='standard', clearance=0.12, track=0.12)])
+    kept = AP._rules_args, AP.rail_width, AP.lay_supplies, AP.supplies_reach
+    AP._rules_args, AP.rail_width = lambda _a: [], lambda _a, _n: 0.5
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            AP._join_supplies(ch, a, 'laid', ch.grade('laid'), ['P', 'Q'], '')
+            AP.lay_supplies = lambda _ch, _a, board, grade, nth='', leave=(): (ran.append((f'supplies{nth}', board)), (board, grade))[1]
+            AP.supplies_reach = lambda *_a: {'P', 'Q'}
+            AP.ship_by_supplies(ch, a, 'laid', ch.grade('laid'))
+    finally:
+        AP._rules_args, AP.rail_width, AP.lay_supplies, AP.supplies_reach = kept
+    return ran
+
+
+other = [({'open': 1, 'open_nets': ['P'], 'drc': 0}, 'second')]
+got = supplies(['P', 'Q'], '', starts=other)
+check('8. two supplies open: asked once more, and the other start goes through the step', [t for t, _n in got] == ['route_supplies_open', 'supplies', 'supplies_2'] and len(got[0][1]) == 2, got)
+got = supplies(['P', 'Q'], 'P', starts=other)
+check('8. ...one of them for a pad nothing reaches: the other alone', got[0][0] == 'route_supplies_open' and len(got[0][1]) == 1 and 'supplies_2' in [t for t, _n in got], got)
+check('8. ...both: neither', [t for t, _n in supplies(['P', 'Q'], 'PQ', starts=other)] == ['supplies'], supplies(['P', 'Q'], 'PQ', starts=other))
+got = supplies(['P'], 'P', {('laid', 'P'): 2}, starts=other)
+check('8. ...with another piece of it apart it is asked for', [t for t, _n in got] == ['route_supplies_open', 'supplies'], got)
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

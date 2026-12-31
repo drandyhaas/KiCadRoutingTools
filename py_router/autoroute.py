@@ -1099,6 +1099,9 @@ def _join_supplies(ch, a, board, grade, names, nth):
     one was left so by four route passes, with a signal straight between it and the next ball of its net. (the board to go on with, its grade):
     that one where fewer nets are open and there is no violation more, else BOARD"""
     left = [n for n in names if n in grade['open_nets']]
+    shut = [n for n in left if (getattr(ch, 'asked_ways', None) or {}).get(n)]
+    more = ch.still_apart(board, shut, finest_sizes(a)) if shut else {}
+    left = [n for n in left if n not in shut or more.get(n, 1) > 1]         # (none of which only pads are apart that nothing reaches)
     if not left:
         return board, grade
     ch.cur = board
@@ -1135,8 +1138,8 @@ def ship_by_supplies(ch, a, board, grade):
     the one with the fewest nets open that the step does not lay (supplies_reach) first, as long as these are fewer than
     what is open by then. The fewest open ships, and of as many the first."""
     out, got = lay_supplies(ch, a, board, grade)
-    others = [(g, b) for g, b in getattr(ch, 'starts', None) or () if g and b != board]
-    if not got or not got['open'] or not others:
+    others, shut = [(g, b) for g, b in getattr(ch, 'starts', None) or () if g and b != board], getattr(ch, 'asked_ways', None) or {}
+    if not got or all(shut.get(n) for n in got['open_nets']) or not others:
         return out, got
     reach = supplies_reach(board, a['track'])
     left = [(sum(n not in reach for n in g['open_nets']), g['open'], g['drc'], g.get('joins', 0), i) for i, (g, _b) in enumerate(others)]
@@ -2389,6 +2392,10 @@ class ChainEvents:
 
     no_way_on = no_way
 
+    def still_apart(self, board, nets, sizes):
+        """Chain.still_apart, likewise"""
+        return {}
+
     def ways_from(self, board, nets, pairs, sizes, last=False, since=None, tried=False):
         """Chain.ways_from, likewise"""
         return {'way': [], 'without': [], 'ground': {}}
@@ -2562,6 +2569,10 @@ class Chain(ChainEvents):
     def no_way_on(self, board, nets, sizes):
         """...of BOARD as it stands, whatever was asked of another"""
         return nets and self._ways('no_way', board, [list(nets)], sizes) or {}
+
+    def still_apart(self, board, nets, sizes):
+        """{net: in how many pieces it lies on BOARD, those no order of routing joins at SIZES not counted} (ways_on.still_apart), of NETS; {} where the question fails"""
+        return nets and self._ways('still_apart', board, [list(nets)], sizes) or {}
 
     def ways_from(self, board, nets, pairs, sizes, last=False, since=None, tried=False):
         """{'way': [those of NETS, open on BOARD, that have a way on it at SIZES], 'without': [[P, N, [[x, y]]], ..]: the PAIRS whose
@@ -4587,10 +4598,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     finest = finest_sizes(a)
     told = set()
 
-    def nothing_to_close(board, g):
-        """Why no pass from BOARD, the one the step starts from, can better the open nets of grade G: none has a way past what no
-        pass moves, whatever is routed first (Chain.no_way). '' while one has -- one that the pair step's own pairs alone wall in has: a later
-        pass takes up the stretch round its pad (goes_on)."""
+    def nothing_to_close(board, g, now):
+        """Why no pass from BOARD, the one the step starts from, can better the open nets of grade G, that of the board NOW: none has a way past what no
+        pass moves, whatever is routed first (Chain.no_way), and what else is apart of them is joined. '' while one has -- one that the pair step's own
+        pairs alone wall in has: a later pass takes up the stretch round its pad (goes_on)."""
         shut = ch.no_way(board, g['open_nets'], finest)
         laid = [p for p in (pairs or {}).get('laid') or () if not finish]
         if shut and laid:
@@ -4599,7 +4610,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         for n in sorted(set(shut) - told):
             print(f"  no order of routing closes {n}: {shut[n]}", flush=True)
         told.update(shut)
-        return f"no order of routing closes what is open: {', '.join(sorted(shut))}" if len(shut) == g['open'] else ''
+        if len(shut) != g['open'] or any(k > 1 for k in ch.still_apart(now, sorted(shut), finest).values()):
+            return ''
+        return f"no order of routing closes what is open: {', '.join(sorted(shut))}"
     best = None                        # (grade, board)
     if finish:
         ev = {'n': 0, 'tag': 'input', 'tool': 'grade', 'parent': None,
@@ -4622,7 +4635,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         ch.steps.append({'tool': 'grade', 'tag': 'input', 'grade': g})
         best = (g, ch.cur)
         print(f"  input: {g['open']} open, {drc_phrase(g)}", flush=True)
-        why = 'the input has no open net' if g['open'] == 0 else nothing_to_close(ch.cur, g)
+        why = 'the input has no open net' if g['open'] == 0 else nothing_to_close(ch.cur, g, ch.cur)
         if why:
             skip_from(0, 0, why)
             return ch, ch.cur, g
@@ -5022,7 +5035,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 skip_from(k, i + 1, 'no open net left')
                 done = True
                 break
-            why = nothing_to_close(start, g)
+            why = nothing_to_close(start, g, out)
             if why:
                 skip_from(k, i + 1, why)
                 done = True
