@@ -222,6 +222,30 @@ def test_the_folder_of_parses_is_bounded():
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def test_an_answer_about_a_board_is_kept_for_the_run():
+    """kept: asked once by all of a run's processes, for the board's bytes and
+    its project's and rules'; not where there is no folder, nor one not good."""
+    with _board() as board:
+        folder, asked = os.path.join(os.path.dirname(board), 'parses'), []
+        ask = lambda what='links', good=lambda a: True: kicad_parser.kept(         # noqa: E731
+            lambda: (what, kicad_parser.board_key(board)), lambda: (asked.append(what), len(asked))[1], good)
+        assert ask() == 1 and ask() == 2, 'no folder: asked each time'
+        with kicad_parser.shared_parses(folder):
+            assert ask() == 3 and ask() == 3
+            say = ("import kicad_parser as k; print(k.kept(lambda: ('links', k.board_key(%r)), lambda: 'anew'))" % board)
+            other = subprocess.run([sys.executable, '-c', say], capture_output=True, text=True,
+                                   env={**os.environ, 'PYTHONPATH': os.path.dirname(kicad_parser.__file__), kicad_parser.PARSE_STORE: folder})
+            assert other.stdout.strip() == '3', (other.stdout, other.stderr)
+            assert ask('check') == 4, 'another question'
+            for ext in ('.kicad_pro', '.kicad_dru', '.kicad_pcb'):
+                before = len(asked)
+                with open(board[:-len('.kicad_pcb')] + ext, 'a', encoding='utf-8') as f:
+                    f.write('\n')
+                assert ask() == before + 1 == ask(), ext
+            assert ask('none', lambda a: False) != ask('none', lambda a: False)
+            assert not [f for f in os.listdir(folder) if not f.endswith(('.kept', '.parse'))]
+
+
 def test_layer_arguments_are_part_of_the_key():
     with _board() as board:
         a = kicad_parser.parse_kicad_pcb(board)
@@ -309,6 +333,7 @@ TESTS = [
     test_processes_of_a_run_share_their_parses,
     test_the_autorouters_steps_share_their_parses,
     test_the_folder_of_parses_is_bounded,
+    test_an_answer_about_a_board_is_kept_for_the_run,
     test_layer_arguments_are_part_of_the_key,
     test_hit_repeats_what_the_parse_printed,
     test_other_threads_output_is_not_replayed,

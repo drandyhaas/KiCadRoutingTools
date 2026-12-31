@@ -906,7 +906,10 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     (#562) refills the same unchanged file from several consumers
     (per-net fragility, the oracle's first round) at a pcbnew subprocess
     apiece. A file rewrite changes mtime_ns -> miss. Deep-copied on hit so
-    a caller mutating its polygons cannot poison later consumers.
+    a caller mutating its polygons cannot poison later consumers. And kept for
+    the other processes of the run by those files' bytes, 16 bytes a point
+    (`kicad_parser.kept`): a checker fills the board its step fills again to
+    grade the pours.
     """
     if _no_kicad():
         return None, RefillStatus('no_kicad_python', 'and no kicad-cli')
@@ -921,6 +924,24 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if _mk is not None and _mk in _REFILL_MEMO:
         return (_own_islands(_REFILL_MEMO[_mk][0]),
                 _ok_status(_REFILL_MEMO[_mk][0], memo=True))
+    from kicad_parser import _file_sha1, kept
+    anew = []
+
+    def fill():
+        anew.append(_fill_anew(board_file, timeout, verbose, project_from, _mk))
+        islands, _status, links = anew[0]
+        return None if islands is None else (_packed(islands), links)
+    got = kept(lambda: ('fill', _file_sha1(board_file), *(_file_sha1(_effective_sibling(board_file, ext, project_from)) for ext in _FILL_SIBLINGS)),
+               fill, good=lambda got: got is not None)
+    if got is not None and _mk is not None:
+        if len(_REFILL_MEMO) >= _REFILL_MEMO_CAP:
+            _REFILL_MEMO.pop(next(iter(_REFILL_MEMO)))
+        _REFILL_MEMO[_mk] = got
+    return anew[0][:2] if anew else (_own_islands(got[0]), _ok_status(got[0], memo=True))
+
+
+def _fill_anew(board_file, timeout, verbose, project_from, _mk):
+    """(refill_islands_ex's islands and status, the links left: `_links_told`), of KiCad started on the board"""
     tmpdir = tempfile.mkdtemp(prefix='exact_fill_')
     _t0 = time.monotonic()
     try:
@@ -942,7 +963,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
                 _REFILL_FAILED.add(_mk)
             return None, RefillStatus('refill_failed',
                                       f'rc={r.returncode} {_why}'.strip(),
-                                      time.monotonic() - _t0)
+                                      time.monotonic() - _t0), None
         doing("reading KiCad's fill")
         with open(filled, 'r', encoding='utf-8') as f:
             text = f.read()
@@ -957,7 +978,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
         if verbose:
             print(f"  (exact-fill refill timed out after {_dt:.0f}s)")
         return None, RefillStatus('timeout',
-                                  f'limit {timeout}s', _dt)
+                                  f'limit {timeout}s', _dt), None
     except Exception as e:
         if verbose:
             print(f"  (exact-fill unavailable: {e})")
@@ -966,15 +987,11 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
                 _REFILL_FAILED.clear()
             _REFILL_FAILED.add(_mk)
         return None, RefillStatus('error', f'{type(e).__name__}: {e}',
-                                  time.monotonic() - _t0)
+                                  time.monotonic() - _t0), None
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
     _out = parse_filled_islands(text)
-    if _mk is not None:
-        if len(_REFILL_MEMO) >= _REFILL_MEMO_CAP:
-            _REFILL_MEMO.pop(next(iter(_REFILL_MEMO)))
-        _REFILL_MEMO[_mk] = _packed(_out), links
-    return _out, _ok_status(_out, time.monotonic() - _t0)
+    return _out, _ok_status(_out, time.monotonic() - _t0), links
 
 
 #: whether the pcbnew at hand has refused `refill_changed` in this process: KiCad 9's

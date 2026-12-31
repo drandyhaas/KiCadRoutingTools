@@ -11,7 +11,10 @@ nearly every step there is nothing on the list.
   1. on a scripted KiCad: none left as the pours were filled: an empty list and
      no check; some left, none told, a board changed since, or a second look
      asked for (`again`): the check runs; a caller that has had nothing filled
-     (`count_first`) asks the fill first, where a python has pcbnew
+     (`count_first`) asks the fill first, where a python has pcbnew; and what one
+     process of a run has filled, another that asks it of the same bytes has from
+     the folder they share, pieces and count: not of another project, nor a fill
+     that failed
   2. with KiCad: a pour and two pads of its net, whole, and cut in two by a
      track of another net that does not reach its own pad: the count is the
      length of the check's list, from pcbnew and out of kicad-cli's report, and
@@ -31,6 +34,7 @@ sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'py_tools'),
 
 import kicad_exact_fill as kef                                   # noqa: E402
 import kicad_oracle                                              # noqa: E402
+from kicad_parser import shared_parses                           # noqa: E402
 from test_plane_tap_transaction import FULL, write_board         # noqa: E402
 
 FAILS = []
@@ -92,6 +96,24 @@ def scripted(tmp):
         del asked[:]
         check('   the board changed since it was filled: the check runs',
               len(kicad_oracle.kicad_unconnected(path, 'CLI') or ()) == 1 and asked == ['check'], asked)
+        with shared_parses(os.path.join(tmp, 'parses')):
+            told[0] = 'LINKS 2'
+            first = kef.refill_islands(path)
+            for what, change, ran in (('another process of the run', None, []), ('another project', '.kicad_pro', ['fill']), ('other rules', '.kicad_dru', ['fill'])):
+                if change:
+                    with open(os.path.splitext(path)[0] + change, 'w') as f:
+                        f.write('{}' if change == '.kicad_pro' else '(version 1)')
+                kef._REFILL_MEMO.clear()                    # (as another process has it)
+                del asked[:]
+                check(f'   the fill asked of the same bytes by {what}', (kef.refill_islands(path), kef.links_left(path), asked) == (first, 2, ran), asked)
+            kef.run_child = lambda argv, **_k: (asked.append('fill'), subprocess.CompletedProcess(argv, 1, 'REFILL_FAIL', ''))[1]
+            path = board(tmp, 'fails')
+            for _ in range(2):
+                kef._REFILL_FAILED.clear()
+                del asked[:]
+                kef.refill_islands(path)
+            check('   one that failed is asked again', asked and asked[0] == 'fill', asked)
+            kef.run_child = child
         kef.find_kicad_python = lambda: None
         del asked[:]
         got = kicad_oracle.kicad_unconnected(board(tmp, 'nopy'), 'CLI', count_first=True)

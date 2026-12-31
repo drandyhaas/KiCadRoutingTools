@@ -9172,34 +9172,82 @@ def _stored_parse(key, value=None):
             pickle.loads(got[0])
             os.utime(path)
             return got
-        part = f'{path}.{os.getpid()}.{threading.get_ident()}'
-        with open(part, 'wb') as f:
-            pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
-        os.replace(part, path)
-        its = sorted((s.st_mtime_ns, s.st_size, e.path) for e in os.scandir(folder) if e.name.endswith('.parse') for s in (e.stat(),))
-        over = sum(size for _t, size, _p in its) - _PARSE_STORE_BYTES
-        for _t, size, old in its:
-            if over <= 0 or old == path:
-                break
-            os.remove(old)
-            over -= size
+        _into_store(path, value)
     except Exception:
         pass
     return None
+
+
+def _into_store(path, value):
+    """`value` at `path` in the run's folder, whole or not at all; where the
+    folder holds too much, what nobody asked for the longest goes."""
+    part = f'{path}.{os.getpid()}.{threading.get_ident()}'
+    with open(part, 'wb') as f:
+        pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(part, path)
+    its = sorted((s.st_mtime_ns, s.st_size, e.path) for e in os.scandir(os.path.dirname(path))
+                 if e.name.endswith(('.parse', '.kept')) for s in (e.stat(),))
+    over = sum(size for _t, size, _p in its) - _PARSE_STORE_BYTES
+    for _t, size, old in its:
+        if over <= 0 or old == path:
+            break
+        os.remove(old)
+        over -= size
+
+
+def _file_sha1(path):
+    """The digest of the file's bytes, None for no file."""
+    if path is None or not os.path.isfile(path):
+        return None
+    read = hashlib.sha1()
+    with open(path, 'rb') as f:             # (a piece at a time: a large board's text is 60 MB)
+        for part in iter(lambda: f.read(1 << 20), b''):
+            read.update(part)
+    return read.hexdigest()
+
+
+def board_key(filepath):
+    """What a question about the board at FILEPATH hangs on: its bytes, and
+    those of every file beside it that a step reads with it (its project, its
+    rules: `copy_board.SIBLING_EXTS`)."""
+    from copy_board import SIBLING_EXTS
+    stem = os.path.splitext(filepath)[0]
+    return tuple(_file_sha1(p) for p in (filepath, *(stem + ext for ext in SIBLING_EXTS)))
+
+
+def kept(asked, work, good=lambda answer: True):
+    """WORK()'s answer, kept in the folder the processes of a run share
+    (`shared_parses`) under what ASKED() says it hangs on (its repr; a board by
+    its `board_key`) and read there by whichever of them asks the same again.
+    Worked out each time where a run has no such folder; not kept where it is
+    not GOOD."""
+    folder = _PARSE_STORE or os.environ.get(PARSE_STORE)
+    if not folder:
+        return work()
+    path = os.path.join(folder, hashlib.sha1(repr(asked()).encode()).hexdigest() + '.kept')
+    try:
+        with open(path, 'rb') as f:
+            answer = pickle.load(f)
+        os.utime(path)
+        return answer
+    except Exception:
+        answer = work()
+    if good(answer):
+        try:
+            _into_store(path, answer)
+        except Exception:
+            pass
+    return answer
 
 
 def _parse_cache_key(filepath, guide_layer, keepout_layer):
     if os.environ.get('KRT_PARSE_CACHE', '1') == '0':
         return None
     try:
-        read = hashlib.sha1()
-        with open(filepath, 'rb') as f:             # (a piece at a time: a large board's text is 60 MB)
-            for part in iter(lambda: f.read(1 << 20), b''):
-                read.update(part)
-        digest = read.hexdigest()
+        digest = _file_sha1(filepath)
     except (OSError, TypeError):
         return None
-    return (digest, guide_layer, keepout_layer)
+    return None if digest is None else (digest, guide_layer, keepout_layer)
 
 
 def clear_parse_cache() -> None:

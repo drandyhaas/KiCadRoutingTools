@@ -142,9 +142,9 @@ Report to user:
 **Let the steps share what they parse.** Each step reads the board the last one
 wrote, and the checks between them read it again. In the shell the chain runs
 in, before its first command: `export KRT_PARSE_STORE="$(mktemp -d)"`, and
-`rm -r "$KRT_PARSE_STORE"` after its last. Every text is then parsed once, by
-whoever reads it first; nothing else changes. (`autoroute.py` does so by
-itself.)
+`rm -r "$KRT_PARSE_STORE"` after its last. Every text is then parsed once, and
+its pours filled by KiCad once, by whoever asks first; nothing else changes.
+(`autoroute.py` does so by itself.)
 
 ## Step 2: Identify Copper Layers
 
