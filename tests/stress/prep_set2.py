@@ -22,6 +22,10 @@ and a net that is a winding
 Only what a person reads goes: silk, fabrication, notes, dimensions, pictures on the
 board itself.
 
+A BOARD WITH NO PROJECT BESIDE IT gets the one KiCad makes of it: KiCad 5 and older keep
+the net classes and the least sizes in the board file, where no later KiCad writes them.
+Up to round 75 such a board (most of set33) was run with no rules at all.
+
 Up to round 71 the sets before set35 were prepared otherwise: the outline redrawn as
 straight chains to 0.2 mm, a ring that filled 98% of its rectangle as that rectangle
 (a rounded corner square, a notch or a slot filled in), nothing kept of what was drawn
@@ -291,6 +295,11 @@ def main():
     copy_siblings(src, routed_dst)
     strip(board, dst)
     copy_siblings(src, dst)
+    if not os.path.exists(os.path.splitext(src)[0] + '.kicad_pro'):
+        own = os.path.join(os.path.dirname(clean_src), 'own')
+        pcbnew.SaveBoard(own + '.kicad_pcb', board)     # (with its settings: KiCad writes the project beside it)
+        for out in (routed_dst, dst):
+            shutil.copy(own + '.kicad_pro', os.path.splitext(out)[0] + '.kicad_pro')
 
 
 if __name__ == "__main__":
