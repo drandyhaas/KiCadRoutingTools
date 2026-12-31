@@ -172,16 +172,13 @@ def static_masks(n, i0, j0, band, width=None):
         if len(keep):
             obs.add_blocked_vias_batch(keep)
     real = obs.unwrap() if hasattr(obs, 'unwrap') else obs
-    trk = {L: np.ones((NI, NJ), bool) for L in cfg.layers}
-    for L, arr in trk.items():
-        arr[band] = read_cells(real, np.argwhere(band) + (i0, j0), LIDX[L])
+    trk = {L: blocked_on(real, band, i0, j0, LIDX[L]) for L in cfg.layers}
     # via cells: the band, grown by the barrels' reach for a pair
     reach = np.zeros((NI + 2 * R, NJ + 2 * R), bool)
     for di in range(-R, R + 1):
         for dj in range(-R, R + 1):
             reach[R + di:R + di + NI, R + dj:R + dj + NJ] |= band
-    vb = np.ones(reach.shape, bool)
-    vb[reach] = read_cells(real, np.argwhere(reach) + (i0 - R, j0 - R), None)
+    vb = blocked_on(real, reach, i0 - R, j0 - R, None)
     if n in prs:
         via = []
         for a in range(4):
@@ -194,16 +191,17 @@ def static_masks(n, i0, j0, band, width=None):
     return STATIC[key]
 
 
-def read_cells(real, cells, layer):
-    """blocked flags of the map at grid cells [(gx, gy)] on a layer (None: a via's)"""
-    # (the cells as plain integers at once -- each row of the array turned into two ints one at a time was most of the
-    # snap's own time: 20 million reads in a memory bus's round)
-    cl = np.asarray(cells).tolist()
-    if layer is None:
-        f = real.is_via_blocked
-        return np.array([f(a, b) for a, b in cl], bool).reshape(len(cl))
-    f = real.is_blocked
-    return np.array([f(a, b, layer) for a, b in cl], bool).reshape(len(cl))
+def blocked_on(real, on, i0, j0, layer):
+    """the map's blocked flags at the cells `on` (a mask whose first cell is the grid's (i0, j0)) on a layer (None: a via's); True off them.
+    A window at a time, each as wide as the mask is there: a lane's band runs across the board aslant"""
+    out = np.ones(on.shape, bool)
+    for a in range(0, len(on), 64):
+        js = np.flatnonzero(on[a:a + 64].any(0))
+        if len(js):
+            b0, b1 = int(js[0]), int(js[-1]) + 1
+            part = on[a:a + 64, b0:b1]
+            out[a:a + 64, b0:b1][part] = real.blocked_window(i0 + a, j0 + b0, len(part), b1 - b0, layer).T[part]
+    return out
 
 
 def seg_pts_dist(P, Q, X, Y):
