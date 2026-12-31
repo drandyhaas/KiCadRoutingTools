@@ -583,13 +583,15 @@ class _Occ:
         memo = self.span_memo()
         runs = memo.get(key)
         if runs is None:
+            # (begin and end of each run, one after the other in one array: as
+            # tuples in lists those of a large board's rescue took half a
+            # gigabyte, a tenth of a kilobyte a run)
             ny = self.ny
-            runs = memo[key] = [(a * ny + b0, a * ny + b1 + 1, b1 - b0 + 1)
-                                for a, b0, b1 in self._capsule_spans(p, q, r)]
+            runs = memo[key] = array('i', [v for a, b0, b1 in self._capsule_spans_raw(p, q, r) for v in (a * ny + b0, a * ny + b1 + 1)])
         g = self.grid[li]
-        ones = self._ones
-        for s0, s1, n in runs:
-            g[s0:s1] = ones[:n]
+        ones, its = self._ones, iter(runs)
+        for s0, s1 in zip(its, its):
+            g[s0:s1] = ones[:s1 - s0]
 
     def block_poly(self, polys, r, li=None):
         """Keep-out for a custom pad's REAL polygon copper: block every cell
