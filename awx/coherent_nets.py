@@ -145,10 +145,19 @@ def admissible(pcb, net):
         fp = pcb.footprints.get(p.component_ref)
         return fp is not None and len(fp.pads) == 2 and _pairs.wired(pcb, p)
     via_size = _rules.active().via_size
-    ends = [p for p in pads if not waypoint(p)
-            and not any(_pairs.under_pad(q, p, via_size) for q in pads if q is not p)]
+    ends, free = [], []
+    for p in pads:
+        if waypoint(p) or any(_pairs.under_pad(q, p, via_size) for q in pads if q is not p):
+            continue
+        ends.append(p)
+        if not reached(p):
+            free.append(p)
+        # (three ends no copper joins: none of its other pads makes two of them -- every pad of a supply asked of every other was
+        # a minute of a step whose two arrays share the ground)
+        if len(free) > 2:
+            return False
     if len(ends) > 2:
-        ends = [p for p in ends if not reached(p)]
+        ends = free
     return len(ends) == 2 and len({p.component_ref for p in ends}) == 2
 
 
