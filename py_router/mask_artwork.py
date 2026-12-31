@@ -62,7 +62,8 @@ asked and names who went in. Text is no opening to KiCad's check and makes none.
 
 PADS WITHOUT COPPER OPEN THE MASK TOO (`_pads_without_copper`): the ring round an unplated hole, where it is wider than what
 the hole's clearance keeps free, stands among the artwork's keep-outs, closed to every net; a pad of mask alone is as a drawn
-shape where a net's pad stands in it, and a probe's spot on a track where none does, closed to nobody.
+shape where a net's pad stands in it, and a probe's spot on a track where none does, closed to
+nobody, unless a pour lies in it: then to the other nets' tracks (net_keepouts._openings_poured_over).
 
 Scope: the keep-outs reach the consumers that read `routing_keepouts` (the
 obstacle stamper, hence every engine that builds a map with it, and the

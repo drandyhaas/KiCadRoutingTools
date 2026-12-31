@@ -1664,7 +1664,8 @@ Notes:
   bare ring where that is wider than the hole's clearance: a connector's peg in a land of mask
   alone, a screw's hole with a mask margin, where the screw's head comes to stand. A pad of mask
   alone is as a drawn shape where pads stand in it (a solder jumper, the windows over a thermal
-  pad). One with no pad in it, a probe's spot on a track, keeps no track out, but every via.
+  pad). One with no pad in it, a probe's spot on a track, keeps no track out, but every via;
+  where a pour lies in it already, it keeps out the tracks of every net but the pour's.
 - **A zone on a mask layer** opens the mask as a shape drawn there does: by its fill, or by its
   outline where the file has no fill yet. KiCad's check does not look at zones, so it names no
   copper in one; `check_drc` counts it with the rest and says how much of it lies in a zone. Where

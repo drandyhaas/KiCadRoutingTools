@@ -1429,7 +1429,8 @@ def derive_mask_openings(pcb_data) -> List[dict]:
     net without a pad in it: they would lie bare beside the pads, KiCad's
     solder_mask_bridge. One that pads of several nets share is closed to the
     vias of those nets too, and a probe's spot to every via
-    (_openings_without_vias). No rule names them, and no net stays open for one
+    (_openings_without_vias), and where a pour lies in it to the other nets'
+    tracks (_openings_poured_over). No rule names them, and no net stays open for one
     (mask_openings.lifted). [] in a run told not to keep out of the mask."""
     from mask_artwork import MASK_REGISTRATION, closed_to_others
     from plane_pad_tap import fab_floor_clearance_track
@@ -1445,7 +1446,7 @@ def derive_mask_openings(pcb_data) -> List[dict]:
              'vias_allowed': False, 'clearance': off, 'mask_opening': True, 'nets': others}
             for o, may, rings in closed_to_others(pcb_data, least)
             for others in [frozenset(name for nid, name in names.items() if nid not in may)] for ring, holes in rings
-            ] + _openings_without_vias(pcb_data, names) + _round_pads_for_open_vias(pcb_data, names, least)
+            ] + _openings_without_vias(pcb_data, names) + _openings_poured_over(pcb_data, names, off) + _round_pads_for_open_vias(pcb_data, names, least)
 
 
 def _openings_without_vias(pcb_data, names) -> List[dict]:
@@ -1471,6 +1472,31 @@ def _openings_without_vias(pcb_data, names) -> List[dict]:
              'vias_allowed': False, 'clearance': 0.0, 'mask_opening': True, 'nets': kept_out(net_id)}
             for (layer, net_id), (o, its) in sorted(rooms.items(), key=lambda r: r[0]) if kept_out(net_id)
             for ring, holes in _rings(union_all(its))]
+
+
+def _openings_poured_over(pcb_data, names, off) -> List[dict]:
+    """The pads of mask alone with no pad in them that a pour lies in. Such a
+    probe's spot is open to the one track that passes there, but the pour is
+    bare in it already: a track of another net would be the second net in the
+    opening, KiCad's solder_mask_bridge. So it is closed to every net but the
+    pour's, OFF (mm) round it. One no pour reaches stays open."""
+    from shapely import STRtree, union_all
+    from mask_artwork import _rings, board_drawn_openings
+    from mask_openings import pours_on
+    spots, rooms = [o for o in board_drawn_openings(pcb_data) if o.kind == 'pad' and not o.nets], {}
+    for layer in sorted({o.layer for o in spots}):
+        its, inside = [o for o in spots if o.layer == layer], {}
+        tree = STRtree([o.shape for o in its])
+        for net_id, pour in pours_on(pcb_data, layer):
+            for i in tree.query(pour, predicate='intersects'):
+                inside.setdefault(int(i), set()).add(net_id)
+        for i, nets in sorted(inside.items()):
+            rooms.setdefault((layer, frozenset(nets)), []).append(its[i])
+    return [{'name': its[0].label(), 'rule': None, 'polygon': ring, 'holes': holes, 'layers': {layer}, 'tracks_allowed': False,
+             'vias_allowed': False, 'clearance': off, 'mask_opening': True, 'nets': others}
+            for (layer, nets), its in rooms.items()
+            for others in [frozenset(name for nid, name in names.items() if nid not in nets)] if others
+            for ring, holes in _rings(union_all([o.shape for o in its]))]
 
 
 def _round_pads_for_open_vias(pcb_data, names, least) -> List[dict]:
