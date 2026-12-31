@@ -380,6 +380,7 @@ def solve(cap_dir, board, out, below=False, own=(), copies=False, after=None):
     prev = None         # (the last round taken: its state, worth, walled pads, and what it was laid with)
     rounds = []         # (every round laid)
     full, n_full = True, 0      # (this round searched from every start; how often after the first)
+    was = None                  # ({start: its worth}, as the last search from every start found them)
     fld = os.path.join(out, 'shared_field.kicad_pcb')
 
     def walls(Bp_, refs_, bus_):
@@ -430,13 +431,13 @@ def solve(cap_dir, board, out, below=False, own=(), copies=False, after=None):
             print(f'  START {chosen} ({START_NAMES[chosen]}), the best of those that the lay before this one searched and did not lay: {WORTH_SAYS} '
                   f'{tuple(seen[chosen][:3])}', flush=True)
         search = full and seen is None and STARTS > 1 and STARTS_AT_ONCE > 1
-        forks = Forks(out) if copies and search else None
+        forks = Forks(out, was) if copies and search else None
         if forks is None and search:
             # (THE STARTS, SIDE BY SIDE: each searched in a process of its own; each process keeps the state of its
             # best, and the best of them all is laid here FROM THAT STATE -- put on the arrays as this process prepares
             # them and measured again, nothing searched twice)
             t_ = time.time()
-            seen, kept = _measure_starts(cap_dir, board, out, ban, far)
+            seen, kept = _measure_starts(cap_dir, board, out, ban, far, was)
             for s_ in sorted(seen):
                 print(f'  START {s_} ({START_NAMES[s_]}): {WORTH_SAYS} {tuple(seen[s_][:3])}', flush=True)
             chosen = best_of(seen)
@@ -454,6 +455,7 @@ def solve(cap_dir, board, out, below=False, own=(), copies=False, after=None):
         rc, Bp, refs, bus_names, s_got, w_got, fin, lost = laid_
         seen = forks.seen if forks is not None else seen
         chosen = forks.chosen if forks is not None else chosen
+        was = seen if search else was
         if seen is not None and list(w_got) != list(seen[chosen]):
             # (the state put on this process's arrays is not worth what its own process measured: the two prepared
             # them differently -- said, and the start searched here as it would have been)
@@ -618,15 +620,18 @@ def kept_state(group, start):
     return got['state'] if isinstance(got, dict) else got[1]
 
 
-def batches(seen, again):
+def batches(seen, again, was=None):
     """[([start], told)] THE STARTS SEARCHED SIDE BY SIDE, a lot at a time once the one before has ended; what came of those is read in `seen` {start: worth}. The first STARTS_AT_ONCE.
     THE STARTS BEYOND THEM ONLY WHERE NONE OF THOSE LAID EVERYTHING: they take as long again as those took, and over 103 runs of all five the fifth was the best by itself in 14, by half a
-    via a run. And THE BEST ONE ONCE MORE, `told`, where on its field two lanes of two buses cross and neither has room for a dive (`again`: Search.no_room): with that known from its first
+    via a run. SEARCHED AGAIN, with some places more kept, those that were worth the most the time before, `was` {start: worth}, are the first, and the ones beyond them are left where one
+    of these leaves no more that must not be than any did then. And THE BEST ONE ONCE MORE, `told`, where on its field two lanes of two buses cross and neither has room for a dive (`again`: Search.no_room): with that known from its first
     round on (one_buses.Buses.dives_told); then the next, if that is the best now and has such a crossing too"""
+    order = sorted(range(STARTS), key=lambda s_: (s_ not in was, tuple(was.get(s_, ())), s_)) if was else list(range(STARTS))
+    enough = min(w_[0] for w_ in was.values()) if was else 0
     for at in range(0, STARTS, STARTS_AT_ONCE):
-        if any(w_[0] == 0 for w_ in seen.values()):
+        if any(w_[0] <= enough for w_ in seen.values()):
             break
-        yield list(range(at, min(STARTS, at + STARTS_AT_ONCE))), False
+        yield order[at:at + STARTS_AT_ONCE], False
     done = set()
     while seen and best_of(seen) in again - done:
         done.add(best_of(seen))
@@ -639,8 +644,8 @@ class Forks:
     state (`best`) put on the arrays it has read. Four processes that each read the board held four boards, and a fifth reading put the best one's state on.
     A START THAT ENDS BY AN ERROR is said (start_lost), and the others go on: each has whole ends of its own"""
 
-    def __init__(self, out):
-        self.wd, self.mine, self.seen, self.best, self.chosen = os.path.join(out, 'starts'), None, {}, None, None
+    def __init__(self, out, was=None):
+        self.wd, self.mine, self.seen, self.best, self.chosen, self.was = os.path.join(out, 'starts'), None, {}, None, None, was
         os.makedirs(self.wd, exist_ok=True)
 
     def share(self, work):
@@ -695,7 +700,7 @@ class Forks:
         import braid
         kept, again, t0 = {}, set(), time.time()
         braid.forget_obstacles()            # (what stands round the ends is read by now)
-        for todo, told in batches(self.seen, again):
+        for todo, told in batches(self.seen, again, self.was):
             its, many = {}, self.at_once(len(todo))
             while todo or its:
                 if todo and (len(its) < many or self.one_more(its)):
@@ -763,7 +768,7 @@ def _still():
     gc.freeze()
 
 
-def _measure_starts(cap_dir, board, out, ban, far=()):
+def _measure_starts(cap_dir, board, out, ban, far=(), was=None):
     """({start: its worth (the search's est)}, {start: its state}) of the starts searched (batches), side by side, each in a process of its
     own (lattice_group.py --measure), on the captures and the board as given (`ban`, `far`: _solve's), nothing laid; each one's console in
     OUT/starts/<start>.log, its state (the arrays', the ends at the row parts: _solve's `keep`) in OUT/starts/<start>.pkl, read back here.
@@ -778,7 +783,7 @@ def _measure_starts(cap_dir, board, out, ban, far=()):
     with open(jb, 'w') as f:
         json.dump({'ban': [[*at_, n_] for at_, n_ in sorted(ban.items(), key=lambda t_: (len(t_[0]), t_[0]))], 'far': sorted(far)}, f)
     seen, kept, again = {}, {}, set()
-    for todo, told in batches(seen, again):
+    for todo, told in batches(seen, again, was):
         procs = []
         for i in todo:
             res = os.path.join(wd, f'{i}.json')
