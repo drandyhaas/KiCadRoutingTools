@@ -908,43 +908,56 @@ def whose_distance(board, nets, **sizes):
     """{an open net of a board file: the nets that have to come nearer}: OF WHICH NETS THE CLASS CLOSES THE LAST WAY. A net class that asks more clearance than the board's ordinary
     nets keeps it, and an open net may stand behind such a net's distance, or its own. Each of those NETS that no class keeps apart, or that is apart with every class as near as any
     other, is left out. First the net itself comes nearer, where it is of such a class; else those whose distance a way breaks that is found with all of them near, and
-    of these none without which the net has its way all the same"""
+    of these none without which the net has its way all the same. A pass's own search is asked first, at its via and on its grid; and for a net that has no way so with every class near,
+    the FINEST that a retry of the same pass draws. (A ground's last pin that only a finer via joins was let be, and the chain gave up every class of the board for it)"""
     out, near = {}, set()
     with _of_file(board, nets, nearer=(), **sizes) as (pcb, config):
         own = dict(config.net_clearances)
 
-        def asked(these):
+        def asked(these, finest):
             config.set_net_clearances({n: c for n, c in own.items() if n not in these}, pcb.nets, net_by_net=True)
-            return WaysOn(pcb, config, as_it_is=True)
+            return WaysOn(pcb, config, now=finest, as_it_is=not finest)
 
-        def meets(n, these):
-            return len(asked(these).apart(n, good=False)) < 2
+        def meets(n, these, finest):
+            ways = asked(these, finest)
+            # (on the finer grid a search may end before it can tell: there only a way that was found counts)
+            return len(ways.apart(n, good=False)) < 2 and (not finest or all(path for _i, _j, path in ways.stands.ways(n)[1]))
 
-        def broken(n):
+        def broken(n, finest):
             """the nets whose distance the way of N breaks that it has with every class near"""
-            ways, held = asked(own), asked(())
-            if len(ways.apart(n, good=False)) > 1:
+            if not meets(n, own, finest):
                 return None
+            ways, held = asked(own, finest), asked((), finest)
             paths, laid = [p for _i, _j, p in ways.stands.ways(n)[1] if p], defaultdict(lambda: ([], []))
             for k, all_ in enumerate((pcb.segments, pcb.vias)):
                 for o in all_:
                     laid[o.net_id][k].append(o)
             return {n} & set(own) | {m for m in own if m != n and any(
                 _crossed(p, held.map_of([entry_of(pcb, held.config, m, *laid[m], pads=True)])) for p in paths)}
-        for n in [n for n in pcb.pads_by_net if n and pcb.nets[n].name in nets and len(pcb.pads_by_net[n]) > 1] if own else ():
-            if meets(n, near):
-                continue
-            these = {n} if n in own and meets(n, near | {n}) else broken(n)
+
+        def waits_for(n, finest):
+            """the nets N waits for, beside those near already; None where it has no way with all of them near"""
+            these = {n} if n in own and meets(n, near | {n}, finest) else broken(n, finest)
             if these is None:
-                continue
+                return None
             these -= near
-            if not meets(n, near | these):
+            if not meets(n, near | these, finest):
+                if finest:                                   # (a way of the finer grid, told on the run's: to look for the nets it breaks among all takes as many maps as there are)
+                    return None
                 these = set(own) - near
             for m in sorted(these - {n}, key=lambda m: pcb.nets[m].name) if len(these) > 1 else ():
-                if meets(n, near | these - {m}):
+                if meets(n, near | these - {m}, finest):
                     these.discard(m)
-            near |= these
-            out[pcb.nets[n].name] = sorted(pcb.nets[m].name for m in these)
+            return these
+        for n in [n for n in pcb.pads_by_net if n and pcb.nets[n].name in nets and len(pcb.pads_by_net[n]) > 1] if own else ():
+            for finest in (False, True):
+                if meets(n, near, finest):
+                    break
+                these = waits_for(n, finest)
+                if these is not None:
+                    near |= these
+                    out[pcb.nets[n].name] = sorted(pcb.nets[m].name for m in these)
+                    break
     return out
 
 

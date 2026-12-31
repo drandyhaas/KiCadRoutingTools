@@ -3019,7 +3019,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_ste
         if k == 1 and r.get('cut'):
             nearer_row()
         if k:
-            row(on_tag(tags), 'route', f"route the nets still open at the {r['name']} sizes ({rung_text(r)}), from the best board so far",
+            size = rung_text(dict(r, cut=None)) + ', those nets of a net class nearer whose distance closes their way' * bool(r.get('cut'))
+            row(on_tag(tags), 'route', f"route the nets still open at the {r['name']} sizes ({size}), from the best board so far",
                 'only where one of them has a way there, as it stands or with the tracks that shut it in taken up round its pad and '
                 'planned together with it (ways_on.ways_from); every other net keeps the wider sizes', optional=True)
             if k == 1 and a.get('classes_apart') and not r.get('cut'):
@@ -4758,6 +4759,17 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         return dict(track=r['track'], clearance=r['clearance'], via=r.get('via', a['via']), drill=r.get('drill', a['drill']), grid=a['grid'],
                     **({'own_rules': True} if a.get('board_rules') else {}))
 
+    waits = {}                         # ({a board and sizes: what whose_distance says of it})
+
+    def nearer_for(r, g0, board):
+        """The nets without whose net class's distance the nets open on BOARD, graded G0, have their way at R's sizes (Chain.whose_distance), by name; [] where the question names none"""
+        key = board, json.dumps(asked_at(r), sort_keys=True)
+        if key not in waits:
+            waits[key] = its = ch.whose_distance(board, g0['open_nets'], asked_at(r))
+            for n, theirs in its.items():
+                print(f"  {n}: a way where {', '.join('it' if m == n else m for m in theirs)} come(s) nearer than the net class asks", flush=True)
+        return sorted({m for theirs in waits[key].values() for m in theirs})
+
     def grounds(g0, board, got, args, alone, key):
         """THE GROUND TO CLEAR on BOARD, graded G0, for a pass with ARGS, {net: [(x, y)]} (GOT: ways' answer): that of all the shut-in nets at once, and where that pass has
         ended by its own plan and ALONE, that of one of them, the nets taken one after the other, the one with the least to take up first: the first with whose
@@ -4812,6 +4824,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             ch.skip(row, 'there is no graded board to go on from')
             return None
         g0, board = best
+        if r.get('cut') is True:                             # (those alone that an open net waits for, where the question names them)
+            r = dict(r, cut=nearer_for(r, g0, board) or True)
         nearer = (made.get(board) or {}).get('cut')          # (what came nearer on that board stays so)
         if nearer and r.get('cut') is not True:
             r = dict(r, cut=True if nearer is True else sorted({*nearer, *(r.get('cut') or ())}))
@@ -4853,17 +4867,15 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         """A FEW PLACES DO NOT COST A WHOLE RUNG. A net class that asks more clearance than the board's ordinary nets keeps it, and a net may stay open for it: its own
         distance, or that of a net beside its way. Before the whole step is routed again at a finer size, those nets alone come as near as any other (ways_on.whose_distance:
         without whose distance the open nets have their way), at the sizes of the best board, in one pass from there. On two boards that took one net and two nets nearer and
-        12 and 36 s; every finer size and then every net of every such class came to 6 and 4 nets nearer and some 400 and 650 s. What stays open has the finer sizes, and in the
-        end all such classes nearer"""
+        12 and 36 s; every finer size and then every net of every such class came to 6 and 4 nets nearer and some 400 and 650 s. What stays open has the finer sizes, and then
+        those nets near that it waits for there (goes_on); every net of such a class only where the question names none, or the whole board is routed anew"""
         if best is None or best[0] is None:
             return ch.skip(NEARER, 'there is no graded board to go on from')
         r = made.get(best[1]) or rungs[0]
-        its = ch.whose_distance(best[1], best[0]['open_nets'], asked_at(r))
-        for n, theirs in its.items():
-            print(f"  {n}: a way where {', '.join('it' if m == n else m for m in theirs)} come(s) nearer than the net class asks", flush=True)
+        its = nearer_for(r, *best)
         if not its:
             return ch.skip(NEARER, "no open net waits for a net class's distance alone")
-        goes_on(dict(r, name='nearer', cut=sorted({m for theirs in its.values() for m in theirs})), NEARER)
+        goes_on(dict(r, name='nearer', cut=its), NEARER)
 
     def unpaired(r):
         """THE LAST OF ALL, from a board without one of the pairs the pair step laid, whole, its two nets routed as single ones. Which, the plan of the pass says
@@ -5056,7 +5068,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             if best[0]['open']:
                 goes_on(rungs[-1], LAST_PASSES[1], left=True, last=True, alone=True)
             if best[0]['open']:
-                unpaired(rungs[-1])
+                unpaired(dict(rungs[-1], cut=(made.get(best[1]) or {}).get('cut')))              # (it is a pair that goes, and no net class's distance)
             if 2 * best[0]['open'] > was:
                 break
         for tag in (*LAST_PASSES, UNPAIRED):

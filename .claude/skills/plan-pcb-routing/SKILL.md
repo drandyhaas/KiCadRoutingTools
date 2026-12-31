@@ -1103,7 +1103,8 @@ Use the printed flags as-is:
   `--keep-away 'NET:*:MM'` for each of them, MM what its class asks: without that price the
   step comes nearer all along its way, and draws other nets' tracks nearer too, where one
   gap needed it; the finer size
-  for the whole board; and last every net of such a class at the step's clearance, priced alike.
+  for the whole board; from the best board at that finer size with those nets nearer that `whose_distance`
+  names there; and only where it names none, or with the whole board laid anew, every net of such a class at the step's clearance, priced alike.
   Supplies laid into their pours after such a pass keep the classes' distance, and only one
   that finds no way so comes nearer.
   `autoroute.py` does it so (`route_nearer`, `route_classes`; `ways_on.whose_distance` names

@@ -3512,7 +3512,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (`--net-clearances`). Before the whole board goes to a finer size those nets alone come
    nearer whose distance closes an open net's way, its own or that of a net beside it
    (`route_nearer`): one pass from the best board at its own sizes, for which
-   `ways_on.whose_distance` names the nets in seconds. Every other net of such a class
+   `ways_on.whose_distance` names the nets in seconds. The later passes from the best board
+   (`route_on`, `route_last`, and the one the finest sizes begin with) take the nets it names too; only the
+   board routed anew, or one where it names none, has all of them near. Every other net of such a class
    keeps its distance, and what the class asks stays a price for those that need not
    (`--keep-away`), so they come nearer in the gap that asks for it and not all along
    their way. The supplies laid into their pours afterwards keep the classes' distance;

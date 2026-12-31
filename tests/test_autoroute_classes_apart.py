@@ -20,7 +20,10 @@ said a word. Such a class is a statement about its nets (fab_tiers.asks_more), a
    that has its room keeps the distance, and no finer size is tried. AND IT COMES NEARER IN THE SLOT ALONE: a net beside its straight way, with
    room to pass it at 0.8 mm, is passed so.
 4. Whose distance closes an open net's way (ways_on.whose_distance): its own; that of a net beside its way, and of two such the one it passes;
-   none where it has its way all the same, or none with every class near.
+   none where it has its way all the same, or none with every class near. Its own too where only THE FINER VIA of a retry joins it: that was not seen, and
+   the chain let every net of every such class nearer for one pad.
+5. The pass from the best board at the finest sizes, where a way is found at those only: that net alone comes nearer, and every other net of its class is held
+   to the class's distance, where all of them were let near.
 """
 import json
 import os
@@ -127,10 +130,23 @@ def words():
     check('2. a class that is kept: said so', len(kept) == 1 and 'its 2 net(s) keep it' in kept[0] and A.said_of_classes({}, []) == [], kept)
 
 
-def board(path, slot, beside=False):
+def shut_in(path):
+    """the pad of HV1 on the left, 0.3 mm square, in a pen of locked track on the front, 0.6 mm wide inside: a via of 0.45 mm finds no room there, one of 0.25 does, and none 0.8 mm off"""
+    with open(path) as fh:
+        text = fh.read()
+    head, rest = text.split('(footprint "p:R1"', 1)
+    pen = [(2.2, 3.6, 3.8, 3.6), (3.8, 3.6, 3.8, 4.4), (3.8, 4.4, 2.2, 4.4), (2.2, 4.4, 2.2, 3.6)]
+    text = head + '(footprint "p:R1"' + rest.replace('(size 0.6 0.6)', '(size 0.3 0.3)', 1).rstrip()[:-1] + ''.join(
+        f'(segment (start {a} {b}) (end {c} {d}) (width 0.2) (locked yes) (layer "F.Cu") (net 2))\n' for a, b, c, d in pen) + ')'
+    with open(path, 'w') as fh:
+        fh.write(text)
+
+
+def board(path, slot, beside=False, to_the_edge=False):
     """two walls of locked track with SLOT mm between them on both layers; HV1, of a class at 0.8 mm, has a pad on either side, HV2 of that class and the others both on one.
-    BESIDE: a net N4 too, 0.4 mm off the straight way of HV1 to the slot, which has 0.8 mm on the other side"""
-    walls = [(0.6, 4.0 - slot / 2 - 0.1, 2), (4.0 + slot / 2 + 0.1, 7.4, 3)]
+    BESIDE: a net N4 too, 0.4 mm off the straight way of HV1 to the slot, which has 0.8 mm on the other side. TO_THE_EDGE: no way round the walls either"""
+    ends = (0.1, 7.9) if to_the_edge else (0.6, 7.4)
+    walls = [(ends[0], 4.0 - slot / 2 - 0.1, 2), (4.0 + slot / 2 + 0.1, ends[1], 3)]
     pads = [('R1', 3, 4, 1, 'HV1'), ('R2', 17, 4, 1, 'HV1'), ('R3', 3, 2, 4, 'N1'), ('R4', 7, 2, 4, 'N1'), ('R5', 13, 6.5, 5, 'HV2'), ('R6', 18, 6.5, 5, 'HV2'),
             ('R7', 13, 1, 6, 'N2'), ('R8', 18, 1, 6, 'N2'), ('R9', 3, 6.5, 7, 'N3'), ('R10', 7, 6.5, 7, 'N3')]
     pads += [('R11', 5.2, 4.8, 8, 'N4'), ('R12', 7.5, 4.8, 8, 'N4')] if beside else []
@@ -150,10 +166,10 @@ def board(path, slot, beside=False):
                                     'meta': {'version': 4}, 'netclass_patterns': [{'netclass': 'HV', 'pattern': 'HV*'}]}}, fh)
 
 
-def chain(td, name, slot, beside=False):
+def chain(td, name, slot, beside=False, to_the_edge=False):
     """(the run's summary, its lines, the classes of the project it ships)"""
     src, out = os.path.join(td, name + '.kicad_pcb'), os.path.join(td, name + '_out.kicad_pcb')
-    board(src, slot, beside)
+    board(src, slot, beside, to_the_edge)
     r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'autoroute.py'), src, out], capture_output=True, text=True, cwd=ROOT)
     said = re.findall(r'^AUTOROUTE_SUMMARY: (\{.*\})$', r.stdout, re.M)
     if not said or not os.path.exists(out):
@@ -161,7 +177,14 @@ def chain(td, name, slot, beside=False):
     with open(out[:-9] + 'kicad_pro') as fh:
         project = json.load(fh)
     steps = [json.loads(ln[16:]) for ln in r.stdout.splitlines() if ln.startswith('AUTOROUTE_STEP: ')]
-    return dict(json.loads(said[-1]), passes=[q['tag'] for q in steps if q.get('state') == 'done' and q['tag'].startswith('route')]), [
+    # ({a pass: what it holds each net of the classes to})
+    held = {}
+    for q in steps:
+        cmd = [str(c) for c in q.get('cmd') or ()]
+        if q.get('state') == 'done' and '--net-clearances' in cmd:
+            with open(cmd[cmd.index('--net-clearances') + 1]) as fh:
+                held[q['tag']] = json.load(fh)
+    return dict(json.loads(said[-1]), held=held, passes=[q['tag'] for q in steps if q.get('state') == 'done' and q['tag'].startswith('route')]), [
         ln for ln in r.stdout.splitlines() if ln.startswith('AUTOROUTE: net class HV asks')], {c['name']: c['clearance'] for c in project['net_settings']['classes']}
 
 
@@ -177,6 +200,14 @@ def runs():
               and project['HV'] == 0.8, (s['open'], near, lines, project))
         check('3. ...in the slot alone: a net beside its straight way there is passed at the class\'s distance', near[0].get('places') == 2, near)
         check('3. ...in one pass for that net alone, no finer size tried', 'route_nearer' in s['passes'] and not [q for q in s['passes'] if q.startswith(('route_floor', 'route_classes'))], s['passes'])
+
+
+def last_passes():
+    with tempfile.TemporaryDirectory() as td:
+        s, _lines, _project = chain(td, 'finest', 0.33, to_the_edge=True)
+        near = [q.get('net') for q in s.get('nearer_than_class') or ()]
+        check('5. a slot for the finest sizes alone: nothing open, and the pass from the best board at those brings the one net nearer, not the other of its class',
+              s['open'] == 0 and near == ['HV1'] and s['passes'][-1] == 'route_classes_on' and s['held'].get('route_classes_on') == {'HV1': 0.1, 'HV2': 0.8}, (s['open'], near, s['held'], s['passes']))
 
 
 def whose():
@@ -202,6 +233,11 @@ def whose():
         # (a track of the class's other net in the middle of the slot, on both layers: room beside it, but not at 0.8 mm)
         got = ask(2.0, *((10.0, 3.9, 4.1, 5, la) for la in ('F.Cu', 'B.Cu')), nets=('N1',))
         check('4. that of a net beside the way of an ordinary one', got == {'N1': ['HV2']}, got)
+        board(path, 2.0)
+        shut_in(path)
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = whose_distance(path, ['HV1'], **sizes)
+        check('4. its own, for a pad that a finer via alone joins, a retry of the same pass', got == {'HV1': ['HV1']}, got)
 
 
 if __name__ == '__main__':
@@ -210,5 +246,6 @@ if __name__ == '__main__':
     words()
     whose()
     runs()
+    last_passes()
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     sys.exit(1 if BAD else 0)
