@@ -4024,6 +4024,14 @@ AUTOROUTE: supplies and nets of a wide class, with no pour, in tracks narrower t
 
 ### What it writes and prints
 
+Beside each step's `.log` stands a `.times` (`step_times.py`): each whole line the
+step prints once it has started, behind the seconds since the line before it, the
+processor time of all its threads, the seconds less that (0 where it is less: it
+waited for the disk, for KiCad or for its turn on a busy machine) and the memory it
+holds (`?` where psutil is needed and missing). After 30 s with no line, one says
+which function the step is in, and the count begins anew. Errors and what is printed
+before the start are in the log alone; a step that ends before it has no `.times`.
+
 The chain, each step's arguments, return code, iterations and grade are
 written to `<output>.autoroute/plan.json`; the last line is `AUTOROUTE_SUMMARY`
 with the final step and its open and DRC counts. If no route pass succeeds,

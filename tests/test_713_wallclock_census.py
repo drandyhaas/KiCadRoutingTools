@@ -129,6 +129,11 @@ REGISTRY = {
         'a 0.25 s progress throttle: a clock decides only how often a stage\'s '
         'report reaches the callback, or prints as a KRT_PROGRESS line; '
         'nothing it reads reaches a routing decision.'),
+    'py_router/step_times.py': (
+        'throttle',
+        'what each printed line cost, written to a file beside the log: a 30 s '
+        'threshold decides only when a line says which function a quiet step '
+        'is in; nothing it reads reaches a routing decision.'),
 
     # --- records: a timestamp stored as data --------------------------------
     'py_placer/board_store.py': ('record', 'ledger row timestamp'),

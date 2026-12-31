@@ -2703,6 +2703,7 @@ class Chain(ChainEvents):
               'cmd': [os.path.basename(TOOLS[kind])] + argv[5:], 'log': log,
               'board': out, 'input': self.cur}
         env = self.child_env()
+        env['_KRT_STEP_TIMES'] = out[:-len('.kicad_pcb')] + '.times'
         if kind == 'bus':
             # (its progress events, at the step's own default -- which it
             # starts empty -- and never in a BUS_EVENTS this process was given)
