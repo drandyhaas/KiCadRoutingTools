@@ -22,9 +22,8 @@ after them) of the board without its ties and, where a tie stands on an escape's
 4. route_bus._supply_ties with the chain's facts (`chain`): the pass's tie across an escape is taken out and the
    pass is kept with its other ties; the summary says what the ask cost;
 5. an ask that does not run is said;
-6. the asks of the board as it stood (the route step's plan, the chain's fanouts) start once the pass has pads to
-   tie, beside the pass, and the chain's fanouts of the tied board are asked while that board's plan runs: started
-   after the pass, and after the plan, each waited for the other -- 120 s and 75 s of an 8-layer board's ties.
+6. what is asked, and when: nothing where the pass ties nothing; the chain's fanouts, of the board as it stood and of the tied one, while the tied board's plan runs; and the route step's plan
+   of the board as it stood only where the tied board's names somebody -- 400 s of a large board's 940 for the ties, for nothing on fifteen boards of eighteen.
 """
 import contextlib
 import json
@@ -224,9 +223,7 @@ else:
                  pk=rb._packs, fa=rb.fanout_ask, lay=ft.lay_after, rl=ft.relay, cp=cb.copy_board, ac=_rules.active)
     rb._installed, rb.parse_kicad_pcb_quiet, rb.board_grade = installed, (lambda path: pcb4), (lambda *a_, **k_: g)
     rb.plan_boxed_start, rb._packs, rb.fanout_ask = fake_plan, (lambda path, sj_, parts: ([], [])), fake_fan
-    def fake_lay(board, parts, log, packs=(), lanes=(), on_pads=None):
-        if on_pads is not None:
-            on_pads([PAD])              # (as field_ties.lay_after calls it: the pads, before its pass)
+    def fake_lay(board, parts, log, packs=(), lanes=()):
         return dict(pads=[PAD], tied=[('C1', '2')], tracks=list(pass_tracks), vs=[], segments=len(pass_tracks), vias=0,
                     secs=0.0, exit=0)
     ft.lay_after = fake_lay
@@ -269,40 +266,45 @@ else:
               and any('NOT asked' in s_ for s_ in said),
               f'5. an ask that did not run is said: a WARNING, the summary\'s reason, the last line -- '
               f'{st5.get("fanout_ask_failed")!r}; {[s_[-160:] for s_ in said][-2:]}')
-        # ---- 6. THE ASKS START WHERE THEIR BOARD STANDS: those of the board as it stood beside the pass that lays the
-        # ties (they wait for it no more), and the chain's fanouts of the tied board while that board's plan runs
+        # ---- 6. WHAT IS ASKED, AND WHEN: nothing where nothing is tied; the chain's fanouts of either board while the tied board's plan runs; and that plan of the board as it stood
+        # only where the tied board's names somebody, who may have had no way before
         order = []
         rb.fanout_ask = lambda pre, path, buses, facts, escapes=True, **_k: (
             order.append('fan:' + ('tied' if path.endswith('.ties.kicad_pcb') else 'bare')) or fake_fan(
                 pre, path, buses, facts, escapes))
 
-        def plan6(path, pads=False):
-            tag_ = 'tied' if path.endswith('.ties.kicad_pcb') else 'bare'
-            order.append('plan:' + tag_)
-            a_ = lambda: order.append('wait:' + tag_) or set()     # noqa: E731
-            a_.ways, a_.pads = (lambda: {}), (lambda: set())
-            return a_
+        def ties(tracks, named):
+            """(what was asked, in order; whether the ties are kept) of a pass that lays `tracks`, where the plan finds no way for the nets `named` {'tied', 'bare'}"""
+            def plan6(path, pads=False):
+                tag_ = 'tied' if path.endswith('.ties.kicad_pcb') else 'bare'
+                order.append('plan:' + tag_)
+                a_ = lambda: order.append('wait:' + tag_) or set(named.get(tag_, ()))     # noqa: E731
+                a_.ways, a_.pads = (lambda: {}), (lambda: set())
+                return a_
 
-        def lay6(board, parts, log, packs=(), lanes=(), on_pads=None):
-            if on_pads is not None:
-                on_pads([PAD])
-            import time as _t
-            _t.sleep(0.3)               # (the pass's own time: an ask started before it has begun by its end)
-            order.append('pass')
-            return dict(pads=[PAD], tied=[('C1', '2')], tracks=list(pass_tracks), vs=[], segments=len(pass_tracks),
-                        vias=0, secs=0.0, exit=0)
-        rb.plan_boxed_start, ft.lay_after = plan6, lay6
-        state['tracks'] = list(pass_tracks)
-        with tempfile.TemporaryDirectory() as td:
-            step_out = os.path.join(td, 'g.kicad_pcb')
-            open(step_out, 'w').write('(kicad_pcb)\n')
-            rb._supply_ties(os.path.join(td, 'in.kicad_pcb'), step_out, os.path.join(td, 'g.summary.json'),
-                            {'grade': g, 'buses': [], 'field': None}, [('U1', 'U2')], lambda *a_: None,
-                            chain=dict(pre=os.path.join(td, 'in.kicad_pcb'), buses=[('U1', 'U2')], sizes={}))
-        at = lambda e: order.index(e) if e in order else len(order) + 1       # noqa: E731
-        check(at('plan:bare') < at('pass') and at('fan:bare') < at('pass') and at('fan:tied') < at('wait:tied'),
-              f'6. the asks of the board as it stood start before the pass that lays the ties ends, and the chain\'s '
-              f'fanouts of the tied board are asked before its plan is waited for -- {order}')
+            def lay6(board, parts, log, packs=(), lanes=()):
+                order.append('pass')
+                return dict(pads=[PAD], tied=[('C1', '2')] if tracks else [], tracks=list(tracks), vs=[], segments=len(tracks), vias=0, secs=0.0, exit=0)
+            order.clear()
+            rb.plan_boxed_start, ft.lay_after = plan6, lay6
+            state['tracks'] = list(tracks)
+            with tempfile.TemporaryDirectory() as td:
+                step_out = os.path.join(td, 'g.kicad_pcb')
+                open(step_out, 'w').write('(kicad_pcb)\n')
+                got = rb._supply_ties(os.path.join(td, 'in.kicad_pcb'), step_out, os.path.join(td, 'g.summary.json'),
+                                      {'grade': g, 'buses': [], 'field': None}, [('U1', 'U2')], lambda *a_: None,
+                                      chain=dict(pre=os.path.join(td, 'in.kicad_pcb'), buses=[('U1', 'U2')], sizes={}))
+            return list(order), got[0] != step_out
+        asked, kept = ties([], {})
+        check(asked == ['pass'] and not kept, f'6. nothing tied: nothing asked -- {asked}')
+        asked, kept = ties(pass_tracks, {})
+        check(kept and 'plan:bare' not in asked and asked[0] == 'pass' and max(asked.index('fan:bare'), asked.index('fan:tied')) < asked.index('wait:tied'),
+              f'6. ...the plan names nobody with the ties: the board as it stood is not planned, and the fanouts are asked while that plan runs -- {asked}')
+        asked, kept = ties(pass_tracks, {'tied': ['N'], 'bare': ['N']})
+        check(kept and asked.count('plan:bare') == 1 and asked.index('wait:tied') < asked.index('plan:bare'),
+              f'6. ...it names a net: asked then, once, and a net with no way before either is not the ties\' doing -- {asked}')
+        asked, kept = ties(pass_tracks, {'tied': ['N']})
+        check(not kept and asked.count('plan:bare') == 1, f'6. ...one that had a way before: the ties are not kept -- kept {kept}, {asked}')
     finally:
         (rb._installed, rb.parse_kicad_pcb_quiet, rb.board_grade, rb.plan_boxed_start, rb._packs,
          rb.fanout_ask, ft.lay_after, ft.relay, cb.copy_board, _rules.active) = (
