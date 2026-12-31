@@ -1,3 +1,7 @@
+aaa9dbc0e4e1aaa94287d46069d51bd1a2fcb6a7 2026-12-30 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through aaa9dbc0e, for the release 0.26.0: 428893118..HEAD is two comments, one in the engine (plane_obstacle_builder.py) and one in a test, that no longer name a board, and a count in the bus step's page. No flag,
+  no parameter, no line of code: what the entry below says of the gates holds.
+
 4288931183889bbd73faec44108e185e505e6c28 2026-12-30 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through 428893118: f000e2358..HEAD is the round on memory and time: what a step holds stands once, by columns, tiles and runs, and goes when it is done with; the router crate 0.26.0; KiCad fills only the pours that
   have changed; the last look at the tracks asks by place; the bus step lets out what its lanes have shut in; and three reports of check_drc (pads without a net, exact distances to a pad, vias beside a pad of their own net).
