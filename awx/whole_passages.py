@@ -123,19 +123,26 @@ def in_pieces(s, step):
     return list(zip(at, at[1:]))
 
 
-def hull_clear(hull, tree):
-    """whether the CONVEX polygon `hull` meets none of the axis-parallel boxes in `tree` (an STRtree). Of two such shapes whose boxes meet, one lies
+def box_in(hull, tree, last=None):
+    """the place in `tree` (an STRtree) of one of its axis-parallel boxes that the CONVEX polygon `hull` meets, the one farthest in; None: it meets none.
+    `last`, one found before, is asked first: the next stretch of a run has the same thing inside as often as not. Of two such shapes whose boxes meet, one lies
     wholly outside the line of a side of the hull where they are apart: asked of all boxes near by arrays at once, and the shapes' own test only of a
     box within a hair of touching. (One box met is answer enough: a long stretch of a run through laid copper met a thousand, each tested in turn)"""
+    if last is not None and shapely.intersects(hull, tree.geometries[last]):
+        return last
     at = tree.query(hull)
     if not len(at):
-        return True
+        return None
     x0, y0, x1, y1 = shapely.bounds(tree.geometries[at]).T
     P = shapely.get_coordinates(hull)
     out = (P[1:] - P[:-1])[:, ::-1] * ((1, -1) if shapely.is_ccw(shapely.get_exterior_ring(hull)) else (-1, 1))
     nx, ny = (out / np.hypot(*out.T)[:, None]).T[:, :, None]
     apart = (nx * (np.where(nx > 0, x0, x1) - P[:-1, :1]) + ny * (np.where(ny > 0, y0, y1) - P[:-1, 1:])).max(0)
-    return not (apart < -1e-7).any() and not shapely.intersects(hull, tree.geometries[at[~(apart > 1e-7)]]).any()
+    if apart.min() < -1e-7:
+        return int(at[apart.argmin()])
+    at = at[~(apart > 1e-7)]
+    at = at[shapely.intersects(hull, tree.geometries[at])]
+    return int(at[0]) if len(at) else None
 
 
 def on_line(x, y, boxes, reach):

@@ -2363,7 +2363,7 @@ def pull_runs():
             # (the run's breaches and dives' ends counted up to each point: none among pts[i:j - 1] where the two
             # counts are one)
             hard = np.concatenate(([0], np.cumsum([p['k'] in ('X', 'D') for p in r['pts']])))
-            thin = _thin_to(xy)
+            thin, inside = _thin_to(xy), [None]
 
             def empty(i, j):
                 """nothing inside the stretch i..j: its hull in the layer's free space, no other run's line in it,
@@ -2373,7 +2373,11 @@ def pull_runs():
                 hull = shapely.convex_hull(shapely.multipoints(XY[i:j + 1]))
                 if hull.geom_type != 'Polygon':
                     hull = hull.buffer(1e-4)
-                return WINB.covers(hull) and (BARS[L_] is None or whole_passages.hull_clear(hull, BARS[L_])) and \
+                got = whole_passages.box_in(hull, BARS[L_], inside[0]) if BARS[L_] is not None else None
+                if got is not None:
+                    inside[0] = got
+                    return False
+                return WINB.covers(hull) and \
                     not any(segs[L_][q_][0] != key for q_ in trees[L_].query(hull, predicate='intersects')) and \
                     not (vtree is not None and len(vtree.query(hull, predicate='contains_properly')))
             found = None

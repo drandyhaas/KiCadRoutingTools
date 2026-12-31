@@ -13,8 +13,8 @@ whole loop of a few lanes planned again among laid copper ended there.
 2. ...and asked where a point is: in no triangle;
 3. a square: two triangles, each counter-clockwise, neighbours of each other across their shared edge;
 4. two squares apart: two pieces (comp), no way from one to the other;
-5. a convex hull meets none of a layer's boxes (whole_passages.hull_clear) where the shapes themselves say so: hulls of a
-   run's stretches, a straight one's widened line, boxes whose sides and corners the hull just touches.
+5. a convex hull meets none of a layer's boxes (whole_passages.box_in) where the shapes themselves say so, and else the one it names: hulls of a
+   run's stretches, a straight one's widened line, boxes whose sides and corners the hull just touches; one found before asked first.
 """
 import ast
 import os
@@ -97,7 +97,9 @@ for turn in range(1500):
     hull = hull if hull.geom_type == 'Polygon' else hull.buffer(1e-4)
     want = not len(tree.query(hull, predicate='intersects'))
     met += not want
-    wrong += [] if whole_passages.hull_clear(hull, tree) == want else [turn]
+    last = int(rng.integers(len(tree.geometries))) if turn % 2 else None
+    got = whole_passages.box_in(hull, tree, last)
+    wrong += [] if (got is None) == want and (got is None or shapely.intersects(hull, tree.geometries[got])) else [turn]
 check('5. a hull clear of the boxes, as the shapes themselves say', not wrong and 300 < met < 1200, (wrong[:5], met))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
