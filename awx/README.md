@@ -60,26 +60,26 @@ them to the step (planes poured, no bus copper), each routed in one call at its
 chain's sizes, the buses found by the step itself:
 
 ```bash
-python3 tests/stress/bus_boards.py --out DIR [--cases h3,h616] [-j 2]     # from the repo root; an hour or more for all
+python3 tests/stress/bus_boards.py --out DIR [--cases h3,h616] [-j 2]     # from the repo root; 40 minutes for all with -j 1
 ```
 
 | board | copper layers | buses | bus nets | vias | copper | bus nets open | violations | pads walled in | time |
 |---|---|---|---|---|---|---|---|---|---|
-| h3 | 2 | 1 | 53 | 78 | 1243 mm | 0 | 0 | 0 | 4 min |
-| h616 | 4 | 1 | 45 | 56 | 807 mm | 0 | 0 | 0 | 3 min |
-| orangecrab | 6 | 1 | 50 | 97 | 805 mm | 0 | 0 | 0 | 4 min |
-| kintex | 8 | 4 | 74 | 90 | 1829 mm | 0 | 0 | 0 | 4 min |
-| zynq | 4 | 5 | 135 | 230 | 3692 mm | 0 | 0 | 0 | 18 min |
-| sdi | 8 | 4 | 119 | 196 | 4372 mm | 0 | 0 | 0 | 17 min |
-| zynq7020 | 8 | 7 | 230 | 329 | 2750 mm | 0 | 0 | 0 | 18 min |
+| h3 | 2 | 1 | 53 | 82 | 1262 mm | 0 | 0 | 0 | 3 min |
+| h616 | 4 | 1 | 45 | 50 | 856 mm | 0 | 0 | 0 | 2 min |
+| orangecrab | 6 | 1 | 50 | 93 | 788 mm | 0 | 0 | 0 | 5 min |
+| kintex | 8 | 4 | 74 | 78 | 1846 mm | 0 | 0 | 0 | 3 min |
+| zynq | 4 | 5 | 135 | 240 | 3596 mm | 0 | 0 | 0 | 12 min |
+| sdi | 8 | 4 | 119 | 214 | 4590 mm | 0 | 0 | 0 | 12 min |
+| zynq7020 | 8 | 7 | 230 | 329 | 2766 mm | 0 | 0 | 0 | 5 min |
 
 Every bus net is connected on every board, with no violation the step made and
-no pad walled in. `h3` and `h616` are laid twice. On `h3` the lanes of the first
-lay walled in the two pads of a net that is the router's: its way is found
-without them and kept, and they are laid round it. On `h616` they shut a ball in,
-which gets a via of its own in the second lay. The times are a Mac mini's, with
-other jobs beside it. The step's processes together held 2 to 3 GB
-for one bus and 5 to 8 GB for four to seven. A via or a millimetre more or less is a search's choice
+no pad walled in. What a lay leaves open or walls in is joined at once, the lanes
+in its way a track aside: five nets on `orangecrab`, six on `zynq`, one or two on
+`h3` and `sdi`. Only `h3` is laid twice for it. The vias and the copper are all
+that these nets have on the board handed on. The times are a Mac mini's, with
+one job beside it. Told to keep to 4 GB (`KICAD_MEMORY_GB=4`) the step's processes
+together held no more than 4.4 on any of 46 boards. A via or a millimetre more or less is a search's choice
 among plans alike, and Linux can keep another of them than a Mac. Beside the
 table: the designer of `h3` laid the same 53 nets with 92 vias and 1391 mm
 (`fb_t2q_human.kicad_pcb`). The boards the step is judged on beside these are

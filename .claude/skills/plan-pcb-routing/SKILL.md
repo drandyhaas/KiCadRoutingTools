@@ -2290,11 +2290,12 @@ python3 -X utf8 awx/route_bus.py board_step1.kicad_pcb board_step1a.kicad_pcb \
   step finds, never to add a mode or layers (there are none to add). Two chips on
   the same lines are three: `--bus U1:U2 --bus U1:U3 --bus U2:U3`. Without the third
   the halves from chip to chip are `route.py`'s, net by net, their pairs uncoupled.
-- **Time and memory:** 1 to 4 minutes for 45 to 75 nets, 14 to 18 for 120 to 230
-  in several buses (Mac minis; the tables in `awx/README.md`), twice as long where
-  a group is laid once more; 2 to 3 GB for one bus, 5 to 8 GB for four to seven; up
-  to an hour and 13 GB on the largest boards tried so far. It uses four threads a bus at
-  most, and the buses of one group run at the same time. Its progress is in
+- **Time and memory:** on 46 boards 1 to 7 minutes for up to 60 nets (12 and 20 on
+  two), 5 to 30 for 60 to 230 in several buses (Mac minis busy with other jobs; a
+  table in `awx/README.md`). Told to keep to 4 GB (`KICAD_MEMORY_GB=4`), half of
+  them stayed under 1.5 GB, all its processes together, and none took over 4.4;
+  left to itself it goes by the memory that is free, with the same result. It uses
+  four threads a bus at most, and the buses of one group run at the same time. Its progress is in
   `<out stem>.bus/events.jsonl` as it runs, one JSON event a line (the
   captures, the search of the group's ends as it goes, each bus's solve, loop and
   lay, each bus's grade): `tail` it rather than wait on the log.
