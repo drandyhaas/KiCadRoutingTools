@@ -235,7 +235,7 @@ INF = float('inf')
 ROUNDS = 60
 STALL = 3              # ...and end sooner where this many found no fewer routes on shared ground: who is left is placed
 STALL_ON = 30          # ...so many where the placing left a net in others' way, and the rounds go on from where they ended
-IDLE_ON = 0.5          # ...or, if that is sooner, so much of the work of all rounds before (the routes found) with none better
+IDLE_ON = 0.6          # ...or, if that is sooner, so much of the work of all rounds before (the routes found) with none better
 STALL_LATE = 8         # ...and a pass after the first (the supply pads' vias found again, the routes give way to
                        # them) where this many found no fewer routes on shared ground than the pass before left
 # What a route pays for standing on another's ground, by what it takes to part the two (the module's text):
@@ -3051,8 +3051,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             placing.clear()
             at, found = ended.pop('at'), ended.pop('found')
             ended.clear()
-            # (...and no more than IDLE_ON of the work before for nothing: where the rounds bring something, the next better state is never farther off than a quarter of it. On a board whose
-            # nets have not the room they need, fifty-seven rounds of some sixty routes took ten times what the plan had taken till then, and brought nothing)
+            # (...and no more than IDLE_ON of the work before for nothing: of 16 plans they brought something to, the next better state was no farther off than 0.57 of it in 14. On a board whose
+            # nets have not the room they need, fifty-seven rounds of 160 routes took nine times what the plan had taken till then, and brought nothing)
             negotiate((), patience=on, at=at, idle=IDLE_ON * found)
             now = last_ones()
             rep['on'] = shut, begun, rep['rounds'] - begun, lack, now

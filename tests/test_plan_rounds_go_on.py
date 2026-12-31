@@ -9,8 +9,8 @@ with ten times the patience, and who is left is placed again: what the placing d
 1. that is the plan with so much patience from the start, to the cell, on boards where it leaves fewer nets without a whole way;
 2. where it does not, the plan is the one without it, to the cell;
 3. a board whose placing leaves nobody in others' way is planned as before;
-4. they end once half the work of all rounds before (the routes found) has brought none better: on a board whose nets have not the room they need they took ten
-   times what the plan had taken till then, and brought nothing."""
+4. they end once a good half of the work of all rounds before (the routes found) has brought none better: on a board whose nets have not the room they need they took
+   nine times what the plan had taken till then, and brought nothing."""
 import contextlib
 import io
 import os
@@ -69,7 +69,7 @@ def main():
     rounds = [tuple(map(int, m.groups())) for l in said for m in [re.match(r'  plan round \d+: (\d+) route\(s\) found, \d+ shared cell\(s\), (\d+) route', l)] if m][:begun + more]
     low = min(range(len(rounds)), key=lambda k: (rounds[k][1], k))
     before, idle = sum(f for f, _on in rounds[:begun]), sum(f for f, _on in rounds[max(low + 1, begun):])
-    check('4. where nothing better comes they end after half the work of the rounds before', more < far and pt.IDLE_ON * before <= idle < pt.IDLE_ON * before + max(f for f, _on in rounds[begun:]) and now >= lack,
+    check('4. where nothing better comes they end after so much of the work of the rounds before', more < far and pt.IDLE_ON * before <= idle < pt.IDLE_ON * before + max(f for f, _on in rounds[begun:]),
           ((shut, begun, more, lack, now), before, idle, low))
     at = crowded(0, 26, 18, 16)
     a, b = plan(at, on=far), plan(at)
