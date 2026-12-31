@@ -669,10 +669,10 @@ class Forks:
 
     @staticmethod
     def at_once(many):
-        """how many of `many` copies to let work at a time: all of them -- fewer where the machine has no memory left for each to come to hold as much of its own as this process holds now
-        (measured: 0.3 to 0.8 of that). They know nothing of one another: each ends as it would beside the others, only later"""
+        """how many of `many` copies to let work at a time: all of them -- fewer where the machine has no memory left for each to come to hold what this process holds now and half as much
+        again (measured on eight boards: 1.0 to 1.9 times it; the pages of the process are a copy's own as soon as it reads what stands on them). They know nothing of one another: each ends as it would beside the others, only later"""
         held.give_back()
-        each = held.holds()
+        each = (held.holds() or 0) * 3 // 2 or None
         got = many if each is None else held.side_by_side(many, each)
         if got < many:
             print(f'  {got} at a time, not {many}: the machine has {held.left() / 2**30:.1f} GB of memory left, and each may come to hold {each / 2**30:.1f}', flush=True)
