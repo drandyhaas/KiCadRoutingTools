@@ -23,7 +23,7 @@ from obstacle_map import (point_in_polygon, point_to_polygon_edge_distance,
                           block_via_cells_near_drills, block_track_cells_near_drills,
                           block_track_cells_near_override_pad_holes,
                           _pad_has_copper,
-                          _rasterize_polygon_box, _box_masked_cells, polygon_pad_track_mask,
+                          _rasterize_polygon_box, _box_masked_cells, polygon_pad_track_mask, edge_ring_columns,
                           _scanline_inside_rows,
                           _banded_edge_distance_rows, _columns_of_mask, _stamps_spans, _EDGE_BAND_CELLS,
                           _batch_cells_one_layer, GRID_TIE_EPS)
@@ -794,8 +794,6 @@ def _block_columns(obstacles, columns, layer_idx=None):
 # cap, the clip-window-keyed cutout cache grew one entry set per distinct tap
 # window for the whole run (one board: 172+ entries and climbing).
 _EDGE_CACHE_MAX = 64           # the edge's columns (a few kilobytes each)
-_CUTOUT_CACHE_MAX = 512        # small per-cutout window entries
-_CUTOUT_CACHE_MAX_BYTES = 128 * 1024 * 1024
 
 
 def _lru_get(cache, key):
@@ -858,63 +856,6 @@ def _cutout_fingerprint(cutout):
     return (n, cutout[0], cutout[n // 2], cutout[-1])
 
 
-def _rasterize_cutout_cached(pcb_data, cutout_idx: int, cutout, coord: GridCoord,
-                             clearance: float, band_only: bool = False,
-                             clip_bounds=None):
-    """Memoized cutout rasterization (same rationale as the edge-mask cache):
-    board cutouts are static, but each obstacle build re-rasterized every one
-    per layer. Returns the (K, 2) int32 array of blocked cells (interior +
-    clearance band, or band only) -- or None for a degenerate/clipped-away
-    polygon. Keyed by geometry fingerprint, not list index (see
-    _cutout_fingerprint).
-
-    ``band_only`` (#505) drops the interior term, leaving just the clearance
-    band around the boundary -- for a milled INNER contour, which is a mill line
-    rather than an opening: its inside is still board (it encloses pads by
-    definition), so blocking the interior would blank the plane.
-
-    ``clip_bounds`` restricts rasterization to the map's real extent. A milled
-    inner contour is typically BOARD-SIZED (crkbd's is the whole outline), and
-    without clipping every local-window build would rasterize the entire board
-    -- the exact cost _rasterize_polygon_box's own docstring warns about. Clipping
-    is a pure optimisation: no cell inside the map changes."""
-    cache = getattr(pcb_data, '_cutout_mask_cache', None)
-    if cache is None:
-        cache = {}
-        pcb_data._cutout_mask_cache = cache
-    key = (_cutout_fingerprint(cutout), round(coord.grid_step, 9),
-           round(clearance, 9), band_only,
-           tuple(round(b, 6) for b in clip_bounds) if clip_bounds else None)
-    hit = _lru_get(cache, key)
-    if hit is None:
-        c_gx_lo, c_gy_lo, c_nx, c_ny, c_inside, c_edge = _rasterize_polygon_box(
-            cutout, coord, clearance, clip_bounds=clip_bounds)
-        if c_inside is None:
-            hit = (None,)
-        else:
-            _clr = clearance - GRID_TIE_EPS      # tie -> OPEN
-            cmask = (c_edge < _clr) if band_only \
-                else (c_inside | (c_edge < _clr))
-            # #546 memory: store the MASKED CELLS only -- every consumer
-            # reduces the (cgx, cgy, cmask) triple to exactly this array,
-            # and the triple for a board-clipped inner contour was ~7 MB
-            # against ~1-2 MB of actual band cells (the recheck phase's
-            # full-radius windows ballooned the old cache to gigabytes).
-            cgx, cgy = _box_masked_cells(c_gx_lo, c_gy_lo, c_nx, cmask)
-            hit = (np.column_stack([cgx, cgy]),)
-        _lru_put(cache, key, hit, _CUTOUT_CACHE_MAX)
-        # Byte budget on top of the entry cap: entries are usually small,
-        # but a pathological board could still stack big ones.
-        _bytes = sum(h[0].nbytes for h in cache.values()
-                     if h[0] is not None)
-        while _bytes > _CUTOUT_CACHE_MAX_BYTES and len(cache) > 1:
-            _old = next(iter(cache))
-            _oh = cache.pop(_old)
-            if _oh[0] is not None:
-                _bytes -= _oh[0].nbytes
-    return hit[0]
-
-
 def _board_edge_columns(coord: GridCoord, board_outline, gmin_x: int, gmin_y: int,
                         gmax_x: int, gmax_y: int, grid_margin: int, edge_clearance: float):
     """Cells to block for a polygon board outline: those whose centre is outside the
@@ -945,6 +886,18 @@ def _board_edge_columns(coord: GridCoord, board_outline, gmin_x: int, gmin_y: in
                                                reach) < edge_clearance - GRID_TIE_EPS
         out.append(_columns_of_mask(shut, gmin_x - grid_margin, low))
     return joined_columns(out, 3)
+
+
+def _inner_edge_columns(board_info, coord: GridCoord, edge_clearance: float):
+    """The cells the board's cut-outs close, and those within `edge_clearance` mm of a milled inner contour (#505: a mill line, no
+    opening: it encloses pads by definition, and its inside is board), columns of each: of the map's own bounds alone, for a contour
+    is mostly as large as the board and the map a window of it"""
+    for ring in board_info.board_cutouts:
+        if len(ring) >= 3:
+            yield edge_ring_columns(ring, coord, edge_clearance)
+    for ring in getattr(board_info, 'board_edge_contours', None) or []:
+        if len(ring) >= 3:
+            yield edge_ring_columns(ring, coord, edge_clearance, inside=False, clip_bounds=board_info.board_bounds)
 
 
 def _add_board_edge_via_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
@@ -997,25 +950,8 @@ def _add_board_edge_via_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
         _block_columns(obstacles, _band_columns(gmin_x - grid_margin, gmin_y - grid_margin, gmax_x + grid_margin, gmax_y + grid_margin,
                                                 lo_x, lo_y, hi_x, hi_y))
 
-    # Block vias inside board cutouts
-    for _ci, cutout in enumerate(pcb_data.board_info.board_cutouts):
-        if len(cutout) < 3:
-            continue
-        _cells = _rasterize_cutout_cached(
-            pcb_data, _ci, cutout, coord, via_edge_clearance)
-        if _cells is not None and len(_cells):
-            obstacles.add_blocked_vias_batch(_cells)
-
-    # Milled inner contours (#505): band only -- a mill line, not an opening.
-    for _ei, _ec in enumerate(getattr(pcb_data.board_info,
-                                      'board_edge_contours', None) or []):
-        if len(_ec) < 3:
-            continue
-        _cells = _rasterize_cutout_cached(
-            pcb_data, _ei, _ec, coord, via_edge_clearance, band_only=True,
-            clip_bounds=pcb_data.board_info.board_bounds)
-        if _cells is not None and len(_cells):
-            obstacles.add_blocked_vias_batch(_cells)
+    for columns in _inner_edge_columns(pcb_data.board_info, coord, via_edge_clearance):
+        _block_columns(obstacles, columns)
 
 
 def _add_board_edge_track_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
@@ -1089,27 +1025,8 @@ def _add_board_edge_track_obstacles(obstacles: GridObstacleMap, pcb_data: PCBDat
         _block_columns(obstacles, _band_columns(gmin_x - grid_margin, gmin_y - grid_margin, gmax_x + grid_margin, gmax_y + grid_margin,
                                                 lo_x, lo_y, hi_x, hi_y), layer_idx)
 
-    # Block tracks inside board cutouts
-    for _ci, cutout in enumerate(pcb_data.board_info.board_cutouts):
-        if len(cutout) < 3:
-            continue
-        _cells = _rasterize_cutout_cached(
-            pcb_data, _ci, cutout, coord, track_edge_clearance)
-        if _cells is not None and len(_cells):
-            _lcol = np.full((_cells.shape[0], 1), layer_idx, dtype=np.int32)
-            obstacles.add_blocked_cells_batch(np.hstack([_cells, _lcol]))
-
-    # Milled inner contours (#505): band only -- a mill line, not an opening.
-    for _ei, _ec in enumerate(getattr(pcb_data.board_info,
-                                      'board_edge_contours', None) or []):
-        if len(_ec) < 3:
-            continue
-        _cells = _rasterize_cutout_cached(
-            pcb_data, _ei, _ec, coord, track_edge_clearance, band_only=True,
-            clip_bounds=pcb_data.board_info.board_bounds)
-        if _cells is not None and len(_cells):
-            _lcol = np.full((_cells.shape[0], 1), layer_idx, dtype=np.int32)
-            obstacles.add_blocked_cells_batch(np.hstack([_cells, _lcol]))
+    for columns in _inner_edge_columns(pcb_data.board_info, coord, track_edge_clearance):
+        _block_columns(obstacles, columns, layer_idx)
 
 
 def _add_drill_hole_via_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,

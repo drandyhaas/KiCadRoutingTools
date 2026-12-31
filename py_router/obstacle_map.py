@@ -22,7 +22,7 @@ import rules_said
 from mask_openings import keep as mask_keep
 from routing_utils import build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
     circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
-    capsule_axis_gap_cells, kept_shape, pad_shape, ring_shape, step_reach, ALL_STEPS, AXIS_STEPS, cells_of, columns_of
+    capsule_axis_gap_cells, kept_shape, pad_shape, ring_shape, step_reach, ALL_STEPS, AXIS_STEPS, cells_of, columns_of, joined_columns
 from net_queries import expand_pad_layers
 from progress_stages import tick
 
@@ -1933,6 +1933,30 @@ def _box_column_runs(gx_lo: int, gy_lo: int, nx: int, ny: int, mask):
     return _columns_of_mask(np.asarray(mask, dtype=bool).reshape(ny, nx), gx_lo, gy_lo)
 
 
+_ON_PAD: "OrderedDict" = OrderedDict()       # (_cells_on_pad) {the pad's copper, the grid: its cells}
+_ON_PAD_KEPT = 256
+
+
+def _cells_on_pad(pad, step: float) -> np.ndarray:
+    """The cells whose centre lies on PAD's copper, packed (x << 32 | y) and sorted. KEPT by what that copper is: the pads of a net tie are asked for by
+    every map that a run builds, a polygon's distance a cell"""
+    from check_drc import point_to_pad_distance, pad_corner_radius, _pad_reach_box
+    polys = getattr(pad, 'polygons', None)
+    key = (step, tuple(tuple(map(tuple, poly)) for poly in polys) if polys else
+           (pad.global_x, pad.global_y, pad.size_x, pad.size_y, pad_corner_radius(pad), pad.rect_rotation))
+    cells = _ON_PAD.pop(key, None)
+    if cells is None:
+        x0, y0, x1, y1 = _pad_reach_box(pad)
+        cells = np.array([(gx << 32) | (gy & 0xFFFFFFFF) for gx in range(math.floor(x0 / step), math.ceil(x1 / step) + 1)
+                          for gy in range(math.floor(y0 / step), math.ceil(y1 / step) + 1)
+                          if x0 <= gx * step <= x1 and y0 <= gy * step <= y1 and point_to_pad_distance(gx * step, gy * step, pad) <= 0.0], dtype=np.int64)
+        cells.sort()
+        while len(_ON_PAD) >= _ON_PAD_KEPT:
+            _ON_PAD.popitem(last=False)
+    _ON_PAD[key] = cells
+    return cells
+
+
 def _drop_own_pad_via_sites(spans, pcb_data, owner_ref, net_ids,
                             coord: GridCoord):
     """``spans`` (#815 form) less the cells ON a pad of ``owner_ref`` of one
@@ -1940,16 +1964,11 @@ def _drop_own_pad_via_sites(spans, pcb_data, owner_ref, net_ids,
     keep-out leaves open (KiCad accepts a via on a net tie's pad, drill
     overlapping the bridge, and grades one beside the pad).
     Returned as one-cell span rows when anything is dropped."""
-    from check_drc import point_to_pad_distance, _pad_reach_box
     fp = (getattr(pcb_data, 'footprints', None) or {}).get(owner_ref)
     pads = [p for p in (fp.pads if fp is not None else ()) if p.net_id in net_ids]
     if not pads:
         return spans
-    # Every cell of the spans in order (column by column, rows ascending), at
-    # the coordinates GridCoord.to_float gives it. A cell is on a pad only
-    # inside the box holding all that pad's copper, so only those cells get
-    # the exact test; a scalar polygon distance per cell per pad was most of a
-    # rescue map build on a board with custom-pad net ties.
+    # Every cell of the spans in order (column by column, rows ascending).
     sp = np.asarray(spans, dtype=np.int64).reshape(-1, 3)
     lens = sp[:, 2] - sp[:, 1] + 1
     if not len(sp) or lens.sum() <= 0:
@@ -1957,14 +1976,12 @@ def _drop_own_pad_via_sites(spans, pcb_data, owner_ref, net_ids,
     gx = np.repeat(sp[:, 0], lens)
     gy = np.repeat(sp[:, 1], lens) + (np.arange(int(lens.sum()))
                                      - np.repeat(np.cumsum(lens) - lens, lens))
-    xs = gx * coord.grid_step
-    ys = gy * coord.grid_step
+    at = (gx << 32) | (gy & 0xFFFFFFFF)
     on = np.zeros(len(gx), dtype=bool)
     for p in pads:
-        bx0, by0, bx1, by1 = _pad_reach_box(p)
-        for i in np.flatnonzero(~on & (xs >= bx0) & (xs <= bx1) & (ys >= by0) & (ys <= by1)):
-            if point_to_pad_distance(float(xs[i]), float(ys[i]), p) <= 0.0:
-                on[i] = True
+        cells = _cells_on_pad(p, coord.grid_step)
+        if len(cells):
+            on |= cells[np.minimum(np.searchsorted(cells, at), len(cells) - 1)] == at
     if not on.any():
         return spans
     keep = ~on
@@ -2753,6 +2770,38 @@ def _rasterize_polygon_banded(poly_points, coord: GridCoord, margin: float,
         yield gx_flat, gy_flat, inside, edge_dist
 
 
+_RING_KEPT: "OrderedDict" = OrderedDict()       # (edge_ring_columns) {the ring's points, the grid, the reach, whether its inside counts: the columns}
+_RING_KEPT_BYTES = 16_000_000
+
+
+def edge_ring_columns(ring, coord: GridCoord, reach: float, inside: bool = True, clip_bounds=None) -> np.ndarray:
+    """The cells that a closed RING of the board's edge closes, as columns (x, y from, y to): those whose centre is nearer to it than REACH mm (one just
+    at it is open), and with INSIDE those within it; of CLIP_BOUNDS (min x, min y, max x, max y in mm) alone where given.
+
+    KEPT, by the ring's own points: every map of a run asks the same of the same cut-outs, and the opening between the halves of a split keyboard is
+    eight million cells and four thousand columns. #423: rasterized in row bands, so that it takes no gigabyte to find them."""
+    key = (np.asarray(ring, dtype=np.float64).tobytes(), coord.grid_step, reach, inside)
+    columns = _RING_KEPT.pop(key, None)
+    if columns is None:
+        parts = []
+        for gx, gy, within, off in _rasterize_polygon_banded(ring, coord, reach):
+            shut = off < reach - GRID_TIE_EPS
+            if inside:
+                shut |= within
+            parts.append(_columns_of_mask(shut.reshape(-1, int(gx[-1] - gx[0]) + 1), int(gx[0]), int(gy[0])))
+        columns = joined_columns(parts, 3)
+        columns.setflags(write=False)
+        room = _RING_KEPT_BYTES - columns.nbytes - sum(c.nbytes for c in _RING_KEPT.values())
+        while room < 0 and _RING_KEPT:
+            room += _RING_KEPT.popitem(last=False)[1].nbytes
+    _RING_KEPT[key] = columns
+    if clip_bounds is not None and len(columns):
+        (x0, y0), (x1, y1) = coord.to_grid(*clip_bounds[:2]), coord.to_grid(*clip_bounds[2:])
+        columns = columns[(columns[:, 0] >= x0) & (columns[:, 0] <= x1) & (columns[:, 2] >= y0) & (columns[:, 1] <= y1)]
+        columns[:, 1], columns[:, 2] = np.maximum(columns[:, 1], y0), np.minimum(columns[:, 2], y1)
+    return columns
+
+
 def _add_cutout_obstacles(obstacles: GridObstacleMap, cutout: List[Tuple[float, float]],
                           coord: GridCoord, track_groups, via_edge_clearance: float):
     """Block tracks and vias inside a board cutout and within clearance of its edges.
@@ -2760,22 +2809,12 @@ def _add_cutout_obstacles(obstacles: GridObstacleMap, cutout: List[Tuple[float, 
     Cells whose centre is inside the cutout polygon are blocked on all layers; cells
     just outside whose track/via copper would intrude past the edge are blocked too.
     `track_groups` is [(track keep-out reach, layer indices)], one entry unless
-    the reach differs by layer. #423: rasterized in row bands so a
-    whole-board-scale cutout polygon does not spike memory (byte-identical to
-    the unbanded stamp).
+    the reach differs by layer. #422: cutouts are permanent board geometry, so
+    they go into the static keep-out bitmap.
     """
-    margin = max(max(t for t, _ in track_groups), via_edge_clearance) + coord.grid_step
-    for gx_flat, gy_flat, inside, edge_dist in _rasterize_polygon_banded(cutout, coord, margin):
-        ring_via = (~inside) & (edge_dist < via_edge_clearance - GRID_TIE_EPS)
-        for track_edge_clearance, layer_idxs in track_groups:
-            ring_track = (~inside) & (edge_dist < track_edge_clearance - GRID_TIE_EPS)
-            # #422: cutouts are permanent board geometry -> static keep-out bitmap.
-            _block_cells_on_layers(obstacles, gx_flat, gy_flat,
-                                   inside | ring_track, layer_idxs, static=True)
-        via_mask = inside | ring_via
-        if via_mask.any():
-            obstacles.add_static_blocked_vias_batch(
-                np.column_stack([gx_flat[via_mask], gy_flat[via_mask]]))
+    for track_edge_clearance, layer_idxs in track_groups:
+        _close_for_good(obstacles, edge_ring_columns(cutout, coord, track_edge_clearance), layer_idxs)
+    _close_for_good(obstacles, edge_ring_columns(cutout, coord, via_edge_clearance), vias=True)
 
 
 def _add_edge_contour_obstacles(obstacles: GridObstacleMap, contour: List[Tuple[float, float]],
@@ -2791,18 +2830,9 @@ def _add_edge_contour_obstacles(obstacles: GridObstacleMap, contour: List[Tuple[
     from EITHER side. `_points_edge_distance` is unsigned, so one distance test
     covers both sides. `track_groups` as `_add_cutout_obstacles`'.
     """
-    margin = max(max(t for t, _ in track_groups), via_edge_clearance) + coord.grid_step
-    for gx_flat, gy_flat, _inside, edge_dist in _rasterize_polygon_banded(
-            contour, coord, margin):
-        band_via = edge_dist < via_edge_clearance - GRID_TIE_EPS
-        for track_edge_clearance, layer_idxs in track_groups:
-            band_track = edge_dist < track_edge_clearance - GRID_TIE_EPS
-            # #422: board geometry is permanent -> static keep-out bitmap.
-            _block_cells_on_layers(obstacles, gx_flat, gy_flat, band_track,
-                                   layer_idxs, static=True)
-        if band_via.any():
-            obstacles.add_static_blocked_vias_batch(
-                np.column_stack([gx_flat[band_via], gy_flat[band_via]]))
+    for track_edge_clearance, layer_idxs in track_groups:
+        _close_for_good(obstacles, edge_ring_columns(contour, coord, track_edge_clearance, inside=False), layer_idxs)
+    _close_for_good(obstacles, edge_ring_columns(contour, coord, via_edge_clearance, inside=False), vias=True)
 
 
 def _columns_of_mask(mask, gx_lo: int, gy_lo: int) -> np.ndarray:
@@ -2821,6 +2851,30 @@ def _columns_of_mask(mask, gx_lo: int, gy_lo: int) -> np.ndarray:
     return out
 
 
+def _columns_less(columns, cells) -> np.ndarray:
+    """The COLUMNS of cells (x, y from, y to) less the CELLS of a set (packed, x << 32 | y): cut where one stands"""
+    at = np.fromiter(cells, dtype=np.int64, count=len(cells))
+    x, y = at >> 32, (at & 0xFFFFFFFF).astype(np.uint32).astype(np.int32)
+    hit = np.isin(columns[:, 0], x)
+    its = columns[hit].astype(np.int64)
+    # (every column with each cell of its x that it holds)
+    order = np.lexsort((y, x))
+    x, y = x[order], y[order]
+    first, last = np.searchsorted(x, its[:, 0], 'left'), np.searchsorted(x, its[:, 0], 'right')
+    of = np.repeat(np.arange(len(its)), last - first)
+    cut = y[np.arange(len(of)) - np.repeat(np.cumsum(last - first) - (last - first), last - first) + np.repeat(first, last - first)].astype(np.int64)
+    held = (cut >= its[of, 1]) & (cut <= its[of, 2])
+    of, cut, all_ = of[held], cut[held], np.arange(len(its))
+    # (a piece starts at the column's end or past a cell, and ends before the next or at its other end)
+    k, low = np.concatenate([all_, of]), np.concatenate([its[:, 1], cut + 1])
+    o = np.lexsort((low, k))
+    k, low = k[o], low[o]
+    m, high = np.concatenate([of, all_]), np.concatenate([cut - 1, its[:, 2]])
+    high = high[np.lexsort((high, m))]
+    left = low <= high
+    return np.concatenate([columns[~hit], np.column_stack([its[k[left], 0], low[left], high[left]]).astype(np.int32)])
+
+
 def _close_for_good(obstacles, columns, layers=(), exempt=None, vias: bool = False) -> None:
     """The COLUMNS of cells (x, y from, y to) closed for good, as board geometry is (#422): to tracks on the LAYERS, less the cells that EXEMPT ({layer: the
     packed cells}, #441) leaves open on one, and to VIAS. As columns to a map that takes them: the rim of a window is a thousand of them and a hundred
@@ -2833,14 +2887,13 @@ def _close_for_good(obstacles, columns, layers=(), exempt=None, vias: bool = Fal
         obstacles.add_static_blocked_vias_batch(cells_of(columns))
     for layer_idx in layers:
         ex = (exempt or {}).get(layer_idx)
-        if not ex and hasattr(obstacles, 'add_static_blocked_cell_spans_batch'):
-            obstacles.add_static_blocked_cell_spans_batch(np.column_stack([columns, np.full(len(columns), layer_idx, dtype=np.int32)]))
+        its = _columns_less(columns, ex) if ex else columns
+        if not len(its):
             continue
-        cells = cells_of(columns)
-        if ex:
-            keys = (cells[:, 0].astype(np.int64) << 32) + (cells[:, 1].astype(np.int64) & 0xFFFFFFFF)
-            cells = cells[~np.isin(keys, np.fromiter(ex, dtype=np.int64, count=len(ex)))]
-        if len(cells):
+        if hasattr(obstacles, 'add_static_blocked_cell_spans_batch'):
+            obstacles.add_static_blocked_cell_spans_batch(np.column_stack([its, np.full(len(its), layer_idx, dtype=np.int32)]))
+        else:
+            cells = cells_of(its)
             obstacles.add_static_blocked_cells_batch(np.column_stack([cells, np.full(len(cells), layer_idx, dtype=np.int32)]))
 
 
