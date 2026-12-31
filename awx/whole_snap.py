@@ -518,56 +518,87 @@ def lane_bar(n, m):
 
 
 class Cells:
-    """THE CELLS OF A LANE'S WINDOW THAT ARE READ (`near`: its band and two steps more), by squares of 24 a side, asked
-    which of them lie near many straights at once. Each straight was asked of every cell in its box, and beside a lane
-    that crosses the board run the others' long slants, whose boxes are half the board: more than half of the time a
-    bus of 69 lanes took to come onto the grid. `own`: each cell's distance from the lane's own line"""
+    """THE CELLS OF A LANE'S WINDOW THAT ARE READ (`near`: its band and two steps more), by blocks of 8 a side in squares of 24, asked which of
+    them lie near many straights at once. Each straight was asked of every cell in its box, and beside a lane that crosses the board run the
+    others' long slants, whose boxes are half the board: more than half of the time a bus of 69 lanes took to come onto the grid. `own`: each
+    cell's distance from the lane's own line"""
+
+    AT_ONCE = 512           # (mark) blocks whose cells are asked at a time
 
     def __init__(self, near, xs, ys, own):
-        i, j = np.nonzero(near)
-        sq = i // 24 * (near.shape[1] // 24 + 1) + j // 24
-        o = np.argsort(sq, kind='stable')
-        self.i, self.j, self.x0, self.y0 = i[o], j[o], xs[0], ys[0]
-        self.x, self.y, self.own = xs[self.i], ys[self.j], own[self.i, self.j]
-        self.at = np.flatnonzero(np.diff(sq[o], prepend=-1))                                    # where a square's cells begin
-        self.n = np.diff(self.at, append=len(o))
-        lo, hi = (np.stack([f.reduceat(v, self.at) for v in (self.x, self.y)]) for f in (np.minimum, np.maximum))
-        self.mid, self.r = (lo + hi) / 2, np.hypot(*(hi - lo)) / 2
-        self.far = np.maximum.reduceat(self.own, self.at)
+        rows, cols = -(-near.shape[0] // 8), -(-near.shape[1] // 8)
+        blocks = lambda a, none: np.pad(a, ((0, 8 * rows - a.shape[0]), (0, 8 * cols - a.shape[1])), constant_values=none).reshape(rows, 8, cols, 8).swapaxes(1, 2)      # noqa: E731
+        on = blocks(near, False)
+        a, b = np.nonzero(on.any((2, 3)))
+        o = np.lexsort((b // 3, a // 3))
+        self.a, self.b = a[o], b[o]                                             # each block's row and column of blocks
+        self.on, self.own = on[self.a, self.b], blocks(own, np.inf)[self.a, self.b]
+        self.x0, self.y0 = xs[0], ys[0]
+        self.x, self.y = (np.pad(v, (0, 8 * n - len(v)), mode='edge').reshape(n, 8) for v, n in ((xs, rows), (ys, cols)))
+        self.x, self.y = self.x[self.a], self.y[self.b]
+        lo, hi = np.stack([self.x[:, 0], self.y[:, 0]]), np.stack([self.x[:, 7], self.y[:, 7]])
+        far = np.where(self.on, self.own, 0.0).max((1, 2))
+        self.at = np.flatnonzero(np.diff(self.a // 3 * (cols // 3 + 1) + self.b // 3, prepend=-1))          # where a square's blocks begin
+        self.n = np.diff(self.at, append=len(self.a))
+        self.rings = []                                                             # (of the squares, of the blocks: the middle, the reach, the farthest from the lane's line)
+        for at in (self.at, np.arange(len(self.a))):
+            p, q = np.minimum.reduceat(lo, at, axis=1), np.maximum.reduceat(hi, at, axis=1)
+            self.rings.append(((p + q) / 2, np.hypot(*(q - p)) / 2, np.maximum.reduceat(far, at)))
 
     def mark(self, arr, its, share=False, ox=0.0, oy=0.0):
         """marks in `arr` the cells whose point, moved by (ox, oy), lies within its bar of one of the straights `its`
         [(end, end, bar)] (a point: a straight with both ends there). `share`: the cells that stand nearer to it than
         the bar more than they stand from the lane's own line, in its box grown by the bar and the band -- the share of
         the lane it is of"""
-        if not its or not len(self.i):
+        if not its or not len(self.a):
             return
         px, py, qx, qy, bar = np.array([(p_[0], p_[1], q_[0], q_[1], b_) for p_, q_, b_ in its], float).T
         vx, vy = qx - px, qy - py
         L2 = vx * vx + vy * vy
         L2[L2 <= 1e-18] = np.inf
+        tx, ty = vx / L2, vy / L2
+        t0 = px * tx + py * ty
 
-        def dist(k, x, y):
-            t = np.clip(((x - px[k]) * vx[k] + (y - py[k]) * vy[k]) / L2[k], 0.0, 1.0)
-            return np.hypot(x - (px[k] + t * vx[k]), y - (py[k] + t * vy[k]))
-        # which straight can reach into which square, then those squares' cells, a million at a time
-        k_ = np.arange(len(its))[:, None]
-        k, sq = np.nonzero(dist(k_, self.mid[0] + ox, self.mid[1] + oy) <= bar[k_] + self.r + (self.far if share else 0.0) + 2 * EPS)
+        def off2(k, x, y):
+            """how far the points (x, y) stand off the straights `k`, squared"""
+            t = np.minimum(np.maximum(x * tx[k] + (y * ty[k] - t0[k]), 0.0), 1.0)
+            dx, dy = x - px[k] - t * vx[k], y - py[k] - t * vy[k]
+            return dx * dx + dy * dy
+        # which straight can reach into which square, into which of its blocks; then those blocks' cells
+        reach = lambda k, at, ring: off2(k, ring[0][0][at] + ox, ring[0][1][at] + oy) <= np.square(bar[k] + ring[1][at] + (ring[2][at] if share else 0.0) + 2 * EPS)     # noqa: E731
+        k, sq = np.nonzero(reach(np.arange(len(its))[:, None], np.arange(len(self.at)), self.rings[0]))
+        m = self.n[sq]
+        k, blk = np.repeat(k, m), np.arange(m.sum()) + np.repeat(self.at[sq] - (np.cumsum(m) - m), m)
+        ok = reach(k, blk, self.rings[1])
+        k, blk = k[ok], blk[ok]
+        o = np.argsort(blk, kind='stable')
+        k, blk = k[o], blk[o]
         if share:
             r_ = bar + BAND
             i0, i1 = np.floor((np.minimum(px, qx) - r_ - ox - self.x0) / g), np.ceil((np.maximum(px, qx) + r_ - ox - self.x0) / g)
             j0, j1 = np.floor((np.minimum(py, qy) - r_ - oy - self.y0) / g), np.ceil((np.maximum(py, qy) + r_ - oy - self.y0) / g)
-        upto = np.cumsum(self.n[sq])
-        for a_ in range(0, int(upto[-1]) if len(upto) else 0, 1 << 20):
-            w = slice(*np.searchsorted(upto, (a_, a_ + (1 << 20)), side='right'))
-            m = self.n[sq[w]]
-            kk, c = np.repeat(k[w], m), np.arange(m.sum()) + np.repeat(self.at[sq[w]] - (np.cumsum(m) - m), m)
-            d, i, j = dist(kk, self.x[c] + ox, self.y[c] + oy), self.i[c], self.j[c]
+        for c in range(0, len(k), self.AT_ONCE):
+            kk, b = k[c:c + self.AT_ONCE, None, None], blk[c:c + self.AT_ONCE]
+            x, y = self.x[b][:, :, None] + ox, self.y[b][:, None, :] + oy
+            d2 = off2(kk, x, y)
+            lim = self.own[b] + (bar[kk] - EPS) if share else bar[kk] + EPS
+            l2 = lim * lim
+            hit, may = d2 < l2 * (1 - 1e-9), d2 < l2 * (1 + 1e-9)
+            if np.count_nonzero(hit) != np.count_nonzero(may):          # (within a hair of it: the distance itself)
+                q, u, v = np.nonzero(hit != may)
+                K, X, Y = kk[q, 0, 0], x[q, u, 0], y[q, 0, v]
+                t = np.clip(((X - px[K]) * vx[K] + (Y - py[K]) * vy[K]) / L2[K], 0.0, 1.0)
+                d = np.hypot(X - (px[K] + t * vx[K]), Y - (py[K] + t * vy[K]))
+                hit[q, u, v] = d - self.own[b[q], u, v] < bar[K] - EPS if share else d < lim[q, 0, 0]
             if share:
-                hit = (d - self.own[c] < bar[kk] - EPS) & (i0[kk] <= i) & (i <= i1[kk]) & (j0[kk] <= j) & (j <= j1[kk])
-            else:
-                hit = d < bar[kk] + EPS
-            arr[i[hit], j[hit]] = True
+                hit &= lim > 0
+                i, j = 8 * self.a[b][:, None] + np.arange(8), 8 * self.b[b][:, None] + np.arange(8)
+                K = kk[:, 0]
+                hit &= ((i0[K] <= i) & (i <= i1[K]))[:, :, None] & ((j0[K] <= j) & (j <= j1[K]))[:, None, :]
+            first = np.flatnonzero(np.diff(b, prepend=-1))
+            q, u, v = np.nonzero(np.logical_or.reduceat(hit, first) & self.on[b[first]])
+            q = b[first][q]
+            arr[8 * self.a[q] + u, 8 * self.b[q] + v] = True
 
 
 def build(n, neck=False):
