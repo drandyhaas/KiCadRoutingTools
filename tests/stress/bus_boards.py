@@ -94,16 +94,26 @@ def bus_summaries(d):
     return [(os.path.join(d, 'bus.bus', f), {}) for f in one]
 
 
-def grade(d):
-    """{buses: [...], nets, open: [names], drc, walled: [balls], ok, why}: the run in `d` graded on its output board
-    against its input (route_bus.board_grade): every bus net's pads on the bus's own parts (the source, the
-    destination's every part) one piece of copper -- a net's pads elsewhere (a termination's, a test point's) are the
-    chain's later steps' --, no DRC violation the step made, and no ball of the buses' arrays walled in"""
+def grade(d, args=()):
+    """{buses: [...], nets, open: [names], drc, walled: [balls], ok, why}: the run in `d`, called with the sizes `args`,
+    graded on its output board against its input (route_bus.board_grade): every bus net's pads on the bus's own parts (the
+    source, the destination's every part) one piece of copper -- a net's pads elsewhere (a termination's, a test point's)
+    are the chain's later steps' --, no DRC violation the step made, and no ball of the buses' arrays walled in"""
     return grade_board(os.path.join(d, 'bus.kicad_pcb'), bus_summaries(d), os.path.join(d, 'input.kicad_pcb'),
-                       os.path.join(d, 'grade'))
+                       os.path.join(d, 'grade'), args)
 
 
-def grade_board(out_, summaries, input_, work):
+def standing_rules(rb, input_, summaries, args):
+    """the sizes the run stands at, those of `args` or of the rung a group's escalation kept, the finest of several groups: a ball is walled in where a net of THESE sizes has no way
+    from it, as the step itself asks. (Asked at the step's defaults, a wider track, a board laid at 0.076 mm had a ball called walled in that the route step joins in a second.)"""
+    sizes = {k[2:].replace('-', '_'): float(v) for k, v in zip(args[::2], args[1::2])}
+    groups = {e['group'] for _p, e in summaries if e.get('group') and os.path.isfile(e['group'])}
+    quiet = dict(sizes, log=lambda *a_, **k_: None)
+    rules = [rb._standing_sizes(input_, json.load(open(p, encoding='utf-8')), sizes)[0] for p in sorted(groups)] or [rb.resolve_rules(input_, **quiet)]
+    return min(rules, key=lambda r: (r.via_size, r.track, r.clearance))
+
+
+def grade_board(out_, summaries, input_, work, args=()):
     """grade's test on the board `out_`, routed from `input_`, for the buses `summaries` [(a bus's summary path, its
     entry)]; the checkers' files in `work`"""
     sys.path.insert(0, os.path.join(ROOT, 'py_router'))
@@ -124,7 +134,7 @@ def grade_board(out_, summaries, input_, work):
                           exit=s.get('exit'), grade=g.split(' | ')[0]))
     if not nets_:
         return dict(buses=buses, nets=0, open=[], drc=None, walled=[], ok=False, why='no bus nets in the summaries')
-    with contextlib.redirect_stdout(io.StringIO()):
+    with contextlib.redirect_stdout(io.StringIO()), rb._installed(standing_rules(rb, input_, summaries, args)):
         g = rb.board_grade(input_, out_, nets_, work, log=lambda *a_: None, tag='grade')
     # (A BUS WITH NO SUMMARY has no net in that grade -- its step ended before it wrote one: the board is not clean
     # for the buses that did write, and the verdict names it. Read without it, a board with one bus dead and the
@@ -161,7 +171,7 @@ def main():
         for f in concurrent.futures.as_completed(futs):
             c = futs[f]
             d, rc, secs = f.result()
-            g = grade(d)
+            g = grade(d, man[c]['args'])
             rows[c] = dict(exit=rc, secs=secs, **g)
             print(f'  {c}: route_bus exit {rc}, {secs} s -- {g["nets"]} bus net(s), {len(g["open"])} open'
                   + (f' ({", ".join(g["open"][:8])}{" ..." if len(g["open"]) > 8 else ""})' if g['open'] else '')
