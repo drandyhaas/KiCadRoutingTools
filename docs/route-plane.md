@@ -267,7 +267,7 @@ place in one of three ways:
 - **A signal's return current with a long way round.** It comes back in the poured copper nearest to the track,
   beside it on its own layer or on the next one, and in what is no more than twice as far. Where the signal
   goes on to another layer, or another net has cut that copper, the current runs to the next place where the
-  pours are joined, and back. Each free place for a via is a short cut that costs what a via costs the router,
+  pours are joined, and back. Each free place for a via is a short cut that costs as much as
   7.5 mm of track. A return current that is better off with it gets it, those with the most to gain first, and
   for the next one it is there already.
 - **A stretch of ground that hangs loose.** No place of the ground is farther than `--pitch` (20 mm) from a tie, or it

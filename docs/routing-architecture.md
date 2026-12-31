@@ -436,7 +436,7 @@ f(n) = g(n) + h(n) * heuristic_weight
 Move costs:
 - Orthogonal move: 1000 (1 grid step), diagonal move: 1414 (sqrt(2) grid steps), each times the layer's cost multiplier (`--layer-costs`, 1000 = 1.0x)
 - Turn: `--turn-cost` (default 1000) per 90° of direction change, so a 45° kink costs half
-- Via (layer change): `via_cost * 1000`, scaled so a via costs the same mm-equivalent detour at any grid step (`--via-cost`, default 75); free at a same-net through-hole pad
+- Via (layer change): `via_cost * 1000`, scaled so a via costs the same mm-equivalent detour at any grid step (`--via-cost`, default 120); free at a same-net through-hole pad
 - Soft costs: stub and track proximity, plane fragility, history congestion, a layer-direction preference, minus a cross-layer attraction bonus
 
 ### Heuristic

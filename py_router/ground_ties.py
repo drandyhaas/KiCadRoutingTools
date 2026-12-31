@@ -56,8 +56,8 @@ from via_places import ViaPlaces, pitch_at
 
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
-#: What a tie costs, in mm of the way it saves: the router's price of a via
-TIE_MM = RD.VIA_COST * RD.GRID_STEP
+#: What a tie costs, in mm of the way it saves
+TIE_MM = RD.VIA_WORTH_MM
 #: A way round is followed this far (mm); a longer one counts as this long
 FAR_MM = 20.0
 #: mm of way through a capacitor from one pour to another

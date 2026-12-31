@@ -42,7 +42,7 @@ class FlatGroups:
         self.layers = [l for l in (pcb.board_info.copper_layers or ())]
         self.outer = [self.layers[0], self.layers[-1]] if self.layers else []
         self.band = track / 2.0 + clearance - 1e-3
-        self.reach = routing_defaults.VIA_COST * routing_defaults.GRID_STEP
+        self.reach = routing_defaults.VIA_WORTH_MM
         self.at = {}
         for layer in self.outer:
             pads = [p for fp in pcb.footprints.values() for p in copper_pads(fp.pads) if _on(p, layer)]

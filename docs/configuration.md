@@ -1398,7 +1398,7 @@ See [Power Net Analysis](power-nets.md) for automatic detection, AI-powered anal
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--via-cost` | 75 | Via penalty in 0.1mm grid steps, i.e. 75 = 7.5mm of path; mm-equivalent at any `--grid-step` (effectively doubled for diff pairs since two vias are placed) |
+| `--via-cost` | 120 | Via penalty in 0.1mm grid steps, i.e. 120 = 12 mm of path; mm-equivalent at any `--grid-step` (effectively doubled for diff pairs since two vias are placed) |
 | `--max-iterations` | 200000 | A* iteration limit per route |
 | `--max-probe-iterations` | 5000 | Quick probe per direction to detect stuck routes |
 | `--heuristic-weight` | 2.3 | A* greediness (>1 = faster, <1 = more optimal). 2.3 is the corpus dose-response peak (#586); 1.9 was the default before it |
@@ -1518,7 +1518,7 @@ group of them a step.
 | Option or variable | What it does to the plan |
 |---|---|
 | `--nets` | Which nets are planned together |
-| `--via-cost` | What a via is worth in track: 75 is 7.5 mm |
+| `--via-cost` | What a via is worth in track: 120 is 12 mm |
 | `--layer-costs` | What a step on each layer costs ([the defaults](#layer-costs)). A negative price closes the layer to tracks; the pads of its own plane still get their vias |
 | `--net-priority GLOB:N` | A net of a higher N is found first, and its ground is dearer to the others, the more so the higher its N |
 | `--power-nets`, `--power-nets-widths` | The plan keeps the room for the width; the track is drawn as wide as fits, and never narrower than the run's |
@@ -1974,7 +1974,7 @@ class GridRouteConfig:
     grid_step: float = 0.1        # mm grid resolution
 
     # A* algorithm
-    via_cost: int = 75            # via penalty in 0.1mm grid steps = 7.5mm of path (diff pairs place 2 vias)
+    via_cost: int = 120           # via penalty in 0.1mm grid steps = 12 mm of path (diff pairs place 2 vias)
     max_iterations: int = 200000
     max_probe_iterations: int = 5000  # quick probe per direction to detect stuck routes
     heuristic_weight: float = 2.3
@@ -2065,13 +2065,15 @@ The `via_cost` parameter controls how much the router penalizes layer changes:
 | Value | Effect |
 |-------|--------|
 | 0-25 | Many vias, shorter paths |
-| 75 (default) | Balanced, discourages unnecessary vias |
-| 100+ | Few vias, longer paths |
+| 75 | More vias, a little less track |
+| 120 (default) | Few unnecessary vias |
+| 200+ | Fewer still, longer paths |
 
-75 is the corpus-measured default (#586: against the old 50 it took the
-disconnection verdict down 8 and DRC down 13, and it composes with heuristic
-weight 2.3). 25 and 100 both measured worse. Do not lower it for BGA escape
-routing: 25 lost on a corpus that includes BGA escape boards.
+A via is worth 12 mm of track. Over 650 boards, each routed whole by `autoroute.py`
+both ways, 120 instead of 75 took 8.6 % fewer vias of signals and a quarter fewer nets
+with more than four of them, for 1.9 % more track; as many nets stayed open, and it took
+as long (#2283). Do not lower it for BGA escape routing: 25 lost on a corpus that
+includes BGA escape boards (#586).
 
 All cost knobs (via cost, proximity costs, the cross-layer attraction bonus, the lane price) are calibrated at a 0.1mm
 reference grid and scale internally so the cost per mm of path is the same at any
@@ -2177,7 +2179,7 @@ python3 py_router/route.py input.kicad_pcb output.kicad_pcb --nets "Net-(*)" \
 ```
 
 Leave the via cost, heuristic weight and stub proximity at their defaults
-(75, 2.3, 0.2): a lower via cost or heuristic weight measured worse across
+(120, 2.3, 0.2): a lower via cost or heuristic weight measured worse across
 the corpus (#586), and the stub penalty is near-optimal as shipped (#584).
 
 ### Long Routes (Few Vias)
@@ -2188,7 +2190,7 @@ python3 py_router/route.py input.kicad_pcb output.kicad_pcb --nets "Net-(*)" \
 ```
 
 `--via-cost` is the knob that trades path length for vias: raising it above
-the default 75 buys fewer vias with longer routes, lowering it the reverse.
+the default 120 buys fewer vias with longer routes, lowering it the reverse.
 The default is the corpus-measured setting, so compare a changed value
 against a default run on the same board before keeping it.
 

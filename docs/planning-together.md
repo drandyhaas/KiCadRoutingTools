@@ -78,7 +78,7 @@ it.)
    inside it open. The ground round a net tie is open to the nets it joins, and a pad of another part
    that a net's own pad lies on (a net tie on a shunt's pad) to that net.
 2. **Round 1.** Each net finds its cheapest way. A track costs its length times
-   the price of its layer; a via costs as much as 7.5 mm of track
+   the price of its layer; a via costs as much as 12 mm of track
    (`--via-cost`). A net with more than two pads grows as a tree, one leg after
    another. Crossing another route is allowed; in this round it costs half of what
    going under it would cost, which is two vias.
@@ -268,7 +268,7 @@ obstacle map`, which the run prints when it takes more than a moment.
 | To | Use |
 |---|---|
 | let the plan see everything | one run for all nets, `--nets "*"`. The nets of poured planes belong in it too |
-| trade vias against length | `--via-cost`, in tenths of a millimetre of track (75: a via is worth 7.5 mm) |
+| trade vias against length | `--via-cost`, in tenths of a millimetre of track (120: a via is worth 12 mm) |
 | keep signals off a layer, or open it to them | `--layer-costs`, one price for each layer. With four and more layers it is 1 everywhere, but 3 on an inner layer that is a ground plane and 2.5 on one that carries supplies only; with fewer, 1 on the front and 3 on the others. A negative price closes a layer to tracks; the pads of its own plane still get their vias |
 | give a net the better way | `--net-priority "GLOB:N"`. A net of a higher N is found first, and its ground is dearer to the others |
 | get wide supplies | `--power-nets` with `--power-nets-widths`: the plan keeps the room for them |

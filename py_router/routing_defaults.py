@@ -64,7 +64,11 @@ DIAGONAL_MARGIN = 0.25  # grid cells
 UNBLOCK_REFIT_MARGIN_MM = 0.05  # mm (absolute; NOT a fraction like check_drc's clearance_margin)
 
 # Cost parameters
-VIA_COST = 75  # 50 -> 75: #586 corpus (via75: -8 verdict, DRC -13, and composes with hw 2.3)
+# (what a via is worth in track, in tenths of a millimetre. 50 -> 75: #586's corpus; 75 -> 120: 650 boards, 2026-12-31 (#2283), signal vias
+# -8.6 %, nets with more than four of them a quarter fewer, track +1.9 %, as many nets open)
+VIA_COST = 120
+# (...and how much way one is worth that is put somewhere on purpose, mm: a tie of two grounds, a supply's via to its pour, a pair's out of an array)
+VIA_WORTH_MM = 7.5
 VIA_PROXIMITY_COST = 10
 TURN_COST = 1000
 STUB_PROXIMITY_COST = 0.2

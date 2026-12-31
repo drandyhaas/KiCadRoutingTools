@@ -3267,7 +3267,7 @@ machine.
 **A 2-layer through-hole board WITHOUT the buses** (a light interface or
 analog board) is not this class, and the table above does not cover it.
 One board is on record: GND poured on B.Cu, nearly every pad through-hole,
-the defaults (`--layer-costs 1.0 3.0`, via cost 75) routed every net with 16
+the defaults of then (`--layer-costs 1.0 3.0`, via cost 75) routed every net with 16
 vias and 539 mm of copper, and `--layer-costs 1.0 1.0 --via-cost 600`
 routed every net with 0 vias and 535 mm. The likely reason: every link
 starts and ends on a pad present on both layers, so with B.Cu not priced 3x
@@ -3755,7 +3755,7 @@ bound, not a plan.)
 | `--max-ripup 3` | 3 | Max blocking nets to rip up and retry |
 | `--no-smoothing` | (smoothing is ON) | Disables #536 octolinear smoothing. A/B only — OFF measured ~20 nets worse across 147 boards |
 | `--heuristic-weight 2.3` | 2.3 | >1 = faster but may miss tight routes, 1.0 = optimal. 2.3 = the corpus dose-response peak (#586: 1.7 and 3.0 both worse; do not "tune it down for quality" -- measured, not intuitive) |
-| `--via-cost 75` | 75 | Higher = fewer vias, longer paths. 75 = corpus-measured default (#586); 25 and 100 both measured WORSE |
+| `--via-cost 120` | 120 | Higher = fewer vias, longer paths. 120 = 12 mm of track for a via, measured over 650 whole boards (#2283) |
 | `--grid-step 0.1` | 0.1 | Smaller = finer routing but slower and more memory; a fine-pitch QFN goes onto the grid rather than the board down to 0.05 (QFN/QFP Components, "Pins on the routing grid") |
 
 Leave these at their defaults: `--direction-preference-cost` (default: 250)
@@ -4287,7 +4287,7 @@ hour more for the step.
    that board ships, and the first chain ends. Else go on with the first chain, if it is not
    finished, at the finer sizes and through its own finishing command, and ship the better
    finished board: fewer nets open, then fewer violations, then fewer joins lacking; where
-   all three are the same, less copper, a via counted as 7.5 mm of track.
+   all three are the same, less copper, a via counted as 12 mm of track.
 
 Tell the user that two chains were run, what each came to, which one ships and why. The
 step needs OR-Tools (`python3 -m pip install -r requirements.txt`): where it is not

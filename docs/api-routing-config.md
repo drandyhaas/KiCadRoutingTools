@@ -56,7 +56,7 @@ Default net class, else `routing_defaults.py` (`TRACK_WIDTH` 0.3,
 | `max_iterations` | `200000` | A* iteration cap per attempt |
 | `max_probe_iterations` | `5000` | Quick probe per direction to detect blocked routes early |
 | `heuristic_weight` | `2.3` | A* greediness (>1 = faster, possibly non-optimal paths); 1.9 -> 2.3 from the #586 corpus dose-response (peak at 2.3, both neighbors worse) |
-| `via_cost` | `75` | Via penalty, in grid steps at the reference grid; 50 -> 75 from the #586 corpus (DRC -13, composes with heuristic 2.3) |
+| `via_cost` | `120` | Via penalty, in grid steps at the reference grid: 12 mm of path (#2283, measured over 650 boards) |
 | `turn_cost` | `1000` | Penalty per direction change (straighter routes) |
 | `direction_order` | `'forward'` | Try `'forward'` or `'backward'` direction first |
 
@@ -1117,7 +1117,7 @@ config.layer_widths = {'F.Cu': 0.18, 'In1.Cu': 0.13, 'B.Cu': 0.18}
 
 print(config.get_net_track_width(7, 'F.Cu'))       # 0.8  (power override wins)
 print(config.get_net_track_width(3, 'In1.Cu'))     # 0.13 (impedance width)
-print(config.via_cost_units())                     # 75000 at 0.1mm grid (via_cost 75)
+print(config.via_cost_units())                     # 120000 at 0.1mm grid (via_cost 120)
 ```
 
 ## `GridCoord`

@@ -3846,7 +3846,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (OR-Tools), the whole chain runs once more from the board as it came, now with 2a., and
    the better of the two boards ships: the one with fewer nets open; with as many, the one
    with fewer violations, then with fewer joins lacking, then with less copper, a via
-   counted as the router prices it (7.5 mm of track). On 25 boards with a bus that both
+   counted as the router prices it (12 mm of track). On 25 boards with a bus that both
    chains joined, the one with the bus step took 9 % fewer vias and 5 % less track, and its
    board was the better on all but two, which were level; it took about twice the time.
    None of the first chain's steps is used again: what a kept bus step hands on changes

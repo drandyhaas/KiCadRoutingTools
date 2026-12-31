@@ -209,7 +209,7 @@ class GridRouteConfig:
     via_size: float = 0.3  # mm via outer diameter
     via_drill: float = 0.2  # mm via drill
     grid_step: float = 0.1  # mm grid resolution
-    via_cost: int = 75  # grid steps equivalent penalty for via (#586: 50 -> 75)
+    via_cost: int = 120  # what a via is worth in track, in grid steps of 0.1 mm (routing_defaults.VIA_COST)
     layers: List[str] = field(default_factory=lambda: ['F.Cu', 'B.Cu'])
     max_iterations: int = 200000
     max_probe_iterations: int = 5000  # Quick probe per direction to detect stuck routes
@@ -1584,8 +1584,8 @@ class GridRouteConfig:
     def via_cost_units(self) -> int:
         """Per-via penalty in cost units.
 
-        The via_cost knob is in grid steps at REFERENCE_GRID_STEP (default 75
-        = 7.5mm of path, #586); the value scales with 1/grid_step so a via
+        The via_cost knob is in grid steps at REFERENCE_GRID_STEP (default 120
+        = 12 mm of path); the value scales with 1/grid_step so a via
         costs the same mm-equivalent detour at any --grid-step.
         """
         return int(self.via_cost * 1000 * (REFERENCE_GRID_STEP / self.grid_step))

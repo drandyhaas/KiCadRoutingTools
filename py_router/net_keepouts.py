@@ -1695,7 +1695,7 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
 
 
 #: What a mm of track costs more in the ground of the other sides of an isolation barrier (None), and nearer to their copper than the whole distance the barrier keeps,
-#: than a third and than a ninth of it. (A via is worth 7.5 mm of track)
+#: than a third and than a ninth of it. (A via is worth 12 mm of track)
 OTHER_SIDES = ((None, 4.0), (1.0, 12.0), (1 / 3, 48.0), (1 / 9, 192.0))
 
 

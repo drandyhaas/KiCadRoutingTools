@@ -154,7 +154,7 @@ def t_groups(tmp):
     expect(count(lambda b: (b.part('C1', 10, 10, [(0, 0, 'A', None)]), b.part('C2', 12, 10, [(0, 0, 'A', None)], back=True))) == 2,
            'one on each outer layer: two')
     import routing_defaults as D
-    far = D.VIA_COST * D.GRID_STEP
+    far = D.VIA_WORTH_MM
     for d, want in ((far - 0.1, 1), (far + 0.1, 2)):
         expect(count(lambda b: (b.part('C1', 10, 10, [(0, 0, 'A', None)]), b.part('C2', 10 + d, 10, [(0, 0, 'A', None)]))) == want,
                f"{d:.1f} mm apart, a via worth {far:g}: {want}")

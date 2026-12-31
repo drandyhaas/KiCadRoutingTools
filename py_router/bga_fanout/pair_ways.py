@@ -20,11 +20,12 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+import routing_defaults
 from bga_fanout.collision import check_segment_collision
 from bga_fanout.types import BGAGrid, DiffPairPads, FanoutRoute, create_track
 
-#: (mm) What a via costs, as the router prices it (routing_defaults.VIA_COST)
-VIA_MM = 7.5
+#: (mm) What a via costs
+VIA_MM = routing_defaults.VIA_WORTH_MM
 #: What a mm inside the array costs for one outside: no other net can go there
 ROOM = 3.0
 #: What a mm on an inner layer costs for one on an outer layer, where signals belong
