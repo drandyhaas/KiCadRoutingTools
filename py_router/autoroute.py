@@ -255,6 +255,7 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import env_knobs  # noqa: E402
 import routing_defaults  # noqa: E402
+from freed_memory import spare  # noqa: E402
 
 TOOLS = {
     'planes': os.path.join(HERE, 'route_planes.py'),
@@ -2713,6 +2714,7 @@ class Chain(ChainEvents):
         ev = {'n': self.n, 'tag': tag, 'tool': kind, 'parent': parent,
               'cmd': [os.path.basename(TOOLS[kind])] + argv[5:], 'log': log,
               'board': out, 'input': self.cur}
+        spare()                 # (a step before may have shown this board to be a large one)
         env = self.child_env()
         if kind == 'bus':
             # (its progress events, at the step's own default -- which it

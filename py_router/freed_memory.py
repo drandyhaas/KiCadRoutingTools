@@ -12,9 +12,10 @@ times a second while a run lasts: `low()`, a block (every engine's: progress_sta
 line's: redo_record). Asked by the loops themselves it was forgotten in some: a step that laid what was planned went from 1.4 to 3.7 GB in eight seconds,
 2.5 of them freed. None of it changes a number. Elsewhere than on macOS it does nothing (no such store was looked for there).
 
-And every process that one of these starts is told to keep less of its small blocks (SPARING): the allocator holds on to the pages of those as well, which nobody can ask back of it, and reads
-when a process begins whether it may. A routing step came to 460 MB for 630 at the most so, KiCad's check of a large board to 1.5 GB for 2.0, the copies that search for a group's ends to half,
-in the same time but for one or two in a hundred.
+And ONCE A PROCESS OF THE RUN HAS COME TO HOLD MUCH (LARGE), those started from there on are told to keep less of what they free (SPARING): the allocator holds on to the pages of small blocks
+as well, which nobody can ask back of it, and reads when a process begins whether it may. A routing step came to 460 MB for 630 at the most so, KiCad's check of a large board to 1.5 GB for
+2.0, the copies that search for a group's ends to half. It has its price: every table of more than some tens of kilobytes is asked of the system anew, and five boards took 2 to 16 % longer,
+the larger the more. Nine boards in ten never come to hold so much (spare).
 
 `left()` and `side_by_side()`: how much memory the machine can still give, and how many processes of a size it has room for at once.
 
@@ -51,6 +52,26 @@ def holds(_asked=[]):
     return got[9] if lib.proc_pid_rusage(os.getpid(), 0, ctypes.byref(got)) == 0 else None
 
 
+class _Region(ctypes.Structure):        # (of <sys/proc_info.h>, proc_regioninfo: the pages of it that are the process's alone)
+    _fields_ = [('_before', ctypes.c_uint32 * 4), ('_offset', ctypes.c_uint64), ('_more', ctypes.c_uint32 * 10), ('private', ctypes.c_uint32), ('_rest', ctypes.c_uint32 * 3),
+                ('address', ctypes.c_uint64), ('size', ctypes.c_uint64)]
+
+
+def own(pid):
+    """the bytes of memory that `pid`, a copy of this process (os.fork), has to itself: what it made since, and what it wrote to of what stood -- the rest of what it reads is this process's,
+    and in the count of either. 0 where that cannot be asked"""
+    if sys.platform != 'darwin':
+        try:
+            with open(f'/proc/{pid}/smaps_rollup') as f:
+                return sum(int(ln.split()[1]) << 10 for ln in f if ln.startswith('Private_'))
+        except (OSError, ValueError, IndexError):
+            return 0
+    lib, r, at, pages = ctypes.CDLL('/usr/lib/libproc.dylib'), _Region(), 0, 0
+    while lib.proc_pidinfo(pid, 7, ctypes.c_uint64(at), ctypes.byref(r), ctypes.sizeof(r)) > 0:        # (7: PROC_PIDREGIONINFO)
+        pages, at = pages + r.private, r.address + r.size
+    return pages * os.sysconf('SC_PAGE_SIZE')
+
+
 class _Stats(ctypes.Structure):
     _fields_ = [('blocks', ctypes.c_uint), ('in_use', ctypes.c_size_t), ('most', ctypes.c_size_t), ('allocated', ctypes.c_size_t)]
 
@@ -85,8 +106,8 @@ def trim(_now=types.SimpleNamespace(pid=None, used=collections.deque(maxlen=4), 
         _now.besides = holds() - in_use()
 
 
-#: the setting of macOS's allocator (MallocSpaceEfficient) that `stay_low` leaves to the processes started from there on, where nobody has set it
-SPARING = 'MallocSpaceEfficient'
+#: the setting of macOS's allocator (MallocSpaceEfficient) that the processes of a run are started with once one of them has come to hold LARGE (spare), where nobody has set it
+SPARING, LARGE = 'MallocSpaceEfficient', 800 << 20
 _LOW = [threading.Lock(), 0, None]      # (the lock of the two; how many runs last now; the event that ends the asking)
 
 
@@ -96,6 +117,7 @@ def _ask():
     def asking():
         while not over.wait(0.25):
             trim()
+            spare()
     threading.Thread(target=asking, name='freed_memory', daemon=True).start()
 
 
@@ -106,13 +128,22 @@ def _in_a_copy():
         _ask()
 
 
+def spare():
+    """SPARING for the processes started from here on, once this one holds LARGE, or one that it started, or that one, did and has ended -- and at once where KICAD_MEMORY_GB says that
+    memory is short: what works side by side then is as many as have room"""
+    if sys.platform == 'darwin' and SPARING not in os.environ:
+        import resource
+        if os.environ.get('KICAD_MEMORY_GB') or max(holds() or 0, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss) > LARGE:
+            os.environ[SPARING] = '1'
+
+
 def stay_low():
-    """trim, asked four times a second beside whatever the process does, from here to its end; and SPARING for those it starts"""
+    """trim, and spare, asked four times a second beside whatever the process does, from here to its end"""
     if sys.platform == 'darwin':
-        os.environ.setdefault(SPARING, '1')
         with _LOW[0]:
             _LOW[1] += 1
             if _LOW[1] == 1:
+                spare()
                 _ask()
 
 
@@ -134,13 +165,13 @@ if sys.platform == 'darwin':
     os.register_at_fork(after_in_child=_in_a_copy)
 
 
-def left():
+def left(copies=()):
     """the bytes of memory this process and the copies it makes of itself may still take: what the machine can give (_machine), and no more than KICAD_MEMORY_GB leaves beside what the process
-    holds, where that is set -- for several boards at once on one machine, each a run that would else take all that is free. What runs side by side then runs one after the other, to the same
-    end. None where nobody says"""
+    holds, and its `copies` [pid] that run (own), where that is set -- for several boards at once on one machine, each a run that would else take all that is free. What runs side by side
+    then runs one after the other, to the same end. None where nobody says"""
     free, most = _machine(), os.environ.get('KICAD_MEMORY_GB')
     if most:
-        mine = max(0, int(float(most) * 2**30) - (holds() or 0))
+        mine = max(0, int(float(most) * 2**30) - (holds() or 0) - sum(map(own, copies)))
         free = mine if free is None else min(free, mine)
     return free
 

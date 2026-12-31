@@ -678,6 +678,18 @@ class Forks:
             print(f'  {got} at a time, not {many}: the machine has {held.left() / 2**30:.1f} GB of memory left, and each may come to hold {each / 2**30:.1f}', flush=True)
         return got
 
+    SETTLED, looked = 30.0, 0.0     # (s; and when it was last asked)
+
+    def one_more(self, its):
+        """whether there is room for one start more beside those that run, `its` {pid: (start, since when)}: asked SETTLED after the last was begun, and again every SETTLED, by what each has to
+        itself by then (held.own) and comes to at the most, twice that. How much it will be nobody can say before it runs: from half of what the process holds that it is a copy of to half as
+        much again, which at_once takes for each"""
+        if not its or time.time() - max(self.looked, *(t for _i, t in its.values())) < self.SETTLED:
+            return False
+        self.looked = time.time()
+        each, free = [held.own(pid) for pid in its], held.left(its)
+        return free is None or free > sum(each) + 2 * max(each)
+
     def go(self):
         """the start this copy is to search; None in the process itself, once every copy has ended"""
         import braid
@@ -686,7 +698,7 @@ class Forks:
         for todo, told in batches(self.seen, again):
             its, many = {}, self.at_once(len(todo))
             while todo or its:
-                if todo and len(its) < many:
+                if todo and (len(its) < many or self.one_more(its)):
                     _still()
                     i = todo.pop(0)
                     pid = os.fork()
@@ -697,10 +709,13 @@ class Forks:
                         os.dup2(log, 2)
                         self.mine, one_buses.Buses.dives_told = i, told
                         return i
-                    its[pid] = i
+                    its[pid] = i, time.time()
                     continue
-                pid = next(iter(its))               # (the one begun first)
-                i, rc = its.pop(pid), os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+                pid, status = next(((p, st) for p in its for q, st in (os.waitpid(p, os.WNOHANG),) if q), (None, None))
+                if pid is None:
+                    time.sleep(0.2)
+                    continue
+                i, rc = its.pop(pid)[0], os.waitstatus_to_exitcode(status)
                 if rc:
                     start_lost(i, rc, os.path.join(self.wd, f'{i}.log'))
                     continue

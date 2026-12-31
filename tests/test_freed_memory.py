@@ -13,8 +13,9 @@
 6. low(): the same tables with nobody asking, given back from beside the work, by one thread for blocks within one another, which ends with the last of
    them; a copy of the process has one of its own. An engine's run is such a block (progress_stages.a_run), and a command line's whole life is
    (redo_record.record_invocation);
-7. the processes started from there on have SPARING of macOS's allocator, but where somebody has set it: of thousands of small tables, one in fifty of which
-   is still in use, such a process holds less than half of what one without it does.
+7. once a process of the run has come to hold LARGE, those started from there on have SPARING of macOS's allocator, but where somebody has set it: of thousands of small tables, one in fifty
+   of which is still in use, such a process holds less than half of what one without it does. Where none has, nobody has it, for it costs a tenth of the time and more; and a process that has
+   ended tells it as well as this one.
 """
 import os
 import sys
@@ -119,12 +120,29 @@ now = FM.holds(); its = [np.ones(300 + k * 7919 % 3700) for k in range(20000)]; 
         held[word] = int(r.stdout) / MB
     check('7. small tables freed all over: less than half as much held with it', held['with'] < held['without'] / 2, held)
     os.environ.pop(FM.SPARING, None)
+    import resource
+    FM.give_back()
+    ended = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss      # (the most one of this test's own processes held)
+    large, FM.LARGE = FM.LARGE, max(FM.holds(), ended) + 200 * MB
     with FM.low():
-        check('7. low() leaves it to the processes started from there on', os.environ.get(FM.SPARING) == '1')
+        time.sleep(0.6)
+        check('7. a run that holds little leaves its processes as they are', FM.SPARING not in os.environ)
+        x = np.ones(FM.LARGE - FM.holds() + 100 * MB, np.uint8)
+        time.sleep(0.6)
+        check('7. ...and once it holds much those started from there on have it', os.environ.get(FM.SPARING) == '1')
+    del x
     os.environ[FM.SPARING] = '0'
-    with FM.low():
-        check("7. ...but where it is set already", os.environ[FM.SPARING] == '0')
+    FM.LARGE = 0
+    FM.spare()
+    check("7. ...but where it is set already", os.environ[FM.SPARING] == '0')
     del os.environ[FM.SPARING]
+    FM.LARGE = max(FM.holds(), resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss) + 200 * MB
+    FM.spare()
+    was = FM.SPARING in os.environ
+    subprocess.run([sys.executable, '-c', f'x = bytearray({FM.LARGE + 100 * MB})\nfor i in range(0, len(x), 4096): x[i] = 1'])
+    FM.spare()
+    check('7. ...and so they have once one that it started did, and has ended', not was and os.environ.pop(FM.SPARING, None) == '1')
+    FM.LARGE = large
     time.sleep(0.3)                             # (their thread has ended)
 
     # ---- 6
@@ -175,6 +193,28 @@ FM.left = lambda: None
 got.append(FM.side_by_side(4, 100 << 30))
 FM.left = real
 check('4. as many at once as there is room for, one at the least; all where it is not known', got == [4, 4, 3, 2, 1, 1, 4], got)
+
+# ---- 8. what a copy has to itself: neither what it only reads, nor counted as this process's (KICAD_MEMORY_GB)
+if hasattr(os, 'fork'):
+    stood = np.ones(50 << 20)                                               # (400 MB)
+    r_, w_ = os.pipe()
+    copy_ = os.fork()
+    if not copy_:
+        stood.sum()                                                         # (all of it read,
+        stood[:10 << 20] = 2.0                                              # 80 MB of it written to,
+        new = np.ones(5 << 20)                                              # 40 MB of its own)
+        os.write(w_, b'.')
+        time.sleep(60)
+        os._exit(0)
+    os.read(r_, 1)
+    has, os.environ['KICAD_MEMORY_GB'] = FM.own(copy_) / 2**20, '2'
+    alone, both = FM.left(), FM.left([copy_])
+    del os.environ['KICAD_MEMORY_GB']
+    os.kill(copy_, 9)
+    os.waitpid(copy_, 0)
+    check('8. a copy has to itself what it wrote to and what it made, not what it reads', 115 < has < 150, has)
+    check('8. ...and that much less is left of what the run may hold', 115 < (alone - both) / 2**20 < 150, (alone, both))
+    check('8. of a process that is none: nothing', FM.own(2**22 + 1) == 0)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

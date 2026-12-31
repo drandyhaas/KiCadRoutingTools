@@ -410,8 +410,18 @@ with tempfile.TemporaryDirectory() as td:
             with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
                 f_, Rs_, wf = by_copies()
             their.append((f_.seen == forks.seen, f_.chosen == best, list(wf) == list(w_), repr([sorted(R.routes.items()) for R in Rs_]) == alone[best][1]))
-        LG.Forks.at_once = staticmethod(at_once)
         check('12. ...one at a time, or two, they end as four at once do', all(all(v) for v in their), their)
+        # (thought one at a time; and one more each time those that run leave room for it, or none do)
+        settled, left, their = LG.Forks.SETTLED, LG.held.left, []
+        LG.Forks.at_once, LG.Forks.SETTLED = staticmethod(lambda n: 1), 0.0
+        for room in (1 << 50, 0):
+            beside = []
+            LG.held.left = lambda copies=(), room=room, beside=beside: beside.append(len(copies)) or room
+            with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
+                f_, Rs_, _w = by_copies()
+            their.append((f_.seen == forks.seen, f_.chosen == best, max(beside)))
+        LG.Forks.at_once, LG.Forks.SETTLED, LG.held.left = staticmethod(at_once), settled, left
+        check('12. ...and one is begun beside those that run as soon as what they hold leaves room for it, not before', their == [(True, True, LG.STARTS_AT_ONCE - 1), (True, True, 1)], their)
 
         def spoilt(self, *a_):
             if its[0].mine == 0:
