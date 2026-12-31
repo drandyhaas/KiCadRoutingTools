@@ -449,10 +449,10 @@ def record_blocked_frontier(config: GridRouteConfig, blocked_cells) -> None:
     w = env_knobs.HISTORY['blocked_weight']
     if w <= 0:
         return
-    arr = np.asarray(blocked_cells, dtype=np.int64)
+    arr = np.asarray(blocked_cells)
     if arr.ndim != 2 or arr.shape[1] < 3:
         return
-    keys = np.unique(_pack(arr[:, 2], arr[:, 0], arr[:, 1]))
+    keys = np.unique(_pack(*(arr[:, k].astype(np.int64) for k in (2, 0, 1))))
     # ONE failure is often analyzed twice back to back (a re-analysis with a
     # different exclude set, or `fresh_blockers` after a rip). That is one
     # conflict, not two -- charge consecutive identical frontiers once. A

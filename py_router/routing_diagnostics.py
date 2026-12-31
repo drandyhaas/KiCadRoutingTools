@@ -524,6 +524,22 @@ def off_grid_lever(pcb_data, net_id, config, name=None) -> str:
 WALLS_NAMED = 6
 
 
+def _near(cells, anchors, reach, step):
+    """[whether each of CELLS, (gx, gy, ..) at STEP mm, is within REACH mm of one of the ANCHORS] -- by arrays: a large board's are millions, and as tuples hundreds of megabytes"""
+    import math
+    import numpy as np
+    at = np.asarray(cells, dtype=np.int64 if isinstance(cells, list) else None).reshape(-1, 3)
+    x, y = at[:, 0] * step, at[:, 1] * step
+    near, close = np.zeros(len(at), bool), np.zeros(len(at), bool)
+    for ax, ay in anchors:
+        d = np.hypot(x - ax, y - ay)
+        near |= d <= reach
+        close |= np.abs(d - reach) < 1e-9
+    for i in np.flatnonzero(close).tolist():         # (as Python's own hypot has it, which is a last digit off here and there)
+        near[i] = any(math.hypot(x[i] - ax, y[i] - ay) <= reach for ax, ay in anchors)
+    return near
+
+
 def preexisting_blocker_hint(blocked_cells, config, pcb_data, net_id,
                               routed_net_ids=(), rip_existing_names=None,
                               return_names=False, anchors=None):
@@ -581,11 +597,10 @@ def preexisting_blocker_hint(blocked_cells, config, pcb_data, net_id,
                       [(t[3], t[4]) for t in (tgts or [])[:2]]
         if anchors:
             r_cells = max(4, int(2.0 / config.grid_step))
-            for (gx, gy, l) in blocked_cells:
-                cx, cy = gx * config.grid_step, gy * config.grid_step
-                if any(math.hypot(cx - ax, cy - ay) <= r_cells * config.grid_step
-                       for ax, ay in anchors):
-                    near_cells.append((gx, gy, l))
+            from blocking_analysis import Cells
+            by_place = isinstance(blocked_cells, Cells)
+            near = _near(blocked_cells.at if by_place else blocked_cells, anchors, r_cells * config.grid_step, config.grid_step)
+            near_cells = Cells(blocked_cells.at[near]) if by_place else [c for c, it_is in zip(blocked_cells, near.tolist()) if it_is]
     except Exception:
         near_cells = []
 

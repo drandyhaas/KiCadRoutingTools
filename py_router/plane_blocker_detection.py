@@ -253,16 +253,20 @@ class FrontierCopper:
         self.gy2 = np.rint(self.ey * inv).astype(np.int64)
 
     def segment_counts(self, blocked_set, bbox, exclude_net_id):
-        """[(segment, cells)] for every segment that blocks a frontier cell,
+        """[(segment, cells)] for every segment that blocks a frontier cell
+        (`blocked_set`: a set of them, or a `_LayerZero`),
         in board order, or None when this frontier is the loop's to tally
         (cells that are not plain integers, a box past MAX_BOX_CELLS, an
         excluded net that is not an integer)."""
         import numpy as np
         if type(exclude_net_id) is not int:
             return None
-        l0 = [(gx, gy) for (gx, gy, l) in blocked_set if l == 0]
-        if any(type(gx) is not int or type(gy) is not int for gx, gy in l0):
-            return None
+        if isinstance(blocked_set, _LayerZero):
+            l0 = blocked_set.at
+        else:
+            l0 = [(gx, gy) for (gx, gy, l) in blocked_set if l == 0]
+            if any(type(gx) is not int or type(gy) is not int for gx, gy in l0):
+                return None
         bx0, bx1, by0, by1 = bbox
         W, H = bx1 - bx0 + 1, by1 - by0 + 1
         if W * H > self.MAX_BOX_CELLS:
@@ -342,6 +346,30 @@ class FrontierCopper:
         return np.flatnonzero(np.isin(self.net, ids)).tolist()
 
 
+class _LayerZero:
+    """The cells of layer 0 of a frontier that is held as an array (blocking_analysis.Cells): `at` [n, 2], `(gx, gy, layer) in` it, and how many of them a disc holds.
+    As a set of tuples those of all layers took up to a gigabyte on a large board"""
+
+    def __init__(self, cells):
+        self.at, self._its, self._keys = cells.at[cells.at[:, 2] == 0, :2], None, None
+
+    def __contains__(self, cell):
+        if self._its is None:
+            self._its = set(map(tuple, self.at.tolist()))
+        return cell[2] == 0 and cell[:2] in self._its
+
+    def in_disc(self, gx, gy, r):
+        """how many lie within R cells of (GX, GY)"""
+        import numpy as np
+        if self._keys is None:
+            self._keys = np.unique((self.at[:, 0].astype(np.int64) << 32) + self.at[:, 1])
+        dx, dy = np.mgrid[-r:r + 1, -r:r + 1]
+        on = dx * dx + dy * dy <= r * r
+        its = ((gx + dx[on].astype(np.int64)) << 32) + gy + dy[on]
+        k = np.minimum(np.searchsorted(self._keys, its), len(self._keys) - 1)
+        return int(np.count_nonzero(self._keys[k] == its))
+
+
 def frontier_block_counts(
     blocked_cells: List[Tuple[int, int, int]],
     pcb_data: PCBData,
@@ -358,8 +386,9 @@ def frontier_block_counts(
     if not blocked_cells:
         return None
 
+    from blocking_analysis import Cells
     coord = GridCoord(config.grid_step)
-    blocked_set = set(blocked_cells)
+    blocked_set = _LayerZero(blocked_cells) if isinstance(blocked_cells, Cells) else set(blocked_cells)
 
     # Frontier bbox prefilter (#225): every membership test below is on layer 0,
     # so only layer-0 frontier cells can ever match, and a segment/via contributes
@@ -369,12 +398,17 @@ def frontier_block_counts(
     # daisho. Skipping copper whose expanded bbox can't reach the frontier is an
     # exact necessary-condition cull -- the counts (and the chosen blocker) are
     # unchanged. No layer-0 frontier cell -> nothing can match (was: empty tally).
-    _l0x = [gx for (gx, gy, l) in blocked_set if l == 0]
-    if not _l0x:
-        return None
-    _l0y = [gy for (gx, gy, l) in blocked_set if l == 0]
-    bb_min_x, bb_max_x = min(_l0x), max(_l0x)
-    bb_min_y, bb_max_y = min(_l0y), max(_l0y)
+    if isinstance(blocked_set, _LayerZero):
+        if not len(blocked_set.at):
+            return None
+        (bb_min_x, bb_min_y), (bb_max_x, bb_max_y) = blocked_set.at.min(0).tolist(), blocked_set.at.max(0).tolist()
+    else:
+        _l0x = [gx for (gx, gy, l) in blocked_set if l == 0]
+        if not _l0x:
+            return None
+        _l0y = [gy for (gx, gy, l) in blocked_set if l == 0]
+        bb_min_x, bb_max_x = min(_l0x), max(_l0x)
+        bb_min_y, bb_max_y = min(_l0y), max(_l0y)
 
     # Count how many blocked cells each net is responsible for (including protected)
     net_block_count: Dict[int, int] = {}
@@ -442,8 +476,9 @@ def frontier_block_counts(
         if (gx + via_expansion_grid < bb_min_x or gx - via_expansion_grid > bb_max_x or
                 gy + via_expansion_grid < bb_min_y or gy - via_expansion_grid > bb_max_y):
             continue
-        count = 0
-        for ex in range(-via_expansion_grid, via_expansion_grid + 1):
+        by_array = isinstance(blocked_set, _LayerZero)
+        count = blocked_set.in_disc(gx, gy, via_expansion_grid) if by_array else 0
+        for ex in range(-via_expansion_grid, via_expansion_grid + 1) if not by_array else ():
             for ey in range(-via_expansion_grid, via_expansion_grid + 1):
                 if ex * ex + ey * ey <= via_expansion_grid * via_expansion_grid:
                     # Vias block all layers, but for single-layer routing check layer 0

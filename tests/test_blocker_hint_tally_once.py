@@ -34,6 +34,7 @@ import io                                                      # noqa: E402
 from contextlib import redirect_stdout                         # noqa: E402
 
 import plane_blocker_detection as pbd                          # noqa: E402
+from blocking_analysis import Cells                            # noqa: E402
 from kicad_parser import Segment, Via                          # noqa: E402
 from routing_config import GridRouteConfig                     # noqa: E402
 from routing_diagnostics import preexisting_blocker_hint       # noqa: E402
@@ -209,13 +210,13 @@ def main():
                 if any(math.hypot(gx * cfg.grid_step - ax,
                                   gy * cfg.grid_step - ay)
                        <= r_cells * cfg.grid_step for ax, ay in anchors)]
-        _txt, got = preexisting_blocker_hint(
-            cells, cfg, pcb, net_id, routed_net_ids=routed,
-            return_names=True, anchors=anchors)
+        got, held = (preexisting_blocker_hint(
+            its, cfg, pcb, net_id, routed_net_ids=routed,
+            return_names=True, anchors=anchors)[1] for its in (cells, Cells(cells)))
         want = old_hint_names(cells, near, anchors, pcb, cfg, net_id,
                               set(routed) | {net_id, 0})
         trials += 1
-        ok = got == want
+        ok = got == want == held
         same += ok
         nonempty += bool(want)
         if not ok:
@@ -240,13 +241,12 @@ def main():
         fast = pbd.frontier_block_counts(cells, pcb, cfg, exclude,
                                          copper=pbd.FrontierCopper(pcb, cfg))
         old = old_tally(cells, pcb, cfg, exclude)
+        held = [pbd.frontier_block_counts(Cells(cells), pcb, cfg, exclude, copper=c) for c in (None, pbd.FrontierCopper(pcb, cfg))]
         # equal counts, and the same order: ties go to the first counted
-        same_tally += (list((tally or {}).items())
-                       == list((old or {}).items())
-                       == list((fast or {}).items()))
+        same_tally += all(list((t or {}).items()) == list((old or {}).items()) for t in (tally, fast, *held))
         agree += (got == want == pbd.pick_frontier_blocker(tally, prot))
         picks += want is not None
-    check('the tally (loop and prefix sum) is the old tally, in order',
+    check('the tally (loop and prefix sum, of a list and of cells held as an array) is the old tally, in order',
           same_tally == 300, f'{same_tally}/300')
     check('frontier attribution = tally + pick', agree == 300,
           f'{agree}/300 ({picks} named a net)')
@@ -263,7 +263,8 @@ def main():
         fast = pbd.frontier_block_counts(cells, pcb, cfg, exclude,
                                          copper=pbd.FrontierCopper(pcb, cfg))
         old = old_tally(cells, pcb, cfg, exclude)
-        same_big += list((fast or {}).items()) == list((old or {}).items())
+        held = pbd.frontier_block_counts(Cells(cells), pcb, cfg, exclude, copper=pbd.FrontierCopper(pcb, cfg))
+        same_big += list((fast or {}).items()) == list((old or {}).items()) == list((held or {}).items())
     check('prefix-sum tally = old tally on big frontiers', same_big == 40,
           f'{same_big}/40')
 
