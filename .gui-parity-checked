@@ -1,3 +1,17 @@
+889d3ddfba824e1a4342ff876755d538b2b2424c 2026-12-31 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 889d3ddfb: d68d17356..HEAD is the round after high voltages: the lanes of a link arrive with the clock that reads them; a line on the Margin layer and the usual rule for a fine-pitch part (clearance, track
+  and via in one, for its area or its courtyard) are obeyed; a pad of mask alone that a pour lies in is closed to the other nets' tracks; a pair's track comes no nearer to its partner's vias when it is straightened; a
+  reconciliation lap that was not graded says so; a plan that is only asked for takes no longer than it has to.
+(A) Flags: none new. ONE DEFAULT CHANGED: --via-cost is 120 instead of 75 (a via as dear as 12 mm of track). Both fronts take it from routing_defaults.VIA_COST: the spin box and its reset, route.py and route_diff.py, the chain.
+  The dialog's settings live as long as KiCad does, so none brings the old number back.
+(B) Engine parameters: none for a user. The new rules and the Margin layer are read where all rules are (design_rules, at the installation both fronts call, from the board's file: source_path), and check_drc grades them.
+(C) After the engine: nothing new in a main().
+(D) The plugin: Apply Result to Board takes over how a pad joins its pours (a pad's zone_connect, which the chain's last step sets where the spokes find no room), named in what it says it did: before, KiCad's next refill of
+  the live board left such a pad's pour in pieces (tests/gui_parity/test_placement_apply_zones_gui.py).
+(E) Parsers: untouched.
+GATES: KiCad 10.0.6 on macOS: 122 of the 129 in tests/gui_parity in a plain copy, and in the checkout the two that ask git and the five whose boards are made for the old via price or for that pad (they pass since). The suite:
+  2236 passed in a plain copy; the 29 units that did not were run in the checkout after their boards named their price: all pass. The documentation: 0 findings. KiCad 9.0, 10.0.0, 10.0.9 and Linux are for the next release.
+
 d68d17356814c0ef704e1b65ec9630f15d30af4c 2026-12-31 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through d68d17356: aaa9dbc0e..HEAD is the round on the bus step's time, on high voltages and on three faults that nothing named: the bus step asks every question once and by arrays, reads each board once, and
   what it leaves open or walled in is asked for together with the lanes in its way; a voltage of the mains, and what a relay, a triac or a fuse leads a high voltage on to, keep their distance; a net that keeps its class's
