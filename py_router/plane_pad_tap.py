@@ -34,6 +34,7 @@ from kicad_parser import PCBData, Pad, Via, Segment, pad_is_plated_through
 from routing_config import GridRouteConfig, GridCoord
 from routing_utils import point_in_pad_rect
 from geometry_utils import closest_point_on_segment
+from mask_artwork import routing_keepouts
 from plane_obstacle_builder import (
     build_via_obstacle_map,
     build_routing_obstacle_map,
@@ -611,6 +612,8 @@ def make_local_window(pcb_data: PCBData, cx: float, cy: float,
     # result is identical to the old O(board) scan.
     seg_b, via_b, pad_b = _tap_spatial_index(pcb_data)
     pcb_data.overlaid_pads(0)       # (read once, off the board: every window has it from there)
+    routing_keepouts(pcb_data)      # (likewise the artwork in its mask: read by each window anew, off the board's file, it was
+                                    # most of the time a window's map took)
     if getattr(pcb_data, '_own_copper_shut', None) is None:
         from check_drc import own_copper_shut
         own_copper_shut(pcb_data)   # (likewise)
