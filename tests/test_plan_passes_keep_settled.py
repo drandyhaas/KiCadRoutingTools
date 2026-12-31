@@ -84,7 +84,7 @@ def plan(path, n, **knobs):
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             pcb = parse_kicad_pcb(path)
-            cfg = GridRouteConfig(layers=list(LAYERS), clearance=0.15, track_width=0.15, via_size=0.5, via_drill=0.3, grid_step=0.1,
+            cfg = GridRouteConfig(layers=list(LAYERS), clearance=0.15, track_width=0.15, via_size=0.5, via_drill=0.3, grid_step=0.1, via_cost=75,
                                   layer_costs=[1.0, -1.0, -1.0, 1.0])
             ids = {m.name: i for i, m in pcb.nets.items()}
             pt.plan_run(pcb, cfg, [(f'N{i}', ids[f'N{i}']) for i in range(n)], tap_ids=[ids['G']])

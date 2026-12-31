@@ -92,12 +92,12 @@ def main():
             cli_logs[tag] = run(
                 py + [os.path.join(REPO, 'py_router', 'route_diff.py'), board, cli_outs[tag],
                       '--nets'] + nets + ['--layers', 'F.Cu', 'B.Cu', '--layer-costs', '20',
-                                          '1'] + args, 'route_diff.py')
+                                          '1', '--via-cost', '75'] + args, 'route_diff.py')
             plan = os.path.join(sub, tag + '_plan.json')
             with open(plan, 'w', encoding='utf-8') as fh:
                 json.dump({'steps': [{'action': 'route_diff',
                                       'params': dict({'layers': ['F.Cu', 'B.Cu'],
-                                                      'layer_costs': [20, 1]}, **extra),
+                                                      'layer_costs': [20, 1], 'via_cost': 75}, **extra),
                                       'nets': nets}]}, fh)
             logs[tag] = run(py + [os.path.join(REPO, 'py_router', 'run_plan.py'), board,
                                   plan, '-o', gui_outs[tag], '--timeout', '1500'],

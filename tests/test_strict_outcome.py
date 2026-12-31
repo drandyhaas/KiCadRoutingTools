@@ -42,7 +42,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         at = lambda name: os.path.join(tmp, name + '.kicad_pcb')                                    # noqa: E731
         copy_board(BOARD, at('in'))
-        route = lambda a, b, nets, *more: [sys.executable, '-X', 'utf8', tool('route.py'), at(a), at(b), '--nets', *nets, *more]        # noqa: E731
+        route = lambda a, b, nets, *more: [sys.executable, '-X', 'utf8', tool('route.py'), at(a), at(b), '--nets', *nets, '--via-cost', '75', *more]        # noqa: E731
         every, flag = ['*', '!/GND'], '--strict-outcome'
 
         print('a run that joins its nets')

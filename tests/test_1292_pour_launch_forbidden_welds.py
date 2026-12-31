@@ -216,7 +216,7 @@ def t_routed(board, d):
     for run in (1, 2):
         out = os.path.join(d, f'run{run}.kicad_pcb')
         r = subprocess.run([sys.executable, '-X', 'utf8', tool('route.py'), board,
-                            '--output', out, '--nets', '*', '--layers', *ROUTED],
+                            '--output', out, '--nets', '*', '--via-cost', '75', '--layers', *ROUTED],
                            cwd=ROOT, capture_output=True, text=True, timeout=900)
         check(f'run {run}: route.py exits 0', r.returncode == 0)
         if r.returncode != 0:

@@ -66,6 +66,7 @@ def cfg(layers=('F.Cu',)):
     c = GridRouteConfig()
     c.layers, c.grid_step, c.clearance, c.track_width, c.via_size, c.via_drill = \
         list(layers), STEP, CLEAR, TRACK, 0.5, 0.3
+    c.via_cost = 75                 # (the boards here are made for it)
     return c
 
 

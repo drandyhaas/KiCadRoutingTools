@@ -355,7 +355,7 @@ def test_cost_steers_the_route():
             out = os.path.join(td, f'{arm}.kicad_pcb')
             jout = os.path.join(td, f'{arm}.json')
             r = subprocess.run([sys.executable, '-X', 'utf8', 'py_router/route.py',
-                                evidence(BOARD), out, '--nets', '/*',
+                                evidence(BOARD), out, '--nets', '/*', '--via-cost', '75',
                                 '--json-out', jout] + extra,
                                cwd=ROOT, capture_output=True, text=True,
                                encoding='utf-8', errors='replace', env=env,

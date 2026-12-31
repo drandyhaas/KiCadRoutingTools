@@ -72,7 +72,7 @@ def asked(td, tag, beside, nets):
     out = os.path.join(td, f'{tag}_o.kicad_pcb')
     return [os.path.join(REPO, 'py_router', 'route_diff.py'), board(os.path.join(td, f'{tag}_i.kicad_pcb'), beside), out, '--nets', *nets,
             '--ordering', 'original', '--layers', 'F.Cu', '--grid-step', '0.1', '--track-width', str(TRACK), '--diff-pair-gap', str(GAP),
-            '--clearance', str(CLEARANCE), '--via-size', '0.5', '--via-drill', '0.3', '--no-gnd-vias'], out
+            '--clearance', str(CLEARANCE), '--via-size', '0.5', '--via-drill', '0.3', '--via-cost', '75', '--no-gnd-vias'], out
 
 
 def nearest(td, beside):

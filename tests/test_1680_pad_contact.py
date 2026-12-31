@@ -209,6 +209,7 @@ def _route(work, inp, out, nets):
     j = out[:-len('.kicad_pcb')] + '.summary.json'
     return run_check(_py(os.path.join('py_router', 'route.py'), inp, out, '--nets',
                          *nets, '--clearance', '0.1', '--track-width', '0.25',
+                         '--via-cost', '75',      # (what the boards here are made for: /A gets out from under /B's via by two)
                          '--json-out', j), accept=True, cwd=ROOT), j
 
 

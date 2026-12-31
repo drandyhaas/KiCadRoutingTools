@@ -167,7 +167,7 @@ def route_z(td, name, **env):
     child.update(env)
     r = check(PY + [os.path.join(REPO, 'py_router', 'route_diff.py'), board, out,
                     '--nets', '/IO_Banks/Z*', '--diff-pair-gap', '0.2', '--clearance', '0.1',
-                    '--grid-step', '0.025', '--diff-pair-intra-match',
+                    '--grid-step', '0.025', '--via-cost', '75', '--diff-pair-intra-match',
                     '--length-match-tolerance', str(TOLERANCE), '--json-out', summary],
               accept=True, timeout=1800, env=child)
     log = r.stdout or ''

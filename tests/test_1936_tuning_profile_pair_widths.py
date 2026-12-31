@@ -174,8 +174,9 @@ def kicad_rows(out):
 
 def cli(td, tag, proj, extra=(), dru=None, src=None):
     board, out = stage(td, tag, proj, dru, src)
+    # (at the price of a via these pairs were laid out for: at a dearer one they stay on F.Cu)
     r = subprocess.run(PY + [os.path.join('py_router', 'route_diff.py'), board, out,
-                             '--nets'] + NETS + list(extra),
+                             '--nets'] + NETS + ['--via-cost', '75'] + list(extra),
                        capture_output=True, text=True, encoding='utf-8',
                        errors='replace', cwd=REPO)
     assert r.returncode == 0 and 'Traceback' not in r.stderr, (
