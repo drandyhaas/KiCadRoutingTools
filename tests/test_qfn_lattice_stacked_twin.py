@@ -122,11 +122,11 @@ ALT = (0.1, 0.15, 0.6, 0.3)          # clearance, track, via, drill
 NBR = (0.127, 0.127, 0.4, 0.2)
 
 
-def alternate_board(path):
+def alternate_board(path, row=4.16):
     """the ALTERNATE board (this module's note): U1 front, U2 back turned a face round, U3 front with C1 under it"""
     b = Board([('F.Cu', 0), ('B.Cu', 2)])
     cx = cy = 30.0
-    pins = quad(8, 0.5, 4.16, 1.48, 0.3)
+    pins = quad(8, 0.5, row, 1.48, 0.3)
     gnd = {4, 12, 20, 28}
     net = {k: ('GND' if k in gnd else f'S{k}') for k in range(1, 33)}
     b.fp('U1', 'front', cx, cy, [(k, *pins[k - 1], net[k]) for k in range(1, 33)])

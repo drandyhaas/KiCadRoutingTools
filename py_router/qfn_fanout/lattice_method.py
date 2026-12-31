@@ -1140,6 +1140,50 @@ def by_thermal_pad(pcb, ref):
     return memo[ref]
 
 
+def _own_pad_clearance(ctx, board):
+    """the same-net pad via clearance: the step's, else the board's record of it"""
+    snpc = ctx.a.get('same_net_pad_clearance')
+    if snpc is None:
+        from protected_nets import read_snpc_for_pcb_data
+        snpc = read_snpc_for_pcb_data(board)
+    return snpc or 0.0
+
+
+def _near_own_pad(board, vias, own_pad):
+    """the indices of `vias` (dicts, at the size they are drawn) nearer than `own_pad` to an SMD pad of their own net"""
+    import check_drc as CD
+    from net_queries import KICAD_DRC_EPSILON_MM as EPS
+    pads = [p for f in board.footprints.values() for p in f.pads if p.net_id and not p.drill] if own_pad > 0 and vias else []
+    return [k for k, v in enumerate(as_items([], vias)[1]) if any(p.net_id == v.net_id and CD.check_pad_via_overlap(
+        p, v, own_pad, board.board_info.copper_layers, EPS / own_pad)[0] for p in pads)]
+
+
+def _drop_supply_vias(board, footprint, cop, bad):
+    """`cop` without its vias `bad` and the tracks they leave joined to no via, and the pins of `footprint` those served"""
+    import check_drc as CD
+    cu = board.board_info.copper_layers
+    segs, vs = as_items(cop['tracks'], cop['vias'])
+    items = [('p', p) for p in footprint.pads] + [('s', s) for s in segs] + [('v', v) for v in vs]
+    gone = {(at_v := len(items) - len(vs)) + k for k in bad}
+    tests = {'pv': lambda p, v: CD.check_pad_via_overlap(p, v, 0.0, cu, 0.0), 'sv': lambda s, v: CD.check_via_segment_overlap(v, s, 0.0, 0.0),
+             'ps': lambda p, s: CD.check_pad_segment_overlap(p, s, 0.0, cu, 0.0), 'ss': lambda s, t: CD.check_segment_overlap(s, t, 0.0, 0.0)}
+
+    def touch(i, j):
+        (ka, a), (kb, b) = items[min(i, j)], items[max(i, j)]
+        return a.net_id == b.net_id and ka + kb in tests and tests[ka + kb](a, b)[0]
+
+    def joined(todo):
+        got = set()
+        while todo:
+            cur = todo.pop()
+            todo += (new := [i for i in range(len(items)) if i not in got and i not in gone and touch(cur, i)])
+            got.update(new)
+        return got
+    lost = joined(list(gone)) - joined([i for i in range(at_v, len(items)) if i not in gone])
+    return {'tracks': [t for k, t in enumerate(cop['tracks'], len(footprint.pads)) if k not in lost],
+            'vias': [v for k, v in enumerate(cop['vias']) if k not in bad]}, {items[i][1].pad_number for i in lost if items[i][0] == 'p'}
+
+
 def _rules_for(ctx, grid):
     """the lattice's rules at sizes `sz` on `grid`, the step's extension and net classes"""
     def rules_at(sz, **kw):
@@ -1613,6 +1657,17 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
         for nm_, v in (rep.get('pairs') or {}).items():
             if v.get('ok') and v.get('together') and v.get('nets') and not pair_ok(rep, nm_):
                 rep['pairs'][nm_] = dict(v, ok=False, why='a lane laid apart from it between its two exits')
+    # (THE SAME-NET PAD CLEARANCE: a lane with a via nearer to a pad of its net goes to the stubs, a supply via unlaid)
+    near = _near_own_pad(board, cop['vias'], own_pad := _own_pad_clearance(ctx, board))
+    ks = mates({lane_of.get(cop['vias'][k]['net_id']) for k in near} & set(rep['exits']), rep)
+    if ks:
+        rep, cop, at = drop((rep, cop, at), ks)
+        rep['pairs'] = {n_: dict(v, ok=False, why='a via too near a pad of its net') if ks & set(v.get('nets') or ()) else v
+                        for n_, v in (rep.get('pairs') or {}).items()}
+    if bad := set(_near_own_pad(board, cop['vias'], own_pad)):
+        cop, left = _drop_supply_vias(board, footprint, cop, bad)
+        rep = dict(rep, supply=dict(rep['supply'], vias=max(0, rep['supply']['vias'] - len(bad)), left=sorted({*(rep['supply'].get('left') or ()), *left})))
+        print(f"QFN lattice method: {ref}: {len(bad)} supply via(s) too near a pad of their net not laid", flush=True)
     return dict(ok=True, rep=rep, cop=cop, at=at, took=took, relaid=relaid, ties_dropped=list(ties_dropped),
                 sizes=sizes, lat_secs=lat_secs[0], graded=graded, rules_at=rules_at, grid=grid)
 
@@ -1654,6 +1709,7 @@ def _stub_no_way(ctx, footprint, board, res, c_of, skip=(), prog=None):
             continue
         why = clearance_refusals(board, t_, v_, lambda na, nb: max(c_of(na), c_of(nb)), ctx.h2h, ctx.edge, limit=1,
                                  rules=ctx.rules) \
+            or ['a via too near a pad of its net'] * len(_near_own_pad(board, v_, _own_pad_clearance(ctx, board))) \
             or RE.exit_refusals(ex_, t_, v_, c_of(nid))
         if why:
             print(f"  {ref} {k}: its stub dropped ({why[0]})", flush=True)
@@ -1686,11 +1742,7 @@ def _dives(ctx, board, refs):
     cu = list(board.board_info.copper_layers)
     st = ctx.step
     via, drill, w = st['via_diameter'], st['via_drill'], st['track_width']
-    snpc = ctx.a.get('same_net_pad_clearance')
-    if snpc is None:
-        from protected_nets import read_snpc_for_pcb_data
-        snpc = read_snpc_for_pcb_data(board)
-    in_pad_ok = (snpc or 0.0) <= 0
+    in_pad_ok = (own_pad := _own_pad_clearance(ctx, board)) <= 0
     zone_nets = {z.net_id for z in (board.zones or []) if z.net_id}
     pair_nets = RE._pair_net_names(board)
 
@@ -1729,7 +1781,7 @@ def _dives(ctx, board, refs):
                 ways_ok = pitch >= via / 2 + c_of(p.net_id, 0) + w / 2 - 1e-9
                 nbr_supply = any(0 <= j < len(ps) and ps[j].net_id in supply for j in (i - 1, i + 1))
                 hl = (abs(d[0]) * p.size_x + abs(d[1]) * p.size_y) / 2
-                reach = hl + c_of(p.net_id, 0) + via / 2
+                reach = hl + max(c_of(p.net_id, 0), own_pad) + via / 2
                 cands = []
                 if in_pad_ok and ways_ok:
                     cands.append(('in pad', (p.global_x, p.global_y)))
@@ -1743,7 +1795,8 @@ def _dives(ctx, board, refs):
                     v_ = [{'x': c_[0], 'y': c_[1], 'size': via, 'drill': drill, 'layers': ['F.Cu', 'B.Cu'], 'net_id': p.net_id}]
                     t_ = [] if how == 'in pad' else [{'start': (p.global_x, p.global_y), 'end': c_, 'width': w, 'layer': pl,
                                                       'net_id': p.net_id}]
-                    if clearance_refusals(cur, t_, v_, c_of, ctx.h2h, ctx.edge, limit=1, rules=ctx.rules):
+                    if clearance_refusals(cur, t_, v_, c_of, ctx.h2h, ctx.edge, limit=1, rules=ctx.rules) \
+                            or _near_own_pad(cur, v_, own_pad):
                         continue
                     tracks += t_
                     vias += v_
@@ -2252,7 +2305,8 @@ def _group_fanout(ctx, footprint, pcb_data, group, t0, prog=None):
 def _twin_joins(ctx, pcb_data, ref, laid):
     """STACKED TWINS JOINED IN THE BODY (lattice_array.plan_twin_joins): part `ref`'s joins with each stacked twin the
     lattice models that is neither laid nor fanned yet, nor joined already, planned at the step's sizes and kept where
-    each net's join clears the board and the other joins (clearance_refusals, at the classes the step leaves) -- a net
+    each net's join clears the board and the other joins (clearance_refusals, at the classes the step leaves) and its via
+    keeps the same-net pad clearance -- a net
     whose join does not is left as the twins leave it unjoined. Returns (tracks, vias, {twin: [net names joined]})"""
     RE = ctx.RE
     tracks, vias, said = [], [], {}
@@ -2277,6 +2331,7 @@ def _twin_joins(ctx, pcb_data, ref, laid):
         while tr or vi:
             bad = {r_['a'] for r_ in clearance_refusals(board, tr, vi, c_of, ctx.h2h, ctx.edge, limit=None, named=True,
                                                         rules=ctx.rules)}
+            bad |= {vi[k]['net_id'] for k in _near_own_pad(board, vi, _own_pad_clearance(ctx, board))}
             if not bad:
                 break
             tr = [x for x in tr if x['net_id'] not in bad]
