@@ -15,6 +15,8 @@ whatever is routed first, and the route step ran up to eight passes over the who
    asked;
 3. WHAT IS NO WALL TO THE NET: what its own part draws round its pad;
 4. A POUR: the pads it joins are one piece, one it does not reach is asked;
+4b. WHERE A SEARCH ENDS TOO SOON TO TELL, the pads are taken for joined, but not one that stands in a pocket of its own: of a ground with a
+   hundred loose pads "it has a way" was said of all, two in a no-tracks area with them, and eight passes were run for these;
 5. THE WORDS: the area a pad stands in, by its part or its name; else the walls, those that close the most first, a few of them;
 6. A BOARD FILE: the nets asked for alone, each with why; by the board's own rules where the run keeps them (#2244), its holes too;
 6b. ...WITH RULES OF ITS OWN (#865), which bind a net while it is asked, as they do while it routes: one that may have no via, with pads on
@@ -29,6 +31,7 @@ import json
 import os
 import sys
 import tempfile
+from dataclasses import replace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router')]
@@ -165,6 +168,25 @@ c4.layers, c4.grid_step = [F, B], 0.1
 pieces = WO.WaysOn(p4, c4).pieces(1)
 check('4. the pads a pour joins are one piece', sorted(len(p.pads) for p in pieces) == [1, 1, 2], [[q.component_ref for q, _on in p.pads] for p in pieces])
 check('4. ...one shut away from it is named', asked(p4)[0] == [['U1.1']], asked(p4)[0])
+
+
+# ---- 4b  (a search that sees 90 cells is not yet at J3, 100 of them from U1: too far to tell)
+def together(pcb, good=False):
+    """the pads that can still meet on the board as it stands, a search told to end early"""
+    kept, WO.LOOK, WO.FAR = (WO.LOOK, WO.FAR), 60, 90
+    try:
+        return sorted(sorted(q.component_ref for p in g for q, _on in p.pads) for g in WO.WaysOn(pcb, replace(c4, track_width=0.1, clearance=0.1, via_size=0.45, via_drill=0.2)).apart(1, good=good))
+    finally:
+        WO.LOOK, WO.FAR = kept
+
+
+third = [pad('J3', 15, 5, 1)]
+check('4b. pads too far apart for a search to tell are taken for joined', together(board(more=third)) == [['J1', 'J3', 'U1']], together(board(more=third)))
+for what, stays in (('that no pass moves', [2]), ('of an ordinary net, on the board as it stands', [])):
+    got = together(board(ring(15, 15, R, 2), more=third, protected=stays))
+    check(f'4b. ...but for one in a pocket of its own, its walls copper {what}', got == [['J1'], ['J3', 'U1']], got)
+got = together(board(ring(15, 15, R, 2), more=third), good=True)
+check('4b. ...past what no pass moves walls that one may move are none', got == [['J1', 'J3', 'U1']], got)
 
 # ---- 5
 check('5. walls: the net and why it stays', words == ['is walled in by WALL (protected)'], words)

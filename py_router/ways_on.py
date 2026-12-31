@@ -361,6 +361,10 @@ class _Ground:
             join(i, j)
         cells = lambda some: [c for i in sorted(some) for c in its[i].ends]                      # noqa: E731
 
+        def in_a_pocket(me, rest):
+            path, seen, _closed = router.route_with_frontier(self.map, cells(me), cells(rest), LOOK)
+            return path is None and seen < LOOK and (not self.of.finer or self._finer(net_id, me, rest, more) is None)
+
         def look():
             done, left = [], set(group)
             while left:
@@ -374,9 +378,11 @@ class _Ground:
                 elif path or fine:
                     ways.append((piece[path[0]], piece[path[-1]], path) if path else (*self._ends(its, me, rest, fine), fine))
                     join(*ways[-1][:2])
-                else:                               # (in no pocket: taken as joined)
+                else:                               # (too far for a search to tell. In no pocket: taken as joined, but for those of the others that stand in one)
+                    shut = [g for g in {min(group[j]): group[j] for j in sorted(rest)}.values() if in_a_pocket(g, left - g)]
+                    rest = rest.difference(*shut)
                     ways.extend((min(me), j, ()) for j in rest)
-                    return done + [me | rest]
+                    return done + shut + [me | rest]
             return done
         return self._asked(net_id, self.map, look), ways
 
