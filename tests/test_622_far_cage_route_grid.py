@@ -33,10 +33,14 @@ no fine-pitch part, so its route step routes on the 0.1 mm grid.
    b. ONLY WITHIN ITS BUDGET: the rescue's steps cut short of the way, the loose gap reads CAGED.
    c. THE WINDOW, THE GRID AND THE BUDGET ARE THE ROUTE STEP'S OWN: _attempt_edge calls the same gap_window, and what
       the budget is set to is what is asked.
+10. NEAR THE BALL FIRST: on strewn walls and pads, each ball asked first round itself and its nearest far pad reads as it does
+   asked of the whole box alone, to a grade and to a selection; some of them are answered there, some have their way
+   farther out, some none; and on a board with a pad that asks more clearance than a map of a part of it knows of.
 8. WHERE IT IS ASKED: every selection asks the raster alone (kept_ways.find, route_lanes.lift_walls' walls, the ends
    model's walled_on, the router step's ways_for, which hands a wall of the grid's alone on); every check asks the
    grid too (walls_elsewhere, lift_walls' `freed`, the field's lessons, the grade).
 """
+import collections
 import contextlib
 import io
 import os
@@ -249,6 +253,50 @@ try:
     to_ = [p for p in off.nets[1].pads if p.component_ref != 'U1']
     check('7. _far_caged with no grid: the raster\'s answer',
           [bool(c_) for c_ in rb._far_caged(a_, [off.footprints['U1'].pads[0]], rung, to_, grid=False)] == [False])
+
+    # 10. near the ball first
+    import random
+    rng, kinds, wrong = random.Random(7), collections.Counter(), []
+    asked, whole = [], []
+    ask_grid, keep = rb._shut_on_grid, rb.SCREEN_NEAR
+    rb._shut_on_grid = lambda a, balls, rung_, to, ask_, g_, box, steps=None: (asked.append(box), ask_grid(a, balls, rung_, to, ask_, g_, box, steps))[1]
+    for turn in range(40):
+        items = [footprint('U1', 10, 20, [f'    (pad "{i}" smd circle (at {0.8 * (i % 3)} {0.8 * (i // 3)}) (size 0.4 0.4) (layers "F.Cu" "F.Mask") '
+                                          f'(net {1 if i in (0, 4, 8) else 2} "") (uuid "u{i}"))' for i in range(9)]),
+                 *(footprint(f'R{j}', rng.uniform(13, 22), rng.uniform(12, 30), [
+                     '    (pad "1" smd rect (at 0 0) (size 0.8 0.8) (layers "F.Cu" "F.Mask") (net 1 "SIG") (uuid "r"))']) for j in range(2))]
+        for i in range(60):
+            x, y, d = rng.uniform(7, 24), rng.uniform(10, 32), rng.choice(((0, 1), (1, 0), (1, 1), (1, -1)))
+            n_ = rng.uniform(0.5, 3)
+            items.append(seg(x, y, x + d[0] * n_, y + d[1] * n_, 2, rng.choice(('F.Cu', 'B.Cu')), uid=f's{i}'))
+        r_, side = rng.uniform(1.6, 5), rng.randrange(6)                    # (a fence round the array, a door in one of its sides, or none)
+        for L in ('F.Cu', 'B.Cu'):
+            for k_, (dx, dy) in enumerate(((1, 0), (0, 1), (-1, 0), (0, -1))):
+                at_, wide = rng.uniform(-r_ + 0.6, r_ - 0.6), rng.choice((0.13, 0.17, 0.3)) if L == 'F.Cu' and k_ == side else 0.0
+                for lo_, hi_ in ((-r_, at_ - wide - WF / 2), (at_ + wide + WF / 2, r_)) if wide else ((-r_, r_),):
+                    items.append(seg(10.8 + dx * r_ - dy * lo_, 20.8 + dy * r_ + dx * lo_, 10.8 + dx * r_ - dy * hi_, 20.8 + dy * r_ + dx * hi_, 2, L, uid='r'))
+        pcb = load(HEAD + '\n' + '\n'.join([f'  (net {i} "{nm}")' for i, nm in enumerate(['', 'SIG', 'FENCE'])] + items + [EDGE]) + '\n)\n', tmp, f'n{turn}.kicad_pcb')
+        a_ = rb._CageCrop(pcb, lambda o: o.net_id == 2)
+        balls = [q for q in pcb.footprints['U1'].pads if q.net_id == 1]
+        to_ = [q for q in pcb.nets[1].pads if q.component_ref != 'U1']
+        for grid in (True, False):
+            asked.clear()
+            got = rb._far_caged(a_, balls, rung, to_, grid=grid)
+            rb.SCREEN_NEAR = 1e3
+            want = rb._far_caged(a_, balls, rung, to_, grid=grid)
+            rb.SCREEN_NEAR = keep
+            wrong += [(turn, grid, got, want)] if got != want else []
+            if grid:
+                near_ = [b for b in asked if b[2] - b[0] < 14]
+                kinds.update('none' if c_ else 'a way' for c_ in want)
+                kinds['the map asked near'] += bool(near_)
+                kinds['...and of the whole box'] += bool(near_) and len(near_) < len(asked)
+    rb._shut_on_grid = ask_grid
+    check('10. near the ball first: as the whole box alone answers', not wrong, wrong[:3])
+    far_ = board(BY, array=True, spare=LOOSE).replace(EDGE, footprint('H1', BX + 2, BY - 6.2, [
+        '    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu" "F.Mask") (net 2 "FENCE") (clearance 7) (uuid "h"))']) + '\n' + EDGE)
+    check('10. a pad that asks more clearance than a map of a part of the board knows of: CAGED', ask(load(far_, tmp, 'far.kicad_pcb'))[1] is True)
+    check('10. ...ways, none, and maps of both', all(kinds[k] > 3 for k in ('none', 'a way', 'the map asked near', '...and of the whole box')), dict(kinds))
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

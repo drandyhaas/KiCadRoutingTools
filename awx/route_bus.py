@@ -6588,14 +6588,32 @@ def _far_caged(a, balls, rung, to, reach=None, grid=True):
             float(clearance), float(track), float(via), room, 2.0 * room + 1.0,
             [c for c, _m in px_], [c for c, _m in py_], [m for _c, m in px_], [m for _c, m in py_],
             0.0, np.array(tgt, dtype=np.int64).reshape(-1, 4), np.array(starts, dtype=np.int64).reshape(-1, 3)]
-    if not grid:                    # (a remedy's selection)
-        return [bool(c_) for c_ in far_cage_test(*args)]
-    # (first by the screen: one free with its margin is free without it, and on the route step's own grid)
-    out = [bool(c_) for c_ in _screened(a, balls, rung, view, args)]
-    left = [i for i, c_ in enumerate(out) if c_]
+    # (first by the screen: one free with its margin is free without it, and on the route step's own grid. AND ALL OF IT FIRST
+    # ROUND THE BALLS AND THE NEAREST FAR PAD OF EACH, on the same cells and the same grid, its sides walls: a way there is one in the
+    # whole box, whose raster is most of the question -- nine balls in ten had theirs there, in a seventh of the room)
+    at = [(q.global_x, q.global_y) for q in balls]
+    at += [min(((o.global_x, o.global_y) for o in to), key=lambda o, q=q: math.dist(o, q)) for q in at]
+    near = (max(view[0], min(x for x, _y in at) - SCREEN_NEAR), max(view[1], min(y for _x, y in at) - SCREEN_NEAR),
+            min(view[2], max(x for x, _y in at) + SCREEN_NEAR), min(view[3], max(y for _x, y in at) + SCREEN_NEAR))
+    left = list(range(len(balls)))
+    if (near[2] - near[0]) * (near[3] - near[1]) < 0.6 * w * h * step * step:
+        if grid:
+            left = [i for i, c_ in enumerate(_screened(a, balls, rung, view, args, near)) if c_]
+        if left:            # (the raster with a cell to spare)
+            got = far_cage_test(*_cells_in([*args[:19], args[19] + step, *args[20:-1], args[-1][left]], near))
+            open_ = [i for i, c_ in zip(left, got) if not c_]
+            if grid and open_:
+                from plane_pad_tap import _ITEM_MARGIN
+                # (a map of a part of the board knows the pads this far round it, no pad that asks for more)
+                shut = open_ if a.asks + track > _ITEM_MARGIN else _shut_on_grid(a, balls, rung, to, open_, _grid_of(a)[0], near)
+                open_ = [i for i in open_ if i not in shut]
+            left = [i for i in left if i not in open_]
+    if left and grid:
+        left = [i for i, c_ in zip(left, _screened(a, balls, rung, view, [*args[:-1], args[-1][left]])) if c_]
+    out = [False] * len(balls)
     if left:
-        caged = far_cage_test(*args[:-1], args[-1][left])
-        for i, c_ in zip(left, _on_route_grid(a, [balls[i] for i in left], rung, to, view, [bool(c_) for c_ in caged])):
+        caged = [bool(c_) for c_ in far_cage_test(*args[:-1], args[-1][left])]
+        for i, c_ in zip(left, _on_route_grid(a, [balls[i] for i in left], rung, to, view, caged) if grid else caged):
             out[i] = c_
     return out
 
@@ -6686,8 +6704,26 @@ def _screen_edge_walls(a, box, band, t):
     return out
 
 
-def _screened(a, balls, rung, view, args):
-    """[whether the far raster (far_cage_test, `args` its arguments) shuts in each of `balls`, pads of one net, with a margin on the clearance].
+def _cells_in(args, box):
+    """`args`, far_cage_test's, for those cells of its raster alone that lie in `box` (x0, y0, x1, y1), the box's sides walls"""
+    import numpy as np
+    view, w, h, step = args[:4]
+    x0, y0 = (max(0, int((box[k] - view[k]) / step)) for k in (0, 1))
+    x1, y1 = (min(n, int((box[k + 2] - view[k]) / step) + 1) for k, n in ((0, w), (1, h)))
+    out = list(args)
+    out[:3] = (view[0] + x0 * step, view[1] + y0 * step, view[0] + x1 * step, view[1] + y1 * step), x1 - x0, y1 - y0
+    for c, m, lo, hi in ((24, 26, x0, x1), (25, 27, y0, y1)):           # (the via sites: their cells, their points)
+        on = [(q - lo, p) for q, p in zip(args[c], args[m]) if lo <= q < hi]
+        out[c], out[m] = [q for q, _p in on], [p for _q, p in on]
+    tgt, back = args[29], np.array([x0, y0, 0, 0])
+    out[29] = (tgt - back)[(tgt[:, 0] >= x0) & (tgt[:, 0] < x1) & (tgt[:, 1] >= y0) & (tgt[:, 1] < y1)]
+    out[30] = args[30] - back[:3]
+    return out
+
+
+def _screened(a, balls, rung, view, args, near=None):
+    """[whether the far raster (far_cage_test, `args` its arguments) shuts in each of `balls`, pads of one net, with a margin on the clearance]
+    (`near`, a box: read there alone, _cells_in).
     THE SCREEN: a ball the raster reads free with a margin m = (1/sqrt2 + 1/2) g + (1 + 1/sqrt2) s (g the route grid,
     s the raster's cell) on the clearance -- another net's via grown by 2 g and each NPTH hole by 2 g, every rule area
     and mask artwork a wall, and the board's edge (_screen_edge_walls) -- is free on the grid without the map. Along
@@ -6711,7 +6747,7 @@ def _screened(a, balls, rung, view, args):
     sc[12] = a.holes + np.array([0.0, 0.0, 0.0, 0.0, 2.0 * g]) if len(a.holes) else a.holes
     sc[17] = list(a.keepouts) + art + _screen_edge_walls(a, view, clearance + track / 2.0 + 2.0 * g, step)
     sc[19] = float(clearance) + _screen_margin(g, step)
-    return far_cage_test(*sc)
+    return far_cage_test(*(sc if near is None else _cells_in(sc, near)))
 
 
 def _on_route_grid(a, balls, rung, to, view, caged):
@@ -7112,6 +7148,7 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
 
 CAGE_VIEW, CAGE_STEP = 4.0, 0.025       # mm round the ball (check_reachability's --margin), the raster's cell
 CAGE_FAR_CELLS = 2000                   # a far view's cells across, at most (its cell CAGE_STEP or coarser)
+SCREEN_NEAR = 2.0                       # mm round a ball and its nearest far pad: where a way between them is looked for first (_far_caged)
 
 
 def _cropped(pcb, foot):
@@ -7181,6 +7218,7 @@ class _CageCrop:
         self.via_keep = np.array([bool(keep(v)) for v in vs], dtype=bool)
         from check_drc import pad_corner_radius
         holes, pads, masks, nets, polys = [], [], [], [], []
+        self.asks = max((getattr(p, 'local_clearance', None) or 0.0 for fp in pcb.footprints.values() for p in fp.pads), default=0.0)
         for fp in pcb.footprints.values():
             for p in fp.pads:
                 if getattr(p, 'pad_type', '') == 'np_thru_hole':
