@@ -185,15 +185,13 @@ class Leaving:
     def out_together(self, b):
         """{party: its way} of the cheapest way the two balls of `b` leave side by side as things stand, a bus pair's question at one end (Pairs.pair); None where
         there is none. The ways on of legs that need none (out on the balls' own layer) are left out"""
-        s, W, nj = b.side, b.walk, b.side.nj
+        s, W = b.side, b.walk
         one, two = (self.asked_end(L.ends[0], L, L.net, W) for L in b.legs)
-        walked = W.settle(*((q[4], q[1], q[3]) for q in (one, two)))
-        told, kept, i_, j_ = W.take(), Kept(), W.edge // nj, W.edge % nj
+        rims, kept = W.rims(one, two, range(s.nl)), Kept()
         run = [self.others['on', k].run[s] for k in b.keys]
         at = {}
         for h, (q, j) in W.rim.items():
-            D, u = np.stack(walked[h]), np.maximum(q, 0)
-            at[h] = np.where(q[None] >= 0, np.minimum(D[u, :, i_, j_].T + run[0] + run[1][:, np.maximum(j, 0)] + W.far[u], SHUT), SHUT)
+            at[h] = np.where(q[None] >= 0, np.minimum(rims[h] + run[0] + run[1][:, np.maximum(j, 0)] + W.far[np.maximum(q, 0)], SHUT), SHUT)
             if not all(self.others[k].flat for k in b.keys):
                 at[h][0] = SHUT             # (a ball that may not leave on its own layer)
         while True:             # (every question makes one place dearer or answers)
@@ -201,7 +199,7 @@ class Leaving:
             if x >= NONE:
                 return None
             r, i = divmod(i, len(W.edge))
-            more, *ends, _single = self.together(s, W, one, two, told, r, i, h, kept)
+            more, *ends, _single = self.together(s, W, one, two, rims, r, i, h, kept)
             if more <= 1e-9:
                 break
             at[h][r, i] += more

@@ -402,7 +402,8 @@ class Side:
             D = SomeRows({0: d0.reshape(-1)})
             for r in rows:
                 if r:
-                    d1 = np.minimum(d0 + v, SHUT)
+                    d1 = d0 + v
+                    np.minimum(d1, SHUT, out=d1)
                     d1[:, 0, :] = d1[:, -1, :] = d1[:, :, 0] = d1[:, :, -1] = SHUT
                     D[r] = self._relax(d1, T, slice(r, r + 1), E, go).reshape(-1)
             return D

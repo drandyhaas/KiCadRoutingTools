@@ -22,10 +22,3 @@ class SomeRows(dict):
 
     def __getitem__(self, at):
         return dict.__getitem__(self, at[0])[at[1]] if isinstance(at, tuple) else dict.__getitem__(self, at)
-
-
-def rows_of(A, rows, shape):
-    """[one of `rows`, i, j] of a table [row, c], whole or SomeRows, each row of `shape`: no copy of a single one"""
-    if len(rows) == 1:
-        return A[rows[0]].reshape(1, *shape) if isinstance(A, SomeRows) else A.reshape(-1, *shape)[rows[0]:rows[0] + 1]
-    return np.stack([A[r].reshape(shape) for r in rows]) if isinstance(A, SomeRows) else A.reshape(-1, *shape)[rows]
