@@ -6,9 +6,10 @@
 The lanes of a bus stand between a ball of no bus and the resistor it leads to; no later step may move them, so on four of 24 boards a net or two shipped open or at a price. While the lanes
 are the step's own still, the route step's last question for an open net, asked together with the routes in its way, moves them.
 
-A chip U1 with two lanes to J1, no via allowed about them; X, a pad between the lanes, whose other pad lies beyond the lower one:
+A chip U1 with two lanes to J1, locked as a bus's process hands them on, no via allowed about them; X, a pad between the lanes, whose other pad lies beyond the lower one:
 
-1. X is joined, the lower lane goes round it on the other side and is whole, the upper one lies as it lay, and the record names what was asked, joined and moved;
+1. X is joined, the lower lane goes round it on the other side and is whole, the upper one lies as it lay, both are locked again, and the record names what was asked, joined and moved. (Asked with
+   the lanes locked, no lane gave way in any run of the step, and with lanes that this test had laid unlocked it was green);
 2. where no net has lost its way the board and its summary are handed on as they came, and route.py is not asked;
 3. the legs of a pair stay where they are: X stays open, and the record says so;
 4. where the board grades worse the ways are not kept, and the record says why;
@@ -16,13 +17,18 @@ A chip U1 with two lanes to J1, no via allowed about them; X, a pad between the 
 6. the same right after a lay that left a net of the bus open, before the group is laid again: the lane in its way goes aside, the board is clean, in its own file, its summary with it;
 7. a lay that broke a rule, or is clean, is left as it is, and nobody asked.
 
-Two lanes again, locked as a bus's process hands them on, with the ground poured on their layer: the strip of it between them is cut off, on it a ball of the ground and one of another rail, and one place for a
+Two lanes again, with the ground poured on their layer: the strip of it between them is cut off, on it a ball of the ground and one of another rail, and one place for a
 small via (8 to 10 need KiCad, which fills the pour, and are skipped without it):
 
 8. the ground's ball is joined to the main body by that via, nothing moved for it; the other rail's ball, which that shuts in, is joined with it, the lane in its way laid again and both lanes locked as they
    were. (Whoever was joined first had the one way out, and the other net shipped open.) No clearance is less than the group's;
 9. where the board grades worse for it, it stays as it was, and the record says so;
 10. where no ball is cut off its pour the plan is asked for the nets alone.
+
+And right after a lay that walled in a ball of a rail with many pads, none of them joined yet:
+
+11. the whole rail laid for it grades worse and is not kept; the ball is then asked for by itself: it is joined to the nearest of them with one lane aside, the board is clean and the rest of the rail lies
+    as it lay. (The whole rail laid for one ball walled others in, and the group was laid again.)
 """
 import contextlib
 import io
@@ -37,18 +43,35 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
 os.environ.pop('AWX_RULES', None)
 import route_bus as RB  # noqa: E402
+from kicad_parser import parse_kicad_pcb  # noqa: E402
+from protected_nets import persist_protected_nets, pro_path_for_board  # noqa: E402
 from test_622_other_pads import copper, joined  # noqa: E402
 from test_circuit_record import board, pad, part  # noqa: E402
 
 FAILS = []
 SIZES = dict(track_width=0.2, fanout_track_width=0.2, via_size=0.45, via_drill=0.2, clearance=0.2)
-track = lambda x0, y0, x1, y1, net: f'\t(segment (start {x0} {y0}) (end {x1} {y1}) (width 0.2) (layer "F.Cu") (net "{net}"))\n'        # noqa: E731
+track = lambda x0, y0, x1, y1, net, lock='': f'\t(segment (start {x0} {y0}) (end {x1} {y1}) (width 0.2) {lock}(layer "F.Cu") (net "{net}") (uuid "{uuid.uuid4()}"))\n'        # noqa: E731
+lane = lambda y, net: track(5, y, 20, y, net, '(locked yes) ')        # noqa: E731
 CLOSED = lambda x0, x1, n: (f'\t(zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (uuid "0e000000-0000-4000-8000-0000000000b{n}") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)\n'      # noqa: E731
                             '\t\t(keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n'
                             f'\t\t(polygon (pts (xy {x0} 7) (xy {x1} 7) (xy {x1} 13) (xy {x0} 13))))\n')
 NO_VIAS = ('\t(zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (uuid "0e000000-0000-4000-8000-0000000000aa") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)\n'
            '\t\t(keepout (tracks allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n'
            '\t\t(polygon (pts (xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19))))\n')
+
+
+def handed_on(path, *nets):
+    """the board at PATH with NETS its bus's lanes, as each bus's process records them"""
+    persist_protected_nets(pro_path_for_board(path), dict.fromkeys(nets, 'bus'), verbose=False)
+    return path
+
+
+def loose(path, *nets):
+    """the tracks of NETS that are not locked on the board at PATH, by their ends; None with no track of theirs"""
+    with contextlib.redirect_stdout(io.StringIO()):
+        b = parse_kicad_pcb(path)
+    its = [s for s in b.segments if b.nets[s.net_id].name in nets]
+    return sorted((b.nets[s.net_id].name, s.start_x, s.start_y, s.end_x, s.end_y) for s in its if not s.locked) if its else None
 
 
 def ok(what, cond, detail=''):
@@ -61,7 +84,7 @@ def stage(td, name, a='A', b='B', x=(12.5, 10.3), worse=False, asked=None):
     """_shut_out on the board with the lanes A and B laid: (the board it was given, the one it hands on, its summary, what it said). X: where the pad between them stands"""
     pins = [pad(1, 0, 0, a, (0.5, 0.75)), pad(2, 0, 1, 'N', (0.5, 0.75)), pad(3, 0, 2, b, (0.5, 0.75))]        # (no track between them, however fine)
     parts = [part('U1', 5, 9, pins), part('J1', 20, 9, pins), part('U2', *x, [pad(1, 0, 0, 'X', (0.5, 0.5))]), part('R2', 12.5, 14, [pad(1, 0, 0, 'X', (0.5, 0.5))]), NO_VIAS]
-    given, laid = board(td, name + '_given', parts), board(td, name + '_laid', [*parts, track(5, 9, 20, 9, a), track(5, 11, 20, 11, b)])
+    given, laid = board(td, name + '_given', parts), handed_on(board(td, name + '_laid', [*parts, lane(9, a), lane(11, b), track(5, 9, 5, 8, a)]), a, b)       # (a leg of A's no bus laid: not locked)
     js, work = laid[:-len('.kicad_pcb')] + '.summary.json', os.path.join(td, name)
     with open(js, 'w', encoding='utf-8') as f:
         json.dump(dict(routed=[a, b], refused={}), f)
@@ -86,10 +109,16 @@ def stage(td, name, a='A', b='B', x=(12.5, 10.3), worse=False, asked=None):
     return laid, out, sj_new, ' '.join(said)
 
 
+def walled(td):
+    """_lanes_aside after a lay that walled in the ball U1.4 of the rail 'V' between its two lanes, the rail's other pads (C1) each by itself: what lay gives"""
+    pins = [pad(i, x, y, n, (0.3, 0.3)) for i, (n, x, y) in enumerate([('A', 0, 0), ('N', 0, 1), ('B', 0, 2), ('V', 3, 1)], 1)]
+    parts = [part('U1', 5, 9, pins), part('J1', 20, 9, pins[:3]), part('C1', 7, 14, [pad(i + 1, 1.5 * i, 0, 'V', (0.3, 0.3)) for i in range(7)]), NO_VIAS, CLOSED(2, 4.7, 1), CLOSED(20.3, 23, 2)]
+    return lay(td, 'walled', parts=parts, own=('A', 'B'), worse=True)
+
+
 def strip(td, name, worse=False, cut=True):
     """_shut_out on the board with one exit for two rails, 'GND' of U1.4 and 'V' of U1.5: (the board as it was laid, the one it hands on, its summary, what it said, how the plan was asked). WORSE: a
     violation in each grade after the first; CUT False: the grade names no ball cut off"""
-    lane = lambda y, net: f'\t(segment (start 5 {y}) (end 20 {y}) (width 0.2) (locked yes) (layer "F.Cu") (net "{net}") (uuid "{uuid.uuid4()}"))\n'       # noqa: E731
     pins, dot = [('A', 0, -0.5), ('N', 0, 0), ('B', 0, 0.5)], (0.3, 0.3)
     own = lambda more=(): [pad(i, x, y, n, dot) for i, (n, x, y) in enumerate([*pins, *more], 1)]       # noqa: E731
     shut = lambda x0, x1, n: NO_VIAS.replace('00aa', f'00b{n}').replace('(xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19)', f'(xy {x0} 9) (xy {x1} 9) (xy {x1} 11) (xy {x0} 11)')        # noqa: E731
@@ -98,9 +127,7 @@ def strip(td, name, worse=False, cut=True):
     # (the rail's other pads, more than the plan asks for as one net: C1)
     parts = [part('U1', 5, 10, own([('GND', 3, 0), ('V', 13, 0)])), part('J1', 20, 10, own()), part('C1', 7, 14, [pad(i + 1, i, 0, 'V', dot) for i in range(7)]),
              part('C2', 25, 5, [pad(1, 0, 0, 'GND'), pad(2, 0, 2, 'GND')]), pour, shut(4, 13.65, 1), shut(14.35, 21, 2), track(7, 14, 13, 14, 'V')]
-    given, laid = board(td, name + '_given', parts), board(td, name + '_laid', [*parts, lane(9.5, 'A'), lane(10.5, 'B')])
-    from protected_nets import persist_protected_nets, pro_path_for_board
-    persist_protected_nets(pro_path_for_board(laid), {'A': 'bus', 'B': 'bus'}, verbose=False)
+    given, laid = board(td, name + '_given', parts), handed_on(board(td, name + '_laid', [*parts, lane(9.5, 'A'), lane(10.5, 'B')]), 'A', 'B')
     js = laid[:-len('.kicad_pcb')] + '.summary.json'
     with open(js, 'w', encoding='utf-8') as f:
         json.dump(dict(routed=['A', 'B'], refused={}), f)
@@ -125,25 +152,30 @@ def strip(td, name, worse=False, cut=True):
     return laid, out, g, new, ' '.join(said), asked
 
 
-def lay(td, name, spoil=None, block=(0.5, 1.4)):
+def lay(td, name, spoil=None, block=(0.5, 1.4), parts=None, own=('A', 'B', 'C'), worse=False):
     """_lanes_aside after a lay that left C open, a pad of another net between its two ends and a lane on either side: (the board before, the lay, the summary it came with and the one after, whether it
-    is clean, what was said, how often route.py was asked). SPOIL: the violations its grade names"""
+    is clean, what was said, how often route.py was asked). SPOIL: the violations its grade names; PARTS: another board; OWN: the bus's nets; WORSE: a pad more walled in where a whole net is let out"""
     pins = [pad(1, 0, 0, 'A', (0.5, 0.75)), pad(2, 0, 1, 'C', (0.5, 0.75)), pad(3, 0, 2, 'B', (0.5, 0.75))]
-    parts = [part('U1', 5, 9, pins), part('J1', 20, 9, pins), part('U2', 12.5, 10, [pad(1, 0, 0, 'N', block)]), NO_VIAS, CLOSED(2, 4.7, 1), CLOSED(20.3, 23, 2)]
-    given, laid = board(td, name + '_given', parts), board(td, name + '_laid', [*parts, track(5, 9, 20, 9, 'A'), track(5, 11, 20, 11, 'B')])
-    was, js, own, asked, said, alone = laid.replace('_laid', '_was'), laid[:-len('.kicad_pcb')] + '.summary.json', os.path.join(td, name + '.own.json'), [], [], RB.route_alone
+    parts = parts or [part('U1', 5, 9, pins), part('J1', 20, 9, pins), part('U2', 12.5, 10, [pad(1, 0, 0, 'N', block)]), NO_VIAS, CLOSED(2, 4.7, 1), CLOSED(20.3, 23, 2)]
+    given, laid = board(td, name + '_given', parts), handed_on(board(td, name + '_laid', [*parts, lane(9, 'A'), lane(11, 'B')]), 'A', 'B')
+    was, js, its, asked, said, alone, real = laid.replace('_laid', '_was'), laid[:-len('.kicad_pcb')] + '.summary.json', os.path.join(td, name + '.own.json'), [], [], RB.route_alone, RB.board_grade
     shutil.copyfile(laid, was)
-    with open(own, 'w', encoding='utf-8') as f:
-        json.dump(dict(routed=['A', 'B', 'C'], refused={}), f)
+    with open(its, 'w', encoding='utf-8') as f:
+        json.dump(dict(routed=list(own), refused={}), f)
     RB.route_alone = lambda *a, **k: asked.append(a[2]) or alone(*a, **k)
+
+    def grade(*args, **k):
+        g = real(*args, **k)
+        return dict(g, walled=dict(g['walled'], walled=[*g['walled']['walled'], 'U1.1', 'U1.2'])) if worse and k.get('tag') == 'let_out' else g
+    RB.board_grade = grade
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            g = RB.board_grade(given, laid, [('U1', ['J1'], ['A', 'B', 'C'])], os.path.join(td, name), log=lambda *_a: None)
-            sj = dict(buses=[dict(src='U1', dest='J1', exit=1, summary=own)], grade=g if spoil is None else dict(g, drc=dict(g['drc'], n=spoil)))
+            g = RB.board_grade(given, laid, [('U1', ['J1'], list(own))], os.path.join(td, name), log=lambda *_a: None)
+            sj = dict(buses=[dict(src='U1', dest='J1', exit=1, summary=its)], grade=g if spoil is None else dict(g, drc=dict(g['drc'], n=spoil)))
             with RB._installed(RB._standing_sizes(given, sj, SIZES)[0]):
                 new, clean = RB._lanes_aside(given, laid, js, sj, said.append, SIZES)
     finally:
-        RB.route_alone = alone
+        RB.route_alone, RB.board_grade = alone, real
     return was, laid, sj, new, clean, ' '.join(said), asked
 
 
@@ -153,6 +185,7 @@ def main():
         was, now, rec = copper(laid), copper(out), sj.get('shut_out')
         ok('1. the net shut in is joined, and the lane that moved is whole', not joined(laid, 'X') and all(joined(out, n) for n in 'XAB'), (rec, said))
         ok('1. ...the other lane as it lay, the board clean', now['A'] == was['A'] and now['B'] != was['B'] and sj['grade']['open'] == [] and sj['grade']['drc']['n'] == 0, (now, sj['grade']))
+        ok('1. ...both locked as they came, and what was not locked is not', loose(laid, 'A', 'B') == loose(out, 'A', 'B') == [('A', 5, 9, 5, 8)], (loose(laid, 'A', 'B'), loose(out, 'A', 'B')))
         ok('1. ...and said', rec and (rec['asked'], rec['joined'], rec['moved'], rec['left']) == (['X'], ['X'], ['B'], {}) and 'X joined, 1 net(s) laid again with them (B)' in said, (rec, said))
         asked = []
         laid, out, sj, said = stage(td, 'free', x=(12.5, 12.5), asked=asked)
@@ -178,7 +211,7 @@ def main():
         a, b = copper(was), copper(laid)
         moved = [n for n in 'AB' if b[n] != a[n]]           # (either lane may give way)
         ok('6. a net of the bus left open is joined, a lane in its way aside, the board clean, in its own file', sj['grade']['open'] == ['C'] and clean and all(joined(laid, n) for n in 'ABC')
-           and len(moved) == 1 and new['grade']['open'] == [], (moved, new.get('let_out'), said))
+           and len(moved) == 1 and new['grade']['open'] == [] and loose(laid, 'A', 'B') == [], (moved, new.get('let_out'), said))
         with open(laid[:-len('.kicad_pcb')] + '.summary.json', encoding='utf-8') as f:
             told = json.load(f)
         ok('6. ...its summary says what gave way', told['let_out']['joined'] == ['C'] and told['let_out']['moved'] == moved and told['grade']['open'] == [] and '1 net(s) open and 0 pad(s) walled in' in said, (told.get('let_out'), said))
@@ -186,6 +219,14 @@ def main():
         ok('7. a lay that broke a rule is none of its business', new is sj and not clean and not asked and copper(laid) == copper(was), (asked, said))
         shut, sj['grade'] = sj['grade'], dict(sj['grade'], open=[], drc=dict(sj['grade']['drc'], n=0))
         ok('7. ...nor a clean one', RB._lanes_aside(laid, laid, laid + '.json', sj, said, SIZES) == (sj, False), shut)
+        was, laid, sj, new, clean, said, asked = walled(td)
+        a, b, rec = copper(was), copper(laid), new.get('pads_out') or {}
+        ok('11. a ball of a rail walled in is joined by itself, one lane aside, the board clean', sj['grade']['walled']['walled'] == ['U1.4'] and clean and asked == [['V']] and new['let_out']['joined'] == [] and [n for n in 'AB' if a[n] != b[n]] == rec.get('moved')
+           and len(rec['moved']) == 1 and rec['joined'] == ['U1.4'] and loose(laid, 'A', 'B') == [] and all(joined(laid, n) for n in 'AB'), (sj['grade']['walled'], rec, said))
+        from net_rescue import _net_component_info
+        with contextlib.redirect_stdout(io.StringIO()):
+            hang = [sorted(len(ps) for ps in _net_component_info(q, next(i for i, n in q.nets.items() if n.name == 'V'))[2].values()) for q in map(parse_kicad_pcb, (was, laid))]
+        ok('11. ...to one pad, the rest of the rail as it lay', hang == [[1] * 8, [1] * 6 + [2]], hang)
         import kicad_exact_fill as kf
         if kf.refill_islands_ex(was)[0] is None:
             print('skip 8 to 10: no KiCad to fill the pour with')
@@ -197,16 +238,14 @@ def main():
 
 def two_rails(td, kf):
     """8 to 10"""
-    from kicad_parser import parse_kicad_pcb
     laid, out, g, new, said, asked = strip(td, 'strip')
     was, now, rec = copper(laid), copper(out), new.get('cut_off') or {}
     with contextlib.redirect_stdout(io.StringIO()):
-        pcb = parse_kicad_pcb(out)
         whole = max(RB._pieces(out, kf)[1]['GND'], key=lambda c: c[1])[0]
     ok('8. (the ball is cut off its pour by the lanes, and nothing else is wrong)', g['plane_balls']['cut'] == ['U1.4 (GND)'] and RB._group_key(dict(grade=g)) == (0, 0, 0), g)
     ok("8. the ground's ball is on the main body of its pour, by the one small via", 'U1.4' in whole and [v[2] for v in now.get('GND', ()) if len(v) == 3] == [0.25] * 2, (sorted(whole), now.get('GND'), said))
     ok('8. ...and the ball that shut in is joined with it, the lane in its way laid again, the other as it lay', all(joined(out, n) for n in 'ABV') and now['A'] == was['A'] and now['B'] != was['B'], (now, said))
-    ok('8. ...the lanes locked as they came', all(s.locked for s in pcb.segments if pcb.nets[s.net_id].name in 'AB'), said)
+    ok('8. ...the lanes locked as they came', loose(out, 'A', 'B') == [], said)
     ok('8. ...nothing nearer than the group lays it, nothing open, nobody walled in', RB._group_key(new) == (0, 0, 0) and new['grade']['plane_balls']['cut'] == [], new['grade'])
     ok('8. ...and said', (rec.get('asked'), rec.get('joined'), rec.get('shut'), rec.get('moved'), rec.get('left')) == (['U1.4'], ['U1.4'], ['U1.5'], ['B'], {})
        and 'U1.4 joined and with them, shut in, U1.5, 1 net(s) laid again with them (B)' in said, (rec, said))

@@ -861,7 +861,8 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
         for asks, name in turns():
             while board.links[name] and sum(q >= asks for q in vain[name].values()) < PIECES and out['asked'] < most:
                 pieces, islands = board.pieces(name)
-                piece = next((c for c in pieces[1:] if vain[name].get(_pads_key(c), 0) < asks
+                # (a named pad may hang on the largest piece of a net with no pour: that is no main body, and is asked for as any)
+                piece = next((c for c in pieces[pads is None or name in board.poured:] if vain[name].get(_pads_key(c), 0) < asks
                               and (pads is None or any(f'{p.component_ref}.{p.pad_number}' in pads for p in c['pads']))), None)
                 if piece is None:
                     break

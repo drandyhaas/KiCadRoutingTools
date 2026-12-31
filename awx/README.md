@@ -1037,12 +1037,13 @@ none on the board it leaves: a ball's line to its resistor, a connector's
 pin to a test point, one to three on 4 of 24 boards. The step's own test for
 walled balls passes them, since it asks for a way at the finest via of the
 last rungs, and by then every other net lies. No later step may move a lane.
-Here the lanes are the step's own still (`let_out`): `route.py` joins such a
-net as the board stands, and where it cannot, asks for it together with the
-routes in its way (`pour_cut_exchange`, told by KICAD_LAID_SINCE that the
-lanes are this run's copper). Two or three lanes go a track aside, in half a
-minute. The net itself then lies as the plan of all nets has it. A pair's
-legs stay. Kept where the board grades no worse.
+Here the lanes are the step's own still (`let_out`), and their locks are off
+while the question is asked (`lanes_free`: each bus hands its lanes on locked):
+`route.py` joins such a net as the board stands, and where it cannot, asks for
+it together with the routes in its way (`pour_cut_exchange`, told by
+KICAD_LAID_SINCE that the lanes are this run's copper). Two or three lanes go a
+track aside, in half a minute. The net itself then lies as the plan of all nets
+has it. A pair's legs stay. Kept where the board grades no worse.
 
 The balls and pins of the group's own parts on a poured net are asked too
 (`pads_let_out`), where the grade has a ball cut off its pour, by KiCad's fill:
@@ -1052,13 +1053,15 @@ is narrow, stands in no plan, and is often the only one of another rail's ball
 beside it too. The route step gave it to whichever came first, and the other
 shipped open. `pour_cut_exchange` joins these pieces alone (its `pads`), by the
 least copper: with nothing moved; then, for what that leaves and for the pads it
-shuts in, with the group's lanes free to go aside. They are locked as each bus
-hands them on, unlocked for this question and locked again. No clearance is less
-than the group's. Kept where the board grades no worse.
+shuts in, with the group's lanes free to go aside. No clearance is less than the
+group's. Kept where the board grades no worse.
 
 **A lay that leaves nets open or pads walled in** is asked the same way
 first (`_lanes_aside`), before the group is laid again from another start or
-at a finer size, a quarter of an hour each. A lay that broke a rule is not
+at a finer size, a quarter of an hour each. A pad that this leaves walled in
+is asked for by itself then (`pads_let_out`): two balls of a rail of 57 pads
+were free with one lane a track aside, where the rail laid whole for them
+left nine balls walled in. A lay that broke a rule is not asked
 (`tests/test_622_shut_out.py`).
 
 **The pockets** (`route_bus._pocket_ties`, `pocket_ways.py`), after the
