@@ -363,6 +363,9 @@ widths); and
 > itself, which made `_restore_soft_joint_bridges` put a just-removed dead
 > neighbour back. `sweep_dead_ends` keeps every piece of a net in
 > `protect_net_ids` (nets with unfinished pads keep every landing site, #473).
+> Nor is a tee with a short tail one to the checks: where one track ends on the
+> other's centre line the copper is whole, however far apart the two free ends
+> are (`connectivity.ends_on_the_other`, asked by `check_drc` and `check_weird`).
 
 ### File-level post-passes
 
