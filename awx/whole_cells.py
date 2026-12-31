@@ -11,6 +11,7 @@ The solve (whole_solve.py) orders the lanes and gives each run a layer along one
 that a layer is shut across a lane's way. walls() reads it off the pieces for each lane and layer and says it in the
 solve's own form, a LAYER CUT (whole_route.layer_cut: the lane off that layer across a stretch of its route) --
 whole_solve takes them with its own built-in cuts."""
+import hashlib
 import math
 
 import numpy as np
@@ -191,8 +192,12 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
     layer is shut ahead of the lane inside that stretch, the change off its own layer has no other place: three lanes
     left one exit stacked on three layers, an earlier bus's tracks under their line on two more for 3 mm and across
     one of the three after it; with every change kept out of the two layers' walls the lane on the third had no
-    change before its wall, the plan broke the wall, and no geometry lays that"""
+    change before its wall, the plan broke the wall, and no geometry lays that
+
+    KEPT for the run's processes (kicad_parser.kept): a round solves anew, and more often than not the lanes' lines and the copper are the last round's;
+    and the coupled solve builds every bus's first solve again in a process of its own"""
     import pairs as _pairs
+    from kicad_parser import kept
     from shapely.geometry import LineString
     M = list(Fr.M)
     NL = len(LNAME)
@@ -206,6 +211,15 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
     wb = _box(*win)
     ids = {n: {ctx.byname[n][0]} | {ctx.byname[leg][0] for leg in prs.get(n, ()) if leg in ctx.byname} for n in M}
     bus_ids = set().union(*ids.values()) if ids else set()
+    key = None if log else ('layer walls', hashlib.sha1(repr((
+        list(LNAME), fixed, win, trk, clr, via, pitch, band, g2, sorted(ends), sites is None, board_rules.standing_holes(ctx),
+        [(n, np.asarray(refs[n], float).tolist(), entry[n], end[n], hw[n], sorted(ids[n]), ctx.ends[n][:2], ctx.tooth_dir.get(n), ctx.stub_dir.get(n)) for n in M],
+        [(s.net_id, s.start_x, s.start_y, s.end_x, s.end_y, s.width) for s in ctx.base_segments if s.net_id in bus_ids],
+        [(v_.net_id, v_.x, v_.y, v_.size) for v_ in ctx.base_vias])).encode()).hexdigest())
+    got = kept(lambda: key, lambda: None, good=bool) if key else None
+    if got:
+        (sites if sites is not None else {}).update(got[1])
+        return got[0]
     # (the bus's own copper on the bench -- its stubs, their vias -- each grown by a via's bar, by net)
     own_cu = [(s.net_id, LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2 + vbar))
               for s in ctx.base_segments if s.net_id in bus_ids] + \
@@ -217,7 +231,7 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
               if sites is not None and np.asarray(refs[m], float).ndim == 2 and len(refs[m]) >= 2}
     free = {}                               # a lane's half width -> the free space at its bar
     asked = set(ends)
-    out = []
+    out, there = [], {}
     for n in M:
         if hw[n] not in free:
             free[hw[n]] = Free(fixed, NL, win, bar + hw[n], trk / 2 + hw[n])
@@ -308,5 +322,7 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
                               more=[g for i, g in own_cu if i not in ids[n]],
                               lines=[g for m, g in ref_ln.items() if m != n])
             if ws:
-                sites[n] = ws
+                sites[n] = there[n] = ws
+    if key:
+        kept(lambda: key, lambda: (out, there))
     return out
