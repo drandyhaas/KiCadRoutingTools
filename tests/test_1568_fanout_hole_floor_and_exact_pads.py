@@ -25,6 +25,9 @@ Checks:
      but inside its bounding square is accepted (the rectangle refused it);
      an NPTH hole holds the via at the declared floor, and at the copper
      clearance with none declared.
+  3b. asked of the pads near a place alone (via_clears_these), a via has the
+     verdict of asking them all: round, tilted and outlined pads, some with a
+     clearance or a mask opening of their own, some of a wider class.
   4. bga_fanout's segment test against a pad: a segment clear of a ball's
      circle but inside its square corner is no hit at margin 0, and a hit
      only within the margin of the circle.
@@ -187,6 +190,29 @@ def bga_via_case():
           via_clears_pad_rects(x, 0.0, 0.15, 0.1, [hole]) is True)
 
 
+def bga_near_case():
+    import random
+    from bga_fanout.geometry import via_clears_pad_rects, via_clears_these
+    from synth import make_pad
+    rnd, pads = random.Random(8), []
+    for k in range(60):
+        x, y, turns = rnd.uniform(0, 12), rnd.uniform(0, 12), sorted(rnd.uniform(0, 2 * math.pi) for _ in range(7))
+        shape = rnd.choice(('rect', 'circle', 'oval', 'custom'))
+        pads.append(make_pad(k % 5 + 1, x, y, ref=f'U{k}', shape=shape, size_x=rnd.uniform(0.2, 1.6), size_y=rnd.uniform(0.2, 1.6), rect_rotation=rnd.choice((0.0, 30.0)),
+                             local_clearance=rnd.choice((0.0, 0.0, 0.35)), mask_reach=rnd.choice((0.0, 0.05, 0.4)),
+                             polygons=[[(x + 1.0 + rnd.uniform(0.2, 1.2) * math.cos(a), y + rnd.uniform(0.2, 1.2) * math.sin(a)) for a in turns]] if shape == 'custom' else None))
+    wrong, refused = [], 0
+    for classes in (None, {2: 0.3, 4: 0.12}):
+        near = via_clears_these(pads, 0.1, classes)
+        for _ in range(4000):
+            at = rnd.uniform(-1, 14), rnd.uniform(-1, 13), rnd.choice((0.125, 0.2, 0.3))
+            want = via_clears_pad_rects(*at, 0.1, pads, classes)
+            refused += not want
+            if near(*at) != want:
+                wrong.append(at)
+    check('3b. the pads near a via alone give the verdict of all, 8000 places', not wrong and 1500 < refused < 7000, f'{wrong[:3]}, {refused} refused')
+
+
 def bga_seg_case():
     print("4. bga_fanout segment against a ball: the circle, not its square")
     from bga_fanout.reroute import _seg_hits_pad
@@ -213,6 +239,7 @@ def main():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     bga_via_case()
+    bga_near_case()
     bga_seg_case()
     print()
     if failures:

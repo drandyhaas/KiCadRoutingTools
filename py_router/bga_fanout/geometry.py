@@ -12,7 +12,7 @@ from typing import List, Tuple, Optional, Dict
 
 from bga_fanout.types import BGAGrid, Channel
 from bga_fanout.constants import POSITION_TOLERANCE
-from mask_openings import keep as mask_keep
+from mask_openings import keep as mask_keep, pad_asks
 
 # Reference prefixes place_fanout_clearance treats as movable passives (keep in
 # sync with its --cap-prefix default): an unlocked <=2-copper-pad part with one
@@ -185,6 +185,19 @@ def via_clears_pad_rects(x: float, y: float, v_half: float, clearance: float,
         if point_to_pad_distance(x, y, p) < v_half + c - 1e-9:
             return False
     return True
+
+
+def via_clears_these(pads, clearance: float, net_clearances=None):
+    """(x, y, v_half) -> via_clears_pad_rects of the surface pads PADS, for whoever asks at one place after the other, as a search for an escape does: those near
+    the place alone are measured"""
+    from geometry_utils import ByPlace
+    at, most = ByPlace(pads), {}
+
+    def clears(x, y, v_half):
+        if v_half not in most:              # (what any of them asks of a ring of that size)
+            most[v_half] = max([clearance, *(max(pad_asks(p, None, 2 * v_half), (net_clearances or {}).get(p.net_id, 0.0)) for p in pads)])
+        return via_clears_pad_rects(x, y, v_half, clearance, at.near(v_half + most[v_half], (x, y)), net_clearances)
+    return clears
 
 
 def clamp_via_to_pad(via_size: float, via_drill: float, pad,

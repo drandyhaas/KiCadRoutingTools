@@ -1683,7 +1683,7 @@ def generate_underpad_escape(footprint: Footprint,
     # pipeline step moves them away from the fanout vias. On lpddr4_testbed a
     # locked back-side cap (C7) sat under a ball and the via-in-pad's B.Cu
     # ring landed 0.1mm INTO its pad; cap-opt correctly refused to move it.
-    from bga_fanout.geometry import immovable_foreign_pads, via_clears_pad_rects
+    from bga_fanout.geometry import immovable_foreign_pads, via_clears_pad_rects, via_clears_these
     # Pads slightly OUTSIDE the escape region still matter: a via placed just
     # inside the boundary can reach copper up to pad-half + via + clearance
     # beyond it (orangecrab TP20 sat past the region edge and was missed).
@@ -1758,12 +1758,10 @@ def generate_underpad_escape(footprint: Footprint,
                     carve_disks.append((cx, cy, p_keep, li, p.net_id))
         locked_smd_pads.append(p)
 
-    def via_site_ok(x, y, v_half):
-        """A through via at (x, y) spans EVERY copper layer, so its ring must
-        clear each immovable SMD pad by `clearance` even when the pad's layer
-        is not one of the two runs the layer-blocking test sees."""
-        return via_clears_pad_rects(x, y, v_half, clearance, locked_smd_pads,
-                                    _nc_up)
+    # A through via spans EVERY copper layer, so its ring must clear each
+    # immovable SMD pad by `clearance` even when the pad's layer is not one
+    # of the two runs the layer-blocking test sees: via_site_ok(x, y, v_half).
+    via_site_ok = via_clears_these(locked_smd_pads, clearance, _nc_up)
 
     # MOVABLE passives' pads (unlocked 2-pad C/R/FB) become SOFT keep-outs
     # (#278). place_fanout_clearance moves these parts off fanout copper
