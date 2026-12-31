@@ -459,8 +459,11 @@ and protected nets stay, under the #521 rules: naming a protected net exactly
 in `--nets` lifts it. A pad with no net and a net tie's partner pad are not
 contacts, nor for a track the pad of another part that one of its own net lies
 on in the board as given (`PCBData.overlaid_pads`; the run names those). The copper is not given back if the reroute fails: an open net is
-named by the run's own tally, and is not a short. The rips are
-`pad_contact_rips` in `--json-out` and the `JSON_SUMMARY`.
+named by the run's own tally, and is not a short. Nor does it stay where the run
+then lays nothing at all (the net's other copper or its pour joins it, or there
+is no other way): it leaves the written file, and the plugin's board, as it left
+the run's own. The rips are `pad_contact_rips` in `--json-out` and the
+`JSON_SUMMARY`.
 
 The run then audits the board it ships (`pad_contact.audit_shipped`, the written
 file or the GUI's write model, on the "nothing to route" path too). Copper still

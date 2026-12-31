@@ -251,17 +251,37 @@ def mirror_stale_strip(pcb_data, stale_segments, stale_vias,
     return bool(seg_ids or via_ids)
 
 
-def _write_passthrough_output(input_file: str, output_file: str) -> None:
-    """Write the output as an unchanged copy of the input (issue #86).
+def _write_passthrough_output(input_file: str, output_file: str,
+                              gone=((), ()), name_of=None) -> None:
+    """Write the output as a copy of the input (issue #86).
 
     When routing produced nothing - no valid nets, or everything already
     connected - the result is still representable: the board is unchanged.
     Pipelines that chain output->input then keep working instead of dying on
     a missing file. Skipped when output is the input (in-place).
+
+    But for `gone`, the (tracks, vias) of the input that the run took off its
+    board although it laid nothing: a via or track lying on another net's pad
+    (pad_contact.rip_pad_contacts) whose net the rest of its copper joins, or
+    that found no other way. They leave the copy as they leave a file with new
+    copper in it. The run says it took them out and measures the board without
+    them, so left in, the short shipped and was reported clean.
     """
     from pcb_io_utils import passthrough_copy
-    if passthrough_copy(input_file, output_file):
-        print(f"Wrote unchanged copy to {output_file} (nothing to route)")
+    wrote = passthrough_copy(input_file, output_file)
+    segs, vias = ([*{id(x): x for x in its}.values()] for its in gone)
+    if not (segs or vias):
+        if wrote:
+            print(f"Wrote unchanged copy to {output_file} (nothing to route)")
+        return
+    if not output_file or not os.path.isfile(output_file):
+        return
+    n_s, n_v = _strip_written_copper(output_file, segs, vias, name_of)
+    print(f"Wrote a copy to {output_file} (nothing laid), without the "
+          f"{n_s} track(s) and {n_v} via(s) this run took off the board")
+    if (n_s, n_v) != (len(segs), len(vias)):
+        print(f"{RED}  WARNING: {len(segs)} track(s) and {len(vias)} via(s) "
+              f"were to go: the rest is still in the file{RESET}")
 
 
 def _dump_engine_config(engine, cfg):
@@ -5151,13 +5171,14 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # shares this board. The originals are snapshotted above, so the strip
     # loop drops them from the written file and the GUI's change-set.
     _pad_contact_rips = []
+    _off_pads = [], []      # the tracks and vias themselves
     if final_reconcile and not skip_routing:
         from pad_contact import rip_pad_contacts
         _pad_contact_rips = rip_pad_contacts(
             pcb_data, {nid for _name, nid in net_ids}, input_file,
             overrides=(list(rip_existing_nets or [])
                        + list(net_name_patterns if net_name_patterns is not None
-                              else (net_names or []))))
+                              else (net_names or []))), taken=_off_pads)
         if _pad_contact_rips:
             print(f"Pad contacts: {len(_pad_contact_rips)} via(s)/track(s) of "
                   f"this step's nets lie on another net's pad; taken out to "
@@ -5273,6 +5294,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                   pcb_data, input_file, defer_audits))
         _extra1499 = {
             **({'keep_away': _ka_done} if _ka_done else {}),
+            **({'pad_contact_rips': _pad_contact_rips} if _pad_contact_rips else {}),
             **({'pad_contacts': _pc_done} if _pc_done else {}),
             **({'pad_grazes': _pg_done} if _pg_done else {})}
         # The sweep runs HERE too (#659). The fragment gate diverts a net whose
@@ -5342,13 +5364,15 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _rd659['keep_away'] = keep_away_entries(_ka_done)
             _rd659['pad_contacts'] = _pc_done
             _rd659['pad_grazes'] = _pg_done
+            _rd659['segments_to_remove'] += _off_pads[0]
+            _rd659['vias_to_remove'] += _off_pads[1]
             _rd659['skew_moved_by_cleanup'] = _late_cleanups1499(True, _rd659)
             if _rd659['skew_moved_by_cleanup']:
                 _extra1499['skew_moved_by_cleanup'] = _rd659['skew_moved_by_cleanup']
             _write_summary_min_file(json_out, 'already_connected',
                                     _extra1499 or None)
             return 0, 0, 0.0, _rd659
-        _write_passthrough_output(input_file, output_file)
+        _write_passthrough_output(input_file, output_file, _off_pads, pcb_data.net_id_to_name)
         _moved1798 = _late_cleanups1499(False, None)
         if _moved1798:
             _extra1499['skew_moved_by_cleanup'] = _moved1798
@@ -9088,7 +9112,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         # finer-grid retry, planes, repair) can still run on it (issues #90, #167)
         # -- otherwise the whole chain FileNotFoundErrors on the missing output.
         if not wrote and output_file:
-            _write_passthrough_output(input_file, output_file)
+            _write_passthrough_output(input_file, output_file,
+                                      (dead_end_input_segments, stale_input_vias),
+                                      pcb_data.net_id_to_name)
         elif wrote and output_file:
             # Deep ledger (KICAD_BOARD_LEDGER=1): the written FILE must match
             # pcb_data per in-scope net -- audits the writer's text transforms
@@ -10872,6 +10898,16 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     [v for _l in _orig_via_by_net.values() for v in _l])))
             else:
                 _b = parse_kicad_pcb(input_file)
+            if any(_off_pads):
+                # The copper this run took off other nets' pads joined
+                # nothing it may keep: read whole through a short, a net that
+                # found no other way counted as lost here, the run was
+                # refused and the short came back. Open is what it was.
+                from improvement_gate import also_on
+                _shorts = also_on(_b, list(_b.segments) + list(_b.vias),
+                                  pcb_data, _off_pads[0] + _off_pads[1])
+                _b.segments = [s for s in _b.segments if id(s) not in _shorts]
+                _b.vias = [v for v in _b.vias if id(v) not in _shorts]
             _gate_input.extend((_b, net_connectivity_map(_b)))
         return _gate_input
 

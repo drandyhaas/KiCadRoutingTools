@@ -119,6 +119,12 @@ union-find `check_connected` uses:
 - **lost** — connected before, broken after
 - **gained** — broken (or bare) before, connected after
 
+Copper the run took off another net's pad
+([pad contacts](api-routing-config.md#pad-contacts-1680)) is left out of the
+board it was given: it was a short and no join, and counted as one it had the
+run refused, and the short back on the board, wherever its net found no other
+way.
+
 The run is **rejected** when it ends worse on **any** axis — more nets broken
 than it connected, *or* more disconnected pads than it started with, *or* more
 joins needed than it started with. All three must be non-worse to ship. A rejected run's output file is replaced by the input

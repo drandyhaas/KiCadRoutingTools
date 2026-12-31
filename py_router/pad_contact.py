@@ -206,11 +206,13 @@ def _stub(pcb, seed, tracks, gone_vias):
 
 
 def rip_pad_contacts(pcb, scope_ids: Set[int], input_file=None,
-                     overrides=None) -> List[dict]:
+                     overrides=None, taken=None) -> List[dict]:
     """Take out of `pcb` the copper in contact with a foreign pad, for the nets
     in `scope_ids`, with the stubs that led to it. Returns one record per
-    contact it parted, with what it removed; the input copper's custody (the
-    strip from the written file) is the caller's, as for --force-reroute."""
+    contact it parted, with what it removed; `taken`, a pair of lists, receives
+    the tracks and vias themselves: the input copper's custody is the caller's,
+    who strips it from the written file and lists it for the plugin, whether or
+    not the run then finds anything to route."""
     rows = pad_contacts(pcb)
     if not rows:
         return []
@@ -256,6 +258,9 @@ def rip_pad_contacts(pcb, scope_ids: Set[int], input_file=None,
                       | {'removed_vias': len(vias),
                          'removed_tracks': len(stubs)})
     if parted:
+        if taken is not None:
+            taken[0].extend(s for s in pcb.segments if id(s) in removed_s)
+            taken[1].extend(v for v in pcb.vias if id(v) in removed_v)
         pcb.vias = [v for v in pcb.vias if id(v) not in removed_v]
         pcb.segments = [s for s in pcb.segments if id(s) not in removed_s]
         from pcb_modification import bump_copper_epoch

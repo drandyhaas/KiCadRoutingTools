@@ -23,6 +23,11 @@ back-side pad of C1, which is net /A.
 5. check_complete names it among its reasons.
 6. #1681's half: copper inside a pad's clearance but not on it stays where it
    is and is named `pad_grazes` at the end of the run, not `pad_contacts`.
+7. What the run says it took out is off the board it ships also where it lays
+   nothing: the net's other copper joins it ("nothing to route"), its pour joins
+   it (the run goes on to the plane finalize), or it finds no other way: open,
+   named as failed, and no reason for the improvement gate to bring the short
+   back. Both fronts, the same copper.
 
 Run:
     python3 tests/test_1680_pad_contact.py
@@ -301,6 +306,73 @@ def test_route_graze(work):
           [x['pad'] for x in doc.get('pad_grazes', [])] == ['C1.1'], str(doc.get('pad_grazes')))
 
 
+def _via(x, y, net, tag):
+    return ('\t(via (at %s %s) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "%s") (uuid "%s"))\n'
+            % (x, y, net, tag))
+
+
+def _pour(net, layer, x0, y0, x1, y1):
+    pts = ' '.join('(xy %s %s)' % q for q in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+    return ('\t(zone (net "%s") (net_name "%s") (layer "%s") (uuid "z") (hatch edge 0.5) '
+            '(connect_pads yes (clearance 0.2)) (min_thickness 0.2)\n\t\t(fill yes (thermal_gap 0.2) '
+            '(thermal_bridge_width 0.3)) (polygon (pts %s))\n\t\t(filled_polygon (layer "%s") (pts %s)))\n'
+            % (net, net, layer, pts, layer, pts))
+
+
+#: a track of /B across C1.1, from one via to another: what lies on the pad
+OVER = (_via(15, 15, '/B', 'v1') + _seg(15, 15, 25, 15, 'B.Cu', '/B', 'over')
+        + _via(25, 15, '/B', 'v2'))
+#: a wall from edge to edge on both layers, shut on C1.1 (locked: it stays)
+WALL = ''.join(_seg(20, a, 20, b, layer, '/W', f'w{k}', 0.4, locked=True) for k, (layer, a, b) in
+               enumerate((('F.Cu', 0.25, 39.75), ('B.Cu', 0.25, 14.2), ('B.Cu', 15.8, 39.75))))
+
+
+def test_nothing_laid(work):
+    print('A run that lays nothing ships the board it says it ships:')
+    from route import batch_route
+    cases = {
+        # joined by its own straight track, the via beside it all the same
+        'joined': (_seg(10, 15, 30, 15, 'F.Cu', '/B', 'a') + _via(20, 15, '/B', 'v')
+                   + _seg(20, 15, 20, 20, 'B.Cu', '/B', 'tail'), 'nothing to route', []),
+        'poured': (_pour('/B', 'F.Cu', 5, 10, 35, 20) + OVER, 'continuing to the plane finalize', []),
+        'no way': (_seg(10, 15, 15, 15, 'F.Cu', '/B', 'a') + OVER + _seg(25, 15, 30, 15, 'F.Cu', '/B', 'b')
+                   + WALL, 'Single-ended:  0/1 routed', ['/B'])}
+    for name, (copper, takes, open_) in cases.items():
+        tag = 'lays_' + name.replace(' ', '_')
+        p = _board(work, tag, copper=copper)
+        check(f'{name}: the board as given has the short',
+              {r['pad'] for r in pad_contacts(parse_kicad_pcb(p))} == {'C1.1'})
+        out = os.path.join(work, tag + '_out.kicad_pcb')
+        r, j = _route(work, p, out, ['/B'])
+        check(f'{name}: the run takes the way that is meant', takes in r.stdout, r.stdout[-400:])
+        check(f'{name}: it says it took the short out', "lie on another net's pad; taken out" in r.stdout)
+        shipped = parse_kicad_pcb(evidence(out))
+        check(f'{name}: and the file it wrote has none', pad_contacts(shipped) == [],
+              str(pad_contacts(shipped)))
+        with open(evidence(j), encoding='utf-8') as fh:
+            doc = json.load(fh)
+        check(f'{name}: --json-out names it, and what is open',
+              {x['pad'] for x in doc.get('pad_contact_rips') or []} == {'C1.1'}
+              and (doc.get('failed_single') or []) == open_, str(doc)[:300])
+        check(f'{name}: the gate does not bring it back',
+              (doc.get('improvement_gate') or {}).get('verdict') != 'reject', str(doc.get('improvement_gate')))
+        # the plugin's front: what is left of the live board, with what the run adds
+        pcb = parse_kicad_pcb(p)
+        given = list(pcb.segments), list(pcb.vias)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rd = batch_route(p, '', ['/B'], layers=['F.Cu', 'B.Cu'], clearance=0.1,
+                             track_width=0.25, pcb_data=pcb, return_results=True)[3]
+        gone = {id(x) for x in rd['segments_to_remove'] + rd['vias_to_remove']}
+        segs = [s for s in given[0] if id(s) not in gone] + [s for q in rd['results'] for s in q['new_segments']]
+        vias = [v for v in given[1] if id(v) not in gone] + [v for q in rd['results'] for v in q['new_vias']]
+        check(f'{name}: the plugin\'s board has none either', pad_contacts(parse_kicad_pcb(p), segs, vias) == [],
+              str(rd['segments_to_remove']))
+        from improvement_gate import copper_signature
+        two = [copper_signature(a, b, lambda n, q=q: q.nets[n].name) for a, b, q in
+               ((segs, vias, pcb), (shipped.segments, shipped.vias, shipped))]
+        check(f'{name}: the same copper on both fronts', two[0] == two[1], str(two))
+
+
 def main():
     work = tempfile.mkdtemp(prefix='t1680_')
     try:
@@ -310,6 +382,7 @@ def main():
         test_route_gui_front(work)
         test_route_out_of_scope(work)
         test_route_graze(work)
+        test_nothing_laid(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"{'FAILED: ' + ', '.join(FAILS) if FAILS else 'OK'}")
