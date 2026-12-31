@@ -48,6 +48,7 @@ from types import SimpleNamespace
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
 import ground_finish as GF  # noqa: E402
+import kicad_exact_fill as EF  # noqa: E402
 from list_nets import board_grounds  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 from pour_last import GROUND  # noqa: E402
@@ -212,7 +213,7 @@ def main():
         with open(path, 'w', encoding='utf-8') as f:
             f.write(text)
         _t, new, said = settled(path)
-        check('12. ...and no ground is asked for twice, nor one with spokes that has lost a hold without them', said['fills'] == 7, said['fills'])
+        check('12. ...and no ground is asked for twice, nor one with spokes that has lost a hold without them', said['fills'] == 7 + bool(EF._CHANGED_NOT_HERE), said['fills'])      # (a KiCad that cannot fill some pours alone is asked once more)
         check('4. so does one that no spoke reaches, and it alone', said['solid'] == ['E1.1'] and said['spokes'] and said['holes'] == 2 and said['open'][0] == said['open'][1] and new.count('(zone_connect 2)') == 1, said)
         _t, _n, said = settled(written(at('header'), header, rect=True))
         check('5. the spokes leave the strip that the fingers hang on', said['spokes'].get('gap') == 0.4 and not said['solid'] and set(said['distance'].values()) == {0.25}, said)
