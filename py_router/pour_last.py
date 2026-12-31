@@ -8,7 +8,8 @@ layers here, on the board to ship. Nothing of the board changes but the order of
 
 - each copper layer with a via or a pad of NET on it, and no pour of NET that covers half the board or that this step laid, gets one the size
   of the board, with the clearance, the least width and the pad connection of NET's largest pour;
-- it lies BENEATH every pour the board has: where one stands at fill priority 0, all are raised by one, their order kept;
+- it lies BENEATH every pour the board has: where one stands at fill priority 0, all are raised by one, their order kept. Of several grounds each has a rank of its own, NET's the
+  lowest: where two pours meet at one rank KiCad lets their ids decide, which are random, and the same board came out one way today and another tomorrow;
 - it keeps out of the openings of other nets' pads in the solder mask, where copper would ship bare a bridge away from
   the pad (KiCad's solder_mask_bridge), and off milled slots by the board-edge clearance (its copper_edge_clearance).
   An opening that reaches a hair past the clearance raises that for the whole pour; round a wider one, and round a pad
@@ -462,10 +463,14 @@ def main():
             z.name = name
     above += beside
     text = open(args.input, encoding='utf-8').read()
-    if any(not z.priority and z.layer in layers for z in pour_zones(pcb.zones)):
-        text = raise_pours(text, 1)
+    ranks = [n for n in nets if any(z.net_name == n for z in zones)]
+    for z in zones:
+        z.priority = ranks.index(z.net_name)
+    up = len(ranks) - min((z.priority or 0 for z in pour_zones(pcb.zones) if z.layer in layers), default=len(ranks))
+    if up > 0:
+        text = raise_pours(text, up)
         for z in above:
-            z.priority += 1
+            z.priority += up
     add = ''.join('\n' + generate_zone_sexpr(
         z.net_id, z.net_name, z.layer, z.polygon, clearance=z.clearance, min_thickness=z.min_thickness,
         thermal_gap=z.thermal_gap or ZONE_THERMAL_GAP, thermal_bridge_width=z.thermal_bridge_width or ZONE_THERMAL_BRIDGE_WIDTH,

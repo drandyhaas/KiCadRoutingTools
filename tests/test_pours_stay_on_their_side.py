@@ -9,7 +9,7 @@ resistor of 0 ohm bridge the two grounds.
   1. the circuit tells the three sides and how far apart their parts are, and no name but the grounds' is asked;
   2. no side is: a module whose far row carries the lines of a keyboard, a choke, a chip whose supply stands on its far row, a connector whose pins stand far apart,
      a mounting hole's ground that a capacitor and a resistor tie to the circuit's;
-  3. the last pour: GND and GND2 each over its own parts, 5.4 mm and more between the two and from the other's pads, nothing under the parts between them and nothing by
+  3. the last pour: GND and GND2 each over its own parts and at a rank of its own, 5.4 mm and more between the two and from the other's pads, nothing under the parts between them and nothing by
      the relay's contacts, every pad of a ground in its pour; with the reading switched off GND lies over all of it;
   4. where two pads of the two sides stand nearer than that, the pour goes as near as its own pad: no pad loses its pour;
   5. the plane step keeps its plane off the other sides as well, and says so;
@@ -162,6 +162,8 @@ def main():
         got, said = pour(src, os.path.join(td, 'poured.kicad_pcb'))
         over, pads = shapes(got)
         ok('GND and GND2 are poured', {'GND', 'GND2'} <= set(over) and set(over) == {'GND', 'GND2'}, sorted(over))
+        ranks = {n: {z.priority or 0 for z in got.zones if z.net_name == n} for n in ('GND', 'GND2')}
+        ok('each at a rank of its own, the board\'s ground the lowest: where two meet at one KiCad lets their random ids decide', ranks == {'GND': {0}, 'GND2': {1}}, ranks)
         if {'GND', 'GND2'} <= set(over):
             left, right = over['GND'], over['GND2']
             # (beside the capacitor and the resistor that bridge the two they come as near as those parts' own pads: looked at above them)
