@@ -15,7 +15,8 @@ after them) of the board without its ties and, where a tie stands on an escape's
 1. chain_fanouts.py on a board with one four-sided part: the part's rung, its escapes by net; with a track of
    another net laid across the ground of its stubs, the stub rung drops that net and a later rung is kept;
 2. route_bus._fanouts_lost, the real ask: no tie on an escape's ground -- the tied board is not asked, nothing is
-   lost; a tie across the stubs -- the part, and the net whose escape it lost;
+   lost; a tie across the stubs -- the part, and the net whose escape it lost. That part alone is fanned out then, round
+   the escapes of the parts before it;
 3. the gate (route_bus._tie_gate, `stubs`): the tie on the lost escape's ground goes, by the piece; a tie of the
    escape's own net and a tie off that ground stay;
 4. route_bus._supply_ties with the chain's facts (`chain`): the pass's tie across an escape is taken out and the
@@ -138,6 +139,15 @@ with tempfile.TemporaryDirectory() as td:
             check(same0 == [] and same1 == [] and len(asked) == n1,
                   f'2. ...and a part an ask found no worse off is not asked again for the same ties -- '
                   f'{len(asked) - n1 + 1} ask(s) for two calls')
+            # (U9's escapes, of a net the board has, stand where the tie did: a part before is on the board with what it laid, one after it not yet)
+            u9 = {'U9': dict(escapes={'DP1_N': dict(tracks=[[*TIE, 0.127, 'F.Cu']], vias=[])})}
+            rungs = []
+            for others in ({**u9, part: fans0[part]}, {part: fans0[part], **u9}):
+                fans1, _s, why1 = rb.fanout_ask(bare, bare, [], facts, only=[part], others=others)
+                rungs.append((fans1 or {}).get(part, {}).get('rung', why1))
+            fans1, _s, _w = rb.fanout_ask(bare, bare, [], facts, only=['U9'], others={**u9, part: fans0[part]})
+            check(rungs[1] == 0 != rungs[0] and part not in {r for r, f in fans1.items() if f['rung'] is not None},
+                  f'2. one part asked alone: round the escapes of those before it, not of those after; no other is fanned out -- rungs {rungs}, {fans1}')
         finally:
             _rules.active = saved
 
@@ -193,7 +203,7 @@ else:
     part0 = {'U9': dict(rung=0, escaped=3, failed=0, runs=[dict(rung=0, escaped=3, failed=0, grazes=0, unescaped=[])],
                         escapes={'S': dict(tracks=[[5.0, 5.0, 5.0, 5.5, 0.12, 'F.Cu']], vias=[])})}
 
-    def fake_fan(pre, path, buses, facts, escapes=True):
+    def fake_fan(pre, path, buses, facts, escapes=True, only=(), others=None):
         tied_ = path.endswith('.ties.kicad_pcb')
         asks.append('tied' if tied_ else 'bare')
         hit = tied_ and any(t['start'] == (4.5, 5.3) for t in state['tracks'])
@@ -262,7 +272,7 @@ else:
         # ---- 6. THE ASKS START WHERE THEIR BOARD STANDS: those of the board as it stood beside the pass that lays the
         # ties (they wait for it no more), and the chain's fanouts of the tied board while that board's plan runs
         order = []
-        rb.fanout_ask = lambda pre, path, buses, facts, escapes=True: (
+        rb.fanout_ask = lambda pre, path, buses, facts, escapes=True, **_k: (
             order.append('fan:' + ('tied' if path.endswith('.ties.kicad_pcb') else 'bare')) or fake_fan(
                 pre, path, buses, facts, escapes))
 

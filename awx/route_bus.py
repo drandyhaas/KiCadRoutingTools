@@ -2552,7 +2552,7 @@ def _fan_facts(sizes=None):
     return four, dict(awx_settings.environ()), R.clearance, R.grid
 
 
-def fanout_ask(pre, path, buses, facts, escapes=True):
+def fanout_ask(pre, path, buses, facts, escapes=True, only=(), others=None):
     """THE CHAIN'S OWN FANOUTS ASKED OF THE BOARD `path`, and waited for: chain_fanouts.py -- chain_after_bus's own
     main, autoroute's plan of the board and each part's fanout ladder run on a copy of it, stopped at its first step
     that is no fanout. `pre`: the board the bus step came in with (the hand-off is read off the two); `buses`
@@ -2560,7 +2560,8 @@ def fanout_ask(pre, path, buses, facts, escapes=True):
     _fan_facts'. -> (chain_fanouts' "parts" {part: {rung, escaped, failed, runs, escapes}}, None where it did not
     run; its seconds; None, or WHY it did not run -- the driver's exit and the last line it wrote: a caller says so,
     never reads a fanout that was not asked as one that lost nothing). `escapes` False: the copper each rung laid is not read back (an ask that is compared with
-    another's needs none). It reads no state of this process but its arguments, and prints nothing: a caller may
+    another's needs none). `only`: these parts alone, round the escapes the parts before them have in `others`, the
+    answer of an ask before. It reads no state of this process but its arguments, and prints nothing: a caller may
     run it beside its own work (beside)"""
     import shutil
     import subprocess
@@ -2581,6 +2582,11 @@ def fanout_ask(pre, path, buses, facts, escapes=True):
         argv = [sys.executable, '-X', 'utf8', os.path.join(HERE, 'chain_fanouts.py'), os.path.abspath(pre), bus_b,
                 rep_, '--sizes', ','.join(f'{v:g}' for v in four), *([] if escapes else ['--no-escapes']),
                 '--served', *arrays]
+        if only:
+            had = os.path.join(tmp, 'others.json')
+            with open(had, 'w', encoding='utf-8') as f:
+                json.dump({'parts': others}, f)
+            argv += ['--only', *only, '--others', had]
         r_ = subprocess.run(argv, env=env, capture_output=True, text=True)
         try:
             with open(rep_, encoding='utf-8') as f:
@@ -2605,7 +2611,7 @@ def _escape_ways(fans, ids, clearance, grid):
                 n_ = max(1, int(math.ceil(math.hypot(x2 - x1, y2 - y1) / grid)))
                 runs.append((layer, [(x1 + (x2 - x1) * k_ / n_, y1 + (y2 - y1) * k_ / n_) for k_ in range(n_ + 1)]))
             vias = e.get('vias') or ()
-            out[ref, nm] = dict(runs=runs, places=[(x, y) for x, y, _s in vias],
+            out[ref, nm] = dict(runs=runs, places=[tuple(v_[:2]) for v_ in vias],
                                 half=max((t_[4] for t_ in e.get('tracks') or ()), default=0.0) / 2.0,
                                 via=max((v_[2] for v_ in vias), default=0.0), clearance=clearance, slack=0.0,
                                 net=ids.get(nm))
@@ -2616,8 +2622,8 @@ def _fanouts_lost(chain, tied_b, fans0, ways, tracks, vs, facts, seen=None):
     """WHAT A TIE STEP'S TIES COST THE CHAIN'S FANOUTS: ([(part, [the nets whose escapes it loses])], the seconds
     the ask took). `fans0`: the chain's fanouts asked of the board without the ties, `ways` their escapes
     (_escape_ways); `tracks`, `vs` the ties. ONLY A PART WHOSE ESCAPES' GROUND A TIE STANDS ON IS ASKED AGAIN --
-    the fanout's own reach, measured (field_ties.on_way) -- and the chain's fanouts are run on TIED_B only where
-    there is one. A part is worse off where the ladder keeps a later rung than it kept without the ties, or escapes
+    the fanout's own reach, measured (field_ties.on_way) -- and it alone is fanned out on TIED_B, round the escapes of
+    the parts before it. A part is worse off where the ladder keeps a later rung than it kept without the ties, or escapes
     fewer pads; the nets are those the rung kept without them leaves unescaped now and escaped then -- or, where
     that rung names none (a graze, a rung not run), every escape of the part. `seen` (a set, kept by the caller
     from call to call): the ties that stood on a part's escapes at an ask that found the part no worse off -- while
@@ -2631,7 +2637,7 @@ def _fanouts_lost(chain, tied_b, fans0, ways, tracks, vs, facts, seen=None):
     touched = sorted(ref for ref, ks in on.items() if ks and not (seen is not None and ks <= seen))
     if not touched:
         return [], 0.0, None
-    fans1, secs, why = fanout_ask(chain['pre'], tied_b, chain['buses'], facts, escapes=False)
+    fans1, secs, why = fanout_ask(chain['pre'], tied_b, chain['buses'], facts, escapes=False, only=touched, others=fans0)
     if fans1 is None:
         return [], secs, why
     lost = []
