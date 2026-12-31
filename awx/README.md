@@ -978,14 +978,15 @@ after the fanouts; asked of the board as it stood, and of the tied board
 only where a tie stands on the ground an escape takes, `_fanouts_lost`. A
 tie past the ends of two pads of a small four-sided part took their stubs:
 the chain kept the part's next rung, routed the whole board on its fine
-grid for it, and a rail shipped open). The plan is asked of the
-board as it stood and of the tied board while the tied board is graded --
-each check a process of its own beside the step's (`plan_boxed_start`,
-`beside`: `SIDE_PROCS` of them at most, a grade's `check_drc` runs
-among them), since none of the three reads another's answer; the plan and
-the fanouts of the board as it stood start once the pass has pads to tie,
-beside the pass itself, and the fanouts of the tied board while its plan
-runs (an eight-layer board's ties 518 s for 625). What the ties
+grid for it, and a rail shipped open). The plan is asked of the tied
+board while that is graded, and the fanouts of either board while the
+plan runs -- each check a process of its own beside the step's
+(`plan_boxed_start`, `beside`: `SIDE_PROCS` of them at most, a grade's
+`check_drc` runs among them), since none reads another's answer. Of the
+board as it stood the plan is asked only where the tied board's names
+somebody, who may have had no way before either: on a board of 943 nets
+the two plans were 880 s of the ties' 943, and on 15 boards of 18 the
+second named nobody. Where nothing is tied nothing is asked. What the ties
 cut off, wall in or leave no way is answered by the measure that named it,
 and the rest graded again, `TIE_LAPS` times at most (`_tie_gate`, the gate
 of the supply cuts' ties as well). A supply load of another rail that a tie
