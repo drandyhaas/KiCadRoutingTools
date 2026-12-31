@@ -238,7 +238,7 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
     ~0.1um). Windowed by each pad's bbox + _FOREIGN_PAD_WINDOW; same
     base_clearance local-override and #436 net-class excess adjustments as
     the vectorized kernels. `need`: as _seg_foreign_pad_dist's, a pad whose box
-    alone keeps the piece that far away is not measured.
+    alone keeps the piece, or a point of it, that far away is not measured.
 
     Vectorised per pad: every windowed sample point against every
     polygon edge in one broadcast (the scalar point_to_segment_distance's
@@ -317,6 +317,9 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
             P = np.asarray(pts, dtype=float).reshape(-1, 2)
             PX, PY = P[:, 0], P[:, 1]
         near = (np.abs(PX - pad.global_x) <= R + ex) & (np.abs(PY - pad.global_y) <= R + ey)
+        if need is not None:                # (of a long piece past a large pad the points no nearer to its copper than what is asked say nothing)
+            r = need + adj + 1e-9
+            near &= (PX >= box[0] - r) & (PX <= box[2] + r) & (PY >= box[1] - r) & (PY <= box[3] + r)
         if not near.any():
             continue
         qx, qy = PX[near], PY[near]

@@ -8015,6 +8015,20 @@ def octolinear_ways(vpts, may_lie, holds=None, may_tie=None, min_gain: float = 0
     return spans
 
 
+def _splices_tracks(fn):
+    """FN, a pass that puts new tracks in the place of others in pcb_data.segments and changes no copper where it stands, run in single_ended_routing.spliced_copper:
+    no digest of the list at each question, what was read of the tracks that stay is kept, and what stands near a track is looked up by place."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(results, pcb_data, *args, **kwargs):
+        from single_ended_routing import spliced_copper
+        with spliced_copper(pcb_data):
+            return fn(results, pcb_data, *args, **kwargs)
+    return run
+
+
+@_splices_tracks
 def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                              clearance: float = 0.1,
                              keep_input_copper: bool = False,
@@ -8213,14 +8227,6 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
             while _again:
                 yield _again.pop()
 
-    # This pass edits copper only by SPLICING pcb_data.segments, and drops
-    # the foreign-segment cache at every splice below, so between its own
-    # invalidations the cache is trusted (no per-query O(segments) digest,
-    # see _foreign_seg_arrays); the flag is cleared on every exit path.
-    _trust_prev = getattr(pcb_data, '_foreign_seg_arr_trust', False)
-    if hasattr(pcb_data, '_foreign_seg_arr_cache'):
-        pcb_data._foreign_seg_arr_cache = None
-    pcb_data._foreign_seg_arr_trust = True
     try:
         # (the last look: by name, since the ids a board without numbers gets go
         # by the order of its file)
@@ -8744,10 +8750,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
             if net_changed:
                 nets_changed += 1
     finally:
-        pcb_data._foreign_seg_arr_trust = _trust_prev
         pcb_data._foreign_seg_arr_pin = None
-        if hasattr(pcb_data, '_foreign_seg_arr_cache'):
-            pcb_data._foreign_seg_arr_cache = None
     if removed_ids:
         for r in results:
             segs = r.get('new_segments')
