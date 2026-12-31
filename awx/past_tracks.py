@@ -9,6 +9,8 @@ So a line that lies across a track of another bus on the lane's own layer is dra
 the board (round_room.Beside). The lanes that need one go one after another, from the inside of their bundle out, and share the passages out: a millimetre where only one in n
 of those still to come fits costs n, and who goes through such a place takes its room off it. Whoever finds none left has its shortest way, whoever goes there. A way longer than
 the lane's chord and the two vias of a dive is none: such a lane keeps its line, and dives"""
+import collections
+import hashlib
 import math
 
 import numpy as np
@@ -43,15 +45,20 @@ class Cells:
         lo, hi = (P.min(1) - far).min(0), (P.max(1) + far).max(0)
         x0, y0, x1, y1 = ctx.pcb.board_info.board_bounds
         self.x, self.y = (np.arange(max(a, b), min(c, d), self.step) for a, b, c, d in zip(lo, (x0, y0), hi, (x1, y1)))
+        xy = [np.array([(p.global_x, p.global_y) for p in ctx.pcb.footprints[ref].pads]) for ref in sorted(set(ctx.src_ref.values()))]
+        self.stands, self.boxes = stands, [(*q.min(0).tolist(), *q.max(0).tolist()) for q in xy]
+        # (all that `measure` and `way` read: two of the same are one)
+        self.key = stands.key(), self.x.tobytes(), self.y.tobytes(), repr((self.boxes, self.step, self.grid, bd.LANE_MIN)).encode()
+
+    def measure(self):
+        """how much nearer a lane's middle could stand, cell by cell (`spare`)"""
         self.spare = np.empty((len(self.x), len(self.y)))
         for i in range(0, len(self.x), self.BLOCK):
             for j in range(0, len(self.y), self.BLOCK):
                 at = slice(i, i + self.BLOCK), slice(j, j + self.BLOCK)
                 q = np.stack(np.meshgrid(self.x[at[0]], self.y[at[1]], indexing='ij'), -1)
-                self.spare[at] = stands.spare(q.reshape(-1, 2))[0].reshape(q.shape[:2])
-        for ref in set(ctx.src_ref.values()):
-            xy = np.array([(p.global_x, p.global_y) for p in ctx.pcb.footprints[ref].pads])
-            (x0, y0), (x1, y1) = xy.min(0), xy.max(0)
+                self.spare[at] = self.stands.spare(q.reshape(-1, 2))[0].reshape(q.shape[:2])
+        for x0, y0, x1, y1 in self.boxes:
             self.spare[np.ix_((self.x > x0) & (self.x < x1), (self.y > y0) & (self.y < y1))] = -1.0
 
     def take(self, cells, half, room):
@@ -106,8 +113,12 @@ class Cells:
         return [tuple(a), *map(tuple, way[turns[1:-1]].tolist()), tuple(b)]
 
 
+DRAWN = collections.OrderedDict()           # (lines) what was asked of a layer: the lines drawn there, the last few
+
+
 def lines(ctx):
-    """{lane: its line drawn anew} of the lanes of `ctx` (braid.setup's) whose line lies across another bus's track (joint_lanes.foreign's) on the layer both their ends stand on"""
+    """{lane: its line drawn anew} of the lanes of `ctx` (braid.setup's) whose line lies across another bus's track (joint_lanes.foreign's) on the layer both their ends stand on.
+    REMEMBERED in this process: each stage of a bus's rounds plans its bench anew, and drew the same lines round the same copper each time, a fifth of a bus's time"""
     their = {}
     for s in ctx.pcb.segments:
         if str(s.uuid or '').startswith('joint-'):
@@ -125,7 +136,14 @@ def lines(ctx):
         long = {n: math.dist(*ends[n]) for n in ns}
         cells, pitch = Cells(ctx, L, list(ends.values()), most), bd.LANE_MIN
         wide = {n: _pairs.pitch(bd.TRACK) / 2 if n in ctx.pairs else 0.0 for n in ns}
-        room, stands = {n: 1 + 2 * wide[n] / pitch for n in ns}, cells.spare
+        asked = repr([(n, *map(tuple, ends[n]), wide[n], tuple(ctx.tooth_dir[n] or (0.0, 0.0))) for n in ns] + [most]).encode()
+        key = hashlib.sha1(b'|'.join((*cells.key, asked, shapely.get_coordinates(their[L]).tobytes()))).digest()
+        if key in DRAWN:
+            DRAWN.move_to_end(key)
+            out.update((n, list(line)) for n, line in DRAWN[key].items())
+            continue
+        cells.measure()
+        room, stands, drawn = {n: 1 + 2 * wide[n] / pitch for n in ns}, cells.spare, {}
 
         def way(n, many):
             got = cells.way(*ends[n], wide[n], many, pitch, long[n] + most)
@@ -140,5 +158,9 @@ def lines(ctx):
         past = {n: int(shapely.intersects(shapely.linestrings(np.array(alone[n])), [ahead[m] for m in ns if m != n]).sum()) if len(ns) > 1 else 0 for n in ns}
         order, cells.spare = sorted(ns, key=lambda n: (past[n], long[n], n)), stands.copy()
         for i, n in enumerate(order):
-            out[n] = ts.densify(way(n, sum(room[m] for m in order[i:])) or alone[n])
+            drawn[n] = ts.densify(way(n, sum(room[m] for m in order[i:])) or alone[n])
+        DRAWN[key] = {n: list(line) for n, line in drawn.items()}
+        while len(DRAWN) > 8:
+            DRAWN.popitem(last=False)
+        out.update(drawn)
     return out

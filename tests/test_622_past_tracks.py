@@ -6,7 +6,8 @@ the two on one layer, and behind that part a row this bus goes to: every chord t
 2. where several go through passages that hold one each, each takes one of its own; where one passage holds them all it is open board to them; one that holds two is taken by two,
    the first of them in its middle or not, and one that two would fill to the last hundredth by one;
 3. no way: a lane shut in at its tooth keeps its line, and so does one whose way round is longer than two vias are worth;
-4. a pair goes through no gap that only holds a single."""
+4. a pair goes through no gap that only holds a single;
+5. what is asked again is remembered: the same lines and no room measured; where a track of theirs, a pad or an end stands elsewhere it is worked out anew."""
 import math
 import os
 import sys
@@ -133,6 +134,22 @@ check('4. a single goes through a gap that holds one', 'a' in got and not meets(
 check('4. ...a pair does not', not lanes({'a': ((55.0, 11.0), (10.0, 4.0))}, SOUTH, WALL, pairs=('a',))[0])
 got, ctx = lanes({'a': ((55.0, 11.0), (10.0, 4.0))}, SOUTH, WIDE, pairs=('a',))
 check('4. ...but one it has room in', 'a' in got and clear(ctx, got['a'], PT._pairs.pitch(bd.TRACK) / 2) > -0.02)
+
+# ---- 5
+measured, plain = [], PT.Cells.measure
+PT.Cells.measure = lambda self: (measured.append(1), plain(self))[1]
+PT.DRAWN.clear()
+first = lanes(E)[0]
+kept = {n: list(line) for n, line in first.items()}
+first['a'].clear()                                       # (what a caller does with its lines is its own)
+check('5. asked again: the same lines, measured once', lanes(E)[0] == kept and len(measured) == 1, len(measured))
+FARTHER = [track((s.start_x, s.start_y), (s.end_x + (0.5 if i == 2 else 0.0), s.end_y), uuid=s.uuid) for i, s in enumerate(THEIRS)]
+for what, k in (('a track of theirs', dict(segments=FARTHER)), ('a pad', dict(more=[pad(45.0, 15.2)])), ('an end', dict(ends={**E, 'b': ((57.0, 11.0), (10.0, 6.5))}))):
+    n0 = len(measured)
+    k = {'ends': E, **k}
+    got = lanes(**k)[0]
+    PT.DRAWN.clear()
+    check(f'5. {what} elsewhere: worked out anew', len(measured) == n0 + 1 and got == lanes(**k)[0], len(measured) - n0)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
