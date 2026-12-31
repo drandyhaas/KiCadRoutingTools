@@ -2092,12 +2092,15 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         """each lane, each pad that hangs on one, taken off and laid again as things stand, nobody put off, till none finds a cheaper way"""
         self.pen = True
         self.forget(wall)
+        told, moves = {}, 0         # ({whom: how many had moved when it was last told that it lies as cheap as it can}: while nobody moves it would be told so again)
         for r in range(passes):
             moved, x = 0, 0.0
             its = [k_ for k_ in self.order if self.way.get(k_) is not None and (k_ in self.lanes or isinstance(self.others.get(k_), Hang))]
             self.tell('making it cheaper', len(its), len(its))
             for i, k in enumerate(its):
                 self.tell(None, len(its) - i)
+                if told.get(k) == moves:
+                    continue
                 w0, cu0 = self.way[k], self.cu[k][0]
                 if k in self.others:
                     x0 = self.own(k)
@@ -2109,7 +2112,8 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
                         self.off(k)
                         self.set_(k, w0, cu0)
                     else:
-                        moved += 1
+                        moved, moves = moved + 1, moves + 1
+                    told[k] = moves
                     continue
                 # (the pads that hang on it with it: it moves where they find a way on to it again, and the whole is no dearer)
                 lean = [(h, self.way[h], self.cu[h][0]) for h in self.hang(k)]
@@ -2135,8 +2139,9 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
                     self.set_(k, w0, cu0)
                     for h, w_, c_ in lean:
                         self.set_(h, w_, c_)
-                    continue
-                moved += 1
+                else:
+                    moved, moves = moved + 1, moves + 1
+                told[k] = moves
             x = sum(self.way[k][0] for k in self.lanes)
             self.log(f'  ONE SEARCH again {r}: {moved} lanes moved; {self.told()}; {time.time() - self.t0:.0f} s', flush=True)
             if not moved:
