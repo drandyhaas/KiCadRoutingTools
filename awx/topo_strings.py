@@ -377,38 +377,50 @@ class Obstacles:
             return None
 
     def seg_clear(self, a, b):
-        # disc candidates from the grid, sampled along the segment
-        # (sample step 0.9 < cell 1.0, so with the 3x3 neighbourhood
-        # every cell the segment touches is covered); caps via a bbox
-        # prefilter. Exact checks on the candidates only.
-        L = math.hypot(b[0] - a[0], b[1] - a[1])
-        nsteps = max(1, int(L / 0.9))
-        cand = set()
-        for k in range(nsteps + 1):
-            t = k / nsteps
-            cand.update(self.near_discs((a[0] + t * (b[0] - a[0]),
-                                         a[1] + t * (b[1] - a[1]))))
-        for i in cand:
-            x, y, r, _n = self.discs[i]
-            if seg_pt_dist(a, b, (x, y)) < r:
-                return False
-        xlo, xhi = min(a[0], b[0]), max(a[0], b[0])
-        ylo, yhi = min(a[1], b[1]), max(a[1], b[1])
-        ccand = set()
-        for k in range(nsteps + 1):
-            t = k / nsteps
-            ccand.update(self.near_caps((a[0] + t * (b[0] - a[0]),
-                                         a[1] + t * (b[1] - a[1]))))
-        for ci in ccand:
-            c, e, r, _n = self.caps[ci]
-            if min(c[0], e[0]) - r > xhi or max(c[0], e[0]) + r < xlo \
-                    or min(c[1], e[1]) - r > yhi \
-                    or max(c[1], e[1]) + r < ylo:
-                continue
-            if seg_seg_dist(a, b, c, e) < r:
-                return False
-        return True
+        return self.in_way(a, b) is None
 
+    def in_way(self, a, b):
+        """An obstacle the segment a-b meets: its (True, place in `discs`) or (False, place in `caps`); None where it is clear"""
+        (ax, ay), dx, dy, cell = a, b[0] - a[0], b[1] - a[1], self.cell
+        L = math.hypot(dx, dy)
+        # (what lies farther off the segment's whole line than its radius is not asked)
+        far, asked = L * (1 + 1e-9) + 1e-12, set()
+        discs, caps, xd, xc = self.discs, self.caps, set(getattr(self, '_xd', ())), set(getattr(self, '_xc', ()))
+        # An item is listed in every cell its box, 0.3 wider all round, touches: where it meets the segment at some point,
+        # the sample nearest that point (less than 0.3 off) stands in one of them
+        n = int(L / 0.58) + 1
+        for k in range(n + 1):
+            c = int((ax + dx * k / n) / cell), int((ay + dy * k / n) / cell)
+            if c in asked:
+                continue
+            asked.add(c)
+            for i in self._grid.get(c, ()):
+                if i not in xd:
+                    xd.add(i)
+                    x, y, r, _n = discs[i]
+                    if abs((x - ax) * dy - (y - ay) * dx) < r * far and self.meets(a, b, (True, i)):
+                        return True, i
+            for i in self._cgrid.get(c, ()):
+                if i not in xc:
+                    xc.add(i)
+                    p, q, r, _n = caps[i]
+                    u, v = (p[0] - ax) * dy - (p[1] - ay) * dx, (q[0] - ax) * dy - (q[1] - ay) * dx
+                    if min(u, v) < r * far and max(u, v) > -r * far and self.meets(a, b, (False, i)):
+                        return False, i
+        return None
+
+    def meets(self, a, b, it):
+        """whether the segment a-b meets the obstacle `it` (in_way)"""
+        disc, i = it
+        if disc:
+            x, y, r, _n = self.discs[i]
+            return seg_pt_dist(a, b, (x, y)) < r
+        c, e, r, _n = self.caps[i]
+        if min(c[0], e[0]) - r > max(a[0], b[0]) or max(c[0], e[0]) + r < min(a[0], b[0]) \
+                or min(c[1], e[1]) - r > max(a[1], b[1]) \
+                or max(c[1], e[1]) + r < min(a[1], b[1]):
+            return False
+        return seg_seg_dist(a, b, c, e) < r
 
 
 def densify(pts, step=STEP):
@@ -424,22 +436,17 @@ def densify(pts, step=STEP):
 
 def shortcut(pts, obs):
     out = [pts[0]]
-    i = 0
+    i, last = 0, None
     while i < len(pts) - 1:
         j = len(pts) - 1
-        while j > i + 1 and not obs.seg_clear(pts[i], pts[j]):
+        while j > i + 1:
+            # (what met the chord before is asked first: it meets five of six that are not clear)
+            if last is None or not obs.meets(pts[i], pts[j], last):
+                met = obs.in_way(pts[i], pts[j])
+                if met is None:
+                    break
+                last = met
             j = (i + j) // 2 if j - i > 8 else j - 1
-        # linear fallback ensures progress
-        while j > i + 1 and not obs.seg_clear(pts[i], pts[j]):
-            j -= 1
         out.append(pts[j])
         i = j
     return out
-
-
-
-
-
-
-
-

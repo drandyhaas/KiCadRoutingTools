@@ -36,6 +36,7 @@ crossings. Deterministic and translation-invariant.
 """
 from __future__ import annotations
 
+import functools
 import math
 from typing import Tuple
 
@@ -84,69 +85,73 @@ REACH = 0.9       # per-point candidate obstacles: within this of the point
 KMAX = 16         # candidates kept per point (the nearest)
 
 
-POINTS = 1 << 12  # points worked on together: their tables half a megabyte
-                  # each and near the processor. All of a batch's at once
-                  # were 20 MB a table, each round another size, and what
-                  # is freed of such a process goes on holding (held.py):
-                  # one bus's strings held 4 GB with 0.1 in use
+class _Near:
+    """WHAT MAY PUSH EACH POINT of a batch that stands at `P`: the pairs (point `i`, obstacle) of its `free` points with their candidates
+    (_pairs: `discs`, `caps`), by point, its discs before its capsules, and what a round asks of a pair, worked out once for all the rounds
+    the lists hold; of the obstacles `O` the first `nd` are discs, capsules of no length. (As tables of KMAX places a point, most of them
+    empty, they were gathered and measured anew at every push: half of the time a bus of long lanes took to plan.) `listed(point, disc)`: its
+    discs, or capsules, in the order _candidates has them"""
 
-
-def _deepest_k(Q, T, D, C, od, oc):
-    """Per point, over its own candidates (`od`, `oc`): the deepest
-    violated obstacle -> (depth, nx, ny), depth <= 0 where none; `T` the
-    unit tangent per point, for the capsule crossing rule."""
-    some = [slice(i, i + POINTS) for i in range(0, max(1, len(Q)), POINTS)]
-    got = [_deepest_of(Q[i], T[i], D, C, od[i], oc[i]) for i in some]
-    return tuple(np.concatenate(v) for v in zip(*got)) if len(got) > 1 else got[0]
-
-
-def _deepest_of(Q, T, D, C, od, oc):
-    n = len(Q)
-    best = np.full(n, -np.inf)
-    nx = np.ones(n)
-    ny = np.zeros(n)
-    ar = np.arange(n)
-    if od.shape[1]:
-        valid = od >= 0
-        Ds = D[np.where(valid, od, 0)]                     # (n, k, 3)
-        ex = Q[:, None, 0] - Ds[:, :, 0]
-        ey = Q[:, None, 1] - Ds[:, :, 1]
-        d = np.hypot(ex, ey)
-        depth = np.where(valid, Ds[:, :, 2] - d, -np.inf)
-        j = depth.argmax(1)
-        bd = depth[ar, j]
-        dd = d[ar, j]
-        safe = np.where(dd < 1e-9, 1.0, dd)
-        ux = np.where(dd < 1e-9, 1.0, ex[ar, j] / safe)
-        uy = np.where(dd < 1e-9, 0.0, ey[ar, j] / safe)
-        m = bd > best
-        best[m], nx[m], ny[m] = bd[m], ux[m], uy[m]
-    if oc.shape[1]:
-        valid = oc >= 0
-        Cs = C[np.where(valid, oc, 0)]                     # (n, k, 5)
-        ax, ay, sx, sy, r = (Cs[:, :, i] for i in range(5))
-        L2 = sx * sx + sy * sy
+    def __init__(self, P, free, O, nd, discs, caps, listed):
+        self.P, self.listed = P, functools.cache(listed)
+        i, j, d = (np.concatenate(v) for v in zip(discs, caps))
+        k = np.argsort(i, kind='stable')
+        k = k[free[i[k]]]
+        self.i, self.j, self.d, self.disc = i[k], j[k], d[k], k < len(discs[0])
+        self.at = np.searchsorted(self.i, np.arange(len(free) + 1))
+        self.x, self.y, self.sx, self.sy, self.r = O[np.where(self.disc, self.j, nd + self.j)].T.copy()
+        L2 = self.sx * self.sx + self.sy * self.sy
         L = np.sqrt(np.where(L2 > 0, L2, 1.0))
-        px = Q[:, None, 0] - ax
-        py = Q[:, None, 1] - ay
-        t = np.clip(np.where(L2 > 1e-12, (px * sx + py * sy) / np.where(L2 > 1e-12, L2, 1.0), 0.0), 0.0, 1.0)
-        ex = px - t * sx
-        ey = py - t * sy
-        d = np.hypot(ex, ey)
-        depth = r - d
-        cross = np.abs(T[:, None, 0] * (sy / L) - T[:, None, 1] * (sx / L))
-        depth = np.where(valid & (cross <= CROSS_SIN), depth, -np.inf)
-        j = depth.argmax(1)
-        bd = depth[ar, j]
-        dd = d[ar, j]
-        safe = np.where(dd < 1e-9, 1.0, dd)
-        nax = (-sy / L)[ar, j]
-        nay = (sx / L)[ar, j]
-        ux = np.where(dd < 1e-9, nax, ex[ar, j] / safe)
-        uy = np.where(dd < 1e-9, nay, ey[ar, j] / safe)
-        m = bd > best
-        best[m], nx[m], ny[m] = bd[m], ux[m], uy[m]
-    return best, nx, ny
+        self.ux, self.uy = self.sx / L, self.sy / L
+        long = L2 > 1e-12                       # (of no length: its one point)
+        self.L2, self.tx, self.ty = np.where(long, L2, 1.0), np.where(long, self.sx, 0.0), np.where(long, self.sy, 0.0)
+        # (a hair wider than the radii: hardly one pair in fifty stands so near, and those alone are measured)
+        self.r2 = np.square(np.maximum(self.r, 0.0) * (1 + 1e-9))
+
+    def pairs_of(self, points):
+        """the places of the pairs of `points`, one point's after another's"""
+        n = self.at[points + 1] - self.at[points]
+        end = np.cumsum(n)
+        return np.repeat(self.at[points] - (end - n), n) + np.arange(end[-1])
+
+
+def _deepest(Q, S, near, k):
+    """Of the points of the pairs `k` of `near` those that stand in an obstacle, at `Q`: (the points, how deep each stands in its deepest,
+    nx, ny: the way straight out of that). `S`: the strings before any push, whose tangents tell a capsule crossed from one run along. Of two
+    equally deep, a disc before a capsule, then the first in the point's list"""
+    i, sx, sy = near.i[k], near.sx[k], near.sy[k]
+    px, py = Q[0][i] - near.x[k], Q[1][i] - near.y[k]
+    t = np.minimum(np.maximum((px * near.tx[k] + py * near.ty[k]) / near.L2[k], 0.0), 1.0)
+    ex, ey = px - t * sx, py - t * sy
+    h = (ex * ex + ey * ey < near.r2[k]).nonzero()[0]
+    k, i, ex, ey = k[h], i[h], ex[h], ey[h]
+    tx, ty = S[0][i + 1] - S[0][i - 1], S[1][i + 1] - S[1][i - 1]
+    L = np.hypot(tx, ty)
+    L[L < 1e-12] = 1.0
+    d = np.hypot(ex, ey)
+    depth = near.r[k] - d
+    h = ((np.abs(tx / L * near.uy[k] - ty / L * near.ux[k]) <= CROSS_SIN) & (depth > 0.0)).nonzero()[0]
+    k, i, d, depth = k[h], i[h], d[h], depth[h]
+    nx, ny = ex[h], ey[h]
+    on = d < 1e-9
+    if on.any():                # (on its very middle: off a disc along x, off a capsule square to it)
+        nx = np.where(on, np.where(near.disc[k], 1.0, -near.uy[k]), nx)
+        ny = np.where(on, np.where(near.disc[k], 0.0, near.ux[k]), ny)
+        d[on] = 1.0
+    nx, ny = nx / d, ny / d
+    if (i[1:] == i[:-1]).any():
+        o = np.lexsort((-depth, i))             # (the pairs' own order where two are equal)
+        first = np.flatnonzero(np.diff(i[o], prepend=-1))
+        for f in np.flatnonzero(np.diff(depth[o]) == 0):
+            top = np.searchsorted(first, f, 'right') - 1
+            a, b = o[first[top]], o[f + 1]
+            if i[a] == i[b] and depth[a] == depth[b] and near.disc[k[a]] == near.disc[k[b]] and (nx[a], ny[a]) != (nx[b], ny[b]):
+                listed = near.listed(int(i[a]), near.disc[k[a]])
+                if listed.index(near.j[k[b]]) < listed.index(near.j[k[a]]):
+                    o[first[top]], o[f + 1] = b, a
+        o = o[first]
+        i, depth, nx, ny = i[o], depth[o], nx[o], ny[o]
+    return i, depth, nx, ny
 
 
 def _simplify(P, tol=2e-4):
@@ -187,12 +192,9 @@ def _resample(P, obs, step):
     return np.array(ts.densify(ts.shortcut([tuple(p) for p in _simplify(P)], obs), step), dtype=float)
 
 
-# _hausdorff used to build the full |A| x |B| distance matrix in one numpy
-# expression. On a probe board with an OPEN net's ends a string diverged to
-# tens of thousands of points, and that one line asked for 26 GB (measured
+# (_still) the points of two strings asked of each other at once, at most: on a probe board with an OPEN net's ends a
+# string diverged to tens of thousands of points, and the whole |A| x |B| table of one asked for 26 GB (measured
 # 2026-09-18: a braid.py at 26 GB, all in swap, while `ps rss` read 0.1 GB).
-# The directed distances are computed in row blocks of at most HD_CELLS
-# cells, so the working set is bounded whatever the strings do.
 HD_CELLS = 2_000_000
 # ...and a string that has grown past MAX_STRING_PTS points is a relaxation
 # that has DIVERGED (a taut string between two ends on this board is a few
@@ -201,151 +203,155 @@ HD_CELLS = 2_000_000
 MAX_STRING_PTS = 5_000       # a lane between two arrays is a few hundred points at STEP; 27,715 was the runaway
 
 
-def _hausdorff(A, B):
-    def directed(X, Y):
-        rows = max(1, HD_CELLS // max(1, len(Y)))
-        best = 0.0
-        for i in range(0, len(X), rows):
-            d = np.hypot(X[i:i + rows, None, 0] - Y[None, :, 0], X[i:i + rows, None, 1] - Y[None, :, 1])
-            best = max(best, float(d.min(1).max()))
-        return best
-    return max(directed(A, B), directed(B, A))
+def _still(A, B, tol):
+    """whether each of the two strings' points stands within `tol` of a point of the other: their Hausdorff distance under it. A point
+    is asked of those at about its own place along the other string first, and of all of them only where none of those is near"""
+    def near(X, Y):
+        at = np.rint(np.arange(len(X)) * ((len(Y) - 1) / max(1, len(X) - 1))).astype(int)
+        k = np.clip(at[:, None] + np.arange(-8, 9), 0, len(Y) - 1)
+        left = np.flatnonzero(~(np.hypot(X[:, None, 0] - Y[k, 0], X[:, None, 1] - Y[k, 1]) < tol).any(1))
+        rows = 1
+        while len(left):
+            some, left = left[:rows], left[rows:]
+            if not (np.hypot(X[some, None, 0] - Y[None, :, 0], X[some, None, 1] - Y[None, :, 1]) < tol).any(1).all():
+                return False
+            rows = min(2 * rows, max(1, HD_CELLS // len(Y)))
+        return True
+    return near(A, B) and near(B, A)
 
 
 BLOCK = 25        # rounds between shortcut-and-densify resamples, as before
 
 
-RUN = 256         # (_batch_candidates) points measured together: a run of the points' array, neighbours on a string
+RUN = 32          # (_pairs) points asked together: a run of the points' array, neighbours on a string
+POINTS = 128 * RUN  # ...and the most whose arrays are made at once: all of a batch's were megabytes each, every time another size, and what
+                  # is freed of such a process goes on holding (held.py): one bus's strings held 4 GB with 0.1 in use
 
 
-def _near_table(P, own, onet, lo, hi, dist):
-    """the (points, obstacles) table of `dist` where it is within REACH and the obstacle another net's, inf elsewhere
-    -- measured only for the obstacles whose reach (`lo`, `hi`: its box, REACH and its radius round it) meets a RUN
-    of points' box: a point within REACH of an obstacle stands in that box, so every other entry is past REACH, as
-    the whole table had it. `dist(rows, cols)`: the distances of the points `rows` (a slice) to the obstacles `cols`"""
-    m, n = len(P), len(onet)
-    out = np.full((m, n), np.inf)
-    for r0 in range(0, m, RUN):
-        rows = slice(r0, min(m, r0 + RUN))
-        Q = P[rows]
-        cols = np.flatnonzero((lo[:, 0] <= Q[:, 0].max()) & (hi[:, 0] >= Q[:, 0].min())
-                              & (lo[:, 1] <= Q[:, 1].max()) & (hi[:, 1] >= Q[:, 1].min()))
-        if len(cols):
-            d = dist(rows, cols)
-            out[rows, cols] = np.where((d <= REACH) & (onet[None, cols] != own[rows, None]), d, np.inf)
-    return out
+def _off(P, i, O, j):
+    """the way (dx, dy) to each point P[i] from the obstacle O[j]'s middle line, and the obstacle's radius (x, y, sx, sy, r: a capsule, a disc
+    one of no length)"""
+    ax, ay, sx, sy, r = (O[:, k][j] for k in range(5))
+    L2 = sx * sx + sy * sy
+    L2 = np.where(L2 > 1e-12, L2, 1.0)
+    px, py = P[i, 0] - ax, P[i, 1] - ay
+    t = np.minimum(np.maximum((px * sx + py * sy) / L2, 0.0), 1.0)
+    return px - t * sx, py - t * sy, r
 
 
-def _batch_candidates(P, own, D, C, dnet, cnet):
+def _nearest(n, j, t):
+    """of the `n` obstacles, of which the `j` are `t` off and none other near, the KMAX nearest as _candidates has them: a tie between two goes
+    by where they stand in the table's row"""
+    row = np.full(n, np.inf)
+    row[j] = t
+    return np.argpartition(row, KMAX - 1)[:KMAX]
+
+
+def _candidates(P, own, O, onet):
     """Per point, the nearest obstacles within REACH that are not the
-    point's own net, as padded (M, KMAX) index arrays (-1 = none). A few
-    RUNs of points at a time: the table of all points with all obstacles
-    was over a gigabyte."""
-    some = RUN * max(1, (1 << 20) // (RUN * max(1, len(D), len(C))))
-    got = [_candidates(P[i:i + some], own[i:i + some], D, C, dnet, cnet) for i in range(0, max(1, len(P)), some)]
-    return tuple(np.concatenate(v) for v in zip(*got)) if len(got) > 1 else got[0]
+    point's own net, as a padded (M, KMAX) index array (-1 = none)"""
+    m, n = len(P), len(O)
+    dx, dy, r = _off(P, np.repeat(np.arange(m), n), O, np.tile(np.arange(n), m))
+    t = (np.hypot(dx, dy) - r).reshape(m, n)
+    t = np.where((t <= REACH) & (onet[None] != own[:, None]), t, np.inf)
+    o = np.argpartition(t, KMAX - 1, axis=1)[:, :KMAX] if n > KMAX else np.argsort(t, axis=1)
+    return np.where(np.take_along_axis(t, o, 1) < np.inf, o, -1)
 
 
-def _candidates(P, own, D, C, dnet, cnet):
-    m = len(P)
-    pad = REACH + 1e-6          # (an obstacle's box a hair wider than its reach: the table's own test decides)
-    if len(D):
-        rr = (D[:, 2] + pad)[:, None]
-        dd = _near_table(P, own, dnet, D[:, :2] - rr, D[:, :2] + rr, lambda rows, cols: np.hypot(
-            P[rows, None, 0] - D[None, cols, 0], P[rows, None, 1] - D[None, cols, 1]) - D[None, cols, 2])
-        k = min(KMAX, dd.shape[1])
-        od = np.argpartition(dd, k - 1, axis=1)[:, :k] if dd.shape[1] > k else np.argsort(dd, axis=1)
-        vd = np.take_along_axis(dd, od, 1) < np.inf
-        od = np.where(vd, od, -1)
-    else:
-        od = np.full((m, 0), -1)
-    if len(C):
-        ax, ay, sx, sy, r = C.T
-        L2 = np.where(sx * sx + sy * sy > 1e-12, sx * sx + sy * sy, 1.0)
-
-        def seg_dist(rows, cols):
-            px = P[rows, None, 0] - ax[None, cols]
-            py = P[rows, None, 1] - ay[None, cols]
-            t = np.clip((px * sx[None, cols] + py * sy[None, cols]) / L2[None, cols], 0.0, 1.0)
-            return np.hypot(px - t * sx[None, cols], py - t * sy[None, cols]) - r[None, cols]
-        rr = (r + pad)[:, None]
-        ends = np.stack([np.stack([ax, ay], 1), np.stack([ax + sx, ay + sy], 1)])
-        dc = _near_table(P, own, cnet, ends.min(0) - rr, ends.max(0) + rr, seg_dist)
-        k = min(KMAX, dc.shape[1])
-        oc = np.argpartition(dc, k - 1, axis=1)[:, :k] if dc.shape[1] > k else np.argsort(dc, axis=1)
-        vc = np.take_along_axis(dc, oc, 1) < np.inf
-        oc = np.where(vc, oc, -1)
-    else:
-        oc = np.full((m, 0), -1)
-    return od, oc
+def _pairs(P, own, O, onet):
+    """_candidates as pairs (points, obstacles, how far the point stands off the obstacle), by point and then by obstacle. A point within REACH
+    of an obstacle stands in the obstacle's box grown by it: only the obstacles whose grown box meets a RUN of points' are asked of its points,
+    and of a point with more than KMAX its nearest KMAX are taken"""
+    ends = np.stack([O[:, :2], O[:, :2] + O[:, 2:4]])
+    grown = (O[:, 4] + REACH + 1e-6)[:, None]          # (a hair wider: the distance decides)
+    lo, hi = (ends.min(0) - grown).T, (ends.max(0) + grown).T
+    out = []
+    for a in range(0, len(P), POINTS):
+        first = np.arange(a, min(len(P), a + POINTS), RUN)
+        low, high = (f.reduceat(P[a:a + POINTS], first - a).T[:, :, None] for f in (np.minimum, np.maximum))
+        run, j = np.nonzero((lo[0] <= high[0]) & (hi[0] >= low[0]) & (lo[1] <= high[1]) & (hi[1] >= low[1]))
+        i, j = (first[run][:, None] + np.arange(RUN)).ravel(), np.repeat(j, RUN)
+        ok = i < len(P)                                 # (the last run is shorter)
+        i, j = i[ok], j[ok]
+        dx, dy, r = _off(P, i, O, j)
+        ok = np.flatnonzero((dx * dx + dy * dy <= np.square((r + REACH) * (1 + 1e-9))) & (onet[j] != own[i]))
+        i, j, d = i[ok], j[ok], np.hypot(dx[ok], dy[ok]) - r[ok]
+        ok = np.flatnonzero(d <= REACH)
+        ok = ok[np.argsort(i[ok] * len(O) + j[ok], kind='stable')]
+        i, j, d = i[ok], j[ok], d[ok]
+        full = np.flatnonzero((np.bincount(i, minlength=1) > KMAX)[i])
+        if len(full):               # (of these points the nearest KMAX)
+            o = full[np.lexsort((d[full], i[full]))]
+            at = np.flatnonzero(np.diff(i[o], prepend=-1))
+            n = np.diff(at, append=len(o))
+            keep = np.ones(len(i), bool)
+            keep[o[np.arange(len(o)) - np.repeat(at, n) >= KMAX]] = False
+            for k in np.flatnonzero(d[o[at + KMAX - 1]] == d[o[at + KMAX]]):        # (two as near, one in and one not)
+                mine = o[at[k]:at[k] + n[k]]
+                keep[mine] = np.isin(j[mine], _nearest(len(O), j[mine], d[mine]))
+            i, j, d = i[keep], j[keep], d[keep]
+        out.append((i, j, d))
+    return tuple(np.concatenate(v) for v in zip(*out))
 
 
 class _Batch:
-    """Every active string's points in one array."""
+    """Every active string's points in one array (rows x, y)."""
 
     def __init__(self, polys, ends, nids):
-        self.polys = [np.asarray(p, dtype=float) for p in polys]
-        self.ends = ends
-        self.nids = nids
-        self._pack()
-
-    def _pack(self):
-        lens = [len(p) for p in self.polys]
+        lens = [len(p) for p in polys]
         self.off = np.concatenate([[0], np.cumsum(lens)])
-        self.P = np.concatenate(self.polys) if lens else np.zeros((0, 2))
-        m = len(self.P)
-        self.sid = np.repeat(np.arange(len(lens)), lens)
-        self.own = np.array([self.nids[s] for s in self.sid], dtype=int) if m else np.zeros(0, dtype=int)
-        idx = np.arange(m)
-        first = self.off[self.sid]
-        last = self.off[self.sid + 1] - 1
-        self.prev = np.maximum(idx - 1, first)
-        self.next = np.minimum(idx + 1, last)
-        free = (idx != first) & (idx != last)
-        e0 = np.array([self.ends[s][0] for s in self.sid]).reshape(-1, 2) if m else np.zeros((0, 2))
-        e1 = np.array([self.ends[s][1] for s in self.sid]).reshape(-1, 2) if m else np.zeros((0, 2))
-        d0 = np.hypot(self.P[:, 0] - e0[:, 0], self.P[:, 1] - e0[:, 1])
-        d1 = np.hypot(self.P[:, 0] - e1[:, 0], self.P[:, 1] - e1[:, 1])
-        self.free = free & (d0 >= FREEZE) & (d1 >= FREEZE)
+        self.P = np.concatenate([np.asarray(p, dtype=float) for p in polys]).T.copy()
+        self.own = np.repeat(np.array(nids, dtype=int), lens)
+        self.free = np.ones(self.off[-1], dtype=bool)
+        self.free[self.off[:-1]] = self.free[self.off[1:] - 1] = False
+        for x, y in np.array(ends, dtype=float).transpose(1, 2, 0):         # (the strings' first ends, then their last)
+            self.free &= np.hypot(self.P[0] - np.repeat(x, lens), self.P[1] - np.repeat(y, lens)) >= FREEZE
+
+    def near(self, D, C, dnet, cnet):
+        """what may push its points free to move, where they stand (_Near)"""
+        P, own, D = self.P.T, self.own, np.column_stack([D[:, :2], np.zeros((len(D), 2)), D[:, 2]])
+        return _Near(self.P, self.free, np.concatenate([D, C]), len(D), _pairs(P, own, D, dnet), _pairs(P, own, C, cnet),
+                     lambda i, disc: _candidates(P[i:i + 1], own[i:i + 1], *((D, dnet) if disc else (C, cnet)))[0].tolist())
 
     def split(self):
-        return [self.P[self.off[s]:self.off[s + 1]] for s in range(len(self.polys))]
+        return [self.P[:, self.off[s]:self.off[s + 1]].T for s in range(len(self.off) - 1)]
 
 
-def _tangents_b(P, prev, nxt):
-    T = P[nxt] - P[prev]
-    L = np.hypot(T[:, 0], T[:, 1])
-    L = np.where(L < 1e-12, 1.0, L)
-    return T / L[:, None]
-
-
-def _round_b(B, D, C, od, oc):
-    """One Jacobi round with the trust region, then the projection, over
-    the whole batch. Returns the per-point displacement."""
-    P = B.P
-    Q = 0.5 * P + 0.25 * (P[B.prev] + P[B.next])
-    dx = Q[:, 0] - P[:, 0]
-    dy = Q[:, 1] - P[:, 1]
-    mag = np.hypot(dx, dy)
-    sc = np.where(mag > CAP, CAP / np.where(mag > 0, mag, 1.0), 1.0)
-    Q = P + np.stack([dx * sc, dy * sc], 1)
-    Q[~B.free] = P[~B.free]
-    T = _tangents_b(Q, B.prev, B.next)
-    idx = np.nonzero(B.free)[0]
+def _push(Q, near):
+    """the points `Q` pushed, in place, out of what they stand in (`near`), PUSHES times at most where they come to stand in another"""
+    S, (dx, dy) = Q.copy(), Q - near.P
+    # (a point stands in no obstacle it was farther off, where the lists were made, than it has moved since)
+    k = (near.d < np.sqrt(dx * dx + dy * dy)[near.i] + 1e-9).nonzero()[0]
     for _k in range(PUSHES):
-        if not len(idx):
+        some, depth, nx, ny = _deepest(Q, S, near, k)
+        if not len(some):
             break
-        depth, ux, uy = _deepest_k(Q[idx], T[idx], D, C, od[idx], oc[idx])
-        v = depth > 0.0
-        if not v.any():
-            break
-        sub = idx[v]
-        Q[sub, 0] += ux[v] * (depth[v] + OUT)
-        Q[sub, 1] += uy[v] * (depth[v] + OUT)
-        idx = sub
-    moved = np.hypot(Q[:, 0] - P[:, 0], Q[:, 1] - P[:, 1])
+        Q[0][some] += nx * (depth + OUT)
+        Q[1][some] += ny * (depth + OUT)
+        k = near.pairs_of(some)
+
+
+def _round_b(B, near):
+    """One Jacobi round with the trust region, then the projection, over
+    the whole batch. Returns what each point moved by, rows dx, dy."""
+    P = B.P
+    d = 0.5 * P[:, 1:-1] + 0.25 * (P[:, :-2] + P[:, 2:]) - P[:, 1:-1]
+    far = (d[0] * d[0] + d[1] * d[1] > (CAP * (1 - 1e-9)) ** 2).nonzero()[0]
+    if len(far):
+        mag = np.hypot(d[0][far], d[1][far])
+        d[:, far] *= np.where(mag > CAP, CAP / mag, 1.0)
+    Q = P.copy()
+    np.add(P[:, 1:-1], d, out=Q[:, 1:-1], where=B.free[1:-1])
+    _push(Q, near)
     B.P = Q
-    return moved
+    return Q - P
+
+
+def _longest(d):
+    """the length of the longest of `d` (rows dx, dy): only those whose squares say they may be it are measured"""
+    s = d[0] * d[0] + d[1] * d[1]
+    k = s >= s.max() * (1 - 1e-9)
+    return np.hypot(d[0][k], d[1][k]).max()
 
 
 def _chord(end, step):
@@ -370,17 +376,14 @@ def _level_many(polys, ends, nids, obss, D, C, dnet, cnet, rounds, tol_h, step, 
     diverged_ = set()
     while active:
         B = _Batch([cur[s] for s in active], [ends[s] for s in active], [nids[s] for s in active])
-        od, oc = _batch_candidates(B.P, B.own, D, C, dnet, cnet)
-        anchor = B.P.copy()
-        still = np.ones(len(B.P), dtype=bool)
+        near, anchor = B.near(D, C, dnet, cnet), B.P
         for _it in range(BLOCK):
-            moved = _round_b(B, D, C, od, oc)
+            moved = _round_b(B, near)
             for k, s in enumerate(active):
                 used[s] += 1
-            if np.hypot(B.P[:, 0] - anchor[:, 0], B.P[:, 1] - anchor[:, 1]).max() > 0.5:
-                od, oc = _batch_candidates(B.P, B.own, D, C, dnet, cnet)
-                anchor = B.P.copy()
-            if moved.max() < 1e-6:
+            if _longest(B.P - anchor) > 0.5:
+                near, anchor = B.near(D, C, dnet, cnet), B.P
+            if _longest(moved) < 1e-6:
                 break      # nothing touched anything: straight, and done
         parts = B.split()
         nxt_active = []
@@ -397,8 +400,8 @@ def _level_many(polys, ends, nids, obss, D, C, dnet, cnet, rounds, tol_h, step, 
                 R = _chord(ends[s], step)
                 diverged_.add(s)
             settled = diverged \
-                or (prev[s] is not None and len(prev[s]) and _hausdorff(R, prev[s]) < tol_h) \
-                or (used[s] >= rounds) or (moved[B.off[k]:B.off[k + 1]].max() < 1e-6)
+                or (prev[s] is not None and len(prev[s]) and _still(R, prev[s], tol_h)) \
+                or (used[s] >= rounds) or (_longest(moved[:, B.off[k]:B.off[k + 1]]) < 1e-6)
             prev[s] = R
             cur[s] = R
             if settled:
@@ -480,22 +483,8 @@ def relax_many(items, rounds: int = 400, start=None):
             continue
         R = _resample(P, obss[s], STEP)
         B = _Batch([R], [ends[s]], [nids[s]])
-        od, oc = _batch_candidates(B.P, B.own, D, C, dnet, cnet)
-        B.P = B.P.copy()
-        T = _tangents_b(B.P, B.prev, B.next)
-        idx = np.nonzero(B.free)[0]
-        for _k in range(PUSHES):
-            if not len(idx):
-                break
-            depth, ux, uy = _deepest_k(B.P[idx], T[idx], D, C, od[idx], oc[idx])
-            v = depth > 0.0
-            if not v.any():
-                break
-            sub = idx[v]
-            B.P[sub, 0] += ux[v] * (depth[v] + OUT)
-            B.P[sub, 1] += uy[v] * (depth[v] + OUT)
-            idx = sub
-        out.append(([tuple(map(float, q)) for q in B.P], u1[s] + u2[s]))
+        _push(B.P, B.near(D, C, dnet, cnet))
+        out.append((list(zip(*B.P.tolist())), u1[s] + u2[s]))
     return out
 
 

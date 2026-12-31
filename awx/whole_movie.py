@@ -503,7 +503,7 @@ def _trace_geo(round_dir, solve_path, flips, gref, out):
                 if k <= 4 or k & (k - 1) == 0 or k % 25 == 0:
                     names, B = [t_[0] for t_ in tp.f_locals['todo']], L['B']
                     relax.append([float(L['step']), k, {names[s_]: [[round(float(x), 4), round(float(y), 4)] for x, y in
-                                                                    simplify(B.P[B.off[i]:B.off[i + 1]], 0.002)]
+                                                                    simplify(B.P[:, B.off[i]:B.off[i + 1]].T, 0.002)]
                                                         for i, s_ in enumerate(L['active'])}])
             return
         if not co.co_filename.endswith('whole_geo.py'):
