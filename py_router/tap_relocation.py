@@ -44,7 +44,7 @@ import math
 import env_knobs
 from typing import List, Optional, Set, Tuple
 
-from kicad_parser import PCBData, Segment, Via, is_immutable_copper
+from kicad_parser import PCBData, Segment, Via, is_immutable_copper, stands_as_drawn
 from pcb_modification import bump_copper_epoch
 from routing_config import GridRouteConfig
 
@@ -109,7 +109,7 @@ def find_relocation_candidate(pcb_data: PCBData, config: GridRouteConfig,
         if is_immutable_copper(v):
             continue    # locked or sense-held copper never moves (#1261, #1279)
         d = math.hypot(v.x - ex, v.y - ey)
-        if d < best_d and not any(is_immutable_copper(s)
+        if d < best_d and not any(stands_as_drawn(s)
                                   for s in _attached_stub(pcb_data, v)):
             best, best_d = v, d
     return best

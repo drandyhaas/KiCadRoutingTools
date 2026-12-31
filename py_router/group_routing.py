@@ -138,55 +138,6 @@ def describe_scope(pcb_data, refs, scope: str, final: Optional[int] = None) -> s
 
 # --- undo -------------------------------------------------------------------
 
-def _remove_arc_tracks(content: str, net_ids, net_names) -> Tuple[str, int]:
-    """Delete `(arc ...)` TRACK blocks belonging to the given nets.
-
-    The router never emits arcs, but KiCad routes rounded corners as them and
-    hand-routed boards are full of them. The parser linearizes each arc into
-    Segments (kicad_parser ~:2829), so they show up in `pcb_data.segments` and an
-    undo counts them -- but the text writer only deletes `(segment ...)` blocks,
-    so without this an "unrouted" net keeps its arcs and the tally silently
-    disagrees with the file.
-
-    Matched with the parser's OWN field pattern, so this can only ever delete
-    something the parser classified as an arc track: a polygon's `(pts (arc
-    (start)(mid)(end)))` entry carries no width/layer/net and cannot match.
-    LOCKED arcs are left alone -- #521 gives locked copper no override.
-    """
-    import re
-
-    from kicad_parser import find_matching_paren
-
-    ids = {str(i) for i in net_ids}
-    names = {n for n in net_names if n}
-    fields = (r'\(arc\s+\(start\s+[\d.-]+\s+[\d.-]+\)\s+'
-              r'\(mid\s+[\d.-]+\s+[\d.-]+\)\s+'
-              r'\(end\s+[\d.-]+\s+[\d.-]+\)\s+'
-              r'\(width\s+[\d.-]+\)\s+(?:\(locked\s+yes\)\s+)?'
-              r'\(layer\s+"[^"]+"\)\s+(?:\(locked\s+yes\)\s+)?'
-              r'\(net\s+(\d+|"[^"]*")\)')
-    cuts, uuids = [], set()
-    for m in re.finditer(fields, content, re.DOTALL):
-        tok = m.group(1)
-        hit = (tok in ids) if tok.isdigit() else (tok.strip('"') in names)
-        if not hit:
-            continue
-        end = find_matching_paren(content, m.start())
-        if end <= m.start():
-            continue
-        block = content[m.start():end]
-        if '(locked yes)' in block:
-            continue
-        cuts.append((m.start(), end))
-        u = re.search(r'\(uuid\s+"([^"]+)"\)', block)
-        if u:
-            # The linearized Segments inherit the arc's uuid, so the caller can
-            # tell "left behind" from "removed as an arc" exactly.
-            uuids.add(u.group(1))
-    for a, b in reversed(cuts):        # right-to-left keeps earlier offsets valid
-        content = content[:a] + content[b:]
-    return content, len(cuts), uuids
-
 def unroute_nets(content: str, pcb_data, net_names, input_file=None
                  ) -> Tuple[str, Dict[str, object]]:
     """Remove every segment and via of `net_names` from a board's TEXT.
@@ -211,11 +162,11 @@ def unroute_nets(content: str, pcb_data, net_names, input_file=None
       * ZONE pours (reported as `zones_left`). A filled plane IS copper on the
         net, so a net with a surviving pour is not back to "no copper". Deleting
         a pour is a plane decision, not an undo, so this reports and leaves it.
-      * `(arc ...)` tracks and copper GRAPHICS (reported as `unmatched`). Both
-        land in `pcb_data.segments` -- the parser linearizes arcs -- but the text
-        writer only matches `(segment ...)` blocks; kicad_parser's own field doc
-        says of graphics "writers cannot strip it (there is no (segment) block to
-        match)". Counted and surfaced rather than silently left behind.
+      * copper GRAPHICS (reported as `unmatched`). They land in
+        `pcb_data.segments`, but the text writer matches tracks and arc tracks
+        alone; kicad_parser's own field doc says of graphics "writers cannot
+        strip it (there is no (segment) block to match)". Counted and surfaced
+        rather than silently left behind.
     A board that had swaps applied is not returned to its prior state by this;
     it is returned to "these nets carry no copper", minus the caveats above.
 
@@ -245,16 +196,13 @@ def unroute_nets(content: str, pcb_data, net_names, input_file=None
     unmatched: List = []
     if segs:
         # unmatched_out is the escape hatch every other caller of this helper
-        # uses. Without it an (arc) track or a copper graphic -- both present in
-        # pcb_data.segments, neither expressible as a (segment) block -- is left
-        # in the file while the undo reports success.
+        # uses. Without it a copper graphic -- present in pcb_data.segments, not
+        # expressible as a (segment) or (arc) block -- is left in the file while
+        # the undo reports success.
         content, removed_segs = remove_segments_from_content(
             content, segs, n2n, unmatched_out=unmatched)
-    # Arc tracks have no (segment) block, so the call above cannot touch them.
-    content, removed_arcs, arc_uuids = _remove_arc_tracks(content, ids, targets)
-    # Anything unmatched that came from an arc we just deleted is NOT left
-    # behind; what remains is genuinely still in the file.
-    unmatched = [s for s in unmatched if getattr(s, 'uuid', None) not in arc_uuids]
+    # (the chords of an arc track are counted one by one among the segments)
+    removed_arcs = len({s.arc for s in segs if s.arc} - {s.arc for s in unmatched if s.arc})
     if vias:
         content, removed_vias = _remove_vias_at_positions(
             content, [(v.x, v.y) for v in vias],
@@ -276,10 +224,9 @@ def unroute_nets(content: str, pcb_data, net_names, input_file=None
         'protected_overridden': sorted(
             n for n in targets if prot.get(n) and not never_lifts(prot[n])),
         'arcs_removed': removed_arcs,
-        # Copper still in the file that no (segment) deletion could express.
-        # Arcs are handled above, so what remains here is net-tagged copper
-        # GRAPHICS -- user artwork, which an "undo routing" has no business
-        # deleting, so it is reported instead.
+        # Copper still in the file that no track deletion could express:
+        # net-tagged copper GRAPHICS -- user artwork, which an "undo routing"
+        # has no business deleting, so it is reported instead.
         'unmatched': len(unmatched),
         'unmatched_nets': sorted({n2n.get(s.net_id) for s in unmatched
                                   if n2n.get(s.net_id)}),

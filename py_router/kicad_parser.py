@@ -980,6 +980,15 @@ def is_immutable_copper(item) -> bool:
     return bool(getattr(item, 'locked', False) or getattr(item, 'held_by', ''))
 
 
+def stands_as_drawn(item) -> bool:
+    """True for a track or via no pass may move, rewrite or take out BY
+    ITSELF: immutable copper, and a chord of an arc track (Segment.arc). The
+    chords are how the parser hands ONE item of the board over, and nothing
+    here draws an arc anew: it stays as it was drawn, or goes whole, with its
+    net, where the net is ripped."""
+    return is_immutable_copper(item) or bool(getattr(item, 'arc', 0))
+
+
 @dataclass
 class Zone:
     """Represents a filled zone (power plane)."""

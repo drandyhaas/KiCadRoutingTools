@@ -2417,7 +2417,8 @@ def _late_stacked_dedup162(pcb_data, output_file, return_results, results_data,
             keeper = max(members, key=lambda s: (round(s.width, 4),
                                                  id(s) in is_input))
             for s in members:
-                if s is keeper or (keep_input_copper and id(s) in is_input):
+                # (a chord of an arc never leaves by itself)
+                if s is keeper or s.arc or (keep_input_copper and id(s) in is_input):
                     continue
                 removed.append(s)
                 nets.add(nid)
@@ -2465,7 +2466,7 @@ def _late_stacked_dedup162(pcb_data, output_file, return_results, results_data,
 
         for (nid, layer), segs in by_nl.items():
             for s in segs:
-                if id(s) in done or is_immutable_copper(s) \
+                if id(s) in done or is_immutable_copper(s) or s.arc \
                         or (keep_input_copper and id(s) in is_input):
                     continue
                 ln = _length(s)
@@ -13619,11 +13620,9 @@ For differential pair routing, use route_diff.py:
             _content = _f.read()
         _content, _rep = unroute_nets(_content, pcb_data, net_names,
                                       args.input_file)
-        # Report arcs separately: `segments_found` counts each arc's LINEARIZED
-        # pieces (the parser expands one (arc) into many Segments), so a bare
-        # removed/found ratio reads like a failure on an arc-routed board even
-        # when every arc was deleted.
-        _arcs = (f", {_rep['arcs_removed']} arc track(s)"
+        # The counts hold each arc's LINEARIZED pieces (the parser expands one
+        # (arc) into many Segments), so the arcs behind them are named.
+        _arcs = (f", {_rep['arcs_removed']} arc track(s) among them,"
                  if _rep.get('arcs_removed') else "")
         print(f"Undo: {_rep['segments_removed']}/{_rep['segments_found']} "
               f"segment(s){_arcs} and {_rep['vias_removed']}/{_rep['vias_found']} "
@@ -13639,11 +13638,11 @@ For differential pair routing, use route_diff.py:
             print(f"  protected nets removed by exact-name targeting: "
                   f"{', '.join(_rep['protected_overridden'][:8])}")
         if _rep['unmatched']:
-            # (arc) tracks and copper graphics: in pcb_data.segments, but not
-            # expressible as a (segment) deletion. Never report this as success.
+            # copper graphics: in pcb_data.segments, but not expressible as
+            # a track deletion. Never report this as success.
             print(f"  WARNING: {_rep['unmatched']} piece(s) of copper could NOT "
-                  f"be removed -- (arc) tracks or copper graphics have no "
-                  f"(segment) block to delete. Nets still carrying copper: "
+                  f"be removed -- copper graphics have no track block to "
+                  f"delete. Nets still carrying copper: "
                   f"{', '.join(_rep['unmatched_nets'][:8])}. Remove them in "
                   f"KiCad, or these nets are NOT fully unrouted.")
         if _rep['zones_left']:

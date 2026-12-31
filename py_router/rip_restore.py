@@ -324,7 +324,8 @@ def _stub_subset(pcb_data: PCBData, net_id: int, segments, vias,
     stub_segs = []
     ends = set()
     for s in segments:
-        if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) > max_len_mm:
+        # (nor the first chord of an arc: one item of the board, back whole or not)
+        if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) > max_len_mm or getattr(s, 'arc', 0):
             continue
         for (px, py) in pad_pts:
             if (abs(s.start_x - px) < 1e-3 and abs(s.start_y - py) < 1e-3):

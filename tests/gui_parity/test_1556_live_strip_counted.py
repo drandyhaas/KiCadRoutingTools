@@ -28,6 +28,9 @@ Checks, on a real pcbnew board:
   6. Vias go through gui_utils.remove_listed_vias, counted and
      lock-keyed as remove_vias_from_content: a listed unlocked via leaves the
      locked one at its position, and one listing removes one of two vias.
+  7. An arc track goes when every chord the parser made of it is listed, as
+     the file's strip takes it (kicad_writer.whole_arcs): with one chord
+     missing it stays, and so does a locked arc under an unlocked listing.
 """
 import ast
 import glob
@@ -142,6 +145,29 @@ def main():
     gone = remove_listed_vias(b, pcbnew, [via(n)])
     check("one listing removes one of two vias", gone == 1 and via_locks(b) == [False],
           f"removed {gone}, left {via_locks(b)}")
+
+    print("7. an arc track: whole or not at all")
+    from kicad_parser import _arc_to_segments
+    from dataclasses import replace
+    for locked, short, want in ((False, 0, 2), (False, 1, 1), (True, 0, 1)):
+        b, n = board_with([(10, 10, 12, 10, 0.1, F)])
+        a = pcbnew.PCB_ARC(b)
+        ends = [(12.0, 10.0), (13.4142136, 10.5857864), (14.0, 12.0)]
+        for put, (x, y) in zip((a.SetStart, a.SetMid, a.SetEnd), ends):
+            put(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
+        a.SetWidth(pcbnew.FromMM(0.1))
+        a.SetLayer(F)
+        a.SetNetCode(n)
+        a.SetLocked(locked)
+        b.Add(a)
+        on = [tuple(map(pcbnew.ToMM, p)) for p in (a.GetStart(), a.GetMid(), a.GetEnd())]
+        chords = [replace(seg(n, 0.1), start_x=p[0], start_y=p[1], end_x=q[0], end_y=q[1], arc=1)
+                  for p, q in _arc_to_segments(*on)]
+        gone = remove_listed_segments(b, pcbnew, [seg(n, 0.1)] + chords[short:])
+        left = [t.GetClass() for t in b.GetTracks()]
+        check(f"{len(chords) - short} of its {len(chords)} chords listed{', the arc locked' if locked else ''}: "
+              + ("it goes" if want == 2 else "it stays"),
+              gone == want and left == ([] if want == 2 else ['PCB_ARC']), f"removed {gone}, left {left}")
 
     print("4. every live strip site calls the helper")
     plug = os.path.join(REPO, 'kicad_routing_plugin')

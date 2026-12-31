@@ -188,10 +188,15 @@ def _end(x, y):
 
 def _stub(pcb, seed, tracks, gone_vias):
     """The tracks of the run from `seed` out to the first node at either end:
-    what the via or track on a pad leaves dangling once it goes."""
+    what the via or track on a pad leaves dangling once it goes. An arc is one
+    track (Segment.arc): with one chord of it goes the whole of it."""
     run, stack = {id(seed): seed}, [seed]
     while stack:
         s = stack.pop()
+        for t in tracks if getattr(s, 'arc', 0) else ():
+            if t.arc == s.arc and id(t) not in run:
+                run[id(t)] = t
+                stack.append(t)
         for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
             here = [t for t in tracks if t.layer == s.layer and id(t) != id(s)
                     and _end(x, y) in (_end(t.start_x, t.start_y),

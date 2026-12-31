@@ -83,11 +83,13 @@ def remove_listed_segments(board, pcbnew, segments) -> int:
     of endpoint keys removed EVERY member of a same-span stack, the keeper
     too, and matched across layers. The lock is in the key as in
     remove_segments_from_content: an unlocked target never takes the locked
-    original stacked under it. Returns the number removed."""
+    original stacked under it. An ARC track goes when every chord the parser
+    made of it is listed (kicad_writer.whole_arcs), as in the file. Returns the
+    number of items removed."""
     if not segments:
         return 0
-    from kicad_parser import POSITION_DECIMALS as D, pcbnew_copper_layer_names
-    from kicad_writer import match_stack_members
+    from kicad_parser import POSITION_DECIMALS as D, _arc_to_segments, pcbnew_copper_layer_names
+    from kicad_writer import match_stack_members, whole_arcs
     id_to_name = pcbnew_copper_layer_names()
 
     def _span(a, b, layer, net, locked):
@@ -109,10 +111,27 @@ def remove_listed_segments(board, pcbnew, segments) -> int:
         items.append((_span(a, b, id_to_name.get(track.GetLayer()),
                             track.GetNetCode(), track.IsLocked()),
                       pcbnew.ToMM(track.GetWidth())))
-    gone, _unmatched = match_stack_members(targets, items)
-    for i in sorted(gone):
-        board.RemoveNative(tracks[i])
-    return len(gone)
+    gone, unmatched = match_stack_members(targets, items)
+    out = [tracks[i] for i in sorted(gone)]
+    chords = {}
+    for t in unmatched:
+        if getattr(segments[t], 'arc', 0):
+            chords[targets[t][0]] = chords.get(targets[t][0], 0) + 1
+    if chords:
+        arcs = [t for t in board.GetTracks() if t.Type() == pcbnew.PCB_ARC_T]
+
+        def _mm(p):
+            return pcbnew.ToMM(p.x), pcbnew.ToMM(p.y)
+
+        def _at(p):
+            return round(p[0], D), round(p[1], D)
+        out += [arcs[i] for i in whole_arcs(chords, [
+            (i, [_span(_at(p), _at(q), id_to_name.get(a.GetLayer()), a.GetNetCode(), a.IsLocked())
+                 for p, q in _arc_to_segments(_mm(a.GetStart()), _mm(a.GetMid()), _mm(a.GetEnd()))])
+            for i, a in enumerate(arcs)])[0]]
+    for track in out:
+        board.RemoveNative(track)
+    return len(out)
 
 
 def remove_listed_vias(board, pcbnew, vias) -> int:

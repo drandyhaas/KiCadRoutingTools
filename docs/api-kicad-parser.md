@@ -755,6 +755,7 @@ pad_drill_circles(pad, step=0.0) -> [(x, y, diameter)]  # the hole as circles al
 pad_is_aperture_only(pad) -> bool       # a paste/mask window: no copper, no drill, not NPTH
 non_aperture_pads(fp) -> List[Pad]      # fp.pads without those windows
 is_immutable_copper(item) -> bool       # KiCad-locked, or held by a sense: group
+stands_as_drawn(item) -> bool           # immutable, or a chord of an arc track
 pour_zones(zones) -> List[Zone]         # every zone but the teardrops
 plane_net_ids(pcb) -> set               # nets poured on an inner layer (on a board that pours none: every poured net)
 ```
@@ -764,8 +765,10 @@ Ask "does this pad connect layers" with `pad_is_plated_through`, never bare
 carries a net (#328). The drill helpers work from the hole position
 (`hole_x`/`hole_y`, else the pad centre) and follow a slot along its axis, so a
 30 mm milled slot is not modelled as a 30 mm round hole. A pass that moves,
-rewrites or removes existing copper tests `is_immutable_copper`, not
-`locked` alone (#1279).
+rewrites or removes existing copper piece by piece tests `stands_as_drawn`, not
+`locked` alone (#1279): an arc track comes as its chords (`Segment.arc`), and
+one of them cannot leave or change by itself. What rips a whole net tests
+`is_immutable_copper`: the arc goes with it, whole.
 
 ## Utility functions
 

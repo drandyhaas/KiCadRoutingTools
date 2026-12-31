@@ -234,8 +234,9 @@ the routing pipeline applies both so the model and the output file agree.
 > tracks were moved and the mm it took.
 
 > **#1261 -- KiCad-locked copper is read-only to every cleanup pass.** A
-> `(locked yes)` segment or via, or copper a `sense:` group holds (#1279) --
-> `pcb_modification._locked`, which is `kicad_parser.is_immutable_copper` --
+> `(locked yes)` segment or via, copper a `sense:` group holds (#1279), or a
+> chord of an arc track, locked or not --
+> `pcb_modification._locked`, which is `kicad_parser.stands_as_drawn` --
 > is treated by `sweep_dead_ends`, `remove_orphan_islands`,
 > `prune_redundant_cycles`, `trim_dangles_past_body_anchor`,
 > `prune_grazing_segments`, `nudge_grazing_octolinear`,
@@ -247,6 +248,10 @@ the routing pipeline applies both so the model and the output file agree.
 > An island holding locked copper is kept whole, a micro-shift never moves a
 > vertex a locked segment touches, and the #284 stale-input strip and
 > `remove_route_from_pcb_data`'s signature fallback never take a locked item.
+> The tracks that join an arc's end to the rest of its net stay as well
+> (`_put_back_joints`), so a curve drawn by hand is not left a stub. A net that
+> is ripped takes its arcs along, whole, unless they are locked; put back in
+> part, an arc returns whole or not at all.
 
 > **#1732 -- a same-net X crossing is a joint to the cleanup too.** Two
 > same-layer tracks of one net whose centrelines cross are joined there

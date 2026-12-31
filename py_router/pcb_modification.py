@@ -11,7 +11,7 @@ import math
 import os
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from kicad_parser import PCBData, Segment, Via, is_immutable_copper, pad_surface_layer
+from kicad_parser import PCBData, Segment, Via, is_immutable_copper, pad_surface_layer, stands_as_drawn
 from routing_utils import pos_key, POSITION_DECIMALS
 import eight_ways
 from geometry_utils import BoxIndex, ByPlace, off_eight_directions, point_to_segment_distance, segments_intersect, via_on_layer
@@ -25,13 +25,15 @@ _PRUNE_CONN_VERIFY = os.environ.get('PRUNE_CONN_VERIFY')
 
 
 def _locked(item) -> bool:
-    """KiCad `(locked yes)` copper (#521), or copper a `sense:` group holds
-    (#1279, kicad_parser.is_immutable_copper). Every subtractive or rewriting
-    cleanup pass treats it exactly as it treats input copper under
-    keep_input_copper -- it anchors the models but is never removed, split,
-    moved or re-bent -- whether or not keep_input_copper is set (#1261).
+    """KiCad `(locked yes)` copper (#521), copper a `sense:` group holds
+    (#1279, kicad_parser.is_immutable_copper), or a chord of an arc track
+    (kicad_parser.stands_as_drawn: one item of the board, whatever its lock).
+    Every subtractive or rewriting cleanup pass treats it exactly as it
+    treats input copper under keep_input_copper -- it anchors the models but
+    is never removed, split, moved or re-bent -- whether or not
+    keep_input_copper is set (#1261).
     This run never creates such copper, so a locked item is input copper."""
-    return is_immutable_copper(item)
+    return stands_as_drawn(item)
 
 
 def own_fill_shapes(net_segs) -> list:
@@ -2167,9 +2169,62 @@ def _rk3(x, y):
     return (round(x, 3), round(y, 3))
 
 
+def _arc_ends(segs) -> dict:
+    """{(layer, point): the chord}: where the arcs among SEGS end (Segment.arc), the joints between the chords of one left out."""
+    ends = {}
+    for s in segs:
+        if getattr(s, 'arc', 0):
+            for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                ends.setdefault((s.arc, s.layer, _rk3(x, y)), []).append(s)
+    return {at[1:]: its[0] for at, its in ends.items() if len(its) == 1}
+
+
+def _put_back_to_arcs(kept, removed, vias, pads):
+    """The other piece a pass over one net's tracks may not take out: the way from an end of an ARC that stays to the rest
+    of the net. No pass takes an arc out (`_locked`), and a track that led to one and was taken for one way too many -- the
+    edge that closes a loop, the one too near to another net -- left the arc a stub, which KiCad names as dangling. The
+    pieces from there on to the first copper that stays, a via or a pad go back; an end that nothing held before gets none.
+    Moves tracks from `removed` to `kept` only; returns both."""
+    ends = _arc_ends(kept) if removed else None
+    if not ends:
+        return kept, removed
+    kept, removed = list(kept), list(removed)
+
+    def holds(layer, x, y, r, but=None):
+        return (any(s.layer == layer and s is not but and _pt_seg_dist(x, y, s.start_x, s.start_y, s.end_x, s.end_y) <= 1e-3 for s in kept)
+                or any(endpoint_reaches_via(x, y, r, v, (layer,)) for v in vias or ())
+                or any(endpoint_reaches_pad(x, y, r, (layer,), p) for p in pads or ()))
+    for (layer, at), chord in sorted(ends.items(), key=lambda e: e[0]):
+        if holds(layer, *at, chord.width / 2.0, but=chord):
+            continue
+        came, todo = {at: None}, [at]           # a point -> (the point before it on the way, the piece between)
+        for here in todo:
+            found = None
+            for s in removed:
+                a, b = _rk3(s.start_x, s.start_y), _rk3(s.end_x, s.end_y)
+                there = b if a == here else a if b == here else None
+                if s.layer != layer or there is None or there in came:
+                    continue
+                came[there] = here, s
+                todo.append(there)
+                if holds(layer, *there, s.width / 2.0):
+                    found = there
+                    break
+            if found is not None:
+                back = []
+                while came[found]:
+                    found, s = came[found]
+                    back.append(s)
+                kept += back
+                removed = [s for s in removed if not any(s is b for b in back)]
+                break
+    return kept, removed
+
+
 def _put_back_joints(kept, removed, vias, pads):
-    """What a pass over one net's tracks may not take out: a piece that joined
-    two others and leaves both, with nothing else joining them end to end.
+    """What a pass over one net's tracks may not take out: what leads to an arc
+    (`_put_back_to_arcs`), and a piece that joined two others and leaves both,
+    with nothing else joining them end to end.
 
     A pass that asks only whether the net still holds together lets such a
     piece go however it came to look at it, for the caps of the two still
@@ -2185,6 +2240,7 @@ def _put_back_joints(kept, removed, vias, pads):
     taken for a joint. Where one via or pad holds all the ends it joined, that
     is their joint, and the piece may go. Moves tracks from `removed` to `kept`
     only; returns both."""
+    kept, removed = _put_back_to_arcs(kept, removed, vias, pads)
     small = [r for r in removed if math.hypot(r.end_x - r.start_x, r.end_y - r.start_y)
              < max(r.width or 0.0, COINCIDENCE_TOL)]
     if not small:
@@ -6028,12 +6084,22 @@ def drop_orphan_restore_pieces(keep_segs, keep_vias, net_id, pcb_data,
     Mutates both lists in place; returns the number of orphans dropped.
 
     `whole`: the route's tracks before the collision filter. Where a short one
-    was refused, the gap it leaves is made one first (_open_hidden_gaps)."""
+    was refused, the gap it leaves is made one first (_open_hidden_gaps); and
+    an arc of which one chord was refused does not go back in part: it is one
+    item of the board (Segment.arc)."""
     import math as _m
+    from collections import Counter
+    came = len(keep_segs) + len(keep_vias)
+    of = Counter(getattr(s, 'arc', 0) for s in whole)
+
+    def arcs_whole():
+        have = Counter(getattr(s, 'arc', 0) for s in keep_segs)
+        keep_segs[:] = [s for s in keep_segs if not getattr(s, 'arc', 0) or have[s.arc] >= of[s.arc]]
+    arcs_whole()
+    if len(whole) > len(keep_segs) and _open_hidden_gaps(keep_segs, keep_vias, whole, net_id, pcb_data):
+        arcs_whole()
     if not keep_segs and not keep_vias:
-        return 0
-    opened = (_open_hidden_gaps(keep_segs, keep_vias, whole, net_id, pcb_data)
-              if len(whole) > len(keep_segs) else 0)
+        return came
     n_s = len(keep_segs)
     n_v = len(keep_vias)
     parent = list(range(n_s + n_v + 1))
@@ -6119,11 +6185,10 @@ def drop_orphan_restore_pieces(keep_segs, keep_vias, net_id, pcb_data,
     root = _find(ANCHOR)
     ok_s = [s for i, s in enumerate(keep_segs) if _find(i) == root]
     ok_v = [v for j, v in enumerate(keep_vias) if _find(n_s + j) == root]
-    dropped = (n_s - len(ok_s)) + (n_v - len(ok_v))
-    if dropped:
+    if len(ok_s) < n_s or len(ok_v) < n_v:
         keep_segs[:] = ok_s
         keep_vias[:] = ok_v
-    return dropped + opened
+    return came - len(keep_segs) - len(keep_vias)
 
 
 def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
@@ -6436,6 +6501,8 @@ def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
                     if worse(trust, after_trust):
                         continue  # joined only by fill KiCad may not pour
             kept_after = [x for i, x in enumerate(net_segs) if i not in trial_excl]
+            if not _put_back_to_arcs(kept_after, [s], net_vias, net_pads)[1]:
+                continue  # it leads to an arc: the graze is the nudges' to mend
             if _soft_joint_pairs(kept_after, net_vias, net_pads) - baseline_joints:
                 # Removal would open a soft joint: neck to clear instead.
                 from single_ended_routing import (_seg_foreign_pad_dist as _fpd,
@@ -8176,6 +8243,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
             candidates = [s for s in net_segs
                           if not getattr(s, 'graphic', False)
                           and not getattr(s, 'held_by', None)
+                          and not getattr(s, 'arc', 0)
                           # (a caller that names its own tracks may name locked ones: the last look pulls the run's own lanes straight)
                           and (id(s) in routed_seg_result if keep_input_copper else not getattr(s, 'locked', False))
                           and math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) > 1e-6]
@@ -11433,7 +11501,7 @@ def remove_route_from_pcb_data(pcb_data: PCBData, result: dict) -> None:
             for seg in reversed(kept):
                 sig = _seg_rip_sig(seg)
                 # a look-alike never stands in for KiCad-locked copper (#1261)
-                if want.get(sig, 0) > 0 and not _locked(seg):
+                if want.get(sig, 0) > 0 and not is_immutable_copper(seg):
                     want[sig] -= 1
                 else:
                     kept_rev.append(seg)

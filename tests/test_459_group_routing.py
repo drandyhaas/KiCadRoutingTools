@@ -351,6 +351,8 @@ def test_undo_removes_arc_tracks_too():
         assert r.returncode == 0, r.stdout[-500:]
         assert open(out, encoding='utf-8').read().count('(arc ') == 0, \
             "the (arc ...) track survived the undo"
+        n = len([s for s in pcb.segments if s.net_id == net_id])
+        assert f'Undo: {n}/{n} segment(s), 1 arc track(s) among them,' in r.stdout, r.stdout[-500:]
         after = parse_kicad_pcb(out)
         n2n = {i: x.name for i, x in after.nets.items()}
         assert not [s for s in after.segments if n2n.get(s.net_id) == name], \
@@ -368,9 +370,11 @@ def test_undo_never_touches_a_locked_arc():
         content = open(src, encoding='utf-8').read()
         assert '(locked yes)' in content, "fixture"
         pcb = parse_kicad_pcb(src)
-        from group_routing import _remove_arc_tracks
-        _, n, _ = _remove_arc_tracks(content, {net_id}, {pcb.nets[net_id].name})
-        assert n == 0, f"deleted {n} LOCKED arc(s); locked copper has no override"
+        from group_routing import unroute_nets
+        name = pcb.nets[net_id].name
+        after, rep = unroute_nets(content, pcb, [name], src)
+        assert rep['locked_skipped'] == [name], rep
+        assert after == content, "the undo took copper of a net with a LOCKED arc; locked copper has no override"
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

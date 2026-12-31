@@ -1920,6 +1920,26 @@ def match_stack_members(targets, items, strict_width: bool = False):
     return taken, unmatched
 
 
+def whole_arcs(want, arcs) -> Tuple[List[int], List]:
+    """Which ARC tracks a strip list takes. The parser hands an arc over as its
+    chords (Segment.arc), and a rip or a pass lists those, but the board has
+    one item: it goes when EVERY chord of it is listed, and stays when only
+    some are. ``want``: ``{span key: how many}`` of the listed chords the
+    straight tracks did not match; ``arcs``: ``(index, its chords' keys)`` of
+    each arc of the board. Returns ``(indices to take out, the keys they
+    account for)``.
+    Shared by the file's strip and the plugin's live one."""
+    from collections import Counter
+    left, take, met = Counter(want), [], []
+    for i, keys in arcs if left else ():
+        need = Counter(keys)
+        if need and all(left[k] >= n for k, n in need.items()):
+            left -= need
+            take.append(i)
+            met += keys
+    return take, met
+
+
 def set_track_widths(content: str, widths: Dict[str, float]) -> Tuple[str, set]:
     """Give the tracks and arc tracks named by uuid ({uuid: mm}) that width
     where they stand: (the content, the uuids changed). The rest of the block --
@@ -1946,7 +1966,8 @@ def remove_segments_from_content(content: str, segments: List,
                                  net_id_to_name: Dict = None,
                                  unmatched_out: List = None,
                                  match_width: bool = False) -> Tuple[str, int]:
-    """Delete whole ``(segment ...)`` blocks matching the given segments.
+    """Delete whole ``(segment ...)`` blocks matching the given segments, and
+    the ``(arc ...)`` tracks all of whose chords are among them (`whole_arcs`).
 
     Used by the dead-end sweep (issue #84) to strip original input-file copper
     that prune_dead_end_segments flagged as a dead end -- copper the writer would
@@ -1964,7 +1985,8 @@ def remove_segments_from_content(content: str, segments: List,
     ``match_width`` makes the width REQUIRED rather than preferred: a target
     whose width matches no block of its span is left unmatched (#162).
 
-    Returns ``(modified_content, count_removed)``.
+    Returns ``(modified_content, count_removed)``: how many of ``segments``
+    left the file, the chords of an arc counted one by one, as they are listed.
     """
     if not segments:
         return content, 0
@@ -2045,12 +2067,29 @@ def remove_segments_from_content(content: str, segments: List,
 
     gone, unmatched = match_stack_members(targets, items,
                                           strict_width=match_width)
+    cuts = [spans[i] for i in gone]
+    chords = {}                     # span key -> the listed chords of it
+    for t in unmatched:
+        if getattr(segments[t], 'arc', 0):
+            chords.setdefault(targets[t][0], []).append(t)
+    if chords:
+        from kicad_parser import _track_blocks, extract_segments
+        names = {_escape_net_name(k[2]): k[2] for k in chords if isinstance(k[2], str)}
+        arcs = [(j, j + len(block), extract_segments(block, names))
+                for kind, j, block in _track_blocks(content)[0] if kind == 'arc']
+        take, met = whole_arcs(
+            {k: len(ts) for k, ts in chords.items()},
+            [(i, [seg_key(pos_key(c.start_x, c.start_y), pos_key(c.end_x, c.end_y),
+                          c.layer, _canon(c.net_id), c.locked) for c in its])
+             for i, (_j, _k, its) in enumerate(arcs)])
+        cuts += [arcs[i][:2] for i in take]
+        went = {chords[k].pop() for k in met}
+        unmatched = [t for t in unmatched if t not in went]
     out = []
     pos = 0
-    for i, (j, k) in enumerate(spans):
-        if i in gone:
-            out.append(content[pos:j])
-            pos = k
+    for j, k in sorted(cuts):
+        out.append(content[pos:j])
+        pos = k
     out.append(content[pos:])
     if unmatched_out is not None:
         # Strip targets whose block was NOT found (e.g. its layer/net token in
@@ -2059,7 +2098,7 @@ def remove_segments_from_content(content: str, segments: List,
         # full list again would let round 2 consume a same-key KEEPER block
         # that round 1 legitimately left (the counted-multiset guarantee).
         unmatched_out.extend(segments[t] for t in unmatched)
-    return ''.join(out), len(gone)
+    return ''.join(out), len(targets) - len(unmatched)
 
 
 def remove_vias_from_content(content: str, vias: List,

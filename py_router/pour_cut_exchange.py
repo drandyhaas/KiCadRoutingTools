@@ -751,13 +751,13 @@ class _Board:
     def may(self):
         """an item -> whether it is a route's that may move: by its place, or laid here; of a net a plan can lay again. (None
         with a pour of its own is: its pads hang on the pour by taps no plan of routes reads)"""
-        from kicad_parser import is_immutable_copper
+        from kicad_parser import stands_as_drawn
         moves, plain = {self.ids[n]: sv for n, sv in self.movable.items() if n in self.ids}, self.plain
         moves.update({i: self.movable[self.pcb.nets[i].name] for i in self.lines})
         old = {id(o) for o in list(self.pcb.segments) + list(self.pcb.vias)}
 
         def answer(o):
-            if o.net_id not in plain or is_immutable_copper(o):
+            if o.net_id not in plain or stands_as_drawn(o):
                 return False
             segs, vias = moves.get(o.net_id, ((), ()))
             return id(o) not in old or (_via_key(o) in vias if hasattr(o, 'drill') else _seg_key(o) in segs)

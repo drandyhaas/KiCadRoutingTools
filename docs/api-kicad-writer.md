@@ -465,7 +465,9 @@ assert_balanced_sexpr(text, label='board')   # raises ValueError
 
 Delete whole `(segment ...)` / `(via ...)` blocks matching the given
 `Segment` / `Via` objects: a segment by its unordered endpoint pair, layer and
-net, a via by position and net. Each net token is read in whichever dialect
+net, a via by position and net. An `(arc ...)` track goes when every chord the
+parser made of it (`Segment.arc`) is among them, and stays when one is missing
+(`whole_arcs`, which the plugin's strip of the live board asks too). Each net token is read in whichever dialect
 its own block uses, so a mixed-dialect file still matches. Removal is a
 counted multiset: of N identical blocks, only as many as you list go.
 `unmatched_out` collects the objects that matched nothing. Where several

@@ -385,7 +385,7 @@ def resolve_net_id(pcb_data: PCBData, net_name: str) -> Optional[int]:
 def filter_nets_from_content(content: str, net_ids_to_exclude: List[int],
                              net_names_to_exclude: List[str] = None) -> str:
     """
-    Filter out segments and vias for specific net IDs from PCB file content.
+    Filter out segments, arc tracks and vias for specific net IDs from PCB file content.
 
     Args:
         content: Raw PCB file content
@@ -393,7 +393,7 @@ def filter_nets_from_content(content: str, net_ids_to_exclude: List[int],
         net_names_to_exclude: For KiCad 10, list of net names to remove
 
     Returns:
-        Filtered content with those nets' segments and vias removed
+        Filtered content with those nets' segments, arcs and vias removed
     """
     if not net_ids_to_exclude and not net_names_to_exclude:
         return content
@@ -440,6 +440,9 @@ def filter_nets_from_content(content: str, net_ids_to_exclude: List[int],
                 if content.startswith('(segment', i) and \
                         i + 8 < n and content[i + 8] in ' \t\r\n(':
                     tok = 'segment'
+                elif content.startswith('(arc', i) and \
+                        i + 4 < n and content[i + 4] in ' \t\r\n(':
+                    tok = 'arc'     # (at this depth a track: a polygon's stands deeper)
                 elif content.startswith('(via', i) and \
                         i + 4 < n and content[i + 4] in ' \t\r\n(':
                     tok = 'via'
