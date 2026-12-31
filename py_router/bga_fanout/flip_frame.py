@@ -76,8 +76,8 @@ def mirror_axis(pcb_data: PCBData) -> float:
     return round(c / AXIS_LATTICE) * AXIS_LATTICE
 
 
-def to_front_frame(pcb_data: PCBData, ref: str, axis: float = None
-                   ) -> Tuple[PCBData, Callable[[float, float], Point]]:
+def to_front_frame(pcb_data: PCBData, ref: str, axis: float = None,
+                   own: bool = False) -> Tuple[PCBData, Callable[[float, float], Point]]:
     """Return (turned_pcb, back). `turned_pcb` is a deep copy of the board
     turned over about its centre line: `ref` (and every other part) on
     the other face. `back(x, y)` maps a point of the turned board to the
@@ -85,14 +85,21 @@ def to_front_frame(pcb_data: PCBData, ref: str, axis: float = None
 
     `axis` -- the mirror line's y; default `mirror_axis` (the board's
     centre line on the lattice). The board bounds are mirrored about it
-    like everything else."""
+    like everything else.
+    `own` -- the board is the caller's alone and needed no more as it was:
+    turned over itself, and no copy made of it."""
     CY = mirror_axis(pcb_data) if axis is None else float(axis)
 
     def m(x, y):
         return (x, 2.0 * CY - y)
 
-    from .rotate_frame import frame_copy, transform_pad_copper
-    rp = frame_copy(pcb_data)
+    from .rotate_frame import carry_mask_artwork, drop_run_caches, frame_copy, transform_pad_copper
+    if own:
+        from mask_artwork import board_mask_artwork
+        board_mask_artwork(pcb_data)            # (read while its parts stand as the file has them)
+        rp = drop_run_caches(pcb_data)
+    else:
+        rp = frame_copy(pcb_data)
     # the turned copy says so: a memo keyed on the board FILE (path,
     # mtime, size) would otherwise hand the turned board the real one's
     # model -- measured: the braid's obstacle memo gave the turned
@@ -160,7 +167,7 @@ def to_front_frame(pcb_data: PCBData, ref: str, axis: float = None
             polys = getattr(bi, attr, None)
             if polys:
                 setattr(bi, attr, [[m(x, y) for (x, y) in poly] for poly in polys])
-        from .rotate_frame import transform_keepouts, carry_mask_artwork
+        from .rotate_frame import transform_keepouts
         transform_keepouts(getattr(bi, 'keepouts', None), m, other_layer)
         carry_mask_artwork(pcb_data, rp, m, other_layer)
     return rp, m

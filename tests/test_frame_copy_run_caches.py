@@ -14,7 +14,9 @@ On the in-repo orangecrab board, with a real obstacle map in the cache:
      both copy the board;
   2. the copy has no `_rescue_map_cache`, the original keeps its own;
   3. run state the fanout reads survives: `_copper_epoch` and the
-     `_fanout_all_foreign_immovable` flag a rescue sets before it calls in.
+     `_fanout_all_foreign_immovable` flag a rescue sets before it calls in;
+  4. a board its caller needs no more (`own`) is turned over itself, no copy
+     made: all of it as the copy, its caches gone.
 
     python3 tests/test_frame_copy_run_caches.py
 """
@@ -79,6 +81,19 @@ def main():
               and getattr(rp, '_fanout_all_foreign_immovable', None) is True)
     check('the original keeps its own cache',
           pcb._rescue_map_cache[(nid,)][0] is omap)
+
+    print('4. turned over in place, a board is the copy turned')
+    back = next(r for r in pcb.footprints if pcb.footprints[r].pads)
+    with contextlib.redirect_stdout(io.StringIO()):
+        own = parse_kicad_pcb(BOARD)
+        want = flip_frame.to_front_frame(own, back)[0]
+        same = own.footprints[back].y == parse_kicad_pcb(BOARD).footprints[back].y
+        own._rescue_map_cache = pcb._rescue_map_cache
+        got = flip_frame.to_front_frame(own, back, own=True)[0]
+    check('the copied board stands as it stood', same)
+    check('the board itself, turned', got is own and got.footprints[back].y == want.footprints[back].y)
+    check('all of it as the copy', repr(got) == repr(want))
+    check('no rescue cache', not hasattr(got, '_rescue_map_cache'))
 
     print('FAILED: ' + ', '.join(failures) if failures else 'ALL PASS')
     return 1 if failures else 0

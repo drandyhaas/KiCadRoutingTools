@@ -1545,7 +1545,7 @@ def setup(board, names, dest, log, plan=None, pairs=False):
     ctx.pairs = _pairs_here
     if chi < 0:
         CY = mirror_axis(pcb)     # the engine's own rule: a lattice line
-        pcb, M = to_front_frame(pcb, dest_refs(dest)[0])
+        pcb, M = to_front_frame(pcb, dest_refs(dest)[0], own=True)      # (read here, for this plan alone)
         ctx.M = M
         byname = by_key(pcb)
         _standin(byname)

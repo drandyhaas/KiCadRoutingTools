@@ -46,15 +46,15 @@ def frame_copy(pcb_data: PCBData) -> PCBData:
     reached a flipped or rotated array inside route.py failed with "cannot
     pickle 'builtins.GridObstacleMap' object" every time. The copy rebuilds
     any it needs."""
-    caches = {k: v for k, v in vars(pcb_data).items() if _is_run_cache(k)}
-    memo = {id(v): None for v in caches.values()}
-    rp = copy.deepcopy(pcb_data, memo)
-    for k in caches:
-        try:
-            delattr(rp, k)
-        except AttributeError:
-            pass
-    return rp
+    memo = {id(v): None for k, v in vars(pcb_data).items() if _is_run_cache(k)}
+    return drop_run_caches(copy.deepcopy(pcb_data, memo))
+
+
+def drop_run_caches(pcb_data: PCBData) -> PCBData:
+    """The board itself, without the run's caches (`frame_copy`)."""
+    for k in [k for k in vars(pcb_data) if _is_run_cache(k)]:
+        delattr(pcb_data, k)
+    return pcb_data
 
 
 def is_orthogonal(rotation_deg: float, tol: float = 1.0) -> bool:
