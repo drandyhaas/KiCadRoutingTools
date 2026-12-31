@@ -3850,7 +3850,7 @@ def let_out(board, step_out, sj, lost, work, sizes):
                        math.inf if g_['drc']['n'] is None else g_['drc']['n'], len(g_['walled']['walled']))
     if any(a > b for a, b in zip(rank(g), rank(sj['grade']))):
         return none(f'the board grades worse with their ways: {rank(g)} against {rank(sj["grade"])} (nets open, violations, walled)')
-    own = {full[n] for n in joined if parts(got, n) == 1} & {full.get(n, n) for *_ends, nets in bus for n in nets}
+    own = {n for n in joined if parts(got, n) == 1} & {full.get(k, k) for *_ends, nets in bus for k in nets}
     if own:
         made_lanes(nxt, own)
     return nxt, g, dict(asked=lost, joined=joined, moved=sorted(set(ways) - {keys.get(n, n) for n in lost}), left={n: 'no way, whichever lanes give way' for n in lost if n not in joined})

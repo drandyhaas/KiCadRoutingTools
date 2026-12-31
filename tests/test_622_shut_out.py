@@ -170,12 +170,14 @@ def strip(td, name, worse=False, cut=True):
     return laid, out, g, new, ' '.join(said), asked
 
 
-def lay(td, name, spoil=None, block=(0.5, 1.4), parts=None, own=('A', 'B', 'C'), worse=False):
+def lay(td, name, spoil=None, block=(0.5, 1.4), parts=None, own=('A', 'B', 'C'), worse=False, sheet=''):
     """_lanes_aside after a lay that left C open, a pad of another net between its two ends and a lane on either side: (the board before, the lay, the summary it came with and the one after, whether it
-    is clean, what was said, how often route.py was asked). SPOIL: the violations its grade names; PARTS: another board; OWN: the bus's nets; WORSE: a pad more walled in where a whole net is let out"""
-    pins = [pad(1, 0, 0, 'A', (0.5, 0.75)), pad(2, 0, 1, 'C', (0.5, 0.75)), pad(3, 0, 2, 'B', (0.5, 0.75))]
+    is clean, what was said, how often route.py was asked). SPOIL: the violations its grade names; PARTS: another board; OWN: the bus's nets; WORSE: a pad more walled in where a whole net is let out; SHEET: the path before
+    their names on the board, which a bus's summary leaves out"""
+    a, b, c = (sheet + n for n in 'ABC')
+    pins = [pad(1, 0, 0, a, (0.5, 0.75)), pad(2, 0, 1, c, (0.5, 0.75)), pad(3, 0, 2, b, (0.5, 0.75))]
     parts = parts or [part('U1', 5, 9, pins), part('J1', 20, 9, pins), part('U2', 12.5, 10, [pad(1, 0, 0, 'N', block)]), NO_VIAS, CLOSED(2, 4.7, 1), CLOSED(20.3, 23, 2)]
-    given, laid = board(td, name + '_given', parts), handed_on(board(td, name + '_laid', [*parts, lane(9, 'A'), lane(11, 'B')]), 'A', 'B')
+    given, laid = board(td, name + '_given', parts), handed_on(board(td, name + '_laid', [*parts, lane(9, a), lane(11, b)]), a, b)
     was, js, its, asked, said, alone, real = laid.replace('_laid', '_was'), laid[:-len('.kicad_pcb')] + '.summary.json', os.path.join(td, name + '.own.json'), [], [], RB.route_alone, RB.board_grade
     shutil.copyfile(laid, was)
     with open(its, 'w', encoding='utf-8') as f:
@@ -232,6 +234,9 @@ def main():
            and len(moved) == 1 and new['grade']['open'] == [] and loose(laid, 'A', 'B') == [], (moved, new.get('let_out'), said))
         held = read_protected_nets(pro_path_for_board(laid))
         ok('6. ...and is a lane from then on, on record and locked as they are', held == dict.fromkeys('ABC', 'bus') and loose(laid, 'C') == [], (held, loose(laid, 'C')))
+        path = lay(td, 'sheet', sheet='/S/')[1]
+        held = read_protected_nets(pro_path_for_board(path))
+        ok('6. ...the same where the board names its nets with the path of their sheet, and the summary without', held == {f'/S/{n}': 'bus' for n in 'ABC'} and all(joined(path, f'/S/{n}') for n in 'ABC'), held)
         with open(laid[:-len('.kicad_pcb')] + '.summary.json', encoding='utf-8') as f:
             told = json.load(f)
         ok('6. ...its summary says what gave way', told['let_out']['joined'] == ['C'] and told['let_out']['moved'] == moved and told['grade']['open'] == [] and '1 net(s) open and 0 pad(s) walled in' in said, (told.get('let_out'), said))
