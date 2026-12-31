@@ -19,6 +19,9 @@ and the result does not, goes. Item by item:
                     fill, the rest are replaced by copies of the result's,
                     fills included -- not refilled, so the board grades as
                     the result file does
+  pads              how a pad joins its pours (zone_connect), where a step
+                    changed it: a ground hole whose spokes have no room is
+                    joined solidly (py_router/ground_finish.py)
   design rules      the result project's rule floors and Default net class,
                     lowered onto the live board's design settings (only-
                     lower, as every GUI step's writeback), and the result's
@@ -101,6 +104,16 @@ def apply_pose(fp, parsed, pcbnew):
         fp.Flip(fp.GetPosition(), False)
     fp.SetPosition(pcbnew.VECTOR2I(mm_to_iu(parsed.x), mm_to_iu(parsed.y)))
     fp.SetOrientationDegrees(parsed.rotation or 0)
+
+
+def joined_otherwise(board, result_board):
+    """[(ref, live pad, how)] for every pad that joins its pours otherwise in the
+    result: the pads told by their uuids, which the result keeps. Without it the
+    open board was filled otherwise than the result at the next refill."""
+    its = {p.m_Uuid.AsString(): p.GetLocalZoneConnection() for fp in result_board.GetFootprints() for p in fp.Pads()
+           if hasattr(p, 'GetLocalZoneConnection')}                 # (KiCad 9 on)
+    return [(fp.GetReference(), p, its[u]) for fp in board.GetFootprints() for p in fp.Pads() for u in [p.m_Uuid.AsString()]
+            if u in its and its[u] != p.GetLocalZoneConnection()]
 
 
 # ------------------------------------------------------------ tracks/vias
@@ -780,7 +793,7 @@ class ApplyPlan:
     """What Apply will change, computed against the live board as it is now."""
 
     def __init__(self, result_path, result_pcb, result_board, moves, outline_skipped,
-                 unreachable, locks, copper, zones, rules, fix_drc=True, classes=None):
+                 unreachable, locks, copper, zones, rules, fix_drc=True, classes=None, joins=()):
         self.result_path = result_path
         self.result_pcb = result_pcb
         self.result_board = result_board
@@ -793,19 +806,20 @@ class ApplyPlan:
         self.rules = rules          # the result's project declares floors
         self.fix_drc = fix_drc      # ... and the dialog may lower the live ones
         self.classes = classes or []    # class_plan rows (declare_classes only)
+        self.joins = list(joins)        # joined_otherwise's
 
     @property
     def has_changes(self):
         """Does Apply change the board: a part moved, locked or unlocked, a
         track or via removed or added, a track made wider or narrower where it
-        lies, a zone removed or added? Design rules alone do not count: they
+        lies, a zone removed or added, a pad joined to its pours otherwise? Design rules alone do not count: they
         are only-lowered to the result's, and a run that changes no copper has
         no new floor to bring."""
         c, z = self.copper or {}, self.zones or {}
         return bool(self.moves or self.locks
                     or c.get('removed') or c.get('tracks_added') or c.get('vias_added')
                     or c.get('resized')
-                    or z.get('remove') or z.get('add')
+                    or z.get('remove') or z.get('add') or self.joins
                     or (self.classes and self.fix_drc))
 
     def lines(self):
@@ -860,6 +874,9 @@ class ApplyPlan:
                 out.append(f"Zones: {what}"
                            + (", with the result's fills (not refilled; press B "
                               "in KiCad to refill)" if z['add'] else "") + ".")
+        if self.joins:
+            out.append(f"{len(self.joins)} pad(s) will join their pours as in the result: "
+                       f"{refs([f'{r}.{p.GetNumber()}' for r, p, _how in self.joins])}")
         if self.classes and self.fix_drc:
             out.append("Net classes: " + "; ".join(what for _r, what in self.classes) + ".")
         if self.rules and self.fix_drc:
@@ -891,7 +908,7 @@ def plan_apply(board, result_path, pcbnew, *, copper=True, zones=True, rules=Tru
     classes = [r for r in class_plan(board, result_path) if declare_classes or r[0]['name'].startswith(STATED)]
     return ApplyPlan(result_path, result_pcb, result_board, moves, outline_skipped,
                      unreachable, locks, cop, zp, has_rules, fix_drc=fix_drc,
-                     classes=classes)
+                     classes=classes, joins=joined_otherwise(board, result_board) if zones else ())
 
 
 def run_apply(board, plan, pcbnew):
@@ -900,7 +917,9 @@ def run_apply(board, plan, pcbnew):
         apply_pose(fp, parsed, pcbnew)
     for _ref, fp, want in plan.locks:
         fp.SetLocked(want)
-    stats = {'moved': len(plan.moves), 'locks': len(plan.locks)}
+    for _ref, pad, how in plan.joins:
+        pad.SetLocalZoneConnection(how)
+    stats = {'moved': len(plan.moves), 'locks': len(plan.locks), 'joins': len(plan.joins)}
     pinned = []
     if plan.copper is not None:
         c = apply_copper(board, plan.result_pcb, pcbnew, order_board=plan.result_board)

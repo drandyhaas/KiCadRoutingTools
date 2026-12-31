@@ -71,6 +71,15 @@ def run():
     _run([sys.executable, '-X', 'utf8', os.path.join(REPO, 'py_placer', 'place_pose.py'),
           routed, result, 'rotate', PART, '180', 'lock', PART,
           '--allow-routed', '--force'], 'place_pose.py')
+    # (and a hole of the ground joined solidly, as the last step does where its spokes have no room)
+    from ground_finish import drawn, hole
+    one = next(p for ref, fp in sorted(parse_kicad_pcb(result).footprints.items()) for p in fp.pads
+               if p.net_name == 'GND' and p.drill and not p.zone_connection and ref != PART)
+    with open(result, encoding='utf-8') as f:
+        text = drawn(f.read(), solid=[hole(one)])
+    with open(result, 'w', encoding='utf-8', newline='') as f:
+        f.write(text)
+    solid = lambda path: {f'{ref}.{p.pad_number}' for ref, fp in parse_kicad_pcb(path).footprints.items() for p in fp.pads if p.zone_connection == 'solid'}      # noqa: E731
     res = parse_kicad_pcb(result)
     before = parse_kicad_pcb(live_in)
     T.check("fixture: the result turned and locked the part, and has a zone",
@@ -107,6 +116,9 @@ def run():
         T.check(f"{PART} is locked on the live board, as the result has it",
                 board.FindFootprintByReference(PART).IsLocked())
         T.compare_saved(board, result, os.path.join(tmp, 'gui', 'applied.kicad_pcb'))
+        T.check("a pad joins its pours as in the result, and Apply said which",
+                solid(os.path.join(tmp, 'gui', 'applied.kicad_pcb')) == solid(result) >= {f'{one.component_ref}.{one.pad_number}'}
+                and 'will join their pours as in the result' in msg and f'{one.component_ref}.{one.pad_number}' in msg, f'{solid(result)}; {msg[-300:]}')
     finally:
         dlg.Destroy()
         try:
