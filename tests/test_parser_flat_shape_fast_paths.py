@@ -2,7 +2,8 @@
 """The parser's and the writer's fast paths over footprint drawings give what the plain walks give.
 
 find_matching_paren matches a flat fp_* shape whole (one regex) instead of walking its parens, and the points of an
-outline or a fill by the hundreds; _iter_zone_spans finds
+outline or a fill by the hundreds, and takes for the end of a block written by KiCad, a line of its own as far in as the block's
+first, without a walk; _iter_zone_spans finds
 the zone headers from each '(zone' instead of trying its pattern at every line break; the footprint copper pass skips
 a shape with no quoted name ending .Cu; strip_zero_length_edge_cuts leaves unwalked a line with no "Edge.Cuts" within
 its reach. Each is held here to the walk it replaces, on text made to trip it."""
@@ -79,6 +80,31 @@ if FLAT is not None:
     DEEP = '(fp_poly (pts (arc (start 0 0) (mid 1 1) (end 2 0)) (xy 3 3)) (stroke (width 0) (type solid)) (layer "F.Cu") (uuid "d"))'
     check('...and leaves a shape nested deeper to the walk, which ends it where it ends',
           FLAT.match(DEEP) is None and kp.find_matching_paren(DEEP, 0) == walk(DEEP, 0) == len(DEEP))
+
+# ...and the ends by the indentation: KiCad's own way of writing, and what only looks like it
+TABBED = ('(kicad_pcb\n\t(net 1 "A")\n\t(footprint "x"\n\t\t(layer "F.Cu")\n\t\t(property "Value" "a 7(b"\n\t\t\t(at 0 0)\n\t\t)\n\t\t(pad "1" smd rect\n\t\t\t(at 0 0)\n\t\t)\n\t)\n'
+          '\t(footprint "y"\n\t\t(layer "F.Cu"))\n\t\t(odd 1)\n\t(segment\n\t\t(start 0 0)\n\t)\n\n\t(group "g)"\n\t\t(members "a")\n\t)\n\t(via (at 1 1)\n\t\t(size 1)\n\n\t)\n'
+          '\t(zone\n(net 2)\n\t)\n\t(gr_text "two\n\tlines)"\n\t\t(at 0 0)\n\t)\n)\n')
+wrong = [m.start() for m in re.finditer(r'\(', TABBED) if kp.find_matching_paren(TABBED, m.start()) != walk(TABBED, m.start())]
+check('every block of a text in tabs ends where the walk ends it', not wrong, [TABBED[i:i + 30] for i in wrong])
+class NoWalk:                                                                                                       # noqa: E302
+    def search(self, *a):
+        raise AssertionError('walked')
+real, ends = kp._PAREN_OR_QUOTE, 0
+kp._PAREN_OR_QUOTE = NoWalk()
+try:
+    ends = kp.find_matching_paren(TABBED, TABBED.index('(segment'))
+except AssertionError:
+    pass
+finally:
+    kp._PAREN_OR_QUOTE = real
+check('a block of several lines in tabs is not walked', ends == walk(TABBED, TABBED.index('(segment')))
+with open(os.path.join(HERE, '..', 'kicad_files', 'splitflap_driver.kicad_pcb'), encoding='utf-8') as f:
+    BOARD = f.read()
+starts = [m.end() for m in re.finditer(r'\n\t+(?=\((?:footprint|pad|zone|via|gr_|segment|property|group|setup|layers))', BOARD)]
+starts = [i for i in starts if walk(BOARD[i:i + 20000], 0) < 20000][::7]
+wrong = [i for i in starts if kp.find_matching_paren(BOARD, i) != i + walk(BOARD[i:i + 20000], 0)]
+check(f'the blocks of a board end where the walk ends them ({len(starts)})', not wrong and len(starts) > 100, wrong[:3])
 
 ZONES = ('(kicad_pcb\n\t(zone (net 0) (layer F.Cu))\r\n\t(zone\n\t\t(net 1)\n\t)\n  (zone(net 2))\n\t\t(zone (keepout))\nx (zone no)\n'
          '\t(zones 3)\n\t(zone_connect 1)\n(zone\t(net 4))\n\t(property "a" "\n\t(zone (in a string))")\n)')

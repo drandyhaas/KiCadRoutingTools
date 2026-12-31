@@ -3145,6 +3145,10 @@ _FLAT_FP_SHAPE = re.compile(
 _POINTS = re.compile(r'(?:\(xy [-\d.]+ [-\d.]+\)\s*){1,500}')
 
 
+#: The next line that begins no farther in than so many tabs
+_NO_FARTHER_IN = [re.compile(r'\n\t{0,%d}(?!\t)' % n) for n in range(9)]
+
+
 def find_matching_paren(content: str, open_idx: int) -> int:
     """Return the index just past the ``)`` matching the ``(`` at ``open_idx``.
 
@@ -3160,6 +3164,12 @@ def find_matching_paren(content: str, open_idx: int) -> int:
     # with C-level scans. Semantics are identical to the classic loop: a
     # quote toggles string mode, and inside a string a quote only closes it
     # when preceded by an even run of backslashes (\" and \\ escapes).
+    # (KiCad writes the parenthesis that ends a block of several lines on a line of its own, as far in as the line the block begins on, and all between farther in)
+    tabs = open_idx - content.rfind('\n', max(0, open_idx - len(_NO_FARTHER_IN)), open_idx) - 1
+    if 0 < tabs < len(_NO_FARTHER_IN) and content.startswith('\t' * tabs, open_idx - tabs):
+        m = _NO_FARTHER_IN[tabs].search(content, open_idx)
+        if m and m.end() - m.start() == tabs + 1 and content.startswith(')', m.end()) and content.count('(', open_idx, m.end()) == content.count(')', open_idx, m.end() + 1):
+            return m.end() + 1
     depth = 0
     i = open_idx
     n = len(content)
