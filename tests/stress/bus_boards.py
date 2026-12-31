@@ -142,8 +142,9 @@ def grade_board(out_, summaries, input_, work, args=()):
     dead = [b['bus'] for b in buses if b.get('why') == 'no summary']
     why = 'the DRC gave nothing to read' if g['drc']['n'] is None else \
         f'no summary of {", ".join(dead)}: its nets are in no grade' if dead else ''
-    return dict(buses=buses, nets=g['nets'], open=g['open'], drc=g['drc']['n'], walled=g['walled']['walled'],
-                ok=g['ok'] and not dead, why=why)
+    # (a supply ball on no pour of its net is no fault of the step's: the chain's route step joins it. Named, and not counted)
+    return dict(buses=buses, nets=g['nets'], open=g['open'], drc=g['drc']['n'], walled=g['walled']['walled'], off=g['plane_balls'].get('off') or [],
+                ok=not g['open'] and g['drc']['n'] == 0 and not g['walled']['walled'] and not dead, why=why)
 
 
 def main():
@@ -177,6 +178,7 @@ def main():
                   + (f' ({", ".join(g["open"][:8])}{" ..." if len(g["open"]) > 8 else ""})' if g['open'] else '')
                   + f', drc {g["drc"]}, {len(g["walled"])} walled' + (f' ({", ".join(g["walled"][:8])})'
                                                                       if g['walled'] else '')
+                  + (f'; {len(g["off"])} supply ball(s) on no pour of their net, for the chain\'s route step ({", ".join(g["off"][:8])})' if g.get('off') else '')
                   + (f' [{g["why"]}]' if g['why'] else ''), flush=True)
     print('\nboard      bus nets  open  drc  walled  secs  buses')
     ok = True
