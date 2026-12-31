@@ -21,7 +21,7 @@ spacing past the array's last row, pointing out, with the pair step's own setbac
 pair step launches.
 
 WHICH PAIRS: every differential pair (pairs.on_board, as the chain reads them) both of whose legs are
-balls of one ball array the step served, neither leg a net the step handed on (its records' protected nets), that is
+balls of one ball array the step served, neither leg a net the step handed on (its records' protected nets), not both of them joined already, that is
 not electrically short (the pair step's own test, diff_pair_multipoint.diff_pair_is_short): the pairs the chain would
 fan out again -- but a pair whose far end is a part with surface pads on both outer faces (card-edge fingers, read off
 its pads, `two_faced`): the chain's finger rules lay that end and its way, and a tooth at the array gave the pair
@@ -492,6 +492,7 @@ def tooth_pairs(pcb, arrays, handed, width, gap, tied=None):
     """[(ref, P name, N name)]: the pairs that get teeth (the module's WHICH PAIRS); and {(P, N): why} the pairs on an
     array left out by the rule, for the record. TIED: skew_tied's {net id: rule}"""
     from diff_pair_multipoint import diff_pair_is_short
+    from net_rescue import _net_component_info
     from pairs import on_board
     by = {n.name: n for n in pcb.nets.values() if n.name}
     out, out_why = [], {}
@@ -505,6 +506,9 @@ def tooth_pairs(pcb, arrays, handed, width, gap, tied=None):
                 continue
             if {p, n} & set(handed):
                 out_why[(ref, p, n)] = 'handed on by the bus step'
+                continue
+            if all(_net_component_info(pcb, by[leg].net_id)[0] == 1 for leg in (p, n)):
+                out_why[(ref, p, n)] = 'both its lines are joined already'
                 continue
             rule = (tied or {}).get(by[p].net_id) or (tied or {}).get(by[n].net_id)
             if rule:

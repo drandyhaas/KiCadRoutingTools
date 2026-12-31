@@ -3754,6 +3754,17 @@ def lanes_free(path, board):
     return names, lock
 
 
+def made_lanes(path, nets):
+    """the NETS (full names) of the board at PATH, in place, on record as the bus's own and locked, as a bus hands on its lanes: no later step rips them, or takes their pair for one that no bus has"""
+    from protected_nets import persist_protected_nets, pro_path_for_board
+    ids = {i for i, n in parse_kicad_pcb_quiet(path).nets.items() if n.name in nets}
+    with open(path, encoding='utf-8') as f:
+        txt, _n = lock_lanes(f.read(), ids, nets)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(txt)
+    persist_protected_nets(pro_path_for_board(path), dict.fromkeys(sorted(nets), 'bus'), verbose=False)
+
+
 def over_vias(was, now, lanes):
     """those of the LANES (full names) that have more vias on the board NOW than a lane may have (route_lanes.LANE_VIAS), and more than on WAS, both parsed"""
     from route_lanes import LANE_VIAS
@@ -3766,7 +3777,8 @@ def let_out(board, step_out, sj, lost, work, sizes):
     what STEP_OUT (the group's board, its summary SJ) has over BOARD, the one the group came in with, their locks off while route.py is asked (lanes_free). It joins such a net as the board stands, and
     where it cannot it asks for it together with the routes in its way (route_alone's `since`; the legs of a pair stay). Two or three lanes go a track aside in seconds, where laying the group again takes a
     quarter of an hour. A lane that comes back with more vias than a lane may have (over_vias) stays where it is, and the question is asked once more. (Asked with the lanes locked, as they are handed on, nothing but the router's own copper could give way.) THE NET
-    ITSELF then lies as the plan of all nets has it (laid_as_planned), where that has a whole route for it: laid by itself, a line across the board to a connector stands in others' way.
+    ITSELF then lies as the plan of all nets has it (laid_as_planned), where that has a whole route for it: laid by itself, a line across the board to a connector stands in others' way. One of the
+    buses' own, which the lay had left open, is a lane from then on (made_lanes).
     (the board, its grade, {asked, joined, moved: the nets laid again, left: {net: why}}): where more of them are joined and the board grades no worse in anything (nets open, violations, pads
     walled in); else (None, SJ's grade, the record)"""
     import shutil
@@ -3833,6 +3845,9 @@ def let_out(board, step_out, sj, lost, work, sizes):
                        math.inf if g_['drc']['n'] is None else g_['drc']['n'], len(g_['walled']['walled']))
     if any(a > b for a, b in zip(rank(g), rank(sj['grade']))):
         return none(f'the board grades worse with their ways: {rank(g)} against {rank(sj["grade"])} (nets open, violations, walled)')
+    own = {full[n] for n in joined if parts(got, n) == 1} & {full.get(n, n) for *_ends, nets in bus for n in nets}
+    if own:
+        made_lanes(nxt, own)
     return nxt, g, dict(asked=lost, joined=joined, moved=sorted(set(ways) - {keys.get(n, n) for n in lost}), left={n: 'no way, whichever lanes give way' for n in lost if n not in joined})
 
 

@@ -33,6 +33,8 @@ T6 ONE WAY OUT A LEG: the field runs a served ball's net on from its via to the 
 T8 WHAT IT LIES ON: a small part's pad beneath the array has a way out of its own, and the tooth of its net comes to lie along that way, a fraction of
    a track beside it. Where the tooth joins the pad without that way it goes; else its end is joined to the tooth's: two ends side by side count as a
    violation, and the chain gave up nine buses laid clean for one.
+T9 JOINED ALREADY: a pair whose two lines are both joined to their far pads stays as it lies; with one of them open it goes on as before. (The step joined a strobe's two lines
+   last, took them for a pair no bus has and took their way up for a tooth: they shipped open, after a grade without a net open.)
 T7 THE SAME TEETH IN EVERY RUN: what a tooth needs taken up first is asked of the solver in one order, whichever way
    round it is read: read as its set came, which of two teeth of one price was taken changed from run to run.
 """
@@ -253,6 +255,18 @@ def main():
             check(b2 and free == {tuple(round(c, 3) for c in b2['tips'][k])} and any(s.uuid.startswith('s-') for s in segs) and not any(s.uuid.startswith('on-') for s in segs),
                   f'T6: {nm} has one end, the tooth\'s, and its ball\'s own track ({sorted(free)})')
         check(sum(s.uuid.startswith('on-11') for s in p2.segments) == sum('"on-11' in t for t in laid_) > 0, 'T6: the way on of a pair with no tooth stays')
+
+        # T9: a pair whose two lines are joined already, to their far pads, stays as it lies
+        far = {nm: next(q for q in pf.pads_by_net[ids[nm]] if q.component_ref != 'U1') for nm in ('SB_P', 'SB_N')}
+        way = ''.join('\t(segment\n\t\t(start %.3f %.3f)\n\t\t(end %.3f %.3f)\n\t\t(width %s)\n\t\t(layer "F.Cu")\n\t\t(net %d)\n\t\t(uuid "way-%d")\n\t)\n'
+                      % (ball(4, 4 + k)[0] - 0.4, ball(4, 4 + k)[1] + 0.4, far[nm].global_x, far[nm].global_y, TRACK, ids[nm], k) for k, nm in enumerate(('SB_P', 'SB_N')))
+        for both in (True, False):
+            field5, its = os.path.join(work, f'field5{both}.kicad_pcb'), way if both else way[:way.index(')\n\t(segment') + 2]
+            with open(field5, 'w') as f:
+                f.write(text[:text.rstrip().rfind(')')] + its + ')\n')
+            units, why = sp.tooth_pairs(parse(field5), ['U1'], set(), TRACK, CLEAR)
+            got = ('U1', 'SB_P', 'SB_N') in units, why.get(('U1', 'SB_P', 'SB_N'))
+            check(got == ((False, 'both its lines are joined already') if both else (True, None)), f'T9: a pair {"joined already is left as it lies" if both else "with one line joined goes on"} (got {got})')
 
     # ---- T8  (A's leg runs down x = 62.0 to its tip at the array's edge; R9's way out 0.025 beside it, from a via the leg passes at 0.225, or from one 0.6 off it)
     if rec and rec.get('board') and a_:

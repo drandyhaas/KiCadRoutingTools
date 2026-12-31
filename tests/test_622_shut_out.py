@@ -14,7 +14,8 @@ A chip U1 with two lanes to J1, locked as a bus's process hands them on, no via 
 3. the legs of a pair stay where they are: X stays open, and the record says so;
 4. where the board grades worse the ways are not kept, and the record says why;
 5. where KiCad's list of missing links is cut off, as on a board of which little is routed yet, our own check counts them;
-6. the same right after a lay that left a net of the bus open, before the group is laid again: the lane in its way goes aside, the board is clean, in its own file, its summary with it;
+6. the same right after a lay that left a net of the bus open, before the group is laid again: the lane in its way goes aside, the board is clean, in its own file, its summary with it, and the net
+   is a lane from then on, on record and locked (it was not, and a pair joined so was taken up for a tooth: two nets of the bus shipped open);
 7. a lay that broke a rule, or is clean, is left as it is, and nobody asked.
 
 Two lanes again, with the ground poured on their layer: the strip of it between them is cut off, on it a ball of the ground and one of another rail, and one place for a
@@ -48,7 +49,7 @@ sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router'), os.p
 os.environ.pop('AWX_RULES', None)
 import route_bus as RB  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
-from protected_nets import persist_protected_nets, pro_path_for_board  # noqa: E402
+from protected_nets import persist_protected_nets, pro_path_for_board, read_protected_nets  # noqa: E402
 from test_622_other_pads import copper, joined  # noqa: E402
 from test_circuit_record import board, pad, part  # noqa: E402
 
@@ -229,6 +230,8 @@ def main():
         moved = [n for n in 'AB' if b[n] != a[n]]           # (either lane may give way)
         ok('6. a net of the bus left open is joined, a lane in its way aside, the board clean, in its own file', sj['grade']['open'] == ['C'] and clean and all(joined(laid, n) for n in 'ABC')
            and len(moved) == 1 and new['grade']['open'] == [] and loose(laid, 'A', 'B') == [], (moved, new.get('let_out'), said))
+        held = read_protected_nets(pro_path_for_board(laid))
+        ok('6. ...and is a lane from then on, on record and locked as they are', held == dict.fromkeys('ABC', 'bus') and loose(laid, 'C') == [], (held, loose(laid, 'C')))
         with open(laid[:-len('.kicad_pcb')] + '.summary.json', encoding='utf-8') as f:
             told = json.load(f)
         ok('6. ...its summary says what gave way', told['let_out']['joined'] == ['C'] and told['let_out']['moved'] == moved and told['grade']['open'] == [] and '1 net(s) open and 0 pad(s) walled in' in said, (told.get('let_out'), said))
