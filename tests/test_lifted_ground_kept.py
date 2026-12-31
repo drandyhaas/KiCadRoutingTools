@@ -13,6 +13,7 @@ not on the window it looks at, so it is kept on the board from one search to the
 2. Most of what is asked for again comes from the store.
 3. A track whose end was moved in place is worked out anew.
 4. The store lets the oldest go: it holds no more cells than its bound.
+5. The cells within a distance of columns of cells, and the rim of what they make, are those of the distance to them measured cell by cell.
 """
 import contextlib
 import io
@@ -133,6 +134,18 @@ def main():
     moved, new = ask(base, whole, [(2, routes[2])])
     check('3. the same track once more is not worked out again, one moved in place is', (again, new) == (0, 1) and moved.track != got.track
           and (moved.track, moved.via) == plain(base, 1, [(2, routes[2])], whole), (again, new))
+    wrong = []
+    for _ in range(300):
+        shape, m = (rnd.randint(1, 40), rnd.randint(1, 40)), rnd.choice((0.0, 0.4, 1.0, math.sqrt(2.0), 2.0, 3.7, math.hypot(3, 4), 9.2))
+        rows = [(rnd.randrange(shape[0]), *sorted(rnd.choices(range(shape[1]), k=2))) for _ in range(rnd.randint(1, 9))]
+        cells = np.zeros(shape, dtype=bool)
+        for x, a, b in rows:
+            cells[x, a:b + 1] = True
+        near = ndimage.distance_transform_edt(~cells) <= m
+        got = R._columns_mask(*np.array(rows).T, shape, m)
+        if not np.array_equal(got, near) or not np.array_equal(R._rim(got), near & ~ndimage.binary_erosion(near, np.ones((3, 3), dtype=bool), border_value=1)):
+            wrong.append((shape, m, rows))
+    check('5. the cells near columns of cells, and their rim, are those of the measured distance, 300 times', not wrong, wrong[:1])
     small = R._Kept()
     small.CELLS = 5000
     for n in routes:

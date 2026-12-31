@@ -1633,12 +1633,31 @@ class _Kept(OrderedDict):
         return ground
 
 
-def _columns_mask(xs, lo, hi, shape):
-    """the cells of the columns (x, lo..hi) as a mask of `shape`"""
+def _columns_mask(xs, lo, hi, shape, m=0.0):
+    """the cells of the columns (x, lo..hi) as a mask of `shape`, and those within `m` cells of one: each column once more at every
+    column of a disc of that radius, so much longer as the disc is high there"""
     import numpy as np
-    n = shape[1] + 1
-    ends = np.bincount(xs * n + lo, minlength=shape[0] * n) - np.bincount(xs * n + hi + 1, minlength=shape[0] * n)
-    return np.cumsum(ends.reshape(shape[0], n), axis=1)[:, :-1] > 0
+    if m > 0:
+        off = np.arange(-int(m), int(m) + 1)
+        high = np.count_nonzero(np.sqrt(off[:, None] ** 2 + off[off >= 0] ** 2) <= m, axis=1) - 1
+        xs, lo, hi = ((a[:, None] + b).ravel() for a, b in ((xs, off), (lo, -high), (hi, high)))
+        on = (xs >= 0) & (xs < shape[0])
+        xs, lo, hi = xs[on], np.maximum(lo[on], 0), np.minimum(hi[on], shape[1] - 1)
+    ends = np.zeros((shape[0], shape[1] + 1), dtype=np.int32)
+    np.add.at(ends, (xs, lo), 1)
+    np.subtract.at(ends, (xs, hi + 1), 1)
+    return np.cumsum(ends, axis=1, dtype=np.int32, out=ends)[:, :-1] > 0
+
+
+def _rim(mask):
+    """the cells of a mask with a cell beside them, over a corner too, that is none of it; past its edge all are"""
+    inner = mask.copy()
+    inner[1:] &= mask[:-1]
+    inner[:-1] &= mask[1:]
+    three = inner.copy()
+    inner[:, 1:] &= three[:, :-1]
+    inner[:, :-1] &= three[:, 1:]
+    return mask & ~inner
 
 
 def _lifted_ground(nid, copper, bare, cfg, margins, box, kept, asked):
@@ -1649,7 +1668,6 @@ def _lifted_ground(nid, copper, bare, cfg, margins, box, kept, asked):
 
     Kept (`kept`) for the next search where all of it lies in the window: it is the same in any other that holds it."""
     import numpy as np
-    from scipy import ndimage
     from obstacle_cache import _NetItems, precompute_net_obstacles
     items = _NetItems()
     for o in copper:
@@ -1681,9 +1699,8 @@ def _lifted_ground(nid, copper, bare, cfg, margins, box, kept, asked):
         xs, lo, hi = xs[held], lo[held], hi[held]
         i0, i1 = max(int(xs.min()) - r, 0), min(int(xs.max()) + r + 1, shape[0])
         j0, j1 = max(int(lo.min()) - r, 0), min(int(hi.max()) + r + 1, shape[1])
-        mask = _columns_mask(xs - i0, lo - j0, hi - j0, (i1 - i0, j1 - j0))
         boxes.append((i0 + gx0, i1 - 1 + gx0, j0 + gy0, j1 - 1 + gy0))
-        return i0 + gx0, j0 + gy0, mask if m <= 0 else ndimage.distance_transform_edt(~mask) <= m
+        return i0 + gx0, j0 + gy0, _columns_mask(xs - i0, lo - j0, hi - j0, (i1 - i0, j1 - j0), m)
 
     rims, columns = [], np.zeros((0, 3), dtype=np.int32)
     closed = np.concatenate((data.cell_columns, data.blocked_cell_spans))
@@ -1692,7 +1709,7 @@ def _lifted_ground(nid, copper, bare, cfg, margins, box, kept, asked):
         got = patch(closed[closed[:, 3] == li], margins[li] if hasattr(margins, '__len__') else margins)
         if got is not None:
             x, y, near = got
-            at = np.argwhere(near & ~ndimage.binary_erosion(near, np.ones((3, 3), dtype=bool), border_value=1))
+            at = np.argwhere(_rim(near))
             rims.append(np.column_stack([np.full(len(at), li), at[:, 0] + x, at[:, 1] + y]).astype(np.int32))
     got = patch(np.concatenate((data.via_columns, data.blocked_via_spans)))
     if got is not None:
