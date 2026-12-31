@@ -2,7 +2,9 @@
 """A net at a high voltage keeps the distance its voltage asks (high_voltage.py).
 
 1. the table (IPC-2221, table 6-1): 0.13 mm for tracks and vias from 31 V, 0.4 from 101 V, 0.8 from 301 V, more a volt over 500; a pour more;
-2. the names that say a voltage by themselves, and those that say high voltage and not how high, which are named and given nothing;
+2. the names that say a voltage by themselves; those that say the mains or a high voltage and not how high, where THE PARTS DECIDE: a net on whose
+   parts another net's pad stands near is at no such voltage, the mains are taken for 230 V, `HV_IN` for what the weakest capacitor or fuse on it is
+   made for, and where none says that it is named, with how to give it a distance, and given none;
 3. what the board's record says comes before any name, its own distance before the table, and `none` there is none;
 4. the class it makes: written into the project, over every class there is, and no net put into it that a class of its own holds farther off;
    KiCad names a track at 0.3 mm from the net, and a ceiling does not cap the class though it asks less than a wide Default class;
@@ -26,6 +28,8 @@ sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
 import high_voltage as H                                                     # noqa: E402
 from kicad_parser import parse_kicad_pcb                                     # noqa: E402
 from synth import RoutingBoard                                               # noqa: E402
+from test_small_supplies import bridge, cap, chip, res                       # noqa: E402
+from test_switch_patches import buck                                   # noqa: E402
 
 FAILS = []
 CLASS = 'high voltage 0.4 mm'
@@ -67,6 +71,36 @@ def crossing(folder, name, net, **kw):
     return write(folder, name, b, pour, **kw)
 
 
+#: (a net named so, the volts it is taken for, None: named as one that no part says the voltage of, what stands on it, its parts)
+NAMED = [
+    ('AC_L_IN', 325, 'the mains, on parts whose pads stand apart', res('AC_L_IN', 'IO', '1M') + cap('AC_L_IN', 'IO', '100n/X2')),
+    ('MAINS_SW', 325, 'the same', res('MAINS_SW', 'IO', '1M') + cap('MAINS_SW', 'IO', '100n/X2')),
+    ('L', 325, 'a whole name, with N beside it', bridge('J', 'L', 'N') + res('L', 'IO', '1M')),
+    ('N', 325, 'and that one', res('N', 'IO', '1M')),
+    ('TX0_AC_N', 0, "a fast pair's leg, on a chip with fine pads", chip(('TX0_AC_N', 'TXN', 'output')) + cap('TX0_AC_N', 'IO', '100n')),
+    ('ACIN', 0, "a power chip's input", chip(('ACIN', 'ACIN', 'power_in')) + cap('ACIN', value='10uF')),
+    ('MAINS_230V', 325, 'the volts in the middle of a name of the mains', res('MAINS_230V', 'IO', '1M') + cap('MAINS_230V', 'IO', '100n/X2')),
+    ('9VAC1', 0, 'such a name that says 9 volts', res('9VAC1', 'IO', '1M') + cap('9VAC1', 'IO', '100n/X2')),
+    ('HV_IN', 63, 'a high voltage, by its weakest capacitor', cap('HV_IN', value='100uF 63V') + cap('HV_IN', value='100n/100V') + res('HV_IN', 'IO', '1M')),
+    ('HV_X', 389, 'by one for 275 V alternating', cap('HV_X', 'IO', '100n 275VAC X2') + res('HV_X', 'IO', '1M')),
+    ('HV_MAIN', 420, 'by its fuse', bridge('F', 'HV_MAIN', 'HV_BEHIND', 'F_50mA_420V') + res('HV_MAIN', 'IO', '1M')),
+    ('HV_BUS', None, "no part says it, nor an order code with a V in it", cap('HV_BUS', value='100n') + cap('HV_BUS', value='EEEFK1V470P') + res('HV_BUS', 'IO', '1M')),
+    ('RAIL_HV', 0, 'by a capacitor for 25 V: no high voltage', cap('RAIL_HV', value='C_4u7_25V_0402') + res('RAIL_HV', 'IO', '1M')),
+    ('PD_HV', 0, 'a pin among fine ones', chip(('PD_HV', 'RAIL_HV', 'power_in')) + cap('PD_HV')),
+    ('HV_SENSE', 0, 'a signal about one', res('HV_SENSE', 'IO', '1M') + cap('HV_SENSE', value='1n 100V'))]
+
+
+def of_parts(folder, name, rows):
+    """(what high_voltage reads of a board with the parts of ROWS, {net: volts}, the names it could not tell)"""
+    path = os.path.join(folder, name + '.kicad_pcb')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(buck(more=''.join(r[3] for r in rows)))
+    with open(path[:-3] + 'pro', 'w', encoding='utf-8') as f:
+        f.write('{}')
+    got, unsaid = H.of_board(parse_kicad_pcb(path), path)
+    return {n: r['volts'] for r in got for n in r['nets']}, unsaid
+
+
 def classes_of(path):
     pcb = parse_kicad_pcb(path)
     rows, unsaid = H.of_board(pcb, path)
@@ -102,13 +136,20 @@ def main():
     ok(H.asks(-170) == (0.4, 0.8) and H.asks(1000) == (2.33, 4.65), f'below ground as above it; at 1000 V 0.8 and 0.00305 for each of 500 more: {H.asks(1000)}')
 
     print('2. the names')
-    said = {n: round(H.said_by_name(n) or 0, 1) for n in ('+45V', '/PSU/+36V_SW', '-48V', '33V3', '120VAC_HOT', '1.5kV', '+3V3', '/in_48V/SENSE', 'HV_IN', 'NET48', 'IO45V6A', '5V_USB', '+48V_EN')}
-    ok(said == {'+45V': 45, '/PSU/+36V_SW': 36, '-48V': 48, '33V3': 33.3, '120VAC_HOT': 169.7, '1.5kV': 1500, '+3V3': 3.3, '/in_48V/SENSE': 0, 'HV_IN': 0, 'NET48': 0, 'IO45V6A': 0,
-                '5V_USB': 5, '+48V_EN': 0}, f"by the net's own name, not its sheet's, and not by a signal about it: {said}")
+    said = {n: round(H.said_by_name(n) or 0, 1) for n in ('+45V', '/PSU/+36V_SW', '-48V', '33V3', '120VAC_HOT', '120VAC2', '1.5kV', '+3V3', '/in_48V/SENSE', 'HV_IN', 'NET48', 'IO45V6A', '5V_USB', '+48V_EN', '48V_DET')}
+    ok(said == {'+45V': 45, '/PSU/+36V_SW': 36, '-48V': 48, '33V3': 33.3, '120VAC_HOT': 169.7, '120VAC2': 169.7, '1.5kV': 1500, '+3V3': 3.3, '/in_48V/SENSE': 0, 'HV_IN': 0, 'NET48': 0, 'IO45V6A': 0,
+                '5V_USB': 5, '+48V_EN': 0, '48V_DET': 0}, f"by the net's own name, not its sheet's, and not by a signal about it: {said}")
     with tempfile.TemporaryDirectory() as d:
+        got, unsaid = of_parts(d, 'named', NAMED)
+        for net, volts, what, _p in NAMED:
+            has = round(got[net]) if net in got else None if net in unsaid else 0
+            ok(has == volts, f'{net}, {what}: {has}')
+        got, unsaid = of_parts(d, 'alone', [('L', 0, '', bridge('J', 'L', 'IO') + res('L', 'IO', '1M'))])
+        ok(got == {} and unsaid == [], 'a net L without an N: no name of the mains')
         got, unsaid = classes_of(crossing(d, 'hv', 'HV_IN'))
-        ok(got == {} and unsaid == ['HV_IN'], 'a name that says high voltage and not how high: named, and given nothing')
-        ok('nothing says how high' in ' '.join(H.said(got, unsaid)), 'in one line')
+        ok(got == {} and unsaid == ['HV_IN'], 'a name that says high voltage, and no part how high: named, and given nothing')
+        said = ' '.join(H.said(got, unsaid))
+        ok('given NO distance' in said and 'net class' in said and 'record' in said, f'in one line, with how to give it one: {said}')
 
         print('3. the record')
         from circuit_record import save_circuit

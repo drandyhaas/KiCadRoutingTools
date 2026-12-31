@@ -8,9 +8,11 @@ class of its own; where the board has none, this writes one into the project bes
 (autoroute.py does it by itself, in the chain's own copy).
 
 WHICH NETS. Those on the board's record (circuit_record's kind `high_voltage`: an agent has read the datasheets; a row's own `mm` goes
-before the table). Where nobody has looked, those whose name says a voltage itself, `+45V` or `/PSU/120VAC_HOT`. A name that says "high
-voltage" and not how high (`HV_IN`, `MAINS`) is named and given nothing: on as many boards it is 24 V or a logic level as not. A signal
-about such a rail (`48V_EN`, `HV_SENSE`) is not at its voltage.
+before the table). Where nobody has looked, those whose name says a voltage itself, `+45V` or `/PSU/120VAC_HOT`. A signal about such a rail
+(`48V_EN`, `HV_SENSE`) is not at its voltage. Some names say "mains" or "high voltage" and not how high, and as many of them are a fast pair's
+leg (`TX0_AC_N`) or 20 V. There THE PARTS DECIDE (_by_name): a net counts only where none of its parts has a pad of another net nearer than
+PADS_APART. The mains are taken for 230 V. `HV_IN` is taken for what the weakest capacitor or fuse on it is made for; where none says that,
+it is named and given nothing, for that would be a guess.
 
 HOW FAR. IPC-2221, table 6-1, by the peak voltage between two conductors, outer layers under a coating (the solder mask), which is more than
 the table asks of inner ones. Tracks and vias by revision B: 0.13 mm from 31 V, 0.4 from 101 V, 0.8 from 301 V, and 0.00305 mm more a volt
@@ -37,9 +39,21 @@ TABLE = ((100.0, 0.13, 0.3), (300.0, 0.4, 0.8), (500.0, 0.8, 1.6))
 FROM = 30.0
 #: mm a volt over the last row, twice that for a pour
 PER_VOLT = 0.00305
-_NAMED = re.compile(r'[~{]*[+\-]?(\d{1,4})(?:[.,](\d+))?\s?(k?)V(\d?)(AC|DC)?(?![A-Za-z0-9])', re.I)
-_UNSAID = re.compile(r'(?<![A-Za-z0-9])(HV(?:DC|AC|IN|OUT|BUS)?|MAINS|VAC|AC_?(?:L|N|IN|LINE|LIVE|NEUTRAL))(?![A-Za-z0-9])', re.I)
-_ABOUT = re.compile(r'_(EN\w*|DIAG\w*|SN[SB]\w*|SENSE\w*|LATCH\w*|FB\w*|PWM\w*|FAULT\w*|PG\w*|OK|MON\w*|CTRL\w*|ADC\w*|REF|ILIM|ON|OFF)(?=_|\}|$)', re.I)
+_NAMED = re.compile(r'[~{]*[+\-]?(\d{1,4})(?:[.,](\d+))?\s?(k?)V(\d?)(?:(AC|DC)\d?)?(?![A-Za-z0-9])', re.I)
+_HIGH = re.compile(r'(?<![A-Za-z0-9])HV(?:DC|AC|IN|OUT|BUS)?\d?(?![A-Za-z0-9])', re.I)
+_MAINS = re.compile(r'(?<![A-Za-z0-9])(?:MAINS|VAC|AC_?(?:L|N|IN|OUT|LINE|LIVE|HOT|NEUTRAL)_?\d?)(?![A-Za-z0-9])', re.I)
+#: ...and two that say it together, one of each, as whole names
+_LIVE, _NEUTRAL = {'L', 'LINE', 'LIVE', 'HOT'}, {'N', 'NEUTRAL'}
+#: V, the peak of 230 V alternating: what the mains are taken for where nothing says it
+MAINS = 325.0
+#: mm between the pads of a part. The parts for the mains leave more between theirs, a triac in a TO-220 case 0.63 as the least of them; an 0402, a TSSOP, a QFN, a ball array
+#: leave 0.5 and less. (650 boards: of 39 nets named as the mains 26 have a pad of another net nearer than this, and none of these is at the mains; the other 13 all are)
+PADS_APART = 0.6
+#: How the reason begins where a name says the voltage without its volts
+NAMED_AS = 'named as '
+_SAYS_VOLTS = re.compile(r'(\d+)V(AC)?', re.I)
+_RATED = re.compile(r'(?<![\d.])(\d+(?:\.\d+)?)\s?(k?)V(\d?)(AC|DC)?(?![A-Za-z0-9])', re.I)
+_ABOUT = re.compile(r'_(EN\w*|DET\w*|ZC\w*|DIAG\w*|SN[SB]\w*|SENSE\w*|LATCH\w*|FB\w*|PWM\w*|FAULT\w*|PG\w*|OK|MON\w*|CTRL\w*|ADC\w*|REF|ILIM|ON|OFF)(?=_|\}|$)', re.I)
 NOTE = 'Written by KiCadRoutingTools (docs/power-nets.md, "A high voltage"): how far a pour keeps from the nets of that class.'
 
 
@@ -65,17 +79,71 @@ def said_by_name(name):
     return float(f'{whole}.{part or tenth or 0}') * (1000 if kilo else 1) * (math.sqrt(2) if (kind or '').upper() == 'AC' else 1)
 
 
+def _own(name):
+    """a net's name without its sheets'"""
+    return name.rsplit('/', 1)[-1]
+
+
+def _volts_in(name, alternates=False):
+    """the volts that a net's name says anywhere, the peaks of alternating ones"""
+    return [float(m[1]) * (math.sqrt(2) if m[2] or alternates else 1) for m in _SAYS_VOLTS.finditer(_own(name))]
+
+
+def _parts_on(pcb, i):
+    """[(reference, footprint, its pads on net I)]"""
+    refs = sorted({p.component_ref for p in pcb.pads_by_net.get(i, ())} & pcb.footprints.keys())
+    return [(ref, pcb.footprints[ref], [p for p in pcb.footprints[ref].pads if p.net_id == i]) for ref in refs]
+
+
+def _bear(pcb, i, mm):
+    """can net I stand at a voltage that asks MM? Not where one of its parts has a pad of another net nearer than that; nearer than PADS_APART, where it asks more"""
+    from domains import _near
+    from kicad_parser import non_aperture_pads
+    from list_nets import copper_pads
+    return not any(_near(p, q) < min(mm, PADS_APART) - 1e-6 for _ref, fp, mine in _parts_on(pcb, i) for q in copper_pads(non_aperture_pads(fp)) if q.net_id != i for p in mine)
+
+
+def rated(pcb, i):
+    """The volts that the weakest of the capacitors and fuses on net I is made for, by their values (`120uF@400V`, `F_50mA_420V`, `100n/275VAC`); None where none says it"""
+    values = [re.sub(r'(?<=\d),(?=\d)', '.', str(fp.value)) for ref, fp, _pads in _parts_on(pcb, i) if re.match(r'(?:C|F|FU)\d', ref)]
+    return min((float(f'{m[1]}.{m[3]}' if m[3] else m[1]) * (1000 if m[2] else 1) * (math.sqrt(2) if (m[4] or '').upper() == 'AC' else 1)
+                for v in values for m in _RATED.finditer(v)), default=None)
+
+
+def _mains(pcb):
+    """{the nets of the board PCB that are named as the mains}"""
+    names = {n.name for n in pcb.nets.values() if n.name and len(n.pads) > 1 and not n.name.startswith('Net-(')}
+    whole = {_own(n).upper() for n in names}
+    pair = _LIVE | _NEUTRAL if whole & _LIVE and whole & _NEUTRAL else set()
+    return {n for n in names if _MAINS.search(_own(n)) or _own(n).upper() in pair}
+
+
+def _by_name(pcb):
+    """([([net], volts, None, why)], [the nets named as a high voltage of which nothing says how high]) by the names and the parts of the board PCB"""
+    rows, unsaid, mains = [], [], _mains(pcb)
+    for n, i in sorted((n.name, i) for i, n in pcb.nets.items() if n.name and len(n.pads) > 1 and not n.name.startswith('Net-(')):
+        v, why = said_by_name(n), 'its name'
+        if v is None and (n in mains or _HIGH.search(_own(n))) and not _ABOUT.search(_own(n)):
+            v = max(_volts_in(n, n in mains), default=None)                      # (`MAINS_230V`, and `AC_IN_9V`, which is none)
+            if v is None and _bear(pcb, i, PADS_APART):
+                if n in mains:
+                    v, why = MAINS, f'{NAMED_AS}the mains, taken for 230 V'
+                else:
+                    v, why = rated(pcb, i), f'{NAMED_AS}a high voltage, and a capacitor or a fuse on it is made for that'
+                    unsaid += [n] if v is None else []
+        if v and v > FROM:
+            rows.append(([n], v, None, why))
+    return rows, unsaid
+
+
 def of_board(pcb, input_file=None):
-    """([{'nets', 'volts', 'mm', 'pour_mm', 'why'}], [names that say a high voltage and not how high]) of the board"""
+    """([{'nets', 'volts', 'mm', 'pour_mm', 'why'}], [the nets named as a high voltage of which nothing says how high]) of the board"""
     from circuit_record import on_record
-    found = on_record(pcb, 'high_voltage', input_file)
+    found, unsaid = on_record(pcb, 'high_voltage', input_file), []
     if found is not None:
-        rows, unsaid = [(sorted(r['nets']), float(r['volts']), r.get('mm'), r.get('why') or found.by) for r in found], []
+        rows = [(sorted(r['nets']), float(r['volts']), r.get('mm'), r.get('why') or found.by) for r in found]
     else:
-        nets = sorted(n.name for n in pcb.nets.values() if n.name and len(n.pads) > 1)
-        volts = {n: said_by_name(n) for n in nets}
-        rows = [([n], v, None, 'its name') for n, v in volts.items() if v and v > FROM]
-        unsaid = [n for n, own in ((n, n.rsplit('/', 1)[-1]) for n in nets) if volts[n] is None and _UNSAID.search(own) and not _ABOUT.search(own)]
+        rows, unsaid = _by_name(pcb)
     out = []
     for nets, volts, mm, why in rows:
         track, pour = asks(volts)
@@ -86,8 +154,8 @@ def of_board(pcb, input_file=None):
 
 
 def classes_of(rows, asked=lambda net: 0.0):
-    """{class: {'clearance', 'pour', 'nets', 'volts'}} that the ROWS of a board make, without the nets that keep as much anyway (ASKED: the
-    mm a net keeps by the class it is in). A net of two rows keeps the greater distance"""
+    """{class: {'clearance', 'pour', 'nets', 'volts', 'taken': [what a name alone was taken for]}} that the ROWS of a board make, without the
+    nets that keep as much anyway (ASKED: the mm a net keeps by the class it is in). A net of two rows keeps the greater distance"""
     from fab_tiers import STATED
     of = {}
     for r in rows:
@@ -96,9 +164,11 @@ def classes_of(rows, asked=lambda net: 0.0):
                 of[n] = r
     out = {}
     for n, r in sorted(of.items()):
-        c = out.setdefault(f"{STATED}{r['mm']:g} mm", {'clearance': r['mm'], 'pour': 0.0, 'nets': [], 'volts': 0.0})
+        c = out.setdefault(f"{STATED}{r['mm']:g} mm", {'clearance': r['mm'], 'pour': 0.0, 'nets': [], 'volts': 0.0, 'taken': []})
         c.update(pour=max(c['pour'], r['pour_mm']), volts=max(c['volts'], r['volts']))
         c['nets'].append(n)
+        if r['why'].startswith(NAMED_AS) and r['why'] not in c['taken']:
+            c['taken'].append(r['why'])
     return out
 
 
@@ -146,6 +216,13 @@ def declare(board, classes):
             _put_rule(board, name, c['pour'])
 
 
+def classes(pcb, board):
+    """(the classes of the voltages of the board PCB, read from the file BOARD, as `classes_of` has them; [the nets named as a high voltage that keep no distance, since nothing says how high])"""
+    asked = kept_anyway(pcb, board)
+    rows, unsaid = of_board(pcb, board)
+    return classes_of(rows, asked), [n for n in unsaid if not asked(n)]
+
+
 def _pours(board):
     """{class: mm} of these rules in the rules file beside BOARD"""
     try:
@@ -168,11 +245,11 @@ def carry_rules(result, board):
 def said(classes, unsaid, most=6):
     """The lines a run says of it"""
     few = lambda names: ', '.join(names[:most]) + (f' and {len(names) - most} more' if len(names) > most else '')        # noqa: E731
-    out = [f"{few(c['nets'])}: up to {c['volts']:g} V, kept {c['clearance']:g} mm from other nets, pours {c['pour']:g} mm "
+    out = [f"{few(c['nets'])}: up to {c['volts']:g} V{''.join(f' ({t})' for t in c['taken'])}, kept {c['clearance']:g} mm from other nets, pours {c['pour']:g} mm "
            f"(net class '{name}', IPC-2221)" for name, c in classes.items()]
     if unsaid:
-        out.append(f"{few(unsaid)}: named as a high voltage, but nothing says how high, so routed as any other net "
-                   "(put it on record: docs/circuit-record.md, high_voltage)")
+        out.append(f"{few(unsaid)}: named as a high voltage, but no capacitor or fuse on it says how high, so it is given NO distance: give it a net class with the clearance it needs, "
+                   "or put its volts on record (docs/circuit-record.md, high_voltage)")
     return out
 
 
@@ -182,12 +259,11 @@ def main(argv=None):
     args = ap.parse_args(argv)
     from kicad_parser import parse_kicad_pcb
     pcb = parse_kicad_pcb(args.board)
-    rows, unsaid = of_board(pcb, args.board)
-    classes = classes_of(rows, kept_anyway(pcb, args.board))
-    for line in said(classes, unsaid) or ['no net of this board is known to stand at a high voltage']:
+    found, unsaid = classes(pcb, args.board)
+    for line in said(found, unsaid) or ['no net of this board is known to stand at a high voltage']:
         print(line)
-    if classes:
-        declare(args.board, classes)
+    if found:
+        declare(args.board, found)
     return 0
 
 

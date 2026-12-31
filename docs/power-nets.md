@@ -377,8 +377,10 @@ with a clearance of its own, and [such a class keeps it](configuration.md#geomet
 `autoroute.py` writes one before its first step, into the project of the chain's own copy:
 
 - **which nets**: those that the [record of the circuit](circuit-record.md) has as `high_voltage`. Where nobody has looked, those whose own name
-  says a voltage over 30 V, as `+45V` or `/PSU/120VAC_HOT` does (of an alternating one, its peak). A name such as `HV_IN` says that a voltage is high and
-  not how high: the run names it, and routes it as any other net;
+  says a voltage over 30 V, as `+45V` or `/PSU/120VAC_HOT` does (of an alternating one, its peak). Where a name says "mains" or "high voltage" and
+  not how high, the parts decide. `AC_L_IN` or `MAINS`, or `L` beside `N`, is taken for 230 V, unless a pad of another net stands nearer than 0.6 mm on one of
+  its parts, as it does at every net of that name that is a fast pair's leg or a chip's pin. `HV_IN` is taken for the least that a capacitor or a fuse
+  on it is made for, by their values; where none says that, the run names the net and gives it no distance: put its volts on record, or give it a net class;
 - **how far**, by IPC-2221, table 6-1, for outer layers under a coating:
 
 | Between two nets | Tracks and vias | Pours |

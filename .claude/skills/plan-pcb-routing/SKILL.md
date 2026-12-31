@@ -1116,7 +1116,8 @@ Use the printed flags as-is:
   do not say so, put it on record from the datasheets (`high_voltage`, docs/circuit-record.md: `nets`, `volts`, or `none`), and before the first step run
   `python3 py_router/high_voltage.py board.kicad_pcb` on the board the chain starts from: it writes the net class and the
   pours' rule that every later step, the plugin and KiCad read (docs/power-nets.md, "A high voltage"). `autoroute.py` does the same by itself, by the
-  record or else by names such as `+45V`; `HV_IN` alone tells it nothing. The user's own product rules (`--escalation board`) keep their own classes: do not run it there.
+  record or else by names such as `+45V` or `AC_L_IN`. A net called `HV` it can only name, unless a capacitor or a fuse on it says its volts: which nets those are and at how many volts, YOU decide,
+  from the circuit and the datasheets, and put on record. The user's own product rules (`--escalation board`) keep their own classes: do not run it there.
 - **Diff pairs:** default `--track-width 0.1 --diff-pair-gap 0.1` for `route_diff.py`
   (NOT the wide net-class values), plus `--impedance` when the interface is
   impedance-controlled; shrink track/gap/via further toward the fab floor for any
