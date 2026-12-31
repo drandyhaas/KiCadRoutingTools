@@ -1,3 +1,19 @@
+4288931183889bbd73faec44108e185e505e6c28 2026-12-30 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 428893118: f000e2358..HEAD is the round on memory and time: what a step holds stands once, by columns, tiles and runs, and goes when it is done with; the router crate 0.26.0; KiCad fills only the pours that
+  have changed; the last look at the tracks asks by place; the bus step lets out what its lanes have shut in; and three reports of check_drc (pads without a net, exact distances to a pad, vias beside a pad of their own net).
+(A) Flags: none new, none changed, and no file of the plugin or of the skills is touched. One setting of the environment, KICAD_MEMORY_GB (how much a run and its copies may take), read in freed_memory.left by whoever runs
+  several searches side by side: the bus step, so by its tab as by route_bus.py.
+(B) Engine parameters: none; batch_route, batch_route_diff_pairs, create_plane, the fan-outs, the capacitors' step and route_bus have the signatures they had. The new calls of the router (columns of prices, ground_between,
+  blocked_window, CopperWays, pair_reach) are asked inside the engines.
+(C) After the engine: nothing new in a main(). A run gives back what it frees by the same thread on both fronts (progress_stages.a_run, freed_memory.low), and so do the processes it starts. The closing passes hold one board
+  and one text (route.py's _Shipped), which the Route tab's end of a run goes through too; the maps go before the board is written or handed over.
+(D) The last steps (ground_finish, ground_ties, pull_straight) are the functions that autoroute.py --finish, a plan's finish step and the tab call. ground_finish asks KiCad's own Python to fill some pours alone where it is
+  KiCad 10's; KiCad 9 and 11 fill the whole board for each question as before (test_the_ground_filled_by_itself, test_the_ground_of_the_board_to_ship under 9.0.0, 9.0.9, 10.0.0, 10.0.5, 10.0.6 and 10.0.9).
+(E) Parsers: the text reader takes the file by bytes and lets go of its text sooner: the same boards. build_pcb_data_from_board is untouched.
+GATES: KiCad 10.0.6 on macOS: 126 of the 129 in tests/gui_parity in a plain copy, and in the checkout the two that ask git (test_962_paste_parity, test_manifest_plan_parity) and test_gui_engine_parity by itself (PARITY, the
+  copper identical: two lots of it had shared its folder). KiCad 10.0.0: 126, with the one failure 10.0.0 has always had (test_714) and the two of git. KiCad 10.0.9: 126, with test_bus_tab_gui (#1906) and the two of git.
+  Linux: 127, with the two of git. The suite: 2232 passed, the 19 units that ask git passed in the checkout, 3 skipped themselves. The documentation: 0 findings.
+
 f000e2358430d4a7b1151c76c4f7ba2703594147 2026-12-30 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through f000e2358: b9564380e..HEAD is: the bus step only where somebody asks for it; vias kept out of pads through the whole chain; the project's own distance to the board's edge left alone, a rule beside it for
   what we lay; tracks that leave a pin by its end; pairs at the sizes their net class states; a net let nearer than its class only in the gap that needs it; the ground tied, set off and joined to its pins in one step;
