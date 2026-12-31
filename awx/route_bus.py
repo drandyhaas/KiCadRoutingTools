@@ -6988,19 +6988,31 @@ def _nets_near(segs, vias, copper):
             return pts
         if p.net_id not in ends_of:
             ends_of[p.net_id] = np.array([(s.start_x, s.start_y, s.end_x, s.end_y) for s in own], dtype=float)
-        seen = (np.abs(ends_of[p.net_id] - (p.global_x, p.global_y, p.global_x, p.global_y)) < CAGE_VIEW).all(axis=1)
-        left = [own[i] for i in np.flatnonzero(seen)]
-        grew = True
-        while grew and left:
-            grew = False
-            for s in list(left):
-                ends = ((s.start_x, s.start_y), (s.end_x, s.end_y))
-                if any(math.hypot(q[0] - e[0], q[1] - e[1]) <= (r0 if i == 0 else 1e-3)
-                       for i, q in enumerate(pts) for e in ends):
-                    pts += ends
-                    left.remove(s)
-                    grew = True
-        return pts
+        seen = np.flatnonzero((np.abs(ends_of[p.net_id] - (p.global_x, p.global_y, p.global_x, p.global_y)) < CAGE_VIEW).all(axis=1))
+        E, meets, taken = ends_of[p.net_id][seen], np.zeros(len(seen), dtype=bool), np.zeros(len(seen), dtype=bool)
+
+        def come_to(q, r):
+            """the pieces with an end within `r` of the place `q` (their boxes a hair wider: the distance decides)"""
+            near_ = np.abs(E - (q[0], q[1], q[0], q[1])) <= r + 1e-6
+            for i in np.flatnonzero(~meets & ((near_[:, 0] & near_[:, 1]) | (near_[:, 2] & near_[:, 3]))):
+                s = own[seen[i]]
+                meets[i] = any(math.hypot(q[0] - x, q[1] - y) <= r for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))
+        # (THE PIECES IN THEIR ORDER, again and again from the first one while any was taken: each place come to asked once, of all pieces
+        # at once -- each piece asked again of every place found so far was a fifth of what laying a board's lanes took, for its supplies)
+        come_to(pts[0], r0)
+        at, grew = 0, False
+        while True:
+            next_ = np.flatnonzero(meets[at:] & ~taken[at:])
+            if len(next_):
+                i = at + int(next_[0])
+                s, taken[i], at, grew = own[seen[i]], True, i + 1, True
+                for q in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                    pts.append(q)
+                    come_to(q, 1e-3)
+            elif grew:
+                at, grew = 0, False
+            else:
+                return pts
 
     def dist(q, s):
         ax, ay, dx, dy = s.start_x, s.start_y, s.end_x - s.start_x, s.end_y - s.start_y
