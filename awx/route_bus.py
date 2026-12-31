@@ -3431,8 +3431,9 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
 
     KEPT, a rung at a time, where the board then grades no worse (board_grade: no more nets open, no more violations,
     nothing more walled in -- what a tie walls answered by the ties' own gate, _tie_gate) and fewer pads are left
-    with no way. A POCKET STILL OVER-FULL IS NAMED WALLED IN: its pads with no way at the chain's sizes join the
-    grade's `walled` (and `full`, apart). Returns (OUT, its summary's path, its summary): the tied board's, its
+    with no way. Where each tie found its place and shut others in, no finer rung is asked: that is for the lanes to
+    answer (_lanes_aside). A POCKET STILL OVER-FULL IS NAMED WALLED IN: its pads with no way at the chain's sizes join
+    the grade's `walled` (and `full`, apart). Returns (OUT, its summary's path, its summary): the tied board's, its
     summary the group's with the new `grade` and `pocket_ties` {pockets, tied, rung, tracks, vias, full, first, secs};
     STEP_OUT's own where no pocket is over-full.
 
@@ -3482,7 +3483,7 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
             copy_board(step_out, out_b)
         field_ties.relay(out_b, kept_t, kept_v)
         stands = False
-        tracks, vs, laid, led = [], [], {}, {}
+        tracks, vs, laid, led, placed = [], [], {}, {}, 0
         with _installed(rr):
             a = field_ties._load(out_b)
             filled = field_ties._pours(out_b)
@@ -3505,6 +3506,7 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
                 tracks, vs = tracks + list(got['tracks']) + list(w['tracks']), vs + list(got['vs']) + list(w['vs'])
                 laid.update(got['tied'])
                 led.update(w['joined'])
+                placed += 1
         if not (tracks or vs):
             continue
         field_ties.relay(out_b, tracks, vs)
@@ -3542,6 +3544,9 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
                                 log=lambda *a_: None, tag=f'pockets{i}g{lap_}', field=sj.get('field'), router=router)
         if no_fewer(after):
             none_said()
+            # (every tie had its place and shut others in: a finer one stands in that place too. What frees such a pocket is a lane that moves, _lanes_aside)
+            if placed == len(todo) and told:
+                break
             continue
         line = (f'{", ".join(sorted(laid))} tied inside its pocket at {at_}'
                 + (f', {", ".join(sorted(led))} given its way out of it' if led else '')
