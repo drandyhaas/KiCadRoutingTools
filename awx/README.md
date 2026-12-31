@@ -1043,7 +1043,9 @@ while the question is asked (`lanes_free`: each bus hands its lanes on locked):
 it together with the routes in its way (`pour_cut_exchange`, told by
 KICAD_LAID_SINCE that the lanes are this run's copper). Two or three lanes go a
 track aside, in half a minute. The net itself then lies as the plan of all nets
-has it. A pair's legs stay. Kept where the board grades no worse.
+has it. A pair's legs stay, and so does a lane that came back with four vias
+where it had fewer (`over_vias`): the question is asked once more without it.
+Kept where the board grades no worse.
 
 The balls and pins of the group's own parts on a poured net are asked too
 (`pads_let_out`), where the grade has a ball cut off its pour, by KiCad's fill:
