@@ -2078,5 +2078,57 @@
    "referrer": "com.linkedin.android",
    "uniques": 14
   }
+ ],
+ "2026-12-31": [
+  {
+   "count": 572,
+   "referrer": "Google",
+   "uniques": 401
+  },
+  {
+   "count": 269,
+   "referrer": "github.com",
+   "uniques": 156
+  },
+  {
+   "count": 121,
+   "referrer": "linkedin.com",
+   "uniques": 73
+  },
+  {
+   "count": 83,
+   "referrer": "Bing",
+   "uniques": 44
+  },
+  {
+   "count": 60,
+   "referrer": "forum.kicad.info",
+   "uniques": 46
+  },
+  {
+   "count": 54,
+   "referrer": "DuckDuckGo",
+   "uniques": 29
+  },
+  {
+   "count": 44,
+   "referrer": "t.co",
+   "uniques": 41
+  },
+  {
+   "count": 28,
+   "referrer": "theamphour.com",
+   "uniques": 20
+  },
+  {
+   "count": 24,
+   "referrer": "search.brave.com",
+   "uniques": 14
+  },
+  {
+   "count": 18,
+   "referrer": "com.linkedin.android",
+   "uniques": 14
+  }
  ]
 }
