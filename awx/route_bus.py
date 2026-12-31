@@ -3946,7 +3946,7 @@ def pad_join(base, routed, ref, num):
     nid = pad.net_id
 
     def piece(tr, vs):
-        """(the pads joined to `pad` on `base` with the tracks `tr` and vias `vs`, the most in any piece, its points, how many pieces have so many)"""
+        """(the pads joined to `pad` on `base` with the tracks `tr` and vias `vs`, the most in any piece, every piece's points, its own, how many have so many)"""
         b = copy.copy(base)
         b.segments = list(base.segments) + [Segment(*t['start'], *t['end'], t['width'], t['layer'], nid) for t in tr]
         b.vias = list(base.vias) + [Via(v['x'], v['y'], v['size'], v['drill'], list(v['layers']), nid) for v in vs]
@@ -3955,8 +3955,8 @@ def pad_join(base, routed, ref, num):
         me = next((c for c, ps in of.items() if any(p.component_ref == ref and str(p.pad_number) == str(num)
                                                     for p in ps)), None)
         many = [len(ps) for ps in of.values()]
-        return len(of.get(me) or ()), max(many, default=0), pts.get(me) or [], many.count(max(many, default=0))
-    had, most, pts, alike = piece([], [])
+        return len(of.get(me) or ()), max(many, default=0), pts, me, many.count(max(many, default=0))
+    had, most, pts, me, alike = piece([], [])
     joined = lambda got: got[0] > 1 and got[0] == got[1] and got[0] > had      # noqa: E731
     if had > 1 and had == most and alike == 1:
         return [], []
@@ -3982,14 +3982,17 @@ def pad_join(base, routed, ref, num):
         u, v = q[0] - pad.global_x, q[1] - pad.global_y
         return abs(u * math.cos(a) - v * math.sin(a)) <= hx and abs(u * math.sin(a) + v * math.cos(a)) <= hy
     # (from the pad, and from every track end and via `base` joins to it)
-    own = [q for q in pts if math.dist(q, (pad.global_x, pad.global_y)) > EPS_JOIN]
+    own = [q for q in pts.get(me) or () if math.dist(q, (pad.global_x, pad.global_y)) > EPS_JOIN]
     first = [i for i, p in enumerate(P)
              if (p.on & pad_on and (any(at_pad(q) for q in p.line) or _gap(p.line, box) < p.r - EPS_JOIN))
              or any(_gap(p.line, [q]) < p.r for q in own)]
     size = lambda p: math.dist(p.line[0], p.line[-1])      # noqa: E731
-    # (a joint is two tracks that meet, or a track into a via's barrel: two ends that only lie within a track's width of
-    # one another are a soft joint, a violation)
-    reach = lambda p, q: max([x_.r for x_ in (p, q) if x_.v], default=EPS_JOIN)       # noqa: E731
+    # (...and over the net's other pieces on `base`, at no length: a way that goes in at one side of such a piece and out at the other was no way either)
+    on_way, meets = {c: pts.island(c) for c in pts if c != me}, lambda p, qs: any((L is None or L in p.on) and _gap(p.line, [(x, y)]) < p.r for x, y, L in qs)      # noqa: E731
+    # (a joint is two tracks that meet, or a track's copper on a via's: two ends that only lie within a track's width of
+    # one another are a soft joint, a violation. Asked for a track's end within the via's own radius, a way was no way
+    # where route.py had left out its last step into a small via, and the whole net was given for one pad's join)
+    reach = lambda p, q: p.r + q.r - EPS_JOIN if p.v or q.v else EPS_JOIN       # noqa: E731
     dist = {i: size(P[i]) for i in first}
     prev, done = {i: None for i in first}, set()
     todo = [(d, i) for i, d in dist.items()]
@@ -4006,9 +4009,10 @@ def pad_join(base, routed, ref, num):
         tr, vs = [p.t for p in way if p.t], [p.v for p in way if p.v]
         if joined(piece(tr, vs)):
             return tr, vs
+        past = [on_way.pop(c) for c in [c for c, qs in on_way.items() if meets(P[i], qs)]]
         for j, q in enumerate(P):
-            if j not in done and P[i].on & q.on and _gap(P[i].line, q.line) < reach(P[i], q) \
-                    and d + size(q) < dist.get(j, math.inf):
+            if j not in done and d + size(q) < dist.get(j, math.inf) \
+                    and (P[i].on & q.on and _gap(P[i].line, q.line) < reach(P[i], q) or any(meets(q, qs) for qs in past)):
                 dist[j], prev[j] = d + size(q), i
                 heapq.heappush(todo, (dist[j], j))
     return list(w['tracks']), list(w['vias'])       # (joined by the whole of it, and by no one run of it)

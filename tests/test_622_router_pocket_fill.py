@@ -476,6 +476,26 @@ if hasattr(rb, 'pad_join'):
     tr10, _vs = rb.pad_join(near, both10, 'C1', '2')
     check(sorted(t_['end'] for t_ in tr10) == [(3.0, 4.0), (10.0, 4.0)],
           f'10. ...the way whose tracks meet, not a shorter one through a soft joint -- {[(t_["start"], t_["end"]) for t_ in tr10]}')
+# (...a track that ends on a small via's ring, off its middle, is joined to it: route.py leaves such a last step out. And a way goes on past a piece of its net that stood there before.
+# Read as no way, either had all that route.py laid for the net given for one pad's join)
+if hasattr(rb, 'pad_join'):
+    took = lambda b0, new: [(t_['start'], t_['end']) for t_ in rb.pad_join(b0, new, 'C1', '2')[0]]       # noqa: E731
+    line = lambda *q_: make_seg(*q_, net_id=GND, layer='B.Cu', width=0.1)       # noqa: E731
+    ring = copy.copy(near)
+    ring.segments, ring.vias = list(near.segments) + REST + [line(10.0, 10.45, 10.0, 4.0), line(10.0, 4.0, 3.0, 4.0)], list(near.vias) + [JOIN[0], JOIN[2]]
+    check(took(near, ring) == [((10.0, 4.0), (3.0, 4.0)), ((10.0, 10.45), (10.0, 4.0))], f"10. ...a way whose last step on to the via's middle is left out: that way alone -- {took(near, ring)}")
+    # (C9 stands in the way, C8's three pads are the body of the net)
+    stands = copy.deepcopy(near)
+    for ref, at in (('C9', [(10.0, 7.0)]), ('C8', [(1.0, 4.0), (1.0, 5.0), (1.0, 6.0)])):
+        its = stands.footprints[ref] = copy.copy(stands.footprints['C1'])
+        its.reference, its.pads = ref, [make_pad(GND, *q_, ref=ref, num=str(k_), net_name='GND', layers=('B.Cu',)) for k_, q_ in enumerate(at, 1)]
+        stands.nets[GND].pads = stands.nets[GND].pads + its.pads
+        stands.pads_by_net[GND] = [*stands.pads_by_net.get(GND, ()), *(p_ for p_ in its.pads if p_ not in stands.pads_by_net.get(GND, ()))]
+    stands.segments = list(near.segments) + [line(10.0, 8.0, 10.0, 6.0), line(1.0, 6.0, 1.0, 4.0), line(1.0, 4.0, 3.0, 4.0)]
+    past = copy.copy(stands)
+    past.segments, past.vias = stands.segments + REST + [line(10.0, 10.6, 10.0, 8.0), line(10.0, 6.0, 10.0, 4.0), line(10.0, 4.0, 3.0, 4.0)], ring.vias
+    check(took(stands, past) == [((10.0, 4.0), (3.0, 4.0)), ((10.0, 6.0), (10.0, 4.0)), ((10.0, 10.6), (10.0, 8.0))],
+          f'10. ...a way past a piece of the net that stood there: what was laid on either side of it -- {took(stands, past)}')
 router_run(lay, near, round_ways=far, alone=(JOIN, None), legs=('GND',))
 check(not any(c[0] == ['GND'] for c in router_run.calls), f'10. a pair\'s leg is not asked by itself -- {router_run.calls}')
 
