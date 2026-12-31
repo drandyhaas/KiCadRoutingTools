@@ -14,6 +14,9 @@ leg (`TX0_AC_N`) or 20 V. There THE PARTS DECIDE (_by_name): a net counts only w
 PADS_APART. The mains are taken for 230 V. `HV_IN` is taken for what the weakest capacitor or fuse on it is made for; where none says that,
 it is named and given nothing, for that would be a guess.
 
+AND WHAT THEY LEAD ON TO (carried). The line that a relay or a triac switches to the mains stands at the mains as well, and no name says so:
+Net-(J1-Pin_1), Net-(Q1-G). The voltage goes on through what conducts by itself or once it is switched on, part by part.
+
 HOW FAR. IPC-2221, table 6-1, by the peak voltage between two conductors, outer layers under a coating (the solder mask), which is more than
 the table asks of inner ones. Tracks and vias by revision B: 0.13 mm from 31 V, 0.4 from 101 V, 0.8 from 301 V, and 0.00305 mm more a volt
 over 500. Pours by revision C (2023), 0.3, 0.8 and 1.6 mm, since a pour that stands off costs no way: that column was read off one copy, the
@@ -49,9 +52,14 @@ MAINS = 325.0
 #: mm between the pads of a part. The parts for the mains leave more between theirs, a triac in a TO-220 case 0.63 as the least of them; an 0402, a TSSOP, a QFN, a ball array
 #: leave 0.5 and less. (650 boards: of 39 nets named as the mains 26 have a pad of another net nearer than this, and none of these is at the mains; the other 13 all are)
 PADS_APART = 0.6
+#: W: more than a resistor on such a board bears. One that a voltage would load beyond it never has all of that voltage across it, so both its ends stand at it: a triac's gate, its snubber
+BURNS = 2.0
 #: How the reason begins where a name says the voltage without its volts
 NAMED_AS = 'named as '
-_SAYS_VOLTS = re.compile(r'(\d+)V(AC)?', re.I)
+#: How small_supplies calls the parts on a net that lead its voltage on, by themselves or switched on
+_LEADS = {'series', 'link', 'load', 'channel', 'bridge', 'relay'}
+#: Where no voltage goes on to: a net whose name says another one, the mains' earth
+_SAYS_VOLTS, _EARTH = re.compile(r'(\d+)V(AC)?', re.I), re.compile(r'(?:PE|EARTH|CHASSIS|SHIELD)\d*', re.I)
 _RATED = re.compile(r'(?<![\d.])(\d+(?:\.\d+)?)\s?(k?)V(\d?)(AC|DC)?(?![A-Za-z0-9])', re.I)
 _ABOUT = re.compile(r'_(EN\w*|DET\w*|ZC\w*|DIAG\w*|SN[SB]\w*|SENSE\w*|LATCH\w*|FB\w*|PWM\w*|FAULT\w*|PG\w*|OK|MON\w*|CTRL\w*|ADC\w*|REF|ILIM|ON|OFF)(?=_|\}|$)', re.I)
 NOTE = 'Written by KiCadRoutingTools (docs/power-nets.md, "A high voltage"): how far a pour keeps from the nets of that class.'
@@ -136,25 +144,69 @@ def _by_name(pcb):
     return rows, unsaid
 
 
+def carried(pcb, known):
+    """{net id: (volts, mm on record or None, the net id it comes from, the part between)}: WHAT THE NETS KNOWN {net id: (volts, mm)} LEAD THEIR VOLTAGE ON TO, through each part that small_supplies' reading of the
+    circuit has as one a current runs through or is switched by: a fuse, a bead, a choke, a current sensor; a switch, a relay's contacts, the channel of a transistor or a triac; the load between a supply and its
+    switch, or the plug to it; a rectifier, and a diode forwards, or both ways where the voltage alternates: the four diodes of a bridge. And through a resistor too small to bear it (BURNS): a triac's gate and the
+    snubber beside it. Not through a transformer, an optocoupler, a capacitor or a larger resistor. None at a ground, the earth, a net KNOWN or one whose name says a lower voltage; none that a resistor too small to
+    bear it holds to a ground (a transistor's measuring resistor), nor one whose parts do not leave it room (_bear)"""
+    import _placer_path  # noqa: F401  (placement lives in py_placer/)
+    from placement.roles import pin_function_name
+    from small_supplies import ohms, stands_on
+    stands, out, mains = stands_on(pcb), {}, _mains(pcb)
+    role = stands.role
+    r_of = lambda ref: ohms(pcb.footprints[ref].value) if role[ref] == 'resistor' and len(stands.nets_of[ref]) == 2 else None                # noqa: E731
+    burns = lambda ref, v: r_of(ref) is not None and r_of(ref) * BURNS < v * v                                                    # noqa: E731
+    ends = lambda pads: {pin_function_name(p)[:1] or str(p.pad_number) for p in pads}                                              # noqa: E731
+    # (called so by its reference or by its pins)
+    diode = lambda ref: role[ref] == 'diode' or ends(pcb.footprints[ref].pads) == {'A', 'K'}                                       # noqa: E731
+
+    def takes(i, v, by):
+        """may net I stand at V, led there by the part BY?"""
+        n = pcb.nets[i].name
+        return not (i in stands.ground or i in known or i in out or any(said < v - 1 for said in _volts_in(n)) or _EARTH.fullmatch(_own(n)) or n.startswith('unconnected-') or any(
+            q != by and burns(q, v) and stands.nets_of[q] - {i} <= stands.ground for q, _fp, _p in _parts_on(pcb, i))) and _bear(pcb, i, asks(v)[0])
+    for v in sorted({v for v, _mm in known.values() if v > FROM}, reverse=True):         # (the highest first: what it leads to stands at that)
+        todo = [(mm, i, pcb.nets[i].name in mains or 'VAC' in pcb.nets[i].name.upper()) for i, (w, mm) in sorted(known.items()) if w == v]
+        for mm, i, alternates in todo:                       # (it grows while it is read)
+            for ref, _fp, here in _parts_on(pcb, i):
+                kind, far, _pads = stands.way(ref, i)
+                one_way = kind == 'link' and diode(ref)
+                leads = kind in _LEADS and role[ref] != 'capacitor' and (not one_way or alternates or not ends(here) & {'K', 'C', '1'}) or burns(ref, v)
+                for j in sorted(far) if leads else ():
+                    if takes(j, v, ref):
+                        out[j] = v, mm, i, ref
+                        todo.append((mm, j, alternates and not one_way and kind != 'bridge'))
+    return out
+
+
 def of_board(pcb, input_file=None):
-    """([{'nets', 'volts', 'mm', 'pour_mm', 'why'}], [the nets named as a high voltage of which nothing says how high]) of the board"""
+    """([{'nets', 'volts', 'mm', 'pour_mm', 'why', 'by'}], [the nets named as a high voltage of which nothing says how high]) of the board. `by`: the part that leads the voltage there, where neither
+    the record nor a name says it"""
     from circuit_record import on_record
     found, unsaid = on_record(pcb, 'high_voltage', input_file), []
     if found is not None:
         rows = [(sorted(r['nets']), float(r['volts']), r.get('mm'), r.get('why') or found.by) for r in found]
     else:
         rows, unsaid = _by_name(pcb)
+    ids, known = {n.name: i for i, n in pcb.nets.items() if n.name}, {}
+    for nets, volts, mm, _why in rows:
+        for i in (ids[n] for n in nets if n in ids):
+            known[i] = max(known.get(i, (0.0, None)), (abs(volts), mm), key=lambda q: q[0])
+    rows = [(*r, None) for r in rows]
+    if any(v > FROM for v, _mm in known.values()):
+        rows += [([pcb.nets[j].name], v, mm, f'behind {ref}, from {pcb.nets[i].name}', ref) for j, (v, mm, i, ref) in carried(pcb, known).items()]
     out = []
-    for nets, volts, mm, why in rows:
+    for nets, volts, mm, why, by in rows:
         track, pour = asks(volts)
         track, pour = float(mm) if mm else track, max(float(mm or 0), pour)
         if track > 0:
-            out.append({'nets': nets, 'volts': round(volts, 1), 'mm': track, 'pour_mm': pour, 'why': why})
+            out.append({'nets': nets, 'volts': round(volts, 1), 'mm': track, 'pour_mm': pour, 'why': why, 'by': by})
     return out, unsaid
 
 
 def classes_of(rows, asked=lambda net: 0.0):
-    """{class: {'clearance', 'pour', 'nets', 'volts', 'taken': [what a name alone was taken for]}} that the ROWS of a board make, without the
+    """{class: {'clearance', 'pour', 'nets', 'volts', 'behind': {a net of these: the part that leads the voltage to it}, 'taken': [what a name alone was taken for]}} that the ROWS of a board make, without the
     nets that keep as much anyway (ASKED: the mm a net keeps by the class it is in). A net of two rows keeps the greater distance"""
     from fab_tiers import STATED
     of = {}
@@ -164,10 +216,12 @@ def classes_of(rows, asked=lambda net: 0.0):
                 of[n] = r
     out = {}
     for n, r in sorted(of.items()):
-        c = out.setdefault(f"{STATED}{r['mm']:g} mm", {'clearance': r['mm'], 'pour': 0.0, 'nets': [], 'volts': 0.0, 'taken': []})
+        c = out.setdefault(f"{STATED}{r['mm']:g} mm", {'clearance': r['mm'], 'pour': 0.0, 'nets': [], 'volts': 0.0, 'behind': {}, 'taken': []})
         c.update(pour=max(c['pour'], r['pour_mm']), volts=max(c['volts'], r['volts']))
         c['nets'].append(n)
-        if r['why'].startswith(NAMED_AS) and r['why'] not in c['taken']:
+        if r.get('by'):
+            c['behind'][n] = r['by']
+        elif r['why'].startswith(NAMED_AS) and r['why'] not in c['taken']:
             c['taken'].append(r['why'])
     return out
 
@@ -211,7 +265,7 @@ def declare(board, classes):
     with open(pro + '.tmp', 'w', encoding='utf-8') as fh:
         json.dump(proj, fh, indent=2)
     os.replace(pro + '.tmp', pro)
-    for name, c in classes.items():
+    for name, c in sorted(classes.items(), key=lambda q: -q[1]['pour']):        # (each before the one put last, and KiCad goes by the last of the file: between nets of two of them the widest)
         if c['pour'] > c['clearance'] + 1e-9:
             _put_rule(board, name, c['pour'])
 
@@ -237,16 +291,20 @@ def carry_rules(result, board):
     """The rules of the pours in the rules file of the board RESULT put into the one beside BOARD, for the plugin, which takes a finished run over
     (its classes: result_apply.apply_classes)"""
     there, here = _pours(result), _pours(board)
-    for name, mm in there.items() if board else ():
+    for name, mm in sorted(there.items(), key=lambda q: -q[1]) if board else ():
         if mm != here.get(name):
             _put_rule(board, name, mm)
 
 
 def said(classes, unsaid, most=6):
     """The lines a run says of it"""
-    few = lambda names: ', '.join(names[:most]) + (f' and {len(names) - most} more' if len(names) > most else '')        # noqa: E731
-    out = [f"{few(c['nets'])}: up to {c['volts']:g} V{''.join(f' ({t})' for t in c['taken'])}, kept {c['clearance']:g} mm from other nets, pours {c['pour']:g} mm "
-           f"(net class '{name}', IPC-2221)" for name, c in classes.items()]
+    few = lambda names, most=most: ', '.join(names[:most]) + (f' and {len(names) - most} more' if len(names) > most else '')        # noqa: E731
+    out = []
+    for name, c in classes.items():
+        behind = [f'{n} (behind {ref})' for n, ref in c['behind'].items()]
+        own = few([n for n in c['nets'] if n not in c['behind']])
+        out.append(f"{own or few(behind, 2 * most)}: up to {c['volts']:g} V{''.join(f' ({t})' for t in c['taken'])}, kept {c['clearance']:g} mm from other nets, pours {c['pour']:g} mm "
+                   f"(net class '{name}', IPC-2221)" + (f"; and what this voltage is led on to: {few(behind, 2 * most)}" if own and behind else ''))
     if unsaid:
         out.append(f"{few(unsaid)}: named as a high voltage, but no capacitor or fuse on it says how high, so it is given NO distance: give it a net class with the clearance it needs, "
                    "or put its volts on record (docs/circuit-record.md, high_voltage)")

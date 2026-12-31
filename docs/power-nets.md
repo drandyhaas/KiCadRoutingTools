@@ -381,6 +381,10 @@ with a clearance of its own, and [such a class keeps it](configuration.md#geomet
   not how high, the parts decide. `AC_L_IN` or `MAINS`, or `L` beside `N`, is taken for 230 V, unless a pad of another net stands nearer than 0.6 mm on one of
   its parts, as it does at every net of that name that is a fast pair's leg or a chip's pin. `HV_IN` is taken for the least that a capacitor or a fuse
   on it is made for, by their values; where none says that, the run names the net and gives it no distance: put its volts on record, or give it a net class;
+- **and what they lead on to**: the line that a relay or a triac switches to the mains stands at the mains, whatever its name. The voltage is followed
+  through what conducts or can be switched on: fuses, chokes, switches, a relay's contacts, transistors and triacs, a load or the plug to it, rectifiers, and a
+  resistor too small to bear it, as before a triac's gate. Not through a transformer, an optocoupler, a capacitor or a large resistor, and not to a net
+  whose name or record says another voltage. The run names each such net with the part that leads there;
 - **how far**, by IPC-2221, table 6-1, for outer layers under a coating:
 
 | Between two nets | Tracks and vias | Pours |

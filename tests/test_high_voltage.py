@@ -6,10 +6,14 @@
    parts another net's pad stands near is at no such voltage, the mains are taken for 230 V, `HV_IN` for what the weakest capacitor or fuse on it is
    made for, and where none says that it is named, with how to give it a distance, and given none;
 3. what the board's record says comes before any name, its own distance before the table, and `none` there is none;
-4. the class it makes: written into the project, over every class there is, and no net put into it that a class of its own holds farther off;
+4. WHAT A NET LEADS ITS VOLTAGE ON TO (CARRIED), part by part: a mains line over its fuse, a relay's contacts, a triac to the load, the triac's gate and snubber
+   over their small resistors, a choke, a rectifier forwards, and backwards where the voltage alternates, a plug's two wires; not over a capacitor, a large resistor, an optocoupler, a transformer, a
+   diode backwards, nor to a relay's coil, the earth, a net whose name says another voltage, one that a small resistor holds to a ground, or one with
+   fine parts on it. From what is on record too, at its distance, and never to a net that is on record itself;
+5. the class it makes: written into the project, over every class there is, and no net put into it that a class of its own holds farther off;
    KiCad names a track at 0.3 mm from the net, and a ceiling does not cap the class though it asks less than a wide Default class;
-5. the pours: the rule that KiCad fills them by, and the pour model reads it (the ground 0.8 mm off, by KiCad's fill and by the model);
-6. autoroute.py on a board with one such net writes the class into its own project and leaves the given one alone, keeps the distance, and says
+6. the pours: the rule that KiCad fills them by, and the pour model reads it (the ground 0.8 mm off, by KiCad's fill and by the model);
+7. autoroute.py on a board with one such net writes the class into its own project and leaves the given one alone, keeps the distance, and says
    it; with --board-rules it writes none.
 
     python3 tests/test_high_voltage.py
@@ -29,7 +33,7 @@ import high_voltage as H                                                     # n
 from kicad_parser import parse_kicad_pcb                                     # noqa: E402
 from synth import RoutingBoard                                               # noqa: E402
 from test_small_supplies import bridge, cap, chip, res                       # noqa: E402
-from test_switch_patches import buck                                   # noqa: E402
+from test_switch_patches import buck, part                                   # noqa: E402
 
 FAILS = []
 CLASS = 'high voltage 0.4 mm'
@@ -71,6 +75,38 @@ def crossing(folder, name, net, **kw):
     return write(folder, name, b, pour, **kw)
 
 
+def wide(ref, value, lib, *pins):
+    """a part of PINS (net, function), 0.64 mm between its pads, as a transistor's in a TO-220 case"""
+    return part(ref, lib, value, 20, 15, [(str(k + 1), net, fn, 2.54 * k, 0, 1.9, 1.9) for k, (net, fn) in enumerate(pins)])
+
+
+#: (a net, the part that leads 230 V alternating to it or None, what stands between, the parts)
+CARRIED = [
+    ('FUSED', 'F', 'a fuse', bridge('J', '230VAC_L', '230VAC_N') + bridge('F', '230VAC_L', 'FUSED')),
+    ('ON', 'K', "a relay's contacts", wide('K1', 'synth', 'Relay_THT:synth', ('FUSED', ''), ('ON', ''), ('DRIVEN', ''), ('+5V', '')) + bridge('D', '+5V', 'DRIVEN')),
+    ('ON_2', 'R', 'those of a relay that the board calls R9', wide('R9', 'SLA-12VDC', 'Relay_THT:synth', ('FUSED', ''), ('ON_2', ''), ('DRIVEN_2', ''), ('VCOIL', ''))
+     + wide('Q9', 'synth', 'synth:synth', ('IO', 'G'), ('GND', 'S'), ('DRIVEN_2', 'D')) + bridge('D', 'VCOIL', 'DRIVEN_2')),
+    ('DRIVEN', None, "the relay's coil", ''),
+    ('DRIVEN_2', None, "the other relay's, by its transistor", ''),
+    ('LOAD', 'Q', 'a triac', wide('Q1', 'BTA16', 'Package_TO_SOT_THT:synth', ('LOAD', 'A1'), ('ON', 'A2'), ('GATE', 'G'))),
+    ('GATE', 'R', "330 ohms to the triac's gate", res('LOAD', 'GATE', '330')),
+    ('SNUBBER', 'R', '39 ohms, and a capacitor behind them', res('ON', 'SNUBBER', '39') + cap('SNUBBER', 'LOAD', '10n')),
+    ('COUPLED', None, 'a capacitor', cap('LOAD', 'COUPLED', '10n') + res('COUPLED', 'IO', '10k')),
+    ('CROSSING', None, '1 megohm', res('LOAD', 'CROSSING', '1M') + res('CROSSING', 'IO', '10k')),
+    ('LIGHT', 'R', '180 ohms before an optocoupler', res('ON', 'LIGHT', '180') + wide('U8', 'MOC3021', 'synth:synth', ('LIGHT', ''), ('GATE', ''), ('LED_A', ''), ('LED_K', ''))),
+    ('LED_A', None, 'the optocoupler', res('LED_A', 'IO', '1k')),
+    ('LED_K', None, 'the optocoupler', res('LED_K', 'IO', '1k')),
+    ('WOUND', None, 'a transformer', wide('T1', 'synth', 'synth:synth', ('LOAD', ''), ('230VAC_N', ''), ('WOUND', ''), ('GND', '')) + res('WOUND', 'IO', '1k')),
+    ('CHOKED', 'CM', "a mains filter's choke", wide('CM1', 'synth', 'synth:L_CommonMode', ('ON', ''), ('CHOKED', ''), ('OTHER', ''), ('OTHER_2', ''))),
+    ('RECTIFIED', 'D', 'a diode, from its anode', bridge('D', 'RECTIFIED', 'LOAD', '1N4007')),
+    ('NEGATIVE', 'D', 'a diode from its cathode, where the voltage alternates: the other rail of a bridge of four', bridge('D', 'LOAD', 'NEGATIVE', '1N4007')),
+    ('BIASED', None, 'a diode from its cathode, behind the rectifier', bridge('D', 'RECTIFIED', 'BIASED', '1N4007') + res('BIASED', 'IO', '10k')),
+    ('BOILER', 'J', "a plug's other wire", bridge('J', 'LOAD', 'BOILER') + res('BOILER', 'IO', '1M')),
+    ('STAR', 'RV', 'a varistor', bridge('RV', 'LOAD', 'STAR', 'S10K275')),
+    ('PE', None, 'a surge arrester to the earth', bridge('SA', 'STAR', 'PE') + bridge('J', 'PE', 'GND')),
+    ('MEASURED', None, 'a transistor over 10 ohms to a ground', wide('Q2', 'synth', 'synth:synth', ('IO', 'G'), ('MEASURED', 'S'), ('RECTIFIED', 'D')) + res('MEASURED', 'GND', '10')),
+    ('AUX_12V', None, 'a jumper to a net that says 12 V', bridge('JP', 'LOAD', 'AUX_12V') + res('AUX_12V', 'IO', '1k')),
+    ('FINE', None, 'a jumper to a net on a chip with fine pads', bridge('JP', 'LOAD', 'FINE') + chip(('FINE', 'IO2', 'bidirectional')))]
 #: (a net named so, the volts it is taken for, None: named as one that no part says the voltage of, what stands on it, its parts)
 NAMED = [
     ('AC_L_IN', 325, 'the mains, on parts whose pads stand apart', res('AC_L_IN', 'IO', '1M') + cap('AC_L_IN', 'IO', '100n/X2')),
@@ -90,15 +126,18 @@ NAMED = [
     ('HV_SENSE', 0, 'a signal about one', res('HV_SENSE', 'IO', '1M') + cap('HV_SENSE', value='1n 100V'))]
 
 
-def of_parts(folder, name, rows):
-    """(what high_voltage reads of a board with the parts of ROWS, {net: volts}, the names it could not tell)"""
+def of_parts(folder, name, rows, record=None):
+    """(what high_voltage reads of a board with the parts of ROWS, {net: (volts, mm, by)}, the names it could not tell)"""
     path = os.path.join(folder, name + '.kicad_pcb')
     with open(path, 'w', encoding='utf-8') as f:
         f.write(buck(more=''.join(r[3] for r in rows)))
     with open(path[:-3] + 'pro', 'w', encoding='utf-8') as f:
         f.write('{}')
+    if record:
+        from circuit_record import save_circuit
+        quietly(save_circuit, path, {'high_voltage': record}, by='test')
     got, unsaid = H.of_board(parse_kicad_pcb(path), path)
-    return {n: r['volts'] for r in got for n in r['nets']}, unsaid
+    return {n: (r['volts'], r['mm'], r.get('by')) for r in got for n in r['nets']}, unsaid
 
 
 def classes_of(path):
@@ -142,7 +181,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         got, unsaid = of_parts(d, 'named', NAMED)
         for net, volts, what, _p in NAMED:
-            has = round(got[net]) if net in got else None if net in unsaid else 0
+            has = round(got[net][0]) if net in got else None if net in unsaid else 0
             ok(has == volts, f'{net}, {what}: {has}')
         got, unsaid = of_parts(d, 'alone', [('L', 0, '', bridge('J', 'L', 'IO') + res('L', 'IO', '1M'))])
         ok(got == {} and unsaid == [], 'a net L without an N: no name of the mains')
@@ -161,7 +200,26 @@ def main():
         quietly(save_circuit, path, {'high_voltage': {'none': 'the 45 V are a name'}}, by='test')
         ok(classes_of(path) == ({}, []), 'on record that there is none: none')
 
-        print('4. the class')
+        print('4. what a net leads its voltage on to')
+        got, _unsaid = of_parts(d, 'carried', CARRIED)
+        for net, by, what, _p in CARRIED:
+            has = got.get(net)
+            ok(has is None if by is None else has is not None and has[:2] == (325.3, 0.8) and (has[2] or '').startswith(by), f"{net}: {what}{', and no farther' if by is None else ''}: {has}")
+        got, _unsaid = of_parts(d, 'two', [('MEETS', '', '', bridge('JP', '+48V', 'MEETS') + bridge('J', '+48V', 'GND') + bridge('F', '+230V', 'FAR') + bridge('J', '+230V', 'GND')
+                                                             + bridge('JP', 'FAR', 'MEETS'))])
+        ok(got['MEETS'][:2] == (230, 0.4) and got['+48V'][:2] == (48, 0.13), f"where 48 V and 230 V lead to one net it is taken for the higher, and neither for the other's: {got}")
+        path = os.path.join(d, 'two.kicad_pcb')
+        H.declare(path, classes_of(path)[0])
+        with open(path[:-3] + 'dru', encoding='utf-8') as f:
+            rules = f.read()
+        ok(0 < rules.find('0.13 mm"') < rules.find('0.4 mm"'), 'the rule of the wider pour stands last in the file, by which KiCad goes')
+        got, _unsaid = of_parts(d, 'on_record', CARRIED, [{'nets': ['ON'], 'volts': 170, 'mm': 1.2, 'why': 'the mains here (datasheet)'}, {'nets': ['CHOKED'], 'volts': 24, 'why': 'a lamp'}])
+        ok(got.get('LOAD') == (170, 1.2, 'Q1'), f"on record: from there, at the distance the record gives: {got.get('LOAD')}")
+        ok('CHOKED' not in got and got.get('230VAC_L', '')[:2] == (170, 1.2), f"a net on record at 24 V stays at that, and no name is asked: {got}")
+        line = H.said(*classes_of(os.path.join(d, 'carried.kicad_pcb')), most=99)[0]
+        ok('LOAD (behind Q1)' in line and line.startswith('230VAC_L, 230VAC_N: up to 325'), f'said, with the part that leads there: {line}')
+
+        print('5. the class')
         path = crossing(d, 'v170', '+170V')
         H.declare(path, classes_of(path)[0])
         H.declare(path, classes_of(path)[0])
@@ -188,7 +246,7 @@ def main():
             now = {c['name']: c['clearance'] for c in json.load(f)['net_settings']['classes']}
         ok(now == {'Default': 0.1, 'high voltage 0.13 mm': 0.13}, f'and so does the writeback: {now}')
 
-        print('5. the pours')
+        print('6. the pours')
         from plane_fill_model import get_zone_model
         path = os.path.join(d, 'v170.kicad_pcb')
         for declared, asks in ((True, 0.8), (False, 0.2)):
@@ -208,7 +266,7 @@ def main():
             off = min(p.distance(LineString([(4, 10), (26, 10)]).buffer(0.15)) for p in fill)
             ok(abs(off - asks) < 0.01, f'{off:.3f} by KiCad')
 
-        print('6. the chain')
+        print('7. the chain')
         b = RoutingBoard(40, 24)
         for k, n in enumerate(('+170V', 'A', 'B', 'C', 'D', 'E')):
             b.pad(f'J{k}', 4, 4 + 2.5 * k, n, sx=1.2, sy=1.0)

@@ -196,6 +196,10 @@ def rows():
         ('STACK', False, 'one above the other, as in a gate', fet('LO', 'GND', 'STACK') + fet('HI', 'STACK', 'PACK_M')),
         ('CONTACT', 'output', "a relay's contact and a terminal", bridge('J', 'CONTACT', 'GND') + part(ref('K'), 'Relay_THT:synth', 'synth', 20, 15, [
             (str(k + 1), n, '', k, 0, 1.0, 1.0) for k, n in enumerate(('CONTACT', 'COMMON', 'OPEN'))])),
+        ('CONTACT_2', 'output', 'that of a relay the board calls R1', bridge('J', 'CONTACT_2', 'GND') + part(ref('R'), 'Relay_THT:synth', 'SLA-12VDC', 20, 15, [
+            (str(k + 1), n, '', k, 0, 1.0, 1.0) for k, n in enumerate(('CONTACT_2', 'COMMON_2', 'OPEN_2'))])),
+        ('FILTERED_L', 'output', "behind it, a choke of two lines by its library's name", bridge('J', 'FILTERED_L', 'GND') + part(ref('CM'), 'synth:L_CommonMode', 'synth', 20, 15, [
+            (str(k + 1), n, '', k, 0, 1.0, 1.0) for k, n in enumerate(('CONTACT_2', 'FILTERED_L', 'OTHER_LINE', 'FILTERED_N'))])),
         ('ISENSE', 'output', "a chip's pin and 0.1 ohm to ground", chip(('ISENSE', 'ISENA', 'input')) + res('ISENSE', 'GND', '0R1')),
         ('BRIDGE_B', 'output', "a driver's pin and 0.05 ohm to ground, read over a filter", chip(('BRIDGE_B', 'BRB', 'output'), ('FILTERED', 'SRB', 'input')) + res('BRIDGE_B', 'GND', '0R050 0.5W')
          + res('BRIDGE_B', 'FILTERED', '100') + cap('FILTERED')),

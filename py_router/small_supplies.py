@@ -100,12 +100,14 @@ def farads(value):
 
 
 _SERIES = re.compile(r'(?:F|FU|FB|L)\d')
+#: ...and a choke of two lines, which as often has another reference: CM1, FL2, T3
+_CHOKE = re.compile(r'common.?mode|choke', re.I)
 
 #: What is a battery, by its reference or by its value and package, and what is a relay.
 _BATTERY = re.compile(r'(?:BT|BAT)\d'), re.compile(r'batter|18650|26650|14500|li-?po|\bcr20\d\d|\bcr123|coin.?cell', re.I)
 _RELAY = re.compile(r'K\d'), re.compile('relay', re.I)
 #: A bridge rectifier by its value or its package, where its pins do not say + and -.
-_BRIDGE = re.compile(r'diode.?bridge|bridge.?rect|(?<![A-Za-z\d])(?:MB\d{1,2}[SMF]|DF\d{2,3}S?\d?|KBP\d+|GBU\d+|ABS\d+)(?![A-Za-z])', re.I)
+_BRIDGE = re.compile(r'diode.?bridge|bridge.?rect|(?<![A-Za-z\d])(?:MB\d{1,2}[SMF]|D[BF]\d{2,3}S?\d?|KBP\d+|GBU\d+|ABS\d+)(?![A-Za-z])', re.I)
 
 #: What is a plug by its reference, where nothing else tells it, and the name of a line at radio frequency or of a field bus.
 _PLUG = re.compile(r'(?:P|CN|CON|CONN|TB)\d')
@@ -147,7 +149,7 @@ class _Stands:
       'link'    a diode, a jumper, a switch, a resistor of LINK_OHMS and less, a plug of two nets neither of which is a ground (what
                 enters at one leaves at the other: a switch on wires, a fuse in its holder)
       'bridge'  a bridge rectifier, between all four of its nets; + and -, where its pins have those names, are a 'battery's poles
-      'relay'   its coil or its contacts
+      'relay'   its coil or its contacts, each with the others of its own kind: the coil's are those a diode joins or a transistor to a ground switches
       'load'    any other part of two nets at most: a motor, a buzzer
       'chip'    any other
     A part that the board's power analysis has on record (power_paths.save_power_analysis: an agent looked it up) is what that says:
@@ -208,7 +210,7 @@ class _Stands:
                 by_name.setdefault(pin_function_name(p), []).append(p)
             # (a current sensor's: the current goes in at the one and out at the other. An amplifier has one pin of each name)
             through = [q for name, q in by_name.items() if name in ('IP+', 'IP-') or name in ('IN+', 'IN-') and min(len(by_name.get(n, ())) for n in ('IN+', 'IN-')) > 1]
-            r = ohms(fp.value) if role == 'resistor' and not fuse else 0.0
+            r = ohms(fp.value) if role == 'resistor' and not (fuse or _RELAY[1].search(words)) else 0.0           # (some call a relay R1)
             self.parts[ref] = SimpleNamespace(
                 pads=pads, on=on, words=words, fuse=fuse, tie=tie, jumper=_JUMPER.match(ref) or 'jumper' in words.lower(),
                 beside=role == 'test point' or is_decoupling_cap(fp, ref) or r is not None and r > PULL_OHMS or tie,
@@ -222,6 +224,16 @@ class _Stands:
             it.block = len(self.nets_of[ref]) == 5 and all(any(word(p) in g for p in pads) for g in (_TOP_GATE, _LOW_GATE))
             it.bridge = role == 'diode' and len(self.nets_of[ref]) == 4 and ({'+', '-'} <= it.kinds or bool(_BRIDGE.search(words)))
         return self.parts[ref]
+
+    def _coil(self, ref):
+        """the nets of the relay REF that its coil stands on, as far as what drives it tells. (Of 48 relays on designers' boards both ends of 31, and of 8 the end that is switched: the other is
+        a supply by its name)"""
+        its = self.nets_of[ref]
+
+        def drives(q):
+            on = self.nets_of[q]
+            return self.role[q] == 'diode' and len(on) == 2 and on <= its or self.role[q] in ('transistor', 'npn/pnp transistor') and bool(on & self.ground)
+        return {i for i in its for q in {p.component_ref for p in self.pcb.pads_by_net.get(i, ())} & self.role.keys() - {ref} if drives(q)}
 
     def _by_the_board(self, ref, i):
         from placement.roles import _TRANSISTOR_PINS, pin_function_name
@@ -238,7 +250,8 @@ class _Stands:
         if not jumper and (role in self.plugs or role == 'unknown' and (_PLUG.match(ref) or len(far) == 1 and far <= self.ground)):
             return 'link' if len(far) == 1 and i not in self.ground and not far <= self.ground else 'plug', far, here
         if len(far) > 1 and (_RELAY[0].match(ref) or _RELAY[1].search(words)):
-            return 'relay', far, here
+            coil = self._coil(ref)
+            return 'relay', far & coil if i in coil else far - coil, here
         if part.block:
             return 'gate' if i in part.gates else 'channel', far - part.gates, here
         # (one has a gate or a base: the protection diodes of two lines in one case are C1, C2, C3)
@@ -248,7 +261,7 @@ class _Stands:
             which = {name(p)[1:] for p in ends} if len(far) > 2 else None                      # (of an array: the same transistor's)
             return ('channel' if len(ends) == len(here) else 'gate'), {
                 p.net_id for p in part.pads if p.net_id > 0 and name(p)[:1] not in 'BG1' and (which is None or name(p)[1:] in which)} - {i}, here
-        if role in ('inductor', 'ferrite bead') or _SERIES.match(ref) or part.fuse and len(far) == 1 or i in through:
+        if role in ('inductor', 'ferrite bead') or _SERIES.match(ref) or _CHOKE.search(words) or part.fuse and len(far) == 1 or i in through:
             return 'series', through - {i} or far, here
         if len(far) <= 1 and (role in ('diode', 'resistor') or kinds == {'A', 'K'}) or len(far) <= 2 and (role == 'switch' or jumper):
             return 'link', far, here

@@ -3144,10 +3144,10 @@ still need your eye:
   and how far apart it keeps the two sides. Check both. Where it missed one, draw a rule area that lets
   no copper in: it is obeyed.
 - **A high voltage is known only by its net's name or the board's record.** A net called `+180V`, `120VAC` or
-  `AC_L_IN` gets the distance its voltage asks by itself. One that a relay or a triac switches to the mains does
-  not, nor one called `HV`, unless a capacitor or a fuse on it says for how many volts it is made: the run names
-  that one, and you give it a net class with the clearance it needs, more than the Default class's. Every run
-  keeps that, and the last lines name any net that did not close at it.
+  `AC_L_IN` gets the distance its voltage asks by itself, and so does what a relay, a triac or a fuse leads it
+  on to; the run names them all. A net called `HV` does not, unless a capacitor or a fuse on it says for how
+  many volts it is made: the run names it, and you give it a net class with the clearance it needs, more than
+  the Default class's. Every run keeps that, and the last lines name any net that did not close at it.
 - **The width of a radio line** is that of your net class or of a recorded impedance, else 50 ohm by the
   stackup in the file ([how](crystals-and-antennas.md#how-wide-the-line-to-an-antenna-is)): give the board
   the stackup your fab builds it with. A board of four layers and more without one gives no width: there
