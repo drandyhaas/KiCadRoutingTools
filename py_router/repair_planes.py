@@ -1219,9 +1219,22 @@ def _repair_planes_all(
     # #513 item 5: snapshot each net's dominant routed width BEFORE any rip
     # mutates pcb_data, so the end-of-run reconnect of ripped blockers can
     # re-route them at the width they arrived with (a rip-reconcile must not
-    # silently drop a power net's width). See the reconnect pass below.
+    # silently drop a power net's width). See the reconnect pass below. A net
+    # drawn at an impedance has a width for each layer instead, handed down by
+    # the route step this repair belongs to, else solved from its record here.
     from routing_common import dominant_net_widths as _dnw513
     _input_net_widths = _dnw513(pcb_data.segments)
+    if (route_knobs or {}).get('impedance_widths') is None:
+        from impedance import lying_wider, recorded_layer_widths
+        _rec513 = recorded_layer_widths(
+            pcb_data, input_file, list(pcb_data.board_info.copper_layers), track_width)
+        for _n513 in lying_wider(_rec513, pcb_data.segments, list(_rec513)):
+            del _rec513[_n513]
+        route_knobs = dict(route_knobs or {}, impedance_widths={
+            pcb_data.nets[_n513].name: _w513 for _n513, _w513 in _rec513.items()})
+    for _n513 in [n for n in _input_net_widths if n in pcb_data.nets
+                  and pcb_data.nets[n].name in route_knobs['impedance_widths']]:
+        del _input_net_widths[_n513]
 
     # Canonicalise the starting copper ORDER, before anything reads it.
     # This is the plane-repair twin of the same call in route.batch_route: the

@@ -1474,6 +1474,70 @@ def impedance_width_floor(track_width: float, width_from_class: bool,
                    "target needs a narrower trace than this fab tier can build")
 
 
+def recorded_layer_widths(pcb_data: PCBData, input_file: Optional[str], layers: List[str],
+                          track_width: float, named=(), but=(),
+                          clamp_report: Optional[Dict[str, List[float]]] = None
+                          ) -> Dict[int, Dict[str, float]]:
+    """{net id: {layer: mm}}: the tracks of every net of the board that an
+    earlier step routed to an impedance (its net_impedance record, #521), solved
+    from the stackup as that step solved them. Of every one, not of the call's
+    --nets (`named`) alone: any of them may be ripped to make room, and the run
+    that rips it lays it again.
+
+    They floor at the fab's track (#610), whatever the step's --track-width,
+    which sizes the nets that have no impedance, as beside a tuning profile
+    (#1936). Left out are the nets `but` (the call declares an impedance for
+    them itself), a declare-only record (#1630), a net asked for at a power
+    width, which outranks an impedance, and a layer the stackup solves nothing
+    for. `clamp_report` as in calculate_layer_widths_for_impedance, for the
+    named nets."""
+    from protected_nets import (impedance_reapplies, read_impedance_for_pcb_data,
+                                read_power_widths_for_pcb_data)
+    records = {nm: sp for nm, sp in read_impedance_for_pcb_data(pcb_data, input_file).items()
+               if impedance_reapplies(sp) and sp.get('ohms')}
+    if not records or not pcb_data.board_info.stackup:
+        return {}
+    power = read_power_widths_for_pcb_data(pcb_data, input_file)
+    by_spec: Dict[tuple, List[int]] = {}
+    for nid, net in pcb_data.nets.items():
+        sp = records.get(net.name)
+        if sp is not None and nid not in but and net.name not in power:
+            by_spec.setdefault((float(sp['ohms']), bool(sp.get('differential')),
+                                float(sp.get('pair_gap', 0) or 0),
+                                float(sp.get('coplanar_gap', 0) or 0)), []).append(nid)
+    floor, why = impedance_width_floor(track_width, True, len(pcb_data.board_info.copper_layers or ()))
+    out: Dict[int, Dict[str, float]] = {}
+    for (ohms, is_diff, pair_gap, cop_gap), members in sorted(by_spec.items()):
+        unsolved: List[str] = []
+        outside = sum(nid not in named for nid in members)
+        widths = calculate_layer_widths_for_impedance(
+            pcb_data, layers, ohms, spacing=pair_gap, is_differential=is_diff,
+            fallback_width=track_width, min_width=floor, coplanar_gap=cop_gap, floor_desc=why,
+            clamp_report=clamp_report if outside < len(members) else None,
+            unsolved_report=unsolved)
+        widths = {l: w for l, w in widths.items() if l not in unsolved}
+        if not widths:
+            continue
+        out.update((nid, widths) for nid in members)
+        print(f"  Reapplying stored {ohms:g} ohm {'differential' if is_diff else 'single-ended'} "
+              f"impedance widths to {len(members)} net(s)"
+              + (f", coplanar gap {cop_gap}mm" if cop_gap else "")
+              + " (recorded in .kicad_pro by an earlier --impedance step"
+              + (f"; {outside} of them outside --nets, for where this run rips one and lays it "
+                 f"again" if outside else "") + ")")
+    return out
+
+
+def lying_wider(widths: Dict[int, Dict[str, float]], segments, net_ids) -> List[int]:
+    """Those of `net_ids` whose tracks lie wider than the widest that `widths`
+    (recorded_layer_widths) gives them: a supply, copper older than the record.
+    They were not drawn at their impedance; ripped, such a net keeps the width
+    it has, as one without a record does (#513)."""
+    from routing_common import dominant_net_widths
+    lie = dominant_net_widths(s for s in segments if s.net_id in widths)
+    return [n for n in net_ids if n in widths and lie.get(n, 0.0) > max(widths[n].values()) + 1e-3]
+
+
 def calculate_layer_widths_for_impedance(pcb: PCBData, layers: List[str], target_z0: float,
                                          spacing: float = 0.0, is_differential: bool = False,
                                          fallback_width: float = 0.1,

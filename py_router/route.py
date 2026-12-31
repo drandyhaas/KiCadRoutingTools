@@ -341,6 +341,8 @@ _FINALIZE_ROUTE_KNOBS = (
     'net_keepouts',
     # #1678: each net's edge clearance under the step's .kicad_dru
     'edge_floors',
+    # What the step draws each net with an impedance at, for one it rips
+    'impedance_widths',
     # #1260: the step's pour barriers, so a casualty reconnect cannot cut
     # the out-of-scope pours the step itself was kept out of.
     'pour_barriers',
@@ -3770,6 +3772,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 # sibling of yet. Engine-internal: no flag and no GUI control.
                 edge_floors=None,
                 rule_via_floors: Optional[dict] = None,
+                # {net name: {layer: mm}}: what a PARENT run draws each net with
+                # an impedance at, for the sub-runs that lay one again.
+                # Engine-internal: no flag and no GUI control; None = solve them
+                # from --impedance and the board's records.
+                impedance_widths: Optional[Dict[str, Dict[str, float]]] = None,
                 power_tap_neckdown: bool = True,
                 neckdown_length: float = 2.5,
                 neckdown_taper_length: float = 0.5,
@@ -4677,9 +4684,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # the DRC writeback); a later step touching those nets WITHOUT --impedance
     # recomputes the SAME widths from the stackup and applies them per-net, so
     # a rip/reroute keeps the impedance geometry instead of silently dropping
-    # to this call's default width.
-    net_layer_widths_map: Dict[int, Dict[str, float]] = {}
+    # to this call's default width (impedance.recorded_layer_widths). Touching
+    # is not naming: they are the widths of every net with a record.
     _targets = resolve_net_ids(pcb_data, net_names) if net_names else []
+    _by_ohms = ({_nid for _nm, _nid in _targets}        # this call declares theirs
+                if impedance is not None or _declared_impedance is not None else set())
     if impedance is not None:
         # #906, the single-ended twin -- see route_diff for the reasoning. The
         # DECLARATION is always recorded (it is what makes a later recompute
@@ -4723,41 +4732,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                    else 0.0),
                   'applied': False, 'declare_only': True}
             for _nm, _nid in _targets})
-    elif pcb_data.board_info.stackup:
-        from protected_nets import read_impedance_for_pcb_data, impedance_reapplies
-        _stored = read_impedance_for_pcb_data(pcb_data, input_file)
-        # #1630: a declare-only record never sets a width
-        _redo = [(nm, nid, _stored[nm]) for nm, nid in _targets
-                 if nm in _stored and impedance_reapplies(_stored[nm])]
-        if _redo:
-            # One width map per distinct declaration; per-net application via
-            # config.net_layer_widths (single-ended engine margins ride
-            # get_net_track_width, so per-net widths need no stamp change).
-            _by_spec: Dict[tuple, list] = {}
-            for nm, nid, sp in _redo:
-                key = (float(sp.get('ohms', 0) or 0), bool(sp.get('differential')),
-                       float(sp.get('pair_gap', 0) or 0), float(sp.get('coplanar_gap', 0) or 0))
-                _by_spec.setdefault(key, []).append((nm, nid))
-            for (ohms, is_diff, pair_gap, cop_gap), members in sorted(_by_spec.items()):
-                if not ohms:
-                    continue
-                # #610: same floor rule as a live --impedance solve, so the
-                # reapplied widths really ARE "the SAME widths" -- the old
-                # min_width=track_width re-clamped them to THIS step's width.
-                widths = calculate_layer_widths_for_impedance(
-                    pcb_data, layers, ohms,
-                    spacing=pair_gap, is_differential=is_diff,
-                    fallback_width=track_width, min_width=imp_width_floor,
-                    coplanar_gap=cop_gap,
-                    floor_desc=imp_floor_desc,
-                    clamp_report=impedance_width_clamped)
-                for _nm, _nid in members:
-                    net_layer_widths_map[_nid] = widths
-                kind = 'differential' if is_diff else 'single-ended'
-                cop = f", coplanar gap {cop_gap}mm" if cop_gap else ""
-                print(f"  Reapplying stored {ohms:g} ohm {kind} impedance widths to "
-                      f"{len(members)} net(s){cop} (recorded in .kicad_pro by an "
-                      f"earlier --impedance step)")
+    if impedance_widths is not None:
+        _recorded = {_nid: dict(impedance_widths[_net.name])
+                     for _nid, _net in pcb_data.nets.items() if _net.name in impedance_widths}
+    else:
+        from impedance import recorded_layer_widths
+        _recorded = recorded_layer_widths(
+            pcb_data, input_file, layers, track_width, named={_nid for _nm, _nid in _targets},
+            but=_by_ohms, clamp_report=impedance_width_clamped)
+    # Per-net application via config.net_layer_widths (single-ended engine
+    # margins ride get_net_track_width, so per-net widths need no stamp change).
+    net_layer_widths_map: Dict[int, Dict[str, float]] = dict(_recorded)
 
     # Auto-detect BGA exclusion zones if not specified
     _sel_ids = [nid for _nm, nid in _targets]
@@ -5635,6 +5620,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
     # Build base obstacle map once (excludes all nets we're routing)
     all_net_ids_to_route = [nid for _, nid in net_ids]
+    if _recorded:
+        # (one that only a rip could make this run lay)
+        from impedance import lying_wider
+        for _nid in lying_wider(_recorded, pcb_data.segments,
+                                sorted(set(_recorded) - set(all_net_ids_to_route))):
+            del _recorded[_nid]
+            config.net_layer_widths.pop(_nid, None)
 
     # Issue #103: pre-existing routed nets matching --rip-existing-nets become
     # ELIGIBLE for rip-up when blocking analysis names them. Their copper is
@@ -5720,7 +5712,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _in_widths = dominant_net_widths(pcb_data.segments)
             for _rid in existing_rippable:
                 _w_in = _in_widths.get(_rid, 0.0)
-                if _w_in <= 0:
+                if _w_in <= 0 or _rid in _recorded:     # (at its ohms: a width for each layer)
                     continue
                 if _rid in (getattr(config, 'power_net_widths', None) or {}):
                     continue  # explicit override this run wins
@@ -5743,7 +5735,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         _fr_widths = _dnw_fr([s for _segs, _ in force_ripped.values()
                               for s in _segs])
         for _rid, _w_in in _fr_widths.items():
-            if _w_in <= 0:
+            if _w_in <= 0 or _rid in _recorded:
                 continue
             if _rid in (getattr(config, 'power_net_widths', None) or {}):
                 continue  # explicit override this run wins
@@ -5901,8 +5893,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _pe_widths = _pe_dnw(pcb_data.segments)
             for _nid in _pe_auto:
                 _w_in = _pe_widths.get(_nid, 0.0)
-                if _w_in <= 0 or _nid in (getattr(config, 'power_net_widths',
-                                                  None) or {}):
+                if (_w_in <= 0 or _nid in _recorded
+                        or _nid in (getattr(config, 'power_net_widths', None) or {})):
                     continue
                 _w_now = config.get_net_track_width(_nid, config.layers[0])
                 if _w_in > _w_now + 1e-6:
@@ -6045,6 +6037,16 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # rules (caught by test_dru_layer_clearance_e2e: a reconciliation +3V3 via
     # 0.25mm inside the B.Cu rule against GND).
     _reconcile_kwargs['layer_clearances'] = dict(config.layer_clearances)
+    # What this run draws each net with an impedance at, layer by layer. Handed
+    # --impedance itself, a sub-run drew the ripped nets it had to name at
+    # these ohms, one with others of its own among them, and recorded that.
+    _reconcile_kwargs.update(
+        impedance=None, impedance_declare_only=False, coplanar_gap=0.0, coplanar_nets=None,
+        impedance_widths={
+            pcb_data.nets[_nid].name: {_l: config.get_net_track_width(_nid, _l)
+                                       for _l in config.layers}
+            for _nid in (_recorded if impedance is None else {*_recorded, *_by_ohms})
+            if _nid in pcb_data.nets and _nid not in (config.power_net_widths or {})})
     # #581: same reasoning -- the reconciliation sub-run reads the OUTPUT file
     # whose .kicad_pro record does not exist yet mid-run; forward the resolved
     # value (None keeps the sub-run's own auto-read for the inactive case).
@@ -10575,8 +10577,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                             if _nid5 in pcb_data.nets else None)
                     if not _nm5 or _w5 <= (_tw5 or 0.0) + 1e-6:
                         continue
-                    if _nid5 in _explicit5:
-                        continue  # explicit power width wins
+                    if _nid5 in _explicit5 or _nm5 in (_rk['impedance_widths'] or ()):
+                        continue  # explicit power width wins; so do its ohms
                     _pn5.append(_lit5(_nm5))
                     _pw5.append(_w5)
                     print(f"  Preserving routed width {_w5}mm for reconciled "

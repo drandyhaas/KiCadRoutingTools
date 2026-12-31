@@ -278,7 +278,9 @@ The `min_width` the engines pass (#610): an explicit `--track-width`
 (`width_from_class=False`) is honored verbatim; with the flag omitted the
 impedance request sets the floor it implies, bounded below only by the active
 fab tier's track minimum — so `--impedance 90` alone yields 90 Ω geometry
-instead of being silently clamped to the 0.3 mm default width. Returns
+instead of being silently clamped to the 0.3 mm default width. A net with a
+STORED declaration has the fab floor in `route.py` whatever that step's
+`--track-width`, which sizes the nets without an impedance. Returns
 `(floor_mm, floor_desc)`.
 
 ```python
