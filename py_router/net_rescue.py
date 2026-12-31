@@ -1402,10 +1402,11 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     # A GAP WITHOUT A WAY AT THE LAST RUNG'S SIZES HAS NONE AT ANY: each rung's track, clearance and via are no larger than those of the one before it, and
     # in the same window on the same grid the last one's ground holds theirs. So it is asked first: where the ground of the two sides is apart for it
     # (path_only), that is the answer (19 of 20 gaps asked have none). Else the others are asked in their order, and what it found, for as many
-    # steps as the window may have cells, stands last.
+    # steps as the window may have cells, stands last. Over the ground of routes taken off the board there mostly is one (80 of 93), nearly always for the
+    # first: that is asked before it.
     n, found, shut, pocket = len(rungs), None, False, None
     soon = n > 2 and len({r.grid_step for r in rungs}) == 1         # (a wide net's rungs may each have a grid of their own)
-    for i in ticking([n - 1, *range(n - 1)] if soon else range(n)):
+    for i in ticking(sorted(range(n), key=lambda i: (i != n - 1, i) if not lifted else (i > 0, i != n - 1, i)) if soon else range(n)):
         if shut and i:
             break
         cfg, ahead = rungs[i], soon and i == n - 1

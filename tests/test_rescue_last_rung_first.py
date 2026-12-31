@@ -14,7 +14,9 @@ on one layer, 14 mm apart, a wall between them across the whole window, with a d
 3. where searches end at their budget the last rung's runs on to its end, and tells; one too large for that says nothing: all rungs are asked, in their order;
 4. rungs on different grids (a wide net's): in their order; and so where the last one found a way that was refused, by the board's edge or a keep-out at its end:
    that says nothing about the others;
-5. the fewest cells a side came to, by which the half grid is asked, is the one all the rungs would have left.
+5. the fewest cells a side came to, by which the half grid is asked, is the one all the rungs would have left;
+6. over the ground of a route taken off the board there mostly is a way for the first rung: that one is asked first, the last next, then the others, and the way
+   is again the one of the rungs in their order.
 """
 import contextlib
 import io
@@ -66,9 +68,9 @@ def config(**kw):
     return replace(c, **kw)
 
 
-def ask(door, in_order=False, refused=None, room=None, **kw):
+def ask(door, in_order=False, refused=None, room=None, off=(), **kw):
     """((the way's track, the sizes it was found at), [the sizes searched], the tally) of the gap; IN_ORDER: by a rescue that asks its rungs one after the other;
-    REFUSED: the size of via whose way is turned down once it is found, as a keep-out at its end does"""
+    REFUSED: the size of via whose way is turned down once it is found, as a keep-out at its end does; OFF: tracks of the wall's net taken off the board for it"""
     real, ran_out, ticking, sizes = SE.route_net_with_obstacles, NR._ran_out, NR.ticking, []
 
     def spy(window, net, cfg, *a, **k):
@@ -84,7 +86,7 @@ def ask(door, in_order=False, refused=None, room=None, **kw):
         # (the last rung in its turn: what it finds is the answer there)
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            r, used = NR._attempt_edge(board(door, room), A, GAP, config(**kw), {}, island_points={(27.0, 20.0, 'F.Cu')}, stats=tally)
+            r, used = NR._attempt_edge(board(door, room), A, GAP, config(**kw), {}, island_points={(27.0, 20.0, 'F.Cu')}, lifted=[(WALL, off)] if off else None, stats=None if off else tally)
     finally:
         SE.route_net_with_obstacles, NR._ran_out, NR.ticking = real, ran_out, ticking
     return r and ([(s.start_x, s.start_y, s.end_x, s.end_y, s.width) for s in r['new_segments']], round(used.clearance, 3), used.track_width, used.via_size), sizes, tally
@@ -113,6 +115,13 @@ def main():
     got, sizes, _t = ask(0.7, refused=ladder[-1][2])
     was, every, _t = ask(0.7, in_order=True)
     check('4. a way at the last sizes that is refused: the others are asked, and theirs is found', got == was and got is not None and sizes[0] == ladder[-1] and len(sizes) > 2, (got and got[1:], was and was[1:], sizes))
+    beside, asked, between = [make_seg(15.0, 5.0, 17.0, 5.0, net_id=WALL)], {}, ladder.index(ask(0.6)[0][1:])
+    for door, off in ((40.0, [make_seg(20.0, 0.0, 20.0, 40.0, net_id=WALL)]), (0.6, beside), (0.39, beside), (0.0, beside)):
+        got, asked[door], _t = ask(door, off=off)
+        was, _every, _t = ask(door, in_order=True, off=off)
+        check(f'6. with a route off the board, a door of {door} mm: the way is that of the rungs in their order', got == was and (got is None) == (not door), (got and got[1:], was and was[1:]))
+    check('6. ...the first is asked first, the last after it, then the others', asked == {
+        40.0: ladder[:1], 0.6: [ladder[0], ladder[-1], *ladder[1:between + 1]], 0.39: [ladder[0], ladder[-1], *ladder[1:-1]], 0.0: [ladder[0], ladder[-1]]}, asked)
     limits = NR.defaults.RESCUE_MAX_ITERATIONS, SE.DYNAMIC_ITERATIONS_CEILING, open_ground.between
     NR.defaults.RESCUE_MAX_ITERATIONS = 6000
     open_ground.between = lambda *a, **k: (True, 0, 0)          # (a map that cannot tell: the searches have to)
