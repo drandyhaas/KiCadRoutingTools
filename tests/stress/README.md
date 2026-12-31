@@ -400,6 +400,8 @@ drawn and from how many). **set35 to set39 are the reserve, not routed yet**
 (36 boards each, a third from the easy, the middle and the hard end of the supply
 by neutral numbers; the `tier` in a manifest is the older estimate, by size): one is
 taken a week, and until its turn nobody routes it, looks into it or builds its boards.
+**set40** is no draw: boards that users named in issues and pull requests, each taken for
+something that hardly any board here had (its `fetch_set40.py` says what).
 Every set `N` has its
 `manifest_setN.json`, `fetch_setN.py` and `prep_setN.sh` here; RUNBOOK →
 "Building a board set" is the recipe. The first four:

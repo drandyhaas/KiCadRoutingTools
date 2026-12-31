@@ -415,6 +415,22 @@ SET_BLURB = {
         "The boards are as their designers left them, less tracks, vias and pours\n"
         "(prep_set2.py says what stays)."
     ),
+    "set40": (
+        "set40 holds boards that users named in issues and pull requests, each taken\n"
+        "because it has something that hardly any board here had (2026-12-31). It is no\n"
+        "blind draw, and it grows as more are named.\n"
+        "\n"
+        "sf500 and simm_fpm4x8: memories on both faces, back to back (#2143, #2144; one\n"
+        "of 650 boards had any). kinetoscope_cart: ground pours with a least width of\n"
+        "2.0 mm (#2272). nora: a ground whose fill ends in slivers (#2276).\n"
+        "sdr_backplane: one custom rule that sets clearance, track, via and hole for\n"
+        "the courtyard of its ball array (#2220), which no board here had; its first\n"
+        "run showed that nothing of such a rule was obeyed.\n"
+        "\n"
+        "Every source is pinned to a commit. simm_fpm4x8's repository states no licence,\n"
+        "as with many boards of the older sets: the corpus lists where a board is, it\n"
+        "does not redistribute it."
+    ),
 }
 
 def fetch_pro(raw_url, dest):
