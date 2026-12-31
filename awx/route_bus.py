@@ -5965,6 +5965,8 @@ def _pour_reach(pcb, pad, fixed, rung, polys, way=False):
     or None where there is none: what a remedy measures a step's copper against (_tie_gate)"""
     import numpy as np
     from scipy import ndimage
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
     from PIL import Image, ImageDraw
     from kicad_parser import is_immutable_copper
     if os.path.join(HERE, '..', 'py_placer') not in sys.path:
@@ -5990,29 +5992,22 @@ def _pour_reach(pcb, pad, fixed, rung, polys, way=False):
         via_ok = (D >= via / 2.0 + step) if via_ok is None else via_ok & (D >= via / 2.0 + step)
     H, W = via_ok.shape
     via_ok &= _tap_cells(view, W, H, step)
-    parent = list(range(nlab + 1))
-
-    def find(a):
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
+    # (the rooms joined where a via fits: at each place every layer's room with the first there, all places at once)
     yy, xx = np.nonzero(via_ok)
-    if len(yy):
-        for row in np.unique(np.stack([lb[yy, xx] for lb in labs], axis=1), axis=0):
-            row = [int(v) for v in row if v]
-            for a, b in zip(row, row[1:]):
-                parent[find(a)] = find(b)
+    at = np.array([lb[yy, xx] for lb in labs])
+    on = at > 0
+    first = np.broadcast_to(np.take_along_axis(at, on.argmax(0)[None], 0), at.shape)
+    whole = connected_components(coo_matrix((np.ones(int(on.sum()), dtype=bool), (first[on], at[on])), shape=(nlab + 1, nlab + 1)), directed=False)[1]
     tgt = set()
     for L, P in polys:
         if L not in layers:
             continue
         im = Image.new('1', (W, H), 0)
         ImageDraw.Draw(im).polygon([((q[0] - view[0]) / step - 0.5, (q[1] - view[1]) / step - 0.5) for q in P], fill=1)
-        tgt |= {find(int(v)) for v in np.unique(labs[layers.index(L)][np.array(im, dtype=bool)]) if v}
+        tgt |= {int(whole[v]) for v in np.unique(labs[layers.index(L)][np.array(im, dtype=bool)]) if v}
     sy = min(H - 1, max(0, int((pad.global_y - view[1]) / step)))
     sx = min(W - 1, max(0, int((pad.global_x - view[0]) / step)))
-    start = {find(int(labs[i][sy, sx])) for i, L in enumerate(layers) if labs[i][sy, sx]
+    start = {int(whole[labs[i][sy, sx]]) for i, L in enumerate(layers) if labs[i][sy, sx]
              and (L in pad.layers or '*.Cu' in pad.layers)}
     if not way:
         return bool(start & tgt)
