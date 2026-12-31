@@ -264,6 +264,22 @@ def term_cell(p, e, way, start, n, layer, free):
 
 
 # ------------------------------------------------------------------ a pair's end connectors
+class Straights:
+    """many straights [(x0, y0, x1, y1)] (a point: both its ends there), asked which come within a length of a point: by arrays, and a hair more than those,
+    so that who asks measures these alone, and as exactly as he likes. `wide`: how much farther each reaches, its half width"""
+
+    def __init__(self, its, wide=0.0):
+        P = np.array(its, float).reshape(-1, 4)
+        self.a, self.d, self.wide = P[:, :2], P[:, 2:] - P[:, :2], np.asarray(wide, float) + 1e-6
+        self.l2 = np.maximum((self.d * self.d).sum(1), 1e-18)
+
+    def near(self, c, r):
+        """the places of those within `r` of the point `c`, in their order"""
+        w = np.array(c, float) - self.a
+        w -= np.clip((w * self.d).sum(1) / self.l2, 0.0, 1.0)[:, None] * self.d
+        return np.flatnonzero((w * w).sum(1) < np.square(r + self.wide)).tolist()
+
+
 STATIC_NEAR = {}
 
 
@@ -279,6 +295,9 @@ def end_reach(tips):
     return _pairs.end_run(cfg, tips) + 2 * _pairs.pitch(TW)
 
 
+STANDING = {}        # (static_around) the board's pads, segments, vias: each list, and its Straights
+
+
 def static_around(m, R):
     """the board's copper within R of m, per net it is foreign to: (pads [(pad, layers, kind)], segments, vias) -- a
     leg or a barrel is measured against every one not of its own net, the pair's other leg's stub included"""
@@ -289,20 +308,25 @@ def static_around(m, R):
     # anchor, and a pad whose centre lay just past R was never measured -- zynq K40's TX_D4 crossover via laid 0.05 mm
     # from R10.1, whose centre stood 1.13 mm out at R 1.04, and the lay refused the pair)
     near = lambda x, y, r=0.0: math.hypot(x - m[0], y - m[1]) - r < R
+    if not STANDING:
+        all_ = [pd for fp in ctx.pcb.footprints.values() for pd in fp.pads]
+        STANDING.update(pads=(all_, Straights([(pd.global_x, pd.global_y) * 2 for pd in all_], [math.hypot(pd.size_x, pd.size_y) / 2 for pd in all_])),
+                        segs=(ctx.base_segments, Straights([(s_.start_x, s_.start_y, s_.end_x, s_.end_y) for s_ in ctx.base_segments], [s_.width / 2 for s_ in ctx.base_segments])),
+                        vias=(ctx.base_vias, Straights([(v_.x, v_.y) * 2 for v_ in ctx.base_vias], [v_.size / 2 for v_ in ctx.base_vias])))
+    pads_, segs_, vias_ = ([its[i_] for i_ in at.near(m, R)] for its, at in (STANDING[k_] for k_ in ('pads', 'segs', 'vias')))
     pads = []
-    for fp in ctx.pcb.footprints.values():
-        for pd in fp.pads:
-            if not near(pd.global_x, pd.global_y, math.hypot(pd.size_x, pd.size_y) / 2):
-                continue
-            if pd.pad_type == 'np_thru_hole':
-                pads.append((pd, set(cfg.layers), 'hole'))
-            elif (pd.drill and pd.drill > 0) or '*.Cu' in pd.layers:
-                pads.append((pd, set(cfg.layers), 'pad'))
-            else:
-                pads.append((pd, {L_ for L_ in pd.layers if L_ in cfg.layers}, 'pad'))
-    segs = [s_ for s_ in ctx.base_segments
+    for pd in pads_:
+        if not near(pd.global_x, pd.global_y, math.hypot(pd.size_x, pd.size_y) / 2):
+            continue
+        if pd.pad_type == 'np_thru_hole':
+            pads.append((pd, set(cfg.layers), 'hole'))
+        elif (pd.drill and pd.drill > 0) or '*.Cu' in pd.layers:
+            pads.append((pd, set(cfg.layers), 'pad'))
+        else:
+            pads.append((pd, {L_ for L_ in pd.layers if L_ in cfg.layers}, 'pad'))
+    segs = [s_ for s_ in segs_
             if _pairs._pt_seg(m, (s_.start_x, s_.start_y), (s_.end_x, s_.end_y)) - s_.width / 2 < R]
-    vias = [v_ for v_ in ctx.base_vias if near(v_.x, v_.y, v_.size / 2)]
+    vias = [v_ for v_ in vias_ if near(v_.x, v_.y, v_.size / 2)]
     STATIC_NEAR[key] = (pads, segs, vias)
     return STATIC_NEAR[key]
 
@@ -347,8 +371,15 @@ def placed_near(c, r):
     """(LEGS, PLACED, PVIAS) -- the copper placed so far within r of the point c, leg_placed_clear's lists: a leg
     whose every point stands within d of c meets no copper farther than d and its bar from c"""
     near = lambda p_, q_: _pairs._pt_seg(c, p_, q_) < r
-    return ([e_ for e_ in LEGS if near(e_[2], e_[3])], [e_ for e_ in PLACED if near(e_[2], e_[3])],
-            [e_ for e_ in PVIAS if math.hypot(e_[1] - c[0], e_[2] - c[1]) < r])
+    out = []
+    for name, its in (('legs', LEGS), ('placed', PLACED)):
+        if name not in LAID or LAID[name][0] != its:
+            LAID[name] = list(its), Straights([(*e_[2], *e_[3]) for e_ in its])
+        out.append([e_ for i_ in LAID[name][1].near(c, r) for e_ in (its[i_],) if near(e_[2], e_[3])])
+    return (*out, [e_ for e_ in PVIAS if math.hypot(e_[1] - c[0], e_[2] - c[1]) < r])
+
+
+LAID = {}            # (placed_near) the copper placed as last asked of: the list, and its Straights
 
 
 def leg_placed_clear(pts, L, n, near=None):
@@ -465,9 +496,14 @@ def pair_conflict(c, n):
             if m == n or m not in prs or m in res['lanes'] or m in failed:
                 continue                # (a pair that failed is tried again against the real copper, not its line)
             Pm = LANE[m]['pts']
-            if min(_pairs._pt_seg((x, y), tuple(p_), tuple(q_)) for p_, q_ in zip(Pm, Pm[1:])) < RING_PAIR:
+            if m not in LINES:
+                LINES[m] = Straights(np.hstack([Pm[:-1], Pm[1:]]))
+            if any(_pairs._pt_seg((x, y), tuple(Pm[i_]), tuple(Pm[i_ + 1])) < RING_PAIR for i_ in LINES[m].near((x, y), RING_PAIR)):
                 return True
     return False
+
+
+LINES = {}           # (pair_conflict) {a pair: its planned line's Straights}
 
 
 def room_left(c):

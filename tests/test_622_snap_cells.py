@@ -10,7 +10,8 @@ and their blocks, by the squares of their distances.
 1. the cells within its bar of a straight or a point, moved by an offset or not, are those a plain reading of every cell for every straight finds, those that stand just at it too;
 2. so are the cells of a share: nearer to the straight than its bar more than to the lane's own line, in its box grown by the bar and the band;
 3. some blocks at a time or all at once, and none at all;
-4. what the router's map says of a mask's cells, read a window at a time (blocked_on), is what it says of each: a track's on each layer, a via's, some of it off the map.
+4. what the router's map says of a mask's cells, read a window at a time (blocked_on), is what it says of each: a track's on each layer, a via's, some of it off the map;
+5. of many straights, those that come within a length of a point (Straights) hold all that do by the plain measure, in their order, and hardly another.
 """
 import ast
 import math
@@ -22,9 +23,9 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 G, BAND, EPS = 0.05, 0.55, 1e-3
 tree = ast.parse(open(os.path.join(ROOT, 'awx', 'whole_snap.py'), encoding='utf-8').read())
-fns = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in ('Cells', 'seg_pts_dist', 'blocked_on')]
-if len(fns) != 3:
-    raise SystemExit('BROKEN TEST: awx/whole_snap.py lacks Cells, seg_pts_dist or blocked_on')
+fns = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in ('Cells', 'seg_pts_dist', 'blocked_on', 'Straights')]
+if len(fns) != 4:
+    raise SystemExit('BROKEN TEST: awx/whole_snap.py lacks Cells, seg_pts_dist, blocked_on or Straights')
 ns = {'np': np, 'g': G, 'BAND': BAND, 'EPS': EPS}
 exec(compile(ast.Module(body=fns, type_ignores=[]), 'whole_snap.py', 'exec'), ns)
 Cells, seg_pts_dist = ns['Cells'], ns['seg_pts_dist']
@@ -114,6 +115,19 @@ for layer in (0, 1, None):
     want = np.array([[not on[i, j] or each(i - 30, j - 20) for j in range(on.shape[1])] for i in range(len(on))])
     got = ns['blocked_on'](real, on, -30, -20, layer)
     check(f'4. the map read by windows, {"a via" if layer is None else f"layer {layer}"}', np.array_equal(got, want) and 0 < int((want & on).sum()) < int(on.sum()), int((got != want).sum()))
+
+# 5. the straights near a point
+missed = more = some = 0
+for turn in range(300):
+    its, wide = np.round(rng.uniform(0, 6, (rng.integers(0, 90), 4)), 1), rng.uniform(0, 0.4)
+    its[::4, 2:] = its[::4, :2]
+    c, r = np.round(rng.uniform(0, 6, 2), 1), float(rng.choice([0.1, 0.5, 1.3]))
+    d = np.array([float(seg_pts_dist(q[:2], q[2:], c[0], c[1])) - wide for q in its])
+    want, got = np.flatnonzero(d < r).tolist() if len(its) else [], ns['Straights'](its, wide).near(c, r)
+    missed += [i for i in got if d[i] < r] != want or got != sorted(got)
+    more += sum(d[i] > r + 2e-6 for i in got)
+    some += len(want)
+check('5. the straights that come within a length of a point', not missed and not more and some > 500, (missed, more, some))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
