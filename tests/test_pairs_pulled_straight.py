@@ -320,7 +320,7 @@ def main():
         check('6. a line that turns back has no legs, nor one with a piece too short for a corner',
               legs([(0, 0), (2, 0), (1, 1)], SIDE) is None and legs([(0, 0), (2, 0), (2.05, 0.05), (2.05, 3)], 0.4) is None)
         # ---- 7
-        from kicad_parser import Segment
+        from kicad_parser import Segment, Via
         S = lambda *q, w=W, layer='F.Cu', net=1: Segment(*q, w, layer, net)                             # noqa: E731
         a, b, c = S(0, 0, 2, 0), S(2, 0, 3, 1), S(3, 1, 5, 1)
         runs = lambda segs, vias=(), pads=(): PS.own_runs(NS(segments=segs, vias=list(vias), pads_by_net={1: list(pads)}), 1, {id(s): s for s in segs})     # noqa: E731
@@ -356,6 +356,11 @@ def main():
         ask = PS._BesidePartner(b, PS.rules_of(b, done)).of(ids[0], ids[1], 'F.Cu', W, [], [])
         check("7. no way across the other member's branch", not ask((43, 15), (47, 15)) and ask((43, 22), (47, 22)))
         b.segments = [s for s in b.segments if s is not across]
+        beside = Via(45, 26, 0.6, 0.3, ['F.Cu', 'B.Cu'], ids[1])            # (0.45 mm from the middle of a track is the rule's 0.1 from its edge)
+        b.vias = [*b.vias, beside]
+        ask = PS._BesidePartner(b, PS.rules_of(b, done)).of(ids[0], ids[1], 'F.Cu', W, [Segment(43, 25.55 + 1e-9, 47, 25.55 + 1e-9, W, 'F.Cu', ids[0])], [])
+        check("7. ...nor nearer to its via than the rule lets the two, where the track before lay at that distance but for the last digit", not ask((43, 25.5525), (47, 25.5525)) and ask((43, 25.55), (47, 25.55)))
+        b.vias = [v for v in b.vias if v is not beside]
         check('7. what need not move is the track it was', len(flat) == 2 and all(any(s is t for t in b.segments) for s in flat.values()) and len([s for s in b.segments if s.net_id in ids]) < 38)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0

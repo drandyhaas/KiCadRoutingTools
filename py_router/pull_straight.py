@@ -1404,11 +1404,12 @@ class _BesidePartner:
         rule = config.pair_clearance(net_id, partner, layer, kind='track')
         tracks = [(o, min([rule] + [segment_to_segment_distance(o, s) - (o.width + s.width) / 2 for s in was]))
                   for o in pcb.segments if o.net_id == partner and o.layer == layer and id(o) not in gone]
-        vias = [v for v in pcb.vias if v.net_id == partner and via_on_layer(v, layer)
-                and not any(check_via_segment_overlap(v, s, rule, 0.0)[0] for s in was)]
+        # (nor to a via or a pad that it was nearer to. One whose own end kept the rule but for the last digit was asked about no more, and the new track lay 0.0025 mm too near)
+        as_near = lambda r, its: r - max([0.0, *(got[1] for got in its if got[0])])                          # noqa: E731
+        vias = [(v, as_near(rule, (check_via_segment_overlap(v, s, rule, 0.0) for s in was))) for v in pcb.vias if v.net_id == partner and via_on_layer(v, layer)]
         pads = [(q, config.pad_pair_clearance(q, net_id, layer, other_type='track')) for q in pcb.pads_by_net.get(partner, ())
                 if layer in q.layers or '*.Cu' in q.layers]
-        pads = [(q, r) for q, r in pads if not any(check_pad_segment_overlap(q, s, r, config.layers, 0.0)[0] for s in was)]
+        pads = [(q, as_near(r, (check_pad_segment_overlap(q, s, r, config.layers, 0.0) for s in was))) for q, r in pads]
         asked = {}
 
         def may_lie(a, b):
@@ -1416,7 +1417,7 @@ class _BesidePartner:
                 new = Segment(*a, *b, width, layer, net_id)
                 asked[a, b] = (self.clears(*a, *b, layer, net_id, width)
                                and all(segment_to_segment_distance(o, new) - (o.width + width) / 2 >= r - 1e-4 for o, r in tracks)
-                               and not any(check_via_segment_overlap(v, new, rule - 1e-4, 0.0)[0] for v in vias)
+                               and not any(check_via_segment_overlap(v, new, r - 1e-4, 0.0)[0] for v, r in vias)
                                and not any(check_pad_segment_overlap(q, new, r - 1e-4, config.layers, 0.0)[0] for q, r in pads))
             return asked[a, b]
         return may_lie
