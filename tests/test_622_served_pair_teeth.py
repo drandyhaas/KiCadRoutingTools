@@ -30,6 +30,9 @@ T5 NOBODY SHUT IN: a ball let out flat between two legs, its track ending past t
 T6 ONE WAY OUT A LEG: the field runs a served ball's net on from its via to the array's edge. B's tooth from the vias is
    the same with such ways on standing in its lines, and they are gone: each leg has one end, the tooth's; what the
    ball and its via have stays, and so does the way on of a pair with no tooth.
+T8 WHAT IT LIES ON: a small part's pad beneath the array has a way out of its own, and the tooth of its net comes to lie along that way, a fraction of
+   a track beside it. Where the tooth joins the pad without that way it goes; else its end is joined to the tooth's: two ends side by side count as a
+   violation, and the chain gave up nine buses laid clean for one.
 T7 THE SAME TEETH IN EVERY RUN: what a tooth needs taken up first is asked of the solver in one order, whichever way
    round it is read: read as its set came, which of two teeth of one price was taken changed from run to run.
 """
@@ -76,8 +79,8 @@ def net_of(i, j):
     return PAIRS.get((i, j), 7)
 
 
-def board_text(copper=True):
-    """The synthetic board; COPPER False: its parts alone (the board the bus step was given)"""
+def board_text(copper=True, bare=()):
+    """The synthetic board; COPPER False: its parts alone (the board the bus step was given); BARE: the balls with no copper"""
     out = ['(kicad_pcb\n\t(version 20241229)\n\t(generator "synth")\n\t(general\n\t\t(thickness 1.6)\n\t)\n',
            '\t(layers\n\t\t(0 "F.Cu" signal)\n\t\t(4 "In1.Cu" signal)\n\t\t(6 "In2.Cu" signal)\n'
            '\t\t(2 "B.Cu" signal)\n\t\t(25 "Edge.Cuts" user)\n\t)\n', '\t(net 0 "")\n']
@@ -114,7 +117,7 @@ def board_text(copper=True):
         for i in range(N):
             for j in range(N):
                 n = net_of(i, j)
-                if not n:
+                if not n or (i, j) in bare:
                     continue
                 x, y = ball(i, j)
                 out.append('\t(via\n\t\t(at %.3f %.3f)\n\t\t(size %s)\n\t\t(drill %s)\n\t\t(layers "F.Cu" "B.Cu")\n'
@@ -250,6 +253,30 @@ def main():
             check(b2 and free == {tuple(round(c, 3) for c in b2['tips'][k])} and any(s.uuid.startswith('s-') for s in segs) and not any(s.uuid.startswith('on-') for s in segs),
                   f'T6: {nm} has one end, the tooth\'s, and its ball\'s own track ({sorted(free)})')
         check(sum(s.uuid.startswith('on-11') for s in p2.segments) == sum('"on-11' in t for t in laid_) > 0, 'T6: the way on of a pair with no tooth stays')
+
+    # ---- T8  (A's leg runs down x = 62.0 to its tip at the array's edge; R9's way out 0.025 beside it, from a via the leg passes at 0.225, or from one 0.6 off it)
+    if rec and rec.get('board') and a_:
+        x, tip = a_['tips'][0][0] - 0.025, a_['tips'][0][1]
+        for y, stays in ((65.2, False), (64.4, True)):
+            small = ('\t(footprint "test:R"\n\t\t(layer "B.Cu")\n\t\t(uuid "r9")\n\t\t(at %.3f 64.2)\n\t\t(property "Reference" "R9"\n\t\t\t(at 0 0)\n\t\t)\n\t\t(pad "1" smd rect\n\t\t\t(at 0 0)\n'
+                     '\t\t\t(size 0.3 0.3)\n\t\t\t(layers "B.Cu")\n\t\t\t(net 1 "SA_P")\n\t\t\t(uuid "r9-1")\n\t\t)\n\t)\n' % x)
+            small += '\t(via\n\t\t(at %.3f %.3f)\n\t\t(size %s)\n\t\t(drill %s)\n\t\t(layers "F.Cu" "B.Cu")\n\t\t(net 1)\n\t\t(uuid "r9-v")\n\t)\n' % (x, y, VIA, DRILL)
+            for a, b, L, name in ((64.2, y, 'B.Cu', 'r9-b'), (y, tip, 'F.Cu', 'r9-f')):
+                small += '\t(segment\n\t\t(start %.3f %.3f)\n\t\t(end %.3f %.3f)\n\t\t(width %s)\n\t\t(layer "%s")\n\t\t(net 1)\n\t\t(uuid "%s")\n\t)\n' % (x, a, x, b, TRACK, L, name)
+            field3, teeth3, text = os.path.join(work, 'field3.kicad_pcb'), os.path.join(work, 'teeth3.kicad_pcb'), board_text(bare=((3, 6), (3, 7)))
+            with open(field3, 'w') as f:
+                f.write(text[:text.rstrip().rfind(')')] + small + ')\n')
+            with open(field3[:-len('.kicad_pcb')] + '.kicad_dru', 'w') as f:
+                f.write(DRU)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rec3 = sp.lay_teeth(field3, teeth3, before=pre, arrays=['U1'], sizes=dict(clearance=CLEAR, track_width=TRACK, via_size=VIA, via_drill=DRILL), log=lambda *a, **k: None)
+            a3, p3 = {tuple(t['legs']): t for t in rec3['teeth']}.get(('SA_P', 'SA_N')), parse(teeth3)
+            mine = {s.uuid for s in p3.segments if s.net_id == 1} | {v.uuid for v in p3.vias if v.net_id == 1}
+            from check_connected import check_net_connectivity
+            whole = check_net_connectivity(1, [s for s in p3.segments if s.net_id == 1], [v for v in p3.vias if v.net_id == 1], [p for p in p3.nets[1].pads if p.component_ref != 'J1'], pcb_data=p3)
+            what = 'from a via off the leg: it is joined to the tip' if stays else 'from a via on the leg: it goes, the via stays'
+            check(a3 is not None and a3['tips'] == a_['tips'] and ('r9-f' in mine) == stays and {'r9-b', 'r9-v'} <= mine and whole['connected'], f"T8: a small part's way out beside the tooth, {what} ({a3}, {sorted(mine)})")
+            check(drc_count(teeth3) == drc_count(field3), f'T8: ...and no end stands beside the tip ({drc_count(teeth3)} violations, {drc_count(field3)} before)')
 
     # ---- T2
     import autoroute as ar

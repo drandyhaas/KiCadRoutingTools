@@ -1039,9 +1039,47 @@ def _why_not(u, options, chosen, clashes, banned):
     return '; '.join(parts) or 'not chosen'
 
 
+def loose_beneath(pcb, option, gone):
+    """The tracks of the tooth's own nets that end loose on its copper, but for those GONE, where the net hangs together as well without them.
+    A small part's pad beneath the array has a way out of its own, and a tooth of its net may come to lie along that way, a fraction of a track beside
+    it: two ends then stand that far apart, which check_drc counts against the whole step (nine buses, all laid clean, were given up for one such end)"""
+    from check_connected import check_net_connectivity
+    from check_drc import point_to_pad_distance
+    from geometry_utils import point_to_segment_distance
+    from kicad_parser import is_immutable_copper
+    out, gone = [], {id(o) for o in gone}
+    ends = lambda s: ((s.start_x, s.start_y), (s.end_x, s.end_y))                                           # noqa: E731
+    for net in sorted({s.net_id for s in option.segs()}):
+        tooth, pads = [s for s in option.segs() if s.net_id == net], pcb.nets[net].pads
+        segs, vias = ([o for o in its if o.net_id == net and id(o) not in gone] for its in (pcb.segments, pcb.vias))
+        pieces = lambda its: check_net_connectivity(net, its + tooth, vias, pads, pcb_data=pcb)['num_components']       # noqa: E731,B023
+        for s in [s for s in segs if s.layer == option.layer and not s.graphic and not is_immutable_copper(s)]:
+            rest = [o for o in segs if o is not s]
+            met = [q for o in rest if o.layer == s.layer for q in ends(o)] + [(v.x, v.y) for v in vias]
+            if any(any(point_to_segment_distance(*q, *ends(t)[0], *ends(t)[1]) < (s.width + t.width) / 2 for t in tooth)
+                   and all(math.hypot(q[0] - x, q[1] - y) > TINY for x, y in met) and all(point_to_pad_distance(*q, p) > 0 for p in pads)
+                   for q in ends(s)) and pieces(rest) <= pieces(segs):
+                out.append(s)
+                segs = rest
+    return out
+
+
+def joints(pcb, chosen, gone, cfg_at):
+    """The short tracks that join the teeth to other copper of their nets, but for that GONE, whose end only overlaps theirs: a way that loose_beneath has to leave"""
+    import copy
+    from pcb_modification import close_soft_joints
+    view, got, gone = copy.copy(pcb), [], {id(o) for o in gone}
+    view.segments = [s for s in pcb.segments if id(s) not in gone] + [s for o in chosen.values() for s in o.segs()]
+    view.vias, view._foreign_seg_arr_cache = [v for v in pcb.vias if id(v) not in gone], None
+    with contextlib.redirect_stdout(io.StringIO()):
+        for u, o in chosen.items():
+            close_soft_joints(got, view, {s.net_id for s in o.segs()}, cfg_at[u[0]])
+    return [s for r in got for s in r.get('new_segments') or ()]
+
+
 def _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl, ways):
     """Write BOARD with CHOSEN's teeth (ESCAPES: a pad tooth's pair's whole escape taken up, a via tooth's the ways on past
-    its vias) to OUT, then grade each tooth on it as
+    its vias; with either what of its nets it lies on: loose_beneath) to OUT, then grade each tooth on it as
     check_drc.new_copper_refusal grades not-yet-laid copper, with its array's config (CFG_AT {array: config}):
     {unit: why} for the ones it refuses -- and for one that with the others shuts in another net's way out of the array (WAYS {array: WaysOut})"""
     from copy_board import copy_board
@@ -1053,15 +1091,13 @@ def _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl, ways):
     by_name = board_uses_name_nets(content)
     nbi = {i: n.name for i, n in pcb.nets.items()} if by_name else None
     rm_s, rm_v = ([x for u, o in chosen.items() for x in escapes[o.kind != 'pad'][u][k]] for k in (0, 1))
+    rm_s += [s for o in chosen.values() for s in loose_beneath(pcb, o, rm_s + rm_v)]
     if rm_s:
         content, _n = remove_segments_from_content(content, rm_s, nbi)
     if rm_v:
         content, _n = remove_vias_from_content(content, rm_v, nbi)
-    new = []
-    for u, o in chosen.items():
-        for s in o.segs():
-            new.append(generate_segment_sexpr((s.start_x, s.start_y), (s.end_x, s.end_y), s.width, s.layer,
-                                              s.net_id, names.get(s.net_id) if by_name else None))
+    new = [generate_segment_sexpr((s.start_x, s.start_y), (s.end_x, s.end_y), s.width, s.layer, s.net_id, names.get(s.net_id) if by_name else None)
+           for s in [s for o in chosen.values() for s in o.segs()] + joints(pcb, chosen, rm_s + rm_v, cfg_at)]
     if new:
         end = content.rstrip().rfind(')')
         content = content[:end] + '\n'.join(new) + '\n' + content[end:]
