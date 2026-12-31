@@ -29,6 +29,7 @@ import eight_ways  # noqa: E402
 import end_front  # noqa: E402
 import numpy as np  # noqa: E402
 import route_layers  # noqa: E402
+from held import Held  # noqa: E402
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, '..', 'rust_router')))
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 try:                     # an array's live state as arrays, in Rust: one lane's way out (route), the gate's readings (settle)
@@ -305,12 +306,16 @@ def gap_others(src, dst, side, entry, end, lix, nlay, fixed, later):
     """the other lanes of a bus as gap_one reads them, while one lane's place is chosen: gap_over's arrays of them
     (`end`: where a near-face lane's stretch ends; a ring's lane's ends at the arrival line, given with the lane),
     `lix` their layers as numbers below `nlay`, `later` whether the lane being placed stands after each in the
-    arrays' order -- and each one's crossers among them, by layer"""
-    gap = ((src[:, None] - src[None, :]) * (dst[:, None] - dst[None, :]) < 0) \
-        & ((side[:, None] != side[None, :]) | (side[:, None] == 0))
-    cnt = np.stack([(gap & (lix[None, :] == l_)).sum(axis=1) for l_ in range(nlay)], axis=1) if len(src) else \
-        np.zeros((0, nlay), dtype=int)
-    return dict(src=src, dst=dst, side=side, entry=entry, end=end, lix=lix, cnt=cnt, fixed=fixed, later=later)
+    arrays' order"""
+    return dict(src=src, dst=dst, side=side, entry=entry, end=end, lix=lix, nlay=nlay, fixed=fixed, later=later)
+
+
+def crossers(o, js, lk):
+    """how many of the lanes `o` (gap_others) on layer number `lk` each of its lanes `js` crosses: asked where a lane has no room for all it crosses, side by side. (The table of
+    every lane with every other on every layer, made for each question whether or not it came to that, was a tenth of the search)"""
+    on = np.flatnonzero(o['lix'] == lk)
+    src, dst, side = o['src'], o['dst'], o['side']
+    return (((src[js, None] - src[on]) * (dst[js, None] - dst[on]) < 0) & ((side[js, None] != side[on]) | (side[js, None] == 0))).sum(axis=1)
 
 
 def gap_one(o, src, dst, side, entry, tend, lk, fixed, h, sizes):
@@ -336,8 +341,8 @@ def gap_one(o, src, dst, side, entry, tend, lk, fixed, h, sizes):
     lo, hi = np.rint(lo / g).astype(int), np.rint(hi / g).astype(int)
     if int(hi.min()) - int(lo.max()) >= (len(js) - 1) * ws:
         return n0           # (room for them all a lane pitch apart, the most they take: none read one by one)
-    mine_ = np.bincount(o['lix'][gap], minlength=o['cnt'].shape[1])[lj]
-    theirs = o['cnt'][js, lk] + 1
+    mine_ = np.bincount(o['lix'][gap], minlength=o['nlay'])[lj]
+    theirs = crossers(o, js, lk) + 1
     sk, sj = tend - entry, te - en
     runs = (mine_ > theirs) | ((mine_ == theirs) & ((sk < sj) | ((sk == sj) & o['later'][js])))
     return n0 + _unplaced(list(zip((o['src'][js] > src).tolist(), np.abs(o['src'][js] - src).tolist(), hi.tolist(), lo.tolist(),
@@ -2165,7 +2170,7 @@ class RoundWays:
         self.dirs = np.array([(math.cos(i_ * math.pi / 4), math.sin(i_ * math.pi / 4)) for i_ in range(8)])
         pads = np.array([(p.global_x, p.global_y) for r_ in self.refs for p in fpcb.footprints[r_].pads])
         self.hull, self.out = (pads @ self.dirs.T).max(axis=0), (float(pads[:, 1].min()), float(pads[:, 1].max()))
-        self.src, self.dst, self.asked = {}, {}, {}
+        self.src, self.dst, self.asked = {}, {}, Held(1 << 24, 1 << 13)
         self.box = {r_: wf.box_of(fpcb, r_) for r_ in self.refs}
         self.half = rules['track'] / 2
 
@@ -2253,21 +2258,22 @@ class RoundWays:
         return first - self.step * (math.floor(need / self.step) + 1)
 
     def others(self, lanes):
-        """`lanes` (unheld's) as one more lane beside them is asked of (one): what does not change while its place is chosen"""
-        ns = list(lanes)
-        if not ns:
-            return None
-        pts = np.array([lanes[n][1][2] for n in ns])
-        side = np.array([lanes[n][1][1] for n in ns])
+        """`lanes` (unheld's) as one more lane beside them is asked of (one): what does not change while its place is chosen, nor when it is chosen again beside the same lanes"""
+        its = tuple(zip(*lanes.values()))
+        return self.asked(its, lambda: self.beside(*its)) if its else None
+
+    def beside(self, sources, places, layers):
+        """others() of lanes from `sources` to `places` on `layers`"""
+        pts = np.array([p_[2] for p_ in places])
+        side = np.array([p_[1] for p_ in places])
         front = pts[side == 0][:, 0]
-        lay = {L_: i_ for i_, L_ in enumerate(dict.fromkeys(lanes[n][2] for n in ns))}
-        src, dst = [lanes[n][0][0] for n in ns], [lanes[n][1][0] for n in ns]
-        # (what one() has answered beside these same lanes: the places of a lane between the same two of them, on one
+        lay = {L_: i_ for i_, L_ in enumerate(dict.fromkeys(layers))}
+        src, dst = [s_[0] for s_ in sources], [p_[0] for p_ in places]
+        # (`memo`: what one() has answered beside these lanes -- the places of a lane between the same two of them, on one
         # layer from one start, all ask the same)
-        memo = self.asked.setdefault((tuple(lanes[n][0] for n in ns), tuple(lanes[n][1] for n in ns), tuple(lanes[n][2] for n in ns)), {})
-        return {'memo': memo, 'src': sorted(src), 'dst': sorted(dst), 'o': gap_others(np.array([lanes[n][0][0] for n in ns]), np.array([lanes[n][1][0] for n in ns]), side,
-                                np.array([lanes[n][0][1] for n in ns]), pts[:, 0], np.array([lay[lanes[n][2]] for n in ns]), len(lay) + 1,
-                                np.zeros(len(ns), dtype=bool), np.zeros(len(ns), dtype=bool)),
+        return {'memo': {}, 'src': sorted(src), 'dst': sorted(dst), 'o': gap_others(np.array(src), np.array(dst), side,
+                                np.array([s_[1] for s_ in sources]), pts[:, 0], np.array([lay[L_] for L_ in layers]), len(lay) + 1,
+                                np.zeros(len(src), dtype=bool), np.zeros(len(src), dtype=bool)),
                 'lay': lay, 'first': float(front.min()) if len(front) else float(-self.hull[4]),
                 'hull': np.maximum(self.hull, (pts @ self.dirs.T).max(axis=0)),
                 'out': (min(self.out[0], float(pts[:, 1].min())), max(self.out[1], float(pts[:, 1].max())))}

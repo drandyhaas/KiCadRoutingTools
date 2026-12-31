@@ -1027,7 +1027,7 @@ class Passing:
             for j, line, w in met:
                 if its.get(j, (None,))[0] is not line:
                     hit = W.cross(L, line, round_)
-                    its[j] = line, lane_ways.packed(hit) if hit.any() else None
+                    its[j] = line, lane_ways.packed(hit) if hit is not None and hit.any() else None
                 if its[j][1] is not None:
                     c = plus(c, np.where(bits(its[j][1]), w[rows] if isinstance(w, np.ndarray) else w, 0.0))
             if c is None and not round_:
@@ -1278,26 +1278,37 @@ class Over:
         pts = self.points(L, p, q, round_)
         return None if pts is None else np.array(stepped(pts))
 
+    def pieces(self, L):
+        """of the ways there on layer L: ([p], [q], the straight pieces of them all [m, 4], their boxes' sides, where each way's begin); None: there is no way"""
+        if L not in self._pieces:
+            its = [(p, q, self.points(L, p, q)) for on, p, q in self.turn if on == L]
+            if its:
+                S = np.concatenate([np.concatenate([pts[:-1], pts[1:]], 1) for *_at, pts in its])
+                its = [p for p, _q, _pts in its], [q for _p, q, _pts in its], S, lane_ways.sides(S), np.cumsum([0] + [len(pts) - 1 for *_at, pts in its])[:-1]
+            self._pieces[L] = its or None
+        return self._pieces[L]
+
     def cross(self, L, line, round_=False):
-        hit = np.zeros(self.mm[L].shape, bool)
-        for on, p, q in self.turn:
-            if on == L and not round_:
-                pts = self.points(L, p, q)
-                odd, stand = lane_ways.gone_over(pts[:-1], pts[1:], np.asarray(line, float), self.sides)
-                hit[p, q] = odd.sum() % 2 or stand.any()
-        return hit
+        """Between.cross, of these ways"""
+        its, line = None if round_ else self.pieces(L), np.asarray(line, float)
+        near = lane_ways.come_near(its[3], line[:, :2], line[:, 2:]) if its is not None and len(line) else ()
+        if not len(near):
+            return None
+        p, q, S, _boxed, at = its
+        got, hit = np.zeros(self.mm[L].shape, bool), np.zeros((2, len(S)), int)
+        hit[:, near] = lane_ways.gone_over(S[near, :2], S[near, 2:], line, self.sides)
+        odd, stand = np.add.reduceat(hit, at, axis=1)
+        got[p, q] = (odd % 2 > 0) | (stand > 0)
+        return got
 
     def meets(self, L, hit, round_=False):
         """Between.meets, of these ways: [p, q]: does a straight piece of the way there answer yes to `hit`. None: no way does"""
-        if L not in self._pieces:
-            its = [(p, q, self.points(L, p, q)) for on, p, q in self.turn if on == L]
-            self._pieces[L] = its and ([p for p, _q, _pts in its], [q for _p, q, _pts in its], np.concatenate([pts[:-1] for *_at, pts in its]), np.concatenate([pts[1:] for *_at, pts in its]),
-                                       np.cumsum([0] + [len(pts) - 1 for *_at, pts in its])[:-1])
-        if round_ or not self._pieces[L]:
+        its = None if round_ else self.pieces(L)
+        if its is None:
             return None
-        p, q, a, b, at = self._pieces[L]
+        p, q, S, boxed, at = its
         got = np.zeros(self.mm[L].shape, bool)
-        got[p, q] = np.logical_or.reduceat(hit(a, b), at)
+        got[p, q] = np.logical_or.reduceat(hit(S, boxed), at)
         return got if got.any() else None
 
 
@@ -1331,13 +1342,14 @@ def gap_across(x, S, P, Q, bus, nets, every_side, copper):
     d = np.hypot(*(at[0][:, None] - at[1][None]).transpose(2, 0, 1))
     # (a pair's second leg goes over beside the first, at the places its own spacing gives it on either lattice: not always the nearest, a step along the line off)
     step = max(float(np.diff(np.unique(np.round(v[:, 1 - ax], 6))).max(initial=0.0)) for v in at)
-    turn = {}
+    turn, to = {}, [np.flatnonzero(on) for on in d <= d.min(1, keepdims=True) + step + 1e-6]
     for L in got:
-        for p_, q_ in zip(*np.nonzero(d <= d.min(1, keepdims=True) + step + 1e-6)):
-            v = next((v for v in eight_ways.turn_of(at[0][p_], at[1][q_])
-                      if all(copper.clear(a_, b_, n, L) for n in nets for a_, b_ in ((at[0][p_], v), (v, at[1][q_])) if math.dist(a_, b_) > 1e-9)), None)
-            if v is not None:
-                turn[L, int(p_), int(q_)] = v
+        # (each place's ways all at once, net by net: _Copper.ways. One after the other, against every pad of the board, they were more than half of what a board of 1500 parts took to read)
+        ways = [[copper.ways(at[0][p_], at[1][qs], n, L) for p_, qs in enumerate(to)] for n in nets]
+        for p_, qs in enumerate(to):
+            ok = np.logical_and.reduce([w[p_][1] for w in ways])
+            for i in np.flatnonzero(ok.any(0)).tolist():
+                turn[L, p_, int(qs[i])] = tuple(ways[0][p_][0][int(ok[:, i].argmax()), i].tolist())
     W = Over(x.layers, *at, turn, getattr(x, 'inside', False))
     run = {L: np.where((d <= d.min(1, keepdims=True) + 1e-6) & (W.mm[L] < lane_ways.NONE), FL.STEP_MM * W.mm[L], OS.SHUT) for L in x.layers}
     zero = [{L: np.zeros(len(e)) for L in s.lay} for s, e in zip(sides, edges)]
@@ -1465,16 +1477,21 @@ def search_group(xs, told=None, forks=None, brief=False):
         def crowd(R, but, x=x):
             """layer -> what each edge point's face costs one lane more there (the lanes counted once for all layers)"""
             _g, faces, _b = tabs[id(x), R.ref]
-            cnt = collections.Counter()
-            for j, w in search[0].way.items():
-                if j in search[0].lanes and j != but and w is not None and j not in whole_.src_of and R in ends[j]:
-                    e = 0 if ends[j][0] is R else 1         # (a line comes in at a chip, another lane of it goes on from there)
-                    f = faces[w[4][e]]
-                    cnt[(f, None)] += 1
-                    cnt[(f, w[1][e])] += 1
+
+            def taken():
+                its = [(j, faces[w[4][e]], w[1][e]) for j, w in search[0].lanes_laid() if j not in whole_.src_of and R in ends[j]
+                       for e in (0 if ends[j][0] is R else 1,)]         # (a line comes in at a chip, another lane of it goes on from there)
+                return collections.Counter(k for _j, f, L in its for k in ((f, None), (f, L))), {j: ((f, None), (f, L)) for j, f, L in its}
+            cnt, of = search[0].while_still(('crowd', id(x), R.ref), taken)
+            if but in of:
+                cnt = cnt - collections.Counter(of[but])
             whole = {f: max(0.0, cnt[(f, None)] + 1 - x.RM.cap(R, f)) for f in 'NESW'}
 
-            def on(L):
+            def on(L, at=None):
+                """...of edge point `at` alone, where one is named"""
+                if at is not None:
+                    f = faces[at]
+                    return FL.CROWD * (whole[f] + max(0.0, cnt[(f, L)] + 1 - x.RM.cap(R, f, L))) if f in whole else 0.0
                 out = np.zeros(len(faces))
                 for f in 'NESW':
                     over = whole[f] + max(0.0, cnt[(f, L)] + 1 - x.RM.cap(R, f, L))
@@ -1483,11 +1500,13 @@ def search_group(xs, told=None, forks=None, brief=False):
                 return out
             return on
 
-        def front(lane, A=x.A, B=B, x=x, crowd=crowd):
+        def front(lane, A=x.A, B=B, x=x, crowd=crowd, at=None):
+            """[{layer: [edge point] what an end there costs} at A, at B]; `at` ((layer, edge point) at either): of those two alone (asked of every lane that stands whenever the whole is summed up,
+            all the points of a long connector on every layer for two of them were a twelfth of the search)"""
             got = []
-            for R in (A, B):
-                get, more = tabs[id(x), R.ref][0], crowd(R, lane.key) if x.RM is not None else lambda L: 0.0
-                got.append({L: get(lane.key, L) + more(L) for L in x.layers if L in S[R.ref].lay})
+            for e, R in enumerate((A, B)):
+                get, more = tabs[id(x), R.ref][0], crowd(R, lane.key) if x.RM is not None else lambda L, _at=None: 0.0
+                got.append({L: get(lane.key, L) + more(L) for L in x.layers if L in S[R.ref].lay} if at is None else float(get(lane.key, at[e][0])[at[e][1]] + more(*at[e])))
             return got
 
         def blocked(lane, A=x.A, B=B, x=x):
@@ -1495,23 +1514,28 @@ def search_group(xs, told=None, forks=None, brief=False):
 
         def standing(lane, x=x):
             """{lane: (its place at the source, at the part, its layer)} of this bus's other lanes as they stand"""
-            now = {}
-            for j, w in search[0].way.items():
-                if j in search[0].lanes and j != lane.key and w is not None and own[j] is x:
-                    R2 = ends[j][1]
-                    s2 = S[R2.ref]
-                    now[j] = (x.RW.source(divmod(int(S[x.A.ref].edge[w[4][0]]), S[x.A.ref].nj)),
-                              x.RW.part(R2, divmod(int(s2.edge[w[4][1]]), s2.nj), w[1][1], w[1][1] != R2.pad_layer), w[1][0])
-            return now
+            def places():
+                now, A = {}, S[x.A.ref]
+                for j, w in search[0].lanes_laid():
+                    if own[j] is x:
+                        R2 = ends[j][1]
+                        s2 = S[R2.ref]
+                        now[j] = (x.RW.source(divmod(int(A.edge[w[4][0]]), A.nj)), x.RW.part(R2, divmod(int(s2.edge[w[4][1]]), s2.nj), w[1][1], w[1][1] != R2.pad_layer), w[1][0])
+                return now
+            return {j: at for j, at in search[0].while_still(('places', id(x)), places).items() if j != lane.key}
+
+        def beside_it(what, lane, x=x, standing=standing):
+            """RoundWays' `what` ('others', 'boxes') of the lanes beside this one"""
+            return search[0].while_still((what, id(x), lane.key), lambda: getattr(x.RW, what)(standing(lane)))
 
         def place(L, b, part=part):
             return (part[L][b][4],) + part[L][b][1:4] if L in part else None        # (RoundWays.part's own)
 
-        def landing(lane, L, b, below=below, x=x, standing=standing, place=place):
+        def landing(lane, L, b, below=below, x=x, beside_it=beside_it, place=place):
             here = place(L, b)
-            return FL.FRONT2 if here is not None and len(x.Bs) > 1 and not below[L][b] and x.RW.shut_in(x.RW.boxes(standing(lane)), here, L) else 0.0
+            return FL.FRONT2 if here is not None and len(x.Bs) > 1 and not below[L][b] and x.RW.shut_in(beside_it('boxes', lane), here, L) else 0.0
 
-        def later(lane, Ls, a, b, paid=0.0, A=x.A, B=B, pa=pa, pb=pb, qa=qa, x=x, standing=standing, place=place):
+        def later(lane, Ls, a, b, paid=0.0, A=x.A, B=B, pa=pa, pb=pb, qa=qa, x=x, beside_it=beside_it, place=place):
             # (WHAT STANDS IN THE BOX THE TWO ENDS SPAN on the pads' layer, a via an end to a model that knew no ways (lattice_ends.WAY), costs a lane nothing here: the way
             # between them is measured past it, lane_ways. As a single track's: a PAIR flat at an end is wider, and changes its layer nowhere on the way, so where the
             # lanes' route finds its layer too narrow for it there, it has no other)
@@ -1520,7 +1544,7 @@ def search_group(xs, told=None, forks=None, brief=False):
                 if x.WY and L_ == R.pad_layer and x.WY[L_].between(pa[a], pb[b]):
                     c += FL.WAY
             here = place(L, b)
-            if not paid and here is not None and here[1] and x.RW.one(x.RW.others(standing(lane)), (x.RW.source(qa[a]), here, Ls[0])):
+            if not paid and here is not None and here[1] and x.RW.one(beside_it('others', lane), (x.RW.source(qa[a]), here, Ls[0])):
                 c += FL.FRONT2
             return c
         gap = gaps[x.A.ref, B.ref] = OS.Gap(sa, sb, run, front, oa, ob, dive=DIVE, must=FL.FRONT2, short=win.short(), later=later, landing=landing, free=free, change=change, sure=sure,
@@ -1531,6 +1555,7 @@ def search_group(xs, told=None, forks=None, brief=False):
                                             bus=xs.index(x))
         gap.slot = 2 * planned(x.rules)[3] * FL.STEP_MM
         gap.front_b = {L: np.array([p[1] == 0 for p in ps]) for L, ps in part.items()}
+        gap.front_at = lambda lane, ends, front=front: front(lane, at=ends)
         for t in [gap, *gap.thru]:
             if t.passing is not None:
                 t.passing.many, t.passing.tells = len(xs) > 1, True
@@ -1901,7 +1926,7 @@ class WayRound:
         return (int(side[b]), int(on[b]), *self.held(Ls, B)) if side[b] else None
 
     def riders(self, but=None):
-        return {j: r for j, w in self.search.way.items() if j != but and w is not None and j in self.x.nid and j in self.search.lanes and w[5]['thru'] is None
+        return {j: r for j, w in self.search.lanes_laid() if j != but and j in self.x.nid and w[5]['thru'] is None
                 for r in (self.ride(j, w[1], w[4][1]),) if r is not None}
 
     def room(self, side, riders):

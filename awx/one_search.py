@@ -18,6 +18,7 @@ import numpy as np
 
 import ends_kernels
 import one_matched as OM
+from ends_kernels import SomeRows
 from held import Held, fixed
 from lane_ways import distinct
 from one_buses import Buses
@@ -93,7 +94,7 @@ class Side:
         self.Ce, self.Pe = np.zeros((4, self.na * self.n), np.int32), np.zeros((4, self.na * self.n))
         self.Cw, self.Pw = np.zeros(self.n, np.int32), np.zeros(self.n)
         self.by_row = {}            # {another row than the balls' that a track comes to a via on, a far face's pad's: the same two for it} (from_row)
-        self._in, self._entered = np.zeros(self.na * self.n, bool), {}
+        self._in, self._entered, self._taken = np.zeros(self.na * self.n, bool), {}, {}
         self._via_shuts = {}        # {a via's place: what it shuts, to a track and to a via (shadow)}
         self._xy = None             # (points)
         self.Ot, self.Ov = collections.defaultdict(set), collections.defaultdict(set)
@@ -209,8 +210,37 @@ class Side:
             had = self._entered[id(st)] = st, sv, (*self.entered(st, sv), [self.via_entered(st, sv, r) for r in self.by_row])
         return had[2]
 
+    def taken_off(self, st, sv, hole, row):
+        """what a party of the net that is asked (of_net) has in the tables a lane or a pad is priced by (Search.maps): (`sv`, its via's hole, its points on the rows of `lay`, on the first of them,
+        the points its shadow is entered at by a step, by way, and by a via whose track comes on `row`). Said once, as `enters`: a supply net has dozens of them, and was asked of all at each question"""
+        had = self._taken.get((id(st), row))
+        if had is None or had[0] is not st or had[1] is not hole:
+            if len(self._taken) > 1000:
+                self._taken.clear()
+            h = np.fromiter(hole, np.int64, len(hole))
+            at, m = np.concatenate([sv, h]), self.nl * self.n
+            en, ev = self.entered(st, at)
+            ev = self.via_entered(st, at, row) if row else ev
+            had = self._taken[id(st), row] = st, hole, (sv, h, st[st < m], st[st < self.n], [e[e < m] for e in en], ev)
+        return had[2]
+
     def shadow(self, tracks, via):
         """(the points [row * n + c] shut to a foreign track, the points [c] shut to a foreign via) by `tracks` [(row, c)] and `via`"""
+        st, sv = self.shut_by(tracks, via)
+        return distinct(st, self.na * self.n), distinct(sv, self.n)
+
+    def in_shadow(self, tracks, via, its, v):
+        """whether a point of the track `its` [(row, c)], or a via at `v`, stands in the shadow of `tracks` and `via`"""
+        st, sv = self.shut_by(tracks, via)
+        for p in st:
+            self._in[p] = True
+        hit = bool(self._in[[r * self.n + c for r, c in its]].any()) if its else False
+        for p in st:
+            self._in[p] = False
+        return hit or v is not None and any((p == v).any() for p in sv)
+
+    def shut_by(self, tracks, via):
+        """`shadow`'s two, each a list of points, some more than once"""
         st, sv = [], []
         by = collections.defaultdict(list)
         for r, c in tracks:
@@ -234,7 +264,7 @@ class Side:
                 self._via_shuts[via] = distinct(st_, self.na * self.n), self._off([via], self.vv)
             for its, more in zip((st, sv), self._via_shuts[via]):
                 its.append(more)
-        return distinct(st, self.na * self.n), distinct(sv, self.n)
+        return st, sv
 
     def lie_over(self, S2, bars, X2, Y2):
         """side S2's points lie among this one's: `bars` mm (another's track off a track; another's via off a track of the pads' row of
@@ -356,9 +386,11 @@ class Side:
     def reach(self, start, T, V, one=False, E=None, rows=None, go=None):
         """the cheapest way from `start` [(c, price, passed, open)] to every point of every row of `lay`: [row, c] prices. T [row, c]
         what standing on a point costs on top of the step, V [c] what a via there costs (from row 0 to any other), `one` row 0 alone, `rows`
-        those and row 0 (the others SHUT); E = (E [way, row, c], what a step to a point costs more; P [c], what row 0's first point does); `go` other steps than its own"""
+        those and row 0 (the others SHUT); E = (E [way, row, c], what a step to a point costs more; P [c], what row 0's first point does); `go` other steps than its own. Of a T that has
+        SomeRows: the answer has them too"""
         ni, nj = self.ni, self.nj
-        T = T.reshape(-1, ni, nj)
+        some = isinstance(T, SomeRows)
+        T = T if some else T.reshape(-1, ni, nj)
         d0 = np.full((1, ni, nj), SHUT)
         for c, (x, _before) in self.first(start, T, E).items():
             d0[0, c // nj, c % nj] = min(SHUT, x)
@@ -366,6 +398,14 @@ class Side:
         if one:
             return d0.reshape(1, -1)
         v = V.reshape(ni, nj)
+        if some:
+            D = SomeRows({0: d0.reshape(-1)})
+            for r in rows:
+                if r:
+                    d1 = np.minimum(d0 + v, SHUT)
+                    d1[:, 0, :] = d1[:, -1, :] = d1[:, :, 0] = d1[:, :, -1] = SHUT
+                    D[r] = self._relax(d1, T, slice(r, r + 1), E, go).reshape(-1)
+            return D
         at = slice(1, self.nl) if rows is None else [r for r in rows if r]
         n = self.nl - 1 if rows is None else len(at)
         d1 = np.broadcast_to(np.minimum(d0 + v, SHUT), (n, ni, nj)).copy()
@@ -470,6 +510,9 @@ class Side:
         """every straight run of the rows `at` settled along both axes in turn, until nothing changes: a run's price from a
         point is the difference of two running sums, so one pass settles whole runs (ends_kernels.settle_rows: the same sums in the same order)"""
         go = self.go if go is None else go
+        if isinstance(T, SomeRows):             # (one row alone, `at` a slice of it)
+            E = E and (E[0].reshape(4, -1, self.ni, self.nj)[:, at], E[1])
+            T, go, at = T[at.start].reshape(1, self.ni, self.nj), go[:, at], slice(0, 1)
         if ends_kernels.settle_rows is not None:
             whole = np.ascontiguousarray            # (no copy of what is one piece of memory already)
             ends_kernels.settle_rows(d, whole(T), [whole(g) for g in go], list(range(len(T))[at] if isinstance(at, slice) else at),
@@ -502,11 +545,11 @@ class Side:
         d = np.full((1, self.ni, self.nj), SHUT)
         for c, x in seeds.items():
             d[0, c // self.nj, c % self.nj] = min(SHUT, x)
-        return self._relax(d, T.reshape(-1, self.ni, self.nj), slice(r, r + 1), E, go).reshape(-1)
+        return self._relax(d, T if isinstance(T, SomeRows) else T.reshape(-1, self.ni, self.nj), slice(r, r + 1), E, go).reshape(-1)
 
     def back(self, seeds, D, r, T, E, c, go=None):
         """the way `through` found to point c: [(row, c)..] from the seed it began at"""
-        T, pts, last, go = T.reshape(-1, self.n), [c], None, self.go if go is None else go
+        T, pts, last, go = T if isinstance(T, SomeRows) else T.reshape(-1, self.n), [c], None, self.go if go is None else go
         while not (c in seeds and D[c] >= seeds[c] - 1e-6):
             i, j = divmod(c, self.nj)
             for k in ([last] if last is not None else []) + [k_ for k_ in range(4) if k_ != last]:
@@ -524,7 +567,7 @@ class Side:
     def trace(self, start, D, T, V, r, c, E=None, go=None):
         """the way reach found to point c of row r: ([(row, c)..] from the start's first point, the via's place or None)"""
         ni, nj, go = self.ni, self.nj, self.go if go is None else go
-        T = T.reshape(-1, self.n)
+        T = T if isinstance(T, SomeRows) else T.reshape(-1, self.n)
         pts, via, last, st = [(r, c)], None, None, self.first(start, T, E)
         for _ in range(4 * (ni + nj) * 2):
             d = D[r, c]
@@ -719,7 +762,7 @@ class Gap:
         self.edges, self.second = edges or (A.edge, B.edge), None
         self.thru, self.passing = list(thru), passing
         self.behind, self.under = behind, under             # (`front_b` {layer: [b]}: b ends at a front, set with it)
-        self.front_b = None
+        self.front_b = self.front_at = None         # (front_at(lane, ((layer, edge point), (layer, edge point))): `front` at those two alone)
         self.slot = 0.0         # (what two lanes out of order that run on DIFFERENT layers cost each other: in the lanes' route each crossing takes a slot of both their lengths)
         self.ground, self.shut, self.may = frozenset(ground), False, set()
         self.blocked, self.must_be, self.bus = blocked, set(), bus
@@ -771,6 +814,10 @@ class Gap:
         if self.clash(x, y):
             return self.must if pay is None else pay
         return min(z[2] for z in (x, y) if z[2] is not None)
+
+    def at_front(self, lane, ends):
+        """[what the end of `lane` on that layer at that edge point costs] of its two `ends` ((layer, edge point), (layer, edge point))"""
+        return self.front_at(lane, ends) if self.front_at is not None else [float(f[L][i]) for f, (L, i) in zip(self.front(lane), ends)]
 
     NIGH = 6            # (so many places of the part's edge, side by side, have one floor)
 
@@ -1184,7 +1231,8 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self.stuck = False                              # (the queue went back to its best state: as many placings as parties with never fewer waiting)
         self.leans = collections.defaultdict(set)       # agent -> those whose copper hangs on its via
         self.lines = collections.defaultdict(dict)      # layer -> {party: (its net, [(a, b)] its lines on no lattice)} as they stand
-        self._boxes, self._laid_box = {}, {}            # (...and their boxes: lines_near; those of the ways between the parts: ways_over)
+        self._boxes = {}                                # (...and their boxes: lines_near)
+        self._still = None, {}                          # (while_still)
         self.moved, self._crossed = [], {}              # (whoever was laid or taken off, one after the other; {pad: Crossed})
         for a in pads:
             for s in (getattr(a, 'on', None) or getattr(a, 'reach', None) or ()) if isinstance(a, Pad) else ():
@@ -1200,32 +1248,32 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         """(T [row of lay, c], V [c], E) of side s as things stand: what a track, a via there costs, and what it costs to put off
         those there (Side.reach; None while they are shared) -- for one of `net`, where its own copper is no obstacle to it (Side.joins), and whose track comes to
         its via on `row`"""
-        m, E = s.nl * s.n, None
-        Ct, Pt, Pe, Cv, Pw, Pv = s.Ct, s.Pt, s.Pe, s.Cv, s.by_row[row][1] if row else s.Pw, s.Pv
-        own = s.same(net, open_)
-        if own:
-            Ct, Pt, Pe, Cv, Pw, Pv = Ct.copy(), Pt.copy(), Pe.copy(), Cv.copy(), Pw.copy(), Pv.copy()
-            none = np.zeros(0, np.int64)
-            for st, sv, hole, p, _o in own.values():
-                # (all of its shadow off, and its via's hole on again)
-                h = np.fromiter(hole, np.int64, len(hole))
-                en, ev = s.entered(st, np.concatenate([sv, h]))
-                if row:
-                    ev = s.via_entered(st, np.concatenate([sv, h]), row)
-                for k in range(4):
-                    Pe[k][en[k]] -= p
-                Ct[st] -= 1
-                Pt[st] -= p
-                Cv[sv] -= 1
-                Pv[sv] -= p
-                Pw[ev] -= p
-                Pw[s.entered(none, h)[1]] += p
+        m, E, own = s.nl * s.n, None, s.same(net, open_)
+        off = [(p, *s.taken_off(st, sv, hole, row)) for st, sv, hole, p, _o in own.values()] if own else ()
         if self.pen:
-            T = np.where(Ct[:m] > 0, s.Ht[:m] * s.unit, 0.0)
+            Ct, Cv, Pw, Pe, P0 = s.Ct[:m], s.Cv, s.by_row[row][1] if row else s.Pw, s.Pe[:, :m], s.Pt[:s.n]
+            if own:
+                # (all of its shadow off, and its via's hole on again)
+                Ct, Cv, Pw, Pe, P0 = Ct.copy(), Cv.copy(), Pw.copy(), Pe.copy(), P0.copy()
+                for p, sv, h, st, first, en, ev in off:
+                    for k in range(4):
+                        Pe[k][en[k]] -= p
+                    Ct[st] -= 1
+                    P0[first] -= p
+                    Cv[sv] -= 1
+                    Pw[ev] -= p
+                    Pw[h] += p
+            T = np.where(Ct > 0, s.Ht[:m] * s.unit, 0.0)
             V = np.where(Cv > 0, Pw + s.Hv, 0.0)
-            E = (Pe[:, :m].reshape(4, s.nl, s.n), Pt[:s.n])
+            E = Pe.reshape(4, s.nl, s.n), P0
         else:
-            T = (s.Ht[:m] + self.pres * Pt[:m]) * s.unit
+            Pt, Pv = s.Pt[:m], s.Pv
+            if own:
+                Pt, Pv = Pt.copy(), Pv.copy()
+                for p, sv, _h, st, *_its in off:
+                    Pt[st] -= p
+                    Pv[sv] -= p
+            T = (s.Ht[:m] + self.pres * Pt) * s.unit
             V = s.Hv + self.pres * Pv
         for o, (st, *_its) in own.items() if own and net in self.shared else ():
             if o in self.lanes:
@@ -1471,12 +1519,25 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         over = self.tracks_over(but, *line[:2]) | self.posts(but, (line[1], *line[3:4])) if line is not None else set()
         return sum(self.p[o] if self.pen else self.pres for o in self.on_line(casts, but) | self.meets(pieces, but) | self.full(at, but) | over)
 
+    def while_still(self, key, make):
+        """`make()`, once as long as nobody is laid or taken off: what is read off those that stand is asked again and again while one party chooses its way"""
+        if self._still[0] != len(self.moved):
+            self._still = len(self.moved), {}
+        its = self._still[1]
+        if key not in its:
+            its[key] = make()
+        return its[key]
+
+    def lanes_laid(self):
+        """[(lane, its way)] of the lanes that stand (there are ten parties that are none for each that is)"""
+        return self.while_still('lanes', lambda: [(j, w) for j, w in self.way.items() if w is not None and j in self.lanes])
+
     def through(self):
         """{(layer, passage): the lanes that stand in it}: made once a change of who stands where, a lane asks it of thousands of ways, and hardly a passage is ever full"""
         if self._through is None:
             self._through = {}
-            for j, w in self.way.items():
-                for g in w[5]['mid'][4] if j in self.lanes and w is not None and w[5].get('mid') else ():
+            for j, w in self.lanes_laid():
+                for g in w[5]['mid'][4] if w[5].get('mid') else ():
                     self._through.setdefault(g, []).append(j)
         return self._through
 
@@ -1789,14 +1850,14 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             for (s, start, more), (pts, v) in zip(L.ends, w[2]):
                 x += self.walked(s, pts, start) + (self.VIA + float(more[v]) if v is not None and self.pays_via(k, s, v, L.net) else 0.0)
             (La, Lb), (a, b) = w[1], w[4]
-            fa, fb = g.front(L)
+            fa, fb = g.at_front(L, ((La, a), (Lb, b)))
             on = g.along(w[5]['on'])
             t = w[5]['thru']
             if t is not None:
-                x += float(t[0].run[La][a, t[2]] + t[0].link[La][t[3], b]) + t[0].walked(t[1]) + float(fa[La][a]) + float(fb[Lb][b])
+                x += float(t[0].run[La][a, t[2]] + t[0].link[La][t[3], b]) + t[0].walked(t[1]) + fa + fb
                 return x + g.placed(L, (La, Lb), a, b)
             run = g.runs(w[5]['on'])
-            x += float(run[a, b]) + (float(g.runs(w[5]['on'], True)[w[5]['leg'][1]]) if L.legs == 2 else 0.0) + (float(on[a, b]) if isinstance(on, np.ndarray) else on) + float(fa[La][a]) + float(fb[Lb][b])
+            x += float(run[a, b]) + (float(g.runs(w[5]['on'], True)[w[5]['leg'][1]]) if L.legs == 2 else 0.0) + (float(on[a, b]) if isinstance(on, np.ndarray) else on) + fa + fb
             return x + (float(g.change(L, w[5]['tip'], False)[a, b]) if La != Lb else 0.0) \
                 + g.placed(L, (La, Lb), a, b)
         a = self.others[k]

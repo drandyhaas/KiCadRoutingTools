@@ -84,7 +84,7 @@ def settled(room, widths, found=True):
     asked = []
     Q = types.SimpleNamespace(lanes={k: types.SimpleNamespace(width=v) for k, v in {**widths, 'x': 1.0}.items()}, p={k: 1.0 + n for n, k in enumerate(widths)}, _through=None, strips=False,
                               way={**{k: ('F', 0, 0, 0, 0, {'mid': ('F', False, 0.0, (), {STRIP: room, ('F', 1): 9.0})}) for k in widths}, 'x': None}, log=lambda *_a, **_k: None)
-    Q.through = lambda: OS.Search.through(Q)
+    Q.through, Q.lanes_laid = lambda: OS.Search.through(Q), lambda: [(k, w) for k, w in Q.way.items() if w is not None]
     Q.too_many = lambda *its: OS.Search.too_many(Q, *its)
     Q.lay_again = lambda keys: (asked.append((list(keys), Q.strips)), found)[1]
     before = OS.Search.full(Q, {STRIP: room}, 'x')

@@ -202,10 +202,10 @@ w = (0.0, None, None, None, [(0, c - 2 * A.nj), (0, c - A.nj), (0, c)], (0, e))
 got = []
 for y0, y1 in ((-1.0, 1.0), (1.0, -1.0)):
     run = np.array([[A.xy(c)[0], A.xy(c)[1] + y0, A.xy(c)[0], A.xy(c)[1] + y1]])
-    Q._laid = {'F': (run, np.zeros(1, int), ['b'], OB.pieces(run.reshape(-1, 2))[1:])}
+    Q._laid, Q._still = {'F': (run, np.zeros(1, int), ['b'], OB.pieces(run.reshape(-1, 2))[1:])}, (None, {})
     got.append((set(Q.meetings('p', w)), bool(Q.meets_from('p')[e]), set(Q.meetings('p', (*w[:4], [(1, c - A.nj)] + w[4][1:], w[5])))))
 check('4. ...and a lane round the part, along the edge it leaves by, lies across its way out', got == [({'b'}, True, {'b'})] * 2, got)
-Q._laid = None
+Q._laid, Q._still = None, (None, {})
 
 # ---- 5
 Q = two(8.0, only=one)
@@ -218,7 +218,7 @@ for what, net, layer, at, want in (('across it', 9, 'F', mid, {'a'}), ('of its o
     pad = OS.Pad(('pad', what), net, [(0.0, None, None, None, tuple(at + d), ())], layer, tuple(at - d), [], 0.2)
     Q.others[pad.key], Q.p[pad.key] = pad, 3.0
     track = [(tuple(at - d), tuple(at + d))]
-    Q.lines[layer][pad.key] = (net, track)
+    Q.lines[layer][pad.key], Q._still = (net, track), (None, {})
     got = Q.ways_over(pad.key, layer, track), Q.tracks_over('a', L, pts), Q.in_way('a', w), Q.beside((), (), 'a', (), (L, pts))
     del Q.lines[layer][pad.key], Q.others[pad.key]
     p_ = {pad.key} if want else set()
@@ -378,7 +378,8 @@ def least(self, L, met, off=(), rows=slice(None)):
     out = np.zeros((len(self.p), len(self.q)))
     for w, things in off:
         for a, p in enumerate(self.p):
-            out[a] += w * np.any([hit(it)(np.repeat([p], len(self.q), 0).astype(float), np.array(self.q, float)) for _j, it, hit in things], 0)
+            its = np.concatenate([np.repeat([p], len(self.q), 0), self.q], 1).astype(float)
+            out[a] += w * np.any([hit(it)(its, OB.sides(its)) for _j, it, hit in things], 0)
     for _j, line, w in met:
         for a, p in enumerate(self.p):
             hit = OB.across(np.repeat([p], len(self.q), 0).astype(float), np.array(self.q, float), line).any(1)
@@ -469,9 +470,9 @@ for what, run in (('along it', [(x, y - 1.2), (x, y + 1.2)]), ('along it and off
                   ('ends in the part before it', [(x, y - 1.2), (x, y - 0.4), (x - 0.4, y - 0.4)])):
     for pts in (run, run[::-1]):
         pts = np.array(pts, float)
-        Q._laid = None
+        Q._laid, Q._still = None, (None, {})
         of_b = [j for j, _two in Q.met('b', 'F', pts, Q.leave('a'), (False, False))]
-        Q._laid = {True: {'F': (OB.pieces(pts)[0], np.zeros(len(pts) - 1, int), ['b'], OB.pieces(pts)[1:])}}
+        Q._laid, Q._still = {True: {'F': (OB.pieces(pts)[0], np.zeros(len(pts) - 1, int), ['b'], OB.pieces(pts)[1:])}}, (None, {})
         got.setdefault(what, []).append((of_b, list(Q.meetings('a', w))))
 yes, no = [(['a'], ['b'])] * 2, [([], [])] * 2
 check('9. a lane that runs along the edge where another bus\'s goes in goes over it, whichever way round it runs and whichever of the two asks, and one that ends before it does not',
@@ -498,7 +499,7 @@ got = [bool(Q.meets_from('p').any())]
 Q.others['p'].net = Q.lanes['b'].net
 got.append(bool(Q.meets_from('p').any()))
 check('9. ...a party to a pad close by pays there for the lanes of the other bus whose ways it meets, but for none of its own net', got == [True, False], got)
-Q._laid = None
+Q._laid, Q._still = None, (None, {})
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

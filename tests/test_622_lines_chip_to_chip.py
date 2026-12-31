@@ -122,7 +122,7 @@ ways = [Q.way[k] for k in Q.lanes]
 check('2. on one layer they need no via at the ball, and neither is in the other\'s way', ok and all(v is None for w in ways for _p, v in w[2]) and all(Q.in_way(k, Q.way[k]) == set() for k in Q.lanes), ok)
 w = Q.way['n']
 (L, pts), = Q.between('n', w)
-Q._laid = {True: {'F': (np.array([[*pts[0] - (0.0, 2.0), *pts[-1] + (0.0, 2.0)]]), np.zeros(1, int), ['M-N:n'], ())}}
+Q._laid, Q._still = {True: {'F': (np.array([[*pts[0] - (0.0, 2.0), *pts[-1] + (0.0, 2.0)]]), np.zeros(1, int), ['M-N:n'], ())}}, (None, {})
 got = [j for j, _two in Q.met('n', 'F', np.array([[1.0, 9.0], [12.0, -9.0]]), Q.leave('n'), (False, False))]
 check('2. ...where their ways meet they cross as two lines do', got == ['M-N:n'], got)
 apart = {}

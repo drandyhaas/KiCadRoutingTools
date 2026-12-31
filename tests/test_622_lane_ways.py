@@ -282,11 +282,12 @@ rnd = np.random.default_rng(16)
 Bm = board([(x, y, x + dx, y + dy, 0.2, 'F.Cu') for x, y, dx, dy in np.column_stack([rnd.uniform(0, 10, 14), rnd.uniform(4.8, 9.2, 14), rnd.uniform(-1.5, 1.5, 14), rnd.uniform(-0.6, 0.6, 14)]).tolist()])
 Wm = LW.Ways(Bm, {**BOX, 'C': (4.0, 6.0, 7.0, 8.0)}, {**BOX, 'C': (4.0, 6.0, 7.0, 8.0)}, {'A': (), 'B': (), 'C': ('B.Cu',)})
 wm = Wm.between('A', [(x, 4.0) for x in np.linspace(0.5, 9.5, 13)], 'B', [(x, 10.0) for x in np.linspace(0.5, 9.5, 11)])
+crossed = lambda got: np.zeros((13, 11), bool) if got is None else got             # noqa: E731
 bad, seen, bent = [], 0, 0
 for L in LAYERS:
     for round_ in (False, True):
         for lines in (rnd.uniform((0, 4, 0, 4), (10, 10, 10, 10), (3, 4)) for _ in range(6)):
-            got = wm.cross(L, lines, round_)
+            got = crossed(wm.cross(L, lines, round_))
             for p in range(13):
                 for q in range(11):
                     pts = wm.points(L, p, q, round_)
@@ -295,7 +296,7 @@ for L in LAYERS:
                     if bool(got[p, q]) != want:
                         bad.append((L, round_, p, q))
 check('16. which ways cross a line, asked of all at once: as each by itself', not bad and seen > 100 and bent > 100, (bad[:4], seen, bent))
-check('16. ...no line, no way', not wm.cross('F.Cu', np.zeros((0, 4))).any())
+check('16. ...no line, no way', wm.cross('F.Cu', np.zeros((0, 4))) is None)
 bad, seen, off = [], [0, 0], lambda at, a, b: float(np.hypot(*(at - a - np.clip(np.dot(at - a, b - a) / max(np.dot(b - a, b - a), 1e-18), 0.0, 1.0) * (b - a))))
 for L in LAYERS:
     for round_ in (False, True):
@@ -317,7 +318,7 @@ bad, seen = [], []
 for line in ([(3.0, 3.6), (3.0, 4.0), (8.0, 4.0), (8.0, 3.6)], [(-1.0, 7.0), (-1.0, 4.0), (6.2, 4.0), (6.2, 3.6)], [(2.0, 10.4), (2.0, 10.0), (7.0, 10.0), (9.9, 7.0)], [(2.3, 3.6), (2.3, 4.0), (6.0, 10.0), (6.0, 10.4)]):
     for line in (np.array(line, float), np.array(line[::-1], float)):
         for L in LAYERS:
-            got = wm.cross(L, np.concatenate([line[:-1], line[1:]], 1))
+            got = crossed(wm.cross(L, np.concatenate([line[:-1], line[1:]], 1)))
             want = np.array([[pts is not None and LW.change_sides(np.concatenate([wm.inside[0][p:p + 1], pts, wm.inside[1][q:q + 1]]), line, True) for q in range(11) for pts in (wm.points(L, p, q),)] for p in range(13)])
             seen.append((int(want.sum()), int(got.sum())))
             bad += [(L, line.tolist())] if (got != want).any() else []

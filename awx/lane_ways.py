@@ -104,7 +104,7 @@ class Ways:
         self.like = {}
         for i, L in enumerate(self.layers):
             self.like[L] = next((k for k in self.like.values() if np.array_equal(self.F[..., k], self.F[..., i])), i)
-        self._nodes, self._seen, self._passages, self._boxed, self._flat = {}, {}, {}, {}, {}
+        self._nodes, self._seen, self._passages, self._rings, self._boxed, self._flat = {}, {}, {}, {}, {}, {}
         self.named = {}             # (one_sides.Passing's names for the passages, the same for every bus)
 
     # ---- what a way may turn at
@@ -295,6 +295,13 @@ class Ways:
             self._passages[k] = *fixed(np.array(seg, float).reshape(-1, 4), np.array(fit, int)), [(things[m], mid[m], v) for m, v in at.items()], *fixed(np.array(wide, float))
         return self._passages[k]
 
+    def boxes_of(self, k):
+        """of `passages` on layer k (their boxes' sides, those of the things that stand at them): x0, y0, x1, y1, a table each"""
+        if k not in self._rings:
+            S, _fit, things, _wide = self.passages(k)
+            self._rings[k] = sides(S), np.array([(*ring.min(0), *ring.max(0)) for ring, _mid, _its in things], float).reshape(-1, 4).T.copy()
+        return self._rings[k]
+
     def across_gaps(self):
         """[(from, to)] straight across the gap between every two parts, a lane's pitch from one to the next, where a lane fits and not all of them"""
         out, b, at = [], [self.boxes[r] for r in self.boxes], self.beside.pitch
@@ -344,7 +351,12 @@ class Ways:
 
 
 def distinct(some, n):
-    """[c] the points, all below `n`, of the lists `some`, each once and in their order (np.unique of them all, by a table: five times as quick)"""
+    """[c] the points, all below `n`, of the lists `some`, each once and in their order: by a table, five times as quick as np.unique -- or, where they are few among many, by sorting them (of
+    sixty points on fourteen layers of a large array the table took fifteen times as long)"""
+    if 80 * sum(map(len, some)) < n:
+        p = np.concatenate(some).astype(np.int64, copy=False) if some else np.zeros(0, np.int64)
+        p.sort()
+        return p[np.append(True, p[1:] != p[:-1])] if len(p) else p
     on = np.zeros(n if some else 0, bool)
     for p in some:
         on[p] = True
@@ -411,10 +423,23 @@ def boxes(p, q):
     return np.minimum(p, q) - off, np.maximum(p, q) + off
 
 
+def sides(S):
+    """(x0, y0, x1, y1), a table each, of the boxes of the segments S [m, 4]: made once for segments that are asked of many straights (come_near)"""
+    return tuple(v.copy() for q in boxes(S[:, :2], S[:, 2:]) for v in q.T)
+
+
+def come_near(its, A, B):
+    """[s] the segments, `its` their boxes' sides, whose box comes to that of all the straights A[i] -> B[i] together: none of the others crosses any of them. (Of the three hundred pieces of the
+    lanes of another bus some eighteen come near a way that asks which of them it crosses)"""
+    (lo, hi), (x0, y0, x1, y1) = boxes(A, B), its
+    (ax, ay), (bx, by) = lo.min(0).tolist(), hi.max(0).tolist()
+    return np.flatnonzero((x0 <= bx) & (x1 >= ax) & (y0 <= by) & (y1 >= ay))
+
+
 MOVED = 1e-5 * np.array([math.cos(1.0), math.sin(1.0)])         # (mm, along no line a board has: by how much, and which way, one of two lines is moved (over))
 
 
-def over(A, B, S, inside=False):
+def over(A, B, S, inside=False, at=None):
     """[i, s]: `across`, of two lines from edge to edge; of two from `inside` their parts `across` once all of A, B is moved by a hair, the same way for all (MOVED). Two lines turn
     at the same corners and run along the same edges: there each lies on the other, and `across` sees some of those that go over and some that only touch. Moved so none lies on
     another, and two lines, each from its one end to its other, CHANGE SIDES where their pieces cross an odd number of times: the one comes to what they share from one side of the
@@ -422,8 +447,8 @@ def over(A, B, S, inside=False):
     if not inside:
         return across(A, B, S)
     turned = lambda v: np.stack([v[:, 1], -v[:, 0]], 1)            # noqa: E731
-    # (every direction with every end, in products of tables: taken from a point among them, or their last digits are lost)
-    o = S[:1, :2]
+    # (every direction with every end, in products of tables: taken from a point among them, `at` or the first, or their last digits are lost)
+    o = S[:1, :2] if at is None else at
     a, c, u, w = A - o + MOVED, S[:, :2] - o, B - A, S[:, 2:] - S[:, :2]
     p, q = u @ turned(c).T - (u * turned(a)).sum(1)[:, None], u @ turned(w).T
     r, t = turned(a) @ w.T - (w * turned(c)).sum(1), turned(u) @ w.T
@@ -496,7 +521,7 @@ class Between:
     def __init__(self, W, src, P, to, Q, marks, inside=None):
         self.W, self.src, self.P, self.to, self.Q, self.marks, self._got = W, src, P, to, Q, list(marks), {}
         self.inside = inside and tuple(np.asarray(v, float).reshape(-1, 2) for v in inside)
-        self._key, self._pts, self._made = {}, {}, {}
+        self._key, self._pts, self._made, self._box = {}, {}, {}, {}
 
     @property
     def sides(self):
@@ -640,39 +665,50 @@ class Between:
             stand, by = np.full((P, Q), -1, np.int32), np.full((P, Q), -1, np.int32)
             stand[p, q], by[p, q] = np.where(c >= 0, slot[np.where(c >= 0, p * n + c, P * n)], -1), end
             self._made[self._last] = *fixed(legs, leg, come), fixed(*(np.flatnonzero(deep == k) for k in range(1, int(deep.max(initial=0)) + 1))), *fixed(ends, stand, by)
+            self._box[self._last] = sides(legs), sides(ends)
         return self._made[self._last]
 
     def cross(self, L, line, round_=False):
         """[p, q]: does the way there on layer L -- from a step inside its one part to one inside the other, where it has them (`inside`) -- go over the line of the pieces `line` [m, 4]:
-        change_sides, asked of all the ways at once"""
+        change_sides, asked of all the ways at once. None: no way does"""
         legs, leg, come, deeper, ends, stand, by = self._tree(L, round_)
         if not len(line):
-            return np.zeros(by.shape, bool)
-        lo, hi = np.minimum(line[:, :2], line[:, 2:]).min(0) - 1e-3, np.maximum(line[:, :2], line[:, 2:]).max(0) + 1e-3
+            return None
 
-        def met(a, b):
-            # ([gone_over's two], [i]: only a piece whose box and that of the whole line overlap; the last: no piece)
-            hit = np.zeros((2, len(a) + 1), bool)
-            near = np.flatnonzero((np.maximum(a, b) >= lo).all(1) & (np.minimum(a, b) <= hi).all(1))
-            hit[:, near] = gone_over(a[near], b[near], line, self.sides)
-            return hit
-        turns, last = met(legs[:, :2], legs[:, 2:]), met(ends[:, :2], ends[:, 2:])
-        got = last[:, by]
-        if turns.any():
+        def met(S, its):
+            # ([gone_over's two], [i]: only a piece whose box and that of the whole line overlap; the last: no piece), None where no piece does
+            near = come_near(its, line[:, :2], line[:, 2:])
+            if not len(near):
+                return None
+            hit = np.zeros((2, len(S) + 1), bool)
+            hit[:, near] = gone_over(S[near, :2], S[near, 2:], line, self.sides)
+            return hit if hit.any() else None
+        if 'in' not in self._box:
+            its = (np.concatenate([self.inside[0], self.P], 1), np.concatenate([self.Q, self.inside[1]], 1)) if self.inside is not None else ()
+            self._box['in'] = [(S, sides(S)) for S in its]
+        turns, last = (met(*it) for it in zip((legs, ends), self._box[self._last]))
+        into, out = [met(*it) for it in self._box['in']] or (None, None)
+        if turns is None and last is None and into is None and out is None:
+            return None             # (most lines go over none of them)
+        got = last[:, by] if last is not None else np.zeros((2, *by.shape), bool)
+        if turns is not None:
             there = turns[:, np.append(leg, len(legs))]
             for k in deeper:
                 there[0, k] ^= there[0, come[k]]
                 there[1, k] |= there[1, come[k]]
-            got = np.stack([got[0] ^ there[0][stand], got[1] | there[1][stand]])
-        if self.inside is not None:
-            got[0] ^= met(self.inside[0], self.P)[0, :-1, None] ^ met(self.Q, self.inside[1])[0, None, :-1]
+            got[0] ^= there[0][stand]
+            got[1] |= there[1][stand]
+        if into is not None:
+            got[0] ^= into[0, :-1, None]
+        if out is not None:
+            got[0] ^= out[0, None, :-1]
         return (by >= 0) & (got[0] | got[1])
 
     def meets(self, L, hit, round_=False):
-        """[p, q]: does a straight piece of the way there on layer L, from edge to edge, answer yes to `hit` ([n, 2], [n, 2]) -> [n] (lies_across, runs_beside): asked of each
-        of the pieces that all the ways are made of once. None: no way does"""
+        """[p, q]: does a straight piece of the way there on layer L, from edge to edge, answer yes to `hit` ([n, 4], their boxes' sides) -> [n] (lies_across, runs_beside): asked of
+        each of the pieces that all the ways are made of once. None: no way does"""
         legs, leg, come, deeper, ends, stand, by = self._tree(L, round_)
-        turns, last = np.append(hit(legs[:, :2], legs[:, 2:]), False), np.append(hit(ends[:, :2], ends[:, 2:]), False)
+        turns, last = (np.append(hit(S, its), False) for S, its in zip((legs, ends), self._box[self._last]))
         if not turns.any() and not last.any():
             return None
         there = turns[np.append(leg, len(legs))]
@@ -687,10 +723,14 @@ class Between:
         S, _fit, things, _wide = self.W.passages(self.W.like[L])
         if not len(S):
             return frozenset()
-        got = set(crossings(pts[:-1], pts[1:], S)[1].tolist())
+        its, (a0, b0, a1, b1) = self.W.boxes_of(self.W.like[L])
+        by = come_near(its, pts[:-1], pts[1:])
+        got = set(by[crossings(pts[:-1], pts[1:], S[by])[1]].tolist())
         if len(pts) > 2:
             near = self.W.beside.bar / math.cos(math.pi / 8) + 0.05
-            for ring, mid, its in things:
+            (x0, y0), (x1, y1) = pts[1:-1].min(0) - near, pts[1:-1].max(0) + near
+            for t in np.flatnonzero((a0 <= x1) & (b0 <= y1) & (a1 >= x0) & (b1 >= y0)).tolist():
+                ring, mid, its = things[t]
                 on = [i for i in range(1, len(pts) - 1) if np.hypot(*(ring - pts[i]).T).min() < near]
                 if on:
                     a, b = pts[on[0] - 1], pts[on[-1] + 1]
@@ -759,24 +799,24 @@ class Between:
 
 def lies_across(S):
     """`hit` of Between.meets: one of the segments S [m, 4] crosses the straight (across)"""
-    lo, hi = np.minimum(S[:, :2], S[:, 2:]).min(0) - 1e-3, np.maximum(S[:, :2], S[:, 2:]).max(0) + 1e-3
-
-    def hit(a, b):
-        got, near = np.zeros(len(a), bool), np.flatnonzero((np.maximum(a, b) >= lo).all(1) & (np.minimum(a, b) <= hi).all(1))
-        got[near[crossings(a[near], b[near], S)[0]]] = True
+    def hit(its, boxed):
+        got, near = np.zeros(len(its), bool), come_near(boxed, S[:, :2], S[:, 2:])
+        if len(near):
+            got[near[crossings(its[near, :2], its[near, 2:], S)[0]]] = True
         return got
     return hit
 
 
 def runs_beside(at, r):
     """the same: it passes a point of `at` [m, 2] nearer than its `r` [m]"""
-    lo, hi = (at - r[:, None]).min(0), (at + r[:, None]).max(0)
+    lo, hi = at - r[:, None], at + r[:, None]
 
-    def hit(a, b):
-        got, near = np.zeros(len(a), bool), np.flatnonzero((np.maximum(a, b) >= lo).all(1) & (np.minimum(a, b) <= hi).all(1))
-        p, d = a[near, None], (b - a)[near, None]
-        t = np.clip(((at - p) * d).sum(2) / np.maximum((d * d).sum(2), 1e-18), 0.0, 1.0)
-        got[near] = (np.sqrt(((at - p - t[..., None] * d) ** 2).sum(2)) < r).any(1)
+    def hit(its, boxed):
+        got, near = np.zeros(len(its), bool), come_near(boxed, lo, hi)
+        if len(near):
+            p, d = its[near, None, :2], (its[near, 2:] - its[near, :2])[:, None]
+            t = np.clip(((at - p) * d).sum(2) / np.maximum((d * d).sum(2), 1e-18), 0.0, 1.0)
+            got[near] = (np.sqrt(((at - p - t[..., None] * d) ** 2).sum(2)) < r).any(1)
         return got
     return hit
 

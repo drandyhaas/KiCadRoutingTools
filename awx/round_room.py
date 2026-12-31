@@ -31,6 +31,10 @@ class Outline:
         self.a = np.concatenate(rings)
         self.d = np.concatenate([np.roll(r, -1, 0) for r in rings]) - self.a
         self.lo, self.hi = self.a.min(0), self.a.max(0)
+        # (its edges as tables of one number each: from x, y along dx, dy, the length squared, the lower and the upper end)
+        self.edges = np.stack([*self.a.T, *self.d.T, np.maximum((self.d ** 2).sum(1), 1e-18)])
+        y = self.a[:, 1], self.a[:, 1] + self.d[:, 1]
+        self.low, self.high, self.level = np.minimum(*y), np.maximum(*y), self.d[:, 1] == 0
 
     HELD = 1 << 16          # (points by edges read at once: tables of half a megabyte, as quick as larger ones, and none that the process goes on holding: held.give_back)
 
@@ -43,25 +47,22 @@ class Outline:
             return np.zeros(0)
         lo, hi = q.min(0), q.max(0)
         # (the points lie within r of their middle: an edge 2 r farther off that than the nearest is no point's nearest)
-        r, near = math.hypot(*(hi - lo)) / 2, self._to((lo + hi)[None] / 2, self.a, self.d)[0]
-        k = near <= near.min() + 2 * r + 1e-6
-        far = self._to(q, self.a[k], self.d[k]).min(1)
-        # (inside: an odd number of edges cross the way out to the right, the holes' with them. None does that lies wholly above the points or below)
-        y = self.a[:, 1], self.a[:, 1] + self.d[:, 1]
-        k = (np.minimum(*y) <= hi[1] + 1e-6) & (np.maximum(*y) >= lo[1] - 1e-6)
-        d = self.d[k]
-        w = q[:, None] - self.a[k]
-        up = (w[..., 1] < 0) != (w[..., 1] - d[:, 1] < 0)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            right = w[..., 0] < w[..., 1] * d[:, 0] / d[:, 1]
-        return np.where((up & right).sum(1) % 2 == 1, -far, far)
+        r, near = math.hypot(*(hi - lo)) / 2, self._to(*(lo + hi)[:, None] / 2, self.edges)[0]
+        far = self._to(*q.T, self.edges[:, near <= near.min() + 2 * r + 1e-6]).min(1)
+        # (inside: an odd number of edges cross the way out to the right, the holes' with them. None does that lies wholly above the points or below, or runs level with it)
+        x, y, dx, dy, _n = self.edges[:, (self.low <= hi[1] + 1e-6) & (self.high >= lo[1] - 1e-6) & ~self.level]
+        u, v = q[:, :1] - x, q[:, 1:] - y
+        up = (v < 0) != (v - dy < 0)
+        return np.where((up & (u < v * dx / dy)).sum(1) % 2 == 1, -far, far)
 
     @staticmethod
-    def _to(q, a, d):
-        """[point, edge]: how far each of the points q stands off each edge from a along d"""
-        w = q[:, None] - a
-        t = np.clip((w * d).sum(2) / np.maximum((d ** 2).sum(1), 1e-18), 0.0, 1.0)
-        return np.sqrt(((w - t[..., None] * d) ** 2).sum(2))
+    def _to(x, y, edges):
+        """[point, edge]: how far each of the points x, y stands off each of the edges"""
+        x0, y0, dx, dy, n = edges
+        u, v = x[:, None] - x0, y[:, None] - y0
+        t = np.clip((u * dx + v * dy) / n, 0.0, 1.0)
+        u, v = u - t * dx, v - t * dy
+        return np.sqrt(u * u + v * v)
 
 
 def _via(x, y, size, on, net=0):
@@ -102,7 +103,7 @@ class Beside:
                  for s in (pcb.segments if segments is None else segments) if s.net_id not in nets and s.layer in on]
         rows += [_via(v.x, v.y, v.size or 0.0, every, v.net_id) for v in (pcb.vias if vias is None else vias) if v.net_id not in nets]
         self._add(rows)
-        self.areas = []
+        self.areas, self._reach = [], (None, None)
         for P, name, ls in closed:
             self.areas.append((Outline([P]), self.bar, np.array([ls is None or L in ls for L in self.layers]), name))
         for i, ((P, H, ls, _bb), own) in enumerate(zip(plan_audit.keepout_areas(pcb, self.layers), plan_audit.keepout_clearances(pcb, self.layers))):
@@ -178,27 +179,36 @@ class Beside:
         best, who, names = np.full((len(q), len(self.layers)), 9.0), np.full((len(q), len(self.layers)), -1), ['']
 
         def take(off, on, name):            # off(x, y) (n, m) of those points off m things, `on` (m, layers): as many points at a time as Outline.HELD says
-            many = max(1, Outline.HELD // max(1, len(on)))
+            many, alike = max(1, Outline.HELD // max(1, len(on))), {}
+            for L in range(len(self.layers)):           # (the layers on which the same things stand are asked once: the inner ones, as a rule)
+                alike.setdefault(on[:, L].tobytes(), []).append(L)
+            its = [(k, Ls) for Ls in alike.values() for k in (np.flatnonzero(on[:, Ls[0]]),) if len(k)]
             for i in range(0, len(q), many):
                 at = slice(i, i + many)
                 d = off(x[at], y[at])
-                for L in range(len(self.layers)):
-                    k = np.nonzero(on[:, L])[0]
-                    if len(k):
-                        j = d[:, k].argmin(1)
-                        v = d[np.arange(len(d)), k[j]]
-                        less = np.flatnonzero(v < best[at, L])
-                        best[i + less, L], who[i + less, L] = v[less], (k[j] + len(names))[less]
+                for k, Ls in its:
+                    of = d if len(k) == d.shape[1] else d[:, k]
+                    j = of.argmin(1)
+                    v, j = of[np.arange(len(d)), j], k[j] + len(names)
+                    for b, w in ((best[at, L], who[at, L]) for L in Ls):
+                        less = v < b
+                        b[less], w[less] = v[less], j[less]
             names.extend(name)
         k = self.near(lo, hi, 0.3)
         if len(k):
             take(lambda x, y: self.far(k, x, y) - self.bar - self.asks(k), self.on[k], self.name[k])
-        for area, off, on, name in self.areas:
-            if (area.lo - off < hi).all() and (area.hi + off > lo).all():
-                take(lambda x, y: area.off(np.hstack([x, y]))[:, None] - off, on[None], [name])
+        for area, off, on, name in self.areas_near(lo, hi):
+            take(lambda x, y: area.off(np.hstack([x, y]))[:, None] - off, on[None], [name])
         if self.rim is not None:
             take(lambda x, y: -self.rim.off(np.hstack([x, y]))[:, None] - self.rim_off, np.ones((1, len(self.layers)), bool), ['edge'])
         return best, who, names
+
+    def areas_near(self, lo, hi):
+        """those of the closed areas that reach the box lo, hi"""
+        if self._reach[0] != len(self.areas):
+            self._reach = len(self.areas), np.array([(*(a.lo - off), *(a.hi + off)) for a, off, _on, _name in self.areas]).reshape(-1, 4).T
+        x0, y0, x1, y1 = self._reach[1]
+        return [self.areas[i] for i in np.flatnonzero((x0 < hi[0]) & (y0 < hi[1]) & (x1 > lo[0]) & (y1 > lo[1])).tolist()]
 
     def each(self, q, L=None, but=()):
         """[(kind, name, its net, its layers, [point of q (n, 2)]: how far off its copper is, how much more than the clearance it asks)] of each thing near the
