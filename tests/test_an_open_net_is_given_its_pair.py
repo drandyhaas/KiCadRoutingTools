@@ -148,7 +148,7 @@ class Scripted(AP.ChainEvents):
 
     def __init__(self, leaves, ways, plans=None):
         self.cur, self.steps, self.leaves, self.ways, self.last_iterations, self.runs, self.asked = 'start', [], leaves, ways, 10, [], []
-        self.plans, self.planned, self.now = plans or {}, [], {}
+        self.plans, self.planned, self.standing, self.now = plans or {}, [], [], {}         # (STANDING: what the plan is asked of a board with every pair in place)
 
     def grade(self, board):
         return self.now.get(board) or self.leaves.get(board, g('S', 'a pass nobody expected'))
@@ -167,7 +167,7 @@ class Scripted(AP.ChainEvents):
         return list(pairs)
 
     def plan_leaves(self, board, args):
-        self.planned.append((board, args))
+        (self.planned if ' without ' in board else self.standing).append((board, args))
         return {'nets': [*'STVW'], 'left': self.plans[board]} if board in self.plans else None
 
     def accept(self, out):
@@ -274,8 +274,13 @@ check('5. more than are asked of one by one: by halves, the one that joins more,
       asked_of(got) == [gone(x) for x in (ten, ten[::2], ten[1::2], *ten[1::2])] and got[1][-1] == ('route_unpaired', gone('E')), (got[1], asked_of(got)))
 got = passes(left, {}, laid=of(ten), plans={gone(ten): [], gone(ten[::2]): ['S', 'T'], gone(ten[1::2]): ['S', 'T', 'B_P']})
 check('5. ...neither half joins one: no pair by itself does', got[1][-1][0] == 'route_p2' and asked_of(got) == [gone(x) for x in (ten, ten[::2], ten[1::2])], (got[1], asked_of(got)))
-got = passes(left, {}, laid=[('X_P', 'X_N'), *PAIRS_[1:]], plans={**plans, 'route_p2': []})
-check('5. ...one of which there is nothing to take up is not asked', [b for b, _a in got[4].planned] == ['route_p2 without B_N B_P'], got[4].planned)
+got = passes(left, {}, laid=[('X_P', 'X_N'), *PAIRS_[1:]], plans={**plans, 'route_p2': ['S', 'T']})
+check('5. ...one of which there is nothing to take up is not asked', [b for b, _a in got[4].planned] == ['route_p2 without B_N B_P'] and [b for b, _a in got[4].standing] == ['route_p2'], (got[4].planned, got[4].standing))
+got = passes(left, {}, plans={**plans, 'route_p2': []})
+check('5. what is open the plan takes for joined with every pair in place: no pair is given up for its word, and that is said', got[1][-1][0] == 'route_p2' and got[4].planned == [] and got[4].given_up == {}
+      and 'what keeps it open is none of them' in got[4].skipped['route_unpaired'], (got[1], got[4].planned, got[4].skipped))
+got = passes(left, {}, plans={**plans, 'route_p2': ['T']})
+check('5. ...one it does see is reason enough to ask', got[1][-1] == ('route_unpaired', 'route_p2 without A_N A_P'), got[1])
 got = passes({**left, 'route_unpaired': [g('S', 'V'), g()]}, {}, plans={'route_p2 without A_N A_P': [], 'route_p2 without B_N B_P': ['S']})
 check('5. a pass that does not keep the plan\'s word: the next that promises fewer follows', got[1][-2:] == [('route_unpaired', 'route_p2 without A_N A_P'), ('route_unpaired', 'route_p2 without B_N B_P')] and got[0] == 'route_unpaired 2'
       and got[4].given_up == {'route_unpaired 2': [('B_P', 'B_N')]}, (got[1], got[4].given_up))

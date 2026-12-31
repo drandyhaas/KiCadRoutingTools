@@ -4864,6 +4864,15 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             own = [n for p in its for n in p]
             return plan_leaves(board, args(own), g0['open_nets'], pairs['before'], own)
 
+        def seen(g0, board):
+            """The open nets that the plan leaves open while every pair stands. One that it takes for joined, though the passes have left it open, is open for a reason it does not see: that it is
+            joined without a pair is no promise (two pads of a ground no pour reaches: seven passes of four minutes on one board, none with fewer open)"""
+            key = json.dumps([board, 'as it stands'])
+            if key not in asked:
+                got = ch.plan_leaves(board, args(()))
+                asked[key] = {*g0['open_nets']} if got is None else {*g0['open_nets']} & {*got['left']} | {*g0['open_nets']} - {*got['nets']}
+            return asked[key]
+
         def few(g0, board, may):
             """Of the pairs MAY those to ask for one by one: none where every open net stays open without the lot of them; as long as they are more than PLAN_ASKED, the
             half without which the plan leaves the fewer of the open nets open, none where all stay open without either"""
@@ -4877,11 +4886,15 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 if n_ == g0['open']:
                     return []
             return may
-        first = best
+        first, blind = best, False
         while first and first[0] and best is first:
             n_, p = first[0]['open'], None
             for g0, board in [first, *(s for s in ch.starts if s[0]['open'] == n_ and s[1] != first[1])]:
-                for q in few(g0, board, [q for q in map(tuple, ch.pairs_to_give_up(board, whole(board), since) if whole(board) else ()) if (board, q) not in tried]):
+                may = [q for q in map(tuple, ch.pairs_to_give_up(board, whole(board), since) if whole(board) else ()) if (board, q) not in tried]
+                if may and not seen(g0, board):
+                    blind = True
+                    continue
+                for q in few(g0, board, may):
                     got = left(g0, board, [q])
                     if got is not None and len(got) < n_:
                         n_, p = len(got), q
@@ -4902,6 +4915,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 ch.starts.append((g, out))
                 given_up[out] = [*given_up.get(board, []), p]
         why, held = 'the plan leaves no fewer nets open without any one of the pairs that may be given up', getattr(ch, 'held_pairs', None) or {}
+        if blind:
+            why = 'the plan takes what is open for joined with every pair in place: what keeps it open is none of them'
         if held and best is first and first and first[0]:
             its = [f"{'/'.join(p)}, {what}" for p, what in sorted(held.items())]
             why += (f"; {', '.join(first[0]['open_nets'][:3])}{', ..' * (len(first[0]['open_nets']) > 3)} stay(s) open rather than one of the fast ones: "
