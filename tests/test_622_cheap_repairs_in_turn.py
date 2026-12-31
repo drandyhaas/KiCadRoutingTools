@@ -216,7 +216,7 @@ with tempfile.TemporaryDirectory() as td:
 
 # ---- 4-7. the group's lay: the ties, then the router on the tied board
 import negotiated_buses as nb_  # noqa: E402
-calls, SJ = [], [None]
+calls, asides, SJ = [], [], [None]
 
 
 def lay(board, out_, buses, *a, **kw):
@@ -231,10 +231,10 @@ def tied_board(step_out):
     return out_
 
 
-def run_lay(td, sj0, ties_ok=True, router_clean=True, shut=()):
+def run_lay(td, sj0, ties_ok=True, router_clean=True, shut=(), first=()):
     """route_buses on BOARD with its group laid as `sj0` says, the ties and the router scripted, `shut` the pads of a
-    pocket no repair answers (pocket_shut). -> (the calls in order, the summary the group hands on)"""
-    calls[:] = []
+    pocket no repair answers (pocket_shut), `first` those of one still over-full once its pads are tied (_pocket_ties). -> (the calls in order, the summary the group hands on)"""
+    calls[:], asides[:] = [], []
     SJ[0] = sj0
 
     def cut_ties_(cur_, out_, js_, sj_, grp_, log_, sizes_, open_ok=(), **_kw):
@@ -264,7 +264,8 @@ def run_lay(td, sj0, ties_ok=True, router_clean=True, shut=()):
     nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties = lay, router_step, escalated, cut_ties_
     rb.pocket_shut = lambda *a, **k: list(shut)
     rb._supply_ties = lambda cur_, o_, j_, s_, *a, **k: (o_, j_, s_)
-    rb._pocket_ties = lambda cur_, o_, j_, s_, *a, **k: (o_, j_, s_)
+    rb._pocket_ties = lambda cur_, o_, j_, s_, *a, **k: (o_, j_, dict(s_, pocket_ties={'first': list(first)}) if first else s_)
+    aside, rb._lanes_aside = rb._lanes_aside, lambda cur_, o_, j_, s_, *a, **k: (asides.append((s_.get('pocket_ties') or {}).get('first')) or s_, False)
     try:
         b0 = os.path.join(td, 'b.kicad_pcb')
         cb.copy_board(BOARD, b0)
@@ -275,6 +276,7 @@ def run_lay(td, sj0, ties_ok=True, router_clean=True, shut=()):
     finally:
         (nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties, rb._supply_ties, rb._pocket_ties,
          rb.pocket_shut) = saved
+        rb._lanes_aside = aside
 
 
 with tempfile.TemporaryDirectory() as td:
@@ -299,6 +301,10 @@ with tempfile.TemporaryDirectory() as td:
     got, _sj = run_lay(td, group_sj(td, {'DP2_N'}), shut=['R1.3 (X)'])
     check('15. a pocket the lanes shut a pad in, beside a load cut and a net open: the escalation at once',
           got[:1] == [('escalation', f'{tag}.kicad_pcb')] and not any(c_[0] == 'ties' for c_ in got), got)
+    for first in ([], ['C1.1']):
+        run_lay(td, group_sj(td, {'DP2_N'}), router_clean=False, first=first)
+        check('16. a pocket still over-full once its pads are tied: the lanes in its way are asked to move, each lay' if first else '16. ...none over-full: they are not asked for it',
+              asides.count(['C1.1']) == (2 if first else 0) and asides[-1] == (first or None), asides)
 rb.is_array = real_arr
 
 # ---- 8. router_args: the inner pours at the chain's price

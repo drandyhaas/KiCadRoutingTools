@@ -1517,6 +1517,10 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
         # ...AND THE POCKETS THE LANES LEAVE WITH FEWER WAYS OUT THAN NETS, their poured pads tied inside
         # them (_pocket_ties): the walls tests ask each pad alone, and a way out serves one net
         step_out, step_json, sj_ = _pocket_ties(cur, step_out, step_json, sj_, grp, log, sizes)
+        if (sj_.get('pocket_ties') or {}).get('first'):
+            # (one still over-full: first the lanes in its way moved, in seconds, before the group is laid again for it: _lay_taught)
+            with _installed(_standing_sizes(cur, sj_, sizes)[0]):
+                sj_, _clean = _lanes_aside(cur, step_out, step_json, sj_, log, sizes)
     return step_out, step_json, code, sj_, got, recs
 
 
@@ -1593,7 +1597,7 @@ def _lay_taught(lay, work, name, env, log, refs=()):
     import awx_settings
     num = lambda key: [None if v == math.inf else v for v in key]       # noqa: E731
     got, lessons, record, n = lay(name, refs), {}, {}, 0
-    while os.path.isfile(got[0]):
+    while os.path.isfile(got[0]) and _group_key(got[3]) != (0, 0, 0):            # (none is better than that)
         first = [p for p in (got[3].get('pocket_ties') or {}).get('first') or () if p not in lessons.get('ties_first', ())]
         flat = let_out_flat(got[0], ((got[3].get('grade') or {}).get('walled') or {}).get('walled') or (), set(refs))
         flat = [p for p in flat and let_out_flat(got[0], flat, set(refs), _nets_of(got[3], got[0])) if p not in lessons.get('own_via', ())]
@@ -3521,10 +3525,17 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
         base = g_kept or g0
         worse = lambda g_: rank(g_) > rank(base) or \
             bool(set(g_['walled']['walled']) - set(base['walled']['walled']))      # noqa: E731
+        left = lambda pks: {k_ for pk in pks for k_ in pk['pads']}      # noqa: E731
+        # (WHERE AS MANY PADS ARE LEFT WITH NO WAY nothing is kept, however the board grades: asked before each grade, which of a large board takes a minute)
+        after, told, no_fewer = ask(out_b), [], lambda pks: len(left(pks)) >= len(left(now))      # noqa: E731
+        none_said = lambda: log(f'route_bus: pockets: {", ".join(sorted(laid))} tied inside its pocket at {at_}{"; " + "; ".join(told) if told else ""} '      # noqa: E731
+                                f'-- NOT KEPT: {len(left(after))} pad(s) with no way against {len(left(now))}')
+        if no_fewer(after):
+            none_said()
+            continue
         with _installed(rules0):
             g = board_grade(board, out_b, bus, os.path.join(os.path.dirname(step_out), 'pockets'),
                             log=lambda *a_: None, tag=f'pockets{i}', field=sj.get('field'), router=router)
-        told = []
         for lap_ in range(TIE_LAPS):
             if not worse(g):
                 break
@@ -3535,17 +3546,21 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
                 break
             told += did
             field_ties.floors_to_drawn(out_b, all_t, all_v)
+            after = ask(out_b) if all_t or all_v else now
+            if no_fewer(after):
+                break
             with _installed(rules0):
                 g = board_grade(board, out_b, bus, os.path.join(os.path.dirname(step_out), 'pockets'),
                                 log=lambda *a_: None, tag=f'pockets{i}g{lap_}', field=sj.get('field'), router=router)
-        after = ask(out_b) if (all_t or all_v) else now
-        left = lambda pks: {k_ for pk in pks for k_ in pk['pads']}      # noqa: E731
+        if no_fewer(after):
+            none_said()
+            continue
         line = (f'{", ".join(sorted(laid))} tied inside its pocket at {at_}'
                 + (f', {", ".join(sorted(led))} given its way out of it' if led else '')
                 + f' -- {len(tracks)} tracks, {len(vs)} vias '
                 f'({", ".join(f"{k_} {mm} mm" for k_, mm in sorted({**laid, **led}.items()))})'
                 + (f'; {"; ".join(told)}' if told else ''))
-        if worse(g) or not (all_t or all_v) or len(left(after)) >= len(left(now)):
+        if worse(g):
             log(f'route_bus: pockets: {line} -- NOT KEPT: the board grades {rank(g)} (nets open, violations, walled) '
                 f'against {rank(base)}, {len(left(after))} pad(s) with no way against {len(left(now))}')
             continue
