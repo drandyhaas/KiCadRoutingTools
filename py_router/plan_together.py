@@ -3836,7 +3836,7 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     # own: the search asks for the whole width or the run's track's, on one layer or another, and the plan for a way with as
     # little of it narrow as there is, and draws it as wide as it fits. 12 V for a row of plugs at 3 mm: 49 mm of it at 0.25
     # and 12 vias by the search, none under 0.9 and no via by the plan)
-    if len(ids) < 2 and not (ids if env_knobs.PLAN_ONLY else taps or any(own_width(of_plan, n) > of_plan.track_width + 1e-9 for n in ids)):
+    if len(ids) < 2 and not taps and not (ids if env_knobs.PLAN_ONLY else any(own_width(of_plan, n) > of_plan.track_width + 1e-9 for n in ids)):
         if env_knobs.PLAN_FEWER < 0:
             _only_asked(pcb_data, [])
         if env_knobs.PLAN_ONLY:

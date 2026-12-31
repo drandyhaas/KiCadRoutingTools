@@ -25,7 +25,7 @@ process on the parsed board. The controls plan the nets alone (KICAD_PLAN_TAPS=0
    the plan's first round; a name no pad has is no pad's. Not named, the pad gets none: its pour joins it.
 6. The nets alone: no supply pad is asked, on any of these boards.
 7. The plan's verdict alone (KICAD_PLAN_ONLY, what a caller asks of a board before the step runs) names THE SUPPLY
-   PADS IT FOUND NO PLACE FOR A VIA, `taps_boxed`: the pocket with its mouth walled shut, a pad under the pad on the
+   PADS IT FOUND NO PLACE FOR A VIA, `taps_boxed`, those of a board with no signal left to plan as well (there it said nothing, and a caller read that every pad has its place): the pocket with its mouth walled shut, a pad under the pad on the
    far face -- no via stands anywhere its copper reaches. The pocket with its mouth open names none.
 8. A PIECE OF A POUR THAT IS NOT ITS MAIN BODY IS JOINED TO IT BY THE PLAN: a pour a track of
    another net on its own layer parts in two, two plated pads of the net standing in each piece. The second piece is
@@ -266,11 +266,11 @@ with tempfile.TemporaryDirectory() as td:
               not taps and sorted(routes) == sorted(BOARDS[name][1]) and not any('supply pad' in ln for ln in lines), f'{taps}, {sorted(routes)}')
 
     # ---- 7. the plan's verdict alone names the supply pads with no place for a via
-    def verdict(name, pads_, zones_):
+    def verdict(name, pads_, zones_, nets=('S', 'T')):
         p_, rep_ = os.path.join(td, name + '.kicad_pcb'), os.path.join(td, name + '.plan.json')
         write_board(p_, pads_, zones_)
         try:
-            plan(p_, ['S', 'T'], KICAD_PLAN_ONLY=rep_, KICAD_PLAN_ROUNDS=1)
+            plan(p_, list(nets), KICAD_PLAN_ONLY=rep_, KICAD_PLAN_ROUNDS=1)
         except SystemExit:
             pass
         with open(rep_) as f:
@@ -283,6 +283,10 @@ with tempfile.TemporaryDirectory() as td:
           f'taps_boxed {shut.get("taps_boxed")}' if 'taps_boxed' in shut else 'the verdict names no supply pad')
     check('7. ...and the pocket with its mouth open names none', wide.get('taps_boxed') == [] and 'G at P.1' in
           (wide.get('ways') or {}), f'taps_boxed {wide.get("taps_boxed")}; a way for {sorted(wide.get("ways") or {})}')
+
+    # (the pad's own layer without its pour: it needs a via, whatever is routed)
+    alone = verdict('shut_alone', pads_ + [('WS', 10.0, 10.95, 'W', 'F.Cu', 2.0, 0.6)], [z for z in zones_ if z[1] != 'F.Cu'], nets=['G'])
+    check('7. ...asked too where no signal is left to plan', alone.get('nets') == 0 and 'G at P.1' in alone.get('taps_boxed', ()), alone)
 
     # ---- 8. a piece of a pour off its main body: its join a route of the plan
     pads_ = [('L1', 4.0, 5.0, 'R', 'th', 0.8, 0.8), ('L2', 4.0, 8.0, 'R', 'th', 0.8, 0.8),
