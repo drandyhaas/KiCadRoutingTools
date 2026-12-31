@@ -522,7 +522,8 @@ src/
 
 ### 0.26.0 (2026-12-30)
 
-The largest boards take less than half the memory: of 611 boards 35 took over 1.5 GB in some step before, and the largest 8.5 GB. The copper is the same.
+The largest boards take less than half the memory: of 611 boards 35 took over 1.5 GB in some step before, and the largest 8.5 GB; of 650 now 13 do, and the largest takes 3.4 GB. The copper is
+the same.
 
 - **The tables of the joint plan in tiles** (`cell_table.rs`, new; `plan_search`): the ground, the routes on it and what was fought over stand in the router as
   `CellTable`s of 32 x 32 tiles, not in arrays of every cell handed to each search. Of a board of 73 million cells the history covers one tile in seventy, the routes two in five. What a
