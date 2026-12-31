@@ -619,7 +619,9 @@ leaves at that distance: SENSE (R7.2)`, a row `{rule, kind: "clearance", min, ne
 or via (kicad-cli 10.0.6, `tests/oracle/constraint_agreement.py` `part_*` rows).
 A part term under `!`, beside an `||`, or `B.Reference != 'X'` (every other part)
 is not routed to and stays `NOT honoured`, as does a rule naming only a pad
-number (`A.Pad_Number`); check_drc grades every rule that names a part.
+number (`A.Pad_Number`); check_drc grades every rule that names a part. One that holds
+between two pads alone (`A.Type == 'Pad' && B.Type == 'Pad' && ...`) asks nothing of a
+step, for none lays a pad.
 
 #### Clearance in a rule area
 

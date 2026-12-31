@@ -25,7 +25,8 @@ to be safe: mains against what can be touched is a `barrier` of the record.
 
 HOW IT IS KEPT. As a net class, `high voltage 0.4 mm`, which every step, the plugin and KiCad's own check read, and for the pours as a rule
 in the board's `.kicad_dru`, by which KiCad fills them. `--clearance-ceiling` caps no class of that name (fab_tiers.asks_more). What does not
-close at the distance is routed nearer at last, named, and shown by KiCad.
+close at the distance is routed nearer at last, named, and shown by KiCad. Two pads of one part may stand nearer to each other than that, as an
+optocoupler's pins do; KiCad would name them for this class alone, so a second rule lets those two be, and nothing else comes nearer by it.
 """
 import argparse
 import json
@@ -62,7 +63,10 @@ _LEADS = {'series', 'link', 'load', 'channel', 'bridge', 'relay'}
 _SAYS_VOLTS, _EARTH = re.compile(r'(\d+)V(AC)?', re.I), re.compile(r'(?:PE|EARTH|CHASSIS|SHIELD)\d*', re.I)
 _RATED = re.compile(r'(?<![\d.])(\d+(?:\.\d+)?)\s?(k?)V(\d?)(AC|DC)?(?![A-Za-z0-9])', re.I)
 _ABOUT = re.compile(r'_(EN\w*|DET\w*|ZC\w*|DIAG\w*|SN[SB]\w*|SENSE\w*|LATCH\w*|FB\w*|PWM\w*|FAULT\w*|PG\w*|OK|MON\w*|CTRL\w*|ADC\w*|REF|ILIM|ON|OFF)(?=_|\}|$)', re.I)
-NOTE = 'Written by KiCadRoutingTools (docs/power-nets.md, "A high voltage"): how far a pour keeps from the nets of that class.'
+#: The rules it writes, by how their names begin, and what stands over each
+POURS, PADS = 'kicad_routing_tools pours off ', 'kicad_routing_tools pads of '
+NOTES = {POURS: 'Written by KiCadRoutingTools (docs/power-nets.md, "A high voltage"): how far a pour keeps from the nets of that class.',
+         PADS: 'Written by KiCadRoutingTools (docs/power-nets.md, "A high voltage"): pads of one part, nearer to each other than the class of their nets asks. No track, via or pour comes nearer by it.'}
 
 
 def asks(volts):
@@ -103,12 +107,24 @@ def _parts_on(pcb, i):
     return [(ref, pcb.footprints[ref], [p for p in pcb.footprints[ref].pads if p.net_id == i]) for ref in refs]
 
 
+def _nearer(pcb, i, mm):
+    """(mm between them, the part, net I's pad, the other, their layers) for each pad of another net that stands nearer than MM to one of net I's on the same part, copper to copper, of those that KiCad compares"""
+    from check_drc import own_pad_pair_exemption, pad_copper_gap, pad_copper_layers
+    from domains import _near
+    from list_nets import copper_pads
+    cu = pcb.board_info.copper_layers
+    for ref, fp, mine in _parts_on(pcb, i):
+        for q in copper_pads(fp.pads):
+            for p in mine if q.net_id != i else ():
+                # (by the boxes round them first: never farther apart than the copper, and soon told)
+                both = _near(p, q) < mm - 1e-6 and pad_copper_layers(p, cu) & pad_copper_layers(q, cu)
+                if both and not own_pad_pair_exemption(p, q, fp.net_tie_groups) and pad_copper_gap(p, q) < mm - 1e-6:
+                    yield pad_copper_gap(p, q), ref, p, q, sorted(both)
+
+
 def _bear(pcb, i, mm):
     """can net I stand at a voltage that asks MM? Not where one of its parts has a pad of another net nearer than that; nearer than PADS_APART, where it asks more"""
-    from domains import _near
-    from kicad_parser import non_aperture_pads
-    from list_nets import copper_pads
-    return not any(_near(p, q) < min(mm, PADS_APART) - 1e-6 for _ref, fp, mine in _parts_on(pcb, i) for q in copper_pads(non_aperture_pads(fp)) if q.net_id != i for p in mine)
+    return next(_nearer(pcb, i, min(mm, PADS_APART)), None) is None
 
 
 def rated(pcb, i):
@@ -237,18 +253,36 @@ def kept_anyway(pcb, board):
     return lambda net: own.get(net, 0.0)
 
 
-RULE = 'kicad_routing_tools pours off '
+def _own_pads(pcb, board, c, asked, clearance):
+    """{a part: mm, a hair under what it leaves between two of its own pads}, where KiCad would name these for the class C alone: one of their nets is in it, and they stand nearer to each other than it asks, but no
+    nearer than they had to without it, by their own classes (ASKED) or the CLEARANCE the run routes the others at. None where a rule of the board's own or a pad's clearance decides between the two"""
+    from design_rules import DesignRules
+    from net_queries import kicad_grades_shortfall
+    ids, rules, made, named = {n.name: i for i, n in pcb.nets.items()}, None, {}, {}
+    for n in c['nets']:
+        for gap, ref, p, q, layers in _nearer(pcb, ids[n], c['clearance']) if n in ids else ():
+            rules = rules or DesignRules.from_project(pcb, board)
+            by = [rules.resolve('clearance', rules.item_for_pad(p), rules.item_for_pad(q), at) for at in layers]
+            by = [r.min or 0.0 for r in by if r.min_rule is None and r.source != 'pad override']
+            if by and kicad_grades_shortfall(c['clearance'] - gap):
+                before = max(asked(p.net_name), asked(q.net_name), min(max(by), clearance))
+                if kicad_grades_shortfall(before - gap):
+                    named.setdefault(ref, []).append(gap)
+                else:
+                    made.setdefault(ref, []).append(max(before, math.floor(100 * gap - 0.1) / 100))
+    # A rule goes by the part's name: none where another part has the same one, or KiCad would read it as a pattern. And none that would hide a pair which KiCad named before
+    plain = [ref for ref in sorted(made) if re.fullmatch(r"[^#~'\"\\*?]+", ref) and ref not in pcb.duplicate_references]
+    return {ref: min(made[ref]) for ref in plain if not any(gap >= min(made[ref]) for gap in named.get(ref, ()))}
 
 
-def _put_rule(board, name, mm):
-    """The rule by which KiCad fills every pour MM off the nets of the class NAME, and that class's own pours off all others"""
+def _put_rule(board, name, condition, mm):
     from fix_kicad_drc_settings import put_rule
-    put_rule(board, RULE + name, f"(condition \"A.Type == 'Zone' && (A.NetClass == '{name}' || B.NetClass == '{name}')\")", {'clearance': mm}, before_all=NOTE)
+    put_rule(board, name, f'(condition "{condition}")', {'clearance': mm}, before_all=next(note for kind, note in NOTES.items() if name.startswith(kind)))
 
 
 def declare(board, classes):
-    """CLASSES (classes_of) written into the project beside BOARD, each net in its class by a pattern of its own, above every class there is, and
-    the rule of its pours into the rules file, before every rule of the board's own"""
+    """CLASSES (`classes`) written into the project beside BOARD, each net in its class by a pattern of its own, above every class there is, and into the rules file, before every rule of the board's own, the rule by
+    which KiCad fills every pour so far off the nets of the class, and that class's own pours off all others, and the one that lets a part's own pads be (_own_pads)"""
     import tool_records
     from design_rules import exact_net_pattern, net_settings_for_patterns
     from fix_kicad_drc_settings import find_project
@@ -266,34 +300,42 @@ def declare(board, classes):
         json.dump(proj, fh, indent=2)
     os.replace(pro + '.tmp', pro)
     for name, c in sorted(classes.items(), key=lambda q: -q[1]['pour']):        # (each before the one put last, and KiCad goes by the last of the file: between nets of two of them the widest)
+        in_it = f"(A.NetClass == '*{name}*' || B.NetClass == '*{name}*')"          # (KiCad 9.0.0 compares the names of all the classes a net is in; `hasNetclass` is no word of KiCad 8's)
+        for ref, mm in c['pads'].items():
+            _put_rule(board, f'{PADS}{ref}, {name}', f"A.Type == 'Pad' && B.Type == 'Pad' && A.memberOfFootprint('{ref}') && B.memberOfFootprint('{ref}') && {in_it}", mm)
         if c['pour'] > c['clearance'] + 1e-9:
-            _put_rule(board, name, c['pour'])
+            _put_rule(board, POURS + name, f"A.Type == 'Zone' && {in_it}", c['pour'])
 
 
-def classes(pcb, board):
-    """(the classes of the voltages of the board PCB, read from the file BOARD, as `classes_of` has them; [the nets named as a high voltage that keep no distance, since nothing says how high])"""
+def classes(pcb, board, clearance=math.inf):
+    """(the classes of the voltages of the board PCB, read from the file BOARD, as `classes_of` has them, each with its 'pads', `_own_pads`; [the nets named as a high voltage that keep no distance, since nothing says
+    how high]). CLEARANCE: what the run routes the other nets at"""
     asked = kept_anyway(pcb, board)
     rows, unsaid = of_board(pcb, board)
-    return classes_of(rows, asked), [n for n in unsaid if not asked(n)]
+    found = classes_of(rows, asked)
+    for c in found.values():
+        c['pads'] = _own_pads(pcb, board, c, asked, clearance)
+    return found, [n for n in unsaid if not asked(n)]
 
 
-def _pours(board):
-    """{class: mm} of these rules in the rules file beside BOARD"""
+def _rules(board):
+    """{name: (condition, mm)} of the rules that `declare` writes, of those in the rules file beside BOARD"""
     try:
         with open(os.path.splitext(board)[0] + '.kicad_dru', encoding='utf-8') as fh:
             text = fh.read()
     except (OSError, TypeError):
         return {}
-    return {name: float(mm) for name, mm in re.findall(r'\(rule "' + re.escape(RULE) + r'([^"]*)"\s*\(condition "[^"]*"\)\s*\(constraint clearance \(min ([0-9.]+)mm\)', text)}
+    return {name: (condition, float(mm)) for name, condition, mm in re.findall(
+        '\\(rule "((?:' + '|'.join(map(re.escape, NOTES)) + r')[^"]*)"\s*\(condition "([^"]*)"\)\s*\(constraint clearance \(min ([0-9.]+)mm\)', text)}
 
 
 def carry_rules(result, board):
-    """The rules of the pours in the rules file of the board RESULT put into the one beside BOARD, for the plugin, which takes a finished run over
+    """The rules that `declare` wrote into the rules file of the board RESULT put into the one beside BOARD, for the plugin, which takes a finished run over
     (its classes: result_apply.apply_classes)"""
-    there, here = _pours(result), _pours(board)
-    for name, mm in sorted(there.items(), key=lambda q: -q[1]) if board else ():
-        if mm != here.get(name):
-            _put_rule(board, name, mm)
+    here = _rules(board)
+    for name, rule in reversed(_rules(result).items()) if board else ():            # (each goes before the one put last, so they stand as in the result)
+        if rule != here.get(name):
+            _put_rule(board, name, *rule)
 
 
 def said(classes, unsaid, most=6):
@@ -304,7 +346,7 @@ def said(classes, unsaid, most=6):
         behind = [f'{n} (behind {ref})' for n, ref in c['behind'].items()]
         own = few([n for n in c['nets'] if n not in c['behind']])
         out.append(f"{own or few(behind, 2 * most)}: up to {c['volts']:g} V{''.join(f' ({t})' for t in c['taken'])}, kept {c['clearance']:g} mm from other nets, pours {c['pour']:g} mm "
-                   f"(net class '{name}', IPC-2221)" + (f"; and what this voltage is led on to: {few(behind, 2 * most)}" if own and behind else ''))
+                   f"(net class '{name}', IPC-2221{'; the pads of ' + few(list(c['pads'])) + ' stand nearer to each other and have a rule that lets them be' if c['pads'] else ''})" + (f"; and what this voltage is led on to: {few(behind, 2 * most)}" if own and behind else ''))
     if unsaid:
         out.append(f"{few(unsaid)}: named as a high voltage, but no capacitor or fuse on it says how high, so it is given NO distance: give it a net class with the clearance it needs, "
                    "or put its volts on record (docs/circuit-record.md, high_voltage)")
@@ -318,7 +360,7 @@ def main(argv=None):
     from kicad_parser import parse_kicad_pcb
     pcb = parse_kicad_pcb(args.board)
     found, unsaid = classes(pcb, args.board)
-    for line in said(found, unsaid) or ['no net of this board is known to stand at a high voltage']:
+    for line in said(found, unsaid) or ['no net of this board is known to stand at a high voltage, but for those whose net class says so already']:
         print(line)
     if found:
         declare(args.board, found)

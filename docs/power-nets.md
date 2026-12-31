@@ -399,8 +399,10 @@ copy, the table of an open-source calculator, and not checked against the standa
 what the copper needs to work. What a hand may touch beside mains asks for millimetres more, and that is the record's `barrier`.
 
 The class (`high voltage 0.4 mm`) stands over every other class of the net, unless that one already asks more, and KiCad's own check reads it. The pours'
-distance is a rule in the [board's `.kicad_dru`](configuration.md#the-boards-custom-rules-kicad_dru), before all rules of your own. A net that does not close at its distance is routed
-nearer at last, and the run's last lines name it, how near it comes and beside what.
+distance is a rule in the [board's `.kicad_dru`](configuration.md#the-boards-custom-rules-kicad_dru), before all rules of your own. Two pads of one part may stand
+nearer to each other than the class asks, as an optocoupler's pins do. KiCad would name them for this class alone, so a rule of their own lets those two be,
+and no track, via or pour comes nearer by it. A net that does not close at its distance is routed nearer at last, and the run's last lines name it, how near
+it comes and beside what.
 
 To do the same before steps of your own, once and on the board they start from:
 

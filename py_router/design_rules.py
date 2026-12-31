@@ -693,8 +693,9 @@ def parse_dru(text: str) -> Tuple[List[Rule], List[str]]:
             # evaluable, but no obstacle stamp prices one pad or one part: a
             # rule naming a part is read as keep-outs round its pads by the
             # route steps (#2071, net_keepouts.derive_part_clearance_keepouts,
-            # which clears this), one naming only a pad number is not
-            term = _reads_one_part(rule.condition)
+            # which clears this), one naming only a pad number is not. One that
+            # holds between two pads alone asks nothing of a step
+            term = None if binds_two_pads(rule.condition) else _reads_one_part(rule.condition)
             if term:
                 rule.router_unhonoured = (f"clearance scoped by {term}: routing keeps "
                                           f"a net off one part's pads (a B.Reference "
@@ -890,6 +891,19 @@ def binds_no_copper_item(node) -> bool:
             return True if True in got else False if got and not any(g is None for g in got) else None
         return None
     return value(node) is False
+
+
+def binds_two_pads(node) -> bool:
+    """Does a parsed condition hold between two pads alone, `A.Type == 'Pad' &&
+    B.Type == 'Pad'` ANDed in? No step lays a pad, so a clearance that it sets
+    is no step's to keep: check_drc grades it."""
+    def needs(n, side):
+        if n[0] in ('and', 'or'):
+            return (any if n[0] == 'and' else all)(needs(c, side) for c in n[1:])
+        return n[0] == 'cmp' and n[1] == '==' and any(
+            p == ('prop', side, 'type') and q[0] == 'lit' and str(q[1]).lower() == 'pad'
+            for p, q in ((n[2], n[3]), (n[3], n[2])))
+    return node is not None and needs(node, 'A') and needs(node, 'B')
 
 
 def names_part_of(terms, item) -> bool:

@@ -1953,7 +1953,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
               + ', '.join(f"{c} {r['clearance']:g} mm ({len(r['nets'])} net(s))" for c, r in apart.items()), flush=True)
     # ...and a net at a high voltage of which the board's classes do not say so gets one, in the chain's own project (main)
     import high_voltage
-    volts, unsaid = ({}, []) if board_rules else high_voltage.classes(pcb, board)
+    volts, unsaid = ({}, []) if board_rules else high_voltage.classes(pcb, board, clearance)
     for line in high_voltage.said(volts, unsaid):
         print('AUTOROUTE: ' + line, flush=True)
     apart.update({c: {'clearance': r['clearance'], 'nets': r['nets']} for c, r in volts.items()})

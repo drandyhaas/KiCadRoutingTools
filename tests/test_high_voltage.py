@@ -13,7 +13,10 @@
 5. the class it makes: written into the project, over every class there is, and no net put into it that a class of its own holds farther off;
    KiCad names a track at 0.3 mm from the net, and a ceiling does not cap the class though it asks less than a wide Default class;
 6. the pours: the rule that KiCad fills them by, and the pour model reads it (the ground 0.8 mm off, by KiCad's fill and by the model);
-7. autoroute.py on a board with one such net writes the class into its own project and leaves the given one alone, keeps the distance, and says
+7. TWO PADS OF ONE PART that stand nearer to each other than the class asks, an optocoupler's pins: KiCad names them for the class alone, and a rule of their own lets
+   them be. Written once, for the pads that the class itself makes a fault of, and not where the board's own rule or a pad's clearance decides; and to every step that lays
+   copper it says nothing: a track, a via and a pour keep what they kept, no keep-out comes of it, and no step names it as a rule it does not obey;
+8. autoroute.py on a board with one such net writes the class into its own project and leaves the given one alone, keeps the distance, and says
    it; with --board-rules it writes none.
 
     python3 tests/test_high_voltage.py
@@ -57,9 +60,21 @@ def write(folder, name, b, more='', classes=(), patterns=()):
     return path
 
 
-def crossing(folder, name, net, **kw):
-    """The net across a ground pour, and another beside it at 0.3 mm"""
+def close_pads(b, x, y, *pads):
+    """the part U7 on the board B: PADS (net, mm off the one before it, what else the pad says), 1 mm square, in a row from (X, Y) on"""
+    text, at = '', -1.0
+    for k, (net, gap, more) in enumerate(pads):
+        at += 1 + gap
+        text += f'    (pad "{k + 1}" smd rect (at {at:g} 0) (size 1 1) (layers "F.Cu" "F.Mask") (net {b.net(net)} "{net}"){more} (uuid "{b._uid()}"))\n'
+    b.items.append(f'  (footprint "synth:P" (layer "F.Cu") (uuid "{b._uid()}") (at {x} {y})\n    (property "Reference" "U7" (at 0 -2 0) (layer "F.SilkS") (uuid "{b._uid()}")'
+                   f' (effects (font (size 0.5 0.5) (thickness 0.1))))\n{text}  )')
+
+
+def crossing(folder, name, net, beside=None, **kw):
+    """The net across a ground pour, and another beside it at 0.3 mm; and BESIDE mm between the two pads of a part, one of them on the net"""
     b = RoutingBoard(30, 20)
+    if beside:
+        close_pads(b, 15, 16, (net, 0, ''), ('LED', beside, ''))
     b.pad('J1', 3, 10, net)
     b.pad('J2', 27, 10, net)
     b.seg(3, 10, 27, 10, net, w=0.3)
@@ -107,12 +122,18 @@ CARRIED = [
     ('MEASURED', None, 'a transistor over 10 ohms to a ground', wide('Q2', 'synth', 'synth:synth', ('IO', 'G'), ('MEASURED', 'S'), ('RECTIFIED', 'D')) + res('MEASURED', 'GND', '10')),
     ('AUX_12V', None, 'a jumper to a net that says 12 V', bridge('JP', 'LOAD', 'AUX_12V') + res('AUX_12V', 'IO', '1k')),
     ('FINE', None, 'a jumper to a net on a chip with fine pads', bridge('JP', 'LOAD', 'FINE') + chip(('FINE', 'IO2', 'bidirectional')))]
+def turned(text):
+    """...standing at 45 degrees"""
+    return text.replace('(at 20 15)', '(at 20 15 45)').replace(') (size 1.9', ' 45) (size 1.9')
+
+
 #: (a net named so, the volts it is taken for, None: named as one that no part says the voltage of, what stands on it, its parts)
 NAMED = [
     ('AC_L_IN', 325, 'the mains, on parts whose pads stand apart', res('AC_L_IN', 'IO', '1M') + cap('AC_L_IN', 'IO', '100n/X2')),
     ('MAINS_SW', 325, 'the same', res('MAINS_SW', 'IO', '1M') + cap('MAINS_SW', 'IO', '100n/X2')),
     ('L', 325, 'a whole name, with N beside it', bridge('J', 'L', 'N') + res('L', 'IO', '1M')),
     ('N', 325, 'and that one', res('N', 'IO', '1M')),
+    ('AC_LINE', 325, 'on a triac that stands at 45 degrees, its pads as far apart as ever', turned(wide('Q7', 'synth', 'synth:synth', ('AC_LINE', ''), ('IO', ''), ('IO2', ''))) + res('AC_LINE', 'IO', '1M')),
     ('TX0_AC_N', 0, "a fast pair's leg, on a chip with fine pads", chip(('TX0_AC_N', 'TXN', 'output')) + cap('TX0_AC_N', 'IO', '100n')),
     ('ACIN', 0, "a power chip's input", chip(('ACIN', 'ACIN', 'power_in')) + cap('ACIN', value='10uF')),
     ('MAINS_230V', 325, 'the volts in the middle of a name of the mains', res('MAINS_230V', 'IO', '1M') + cap('MAINS_230V', 'IO', '100n/X2')),
@@ -140,10 +161,16 @@ def of_parts(folder, name, rows, record=None):
     return {n: (r['volts'], r['mm'], r.get('by')) for r in got for n in r['nets']}, unsaid
 
 
-def classes_of(path):
-    pcb = parse_kicad_pcb(path)
-    rows, unsaid = H.of_board(pcb, path)
-    return H.classes_of(rows, H.kept_anyway(pcb, path)), unsaid
+def classes_of(path, *clearance):
+    return H.classes(parse_kicad_pcb(path), path, *clearance)
+
+
+def rules_of(path):
+    try:
+        with open(path[:-3] + 'dru', encoding='utf-8') as f:
+            return f.read()
+    except FileNotFoundError:
+        return ''
 
 
 def by_kicad(path, fill=False):
@@ -210,8 +237,7 @@ def main():
         ok(got['MEETS'][:2] == (230, 0.4) and got['+48V'][:2] == (48, 0.13), f"where 48 V and 230 V lead to one net it is taken for the higher, and neither for the other's: {got}")
         path = os.path.join(d, 'two.kicad_pcb')
         H.declare(path, classes_of(path)[0])
-        with open(path[:-3] + 'dru', encoding='utf-8') as f:
-            rules = f.read()
+        rules = rules_of(path)
         ok(0 < rules.find('0.13 mm"') < rules.find('0.4 mm"'), 'the rule of the wider pour stands last in the file, by which KiCad goes')
         got, _unsaid = of_parts(d, 'on_record', CARRIED, [{'nets': ['ON'], 'volts': 170, 'mm': 1.2, 'why': 'the mains here (datasheet)'}, {'nets': ['CHOKED'], 'volts': 24, 'why': 'a lamp'}])
         ok(got.get('LOAD') == (170, 1.2, 'Q1'), f"on record: from there, at the distance the record gives: {got.get('LOAD')}")
@@ -266,7 +292,63 @@ def main():
             off = min(p.distance(LineString([(4, 10), (26, 10)]).buffer(0.15)) for p in fill)
             ok(abs(off - asks) < 0.01, f'{off:.3f} by KiCad')
 
-        print('7. the chain')
+        print('7. two pads of one part')
+        MAINS, name = 'high voltage 0.8 mm', iter(f'own{k}' for k in range(99))
+
+        def opto(gap=0.7, rule='', more='', far=0.3, track=False):
+            """an optocoupler, its light on the mains, GAP mm between the two pins of it, and FAR between two others at 5 V, 5 mm away"""
+            b = RoutingBoard(30, 12)
+            close_pads(b, 10, 6, ('230VAC_N', 0, more), ('LED', gap, ''), ('A', 5, ''), ('B', far, ''))
+            b.pad('J1', 3, 6, '230VAC_N')
+            if track:
+                b.seg(8, 4.9, 12, 4.9, 'A', w=0.2)
+            path = write(d, next(name), b)
+            if rule:
+                with open(path[:-3] + 'dru', 'w', encoding='utf-8') as f:
+                    f.write(f'(version 1)\n\n(rule "mine"\n\t(condition "{rule}")\n\t(constraint clearance (min 0.5mm)))\n')
+            return path
+        path = opto()
+        got = classes_of(path)[0]
+        ok(got[MAINS]['pads'] == {'U7': 0.69} and got[MAINS]['clearance'] == 0.8, f'0.7 mm between the pins, 0.8 asked: a rule for these at a hair under what they have, and the net keeps its 0.8: {got}')
+        ok('the pads of U7 stand nearer to each other' in H.said(got, [])[0], f'said: {H.said(got, [])[0]}')
+        H.declare(path, got)
+        rules = rules_of(path)
+        H.declare(path, got)
+        H.declare(path, classes_of(path)[0])
+        ok(rules_of(path) == rules and rules.count('pads of U7') == 1, 'written once')
+        found = by_kicad(path)
+        ok(not found, f'KiCad names nothing, the two pins at 5 V included: {found}')
+        from design_rules import DesignRules
+        from net_keepouts import derive_part_clearance_keepouts
+        pcb = parse_kicad_pcb(path)
+        dr = DesignRules.from_project(pcb, path)
+        ok(not any('U7' in line for line in dr.unmodelled_rules()), f'no step names it as a rule it does not obey: {dr.unmodelled_rules()}')
+        pads, other = [dr.item_for_pad(p) for p in pcb.footprints['U7'].pads[:2]], next(i for i, n in pcb.nets.items() if n.name == 'A')
+        asks = {kind: [dr.resolve('clearance', dr.item_for_net(other, kind, 'F.Cu'), p, 'F.Cu').min for p in pads] for kind in ('track', 'via', 'zone')}
+        ok(asks == {'track': [0.8, 0.2], 'via': [0.8, 0.2], 'zone': [1.6, 0.2]} and not derive_part_clearance_keepouts(dr, pcb), f'a track, a via and a pour keep from the two pins what they kept, and no keep-out comes of it: {asks}')
+        ok(dr.resolve('clearance', *pads, 'F.Cu').min == 0.69, 'between the two pins themselves check_drc reads the rule')
+        near = opto(track=True)
+        H.declare(near, classes_of(near)[0])
+        found = by_kicad(near)
+        ok(found is None or len(found) == 1 and '0.8000 mm; actual 0.5000' in found[0], f'a track 0.5 mm beside the pin on the mains is named as ever, by KiCad: {found}')
+        subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'check_drc.py'), near, '--clearance', '0.2', '--json', near[:-3] + 'json'], capture_output=True)
+        with open(near[:-3] + 'json', encoding='utf-8') as f:
+            ours = json.load(f)['items']
+        ok([(v['type'], v['pad_ref'], v['required_mm']) for v in ours] == [('pad-segment', 'U7.1', 0.8)], f'and by check_drc: {ours}')
+        from fix_kicad_drc_settings import put_rule
+        put_rule(path, f'{H.PADS}U7, {MAINS}', None, {}, before_all=H.NOTES[H.PADS])
+        ok('U7' not in rules_of(path), 'taken out again')
+        found = by_kicad(path)
+        ok(found is None or len(found) == 1 and '0.8000 mm; actual 0.7000' in found[0], f'...and without it KiCad names the two pins for the class: {found}')
+        for what, at, want in (('0.8 mm between the pins: nothing to say', opto(gap=0.8), {}), ('a rule of its own between them already', opto(rule="A.memberOfFootprint('U7') && B.memberOfFootprint('U7')"), {}),
+                               ("a rule of its own for another part's pads", opto(rule="A.memberOfFootprint('U8') && B.memberOfFootprint('U8')"), {'U7': 0.69}),
+                               ('a pad with a clearance of its own', opto(more=' (clearance 0.3)'), {}), ('0.15 mm between them, which the 0.2 mm of the board names already', opto(gap=0.15), {})):
+            got = classes_of(at)[0][MAINS]['pads']
+            ok(got == want, f'{what}: {got}')
+        got = classes_of(opto(gap=0.15), 0.1)[0][MAINS]['pads']
+        ok(got == {'U7': 0.14}, f'...and which a run at 0.1 mm would not: {got}')
+
+        print('8. the chain')
         b = RoutingBoard(40, 24)
         for k, n in enumerate(('+170V', 'A', 'B', 'C', 'D', 'E')):
             b.pad(f'J{k}', 4, 4 + 2.5 * k, n, sx=1.2, sy=1.0)

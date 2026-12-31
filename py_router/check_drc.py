@@ -9129,6 +9129,12 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                       "on the named parts' pads: "
                       + ", ".join(f"'{r.name}':{r.constraints['clearance']['min']:g}"
                                   for r in _cy_dr.rules if r.name in _part_clr))
+    # (a rule between two pads alone says nothing of a pair with a track or a
+    # via in it, which is nearly every pair of a board: not asked, where every
+    # rule here is one)
+    from design_rules import binds_two_pads
+    _cy_pads_alone = bool(_cy_clr) and all(binds_two_pads(r.condition) for r in _cy_dr.rules
+                                           if r.name in _cy_clr)
     _cy_items: Dict[int, tuple] = {}
 
     def _cy_item(obj):
@@ -9152,7 +9158,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
         that rule's value (KiCad's, no fab floor, as the scoped channel's),
         with the rule's name. Over several layers the largest value stands;
         a layer the rule does not win keeps ``eff``."""
-        if not _cy_clr:
+        if not _cy_clr or _cy_pads_alone and not (isinstance(obj_a, Pad) and isinstance(obj_b, Pad)):
             return eff, None
         a, b = _cy_item(obj_a), _cy_item(obj_b)
         vals, rule, kept = [], None, False
@@ -9263,7 +9269,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                       and other_pad is None else frozenset()))
         _cyr = None
         _o = other_pad if other_pad is not None else other
-        if _cy_clr and _o is not None:
+        if _cy_clr and _o is not None and (other_pad is not None or not _cy_pads_alone):
             if layer is not None:
                 _ls = (layer,)
             elif isinstance(_o, Via):

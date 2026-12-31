@@ -5,7 +5,8 @@ The Autorouter tab runs autoroute.py and then makes the open board match its res
 open board yet, and its rules file beside none. In pcbnew, on a board with one net at 170 V:
 
   1. the plan of the takeover lists the class, and no other of the result's;
-  2. the open board then holds the class at its 0.4 mm, over every other, the net alone in it, and the rules file has the rule of the pours, once;
+  2. the open board then holds the class at its 0.4 mm, over every other, the net alone in it, and the rules file has the rule of the pours and the one for
+     two pads of a part that stand nearer to each other, each once;
   3. with "Fix DRC settings after routing" off it changes neither.
 
     python3 tests/gui_parity/test_high_voltage_gui.py
@@ -47,7 +48,7 @@ def main():
     other = {'name': 'Other', 'clearance': 0.15, 'priority': 0, 'tuning_profile': ''}
     kw = dict(classes=[other], patterns=[{'netclass': 'Other', 'pattern': 'SIG'}])
     with tempfile.TemporaryDirectory(prefix='krt-hv-') as td:
-        result, given = T.crossing(td, 'result', '+170V', **kw), T.crossing(td, 'open', '+170V')
+        result, given = T.crossing(td, 'result', '+170V', beside=0.3, **kw), T.crossing(td, 'open', '+170V', beside=0.3)
         H.declare(result, T.classes_of(result)[0])
         for fix in (False, True):
             board = pcbnew.LoadBoard(given)
@@ -63,7 +64,8 @@ def main():
             check('the net in it, and no other', T.CLASS in ns.GetEffectiveNetClass('+170V').GetName() and T.CLASS not in ns.GetEffectiveNetClass('SIG').GetName(),
                   ns.GetEffectiveNetClass('+170V').GetName())
             H.carry_rules(result, given)
-            check("the rule of the pours, once, as the result has it", rules_text(given) == rules_text(result) and text.count('(rule ') == 1, text)
+            check("the rule of the pours and that of the part's own pads, each once, as the result has them",
+                  rules_text(given) == rules_text(result) and text.count('(rule ') == 2 and 'pours off' in text and 'pads of U7' in text, text)
     print(f'\nFAIL ({len(FAILS)}): {"; ".join(FAILS)}' if FAILS else '\nPASS: the open board takes the class and the rule over')
     return 1 if FAILS else 0
 
