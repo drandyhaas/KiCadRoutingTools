@@ -13,16 +13,18 @@ cell counted once too often stays shut when a net is lifted, one too few opens a
 3. the shapes of a round via and of a pad (turned, off the grid, rounded) are the cells their rasterizers give;
 4. a board's whole map, and one of its rescue's windows, are those of a build that stamps every cell by itself -- on the map, and through
    what stands before it in a build for good and in a rung's;
-5. what keeps a net's cells for its cache stands in a map's place and takes cells alone: it gets the holes' that the map counts.
+5. what keeps a net's cells for its cache stands in a map's place and takes cells alone: it gets the holes' that the map counts;
+6. a pad with an outline of its own closes the same cells as a shape as it does put on the map by itself, asked for again too.
 """
 import contextlib
 import io
+import math
 import os
 import random
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router')]
+sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router'), os.path.join(ROOT, 'tests')]
 
 import numpy as np                                                                              # noqa: E402
 
@@ -145,6 +147,24 @@ def main():
     again.add_blocked_vias_batch(kept)
     check('5. the holes\' cells kept for a net\'s cache are those the map counts', len(kept) > 1000 and all(counts.is_via_blocked(*c) for c in kept.tolist())
           and again.dynamic_refcount_stats()[3] == counts.dynamic_refcount_stats()[3] == len(kept), (len(kept), counts.dynamic_refcount_stats()))
+    from routing_config import GridCoord
+    from synth import make_pad
+    wrong, closed = [], 0
+    for k in range(40):
+        x, y, turns = rnd.uniform(-9, 9), rnd.uniform(-9, 9), sorted(rnd.uniform(0, 2 * math.pi) for _ in range(rnd.randint(3, 9)))
+        pad = make_pad(1, x, y, shape='custom', layers=rnd.choice((['F.Cu'], ['*.Cu'], ['F.Cu', 'B.Cu'])), local_clearance=rnd.choice((0.0, 0.0, 0.4)), polygons=[
+            [(x + off + rnd.uniform(0.2, 1.5) * math.cos(a), y + rnd.uniform(0.2, 1.5) * math.sin(a)) for a in turns] for off in rnd.choice(((0.0,), (0.0, 0.7)))])
+        c, extra = replace(cfg, grid_step=rnd.choice((0.1, 0.05)), track_width=rnd.choice((0.1, 0.25))), rnd.choice((0.0, 0.0, 0.15))
+        alone, by_shape, stamps = GridObstacleMap(2), GridObstacleMap(2), OM._Stamps()
+        OM._add_pad_obstacle(alone, pad, GridCoord(c.grid_step), {'F.Cu': 0, 'B.Cu': 1}, c, extra)
+        for _ in range(2):
+            by_shape = GridObstacleMap(2)
+            OM._add_pad_obstacle(by_shape, pad, GridCoord(c.grid_step), {'F.Cu': 0, 'B.Cu': 1}, c, extra, stamps=stamps)
+            stamps.stamp_all(by_shape)
+            if by_shape.content_digest() != alone.content_digest():
+                wrong.append((k, c.grid_step, extra))
+        closed += alone.dynamic_refcount_stats()[3]
+    check('6. a pad with an outline of its own, as a shape and by itself: the same cells', not wrong and closed > 1000, wrong[:2] or f'{closed} places for a via closed')
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 

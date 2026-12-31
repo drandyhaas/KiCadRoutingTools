@@ -2920,9 +2920,7 @@ def _add_polygon_edge_obstacles(obstacles: GridObstacleMap, polygons,
     gx_hi = gmax_x + grid_margin
     gy_lo = gmin_y - grid_margin
     gy_hi = gmax_y + grid_margin
-    gx_range = np.arange(gx_lo, gx_hi + 1, dtype=np.int32)
-    nx = int(gx_range.size)
-    if nx == 0 or gy_hi < gy_lo:
+    if gx_hi < gx_lo or gy_hi < gy_lo:
         return
 
     # Per-ring edge arrays (computed once). on-board = inside ANY ring; edge
@@ -2942,59 +2940,72 @@ def _add_polygon_edge_obstacles(obstacles: GridObstacleMap, polygons,
         if any(_scanline_inside_rows(*at, *edges).any() for edges in ring_edges):
             return
 
-    # #423: process the bounding box in horizontal ROW BANDS instead of one
-    # whole-board array. On a large sparse board (split keyboard) the off-board
-    # keep-out spans nearly the whole bbox, so the full-board (px, py, inside,
-    # where-index) temporaries were ~2 GB of numpy at grid_step 0.025 -- the
-    # dominant peak of the entire route (build_base_obstacle_map alone hit
-    # ~1.8 GB). Banding bounds the transient set to ~_EDGE_BAND_CELLS cells and
-    # is byte-identical: each cell falls in exactly one band and is stamped with
-    # the same rule (outside -> all layers + via; inside within clearance ->
-    # track/via), just in row-band order.
-    rows_per_band = max(1, _EDGE_BAND_CELLS // nx)
-    px_axis = gx_range.astype(np.float64) * coord.grid_step
-    # #546: threshold for the banded distance kernel -- strictly above both
-    # consumer clearances so their `<` comparisons are exact.
-    _dist_thr = (max(max(t for t, _ in track_groups), via_edge_clearance)
-                 + coord.grid_step)
-    # #556: per-band progress (the edge pass is the long pole on complex
-    # outlines; the band index gives the GUI a real percentage).
-    _n_bands = (gy_hi - gy_lo) // rows_per_band + 1 if gy_hi >= gy_lo else 0
-    for _band_i, band_lo in enumerate(range(gy_lo, gy_hi + 1, rows_per_band)):
-        if progress is not None:
-            progress("board edge", _band_i, _n_bands)
-        band_hi = min(band_lo + rows_per_band - 1, gy_hi)
-        py_axis = np.arange(band_lo, band_hi + 1, dtype=np.int32).astype(np.float64) * coord.grid_step
+    off, near, far = _edge_cells(ring_edges, coord.grid_step, (gmin_x, gmin_y, gmax_x, gmax_y), grid_margin,
+                                 max(max(t for t, _ in track_groups), via_edge_clearance), progress)
+    # Block all outside (off-board) points (all layers + vias). #422: board geometry is PERMANENT, so stamp it into the
+    # static keep-out bitmap (1 bit/cell). (A band-only variant that skips the deep off-board was measured net-negative --
+    # and it perturbed a few routes -- so the full off-board fill is kept.)
+    _close_for_good(obstacles, off, range(num_layers), vias=True)
+    # Block tracks if too close to edge (one band per track reach). #441: less a pad's own copper on its layer (see
+    # _edge_band_pad_layer_exemption). And vias
+    for track_edge_clearance, layer_idxs in track_groups:
+        _close_for_good(obstacles, columns_of(near[far < track_edge_clearance]), layer_idxs, layer_exempt)
+    _close_for_good(obstacles, columns_of(near[far < via_edge_clearance]), vias=True)
 
-        inside = None                                           # (a row for each y of the band)
-        for (rx1, ry1, rx2, ry2) in ring_edges:
-            ins = _scanline_inside_rows(px_axis, py_axis,
-                                        rx1, ry1, rx2, ry2)
-            inside = ins if inside is None else (inside | ins)
 
-        # Block all outside (off-board) points (all layers + vias). #422: board
-        # geometry is PERMANENT, so stamp it into the static keep-out bitmap
-        # (1 bit/cell). (A band-only variant that skips the deep off-board was
-        # measured net-negative -- computing each cell's edge distance to decide
-        # band membership cost more than the stamping it saved, and it perturbed
-        # a few routes -- so the full off-board fill is kept.)
-        _close_for_good(obstacles, _columns_of_mask(~inside, gx_lo, band_lo), range(num_layers), vias=True)
+_EDGE_KEPT: "OrderedDict" = OrderedDict()       # (_edge_cells) {the grid, a window, the outline: (margin, reach, what was found)}
+_EDGE_KEPT_CELLS = 500_000                      # (8 MB)
 
-        # Edge distances for inside points (#546: banded kernel --
-        # exact below _dist_thr, which caps both consumer clearances)
-        if inside.any():
-            min_dist = _banded_edge_distance_rows(
-                px_axis, py_axis, x1, y1, x2, y2, _dist_thr)
 
-            # Block tracks if too close to edge (one band per track reach).
-            # #441: less a pad's own copper on its layer (see
-            # _edge_band_pad_layer_exemption).
-            for track_edge_clearance, layer_idxs in track_groups:
-                _close_for_good(obstacles, _columns_of_mask(inside & (min_dist < track_edge_clearance), gx_lo, band_lo),
-                                layer_idxs, layer_exempt)
+def _edge_cells(ring_edges, step, window, margin, reach, progress=None):
+    """Of the cells of a WINDOW (x from, y from, x to, y to) and of MARGIN round it: the columns of those off the board (outside every ring of
+    RING_EDGES); those on it nearer an edge than REACH, column after column; and how far off each of these is.
 
-            # Block vias if too close to edge
-            _close_for_good(obstacles, _columns_of_mask(inside & (min_dist < via_edge_clearance), gx_lo, band_lo), vias=True)
+    KEPT for the last four windows. One gap is asked for at half a dozen sizes of track and via, and again when other copper stands
+    round it: the outline is the same each time. It is made anew where a wider margin or a longer reach is asked of it. (With sixteen
+    windows a process held 60 MB more, for a hundredth of its work.)"""
+    x0, y0, x1, y1 = window
+    key = (step, window, b''.join(a.tobytes() for e in ring_edges for a in e[:2]))
+    had = _EDGE_KEPT.pop(key, None)
+    if had is None or had[0] < margin or had[1] < reach:
+        wide, long = (margin, reach) if had is None else (max(margin, had[0]), max(reach, had[1]))
+        xs = np.arange(x0 - wide, x1 + wide + 1, dtype=np.int32)
+        px = xs.astype(np.float64) * step
+        edges = [np.concatenate([e[i] for e in ring_edges]) for i in range(4)]
+        # #423: in horizontal ROW BANDS instead of one whole-board array. On a large sparse board (split keyboard) the
+        # off-board keep-out spans nearly the whole bbox, so the full-board temporaries were ~2 GB of numpy at grid_step
+        # 0.025 -- the dominant peak of the entire route. #556: per-band progress (the edge pass is the long pole on
+        # complex outlines; the band index gives the GUI a real percentage).
+        rows = max(1, _EDGE_BAND_CELLS // xs.size)
+        bands, off, near, far = range(y0 - wide, y1 + wide + 1, rows), [], [], []
+        for k, lo in enumerate(bands):
+            if progress is not None:
+                progress("board edge", k, len(bands))
+            py = np.arange(lo, min(lo + rows - 1, y1 + wide) + 1, dtype=np.int32).astype(np.float64) * step
+            inside = np.zeros((py.size, px.size), dtype=bool)               # (a row for each y of the band)
+            for e in ring_edges:
+                inside |= _scanline_inside_rows(px, py, *e)
+            off.append(_columns_of_mask(~inside, x0 - wide, lo))
+            if inside.any():
+                # (#546: banded kernel -- exact below its threshold, a cell past what is asked)
+                d = _banded_edge_distance_rows(px, py, *edges, long + step)
+                at = np.nonzero(inside & (d < long))
+                near.append(np.column_stack([at[1] + x0 - wide, at[0] + lo]).astype(np.int32))
+                far.append(d[at])
+        off, near, far = (np.concatenate(a) if a else np.zeros(n) for a, n in ((off, (0, 3)), (near, (0, 2)), (far, 0)))
+        order = np.lexsort((near[:, 1], near[:, 0]))
+        had = wide, long, off, near[order], far[order]
+    _EDGE_KEPT[key] = had
+    while len(_EDGE_KEPT) > 1 and (len(_EDGE_KEPT) > 4 or sum(len(it[3]) for it in _EDGE_KEPT.values()) > _EDGE_KEPT_CELLS):
+        _EDGE_KEPT.popitem(last=False)
+    wide, _long, off, near, far = had
+    if wide > margin:
+        x0, y0, x1, y1 = x0 - margin, y0 - margin, x1 + margin, y1 + margin
+        off = np.column_stack([off[:, 0], np.maximum(off[:, 1], y0), np.minimum(off[:, 2], y1)])
+        off = off[(off[:, 0] >= x0) & (off[:, 0] <= x1) & (off[:, 1] <= off[:, 2])]
+        on = (near[:, 0] >= x0) & (near[:, 0] <= x1) & (near[:, 1] >= y0) & (near[:, 1] <= y1)
+        near, far = near[on], far[on]
+    return off, near, far
 
 
 def block_via_cells_near_drills(obstacles: GridObstacleMap,
@@ -5808,8 +5819,7 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
         clearance_override: If provided, use this clearance instead of config.clearance
         skip_cell: Optional (gx, gy) -> bool predicate; cells for which it returns
             True are left unblocked (used for connector-region exemptions)
-        stamps: a build's _Stamps the keep-outs go to, not the map (a pad of an
-            outline of its own goes to the map all the same)
+        stamps: a build's _Stamps the keep-outs go to, not the map
         steps: the steps of a track measured round the pad's corners
             (routing_utils.shut_by_steps)
     """
@@ -5880,19 +5890,26 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
         # (a via stands at a cell centre, so the via keep-out needs none)
         poly_corner_buffer = config.grid_step * (0.75 if extra_clearance > 0 else 0.5)
 
+        def _raster(poly, m, via_pass):
+            if not via_pass:
+                return polygon_pad_track_mask(poly, coord, m, poly_corner_buffer)
+            gx_lo, gy_lo, nx, _ny, inside, edist = _rasterize_polygon_box(poly, coord, m)
+            return None if inside is None else (gx_lo, gy_lo, nx, inside | (edist <= m - GRID_TIE_EPS))
+
         def _emit(poly, m, via_pass, layer_idxs=None):
-            if via_pass:
-                gx_lo, gy_lo, nx, ny, inside, edist = _rasterize_polygon_box(poly, coord, m)
-                if inside is None:
-                    return
-                mask = inside | (edist <= m - GRID_TIE_EPS)
-            else:
-                _raster = polygon_pad_track_mask(poly, coord, m, poly_corner_buffer)
-                if _raster is None:
-                    return
-                gx_lo, gy_lo, nx, mask = _raster
-            if not mask.any():
+            if stamps is not None:
+                # (a board has few such pads, and few reaches are asked of them: each keep-out is made once)
+                def cells():
+                    got = _raster(poly, m, via_pass)
+                    return cells_of(_columns_of_mask(got[3].reshape(-1, got[2]), *got[:2])) if got else np.empty((0, 2))
+                shape = kept_shape(('outline', np.asarray(poly, dtype=np.float64).tobytes(), via_pass, m, poly_corner_buffer, coord.grid_step), cells)
+                for li in ((stamps.PLACES,) if via_pass else layer_idxs) if len(shape) else ():
+                    stamps.add(shape, li)
                 return
+            got = _raster(poly, m, via_pass)
+            if got is None or not got[3].any():
+                return
+            gx_lo, gy_lo, nx, mask = got
             gxs, gys = _box_masked_cells(gx_lo, gy_lo, nx, mask)
             if skip_cell is not None:
                 keep = np.fromiter(

@@ -12,7 +12,9 @@ window is looked at. So, for windows anywhere on a board of two outlines, one an
 2. the cells left open are, of those a window can stamp, the ones on the copper of a pad that reaches into the band, on its layers and
    on the board, asked pad by pad of all the board's;
 3. a map that takes whole columns is given columns, one that keeps cells cells: with the pads' cells left open, the outline's band and the
-   rim of a window shut the same cells on both, and the rim is what lies at its clearance from the window's four sides.
+   rim of a window shut the same cells on both, and the rim is what lies at its clearance from the window's four sides;
+4. what is found of the outline is kept for the next map of the same window: at other clearances, in any order, it shuts the cells that a
+   map with nothing kept does.
 """
 import os
 import random
@@ -139,6 +141,31 @@ def main():
     check('1. off the board or too near its outline, and nowhere else, in 120 windows', not wrong and min(kinds.values()) >= 5, wrong[:4] or kinds)
     check('2. the cells of the pads in the band stay open, of all the board\'s pads', not open_wrong and near > 300, open_wrong[:4] or f'{near} cells')
     check('3. by columns and by cells the same are shut, and the whole rim', not other and opened_there > 1000, other[:4] or f'{opened_there} cells left open')
+    wrong, made, find = [], [0], OM._banded_edge_distance_rows
+
+    def counted(*a, **k):
+        made[0] += 1
+        return find(*a, **k)
+    OM._banded_edge_distance_rows = counted
+    for turn in range(150):
+        x, y = ((1.0, 1.0), (10.0, 7.0), (27.0, 6.0), (31.0, 8.0), (12.5, 9.5))[rnd.randrange(5)]
+        g0, g1 = coord.to_grid(x, y), coord.to_grid(x + 4.0, y + 3.0)
+        tracks, via = [(rnd.choice((0.2, 0.35, 0.6)), [0]), (rnd.choice((0.2, 0.5, 0.9)), [1])], rnd.choice((0.3, 0.7, 1.1))
+        maps = []
+        for kept in (True, False):
+            was, n = OM._EDGE_KEPT.copy(), made[0]
+            if not kept:
+                OM._EDGE_KEPT.clear()
+            OM._add_polygon_edge_obstacles(got := Shut(), RINGS, coord, 2, tracks, via, *g0, *g1, max(coord.to_grid_dist(t) for t, _l in tracks), coord.to_grid_dist_safe(via))
+            maps.append([sorted(map(tuple, np.concatenate([np.asarray(a).reshape(-1, 2) for a in its] or [np.zeros((0, 2))]).tolist())) for its in (got.cells[0], got.cells[1], got.vias)])
+            if not kept:
+                OM._EDGE_KEPT.clear()
+                OM._EDGE_KEPT.update(was)
+                made[0] = n
+        if [set(m) for m in maps[0]] != [set(m) for m in maps[1]]:
+            wrong.append((turn, x, y, tracks, via))
+    OM._banded_edge_distance_rows = find
+    check('4. a window asked for again at other clearances is what it is with nothing kept, 150 times', not wrong and made[0] < 60, wrong[:2] or f'the distances taken {made[0]} times')
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
