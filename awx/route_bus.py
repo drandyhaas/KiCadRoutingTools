@@ -3932,26 +3932,29 @@ def let_out_in_words(rec):
 
 def _lanes_aside(board, step_out, step_json, sj, log, sizes):
     """A LAY WITH NETS OPEN OR PADS WALLED IN, AND NO VIOLATION, MENDED BY MOVING THE LANES IN THEIR WAY, before the group is laid again from another start or at a finer size: STEP_OUT and
-    its summary in place, `let_out`, `pads_out` in it. THE WHOLE NET first (let_out); a pad that is walled in still is then ASKED FOR BY ITSELF (pads_let_out): two balls of a rail of 57 pads were free with
-    one lane a track aside, where the whole rail, laid for the two, left nine walled in. The summary, and whether the board grades clean now"""
+    its summary in place, `let_out`, `pads_out`, `rails_out` in it. THE WHOLE NET first (let_out), one of few pads (plan_together.MAX_PADS); a pad that is walled in still is then ASKED FOR BY ITSELF
+    (pads_let_out); and only for what that leaves a net of many is laid whole: for two balls of a rail of 57 pads that took the ground of so many others that four nets shipped open, where by themselves
+    they were free with one lane a track aside. The summary, and whether the board grades clean now"""
     key = _group_key(sj)
     if key == (0, 0, 0) or key[1] != 0 or key[0] == math.inf:
         return sj, False
     from coherent_nets import net_keys
     from copy_board import copy_board
+    from plan_together import MAX_PADS
     pcb = parse_kicad_pcb_quiet(step_out)
     full = {k_: n_ for n_, k_ in net_keys(pcb).items()}
     net = {f'{r}.{p.pad_number}': p.net_name for r, f in pcb.footprints.items() for p in f.pads if p.net_name}
-    stood = False
-    for fn, what in ((let_out, 'let_out'), (pads_let_out, 'pads_out')):
+    stood, rails = False, {n for n, k in collections.Counter(net.values()).items() if k > MAX_PADS}
+    for fn, what in ((let_out, 'let_out'), (pads_let_out, 'pads_out'), (let_out, 'rails_out')):
         t0, open_, walled = time.time(), sj['grade']['open'], sj['grade']['walled']['walled']
-        lost = [f'{net[k]} at {k}' for k in walled if k in net] if fn is pads_let_out else sorted({full.get(n, n) for n in open_} | {net[k] for k in walled if k in net})
+        lost = [f'{net[k]} at {k}' for k in walled if k in net] if fn is pads_let_out else \
+            [n for n in sorted({full.get(n, n) for n in open_} | {net[k] for k in walled if k in net}) if (n in rails) == (what == 'rails_out')]
         if not lost:
             continue
         bus_events.doing('the lanes in the way of the nets they left open')
         got, g, rec = fn(board, step_out, sj, lost, step_out[:-len('.kicad_pcb')] + '.' + what, sizes)
         rec['secs'] = round(time.time() - t0, 1)
-        log(f'route_bus: {f"{len(walled)} pad(s) walled in, each asked for by itself" if fn is pads_let_out else f"{len(open_)} net(s) open and {len(walled)} pad(s) walled in, asked for"} together with the '
+        log(f'route_bus: {f"{len(walled)} pad(s) walled in, each asked for by itself" if fn is pads_let_out else f"{len(open_)} net(s) open and {len(walled)} pad(s) walled in, {len(lost)} net(s) asked for"} together with the '
             f'lanes in their way: {let_out_in_words(rec)}' + (f' -- the board grades {_group_key(dict(grade=g))} (nets open, violations, walled)' if got else '') + f' ({rec["secs"]:.0f} s)')
         sj = dict(sj, grade=g, **{what: rec})
         if got:

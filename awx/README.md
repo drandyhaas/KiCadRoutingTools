@@ -1060,11 +1060,12 @@ group's. Kept where the board grades no worse.
 
 **A lay that leaves nets open or pads walled in** is asked the same way
 first (`_lanes_aside`), before the group is laid again from another start or
-at a finer size, a quarter of an hour each. A pad that this leaves walled in
-is asked for by itself then (`pads_let_out`): two balls of a rail of 57 pads
-were free with one lane a track aside, where the rail laid whole for them
-left nine balls walled in. A lay that broke a rule is not asked
-(`tests/test_622_shut_out.py`).
+at a finer size, a quarter of an hour each: first the whole net, where it has
+no more than six pads; then each pad still walled in by itself
+(`pads_let_out`); and only for what that leaves a rail of many pads whole. Two
+balls of a rail of 57 pads were free with one lane a track aside. The rail laid
+whole for them took the ground of so many others that four nets shipped open. A
+lay that broke a rule is not asked (`tests/test_622_shut_out.py`).
 
 **The pockets** (`route_bus._pocket_ties`, `pocket_ways.py`), after the
 ties. The walls tests ask each pad alone, at the finest a later step draws,

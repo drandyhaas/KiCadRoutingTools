@@ -27,11 +27,12 @@ small via (8 to 10 need KiCad, which fills the pour, and are skipped without it)
 
 And right after a lay that walled in a ball of a rail with many pads, none of them joined yet:
 
-11. the whole rail laid for it grades worse and is not kept; the ball is then asked for by itself: it is joined to the nearest of them with one lane aside, the board is clean and the rest of the rail lies
-    as it lay. (The whole rail laid for one ball walled others in, and the group was laid again.)
+11. the ball is asked for by itself, and route.py is not asked: it is joined to the nearest of them with one lane aside, the board is clean and the rest of the rail lies as it lay. (The whole rail, laid
+    for a ball or two, took the ground of so many other nets that four of them shipped open.)
 
 12. A lane that comes back with four vias, where it had fewer, is not taken: it stays where it is and the rest is asked once more, for a net (1) and for a ball by itself (11). Neither has another way here:
-    the net stays open, the ball walled in, and the lanes lie as they lay. (Of two lanes that went aside on one board one had four vias, two before.)
+    the net stays open, the ball walled in, and the lanes lie as they lay. (Of two lanes that went aside on one board one had four vias, two before.) Then alone the whole rail is asked for, and not
+    kept where the board grades worse for it.
 """
 import contextlib
 import io
@@ -237,7 +238,7 @@ def main():
         ok('7. ...nor a clean one', RB._lanes_aside(laid, laid, laid + '.json', sj, said, SIZES) == (sj, False), shut)
         was, laid, sj, new, clean, said, asked = walled(td)
         a, b, rec = copper(was), copper(laid), new.get('pads_out') or {}
-        ok('11. a ball of a rail walled in is joined by itself, one lane aside, the board clean', sj['grade']['walled']['walled'] == ['U1.4'] and clean and asked == [['V']] and new['let_out']['joined'] == [] and [n for n in 'AB' if a[n] != b[n]] == rec.get('moved')
+        ok('11. a ball of a rail walled in is joined by itself, one lane aside, the board clean', sj['grade']['walled']['walled'] == ['U1.4'] and clean and asked == [] and 'let_out' not in new and [n for n in 'AB' if a[n] != b[n]] == rec.get('moved')
            and len(rec['moved']) == 1 and rec['joined'] == ['U1.4'] and loose(laid, 'A', 'B') == [] and all(joined(laid, n) for n in 'AB'), (sj['grade']['walled'], rec, said))
         from net_rescue import _net_component_info
         with contextlib.redirect_stdout(io.StringIO()):
@@ -258,11 +259,12 @@ def main():
             return rec
         P.repair_cut_pieces = more
         try:
-            was, laid, sj, new, clean, said, _asked = walled(td, 'walled_many')
+            was, laid, sj, new, clean, said, asked = walled(td, 'walled_many')
         finally:
             P.repair_cut_pieces = repair
         ok('12. ...nor for a ball asked for by itself', turns[:2] == [[], ['A', 'B']] and len(turns) == 3 and len(turns[2]) == 1 and not clean and new['pads_out']['joined'] == [] and copper(laid) == copper(was),
            (turns, new.get('pads_out'), said))
+        ok('12. ...then the whole rail is asked for, and not kept where that grades worse', asked == [['V']] and new['rails_out']['joined'] == [] and 'grades worse' in str(new['rails_out']['left']), (asked, new.get('rails_out')))
         import kicad_exact_fill as kf
         if kf.refill_islands_ex(was)[0] is None:
             print('skip 8 to 10: no KiCad to fill the pour with')
