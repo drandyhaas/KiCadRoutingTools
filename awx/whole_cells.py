@@ -57,30 +57,23 @@ class Free:
 
     def __init__(self, fixed, NL, win, bar, bar_array):
         self.wb = _box(*win)
-        self._bars, self._tree, self._whole = [], [], {}
-        for L in range(NL):
-            bs = []
-            for (x0, y0, x1, y1, ls, lab) in fixed:
-                if L not in ls:
-                    continue
-                g = bar_array if lab.startswith(ARRAY) else bar
-                if x1 + g < win[0] or x0 - g > win[2] or y1 + g < win[1] or y0 - g > win[3]:
-                    continue
-                bs.append(_box(x0 - g, y0 - g, x1 + g, y1 + g))
-            self._bars.append(bs)
-            self._tree.append(shapely.STRtree(bs) if bs else None)
+        grown = np.array([bar_array if lab.startswith(ARRAY) else bar for *_b, lab in fixed], float)[:, None]
+        at = np.array([f[:4] for f in fixed], float).reshape(-1, 4) + grown * (-1, -1, 1, 1)
+        near = ~((at[:, 2:] < win[:2]) | (at[:, :2] > win[2:])).any(1)
+        self._bars = [shapely.box(*at[near & np.array([L in f[4] for f in fixed], bool)].T) for L in range(NL)]
+        self._tree, self._whole = [shapely.STRtree(bs) if len(bs) else None for bs in self._bars], {}
 
     def pieces(self, L, region=None):
         """the pieces of layer L's free space inside `region` (the whole window with none)"""
         if region is None:
             if L not in self._whole:
-                self._whole[L] = Pieces(self.wb.difference(unary_union(self._bars[L])) if self._bars[L] else self.wb)
+                self._whole[L] = Pieces(self.wb.difference(unary_union(self._bars[L])) if len(self._bars[L]) else self.wb)
             return self._whole[L]
         reg = region.intersection(self.wb)
         if self._tree[L] is None:
             return Pieces(reg)
-        hit = [self._bars[L][i] for i in self._tree[L].query(reg, predicate='intersects')]
-        return Pieces(reg.difference(unary_union(hit)) if hit else reg)
+        hit = self._bars[L][self._tree[L].query(reg, predicate='intersects')]
+        return Pieces(reg.difference(unary_union(hit)) if len(hit) else reg)
 
 
 def mouth(P, pt, d, reach, step):
@@ -129,9 +122,9 @@ def site_windows(us, xy, fixed, wb, vbar, reach, lane_free, more=(), lines=()):
     if len(xy) < 2:
         return []
     reg = LineString(xy).buffer(reach + vbar).intersection(wb)
+    rx0, ry0, rx1, ry1 = reg.bounds
     bars = [_box(x0 - vbar, y0 - vbar, x1 + vbar, y1 + vbar) for (x0, y0, x1, y1, _ls, _lab) in fixed
-            if not (x1 + vbar < reg.bounds[0] or x0 - vbar > reg.bounds[2] or y1 + vbar < reg.bounds[1]
-                    or y0 - vbar > reg.bounds[3])] + [g for g in more if g.intersects(reg)]
+            if not (x1 + vbar < rx0 or x0 - vbar > rx1 or y1 + vbar < ry0 or y0 - vbar > ry1)] + [g for g in more if g.intersects(reg)]
     vf = reg.difference(unary_union(bars)) if bars else reg
     if vf.is_empty:
         return []

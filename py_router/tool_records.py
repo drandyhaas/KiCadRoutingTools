@@ -194,7 +194,8 @@ def board_namespace(pcb_path: str):
         try:
             # (its bytes: as text a large board is up to twice as many, and asked for a dozen times in a step)
             with open(pcb_path, 'rb') as f:
-                m = _PROP_BYTES.search(f.read())
+                text = f.read()
+            m = _PROP_BYTES.search(text) if BOARD_PROPERTY.encode() in text else None        # (its name first: most boards have none)
             if m:
                 v = json.loads(kicad_unescape(m.group(1).decode('utf-8', errors='replace')))
                 ns = v if isinstance(v, dict) else None
