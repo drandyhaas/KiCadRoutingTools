@@ -9,6 +9,7 @@ import collections
 import math
 
 import numpy as np
+import shapely
 
 import whole_frame
 
@@ -114,6 +115,21 @@ def in_pieces(s, step):
     k = max(1, int(math.ceil(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) / step)))
     at = [(s.start_x + (s.end_x - s.start_x) * j / k, s.start_y + (s.end_y - s.start_y) * j / k) for j in range(k + 1)]
     return list(zip(at, at[1:]))
+
+
+def hull_clear(hull, tree):
+    """whether the CONVEX polygon `hull` meets none of the axis-parallel boxes in `tree` (an STRtree). Of two such shapes whose boxes meet, one lies
+    wholly outside the line of a side of the hull where they are apart: asked of all boxes near by arrays at once, and the shapes' own test only of a
+    box within a hair of touching. (One box met is answer enough: a long stretch of a run through laid copper met a thousand, each tested in turn)"""
+    at = tree.query(hull)
+    if not len(at):
+        return True
+    x0, y0, x1, y1 = shapely.bounds(tree.geometries[at]).T
+    P = shapely.get_coordinates(hull)
+    out = (P[1:] - P[:-1])[:, ::-1] * ((1, -1) if shapely.is_ccw(shapely.get_exterior_ring(hull)) else (-1, 1))
+    nx, ny = (out / np.hypot(*out.T)[:, None]).T[:, :, None]
+    apart = (nx * (np.where(nx > 0, x0, x1) - P[:-1, :1]) + ny * (np.where(ny > 0, y0, y1) - P[:-1, 1:])).max(0)
+    return not (apart < -1e-7).any() and not shapely.intersects(hull, tree.geometries[at[~(apart > 1e-7)]]).any()
 
 
 def on_line(x, y, boxes, reach):

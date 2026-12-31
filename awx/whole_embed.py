@@ -2373,7 +2373,7 @@ def pull_runs():
                 hull = shapely.convex_hull(shapely.multipoints(XY[i:j + 1]))
                 if hull.geom_type != 'Polygon':
                     hull = hull.buffer(1e-4)
-                return in_free(L_, hull) and \
+                return WINB.covers(hull) and (BARS[L_] is None or whole_passages.hull_clear(hull, BARS[L_])) and \
                     not any(segs[L_][q_][0] != key for q_ in trees[L_].query(hull, predicate='intersects')) and \
                     not (vtree is not None and len(vtree.query(hull, predicate='contains_properly')))
             found = None

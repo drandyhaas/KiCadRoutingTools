@@ -12,7 +12,9 @@ whole loop of a few lanes planned again among laid copper ended there.
 1. an empty space: no triangles, no points, every array of its own shape (T n x 3, V n x 2, N n x 3, cen n x 2);
 2. ...and asked where a point is: in no triangle;
 3. a square: two triangles, each counter-clockwise, neighbours of each other across their shared edge;
-4. two squares apart: two pieces (comp), no way from one to the other.
+4. two squares apart: two pieces (comp), no way from one to the other;
+5. a convex hull meets none of a layer's boxes (whole_passages.hull_clear) where the shapes themselves say so: hulls of a
+   run's stretches, a straight one's widened line, boxes whose sides and corners the hull just touches.
 """
 import ast
 import os
@@ -23,8 +25,9 @@ import shapely
 from shapely.geometry import Polygon, box
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [os.path.join(ROOT, 'py_router')]
+sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router')]
 import constrained_triangles as _cdt  # noqa: E402
+import whole_passages  # noqa: E402
 
 SRC = open(os.path.join(ROOT, 'awx', 'whole_embed.py')).read()
 BAD, N = [], [0]
@@ -81,6 +84,21 @@ check('3. ...a point inside it is in one of them', m.locate([(0.5, 0.25)])[0] >=
 # 4. two squares apart
 m = Mesh(box(0, 0, 1, 1).union(box(3, 0, 4, 1)))
 check('4. two squares apart: two pieces', len(set(m.comp.tolist())) == 2, m.comp.tolist())
+
+# 5. the hull of a stretch and the layer's boxes
+rng, wrong, met = np.random.default_rng(622), [], 0
+for turn in range(1500):
+    at, half = rng.uniform(0, 40, (rng.integers(1, 300), 2)), rng.uniform(0.05, 0.6, 2)
+    line = rng.uniform(0, 35, 2) + rng.uniform(0, rng.uniform(0.01, 9), (rng.integers(2, 30), 2)) * (1, rng.choice((1, 0.1, 0)))
+    if turn % 3 == 0:                       # (on one lattice: what touches, touches)
+        at, half, line = np.round(at, 1), np.round(half, 1) + 0.1, np.round(line, 1)
+    tree = shapely.STRtree(shapely.box(*(at - half).T, *(at + half).T))
+    hull = shapely.convex_hull(shapely.multipoints(line))
+    hull = hull if hull.geom_type == 'Polygon' else hull.buffer(1e-4)
+    want = not len(tree.query(hull, predicate='intersects'))
+    met += not want
+    wrong += [] if whole_passages.hull_clear(hull, tree) == want else [turn]
+check('5. a hull clear of the boxes, as the shapes themselves say', not wrong and 300 < met < 1200, (wrong[:5], met))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
