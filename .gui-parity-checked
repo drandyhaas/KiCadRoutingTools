@@ -1,3 +1,19 @@
+d68d17356814c0ef704e1b65ec9630f15d30af4c 2026-12-31 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through d68d17356: aaa9dbc0e..HEAD is the round on the bus step's time, on high voltages and on three faults that nothing named: the bus step asks every question once and by arrays, reads each board once, and
+  what it leaves open or walled in is asked for together with the lanes in its way; a voltage of the mains, and what a relay, a triac or a fuse leads a high voltage on to, keep their distance; a net that keeps its class's
+  distance waits for the one net that needs it nearer, not all of them; an arc stays whole; a net drawn at an impedance comes back at its widths; a short taken out is off the board that ships; the plan's rounds go on
+  where its last placing leaves a net in others' way.
+(A) Flags: no routing command has a new one, and no default changed. awx/chain_fanouts.py, a step inside the chain, has --only and --others (the parts to fan out anew beside the bus step's supply ties).
+(B) Engine parameters, all handed on inside the engines and none for a user: batch_route's impedance_widths (what the step itself draws each net with an impedance at, for its sub-runs; None = solved from the records, as both
+  fronts leave it), plan_together.plan_routes' patience and on (batch_route's own plan sets them), repair_cut_pieces' pads and rip_pad_contacts' taken (both inside batch_route), run_drc's net_ids (a fan-out's own check),
+  strict_joint_roots' near, analyze_frontier_blocking's asked, to_front_frame's own, and slack_field's upto and items on the placement's side. route_bus.py's and create_plane's signatures are what they were.
+(C) After the engine: nothing new in a main(). A run that lays nothing writes the board without the short it took out (route.py's _write_passthrough_output on the command line; the tab takes the listed tracks and vias off the
+  live board, as it did). The rules for a high voltage and for two pads of one part are written by high_voltage.py from the chain and from the plan's step alike.
+(D) The plugin: gui_utils.remove_listed_segments takes an arc track off the live board when every chord of it is listed, by the function the file's writer uses (kicad_writer.whole_arcs), and never a chord alone.
+(E) Parsers: the text reader finds the end of a block by its indentation and counts the parentheses only where that does not hold: the same boards. build_pcb_data_from_board is untouched.
+GATES: KiCad 10.0.6 on macOS: 127 of the 129 in tests/gui_parity in a plain copy, and in the checkout the two that ask git (test_962_paste_parity, test_manifest_plan_parity). The suite: 2245 passed, the 18 units that ask git
+  passed in the checkout, 3 skipped themselves. The documentation: 0 findings. KiCad 9.0, 10.0.0, 10.0.9 and Linux are for the next release.
+
 aaa9dbc0e4e1aaa94287d46069d51bd1a2fcb6a7 2026-12-30 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through aaa9dbc0e, for the release 0.26.0: 428893118..HEAD is two comments, one in the engine (plane_obstacle_builder.py) and one in a test, that no longer name a board, and a count in the bus step's page. No flag,
   no parameter, no line of code: what the entry below says of the gates holds.
