@@ -2,8 +2,10 @@
 such a table grows as long as the search runs, and its size is the search's length, not the board's. The one asked longest ago goes first; asked
 again it is found again and says the same. Beside them, tables that stand once for several processes (fixed), and what a process holds and frees (freed_memory)."""
 import collections
+import hashlib
 import os
 import sys
+import weakref
 
 import numpy as np
 
@@ -53,8 +55,17 @@ class Held:
         return got
 
 
+_SAID = weakref.WeakValueDictionary()           # ({a table's shape, kind and digest: the one that stands})
+LITTLE = 1 << 14                                # (bytes: a smaller one is not worth its digest)
+
+
 def fixed(*tables):
-    """the arrays `tables` as they stand from here on, for whoever asks, in this process and in its copies: nobody writes to them -- one who does has an error, and nobody other numbers"""
-    for t in tables:
+    """the arrays `tables` as they stand from here on, for whoever asks, in this process and in its copies: nobody writes to them -- one who does has an error, and nobody other numbers.
+    ONE THAT SAYS WHAT ANOTHER SAYS IS THAT OTHER: the ways on two layers on which the same things stand, the windows of two nets. Of what the search for the ends reads off a board of 328
+    lanes, two fifths stood there twice, in every one of its copies"""
+    def one(t):
+        if t.nbytes >= LITTLE and t.base is None and t.flags.c_contiguous:
+            t = _SAID.setdefault((t.shape, t.dtype.str, hashlib.md5(t).digest()), t)
         t.flags.writeable = False
-    return tables
+        return t
+    return tuple(map(one, tables))

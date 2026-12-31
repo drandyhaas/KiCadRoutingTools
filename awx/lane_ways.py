@@ -618,10 +618,18 @@ class Between:
             return None
         key = self._last, p, q
         if key not in self._pts:
-            out, c = [self.Q[q]], int(last[p, q])
-            while 0 <= c < len(N):
-                out.append(N[c])
-                c = int(pre[p, c])
+            out = [self.Q[q]]
+            if last is None:            # (told by the tree they are put together in)
+                legs, leg, come, _deeper, _ends, stand, _by = self._made[self._last]
+                c = int(stand[p, q])
+                while c >= 0:
+                    out.append(legs[leg[c], 2:])
+                    c = int(come[c])
+            else:
+                c = int(last[p, q])
+                while 0 <= c < len(N):
+                    out.append(N[c])
+                    c = int(pre[p, c])
             self._pts[key] = np.array([self.P[p], *out[::-1]])
         return self._pts[key]
 
@@ -665,7 +673,9 @@ class Between:
             stand, by = np.full((P, Q), -1, np.int32), np.full((P, Q), -1, np.int32)
             stand[p, q], by[p, q] = np.where(c >= 0, slot[np.where(c >= 0, p * n + c, P * n)], -1), end
             self._made[self._last] = *fixed(legs, leg, come), fixed(*(np.flatnonzero(deep == k) for k in range(1, int(deep.max(initial=0)) + 1))), *fixed(ends, stand, by)
-            self._box[self._last] = sides(legs), sides(ends)
+            self._box[self._last] = fixed(*sides(legs)), fixed(*sides(ends))
+            # (every way is in the tree now: the corner before each corner from each start, the largest table of all, goes)
+            self._got[self._last] = x, None, None, None
         return self._made[self._last]
 
     def cross(self, L, line, round_=False):
@@ -749,7 +759,7 @@ class Between:
         return np.concatenate(out)
 
     def passes(self, L):
-        """[p, q]: how many of the `marks` that stand on layer L the way there passes through"""
+        """[p, q]: how many of the `marks` that stand on layer L the way there passes through (asked before the ways' tree is made: _tree)"""
         _x, last, pre, N = self._ways(L, False)
         marks = [b for b, ls in self.marks if L in ls]
         M = len(marks)
@@ -778,13 +788,15 @@ class Between:
         slot = np.full(pre.shape, -1)
         slot[pc] = np.arange(len(back))
         on = np.where(inner, slot[pc[0], np.where(inner, back, 0)], -1) if n else back
+        hops, tails, straights = through(at, N[pc[1]]), through(N[c2], self.Q[q2], 1e-6), through(self.P[p0], self.Q[q0], 1e-6)
         for m0 in range(0, M, 60):
             # (a bit a mark: those on the leg that comes to a corner, then on the way there)
             hop, tail = np.zeros(len(back) + 1, np.int64), np.zeros(len(leg), np.int64)
             for m, b in enumerate(marks[m0:m0 + 60]):
-                hop[:-1] |= pairwise(at, N[pc[1]], b).astype(np.int64) << m
-                tail |= pairwise(N[c2], self.Q[q2], b, 1e-6).astype(np.int64) << m
-                out[p0, q0] += pairwise(self.P[p0], self.Q[q0], b, 1e-6)
+                hop[hops(b)] |= 1 << m
+                tail[tails(b)] |= 1 << m
+                i = straights(b)
+                out[p0[i], q0[i]] += 1
             for _ in range(256):
                 more = hop.copy()
                 more[:-1] |= hop[on]
@@ -792,8 +804,8 @@ class Between:
                     break
                 hop = more
             v = hop[slot[p, c]] | tail[of]
-            for m in range(min(60, M - m0)):
-                out[p, q] += ((v >> m) & 1).astype(np.int16)
+            for m in range(0, 60, 15):
+                out[p, q] += BITS[(v >> m) & 32767]
         return out
 
 
@@ -819,6 +831,19 @@ def runs_beside(at, r):
             got[near] = (np.sqrt(((at - p - t[..., None] * d) ** 2).sum(2)) < r).any(1)
         return got
     return hit
+
+
+BITS = np.array([bin(i).count('1') for i in range(1 << 15)], np.int16)          # (how many bits of a number are set)
+
+
+def through(A, B, e=0.0):
+    """box -> [i] the straights A[i] -> B[i] that pass an inner point of it, `e` in from its sides (pairwise): of those alone whose own box comes to it"""
+    x0, y0, x1, y1 = sides(np.concatenate([A, B], 1))
+
+    def ask(b):
+        near = np.flatnonzero((x0 <= b[2]) & (x1 >= b[0]) & (y0 <= b[3]) & (y1 >= b[1]))
+        return near[pairwise(A[near], B[near], b, e)]
+    return ask
 
 
 def pairwise(A, B, b, e=0.0):

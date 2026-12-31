@@ -348,8 +348,21 @@ def shut(table):
 
 wn._tree('F.Cu', False)
 wn.crosses('F.Cu', wn.points('F.Cu', 0, 0))
-its = [Wn.F, Wn.nodes(0), *wn._ways('F.Cu', False), *(v for v in wn._tree('F.Cu', False) if isinstance(v, np.ndarray))]
-check('17. ...and to write to what was found is an error', len(its) == 12 and all(shut(v) for v in its), [shut(v) for v in its])
+its = [Wn.F, Wn.nodes(0), wn._ways('F.Cu', False)[0], *(v for v in wn._tree('F.Cu', False) if isinstance(v, np.ndarray))]
+check('17. ...and to write to what was found is an error', len(its) == 9 and all(shut(v) for v in its), [shut(v) for v in its])
+
+# (the table of the corner before each corner goes once the tree of the ways is made: the same turns are told by that)
+bad, bent = [], 0
+for L in LAYERS:
+    for round_ in (False, True):
+        one, two = (Wm.between('A', wm.P, 'B', wm.Q) for _ in range(2))
+        two._tree(L, round_)
+        for p in range(len(wm.P)):
+            for q in range(len(wm.Q)):
+                a, b = one.points(L, p, q, round_), two.points(L, p, q, round_)
+                bent += a is not None and len(a) > 2
+                bad += [(L, round_, p, q)] if (a is None) != (b is None) or a is not None and not np.array_equal(a, b) else []
+check('17. ...and every way turns where it did once they are put together', two._ways(L, round_)[2] is None and not bad and bent > 100, (bad[:4], bent))
 
 # ---- 18
 rng_ = np.random.default_rng(18)
