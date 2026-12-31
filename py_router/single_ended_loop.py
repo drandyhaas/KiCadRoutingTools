@@ -822,7 +822,7 @@ def route_single_ended_nets(
 
                     blockers = analyze_frontier_blocking(
                         blocked_cells, pcb_data, config, routed_net_paths,
-                        exclude_net_ids=rip_exclude_set(state, net_id),
+                        exclude_net_ids=rip_exclude_set(state, net_id), asked=(net_id,),
                         target_xy=single_target_xy,
                         source_xy=single_source_xy,
                         obstacle_cache=obstacle_cache
@@ -883,11 +883,11 @@ def route_single_ended_nets(
                             from blocking_analysis import rank_blockers
                             _f_ids = {b.net_id for b in analyze_frontier_blocking(
                                 _fwd, pcb_data, config, routed_net_paths,
-                                exclude_net_ids={net_id},
+                                exclude_net_ids={net_id}, asked=(net_id,),
                                 obstacle_cache=obstacle_cache)}
                             _b_ids = {b.net_id for b in analyze_frontier_blocking(
                                 _bwd, pcb_data, config, routed_net_paths,
-                                exclude_net_ids={net_id},
+                                exclude_net_ids={net_id}, asked=(net_id,),
                                 obstacle_cache=obstacle_cache)}
                             rank_blockers(rippable_blockers, 'bidir',
                                           bidir_both_sets=_f_ids & _b_ids,
@@ -974,7 +974,7 @@ def route_single_ended_nets(
                             print(f"  Re-analyzing {len(last_retry_blocked_cells)} blocked cells from N={N-1} retry:")
                             fresh_blockers = analyze_frontier_blocking(
                                 last_retry_blocked_cells, pcb_data, config, routed_net_paths,
-                                exclude_net_ids=rip_exclude_set(state, net_id),
+                                exclude_net_ids=rip_exclude_set(state, net_id), asked=(net_id,),
                                 target_xy=single_target_xy,
                                 source_xy=single_source_xy,
                                 obstacle_cache=obstacle_cache

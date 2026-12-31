@@ -24,6 +24,8 @@ known geometry:
   3. check_drc grades the rejected route as a pad-segment violation against
      the partner and the accepted one clean, so the gate agrees with the
      grader.
+  4. Where the partner's net is of a class that asks more, the gate asks that
+     (#2339): the second route, 0.275 mm off the partner, is rejected at 0.4.
 
     python3 tests/test_1697_whole_net_tie_gate.py
 """
@@ -94,9 +96,10 @@ def segments(points, net_id):
             for a, b in zip(points, points[1:])]
 
 
-def attempt(tmp, points):
+def attempt(tmp, points, asks=None):
     """_attempt_net_at_geometry on a fresh board with the search returning
-    POINTS as the SENSE route: (edge_results, fully, sense segments left)."""
+    POINTS as the SENSE route: (edge_results, fully, sense segments left).
+    ASKS: the clearance of the class of the partner's net."""
     import net_rescue
     import single_ended_routing
     from kicad_parser import parse_kicad_pcb
@@ -106,6 +109,9 @@ def attempt(tmp, points):
     sense = next(i for i, n in pcb.nets.items() if n.name == 'SENSE')
     cfg = GridRouteConfig(grid_step=0.05, clearance=CLEARANCE, track_width=WIDTH,
                           via_size=0.45, via_drill=0.2, layers=['F.Cu', 'B.Cu'])
+    if asks:
+        vbus = next(i for i, n in pcb.nets.items() if n.name == 'VBUS')
+        cfg.set_net_clearances({vbus: asks}, [sense], net_by_net=True)
     real = single_ended_routing.route_net_with_obstacles
 
     def fake(_pcb, net_id, _cfg, _obs, **_kw):
@@ -157,6 +163,11 @@ def main():
         check("the riding route is a pad-segment violation against VBUS",
               len(rides) > 0, f"{len(rides)} row(s)")
         check("the clear route grades clean", clear == [], repr(clear)[:200])
+
+        print("4. the partner's net of a class that asks 0.4 mm")
+        edges, fully, left, log = attempt(tmp, CLEAR, asks=0.4)
+        check("the route 0.275 mm off it is rejected",
+              edges == [] and not fully and left == [] and 'whole-net edge rejected' in log, f"edges={len(edges)} fully={fully}")
     if failures:
         print(f"\nFAIL: {len(failures)} check(s): {failures}")
         return 1

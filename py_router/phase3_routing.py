@@ -980,7 +980,7 @@ def try_phase3_ripup(
     for _cells, _tgt in _edge_entries:
         for b in analyze_frontier_blocking(
                 _cells, pcb_data, config, routed_net_paths,
-                exclude_net_ids=exclude_ids,
+                exclude_net_ids=exclude_ids, asked=(net_id,),
                 target_xy=_tgt,
                 obstacle_cache=obstacle_cache):
             m = _merged.get(b.net_id)
@@ -1039,7 +1039,7 @@ def try_phase3_ripup(
             print(f"    Re-analyzing {len(last_retry_blocked_cells)} blocked cells from N={N-1} retry:")
             fresh_blockers = analyze_frontier_blocking(
                 last_retry_blocked_cells, pcb_data, config, routed_net_paths,
-                exclude_net_ids=exclude_ids,
+                exclude_net_ids=exclude_ids, asked=(net_id,),
                 target_xy=_tgt_for_rank,
                 obstacle_cache=obstacle_cache
             )
@@ -1474,7 +1474,7 @@ def _retry_victim_main_with_ripup(
     exclude_ids = {victim_id} | ancestor_net_ids
     blockers = analyze_frontier_blocking(
         blocked, pcb_data, config, routed_net_paths,
-        exclude_net_ids=exclude_ids,
+        exclude_net_ids=exclude_ids, asked=(victim_id,),
         target_xy=_v_tgt_xy, source_xy=_v_src_xy)
     record_frontier_blocking(state, victim_id, blockers, "phase3_victim")
     if not blockers:
@@ -1508,7 +1508,7 @@ def _retry_victim_main_with_ripup(
         if N > 1 and last_blocked:
             fresh = analyze_frontier_blocking(
                 last_blocked, pcb_data, config, routed_net_paths,
-                exclude_net_ids=exclude_ids,
+                exclude_net_ids=exclude_ids, asked=(victim_id,),
                 target_xy=_v_tgt_xy, source_xy=_v_src_xy)
             record_frontier_blocking(state, victim_id, fresh, "phase3_victim")
             next_blocker = None

@@ -445,6 +445,7 @@ def try_fallback_layer_swap(pcb_data, pair, pair_name: str, config,
                     blockers = analyze_frontier_blocking(
                         blocked_cells, pcb_data, config, routed_net_paths,
                         exclude_net_ids={pair.p_net_id, pair.n_net_id},
+                        asked=(pair.p_net_id, pair.n_net_id),
                         extra_clearance=diff_pair_extra_clearance,
                         obstacle_cache=obstacle_cache
                     )

@@ -1790,7 +1790,8 @@ def _tie_band_violations(pcb_data, net_id, cfg, segments):
     shorting_items; the R2/R59 baseline pad-segment DRC is the same class).
     Reuses check_drc's exact geometry AND waiver so this gate matches the
     grader; graded at the RUNG's own clearance, so the accepted neck-to-floor
-    residual class (#276) is not re-flagged. Checked against the FULL board
+    residual class (#276) is not re-flagged, or at what the classes of the two
+    nets ask more (pair_clearance). Checked against the FULL board
     (the window crop may drop the footprint the waiver needs).
 
     Returns [(seg, pad, dist)] offenders; empty = clean."""
@@ -1808,10 +1809,11 @@ def _tie_band_violations(pcb_data, net_id, cfg, segments):
     bad = []
     for seg in segments:
         for pad in partners:
+            clr = cfg.pair_clearance(net_id, pad.net_id, seg.layer)
             viol, dist, _pt = check_pad_segment_overlap(
-                pad, seg, cfg.clearance, cfg.layers)
+                pad, seg, clr, cfg.layers)
             if viol and not _net_tie_span_waived(pcb_data, seg, net_id, pad,
-                                                 cfg.clearance):
+                                                 clr):
                 bad.append((seg, pad, dist))
     return bad
 
@@ -3845,8 +3847,10 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                              if getattr(sg, 'width', None)})
             _seg_txt = ('/'.join(f'{w:g}' for w in _seg_w) if _seg_w
                         else f'{used_cfg.track_width:g}')
+            # (the clearance it was held to: a class that asks more is, on every rung)
+            _clr = max(used_cfg.clearance, (config.net_clearances or {}).get(net_id, 0.0))
             print(f"    {GREEN}rescued a gap{RESET}: grid {used_cfg.grid_step:g}, "
-                  f"clearance {used_cfg.clearance:g}, track "
+                  f"clearance {_clr:g}, track "
                   f"{_seg_txt} ({len(result['new_segments'])} segs, "
                   f"{len(result.get('new_vias', []))} vias, "
                   f"{result.get('iterations', 0)} iters)")

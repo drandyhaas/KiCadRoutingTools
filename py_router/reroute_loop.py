@@ -462,7 +462,7 @@ def run_reroute_loop(
 
                         blockers = analyze_frontier_blocking(
                             blocked_cells, pcb_data, config, routed_net_paths,
-                            exclude_net_ids=rip_exclude_set(state, ripped_net_id),
+                            exclude_net_ids=rip_exclude_set(state, ripped_net_id), asked=(ripped_net_id,),
                             target_xy=reroute_target_xy,
                             source_xy=reroute_source_xy,
                             obstacle_cache=obstacle_cache
@@ -484,7 +484,7 @@ def run_reroute_loop(
                                 print(f"  Re-analyzing {len(last_retry_blocked_cells)} blocked cells from N={N-1} retry:")
                                 fresh_blockers = analyze_frontier_blocking(
                                     last_retry_blocked_cells, pcb_data, config, routed_net_paths,
-                                    exclude_net_ids=rip_exclude_set(state, ripped_net_id),
+                                    exclude_net_ids=rip_exclude_set(state, ripped_net_id), asked=(ripped_net_id,),
                                     target_xy=reroute_target_xy,
                                     source_xy=reroute_source_xy,
                                     obstacle_cache=obstacle_cache
@@ -925,6 +925,7 @@ def run_reroute_loop(
                             blocked_cells, pcb_data, config, routed_net_paths,
                             exclude_net_ids=diff_pair_rip_exclude(
                                 state, ripped_pair.p_net_id, ripped_pair.n_net_id),
+                            asked=(ripped_pair.p_net_id, ripped_pair.n_net_id),
                             extra_clearance=diff_pair_extra_clearance,
                             target_xy=reroute_target_xy,
                             source_xy=reroute_source_xy,
@@ -961,6 +962,7 @@ def run_reroute_loop(
                                     last_retry_blocked_cells, pcb_data, config, routed_net_paths,
                                     exclude_net_ids=diff_pair_rip_exclude(
                                         state, ripped_pair.p_net_id, ripped_pair.n_net_id),
+                                    asked=(ripped_pair.p_net_id, ripped_pair.n_net_id),
                                     extra_clearance=diff_pair_extra_clearance,
                                     target_xy=reroute_target_xy,
                                     source_xy=reroute_source_xy,

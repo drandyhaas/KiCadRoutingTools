@@ -22,7 +22,7 @@ Usage:
 """
 from __future__ import annotations
 
-from typing import List, Tuple, Dict, Set, Optional
+from typing import List, Tuple, Dict, Sequence, Set, Optional
 from dataclasses import dataclass
 
 import numpy as np
@@ -53,8 +53,8 @@ def _unpack_xy(keys: "np.ndarray") -> Tuple["np.ndarray", "np.ndarray"]:
 def invalidate_obstacle_cache(cache: Dict, net_id: int) -> None:
     """Remove all cache entries for a net_id.
 
-    Cache keys are (net_id, extra_clearance) tuples, so we need to remove
-    all entries where the first element matches.
+    Cache keys are (net_id, extra_clearance, clearance) tuples, so we need to
+    remove all entries where the first element matches.
     """
     keys_to_remove = [k for k in cache if k[0] == net_id]
     for k in keys_to_remove:
@@ -65,14 +65,14 @@ def invalidate_obstacle_cache(cache: Dict, net_id: int) -> None:
 # dicts are recreated per loop (and the nested phase-3 rip/reroute calls pass
 # obstacle_cache=None), so every new dict re-rasterizes every routed net even
 # though almost none of their copper changed. This memo keeps the last computed
-# cells per (net_id, extra_clearance) TOGETHER WITH the exact geometry +
+# cells per (net_id, extra_clearance, clearance) TOGETHER WITH the exact geometry +
 # config values they were computed from; a hit requires the stored signature to
 # equal the net's current signature, so a reused value is byte-for-byte what a
 # fresh compute_net_obstacle_cells call would return. It only serves MISSES of
 # the caller's obstacle_cache -- cache-hit semantics there are untouched.
 # They stand there as they are made, sorted keys of eight bytes each: as a set of
 # Python's numbers a cell took eighty, half a gigabyte on a board of 1400 nets.
-_NET_CELLS_MEMO: Dict[Tuple[int, float], Tuple[tuple, Tuple[np.ndarray, np.ndarray]]] = {}
+_NET_CELLS_MEMO: Dict[Tuple[int, float, Optional[float]], Tuple[tuple, Tuple[np.ndarray, np.ndarray]]] = {}
 
 
 def _among(few, many):
@@ -296,6 +296,7 @@ def analyze_frontier_blocking(
     source_xy: Optional[Tuple[float, float]] = None,
     obstacle_cache: Optional[Dict[int, Tuple[Set, Set]]] = None,
     known_blockers: Optional[List[Tuple[int, int]]] = None,
+    asked: Sequence[int] = (),
 ) -> List[BlockingInfo]:
     """
     Analyze which nets are blocking based on frontier data.
@@ -312,6 +313,10 @@ def analyze_frontier_blocking(
         source_xy: Optional (x, y) source coordinates in mm for proximity analysis
         obstacle_cache: Optional cache of net_id -> (track_cells, via_cells) to avoid
                        recomputing obstacle cells. Pass same dict across retry iterations.
+        asked: the nets the search was for. Copper stops them at what their own
+               class asks, and a run's config holds the least of its nets' classes
+               (GridRouteConfig.for_nets): read at that, a net of a wider class was
+               told that no net blocks it, and lifted none (#2339).
 
     Returns:
         List of BlockingInfo sorted by blocking priority
@@ -348,6 +353,7 @@ def analyze_frontier_blocking(
 
     # Use provided cache or create local one
     local_cache = obstacle_cache if obstacle_cache is not None else {}
+    own = config.for_nets(asked) if asked else config
 
     # One pass over pcb_data buckets every candidate net's copper (#341); built
     # lazily on the first obstacle_cache miss, since a fully-cached call needs
@@ -360,8 +366,9 @@ def analyze_frontier_blocking(
             continue
 
         # Get obstacle cells from cache or compute. Cache key includes
-        # extra_clearance since it affects expansion radius.
-        cache_key = (net_id, extra_clearance)
+        # extra_clearance and the asked nets' own clearance since they affect
+        # the expansion radius.
+        cache_key = (net_id, extra_clearance, own.net_clearance_floor)
         cached = local_cache.get(cache_key)
         if cached is None:
             if segs_by_net is None:
@@ -382,13 +389,13 @@ def analyze_frontier_blocking(
             # memo returns the identical cell sets when nothing this net's
             # cells depend on has changed since they were last computed.
             sig = _net_geometry_signature(net_id, path, net_segments, net_vias,
-                                          config, extra_clearance)
+                                          own, extra_clearance)
             memo_entry = _NET_CELLS_MEMO.get(cache_key)
             if memo_entry is not None and memo_entry[0] == sig:
                 cached = memo_entry[1]
             else:
                 cached = compute_net_obstacle_cells(
-                    pcb_data, net_id, path, config, extra_clearance,
+                    pcb_data, net_id, path, own, extra_clearance,
                     net_segments=net_segments, net_vias=net_vias
                 )
                 _NET_CELLS_MEMO[cache_key] = (sig, cached)

@@ -1182,7 +1182,7 @@ def _room_for_chain(state, pair, pair_name, terminals):
     while merged is None and state.chain_blocked and len(taken) < config.max_rip_up_count:
         cells, source_xy, target_xy = state.chain_blocked
         blocker = next((b for b in analyze_frontier_blocking(
-            cells, pcb_data, config, state.routed_net_paths, exclude_net_ids=set(own),
+            cells, pcb_data, config, state.routed_net_paths, exclude_net_ids=set(own), asked=tuple(own),
             extra_clearance=config.diff_pair_gap / 2, target_xy=target_xy, source_xy=source_xy)
             if b.net_id in state.routed_results and b.net_id in state.diff_pair_by_net_id
             and not rip_refusal(pcb_data, b.net_id, "diff-pair chain rip", state.diff_pair_by_net_id)), None)
@@ -1540,6 +1540,7 @@ def route_diff_pairs(
             blockers = analyze_frontier_blocking(
                 blocked_cells, pcb_data, config, routed_net_paths,
                 exclude_net_ids=diff_pair_rip_exclude(state, pair.p_net_id, pair.n_net_id),
+                asked=(pair.p_net_id, pair.n_net_id),
                 extra_clearance=config.diff_pair_gap / 2,
                 target_xy=target_xy,
                 source_xy=source_xy,
@@ -1773,6 +1774,7 @@ def route_diff_pairs(
                     blockers = analyze_frontier_blocking(
                         blocked_cells, pcb_data, config, routed_net_paths,
                         exclude_net_ids=diff_pair_rip_exclude(state, pair.p_net_id, pair.n_net_id),
+                        asked=(pair.p_net_id, pair.n_net_id),
                         extra_clearance=diff_pair_extra_clearance,
                         target_xy=target_xy,
                         source_xy=source_xy,
@@ -1804,6 +1806,7 @@ def route_diff_pairs(
                             fresh_blockers = analyze_frontier_blocking(
                                 last_retry_blocked_cells, pcb_data, config, routed_net_paths,
                                 exclude_net_ids=diff_pair_rip_exclude(state, pair.p_net_id, pair.n_net_id),
+                                asked=(pair.p_net_id, pair.n_net_id),
                                 extra_clearance=diff_pair_extra_clearance,
                                 target_xy=target_xy,
                                 source_xy=source_xy,

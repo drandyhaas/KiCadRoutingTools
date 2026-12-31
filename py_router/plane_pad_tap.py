@@ -2083,7 +2083,14 @@ def tap_pad_with_escalation(
     pad (used by the repair_planes repair pass, where only a
     handful of last-resort pads remain and small pads in congested
     fine-pitch neighborhoods also benefit from the fine parameters).
+
+    THE TAPPED NET'S OWN CLASS is held whatever config the caller hands: a run's
+    holds the least that the classes of its nets ask (classes_net_by_net), and a
+    net what its own asks more while it routes. This search builds maps of its
+    own, so it asks for the net itself, as the run's search does (for_nets). An
+    escape of a 0.6 mm class was laid at the run's 0.2 (#2339).
     """
+    config = config.for_nets((net_id,))
     last_failure = TapResult(success=False)
     ko_refused: List[Dict] = []     # the last rung a net keep-out refused
     barrier_refused: Optional[str] = None

@@ -734,7 +734,9 @@ assert config.obstacle_clearance(some_default_net) == 0.15  # not in the map -> 
   a wider class keeps beyond it is closed to that net alone while it routes
   (`net_keepouts.stamp`, `obstacle_cache.class_rest`). So two nets are kept apart by the
   larger of their two classes, as KiCad has it, and one net of a class of 0.75 mm leaves the
-  others their own gaps. `for_nets(net_ids)` gives the settings such nets are routed by.
+  others their own gaps. `for_nets(net_ids)` gives the settings such nets are routed by; a step
+  that asks a map of its own for one net takes them too (the escape beside a pad, the analysis
+  of what stopped a search).
 - `obstacle_clearance(net_id)` is the single accessor the base-map builder **and** every
   incremental obstacle stamper read, so ADD and REMOVE derive an identical per-obstacle
   clearance (ref-count symmetry).
